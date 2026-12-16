@@ -220,8 +220,10 @@ describe('pre-push stale branch detection', () => {
 
     it('hands the check every pushed line exactly once, with or without a final newline', () => {
       // `node` records what `stale-branch-files.mjs` reads on stdin and answers 1 to every other script, so the
-      // stamp check says "no reusable pass" and the stub `npm` is reached.
-      const stubNode = '#!/bin/sh\ncase "$1" in *stale-branch-files.mjs) cat > "$LOG.stale"; exit 0;; esac\nexit 1\n';
+      // stamp check says "no reusable pass" and the stub `npm` is reached; the publication check says "not a
+      // publication" (3).
+      const stubNode =
+        '#!/bin/sh\ncase "$1" in *stale-branch-files.mjs) cat > "$LOG.stale"; exit 0;; *publication-push-check.mjs) exit 3;; esac\nexit 1\n';
       const lines = [
         `refs/heads/a ${'a'.repeat(40)} refs/heads/a ${'0'.repeat(40)}`,
         `refs/heads/main ${'b'.repeat(40)} refs/heads/main ${'c'.repeat(40)}`,

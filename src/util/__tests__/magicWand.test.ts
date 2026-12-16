@@ -643,7 +643,17 @@ describe('createMagicWandSelectionFromCanvas', () => {
       createImageData: vi.fn((width: number, height: number) =>
         createImageData(width, height, [0, 0, 0, 255])
       ) as unknown as CanvasRenderingContext2D['createImageData'],
-      getImageData: vi.fn(() => backing),
+      getImageData: vi.fn((sourceX: number, sourceY: number, sourceWidth: number, sourceHeight: number) => {
+        const cropped = createImageData(sourceWidth, sourceHeight, [0, 0, 0, 0]);
+        for (let y = 0; y < sourceHeight; y += 1) {
+          for (let x = 0; x < sourceWidth; x += 1) {
+            const sourceOffset = ((sourceY + y) * backing.width + sourceX + x) * 4;
+            const targetOffset = (y * sourceWidth + x) * 4;
+            cropped.data.set(backing.data.subarray(sourceOffset, sourceOffset + 4), targetOffset);
+          }
+        }
+        return cropped;
+      }),
     });
 
     const result = createMagicWandSelectionFromCanvas(

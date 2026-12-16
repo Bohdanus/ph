@@ -6,7 +6,19 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { pinnedGit } from './lib/pinned-git-transport.mjs';
+import {
+  BATCH_ENV,
+  BATCH_VERSION,
+  currentGateHash,
+  fileProofStore,
+  hashDestinations,
+  judgeBatch,
+  listPushUrls,
+  PUBLICATION_REMOTES,
+  runCandidateGate,
+} from './lib/publication-batch.mjs';
 import { classifyDelivery, createPublicationGuard, exitCodeFor, OUTCOME } from './lib/publication-guard.mjs';
+import { stampEnvironment } from './lib/push-gate-stamp.mjs';
 import { resolveKeepalive, sanitizeFailure } from './lib/ssh-origin-keepalive.mjs';
 
 const FULL_SHA = /^[0-9a-f]{40}$/i;
@@ -24,7 +36,14 @@ function run(command, args, { cwd, env = process.env } = {}) {
   if (result.error) throw result.error;
   if (result.status !== 0) {
     const detail = (result.stderr || result.stdout || '').trim();
-    throw new Error(detail || `${command} ${args.join(' ')} failed (${result.status})`);
+    throw Object.assign(
+      new Error(sanitizeFailure(detail || `${command} ${args.join(' ')} failed (${result.status})`)),
+      {
+        gitStdout: result.stdout ?? '',
+        gitStderr: result.stderr ?? '',
+        gitStatus: result.status,
+      }
+    );
   }
   return result.stdout.trim();
 }
@@ -35,9 +54,9 @@ function git(args, options) {
 
 /**
  * The options of one git call that talks to a remote. Only origin SSH operations get anything beyond the directory: the
- * SSH command Git would run, with the keepalive policy appended (lib/ssh-keepalive.mjs). The mirror, every non-SSH URL,
- * a GIT_SSH wrapper and any other transport run exactly as before. `operation` is 'fetch' for reads (ls-remote, fetch)
- * and 'push', because Git reads the push URL and the fetch URL separately and they can differ.
+ * SSH command Git would run, with the keepalive policy appended. Publication reads, fetches and pushes all
+ * use the push destination, so they all use the push transport policy. The mirror, non-SSH URLs and SSH wrappers
+ * run as configured.
  */
 function gitOptionsFor(remote, operation, cwd, dependencies) {
   if (remote !== KEEPALIVE_REMOTE) return { cwd };
@@ -65,61 +84,75 @@ function transportReport(dependencies) {
   return Object.keys(origin).length === 0 ? {} : { origin };
 }
 
-/** Pin Git's expanded push URLs for the entire attempt. Fetch URLs may differ. */
-function assertPublicationEndpoint(remote, cwd, dependencies) {
-  const result = dependencies.gitResult(['remote', 'get-url', '--push', '--all', remote], { cwd });
-  if (result.status !== 0 || typeof result.stdout !== 'string') {
-    throw new Error(`could not verify the ${remote} push endpoint`);
-  }
-  const urls = [
-    ...new Set(
-      result.stdout
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter(Boolean)
-    ),
-  ];
-  if (urls.length === 0) throw new Error(`${remote} has no push endpoint`);
-  // Reading an expanded push URL as a standalone URL must not trigger another insteadOf rewrite.
-  for (const url of urls) {
-    // A bare relative target such as "foo" can be interpreted as a configured remote
-    // named foo by git push/fetch, including that remote's separate pushurl.
+// A push URL can differ from the fetch URL. All publication observations and object fetches use the
+// exact push destination, including when a previous process may have partially delivered the batch.
+function publicationUrls(dependencies) {
+  const listed = dependencies.destinations();
+  const urls = {};
+  for (const remote of PUBLICATION_REMOTES) {
+    const entries = [...new Set(listed[remote] ?? [])];
+    if (entries.length !== 1) throw new Error(`${remote} must have exactly one push URL`);
+    const url = entries[0];
+    // An expanded push URL can itself match an insteadOf rule or a remote name. Reading it
+    // directly must reach the same destination that git push <remote> will use.
     const unambiguous =
-      path.isAbsolute(url) || /^[a-z][a-z0-9+.-]*:\/\//i.test(url) || /^(?:[^/@:\s]+@)?[^/:\s]+:.+/i.test(url);
-    if (url.startsWith('-') || !unambiguous || /^[a-z]:[^/\\]/i.test(url) || /^[a-z0-9][a-z0-9+.-]*::/i.test(url)) {
+      typeof url === 'string' &&
+      (path.isAbsolute(url) || /^[a-z][a-z0-9+.-]*:\/\//i.test(url) || /^(?:[^/@:\s]+@)?[^/:\s]+:.+/i.test(url));
+    if (
+      typeof url !== 'string' ||
+      !url ||
+      url.startsWith('-') ||
+      !unambiguous ||
+      /^[a-z]:[^/\\]/i.test(url) ||
+      /^[a-z0-9][a-z0-9+.-]*::/i.test(url)
+    ) {
       throw new Error(`refusing publication: ambiguous ${remote} push endpoint`);
     }
-    const resolved = dependencies.gitResult(['ls-remote', '--get-url', url], { cwd });
+    const resolved = dependencies.gitResult(['ls-remote', '--get-url', url], { cwd: dependencies.cwd });
     if (resolved.status !== 0 || resolved.stdout?.trim() !== url) {
-      throw new Error(`refusing publication: ${remote} push endpoint cannot be read without URL rewriting`);
+      throw new Error(`${remote} push URL cannot be read without further URL rewriting`);
     }
-    // An explicit URL passed to push can itself be rewritten by pushInsteadOf. Ask Git how
-    // it resolves a fresh remote with this URL before using it as a pinned push target.
     const checkName = `ph-publish-check-${randomUUID()}`;
-    const pushResolved = dependencies.gitResult(['-c', `remote.${checkName}.url=${url}`, 'remote', '-v'], { cwd });
+    const pushResolved = dependencies.gitResult(['-c', `remote.${checkName}.url=${url}`, 'remote', '-v'], {
+      cwd: dependencies.cwd,
+    });
     if (pushResolved.status !== 0 || !pushResolved.stdout?.split(/\r?\n/).includes(`${checkName}\t${url} (push)`)) {
-      throw new Error(`refusing publication: ${remote} push endpoint cannot be pushed without URL rewriting`);
+      throw new Error(`${remote} push URL cannot be pushed without further URL rewriting`);
     }
+    urls[remote] = url;
   }
-  const previous = dependencies.endpoints.get(remote);
-  if (previous !== undefined && JSON.stringify(previous) !== JSON.stringify(urls)) {
-    throw new Error(`refusing publication: ${remote} push endpoints changed during preflight`);
-  }
-  dependencies.endpoints.set(remote, urls);
+  if (urls.origin === urls.mirror) throw new Error('origin and mirror must have distinct push URLs');
   return urls;
 }
 
+function assertDestinations(dependencies) {
+  const current = publicationUrls(dependencies);
+  for (const remote of PUBLICATION_REMOTES) {
+    if (current[remote] !== dependencies.urls[remote]) {
+      throw new Error(`the push destination of ${remote} changed during publication`);
+    }
+  }
+}
+
 function readRemoteMain(remote, cwd, dependencies) {
-  return readPushEndpointsMain(remote, cwd, dependencies);
+  const output = dependencies.networkGit(
+    ['ls-remote', '--exit-code', dependencies.urls[remote], MAIN_REF],
+    gitOptionsFor(remote, 'push', cwd, dependencies)
+  );
+  const rows = output.split('\n').filter(Boolean);
+  const [sha, ref] = (rows[0] ?? '').trim().split(/\s+/);
+  if (rows.length !== 1 || ref !== MAIN_REF || !FULL_SHA.test(sha ?? '')) {
+    throw new Error(`a push endpoint of ${remote} did not return exactly one valid ${MAIN_REF} ref`);
+  }
+  return sha.toLowerCase();
 }
 
 function fetchRemoteMain(remote, expectedSha, cwd, dependencies) {
-  const [url] = assertPublicationEndpoint(remote, cwd, dependencies);
   const fetchRef = `refs/codex/publish-main/${process.pid}-${randomUUID()}/${remote}`;
   let fetched = false;
   try {
     dependencies.networkGit(
-      ['fetch', '--no-tags', '--no-write-fetch-head', url, `${MAIN_REF}:${fetchRef}`],
+      ['fetch', '--no-tags', '--no-write-fetch-head', dependencies.urls[remote], `${MAIN_REF}:${fetchRef}`],
       gitOptionsFor(remote, 'push', cwd, dependencies)
     );
     fetched = true;
@@ -139,53 +172,37 @@ function assertAncestor(older, newer, message, cwd, dependencies) {
   if (result.status !== 0) throw new Error(result.stderr?.trim() || `could not verify ancestry: ${message}`);
 }
 
-function pushPinnedSha(remote, sha, cwd, dependencies, onAttempt) {
-  const urls = assertPublicationEndpoint(remote, cwd, dependencies);
-  // Push the pinned URLs themselves. A remote name would resolve its configuration again here.
-  for (const url of urls) {
-    onAttempt();
-    dependencies.networkGit(['push', url, `${sha}:${MAIN_REF}`], gitOptionsFor(remote, 'push', cwd, dependencies));
-  }
-}
-
-/** A read that reports its failure instead of throwing: "could not read it back" is a fact the caller must act on. */
-function tryReadRemoteMain(remote, cwd, dependencies) {
-  try {
-    return { sha: readRemoteMain(remote, cwd, dependencies) };
-  } catch (error) {
-    return { error };
-  }
-}
-
-/**
- * Read origin/main back from the exact endpoint(s) the push went to: every URL of `git remote get-url --push --all
- * origin` (so pushurl and pushInsteadOf count), not the fetch URL, which can be another endpoint. They must all agree;
- * a URL list that cannot be read, a read that fails, or endpoints that disagree is an error, never a guess.
- */
-function readPushEndpointsMain(remote, cwd, dependencies) {
-  const urls = assertPublicationEndpoint(remote, cwd, dependencies);
-  const tips = urls.map((url) => {
-    const output = dependencies.networkGit(
-      ['ls-remote', '--exit-code', url, MAIN_REF],
-      gitOptionsFor(remote, 'push', cwd, dependencies)
-    );
-    const rows = output.split('\n').filter(Boolean);
-    const [sha, ref] = (rows[0] ?? '').trim().split(/\s+/);
-    if (rows.length !== 1 || ref !== MAIN_REF || !FULL_SHA.test(sha ?? '')) {
-      throw new Error(`a push endpoint of ${remote} did not return exactly one valid ${MAIN_REF} ref`);
-    }
-    return sha.toLowerCase();
+/** The push names its batch in the environment, so the leg's pre-push hook can check it against the proof. */
+function pushPinnedSha(remote, sha, batch, cwd, dependencies) {
+  assertDestinations(dependencies);
+  const options = gitOptionsFor(remote, 'push', cwd, dependencies);
+  dependencies.networkGit(['push', dependencies.urls[remote], `${sha}:${MAIN_REF}`, '--porcelain'], {
+    publicationRemote: remote,
+    ...options,
+    env: { ...(options.env ?? dependencies.env), [BATCH_ENV]: batch.id },
   });
-  if (new Set(tips).size !== 1) {
-    throw new Error(`the ${urls.length} push endpoints of ${remote} disagree about ${MAIN_REF}`);
-  }
-  return tips[0];
 }
 
-/** The push-endpoint read that reports its failure instead of throwing (see readPushEndpointsMain). */
-function tryReadPushEndpointsMain(cwd, dependencies) {
+// Only Git's per-ref porcelain rejection proves that this push did not update the ref.
+// A transport error, a missing status, or [remote failure] can follow an accepted update.
+function definitivelyRejected(error, sha) {
+  if (!Number.isInteger(error?.gitStatus) || error.gitStatus === 0 || typeof error.gitStdout !== 'string') return false;
+  const rows = error.gitStdout.split('\n').filter((line) => line.includes('\t'));
+  if (rows.length !== 1) return false;
+  const [flag, refs, status, ...extra] = rows[0].split('\t');
+  return (
+    flag === '!' &&
+    refs === `${sha}:${MAIN_REF}` &&
+    extra.length === 0 &&
+    /^\[(?:remote rejected|rejected)\](?:\s|$)/.test(status ?? '')
+  );
+}
+
+/** Read the same pinned push destination used by preflight, and verify its configuration is unchanged. */
+function tryReadPushEndpointsMain(remote, cwd, dependencies) {
   try {
-    return { sha: readPushEndpointsMain('origin', cwd, dependencies) };
+    assertDestinations(dependencies);
+    return { sha: readRemoteMain(remote, cwd, dependencies) };
   } catch (error) {
     return { error };
   }
@@ -212,7 +229,13 @@ function originUnknown({ normalizedSha, mirrorSha, pushes, pushError, readError 
     OUTCOME.DEFERRED,
     normalizedSha,
     `${before}; origin/main then could not be read back (${sanitizeFailure(readError)}), so whether it is at ${normalizedSha} is UNKNOWN. No further push was made and mirror/main was not touched. Check every push endpoint (git remote get-url --push --all origin, then git ls-remote <url> ${MAIN_REF}), then rerun with the same SHA: the rerun reads the live tips first and does not replay an accepted origin update.`,
-    { origin: null, mirror: mirrorSha, pushes, phase: attempted ? 'origin-readback-after-push' : 'origin-readback' }
+    {
+      origin: null,
+      mirror: mirrorSha,
+      pushes,
+      disposition: 'UNKNOWN',
+      phase: attempted ? 'origin-readback-after-push' : 'origin-readback',
+    }
   );
 }
 
@@ -234,14 +257,18 @@ function outcomeResult(outcome, normalizedSha, reason, extra = {}) {
  *   -> lineage checks -> bounded CI wait (two quiet registered snapshots; a wait ending is never permission)
  *   -> re-read the live refs after the wait (moved: start over, bounded) -> the pinned pushes.
  */
-export async function publishMain(sha, { cwd = process.cwd(), env = process.env, dependencies = {} } = {}) {
+export async function publishMain(
+  sha,
+  { cwd = process.cwd(), env = process.env, dependencies = {}, requireOrigin = false } = {}
+) {
   if (!FULL_SHA.test(sha ?? '')) throw new Error('provide the full 40-character reviewed commit SHA');
   const normalizedSha = sha.toLowerCase();
   const deps = {
     env,
+    cwd,
+    requireOrigin,
     // What was decided for each origin operation, filled in on first use.
     transport: new Map(),
-    endpoints: new Map(),
     keepalive:
       dependencies.keepalive ??
       ((remote, operation) =>
@@ -252,7 +279,6 @@ export async function publishMain(sha, { cwd = process.cwd(), env = process.env,
           env,
           gitResult: deps.gitResult,
         })),
-    // Test harnesses may supply a simulated Git transport. Real network calls use isolated Git metadata.
     networkGit:
       dependencies.networkGit ?? dependencies.git ?? ((args, options) => pinnedGit(args, { env, ...options })),
     git: dependencies.git ?? ((args, options) => git(args, { env, ...options })),
@@ -269,14 +295,26 @@ export async function publishMain(sha, { cwd = process.cwd(), env = process.env,
         return { status: result.status, stdout: result.stdout, stderr: result.stderr };
       }),
   };
+  deps.gate = dependencies.gate ?? ((candidate) => runCandidateGate({ sha: candidate, cwd, env }));
+  deps.tree = dependencies.tree ?? ((candidate) => deps.git(['rev-parse', '--verify', `${candidate}^{tree}`], { cwd }));
+  deps.destinations =
+    dependencies.destinations ??
+    (() =>
+      Object.fromEntries(
+        PUBLICATION_REMOTES.map((remote) => [remote, listPushUrls(remote, (args) => deps.gitResult(args, { cwd }))])
+      ));
+  // Whether THIS invocation already spent its one gate.
+  deps.gateRuns = 0;
   const guard = dependencies.guard ?? defaultGuard(cwd, deps);
+  deps.proof =
+    dependencies.proof ?? fileProofStore(path.resolve(cwd, deps.git(['rev-parse', '--git-common-dir'], { cwd })));
 
   const lease = await guard.lease(normalizedSha);
   if (!lease.ok) return outcomeResult(OUTCOME.BUSY, normalizedSha, lease.reason);
   try {
     for (let attempt = 1; attempt <= MAX_FRESH_PREFLIGHTS; attempt += 1) {
       const outcome = await publishOnce(normalizedSha, cwd, deps, guard);
-      if (outcome !== 'MOVED') return { ...outcome, transport: transportReport(deps) };
+      if (outcome !== 'MOVED') return { ...outcome, gateRuns: deps.gateRuns, transport: transportReport(deps) };
     }
     return {
       ...outcomeResult(
@@ -291,18 +329,176 @@ export async function publishMain(sha, { cwd = process.cwd(), env = process.env,
   }
 }
 
+/** Records what one leg did, in the proof: the hook reads it, and so does a resume. */
+function recordLeg(batch, remote, state, deps, tip) {
+  batch.legs[remote] = tip === undefined ? { state } : { state, tip };
+  deps.proof.save(batch);
+}
+
+/**
+ * The one full gate of the pair, or the proof that it already passed for exactly this batch: same commit, tree,
+ * destinations and gate, not expired, and each remote at a tip consistent with its recorded leg state.
+ */
+async function ensureGate(sha, tips, deps) {
+  const stop = (reason, extra = {}) => ({
+    stop: outcomeResult(OUTCOME.DEFERRED, sha, reason, { ...tips, phase: 'gate', ...extra }),
+  });
+  let destinations;
+  try {
+    assertDestinations(deps);
+    destinations = Object.fromEntries(
+      PUBLICATION_REMOTES.map((remote) => [remote, hashDestinations([deps.urls[remote]])])
+    );
+  } catch (error) {
+    return stop(`the push destinations are unknown (${sanitizeFailure(error)}); nothing was pushed`);
+  }
+  const expected = {
+    sha,
+    tree: deps.tree(sha),
+    destinations,
+    gateHash: currentGateHash(),
+    environment: stampEnvironment(),
+  };
+
+  const stored = deps.proof.load();
+  const sameDestinations =
+    stored &&
+    PUBLICATION_REMOTES.every(
+      (remote) => JSON.stringify(stored.destinations?.[remote]) === JSON.stringify(destinations[remote])
+    );
+  const untouched =
+    stored?.version === BATCH_VERSION &&
+    ['pending', 'failed'].includes(stored.legs?.origin?.state) &&
+    stored.tips?.origin !== stored.sha &&
+    stored.legs?.mirror?.state === 'pending';
+  const contains = (older, tip) =>
+    FULL_SHA.test(older ?? '') &&
+    (older === tip || deps.gitResult(['merge-base', '--is-ancestor', older, tip], { cwd: deps.cwd }).status === 0);
+  if (stored && stored.sha !== sha) {
+    // Live tips only establish completion at the destinations named in the original proof.
+    const complete = sameDestinations && contains(stored.sha, tips.origin) && contains(stored.sha, tips.mirror);
+    if (!untouched && !complete) {
+      return stop(
+        'another candidate has an unresolved publication proof; audit its original remote tips before retiring the proof or publishing another candidate',
+        { disposition: 'UNKNOWN' }
+      );
+    }
+  }
+  if (stored?.sha === sha) {
+    const verdict = judgeBatch(stored, { ...expected, now: Date.now() });
+    if (!sameDestinations && !untouched) {
+      return stop(
+        'the push destination changed for an unresolved publication proof; nothing was pushed. Restore and audit the original destinations before retrying.',
+        { disposition: 'UNKNOWN' }
+      );
+    }
+    // A delivered leg that moved back, or an unknown attempt at its old tip, cannot be replayed.
+    const moved = PUBLICATION_REMOTES.find((remote) => {
+      const state = stored.legs?.[remote]?.state;
+      if (tips[remote] === sha) return false;
+      if (
+        remote === 'origin' &&
+        state === 'delivered' &&
+        tips.origin === stored.legs.origin.tip &&
+        contains(sha, tips.origin)
+      )
+        return false;
+      if (stored.version !== BATCH_VERSION || (state !== 'pending' && state !== 'failed')) return true;
+      return tips[remote] !== stored.tips?.[remote];
+    });
+    if (moved) {
+      const state = stored.legs?.[moved]?.state;
+      return stop(
+        `${moved}/main moved or has an unconfirmed delivery since the gate; nothing was pushed. The proof was retained. Audit the live remote and the previous publication before retiring the proof or retrying.`,
+        { disposition: state === 'delivered' ? 'PARTIAL' : 'UNKNOWN' }
+      );
+    }
+    if (verdict.ok) {
+      stored.publisherPid = process.pid;
+      stored.ciReady = false;
+      deps.proof.save(stored);
+      return { batch: stored };
+    }
+    if (!untouched) {
+      const originConfirmed =
+        contains(sha, tips.origin) &&
+        (tips.origin === sha || (stored.legs?.origin?.state === 'delivered' && stored.legs.origin.tip === tips.origin));
+      const mirrorConsistent = tips.mirror === sha || tips.mirror === stored.tips?.mirror;
+      if (!sameDestinations || !originConfirmed || !mirrorConsistent) {
+        return stop(
+          `the proof cannot be used (${verdict.reason}); nothing was pushed. The unresolved proof was retained for audit.`,
+          { disposition: 'UNKNOWN' }
+        );
+      }
+      // Keep the old proof until a fresh gate succeeds, including if the gate fails or defers.
+    }
+  }
+  if (deps.gateRuns > 0) {
+    return stop('a remote moved after the gate passed; nothing was published. Rerun for a new batch.');
+  }
+
+  const gate = await deps.gate(sha);
+  if (gate.status === 75) return stop('the push gate deferred (exit 75) and did not run; nothing was pushed');
+  if (gate.status !== 0) {
+    throw phaseError(`the push gate failed with exit ${gate.status}; nothing was pushed`, 'gate');
+  }
+  deps.gateRuns += 1;
+  const batch = {
+    version: BATCH_VERSION,
+    id: randomUUID(),
+    ...expected,
+    tips,
+    passedAtMs: Date.now(),
+    publisherPid: process.pid,
+    ciReady: false,
+    legs: {
+      origin: contains(sha, tips.origin) ? { state: 'delivered', tip: tips.origin } : { state: 'pending' },
+      mirror: tips.mirror === sha ? { state: 'delivered' } : { state: 'pending' },
+    },
+  };
+  deps.proof.save(batch);
+  return { batch };
+}
+
 async function publishOnce(normalizedSha, cwd, deps, guard) {
   const resolvedSha = deps.git(['rev-parse', '--verify', `${normalizedSha}^{commit}`], { cwd }).toLowerCase();
   if (resolvedSha !== normalizedSha) throw new Error('the supplied SHA does not resolve to that exact commit');
 
+  // Pin the endpoints before any live observation. A remote with multiple push URLs can partially
+  // succeed in one git push, so it is deliberately refused before the gate or any ref write.
+  deps.urls = publicationUrls(deps);
   const initialOriginSha = readRemoteMain('origin', cwd, deps);
   const initialMirrorSha = readRemoteMain('mirror', cwd, deps);
   const originSha = fetchRemoteMain('origin', initialOriginSha, cwd, deps);
   const mirrorSha = fetchRemoteMain('mirror', initialMirrorSha, cwd, deps);
 
   const contains = (tip) => deps.gitResult(['merge-base', '--is-ancestor', normalizedSha, tip], { cwd }).status === 0;
-  const delivery = classifyDelivery({ originContains: contains(originSha), mirrorContains: contains(mirrorSha) });
+  const originContains = originSha === normalizedSha || contains(originSha);
+  const delivery = classifyDelivery({ originContains, mirrorContains: contains(mirrorSha) });
+  if (deps.requireOrigin && !originContains) {
+    return outcomeResult(
+      OUTCOME.RECONCILE,
+      normalizedSha,
+      'mirror-only sync requires origin/main to contain the target at its push endpoint; nothing was pushed',
+      { origin: originSha, mirror: mirrorSha }
+    );
+  }
   if (delivery === OUTCOME.ALREADY_DELIVERED) {
+    for (const [remote, tip] of [
+      ['origin', originSha],
+      ['mirror', mirrorSha],
+    ]) {
+      const receipt = tryReadPushEndpointsMain(remote, cwd, deps);
+      if (receipt.error || receipt.sha !== tip) {
+        const why = receipt.error ? sanitizeFailure(receipt.error) : `it is at ${receipt.sha}, not ${tip}`;
+        return outcomeResult(
+          OUTCOME.DEFERRED,
+          normalizedSha,
+          `${remote}/main looks delivered, but its push endpoint could not confirm it (${why}); nothing was pushed`,
+          { origin: originSha, mirror: mirrorSha, disposition: 'UNKNOWN' }
+        );
+      }
+    }
     return outcomeResult(
       OUTCOME.ALREADY_DELIVERED,
       normalizedSha,
@@ -322,14 +518,27 @@ async function publishOnce(normalizedSha, cwd, deps, guard) {
       { origin: originSha, mirror: mirrorSha }
     );
   }
-  assertAncestor(originSha, normalizedSha, 'origin/main is not an ancestor of the reviewed commit', cwd, deps);
-  assertAncestor(
-    mirrorSha,
-    originSha,
-    'mirror/main contains commits that are not in origin/main; audit mirror-only history before publishing',
-    cwd,
-    deps
-  );
+  if (!deps.requireOrigin) {
+    assertAncestor(originSha, normalizedSha, 'origin/main is not an ancestor of the reviewed commit', cwd, deps);
+  }
+  // Commits only the mirror has are never published over. A candidate that already contains them reconciles the two:
+  // both legs stay ordinary fast-forwards.
+  if (
+    deps.requireOrigin ||
+    deps.gitResult(['merge-base', '--is-ancestor', mirrorSha, originSha], { cwd }).status !== 0
+  ) {
+    assertAncestor(
+      mirrorSha,
+      normalizedSha,
+      'mirror/main contains commits that are in neither origin/main nor the reviewed commit; audit mirror-only history and merge it into the candidate before publishing',
+      cwd,
+      deps
+    );
+  }
+
+  const gated = await ensureGate(normalizedSha, { origin: originSha, mirror: mirrorSha }, deps);
+  if (gated.stop) return gated.stop;
+  const { batch } = gated;
 
   // One bounded wait for the mirror CI to be idle and the prior mirror main to be registered. Origin and
   // mirror are ONE batch: this is the only wait, before the first push, never between the two legs.
@@ -340,41 +549,61 @@ async function publishOnce(normalizedSha, cwd, deps, guard) {
       mirror: mirrorSha,
     });
   }
-  // The wait can be long: the live refs must still be what the preflight judged, else start over.
+  // The wait can be long: the endpoints and live refs must still be what the preflight judged.
+  assertDestinations(deps);
   if (readRemoteMain('origin', cwd, deps) !== originSha || readRemoteMain('mirror', cwd, deps) !== mirrorSha) {
     return 'MOVED';
   }
 
+  // The hook accepts a leg only after this invocation's CI wait and live-tip checks.
+  batch.ciReady = true;
+  deps.proof.save(batch);
   const pushes = { origin: 0, mirror: 0 };
   // Set only when a failed push was read back and found accepted: that read is the fresh one, so it is not repeated.
   let acceptedTip = null;
-  if (originSha !== normalizedSha) {
+  if (!deps.requireOrigin && originSha !== normalizedSha) {
+    assertDestinations(deps);
     if (readRemoteMain('origin', cwd, deps) !== originSha) {
       throw new Error('origin/main moved during preflight; no refs were published');
     }
     let pushError = null;
+    // Persist uncertainty before invoking Git. A killed publisher must never replay a
+    // possibly accepted update if the remote subsequently returns to its old tip.
+    recordLeg(batch, 'origin', 'unknown', deps);
+    pushes.origin += 1;
     try {
-      pushPinnedSha('origin', normalizedSha, cwd, deps, () => pushes.origin++);
+      pushPinnedSha('origin', normalizedSha, batch, cwd, deps);
     } catch (error) {
       pushError = error;
     }
     if (pushError !== null) {
       // The push's own answer is not the verdict: the server may have accepted the update before the connection
       // failed. The origin ref, read back once, decides: accepted, unchanged, moved, or unknown (defer, no new push).
-      const readback = tryReadPushEndpointsMain(cwd, deps);
+      const readback = tryReadPushEndpointsMain('origin', cwd, deps);
       if (readback.error) {
+        recordLeg(batch, 'origin', 'unknown', deps);
         return originUnknown({ normalizedSha, mirrorSha, pushes, pushError, readError: readback.error });
       }
       if (readback.sha === normalizedSha) {
         // Accepted: the update landed although the push reported a failure.
         acceptedTip = readback.sha;
       } else if (readback.sha !== originSha) {
+        recordLeg(batch, 'origin', 'unknown', deps);
         throw phaseError(
           `origin/main changed from ${originSha} to ${readback.sha} while publishing ${normalizedSha}; this command could not confirm the requested publication and did not update mirror/main. Fetch, review the live tip, and rerun with its accepted SHA. Git error: ${sanitizeFailure(pushError)}`,
           'origin-push',
           pushError
         );
+      } else if (!definitivelyRejected(pushError, normalizedSha)) {
+        recordLeg(batch, 'origin', 'unknown', deps);
+        return outcomeResult(
+          OUTCOME.DEFERRED,
+          normalizedSha,
+          `the origin push reported a failure and origin/main is at its starting tip ${originSha}. The update may have been accepted and reset. The proof was retained; audit origin before retrying. Git error: ${sanitizeFailure(pushError)}`,
+          { origin: originSha, mirror: mirrorSha, pushes, disposition: 'UNKNOWN', phase: 'origin-push' }
+        );
       } else {
+        recordLeg(batch, 'origin', 'failed', deps);
         throw phaseError(
           `origin push failed while origin/main remained at ${originSha}; mirror/main was not updated. Resolve the Git push error, then retry with the reviewed SHA. Git error: ${sanitizeFailure(pushError)}`,
           'origin-push',
@@ -384,61 +613,105 @@ async function publishOnce(normalizedSha, cwd, deps, guard) {
     }
   }
 
-  const published = acceptedTip === null ? tryReadRemoteMain('origin', cwd, deps) : { sha: acceptedTip };
+  // Even a successful push must be confirmed at the push endpoint before the mirror may run.
+  const published = acceptedTip === null ? tryReadPushEndpointsMain('origin', cwd, deps) : { sha: acceptedTip };
   if (published.error)
     return originUnknown({ normalizedSha, mirrorSha, pushes, pushError: null, readError: published.error });
   const publishedOriginSha = published.sha;
-  if (publishedOriginSha !== normalizedSha) {
-    throw new Error(`origin/main is ${publishedOriginSha}, expected reviewed SHA ${normalizedSha}`);
+  const expectedOriginSha = deps.requireOrigin ? originSha : normalizedSha;
+  if (publishedOriginSha !== expectedOriginSha) {
+    throw new Error(`origin/main is ${publishedOriginSha}, expected ${expectedOriginSha}`);
   }
+  recordLeg(batch, 'origin', 'delivered', deps, publishedOriginSha);
 
+  assertDestinations(deps);
   const currentMirrorSha = readRemoteMain('mirror', cwd, deps);
   if (currentMirrorSha !== mirrorSha) {
     throw new Error(
-      `mirror/main moved during publication (${mirrorSha} -> ${currentMirrorSha}); origin/main is published at ${normalizedSha}, mirror was left untouched. Audit the new mirror tip and rerun with the accepted origin SHA; never force-push.`
+      `mirror/main moved during publication (${mirrorSha} -> ${currentMirrorSha}); origin/main is published at ${publishedOriginSha}, mirror was left untouched. Audit the new mirror tip and rerun with the accepted origin SHA; never force-push.`
     );
   }
-  if (readRemoteMain('origin', cwd, deps) !== normalizedSha) {
+  if (readRemoteMain('origin', cwd, deps) !== publishedOriginSha) {
     throw new Error(
-      `origin/main moved before mirror sync; origin/main is no longer ${normalizedSha}, and mirror was left untouched. Review the new origin tip and rerun with its accepted SHA; never force-push.`
+      `origin/main moved before mirror sync; origin/main is no longer ${publishedOriginSha}, and mirror was left untouched. Review the new origin tip and rerun with its accepted SHA; never force-push.`
     );
   }
   if (currentMirrorSha !== normalizedSha) {
     try {
-      pushPinnedSha('mirror', normalizedSha, cwd, deps, () => pushes.mirror++);
+      recordLeg(batch, 'mirror', 'unknown', deps);
+      pushes.mirror += 1;
+      pushPinnedSha('mirror', normalizedSha, batch, cwd, deps);
     } catch (error) {
-      const currentMirrorTip = readRemoteMain('mirror', cwd, deps);
-      if (currentMirrorTip === normalizedSha) {
-        // The server may have accepted the update before the connection failed.
-      } else if (currentMirrorTip === mirrorSha) {
-        // Origin is published and the mirror is untouched: a rerun pushes only the mirror leg (no origin replay).
+      const message = sanitizeFailure(error);
+      const readback = tryReadPushEndpointsMain('mirror', cwd, deps);
+      if (readback.error) {
+        recordLeg(batch, 'mirror', 'unknown', deps);
         return outcomeResult(
           OUTCOME.MIRROR_PENDING,
           normalizedSha,
-          `origin/main is published at ${normalizedSha}; the mirror push failed or was deferred (mirror/main still at ${mirrorSha}). Rerun with the same SHA to push only the mirror leg. Git error: ${error instanceof Error ? error.message : String(error)}`,
-          { origin: normalizedSha, mirror: mirrorSha, pushes }
+          `origin/main is published at ${publishedOriginSha}; the mirror push reported a failure and mirror/main could not be read back (${sanitizeFailure(readback.error)}), so whether it is delivered is UNKNOWN. Rerun with the same SHA: it reads the live tips first. Git error: ${message}`,
+          { origin: publishedOriginSha, mirror: null, pushes, disposition: 'UNKNOWN' }
+        );
+      }
+      const currentMirrorTip = readback.sha;
+      if (currentMirrorTip === normalizedSha) {
+        // The server may have accepted the update before the connection failed.
+      } else if (currentMirrorTip === mirrorSha && !definitivelyRejected(error, normalizedSha)) {
+        recordLeg(batch, 'mirror', 'unknown', deps);
+        return outcomeResult(
+          OUTCOME.MIRROR_PENDING,
+          normalizedSha,
+          `origin/main is published at ${publishedOriginSha}; the mirror push failed and mirror/main is at its starting tip ${mirrorSha}. The update may have been accepted and reset. The proof was retained; audit the mirror before retrying. Git error: ${message}`,
+          { origin: publishedOriginSha, mirror: mirrorSha, pushes, disposition: 'UNKNOWN' }
+        );
+      } else if (currentMirrorTip === mirrorSha) {
+        // Git explicitly rejected this update, so the unchanged tip can be retried.
+        recordLeg(batch, 'mirror', 'failed', deps);
+        return outcomeResult(
+          OUTCOME.MIRROR_PENDING,
+          normalizedSha,
+          `origin/main is published at ${publishedOriginSha}; the mirror push failed or was deferred (mirror/main still at ${mirrorSha}). Rerun with the same SHA to push only the mirror leg. Git error: ${message}`,
+          { origin: publishedOriginSha, mirror: mirrorSha, pushes, disposition: 'PARTIAL' }
         );
       } else {
+        recordLeg(batch, 'mirror', 'unknown', deps);
         throw new Error(
-          `mirror/main changed from ${mirrorSha} to ${currentMirrorTip} during publication; origin/main is published at ${normalizedSha}, but the mirror was not updated to it. Audit the new mirror tip and rerun with the accepted origin SHA; never force-push. Git error: ${error instanceof Error ? error.message : String(error)}`,
+          `mirror/main changed from ${mirrorSha} to ${currentMirrorTip} during publication; origin/main is published at ${publishedOriginSha}, but the mirror was not updated to it. Audit the new mirror tip and rerun with the accepted origin SHA; never force-push. Git error: ${message}`,
           { cause: error }
         );
       }
     }
   }
 
+  assertDestinations(deps);
   const publishedMirrorSha = readRemoteMain('mirror', cwd, deps);
   if (publishedMirrorSha !== normalizedSha) {
     throw new Error(
-      `origin/main is published at ${normalizedSha}, but mirror/main is ${publishedMirrorSha}; audit mirror-only history and rerun with the accepted origin SHA. Never force-push.`
+      `origin/main is published at ${publishedOriginSha}, but mirror/main is ${publishedMirrorSha}; audit mirror-only history and rerun with the accepted origin SHA. Never force-push.`
     );
   }
   const finalOriginSha = readRemoteMain('origin', cwd, deps);
-  if (finalOriginSha !== normalizedSha) {
+  if (finalOriginSha !== publishedOriginSha) {
     throw new Error(
       `mirror/main is published at ${normalizedSha}, but origin/main moved to ${finalOriginSha}; review the new origin tip and rerun with its accepted SHA.`
     );
   }
+  // Success is claimed only for what both push destinations answer with.
+  for (const remote of PUBLICATION_REMOTES) {
+    const receipt = tryReadPushEndpointsMain(remote, cwd, deps);
+    const expectedTip = remote === 'origin' ? publishedOriginSha : normalizedSha;
+    if (receipt.error || receipt.sha !== expectedTip) {
+      const why = receipt.error ? sanitizeFailure(receipt.error) : `it is at ${receipt.sha}`;
+      recordLeg(batch, remote, 'unknown', deps);
+      return outcomeResult(
+        remote === 'origin' ? OUTCOME.DEFERRED : OUTCOME.MIRROR_PENDING,
+        normalizedSha,
+        `the pushes ran, but the push endpoint of ${remote} did not confirm ${expectedTip} (${why}); rerun with the same SHA`,
+        { pushes, disposition: 'UNKNOWN', phase: 'final-readback' }
+      );
+    }
+  }
+  recordLeg(batch, 'mirror', 'delivered', deps);
   return {
     outcome: OUTCOME.PUBLISHED,
     sha: normalizedSha,
@@ -455,11 +728,15 @@ const shortSha = (value) => String(value ?? '').slice(0, 9);
 export function describeOutcome(result) {
   const { origin, mirror } = result.pushes ?? { origin: 0, mirror: 0 };
   if (result.outcome === OUTCOME.PUBLISHED) {
+    if (result.origin && result.origin !== result.sha) {
+      return `${OUTCOME.PUBLISHED}: origin/main at ${result.origin}, mirror/main at ${result.sha} (pushes: origin ${origin}, mirror ${mirror})`;
+    }
     return `${OUTCOME.PUBLISHED}: origin/main and mirror/main at ${result.sha} (pushes: origin ${origin}, mirror ${mirror})`;
   }
   const pushed = origin || mirror ? `origin ${origin}, mirror ${mirror}` : 'none';
   const phase = result.phase ? `; phase: ${result.phase}` : '';
-  return `${result.outcome}: ${result.reason} (candidate ${shortSha(result.sha)}; pushes: ${pushed}${phase})`;
+  const disposition = result.disposition ? ` [${result.disposition}]` : '';
+  return `${result.outcome}${disposition}: ${result.reason} (candidate ${shortSha(result.sha)}; pushes: ${pushed}${phase})`;
 }
 
 /** The one error line: the operation phase when the failure names one, then the message. */
@@ -506,6 +783,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const { sha } = parseArgs(process.argv.slice(2));
     const result = await publishMain(sha);
     process.stdout.write(`${describeOutcome(result)}\n`);
+    if (result.gateRuns > 0) process.stdout.write(`full gate runs in this invocation: ${result.gateRuns}\n`);
     const transport = describeTransport(result.transport);
     if (transport) process.stdout.write(`${transport}\n`);
     process.exitCode = exitCodeFor(result.outcome);

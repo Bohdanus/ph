@@ -13,12 +13,13 @@
  *  - the clone has its OWN common Git directory: `.git` is a real directory (a linked worktree has a
  *    `.git` FILE), there is no `commondir`, no object alternates, and its identity (realpath and
  *    device/inode) differs from every production common directory it is told about;
- *  - the child environment carries no `GIT_*` variable at all (an inherited `GIT_DIR`, `GIT_WORK_TREE`,
- *    `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`,
- *    `GIT_CONFIG_*` would route Git to another repository), no system or global config, and no prompt;
+ *  - inherited `GIT_*` variables are removed, then only restrictive Git controls are set (an inherited
+ *    `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, object-store path or `GIT_CONFIG_*`
+ *    could route Git to another repository); system and global config are off, and prompts are disabled;
  *  - hooks are disabled (an empty hooks directory inside the root), no remote exists, and no local config
  *    key can start another program or reach outside (`core.worktree`, `core.fsmonitor`, `core.sshCommand`,
  *    `include`, aliases, filter drivers, credential helpers);
+ *  - Linux/WSL bubblewrap isolates the source, network and host filesystem; unsupported hosts fail closed;
  *  - every child gets an explicit absolute `cwd` inside the clone and an argv array, never a shell string.
  *
  * If ANY of that cannot be established the function throws `FixtureRefusal` and starts nothing that
@@ -35,12 +36,16 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  rmdirSync,
+  readFileSync,
   realpathSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import { devNull, tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { superviseTestSync } from './supervised-test.mjs';
 
 export const FIXTURE_DIRECTORY_PREFIX = 'mutation-fixture-';
@@ -69,9 +74,9 @@ export function isInside(parent, child) {
 }
 
 /**
- * The environment a fixture child gets: the caller's, minus EVERY `GIT_*` variable (none of them is needed and
- * each one that names a directory, a config or an object store can aim Git at another repository), with system
- * and global Git config switched off and prompts disabled. `home` gives a place for tools that insist on one.
+ * The environment a fixture child gets: the caller's, minus EVERY inherited `GIT_*` variable (none of them is
+ * needed and each one that names a directory, a config or an object store can aim Git at another repository),
+ * then explicit restrictive controls for Git config, prompts and lock writes. `home` gives tools a safe place.
  */
 export function scrubbedGitEnvironment(environment = process.env, { home } = {}) {
   const scrubbed = {};
@@ -89,20 +94,293 @@ export function scrubbedGitEnvironment(environment = process.env, { home } = {})
   return scrubbed;
 }
 
+const OWNER_FILE = '.ph-fixture-owner';
+const MAX_CHILD_TIMEOUT_MS = 15 * 60_000;
+const LINUX_RUNTIME = [
+  '/bin',
+  '/lib',
+  '/lib64',
+  '/sbin',
+  '/usr/bin',
+  '/usr/lib',
+  '/usr/lib64',
+  '/usr/libexec',
+  '/usr/sbin',
+  '/usr/share',
+];
+const LINUX_RUNTIME_FILES = ['/etc/ld.so.cache', '/etc/localtime', '/etc/passwd', '/etc/group', '/etc/nsswitch.conf'];
+
+function sourceDirectories(source) {
+  try {
+    const path = canonical(source);
+    if (!statSync(path).isDirectory()) throw new Error('source is not a directory');
+    const dotGit = join(path, '.git');
+    let gitDir = path;
+    let linked = false;
+    if (existsSync(dotGit)) {
+      const entry = lstatSync(dotGit);
+      if (entry.isDirectory()) gitDir = canonical(dotGit);
+      else if (entry.isFile()) {
+        const match = /^gitdir: (.+)\r?\n?$/.exec(readFileSync(dotGit, 'utf8'));
+        if (!match) throw new Error('invalid gitdir file');
+        gitDir = canonical(resolve(path, match[1]));
+        linked = true;
+      } else throw new Error('invalid .git entry');
+    }
+    const commonFile = join(gitDir, 'commondir');
+    const common = existsSync(commonFile)
+      ? canonical(resolve(gitDir, readFileSync(commonFile, 'utf8').trim()))
+      : gitDir;
+    if (
+      !statSync(common).isDirectory() ||
+      !existsSync(join(common, 'HEAD')) ||
+      !statSync(join(common, 'objects')).isDirectory() ||
+      !statSync(join(common, 'refs')).isDirectory()
+    )
+      throw new Error('invalid common directory');
+    if (!linked && common !== gitDir) throw new Error('unexpected common directory');
+    if (
+      linked &&
+      (dirname(gitDir) !== canonical(join(common, 'worktrees')) ||
+        canonical(resolve(gitDir, readFileSync(join(gitDir, 'gitdir'), 'utf8').trim())) !== canonical(dotGit))
+    )
+      throw new Error('gitdir does not belong to this worktree');
+    return { path, common };
+  } catch (error) {
+    return refuse('clone-failed', 'cannot resolve the source repository (' + error.message + ')');
+  }
+}
+
+function overlaps(a, b) {
+  return a === b || isInside(a, b) || isInside(b, a);
+}
+
+/** Reject mount aliases of production paths before allocating writable scratch space on Linux. */
+export function assertMountTopology(mountInfo, scratchBase, protectedPaths, runtimePaths) {
+  const decode = (value) => value.replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8)));
+  const mounts = mountInfo
+    .trim()
+    .split('\n')
+    .map((line) => {
+      const fields = line.split(' ');
+      if (fields.length < 6 || !/^\d+:\d+$/.test(fields[2]) || !fields[3].startsWith('/') || !fields[4].startsWith('/'))
+        return refuse('mount-topology', 'cannot verify Linux mount topology');
+      return { device: fields[2], root: decode(fields[3]), point: decode(fields[4]) };
+    });
+  const covering = (path) =>
+    mounts
+      .filter((m) => m.point === path || isInside(m.point, path))
+      .sort((a, b) => b.point.length - a.point.length || mounts.lastIndexOf(b) - mounts.lastIndexOf(a))[0];
+  const physical = (path, mount) => ({ device: mount.device, path: resolve(mount.root, relative(mount.point, path)) });
+  const sameDevice = (a, b) => a.device === b.device;
+  if (!mounts.some((m) => m.point === '/')) refuse('mount-topology', 'Linux root mount is missing');
+  const protectedLocations = [];
+  for (const path of protectedPaths) {
+    const mount = covering(path);
+    if (!mount) refuse('mount-topology', 'cannot locate the production mount');
+    protectedLocations.push(physical(path, mount));
+    if (mounts.some((m) => isInside(path, m.point)))
+      refuse('mount-alias', 'a production repository contains a nested mount');
+  }
+  const scratch = covering(scratchBase);
+  if (!scratch) refuse('mount-topology', 'cannot locate the scratch mount');
+  const scratchLocation = physical(scratchBase, scratch);
+  if (
+    protectedLocations.some(
+      (p) =>
+        sameDevice(p, scratchLocation) && (p.path === scratchLocation.path || isInside(p.path, scratchLocation.path))
+    )
+  )
+    refuse('mount-alias', 'scratch base may be a mount alias of a production repository');
+  for (const path of runtimePaths) {
+    const mount = covering(path);
+    if (!mount) refuse('mount-topology', 'cannot locate the runtime mount');
+    const locations = [
+      physical(path, mount),
+      ...mounts.filter((m) => isInside(path, m.point)).map((m) => physical(m.point, m)),
+    ];
+    if (locations.some((r) => protectedLocations.some((p) => sameDevice(p, r) && overlaps(p.path, r.path))))
+      refuse('mount-alias', 'a readable runtime mount may expose a production repository');
+  }
+}
+
+/** Refuse to traverse or remove a fixture containing a host mount. */
+export function assertNoFixtureMounts(mountInfo, root) {
+  const decode = (value) => value.replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8)));
+  const lines = mountInfo.trim().split('\n');
+  if (!lines.length || !lines.every((line) => /^\d+ \d+ \d+:\d+ \/[^ ]* \/[^ ]* /.test(line)))
+    refuse('mount-topology', 'cannot verify Linux mount topology');
+  for (const line of lines) {
+    const point = decode(line.split(' ')[4]);
+    if (point === root || isInside(root, point)) refuse('fixture-mount', 'a host mount is present inside the fixture');
+  }
+}
+
+function checkFixtureMounts(fixture) {
+  if (process.platform !== 'linux') refuse('sandbox-unavailable', 'mutation isolation requires Linux/WSL');
+  const readMountInfo = fixture.deps?.readMountInfo ?? (() => readFileSync('/proc/self/mountinfo', 'utf8'));
+  assertNoFixtureMounts(readMountInfo(), fixture.root);
+}
+
+function sandboxRuntime(sourcePaths, scratchBase) {
+  if (process.platform !== 'linux') refuse('sandbox-unavailable', 'mutation isolation requires Linux/WSL');
+  const launcher = '/usr/bin/bwrap';
+  if (!existsSync(launcher)) refuse('sandbox-unavailable', 'the required OS sandbox is unavailable: ' + launcher);
+  const node = canonical(process.execPath);
+  const nodeBin = dirname(node);
+  const nodeModules = join(dirname(nodeBin), 'lib', 'node_modules');
+  const roots = [...new Set([...LINUX_RUNTIME, nodeBin, nodeModules].filter(existsSync))];
+  for (const root of roots) {
+    const actual = canonical(root);
+    if (sourcePaths.some((path) => overlaps(actual, path)))
+      refuse('runtime-overlap', 'a readable runtime path overlaps a production repository');
+  }
+  const protectedPaths = sourcePaths.flatMap((path) => (basename(path) === '.git' ? [path, dirname(path)] : [path]));
+  assertMountTopology(
+    readFileSync('/proc/self/mountinfo', 'utf8'),
+    scratchBase,
+    protectedPaths,
+    [...roots, ...LINUX_RUNTIME_FILES.filter(existsSync)].map(canonical)
+  );
+  return { launcher, roots, nodeBin };
+}
+
+function fixtureEnvironment(environment, home, runtime) {
+  const clean = {};
+  for (const key of ['LANG', 'LC_ALL']) {
+    if (typeof environment[key] === 'string') clean[key] = environment[key];
+  }
+  const env = scrubbedGitEnvironment(clean, { home });
+  env.PATH = [runtime.nodeBin, '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(delimiter);
+  env.TMPDIR = join(home, 'tmp');
+  env.TMP = env.TMPDIR;
+  env.TEMP = env.TMPDIR;
+  env.GIT_ALLOW_PROTOCOL = '';
+  return Object.freeze(env);
+}
+
+function executableFor(command, cwd, fixture) {
+  const candidates = isAbsolute(command)
+    ? [command]
+    : command.includes('/')
+      ? [resolve(cwd, command)]
+      : fixture.env.PATH.split(delimiter).map((dir) => join(dir, command));
+  for (const candidate of candidates) {
+    let path;
+    try {
+      path = canonical(candidate);
+      if (!statSync(path).isFile()) continue;
+    } catch {
+      continue;
+    }
+    const allowed = [fixture.repo, ...fixture.runtime.roots].some((root) => {
+      try {
+        const real = canonical(root);
+        return path === real || isInside(real, path);
+      } catch {
+        return false;
+      }
+    });
+    if (allowed) return path;
+  }
+  return refuse('executable-outside', 'the executable must be in the fixture or an allowed runtime path');
+}
+
+function sandboxInvocation(fixture, command, args, cwd) {
+  const executable = executableFor(command, cwd, fixture);
+  const setup = fixture.preparing === true;
+  const sourcePaths = setup ? [fixture.sourcePath, fixture.sourceCommonDir] : [];
+  const roots = sourcePaths.filter(
+    (path, index) =>
+      sourcePaths.indexOf(path) === index && !sourcePaths.some((other) => other !== path && isInside(other, path))
+  );
+  const argv = ['--die-with-parent', '--new-session', '--unshare-net', '--unshare-pid', '--as-pid-1'];
+  for (const root of fixture.runtime.roots) argv.push('--ro-bind', root, root);
+  argv.push('--dir', '/etc');
+  for (const file of LINUX_RUNTIME_FILES.filter(existsSync)) argv.push('--ro-bind', file, file);
+  argv.push('--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp');
+  if (setup) argv.push('--bind', fixture.root, fixture.root);
+  else
+    argv.push(
+      '--ro-bind',
+      fixture.root,
+      fixture.root,
+      '--bind',
+      fixture.repo,
+      fixture.repo,
+      '--bind',
+      fixture.home,
+      fixture.home
+    );
+  for (const path of roots) argv.push('--ro-bind', path, path);
+  argv.push('--chdir', cwd, '--', executable, ...args);
+  return { command: fixture.runtime.launcher, args: argv };
+}
+
+function sandboxSpawn(deps, fixture, command, args, cwd, options = {}) {
+  checkFixtureMounts(fixture);
+  const invocation = sandboxInvocation(fixture, command, args, cwd);
+  if (options.supervise)
+    invocation.args = invocation.args.filter((arg, index) => index !== 1 || arg !== '--new-session');
+  const env = fixture.preparing ? { ...fixture.env, GIT_ALLOW_PROTOCOL: 'file' } : fixture.env;
+  options.onStart?.();
+  if (options.supervise) {
+    const result = superviseTestSync([invocation.command, ...invocation.args], {
+      cwd,
+      env,
+      input: options.input,
+      timeoutMs: options.timeout ?? 120_000,
+      runSync: deps.spawnSync,
+    });
+    if (result.timedOut) result.error = Object.assign(new Error('fixture command timed out'), { code: 'ETIMEDOUT' });
+    return result;
+  }
+  return deps.spawnSync(invocation.command, invocation.args, {
+    cwd,
+    env,
+    shell: false,
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: options.timeout ?? 120_000,
+    killSignal: 'SIGKILL',
+    maxBuffer: 1_048_576,
+    input: options.input,
+  });
+}
+
+function removeNewEmptyRoot(root, base) {
+  if (!root || dirname(root) !== base || !basename(root).startsWith(FIXTURE_DIRECTORY_PREFIX)) return;
+  try {
+    const stat = lstatSync(root);
+    if (stat.isDirectory() && !stat.isSymbolicLink()) rmdirSync(root);
+  } catch {
+    // An unexpected entry is preserved for inspection.
+  }
+}
+
+function assertOwner(fixture) {
+  const marker = join(fixture.root, OWNER_FILE);
+  try {
+    const stat = lstatSync(marker);
+    if (
+      !stat.isFile() ||
+      stat.isSymbolicLink() ||
+      !fixture.ownerToken ||
+      readFileSync(marker, 'utf8').trim() !== fixture.ownerToken
+    )
+      throw new Error('invalid owner record');
+  } catch {
+    refuse('owner-marker', 'the fixture ownership record is missing or changed');
+  }
+}
+
 const FULL_SHA = /^[0-9a-f]{40}$/;
 /** Local config keys that can start another program or reach outside the clone. */
 const DANGEROUS_CONFIG_KEY =
   /^(?:core\.(?:worktree|fsmonitor|sshcommand|gitproxy|askpass|editor|pager|hookspath)|credential\.|include\.|includeif\.|alias\.|filter\.|diff\..+\.(?:command|textconv)|merge\..+\.driver|protocol\.ext\.|url\..+\.insteadof|remote\.)/i;
 
 function git(deps, fixture, args, cwd) {
-  const result = deps.spawnSync('git', args, {
-    cwd,
-    env: fixture.env,
-    shell: false,
-    encoding: 'utf8',
-    windowsHide: true,
-    timeout: 120_000,
-  });
+  const result = sandboxSpawn(deps, fixture, 'git', args, cwd);
   return {
     status: result.status,
     stdout: typeof result.stdout === 'string' ? result.stdout : '',
@@ -122,8 +400,8 @@ function gitOrRefuse(deps, fixture, args, cwd, code, what) {
   return result.stdout.trim();
 }
 
-/** Every symlink or junction under `directory` must resolve inside `root`; nothing is followed while walking. */
-function assertNoEscapingLinks(root, directory, { skip = () => false, budget = { left: MAX_WALKED_ENTRIES } } = {}) {
+// Check every writable entry before starting Git or a mutation, including the object store and home.
+function assertNoEscapingLinks(root, directory, budget = { left: MAX_WALKED_ENTRIES }) {
   let entries;
   try {
     entries = readdirSync(directory, { withFileTypes: true });
@@ -134,7 +412,14 @@ function assertNoEscapingLinks(root, directory, { skip = () => false, budget = {
     if (--budget.left < 0)
       refuse('unverifiable', `more than ${MAX_WALKED_ENTRIES} entries: the clone cannot be verified`);
     const path = join(directory, entry.name);
-    if (entry.isSymbolicLink()) {
+    let stat;
+    try {
+      stat = lstatSync(path);
+    } catch {
+      refuse('unverifiable', 'cannot inspect ' + path);
+    }
+    if (!stat.isDirectory() && stat.nlink !== 1) refuse('hardlink-escape', path + ' has more than one filesystem link');
+    if (stat.isSymbolicLink()) {
       let target;
       try {
         target = canonical(path);
@@ -143,8 +428,10 @@ function assertNoEscapingLinks(root, directory, { skip = () => false, budget = {
       }
       if (target !== root && !isInside(root, target))
         refuse('symlink-escape', `${path} resolves outside the scratch root (${target})`);
-    } else if (entry.isDirectory() && !skip(path)) {
-      assertNoEscapingLinks(root, path, { skip, budget });
+    } else if (stat.isDirectory()) {
+      assertNoEscapingLinks(root, path, budget);
+    } else if (!stat.isFile()) {
+      refuse('unverifiable', path + ' is not a regular file');
     }
   }
 }
@@ -155,10 +442,9 @@ function sameIdentity(a, b) {
 
 /**
  * Throws `FixtureRefusal` unless `fixture` is, right now, an isolated independent clone. Reads only:
- * file metadata and read-only Git queries. `full` also walks the object store for escaping links
- * (done once at preparation; the per-start check skips the immutable object files).
+ * file metadata and sandboxed read-only Git queries. All writable files are checked on every start.
  */
-export function verifyIsolation(fixture, { full = false } = {}) {
+export function verifyIsolation(fixture) {
   const deps = fixture.deps ?? { spawnSync: nodeSpawnSync };
   let root;
   let scratchBase;
@@ -226,6 +512,9 @@ export function verifyIsolation(fixture, { full = false } = {}) {
       refuse('alternates', `${gitDirectory}/objects/info/${name} shares another object store`);
     }
   }
+  assertOwner(fixture);
+  checkFixtureMounts(fixture);
+  assertNoEscapingLinks(root, root);
   // Same path, or the same directory under another name (a bind mount, a subst drive): device and inode decide.
   const identityOf = deps.statSync ?? statSync;
   for (const { path, stat } of production) {
@@ -280,9 +569,6 @@ export function verifyIsolation(fixture, { full = false } = {}) {
   if (dangerous.length > 0)
     refuse('config-routing', `local git config can start a program or reach outside: ${dangerous.join(', ')}`);
 
-  // No link anywhere in the clone leads outside it.
-  const objects = join(gitDirectory, 'objects');
-  assertNoEscapingLinks(root, repo, { skip: (path) => !full && path === objects });
   return { root, repo };
 }
 
@@ -316,12 +602,26 @@ export function prepareFixture({
     if (dirname(current) === current) break;
   }
 
+  const sourceDirs = sourceDirectories(source);
+  const productionPaths = [sourceDirs.path, sourceDirs.common];
+  for (const path of productionCommonDirs) {
+    try {
+      productionPaths.push(canonical(path));
+    } catch {
+      /* An absent production path cannot be mounted. */
+    }
+  }
+  if (productionPaths.some((path) => path === base || isInside(path, base)))
+    refuse('scratch-inside-repository', 'the scratch base is inside the source or a production repository');
+  const runtime = sandboxRuntime(productionPaths, base);
+
   let root;
   try {
     root = mkdtempSync(join(base, FIXTURE_DIRECTORY_PREFIX));
     if (process.platform !== 'win32') chmodSync(root, 0o700);
     root = canonical(root);
   } catch (error) {
+    removeNewEmptyRoot(root, base);
     return refuse('scratch-create', `cannot create the scratch root under ${base} (${error.message})`);
   }
 
@@ -331,19 +631,38 @@ export function prepareFixture({
     repo: join(root, 'repo'),
     hooksDirectory: join(root, 'hooks'),
     home: join(root, 'home'),
-    productionCommonDirs: [...productionCommonDirs],
+    productionCommonDirs: [...new Set([...productionCommonDirs, sourceDirs.common])],
+    sourcePath: sourceDirs.path,
+    sourceCommonDir: sourceDirs.common,
+    runtime,
+    ownerToken: randomBytes(16).toString('hex'),
+    preparing: true,
     env: undefined,
     deps,
     starts: 0,
   };
+  let marked = false;
   try {
+    writeFileSync(join(root, OWNER_FILE), fixture.ownerToken + '\n', { flag: 'wx', mode: 0o400 });
+    marked = true;
     const template = join(root, 'template');
     for (const directory of [fixture.hooksDirectory, fixture.home, template]) mkdirSync(directory, { mode: 0o700 });
-    fixture.env = scrubbedGitEnvironment(environment, { home: fixture.home });
+    mkdirSync(join(fixture.home, 'tmp'), { mode: 0o700 });
+    fixture.env = fixtureEnvironment(environment, fixture.home, runtime);
     gitOrRefuse(
       deps,
       fixture,
-      ['clone', '--quiet', '--no-hardlinks', '--no-checkout', `--template=${template}`, '--', source, fixture.repo],
+      [
+        'clone',
+        '--quiet',
+        '--no-hardlinks',
+        '--no-local',
+        '--no-checkout',
+        `--template=${template}`,
+        '--',
+        source,
+        fixture.repo,
+      ],
       root,
       'clone-failed',
       'the independent clone could not be made'
@@ -372,9 +691,11 @@ export function prepareFixture({
       'revision-missing',
       `the clone has no commit ${revision}`
     );
+    fixture.preparing = false;
     verifyIsolation(fixture, { full: true });
   } catch (error) {
-    disposeFixture(fixture);
+    if (marked) disposeFixture(fixture);
+    else removeNewEmptyRoot(root, base);
     throw error;
   }
   return fixture;
@@ -399,13 +720,15 @@ export function runInFixture(fixture, argv, { cwd = fixture.repo, input, timeout
   }
   if (directory !== fixture.repo && !isInside(fixture.repo, directory))
     refuse('cwd-outside', `${cwd} is not inside the clone`);
-  fixture.starts += 1;
-  const result = superviseTestSync(argv, {
-    cwd: directory,
-    env: fixture.env,
+  if (!Number.isSafeInteger(timeout) || timeout <= 0 || timeout > MAX_CHILD_TIMEOUT_MS)
+    refuse('bad-input', 'timeout must be a positive integer no greater than 15 minutes');
+  const result = sandboxSpawn(fixture.deps, fixture, argv[0], argv.slice(1), directory, {
     input,
-    timeoutMs: timeout,
-    runSync: fixture.deps.spawnSync,
+    timeout,
+    supervise: true,
+    onStart: () => {
+      fixture.starts += 1;
+    },
   });
   return {
     status: result.status,
@@ -415,6 +738,8 @@ export function runInFixture(fixture, argv, { cwd = fixture.repo, input, timeout
     error: result.error,
     timedOut: result.timedOut,
     drained: result.drained,
+    cleanupError: result.cleanupError,
+    outputTruncated: result.outputTruncated,
   };
 }
 
@@ -423,7 +748,9 @@ export function disposeFixture(fixture) {
   try {
     const root = canonical(fixture.root);
     const base = canonical(fixture.scratchBase);
-    if (root === fixture.root && isInside(base, root) && basename(root).startsWith(FIXTURE_DIRECTORY_PREFIX)) {
+    if (root === fixture.root && dirname(root) === base && basename(root).startsWith(FIXTURE_DIRECTORY_PREFIX)) {
+      assertOwner(fixture);
+      checkFixtureMounts(fixture);
       rmSync(root, { recursive: true, force: true });
     }
   } catch {

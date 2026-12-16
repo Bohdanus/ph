@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import {
   existsSync,
   lstatSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -23,10 +24,12 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  assertMountTopology,
+  assertNoFixtureMounts,
   disposeFixture,
   FixtureRefusal,
   FIXTURE_DIRECTORY_PREFIX,
@@ -97,12 +100,30 @@ function snapshot(directory) {
   return entries;
 }
 
+function unpackInvocation(command, args) {
+  if (args[0]?.endsWith('/supervise-test.mjs')) {
+    const separator = args.indexOf('--');
+    command = args[separator + 1];
+    args = args.slice(separator + 2);
+  }
+  if (command === '/usr/bin/perl') {
+    command = args[2];
+    args = args.slice(3);
+  }
+  if (command === '/usr/bin/bwrap') return args.slice(args.indexOf('--') + 1);
+  if (command === '/usr/bin/sandbox-exec') return args.slice(2);
+  return [command, ...args];
+}
+
 /** A spawn that records every child it starts and then really starts it. */
 function spy(override) {
   const calls = [];
   const spawn = (command, args, options) => {
-    calls.push({ command, args, cwd: options?.cwd });
-    return override ? override(command, args, options) : spawnSync(command, args, options);
+    const actual = unpackInvocation(command, args);
+    const logicalCommand = basename(actual[0]);
+    const logicalArgs = actual.slice(1);
+    calls.push({ command: logicalCommand, args: logicalArgs, cwd: options?.cwd });
+    return override ? override(logicalCommand, logicalArgs, options) : spawnSync(command, args, options);
   };
   return { calls, deps: { spawnSync: spawn } };
 }
@@ -160,7 +181,57 @@ function healthy(overrides = {}) {
 }
 
 // POSIX links and `sh` hooks: the Windows runner does not run these (see the inventory in e2e-timeout-contract.test.mjs).
-describe.skipIf(process.platform === 'win32')('mutation fixture isolation (PEWORK-355)', () => {
+// The positive isolation checks require a working Linux namespace sandbox. Probe only a
+// read-only mount and a trusted no-op. Unsupported hosts still check refusal below.
+const sandboxAvailable =
+  process.platform === 'linux' &&
+  existsSync('/usr/bin/bwrap') &&
+  spawnSync(
+    '/usr/bin/bwrap',
+    ['--die-with-parent', '--unshare-net', '--unshare-pid', '--ro-bind', '/', '/', '--', '/bin/true'],
+    {
+      stdio: 'ignore',
+      timeout: 5000,
+    }
+  ).status === 0;
+
+it.skipIf(sandboxAvailable)('refuses mutation when the sandbox is unavailable', () => {
+  const { directory, sha } = repoWithOneCommit('unavailable');
+  const before = snapshot(directory);
+  const error = refusal(() => prepareFixture({ source: directory, revision: sha }));
+  if (process.platform !== 'linux') expect(error.code).toBe('sandbox-unavailable');
+  expect(snapshot(directory)).toEqual(before);
+});
+
+describe.skipIf(!sandboxAvailable)('mutation fixture isolation (PEWORK-355)', () => {
+  it('refuses mount aliases of production paths in scratch or runtime mounts', () => {
+    const root = '1 0 1:1 / / rw - ext4 /dev/root rw';
+    const alias = '2 1 1:1 /repo/sub /alias rw - ext4 /dev/root rw';
+    const runtimeAlias = '3 1 1:1 /repo /usr/share/alias rw - ext4 /dev/root rw';
+    const check = (mounts, scratch, runtime) => assertMountTopology(mounts.join('\n'), scratch, ['/repo'], runtime);
+    expect(() => check([root], '/tmp', ['/usr/bin'])).not.toThrow();
+    expect(() => check([root, '4 1 0:2 / /tmp rw - tmpfs tmpfs rw'], '/tmp', ['/usr/bin'])).not.toThrow();
+    expect(refusal(() => check([root, alias], '/alias/tmp', ['/usr/bin'])).code).toBe('mount-alias');
+    expect(refusal(() => check([root, runtimeAlias], '/tmp', ['/usr/share'])).code).toBe('mount-alias');
+  });
+  it('accepts a genuine linked source and rejects a gitdir belonging to another checkout', () => {
+    const source = repoWithOneCommit('linked-source');
+    const linked = join(temp('linked-base'), 'worktree');
+    gitIn(source.directory, 'worktree', 'add', '--detach', linked, source.sha);
+    const base = temp('linked-scratch');
+    const fixture = prepareFixture({ source: linked, revision: source.sha, scratchBase: base });
+    try {
+      expect(gitIn(fixture.repo, 'rev-parse', 'HEAD')).toBe(source.sha);
+    } finally {
+      disposeFixture(fixture);
+    }
+    const fake = temp('fake-worktree');
+    writeFileSync(join(fake, '.git'), 'gitdir: ' + join(source.directory, '.git') + '\n');
+    expect(refusal(() => prepareFixture({ source: fake, revision: source.sha, scratchBase: base })).code).toBe(
+      'clone-failed'
+    );
+    expect(readdirSync(base)).toEqual([]);
+  });
   describe('a healthy fixture', () => {
     it('is an independent clone that still runs the intended mutation, in the clone only', () => {
       const { fixture, source, guard, before } = healthy();
@@ -175,12 +246,10 @@ describe.skipIf(process.platform === 'win32')('mutation fixture isolation (PEWOR
       expect(gitIn(fixture.repo, 'rev-parse', 'HEAD')).toBe(source.sha);
       expect(spawnSync('git', ['symbolic-ref', '-q', 'HEAD'], { cwd: fixture.repo, env: CLEAN }).status).toBe(1);
       expect(readFileSync(join(fixture.repo, 'a.txt'), 'utf8')).toBe('one\n');
-      // its objects are copies, not hard links into the source's object store
-      const objectFile = (root) => {
-        const fan = readdirSync(join(root, '.git', 'objects')).find((name) => /^[0-9a-f]{2}$/.test(name));
-        return join(root, '.git', 'objects', fan, readdirSync(join(root, '.git', 'objects', fan))[0]);
-      };
-      expect(lstatSync(objectFile(fixture.repo)).ino).not.toBe(lstatSync(objectFile(source.directory)).ino);
+      // The transport creates a separate pack rather than linking the source object store.
+      const packs = readdirSync(join(fixture.repo, '.git', 'objects', 'pack'));
+      expect(packs.some((name) => name.endsWith('.pack'))).toBe(true);
+      expect(existsSync(join(fixture.repo, '.git', 'objects', 'info', 'alternates'))).toBe(false);
 
       const commit = runInFixture(fixture, [
         'git',
@@ -214,10 +283,87 @@ describe.skipIf(process.platform === 'win32')('mutation fixture isolation (PEWOR
         Object.keys(fixture.env)
           .filter((key) => /^GIT_/i.test(key))
           .sort()
-      ).toEqual(['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_OPTIONAL_LOCKS', 'GIT_TERMINAL_PROMPT']);
+      ).toEqual([
+        'GIT_ALLOW_PROTOCOL',
+        'GIT_CONFIG_GLOBAL',
+        'GIT_CONFIG_NOSYSTEM',
+        'GIT_OPTIONAL_LOCKS',
+        'GIT_TERMINAL_PROMPT',
+      ]);
       expect(fixture.env.GIT_CONFIG_GLOBAL).toBe(devNull);
       expect(gitIn(fixture.repo, 'config', '--local', '--get', 'core.hooksPath')).toBe(fixture.hooksDirectory);
       expect(readdirSync(fixture.hooksDirectory)).toEqual([]);
+    });
+
+    it('keeps the source and other host files outside the mutation process', () => {
+      const { fixture, source, guard, before } = healthy();
+      const sourceBefore = snapshot(source.directory);
+      const marker = join(guard, 'MARKER');
+      const code = [
+        "const fs = require('node:fs');",
+        'for (const path of process.argv.slice(1)) {',
+        "  try { fs.writeFileSync(path, 'changed'); process.exit(1); } catch (error) {",
+        "    if (!['ENOENT', 'EACCES', 'EPERM', 'EROFS'].includes(error.code)) process.exit(2);",
+        '  }',
+        '}',
+        "fs.writeFileSync('inside-clone', 'allowed');",
+      ].join('\n');
+      try {
+        const result = runInFixture(fixture, ['node', '-e', code, join(source.directory, 'a.txt'), marker]);
+        expect(result.status).toBe(0);
+        expect(readFileSync(join(fixture.repo, 'inside-clone'), 'utf8')).toBe('allowed');
+        expect(snapshot(source.directory)).toEqual(sourceBefore);
+        expect(snapshot(guard)).toEqual(before);
+      } finally {
+        disposeFixture(fixture);
+      }
+    });
+
+    it.skipIf(process.platform !== 'linux')('makes source paths read-only even while preparing the clone', () => {
+      const source = repoWithOneCommit('source');
+      const base = temp('base');
+      const sourceBefore = snapshot(source.directory);
+      let result;
+      const deps = {
+        spawnSync(command, args, options) {
+          const split = command === '/usr/bin/bwrap' ? args.indexOf('--') : 1;
+          const actual = command === '/usr/bin/bwrap' ? args.slice(split + 1) : args.slice(2);
+          if (basename(actual[0]) === 'git' && actual[1] === 'clone') {
+            const prefix = command === '/usr/bin/bwrap' ? args.slice(0, split + 1) : args.slice(0, 2);
+            const probe =
+              'if printf changed > "$1" 2>/dev/null; then exit 1; fi; printf allowed > "$2"; printf contained';
+            result = spawnSync(
+              command,
+              [
+                ...prefix,
+                '/bin/sh',
+                '-c',
+                probe,
+                'probe',
+                join(source.directory, 'a.txt'),
+                join(options.cwd, 'scratch-probe'),
+              ],
+              options
+            );
+            return { status: 128, stdout: '', stderr: 'stop after containment probe' };
+          }
+          return spawnSync(command, args, options);
+        },
+      };
+      expect(
+        refusal(() =>
+          prepareFixture({
+            source: source.directory,
+            revision: source.sha,
+            scratchBase: base,
+            deps,
+          })
+        ).code
+      ).toBe('clone-failed');
+      expect(result?.status).toBe(0);
+      expect(result?.stdout).toBe('contained');
+      expect(snapshot(source.directory)).toEqual(sourceBefore);
+      expect(readdirSync(base)).toEqual([]);
     });
 
     it('does not run a hook planted in the clone', () => {
@@ -452,12 +598,24 @@ describe.skipIf(process.platform === 'win32')('mutation fixture isolation (PEWOR
       expect(verifyIsolation(fixture)).toEqual({ root: fixture.root, repo: fixture.repo });
     });
 
-    it('a link inside the object store is found by the full check made at preparation, not by the quick per-start check', () => {
+    it('checks links inside the object store on every start', () => {
       const { fixture, guard } = healthy();
       symlinkSync(guard, join(fixture.repo, '.git', 'objects', 'escape'), linkType);
 
-      expect(verifyIsolation(fixture)).toEqual({ root: fixture.root, repo: fixture.repo });
-      expect(refusal(() => verifyIsolation(fixture, { full: true })).code).toBe('symlink-escape');
+      expect(refusal(() => verifyIsolation(fixture)).code).toBe('symlink-escape');
+      expect(refusal(() => runInFixture(fixture, ['git', 'status'])).code).toBe('symlink-escape');
+      expect(fixture.starts).toBe(0);
+    });
+
+    it('refuses a hard link to a host file before starting a mutation', () => {
+      const { fixture, guard, before } = healthy();
+      linkSync(join(guard, 'MARKER'), join(fixture.repo, 'linked-marker'));
+
+      expect(refusal(() => verifyIsolation(fixture)).code).toBe('hardlink-escape');
+      expect(refusal(() => runInFixture(fixture, ['git', 'status'])).code).toBe('hardlink-escape');
+      expect(fixture.starts).toBe(0);
+      expect(snapshot(guard)).toEqual(before);
+      disposeFixture(fixture);
     });
 
     it('a sibling directory that merely shares the root name as a prefix is outside it', () => {
@@ -649,6 +807,7 @@ describe.skipIf(process.platform === 'win32')('mutation fixture isolation (PEWOR
         ]);
         const keys = JSON.parse(printed.stdout);
         expect(keys.filter((key) => /^GIT_/i.test(key)).sort()).toEqual([
+          'GIT_ALLOW_PROTOCOL',
           'GIT_CONFIG_GLOBAL',
           'GIT_CONFIG_NOSYSTEM',
           'GIT_OPTIONAL_LOCKS',
@@ -721,6 +880,39 @@ describe.skipIf(process.platform === 'win32')('mutation fixture isolation (PEWOR
       expect(fixture.starts).toBe(0);
     });
 
+    it('does not count a rejected executable as a start', () => {
+      const { fixture, guard } = healthy();
+      expect(refusal(() => runInFixture(fixture, [join(guard, 'MARKER')])).code).toBe('executable-outside');
+      expect(fixture.starts).toBe(0);
+      disposeFixture(fixture);
+    });
+
+    it.skipIf(process.platform !== 'linux')('stops detached descendants when the mutation times out', async () => {
+      const { fixture } = healthy();
+      const started = join(fixture.repo, 'started');
+      const late = join(fixture.repo, 'late');
+      const child =
+        "require('fs').writeFileSync(" +
+        JSON.stringify(started) +
+        ", 'started');" +
+        "setTimeout(() => require('fs').writeFileSync(" +
+        JSON.stringify(late) +
+        ", 'late'), 2500)";
+      const parent =
+        "require('child_process').spawn(process.execPath, ['-e', " +
+        JSON.stringify(child) +
+        "], { detached: true, stdio: 'ignore' }); setInterval(() => {}, 1000)";
+      try {
+        const result = runInFixture(fixture, ['node', '-e', parent], { timeout: 1500 });
+        expect(result.error?.code).toBe('ETIMEDOUT');
+        expect(existsSync(started)).toBe(true);
+        await new Promise((resolveWait) => setTimeout(resolveWait, 2700));
+        expect(existsSync(late)).toBe(false);
+      } finally {
+        disposeFixture(fixture);
+      }
+    });
+
     it('a working directory that is relative, missing, the root, or outside the clone is refused', () => {
       const { fixture, guard } = healthy();
       for (const cwd of ['repo', '.', join(fixture.root, 'nowhere'), fixture.root, guard, join(fixture.repo, '..')]) {
@@ -734,6 +926,19 @@ describe.skipIf(process.platform === 'win32')('mutation fixture isolation (PEWOR
     });
   });
 
+  it('refuses newly mounted fixture paths before execution and disposal', () => {
+    const { fixture } = healthy();
+    const actual = readFileSync('/proc/self/mountinfo', 'utf8');
+    const changed = actual.trimEnd() + '\n999999 1 1:1 / ' + fixture.repo + '/mounted rw - ext4 /dev/root rw';
+    expect(refusal(() => assertNoFixtureMounts(changed, fixture.root)).code).toBe('fixture-mount');
+    const guarded = { ...fixture, deps: { ...fixture.deps, readMountInfo: () => changed } };
+    expect(refusal(() => runInFixture(guarded, ['git', 'status'])).code).toBe('fixture-mount');
+    expect(fixture.starts).toBe(0);
+    disposeFixture(guarded);
+    expect(existsSync(fixture.repo)).toBe(true);
+    disposeFixture(fixture);
+    expect(existsSync(fixture.root)).toBe(false);
+  });
   describe('disposal removes only what the fixture made', () => {
     it('a fixture root that is not a fixture root under its base is left alone', () => {
       const guard = sentinel('sentinel');
