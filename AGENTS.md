@@ -25,6 +25,7 @@ Photo Editor is a Photoshop clone; toolbar fidelity is required.
   Check landing status and scoped repository state, then use the guarded
   [main landing and publisher](docs/PUBLICATION-GUARD.md). Never update main
   directly, force-push, or bypass a gate.
+- The swarm `board_post` limit is 4096 bytes. Budget 3800 ASCII characters or 1200 when the body may contain non-ASCII text. See [orchestration](docs/ORCHESTRATION.md).
 - Follow the documented [identity](docs/CHAT-ID.md), [review](docs/CODE-REVIEW.md),
   and [model](MODELS.md) procedures. Keep reviewers read-only and verify their
   findings against source.
@@ -38,6 +39,7 @@ Photo Editor is a Photoshop clone; toolbar fidelity is required.
   [architecture](docs/ARCHITECTURE.md) and [HANDOFF.md](HANDOFF.md).
 - Run applicable checks from [testing](docs/TESTING.md); keep E2E headless and
   preserve console, theme, and publication gates. See [E2E fixtures](e2e/README.md).
+- Avoid line-number citations in prose and human-written source/config/markup comments. See [documentation guidance](docs/DOCUMENTATION.md).
 - Follow [agent gotchas](docs/AGENT-GOTCHAS.md) and
   [Windows gotchas](docs/WINDOWS-GOTCHAS.md) for platform-specific constraints.
 
