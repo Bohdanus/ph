@@ -1,33 +1,23 @@
 #!/usr/bin/env node
 /**
- * Fast-forward the public mirror's main to origin/main's exact commit, and say so in one line.
+ * Bring the public mirror's main to origin/main's exact commit: the compatibility command for the mirror leg.
  *
- *   node scripts/mirror-ff.mjs [--sha <full-sha>] [--remote mirror] [--dry-run]
+ *   node scripts/mirror-ff.mjs [--sha <full-sha>] [--dry-run]
  *
- * Origin is canonical; the mirror only ever follows it. Run this from a CLEAN worktree whose
- * HEAD is the commit being pushed: the pre-push hook runs the whole suite against the working
- * tree, so a push from a dirty or stale checkout (the designated main checkout, an old branch)
- * tests the wrong code and fails on things that are not in the commit. That mistake cost a full
- * suite run and a misleading six-test failure once, so it is refused here before any push.
- * When the origin push of this same commit (or tree) passed the gate on this machine within two hours,
- * the hook reuses that pass instead of re-running the suite (scripts/lib/push-gate-stamp.mjs).
+ * Origin is canonical; the mirror only ever follows it. Since PEWORK-410 this command pushes nothing itself: a
+ * fast-forward is handed to `publish-main`, which holds the publication lease, runs (or, for a half-delivered
+ * batch, reuses) the one full gate, waits for CI and confirms both push destinations. Run it from a CLEAN
+ * worktree whose HEAD is the commit being published: the gate tests the working tree.
  *
- * It refuses when the mirror is not an ancestor of the target (a fast-forward is the only move;
- * mirror-only commits are proposals to land on origin, never to overwrite), prints one line on
- * success with the tree check, and on failure prints only the lines that name the failure,
- * not the suite's output.
+ * It refuses when the mirror is not an ancestor of the target (mirror-only commits are proposals to merge and
+ * publish, never to overwrite).
  *
- * Exit: 0 pushed or already there, 1 refused or failed.
+ * Exit: 0 delivered or already there, 75 deferred or busy, 1 refused or failed.
  */
 import { spawnSync } from 'node:child_process';
-import path from 'node:path';
 import { isEntryPoint } from './lib/entrypoint.mjs';
-import { createPublicationGuard, exitCodeFor, OUTCOME } from './lib/publication-guard.mjs';
-
-const SSH_KEEPALIVE = 'ssh -o ServerAliveInterval=30';
-const FAILURE_LINE =
-  /(^|\s)(FAIL|Error|error:|rejected|fatal:|AssertionError|hook declined)\b|\[remote rejected\]|failed to push/;
-const MAX_FAILURE_LINES = 25;
+import { exitCodeFor } from './lib/publication-guard.mjs';
+import { describeError, describeOutcome, publishMain } from './publish-main.mjs';
 
 /**
  * The decision, without any git: what to do given the facts.
@@ -62,17 +52,6 @@ export function decide({ clean, head, target, mirrorMain, mirrorIsAncestor, onOr
   return { action: 'push', reason: 'fast-forward' };
 }
 
-/**
- * Only the lines of a push's output that name a failure, bounded, in place of the whole suite.
- * @param {string} output
- */
-export function failureExcerpt(output) {
-  const clean = output.replace(/(?:\u001b|\^\[)\[[0-9;]*m/g, '');
-  const lines = clean.split('\n').filter((line) => FAILURE_LINE.test(line));
-  const unique = [...new Set(lines.map((line) => line.trim().slice(0, 200)))];
-  return unique.slice(0, MAX_FAILURE_LINES).join('\n');
-}
-
 /** @param {string[]} argv */
 export function parseArgs(argv) {
   const options = { sha: '', remote: 'mirror', dryRun: false };
@@ -86,23 +65,23 @@ export function parseArgs(argv) {
   if (!/^[\w.-]+$/.test(options.remote)) throw new Error('--remote must be a plain remote name');
   if (options.remote === 'origin')
     throw new Error('--remote origin is refused: origin is canonical and only ever receives work through main:landing');
+  if (options.remote !== 'mirror') throw new Error('--remote can only be mirror: publication knows no other follower');
   return options;
 }
 
-/** @typedef {(args: string[], env?: Record<string, string>) => { status: number | null; stdout: string; stderr: string }} RunGit */
+/** @typedef {(args: string[]) => { status: number | null; stdout: string; stderr: string }} RunGit */
 
 /** @type {RunGit} */
-const defaultRunGit = (args, env = {}) => {
+const defaultRunGit = (args) => {
   const result = spawnSync('git', args, {
     encoding: 'utf8',
     maxBuffer: 256 * 1024 * 1024,
-    env: { ...process.env, ...env },
   });
   return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
 };
 
 /** @param {string[]} argv @param {RunGit} git */
-export async function main(argv, git = defaultRunGit, { guard } = {}) {
+export async function main(argv, git = defaultRunGit, { publish = publishMain } = {}) {
   const out = (text) => process.stdout.write(`${text}\n`);
   let options;
   try {
@@ -111,22 +90,47 @@ export async function main(argv, git = defaultRunGit, { guard } = {}) {
     process.stderr.write(`${error.message}\n`);
     return 1;
   }
-  const read = (...args) => git(args).stdout.trim();
-  const fetched = [git(['fetch', '-q', 'origin']), git(['fetch', '-q', options.remote])];
-  if (fetched.some((result) => result.status !== 0)) {
-    out(`refused: could not fetch origin and ${options.remote}`);
+  // Resolve the push endpoints for the preview. The publisher repeats these checks under its lease.
+  const readPushTip = (remote) => {
+    const listed = git(['remote', 'get-url', '--push', '--all', remote]);
+    const urls = [
+      ...new Set(
+        listed.stdout
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean)
+      ),
+    ];
+    if (listed.status !== 0 || urls.length !== 1 || urls[0].startsWith('-')) return null;
+    const url = urls[0];
+    const resolved = git(['ls-remote', '--get-url', '--', url]);
+    if (resolved.status !== 0 || resolved.stdout.trim() !== url) return null;
+    const readback = git(['ls-remote', '--exit-code', '--', url, 'refs/heads/main']);
+    const rows = readback.stdout.trim().split('\n').filter(Boolean);
+    const [sha, ref] = (rows[0] ?? '').trim().split(/\s+/);
+    if (readback.status !== 0 || rows.length !== 1 || !/^[0-9a-f]{40}$/.test(sha ?? '') || ref !== 'refs/heads/main')
+      return null;
+    const fetched = git(['fetch', '-q', '--no-tags', '--no-write-fetch-head', '--', url, 'refs/heads/main']);
+    if (fetched.status !== 0) return null;
+    // The ref can move between advertisement and fetch. Never report a stale no-op.
+    const confirmed = git(['ls-remote', '--exit-code', '--', url, 'refs/heads/main']);
+    return confirmed.status === 0 && confirmed.stdout.trim() === sha + '\trefs/heads/main' ? sha : null;
+  };
+  const originMain = readPushTip('origin');
+  const mirrorMain = readPushTip(options.remote);
+  if (!originMain || !mirrorMain) {
+    out(`refused: could not verify the single push endpoint of origin and ${options.remote}`);
     return 1;
   }
-  const target = options.sha || read('rev-parse', 'origin/main');
-  const mirrorRef = `${options.remote}/main`;
-  const mirrorMain = git(['rev-parse', '--verify', '-q', mirrorRef]).status === 0 ? read('rev-parse', mirrorRef) : null;
+  const read = (...args) => git(args).stdout.trim();
+  const target = options.sha || originMain;
   const decision = decide({
     clean: read('status', '--porcelain') === '',
     head: read('rev-parse', 'HEAD'),
     target,
     mirrorMain,
-    mirrorIsAncestor: mirrorMain !== null && git(['merge-base', '--is-ancestor', mirrorMain, target]).status === 0,
-    onOrigin: git(['merge-base', '--is-ancestor', target, 'origin/main']).status === 0,
+    mirrorIsAncestor: git(['merge-base', '--is-ancestor', mirrorMain, target]).status === 0,
+    onOrigin: originMain === target || git(['merge-base', '--is-ancestor', target, originMain]).status === 0,
   });
   const short = (sha) => String(sha).slice(0, 9);
   if (decision.action === 'refuse') {
@@ -141,46 +145,13 @@ export async function main(argv, git = defaultRunGit, { guard } = {}) {
     out(`would push ${short(mirrorMain)}..${short(target)} to ${options.remote}/main (fast-forward)`);
     return 0;
   }
-  // PEWORK-268: the same decision as publish-main. One lease (a duplicate is BUSY), one bounded CI wait whose
-  // expiry is never permission, then a fresh look at the mirror tip before the single push.
-  const publication =
-    guard ??
-    createPublicationGuard({
-      gitCommonDir: path.resolve(read('rev-parse', '--path-format=absolute', '--git-common-dir')),
-    });
-  const lease = await publication.lease(target);
-  if (!lease.ok) {
-    out(`${OUTCOME.BUSY}: ${lease.reason}; nothing pushed`);
-    return exitCodeFor(OUTCOME.BUSY);
-  }
   try {
-    const ci = await publication.waitForCi({ priorMirrorSha: mirrorMain });
-    if (ci.outcome !== 'READY') {
-      out(`${ci.outcome}: ${ci.reason}; nothing pushed`);
-      return exitCodeFor(OUTCOME.DEFERRED);
-    }
-    if (git(['fetch', '-q', options.remote]).status !== 0 || read('rev-parse', mirrorRef) !== mirrorMain) {
-      out(`${OUTCOME.DEFERRED}: ${options.remote}/main moved during the CI wait; nothing pushed`);
-      return exitCodeFor(OUTCOME.DEFERRED);
-    }
-    return pushAndVerify();
-  } finally {
-    await lease.release();
-  }
-
-  function pushAndVerify() {
-    const pushed = git(['push', options.remote, `${target}:refs/heads/main`], { GIT_SSH_COMMAND: SSH_KEEPALIVE });
-    if (pushed.status !== 0) {
-      out(`push failed (${options.remote} still at ${short(mirrorMain)}); lines that name the failure:`);
-      out(failureExcerpt(`${pushed.stdout}\n${pushed.stderr}`) || '(none matched; rerun the push by hand to read it)');
-      return 1;
-    }
-    git(['fetch', '-q', options.remote]);
-    const identical = read('rev-parse', `${mirrorRef}^{tree}`) === read('rev-parse', `${target}^{tree}`);
-    out(
-      `${options.remote}/main ${short(mirrorMain)}..${short(target)} pushed; trees ${identical ? 'identical' : 'DIFFER'}`
-    );
-    return identical ? 0 : 1;
+    const result = await publish(target, { requireOrigin: true });
+    out(describeOutcome(result));
+    return exitCodeFor(result.outcome);
+  } catch (error) {
+    process.stderr.write(`${describeError(error)}\n`);
+    return 1;
   }
 }
 

@@ -1,8 +1,17 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
-import { realpathSync } from 'node:fs';
+import { accessSync, constants, readFileSync, realpathSync } from 'node:fs';
+import { join } from 'node:path';
 
 import { isCi } from './lib/ci-flag.mjs';
+import {
+  entryKind,
+  hasNoHooksMarker,
+  inspect as inspectNoHooksInstall,
+  isGeneratedLauncher,
+  REMAINING_HOOKS,
+  REMOVED_HOOKS,
+} from './install-no-hooks.mjs';
 import { samePath } from './lib/path-identity.mjs';
 import { touchActivity } from './lib/ownership/index.mjs';
 
@@ -44,7 +53,35 @@ export function inspectWorktree(cwd = process.cwd()) {
   return { top, commonDir, currentGitDir, mainPath, designatedMain, primaryCheckout };
 }
 
-export function assertWorktree({ cwd = process.cwd(), env = process.env, write = console.error } = {}) {
+/** Builds may write ignored output in the primary checkout, provided it is not the designated main. */
+export function checkoutAllowed({ designatedMain, primaryCheckout }, purpose) {
+  return !designatedMain && (!primaryCheckout || purpose === 'build');
+}
+
+function hasNoHooksOptOut(cwd) {
+  try {
+    const layout = inspectNoHooksInstall({ root: cwd, afterInstall: true });
+    const removedHooksAreAbsent = REMOVED_HOOKS.every((name) => entryKind(join(layout.hooksDir, name)) === 'missing');
+    const remainingHooksAreGenerated = REMAINING_HOOKS.every((name) => {
+      const hook = join(layout.hooksDir, name);
+      if (entryKind(hook) !== 'file' || !isGeneratedLauncher(readFileSync(hook, 'utf8'), name)) return false;
+      // Git ignores non-executable hooks on POSIX. Windows Git handles launchers differently.
+      if (process.platform !== 'win32') accessSync(hook, constants.X_OK);
+      return true;
+    });
+    return hasNoHooksMarker(layout.commonDir) && removedHooksAreAbsent && remainingHooksAreGenerated;
+  } catch {
+    return false;
+  }
+}
+
+export function assertWorktree({
+  cwd = process.cwd(),
+  env = process.env,
+  write = console.error,
+  purpose,
+  allowNoHooksBuild = false,
+} = {}) {
   if (isCi(env)) return { ok: true, skipped: 'ci' };
   const state = inspectWorktree(cwd);
   try {
@@ -58,7 +95,10 @@ export function assertWorktree({ cwd = process.cwd(), env = process.env, write =
     write('[assert-worktree] WARNING: PH_ALLOW_MAIN_NPM=1 bypasses the main checkout guard.');
     return { ok: true, bypassed: true, ...state };
   }
-  if (state.designatedMain || state.primaryCheckout) {
+  if (!checkoutAllowed(state, purpose)) {
+    if (allowNoHooksBuild && state.primaryCheckout && hasNoHooksOptOut(state.top)) {
+      return { ok: true, noHooksBuild: true, ...state };
+    }
     throw new Error(
       'npm scripts that write or build must run in a task worktree. Run npm run task:start -- <slug>, then use that worktree.'
     );
@@ -68,8 +108,13 @@ export function assertWorktree({ cwd = process.cwd(), env = process.env, write =
 
 export function main() {
   try {
-    const result = assertWorktree();
+    const result = assertWorktree({
+      purpose: process.argv.includes('--build') || process.argv.includes('--dist') ? 'build' : undefined,
+      allowNoHooksBuild: process.argv.includes('--build') && process.env.npm_lifecycle_event === 'prebuild',
+    });
     if (result.skipped) process.stdout.write('[assert-worktree] skipped in CI\n');
+    if (result.noHooksBuild)
+      process.stdout.write('[assert-worktree] build allowed in this single-worktree nohooks clone\n');
     return 0;
   } catch (error) {
     process.stderr.write('assert-worktree: ' + (error instanceof Error ? error.message : String(error)) + '\n');

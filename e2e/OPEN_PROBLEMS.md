@@ -230,20 +230,6 @@ What is left is a rule for new code: a spec that mixes `boundingBox()` with a CD
 capture must not assume the two agree, and must not introduce a second conversion
 somewhere that already has one.
 
-## P3 — transparent pixels weighted as fully opaque (low confidence)
-
-`dominantRed()` and `getColorAtPoint()` in `e2e/helpers/canvas-helpers.ts` **[pinned]**
-
-`dominantRed` and `getColorAtPoint` skip only `alpha === 0`, so a nearly
-invisible pixel counts at full weight. A weighting concern rather than a
-correctness bug, and the only helper that reports the colour back to the caller.
-They are the two places the distinction bites hardest, because the other two
-`alpha === 0` filters, in `hasDarkPixels()` and `hasRedPixels()`, answer a yes/no
-question where one nearly-invisible pixel is the same as one
-opaque one. The other half of the file, `getDarkPixelBounds()` and
-`getSelectionBounds()`, filters on `a !== 0` instead — a different question
-asked with a boolean rather than a weight.
-
 ## P2 — the letterbox is still read as ink by two predicates and by two of the four cell colours
 
 `e2e/helpers/canvas-helpers.ts` — `hasDarkPixels()`, `getDarkPixelBounds()` and `isLetterboxCell()`

@@ -533,14 +533,14 @@ describe('push-gate-stamp check (CLI)', () => {
 
 describe('.husky/pre-push stamp check', () => {
   /** Runs the tracked hook with `node` and `npm` stubbed; `stampExit` is what the stamp check answers. */
-  function runHook(stdin, stampExit, assertExit = 0) {
+  function runHook(stdin, stampExit, assertExit = 0, publicationExit = 3) {
     const dir = tempDir('ph-gate-stamp-hook-');
     const bin = join(dir, 'bin');
     mkdirSync(bin);
     const log = join(dir, 'log');
     writeFileSync(
       join(bin, 'node'),
-      `#!/bin/sh\necho "node $*" >> ${JSON.stringify(log)}\ncase "$1" in *push-gate-stamp.mjs) exit ${stampExit};; *assert-worktree.mjs) exit ${assertExit};; esac\nexit 0\n`,
+      `#!/bin/sh\necho "node $*" >> ${JSON.stringify(log)}\ncase "$1" in *publication-push-check.mjs) cat >/dev/null; exit ${publicationExit};; *push-gate-stamp.mjs) exit ${stampExit};; *assert-worktree.mjs) exit ${assertExit};; esac\nexit 0\n`,
       { mode: 0o755 }
     );
     writeFileSync(join(bin, 'npm'), `#!/bin/sh\necho "npm $*" >> ${JSON.stringify(log)}\n`, { mode: 0o755 });
@@ -561,8 +561,8 @@ describe('.husky/pre-push stamp check', () => {
     expect(calls[0]).toBe('node scripts/stale-branch-files.mjs');
     expect(calls).not.toContain('npm run --silent gate:push');
     // The skipped gate's pregate step still runs: a push from the designated main checkout stays refused.
-    expect(calls[2]).toBe('node scripts/assert-worktree.mjs');
-    expect(calls).toHaveLength(3);
+    expect(calls[3]).toBe('node scripts/assert-worktree.mjs');
+    expect(calls).toHaveLength(4);
   });
 
   it('refuses the push when the worktree assertion fails, even with a reusable pass', () => {
@@ -584,6 +584,23 @@ describe('.husky/pre-push stamp check', () => {
 
   it('hands every pushed local sha to the stamp check, in order', () => {
     const { calls } = runHook(PUSH, 1);
-    expect(calls[1]).toBe(`node scripts/push-gate-stamp.mjs check ${'a'.repeat(40)} ${'c'.repeat(40)}`);
+    expect(calls[2]).toBe(`node scripts/push-gate-stamp.mjs check ${'a'.repeat(40)} ${'c'.repeat(40)}`);
+  });
+
+  it('asks the publication check about a push to main, before any stamp or gate (PEWORK-410)', () => {
+    const { calls } = runHook(PUSH, 1);
+    expect(calls[1]).toMatch(/^node scripts\/publication-push-check\.mjs/);
+  });
+
+  it('a verified publication leg runs neither the stamp check nor the gate', () => {
+    const { status, calls } = runHook(PUSH, 1, 0, 0);
+    expect(status).toBe(0);
+    expect(calls.slice(2)).toEqual(['node scripts/assert-worktree.mjs']);
+  });
+
+  it('a refused publication push stops there, whatever the stamp says', () => {
+    const { status, calls } = runHook(PUSH, 0, 0, 1);
+    expect(status).not.toBe(0);
+    expect(calls).toHaveLength(2);
   });
 });

@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page, test } from './fixtures/extended-test';
+import { experimentalToolTest } from './helpers/experimental-tools';
 import {
   type BoundingBox,
   documentToCanvasOffset,
@@ -339,24 +340,28 @@ test.describe('Keyboard shortcuts', () => {
       await expect(page.locator('#dodge-range')).toHaveCount(0);
     });
 
-    test('P selects the pen family and Shift+P walks it, one placeholder title per tool', async ({ page }) => {
-      // All three members render the same `PlaceholderTool`, and its `title` is the tool's
-      // own name, so the title is the only thing in the bar that says which one is up. It
-      // is read from inside the placeholder rather than off the page: the tile's icon
-      // carries an SVG `<title>` with the same text, so an unscoped `getByText` matches
-      // both and the tile's copy never changes as the family cycles.
-      const placeholder = page.locator('div.border-dashed').first();
+    // Unfinished tools are hidden in the default build. Retain this scenario for hardening.
+    experimentalToolTest(
+      'P selects the pen family and Shift+P walks it, one placeholder title per tool',
+      async ({ page }) => {
+        // All three members render the same `PlaceholderTool`, and its `title` is the tool's
+        // own name, so the title is the only thing in the bar that says which one is up. It
+        // is read from inside the placeholder rather than off the page: the tile's icon
+        // carries an SVG `<title>` with the same text, so an unscoped `getByText` matches
+        // both and the tile's copy never changes as the family cycles.
+        const placeholder = page.locator('div.border-dashed').first();
 
-      await page.keyboard.press('p');
-      await expect(placeholder.getByText('Pen Tool', { exact: true })).toBeVisible();
+        await page.keyboard.press('p');
+        await expect(placeholder.getByText('Pen Tool', { exact: true })).toBeVisible();
 
-      await page.keyboard.press('Shift+p');
-      await expect(placeholder.getByText('Freeform Pen Tool', { exact: true })).toBeVisible();
-      await expect(placeholder.getByText('Pen Tool', { exact: true })).toHaveCount(0);
+        await page.keyboard.press('Shift+p');
+        await expect(placeholder.getByText('Freeform Pen Tool', { exact: true })).toBeVisible();
+        await expect(placeholder.getByText('Pen Tool', { exact: true })).toHaveCount(0);
 
-      await page.keyboard.press('Shift+p');
-      await expect(placeholder.getByText('Curvature Pen Tool', { exact: true })).toBeVisible();
-    });
+        await page.keyboard.press('Shift+p');
+        await expect(placeholder.getByText('Curvature Pen Tool', { exact: true })).toBeVisible();
+      }
+    );
 
     test('L selects the freehand lasso, and Shift+L walks the family', async ({ page }) => {
       // The three lasso bars share their control set and differ only in the one-line
@@ -375,45 +380,58 @@ test.describe('Keyboard shortcuts', () => {
       await expect(page.getByText('Right-click also finishes the selection')).toHaveCount(0);
     });
 
-    test('U selects the shape tool and Shift+U walks the whole shapes flyout and closes it', async ({ page }) => {
-      // The cycle IS the rail's shapes flyout, and it CLOSES: the press after Custom Shape
-      // returns to the Rectangle. That last step is the one worth driving from the browser,
-      // because the Custom Shape tool carries its own tool name rather than a figure, so it is
-      // the only entry whose position cannot come from the stored `figure`. This pins three
-      // defects at once: matching the display name "ellipse" against the stored figure "oval"
-      // made `indexOf` return -1, so Shift+U from the ellipse wrapped back to the rectangle;
-      // the Triangle and the Polygon were absent from the cycle list, so Shift+U from either of
-      // them also restarted at the rectangle; and the Custom Shape tool resolved to -1 as well,
-      // which closed the cycle over five entries and lost the rectangle from it for good. The
-      // five figures are read off the bar's own `aria-label="Current shape"` readout, which is
-      // the one place the stored `figure` is in the document; the Custom Shape tool has its own
-      // bar, so it is named off the placeholder panel instead.
+    test('U cycles through the available figures and wraps to Rectangle', async ({ page }) => {
       const figure = page.locator('[aria-label="Current shape"]');
-      const customShape = page.locator('div.border-dashed').first().getByText('Custom Shape Tool', { exact: true });
-
       await page.keyboard.press('u');
       await expect(figure).toContainText('Rectangle');
-
-      const expectedFigures = [
-        { label: 'Ellipse', key: 'rectangle -> ellipse, not back to the rectangle' },
-        { label: 'Line', key: 'ellipse -> line, not back to the rectangle' },
-        { label: 'Triangle', key: 'line -> triangle, which the old cycle skipped' },
-        { label: 'Polygon', key: 'triangle -> polygon, which the old cycle also skipped' },
-        { label: 'Star', key: 'polygon -> star, which the old cycle also skipped' },
-      ];
-
-      for (const step of expectedFigures) {
+      for (const label of ['Ellipse', 'Line', 'Triangle', 'Polygon', 'Star', 'Rectangle']) {
         await page.keyboard.press('Shift+u');
-        await expect(figure, step.key).toContainText(step.label);
+        await expect(figure).toContainText(label);
       }
-
-      await page.keyboard.press('Shift+u');
-      await expect(customShape, 'star -> custom shape, the seventh and last entry of the group').toBeVisible();
-
-      await page.keyboard.press('Shift+u');
-      await expect(figure, 'custom shape -> rectangle, the step that closes the group').toContainText('Rectangle');
-      await expect(customShape).toHaveCount(0);
     });
+
+    experimentalToolTest(
+      'U selects the shape tool and Shift+U walks the whole shapes flyout and closes it',
+      async ({ page }) => {
+        // The cycle IS the rail's shapes flyout, and it CLOSES: the press after Custom Shape
+        // returns to the Rectangle. That last step is the one worth driving from the browser,
+        // because the Custom Shape tool carries its own tool name rather than a figure, so it is
+        // the only entry whose position cannot come from the stored `figure`. This pins three
+        // defects at once: matching the display name "ellipse" against the stored figure "oval"
+        // made `indexOf` return -1, so Shift+U from the ellipse wrapped back to the rectangle;
+        // the Triangle and the Polygon were absent from the cycle list, so Shift+U from either of
+        // them also restarted at the rectangle; and the Custom Shape tool resolved to -1 as well,
+        // which closed the cycle over five entries and lost the rectangle from it for good. The
+        // five figures are read off the bar's own `aria-label="Current shape"` readout, which is
+        // the one place the stored `figure` is in the document; the Custom Shape tool has its own
+        // bar, so it is named off the placeholder panel instead.
+        const figure = page.locator('[aria-label="Current shape"]');
+        const customShape = page.locator('div.border-dashed').first().getByText('Custom Shape Tool', { exact: true });
+
+        await page.keyboard.press('u');
+        await expect(figure).toContainText('Rectangle');
+
+        const expectedFigures = [
+          { label: 'Ellipse', key: 'rectangle -> ellipse, not back to the rectangle' },
+          { label: 'Line', key: 'ellipse -> line, not back to the rectangle' },
+          { label: 'Triangle', key: 'line -> triangle, which the old cycle skipped' },
+          { label: 'Polygon', key: 'triangle -> polygon, which the old cycle also skipped' },
+          { label: 'Star', key: 'polygon -> star, which the old cycle also skipped' },
+        ];
+
+        for (const step of expectedFigures) {
+          await page.keyboard.press('Shift+u');
+          await expect(figure, step.key).toContainText(step.label);
+        }
+
+        await page.keyboard.press('Shift+u');
+        await expect(customShape, 'star -> custom shape, the seventh and last entry of the group').toBeVisible();
+
+        await page.keyboard.press('Shift+u');
+        await expect(figure, 'custom shape -> rectangle, the step that closes the group').toContainText('Rectangle');
+        await expect(customShape).toHaveCount(0);
+      }
+    );
   });
 
   test.describe('input guards', () => {

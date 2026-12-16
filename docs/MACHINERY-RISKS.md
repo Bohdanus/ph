@@ -7,8 +7,8 @@ from a source-level possibility alone. Recheck live state before acting on any r
 
 ## P1 — Ownership can change before a landing
 
-The default landing mode is legacy. The attempt fence is implemented and tested for the CAS boundary, but
-[`main-landing.mjs`](../scripts/main-landing.mjs) does not wire it into the landing call. A released or reassigned
+The default landing mode is legacy. The ticketed CAS path can use the attempt fence through an approved runtime adapter.
+The default path remains unfenced until the runtime requires tickets and supplies that adapter. A released or reassigned
 attempt can therefore retain a reviewed candidate and land it after ownership changes. The PEWORK-340 incident is
 recorded in [the landing design](ORCHESTRATION.md#attempt-fence-at-the-compare-and-set-pework-389-built-and-tested-not-yet-wired).
 The [fence](../scripts/lib/landing/attempt-fence.mjs) also documents a residual race between a King read and Git's ref
@@ -22,7 +22,8 @@ update, even when wired.
 
 ## P1 — Dispatch validation and claim are separate operations
 
-The live `claim_work_item` function updates a Proposed row and increments its attempt. Its body does not check the
+The live `claim_work_item` function updates a Proposed row and increments its attempt. The repository includes an
+[unapplied admission migration](DISPATCH-ADMISSION-ROLLOUT.md) that checks eligibility under a database lock. Its body does not check the
 dispatch validator's dependency and evidence rules. The live update trigger checks legal state transitions and records
 events. The [validator](KING-DISPATCH-VALIDATOR.md) reads a snapshot and cannot reserve it. A caller that skips the
 validator, or a dependency that changes after validation, can claim work that is not eligible. The fenced transition
@@ -52,7 +53,7 @@ leave a writable checkout for owner-tracked recovery. A marker alone does not es
 status alone does not establish that no process owns the checkout. The wrapper deliberately leaves unresolved state
 available for recovery. See [the landing protocol](ORCHESTRATION.md) and [the worktree guidance](AGENT-GOTCHAS.md).
 
-- Escalate a blocked main with its exact path, HEAD, status, operation markers and owner evidence. Use the documented
+- The wrapper now records local, deduplicated escalation evidence. Escalate a blocked main with its exact path, HEAD, status, operation markers and owner evidence. Use the documented
   status and recovery path; preserve foreign or unproven operations and dirty work.
 - Track time blocked and the responsible owner. Exercise recovery on disposable repositories and investigate repeated
   blockers before changing automatic cleanup. Do not remove markers or reset a shared checkout by guesswork.
