@@ -296,6 +296,20 @@ describe('legacy and blank work_item_code links on inbox messages', () => {
       work_item_link_diagnostics_not_emitted: 20,
     });
   });
+
+  it('rejects duplicate IDs whose original links differ even when their diagnostics match', () => {
+    const prefix = 'x'.repeat(24);
+    for (const [first, second] of [
+      [prefix + 'a', prefix + 'b'],
+      [1, 2],
+      [false, 0],
+    ]) {
+      const input = page([message(30, { work_item_code: first })], {
+        oldestDirectRows: [message(30, { work_item_code: second })],
+      });
+      expect(() => compactInbox(input)).toThrow(/message id 30 has conflicting header data/);
+    }
+  });
 });
 
 describe('hostile work_item_code values on inbox messages', () => {

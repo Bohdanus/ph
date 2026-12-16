@@ -22,9 +22,29 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { BATCH_FILE, BATCH_MAX_AGE_MS } from '../lib/publication-batch.mjs';
+import { pinnedGit } from '../lib/pinned-git-transport.mjs';
 import { createPublicationGuard, OUTCOME } from '../lib/publication-guard.mjs';
 import { publishMain } from '../publish-main.mjs';
+import { runCli as checkPushCli } from '../publication-push-check.mjs';
 import { main as mirrorSync } from '../mirror-ff.mjs';
+
+describe('publication hook transport', () => {
+  it('pins the origin readback and fails closed on a transport error', () => {
+    const readback = ['ls-remote', '--exit-code', '--', 'ssh://fixture/origin', 'refs/heads/main'];
+    const networkGit = vi.fn(() => 'abc\trefs/heads/main');
+    const check = ({ gitResult }) => {
+      expect(gitResult(readback)).toMatchObject({ status: 0, stdout: 'abc\trefs/heads/main' });
+      networkGit.mockImplementationOnce(() => {
+        throw Object.assign(new Error('unavailable'), { gitStatus: 128 });
+      });
+      expect(gitResult(readback).status).toBe(128);
+      return { kind: 'refuse', reason: 'unavailable' };
+    };
+    expect(checkPushCli([], { input: '', check, networkGit, write: () => {} })).toBe(1);
+    expect(networkGit).toHaveBeenCalledTimes(2);
+    expect(networkGit.mock.calls[0][0]).toEqual(readback);
+  });
+});
 
 // Real git, npm and hook children: the cost is spawn count, not computation.
 vi.setConfig({ testTimeout: 60_000 });
@@ -263,25 +283,19 @@ describe.skipIf(process.platform === 'win32')('one gate for the origin and mirro
     'an accepted then reset %s push with a lost reply cannot be replayed',
     async (remote) => {
       const f = createFixture();
-      const git = (args, options = {}) => {
-        const result = spawnSync('git', args, { cwd: options.cwd, env: options.env ?? f.env, encoding: 'utf8' });
-        if (result.status !== 0) {
-          throw Object.assign(new Error(result.stderr || 'git failed'), {
-            gitStdout: result.stdout,
-            gitStatus: result.status,
-          });
-        }
-        if (args[0] === 'push' && args[1] === remote) {
+      const networkGit = (args, options = {}) => {
+        const result = pinnedGit(args, { env: f.env, ...options });
+        if (args[0] === 'push' && options.publicationRemote === remote) {
           f.git(f.root, '--git-dir', f[remote], 'update-ref', 'refs/heads/main', f.base, f.candidate);
           throw new Error('Connection reset after the server accepted the update');
         }
-        return result.stdout.trim();
+        return result;
       };
       const publish = (sha = f.candidate) =>
         publishMain(sha, {
           cwd: f.worktree,
           env: f.env,
-          dependencies: { guard: f.guard, git },
+          dependencies: { guard: f.guard, networkGit },
         });
 
       const first = await publish();
@@ -443,23 +457,16 @@ describe.skipIf(process.platform === 'win32')('one gate for the origin and mirro
 
   it('the mirror hook refuses if origin resets after the publisher check', async () => {
     const f = createFixture();
-    const git = (args, options = {}) => {
-      if (args[0] === 'push' && args[1] === 'mirror') {
+    const networkGit = (args, options) => {
+      if (args[0] === 'push' && options.publicationRemote === 'mirror') {
         f.git(f.root, '--git-dir', f.origin, 'update-ref', 'refs/heads/main', f.base, f.candidate);
       }
-      const result = spawnSync('git', args, { cwd: options.cwd, env: options.env ?? f.env, encoding: 'utf8' });
-      if (result.status !== 0) {
-        throw Object.assign(new Error(result.stderr || 'git failed'), {
-          gitStdout: result.stdout,
-          gitStatus: result.status,
-        });
-      }
-      return result.stdout.trim();
+      return pinnedGit(args, { env: f.env, ...options });
     };
     const result = await publishMain(f.candidate, {
       cwd: f.worktree,
       env: f.env,
-      dependencies: { guard: f.guard, git },
+      dependencies: { guard: f.guard, networkGit },
     });
     expect(result).toMatchObject({ outcome: OUTCOME.MIRROR_PENDING, disposition: 'UNKNOWN' });
     expect(result.reason).toContain('origin/main could not be confirmed');

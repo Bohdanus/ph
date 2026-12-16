@@ -30,7 +30,8 @@ export const createAirbrushEmitter = (options: AirbrushEmitterOptions = {}): Air
    * `dt / interval` overflows (Number.MIN_VALUE) made `whole` Infinity, `debt - whole * interval` became -Infinity,
    * and the emitter never emitted again; a huge interval could overflow `debt + dt` to Infinity, then NaN. So the
    * elapsed sum is clamped to the largest finite number, and when the subtraction does not leave less than one
-   * interval, the exact remainder (`%`) is used instead. Valid input never takes that branch and is bit-identical.
+   * interval, the exact remainder (`%`) is used instead. A negative rounding residue is clamped to zero
+   * so it cannot delay the next dab.
    */
   const accumulate = (dt: number): number => {
     if (!Number.isFinite(dt) || dt <= 0) return 0;
@@ -41,7 +42,7 @@ export const createAirbrushEmitter = (options: AirbrushEmitterOptions = {}): Air
       return 0;
     }
     const rest = total - whole * interval;
-    debtMs = rest > -interval && rest < interval ? rest : total % interval;
+    debtMs = rest > -interval && rest < interval ? Math.max(0, rest) : total % interval;
     return Math.min(whole, cap);
   };
 

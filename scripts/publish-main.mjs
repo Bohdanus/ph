@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { pinnedGit } from './lib/pinned-git-transport.mjs';
 import {
   BATCH_ENV,
   BATCH_VERSION,
@@ -93,10 +94,27 @@ function publicationUrls(dependencies) {
     const url = entries[0];
     // An expanded push URL can itself match an insteadOf rule or a remote name. Reading it
     // directly must reach the same destination that git push <remote> will use.
-    if (!url || url.startsWith('-')) throw new Error(`${remote} has an unsafe push URL`);
+    const unambiguous =
+      path.isAbsolute(url) || /^[a-z][a-z0-9+.-]*:\/\//i.test(url) || /^(?:[^/@:\s]+@)?[^/:\s]+:.+/i.test(url);
+    if (
+      !url ||
+      url.startsWith('-') ||
+      !unambiguous ||
+      /^[a-z]:[^/\\]/i.test(url) ||
+      /^[a-z0-9][a-z0-9+.-]*::/i.test(url)
+    ) {
+      throw new Error(`refusing publication: ambiguous ${remote} push endpoint`);
+    }
     const resolved = dependencies.gitResult(['ls-remote', '--get-url', '--', url], { cwd: dependencies.cwd });
-    if (resolved.status !== 0 || resolved.stdout.trim() !== url) {
+    if (resolved.status !== 0 || resolved.stdout?.trim() !== url) {
       throw new Error(`${remote} push URL cannot be read without further URL rewriting`);
+    }
+    const checkName = `ph-publish-check-${randomUUID()}`;
+    const pushResolved = dependencies.gitResult(['-c', `remote.${checkName}.url=${url}`, 'remote', '-v'], {
+      cwd: dependencies.cwd,
+    });
+    if (pushResolved.status !== 0 || !pushResolved.stdout?.split(/\r?\n/).includes(`${checkName}\t${url} (push)`)) {
+      throw new Error(`${remote} push URL cannot be pushed without further URL rewriting`);
     }
     urls[remote] = url;
   }
@@ -113,7 +131,7 @@ function assertDestinations(dependencies) {
 }
 
 function readRemoteMain(remote, cwd, dependencies) {
-  const output = dependencies.git(
+  const output = dependencies.networkGit(
     ['ls-remote', '--exit-code', dependencies.urls[remote], MAIN_REF],
     gitOptionsFor(remote, 'push', cwd, dependencies)
   );
@@ -129,7 +147,7 @@ function fetchRemoteMain(remote, expectedSha, cwd, dependencies) {
   const fetchRef = `refs/codex/publish-main/${process.pid}-${randomUUID()}/${remote}`;
   let fetched = false;
   try {
-    dependencies.git(
+    dependencies.networkGit(
       ['fetch', '--no-tags', '--no-write-fetch-head', dependencies.urls[remote], `${MAIN_REF}:${fetchRef}`],
       gitOptionsFor(remote, 'push', cwd, dependencies)
     );
@@ -154,7 +172,8 @@ function assertAncestor(older, newer, message, cwd, dependencies) {
 function pushPinnedSha(remote, sha, batch, cwd, dependencies) {
   assertDestinations(dependencies);
   const options = gitOptionsFor(remote, 'push', cwd, dependencies);
-  dependencies.git(['push', remote, `${sha}:${MAIN_REF}`, '--porcelain'], {
+  dependencies.networkGit(['push', dependencies.urls[remote], `${sha}:${MAIN_REF}`, '--porcelain'], {
+    publicationRemote: remote,
     ...options,
     env: { ...(options.env ?? dependencies.env), [BATCH_ENV]: batch.id },
   });
@@ -256,6 +275,8 @@ export async function publishMain(
           env,
           gitResult: deps.gitResult,
         })),
+    networkGit:
+      dependencies.networkGit ?? dependencies.git ?? ((args, options) => pinnedGit(args, { env, ...options })),
     git: dependencies.git ?? ((args, options) => git(args, { env, ...options })),
     gitResult:
       dependencies.gitResult ??

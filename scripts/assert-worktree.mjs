@@ -14,6 +14,7 @@ import {
 } from './install-no-hooks.mjs';
 import { samePath } from './lib/path-identity.mjs';
 import { touchActivity } from './lib/ownership/index.mjs';
+import { readProfile } from './lib/protection-profile.mjs';
 
 import { isEntryPoint } from './lib/entrypoint.mjs';
 function git(cwd, ...args) {
@@ -83,6 +84,7 @@ export function assertWorktree({
   allowNoHooksBuild = false,
 } = {}) {
   if (isCi(env)) return { ok: true, skipped: 'ci' };
+  if (readProfile(cwd).mode === 'human') return { ok: true, profile: 'human' };
   const state = inspectWorktree(cwd);
   try {
     touchActivity({ cwd: state.top });

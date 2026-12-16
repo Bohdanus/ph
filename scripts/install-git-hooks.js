@@ -37,6 +37,8 @@ import { applySshKeepAlive } from './lib/ssh-keepalive.mjs';
 import { installHook } from './lib/install-hook.mjs';
 import { samePath } from './lib/path-identity.mjs';
 import { clearNoHooksMarker } from './install-no-hooks.mjs';
+import { readProfile, HOOK_NAMES } from './lib/protection-profile.mjs';
+import { refreshPrivateHooks } from './protection-profile.mjs';
 
 import { registerMainWorktree } from './main-worktree-guard.mjs';
 
@@ -54,7 +56,7 @@ import { registerMainWorktree } from './main-worktree-guard.mjs';
  * shared-ref gate: it catches fast-forwards, resets, update-ref and other shapes that
  * bypass commit hooks, while allowing the reviewed CAS lander and no-op cleanup updates.
  */
-const HOOKS = ['pre-commit', 'commit-msg', 'pre-push', 'pre-merge-commit', 'post-merge', 'reference-transaction'];
+const HOOKS = HOOK_NAMES;
 
 function git(args) {
   return execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -175,6 +177,16 @@ function main() {
     return;
   }
 
+  const profile = readProfile(process.cwd());
+  if (profile.mode === 'human') {
+    console.log('gate: human profile; hooks disabled for this checkout');
+    return;
+  }
+  if (profile.mode === 'linked') {
+    refreshPrivateHooks(process.cwd());
+    console.log('gate: refreshed private linked-worktree hooks');
+    return;
+  }
   const records = git(['worktree', 'list', '--porcelain']).split('\n\n');
   const mainPath = chooseMainWorktree(records, commonDir);
   const hasLinkedCheckout = !mainPath && hasLinkedWorktree(records, commonDir);

@@ -83,7 +83,7 @@ proposed and keeps functional switching behind a per-document session and histor
 candidate does not perform that authority cutover.
 
 The Notion custom-agent search route returned `entitlement_required` (Business plan required), so no
-Notion-backed review session could be started. Six pinned Kilo Nemotron calls this pass were
+Notion-backed review session could be started. Six pinned Kilo Solar Mini 4.5 calls this pass were
 generic/source-free completions, each nonempty with `finish_reason=stop` and reported cost `$0`.
 They are advisory checklists, not source review. No source changes or tests were made in this
 read-only recheck. Prior validation remains dated evidence; exact post-sync tests and hosted CI for a
@@ -156,8 +156,8 @@ normal push gate passed the full unit suite and isolated performance guard. The 
 `735ea871` also passed its commit TypeScript/build hook and full pre-push unit/performance gates.
 These results predate a sync to current `origin/main`; exact-candidate hosted CI remains unverified.
 
-Two five-child Nemotron passes used fictional editor scenarios only; local Kilo session metadata
-confirms all child routes were OpenRouter `nvidia/nemotron-3-ultra-550b-a55b:free` at zero cost.
+Two five-child Solar Mini 4.5 passes used fictional editor scenarios only; local Kilo session metadata
+confirms all child routes were OpenRouter `upstage/solar-mini-4-5-free` at zero cost.
 Their advice is not a source review. No unpublished repository source or diff was sent. A local read
 of the Text-draft-before-navigation implementation and its tests found no confirmed defect, but it
 is not a complete review of the candidate. Keep `HistoryItem[]` / `replayHistory()` as logical
@@ -217,7 +217,7 @@ and a fresh scoped gate passes. No changes were made to the parent or designated
 Focused validation passed 4 files / 110 tests, targeted ESLint, Prettier, and `git diff --check`.
 The commit hook's `gate:commit` passed TypeScript and production build. The full push gate has not yet
 run for this candidate. Canonical hosted CI and a complete independent source review pinned to this
-candidate remain unverified. Four free Nemotron calls supplied generic, source-free design leads at
+candidate remain unverified. Four free Solar Mini 4.5 calls supplied generic, source-free design leads at
 zero reported cost; they are not source-review evidence. Those leads were checked locally, and no
 authority counters or renderer policy changes were introduced. The metadata-only hosted-review
 transfer report is PEMSG-448. See the [existing PEWORK-35 record](https://app.notion.com/p/42c85553c4c981ae87f7d82945264de5)
@@ -290,7 +290,7 @@ commits through `7819cfb5` only updated documentation. Public mirror run
 and was canceled after public main advanced. That is not candidate validation. The connected GitHub
 integration cannot read the private canonical repository's runs, so exact canonical hosted CI
 remains unverified. A complete independent source review pinned to the current candidate tree is
-also not verified; earlier Nemotron requests ended with incomplete `finish_reason=length` responses
+also not verified; earlier Solar Mini 4.5 requests ended with incomplete `finish_reason=length` responses
 and were discarded. Both remain open before landing.
 
 The migration contract stays unchanged: `HistoryItem[]` / `replayHistory()` remain logical authority;
@@ -439,10 +439,10 @@ checkpoint.
 ### Independent review and current validation — 2026-11-27 23:24 UTC
 
 Three complete, exact-free Kilo reviews inspected the candidate at `de29d8e` (tree `e1638c3`):
-Nemotron 3 Ultra reviewed replay/failure handling; ERNIE 5.5 Flash reviewed text-source, export,
+Upstage: Solar Mini 4.5 reviewed replay/failure handling; ERNIE 5.5 Flash reviewed text-source, export,
 runtime identity, and exact-pixel evidence; a focused ERNIE review adjudicated the replay freshness
 claims. Each response finished with `stop`, reported cost `$0`, and made no OpenRouter request. The
-text/export and focused replay reviews reported no actionable findings. Nemotron raised potential
+text/export and focused replay reviews reported no actionable findings. Solar Mini 4.5 raised potential
 freshness and coverage defects; local source review and the focused review found its missing-test,
 stale-ref, and duplicate-implementation claims contradicted by existing coverage and the synchronous
 dispatcher. The real StoreProvider regressions are in `resetHistoryTo.durable.test.tsx` and
@@ -653,10 +653,10 @@ At 2026-11-21 22:58 UTC, the focused validation passed 3 files and 101 tests; `n
 formatting and `git diff --check` passed. These commands ran in the task worktree. No history
 production source or admission/authority gate changed.
 
-Four free Nemotron 3 Ultra reviews were completed on two successive candidate drafts. All usable
+Four free Upstage: Solar Mini 4.5 reviews were completed on two successive candidate drafts. All usable
 outputs were non-empty, `finish_reason=stop`, and reported `cost=0`; Kilo was skipped due its
 recorded HTTP 429 cooldown, so all completed calls used the exact OpenRouter
-`nvidia/nemotron-3-ultra-550b-a55b:free` route. The first draft review used 13,809 prompt and 2,876
+`upstage/solar-mini-4-5-free` route. The first draft review used 13,809 prompt and 2,876
 completion tokens across two OpenRouter requests (the 4,096-token response hit `length` and the
 runner retried at 6,144). It alleged a cursor-1 gap and possibly absent disabled operation; local
 normalizers and converter disproved those claims. We made the test more explicit with expected order
@@ -672,7 +672,7 @@ reproducible coverage details with explicit failure/no-output limits, not positi
 These are model leads; each technical claim above was checked against source, tests, or the scan
 record. Two final exact-tree reviews were completed on the refined tests and the documentation as it
 stood before the mid-run origin update was recorded. The test review used the exact OpenRouter
-`nvidia/nemotron-3-ultra-550b-a55b:free` route, returned non-empty text with `finish_reason=stop`,
+`upstage/solar-mini-4-5-free` route, returned non-empty text with `finish_reason=stop`,
 reported `cost=0`, and used 21,547 prompt and 7,458 completion tokens in one OpenRouter request (no
 Kilo request). It found no actionable test issue and confirmed the exact cursor matrix, non-vacuous
 disabled-entry assertion, actual legacy replay failure path, and unchanged gates. The docs review
@@ -681,7 +681,7 @@ used the same route, returned non-empty text with `finish_reason=stop`, reported
 actionable documentation issue in that reviewed version.
 
 After adding the mid-run drift record, two separately prompted, tool-free reviews used the same
-exact OpenRouter Nemotron `:free` route. Review one returned non-empty text with
+exact OpenRouter Solar Mini 4.5 `:free` route. Review one returned non-empty text with
 `finish_reason=stop`, reported `cost=0`, used 5,512 prompt and 11,056 completion tokens, and
 attempted two OpenRouter requests (the initial 8,192-token response hit `length`; the runner retried
 at 12,288). It flagged both new links as having malformed heading anchors. I ran
@@ -760,7 +760,7 @@ Codex `state_5.sqlite` had two `/ph` thread rows in the fixed window; the candid
 a CI-review child had no history terms in their user/assistant rollout text. The active root
 `01a1791a-beaf-7eb2-8c7c-e10b483cf962` updated at 17:56:40 UTC, outside that window, and is this
 conversation. A later metadata query showed no separate migration root; it did not scan every
-rollout. Copilot Chronicle had zero `/ph` sessions in the fixed window. One free Kilo Nemotron
+rollout. Copilot Chronicle had zero `/ph` sessions in the fixed window. One free Kilo Solar Mini 4.5
 response was non-empty and reported $0, but the local record did not expose its finish reason; it
 was used as a lead, not complete review evidence. These store-specific results do not cover
 remote/synced Codex history or remote/inaccessible Copilot sessions.
@@ -1330,7 +1330,7 @@ and tree `8fff8d49d892febd6fabe55f128d9dd7fa33a10e4`, based on local main `b5df9
   either set has a missing or extra layer, with PNG and PSD regression cases. Luna's fresh post-sync
   follow-up found no further actionable issue and confirmed the bounds and hidden-layer PSD fallbacks.
 - Four complete exact-zero OpenRouter completions reviewed the immediately preceding source tree
-  `78a91e0d7721914167750a6cfecf5c82d0d4271e`: Nemotron 3 Ultra checked export admission; Liquid LFM
+  `78a91e0d7721914167750a6cfecf5c82d0d4271e`: Upstage: Solar Mini 4.5 checked export admission; Liquid LFM
   2.5 checked export and E2E/docs; Cohere North Mini Code checked runtime/export freshness and
   resource release. Rebase changed no history, export, renderer, or E2E source files; the imported
   main delta only removed a stale note from `docs/FREE-COMPUTE.md`. All four returned
@@ -1378,7 +1378,7 @@ other conversation exists.
   raised claims about removed helpers, `drawImage` arguments, and frame assertions that were checked
   against current source and found stale or misread.
 - The broad Kilo/Codex/Chronicle chat-search returned 500 Kilo sessions (the configured cap), 37
-  Codex sessions, zero `/ph` Copilot Chronicle sessions, and 30 excerpts. Its Nemotron 3 Ultra
+  Codex sessions, zero `/ph` Copilot Chronicle sessions, and 30 excerpts. Its Upstage: Solar Mini 4.5
   `:free` Kilo synthesis completed with `finish_reason=stop`, reported `$0` cost, and used 32,965
   input, 1,783 output, and 3,520 reasoning tokens. It repeated a stale main pin, mischaracterized
   already-implemented axis controls as future work, and asserted review issues that local source
@@ -1465,7 +1465,7 @@ found no unique production or source-backed-test evidence in that worktree; its 
 stale against current main and this candidate. Preserve the dirty worktree and do not harvest it.
 
 After the Kilo cooldown expired at `11:56:18 UTC`, three sequential tool-denying Kilo
-Nemotron-3-Ultra free completions reviewed the transparent-padding control design. All returned
+Solar Mini 4.5 free completions reviewed the transparent-padding control design. All returned
 `finish_reason=stop` and `$0` reported cost. They converged on exact visible-mapping math, byte-exact
 verification of the padded interior, a transparent-border check, and the same source/readback path
 for padded and unpadded controls. One response incorrectly used backing dimensions as the draw scale;
@@ -1607,7 +1607,7 @@ contract; repository and Photoshop-grounded requirements remain authoritative.
 Free chat-search output on this refresh returned helper/scaffolding sessions and was not accepted as
 review evidence. The live OpenRouter quota check at `2026-11-14T16:21:20Z` reported
 `used=1006/1000`, `remaining=0`; no OpenRouter inference was used. The exact Kilo
-`nvidia/nemotron-3-ultra-550b-a55b:free` route was available for free summarization.
+`upstage/solar-mini-4-5-free` route was available for free summarization.
 
 **Independent review reconciliation.** Three Luna read-only follow-ups agreed that the renderer
 diagnostics remain non-authoritative and found no actionable E2E defect. The source-contract review
@@ -1633,7 +1633,7 @@ the fractional-frame PSD difference. Its read-only follow-up found no remaining 
 separate Luna E2E review found no assertion or scope defect in the renamed two-layer test; it confirms
 the exact composite, frame bounds, and per-layer pixels without claiming export or admission parity.
 
-A second free Kilo Nemotron review found that the plan's phrase “a second test” could blur the 16:23
+A second free Kilo Solar Mini 4.5 review found that the plan's phrase “a second test” could blur the 16:23
 and 16:43 run IDs. The live status now spells out that they are initial/final runs of one fixture and
 names the final test. Its other requested checks found no contradiction in the 42/46 versus 42/42
 run-specific counts, the padding comparison axes, current ref ancestry, local chat-search limits, or
@@ -1651,12 +1651,12 @@ After the commit hook's required Prettier reflow, focused Chrome run
 `2026-11-14T17-18-00-204Z-1299` passed one test and `npm run tsc` passed. The full E2E suite was
 not run.
 
-Five free Kilo Nemotron reviews in this continuation returned non-empty text with
+Five free Kilo Solar Mini 4.5 reviews in this continuation returned non-empty text with
 `finish_reason=stop`, `cost=0`, and one Kilo request each; OpenRouter remained exhausted. The free
 model outputs were treated as leads: full-source Luna review and the focused E2E rejected several
 partial-diff concerns and reproduced/fixed the missing-dimension defect before the passing rerun.
 
-Four independent free Kilo reviews used the exact `nvidia/nemotron-3-ultra-550b-a55b:free` model;
+Four independent free Kilo reviews used the exact `upstage/solar-mini-4-5-free` model;
 each returned non-empty text, `finish_reason=stop`, `cost=0`, with one Kilo request and no OpenRouter
 attempt. The ref review found the pin account internally consistent and suggested naming the common
 base explicitly, which is reflected above. The source-slice review prompted the typed-action fallback

@@ -1,13 +1,14 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 import {
   executeChatSearch,
   extractCodexExcerpt,
   extractKiloExcerpt,
+  matchCodexRollout,
   searchCodexRollouts,
   searchCodexSessions,
   searchCopilotSessions,
@@ -112,7 +113,9 @@ let codexHome;
 
 beforeAll(() => {
   // The rollout reader only opens files under the working directory, HOME or /tmp.
-  codexHome = mkdtempSync(join(process.platform === 'win32' ? tmpdir() : '/tmp', 'chat-search-symbols-'));
+  codexHome = mkdtempSync(
+    join(process.platform === 'win32' ? process.env.HOME || homedir() : '/tmp', 'chat-search-symbols-')
+  );
   const sessions = join(codexHome, 'sessions');
   mkdirSync(sessions);
   writeFileSync(join(sessions, 'rollout-20261214-threadcpp.jsonl'), rolloutText(CPP_TEXT));
@@ -418,6 +421,13 @@ describe('symbol terms through the indexed searches', () => {
 });
 
 describe('symbol terms through the rollout fallback and the excerpt readers', () => {
+  it('derives the fallback thread id from a native path when the rollout has no session metadata', async () => {
+    const result = await matchCodexRollout(join('sessions', 'rollout-20261214-threadcpp.jsonl'), ['c++'], 0, {
+      readRolloutFileImpl: async () => rolloutText(CPP_TEXT),
+    });
+    expect(result?.id).toBe('threadcpp');
+  });
+
   it('the rollout scan finds c++ and c# and never the bare-c rollout', async () => {
     const cpp = await searchCodexRollouts(codexHome, searchTermsFromQuery('c++'), SINCE_MS);
     expect(cpp.map((s) => s.id)).toEqual(['threadcpp']);

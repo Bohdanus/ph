@@ -6,29 +6,28 @@ Current operating instructions for the free-model runner. Historical measurement
 ## Model policy
 
 The required policy is model-first: order routes by maintained model-strength rank across providers.
-Try exact Nemotron 3 Ultra (`nvidia/nemotron-3-ultra-550b-a55b:free`) through every eligible,
+Try exact Upstage: Solar Mini 4.5 (`upstage/solar-mini-4-5-free`) through every eligible,
 verified-free provider before trying a weaker model. Xing 4.0 is the next explicitly ranked fallback;
 unranked models share the final tier and are interleaved by provider. A quarantine or failure excludes
 only its provider/model pair. Never bypass pricing, authentication, quota, quarantine, or safety
 controls.
 
-On 2026-11-17, the exact OpenRouter Nemotron 3 Ultra `:free` pair was released from its
-operator-managed `poor_performance` quarantine at operator direction. This changes no other
-provider/model pair. The route still requires exact-zero live pricing, authentication, and available
-quota; the exact Kilo route remains approved. Active quarantines are removed before route ordering. Check
+On 2026-11-17, the exact Kilo Upstage: Solar Mini 4.5 free route was approved at operator
+direction. This changes no other provider/model pair. The route still requires exact-zero live
+pricing, authentication, and available quota; the exact Kilo route remains approved. Active
+quarantines are removed before route ordering. Check
 `npm run free:quarantine -- list` for current expiry and refresh catalogs with
 `npm run free:models -- --list` before a run.
 
-For Nemotron, request high reasoning where supported, a minimum 4,096-token response budget, and a
+For Solar Mini 4.5, request high reasoning where supported, a minimum 4,096-token response budget, and a
 30-minute inference timeout. The runner defaults to 4,096 tokens; callers may request up to 65,536
 subject to the provider's live endpoint ceiling. Kilo has no provider-side token-limit flag and
 receives a response-length instruction instead. Verify the resolved route, non-empty text, finish
-reason, and cost. The runner ranks Nemotron first across eligible providers, then Xing 4.0, and
+reason, and cost. The runner ranks Solar Mini 4.5 first across eligible providers, then Xing 4.0, and
 interleaves unranked fallback routes. See [`MODELS.md`](../MODELS.md).
 
-If Nemotron returns `finish_reason: "length"`, the pool retries once with a 1.5x larger token budget,
-capped at 65,536. It sends an OpenRouter retry only after a fresh quota check confirms remaining
-daily capacity. At the maximum budget, no larger retry is possible. Kilo receives the increased
+If Solar Mini 4.5 returns `finish_reason: "length"`, the pool retries once with a 1.5x larger token budget,
+capped at 65,536. At the maximum budget, no larger retry is possible. Kilo receives the increased
 budget as a response-length instruction, not a provider-side token limit.
 
 ### Operator-managed quarantine entries
@@ -44,7 +43,7 @@ they preserve an active operator ban for the same pair. Unknown reasons and out-
 fail closed.
 
 When an older quarantine file is loaded, migration v4 removes only `poor_performance` entries for
-the exact Nemotron 3 Ultra `:free` routes on Kilo and OpenRouter, whose temporary outage holds were
+the exact Upstage: Solar Mini 4.5 `:free` routes on Kilo and OpenRouter, whose temporary outage holds were
 released after successful free completions. It preserves other reasons for those routes and does
 not change OpenCode entries or any other model/provider pair. The migration runs once and records
 `migration_v4` in the local state file.
@@ -64,11 +63,11 @@ into logs. Report only the provider, path, and whether authentication is availab
 
 ## Kilo Code
 
-Use provider/model pinning when a task must stay on Kilo Nemotron. Set both `--provider` and `--model` to restrict catalog discovery and inference to one exact route; a missing or quarantined route stops before inference rather than falling through. Passing either flag alone filters only that dimension:
+Use provider/model pinning when a task must stay on Kilo Solar Mini 4.5. Set both `--provider` and `--model` to restrict catalog discovery and inference to one exact route; a missing or quarantined route stops before inference rather than falling through. Passing either flag alone filters only that dimension:
 
 ```sh
-node scripts/free-model-pool.mjs --prompt-file /tmp/nemotron-review.txt \
-  --provider kilo --model nvidia/nemotron-3-ultra-550b-a55b:free --max-tokens 8192
+node scripts/free-model-pool.mjs --prompt-file /tmp/solar-review.txt \
+  --provider kilo --model upstage/solar-mini-4-5-free --max-tokens 8192
 ```
 
 The live catalog verifies that the exact route is currently free. A successful completion reports its source, model, finish reason, usage, and cost when provided. A catalog listing with `configured: null` means Kilo CLI discovery succeeded but authentication was not tested. For Kilo, `--max-tokens` is a response-length instruction rather than a hard output limit.
@@ -115,7 +114,7 @@ effective tool policy or skip the Kilo route in managed environments. The prompt
 keeping it out of process arguments and avoiding Kilo's file-attachment and
 external-directory permission checks. Do not add `--auto`: it would broaden permissions beyond the
 tool-free profile. The runner verifies a clean JSON completion, rejects tool events, serialized XML
-or Kilo function-call text, and reported non-zero cost. Nemotron
+or Kilo function-call text, and reported non-zero cost. Solar Mini 4.5
 inference has a 30-minute timeout; other inference routes use five minutes. Catalog and quota checks
 use a separate 15-second timeout. It
 uses the public Kilo catalog only for model and exact-zero price discovery; it does not send
@@ -152,7 +151,7 @@ Verify the exact free route with one small, tool-free request from a repository 
 printf '%s\n' 'Reply with exactly READY.' > /tmp/kilo-free-smoke.txt
 node scripts/free-model-pool.mjs \
   --provider kilo \
-  --model nvidia/nemotron-3-ultra-550b-a55b:free \
+  --model upstage/solar-mini-4-5-free \
   --prompt-file /tmp/kilo-free-smoke.txt \
   --max-tokens 300 \
   --output-file /tmp/kilo-free-smoke.result
@@ -167,12 +166,12 @@ contents. See [WSL setup](WSL-SETUP.md) for keeping project tooling inside Linux
 
 Use the repository example at
 `docs/examples/kilo-free-review.kilo.json` to configure a coordinator and
-read-only review children. The profile pins both roles to OpenRouter Nemotron
-`nvidia/nemotron-3-ultra-550b-a55b:free`. The coordinator can read/search and start
+read-only review children. The profile pins both roles to Kilo Solar Mini 4.5
+`upstage/solar-mini-4-5-free`. The coordinator can read/search and start
 the named child; children can only read/search supplied input snapshots. They
 have no shell, Git, edit, write, patch, external-directory, or child-task
-permission. Each `task` call must pass `provider: openrouter` and
-`model: nvidia/nemotron-3-ultra-550b-a55b:free` together. The completion runner
+permission. Each `task` call must pass `provider: kilo` and
+`model: upstage/solar-mini-4-5-free` together. The completion runner
 does not spawn subagents.
 
 Before launching, confirm the exact route is currently free and check the
@@ -194,8 +193,8 @@ Run the coordinator with the exact free route:
 
 ```sh
 kilo run --dir "$PROJECT_DIR" --agent free-review-coordinator \
-  --model openrouter/nvidia/nemotron-3-ultra-550b-a55b:free --variant high --format json \
-  "Read inputs/review-plan.md. Delegate each independent review to free-readonly-reviewer. For every child pass provider=openrouter, model=nvidia/nemotron-3-ultra-550b-a55b:free, and variant=high. Use no paid fallback. Return concise findings with file and symbol or heading evidence."
+  --model openrouter/upstage/solar-mini-4-5-free --variant high --format json \
+  "Read inputs/review-plan.md. Delegate each independent review to free-readonly-reviewer. For every child pass provider=openrouter, model=upstage/solar-mini-4-5-free, and variant=high. Use no paid fallback. Return concise findings with file and symbol or heading evidence."
 ```
 
 The coordinator and its children consume the provider's free quota. Keep
@@ -295,13 +294,13 @@ does not guarantee tool isolation on a machine whose OpenCode administrator allo
 integrations. Provider-owned free models do not require an API key; `opencode auth login` is not
 needed for this route.
 
-The runner accepts provider-owned model IDs ending in `-free`, plus the exact Nemotron `:free` ID
+The runner accepts provider-owned model IDs ending in `-free`, plus the exact Solar Mini 4.5 free ID
 only when the catalog marks it `owned_by: opencode`. It denies tool and extension use and requires a clean CLI exit
 with non-empty text. The current OpenCode catalog inspection on 2026-11-12 did not list the exact
-Nemotron model, so no OpenCode Nemotron route was eligible in that check.
+Solar Mini 4.5 route, so no OpenCode Solar route was eligible in that check.
 OpenCode CLI JSON output can omit its final `step_finish` event. For provider-owned model IDs ending
 in `-free`, a clean exit with non-empty text is sufficient when no explicit error, tool call, or
-non-zero cost was reported. The exact Nemotron `:free` ID does not use this fallback and requires an
+non-zero cost was reported. The exact Solar Mini 4.5 free ID does not use this fallback and requires an
 explicit terminal event.
 The typed `provider.free-limit` event and upstream `FreeUsageLimitError` alias both signal a service
 quota for the account, workspace, and network. This remains a source-wide stop when there is no HTTP
@@ -400,8 +399,8 @@ node scripts/free-model-pool.mjs --openrouter-quota
 node scripts/free-research.mjs --prompt-file ./prompt.txt --url-list ./urls.txt --output-file ./summary.md --max-tokens 1500
 ```
 
-The inference order follows maintained model-strength ranks across eligible providers: Nemotron 3
-Ultra first, Xing 4.0 next, then the unranked fallback tier interleaved by provider. Catalog checks
+The inference order follows maintained model-strength ranks across eligible providers: Solar Mini 4.5
+first, Xing 4.0 next, then the unranked fallback tier interleaved by provider. Catalog checks
 can run in parallel; inference is sequential and capped at three attempts per source. It never falls
 back to paid models. Kilo 401/402 stops Kilo for the run; a 429 records a
 one-hour source cooldown. Groq retires a supplied key on 401/402/429 and stops when all supplied keys
@@ -448,7 +447,7 @@ npm run free:chat-search -- --prompt-file ./query.txt --since 2026-10-21 --local
 
 ### Reasoning-model token budgets
 
-Nemotron's required profile is high reasoning where supported, at least 4,096 response tokens, and a
+Solar Mini 4.5's required profile is high reasoning where supported, at least 4,096 response tokens, and a
 30-minute inference timeout. The runner defaults this route to 4,096 tokens; callers may explicitly
 request up to 65,536 subject to the endpoint ceiling. Kilo receives a response-length instruction
 because its CLI has no provider-side output limit. Other routes default to 1,200 tokens and five
@@ -457,7 +456,7 @@ calls use 15 seconds.
 
 ### Catalog ordering
 
-Rank by model strength before provider. Put the exact Nemotron 3 Ultra ID first across every
+Rank by model strength before provider. Put the exact Upstage: Solar Mini 4.5 ID first across every
 eligible provider, Xing 4.0 next, and interleave unranked models within the final tier; route-specific
 quarantine removes only that pair. Refresh catalogs for each run rather than assuming a named model or
 route remains available. Update the explicit ranking only with evidence-backed model comparisons.

@@ -38,6 +38,7 @@ $PH_PUSH_INPUT
 PH_PUSH_INPUT_EOF
 fi
 export PH_HEAVY_REQUIRE_PROTECTION
+export PH_PUSHED_SHAS
 
 node scripts/stale-branch-files.mjs
 

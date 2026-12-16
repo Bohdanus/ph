@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { launchFreeResearchSubagents, launchFreeSubagent, launchFreeSubagents } from '../free-subagent-launcher.mjs';
 
-const NEMOTRON = 'nvidia/nemotron-3-ultra-550b-a55b:free';
+const SOLAR = 'upstage/solar-mini-4-5-free';
 const XING = 'xingchen-agi/xing4.0-29b-a4b:free';
 const QUARANTINE_FILE = `/tmp/free-subagent-launcher-${process.pid}.json`;
 const kiloRow = (id) => ({ id, isFree: true, pricing: { prompt: '0', completion: '0' } });
@@ -146,34 +146,34 @@ describe('free subagent launcher', () => {
     expect(agentManager).toHaveBeenCalledOnce();
   });
 
-  it('rejects noncanonical Nemotron from the live free catalog before launching a child', async () => {
-    const { fetchImpl } = kiloFetch(['nvidia/nemotron-3-ultra-550b-a55b-v2:free']);
+  it('rejects noncanonical Solar from the live free catalog before launching a child', async () => {
+    const { fetchImpl } = kiloFetch(['upstage/solar-mini-4-5-free-v2:free']);
     const agentManager = vi.fn();
     await expect(
       launchFreeSubagent({
         prompt: 'Inspect a failure',
-        model: 'nvidia/nemotron-3-ultra-550b-a55b-v2:free',
+        model: 'upstage/solar-mini-4-5-free-v2:free',
         provider: 'kilo',
         agentManager,
         ...options(fetchImpl),
       })
-    ).rejects.toThrow('Nemotron model/provider pair is not approved by free-model policy');
+    ).rejects.toThrow('Model/provider pair is not approved by free-model policy');
     expect(agentManager).not.toHaveBeenCalled();
   });
 
-  it('allows the exact free Nemotron route with the read-only profile', async () => {
-    const { fetchImpl } = kiloFetch([NEMOTRON]);
+  it('allows the exact free Solar route with the read-only profile', async () => {
+    const { fetchImpl } = kiloFetch([SOLAR]);
     const agentManager = vi.fn(async (request) => request);
     const result = await launchFreeSubagent({
       prompt: 'Review one bounded question',
-      model: NEMOTRON,
+      model: SOLAR,
       provider: 'kilo',
       agentManager,
       ...options(fetchImpl),
     });
 
     expect(result.tasks).toMatchObject([
-      { prompt: 'Review one bounded question', model: NEMOTRON, provider: 'kilo', agent: 'read-only-research' },
+      { prompt: 'Review one bounded question', model: SOLAR, provider: 'kilo', agent: 'read-only-research' },
     ]);
     expect(agentManager).toHaveBeenCalledOnce();
   });

@@ -10,18 +10,32 @@ import { readFileSync } from 'node:fs';
 import { isEntryPoint } from './lib/entrypoint.mjs';
 import { checkPublicationPush } from './lib/publication-batch.mjs';
 import { resolveKeepalive } from './lib/ssh-origin-keepalive.mjs';
+import { pinnedGit } from './lib/pinned-git-transport.mjs';
 
 export const NOT_A_PUBLICATION = 3;
 
 export function runCli(
   [remoteName = '', remoteUrl = ''],
-  { cwd = process.cwd(), input, write = (line) => process.stderr.write(`${line}\n`), check = checkPublicationPush } = {}
+  {
+    cwd = process.cwd(),
+    input,
+    write = (line) => process.stderr.write(`${line}\n`),
+    check = checkPublicationPush,
+    networkGit = pinnedGit,
+  } = {}
 ) {
   const gitResult = (args) => {
     let env = process.env;
     if (args[0] === 'ls-remote' && args[1] === '--exit-code') {
       const plan = resolveKeepalive({ remote: 'origin', operation: 'push', cwd, env, gitResult });
       if (plan.applied) env = { ...env, ...plan.env };
+      // The confirmation must use the same pinned endpoint as the publisher.
+      // Source-local URL rewrites can change after the preceding check.
+      try {
+        return { status: 0, stdout: networkGit(args, { cwd, env }), stderr: '' };
+      } catch (error) {
+        return { status: error.gitStatus ?? null, stdout: error.gitStdout ?? '', stderr: '' };
+      }
     }
     const result = spawnSync('git', args, { cwd, env, encoding: 'utf8' });
     return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };

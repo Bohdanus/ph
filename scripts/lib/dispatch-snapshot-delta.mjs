@@ -35,7 +35,7 @@
  * WHAT COUNTS AS A CHANGE (the relevant closure only: the target plus everything reachable over gating edges, taken as
  * the UNION of the prior and fresh closures so a dropped or added prerequisite is seen). Compared per row, normalized:
  * row id, state, owner, attempt, lease (as an instant, not a string), evidence text (CRLF-normalized; reported as a
- * sha256 and length), the dependency set with each edge's kind (order and duplicates ignored), and the slice-matched
+ * sha256 and length), evidence completeness (true, false or unknown), the dependency set with each edge's kind (order and duplicates ignored), and the slice-matched
  * partial receipts that name that row. NOT a change: `now`, `version`, row order, array order, rows outside the closure,
  * rows reachable only over `related` edges, and `verification` edges outside the closure phase.
  *
@@ -158,6 +158,8 @@ function normalizedRow(snapshot, row) {
     attempt: Number.isNaN(row.attempt) ? 'NaN' : (row.attempt ?? null),
     lease: instant(row.claimedUntil),
     evidence: evidenceOf(row.evidence),
+    // Match the validator: only literal booleans establish completeness.
+    evidenceComplete: typeof row.evidenceComplete === 'boolean' ? row.evidenceComplete : null,
     priorAttemptDisposition: dispositionFingerprint(row.priorAttemptDisposition),
     dependencies: sorted(
       new Set(row.dependencies.map((t) => `${String(t)}(${kindOf(snapshot, row.code, String(t))})`))
@@ -176,7 +178,16 @@ function diffRow(before, after) {
     return [{ field: 'presence', before: before ? 'present' : 'absent', after: after ? 'present' : 'absent' }];
   }
   const changes = [];
-  for (const field of ['id', 'state', 'owner', 'attempt', 'lease', 'evidence', 'priorAttemptDisposition']) {
+  for (const field of [
+    'id',
+    'state',
+    'owner',
+    'attempt',
+    'lease',
+    'evidence',
+    'evidenceComplete',
+    'priorAttemptDisposition',
+  ]) {
     if (!same(before[field], after[field])) changes.push({ field, before: before[field], after: after[field] });
   }
   const added = after.dependencies.filter((d) => !before.dependencies.includes(d));

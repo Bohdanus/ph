@@ -18,6 +18,7 @@ import { assertSupportedPlatform } from './lib/platform.mjs';
 import { resolvePaths } from './main-landing.mjs';
 
 import { isEntryPoint } from './lib/entrypoint.mjs';
+import { readProfile } from './lib/protection-profile.mjs';
 function run(command, args, { cwd, env = process.env, timeout = 60_000 } = {}) {
   const result = spawnSync(command, args, {
     cwd,
@@ -316,6 +317,9 @@ export async function provisionTask({
   if (adopt === null) validateSlug(slug);
 
   const repoRoot = realpathSync(git(cwd, 'rev-parse', '--show-toplevel'));
+  if (readProfile(repoRoot).mode === 'human') {
+    throw new Error('standalone human clones cannot provision agent worktrees; use the agent clone');
+  }
   const lock = await acquireLock('land', {
     cwd: repoRoot,
     command: 'task:start',

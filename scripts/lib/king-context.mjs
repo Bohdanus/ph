@@ -354,15 +354,20 @@ export function compactInbox(input) {
       const header = messageHeader(row, lane);
       const existing = byId.get(header.id);
       if (existing) {
-        const { lane: _existingLane, ...oldFields } = existing;
+        const { lane: _existingLane, ...oldFields } = existing.header;
         const { lane: _newLane, ...newFields } = header;
-        if (JSON.stringify(oldFields) !== JSON.stringify(newFields)) {
+        // Compare the original link as well as its bounded diagnostic. Different invalid
+        // values can have the same preview, length, or invalid-type classification.
+        if (
+          !Object.is(existing.workItemCode, row.work_item_code ?? null) ||
+          JSON.stringify(oldFields) !== JSON.stringify(newFields)
+        ) {
           throw new TypeError(`message id ${header.id} has conflicting header data across lanes.`);
         }
         duplicateRows += 1;
         continue;
       }
-      byId.set(header.id, header);
+      byId.set(header.id, { header, workItemCode: row.work_item_code ?? null });
       messages.push(header);
     }
   }

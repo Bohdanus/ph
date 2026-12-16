@@ -47,11 +47,11 @@ describe('flags and routes', () => {
   });
 
   it('parses provider:model routes and refuses unknown providers, bad models, none and duplicates', () => {
-    expect(parseRoutes('kilo:nvidia/nemotron-3-ultra-550b-a55b:free,openrouter:x/y:free')).toEqual([
+    expect(parseRoutes('kilo:upstage/solar-mini-4-5-free,openrouter:x/y:free')).toEqual([
       {
-        name: 'kilo/nvidia/nemotron-3-ultra-550b-a55b:free',
+        name: 'kilo/upstage/solar-mini-4-5-free',
         provider: 'kilo',
-        model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+        model: 'upstage/solar-mini-4-5-free',
       },
       { name: 'openrouter/x/y:free', provider: 'openrouter', model: 'x/y:free' },
     ]);

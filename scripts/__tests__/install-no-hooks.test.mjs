@@ -26,6 +26,9 @@ vi.setConfig({ testTimeout: 60_000 });
 const SCRIPTS = path.resolve(import.meta.dirname, '..');
 const COPIED = [
   'install-git-hooks.js',
+  'protection-profile.mjs',
+  'lib/protection-profile.mjs',
+  'lib/entrypoint.mjs',
   'main-worktree-guard.mjs',
   'install-no-hooks.mjs',
   'assert-worktree.mjs',
