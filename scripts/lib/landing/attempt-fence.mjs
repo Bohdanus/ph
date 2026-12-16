@@ -332,7 +332,7 @@ export function createKingReader({ select }) {
 }
 
 /** Git, as the fence needs it: argv arrays, no shell, explicit cwd. */
-export function createGitReader({ cwd, env = process.env, spawn = spawnSync } = {}) {
+export function createGitReader({ cwd, env = process.env, spawn = spawnSync, requireHeldObjects = false } = {}) {
   const run = (args) => {
     const result = spawn('git', args, { cwd, env, shell: false, encoding: 'utf8', windowsHide: true, timeout: 60_000 });
     if (result.error) throw new Error(`git ${args[0]}: ${result.error.message}`);
@@ -355,7 +355,10 @@ export function createGitReader({ cwd, env = process.env, spawn = spawnSync } = 
     },
     /** True or false. A commit this clone does not have cannot be in anyone's history here, so it is false. */
     isAncestor(ancestor, descendant) {
-      if (run(['cat-file', '-e', `${ancestor}^{commit}`]).status !== 0) return false;
+      if (run(['cat-file', '-e', `${ancestor}^{commit}`]).status !== 0) {
+        if (requireHeldObjects) throw new Error(`held commit cannot be examined: ${ancestor}`);
+        return false;
+      }
       const result = run(['merge-base', '--is-ancestor', ancestor, descendant]);
       if (result.status === 0) return true;
       if (result.status === 1) return false;

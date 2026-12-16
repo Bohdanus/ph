@@ -4,6 +4,11 @@ import type { Selection } from '../../contexts/general-types.ts';
 import type { ToolName } from '../../contexts/tool-types.ts';
 import { claimDocumentGesture, resetDocumentGestures } from '../document-gesture.ts';
 
+// Exercise the selection behavior of the opt-in Blur tool as well.
+vi.hoisted(() => {
+  vi.stubEnv('VITE_EXPERIMENTAL_TOOLS', 'true');
+});
+
 /**
  * A committed selection is document state and remains available after switching tools. Deselect
  * is an explicit selection command, not a side effect of choosing a raster tool.

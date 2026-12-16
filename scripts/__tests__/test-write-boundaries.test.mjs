@@ -6,6 +6,10 @@ import { deriveScriptTests, scanTestSource } from '../lib/test-write-boundaries.
 const TEST_DIRECTORY = join(import.meta.dirname, '.');
 
 const REVIEWED = {
+  'assert-worktree.test.mjs': {
+    scope: 'Pure checkout policy assertions over in-memory state; no filesystem or subprocess operations.',
+    patterns: ``,
+  },
   'review-cli.test.mjs': {
     scope:
       'CLI command tests over unique OS temporary directories removed after each test: spec files and a material file are written there, one test rewrites a packet file there to prove an identical re-enqueue leaves it alone, one writes an inbox answer file there for the submit and ingest commands, and the journal is created there; no model, King or network is reached (publish only prints statements).',
@@ -314,6 +318,21 @@ const REVIEWED = {
       'Git/hook fixtures use temporary repositories; process environment changes are restored and PATH changes are explicit.',
     patterns: `filesystem-write:chmodSync=29 filesystem-write:copyFileSync=2 filesystem-write:mkdirSync=23 filesystem-write:mkdtempSync=2 filesystem-write:rmSync=7 filesystem-write:writeFileSync=58 process-env-write:assignment:GIT_REFLOG_ACTION=12 process-env-write:assignment:KILO_EXPECTED_BRANCH=3 process-env-write:assignment:KILO_EXPECTED_CHAT_ID=3 process-env-write:assignment:KILO_EXPECTED_INCOMING_SHA=3 process-env-write:assignment:KILO_EXPECTED_MAIN_SHA=3 process-env-write:assignment:KILO_EXPECTED_TREE_SHA=3 process-env-write:assignment:PATH=16 process-env-write:assignment:REAL_GIT_PATH=16 process-env-write:delete:GIT_REFLOG_ACTION=1 process-env-write:delete:KILO_EXPECTED_BRANCH=3 process-env-write:delete:KILO_EXPECTED_CHAT_ID=3 process-env-write:delete:KILO_EXPECTED_INCOMING_SHA=3 process-env-write:delete:KILO_EXPECTED_MAIN_SHA=3 process-env-write:delete:KILO_EXPECTED_TREE_SHA=3 process-env-write:delete:PATH=8 process-env-write:delete:REAL_GIT_PATH=8 subprocess:execFileSync=17 subprocess:spawnSync=5`,
   },
+  'fenced-landing.test.mjs': {
+    scope:
+      'The real Git boundary is exercised in a unique OS temporary repository removed in finally; Git runs with that directory as cwd and no remote is configured.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=2 subprocess:execFileSync=1`,
+  },
+  'landing-blocker-report.test.mjs': {
+    scope:
+      'Blocker receipts are written only under unique OS temporary directories removed after each test; no repository or network is accessed.',
+    patterns: `filesystem-write:mkdtempSync=3 filesystem-write:rmSync=1 filesystem-write:writeFileSync=1`,
+  },
+  'supervised-test.test.mjs': {
+    scope:
+      'Supervision tests launch bounded local Node fixtures and a read-only ps check; the temporary PID directory is removed in finally.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 subprocess:spawnSync=1`,
+  },
   'landing-attempt-fence.test.mjs': {
     scope:
       'The real-landing-boundary cases build disposable Git repositories under a unique OS temporary directory that is removed after each test; the only child process is git, run with that directory as its cwd, and no real repository, remote or board is touched (skipped on Windows).',
@@ -399,8 +418,8 @@ const REVIEWED = {
   },
   'suite-exclusion.test.mjs': {
     scope:
-      'Runs the real ph-heavy entrypoint and a refused bare vitest against a lock directory inside one unique OS temporary directory (PH_LOCK_DIR) removed after each test; probe commands append to files in that directory; the refused vitest runs exit before any test starts; the repository is only read.',
-    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=1 subprocess:spawn=1 subprocess:spawnSync=2`,
+      'Runs the real ph-heavy entrypoint and a refused bare vitest against a lock directory inside one unique OS temporary directory (PH_LOCK_DIR) removed after each test; probe commands append to files in that directory; the refused vitest runs exit before any test starts; parent lookups also invoke read-only ps or PowerShell queries through the helper, including in a native Windows child; the repository is only read.',
+    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=1 subprocess:spawn=1 subprocess:spawnSync=3`,
   },
   'ph-heavy-protection.test.mjs': {
     scope:
@@ -504,11 +523,6 @@ const REVIEWED = {
       'Pure worker-policy tests use in-memory environment/platform fixtures; no filesystem, subprocess, or database side effects.',
     patterns: '',
   },
-  'task-start.test.mjs': {
-    scope:
-      'Task provisioning fixtures use unique temporary Git repositories; worktree, hook, and install operations stay within each fixture. The designation re-check cases also build one rotatable bare repository under a unique temporary directory and a symlink alias beside the fixture root, removed in cleanup.',
-    patterns: `filesystem-write:mkdtempSync=5 filesystem-write:rmSync=4 filesystem-write:writeFileSync=8 filesystem-write:mkdirSync=3 filesystem-write:symlinkSync=2 filesystem-write:chmodSync=2 filesystem-write:utimesSync=1 subprocess:execFileSync=14`,
-  },
   'tool-cache.test.mjs': {
     scope:
       'Throwaway checkout and toolchain directories (a private symlink farm of the real packages without the cache directories, one per case) are created only inside unique OS temporary directories and removed afterwards; the spawned children are two vitest runs rooted in those directories with --configLoader runner (so a cache write lands in the farm and never in the real node_modules) and read-only git queries (ls-files, check-ignore) against the repository.',
@@ -598,8 +612,8 @@ const REVIEWED = {
   },
   'task-start.test.mjs': {
     scope:
-      'Git and filesystem fixtures create temporary repositories and worktrees under unique OS temporary directories; cleaned up in afterEach.',
-    patterns: `filesystem-write:chmodSync=2 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=6 filesystem-write:rmSync=4 filesystem-write:symlinkSync=2 filesystem-write:utimesSync=1 filesystem-write:writeFileSync=8 subprocess:execFileSync=14`,
+      'Task provisioning fixtures use unique temporary Git repositories, including bare clones and registered main checkouts; worktree, hook, and install operations stay within each fixture. Temporary directories are cleaned up after each test.',
+    patterns: `filesystem-write:chmodSync=2 filesystem-write:mkdirSync=6 filesystem-write:mkdtempSync=6 filesystem-write:rmSync=4 filesystem-write:symlinkSync=2 filesystem-write:utimesSync=1 filesystem-write:writeFileSync=9 subprocess:execFileSync=17`,
   },
   'ph-lock.test.mjs': {
     scope:
