@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { accessSync, constants, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { devNull, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { sanitizeFailure } from './ssh-origin-keepalive.mjs';
@@ -20,12 +20,16 @@ function runGit(args, { cwd, env }) {
 
 // Only transport settings cross the boundary. In particular, URL rewrites, includes, remote names and
 // hooksPath must never enter the isolated repository. Values stay in the child environment.
-function transportEnvironment(env, config) {
+function transportEnvironment(env, config, emptyConfigPath) {
   const isolated = Object.fromEntries(Object.entries(env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')));
   for (const key of ['GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_SSH_VARIANT', 'GIT_ASKPASS', 'GIT_TERMINAL_PROMPT']) {
     if (env[key] !== undefined) isolated[key] = env[key];
   }
-  Object.assign(isolated, { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_SYSTEM: devNull, GIT_CONFIG_GLOBAL: devNull });
+  Object.assign(isolated, {
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_SYSTEM: emptyConfigPath,
+    GIT_CONFIG_GLOBAL: emptyConfigPath,
+  });
   const entries = config
     .split('\0')
     .filter(Boolean)
@@ -66,10 +70,14 @@ export function pinnedGit(args, { cwd, env = process.env, publicationRemote, hoo
   }
   const objects = runGit(['rev-parse', '--path-format=absolute', '--git-path', 'objects'], source);
   const config = runGit(['config', '--null', '--list', '--includes'], source);
-  const isolatedEnv = transportEnvironment(env, config);
   const root = mkdtempSync(path.join(tmpdir(), 'ph-pinned-git-'));
   const repo = path.join(root, 'transport.git');
   try {
+    // Git for Windows cannot read its `\\.\\nul` device as a config file. Use a real,
+    // empty config file so the isolated transport stays portable across platforms.
+    const emptyConfigPath = path.join(root, 'empty.gitconfig');
+    writeFileSync(emptyConfigPath, '', { mode: 0o600 });
+    const isolatedEnv = transportEnvironment(env, config, emptyConfigPath);
     runGit(['init', '--bare', '--template=', repo], { cwd: root, env: isolatedEnv });
     writeFileSync(path.join(repo, 'objects', 'info', 'alternates'), `${objects}\n`);
     if (args[0] === 'push') {

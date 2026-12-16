@@ -621,7 +621,10 @@ describe('the source-only exception needs whole evidence, and receipts are read 
   const B = '2c44eb8bc6e3b3523d128995979dcf73b81f2f7f';
   const RECORD = `Exact source https://github.com/Bohdanus/ph/blob/${A}/src/filters/mosaic.ts ; static source reasoning; no test execution in this planning pass.`;
   const NOTES = ` [2026-12-14] DONE-FOR-REVIEW. Commit ${B.slice(0, 9)} landed on local main. ${'Work was recorded and checked. '.repeat(40)}`;
-  const DOC = readFileSync(join(import.meta.dirname, '..', '..', 'docs', 'KING-DISPATCH-VALIDATOR.md'), 'utf8');
+  const DOC = readFileSync(join(import.meta.dirname, '..', '..', 'docs', 'KING-DISPATCH-VALIDATOR.md'), 'utf8').replace(
+    /\r\n/g,
+    '\n'
+  );
   const SQL = DOC.match(/```sql\n([\s\S]*?)```/)[1];
 
   /**

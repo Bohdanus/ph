@@ -8,7 +8,7 @@ import { failureKey } from '../ci-brief.mjs';
 const fixture = (name) => readFileSync(resolve('scripts/__tests__/fixtures', name));
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const manifest = JSON.parse(fixture('ci-evidence-h0-cases.json'));
-const projectionBytes = fixture('ci-evidence-h0-reports.json');
+const projectionBytes = Buffer.from(fixture('ci-evidence-h0-reports.json').toString('utf8').replace(/\r\n/g, '\n'));
 const projection = JSON.parse(projectionBytes);
 
 // These are H0 test inputs, not an implementation of the H1 packet processor.
