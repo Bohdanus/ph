@@ -11,7 +11,8 @@ function runGit(args, { cwd, env }) {
   if (result.status !== 0) {
     throw Object.assign(new Error(sanitizeFailure(result.stderr || result.stdout || '') || 'git transport failed'), {
       gitStatus: result.status,
-      gitStdout: result.stdout,
+      gitStdout: result.stdout ?? '',
+      gitStderr: result.stderr ?? '',
     });
   }
   return result.stdout.trim();
@@ -46,7 +47,12 @@ function transportEnvironment(env, config) {
  * prevent Git from reading a concurrent insteadOf/pushInsteadOf change when the command starts.
  * Pushes still run the source checkout's pre-push hook with its original environment and working directory.
  */
-export function pinnedGit(args, { cwd, env = process.env, publicationRemote }) {
+export function pinnedGit(args, { cwd, env = process.env, publicationRemote, hookRemote }) {
+  if (hookRemote !== undefined) {
+    if (publicationRemote !== undefined && publicationRemote !== hookRemote)
+      throw new Error('conflicting publication remotes');
+    if (!['origin', 'mirror'].includes(hookRemote)) throw new Error('invalid publication hook remote');
+  }
   if (!['ls-remote', 'fetch', 'push'].includes(args[0])) throw new Error('unsupported pinned Git operation');
   const source = { cwd, env };
   if (publicationRemote !== undefined) {
@@ -78,7 +84,7 @@ const { spawnSync } = require('node:child_process');
 const { readFileSync, writeFileSync } = require('node:fs');
 const env = JSON.parse(process.env.PH_PINNED_HOOK_ENV);
 delete env.PH_PINNED_HOOK_ENV;
-const publicationRemote = ${JSON.stringify(publicationRemote ?? null)};
+const publicationRemote = ${JSON.stringify(publicationRemote ?? hookRemote ?? null)};
 const pinnedUrl = ${JSON.stringify(args[1])};
 if (publicationRemote && process.argv[3] !== pinnedUrl) {
   process.stderr.write('pinned push URL changed' + String.fromCharCode(10));

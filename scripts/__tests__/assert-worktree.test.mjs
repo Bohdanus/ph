@@ -9,18 +9,19 @@ describe('checkout policy', () => {
     const scripts = JSON.parse(source).scripts;
     expect(source.match(/^\s*"predist"\s*:/gm)).toHaveLength(1);
     expect(scripts.prebuild).toBe('node scripts/assert-worktree.mjs --build');
-    expect(scripts.predist).toBe('node scripts/assert-worktree.mjs --build');
+    expect(scripts.predist).toBe('node scripts/assert-worktree.mjs --dist');
   });
 
   it('allows builds in the primary checkout without allowing other guarded commands there', () => {
     const primary = { designatedMain: false, primaryCheckout: true };
     expect(checkoutAllowed(primary, 'build')).toBe(true);
+    expect(checkoutAllowed(primary, 'dist')).toBe(true);
     expect(checkoutAllowed(primary)).toBe(false);
     expect(checkoutAllowed(primary, 'test')).toBe(false);
   });
 
   it('keeps the designated main protected and permits task worktrees', () => {
-    for (const purpose of [undefined, 'build']) {
+    for (const purpose of [undefined, 'build', 'dist']) {
       expect(checkoutAllowed({ designatedMain: true, primaryCheckout: false }, purpose)).toBe(false);
       expect(checkoutAllowed({ designatedMain: false, primaryCheckout: false }, purpose)).toBe(true);
     }

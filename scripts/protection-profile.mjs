@@ -20,6 +20,7 @@ import {
   readProfile,
   realDirectory,
   regularFile,
+  executableHook,
   HOOK_NAMES,
   VALIDATION_HOOKS,
   profileHook,
@@ -85,7 +86,7 @@ function checkManagedGate(location) {
   }
   for (const name of HOOK_NAMES) {
     const file = join(gate, name);
-    if (!regularFile(file) || readFileSync(file, 'utf8') !== dispatcher(name)) {
+    if (!regularFile(file) || !executableHook(file) || readFileSync(file, 'utf8') !== dispatcher(name)) {
       throw new Error(`custom or outdated shared hook requires review: ${name}`);
     }
   }
@@ -100,6 +101,7 @@ function checkPrivateHooks(dir, mode, omitted) {
     if (
       !expected.includes(name) ||
       !regularFile(file) ||
+      !executableHook(file) ||
       readFileSync(file, 'utf8') !== (mode === 'human' ? humanHook(name) : profileHook(name, omitted))
     ) {
       throw new Error(`custom or changed private hook requires review: ${file}`);

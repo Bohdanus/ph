@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 
 import { isEntryPoint } from './lib/entrypoint.mjs';
 import { checkPublicationPush } from './lib/publication-batch.mjs';
-import { resolveKeepalive } from './lib/ssh-origin-keepalive.mjs';
+import { resolveKeepalive, sanitizeFailure } from './lib/ssh-origin-keepalive.mjs';
 import { pinnedGit } from './lib/pinned-git-transport.mjs';
 
 export const NOT_A_PUBLICATION = 3;
@@ -34,7 +34,11 @@ export function runCli(
       try {
         return { status: 0, stdout: networkGit(args, { cwd, env }), stderr: '' };
       } catch (error) {
-        return { status: error.gitStatus ?? null, stdout: error.gitStdout ?? '', stderr: '' };
+        return {
+          status: error.gitStatus ?? 1,
+          stdout: error.gitStdout ?? '',
+          stderr: sanitizeFailure(error.gitStderr ?? error.message),
+        };
       }
     }
     const result = spawnSync('git', args, { cwd, env, encoding: 'utf8' });
