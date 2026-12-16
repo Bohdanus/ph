@@ -56,7 +56,7 @@ export function inspectWorktree(cwd = process.cwd()) {
 
 /** Builds may write ignored output in the primary checkout, provided it is not the designated main. */
 export function checkoutAllowed({ designatedMain, primaryCheckout }, purpose) {
-  return !designatedMain && (!primaryCheckout || purpose === 'build');
+  return !designatedMain && (!primaryCheckout || ['build', 'dist'].includes(purpose));
 }
 
 function hasNoHooksOptOut(cwd) {
@@ -111,8 +111,10 @@ export function assertWorktree({
 export function main() {
   try {
     const result = assertWorktree({
-      purpose: process.argv.includes('--build') || process.argv.includes('--dist') ? 'build' : undefined,
-      allowNoHooksBuild: process.argv.includes('--build') && process.env.npm_lifecycle_event === 'prebuild',
+      purpose: process.argv.includes('--dist') ? 'dist' : process.argv.includes('--build') ? 'build' : undefined,
+      allowNoHooksBuild:
+        (process.argv.includes('--build') || process.argv.includes('--dist')) &&
+        ['prebuild', 'predist'].includes(process.env.npm_lifecycle_event),
     });
     if (result.skipped) process.stdout.write('[assert-worktree] skipped in CI\n');
     if (result.noHooksBuild)

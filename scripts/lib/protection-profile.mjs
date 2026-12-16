@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync, realpathSync, readdirSync } from 'node:fs';
+import { accessSync, constants, lstatSync, readFileSync, realpathSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { samePath } from './path-identity.mjs';
 import { dispatcher } from './hook-dispatcher.mjs';
@@ -151,6 +151,16 @@ export function realDirectory(path) {
   }
 }
 
+export function executableHook(file) {
+  if (process.platform === 'win32') return true;
+  try {
+    accessSync(file, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function readProfile(cwd) {
   const location = profileLocation(cwd);
   const enabled = gitAt(location.root, ['config', '--local', '--bool', '--get', 'extensions.worktreeConfig'], {
@@ -209,6 +219,7 @@ export function readProfile(cwd) {
         (name) =>
           !expected.includes(name) ||
           !regularFile(join(hooksDir, name)) ||
+          !executableHook(join(hooksDir, name)) ||
           readFileSync(join(hooksDir, name), 'utf8') !== profileHook(name, manifest.hooks)
       )
     ) {
@@ -230,6 +241,7 @@ export function readProfile(cwd) {
       (name) =>
         !expected.includes(name) ||
         !regularFile(join(hooksDir, name)) ||
+        !executableHook(join(hooksDir, name)) ||
         readFileSync(join(hooksDir, name), 'utf8') !== humanHook(name)
     )
   ) {

@@ -73,6 +73,8 @@ Photoshop clone. The toolbar is a Photoshop clone — HARD REQUIREMENT.
   E2E specs use the extended fixture. Do not spread `useRect` groups onto DOM elements.
   Do not add browser MCPs or weaken console and theme gates. See [testing](docs/TESTING.md)
   and [E2E fixtures](e2e/README.md).
+- A standalone clone may build after `npm run nohooks` when the guard verifies the
+  completed opt-out and absence of linked worktrees.
 - Use `npm run tsc` and `npm run build` for project checks. Preserve the commit and push gates
   and their documented baselines.
 - Before takeover or cleanup, inspect the worktree, handoff and repository state. Use the scoped
