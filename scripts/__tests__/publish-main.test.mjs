@@ -157,6 +157,26 @@ describe('parseArgs', () => {
 });
 
 describe('publishMain', () => {
+  it.each([
+    ['the same single endpoint', { origin: [PUSH_URL], mirror: [PUSH_URL] }, /distinct push URLs/],
+    [
+      'a partially overlapping endpoint list',
+      { origin: [PUSH_URL, MIRROR_PUSH_URL], mirror: [MIRROR_PUSH_URL] },
+      /exactly one push URL/,
+    ],
+  ])('refuses %s before any network call or gate', async (_label, endpoints, reason) => {
+    const harness = createHarness();
+    await expect(
+      publishMain(REVIEWED, { dependencies: { ...harness, destinations: () => endpoints } })
+    ).rejects.toThrow(reason);
+    expect(
+      harness.calls.some(
+        ({ args }) => ['fetch', 'push'].includes(args[0]) || (args[0] === 'ls-remote' && args[1] !== '--get-url')
+      )
+    ).toBe(false);
+    expect(harness.gateRuns).toEqual([]);
+  });
+
   it('publishes the pinned SHA to origin before mirror and verifies both', async () => {
     const harness = createHarness();
 

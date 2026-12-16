@@ -4,6 +4,12 @@ import { join } from 'node:path';
 import { deriveScriptTests, scanTestSource } from '../lib/test-write-boundaries.mjs';
 
 const TEST_DIRECTORY = join(import.meta.dirname, '.');
+let cachedScriptTests;
+
+function scriptTests() {
+  cachedScriptTests ??= deriveScriptTests(TEST_DIRECTORY);
+  return cachedScriptTests;
+}
 
 const REVIEWED = {
   'protection-profile.test.mjs': {
@@ -352,7 +358,7 @@ const REVIEWED = {
   'mutation-fixture.test.mjs': {
     scope:
       'Disposable source, sentinel and fixture repositories are created under unique OS temporary directories (recorded and removed afterwards); spawned children are git and this Node run only inside them, the sentinel standing for the real checkout is proved byte-identical, and process environment changes are restored (skipped on Windows).',
-    patterns: `filesystem-write:mkdirSync=8 filesystem-write:mkdtempSync=2 filesystem-write:renameSync=1 filesystem-write:rmSync=2 filesystem-write:symlinkSync=3 filesystem-write:writeFileSync=10 process-env-write:Object.assign:<object>=1 process-env-write:delete:<computed>=1 subprocess:spawnSync=4`,
+    patterns: `filesystem-write:linkSync=1 filesystem-write:mkdirSync=8 filesystem-write:mkdtempSync=2 filesystem-write:renameSync=1 filesystem-write:rmSync=2 filesystem-write:symlinkSync=3 filesystem-write:writeFileSync=11 process-env-write:Object.assign:<object>=1 process-env-write:delete:<computed>=1 subprocess:spawnSync=7`,
   },
   'delivery-receipt.test.mjs': {
     scope:
@@ -865,7 +871,7 @@ describe('script-test resource boundary audit', () => {
   });
 
   it('derives every script test and requires exact reviewed pattern classifications', { timeout: 30_000 }, () => {
-    const tests = deriveScriptTests(TEST_DIRECTORY);
+    const tests = scriptTests();
     const names = new Set(tests.map(({ name }) => name));
     const unclassified = [];
     const stale = [];
@@ -893,7 +899,7 @@ describe('script-test resource boundary audit', () => {
   });
 
   it('requires explicit classification for tests with zero detected side effects', { timeout: 30_000 }, () => {
-    const tests = deriveScriptTests(TEST_DIRECTORY);
+    const tests = scriptTests();
     const unclassifiedZeroFindings = [];
     for (const { name, findings } of tests) {
       if (findings.length === 0 && !REVIEWED[name]) {
@@ -904,7 +910,7 @@ describe('script-test resource boundary audit', () => {
   });
 
   it('keeps intentional shared reads and their boundaries explicit', { timeout: 30_000 }, () => {
-    const tests = new Map(deriveScriptTests(TEST_DIRECTORY).map(({ name }) => [name, true]));
+    const tests = new Map(scriptTests().map(({ name }) => [name, true]));
     for (const { file, resource, evidence, rule } of SHARED_READS) {
       expect(tests.has(file), `${file} must remain in the derived scan`).toBe(true);
       expect(resource, `${file} needs a named shared resource`).toBeTruthy();
@@ -916,7 +922,7 @@ describe('script-test resource boundary audit', () => {
 
   // This derives and parses every script test; its isolated run exceeded 5s at 6.5s.
   it('keeps process-wide environment mutation separate from filesystem writes', { timeout: 30_000 }, () => {
-    const tests = new Map(deriveScriptTests(TEST_DIRECTORY).map(({ name, findings }) => [name, findings]));
+    const tests = new Map(scriptTests().map(({ name, findings }) => [name, findings]));
     for (const { file, keys, evidence, rule } of PROCESS_ENV_WRITES) {
       const findings = tests.get(file);
       expect(findings, `${file} must remain in the derived scan`).toBeDefined();

@@ -114,7 +114,6 @@ function createFixture() {
   const hooks = path.join(root, 'no-hooks');
   const home = path.join(root, 'home');
   for (const dir of [bin, state, hooks, home]) mkdirSync(dir);
-  writeFileSync(path.join(hooks, 'pre-push'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   writeFileSync(path.join(bin, 'ssh'), `#!${process.execPath}\n${FAKE_SSH}`);
   chmodSync(path.join(bin, 'ssh'), 0o755);
   writeFileSync(path.join(state, 'mode.json'), '{}');
@@ -133,6 +132,8 @@ function createFixture() {
   const originGit = path.join(root, 'origin.git');
   const mirrorGit = path.join(root, 'mirror.git');
   const work = path.join(root, 'work');
+  const prePushArgs = path.join(state, 'pre-push-args');
+  const prePushInput = path.join(state, 'pre-push-input');
   git(root, ['init', '-q', '--bare', originGit], env);
   git(root, ['init', '-q', '--bare', mirrorGit], env);
   git(root, ['init', '-q', work], env);
@@ -144,11 +145,18 @@ function createFixture() {
   const candidate = git(work, ['rev-parse', 'HEAD'], env);
   git(work, ['remote', 'add', 'origin', `${ORIGIN_HOST}:${originGit}`], env);
   git(work, ['remote', 'add', 'mirror', `${MIRROR_HOST}:${mirrorGit}`], env);
+  // Exercise the real isolated transport's source-hook handoff without running the full gate.
+  writeFileSync(
+    path.join(hooks, 'pre-push'),
+    `#!/bin/sh\nprintf '%s\\n' "$1" "$2" >> "${prePushArgs}"\ncat >> "${prePushInput}"\n`,
+    { mode: 0o755 }
+  );
 
   const fixture = {
     base,
     candidate,
     env,
+    state,
     work,
     originGit,
     mirrorGit,
@@ -388,6 +396,14 @@ describe.skipIf(process.platform === 'win32')('the real publisher against SSH re
       for (const call of mirror) expect(keepaliveOptions(call), call.command).toEqual([]);
       expect(pushesTo(calls, MIRROR_HOST)).toHaveLength(1);
 
+      const hookArgs = readFileSync(path.join(fixture.state, 'pre-push-args'), 'utf8').trim().split(/\r?\n/);
+      expect(hookArgs).toHaveLength(4);
+      expect(hookArgs).toContain(`${ORIGIN_HOST}:${fixture.originGit}`);
+      expect(hookArgs).toContain(`${MIRROR_HOST}:${fixture.mirrorGit}`);
+      const hookInput = readFileSync(path.join(fixture.state, 'pre-push-input'), 'utf8');
+      expect(hookInput).toContain(fixture.candidate);
+      expect(hookInput).toContain('refs/heads/main');
+
       // The report says what was done, and nothing that could carry a secret.
       const verdict = { status: 'effective', interval: 15, countMax: 6, basis: 'command line' };
       expect(result.transport).toEqual({
@@ -425,8 +441,8 @@ describe.skipIf(process.platform === 'win32')('the real publisher against SSH re
 
     it('does nothing at all, and polls no CI, when both remotes already hold the candidate', async () => {
       const fixture = createFixture();
-      fixture.git(['push', '-q', 'origin', `${fixture.candidate}:refs/heads/main`]);
-      fixture.git(['push', '-q', 'mirror', `${fixture.candidate}:refs/heads/main`]);
+      fixture.git(['push', '--no-verify', '-q', 'origin', `${fixture.candidate}:refs/heads/main`]);
+      fixture.git(['push', '--no-verify', '-q', 'mirror', `${fixture.candidate}:refs/heads/main`]);
       const before = pushesTo(fixture.calls(), ORIGIN_HOST).length;
 
       const result = await run(fixture);
@@ -438,8 +454,8 @@ describe.skipIf(process.platform === 'win32')('the real publisher against SSH re
 
     it('prints one outcome line and one transport line from the command line, with exit status 0', () => {
       const fixture = createFixture();
-      fixture.git(['push', '-q', 'origin', `${fixture.candidate}:refs/heads/main`]);
-      fixture.git(['push', '-q', 'mirror', `${fixture.candidate}:refs/heads/main`]);
+      fixture.git(['push', '--no-verify', '-q', 'origin', `${fixture.candidate}:refs/heads/main`]);
+      fixture.git(['push', '--no-verify', '-q', 'mirror', `${fixture.candidate}:refs/heads/main`]);
 
       const cli = spawnSync(process.execPath, [path.resolve('scripts/publish-main.mjs'), '--sha', fixture.candidate], {
         cwd: fixture.work,
@@ -736,7 +752,7 @@ describe.skipIf(process.platform === 'win32')('the real publisher against SSH re
       const fixture = createFixture();
       const secondGit = path.join(path.dirname(fixture.work), 'second.git');
       git(path.dirname(fixture.work), ['init', '-q', '--bare', secondGit], fixture.env);
-      git(fixture.work, ['push', '-q', secondGit, `${fixture.base}:refs/heads/main`], fixture.env);
+      git(fixture.work, ['push', '--no-verify', '-q', secondGit, `${fixture.base}:refs/heads/main`], fixture.env);
       fixture.git(['remote', 'set-url', '--push', 'origin', `${ORIGIN_HOST}:${fixture.originGit}`]);
       fixture.git(['remote', 'set-url', '--add', '--push', 'origin', `${SECOND_HOST}:${secondGit}`]);
 

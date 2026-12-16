@@ -30,6 +30,8 @@ Photo Editor is a Photoshop clone; toolbar fidelity is required.
   and [model](MODELS.md) procedures. Keep reviewers read-only and verify their
   findings against source.
 
+- Run mutating reviews only through `runInFixture` when isolation is verified. See the [review controller](docs/REVIEW-CONTROLLER.md#mutation-isolation).
+
 ## Product and validation
 
 - Support desktop and tablet/touch at high DPI; do not add phone layouts. Keep

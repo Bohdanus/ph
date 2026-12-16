@@ -121,6 +121,7 @@ function publicationUrls(dependencies) {
     }
     urls[remote] = url;
   }
+  if (urls.origin === urls.mirror) throw new Error('origin and mirror must have distinct push URLs');
   return urls;
 }
 
