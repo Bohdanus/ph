@@ -59,6 +59,7 @@ Keep pixel-substitution tools such as Color Replacement on their own args, proce
 - Before launching a subagent, prefer a free model by default. Do not launch Terra or Sol unless the operator has given an explicit instruction in the current conversation naming the specific subtask and acknowledging the compute cost.
 - See [MODELS.md](MODELS.md) for model/provider guidance.
 - Photoshop behavior, UX, and non-trivial algorithms require Adobe or other primary-source research. Non-trivial changes require a fresh read-only review; cross-module or high-risk changes require two. See [`docs/ORCHESTRATION.md#the-task-lifecycle`](docs/ORCHESTRATION.md#the-task-lifecycle) and [`docs/CODE-REVIEW.md`](docs/CODE-REVIEW.md).
+- Any review step that writes a mutation must run through `runInFixture` as documented in [Review controller](docs/REVIEW-CONTROLLER.md#mutation-isolation). If isolation cannot be verified, do not start a mutating child.
 
 ## Browser And Validation
 

@@ -52,15 +52,38 @@ describe('pinned Git transport', () => {
   it('ignores a rewrite added to the source after the endpoint was pinned and still runs its gate', () => {
     const { cwd, target, other, hooks, root, env, git, sha } = fixture();
     const receipt = path.join(root, 'hook-receipt');
-    writeFileSync(path.join(hooks, 'pre-push'), `#!/bin/sh\ncat > "${receipt}"\n`, { mode: 0o755 });
-    git(['config', `url.${other}.insteadOf`, target]);
-    git(['config', `url.${other}.pushInsteadOf`, target]);
-    expect(git(['ls-remote', '--get-url', target])).toBe(other);
+    writeFileSync(
+      path.join(hooks, 'pre-push'),
+      `#!/bin/sh\ncat > "${receipt}"\ngit config "url.${other}.insteadOf" "${target}"\ngit config "url.${other}.pushInsteadOf" "${target}"\n`,
+      { mode: 0o755 }
+    );
+    expect(git(['ls-remote', '--get-url', target])).toBe(target);
     pinnedGit(['push', target, `${sha}:refs/heads/main`], { cwd, env });
+    expect(git(['ls-remote', '--get-url', target])).toBe(other);
     expect(git(['--git-dir', target, 'rev-parse', 'main'])).toBe(sha);
     expect(() => git(['--git-dir', other, 'rev-parse', '--verify', 'main'])).toThrow();
     expect(readFileSync(receipt, 'utf8')).toContain(sha);
     expect(pinnedGit(['ls-remote', '--exit-code', target, 'refs/heads/main'], { cwd, env })).toContain(sha);
+  });
+
+  it('ignores caller system and global Git rewrites in the isolated transport', () => {
+    const { cwd, target, other, hooks, root, env, git, sha } = fixture();
+    writeFileSync(path.join(hooks, 'pre-push'), '#!/bin/sh\ncat >/dev/null\n', { mode: 0o755 });
+    const systemConfig = path.join(root, 'system.gitconfig');
+    const globalConfig = path.join(root, 'global.gitconfig');
+    git(['config', '--file', systemConfig, `url.${other}.insteadOf`, target], root);
+    git(['config', '--file', globalConfig, `url.${other}.pushInsteadOf`, target], root);
+    const hostileEnv = {
+      ...env,
+      GIT_CONFIG_NOSYSTEM: '0',
+      GIT_CONFIG_SYSTEM: systemConfig,
+      GIT_CONFIG_GLOBAL: globalConfig,
+    };
+
+    pinnedGit(['push', target, `${sha}:refs/heads/main`], { cwd, env: hostileEnv });
+
+    expect(git(['--git-dir', target, 'rev-parse', 'main'])).toBe(sha);
+    expect(() => git(['--git-dir', other, 'rev-parse', '--verify', 'main'])).toThrow();
   });
 
   it.skipIf(process.platform === 'win32')('resolves a relative SSH command from the source checkout', () => {
