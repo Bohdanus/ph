@@ -239,6 +239,17 @@ function restoreNpmLink() {
  * whole mechanism exists to end.
  */
 function main() {
+  if (process.argv.includes('--restore-strict')) {
+    try {
+      const result = install();
+      if (!result.installed && existsSync(REAL_COMPILER)) throw new Error(result.reason);
+      return;
+    } catch (error) {
+      process.stderr.write('tsc-guard: could not restore guard: ' + error.message + '\n');
+      process.exitCode = 1;
+      return;
+    }
+  }
   // Keep the normal compiler launcher in an operator-provisioned standalone clone.
   try {
     const checkout = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: REPO_ROOT, encoding: 'utf8' });

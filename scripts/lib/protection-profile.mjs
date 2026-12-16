@@ -184,6 +184,18 @@ export function readProfile(cwd, { allowUnguardedHuman = false } = {}) {
   };
   const mode = enabled !== 'true' && !location.primary ? null : read('ph.protectionProfile');
   if (mode === null) {
+    if (!location.primary) {
+      const active = gitAt(location.root, ['config', '--get', 'core.hooksPath'], { optional: true });
+      if (
+        ['ph-human-hooks', 'ph-no-hooks', 'ph-profile-hooks'].some((name) => active === join(location.commonDir, name))
+      ) {
+        const first = gitAt(location.root, ['worktree', 'list', '--porcelain', '-z']).split('\0')[0];
+        const primary = readProfile(first.slice('worktree '.length), { allowUnguardedHuman: true });
+        if (primary.primary && primary.mode === 'human' && (primary.manifest.humanGuard === 1 || allowUnguardedHuman))
+          return { ...location, mode: 'strict', hooks: [], inheritedHuman: true };
+        throw new Error('inherited human profile requires manual review');
+      }
+    }
     if (
       readdirSync(location.gitDir).some((name) =>
         ['ph-profile-hooks', 'ph-human-hooks', 'ph-no-hooks', 'ph-protection-profile.json'].includes(name)
@@ -198,14 +210,18 @@ export function readProfile(cwd, { allowUnguardedHuman = false } = {}) {
   // human hooks path must use the shared gate in the new checkout.
   if (!location.primary && mode === 'human') {
     const active = gitAt(location.root, ['config', '--get', 'core.hooksPath'], { optional: true });
-    if (active === join(location.commonDir, 'ph-human-hooks')) {
+    const inheritedPaths = ['ph-human-hooks', 'ph-no-hooks', 'ph-profile-hooks'];
+    if (
+      !regularFile(join(location.gitDir, 'ph-protection-profile.json')) &&
+      inheritedPaths.some((name) => active === join(location.commonDir, name))
+    ) {
       const first = gitAt(location.root, ['worktree', 'list', '--porcelain', '-z']).split('\0')[0];
-      const primary = readProfile(first.slice('worktree '.length), { allowUnguardedHuman });
-      if (primary.primary && primary.mode === 'human' && primary.manifest.humanGuard === 1) {
+      const primary = readProfile(first.slice('worktree '.length), { allowUnguardedHuman: true });
+      if (primary.primary && primary.mode === 'human' && (primary.manifest.humanGuard === 1 || allowUnguardedHuman)) {
         return { ...location, mode: 'strict', hooks: [], inheritedHuman: true };
       }
+      throw new Error('inherited human profile requires manual review');
     }
-    if (!allowUnguardedHuman) throw new Error('inherited human profile requires manual review');
   }
   if (mode === 'strict' || mode === 'agent') {
     const active = gitAt(location.root, ['config', '--get', 'core.hooksPath'], { optional: true });

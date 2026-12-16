@@ -470,6 +470,50 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
       'typescript/bin/tsc'
     );
     expect(f.run('node', ['node_modules/.bin/tsc', '--noEmit']).status).toBe(0);
+    const restored = f.provision(['nohuman']);
+    expect(restored.status, restored.stdout + restored.stderr).toBe(0);
+    expect(f.ok('node', ['-e', "console.log(require('fs').readlinkSync('node_modules/.bin/tsc'))"])).toContain(
+      'tsc-guard.mjs'
+    );
+    expect(f.run('node', ['node_modules/.bin/tsc', '--noEmit']).status).not.toBe(0);
+  });
+
+  it('restores inherited legacy empty hooks before removing the primary profile', () => {
+    const f = fixture();
+    f.ok('npm', ['run', 'prepare']);
+    f.independent();
+    f.ok('git', ['config', '--local', 'extensions.worktreeConfig', 'true']);
+    const gitDir = realpathSync(join(f.repo, '.git'));
+    const empty = join(gitDir, 'ph-no-hooks');
+    f.ok('mkdir', [empty]);
+    writeFileSync(
+      join(gitDir, 'ph-protection-profile.json'),
+      JSON.stringify({
+        mode: 'human',
+        configScope: 'worktree',
+        gitDir,
+        commonDir: gitDir,
+        hooks: [],
+        hooksDir: empty,
+        previousHooksPath: null,
+        previousProfile: null,
+      })
+    );
+    f.ok('git', ['config', '--worktree', 'core.hooksPath', empty]);
+    f.ok('git', ['config', '--worktree', 'ph.protectionProfile', 'human']);
+    const task = join(f.root, 'legacy-task');
+    f.ok('git', ['worktree', 'add', '-b', 'legacy-task', task]);
+    f.ok('mkdir', ['-p', 'node_modules/.bin', 'node_modules/typescript/bin'], task);
+    writeFileSync(join(task, 'node_modules/typescript/bin/tsc'), 'process.exit(0);\n', { mode: 0o755 });
+    expect(f.provision(['nohuman']).status).not.toBe(0);
+    const restored = f.provision(['strict'], task);
+    expect(restored.status, restored.stdout + restored.stderr).toBe(0);
+    expect(f.ok('node', ['-e', "console.log(require('fs').readlinkSync('node_modules/.bin/tsc'))"], task)).toContain(
+      'tsc-guard.mjs'
+    );
+    const primary = f.provision(['nohuman']);
+    expect(primary.status, primary.stdout + primary.stderr).toBe(0);
+    expect(f.run('git', ['commit', '--allow-empty', '-m', 'no chat'], task).status).not.toBe(0);
   });
 
   it('refuses human when the effective hooks path is a custom shared path', () => {

@@ -165,14 +165,14 @@ function installHumanProfile(loc, { previousHooksPath, previousProfile, noHooksD
 function restoreProfile(loc, current, { privateDir, noHooksDir, manifestPath, scope }) {
   const { previousHooksPath, previousProfile } = current.manifest;
   const managed = join(loc.commonDir, 'hooks-gate');
-  if (current.manifest.humanGuard === 1) {
+  if (current.mode === 'human') {
     const records = gitAt(loc.root, ['worktree', 'list', '--porcelain', '-z'])
       .split('\0')
       .filter((entry) => entry.startsWith('worktree '))
       .map((entry) => entry.slice('worktree '.length));
     for (const root of records) {
       if (samePath(root, loc.root)) continue;
-      const hooks = gitAt(root, ['config', '--worktree', '--get', 'core.hooksPath'], { optional: true });
+      const hooks = gitAt(root, ['config', '--get', 'core.hooksPath'], { optional: true });
       if (hooks && samePath(hooks, current.hooksDir)) {
         throw new Error('restore strict in each worktree using inherited human hooks before restoring the primary');
       }
@@ -250,6 +250,15 @@ function restoreProfile(loc, current, { privateDir, noHooksDir, manifestPath, sc
         'could not restore agent hooks: ' + (result.stderr || result.error?.message || 'installer failed')
       );
     }
+    if (current.mode === 'human') {
+      try {
+        restoreCompilerGuard(loc.root);
+      } catch (error) {
+        setConfig(loc.root, restoreScope, 'core.hooksPath', priorHooks);
+        setConfig(loc.root, restoreScope, 'ph.protectionProfile', priorMode);
+        throw error;
+      }
+    }
   }
   setConfig(loc.root, restoreScope, 'ph.protectionProfile', previousProfile ?? null);
   if (current.manifest.humanGuard === 1) {
@@ -266,6 +275,15 @@ function restoreProfile(loc, current, { privateDir, noHooksDir, manifestPath, sc
   return readProfile(loc.root);
 }
 
+function restoreCompilerGuard(root) {
+  const compiler = fileURLToPath(new URL('./install-tsc-guard.mjs', import.meta.url));
+  const restored = spawnSync(process.execPath, [compiler, '--restore-strict'], { cwd: root, encoding: 'utf8' });
+  if (restored.status !== 0)
+    throw new Error(
+      'could not restore compiler guard: ' + (restored.stderr || restored.error?.message || 'installer failed')
+    );
+}
+
 /** Provisioning is an operator action. Local hooks are not a security boundary. */
 export function changeProfile(cwd, action, omitted = []) {
   assertOperator();
@@ -273,12 +291,22 @@ export function changeProfile(cwd, action, omitted = []) {
   const current = readProfile(loc.root, { allowUnguardedHuman: ['nohuman', 'strict', 'agent'].includes(action) });
   if (action === 'status') return current;
   if (current.inheritedHuman) {
-    if (action !== 'strict' || omitted.length) throw new Error('restore inherited human settings with strict first');
+    if (!['strict', 'nohuman'].includes(action) || omitted.length)
+      throw new Error('restore inherited human settings with strict first');
     enableWorktreeConfig(loc.root);
     const gate = checkManagedGate(loc);
-    setConfig(loc.root, '--worktree', 'core.hooksPath', gate);
-    setConfig(loc.root, '--worktree', 'ph.protectionProfile', 'strict');
-    return readProfile(loc.root);
+    const hooks = gitAt(loc.root, ['config', '--worktree', '--get', 'core.hooksPath'], { optional: true });
+    const mode = gitAt(loc.root, ['config', '--worktree', '--get', 'ph.protectionProfile'], { optional: true });
+    try {
+      setConfig(loc.root, '--worktree', 'core.hooksPath', gate);
+      setConfig(loc.root, '--worktree', 'ph.protectionProfile', 'strict');
+      restoreCompilerGuard(loc.root);
+      return readProfile(loc.root);
+    } catch (error) {
+      setConfig(loc.root, '--worktree', 'core.hooksPath', hooks);
+      setConfig(loc.root, '--worktree', 'ph.protectionProfile', mode);
+      throw error;
+    }
   }
   if (action === 'nohuman') {
     if (omitted.length) throw new Error('hook selection is only valid for linked');
