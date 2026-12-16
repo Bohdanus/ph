@@ -65,9 +65,7 @@ const drawRows = (page: Page): Locator => historyRows(page).filter({ hasText: /^
 const disableButton = (row: Locator): Locator => row.getByTitle('Disable history item');
 const enableButton = (row: Locator): Locator => row.getByTitle('Enable history item');
 
-/** Rows for selection entries. Currently all labeled "selection" (lowercase, CSS capitalize only affects visual) per HANDOFF item 32. */
-// Selection history rows are titled 'change selection' when a selection is made and 'deselect' when it is cleared
-// (selectionHistoryTitle), so the clear row does not contain the word "selection".
+// Selection rows are titled "change selection" or "deselect". Include both when locating them.
 const selectionRows = (page: Page): Locator => historyRows(page).filter({ hasText: /selection|deselect/ });
 
 test.describe('History panel', () => {
@@ -238,7 +236,7 @@ test.describe('History panel', () => {
       await waitForCommittedAnts(page, 'the selection to be created');
       // Verify selection row appears
       await expect(selectionRows(page)).toHaveCount(1);
-      await expect(selectionRows(page).first()).toContainText('selection');
+      await expect(selectionRows(page).first()).toContainText('change selection');
       await expect(selectionRows(page).first().getByTitle('Current state')).toBeVisible();
     });
 
@@ -261,7 +259,7 @@ test.describe('History panel', () => {
       await waitForCommittedAnts(page, 'the magic wand selection to be created');
       // Verify selection row appears
       await expect(selectionRows(page)).toHaveCount(1);
-      await expect(selectionRows(page).first()).toContainText('selection');
+      await expect(selectionRows(page).first()).toContainText('change selection');
       await expect(selectionRows(page).first().getByTitle('Current state')).toBeVisible();
     });
 

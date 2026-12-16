@@ -12,7 +12,7 @@ const ORIGIN = 'a'.repeat(40);
 const MIRROR = 'b'.repeat(40);
 const REVIEWED = 'c'.repeat(40);
 const PUSH_URL = 'ssh://push.example.invalid/origin.git';
-const MIRROR_URL = 'ssh://mirror.example.invalid/repo.git';
+const MIRROR_PUSH_URL = 'ssh://push.example.invalid/mirror.git';
 const ADVANCED = 'd'.repeat(40);
 
 function createHarness({
@@ -28,14 +28,10 @@ function createHarness({
 } = {}) {
   const remoteTips = { origin, mirror };
   // What an exact push URL answers; by default the default push URL is another name for origin's repository.
-  const remoteName = (target) => (target === PUSH_URL ? 'origin' : target === MIRROR_URL ? 'mirror' : target);
   const tipOf = (target) => {
-    if (target in pushEndpoints && pushes.length > 0) return pushEndpoints[target];
-    return target === PUSH_URL
-      ? remoteTips.origin
-      : target === MIRROR_URL
-        ? remoteTips.mirror
-        : (remoteTips[target] ?? remoteTips.origin);
+    if (target in pushEndpoints) return pushEndpoints[target];
+    if (target === PUSH_URL) return remoteTips.origin;
+    return target === MIRROR_PUSH_URL ? remoteTips.mirror : remoteTips[target];
   };
   const fetchedRefs = new Map();
   const calls = [];
@@ -59,9 +55,9 @@ function createHarness({
       return `${named}\trefs/heads/main`;
     }
     if (command === 'fetch') {
-      const remote = remoteName(args[3]);
+      const remote = args[3];
       const [, ref] = args[4].split(':');
-      fetchedRefs.set(ref, remoteTips[remote]);
+      fetchedRefs.set(ref, tipOf(remote));
       return '';
     }
     if (command === 'update-ref' && first === '-d') {
@@ -69,7 +65,7 @@ function createHarness({
       return '';
     }
     if (command === 'push') {
-      const remote = remoteName(first);
+      const remote = first === PUSH_URL ? 'origin' : first === MIRROR_PUSH_URL ? 'mirror' : first;
       const [sha, ref] = second.split(':');
       pushes.push({ remote, sha, ref });
       if (onPush) onPush({ remote, sha, remoteTips, pushes });
@@ -83,13 +79,21 @@ function createHarness({
     calls.push({ args });
     if (args[0] === '-c') {
       const match = /^remote\.(.+)\.url=(.+)$/.exec(args[1]);
-      return { status: 0, stdout: `${match[1]}\t${match[2]} (push)` };
+      return {
+        status: 0,
+        stdout: `${match[1]}	${match[2]} (push)
+`,
+        stderr: '',
+      };
     }
-    if (args[0] === 'ls-remote' && args[1] === '--get-url') return { status: 0, stdout: args[2] };
-    if (args[0] === 'remote' && args[1] === 'get-url') {
-      const remote = args.at(-1);
-      const url = remote === 'origin' ? PUSH_URL : MIRROR_URL;
-      return (remote === 'origin' ? pushUrlListing : null) ?? { status: 0, stdout: `${url}\n`, stderr: '' };
+    if (args[0] === 'ls-remote' && args[1] === '--get-url') {
+      return { status: 0, stdout: args.at(-1) + '\n', stderr: '' };
+    }
+    if (args.join(' ') === 'remote get-url --push --all origin') {
+      return pushUrlListing ?? { status: 0, stdout: `${PUSH_URL}\n`, stderr: '' };
+    }
+    if (args.join(' ') === 'remote get-url --push --all mirror') {
+      return { status: 0, stdout: `${MIRROR_PUSH_URL}\n`, stderr: '' };
     }
     if (args[0] !== 'merge-base' || args[1] !== '--is-ancestor') {
       throw new Error(`unexpected gitResult call: ${args.join(' ')}`);
@@ -100,7 +104,47 @@ function createHarness({
   // No ssh here: the unit harness has no transport to resolve. scripts/__tests__/publish-main-ssh.test.mjs runs the real one.
   const keepalive = () => ({ applied: false, code: 'unit-harness', reason: 'the unit harness has no ssh transport' });
 
-  return { calls, fetchedRefs, git, gitResult, pushes, remoteTips, guard: readyGuard, keepalive };
+  // The gate and its proof have their own suites (publication-batch.test.mjs); here they are counted stand-ins.
+  const gateRuns = [];
+  const gate = async (sha) => {
+    gateRuns.push(sha);
+    return { status: 0 };
+  };
+  let stored = null;
+  const proof = {
+    load: () => stored,
+    save: (batch) => void (stored = structuredClone(batch)),
+    retire: () => void (stored = null),
+  };
+  const destinations = () => {
+    const urls = {};
+    for (const remote of ['origin', 'mirror']) {
+      const result = gitResult(['remote', 'get-url', '--push', '--all', remote]);
+      if (result.status !== 0) throw new Error(`could not list the push URLs of ${remote}: ${result.stderr}`);
+      urls[remote] = result.stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+    }
+    return urls;
+  };
+  const tree = (sha) => `tree-of-${sha}`;
+
+  return {
+    calls,
+    fetchedRefs,
+    git,
+    gitResult,
+    pushes,
+    remoteTips,
+    guard: readyGuard,
+    keepalive,
+    gate,
+    gateRuns,
+    proof,
+    destinations,
+    tree,
+  };
 }
 
 describe('parseArgs', () => {
@@ -113,6 +157,26 @@ describe('parseArgs', () => {
 });
 
 describe('publishMain', () => {
+  it.each([
+    ['the same single endpoint', { origin: [PUSH_URL], mirror: [PUSH_URL] }, /distinct push URLs/],
+    [
+      'a partially overlapping endpoint list',
+      { origin: [PUSH_URL, MIRROR_PUSH_URL], mirror: [MIRROR_PUSH_URL] },
+      /exactly one push URL/,
+    ],
+  ])('refuses %s before any network call or gate', async (_label, endpoints, reason) => {
+    const harness = createHarness();
+    await expect(
+      publishMain(REVIEWED, { dependencies: { ...harness, destinations: () => endpoints } })
+    ).rejects.toThrow(reason);
+    expect(
+      harness.calls.some(
+        ({ args }) => ['fetch', 'push'].includes(args[0]) || (args[0] === 'ls-remote' && args[1] !== '--get-url')
+      )
+    ).toBe(false);
+    expect(harness.gateRuns).toEqual([]);
+  });
+
   it('publishes the pinned SHA to origin before mirror and verifies both', async () => {
     const harness = createHarness();
 
@@ -189,9 +253,24 @@ describe('publishMain', () => {
       return harness.git(args, options);
     };
 
-    await expect(publishMain(REVIEWED, { dependencies: { ...harness, git } })).rejects.toThrow(/origin push failed/);
+    await expect(publishMain(REVIEWED, { dependencies: { ...harness, git } })).resolves.toMatchObject({
+      outcome: OUTCOME.DEFERRED,
+      disposition: 'UNKNOWN',
+      pushes: { origin: 1, mirror: 0 },
+    });
     expect(harness.pushes).toEqual([]);
     expect(harness.remoteTips).toEqual({ origin: ORIGIN, mirror: ORIGIN });
+  });
+
+  it('sanitizes an ambiguous mirror transport failure', async () => {
+    const harness = createHarness({
+      onPush: ({ remote }) => {
+        if (remote === 'mirror') throw new Error('failed https://user:secret@example.invalid/repo');
+      },
+    });
+    const result = await publishMain(REVIEWED, { dependencies: harness });
+    expect(result).toMatchObject({ outcome: OUTCOME.MIRROR_PENDING, disposition: 'UNKNOWN' });
+    expect(result.reason).not.toContain('secret');
   });
 
   it('leaves mirror untouched if its live tip moves after the origin push', async () => {
@@ -226,11 +305,8 @@ describe('the SSH keepalive hand-off (PEWORK-268)', () => {
       dependencies: { ...harness, git, keepalive: (...a) => (asked.push(a.join(':')), keepalive(...a)) },
     };
   };
-  const remoteOf = (args) => {
-    const target =
-      args[0] === 'push' ? args[1] : args[0] === 'ls-remote' ? args[2] : args[0] === 'fetch' ? args[3] : null;
-    return target === MIRROR_URL ? 'mirror' : target;
-  };
+  const remoteOf = (args) =>
+    args[0] === 'push' ? args[1] : args[0] === 'ls-remote' ? args[2] : args[0] === 'fetch' ? args[3] : null;
   const plan = (remote, operation) => ({
     applied: true,
     source: 'default',
@@ -238,7 +314,7 @@ describe('the SSH keepalive hand-off (PEWORK-268)', () => {
     env: { GIT_SSH_COMMAND: `ssh ${operation}` },
   });
 
-  it('uses the push transport for endpoint reads and the fetch transport for fetch', async () => {
+  it('gives origin ls-remote, fetch and push the planned environment merged over the one it was given, and nothing else anything', async () => {
     const { seen, asked, dependencies } = recording(plan);
 
     await publishMain(REVIEWED, { cwd: '/repo', env: { PATH: '/p' }, dependencies });
@@ -247,13 +323,20 @@ describe('the SSH keepalive hand-off (PEWORK-268)', () => {
     expect(remoteCalls.length).toBeGreaterThan(6);
     for (const { args, options } of remoteCalls) {
       const remote = remoteOf(args);
-      if (remote === 'mirror' || remote === MIRROR_URL) {
-        expect(options, args.join(' ')).toEqual({ cwd: '/repo' });
+      // A push also names its batch, so the leg's hook can check it against the proof (PEWORK-410).
+      const batch = args[0] === 'push' ? { PH_PUBLICATION_BATCH: expect.any(String) } : {};
+      if (remote === 'mirror' || remote === MIRROR_PUSH_URL) {
+        expect(options, args.join(' ')).toEqual(
+          args[0] === 'push'
+            ? { cwd: '/repo', publicationRemote: 'mirror', env: { PATH: '/p', ...batch } }
+            : { cwd: '/repo' }
+        );
       } else {
-        const operation = 'push';
+        const operation = args[0] === 'push' || remote === PUSH_URL ? 'push' : 'fetch';
         expect(options, args.join(' ')).toEqual({
           cwd: '/repo',
-          env: { PATH: '/p', GIT_SSH_COMMAND: `ssh ${operation}` },
+          ...(args[0] === 'push' ? { publicationRemote: 'origin' } : {}),
+          env: { PATH: '/p', GIT_SSH_COMMAND: `ssh ${operation}`, ...batch },
         });
       }
     }
@@ -269,7 +352,17 @@ describe('the SSH keepalive hand-off (PEWORK-268)', () => {
 
     const result = await publishMain(REVIEWED, { cwd: '/repo', dependencies });
 
-    for (const { options } of seen) expect(options).toEqual({ cwd: '/repo' });
+    for (const { args, options } of seen) {
+      expect(options, args.join(' ')).toEqual(
+        args[0] === 'push'
+          ? {
+              cwd: '/repo',
+              publicationRemote: args[1] === PUSH_URL ? 'origin' : 'mirror',
+              env: { ...process.env, PH_PUBLICATION_BATCH: expect.any(String) },
+            }
+          : { cwd: '/repo' }
+      );
+    }
     expect(result.transport).toEqual({
       origin: {
         push: { applied: false, code: 'not-ssh-url', reason: 'x' },
@@ -302,7 +395,7 @@ describe('the SSH keepalive hand-off (PEWORK-268)', () => {
       if (pushed && args[0] === 'ls-remote') {
         reads.push(args[2]);
         // The first read after the push is the readback, of the push URL; the next is the ordinary check of `origin`.
-        if (args[2] === MIRROR_URL) throw new Error('origin ls-remote down');
+        if (args[2] === PUSH_URL && reads.length > 1) throw new Error('origin ls-remote down');
       }
       return harness.git(args, options);
     };
@@ -312,97 +405,161 @@ describe('the SSH keepalive hand-off (PEWORK-268)', () => {
     await expect(publishMain(REVIEWED, { cwd: '/repo', dependencies: { ...harness, git } })).rejects.toThrow(
       /origin ls-remote down/
     );
-    expect(reads).toEqual([PUSH_URL, MIRROR_URL]);
+    expect(reads).toEqual([PUSH_URL, MIRROR_PUSH_URL, PUSH_URL]);
     expect(harness.pushes.map(({ remote }) => remote)).toEqual(['origin']);
     expect(harness.remoteTips).toEqual({ origin: REVIEWED, mirror: ORIGIN });
   });
 
-  describe('publication endpoint provenance', () => {
-    it('reads and fetches the push endpoint even when the fetch remote points elsewhere', async () => {
-      const harness = createHarness();
-      await publishMain(REVIEWED, { dependencies: harness });
-      const calls = harness.calls.map(({ args }) => args);
-      expect(calls.filter((args) => args[0] === 'fetch').map((args) => args[3])).toEqual([PUSH_URL, MIRROR_URL]);
-      expect(calls.filter((args) => args[0] === 'push').map((args) => args[1])).toEqual([PUSH_URL, MIRROR_URL]);
-      expect(calls.some((args) => args[0] === 'ls-remote' && args[1] === '--exit-code' && args[2] === 'origin')).toBe(
-        false
-      );
-    });
+  it('uses the pinned URL for every network operation and the named leg for the hook', async () => {
+    const harness = createHarness();
+    const seen = [];
+    const networkGit = (args, options) => {
+      seen.push({ args, options });
+      return harness.git(args, options);
+    };
+    await publishMain(REVIEWED, { dependencies: { ...harness, networkGit } });
+    expect(
+      seen.filter(({ args }) => args[0] === 'push').map(({ args, options }) => [args[1], options.publicationRemote])
+    ).toEqual([
+      [PUSH_URL, 'origin'],
+      [MIRROR_PUSH_URL, 'mirror'],
+    ]);
+    expect(seen.filter(({ args }) => args[0] === 'fetch').map(({ args }) => args[3])).toEqual([
+      PUSH_URL,
+      MIRROR_PUSH_URL,
+    ]);
+  });
 
-    it('refuses an endpoint change while waiting even when the new endpoint has the same tip', async () => {
-      const harness = createHarness();
-      let moved = false;
-      const gitResult = (args, options) => {
-        if (moved && args[0] === 'remote' && args.at(-1) === 'origin') {
-          return { status: 0, stdout: 'ssh://replacement.invalid/repo.git\n' };
-        }
-        return harness.gitResult(args, options);
+  it.each(['foo', 'ext::command', 'custom::target'])('refuses ambiguous or helper endpoint %s', async (url) => {
+    const harness = createHarness({
+      pushUrlListing: {
+        status: 0,
+        stdout: `${url}
+`,
+      },
+    });
+    await expect(publishMain(REVIEWED, { dependencies: harness })).rejects.toThrow(/ambiguous/);
+    expect(harness.pushes).toEqual([]);
+    expect(harness.gateRuns).toEqual([]);
+  });
+
+  it('refuses URLs that Git would rewrite for push', async () => {
+    const harness = createHarness();
+    const gitResult = (args, options) =>
+      args[0] === '-c' ? { status: 0, stdout: 'different (push)' } : harness.gitResult(args, options);
+    await expect(publishMain(REVIEWED, { dependencies: { ...harness, gitResult } })).rejects.toThrow(/URL rewriting/);
+    expect(harness.pushes).toEqual([]);
+  });
+
+  it('refuses an endpoint change while waiting even when the new endpoint has the same tip', async () => {
+    const harness = createHarness();
+    let moved = false;
+    const destinations = () => ({
+      ...harness.destinations(),
+      ...(moved ? { origin: ['ssh://replacement.invalid/repo.git'] } : {}),
+    });
+    const guard = { ...readyGuard, waitForCi: async () => ((moved = true), { outcome: 'READY' }) };
+    await expect(publishMain(REVIEWED, { dependencies: { ...harness, destinations, guard } })).rejects.toThrow(
+      /push destination of origin changed/
+    );
+    expect(harness.pushes).toEqual([]);
+  });
+
+  describe('the readback after a push that failed reads every push endpoint, never the fetch URL (PEMSG-1466/1638)', () => {
+    const OTHER_PUSH_URL = 'git@second.example.invalid:o/r.git';
+    /** A harness whose origin push always "fails", so the readback decides. */
+    const failing = (options = {}) => {
+      const harness = createHarness(options);
+      const git = (args, o) => {
+        const result = harness.git(args, o);
+        if (args[0] === 'push' && args[1] === PUSH_URL) throw new Error('Connection to origin closed by remote host.');
+        return result;
       };
-      const guard = { ...readyGuard, waitForCi: async () => ((moved = true), { outcome: 'READY' }) };
-      await expect(publishMain(REVIEWED, { dependencies: { ...harness, gitResult, guard } })).rejects.toThrow(
-        /endpoints changed/
-      );
-      expect(harness.pushes).toEqual([]);
+      return { harness, dependencies: { ...harness, git } };
+    };
+
+    it('lists them with `remote get-url --push --all origin`, reads each exact URL, and does not read the fetch URL back', async () => {
+      const { harness, dependencies } = failing();
+      await publishMain(REVIEWED, { cwd: '/repo', dependencies }).catch(() => undefined);
+      expect(harness.calls.some(({ args }) => args.join(' ') === 'remote get-url --push --all origin')).toBe(true);
+      const readsAfterPush = harness.calls
+        .map(({ args }) => args)
+        .slice(harness.calls.findIndex(({ args }) => args[0] === 'push'))
+        .filter((args) => args[0] === 'ls-remote' && args[1] === '--exit-code');
+      expect(readsAfterPush[0]).toEqual(['ls-remote', '--exit-code', PUSH_URL, 'refs/heads/main']);
     });
 
-    it('refuses split push endpoints before any push', async () => {
-      const second = 'ssh://other.invalid/repo.git';
-      const harness = createHarness({
-        pushUrlListing: { status: 0, stdout: `${PUSH_URL}\n${second}\n` },
-        pushEndpoints: { [second]: REVIEWED },
+    it.each([ORIGIN, REVIEWED])('refuses multiple push URLs before any push, second tip %s', async (tip) => {
+      const { harness, dependencies } = failing({
+        pushUrlListing: { status: 0, stdout: `${PUSH_URL}\n${OTHER_PUSH_URL}\n`, stderr: '' },
+        pushEndpoints: { [OTHER_PUSH_URL]: tip },
       });
-      const git = (args, options) =>
-        args[0] === 'ls-remote' && args[1] === '--exit-code' && args[2] === second
-          ? `${REVIEWED}\trefs/heads/main`
-          : harness.git(args, options);
-      await expect(publishMain(REVIEWED, { dependencies: { ...harness, git } })).rejects.toThrow(/disagree/);
+      await expect(publishMain(REVIEWED, { cwd: '/repo', dependencies })).rejects.toThrow(/exactly one push URL/);
       expect(harness.pushes).toEqual([]);
-    });
-
-    it.each(['foo', 'ext::command', 'custom::target'])('refuses ambiguous or helper endpoint %s', async (url) => {
-      const harness = createHarness({ pushUrlListing: { status: 0, stdout: `${url}\n` } });
-      await expect(publishMain(REVIEWED, { dependencies: harness })).rejects.toThrow(/ambiguous/);
-      expect(harness.pushes).toEqual([]);
-    });
-
-    it('refuses URLs that Git would rewrite for push', async () => {
-      const harness = createHarness();
-      const gitResult = (args, options) =>
-        args[0] === '-c' ? { status: 0, stdout: 'different (push)' } : harness.gitResult(args, options);
-      await expect(publishMain(REVIEWED, { dependencies: { ...harness, gitResult } })).rejects.toThrow(/URL rewriting/);
-      expect(harness.pushes).toEqual([]);
+      expect(harness.gateRuns).toEqual([]);
     });
 
     it.each([
-      ['an unreadable ref', ''],
-      ['a malformed ref', 'short\trefs/heads/main'],
-      ['another ref', `${REVIEWED}\trefs/heads/other`],
-    ])('defers when %s is returned after a failed push', async (_label, answer) => {
-      const harness = createHarness();
-      let attempted = false;
-      const git = (args, options) => {
-        if (args[0] === 'push' && args[1] === PUSH_URL) {
-          attempted = true;
-          throw new Error('connection lost');
-        }
-        if (attempted && args[0] === 'ls-remote' && args[1] === '--exit-code' && args[2] === PUSH_URL) return answer;
-        return harness.git(args, options);
-      };
-      const result = await publishMain(REVIEWED, { dependencies: { ...harness, git } });
-      expect(result).toMatchObject({ outcome: OUTCOME.DEFERRED, origin: null, pushes: { origin: 1, mirror: 0 } });
+      [
+        'the URL list cannot be read',
+        { status: 128, stdout: '', stderr: 'fatal: No such remote' },
+        /could not list the push URLs/,
+      ],
+      ['the list is empty', { status: 0, stdout: '\n', stderr: '' }, /exactly one push URL/],
+    ])('%s: no gate or push', async (_name, pushUrlListing, reason) => {
+      const { harness, dependencies } = failing({ pushUrlListing });
+      await expect(publishMain(REVIEWED, { cwd: '/repo', dependencies })).rejects.toThrow(reason);
+      expect(harness.pushes).toEqual([]);
+      expect(harness.gateRuns).toEqual([]);
     });
 
-    it('accepts a failed push only when the exact endpoint reads back the candidate', async () => {
+    it('an endpoint that cannot be read after a push defers without the mirror', async () => {
       const harness = createHarness();
-      const git = (args, options) => {
-        const result = harness.git(args, options);
-        if (args[0] === 'push' && args[1] === PUSH_URL) throw new Error('connection lost');
-        return result;
+      let attempted = false;
+      const wrapped = (args, options) => {
+        if (attempted && args[0] === 'ls-remote' && args[2] === PUSH_URL)
+          throw new Error('Connection closed by remote host');
+        if (args[0] === 'push' && args[1] === PUSH_URL) {
+          attempted = true;
+          throw new Error('Connection reset');
+        }
+        return harness.git(args, options);
       };
-      await expect(publishMain(REVIEWED, { dependencies: { ...harness, git } })).resolves.toMatchObject({
-        outcome: OUTCOME.PUBLISHED,
-        pushes: { origin: 1, mirror: 1 },
-      });
+      const result = await publishMain(REVIEWED, { cwd: '/repo', dependencies: { ...harness, git: wrapped } });
+      expect(result).toMatchObject({ outcome: OUTCOME.DEFERRED, origin: null, pushes: { origin: 1, mirror: 0 } });
+      expect(result.reason).toContain('Connection closed by remote host');
+    });
+
+    it.each([
+      ['two rows', `${ORIGIN}\trefs/heads/main\n${REVIEWED}\trefs/heads/main`],
+      ['another ref', `${REVIEWED}\trefs/heads/other`],
+      ['a short sha', 'cccc\trefs/heads/main'],
+      ['nothing', ''],
+    ])('an endpoint that answers with %s is unknown too: deferred, no second push', async (_name, answer) => {
+      const harness = createHarness();
+      const git = (args, o) => {
+        if (args[0] === 'push' && args[1] === PUSH_URL) {
+          harness.git(args, o);
+          throw new Error('Connection reset by peer');
+        }
+        if (harness.pushes.length && args[0] === 'ls-remote' && args[2] === PUSH_URL) return answer;
+        return harness.git(args, o);
+      };
+      const result = await publishMain(REVIEWED, { cwd: '/repo', dependencies: { ...harness, git } });
+      expect(result).toMatchObject({ outcome: OUTCOME.DEFERRED, origin: null, pushes: { origin: 1, mirror: 0 } });
+      expect(result.reason).toContain('did not return exactly one valid refs/heads/main ref');
+      expect(harness.pushes.map(({ remote }) => remote)).toEqual(['origin']);
+    });
+
+    it('an endpoint at the old tip after a transport failure remains unknown', async () => {
+      const harness = createHarness({ pushEndpoints: { [PUSH_URL]: ORIGIN } });
+      const git = (args, o) => {
+        if (args[0] === 'push' && args[1] === PUSH_URL) throw new Error('Connection reset by peer');
+        return harness.git(args, o);
+      };
+      const result = await publishMain(REVIEWED, { cwd: '/repo', dependencies: { ...harness, git } });
+      expect(result).toMatchObject({ outcome: OUTCOME.DEFERRED, disposition: 'UNKNOWN', phase: 'origin-push' });
+      expect(result.reason).toContain('may have been accepted and reset');
     });
   });
 

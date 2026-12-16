@@ -36,6 +36,7 @@ import { dispatcher } from './lib/hook-dispatcher.mjs';
 import { applySshKeepAlive } from './lib/ssh-keepalive.mjs';
 import { installHook } from './lib/install-hook.mjs';
 import { samePath } from './lib/path-identity.mjs';
+import { clearNoHooksMarker } from './install-no-hooks.mjs';
 import { readProfile, HOOK_NAMES } from './lib/protection-profile.mjs';
 import { refreshPrivateHooks } from './protection-profile.mjs';
 
@@ -177,8 +178,11 @@ function main() {
   }
 
   const profile = readProfile(process.cwd());
+  if (profile.inheritedHuman) {
+    throw new Error('restore the inherited human profile to strict in this worktree before installing hooks');
+  }
   if (profile.mode === 'human') {
-    console.log('gate: human profile; hooks disabled for this checkout');
+    console.log('gate: human profile; private boundary hooks retained');
     return;
   }
   if (profile.mode === 'linked') {
@@ -328,6 +332,7 @@ function main() {
   // Written before the early return below: a dispatcher whose template changed
   // has to be refreshed even when the path is already correct.
   for (const name of HOOKS) installHook(path.join(hooksDir, name), dispatcher(name));
+  clearNoHooksMarker(commonDir);
 
   if (current === hooksDir) {
     console.log(`gate: refreshed ${HOOKS.join(', ')} at ${hooksDir} (core.hooksPath unchanged)`);
