@@ -46,6 +46,10 @@ the path. A zero-link path snapshot is rejected there, although an unlinked
 descriptor is treated as changing. This is a plausible race to investigate, and
 the exact cause of the observed failure remains unconfirmed. The landing code is
 outside this change and remains with its existing owner for disposition.
+The subsequent full run found the new test fixture writes missing from the
+resource-boundary inventory. Their temporary-directory scope and exact patterns
+are now classified, and the nine boundary tests pass. Check full-suite results
+against the exact revision being landed.
 
 ## Limits
 
