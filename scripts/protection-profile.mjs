@@ -28,6 +28,7 @@ import {
   humanHook,
   scopedHumanHook,
   isIndependentHumanProfile,
+  humanMachineAllowed,
   verifyValidationHooks,
 } from './lib/protection-profile.mjs';
 import { isEntryPoint } from './lib/entrypoint.mjs';
@@ -57,9 +58,8 @@ function assertOperator() {
     !process.stdin.isTTY ||
     !process.stdout.isTTY ||
     Object.keys(process.env).some((key) => /^(CODEX_|KILO_|COPILOT_|CLAUDE_CODE_|CLAUDECODE$)/i.test(key))
-  ) {
-    throw new Error('profile changes require an operator terminal outside an agent session');
-  }
+  )
+    throw new Error('protection changes require an operator terminal outside an agent session');
 }
 
 function worktrees(root) {
@@ -286,12 +286,171 @@ function restoreCompilerGuard(root) {
     );
 }
 
-/** Provisioning is an operator action. Local hooks are not a security boundary. */
+// A conditional include matches the primary Git directory only. New linked
+// worktrees retain their common managed hooks even if created later.
+function humanIncludeKey(loc) {
+  return `includeIf.gitdir:${loc.gitDir.split('\\').join('/')}.path`;
+}
+
+function installHumanClone(loc) {
+  if (!humanMachineAllowed())
+    throw new Error('this machine is not enabled for hook-free human clones; see docs/HUMAN-WORKFLOW.md');
+  const records = worktrees(loc.root);
+  if (!loc.primary || records.length !== 1) throw new Error('human mode requires a standalone clone');
+  const dir = join(loc.gitDir, 'ph-human-empty-hooks');
+  const config = join(loc.gitDir, 'ph-human-clone.config');
+  const manifest = join(loc.gitDir, 'ph-protection-profile.json');
+  const key = humanIncludeKey(loc);
+  const enabled = gitAt(loc.root, ['config', '--local', '--bool', '--get', 'extensions.worktreeConfig'], {
+    optional: true,
+  });
+  const scope = enabled === 'true' ? '--worktree' : '--local';
+  if (
+    existsSync(dir) ||
+    existsSync(config) ||
+    existsSync(manifest) ||
+    gitAt(loc.root, ['config', scope, '--get', key], { optional: true }) !== null
+  )
+    throw new Error('existing human profile files require review');
+  const effective = gitAt(loc.root, ['config', '--get', 'core.hooksPath'], { optional: true });
+  if (effective !== null && !samePath(resolve(loc.root, effective), join(loc.commonDir, 'hooks-gate')))
+    throw new Error('custom hooks path requires review');
+  if (effective === null) {
+    const native = join(loc.commonDir, 'hooks');
+    if (realDirectory(native) && readdirSync(native).some((name) => !name.endsWith('.sample')))
+      throw new Error('custom native hooks require review');
+    const installer = fileURLToPath(new URL('./install-git-hooks.js', import.meta.url));
+    const result = spawnSync(process.execPath, [installer], { cwd: loc.root, encoding: 'utf8' });
+    if (result.status !== 0) throw new Error('could not install shared hooks: ' + result.stderr);
+  }
+  checkManagedGate(loc);
+  const worktreeHooks =
+    enabled === 'true'
+      ? gitAt(loc.root, ['config', '--worktree', '--get', 'core.hooksPath'], { optional: true })
+      : null;
+  if (worktreeHooks !== null && !samePath(resolve(loc.root, worktreeHooks), join(loc.commonDir, 'hooks-gate')))
+    throw new Error('existing worktree hooks path requires review');
+  mkdirSync(dir, { mode: 0o700 });
+  try {
+    writeAtomic(config, '', 0o600);
+    gitAt(loc.root, ['config', '--file', config, 'core.hooksPath', dir]);
+    gitAt(loc.root, ['config', '--file', config, 'ph.humanClone', 'true']);
+    writeAtomic(
+      manifest,
+      JSON.stringify({
+        mode: 'human',
+        humanGuard: 2,
+        gitDir: loc.gitDir,
+        commonDir: loc.commonDir,
+        hooksDir: dir,
+        includeScope: scope,
+      }) + '\n',
+      0o600
+    );
+    gitAt(loc.root, ['config', scope, '--add', key, config]);
+    const profile = readProfile(loc.root);
+    const compiler = fileURLToPath(new URL('./install-tsc-guard.mjs', import.meta.url));
+    const result = spawnSync(process.execPath, [compiler, '--restore-human'], { cwd: loc.root, encoding: 'utf8' });
+    if (result.status !== 0) throw new Error('could not restore compiler: ' + result.stderr);
+    return profile;
+  } catch (error) {
+    const value = gitAt(loc.root, ['config', scope, '--get', key], { optional: true });
+    if (value === config) gitAt(loc.root, ['config', scope, '--unset-all', key]);
+    rmSync(manifest, { force: true });
+    rmSync(config, { force: true });
+    rmdirSync(dir);
+    throw error;
+  }
+}
+
+function restoreHumanClone(loc, manifestData) {
+  const config = join(loc.gitDir, 'ph-human-clone.config');
+  const dir = join(loc.gitDir, 'ph-human-empty-hooks');
+  const manifest = join(loc.gitDir, 'ph-protection-profile.json');
+  const key = humanIncludeKey(loc);
+  const scope = manifestData.includeScope;
+  const enabled = gitAt(loc.root, ['config', '--local', '--bool', '--get', 'extensions.worktreeConfig'], {
+    optional: true,
+  });
+  const values = (enabled === 'true' ? ['--local', '--worktree'] : ['--local']).flatMap((s) => {
+    try {
+      return gitAt(loc.root, ['config', s, '--get-all', key]).split('\n');
+    } catch {
+      return [];
+    }
+  });
+  const entries = gitAt(loc.root, ['config', '--file', config, '--no-includes', '--get-regexp', '.*']);
+  const expected = gitAt(loc.root, [
+    'config',
+    '--file',
+    config,
+    '--get-regexp',
+    '^(core\\.hookspath|ph\\.humanclone)$',
+  ]);
+  if (
+    values.length !== 1 ||
+    values[0] !== config ||
+    entries !== expected ||
+    expected !== `core.hookspath ${dir}\nph.humanclone true` ||
+    readdirSync(dir).length !== 0
+  )
+    throw new Error('human clone configuration changed; manual review required');
+  if (
+    !['--local', '--worktree'].includes(scope) ||
+    gitAt(loc.root, ['config', scope, '--get', key], { optional: true }) !== config ||
+    !regularFile(config)
+  )
+    throw new Error('human clone configuration changed; manual review required');
+  gitAt(loc.root, ['config', scope, '--unset-all', key]);
+  try {
+    restoreCompilerGuard(loc.root);
+  } catch (error) {
+    gitAt(loc.root, ['config', scope, '--add', key, config]);
+    throw error;
+  }
+  rmSync(manifest);
+  rmSync(config);
+  rmdirSync(dir);
+  return readProfile(loc.root);
+}
+
+/** Local hooks are workflow safeguards, not a security boundary. */
 export function changeProfile(cwd, action, omitted = []) {
-  assertOperator();
   const loc = profileLocation(cwd);
   const current = readProfile(loc.root, { allowUnguardedHuman: ['nohuman', 'strict', 'agent'].includes(action) });
   if (action === 'status') return current;
+  if (action !== 'human' && !(current.manifest?.humanGuard === 2 && ['nohuman', 'strict', 'agent'].includes(action)))
+    assertOperator();
+  if (current.manifest?.humanGuard === 2) {
+    if (action === 'human' && !omitted.length) return current;
+    if (['nohuman', 'strict', 'agent'].includes(action) && !omitted.length)
+      return restoreHumanClone(loc, current.manifest);
+    throw new Error('restore strict before changing the human clone profile');
+  }
+  if (action === 'human') {
+    if (!humanMachineAllowed())
+      throw new Error('this machine is not enabled for hook-free human clones; see docs/HUMAN-WORKFLOW.md');
+    if (omitted.length) throw new Error('hook selection is only valid for linked');
+    if (!loc.primary) throw new Error('human mode requires a standalone clone');
+    if (current.mode === 'human') {
+      const restored = restoreProfile(loc, current, {
+        privateDir: join(loc.gitDir, 'ph-profile-hooks'),
+        noHooksDir: join(loc.gitDir, 'ph-no-hooks'),
+        manifestPath: join(loc.gitDir, 'ph-protection-profile.json'),
+        scope: '--worktree',
+      });
+      if (restored.mode !== 'strict' && restored.mode !== 'agent')
+        throw new Error('could not restore previous profile');
+    }
+    return installHumanClone(loc);
+  }
+  if (action === 'guarded-human') {
+    if (!humanMachineAllowed()) throw new Error('this machine is not enabled for human profiles');
+    if (!isIndependentHumanProfile({ ...loc, mode: 'human' }))
+      throw new Error('guarded human mode requires an independent unregistered clone');
+    verifyValidationHooks(loc.root, VALIDATION_HOOKS);
+    action = 'human';
+  }
   if (current.inheritedHuman) {
     if (!['strict', 'nohuman'].includes(action) || omitted.length)
       throw new Error('restore inherited human settings with strict first');
@@ -512,7 +671,6 @@ if (isEntryPoint(import.meta.url)) {
     } else if (action === 'check-hooks') {
       verifyValidationHooks(process.cwd(), hooks);
     } else {
-      if (action !== 'status') assertOperator();
       const result = action === 'status' ? readProfile(process.cwd()) : changeProfile(process.cwd(), action, hooks);
       console.log(JSON.stringify(result, null, 2));
     }

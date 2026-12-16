@@ -182,7 +182,7 @@ function main() {
     throw new Error('restore the inherited human profile to strict in this worktree before installing hooks');
   }
   if (profile.mode === 'human') {
-    console.log('gate: human profile; private boundary hooks retained');
+    console.log('gate: human profile retained');
     return;
   }
   if (profile.mode === 'linked') {
