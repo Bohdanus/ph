@@ -183,13 +183,13 @@ describe('goToTool selection persistence', () => {
     expect(harness.dispatch).toHaveBeenCalledExactlyOnceWith({ type: 'SET_TOOL_NAME', payload: 'blur' });
   });
 
-  it('does not append a selection clear while cancelling a live document gesture', () => {
+  it('leaves the live gesture and tool in place when switching would strand a selection', () => {
     expect(claimDocumentGesture('layer-transform', 7)).toBe(true);
 
-    expect(useApp().goToTool('blur')).toBe(true);
+    expect(useApp().goToTool('blur')).toBe(false);
 
     expect(harness.layerMocks.commitDirtyTool).not.toHaveBeenCalled();
     expect(commitEdits()).toHaveLength(0);
-    expect(harness.dispatch).toHaveBeenCalledExactlyOnceWith({ type: 'SET_TOOL_NAME', payload: 'blur' });
+    expect(harness.dispatch).not.toHaveBeenCalled();
   });
 });
