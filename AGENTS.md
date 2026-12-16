@@ -17,6 +17,8 @@ Photoshop clone. The toolbar is a Photoshop clone — HARD REQUIREMENT.
 
 ## Worktrees and landing
 
+- Use the agent clone. Human protection profiles belong in a separate operator clone. See
+  [human workflow](docs/HUMAN-WORKFLOW.md).
 - Start with `npm run task:start -- <slug>` in an isolated task worktree. Use the documented
   adoption and ownership checks for host-created worktrees. Make tracked edits and run npm and Git
   in task worktrees. Never edit or resolve conflicts in the protected main checkout.
@@ -73,13 +75,12 @@ Photoshop clone. The toolbar is a Photoshop clone — HARD REQUIREMENT.
   and [E2E fixtures](e2e/README.md).
 - Use `npm run tsc` and `npm run build` for project checks. Preserve the commit and push gates
   and their documented baselines.
-- A single-worktree clone may run `npm run build` after a successful `npm run nohooks`.
-  The build guard verifies the opt-out state and the absence of linked worktrees.
 - Before takeover or cleanup, inspect the worktree, handoff and repository state. Use the scoped
   landing check for a landing. Follow [orchestration](docs/ORCHESTRATION.md) for ownership,
   inventory and disposal. Never force-remove worktrees, hand-delete them or use `git stash`.
-- Use the repository swarm board for ownership. Follow its documented message size limits and
-  disposal checks before releasing claims or removing worktrees.
+- Use the repository swarm board for ownership. `board_post` caps the formatted message at
+  4096 bytes. Budget 3800 ASCII characters, or 1200 if any may be non-ASCII. Follow the
+  [orchestration](docs/ORCHESTRATION.md) disposal checks before releasing claims or removing worktrees.
 
 ## Completion and documentation
 
@@ -91,5 +92,6 @@ Photoshop clone. The toolbar is a Photoshop clone — HARD REQUIREMENT.
   and attribute every red job. Verify delivery with the documented receipt tool.
 - Keep handoffs and problem lists focused on open work. Read [architecture](docs/ARCHITECTURE.md)
   and [HANDOFF.md](HANDOFF.md) before changing replay or durable-state boundaries. Do not edit
-  generated `docs/TOOLS.md` or cite line numbers in prose. See [agent gotchas](docs/AGENT-GOTCHAS.md).
+  generated `docs/TOOLS.md`. Avoid line-number citations in prose and human-written source/config/markup comments.
+  See [agent gotchas](docs/AGENT-GOTCHAS.md).
 - Find procedures in the [skills index](docs/README.md#skills).
