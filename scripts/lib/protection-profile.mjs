@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync, realpathSync, readdirSync } from 'node:fs';
+import { accessSync, constants, lstatSync, readFileSync, realpathSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { samePath } from './path-identity.mjs';
 import { dispatcher } from './hook-dispatcher.mjs';
@@ -19,7 +19,7 @@ export const VALIDATION_HOOKS = ['pre-commit', 'pre-push'];
 // when changing the tracked Husky scripts so custom checks cannot be skipped.
 const VALIDATION_HOOK_HASHES = {
   'pre-commit': '5bcfc1c8a39dcaa7adb8c8fc2dddf4027adc86100b533a83a6b3a65c4ee7216c',
-  'pre-push': '6c9f7c05985ce2808c2ae576756148e702538e72411102facbc7c05609bf4a99',
+  'pre-push': '31cc0a531ba405ee0ba8d7c7214d8b977eb12582e7267e7f4bacc9b6d359206c',
 };
 
 export function verifyValidationHooks(root, names) {
@@ -151,6 +151,16 @@ export function realDirectory(path) {
   }
 }
 
+export function executableHook(file) {
+  if (process.platform === 'win32') return true;
+  try {
+    accessSync(file, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function readProfile(cwd) {
   const location = profileLocation(cwd);
   const enabled = gitAt(location.root, ['config', '--local', '--bool', '--get', 'extensions.worktreeConfig'], {
@@ -209,6 +219,7 @@ export function readProfile(cwd) {
         (name) =>
           !expected.includes(name) ||
           !regularFile(join(hooksDir, name)) ||
+          !executableHook(join(hooksDir, name)) ||
           readFileSync(join(hooksDir, name), 'utf8') !== profileHook(name, manifest.hooks)
       )
     ) {
@@ -230,6 +241,7 @@ export function readProfile(cwd) {
       (name) =>
         !expected.includes(name) ||
         !regularFile(join(hooksDir, name)) ||
+        !executableHook(join(hooksDir, name)) ||
         readFileSync(join(hooksDir, name), 'utf8') !== humanHook(name)
     )
   ) {

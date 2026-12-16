@@ -3,10 +3,18 @@ import { accessSync, constants, mkdtempSync, mkdirSync, rmSync, writeFileSync } 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { sanitizeFailure } from './ssh-origin-keepalive.mjs';
+
 function runGit(args, { cwd, env }) {
   const result = spawnSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   if (result.error) throw result.error;
-  if (result.status !== 0) throw new Error((result.stderr || result.stdout || '').trim() || 'git transport failed');
+  if (result.status !== 0) {
+    throw Object.assign(new Error(sanitizeFailure(result.stderr || result.stdout || '') || 'git transport failed'), {
+      gitStatus: result.status,
+      gitStdout: result.stdout ?? '',
+      gitStderr: result.stderr ?? '',
+    });
+  }
   return result.stdout.trim();
 }
 
@@ -43,9 +51,23 @@ function transportEnvironment(env, config, emptyConfigPath) {
  * prevent Git from reading a concurrent insteadOf/pushInsteadOf change when the command starts.
  * Pushes still run the source checkout's pre-push hook with its original environment and working directory.
  */
-export function pinnedGit(args, { cwd, env = process.env }) {
+export function pinnedGit(args, { cwd, env = process.env, publicationRemote, hookRemote }) {
+  if (hookRemote !== undefined) {
+    if (publicationRemote !== undefined && publicationRemote !== hookRemote)
+      throw new Error('conflicting publication remotes');
+    if (!['origin', 'mirror'].includes(hookRemote)) throw new Error('invalid publication hook remote');
+  }
   if (!['ls-remote', 'fetch', 'push'].includes(args[0])) throw new Error('unsupported pinned Git operation');
   const source = { cwd, env };
+  if (publicationRemote !== undefined) {
+    if (args[0] !== 'push' || !['origin', 'mirror'].includes(publicationRemote) || !args[1]) {
+      throw new Error('invalid publication remote');
+    }
+    const urls = runGit(['remote', 'get-url', '--push', '--all', publicationRemote], source)
+      .split('\n')
+      .filter(Boolean);
+    if (urls.length !== 1 || urls[0] !== args[1]) throw new Error('publication remote does not match pinned URL');
+  }
   const objects = runGit(['rev-parse', '--path-format=absolute', '--git-path', 'objects'], source);
   const config = runGit(['config', '--null', '--list', '--includes'], source);
   const root = mkdtempSync(path.join(tmpdir(), 'ph-pinned-git-'));
@@ -70,12 +92,19 @@ const { spawnSync } = require('node:child_process');
 const { readFileSync, writeFileSync } = require('node:fs');
 const env = JSON.parse(process.env.PH_PINNED_HOOK_ENV);
 delete env.PH_PINNED_HOOK_ENV;
+const publicationRemote = ${JSON.stringify(publicationRemote ?? hookRemote ?? null)};
+const pinnedUrl = ${JSON.stringify(args[1])};
+if (publicationRemote && process.argv[3] !== pinnedUrl) {
+  process.stderr.write('pinned push URL changed' + String.fromCharCode(10));
+  process.exit(1);
+}
+const hookArgs = publicationRemote ? [publicationRemote, pinnedUrl] : process.argv.slice(2);
 const input = ${JSON.stringify(path.join(repo, 'source-hook-input'))};
 writeFileSync(input, readFileSync(0), { mode: 0o600 });
 const result = spawnSync('git', [
   '-c', ${JSON.stringify(`core.hooksPath=${path.dirname(hook)}`)},
   'hook', 'run', ` +
-        `'--to-stdin=' + input, 'pre-push', '--', ...process.argv.slice(2)
+        `'--to-stdin=' + input, 'pre-push', '--', ...hookArgs
 ], { cwd: ${JSON.stringify(path.resolve(cwd))}, env, stdio: 'inherit' });
 if (result.error) process.stderr.write(result.error.message + String.fromCharCode(10));
 process.exit(result.status ?? 1);

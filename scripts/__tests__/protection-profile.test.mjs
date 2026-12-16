@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import {
+  chmodSync,
   cpSync,
   existsSync,
   mkdtempSync,
@@ -275,6 +276,12 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     const status = (cwd) => JSON.parse(f.ok('node', ['scripts/protection-profile.mjs', 'status'], cwd));
     expect(f.provision(['linked', 'pre-commit'], task).status).toBe(0);
     expect(status(task).mode).toBe('linked');
+    if (process.platform !== 'win32') {
+      const hook = join(status(task).hooksDir, 'pre-commit');
+      chmodSync(hook, 0o644);
+      expect(f.run('node', ['scripts/protection-profile.mjs', 'status'], task).status).not.toBe(0);
+      chmodSync(hook, 0o755);
+    }
     expect(f.provision(['human'], task).status).toBe(0);
     expect(status(task).mode).toBe('human');
     writeFileSync(join(task, 'task'), 'human');

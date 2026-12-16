@@ -86,8 +86,9 @@ repair .git, gitdir, or commondir by hand.
 ## Test execution on Windows / WSL
 
 **Do not run the full unit test suite (`npm run test`) on Windows or WSL.** The suite
-contains ~13,600 tests and takes 2+ hours due to process spawn overhead, file locking
-contention (EPERM), missing POSIX utilities, and CRLF issues in fixtures.
+contains ~13,600 tests and can take 2+ hours there. Past runs on these hosts encountered
+process-spawn overhead, file-locking contention (`EPERM`), missing POSIX utilities, and
+CRLF-sensitive fixtures. Full runs consume shared resources.
 
 **Use AWS EC2 / GitHub Actions Linux runners for full test runs:**
 
