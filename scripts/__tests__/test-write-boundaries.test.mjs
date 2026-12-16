@@ -15,7 +15,7 @@ const REVIEWED = {
   'protection-profile.test.mjs': {
     scope:
       'Disposable repositories and a local bare remote in unique OS temporary directories. Tests copy scripts and hooks, provision through a PTY, and write fixture changes, custom hooks and symlinks. No production repository or network is accessed.',
-    patterns: `filesystem-write:chmodSync=2 filesystem-write:rmSync=4 filesystem-write:mkdtempSync=1 subprocess:spawnSync=1 filesystem-write:cpSync=3 filesystem-write:writeFileSync=30 filesystem-write:symlinkSync=1`,
+    patterns: `filesystem-write:chmodSync=2 filesystem-write:rmSync=5 filesystem-write:mkdtempSync=1 subprocess:spawnSync=1 filesystem-write:cpSync=3 filesystem-write:writeFileSync=37 filesystem-write:symlinkSync=1`,
   },
   'assert-worktree.test.mjs': {
     scope:
@@ -203,8 +203,8 @@ const REVIEWED = {
   },
   'ci-issue-detect.test.mjs': {
     scope:
-      'Report, source-dependency, and failed-link fixtures are confined to unique temporary directories cleaned by afterEach or test finally; bash runs the literal bisect-predicate test, and Node children only check quiet import and fixed --help output.',
-    patterns: `filesystem-write:mkdirSync=3 filesystem-write:writeFileSync=4 filesystem-write:symlinkSync=1 subprocess:spawnSync=4`,
+      'Report, source-dependency, failed-link and shadow workflow fixtures are confined to unique temporary directories cleaned by afterEach or test finally. Bash runs the bisect predicate and the extracted shadow step with a temporary Node stub. Other Node children check quiet import and fixed --help output.',
+    patterns: `filesystem-write:mkdirSync=5 filesystem-write:writeFileSync=5 filesystem-write:symlinkSync=1 subprocess:spawnSync=5`,
   },
   'ci-reconcile.test.mjs': {
     scope:
@@ -213,8 +213,8 @@ const REVIEWED = {
   },
   'ci-ledger-shadow.test.mjs': {
     scope:
-      'Pure planner calls over in-memory observations and one committed, slimmed observer-report fixture that is only read; no filesystem writes, network or subprocess operations.',
-    patterns: ``,
+      'Planner calls use in-memory observations and a read-only committed fixture. The CLI binding test writes one report in a unique OS temporary directory removed in finally. No network or subprocess operations.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=1 filesystem-write:rmSync=1`,
   },
   'ci-post-merge-receipt.test.mjs': {
     scope:

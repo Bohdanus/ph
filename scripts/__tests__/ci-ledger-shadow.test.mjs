@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -13,6 +14,7 @@ import {
   planFromArtifacts,
   planLedger,
   platformOf,
+  testFingerprint,
 } from '../ci-ledger-shadow.mjs';
 
 const REPO = 'Bohdanus/ph';
@@ -43,6 +45,315 @@ const obs = (r, jobs, push = { rangeStatus: 'verified-push-boundary', commitsInP
 });
 const fns = (plan, fn) => plan.ops.filter((o) => o.fn === fn);
 
+it('plans separate episodes for named tests and deduplicates repeated headings', () => {
+  const failed = job(
+    'CI checks',
+    'Run tests',
+    'FAIL a.test.ts > first\nFAIL b.test.ts > second\nFAIL a.test.ts > first'
+  );
+  const plan = planLedger({
+    repo: REPO,
+    workflowId: WF,
+    observations: [obs(run(42, 'failure', 'a'.repeat(40)), [failed])],
+  });
+  expect(fns(plan, 'ci.open_episode')).toHaveLength(2);
+  const named = fns(plan, 'ci.record_failure')[0].details.namedFailures;
+  expect(named.map((failure) => failure.fingerprint)).toEqual(
+    fns(plan, 'ci.open_episode').map(({ args }) => args.p_fp)
+  );
+  expect(fns(plan, 'ci.record_failure').map(({ args }) => args.p_fp)).toEqual(
+    fns(plan, 'ci.open_episode').map(({ args }) => args.p_fp)
+  );
+});
+
+it('validates persisted names, preserves meaningful title numbers, and marks truncated coverage', () => {
+  const failed = job('CI checks', 'Test', 'irrelevant');
+  failed.failureEvidence.failures = [
+    null,
+    { identity: 'bad', source: 'untrusted' },
+    { identity: 'a.test.ts > case 10ms', source: 'vitest-heading' },
+    { identity: 'a.test.ts > case 20ms', source: 'vitest-heading' },
+    { identity: 'a.test.ts > case 10ms', source: 'vitest-heading' },
+  ];
+  failed.failureEvidence.failuresTruncated = true;
+  const plan = planLedger({
+    repo: REPO,
+    workflowId: WF,
+    observations: [obs(run(44, 'failure', 'c'.repeat(40)), [failed])],
+  });
+  expect(fns(plan, 'ci.open_episode')).toHaveLength(0);
+  expect(plan.coverage[44].complete).toBe(false);
+  expect(plan.watermark.to).not.toBe(44);
+  const details = plan.findings.find((finding) => finding.reason === 'invalid-named-failure-evidence').details;
+  expect(details.namedFailuresTruncated).toBe(true);
+  expect(details.namedFailuresInvalid).toBe(2);
+  expect(new Set(details.namedFailures.map((failure) => failure.fingerprint)).size).toBe(2);
+});
+
+it('links the same named failure across jobs and recognizes replayed episodes', () => {
+  const jobs = [
+    job('CI checks', 'Test', 'FAIL scripts/shared.test.mjs > shared case'),
+    job('Windows platform tests', 'Run script unit tests', 'FAIL scripts/shared.test.mjs > shared case'),
+  ];
+  const observation = obs(run(43, 'failure', 'b'.repeat(40)), jobs);
+  const input = { repo: REPO, workflowId: WF, observations: [observation] };
+  const first = planLedger(input);
+  expect(first.findings.find((finding) => finding.kind === 'shared-test-signature').jobs).toHaveLength(2);
+  const episodes = fns(first, 'ci.open_episode').map(({ args }, id) => ({
+    id: id + 1,
+    scope_key: args.p_scope,
+    fingerprint: args.p_fp,
+    last_seen_run_id: 43,
+  }));
+  const replay = planLedger({ ...input, ledger: { openEpisodes: episodes } });
+  expect(replay.findings.filter((finding) => finding.kind === 'recurring-fingerprint')).toHaveLength(2);
+  expect(replay.findings.filter((finding) => finding.kind === 'new-signature')).toHaveLength(0);
+});
+
+it('requires the source workflow identity when planning for the live observer', () => {
+  const artifact = (workflow_id) => ({
+    name: String(workflow_id),
+    text: JSON.stringify({
+      analysis: {
+        run: {
+          ...run(45, 'failure', 'd'.repeat(40)),
+          run_attempt: 1,
+          workflow_id,
+          repository_full_name: REPO,
+          head_repository_full_name: REPO,
+        },
+      },
+    }),
+  });
+  const plan = planFromArtifacts({
+    repo: REPO,
+    workflowId: WF,
+    requireWorkflowIdentity: true,
+    artifacts: [artifact(WF), artifact(WF + 1), artifact(null)],
+  });
+  expect(plan.complete).toBe(false);
+  expect(plan.refusedArtifacts).toHaveLength(2);
+  expect(fns(plan, 'ci.record_attempt')).toHaveLength(1);
+});
+
+it('refuses foreign or incomplete artifacts in the strict observer path', () => {
+  const source = {
+    ...run(46, 'failure', 'e'.repeat(40)),
+    run_attempt: 1,
+    workflow_id: WF,
+    repository_full_name: REPO,
+    head_repository_full_name: REPO,
+  };
+  const artifact = (extra) => ({
+    name: 'report',
+    text: JSON.stringify({ analysis: { run: { ...source, ...extra } } }),
+  });
+  const plan = planFromArtifacts({
+    repo: REPO,
+    workflowId: WF,
+    requireWorkflowIdentity: true,
+    artifacts: [
+      artifact({}),
+      artifact({ repository_full_name: 'other/repo' }),
+      artifact({ event: 'pull_request' }),
+      artifact({ head_repository_full_name: '' }),
+    ],
+  });
+  expect(plan.complete).toBe(false);
+  expect(plan.refusedArtifacts).toHaveLength(3);
+  expect(fns(plan, 'ci.record_attempt')).toHaveLength(1);
+});
+
+it('binds a strict artifact to the triggering run, attempt and SHA', () => {
+  const source = {
+    ...run(46, 'failure', 'e'.repeat(40)),
+    workflow_id: WF,
+    repository_full_name: REPO,
+    head_repository_full_name: REPO,
+  };
+  const artifact = { name: 'report', text: JSON.stringify({ analysis: { run: { ...source, run_attempt: 1 } } }) };
+  const expectedRun = { id: '46', attempt: '1', head_sha: source.head_sha };
+  const plan = (binding) =>
+    planFromArtifacts({
+      repo: REPO,
+      workflowId: WF,
+      requireWorkflowIdentity: true,
+      expectedRun: binding,
+      artifacts: [artifact],
+    });
+  expect(plan(expectedRun).complete).toBe(true);
+  expect(plan({ ...expectedRun, head_sha: source.head_sha.toUpperCase() }).complete).toBe(true);
+  expect(plan({ id: '46' }).refusedArtifacts[0].reason).toMatch(/invalid expected run identity/);
+  const impliedStrict = planFromArtifacts({
+    repo: REPO,
+    workflowId: WF,
+    expectedRun,
+    artifacts: [
+      {
+        name: 'foreign',
+        text: JSON.stringify({ analysis: { run: { ...source, run_attempt: 1, workflow_id: WF + 1 } } }),
+      },
+    ],
+  });
+  expect(impliedStrict.complete).toBe(false);
+  const missingAttempt = planFromArtifacts({
+    repo: REPO,
+    workflowId: WF,
+    expectedRun,
+    artifacts: [
+      { name: 'missing', text: JSON.stringify({ analysis: { run: { ...source, run_attempt: undefined } } }) },
+    ],
+  });
+  expect(missingAttempt.refusedArtifacts[0].reason).toMatch(/identity or attempt is missing/);
+  for (const extra of [{ id: true }, { run_attempt: [1] }, { head_sha: [source.head_sha] }, { workflow_id: [WF] }]) {
+    const result = planFromArtifacts({
+      repo: REPO,
+      workflowId: WF,
+      expectedRun,
+      artifacts: [{ name: 'malformed', text: JSON.stringify({ analysis: { run: { ...source, ...extra } } }) }],
+    });
+    expect(result.complete).toBe(false);
+    expect(result.ops).toHaveLength(0);
+  }
+  for (const mismatch of [{ id: '47' }, { attempt: '2' }, { head_sha: 'f'.repeat(40) }]) {
+    const result = plan({ ...expectedRun, ...mismatch });
+    expect(result.complete).toBe(false);
+    expect(result.refusedArtifacts[0].reason).toMatch(/expected run, attempt and head SHA/);
+    expect(result.ops).toHaveLength(0);
+  }
+});
+
+it('validates run binding flags through the CLI before planning', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ci-shadow-cli-'));
+  try {
+    const file = join(dir, 'report.json');
+    const sha = 'e'.repeat(40);
+    writeFileSync(
+      file,
+      JSON.stringify({
+        analysis: {
+          run: {
+            ...run(46, 'failure', sha),
+            run_attempt: 1,
+            workflow_id: WF,
+            repository_full_name: REPO,
+            head_repository_full_name: REPO,
+          },
+        },
+      })
+    );
+    const invoke = (flags) => {
+      const io = { out: '', err: '', stdout: { write: (s) => (io.out += s) }, stderr: { write: (s) => (io.err += s) } };
+      const status = cliMain(['plan', '--repo', REPO, '--workflow-id', String(WF), ...flags, file], io);
+      return { status, out: io.out, err: io.err };
+    };
+    const flags = ['--require-workflow-identity', '--run-id', '46', '--run-attempt', '1', '--head-sha', sha];
+    expect(invoke(flags).status).toBe(0);
+    expect(invoke([...flags.slice(0, -1), 'f'.repeat(40)]).status).toBe(1);
+    for (const bad of [flags.slice(1), flags.slice(0, -2), [...flags.slice(0, -1), 'bad'], ['--run-id', '46']]) {
+      const result = invoke(bad);
+      expect(result.status).toBe(2);
+      expect(result.out).toBe('');
+      expect(result.err).toMatch(/run binding requires/);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('recovers names from the excerpt when persisted entries are invalid and marks them unverified', () => {
+  const failed = job('Unit', 'Test', 'FAIL tests/my suite.test.ts > case');
+  failed.failureEvidence.failures = [{ identity: 'bad', source: 'invalid' }];
+  const plan = planLedger({ repo: REPO, workflowId: WF, observations: [obs(run(51, 'failure', 'a'), [failed])] });
+  const detail = plan.findings.find((finding) => finding.reason === 'invalid-named-failure-evidence').details;
+  expect(detail.namedFailures).toEqual([
+    expect.objectContaining({ identity: 'tests/my suite.test.ts > case', verification: 'unverified-log-heading' }),
+  ]);
+  expect(plan.coverage[51].complete).toBe(false);
+  expect(fns(plan, 'ci.record_failure')).toHaveLength(0);
+  expect(fns(plan, 'ci.open_episode')).toHaveLength(0);
+});
+
+it('keeps malformed lists and truncated legacy excerpts out of episode operations', () => {
+  for (const evidence of [{ failures: {} }, { truncated: true }]) {
+    const failed = job('Unit', 'Test', 'FAIL tests/a.test.ts > case');
+    Object.assign(failed.failureEvidence, evidence);
+    const plan = planLedger({ repo: REPO, workflowId: WF, observations: [obs(run(52, 'failure', 'a'), [failed])] });
+    expect(plan.coverage[52].complete).toBe(false);
+    expect(fns(plan, 'ci.record_failure')).toHaveLength(0);
+    expect(fns(plan, 'ci.open_episode')).toHaveLength(0);
+  }
+});
+
+it('emits values accepted by the ledger constraints and retains diagnostics outside RPC arguments', () => {
+  const plan = planLedger({
+    repo: REPO,
+    workflowId: WF,
+    observations: [
+      obs(run(47, 'failure', 'f'.repeat(40)), [
+        job('Unit', 'Test', 'FAIL a.test.ts > case'),
+        job('Other', 'Test', '##[error] The runner has received a shutdown signal'),
+      ]),
+    ],
+  });
+  for (const { args, details } of fns(plan, 'ci.record_failure')) {
+    expect(args.p_fp).toMatch(/^v[0-9]+:[a-f0-9]{16,64}$/);
+    expect([
+      'application_regression',
+      'test_regression',
+      'test_infra',
+      'dependency',
+      'build_config',
+      'browser_specific',
+      'environment',
+      'flaky',
+      'superseded',
+      'unknown',
+    ]).toContain(args.p_class);
+    expect(['scoped-complete', 'partial', 'capped']).toContain(args.p_evidence);
+    expect(['new', 'inherited', 'unknown']).toContain(args.p_baseline);
+    expect(details.baseline).toBeDefined();
+  }
+  for (const { args } of fns(plan, 'ci.open_episode')) expect(args.p_fp).toMatch(/^v[0-9]+:[a-f0-9]{16,64}$/);
+  expect(testFingerprint('case')).not.toBe(fingerprintOf(job('case', 'Test', 'case'), 'linux'));
+});
+
+it('treats a truncated legacy excerpt as incomplete even when it contains a test heading', () => {
+  const failed = job('Unit', 'Test', 'FAIL a.test.ts > case');
+  failed.failureEvidence.truncated = true;
+  const plan = planLedger({ repo: REPO, workflowId: WF, observations: [obs(run(48, 'failure', 'a'), [failed])] });
+  expect(plan.coverage[48].complete).toBe(false);
+  expect(plan.watermark.runId).toBe(0);
+});
+
+it('keeps truncated unnamed evidence incomplete even when the full-log list is empty', () => {
+  const failed = job('Unit', 'Test', 'Error: unnamed failure');
+  Object.assign(failed.failureEvidence, { truncated: true, failures: [] });
+  const plan = planLedger({ repo: REPO, workflowId: WF, observations: [obs(run(49, 'failure', 'a'), [failed])] });
+  expect(plan.coverage[49].complete).toBe(false);
+  expect(plan.watermark.runId).toBe(0);
+});
+
+it('does not close a named episode when only another shard passed', () => {
+  const fp = testFingerprint('e2e/a.spec.ts > case');
+  const green = {
+    run: run(50, 'success', 'g'),
+    jobs: [{ name: 'e2e (linux, ubuntu-latest, 2, 8)', conclusion: 'success' }],
+  };
+  const plan = planLedger({
+    repo: REPO,
+    workflowId: WF,
+    observations: [green],
+    ledger: {
+      openEpisodes: [{ id: 1, scope_key: 'main|linux|e2e', fingerprint: fp, last_seen_run_id: 49 }],
+    },
+  });
+  expect(fns(plan, 'ci.close_episode')).toHaveLength(0);
+  expect(plan.findings).toContainEqual(
+    expect.objectContaining({ kind: 'episode-close-candidate-needs-fingerprint-evidence' })
+  );
+});
+
 describe('replay of the real CI #366 observer report (run 49093406209)', () => {
   const observation = observationFromArtifact(fixture('run-49093406209-analysis.json'));
   const plan = planLedger({
@@ -63,32 +374,35 @@ describe('replay of the real CI #366 observer report (run 49093406209)', () => {
     });
   });
 
-  it('records one failure per non-success job with platform in the scope and the job name intact', () => {
+  it('keeps truncated legacy failures diagnostic with platform and job names intact', () => {
     const rows = fns(plan, 'ci.record_failure').map((o) => o.args);
-    expect(rows.map((r) => r.p_job)).toHaveLength(5);
-    const mac = rows.find((r) => r.p_job.startsWith('e2e (macos'));
-    expect(mac.p_scope).toBe('main|macos|e2e');
-    expect(mac.p_step).toBe('Run Playwright specs');
+    expect(new Set(rows.map((r) => r.p_job)).size).toBe(2);
+    expect(rows.some((r) => r.p_job.startsWith('e2e (macos'))).toBe(false);
+    const mac = plan.findings.find((f) => f.details?.jobName?.startsWith('e2e (macos'));
+    expect(mac.scope).toBe('main|macos|e2e');
+    expect(mac.details.stepName).toBe('Run Playwright specs');
+    expect(mac.reason).toBe('truncated-evidence-without-full-names');
   });
 
   it('does not invent an infrastructure cause the evidence does not contain', () => {
     // The observer excerpt for macOS shard 1 shows only the retried filter-studio
     // test, not the terminal "Timed out waiting 1800s" line. With no marker the
     // class is unknown, and the baseline says how to find out.
-    const mac = fns(plan, 'ci.record_failure').find((o) => o.args.p_job.startsWith('e2e (macos')).args;
-    expect(mac.p_class).toBe('unknown');
-    expect(JSON.parse(mac.p_baseline).nextExperiment).toMatch(/A\/B/);
+    const mac = plan.findings.find((f) => f.details?.jobName?.startsWith('e2e (macos'));
+    expect(mac.classification).toBe('unknown');
+    expect(mac.details.baseline.nextExperiment).toMatch(/A\/B/);
   });
 
   it('gives the aggregate ci job the derived class and no episode', () => {
-    const agg = fns(plan, 'ci.record_failure').find((o) => o.args.p_job === 'ci').args;
-    expect(agg.p_class).toBe('derived');
+    expect(fns(plan, 'ci.record_failure').some((o) => o.args.p_job === 'ci')).toBe(false);
+    expect(plan.findings).toContainEqual(
+      expect.objectContaining({ kind: 'job-without-actionable-failure', classification: 'derived' })
+    );
     expect(fns(plan, 'ci.open_episode').map((o) => o.args.p_scope)).not.toContain('main|unknown|ci');
   });
 
   it('attributes a RANGE from the last green, never a commit', () => {
-    const mac = fns(plan, 'ci.record_failure').find((o) => o.args.p_job.startsWith('e2e (macos')).args;
-    const baseline = JSON.parse(mac.p_baseline);
+    const baseline = plan.findings.find((f) => f.details?.jobName?.startsWith('e2e (macos')).details.baseline;
     expect(baseline).toMatchObject({
       lastGreenRun: 49086413334,
       candidateRange: 'f0943dbd0..d60b6a4ed2a7566948a07e814a8e18c079375d18',
@@ -97,9 +411,13 @@ describe('replay of the real CI #366 observer report (run 49093406209)', () => {
     });
   });
 
-  it('has complete coverage because all five failed jobs carry captured evidence and a verified push range', () => {
-    expect(plan.coverage[49093406209]).toEqual({ complete: true, reasons: [] });
-    expect(plan.watermark.runId).toBe(49093406209);
+  it('keeps the legacy truncated excerpts as coverage gaps despite the verified push range', () => {
+    expect(plan.coverage[49093406209].complete).toBe(false);
+    expect(plan.coverage[49093406209].reasons).toEqual([
+      expect.stringContaining('job-truncated-excerpt-without-full-log-identities:'),
+      expect.stringContaining('job-truncated-excerpt-without-full-log-identities:'),
+    ]);
+    expect(plan.watermark.runId).not.toBe(49093406209);
   });
 });
 
@@ -112,7 +430,7 @@ describe('false-attribution controls (PEMSG-682, PEMSG-759)', () => {
     });
     o.analysis.bisect = { status: 'found', firstBadCommit: 'bbb' };
     const plan = planLedger({ repo: REPO, workflowId: WF, observations: [o] });
-    const baseline = JSON.parse(fns(plan, 'ci.record_failure')[0].args.p_baseline);
+    const baseline = fns(plan, 'ci.record_failure')[0].details.baseline;
     expect(baseline.attribution).toBe('range-only');
     expect(baseline.bisectClaim).toEqual({ sha: 'bbb', status: 'unverified-observer-claim' });
     expect(plan.findings).toContainEqual(expect.objectContaining({ kind: 'bisect-claim-not-attributed', sha: 'bbb' }));
@@ -149,7 +467,7 @@ describe('episodes, fingerprints and attempts', () => {
   });
 
   it('reports a recurring fingerprint against an open episode and a new signature otherwise', () => {
-    const fp = fingerprintOf(jobA(1), 'linux');
+    const fp = testFingerprint('e2e/a.spec.ts > case took 4000ms');
     const known = { ledger: { openEpisodes: [{ id: 7, scope_key: 'main|linux|e2e', fingerprint: fp }] } };
     const recurring = planLedger({
       repo: REPO,
@@ -199,10 +517,25 @@ describe('episodes, fingerprints and attempts', () => {
       observations: [
         {
           run: run(30, 'success', 'g'),
-          jobs: [{ name: 'e2e (linux, ubuntu-latest, 1, 8, 35, x)', conclusion: 'success' }],
+          jobs: [
+            {
+              name: 'e2e (linux, ubuntu-latest, 1, 8, 35, x)',
+              conclusion: 'success',
+              passedFailureFingerprints: [testFingerprint('e2e/a.spec.ts > case')],
+            },
+          ],
         },
       ],
-      ledger: { openEpisodes: [{ id: 7, scope_key: 'main|linux|e2e', fingerprint: 'x', last_seen_run_id: 20 }] },
+      ledger: {
+        openEpisodes: [
+          {
+            id: 7,
+            scope_key: 'main|linux|e2e',
+            fingerprint: testFingerprint('e2e/a.spec.ts > case'),
+            last_seen_run_id: 20,
+          },
+        ],
+      },
     });
     expect(fns(plan, 'ci.close_episode')[0].args).toEqual({
       p_id: 7,
@@ -345,7 +678,7 @@ describe('coverage and watermark (incomplete is not green)', () => {
         ],
       },
     });
-    const baseline = JSON.parse(fns(plan, 'ci.record_failure')[0].args.p_baseline);
+    const baseline = fns(plan, 'ci.record_failure')[0].details.baseline;
     expect(baseline.interveningRunsWithoutVerdict).toEqual([7]);
     expect(baseline.candidateRange).toBe('g..z');
   });
@@ -356,7 +689,7 @@ describe('coverage and watermark (incomplete is not green)', () => {
       workflowId: WF,
       observations: [obs(run(10, 'failure', 'z'), [job('Unit', 'Run tests', '##[error] x')])],
     });
-    const baseline = JSON.parse(fns(plan, 'ci.record_failure')[0].args.p_baseline);
+    const baseline = fns(plan, 'ci.record_failure')[0].details.baseline;
     expect(baseline).toMatchObject({ lastGreenSha: null, candidateRange: null, confidence: 'none' });
   });
 });
@@ -376,15 +709,16 @@ describe('shadow-only boundary', () => {
 
 const LINUX_E2E = 'e2e (linux, ubuntu-latest, 1, 8, 35, x)';
 const MAC_E2E = 'e2e (macos, macos-latest, 1, 8, 35, x)';
-const greenWith = (id, sha, names) => ({
+const greenWith = (id, sha, names, fingerprints = []) => ({
   run: run(id, 'success', sha),
-  jobs: names.map((name) => ({ name, conclusion: 'success' })),
+  jobs: names.map((name) => ({ name, conclusion: 'success', passedFailureFingerprints: fingerprints })),
 });
 const failLinux = (id, sha, text = '##[error]  1) [Google Chrome] › e2e/a.spec.ts:1:1 › case') =>
   obs(run(id, 'failure', sha), [job(LINUX_E2E, 'Run Playwright specs', text)]);
 
 describe('review findings: closing episodes needs a newer, job-level green', () => {
-  const ep = (extra = {}) => ({ id: 7, scope_key: 'main|macos|e2e', fingerprint: 'x', last_seen_run_id: 50, ...extra });
+  const fp = testFingerprint('e2e/a.spec.ts > case');
+  const ep = (extra = {}) => ({ id: 7, scope_key: 'main|macos|e2e', fingerprint: fp, last_seen_run_id: 50, ...extra });
 
   it('a late green OLDER than the last sighting closes nothing', () => {
     const plan = planLedger({
@@ -406,7 +740,7 @@ describe('review findings: closing episodes needs a newer, job-level green', () 
     });
     expect(fns(plan, 'ci.close_episode')).toHaveLength(0);
     expect(plan.findings).toContainEqual(
-      expect.objectContaining({ kind: 'episode-close-candidate-needs-job-level-evidence' })
+      expect.objectContaining({ kind: 'episode-close-candidate-needs-fingerprint-evidence' })
     );
   });
 
@@ -429,7 +763,8 @@ describe('review findings: closing episodes needs a newer, job-level green', () 
     other.run.head_branch = 'feature/x';
     expect(closes(other)).toBe(0);
     // positive control: the exact proof closes
-    expect(closes(greenWith(60, 'g', [MAC_E2E]))).toBe(1);
+    expect(closes(greenWith(60, 'g', [MAC_E2E]))).toBe(0);
+    expect(closes(greenWith(60, 'g', [MAC_E2E], [fp]))).toBe(1);
   });
 
   it('review findings: the observer fallback receipt is not an observation (PEWORK-310)', () => {
@@ -574,7 +909,19 @@ describe('review findings: closing episodes needs a newer, job-level green', () 
     const plan = planLedger({
       repo: REPO,
       workflowId: WF,
-      observations: [failLinux(10, 'a'), greenWith(11, 'b', [LINUX_E2E])],
+      observations: [
+        failLinux(10, 'a'),
+        {
+          ...greenWith(11, 'b', [LINUX_E2E]),
+          jobs: [
+            {
+              name: LINUX_E2E,
+              conclusion: 'success',
+              passedFailureFingerprints: [testFingerprint('e2e/a.spec.ts > case')],
+            },
+          ],
+        },
+      ],
     });
     const openIdx = plan.ops.findIndex((o) => o.fn === 'ci.open_episode');
     const close = fns(plan, 'ci.close_episode')[0];
@@ -582,14 +929,17 @@ describe('review findings: closing episodes needs a newer, job-level green', () 
   });
 
   it('a signature that recurs after a close in the same batch is a NEW signature', () => {
-    const fp = fingerprintOf(
-      job(LINUX_E2E, 'Run Playwright specs', '##[error]  1) [Google Chrome] › e2e/a.spec.ts:1:1 › case'),
-      'linux'
-    );
+    const fp = testFingerprint('e2e/a.spec.ts > case');
     const plan = planLedger({
       repo: REPO,
       workflowId: WF,
-      observations: [greenWith(5, 'g', [LINUX_E2E]), failLinux(10, 'a')],
+      observations: [
+        {
+          ...greenWith(5, 'g', [LINUX_E2E]),
+          jobs: [{ name: LINUX_E2E, conclusion: 'success', passedFailureFingerprints: [fp] }],
+        },
+        failLinux(10, 'a'),
+      ],
       ledger: { openEpisodes: [{ id: 3, scope_key: 'main|linux|e2e', fingerprint: fp, last_seen_run_id: 3 }] },
     });
     expect(fns(plan, 'ci.close_episode')).toHaveLength(1);
@@ -658,7 +1008,7 @@ describe('review findings: only the authoritative workflow, event and repository
         knownRuns: [{ run_id: 65, head_sha: 'pr', branch: 'main', conclusion: 'success', event: 'pull_request' }],
       },
     });
-    expect(JSON.parse(fns(plan, 'ci.record_failure')[0].args.p_baseline).lastGreenSha).toBeNull();
+    expect(fns(plan, 'ci.record_failure')[0].details.baseline.lastGreenSha).toBeNull();
   });
 });
 
@@ -680,7 +1030,10 @@ describe('review findings: incomplete is never complete', () => {
   it('a lone aggregate ci failure is not derived: it is a coverage gap', () => {
     const lone = obs(run(5, 'failure', 'a'), [job('ci', 'Enforce required checks', '##[error] needs failed')]);
     const plan = planLedger({ repo: REPO, workflowId: WF, observations: [lone] });
-    expect(fns(plan, 'ci.record_failure')[0].args.p_class).toBe('incomplete-coverage');
+    expect(fns(plan, 'ci.record_failure')).toHaveLength(0);
+    expect(plan.findings).toContainEqual(
+      expect.objectContaining({ kind: 'job-without-actionable-failure', classification: 'incomplete-coverage' })
+    );
     expect(plan.coverage[5].complete).toBe(false);
   });
 
@@ -719,7 +1072,7 @@ describe('review findings: incomplete is never complete', () => {
       ledger: { knownRuns: [{ run_id: 60, head_sha: 'old-history', branch: 'main', conclusion: 'success' }] },
       isAncestor: () => false,
     });
-    expect(JSON.parse(fns(plan, 'ci.record_failure')[0].args.p_baseline)).toMatchObject({
+    expect(fns(plan, 'ci.record_failure')[0].details.baseline).toMatchObject({
       lastGreenSha: null,
       confidence: 'none',
     });
