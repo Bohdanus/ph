@@ -542,6 +542,8 @@ describe('run: event restriction and real Git', () => {
     expect(unrelatedPush(root).status).toBe('fail');
   });
 
+  // Windows CI run 49871814839 exceeded the prior limit in the named cases below.
+  // Keep a bounded per-case budget for real Git or journal filesystem work.
   it('stays failing after baselines changed under an unchanged pin without a record', () => {
     const root = legacyRepo();
     put(root, `${SNAPSHOT_DIR}/win32/drawing.bmp.png`, Buffer.from('changed under the same pin'));
@@ -549,7 +551,7 @@ describe('run: event restriction and real Git', () => {
     const r = unrelatedPush(root);
     expect(r.status).toBe('fail');
     expect(text(r)).toContain(`export baselines changed since pin ${OLD}`);
-  });
+  }, 60_000);
 
   it('skips an unparseable historical pin instead of wedging every push as unverified', () => {
     const root = repo();
@@ -576,7 +578,7 @@ describe('run: event restriction and real Git', () => {
     put(root, 'README.md', 'x');
     commit(root, 'P2: unrelated');
     expect(run(['--event', 'push', '--base', p1], {}, root).status).toBe('fail');
-  });
+  }, 60_000);
 
   it('keeps legacy baselines that predate the pin file inactive until the pin value first changes', () => {
     const root = repo();
