@@ -965,6 +965,8 @@ describe('CI Failure Analysis workflow artifact contract', () => {
       removeDir(plan);
       expect(run('not json', 0).status).not.toBe(0);
       expect(existsSync(plan)).toBe(false);
+      expect(run(JSON.stringify({ refusedArtifacts: [], ops: [] }), 0).status).not.toBe(0);
+      expect(existsSync(plan)).toBe(false);
       expect(run(JSON.stringify({ refusedArtifacts: [], ops: [], findings: [], coverage: {} }), 0).status).toBe(0);
       expect(readFileSync(join(dir, 'summary'), 'utf8')).toContain('Read-only plan');
     } finally {
@@ -992,6 +994,7 @@ describe('CI Failure Analysis workflow artifact contract', () => {
     expect(workflow).toContain('path: .ci-reports/ci-shadow-${{ github.event.workflow_run.id }}.json');
     expect(workflow).toContain('Coverage gaps: ');
     expect(workflow).toContain('No ledger writes or ticket assignments were made.');
+    expect(workflow).toContain('::warning::CI shadow preprocessing or artifact upload failed');
   });
 
   it('uploads the exact hidden report files and fails if they are missing', () => {
