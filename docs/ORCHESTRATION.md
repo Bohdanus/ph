@@ -1085,6 +1085,13 @@ three worktree pins described above. Clean mode requires a marker tree different
 from `HEAD^{tree}`. Staged mode requires at least one staged path and anchors the
 staged index tree under `refs/recovery/auto-merge-index/<HEAD>/<TREE>` before removing
 the marker. Both modes reject hidden index flags and preserve the working files.
+Their content pin includes the raw bytes of every tracked file and each
+non-ignored untracked file, including files Git considers unchanged after
+normalization. This can take longer on large worktrees. Staged recovery derives
+the tree from a verified temporary index copy so the original index stays
+untouched. Split indexes are refused, and the resulting tree must represent every
+pinned index entry. Recovery refs must be direct refs, and inherited Git repository or
+index overrides are rejected.
 Keep both recovery refs when reviewing staged work. Confirm the owner and its
 processes have stopped and check board ownership before applying either mode.
 

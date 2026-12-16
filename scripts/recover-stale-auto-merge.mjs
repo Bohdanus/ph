@@ -5,9 +5,21 @@
  * than resetting or repairing a worktree: it never changes the index or files.
  */
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, lstatSync, openSync, readFileSync, readlinkSync, readSync, unlinkSync } from 'node:fs';
+import {
+  closeSync,
+  copyFileSync,
+  lstatSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  readlinkSync,
+  readSync,
+  rmSync,
+  unlinkSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { resolvePaths } from './main-landing.mjs';
 import { samePath } from './lib/path-identity.mjs';
@@ -44,11 +56,20 @@ remain manual and mandatory.
 `;
 
 function git(args, cwd) {
-  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  return execFileSync('git', args, {
+    cwd,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
 }
 
 function gitBuffer(args, cwd) {
-  return execFileSync('git', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+  return execFileSync('git', args, {
+    cwd,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
 }
 
 function statusSha256(root) {
@@ -71,7 +92,20 @@ function stagedIndexRecoveryRef(head, tree) {
   return `refs/recovery/auto-merge-index/${head}/${tree}`;
 }
 
+function assertDirectRecoveryRef(root, ref) {
+  const result = spawnSync('git', ['symbolic-ref', '--quiet', '--no-recurse', ref], {
+    cwd: root,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (result.error || (result.status !== 0 && result.status !== 1))
+    throw new Error(`Cannot inspect recovery ref ${ref}: ${result.error?.message ?? result.stderr}`);
+  if (result.status === 0) throw new Error(`Recovery ref ${ref} is symbolic; refusing to follow it.`);
+}
+
 function readRefObjectId(root, ref) {
+  assertDirectRecoveryRef(root, ref);
   const rows = git(['for-each-ref', '--format=%(refname)%09%(objectname)', ref], root)
     .split('\n')
     .filter(Boolean)
@@ -91,7 +125,10 @@ function ensureAutoMergeRecoveryRef(root, proof) {
     );
   if (!existing) {
     try {
-      git(['update-ref', proof.recoveryRef, proof.autoMergeTree, '0'.repeat(proof.autoMergeTree.length)], root);
+      git(
+        ['update-ref', '--no-deref', proof.recoveryRef, proof.autoMergeTree, '0'.repeat(proof.autoMergeTree.length)],
+        root
+      );
       created = true;
     } catch (error) {
       // Another process may have installed the exact same anchor after preflight.
@@ -111,7 +148,44 @@ function ensureStagedIndexRecoveryRef(root, proof) {
   const entriesBefore = indexEntriesSha256(root);
   if (entriesBefore !== proof.indexEntriesSha256)
     throw new Error('The staged index changed after preflight; refusing to anchor a different index.');
-  const indexTree = git(['write-tree'], root).toLowerCase();
+  // write-tree may rewrite the index's cache-tree extension. Work on an
+  // isolated copy and verify its entries before deriving the durable tree.
+  const indexPath = git(['rev-parse', '--path-format=absolute', '--git-path', 'index'], root);
+  const temporary = mkdtempSync(join(tmpdir(), 'ph-recovery-index-'));
+  let indexTree;
+  try {
+    const snapshot = join(temporary, 'index');
+    copyFileSync(indexPath, snapshot);
+    const env = { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_INDEX_FILE: snapshot };
+    const snapshotGit = (args) =>
+      execFileSync('git', args, {
+        cwd: root,
+        env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    const snapshotRecords = snapshotGit(['ls-files', '--stage', '-z']);
+    const snapshotEntries = createHash('sha256').update(snapshotRecords).digest('hex');
+    if (snapshotEntries !== proof.indexEntriesSha256)
+      throw new Error('The copied index does not match the pinned entries.');
+    indexTree = snapshotGit(['write-tree']).toString('utf8').trim().toLowerCase();
+    // An intent-to-add entry can be omitted by write-tree. Require the tree
+    // to represent every pinned stage-zero entry.
+    const treeRecords = snapshotGit(['ls-tree', '-r', '-z', '--full-tree', indexTree])
+      .toString('latin1')
+      .split('\0')
+      .filter(Boolean)
+      .map((record) => {
+        const match = /^(\d+) (?:blob|commit) ([a-f0-9]+)\t([\s\S]*)$/.exec(record);
+        if (!match) throw new Error('Cannot verify the staged recovery tree.');
+        return `${match[1]} ${match[2]} 0\t${match[3]}`;
+      })
+      .sort();
+    const indexRecords = snapshotRecords.toString('latin1').split('\0').filter(Boolean).sort();
+    if (JSON.stringify(treeRecords) !== JSON.stringify(indexRecords))
+      throw new Error('The staged recovery tree does not represent every index entry.');
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
+  }
   if (git(['cat-file', '-t', indexTree], root) !== 'tree')
     throw new Error('Could not create a durable tree from the staged index.');
   const entriesAfter = indexEntriesSha256(root);
@@ -125,7 +199,7 @@ function ensureStagedIndexRecoveryRef(root, proof) {
     throw new Error(`Staged-index recovery ref ${ref} points to ${existing}, not ${indexTree}.`);
   if (!existing) {
     try {
-      git(['update-ref', ref, indexTree, '0'.repeat(indexTree.length)], root);
+      git(['update-ref', '--no-deref', ref, indexTree, '0'.repeat(indexTree.length)], root);
       created = true;
     } catch (error) {
       existing = readRefObjectId(root, ref);
@@ -154,15 +228,37 @@ function nulDelimitedPaths(buffer) {
   return paths;
 }
 
-function worktreeContentStateSha256(root) {
+function worktreeContentStateSha256(root, { allTracked = false } = {}) {
   const trackedPaths = nulDelimitedPaths(
     gitBuffer(['diff', '--name-only', '-z', '--no-ext-diff', '--no-textconv', '--no-renames', 'HEAD', '--'], root)
   );
   const untrackedPaths = nulDelimitedPaths(gitBuffer(['ls-files', '--others', '--exclude-standard', '-z'], root));
-  const paths = [...new Set([...trackedPaths, ...untrackedPaths])].sort();
+  const indexedPaths = allTracked ? nulDelimitedPaths(gitBuffer(['ls-files', '--cached', '-z'], root)) : [];
+  const paths = [...new Set([...trackedPaths, ...indexedPaths, ...untrackedPaths])].sort();
   const hash = createHash('sha256');
+  const checkedDirectories = new Set();
 
   for (const relativePath of paths) {
+    // Git paths use forward slashes. Refuse symlink ancestors before opening
+    // files, including paths deleted from the index but still listed by diff.
+    const components = relativePath.split('/');
+    if (components.some((part) => !part || part === '.' || part === '..'))
+      throw new Error(`Cannot pin unsafe worktree path: ${relativePath}`);
+    let directory = root;
+    for (const component of components.slice(0, -1)) {
+      directory = join(directory, component);
+      if (checkedDirectories.has(directory)) continue;
+      let directoryStat;
+      try {
+        directoryStat = lstatSync(directory);
+      } catch (error) {
+        if (error.code === 'ENOENT') break;
+        throw error;
+      }
+      if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink())
+        throw new Error(`Cannot pin worktree path through non-directory ancestor: ${relativePath}`);
+      checkedDirectories.add(directory);
+    }
     const absolutePath = resolve(root, relativePath);
     const pathBytes = Buffer.from(relativePath, 'utf8');
     const pathLength = Buffer.alloc(4);
@@ -307,6 +403,8 @@ function inspect(cwd, options) {
 
   const gitDir = resolve(git(['rev-parse', '--absolute-git-dir'], root));
   const commonDir = resolve(git(['rev-parse', '--path-format=absolute', '--git-common-dir'], root));
+  if (options.preserveStagedWorktree && git(['rev-parse', '--shared-index-path'], root))
+    throw new Error('Split indexes are not supported for staged recovery.');
   if (samePath(gitDir, commonDir)) throw new Error('Refusing recovery from the primary Git checkout.');
 
   let paths;
@@ -455,7 +553,9 @@ function inspect(cwd, options) {
     options.preserveCleanWorktree ||
     options.preserveStagedWorktree
   ) {
-    worktreeContentSha256 = worktreeContentStateSha256(root);
+    worktreeContentSha256 = worktreeContentStateSha256(root, {
+      allTracked: options.preserveCleanWorktree || options.preserveStagedWorktree,
+    });
     if (options.expectedWorktreeContentSha256 && worktreeContentSha256 !== options.expectedWorktreeContentSha256)
       throw new Error(
         `Worktree content changed: expected ${options.expectedWorktreeContentSha256}, found ${worktreeContentSha256}.`
@@ -492,6 +592,17 @@ function inspect(cwd, options) {
 
 export function run(argv = process.argv.slice(2), cwd = process.cwd(), write = console.log) {
   try {
+    const overrides = [
+      'GIT_DIR',
+      'GIT_WORK_TREE',
+      'GIT_COMMON_DIR',
+      'GIT_INDEX_FILE',
+      'GIT_NAMESPACE',
+      'GIT_OBJECT_DIRECTORY',
+      'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+      'GIT_PREFIX',
+    ].filter((name) => process.env[name] !== undefined);
+    if (overrides.length) throw new Error(`Git repository overrides are not allowed: ${overrides.join(', ')}.`);
     const options = parseArgs(argv);
     let proof = inspect(cwd, options);
     if (!options.apply) {
@@ -563,7 +674,9 @@ export function run(argv = process.argv.slice(2), cwd = process.cwd(), write = c
       proof.preserveDivergentWorktree ||
       proof.preserveCleanWorktree ||
       proof.preserveStagedWorktree
-        ? worktreeContentStateSha256(cwd)
+        ? worktreeContentStateSha256(cwd, {
+            allTracked: proof.preserveCleanWorktree || proof.preserveStagedWorktree,
+          })
         : null;
     const recoveryRefAfter = recovery ? readRefObjectId(cwd, recovery.name) : null;
     const stagedIndexRefAfter = stagedIndexRecovery ? readRefObjectId(cwd, stagedIndexRecovery.name) : null;

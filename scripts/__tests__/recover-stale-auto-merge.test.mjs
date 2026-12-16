@@ -434,6 +434,182 @@ describe('recover-stale-auto-merge', () => {
     expect(readFileSync(untrackedPath, 'utf8')).toBe('preserved untracked work\n');
   });
 
+  it('refuses split indexes before staged recovery', () => {
+    const root = repo();
+    const { head, marker } = makeMatchingWorktree(root);
+    git(root, 'add', 'tracked.txt');
+    git(root, 'update-index', '--split-index');
+    const result = invoke(root, ['--expected-head', head, '--preserve-staged-worktree']);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain('Split indexes are not supported');
+    expect(existsSync(marker)).toBe(true);
+  });
+
+  it('refuses intent-to-add entries in staged recovery', () => {
+    const root = repo();
+    const { head, marker } = makeMatchingWorktree(root);
+    git(root, 'add', 'tracked.txt');
+    writeFileSync(join(root, 'intent.txt'), '');
+    git(root, 'add', '--intent-to-add', 'intent.txt');
+    const result = invoke(root, ['--expected-head', head, '--preserve-staged-worktree']);
+    expect(result.status).toBe(1);
+    expect(existsSync(marker)).toBe(true);
+  });
+  it('preserves the original index bytes when anchoring staged work', () => {
+    const root = repo();
+    const { head, marker, autoMergeTree } = makeMatchingWorktree(root);
+    git(root, 'add', 'tracked.txt');
+    const indexPath = git(root, 'rev-parse', '--path-format=absolute', '--git-path', 'index');
+    const before = readFileSync(indexPath);
+    const preflight = invoke(root, ['--expected-head', head, '--preserve-staged-worktree']);
+    expect(preflight.status, preflight.stdout).toBe(0);
+    expect(readFileSync(indexPath)).toEqual(before);
+    const result = invoke(root, [
+      '--expected-head',
+      head,
+      '--preserve-staged-worktree',
+      '--expected-auto-merge-tree',
+      autoMergeTree,
+      '--expected-worktree-status-sha256',
+      preflight.stdout.match(/worktree-status-sha256=([a-f\d]{64})/i)[1],
+      '--expected-worktree-content-sha256',
+      preflight.stdout.match(/worktree-content-sha256=([a-f\d]{64})/i)[1],
+      '--expected-index-entries-sha256',
+      preflight.stdout.match(/index-entries-sha256=([a-f\d]{64})/i)[1],
+      '--apply',
+      '--confirm-owner-stopped',
+    ]);
+    expect(result.status, result.stdout).toBe(0);
+    expect(readFileSync(indexPath)).toEqual(before);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('refuses symbolic recovery refs without changing their targets', () => {
+    const root = repo();
+    const { head, marker, autoMergeTree } = makeMatchingWorktree(root);
+    const ref = `refs/recovery/auto-merge/${head}/${autoMergeTree}`;
+    git(root, 'symbolic-ref', ref, 'refs/tags/unrelated');
+    const result = invoke(root, ['--expected-head', head, '--preserve-matching-worktree']);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain('symbolic');
+    expect(git(root, 'symbolic-ref', ref)).toBe('refs/tags/unrelated');
+    expect(
+      spawnSync('git', ['show-ref', '--verify', '--quiet', 'refs/tags/unrelated'], { cwd: root, env }).status
+    ).toBe(1);
+    expect(existsSync(marker)).toBe(true);
+  });
+
+  it('refuses a symbolic staged-index recovery ref', () => {
+    const root = repo();
+    const { head, marker, autoMergeTree } = makeMatchingWorktree(root);
+    git(root, 'add', 'tracked.txt');
+    const tree = git(root, 'write-tree');
+    const ref = `refs/recovery/auto-merge-index/${head}/${tree}`;
+    git(root, 'symbolic-ref', ref, 'refs/tags/unrelated');
+    const preflight = invoke(root, ['--expected-head', head, '--preserve-staged-worktree']);
+    expect(preflight.status, preflight.stdout).toBe(0);
+    const result = invoke(root, [
+      '--expected-head',
+      head,
+      '--preserve-staged-worktree',
+      '--expected-auto-merge-tree',
+      autoMergeTree,
+      '--expected-worktree-status-sha256',
+      preflight.stdout.match(/worktree-status-sha256=([a-f\d]{64})/i)[1],
+      '--expected-worktree-content-sha256',
+      preflight.stdout.match(/worktree-content-sha256=([a-f\d]{64})/i)[1],
+      '--expected-index-entries-sha256',
+      preflight.stdout.match(/index-entries-sha256=([a-f\d]{64})/i)[1],
+      '--apply',
+      '--confirm-owner-stopped',
+    ]);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain('symbolic');
+    expect(git(root, 'symbolic-ref', ref)).toBe('refs/tags/unrelated');
+    expect(
+      spawnSync('git', ['show-ref', '--verify', '--quiet', 'refs/tags/unrelated'], { cwd: root, env }).status
+    ).toBe(1);
+    expect(existsSync(marker)).toBe(true);
+  });
+
+  it('rejects alternate Git repository and index environments before inspection', () => {
+    const root = repo();
+    const { head, marker } = makeMarker(root);
+    for (const name of [
+      'GIT_INDEX_FILE',
+      'GIT_DIR',
+      'GIT_WORK_TREE',
+      'GIT_COMMON_DIR',
+      'GIT_NAMESPACE',
+      'GIT_OBJECT_DIRECTORY',
+      'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+      'GIT_PREFIX',
+    ]) {
+      const result = spawnSync(process.execPath, [SCRIPT, '--expected-head', head], {
+        cwd: root,
+        env: { ...env, [name]: join(root, 'unexpected') },
+        encoding: 'utf8',
+      });
+      expect(result.status, name).toBe(1);
+      expect(result.stdout).toContain('Git repository overrides are not allowed');
+      expect(result.stdout).toContain(name);
+      expect(existsSync(marker)).toBe(true);
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('does not follow a replaced tracked directory outside the worktree', () => {
+    const root = repo();
+    const outside = mkdtempSync(join(tmpdir(), 'recovery-outside-'));
+    roots.push(outside);
+    mkdirSync(join(root, 'dir'));
+    writeFileSync(join(root, 'dir', 'file'), 'tracked file\n');
+    git(root, 'add', 'dir/file');
+    git(root, 'commit', '-m', 'add directory fixture');
+    const { head, marker } = makeMatchingWorktree(root);
+    git(root, 'add', 'tracked.txt');
+    git(root, 'rm', 'dir/file');
+    rmSync(join(root, 'dir'), { recursive: true, force: true });
+    writeFileSync(join(outside, 'file'), 'outside worktree\n');
+    symlinkSync(outside, join(root, 'dir'), 'dir');
+    const result = invoke(root, ['--expected-head', head, '--preserve-staged-worktree']);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain('non-directory ancestor');
+    expect(existsSync(marker)).toBe(true);
+    expect(readFileSync(join(outside, 'file'), 'utf8')).toBe('outside worktree\n');
+  });
+  it('pins raw bytes of Git-normalized tracked files in clean recovery', () => {
+    const root = repo();
+    writeFileSync(join(root, '.gitattributes'), 'tracked.txt text eol=lf\n');
+    git(root, 'add', '.gitattributes');
+    git(root, 'commit', '-m', 'normalize fixture');
+    const { head, marker, autoMergeTree } = makeMatchingWorktree(root);
+    git(root, 'reset', '--hard', head);
+    rmSync(join(root, 'untracked.txt'));
+    writeFileSync(marker, `${autoMergeTree}\n`);
+    const preflight = invoke(root, ['--expected-head', head, '--preserve-clean-worktree']);
+    expect(preflight.status, preflight.stdout).toBe(0);
+    writeFileSync(join(root, 'tracked.txt'), 'tracked\r\n');
+    git(root, 'add', 'tracked.txt');
+    expect(git(root, 'status', '--short')).toBe('');
+    const result = invoke(root, [
+      '--expected-head',
+      head,
+      '--preserve-clean-worktree',
+      '--expected-auto-merge-tree',
+      autoMergeTree,
+      '--expected-worktree-status-sha256',
+      preflight.stdout.match(/worktree-status-sha256=([a-f\d]{64})/i)[1],
+      '--expected-worktree-content-sha256',
+      preflight.stdout.match(/worktree-content-sha256=([a-f\d]{64})/i)[1],
+      '--expected-index-entries-sha256',
+      preflight.stdout.match(/index-entries-sha256=([a-f\d]{64})/i)[1],
+      '--apply',
+      '--confirm-owner-stopped',
+    ]);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain('Worktree content changed');
+    expect(existsSync(marker)).toBe(true);
+  });
   it('anchors and preserves staged work with exact index-entry pins', () => {
     const root = repo();
     const { head, marker, autoMergeTree } = makeMatchingWorktree(root);
