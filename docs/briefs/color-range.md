@@ -76,7 +76,7 @@ Mutation check: 148 hand-made changes to the module (constants, comparison opera
 
 ## Review
 
-Free read-only review (Solar Mini 4.5, three slices: the metric and the coverage; the two labellers; the selection, the budget and the byte counts; two controls with a planted bug each, a strict instead of inclusive inner edge in `coverageAt` and a missing north-east neighbour in the seam pass). Both controls were found, the second with a concrete 2 by 2 counter-example; the first was the first of six findings, the other five being artefacts of the slice (names the slice did not include). The three real slices came back NONE. A reviewer that finds nothing is weak evidence on its own; the oracles and the mutation run are the evidence.
+Free read-only review (Nemotron, three slices: the metric and the coverage; the two labellers; the selection, the budget and the byte counts; two controls with a planted bug each, a strict instead of inclusive inner edge in `coverageAt` and a missing north-east neighbour in the seam pass). Both controls were found, the second with a concrete 2 by 2 counter-example; the first was the first of six findings, the other five being artefacts of the slice (names the slice did not include). The three real slices came back NONE. A reviewer that finds nothing is weak evidence on its own; the oracles and the mutation run are the evidence.
 
 ## What is not known
 

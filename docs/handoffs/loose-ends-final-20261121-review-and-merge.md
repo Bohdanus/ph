@@ -17,7 +17,7 @@ The plan was treated as an untrusted lead list. The following are the confirmed 
 - **8.1 and 8.6:** The Polygonal Lasso Photoshop summary had an unsupported close gesture. It now matches Adobe's current desktop guide: click the start point, double-click, or Ctrl/Command-click. The app-specific Enter and right-click bindings remain in `appNotes`.
 - **8.2:** The Quick Selection Intersect button is supported by Adobe's selection-combination tutorial. The published keyboard-shortcut reference excludes Quick Selection from the Shift+Alt/Option intersect gesture. The source text and tests now distinguish the button from that shortcut.
 - **8.8:** A test asserted wording that was not in the current Quick Selection `appNotes`; it now checks the actual app divergence.
-- **14.2:** Operator documentation omitted the existing v4 quarantine migration. It now describes that only `poor_performance` entries for the exact Kilo and OpenRouter Upstage: Solar Mini 4.5 `:free` routes are removed.
+- **14.2:** Operator documentation omitted the existing v4 quarantine migration. It now describes that only `poor_performance` entries for the exact Kilo and OpenRouter Nemotron 3 Ultra `:free` routes are removed.
 
 Generated tool docs were regenerated after the descriptor changes.
 
