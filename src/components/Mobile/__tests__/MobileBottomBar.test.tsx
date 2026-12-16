@@ -42,11 +42,8 @@ describe('MobileBottomBar', () => {
 
     // Desktop and mobile both hide experimental tools. Compare visible groups
     // so a hidden tool cannot become an expected mobile tile.
-    const railGroups = toolbarMap
-      .flat()
-      .map((group) =>
-        (group as readonly ToolbarTool[]).filter((tool) => isToolVisible(descriptionKeyFor(tool.name, tool.figure)))
-      )
+    const railGroups = (toolbarMap.flat() as readonly (readonly ToolbarTool[])[])
+      .map((group) => group.filter((tool) => isToolVisible(descriptionKeyFor(tool.name, tool.figure))))
       .filter((group) => group.length > 0);
     expect(mobileToolGroups).toHaveLength(railGroups.length);
     expect(mobileToolGroups.map((group) => group.primaryTool)).toEqual(railGroups.map((group) => group[0].name));
