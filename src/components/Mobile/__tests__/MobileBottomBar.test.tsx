@@ -40,6 +40,8 @@ describe('MobileBottomBar', () => {
   it('derives one tile per visible desktop rail group', () => {
     render(<MobileBottomBar isToolSheetOpen={false} onToggleToolSheet={vi.fn()} onOpenLayers={vi.fn()} />);
 
+    // Desktop and mobile both hide experimental tools. Compare visible groups
+    // so a hidden tool cannot become an expected mobile tile.
     const railGroups = toolbarMap
       .flat()
       .map((group) =>

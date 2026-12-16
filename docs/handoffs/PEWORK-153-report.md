@@ -175,7 +175,7 @@ against the CPU `invertPixels` (0 mismatches) and pins the GLSL lines it transcr
 
 ## Addendum 2026-12-09: review round before landing
 
-Reviewers: Dot's v3 hardening supplement (document 6), a free Upstage: Solar Mini 4.5 read-only review of the
+Reviewers: Dot's v3 hardening supplement (document 6), a free Nemotron 3 Ultra read-only review of the
 filter sources, and a Sonnet review of the final diff. Every free-model finding was checked against the
 code before acting.
 

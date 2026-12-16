@@ -499,7 +499,7 @@ observable transform effects. `npm run tsc`, `npm run lint:check`, and
 errors and 127 warnings. No `src/` production code changed; this slice changes
 one E2E spec and this migration document.
 
-Three cost-free Solar Mini 4.5 responses were checked against the source and current
+Three cost-free Nemotron responses were checked against the source and current
 tests. One made the blanket claim that neither quarter-turn nor vertical-mirror
 coverage existed; that was false because component cases already existed. The
 specific combined vector, vertical-mirror-only, and fractional quarter-turn
@@ -510,17 +510,17 @@ incomplete. The model outputs are review leads only; source inspection and the
 passing browser test are the evidence. The scheduled Terra review occurred at
 00:45 UTC; its finding and correction are recorded below.
 
-Luna and Solar Mini 4.5's earlier read-only source reviews reviewed assertions, not
+Luna and Nemotron's earlier read-only source reviews reviewed assertions, not
 browser execution. Source inspection verified that
 `CropParityLayerFixture` dispatches `kind: 'vector'` to a typed tool source with
 no bitmap, and `compareCropRenderers` returns the final transition's legacy and
-durable pixels; the test compares those arrays directly. Solar Mini 4.5's concerns
+durable pixels; the test compares those arrays directly. Nemotron's concerns
 about lacking a correctness oracle are valid limitations and are stated above.
 Its other review points either describe assertions already present or do not
 apply because the target frame is an explicit input to this differential, not
 an output predicted by an independent geometry oracle. Luna suggested calling
 the no-transform control “untransformed”; the fixture and checkpoint now use
-that wording. Solar Mini 4.5's later documentation reviews flagged ambiguous
+that wording. Nemotron's later documentation reviews flagged ambiguous
 coverage, ownership-snapshot, source-change, and remote-refresh wording. Those
 claims are now narrowed to the specific matrix cell, dated inventory and board
 snapshots, the absence of `src/` changes, and a distinct future continuation.
@@ -532,12 +532,12 @@ history paths differ from it; the browser run at 00:51 UTC above passed after
 that fix. Terra also caught stale restart guidance, updated below. The bounded
 differential still has no independent Photoshop pixel oracle.
 
-Post-fix Luna and Solar Mini 4.5 reviews confirmed that the new control isolates the
+Post-fix Luna and Nemotron reviews confirmed that the new control isolates the
 frame rotation. Luna caught the stale Terra due-time note, which is removed
-from the ordered steps below. Solar Mini 4.5 also questioned whether the identity
+from the ordered steps below. Nemotron also questioned whether the identity
 control's parity was explicit; its transition already asserts zero differing
 bytes, and the test now additionally compares its legacy and durable arrays
-directly. A final full-diff Solar Mini 4.5 review at 00:53 UTC returned non-empty text
+directly. A final full-diff Nemotron review at 00:53 UTC returned non-empty text
 with `finish_reason=stop`, `cost=0`, and no remaining concrete defect. The other
 review concerns did not identify a reproducible defect; the three same-page
 renders use deterministic fixtures, and no independent Photoshop correctness
@@ -551,7 +551,7 @@ claim is made.
    identity/lifetime claims, and resulting authority gates before reconciling
    its docs.
 2. The 00:45 UTC Terra review found the missing quarter-turn control and stale
-   restart step; both are now corrected. Luna and Solar Mini 4.5 completed read-only
+   restart step; both are now corrected. Luna and Nemotron completed read-only
    re-reviews, and focused E2E, typecheck, lint, and build pass on the current
    candidate. Keep it unchanged unless a new concrete issue is reproduced.
    Schedule the next Terra review no earlier than 03:45 UTC.

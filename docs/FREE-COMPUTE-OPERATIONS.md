@@ -12,8 +12,9 @@ unranked models share the final tier and are interleaved by provider. A quaranti
 only its provider/model pair. Never bypass pricing, authentication, quota, quarantine, or safety
 controls.
 
-On 2026-11-17, the exact Kilo Upstage: Solar Mini 4.5 free route was approved at operator
-direction. This changes no other provider/model pair. The route still requires exact-zero live
+On 2026-11-17, the exact OpenRouter Nemotron 3 Ultra `:free` pair was released from its
+operator-managed `poor_performance` quarantine at operator direction. This changes no other
+provider/model pair. The route still requires exact-zero live
 pricing, authentication, and available quota; the exact Kilo route remains approved. Active
 quarantines are removed before route ordering. Check
 `npm run free:quarantine -- list` for current expiry and refresh catalogs with
@@ -43,7 +44,7 @@ they preserve an active operator ban for the same pair. Unknown reasons and out-
 fail closed.
 
 When an older quarantine file is loaded, migration v4 removes only `poor_performance` entries for
-the exact Upstage: Solar Mini 4.5 `:free` routes on Kilo and OpenRouter, whose temporary outage holds were
+the exact Nemotron 3 Ultra `:free` routes on Kilo and OpenRouter, whose temporary outage holds were
 released after successful free completions. It preserves other reasons for those routes and does
 not change OpenCode entries or any other model/provider pair. The migration runs once and records
 `migration_v4` in the local state file.
