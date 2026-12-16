@@ -10,9 +10,9 @@ overlapping landing-guard file, and live ledger activation is not approved.
 - Code candidate: `4eb7a7d71e7ea88fb0ce55e6164b01a65207fcfd`
 - Candidate tree: `8e9eaf71616c92c7769907e6d101ea0dcadabaf2`
 - Current `main`, `origin/main`, and `mirror/main`: `dab32bc0efc86e1cf49eebd6b7b1645d47905528`
-- The candidate was clean and synchronized at the code-candidate pin. A docs-only
-  update to this handoff follows; re-pin the branch head and tree before any review
-  or landing.
+- The code has not changed since `4eb7a7d71`; the branch now also contains a
+  docs-only handoff refresh at `bf64ed59f`. Re-pin the branch head and tree before
+  any review or landing.
 
 The implementation adds bounded/redacted named-failure extraction; named-test
 fingerprints and coverage-gap reporting in the shadow planner; source-workflow
@@ -49,17 +49,24 @@ log inspected by `main-landing`.
 
 No independent review was accepted. The tool-free free review runner returned no
 review text: one route requires a tools array, and the text-only route hit provider
-429 and an incomplete completion. These are failures, not no-findings reviews.
-The exact final candidate needs two fresh read-only reviews with disjoint scopes:
-observer/evidence/workflow trust, and ledger lifecycle/fingerprints/lock safety.
+429 and an incomplete completion. A Solar Mini review was stopped after Dot's
+active PEWORK-268 session began using the same free review route; it returned no
+text. These are failures, not no-findings reviews. The exact final candidate needs
+two fresh read-only reviews with disjoint scopes: observer/evidence/workflow trust,
+and ledger lifecycle/fingerprints/lock safety.
 
 The candidate changes `scripts/main-landing.mjs`, which overlaps the area tracked
 by PEWORK-268. Supabase shows PEWORK-268 in Review, attempt 4, owned by
 `codex-review-steward-01a23bbc`, agent state Working; the recorded heartbeat is
-2026-12-15 13:47 UTC and the item was last updated 2026-12-15 21:11 UTC. This is
-stale relative to the 16 Dec check, so a live writer is not confirmed. Dot was
-sent the candidate pin, overlap, and timestamps for owner/liveness disposition.
-Do not treat the item as unowned or make more shared-path edits before disposition.
+2026-12-15 13:47 UTC and the item was last updated 2026-12-15 21:11 UTC. Though
+those Supabase timestamps are stale, the Codex thread is now active and shows that
+owner working in `/Users/bkalynovskyi/.codex/worktrees/canonical-main-20261207/ph/.kilo/worktrees/pe-268-transport-config-windows-20261216`.
+Its current unstaged set is `scripts/lib/pinned-git-transport.mjs` and two
+associated tests; those do not overlap the candidate's changed files. The ticket
+still has a sole-writer rule, so ticket-level coordination remains necessary.
+Dot was sent the candidate pin and requested to reconcile the item and disposition
+the additional `main-landing` lock-retry change. Keep the candidate isolated; do
+not treat the ticket as unowned or make further edits to shared publication paths.
 
 ## Remaining work
 
