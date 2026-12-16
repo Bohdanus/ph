@@ -1,4 +1,4 @@
-# Publication guard (PEWORK-268, PEDEC-21/23/30)
+# Publication guard (PEWORK-268/410, PEDEC-21/23/30)
 
 One decision, reached by every supported way of publishing `main`, **before** any expensive check or ref write.
 Mirror CI cancels the previous `main` push run when a new push lands, so an unguarded push while CI is busy,
@@ -6,31 +6,63 @@ unregistered or unreadable destroys the evidence the previous publication was wa
 
 ## Outcomes
 
-| Outcome             | Meaning                                                                                 | Exit |
-| ------------------- | --------------------------------------------------------------------------------------- | ---- |
-| `PUBLISHED`         | This request pushed the candidate (origin first, then mirror, one batch)                | 0    |
-| `ALREADY-DELIVERED` | Origin **and** mirror already contain the candidate: no CI read, no gate, no push       | 0    |
-| `MIRROR-PENDING`    | Origin has it, the mirror push failed or was deferred: rerun pushes only the mirror leg | 75   |
-| `BUSY`              | Another request holds the publication lease (a duplicate, any candidate)                | 75   |
-| `DEFERRED`          | CI busy / prior mirror main unregistered / status unreadable / wait expired             | 75   |
-| `RECONCILE`         | Lineage diverged (mirror ahead of origin, candidate not a descendant)                   | 1    |
+| Outcome             | Meaning                                                                               | Exit |
+| ------------------- | ------------------------------------------------------------------------------------- | ---- |
+| `PUBLISHED`         | Both push destinations answered with the candidate                                    | 0    |
+| `ALREADY-DELIVERED` | Origin **and** mirror already contain the candidate: no CI read, no gate, no push     | 0    |
+| `MIRROR-PENDING`    | Origin has it and the mirror is not confirmed; marked `[PARTIAL]` or `[UNKNOWN]`      | 75   |
+| `BUSY`              | Another request holds the publication lease (a duplicate, any candidate)              | 75   |
+| `DEFERRED`          | CI not proven idle, gate deferred, unusable proof, moved remote, or origin unreadable | 75   |
+| `RECONCILE`         | The mirror has the candidate and origin does not                                      | 1    |
 
-Exit 75 (`EX_TEMPFAIL`) means "nothing was done, new evidence is needed": do **not** retry in a loop and never
+Exit 75 (`EX_TEMPFAIL`) means "not delivered, new evidence is needed": do **not** retry in a loop and never
 bypass. A wait that ends is never permission; only two quiet snapshots in which the prior mirror `main` push
 run is **registered** and no `push`/`repository_dispatch` run is active release a publication.
 
+## Publishing: one command, one gate, two remotes
+
+```sh
+node scripts/publish-main.mjs --sha <40hex>   # from a clean task worktree whose HEAD is that commit
+```
+
+1. Take the lease; resolve exactly one push URL per remote and read both live tips from those destinations. Fetch
+   their objects from the same URLs. Refuse multiple URLs or further URL rewriting before any gate or push. Both
+   legs must be ordinary fast-forwards. A candidate that merges a diverged origin and mirror qualifies. A mirror
+   commit that is in neither origin nor the candidate refuses.
+2. Run the full gate (`npm run gate:push`) **once**, before the first ref write, on a checkout that is clean and at
+   the candidate both before and after. Record the proof (`ph-publication-batch.json` in the git common dir): commit,
+   tree, both starting tips, digests of both push destinations, gate definition, environment and time.
+3. One bounded CI wait, then re-read the live tips. A remote that moved after the gate stops the publication.
+4. Push origin, then mirror. Each push names its batch in `PH_PUBLICATION_BATCH`; the pre-push hook checks that name
+   against the proof, the running lease holder, the pushed commit, the destination and the expected old tip. The
+   variable grants nothing by itself. The hook requires an in-flight leg and CI-ready proof, and rechecks the
+   origin push endpoint before allowing the mirror leg.
+5. Read both **push** endpoints back. Only then is it `PUBLISHED`.
+
+**Half delivery.** If origin succeeds and the mirror does not, rerun the same command with the same SHA. While the
+proof holds (same commit, tree, destinations and gate, less than two hours old, origin containing the candidate and mirror
+at its starting tip or the candidate) only the missing mirror leg is pushed, with no second gate. A delivered leg
+that has moved back, or an unknown attempt now at its starting tip, stops the run without pushes. The proof is
+retained so repeated invocations cannot replay the leg. Audit the remote and prior publication before retiring
+that proof. A confirmed failure at the starting tip can be retried. An expired proof can be replaced after a full
+gate while the original destinations still confirm origin delivery and the mirror remains at its starting tip or
+the candidate. The original proof stays active if the gate fails or the destinations change. A different candidate
+cannot replace an unresolved proof by switching to other URLs.
+Each attempted push is recorded as unknown before Git starts. Only an explicit per-ref rejection in Git's
+porcelain output permits retry at the old tip. A transport failure can follow an accepted update and reset, so
+an old tip alone cannot establish rejection. An unresolved proof also blocks replacement by a different candidate.
+
 ## Entrypoints and what each does
 
-- `scripts/publish-main.mjs --sha <40hex>` (the PEDEC-21 publisher): lease → fresh live refs →
-  `ALREADY-DELIVERED` check → lineage assertions → one bounded CI wait → re-read live refs (moved ⇒ start over,
-  at most 3 preflights, then `DEFERRED`) → the pinned pushes.
-- `scripts/mirror-ff.mjs`: same lease and CI wait before its single mirror push; `noop` (mirror already
-  there) never leases or reads CI.
-- `.husky/pre-push` → `npm run gate:push` → `scripts/ph-heavy.mjs`: a push that updates `refs/heads/main`
-  exports `PH_HEAVY_REQUIRE_PROTECTION=1`. With it `ph-heavy` never "continues unprotected": an unavailable lock,
-  an exhausted `PH_LOCK_MAX_WAIT` (default 30 min when protection is required) or a failed process-group
-  registration prints `DEFERRED`, exits 75 and never sends `START`, so the gated command starts zero times.
-  Pushes of any other ref keep today's behaviour.
+- `scripts/publish-main.mjs`: the only way to publish `main`.
+- `scripts/mirror-ff.mjs`: compatibility command for the mirror leg. It checks the push endpoints and returns
+  immediately if the mirror is already at the target. Any push goes through `publish-main` under the lease.
+  Origin must contain the target and remain at the tip checked by the publisher.
+- `.husky/pre-push`: a push that updates `refs/heads/main` of origin or mirror (by name or URL) is verified against
+  the proof or **refused before any gate**. Every other push keeps the ordinary stamp-or-gate behaviour; for a `main`
+  of some other remote the hook still exports `PH_HEAVY_REQUIRE_PROTECTION=1`, and with it `ph-heavy` never
+  "continues unprotected": an unavailable lock, an exhausted `PH_LOCK_MAX_WAIT` (default 30 min) or a failed
+  process-group registration prints `DEFERRED` and exits 75 with zero starts.
 
 ## The lease
 
@@ -71,9 +103,9 @@ but live connection is never closed by this policy.
   one is added (an option inside a quoted `ProxyCommand` is another ssh and does not count). The append is verbatim, so
   no byte of an original word, such as a trailing escaped blank, is lost. An `ssh_config` value is overridden for this
   one invocation (a command-line `-o` wins in OpenSSH).
-- The URLs that decide are the ones Git uses for that operation: `git remote get-url --push --all origin` for the push
-  (every push URL counts, since a push goes to all of them; `pushurl` and `insteadOf` count) and
-  `git remote get-url --all origin` for the reads. The mirror is never touched.
+- The publisher resolves `git remote get-url --push --all origin` for every operation. The single push URL serves
+  reads, fetches and pushes, including when the fetch URL differs. `pushurl` and URL rewrites count. The mirror
+  transport is never modified.
 - Recorded failure text is cut to 4096 characters before any pattern runs, stripped of escape sequences and control
   characters, and has URL userinfo, Authorization headers, Bearer values, GitHub tokens and `name=value` secrets
   (`GITHUB_TOKEN=`, `client_secret:`, `"password":"x"`, `--password x`) replaced. It is conservative: prose such as
@@ -97,8 +129,8 @@ but live connection is never closed by this policy.
   or moved (the existing errors, now with the sanitized Git text and the phase), or unreadable: `DEFERRED` (exit 75) with
   the pushes that ran, `origin: null` and the phase `origin-readback-after-push`. No retry happens inside the command; a
   rerun reads the live tips first, so an accepted origin update is never replayed.
-- The outcome line is followed by `ssh keepalive, origin: read applied (...); push applied (...; on default)` or the
-  reason it was not applied. The transport report never contains the command itself.
+- The outcome line is followed by the origin push transport report, including the keepalive decision for reads and
+  fetches of the push URL. The report never contains the command itself.
 
 Relation to the gate install: `scripts/install-git-hooks.js` (`scripts/lib/ssh-keepalive.mjs`, a separate change) writes a
 repo-local `core.sshCommand` of `ssh -o ServerAliveInterval=30 -o ServerAliveCountMax=40` when none is configured. The
@@ -107,12 +139,12 @@ reports `already-configured`; where it is not (a fresh clone, a custom command) 
 
 Known limits: an earlier `ServerAliveInterval=0` in the same command still wins over the appended option (OpenSSH uses
 the first value given); it is now REPORTED as ineffective rather than hidden, not repaired, because rewriting arbitrary
-command text is exactly what the policy refuses to do. The readback after a SUCCESSFUL push, and the checks before the
-mirror leg, still read origin's fetch URL; only the readback after a failed push uses the push endpoints. Endpoints that
-disagree after a drop are a split result and defer.
+command text is exactly what the policy refuses to do. The publisher uses the push URL for all live reads and object fetches, including checks between the legs. It
+refuses multiple push URLs even if their tips agree, since a single push could partially succeed. It rechecks the
+configured destinations before each push and after the CI wait.
 
-The idle disconnect through the pre-push gate is a hypothesis (the connection is opened before `gate:push` runs, see
-AGENT-GOTCHAS), not a verified cause: record the first sanitized failure text and phase from a real run before closing.
+The gate no longer runs inside the origin push (PEWORK-410): the pre-push hook only verifies the proof, so the
+connection is not left idle for the length of the suite.
 
 ## Delivery receipt (PEWORK-390, read only)
 
@@ -173,28 +205,23 @@ observed to hold and when, and for each required name the strongest result with 
   command and `core.sshCommand`, a `GIT_SSH` wrapper, non-SSH origin, push URL versus fetch URL, `insteadOf`, a drop
   before and after the update, an unreadable origin after the push (unknown: deferred, one push, no mirror push) and the
   rerun that follows. `ssh-origin-keepalive.test.mjs` is the policy on every platform.
+- `scripts/__tests__/publication-batch.test.mjs`: one gate for the pair, with the real hook, real lease, two bare
+  remotes and a counted `gate:push`: failing gate, concurrent request, direct push refused, refused and
+  lost-reply mirror leg, resume, expired proof, changed destination, moved remote, merged histories.
 - `scripts/__tests__/mirror-ff.test.mjs`, `publish-main.test.mjs`, `ci-push-guard.test.mjs`.
 
 ## Known limits (recorded by the independent review, not hidden)
 
-- A raw `git push origin main` / `git push mirror main` is **not** supported and gets no CI decision or lease: the
-  pre-push hook only requires the protected heavy slot. Publication must go through `publish-main.mjs` /
-  `mirror-ff.mjs`. Making the hook consult the lease needs a hand-off token so the publisher does not deadlock on its
-  own lease: a follow-up.
-- `publish-main` pushes with the real hooks, so the first leg runs `gate:push`; the second leg reuses that pass when its
-  commit has the same tree and the pass stamp is still fresh (`docs/TESTING.md`, "The push gate is not run twice for one
-  tree"), and otherwise runs it too. The CI decision is taken once before the first push; the second leg can start later. A deferred mirror leg returns `MIRROR-PENDING` (exit 75), never a silent
-  split.
+- The hook is the one tracked in the worktree that pushes: a checkout older than PEWORK-410 still has the old hook,
+  and `--no-verify` or `HUSKY=0` skips any hook. The proof is a convenience between cooperating processes, not a
+  security boundary. Two clones publishing at once are still not serialised.
 - The lease is per clone (git common dir). A killed publisher's lease is released at once (dead pid); a live holder is
   never displaced. PID reuse by an unrelated live process would hold it until that process exits.
 - A GitHub re-run of an old main run keeps its original `created_at`, so one older than the lookback window is invisible.
 - If the mirror main is ever updated without a `push` workflow run (`[skip ci]`), registration never appears and the
   guard stays `DEFERRED` (fail closed) until an owner decides.
 - An ambient `PH_HEAVY_HELD=1` in the pushing shell makes `ph-heavy` reuse an unverified slot, except on the whole-suite labels (`gate:push`, `test`, `test:e2e:unit`, `test:e2e:unit:coverage`): there it is believed only if a live `suite` holder is an ancestor process (docs/TESTING.md, whole-suite exclusion).
-- `mirror-ff --remote <other>` still reads the CI of the hard-coded mirror repository.
-- The keepalive covers `publish-main.mjs` only. `mirror-ff.mjs` still sets `GIT_SSH_COMMAND` to a fixed
-  `ssh -o ServerAliveInterval=30`, which replaces a configured `core.sshCommand`/`GIT_SSH`; it is the mirror's own tool
-  and was left alone. A failed readback after the MIRROR push still throws instead of deferring.
+- The keepalive covers origin in `publish-main.mjs` only.
 - **Windows cannot publish main, by design.** The heavy slot (`scripts/lib/ph-lock`) is a perl/fcntl keeper for linux and
   darwin only; on win32 `acquire` reports `unsupported platform win32`. Work that does not require protection still runs
   unprotected there, exactly as before; a main publication (`PH_HEAVY_REQUIRE_PROTECTION=1`) is `DEFERRED` (exit 75, zero

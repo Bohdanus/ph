@@ -307,7 +307,7 @@ const REVIEWED = {
   'install-no-hooks.test.mjs': {
     scope:
       'Fixture repositories, bare remotes and an empty global Git config live under unique OS temporary directories and are removed afterwards; child npm and Git run only inside them and no real remote is configured.',
-    patterns: `filesystem-write:chmodSync=2 filesystem-write:copyFileSync=1 filesystem-write:mkdirSync=5 filesystem-write:mkdtempSync=3 filesystem-write:renameSync=1 filesystem-write:rmSync=3 filesystem-write:symlinkSync=3 filesystem-write:writeFileSync=11 subprocess:spawnSync=1`,
+    patterns: `filesystem-write:chmodSync=3 filesystem-write:copyFileSync=1 filesystem-write:mkdirSync=6 filesystem-write:mkdtempSync=3 filesystem-write:renameSync=1 filesystem-write:rmSync=3 filesystem-write:symlinkSync=3 filesystem-write:writeFileSync=12 subprocess:spawnSync=1`,
   },
   'merge-takeover-guard-install.test.mjs': {
     scope: 'Subprocess invocation is part of the installer contract; review its command and cwd.',
@@ -560,6 +560,11 @@ const REVIEWED = {
   'platform.test.mjs': {
     scope: 'Unit tests with mocked platform data; no filesystem mutations, subprocesses, or database access.',
     patterns: '',
+  },
+  'publication-batch.test.mjs': {
+    scope:
+      'Disposable work repository, linked worktree, two local bare remotes and their hooks, created under one unique OS temporary directory per test and removed afterwards; scripts are copied from this repository into it (read-only source). Children are git, npm, node and the fixture hooks, with an isolated HOME and git config and every inherited GIT_*/PH_* variable removed; the one hook that kills a process kills its own parent receive-pack. No network. Skipped on Windows.',
+    patterns: `filesystem-write:chmodSync=3 filesystem-write:cpSync=2 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=3 filesystem-write:writeFileSync=14 subprocess:execFileSync=1 subprocess:spawnSync=8`,
   },
   'publish-main.test.mjs': {
     scope:

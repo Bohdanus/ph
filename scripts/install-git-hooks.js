@@ -36,6 +36,7 @@ import { dispatcher } from './lib/hook-dispatcher.mjs';
 import { applySshKeepAlive } from './lib/ssh-keepalive.mjs';
 import { installHook } from './lib/install-hook.mjs';
 import { samePath } from './lib/path-identity.mjs';
+import { clearNoHooksMarker } from './install-no-hooks.mjs';
 
 import { registerMainWorktree } from './main-worktree-guard.mjs';
 
@@ -316,6 +317,7 @@ function main() {
   // Written before the early return below: a dispatcher whose template changed
   // has to be refreshed even when the path is already correct.
   for (const name of HOOKS) installHook(path.join(hooksDir, name), dispatcher(name));
+  clearNoHooksMarker(commonDir);
 
   if (current === hooksDir) {
     console.log(`gate: refreshed ${HOOKS.join(', ')} at ${hooksDir} (core.hooksPath unchanged)`);
