@@ -136,7 +136,7 @@ export function classifyJob(job) {
 export function fingerprintOf(job, platform) {
   const step = (job.steps ?? [])[0]?.name ?? 'no-failed-step';
   const key = [platform, jobKindOf(job), normalizeLine(step), failureHeadline(job).text].join('|');
-  return createHash('sha256').update(key).digest('hex').slice(0, 16);
+  return 'v1:' + createHash('sha256').update(key).digest('hex').slice(0, 16);
 }
 
 export function scopeOf(branch, platform, job) {
@@ -188,7 +188,8 @@ export function observationFromArtifact(artifact, { jobs } = {}) {
 const sha256 = (s) => createHash('sha256').update(String(s)).digest('hex');
 // Test titles can contain meaningful numbers and hashes. Preserve them when
 // identifying a test, unlike the volatile log lines normalized for job hashes.
-export const testFingerprint = (identity) => sha256('test|' + identity.replace(/\s+/g, ' ').trim()).slice(0, 16);
+export const testFingerprint = (identity) =>
+  'v2:' + sha256('test|' + identity.replace(/\s+/g, ' ').trim()).slice(0, 16);
 
 export function quarantineReason(run, { repo, workflowId, events }) {
   if (run.workflow_id != null && Number(run.workflow_id) !== Number(workflowId)) return 'other-workflow';
@@ -278,8 +279,8 @@ function runCoverage(obs, rows) {
     const named = readNamedFailures(r.job.failureEvidence, evidenceText(r.job));
     if (named.failuresTruncated) reasons.push(`job-named-failures-truncated:${r.job.name}`);
     if (named.invalidEntries) reasons.push(`job-invalid-named-failures:${r.job.name}`);
-    if (r.job.failureEvidence?.truncated && !named.failures.length) {
-      reasons.push(`job-truncated-excerpt-without-named-failures:${r.job.name}`);
+    if (r.job.failureEvidence?.truncated && !Array.isArray(r.job.failureEvidence?.failures)) {
+      reasons.push(`job-truncated-excerpt-without-full-log-identities:${r.job.name}`);
     }
   }
   const rs = analysis.push?.rangeStatus;
@@ -397,45 +398,60 @@ export function planLedger(input) {
       const fp = fingerprintOf(job, platform);
       const head = failureHeadline(job);
       const named = readNamedFailures(job.failureEvidence, evidenceText(job));
-      ops.push({
-        fn: 'ci.record_failure',
-        args: {
-          p_repo: repo,
-          p_workflow: workflowId,
-          p_run: run.id,
-          p_attempt: run.attempt,
-          p_job: job.name,
-          p_step: (job.steps ?? [])[0]?.name ?? '',
-          p_scope: scope,
-          p_fp: fp,
-          p_class: cls,
-          p_evidence: JSON.stringify({
-            jobId: job.id,
-            runUrl: run.html_url ?? null,
-            classBasis: basis,
-            evidenceStatus: job.failureEvidence?.status ?? null,
-            evidenceStrategy: job.failureEvidence?.strategy ?? null,
-            excerptSha256: sha256(evidenceText(job)),
-            headline: head.text.slice(0, 300),
-            headlineSource: head.source,
-            namedFailures: named.failures.map((failure) => ({
-              ...failure,
-              fingerprint: testFingerprint(failure.identity),
-            })),
-            namedFailuresTruncated: named.failuresTruncated,
-            namedFailuresInvalid: named.invalidEntries ?? 0,
-            excerptTruncated: job.failureEvidence?.truncated ?? null,
-          }),
-          p_baseline: JSON.stringify(
-            baselineFor({ run, knownRuns: baselineRuns, cls, bisect: analysis.bisect, isAncestor })
-          ),
-          p_summary: `${platform} ${jobKindOf(job)}: ${cls}`,
-        },
-      });
+      const evidenceDetail = {
+        jobId: job.id,
+        runUrl: run.html_url ?? null,
+        classBasis: basis,
+        classification: cls,
+        evidenceStatus: job.failureEvidence?.status ?? null,
+        evidenceStrategy: job.failureEvidence?.strategy ?? null,
+        excerptSha256: sha256(evidenceText(job)),
+        headline: head.text.slice(0, 300),
+        headlineSource: head.source,
+        namedFailures: named.failures.map((failure) => ({
+          ...failure,
+          fingerprint: testFingerprint(failure.identity),
+        })),
+        namedFailuresTruncated: named.failuresTruncated,
+        namedFailuresInvalid: named.invalidEntries ?? 0,
+        excerptTruncated: job.failureEvidence?.truncated ?? null,
+        baseline: baselineFor({ run, knownRuns: baselineRuns, cls, bisect: analysis.bisect, isAncestor }),
+      };
+      // The ledger RPC accepts enum values, not the observer's diagnostic JSON.
+      // Keep the richer evidence in the shadow plan for a future authorized writer.
+      const evidenceStatus =
+        named.failuresTruncated || job.failureEvidence?.truncated
+          ? 'capped'
+          : job.failureEvidence?.status === 'captured' && !named.invalidEntries
+            ? 'scoped-complete'
+            : 'partial';
       const signatures = cls === 'unknown' ? named.failures : [];
       const incidentFingerprints = signatures.length
         ? [...new Set(signatures.map(({ identity }) => testFingerprint(identity)))]
         : [fp];
+      for (const incidentFp of incidentFingerprints) {
+        ops.push({
+          fn: 'ci.record_failure',
+          args: {
+            p_repo: repo,
+            p_workflow: workflowId,
+            p_run: run.id,
+            p_attempt: run.attempt,
+            p_job: job.name,
+            p_step: (job.steps ?? [])[0]?.name ?? '',
+            p_scope: scope,
+            p_fp: incidentFp,
+            p_class:
+              cls === 'infrastructure' && /shutdown signal|No hosted runner|lost communication|ENOSPC/i.test(basis)
+                ? 'environment'
+                : 'unknown',
+            p_evidence: evidenceStatus,
+            p_baseline: 'unknown',
+            p_summary: `${platform} ${jobKindOf(job)}: ${cls}`,
+          },
+          details: evidenceDetail,
+        });
+      }
       for (const incidentFp of incidentFingerprints) {
         if (signatures.length && EPISODE_CLASSES.has(cls)) {
           const key = run.id + '/' + run.attempt + '/' + incidentFp;
@@ -533,12 +549,19 @@ function closeRepaired({ run, jobs, open, ops, findings }) {
       });
       continue;
     }
+    // A successful shard in the same family does not prove that the failing
+    // test ran. Require explicit fingerprint-level proof from a trusted collector.
     const proven = (jobs ?? []).some(
-      (j) => j.conclusion === 'success' && platformOf(j) === platform && jobKindOf(j) === kind
+      (j) =>
+        j.conclusion === 'success' &&
+        platformOf(j) === platform &&
+        jobKindOf(j) === kind &&
+        Array.isArray(j.passedFailureFingerprints) &&
+        j.passedFailureFingerprints.includes(ep.fp)
     );
     if (!proven) {
       findings.push({
-        kind: 'episode-close-candidate-needs-job-level-evidence',
+        kind: 'episode-close-candidate-needs-fingerprint-evidence',
         episode: ep.id ?? ep.fp,
         scope: ep.scope,
         run: run.id,
@@ -673,6 +696,25 @@ export function planFromArtifacts({ repo, workflowId, artifacts, requireWorkflow
           Number(observation.run.workflow_id) !== Number(workflowId))
       ) {
         throw new Error('observer artifact workflow identity missing or mismatched');
+      }
+      if (requireWorkflowIdentity) {
+        const run = observation.run;
+        if (
+          !Number.isSafeInteger(run.id) ||
+          run.id < 1 ||
+          !Number.isSafeInteger(run.attempt) ||
+          run.attempt < 1 ||
+          !/^[a-f0-9]{40}$/.test(run.head_sha) ||
+          !['failure', 'timed_out', 'success', 'cancelled', 'skipped'].includes(run.conclusion) ||
+          !run.head_branch ||
+          !run.repository_full_name ||
+          !run.head_repository_full_name ||
+          !run.event
+        ) {
+          throw new Error('observer artifact run identity or conclusion is incomplete');
+        }
+        const reason = quarantineReason(run, { repo, workflowId, events: DEFAULT_EVENTS });
+        if (reason) throw new Error(`observer artifact is not authoritative: ${reason}`);
       }
       observations.push(observation);
     } catch (e) {

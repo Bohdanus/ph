@@ -705,9 +705,6 @@ export function readFailureLogLock(
     throw error;
   }
   const pathLinks = exactStatInteger(pathStat.nlink);
-  // An atomic replacement can unlink the inode while lstat is inspecting it.
-  // Retry that race just as we do for an unlinked descriptor below.
-  if (pathStat.isFile() && !pathStat.isSymbolicLink() && pathLinks === 0n) return { status: 'changing' };
   if (!pathStat.isFile() || pathStat.isSymbolicLink() || pathLinks !== 1n) {
     throw new Error('main landing failure log lock is not a single-link regular file');
   }

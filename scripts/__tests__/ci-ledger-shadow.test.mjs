@@ -56,8 +56,11 @@ it('plans separate episodes for named tests and deduplicates repeated headings',
     observations: [obs(run(42, 'failure', 'a'.repeat(40)), [failed])],
   });
   expect(fns(plan, 'ci.open_episode')).toHaveLength(2);
-  const named = JSON.parse(fns(plan, 'ci.record_failure')[0].args.p_evidence).namedFailures;
+  const named = fns(plan, 'ci.record_failure')[0].details.namedFailures;
   expect(named.map((failure) => failure.fingerprint)).toEqual(
+    fns(plan, 'ci.open_episode').map(({ args }) => args.p_fp)
+  );
+  expect(fns(plan, 'ci.record_failure').map(({ args }) => args.p_fp)).toEqual(
     fns(plan, 'ci.open_episode').map(({ args }) => args.p_fp)
   );
 });
@@ -80,8 +83,8 @@ it('validates persisted names, preserves meaningful title numbers, and marks tru
   expect(new Set(fns(plan, 'ci.open_episode').map(({ args }) => args.p_fp)).size).toBe(2);
   expect(plan.coverage[44].complete).toBe(false);
   expect(plan.watermark.to).not.toBe(44);
-  expect(JSON.parse(fns(plan, 'ci.record_failure')[0].args.p_evidence).namedFailuresTruncated).toBe(true);
-  expect(JSON.parse(fns(plan, 'ci.record_failure')[0].args.p_evidence).namedFailuresInvalid).toBe(2);
+  expect(fns(plan, 'ci.record_failure')[0].details.namedFailuresTruncated).toBe(true);
+  expect(fns(plan, 'ci.record_failure')[0].details.namedFailuresInvalid).toBe(2);
 });
 
 it('links the same named failure across jobs and recognizes replayed episodes', () => {
@@ -107,7 +110,16 @@ it('links the same named failure across jobs and recognizes replayed episodes', 
 it('requires the source workflow identity when planning for the live observer', () => {
   const artifact = (workflow_id) => ({
     name: String(workflow_id),
-    text: JSON.stringify({ analysis: { run: { ...run(45, 'failure', 'd'.repeat(40)), workflow_id } } }),
+    text: JSON.stringify({
+      analysis: {
+        run: {
+          ...run(45, 'failure', 'd'.repeat(40)),
+          workflow_id,
+          repository_full_name: REPO,
+          head_repository_full_name: REPO,
+        },
+      },
+    }),
   });
   const plan = planFromArtifacts({
     repo: REPO,
@@ -118,6 +130,94 @@ it('requires the source workflow identity when planning for the live observer', 
   expect(plan.complete).toBe(false);
   expect(plan.refusedArtifacts).toHaveLength(2);
   expect(fns(plan, 'ci.record_attempt')).toHaveLength(1);
+});
+
+it('refuses foreign or incomplete artifacts in the strict observer path', () => {
+  const source = {
+    ...run(46, 'failure', 'e'.repeat(40)),
+    workflow_id: WF,
+    repository_full_name: REPO,
+    head_repository_full_name: REPO,
+  };
+  const artifact = (extra) => ({
+    name: 'report',
+    text: JSON.stringify({ analysis: { run: { ...source, ...extra } } }),
+  });
+  const plan = planFromArtifacts({
+    repo: REPO,
+    workflowId: WF,
+    requireWorkflowIdentity: true,
+    artifacts: [
+      artifact({}),
+      artifact({ repository_full_name: 'other/repo' }),
+      artifact({ event: 'pull_request' }),
+      artifact({ head_repository_full_name: '' }),
+    ],
+  });
+  expect(plan.complete).toBe(false);
+  expect(plan.refusedArtifacts).toHaveLength(3);
+  expect(fns(plan, 'ci.record_attempt')).toHaveLength(1);
+});
+
+it('emits values accepted by the ledger constraints and retains diagnostics outside RPC arguments', () => {
+  const plan = planLedger({
+    repo: REPO,
+    workflowId: WF,
+    observations: [
+      obs(run(47, 'failure', 'f'.repeat(40)), [
+        job('Unit', 'Test', 'FAIL a.test.ts > case'),
+        job('Other', 'Test', '##[error] The runner has received a shutdown signal'),
+      ]),
+    ],
+  });
+  for (const { args, details } of fns(plan, 'ci.record_failure')) {
+    expect(args.p_fp).toMatch(/^v[0-9]+:[a-f0-9]{16,64}$/);
+    expect([
+      'application_regression',
+      'test_regression',
+      'test_infra',
+      'dependency',
+      'build_config',
+      'browser_specific',
+      'environment',
+      'flaky',
+      'superseded',
+      'unknown',
+    ]).toContain(args.p_class);
+    expect(['scoped-complete', 'partial', 'capped']).toContain(args.p_evidence);
+    expect(['new', 'inherited', 'unknown']).toContain(args.p_baseline);
+    expect(details.baseline).toBeDefined();
+  }
+  for (const { args } of fns(plan, 'ci.open_episode')) expect(args.p_fp).toMatch(/^v[0-9]+:[a-f0-9]{16,64}$/);
+  expect(testFingerprint('case')).not.toBe(fingerprintOf(job('case', 'Test', 'case'), 'linux'));
+});
+
+it('treats a truncated legacy excerpt as incomplete even when it contains a test heading', () => {
+  const failed = job('Unit', 'Test', 'FAIL a.test.ts > case');
+  failed.failureEvidence.truncated = true;
+  const plan = planLedger({ repo: REPO, workflowId: WF, observations: [obs(run(48, 'failure', 'a'), [failed])] });
+  expect(plan.coverage[48].complete).toBe(false);
+  expect(plan.watermark.runId).toBe(0);
+});
+
+it('does not close a named episode when only another shard passed', () => {
+  const fp = testFingerprint('e2e/a.spec.ts > case');
+  const green = {
+    run: run(50, 'success', 'g'),
+    jobs: [{ name: 'e2e (linux, ubuntu-latest, 2, 8)', conclusion: 'success' }],
+  };
+  const plan = planLedger({
+    repo: REPO,
+    workflowId: WF,
+    observations: [green],
+    ledger: {
+      openEpisodes: [{ id: 1, scope_key: 'main|linux|e2e', fingerprint: fp, last_seen_run_id: 49 }],
+    },
+  });
+  expect(fns(plan, 'ci.close_episode')).toHaveLength(0);
+  expect(plan.findings).toContainEqual(
+    expect.objectContaining({ kind: 'episode-close-candidate-needs-fingerprint-evidence' })
+  );
 });
 
 describe('replay of the real CI #366 observer report (run 49093406209)', () => {
@@ -142,7 +242,7 @@ describe('replay of the real CI #366 observer report (run 49093406209)', () => {
 
   it('records one failure per non-success job with platform in the scope and the job name intact', () => {
     const rows = fns(plan, 'ci.record_failure').map((o) => o.args);
-    expect(rows.map((r) => r.p_job)).toHaveLength(5);
+    expect(new Set(rows.map((r) => r.p_job)).size).toBe(5);
     const mac = rows.find((r) => r.p_job.startsWith('e2e (macos'));
     expect(mac.p_scope).toBe('main|macos|e2e');
     expect(mac.p_step).toBe('Run Playwright specs');
@@ -154,18 +254,20 @@ describe('replay of the real CI #366 observer report (run 49093406209)', () => {
     // class is unknown, and the baseline says how to find out.
     const mac = fns(plan, 'ci.record_failure').find((o) => o.args.p_job.startsWith('e2e (macos')).args;
     expect(mac.p_class).toBe('unknown');
-    expect(JSON.parse(mac.p_baseline).nextExperiment).toMatch(/A\/B/);
+    expect(
+      fns(plan, 'ci.record_failure').find((o) => o.args.p_job.startsWith('e2e (macos')).details.baseline.nextExperiment
+    ).toMatch(/A\/B/);
   });
 
   it('gives the aggregate ci job the derived class and no episode', () => {
     const agg = fns(plan, 'ci.record_failure').find((o) => o.args.p_job === 'ci').args;
-    expect(agg.p_class).toBe('derived');
+    expect(agg.p_class).toBe('unknown');
+    expect(fns(plan, 'ci.record_failure').find((o) => o.args.p_job === 'ci').details.classification).toBe('derived');
     expect(fns(plan, 'ci.open_episode').map((o) => o.args.p_scope)).not.toContain('main|unknown|ci');
   });
 
   it('attributes a RANGE from the last green, never a commit', () => {
-    const mac = fns(plan, 'ci.record_failure').find((o) => o.args.p_job.startsWith('e2e (macos')).args;
-    const baseline = JSON.parse(mac.p_baseline);
+    const baseline = fns(plan, 'ci.record_failure').find((o) => o.args.p_job.startsWith('e2e (macos')).details.baseline;
     expect(baseline).toMatchObject({
       lastGreenRun: 49086413334,
       candidateRange: 'f0943dbd0..d60b6a4ed2a7566948a07e814a8e18c079375d18',
@@ -174,9 +276,13 @@ describe('replay of the real CI #366 observer report (run 49093406209)', () => {
     });
   });
 
-  it('has complete coverage because all five failed jobs carry captured evidence and a verified push range', () => {
-    expect(plan.coverage[49093406209]).toEqual({ complete: true, reasons: [] });
-    expect(plan.watermark.runId).toBe(49093406209);
+  it('keeps the legacy truncated excerpts as coverage gaps despite the verified push range', () => {
+    expect(plan.coverage[49093406209].complete).toBe(false);
+    expect(plan.coverage[49093406209].reasons).toEqual([
+      expect.stringContaining('job-truncated-excerpt-without-full-log-identities:'),
+      expect.stringContaining('job-truncated-excerpt-without-full-log-identities:'),
+    ]);
+    expect(plan.watermark.runId).not.toBe(49093406209);
   });
 });
 
@@ -189,7 +295,7 @@ describe('false-attribution controls (PEMSG-682, PEMSG-759)', () => {
     });
     o.analysis.bisect = { status: 'found', firstBadCommit: 'bbb' };
     const plan = planLedger({ repo: REPO, workflowId: WF, observations: [o] });
-    const baseline = JSON.parse(fns(plan, 'ci.record_failure')[0].args.p_baseline);
+    const baseline = fns(plan, 'ci.record_failure')[0].details.baseline;
     expect(baseline.attribution).toBe('range-only');
     expect(baseline.bisectClaim).toEqual({ sha: 'bbb', status: 'unverified-observer-claim' });
     expect(plan.findings).toContainEqual(expect.objectContaining({ kind: 'bisect-claim-not-attributed', sha: 'bbb' }));
@@ -276,7 +382,13 @@ describe('episodes, fingerprints and attempts', () => {
       observations: [
         {
           run: run(30, 'success', 'g'),
-          jobs: [{ name: 'e2e (linux, ubuntu-latest, 1, 8, 35, x)', conclusion: 'success' }],
+          jobs: [
+            {
+              name: 'e2e (linux, ubuntu-latest, 1, 8, 35, x)',
+              conclusion: 'success',
+              passedFailureFingerprints: ['x'],
+            },
+          ],
         },
       ],
       ledger: { openEpisodes: [{ id: 7, scope_key: 'main|linux|e2e', fingerprint: 'x', last_seen_run_id: 20 }] },
@@ -422,7 +534,7 @@ describe('coverage and watermark (incomplete is not green)', () => {
         ],
       },
     });
-    const baseline = JSON.parse(fns(plan, 'ci.record_failure')[0].args.p_baseline);
+    const baseline = fns(plan, 'ci.record_failure')[0].details.baseline;
     expect(baseline.interveningRunsWithoutVerdict).toEqual([7]);
     expect(baseline.candidateRange).toBe('g..z');
   });
@@ -433,7 +545,7 @@ describe('coverage and watermark (incomplete is not green)', () => {
       workflowId: WF,
       observations: [obs(run(10, 'failure', 'z'), [job('Unit', 'Run tests', '##[error] x')])],
     });
-    const baseline = JSON.parse(fns(plan, 'ci.record_failure')[0].args.p_baseline);
+    const baseline = fns(plan, 'ci.record_failure')[0].details.baseline;
     expect(baseline).toMatchObject({ lastGreenSha: null, candidateRange: null, confidence: 'none' });
   });
 });
@@ -455,7 +567,7 @@ const LINUX_E2E = 'e2e (linux, ubuntu-latest, 1, 8, 35, x)';
 const MAC_E2E = 'e2e (macos, macos-latest, 1, 8, 35, x)';
 const greenWith = (id, sha, names) => ({
   run: run(id, 'success', sha),
-  jobs: names.map((name) => ({ name, conclusion: 'success' })),
+  jobs: names.map((name) => ({ name, conclusion: 'success', passedFailureFingerprints: ['x'] })),
 });
 const failLinux = (id, sha, text = '##[error]  1) [Google Chrome] › e2e/a.spec.ts:1:1 › case') =>
   obs(run(id, 'failure', sha), [job(LINUX_E2E, 'Run Playwright specs', text)]);
@@ -483,7 +595,7 @@ describe('review findings: closing episodes needs a newer, job-level green', () 
     });
     expect(fns(plan, 'ci.close_episode')).toHaveLength(0);
     expect(plan.findings).toContainEqual(
-      expect.objectContaining({ kind: 'episode-close-candidate-needs-job-level-evidence' })
+      expect.objectContaining({ kind: 'episode-close-candidate-needs-fingerprint-evidence' })
     );
   });
 
@@ -651,7 +763,19 @@ describe('review findings: closing episodes needs a newer, job-level green', () 
     const plan = planLedger({
       repo: REPO,
       workflowId: WF,
-      observations: [failLinux(10, 'a'), greenWith(11, 'b', [LINUX_E2E])],
+      observations: [
+        failLinux(10, 'a'),
+        {
+          ...greenWith(11, 'b', [LINUX_E2E]),
+          jobs: [
+            {
+              name: LINUX_E2E,
+              conclusion: 'success',
+              passedFailureFingerprints: [testFingerprint('e2e/a.spec.ts > case')],
+            },
+          ],
+        },
+      ],
     });
     const openIdx = plan.ops.findIndex((o) => o.fn === 'ci.open_episode');
     const close = fns(plan, 'ci.close_episode')[0];
@@ -663,7 +787,13 @@ describe('review findings: closing episodes needs a newer, job-level green', () 
     const plan = planLedger({
       repo: REPO,
       workflowId: WF,
-      observations: [greenWith(5, 'g', [LINUX_E2E]), failLinux(10, 'a')],
+      observations: [
+        {
+          ...greenWith(5, 'g', [LINUX_E2E]),
+          jobs: [{ name: LINUX_E2E, conclusion: 'success', passedFailureFingerprints: [fp] }],
+        },
+        failLinux(10, 'a'),
+      ],
       ledger: { openEpisodes: [{ id: 3, scope_key: 'main|linux|e2e', fingerprint: fp, last_seen_run_id: 3 }] },
     });
     expect(fns(plan, 'ci.close_episode')).toHaveLength(1);
@@ -732,7 +862,7 @@ describe('review findings: only the authoritative workflow, event and repository
         knownRuns: [{ run_id: 65, head_sha: 'pr', branch: 'main', conclusion: 'success', event: 'pull_request' }],
       },
     });
-    expect(JSON.parse(fns(plan, 'ci.record_failure')[0].args.p_baseline).lastGreenSha).toBeNull();
+    expect(fns(plan, 'ci.record_failure')[0].details.baseline.lastGreenSha).toBeNull();
   });
 });
 
@@ -754,7 +884,7 @@ describe('review findings: incomplete is never complete', () => {
   it('a lone aggregate ci failure is not derived: it is a coverage gap', () => {
     const lone = obs(run(5, 'failure', 'a'), [job('ci', 'Enforce required checks', '##[error] needs failed')]);
     const plan = planLedger({ repo: REPO, workflowId: WF, observations: [lone] });
-    expect(fns(plan, 'ci.record_failure')[0].args.p_class).toBe('incomplete-coverage');
+    expect(fns(plan, 'ci.record_failure')[0].details.classification).toBe('incomplete-coverage');
     expect(plan.coverage[5].complete).toBe(false);
   });
 
@@ -793,7 +923,7 @@ describe('review findings: incomplete is never complete', () => {
       ledger: { knownRuns: [{ run_id: 60, head_sha: 'old-history', branch: 'main', conclusion: 'success' }] },
       isAncestor: () => false,
     });
-    expect(JSON.parse(fns(plan, 'ci.record_failure')[0].args.p_baseline)).toMatchObject({
+    expect(fns(plan, 'ci.record_failure')[0].details.baseline).toMatchObject({
       lastGreenSha: null,
       confidence: 'none',
     });

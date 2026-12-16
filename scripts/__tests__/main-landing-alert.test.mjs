@@ -229,16 +229,6 @@ describe('main landing owner-control process identity', () => {
 });
 
 describe('main landing invalid lease timestamps and bounded failure logging', () => {
-  it('retries when the path inode is unlinked during lstat', () => {
-    const open = vi.fn();
-    const result = readFailureLogLock('fixture-lock', {
-      lstatImpl: () => ({ isFile: () => true, isSymbolicLink: () => false, nlink: 0, dev: 7, ino: 11 }),
-      openImpl: open,
-    });
-    expect(result).toEqual({ status: 'changing' });
-    expect(open).not.toHaveBeenCalled();
-  });
-
   it('classifies a replaced single-link lock inode as a retryable change', () => {
     const closed = vi.fn();
     const read = vi.fn();

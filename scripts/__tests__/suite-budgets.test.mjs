@@ -130,7 +130,6 @@ const BUDGETED = [
   'protection-profile.test.mjs',
   'suite-exclusion.test.mjs',
   'ph-lock.test.mjs',
-  'protection-profile.test.mjs',
   'publication-guard.test.mjs',
   'publish-main-ssh.test.mjs',
   'quiet-command.test.mjs',
