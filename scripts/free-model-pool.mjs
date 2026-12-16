@@ -18,6 +18,7 @@ import {
 } from './lib/free-model-policy.mjs';
 import { resolveCommandShim } from './lib/windows-command-shim.mjs';
 import { terminateWindowsProcessTree } from './lib/windows-process-tree.mjs';
+import { registerOpenCodeSignalCleanup } from './lib/opencode-signal-guard.mjs';
 import { sanitizeForLogging, sanitizeErrorMessage, sanitizeErrorStack } from './lib/secrets.mjs';
 import {
   activeQuarantineKeys,
@@ -1411,6 +1412,11 @@ export async function runOpenCodeCompletion({
   const callerCwd = process.cwd();
   const directory = await mkdtemp(join(tmpdir(), 'free-model-opencode-'));
   const promptPath = join(directory, 'request.txt');
+  let finishCleanup;
+  const cleanupFinished = new Promise((resolveCleanup) => {
+    finishCleanup = resolveCleanup;
+  });
+  let unregisterSignalCleanup = () => {};
   try {
     await writeFile(promptPath, prompt, { encoding: 'utf8', mode: 0o600 });
     const env = {
@@ -1526,6 +1532,17 @@ export async function runOpenCodeCompletion({
         error.safetyStop = true;
         return error;
       };
+      const armTerminationCloseDeadline = () => {
+        if (childClosed) return;
+        terminationCloseTimer = setTimeout(() => {
+          terminationError ??= new Error('OpenCode did not close after termination');
+          const { parsed } = parseCapturedOutput();
+          child.stdout.destroy?.();
+          child.stderr.destroy?.();
+          child.unref?.();
+          settle(reject, processTerminationFailureError(parsed));
+        }, 5_000);
+      };
       const stopChild = () => {
         if (stopping) return killPromise;
         stopping = true;
@@ -1540,13 +1557,8 @@ export async function runOpenCodeCompletion({
               } catch (killError) {
                 terminationKillError = killError;
               }
-              if (!childClosed) {
-                terminationCloseTimer = setTimeout(() => {
-                  const { parsed } = parseCapturedOutput();
-                  settle(reject, processTerminationFailureError(parsed));
-                }, 5_000);
-              }
-            });
+            })
+            .finally(armTerminationCloseDeadline);
           return killPromise;
         }
         try {
@@ -1561,11 +1573,16 @@ export async function runOpenCodeCompletion({
             } catch (error) {
               if (error?.code !== 'ESRCH') terminationError = error;
             }
+            armTerminationCloseDeadline();
             resolveKill();
           }, 2_000);
         });
         return killPromise;
       };
+      unregisterSignalCleanup = registerOpenCodeSignalCleanup(() => {
+        if (!childClosed && child.pid) void stopChild();
+        return cleanupFinished;
+      });
       timer = setTimeout(() => {
         timedOut = true;
         void stopChild();
@@ -1672,7 +1689,12 @@ export async function runOpenCodeCompletion({
       usage,
     };
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    try {
+      await rm(directory, { recursive: true, force: true });
+    } finally {
+      unregisterSignalCleanup();
+      finishCleanup();
+    }
   }
 }
 
