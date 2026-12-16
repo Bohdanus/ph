@@ -106,7 +106,7 @@ jobs:
           NODE
       - name: Upload source push boundary
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ci-push-boundary-${{ github.run_id }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/ci-push-boundary/ci-push-boundary.json
@@ -253,7 +253,7 @@ jobs:
         # `always()` for the reason the `e2e` job's report upload states in full: a supersession is a cancellation,
         # so `!cancelled()` would throw the evidence away in exactly that case.
         if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: unit-blob-${{ github.run_id }}-attempt-${{ github.run_attempt }}-shard-${{ matrix.shard }}
           path: vitest-reports/
@@ -313,7 +313,7 @@ jobs:
         # This upload only preserves the report; it adds no threshold of its own
         # and fails when the report is missing.
         if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: app-coverage-${{ github.run_id }}-attempt-${{ github.run_attempt }}
           path: |
@@ -373,7 +373,7 @@ jobs:
       - name: Upload e2e helper coverage
         # `always()`, for the reason the `e2e` job's report upload states in full.
         if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: e2e-helper-coverage-${{ github.run_id }}-attempt-${{ github.run_attempt }}
           path: |
@@ -789,7 +789,7 @@ jobs:
         # check reads. So the new red lands on a run nobody reads, and it is a true
         # statement about it: that run produced no report.
         if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: playwright-report-${{ matrix.platform }}-shard-${{ matrix.shard }}-${{ github.run_id }}-attempt-${{ github.run_attempt }}
           path: |

@@ -48,7 +48,7 @@ jobs:
 
       - name: Upload reconciliation report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ci-evidence-reconciliation-${{ github.run_id }}-attempt-${{ github.run_attempt }}
           path: |
@@ -232,7 +232,7 @@ jobs:
         id: shadow-upload
         if: ${{ always() && (steps.shadow.outcome == 'success' || steps.shadow.outcome == 'failure') }}
         continue-on-error: true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ci-ledger-shadow-${{ github.event.workflow_run.id }}-attempt-${{ github.event.workflow_run.run_attempt }}-observer-${{ github.run_id }}-attempt-${{ github.run_attempt }}
           path: .ci-reports/ci-shadow-${{ github.event.workflow_run.id }}.json
@@ -242,7 +242,7 @@ jobs:
 
       - name: Upload Analysis Report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ci-failure-analysis-${{ github.event.workflow_run.id }}-attempt-${{ github.event.workflow_run.run_attempt }}-observer-${{ github.run_id }}-attempt-${{ github.run_attempt }}
           path: |
