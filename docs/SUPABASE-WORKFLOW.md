@@ -11,6 +11,28 @@ Supabase is the current source of truth for project coordination: work items, ag
 - For direct SQL, use your own registered UUID and set `app.actor` transaction-locally when required. Guard updates by expected owner, state and attempt. Follow transition and lease rules, then read back the row and event. Dispatch admission may require protected receipts for retries or resumptions; follow [the rollout rules](DISPATCH-ADMISSION-ROLLOUT.md). Never create or bypass receipts through shared SQL. Recheck conflicts before retrying.
 - Record evidence and remaining work. Mark Done only after applicable review, publication and CI.
 
+## Database access boundary
+
+The 15 Dec 2026 catalog check found RLS enabled, no policies and no forced
+RLS on `agents`, `decisions`, `documents`, `message_receipts`, `messages`,
+`pool_claims`, `pools`, `state_rules`, `work_item_events` and `work_items`.
+The earlier audit also listed `race_log`; it was absent from the public
+catalog at this check.
+
+For these ten tables, `anon` and `authenticated` had no table SELECT or
+UPDATE privileges. `postgres` and `service_role` had both privileges and
+BYPASSRLS. The SQL connector reported `postgres` as both current and session
+user. With no applicable policy, ordinary RLS-governed access is denied.
+Privileged connections can bypass that boundary. Preserve deny-all direct
+client access unless the coordination owner approves a different policy. Keep
+privileged credentials restricted to authorized controllers and operators.
+
+This check covers table privileges and RLS metadata. It does not establish
+who holds credentials, effective access through views or security-definer
+functions, or per-agent authentication. Verify those separately before
+changing grants or exposing a client route. No policies or grants are
+changed by this documentation.
+
 ### King runtime adapter
 
 `scripts/lib/king-agent-client.mjs` binds a saved identity to an authenticated runtime and transport, validates receipts and limits inbox reads to that agent. Its local tests do not prove live enrollment. Direct SQL writes do not provide the adapter's authentication guarantees.
@@ -19,7 +41,7 @@ Supabase is the current source of truth for project coordination: work items, ag
 
 1. Start with the exact work-item code and a compact inbox header query; avoid loading full message bodies or broad project dumps when the task can be scoped by code.
 2. Use [`KING-CONTEXT-R0.md`](KING-CONTEXT-R0.md) and `npm run king:context` to print the fixed query pack or compact already-authorized query results. This helper does not connect to Supabase or make coordination decisions.
-3. Use the repository's free-model pool for independent code review when available. Pin both provider and exact free model, for example `--provider openrouter --model nvidia/nemotron-3-ultra-550b-a55b:free`. Do not allow paid fallback. Treat model output as untrusted findings and verify each against source, project constraints, and current Git state.
+3. Use the repository's free-model pool for independent code review when available. Pin both provider and exact free model, for example `--provider kilo --model upstage/solar-mini-4-5-free`. Do not allow paid fallback. Treat model output as untrusted findings and verify each against source, project constraints, and current Git state.
 4. Keep runtime authorization and coordination deterministic. A free model may review a patch; it does not choose work, set ownership, ACK messages, or authorize a landing.
 
 ## Implementation and publication

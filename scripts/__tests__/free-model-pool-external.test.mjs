@@ -12,7 +12,7 @@ import {
   retryAfterDelayMs,
   zeroPriced,
 } from '../free-model-pool.mjs';
-import { NEMOTRON_COMPLETION_TIMEOUT_MS } from '../lib/free-model-policy.mjs';
+import { SOLAR_MINI_4_5_COMPLETION_TIMEOUT_MS } from '../lib/free-model-policy.mjs';
 import { readQuarantineState } from '../lib/free-model-quarantine.mjs';
 import { readFreeModelPoolState } from '../lib/free-model-pool-state.mjs';
 
@@ -113,19 +113,19 @@ describe('unverifiable free routers', () => {
   it('preserves OpenRouter catalog order before cross-provider route ranking', () => {
     const rows = [
       openRouterRow('recursive/flint-v1.0'),
-      openRouterRow('nvidia/nemotron-3-ultra-550b-a55b'),
+      openRouterRow('google/gemma-4-31b-it'),
       openRouterRow('xingchen-agi/xing4.0-29b-a4b'),
     ];
     const candidates = catalogCandidates('openrouter', { data: rows });
     expect(candidates.map(({ model }) => model)).toEqual([
       'recursive/flint-v1.0:free',
-      'nvidia/nemotron-3-ultra-550b-a55b:free',
+      'google/gemma-4-31b-it:free',
       'xingchen-agi/xing4.0-29b-a4b:free',
     ]);
     expect(orderFreeModelRoutes(candidates).map(({ model }) => model)).toEqual([
-      'nvidia/nemotron-3-ultra-550b-a55b:free',
       'xingchen-agi/xing4.0-29b-a4b:free',
       'recursive/flint-v1.0:free',
+      'google/gemma-4-31b-it:free',
     ]);
   });
 
@@ -133,34 +133,34 @@ describe('unverifiable free routers', () => {
     const rows = [
       kiloRow('recursive/flint-v1.0:free'),
       kiloRow('xingchen-agi/xing4.0-29b-a4b:free'),
-      kiloRow('nvidia/nemotron-3-ultra-550b-a55b:free'),
+      kiloRow('upstage/solar-mini-4-5-free'),
     ];
     const candidates = catalogCandidates('kilo', rows);
     expect(candidates.map(({ model }) => model)).toEqual([
       'recursive/flint-v1.0:free',
       'xingchen-agi/xing4.0-29b-a4b:free',
-      'nvidia/nemotron-3-ultra-550b-a55b:free',
+      'upstage/solar-mini-4-5-free',
     ]);
     expect(orderFreeModelRoutes(candidates).map(({ model }) => model)).toEqual([
-      'nvidia/nemotron-3-ultra-550b-a55b:free',
+      'upstage/solar-mini-4-5-free',
       'xingchen-agi/xing4.0-29b-a4b:free',
       'recursive/flint-v1.0:free',
     ]);
   });
 
   it('excludes disabled model families from Kilo and OpenRouter catalogs', () => {
-    const nemotron = 'nvidia/nemotron-3-ultra-550b-a55b-v2:free';
+    const solarVariant = 'upstage/solar-mini-4-5-free-v2:free';
     const xingchen = 'xingchen-agi/xing4.0-29b-a4b:free';
     const retired = 'poolside/laguna-s-2.1:free';
     expect(
-      catalogCandidates('kilo', [kiloRow(retired), kiloRow(xingchen), kiloRow(nemotron)]).map(({ model }) => model)
+      catalogCandidates('kilo', [kiloRow(retired), kiloRow(xingchen), kiloRow(solarVariant)]).map(({ model }) => model)
     ).toEqual([xingchen]);
     expect(
       catalogCandidates('openrouter', {
         data: [
           openRouterRow(retired.slice(0, -':free'.length)),
           openRouterRow(xingchen.slice(0, -':free'.length)),
-          openRouterRow(nemotron.slice(0, -':free'.length)),
+          openRouterRow(solarVariant.slice(0, -':free'.length)),
         ],
       }).map(({ model }) => model)
     ).toEqual([xingchen]);
@@ -596,9 +596,9 @@ describe('lazy OpenRouter quota preflight', () => {
     expect(onOpenRouterQuota).toHaveBeenCalledWith({ used: 10, limit: 50, remaining: 40, reason: 'ok' });
   });
 
-  it('uses the highest-ranked Nemotron Kilo route before probing lower-priority providers', async () => {
+  it('uses the highest-ranked Solar Kilo route before probing lower-priority providers', async () => {
     const chat = vi.fn();
-    const model = 'nvidia/nemotron-3-ultra-550b-a55b:free';
+    const model = 'upstage/solar-mini-4-5-free';
     const fetchImpl = catalogFetch({
       kilo: [kiloRow(model)],
       openrouter: [openRouterRow('recursive/flint-v1.0')],
@@ -606,7 +606,7 @@ describe('lazy OpenRouter quota preflight', () => {
     });
     const runKilo = vi.fn().mockResolvedValue({
       model,
-      content: 'Kilo Nemotron result',
+      content: 'Kilo Solar result',
       finishReason: 'stop',
       usage: { cost: 0 },
     });
@@ -616,11 +616,11 @@ describe('lazy OpenRouter quota preflight', () => {
       kiloCommand: '/fake-kilo',
       runKilo,
     });
-    expect(result).toMatchObject({ source: 'kilo', model, content: 'Kilo Nemotron result', finishReason: 'stop' });
+    expect(result).toMatchObject({ source: 'kilo', model, content: 'Kilo Solar result', finishReason: 'stop' });
     expect(result.requestCounts).toEqual({ kilo: 1, openrouter: 0 });
     expect(runKilo).toHaveBeenCalledOnce();
     expect(runKilo).toHaveBeenCalledWith(
-      expect.objectContaining({ model, maxTokens: 4096, timeoutMs: NEMOTRON_COMPLETION_TIMEOUT_MS })
+      expect.objectContaining({ model, maxTokens: 4096, timeoutMs: SOLAR_MINI_4_5_COMPLETION_TIMEOUT_MS })
     );
     expect(chat).not.toHaveBeenCalled();
     const keyInfoCalls = fetchImpl.mock.calls.filter((call) => String(call[0]).includes('api/v1/key'));
@@ -797,7 +797,7 @@ describe('Kilo source-level rate limits', () => {
         )
     );
     const fetchImpl = catalogFetch({
-      kilo: [kiloRow('nvidia/nemotron-3-ultra-550b-a55b:free'), kiloRow('inclusionai/ling-3.2-flash:free')],
+      kilo: [kiloRow('upstage/solar-mini-4-5-free'), kiloRow('inclusionai/ling-3.2-flash:free')],
       openrouter: [openRouterRow('r1')],
       chat,
     });
@@ -863,7 +863,7 @@ describe('reasoning options follow the selected model route', () => {
     expect(body.reasoning).toBeUndefined();
   });
 
-  it('uses XingChen as the ranked Kilo fallback when no Nemotron route is available', async () => {
+  it('uses XingChen as the ranked Kilo fallback when no Solar route is available', async () => {
     const chat = vi.fn();
     const model = 'xingchen-agi/xing4.0-29b-a4b:free';
     const fetchImpl = catalogFetch({ kilo: [kiloRow(model)], chat });
@@ -876,12 +876,12 @@ describe('reasoning options follow the selected model route', () => {
   });
 });
 
-describe('disabled Nemotron routes', () => {
-  it('blocks noncanonical Nemotron variants before inference', async () => {
+describe('disabled Solar routes', () => {
+  it('blocks noncanonical Solar variants before inference', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'free-model-pool-kilo-cost-'));
     const quarantineFile = join(directory, 'quarantine.json');
     const poolStateFile = join(directory, 'pool-state.json');
-    const model = 'nvidia/nemotron-3-ultra-550b-a55b-v2:free';
+    const model = 'upstage/solar-mini-4-5-free-v2:free';
     const chat = vi.fn();
     const fetchImpl = catalogFetch({ kilo: [kiloRow(model)], chat });
     const runKilo = vi.fn();
@@ -911,9 +911,9 @@ describe('disabled Nemotron routes', () => {
   });
 });
 
-describe('recommended Nemotron OpenRouter route', () => {
-  it('selects the exact free model and enforces its minimum reasoning token budget', async () => {
-    const model = 'nvidia/nemotron-3-ultra-550b-a55b:free';
+describe('recommended OpenRouter route', () => {
+  it('selects the exact free model and enforces the default token budget', async () => {
+    const model = 'xingchen-agi/xing4.0-29b-a4b:free';
     const keyInfo = vi.fn(() => ({
       ok: true,
       json: async () => ({ data: { free_model_daily_requests: { used: 2, limit: 1000, remaining: 998 } } }),
@@ -925,13 +925,13 @@ describe('recommended Nemotron OpenRouter route', () => {
         status: 200,
         json: async () => ({
           model: request.model,
-          choices: [{ message: { content: 'Nemotron response' }, finish_reason: 'stop' }],
+          choices: [{ message: { content: 'Xing response' }, finish_reason: 'stop' }],
           usage: { prompt_tokens: 4, completion_tokens: 3, cost: 0 },
         }),
       };
     });
     const fetchImpl = catalogFetch({
-      openrouter: [openRouterRow('vendor/fallback'), openRouterRow('nvidia/nemotron-3-ultra-550b-a55b')],
+      openrouter: [openRouterRow('vendor/fallback'), openRouterRow('xingchen-agi/xing4.0-29b-a4b')],
       keyInfo,
       chat,
     });
@@ -939,19 +939,17 @@ describe('recommended Nemotron OpenRouter route', () => {
     const result = await completeWithFreeModel('bounded smoke request', {
       fetchImpl,
       openRouterKey: 'test-key',
-      maxTokens: 4000,
     });
 
     expect(result).toMatchObject({
       source: 'openrouter',
       model,
-      content: 'Nemotron response',
+      content: 'Xing response',
       finishReason: 'stop',
     });
     expect(JSON.parse(chat.mock.calls[0][1].body)).toMatchObject({
       model,
-      max_tokens: 4096,
-      reasoning: { effort: 'high' },
+      max_tokens: 1200,
     });
     expect(keyInfo).toHaveBeenCalledOnce();
     expect(chat).toHaveBeenCalledOnce();
@@ -2456,43 +2454,19 @@ describe('provider rate-limit diagnostics', () => {
     }
   });
 
-  it('retries truncated OpenRouter Nemotron only after a positive quota refresh with a larger budget', async () => {
-    const model = 'nvidia/nemotron-3-ultra-550b-a55b:free';
-    const keyInfo = vi.fn(() => ({
-      ok: true,
-      json: async () => ({ data: { free_model_daily_requests: { used: 10, limit: 50, remaining: 40 } } }),
-    }));
-    const chat = vi
+  it('retries truncated Kilo Solar with a larger response-length budget', async () => {
+    const model = 'upstage/solar-mini-4-5-free';
+    const runKilo = vi
       .fn()
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({ model, choices: [{ message: { content: 'partial' }, finish_reason: 'length' }] }),
-          { status: 200, headers: { 'content-type': 'application/json' } }
-        )
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({ model, choices: [{ message: { content: 'complete' }, finish_reason: 'stop' }] }),
-          { status: 200, headers: { 'content-type': 'application/json' } }
-        )
-      );
-    const fetchImpl = catalogFetch({
-      kilo: [],
-      openrouter: [openRouterRow(model.slice(0, -':free'.length))],
-      keyInfo,
-      chat,
-    });
+      .mockResolvedValueOnce({ model, content: 'partial', finishReason: 'length' })
+      .mockResolvedValueOnce({ model, content: 'complete', finishReason: 'stop', usage: { cost: 0 } });
+    const fetchImpl = catalogFetch({ kilo: [kiloRow(model), kiloRow('vendor/fallback')] });
 
     await expect(
-      completeWithFreeModel('prompt', { fetchImpl, openRouterKey: 'rk', maxTokens: 4096 })
-    ).resolves.toMatchObject({ source: 'openrouter', model, content: 'complete' });
+      completeWithFreeModel('prompt', { fetchImpl, kiloCommand: '/fake-kilo', runKilo, maxTokens: 4096 })
+    ).resolves.toMatchObject({ source: 'kilo', model, content: 'complete' });
 
-    expect(
-      fetchImpl.mock.calls
-        .filter(([url]) => String(url).includes('openrouter.ai/api/v1/chat'))
-        .map(([, options]) => JSON.parse(options.body).max_tokens)
-    ).toEqual([4096, 6144]);
-    expect(keyInfo).toHaveBeenCalledTimes(2);
+    expect(runKilo.mock.calls.map(([options]) => options.maxTokens)).toEqual([4096, 6144]);
   });
 
   it('returns a complete HTTP 200 OpenRouter answer when the remaining header is zero', async () => {
@@ -3105,8 +3079,8 @@ describe('provider rate-limit diagnostics', () => {
     expect(chat).toHaveBeenCalledTimes(1);
   });
 
-  it('does not request Nemotron inference or quota checks after an unapproved variant is filtered', async () => {
-    const model = 'nvidia/nemotron-3-ultra-550b-a55b-v2:free';
+  it('does not request Solar inference or quota checks after an unapproved variant is filtered', async () => {
+    const model = 'upstage/solar-mini-4-5-free-v2:free';
     const keyInfo = vi.fn().mockReturnValue({
       ok: true,
       json: async () => ({ data: { free_model_daily_requests: { used: 999, limit: 1000, remaining: 1 } } }),

@@ -1,51 +1,60 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ToolbarTool } from '../../../toolbar-mapping';
 import { toolbarMap } from '../../../toolbar-mapping';
-import { isVisibleTool } from '../experimental-tools';
+import { isVisibleTool as isVisibleToolbarEntry } from '../experimental-tools';
 
-const { playwrightTest } = vi.hoisted(() => ({ playwrightTest: Object.assign(() => {}, { skip: () => {} }) }));
-vi.mock('../../fixtures/extended-test', () => ({ test: playwrightTest }));
-
-const hiddenNames = [
-  'pen',
-  'freeform-pen',
-  'curvature-pen',
-  'add-anchor-point',
-  'delete-anchor-point',
-  'convert-point',
-  'custom-shape',
-  'blur',
-  'sharpen',
-];
+const fixture = vi.hoisted(() => ({ test: Object.assign(vi.fn(), { skip: vi.fn() }) }));
+vi.mock('../../fixtures/extended-test', () => ({ test: fixture.test }));
 
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.resetModules();
 });
 
-describe('experimental tools', () => {
-  it('hides precisely the experimental toolbar entries in the default build', () => {
+describe('experimental tool visibility', () => {
+  it('hides precisely the registered experimental toolbar entries by default', () => {
     vi.stubEnv('VITE_EXPERIMENTAL_TOOLS', 'false');
-    const tools = toolbarMap.flat(2);
+    const hiddenNames = [
+      'pen',
+      'freeform-pen',
+      'curvature-pen',
+      'add-anchor-point',
+      'delete-anchor-point',
+      'convert-point',
+      'custom-shape',
+      'blur',
+      'sharpen',
+    ];
     expect(
-      tools
-        .filter((tool) => !isVisibleTool(tool))
+      toolbarMap
+        .flat(2)
+        .filter((tool) => !isVisibleToolbarEntry(tool))
         .map((tool) => tool.name)
         .sort()
-    ).toEqual([...hiddenNames].sort());
+    ).toEqual(hiddenNames.sort());
   });
 
-  it('shows every toolbar entry in the experimental build', () => {
+  it('hides unfinished tools and skips their scenarios by default', async () => {
+    vi.stubEnv('VITE_EXPERIMENTAL_TOOLS', '');
+    const { isVisibleTool, experimentalToolTest } = await import('../experimental-tools');
+    expect(isVisibleTool({ name: 'pen' } as ToolbarTool)).toBe(false);
+    expect(isVisibleTool({ name: 'blur' } as ToolbarTool)).toBe(false);
+    expect(isVisibleTool({ name: 'brush' } as ToolbarTool)).toBe(true);
+    expect(experimentalToolTest).toBe(fixture.test.skip);
+  });
+
+  it('enables unfinished tools and their scenarios only for the explicit opt-in', async () => {
     vi.stubEnv('VITE_EXPERIMENTAL_TOOLS', 'true');
-    expect(toolbarMap.flat(2).every(isVisibleTool)).toBe(true);
+    const { isVisibleTool, experimentalToolTest } = await import('../experimental-tools');
+    expect(isVisibleTool({ name: 'pen' } as ToolbarTool)).toBe(true);
+    expect(isVisibleTool({ name: 'blur' } as ToolbarTool)).toBe(true);
+    expect(experimentalToolTest).toBe(fixture.test);
   });
 
-  it.each([
-    ['false', false],
-    ['true', true],
-  ])('selects the Playwright registration for VITE_EXPERIMENTAL_TOOLS=%s', async (value, enabled) => {
-    vi.stubEnv('VITE_EXPERIMENTAL_TOOLS', value);
-    vi.resetModules();
-    const { experimentalToolTest } = await import('../experimental-tools');
-    expect(experimentalToolTest).toBe(enabled ? playwrightTest : playwrightTest.skip);
+  it('does not interpret other truthy strings as an opt-in', async () => {
+    vi.stubEnv('VITE_EXPERIMENTAL_TOOLS', 'false');
+    const { isVisibleTool, experimentalToolTest } = await import('../experimental-tools');
+    expect(isVisibleTool({ name: 'pen' } as ToolbarTool)).toBe(false);
+    expect(experimentalToolTest).toBe(fixture.test.skip);
   });
 });

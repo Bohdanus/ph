@@ -19,6 +19,7 @@ import {
   snapshotWorktree,
   stampEnvironment,
   treeOfCommit,
+  verifyGateCheckout,
 } from '../lib/push-gate-stamp.mjs';
 
 // Spawn-bound: the git-backed and real-hook tests start git and node processes, and the
@@ -397,6 +398,47 @@ describe('checkPush', () => {
 
 describe('runPushGate', () => {
   const ok = async () => 0;
+
+  it('refuses to gate a different pushed tree or a dirty checkout before running commands', async () => {
+    const repo = makeRepo();
+    const old = repo.head();
+    writeFileSync(join(repo.dir, 'a.txt'), 'two\n');
+    repo.git('add', 'a.txt');
+    repo.git('commit', '-qm', 'two');
+    const run = vi.fn(async () => 0);
+    const gate = (sha) => runPushGate({ cwd: repo.dir, env: { PH_PUSHED_SHAS: sha }, run, write: () => {} });
+    expect(await gate(old)).toBe(1);
+    expect(run).not.toHaveBeenCalled();
+    expect(verifyGateCheckout(repo.dir, [old, repo.head()]).ok).toBe(false);
+    writeFileSync(join(repo.dir, 'a.txt'), 'dirty\n');
+    expect(await gate(repo.head())).toBe(1);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('refuses a gate whose checkout moves while commands run', async () => {
+    const repo = makeRepo();
+    const sha = repo.head();
+    const run = async () => {
+      repo.git('commit', '--allow-empty', '-qm', 'move HEAD');
+      return 0;
+    };
+    expect(await runPushGate({ cwd: repo.dir, env: { PH_PUSHED_SHAS: sha }, run, write: () => {} })).toBe(1);
+    expect(checkPush({ cwd: repo.dir, shas: [sha], gateHash: GATE, env: {} }).reuse).toBe(false);
+  });
+
+  it('accepts a clean checkout of the pushed tree and rejects malformed ids', async () => {
+    const repo = makeRepo();
+    expect(verifyGateCheckout(repo.dir, [repo.head(), ZERO]).ok).toBe(true);
+    expect(verifyGateCheckout(repo.dir, ['abc']).ok).toBe(false);
+    expect(
+      await runPushGate({
+        cwd: repo.dir,
+        env: { PH_PUSHED_SHAS: repo.head() },
+        run: async () => 0,
+        write: () => {},
+      })
+    ).toBe(0);
+  });
 
   it('records a pass after every command passed, and returns 0', async () => {
     const repo = makeRepo();

@@ -83,6 +83,7 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`SUPABASE-WORKFLOW.md`](SUPABASE-WORKFLOW.md)                                                             | Supabase coordination authority, identity boundaries, and low-token retrieval workflow               |
 | [`HUMAN-WORKFLOW.md`](HUMAN-WORKFLOW.md)                                                                   | Local protection profiles for standalone human and linked agent checkouts                            |
 | [`AGENT-GOTCHAS.md`](AGENT-GOTCHAS.md)                                                                     | Traps that cost sessions time, and the command that avoids each                                      |
+| [HUMAN-WORKFLOW.md](HUMAN-WORKFLOW.md)                                                                     | Local operator profiles, limits, and worktree rules                                                  |
 | [DISPATCH-ADMISSION-ROLLOUT.md](DISPATCH-ADMISSION-ROLLOUT.md)                                             | Database admission enforcement, rollout and legacy dispositions                                      |
 | [LANDING-BLOCKER-RECOVERY.md](LANDING-BLOCKER-RECOVERY.md)                                                 | Designated-main escalation, recovery and ticketed landing fence                                      |
 | [TOOL-VISIBILITY.md](TOOL-VISIBILITY.md)                                                                   | Temporary tool visibility controls and their scope                                                   |

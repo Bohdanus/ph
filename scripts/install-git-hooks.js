@@ -178,7 +178,7 @@ function main() {
 
   const profile = readProfile(process.cwd());
   if (profile.mode === 'human') {
-    console.log('gate: standalone human profile; agent hooks and main registration skipped');
+    console.log('gate: human profile; hooks disabled for this checkout');
     return;
   }
   if (profile.mode === 'linked') {

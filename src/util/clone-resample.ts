@@ -603,6 +603,7 @@ export function resampleClone(
   options: CloneResampleOptions = {}
 ): Uint8ClampedArray {
   const output = new Uint8ClampedArray(checkedDestinationByteLength(width, height));
+  if (output.length === 0) return output;
   const rgba = new Float64Array(4);
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {

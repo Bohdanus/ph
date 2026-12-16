@@ -13,11 +13,11 @@ npm run king:context -- --query-pack
 
 `--query-pack` emits static statements with bind placeholders. The caller must bind the actor from the existing trusted authenticated client. Do not pass an actor UUID from a shell argument, prompt, or arbitrary input file. The inbox templates select only headers, filter direct/broadcast and ACK eligibility before projection, clamp page sizes, and exclude IDs already seen in the lane. Excluding seen IDs rather than applying a max-ID watermark allows a late-committed lower-ID message to surface. Keep lane continuation state in the trusted client and stop if it exceeds the declared bound; never silently discard seen IDs.
 
-For code review, the repository's free-model pool can be pinned to the exact free Nemotron route; do not allow paid fallback:
+For code review, the repository's free-model pool can be pinned to the exact free Solar Mini 4.5 route; do not allow paid fallback:
 
 ```sh
 node scripts/free-model-pool.mjs --prompt-file ./review-prompt.txt \
-  --provider openrouter --model nvidia/nemotron-3-ultra-550b-a55b:free --max-tokens 4096
+  --provider openrouter --model upstage/solar-mini-4-5-free --max-tokens 4096
 ```
 
 Treat the review as an untrusted lead. Check each claim against the query contract and source before changing code. The compact-query runtime itself makes no model calls.

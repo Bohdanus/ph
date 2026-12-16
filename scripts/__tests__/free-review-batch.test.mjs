@@ -21,10 +21,10 @@ import {
   sha256,
   spawnPoolProcess,
 } from '../free-review-batch.mjs';
-import { NEMOTRON_COMPLETION_TIMEOUT_MS } from '../lib/free-model-policy.mjs';
+import { SOLAR_MINI_4_5_COMPLETION_TIMEOUT_MS } from '../lib/free-model-policy.mjs';
 
 const HEADER = [
-  '[kilo/nvidia/nemotron-3-ultra-550b-a55b:free]',
+  '[kilo/upstage/solar-mini-4-5-free]',
   'Finish reason: stop',
   'Usage: {"total_tokens":10}',
   'Requests attempted (this run): {"kilo":1}',
@@ -426,8 +426,8 @@ describe('runJob', () => {
 });
 
 describe('invariants', () => {
-  it('the outer per-job cap exceeds the inner Nemotron completion timeout', () => {
-    expect(JOB_HARD_TIMEOUT_MS).toBeGreaterThan(NEMOTRON_COMPLETION_TIMEOUT_MS);
+  it('the outer per-job cap exceeds the inner Solar completion timeout', () => {
+    expect(JOB_HARD_TIMEOUT_MS).toBeGreaterThan(SOLAR_MINI_4_5_COMPLETION_TIMEOUT_MS);
   });
 });
 

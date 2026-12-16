@@ -9,7 +9,7 @@ const REVIEWED = {
   'protection-profile.test.mjs': {
     scope:
       'Disposable repositories and a local bare remote in unique OS temporary directories. Tests copy scripts and hooks, provision through a PTY, and write fixture changes, custom hooks and symlinks. No production repository or network is accessed.',
-    patterns: `filesystem-write:rmSync=4 filesystem-write:mkdtempSync=1 subprocess:spawnSync=1 filesystem-write:cpSync=3 filesystem-write:writeFileSync=15 filesystem-write:symlinkSync=1`,
+    patterns: `filesystem-write:rmSync=4 filesystem-write:mkdtempSync=1 subprocess:spawnSync=1 filesystem-write:cpSync=3 filesystem-write:writeFileSync=30 filesystem-write:symlinkSync=1`,
   },
   'assert-worktree.test.mjs': {
     scope:
@@ -74,7 +74,7 @@ const REVIEWED = {
   'push-gate-stamp.test.mjs': {
     scope:
       'Pass-stamp tests over disposable git repositories (and one linked worktree) in unique OS temporary directories, removed after each test; the git children run there with a fixed test identity and nothing is pushed. Stamps (and the stale, in-flight and blocking files the pruning and write-failure tests plant) are written under each throwaway repository git directory, never the real one; the hook tests write stub node and npm scripts and a call log in their own temporary directory, and the CLI tests run the repository stamp script against a throwaway repository; replace refs, index flags and merge conflicts are created with git inside those repositories.',
-    patterns: `filesystem-write:rmSync=1 filesystem-write:mkdtempSync=1 subprocess:execFileSync=1 filesystem-write:writeFileSync=23 filesystem-write:mkdirSync=2 filesystem-write:utimesSync=1 subprocess:spawnSync=3`,
+    patterns: `filesystem-write:rmSync=1 filesystem-write:mkdtempSync=1 subprocess:execFileSync=1 filesystem-write:writeFileSync=25 filesystem-write:mkdirSync=2 filesystem-write:utimesSync=1 subprocess:spawnSync=3`,
   },
   'dispatch-validator.test.mjs': {
     scope:
@@ -169,6 +169,11 @@ const REVIEWED = {
     scope:
       'Throwaway git repositories are created in unique OS temporary directories by the shared fixture and removed afterwards; spawned children are git, a `git` shim in its own temporary directory that rewrites the wording of real bisect output, and an import-quietness check of the script.',
     patterns: `filesystem-write:writeFileSync=5 filesystem-write:chmodSync=3 subprocess:spawnSync=4`,
+  },
+  'ci-evidence-h0.test.mjs': {
+    scope:
+      'Reads checked-in synthetic CI evidence fixtures and computes hashes in memory. No writes, subprocesses, network or database access.',
+    patterns: '',
   },
   'ci-pinned-citation-range.test.mjs': {
     scope:
@@ -420,7 +425,7 @@ const REVIEWED = {
   'publication-guard.test.mjs': {
     scope:
       'Disposable bare origin and mirror repositories, a work clone and push counters live under one unique OS temporary directory removed after each test; git runs with the global and system config disabled, the CI reader is injected, lock files are written inside that clone’s .git, and no real remote or network is reachable.',
-    patterns: `filesystem-write:chmodSync=1 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=11 filesystem-write:writeFileSync=5 subprocess:execFileSync=2`,
+    patterns: `filesystem-write:chmodSync=1 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=11 filesystem-write:writeFileSync=6 subprocess:execFileSync=2`,
   },
   'suite-exclusion.test.mjs': {
     scope:
@@ -572,6 +577,11 @@ const REVIEWED = {
     scope: 'Unit tests with mocked platform data; no filesystem mutations, subprocesses, or database access.',
     patterns: '',
   },
+  'pinned-git-transport.test.mjs': {
+    scope:
+      'Disposable local Git repositories, rewrite configuration and gate receipts live only in unique OS temporary directories removed after each test; subprocesses run Git and a test-owned hook without network access.',
+    patterns: `filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=4 subprocess:spawnSync=1`,
+  },
   'publish-main.test.mjs': {
     scope:
       'Dependency-injected Git command simulations; no real filesystem mutations, subprocesses, or database access.',
@@ -583,8 +593,8 @@ const REVIEWED = {
   },
   'publish-main-ssh.test.mjs': {
     scope:
-      'Disposable Git repositories, a stub ssh executable and its call log are created only under a unique OS temporary directory that is removed after each test; the spawned children are git (and the publisher itself) and, as the oracle for the command-line reading of the keepalive, the local OpenSSH client asked with `-G` to print its configuration against a test-owned ssh_config (no Match exec, no connection). Skipped on Windows.',
-    patterns: `filesystem-write:chmodSync=3 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=2 filesystem-write:rmSync=1 filesystem-write:writeFileSync=7 subprocess:spawnSync=5`,
+      'Disposable Git repositories, a stub ssh executable, test pre-push hook and its call log are created only under a unique OS temporary directory that is removed after each test; the spawned children are git (and the publisher itself) and, as the oracle for the command-line reading of the keepalive, the local OpenSSH client asked with `-G` to print its configuration against a test-owned ssh_config (no Match exec, no connection). Skipped on Windows.',
+    patterns: `filesystem-write:chmodSync=3 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=2 filesystem-write:rmSync=1 filesystem-write:writeFileSync=8 subprocess:spawnSync=5`,
   },
 
   'king-agent-client.test.mjs': {

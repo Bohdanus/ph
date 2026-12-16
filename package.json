@@ -58,6 +58,8 @@
     "ci:prompts": "node scripts/ci-prompts.mjs",
     "prepare": "node scripts/install-git-hooks.js && node scripts/install-tsc-guard.mjs",
     "mode": "node scripts/protection-profile.mjs",
+    "human": "node scripts/protection-profile.mjs human",
+    "nohuman": "node scripts/protection-profile.mjs nohuman",
     "install:no-hooks": "node scripts/install-no-hooks.mjs",
     "nohooks": "npm run install:no-hooks",
     "gate:verify": "node scripts/ph-heavy.mjs gate:verify -- npm run --silent gate:verify:inner",

@@ -1,5 +1,14 @@
 #!/usr/bin/env node
-import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  rmdirSync,
+  writeFileSync,
+} from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { dispatcher } from './lib/hook-dispatcher.mjs';
@@ -83,23 +92,6 @@ function checkManagedGate(location) {
   return gate;
 }
 
-function removePrivateHooks(dir, mode, omitted) {
-  checkPrivateHooks(dir, mode, omitted);
-  if (!realDirectory(dir)) return;
-  for (const name of readdirSync(dir)) {
-    const file = join(dir, name);
-    if (
-      !regularFile(file) ||
-      readFileSync(file, 'utf8') !== (mode === 'human' ? humanHook(name) : profileHook(name, omitted))
-    ) {
-      throw new Error('private hook changed during restore: ' + file);
-    }
-    rmSync(file);
-  }
-  // Never recursively delete a directory that may have acquired user files.
-  rmdirSync(dir);
-}
-
 function checkPrivateHooks(dir, mode, omitted) {
   if (!realDirectory(dir)) return;
   const expected = mode === 'human' ? VALIDATION_HOOKS : HOOK_NAMES;
@@ -115,12 +107,171 @@ function checkPrivateHooks(dir, mode, omitted) {
   }
 }
 
+function resetNoHooksDir(noHooksDir) {
+  if (existsSync(noHooksDir)) {
+    if (!realDirectory(noHooksDir)) throw new Error('unowned ph-no-hooks path requires review');
+    throw new Error('unowned ph-no-hooks directory requires review');
+  }
+  mkdirSync(noHooksDir, { mode: 0o700 });
+}
+
+function installHumanProfile(
+  loc,
+  {
+    previousHooksPath,
+    previousProfile,
+    rollbackHooksPath = previousHooksPath,
+    rollbackProfile = previousProfile,
+    privateDir,
+    noHooksDir,
+    manifestPath,
+    scope,
+    previousManifest = null,
+  }
+) {
+  resetNoHooksDir(noHooksDir);
+  try {
+    const manifest = {
+      configScope: 'worktree',
+      mode: 'human',
+      gitDir: loc.gitDir,
+      commonDir: loc.commonDir,
+      hooks: [],
+      previousHooksPath,
+      previousProfile,
+      hooksDir: noHooksDir,
+    };
+    writeAtomic(manifestPath, JSON.stringify(manifest) + '\n', 0o600);
+    // Set the profile before the hooks path so an interrupt leaves a human
+    // manifest whose active path still fails closed (identity mismatch)
+    // instead of a disabled hooks path with an old profile.
+    setConfig(loc.root, scope, 'ph.protectionProfile', 'human');
+    setConfig(loc.root, scope, 'core.hooksPath', noHooksDir);
+    return readProfile(loc.root);
+  } catch (error) {
+    // Restore the effective configuration before reverting the manifest. If a
+    // rollback step fails or the process is interrupted, a human manifest with
+    // restored settings fails closed instead of leaving hooks disabled
+    // silently. For linked -> human the rollback is the linked active state,
+    // while the manifest records the pre-linked values for a later nohuman.
+    setConfig(loc.root, scope, 'core.hooksPath', rollbackHooksPath);
+    setConfig(loc.root, scope, 'ph.protectionProfile', rollbackProfile);
+    if (previousManifest === null) rmSync(manifestPath, { force: true });
+    else writeAtomic(manifestPath, previousManifest, 0o600);
+    if (rollbackHooksPath !== noHooksDir) {
+      try {
+        rmdirSync(noHooksDir);
+      } catch (cleanupError) {
+        throw new AggregateError(
+          [error, cleanupError],
+          'profile setup failed; hook directory cleanup also failed: ' + cleanupError.message,
+          { cause: error }
+        );
+      }
+    }
+    throw error;
+  }
+}
+
+function restoreProfile(loc, current, { privateDir, noHooksDir, manifestPath, scope }) {
+  const { previousHooksPath, previousProfile } = current.manifest;
+  const managed = join(loc.commonDir, 'hooks-gate');
+  if (
+    ![null, 'strict', 'agent'].includes(previousProfile) ||
+    (previousHooksPath !== null &&
+      (typeof previousHooksPath !== 'string' || !samePath(resolve(loc.root, previousHooksPath), managed)))
+  ) {
+    throw new Error('invalid previous protection settings; manual review required');
+  }
+  // The original standalone profile stored both keys in the common config and
+  // used ph-profile-hooks. New profiles save only worktree-scope values, so
+  // removing an override lets subsequent common-config changes propagate.
+  const legacy =
+    loc.primary &&
+    current.mode === 'human' &&
+    current.manifest.configScope === undefined &&
+    current.manifest.hooksDir === undefined;
+  const restoreScope = legacy ? '--local' : scope;
+  const worktreeConfig =
+    gitAt(loc.root, ['config', '--local', '--bool', '--get', 'extensions.worktreeConfig'], { optional: true }) ===
+    'true';
+  if ((current.manifest.configScope === 'worktree' || !loc.primary) && !worktreeConfig) {
+    throw new Error('worktree config is disabled; manual review required');
+  }
+  if (current.hooksDir === noHooksDir && realDirectory(privateDir)) {
+    throw new Error('unexpected private hooks directory; manual review required');
+  }
+  if (
+    legacy &&
+    (!loc.primary ||
+      worktrees(loc.root).length !== 1 ||
+      current.hooksDir !== privateDir ||
+      gitAt(loc.root, ['config', '--local', '--get', 'core.hooksPath'], { optional: true }) !== privateDir ||
+      gitAt(loc.root, ['config', '--local', '--get', 'ph.protectionProfile'], { optional: true }) !== 'human' ||
+      (worktreeConfig &&
+        (gitAt(loc.root, ['config', '--worktree', '--get', 'core.hooksPath'], { optional: true }) !== null ||
+          gitAt(loc.root, ['config', '--worktree', '--get', 'ph.protectionProfile'], { optional: true }) !== null)))
+  )
+    throw new Error('legacy profile configuration changed; manual review required');
+  if (!legacy && current.manifest.configScope !== undefined && current.manifest.configScope !== 'worktree') {
+    throw new Error('unknown profile configuration scope');
+  }
+  // The intermediate human format saved effective values without recording
+  // their scope. Preserve the active profile until an operator resolves any
+  // non-null values whose original scope cannot be established.
+  if (current.mode === 'human' && !legacy && current.manifest.configScope === undefined) {
+    if (previousHooksPath !== null || previousProfile !== null)
+      throw new Error('previous config scope is ambiguous; manual review required');
+  }
+  const priorHooks = gitAt(loc.root, ['config', restoreScope, '--get', 'core.hooksPath'], { optional: true });
+  const priorMode = gitAt(loc.root, ['config', restoreScope, '--get', 'ph.protectionProfile'], { optional: true });
+  setConfig(loc.root, restoreScope, 'core.hooksPath', previousHooksPath);
+  // Keep an explicit strict mode during installation so the installer does
+  // not interpret the still-present private files as an interrupted setup.
+  setConfig(loc.root, restoreScope, 'ph.protectionProfile', 'strict');
+  if (previousProfile === 'strict' || previousProfile === 'agent' || previousProfile === null) {
+    const installer = fileURLToPath(new URL('./install-git-hooks.js', import.meta.url));
+    // The installer writes common config if no hooks path is effective. Set
+    // the managed path at the restoration scope first to keep siblings intact.
+    const restoredEffective = gitAt(loc.root, ['config', '--get', 'core.hooksPath'], { optional: true });
+    if (restoredEffective === null) {
+      setConfig(loc.root, restoreScope, 'core.hooksPath', join(loc.commonDir, 'hooks-gate'));
+    }
+    const result =
+      restoredEffective === null || restoredEffective === managed
+        ? spawnSync(process.execPath, [installer], { cwd: loc.root, encoding: 'utf8' })
+        : { status: 0 };
+    if (result.status !== 0) {
+      setConfig(loc.root, restoreScope, 'core.hooksPath', priorHooks);
+      setConfig(loc.root, restoreScope, 'ph.protectionProfile', priorMode);
+      throw new Error(
+        'could not restore agent hooks: ' + (result.stderr || result.error?.message || 'installer failed')
+      );
+    }
+  }
+  setConfig(loc.root, restoreScope, 'ph.protectionProfile', previousProfile ?? null);
+  if (current.hooksDir === noHooksDir) rmdirSync(noHooksDir);
+  if (realDirectory(privateDir)) {
+    checkPrivateHooks(privateDir, current.mode, current.hooks);
+    for (const name of readdirSync(privateDir)) rmSync(join(privateDir, name));
+    rmdirSync(privateDir);
+  }
+  rmSync(manifestPath, { force: true });
+  return readProfile(loc.root);
+}
+
 /** Provisioning is an operator action. Local hooks are not a security boundary. */
 export function changeProfile(cwd, action, omitted = []) {
   assertOperator();
   const loc = profileLocation(cwd);
   const current = readProfile(loc.root);
   if (action === 'status') return current;
+  if (action === 'nohuman') {
+    if (omitted.length) throw new Error('hook selection is only valid for linked');
+    if (current.mode === 'linked') throw new Error('use strict to restore a linked-worktree profile');
+    if (current.mode !== 'human') return current;
+    action = 'strict';
+  }
   if (!['human', 'linked', 'strict', 'agent'].includes(action)) throw new Error('unknown profile action');
   if (new Set(omitted).size !== omitted.length || omitted.some((name) => !VALIDATION_HOOKS.includes(name))) {
     throw new Error('only pre-commit and pre-push may be selected');
@@ -130,128 +281,106 @@ export function changeProfile(cwd, action, omitted = []) {
   const enabled = gitAt(loc.root, ['config', '--local', '--bool', '--get', 'extensions.worktreeConfig'], {
     optional: true,
   });
-  const scope = loc.primary ? '--local' : '--worktree';
+  if (enabled !== 'true') enableWorktreeConfig(loc.root);
+  const scope = '--worktree';
   const privateDir = join(loc.gitDir, 'ph-profile-hooks');
+  const noHooksDir = join(loc.gitDir, 'ph-no-hooks');
   const manifestPath = join(loc.gitDir, 'ph-protection-profile.json');
+
   if (current.mode === 'human' || current.mode === 'linked') {
     checkPrivateHooks(privateDir, current.mode, current.hooks);
     if (action === current.mode && JSON.stringify(omitted) === JSON.stringify(current.hooks)) return current;
-    if (!['strict', 'agent'].includes(action)) throw new Error('restore strict before changing opt-out');
-    if (
-      current.mode === 'human' &&
-      gitAt(loc.root, ['symbolic-ref', '--quiet', 'HEAD'], { optional: true }) !== 'refs/heads/main'
-    ) {
-      throw new Error('switch the standalone clone to main before restoring agent protections');
-    }
-    const previous = current.manifest.previousHooksPath;
-    setConfig(loc.root, scope, 'core.hooksPath', previous);
-    // Keep an explicit strict mode during installation so the installer does
-    // not interpret the still-present private files as an interrupted setup.
-    setConfig(loc.root, scope, 'ph.protectionProfile', action === 'strict' ? 'strict' : action);
-    if (current.mode === 'human') {
-      const installer = fileURLToPath(new URL('./install-git-hooks.js', import.meta.url));
-      const result = spawnSync(process.execPath, [installer], { cwd: loc.root, encoding: 'utf8' });
-      if (result.status !== 0) {
-        setConfig(loc.root, scope, 'core.hooksPath', current.hooksDir);
-        setConfig(loc.root, scope, 'ph.protectionProfile', 'human');
-        throw new Error(
-          'could not restore agent hooks: ' + (result.stderr || result.error?.message || 'installer failed')
-        );
+    if (action === 'human') {
+      if (current.mode === 'linked') {
+        // Install human first with the linked manifest as rollback target, then
+        // discard the linked opt-out. nohuman restores the profile that existed
+        // before the linked opt-out.
+        const installed = installHumanProfile(loc, {
+          previousHooksPath: current.manifest.previousHooksPath,
+          previousProfile: current.manifest.previousProfile,
+          // Roll back to the linked active state, not the pre-linked values;
+          // the human manifest records the pre-linked values for nohuman.
+          rollbackHooksPath: current.hooksDir,
+          rollbackProfile: 'linked',
+          privateDir,
+          noHooksDir,
+          manifestPath,
+          scope,
+          previousManifest: JSON.stringify(current.manifest),
+        });
+        rmSync(privateDir, { recursive: true, force: true });
+        return installed;
       }
+      return current;
     }
-    if (action === 'strict') setConfig(loc.root, scope, 'ph.protectionProfile', current.manifest.previousProfile);
-    removePrivateHooks(privateDir, current.mode, current.hooks);
-    rmSync(manifestPath);
-    return readProfile(loc.root);
+    if (action !== 'strict' && action !== 'agent') throw new Error('restore strict before changing opt-out');
+    return restoreProfile(loc, current, { privateDir, noHooksDir, manifestPath, scope });
   }
   if (action === 'strict' || action === 'agent') {
-    // Without the extension, Git aliases --worktree to --local and would
-    // silently change the configuration of every sibling.
-    if (!loc.primary && enabled !== 'true') enableWorktreeConfig(loc.root);
     setConfig(loc.root, scope, 'ph.protectionProfile', action);
     return readProfile(loc.root);
   }
-  const records = worktrees(loc.root);
-  const previousHooksPath = loc.primary
-    ? gitAt(loc.root, ['config', '--local', '--get', 'core.hooksPath'], { optional: true })
-    : enabled === 'true'
-      ? gitAt(loc.root, ['config', '--worktree', '--get', 'core.hooksPath'], { optional: true })
-      : null;
-  const previousProfile = loc.primary
-    ? gitAt(loc.root, ['config', '--local', '--get', 'ph.protectionProfile'], { optional: true })
-    : enabled === 'true'
-      ? gitAt(loc.root, ['config', '--worktree', '--get', 'ph.protectionProfile'], { optional: true })
-      : null;
-  const effective = gitAt(loc.root, ['config', '--get', 'core.hooksPath'], { optional: true });
+  const readPrevious = (key) => {
+    return gitAt(loc.root, ['config', scope, '--get', key], { optional: true });
+  };
+  const previousHooksPath = readPrevious('core.hooksPath');
+  const previousProfile = readPrevious('ph.protectionProfile');
   if (realDirectory(privateDir) || regularFile(manifestPath)) throw new Error('unowned profile files already exist');
   if (action === 'human') {
-    verifyValidationHooks(loc.root, VALIDATION_HOOKS);
-    if (
-      !loc.primary ||
-      records.length !== 1 ||
-      gitAt(loc.root, ['config', '--local', '--get', 'ph.mainWorktreeIdentity'], { optional: true }) !== null ||
-      gitAt(loc.root, ['config', '--local', '--get', 'ph.mainWorktreePath'], { optional: true }) !== null
-    ) {
-      throw new Error('human requires a fresh independent clone without agent main registration');
-    }
-    if (effective !== null) throw new Error('human requires an unconfigured hooks path; inspect existing hooks first');
-    const nativeHooks = join(loc.commonDir, 'hooks');
-    if (realDirectory(nativeHooks)) {
-      for (const name of readdirSync(nativeHooks)) {
-        // Git's shipped *.sample files are inert. Preserve every other hook,
-        // including hooks outside the six managed entry points.
-        if (!name.endsWith('.sample')) throw new Error('custom native hook requires review: ' + name);
-      }
-    }
-  } else {
-    verifyValidationHooks(loc.root, omitted);
-    if (loc.primary || records.length < 2) throw new Error('linked opt-out requires a linked task worktree');
-    const mainPath = gitAt(loc.root, ['config', '--local', '--get', 'ph.mainWorktreePath'], { optional: true });
-    const mainGitDir = gitAt(loc.root, ['config', '--local', '--get', 'ph.mainWorktreeGitDir'], { optional: true });
-    const mainIdentity = gitAt(loc.root, ['config', '--local', '--get', 'ph.mainWorktreeIdentity'], { optional: true });
-    const branch = gitAt(loc.root, ['symbolic-ref', '--quiet', 'HEAD'], { optional: true });
-    // A detached designated checkout can move while retaining its private Git
-    // directory and identity. The saved path alone cannot identify it.
-    const identityFile = join(loc.gitDir, 'kilo-main-worktree-identity');
-    const identityMatches =
-      mainIdentity && regularFile(identityFile) && readFileSync(identityFile, 'utf8').trim() === mainIdentity;
-    if (
-      (mainPath && samePath(mainPath, loc.root)) ||
-      (mainGitDir && samePath(mainGitDir, loc.gitDir)) ||
-      identityMatches ||
-      branch === 'refs/heads/main'
-    ) {
-      throw new Error('designated main cannot opt out');
-    }
-    const gate = checkManagedGate(loc);
-    if (effective === null || !samePath(resolve(loc.root, effective), gate))
+    const gate = join(loc.commonDir, 'hooks-gate');
+    const effective = gitAt(loc.root, ['config', '--get', 'core.hooksPath'], { optional: true });
+    if (effective !== null && !samePath(resolve(loc.root, effective), gate)) {
       throw new Error('custom hooks path requires review');
-    for (const key of ['core.worktree', 'core.bare']) {
-      const value = gitAt(loc.root, ['config', '--local', '--get', key], { optional: true });
-      if ((key === 'core.worktree' && value !== null) || (key === 'core.bare' && value === 'true')) {
-        throw new Error('nonstandard common Git configuration requires manual worktreeConfig migration');
-      }
     }
-    if (previousHooksPath !== null) throw new Error('existing worktree hooks path requires review');
+    return installHumanProfile(loc, {
+      previousHooksPath,
+      previousProfile,
+      privateDir,
+      noHooksDir,
+      manifestPath,
+      scope,
+    });
   }
-  if (!loc.primary) enableWorktreeConfig(loc.root);
-  const targetScope = loc.primary ? '--local' : '--worktree';
+  verifyValidationHooks(loc.root, omitted);
+  if (loc.primary) throw new Error('linked opt-out requires a linked task worktree');
+  const records = worktrees(loc.root);
+  if (records.length < 2) throw new Error('linked opt-out requires a linked task worktree');
+  const mainPath = gitAt(loc.root, ['config', '--local', '--get', 'ph.mainWorktreePath'], { optional: true });
+  const mainGitDir = gitAt(loc.root, ['config', '--local', '--get', 'ph.mainWorktreeGitDir'], { optional: true });
+  const mainIdentity = gitAt(loc.root, ['config', '--local', '--get', 'ph.mainWorktreeIdentity'], { optional: true });
+  const branch = gitAt(loc.root, ['symbolic-ref', '--quiet', 'HEAD'], { optional: true });
+  // A detached designated checkout can move while retaining its private Git
+  // directory and identity. The saved path alone cannot identify it.
+  const identityFile = join(loc.gitDir, 'kilo-main-worktree-identity');
+  const identityMatches =
+    mainIdentity && regularFile(identityFile) && readFileSync(identityFile, 'utf8').trim() === mainIdentity;
+  if (
+    (mainPath && samePath(mainPath, loc.root)) ||
+    (mainGitDir && samePath(mainGitDir, loc.gitDir)) ||
+    identityMatches ||
+    branch === 'refs/heads/main'
+  ) {
+    throw new Error('designated main cannot opt out');
+  }
+  const gate = checkManagedGate(loc);
+  const effective = gitAt(loc.root, ['config', '--get', 'core.hooksPath'], { optional: true });
+  if (effective === null || !samePath(resolve(loc.root, effective), gate))
+    throw new Error('custom hooks path requires review');
+  for (const key of ['core.worktree', 'core.bare']) {
+    const value = gitAt(loc.root, ['config', '--local', '--get', key], { optional: true });
+    if ((key === 'core.worktree' && value !== null) || (key === 'core.bare' && value === 'true')) {
+      throw new Error('nonstandard common Git configuration requires manual worktreeConfig migration');
+    }
+  }
+  if (previousHooksPath !== null) throw new Error('existing worktree hooks path requires review');
   mkdirSync(privateDir, { mode: 0o700 });
   const installed = [];
   let manifestWritten = false;
   let configured = false;
   try {
-    if (action === 'human') {
-      for (const name of VALIDATION_HOOKS) {
-        writeAtomic(join(privateDir, name), humanHook(name), 0o755);
-        installed.push(name);
-      }
-    }
-    if (action === 'linked') {
-      for (const name of HOOK_NAMES) {
-        writeAtomic(join(privateDir, name), profileHook(name, omitted), 0o755);
-        installed.push(name);
-      }
+    for (const name of HOOK_NAMES) {
+      writeAtomic(join(privateDir, name), profileHook(name, omitted), 0o755);
+      installed.push(name);
     }
     writeAtomic(
       manifestPath,
@@ -266,13 +395,13 @@ export function changeProfile(cwd, action, omitted = []) {
       0o600
     );
     manifestWritten = true;
-    setConfig(loc.root, targetScope, 'core.hooksPath', privateDir);
+    setConfig(loc.root, scope, 'core.hooksPath', privateDir);
     configured = true;
-    setConfig(loc.root, targetScope, 'ph.protectionProfile', action);
+    setConfig(loc.root, scope, 'ph.protectionProfile', action);
     return readProfile(loc.root);
   } catch (error) {
-    if (configured) setConfig(loc.root, targetScope, 'core.hooksPath', previousHooksPath);
-    setConfig(loc.root, targetScope, 'ph.protectionProfile', previousProfile);
+    if (configured) setConfig(loc.root, scope, 'core.hooksPath', previousHooksPath);
+    setConfig(loc.root, scope, 'ph.protectionProfile', previousProfile);
     for (const name of installed) {
       const file = join(privateDir, name);
       if (

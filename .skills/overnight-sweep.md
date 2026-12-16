@@ -62,7 +62,7 @@ with coordinator-owned work that does not require paid inference.
   `schedule_wakeup`: it fires once and will not re-arm itself if the chat
   dies. If cron creation returns an actual error, report it and use the normal operator recovery
   path rather than silently switching to a one-shot wake.
-- Model routing (read `MODELS.md` first): prefer exact Nemotron 3 Ultra through OpenRouter when the
+- Model routing (read `MODELS.md` first): prefer exact Upstage: Solar Mini 4.5 through OpenRouter when the
   live catalog confirms zero price and quota is positive; request up to 4,000 output tokens for
   reviews and research, following the provider-specific token-limit behavior in MODELS.md. Only the
   exact model on OpenRouter or through an explicitly selected Kilo route is approved. Refresh
@@ -171,7 +171,7 @@ initial template to the actual request, preserving its scope and constraints.
 
 > do rigorous overnight hardening of the project. Reconstruct and understand issues in great
 > detail using docs, code, chat transcripts. Fan out bounded free read-only subagents to do deep research:
-> scan large amounts of docs, code, transcripts, do websearch, etc. Prefer exact Nemotron 3 Ultra
+> scan large amounts of docs, code, transcripts, do websearch, etc. Prefer exact Upstage: Solar Mini 4.5
 > through OpenRouter after verifying zero price and positive quota; set `--max-tokens 4000` for
 > reviews and research, following the provider-specific token-limit behavior in MODELS.md. Use
 > another verified free route from MODELS.md when it is unavailable.
