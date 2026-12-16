@@ -12,6 +12,7 @@ import {
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { dispatcher } from './lib/hook-dispatcher.mjs';
+import { installHook } from './lib/install-hook.mjs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
@@ -24,6 +25,8 @@ import {
   VALIDATION_HOOKS,
   profileHook,
   humanHook,
+  scopedHumanHook,
+  isIndependentHumanProfile,
   verifyValidationHooks,
 } from './lib/protection-profile.mjs';
 import { isEntryPoint } from './lib/entrypoint.mjs';
@@ -107,67 +110,53 @@ function checkPrivateHooks(dir, mode, omitted) {
   }
 }
 
-function resetNoHooksDir(noHooksDir) {
-  if (existsSync(noHooksDir)) {
-    if (!realDirectory(noHooksDir)) throw new Error('unowned ph-no-hooks path requires review');
-    throw new Error('unowned ph-no-hooks directory requires review');
-  }
-  mkdirSync(noHooksDir, { mode: 0o700 });
-}
-
-function installHumanProfile(
-  loc,
-  {
-    previousHooksPath,
-    previousProfile,
-    rollbackHooksPath = previousHooksPath,
-    rollbackProfile = previousProfile,
-    privateDir,
-    noHooksDir,
-    manifestPath,
-    scope,
-    previousManifest = null,
-  }
-) {
-  resetNoHooksDir(noHooksDir);
+function installHumanProfile(loc, { previousHooksPath, previousProfile, noHooksDir, manifestPath, scope }) {
+  if (existsSync(noHooksDir)) throw new Error('unowned ph-no-hooks path requires review');
+  const humanDir = join(loc.gitDir, 'ph-human-hooks');
+  if (realDirectory(humanDir)) throw new Error('unowned human hooks directory requires review');
+  mkdirSync(humanDir, { mode: 0o700 });
   try {
+    for (const name of HOOK_NAMES) writeAtomic(join(humanDir, name), scopedHumanHook(name), 0o755);
     const manifest = {
       configScope: 'worktree',
+      humanGuard: 1,
       mode: 'human',
       gitDir: loc.gitDir,
       commonDir: loc.commonDir,
       hooks: [],
       previousHooksPath,
       previousProfile,
-      hooksDir: noHooksDir,
+      hooksDir: humanDir,
     };
     writeAtomic(manifestPath, JSON.stringify(manifest) + '\n', 0o600);
     // Set the profile before the hooks path so an interrupt leaves a human
     // manifest whose active path still fails closed (identity mismatch)
     // instead of a disabled hooks path with an old profile.
     setConfig(loc.root, scope, 'ph.protectionProfile', 'human');
-    setConfig(loc.root, scope, 'core.hooksPath', noHooksDir);
+    setConfig(loc.root, scope, 'core.hooksPath', humanDir);
     return readProfile(loc.root);
   } catch (error) {
     // Restore the effective configuration before reverting the manifest. If a
     // rollback step fails or the process is interrupted, a human manifest with
     // restored settings fails closed instead of leaving hooks disabled
-    // silently. For linked -> human the rollback is the linked active state,
-    // while the manifest records the pre-linked values for a later nohuman.
-    setConfig(loc.root, scope, 'core.hooksPath', rollbackHooksPath);
-    setConfig(loc.root, scope, 'ph.protectionProfile', rollbackProfile);
-    if (previousManifest === null) rmSync(manifestPath, { force: true });
-    else writeAtomic(manifestPath, previousManifest, 0o600);
-    if (rollbackHooksPath !== noHooksDir) {
-      try {
-        rmdirSync(noHooksDir);
-      } catch (cleanupError) {
-        throw new AggregateError(
-          [error, cleanupError],
-          'profile setup failed; hook directory cleanup also failed: ' + cleanupError.message,
-          { cause: error }
-        );
+    // silently.
+    setConfig(loc.root, scope, 'core.hooksPath', previousHooksPath);
+    setConfig(loc.root, scope, 'ph.protectionProfile', previousProfile);
+    rmSync(manifestPath, { force: true });
+    try {
+      for (const name of readdirSync(humanDir)) {
+        const file = join(humanDir, name);
+        if (!HOOK_NAMES.includes(name) || !regularFile(file) || readFileSync(file, 'utf8') !== scopedHumanHook(name))
+          throw new Error('unexpected human hook requires review');
+        rmSync(file);
       }
+      rmdirSync(humanDir);
+    } catch (cleanupError) {
+      throw new AggregateError(
+        [error, cleanupError],
+        'profile setup failed; hook directory cleanup also failed: ' + cleanupError.message,
+        { cause: error }
+      );
     }
     throw error;
   }
@@ -176,6 +165,19 @@ function installHumanProfile(
 function restoreProfile(loc, current, { privateDir, noHooksDir, manifestPath, scope }) {
   const { previousHooksPath, previousProfile } = current.manifest;
   const managed = join(loc.commonDir, 'hooks-gate');
+  if (current.manifest.humanGuard === 1) {
+    const records = gitAt(loc.root, ['worktree', 'list', '--porcelain', '-z'])
+      .split('\0')
+      .filter((entry) => entry.startsWith('worktree '))
+      .map((entry) => entry.slice('worktree '.length));
+    for (const root of records) {
+      if (samePath(root, loc.root)) continue;
+      const hooks = gitAt(root, ['config', '--worktree', '--get', 'core.hooksPath'], { optional: true });
+      if (hooks && samePath(hooks, current.hooksDir)) {
+        throw new Error('restore strict in each worktree using inherited human hooks before restoring the primary');
+      }
+    }
+  }
   if (
     ![null, 'strict', 'agent'].includes(previousProfile) ||
     (previousHooksPath !== null &&
@@ -250,6 +252,10 @@ function restoreProfile(loc, current, { privateDir, noHooksDir, manifestPath, sc
     }
   }
   setConfig(loc.root, restoreScope, 'ph.protectionProfile', previousProfile ?? null);
+  if (current.manifest.humanGuard === 1) {
+    for (const name of HOOK_NAMES) rmSync(join(current.hooksDir, name));
+    rmdirSync(current.hooksDir);
+  }
   if (current.hooksDir === noHooksDir) rmdirSync(noHooksDir);
   if (realDirectory(privateDir)) {
     checkPrivateHooks(privateDir, current.mode, current.hooks);
@@ -264,8 +270,16 @@ function restoreProfile(loc, current, { privateDir, noHooksDir, manifestPath, sc
 export function changeProfile(cwd, action, omitted = []) {
   assertOperator();
   const loc = profileLocation(cwd);
-  const current = readProfile(loc.root);
+  const current = readProfile(loc.root, { allowUnguardedHuman: ['nohuman', 'strict', 'agent'].includes(action) });
   if (action === 'status') return current;
+  if (current.inheritedHuman) {
+    if (action !== 'strict' || omitted.length) throw new Error('restore inherited human settings with strict first');
+    enableWorktreeConfig(loc.root);
+    const gate = checkManagedGate(loc);
+    setConfig(loc.root, '--worktree', 'core.hooksPath', gate);
+    setConfig(loc.root, '--worktree', 'ph.protectionProfile', 'strict');
+    return readProfile(loc.root);
+  }
   if (action === 'nohuman') {
     if (omitted.length) throw new Error('hook selection is only valid for linked');
     if (current.mode === 'linked') throw new Error('use strict to restore a linked-worktree profile');
@@ -273,6 +287,9 @@ export function changeProfile(cwd, action, omitted = []) {
     action = 'strict';
   }
   if (!['human', 'linked', 'strict', 'agent'].includes(action)) throw new Error('unknown profile action');
+  if (action === 'human' && !isIndependentHumanProfile({ ...loc, mode: 'human' })) {
+    throw new Error('human mode requires an independent unregistered clone; use linked for scoped hook selection');
+  }
   if (new Set(omitted).size !== omitted.length || omitted.some((name) => !VALIDATION_HOOKS.includes(name))) {
     throw new Error('only pre-commit and pre-push may be selected');
   }
@@ -288,31 +305,9 @@ export function changeProfile(cwd, action, omitted = []) {
   const manifestPath = join(loc.gitDir, 'ph-protection-profile.json');
 
   if (current.mode === 'human' || current.mode === 'linked') {
-    checkPrivateHooks(privateDir, current.mode, current.hooks);
+    if (current.manifest.humanGuard !== 1) checkPrivateHooks(privateDir, current.mode, current.hooks);
     if (action === current.mode && JSON.stringify(omitted) === JSON.stringify(current.hooks)) return current;
-    if (action === 'human') {
-      if (current.mode === 'linked') {
-        // Install human first with the linked manifest as rollback target, then
-        // discard the linked opt-out. nohuman restores the profile that existed
-        // before the linked opt-out.
-        const installed = installHumanProfile(loc, {
-          previousHooksPath: current.manifest.previousHooksPath,
-          previousProfile: current.manifest.previousProfile,
-          // Roll back to the linked active state, not the pre-linked values;
-          // the human manifest records the pre-linked values for nohuman.
-          rollbackHooksPath: current.hooksDir,
-          rollbackProfile: 'linked',
-          privateDir,
-          noHooksDir,
-          manifestPath,
-          scope,
-          previousManifest: JSON.stringify(current.manifest),
-        });
-        rmSync(privateDir, { recursive: true, force: true });
-        return installed;
-      }
-      return current;
-    }
+    if (action === 'human') return current;
     if (action !== 'strict' && action !== 'agent') throw new Error('restore strict before changing opt-out');
     return restoreProfile(loc, current, { privateDir, noHooksDir, manifestPath, scope });
   }
@@ -332,10 +327,26 @@ export function changeProfile(cwd, action, omitted = []) {
     if (effective !== null && !samePath(resolve(loc.root, effective), gate)) {
       throw new Error('custom hooks path requires review');
     }
+    const nativeHooks = join(loc.commonDir, 'hooks');
+    if (
+      effective === null &&
+      realDirectory(nativeHooks) &&
+      readdirSync(nativeHooks).some((name) => !name.endsWith('.sample'))
+    ) {
+      throw new Error('custom native hooks require review');
+    }
+    // Future linked worktrees inherit the common configuration. Install the
+    // shared gate before enabling the private operator hooks, even in a fresh
+    // clone that has not run prepare yet.
+    if (realDirectory(gate)) checkManagedGate(loc);
+    else {
+      mkdirSync(gate, { mode: 0o700 });
+      for (const name of HOOK_NAMES) installHook(join(gate, name), dispatcher(name));
+    }
+    if (effective === null) gitAt(loc.root, ['config', '--local', 'core.hooksPath', gate]);
     return installHumanProfile(loc, {
       previousHooksPath,
       previousProfile,
-      privateDir,
       noHooksDir,
       manifestPath,
       scope,
@@ -427,10 +438,47 @@ export function refreshPrivateHooks(cwd) {
   }
 }
 
+// Re-evaluate topology for every hook. A standalone clone can acquire linked
+// worktrees after provisioning, at which point its shared refs need the gate.
+export function runHumanHook(name, args = [], cwd = process.cwd()) {
+  if (!HOOK_NAMES.includes(name)) throw new Error('unknown hook');
+  const profile = readProfile(cwd);
+  if (!profile.inheritedHuman && (profile.mode !== 'human' || profile.manifest.humanGuard !== 1))
+    throw new Error('invalid human hook profile');
+  const shared = profile.inheritedHuman || !isIndependentHumanProfile(profile);
+  const runShared = (input) => {
+    const gate = join(profile.commonDir, 'hooks-gate', name);
+    if (!regularFile(gate) || readFileSync(gate, 'utf8') !== dispatcher(name))
+      throw new Error('shared hook missing or changed; restore the managed gate');
+    const result = spawnSync('sh', [gate, ...args], {
+      cwd: profile.root,
+      ...(input === undefined ? { stdio: 'inherit' } : { input, stdio: ['pipe', 'inherit', 'inherit'] }),
+    });
+    if (result.error) throw result.error;
+    return result.status ?? 1;
+  };
+  if (name === 'pre-push') {
+    const input = readFileSync(0, 'utf8');
+    const lines = input.trimEnd().split('\n');
+    if (!input.trim() || lines.some((line) => !/^\S+ [0-9a-f]{40} \S+ [0-9a-f]{40}$/i.test(line)))
+      throw new Error('invalid push input');
+    if (lines.some((line) => line.split(' ')[2] === 'refs/heads/main')) {
+      if (shared) return runShared(input);
+      throw new Error('human main publication requires the approved paired publisher in the agent checkout');
+    }
+    return shared ? runShared(input) : 0;
+  }
+  if (shared) return runShared();
+  return 0;
+}
+
 if (isEntryPoint(import.meta.url)) {
   try {
     const [action = 'status', ...hooks] = process.argv.slice(2);
-    if (action === 'check-hooks') {
+    if (action === 'run-human-hook') {
+      const [name, ...args] = hooks;
+      process.exitCode = runHumanHook(name, args);
+    } else if (action === 'check-hooks') {
       verifyValidationHooks(process.cwd(), hooks);
     } else {
       if (action !== 'status') assertOperator();

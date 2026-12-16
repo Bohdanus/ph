@@ -178,7 +178,7 @@ function main() {
 
   const profile = readProfile(process.cwd());
   if (profile.mode === 'human') {
-    console.log('gate: human profile; hooks disabled for this checkout');
+    console.log('gate: human profile; private boundary hooks retained');
     return;
   }
   if (profile.mode === 'linked') {
