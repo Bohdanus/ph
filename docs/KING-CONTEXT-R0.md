@@ -34,4 +34,4 @@ The `ph-coord-spike` SQL connection reported `current_user = postgres`. It can w
 
 R0 helpers remain read-only. Their templates and tests do not establish live enrollment.
 
-The exact `PEWORK-227` plan in King remains the coordination record for R0. It was still Proposed and unowned on the last read. This candidate does not change ticket state, owner, or attempt. The optional Solar Mini 4.5 work in the existing plan is not part of this runtime: free models may review this code, but they do not choose rows, call King, or influence ACK/claim behavior.
+The exact `PEWORK-227` plan in King remains the coordination record for R0. It was still Proposed and unowned on the last read. This candidate does not change ticket state, owner, or attempt. The optional Nemotron work in the existing plan is not part of this runtime: free models may review this code, but they do not choose rows, call King, or influence ACK/claim behavior.
