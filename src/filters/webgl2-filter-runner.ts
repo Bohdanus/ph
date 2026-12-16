@@ -200,14 +200,19 @@ export class FilterShaderError extends Error {}
 const compileShader = (gl: WebGL2RenderingContext, type: number, source: string, label: string): WebGLShader => {
   const shader = gl.createShader(type);
   if (!shader) throw new FilterShaderError(`Could not create the ${label} shader`);
-  gl.shaderSource(shader, source);
-  gl.compileShader(shader);
-  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-    const log = gl.getShaderInfoLog(shader) ?? '';
-    gl.deleteShader(shader);
-    throw new FilterShaderError(`The ${label} shader did not compile: ${log}`);
+  let compiled = false;
+  try {
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+      const log = gl.getShaderInfoLog(shader) ?? '';
+      throw new FilterShaderError(`The ${label} shader did not compile: ${log}`);
+    }
+    compiled = true;
+    return shader;
+  } finally {
+    if (!compiled) gl.deleteShader(shader);
   }
-  return shader;
 };
 
 /**
@@ -317,23 +322,30 @@ class WebGL2FilterRunner {
     const registered = key.startsWith('fragment:');
     const label = registered ? 'registry fragment' : key;
     const source = registered ? key.slice('fragment:'.length) : PROGRAM_SOURCES[key as keyof typeof PROGRAM_SOURCES];
-    const vertex = compileShader(gl, gl.VERTEX_SHADER, VERTEX_SHADER, 'full-screen vertex');
-    const fragment = compileShader(gl, gl.FRAGMENT_SHADER, source, `${label} fragment`);
-    const program = gl.createProgram();
-    if (!program) throw new FilterShaderError(`Could not create the ${label} program`);
-    gl.attachShader(program, vertex);
-    gl.attachShader(program, fragment);
-    gl.linkProgram(program);
-    gl.deleteShader(vertex);
-    gl.deleteShader(fragment);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-      const log = gl.getProgramInfoLog(program) ?? '';
-      gl.deleteProgram(program);
-      throw new FilterShaderError(`The ${label} program did not link: ${log}`);
+    let vertex: WebGLShader | null = null;
+    let fragment: WebGLShader | null = null;
+    let program: WebGLProgram | null = null;
+    try {
+      vertex = compileShader(gl, gl.VERTEX_SHADER, VERTEX_SHADER, 'full-screen vertex');
+      fragment = compileShader(gl, gl.FRAGMENT_SHADER, source, `${label} fragment`);
+      program = gl.createProgram();
+      if (!program) throw new FilterShaderError(`Could not create the ${label} program`);
+      gl.attachShader(program, vertex);
+      gl.attachShader(program, fragment);
+      gl.linkProgram(program);
+      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+        const log = gl.getProgramInfoLog(program) ?? '';
+        throw new FilterShaderError(`The ${label} program did not link: ${log}`);
+      }
+      const compiled = { program, uniforms: new Map<string, WebGLUniformLocation | null>() };
+      this.programs.set(key, compiled);
+      program = null; // Ownership transfers to the cache only after a successful link.
+      return compiled;
+    } finally {
+      if (vertex) gl.deleteShader(vertex);
+      if (fragment) gl.deleteShader(fragment);
+      if (program) gl.deleteProgram(program);
     }
-    const compiled = { program, uniforms: new Map<string, WebGLUniformLocation | null>() };
-    this.programs.set(key, compiled);
-    return compiled;
   }
 
   private uniform(compiled: CompiledProgram, name: string): WebGLUniformLocation | null {
