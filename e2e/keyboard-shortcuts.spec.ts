@@ -109,13 +109,13 @@ test.describe('Keyboard shortcuts', () => {
 
       await page.keyboard.press(`${MOD}+z`);
       await waitForCanvasPixels(page, clip, hasNoDarkPixels, { description: 'the undone stroke' });
-      await expect(redoButton(page)).toBeEnabled();
+      await expect(undoButton(page), 'the stroke was the only entry on the timeline').toBeDisabled();
+      await expect(redoButton(page), 'undoing the last entry is what makes redo available').toBeEnabled();
 
-      // `AppKeyboardShortcuts` registers mod+Y separately from mod+Shift+Z, so it is a
-      // second registration and not an alias: it can break without the other one noticing.
-      await page.keyboard.press(`${MOD}+y`);
+      await page.keyboard.press(`${MOD}+Shift+z`);
       await waitForCanvasPixels(page, clip, hasDarkPixels, { description: 'the redone stroke' });
-      await expect(redoButton(page)).toBeDisabled();
+      await expect(redoButton(page), 'the timeline is back at its tip').toBeDisabled();
+      await expect(undoButton(page)).toBeEnabled();
     });
 
     test('mod+Y redoes what mod+Z undid', async ({ page }) => {
