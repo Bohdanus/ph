@@ -57,7 +57,7 @@ An agent's context is the scarcest thing in a session. In one long orchestration
 
 ## Reviews and free models
 
-- Free Nemotron runs: one tracked command with `run_in_background`, sequential (parallel runs collide on the quarantine lock), prompts under about 9 KB cut at function boundaries. A 0, 164 or 200 byte output is a failure, not progress. About 70 percent of findings are false: reproduce each before acting. Never end a turn with "I will act when it finishes" unless a tracked task will wake you.
+- Free Solar Mini 4.5 runs: one tracked command with `run_in_background`, sequential (parallel runs collide on the quarantine lock), prompts under about 9 KB cut at function boundaries. A 0, 164 or 200 byte output is a failure, not progress. About 70 percent of findings are false: reproduce each before acting. Never end a turn with "I will act when it finishes" unless a tracked task will wake you.
 - A reviewer must prove each defect with a command and discard what it cannot reproduce. Ask for mutation checks on tests: a fake that cannot express the behaviour makes a passing test meaningless.
 - A read-only reviewer in a shared worktree sees another agent's uncommitted edits. Review a committed SHA with `git show`.
 - Drive patches: search by ticket code and by content, download and read before writing any code, and state in the commit what was adopted, adapted or rejected. Reimplementing from scratch while a patch exists is the most repeated mistake.

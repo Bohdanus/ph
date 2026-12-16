@@ -17,8 +17,8 @@ Photoshop clone. The toolbar is a Photoshop clone — HARD REQUIREMENT.
 
 ## Worktrees and landing
 
-- Use the agent clone. Human protection profiles belong in a separate operator clone. See
-  [human workflow](docs/HUMAN-WORKFLOW.md).
+- Use the agent clone. Human protection profiles belong in a separate operator clone. Agents must
+  not provision human mode. See [human workflow](docs/HUMAN-WORKFLOW.md).
 - Start with `npm run task:start -- <slug>` in an isolated task worktree. Use the documented
   adoption and ownership checks for host-created worktrees. Make tracked edits and run npm and Git
   in task worktrees. Never edit or resolve conflicts in the protected main checkout.

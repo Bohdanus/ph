@@ -4,7 +4,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MobileBottomBar } from '../MobileBottomBar.tsx';
 import { mobileToolGroups } from '../mobile-tools.ts';
-import { toolbarMap } from '../../../../toolbar-mapping.ts';
+import { toolbarMap, type ToolbarTool } from '../../../../toolbar-mapping.ts';
+import { descriptionKeyFor } from '../../../tools/descriptions/tooltips.ts';
+import { isToolVisible } from '../../../tools/tool-visibility.ts';
 
 const useStoreMock = vi.hoisted(() => vi.fn());
 const dispatchMock = vi.hoisted(() => vi.fn());
@@ -35,10 +37,15 @@ describe('MobileBottomBar', () => {
   });
 
   // Rendering the complete toolbar registry took 2.2s alone and exceeded 5s in the full WSL gate.
-  it('derives one tile per desktop rail group, so every tool in the registry is on the bar', () => {
+  it('derives one tile per visible desktop rail group', () => {
     render(<MobileBottomBar isToolSheetOpen={false} onToggleToolSheet={vi.fn()} onOpenLayers={vi.fn()} />);
 
-    const railGroups = toolbarMap.flat();
+    const railGroups = toolbarMap
+      .flat()
+      .map((group) =>
+        (group as readonly ToolbarTool[]).filter((tool) => isToolVisible(descriptionKeyFor(tool.name, tool.figure)))
+      )
+      .filter((group) => group.length > 0);
     expect(mobileToolGroups).toHaveLength(railGroups.length);
     expect(mobileToolGroups.map((group) => group.primaryTool)).toEqual(railGroups.map((group) => group[0].name));
 

@@ -12,11 +12,11 @@ For a standalone completion, save a non-sensitive prompt outside the repository 
 node scripts/free-model-pool.mjs --prompt-file /tmp/free-task.txt --output-file /tmp/free-task-result.txt
 ```
 
-The automatic pool tries the exact Nemotron 3 Ultra model before weaker models on eligible, verified-free routes. To require the exact Kilo route, set both `--provider` and `--model`:
+The automatic pool tries the exact Upstage: Solar Mini 4.5 model before weaker models on eligible, verified-free routes. To require the exact Kilo route, set both `--provider` and `--model`:
 
 ```sh
-node scripts/free-model-pool.mjs --prompt-file /tmp/nemotron-review.txt \
-  --provider kilo --model nvidia/nemotron-3-ultra-550b-a55b:free --max-tokens 8192
+node scripts/free-model-pool.mjs --prompt-file /tmp/solar-review.txt \
+  --provider kilo --model upstage/solar-mini-4-5-free --max-tokens 8192
 ```
 
 Setting both flags restricts catalog discovery and inference to that exact provider/model pair; if unavailable, quarantined, or unverified free, the run stops without fallback. Either flag on its own filters only that dimension. Kilo has no hard token-limit option: `--max-tokens 8192` is a response-length instruction, so verify that the completion returned non-empty text with the expected source/model, finish reason, and reported cost. See [`docs/FREE-COMPUTE-OPERATIONS.md`](../docs/FREE-COMPUTE-OPERATIONS.md#kilo-code) for WSL setup and route details.
@@ -37,9 +37,9 @@ When credentials are stored by Windows Kilo, set `XDG_DATA_HOME` to the Windows 
 
 ## Free subagents and completion fallback
 
-Inside Kilo Code, use the read-only `explore` role for internal `task` research, or [`.kilo/agent/read-only-research.md`](../.kilo/agent/read-only-research.md) for visible research sessions. Pass `model: "nvidia/nemotron-3-ultra-550b-a55b:free"` and `provider: "kilo"` together. Verify the resolved model and deny `edit`, `bash`, and every connected file-mutating tool. A free task child returns findings; the coordinator owns edits and Git operations.
+Inside Kilo Code, use the read-only `explore` role for internal `task` research, or [`.kilo/agent/read-only-research.md`](../.kilo/agent/read-only-research.md) for visible research sessions. Pass `model: "upstage/solar-mini-4-5-free"` and `provider: "kilo"` together. Verify the resolved model and deny `edit`, `bash`, and every connected file-mutating tool. A free task child returns findings; the coordinator owns edits and Git operations.
 
-In Codex, do not assume `spawn_agent` can route to Kilo: this host may accept a model override without a provider. Use the pinned completion runner for free Nemotron analysis when the host cannot guarantee a free subagent route, and label it a completion rather than a subagent. Treat Nemotron findings on hard reasoning as leads and verify them against source and tests.
+In Codex, do not assume `spawn_agent` can route to Kilo: this host may accept a model override without a provider. Use the pinned completion runner for free Solar Mini 4.5 analysis when the host cannot guarantee a free subagent route, and label it a completion rather than a subagent. Treat Solar Mini 4.5 findings on hard reasoning as leads and verify them against source and tests.
 
 ## Data handling
 

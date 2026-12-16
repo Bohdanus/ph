@@ -14,7 +14,7 @@ import {
   MAX_FREE_COMPLETION_MAX_TOKENS as MAX_COMPLETION_TOKENS,
   MAX_FREE_COMPLETION_TIMEOUT_MS,
   modelStrengthRank,
-  NEMOTRON_3_ULTRA_FREE_MODEL,
+  SOLAR_MINI_4_5_MODEL,
 } from './lib/free-model-policy.mjs';
 import { resolveCommandShim } from './lib/windows-command-shim.mjs';
 import { terminateWindowsProcessTree } from './lib/windows-process-tree.mjs';
@@ -55,7 +55,7 @@ const MAX_ATTEMPTS_PER_SOURCE = 3;
 const MAX_OPENROUTER_RETRIES = 3;
 const MAX_OPENROUTER_RETRY_AFTER_MS = 60_000;
 const MAX_OPENCODE_RETRY_AFTER_MS = 60_000;
-const NEMOTRON_TOKEN_RETRY_MULTIPLIER = 1.5;
+const SOLAR_MINI_TOKEN_RETRY_MULTIPLIER = 1.5;
 const MAX_PROMPT_CHARS = 120_000;
 const MAX_PROMPT_FILE_BYTES = 480 * 1024;
 const MAX_OPENCODE_OUTPUT_BYTES = 1024 * 1024;
@@ -125,8 +125,8 @@ const OPENCODE_RUNTIME_ENV_KEYS = [
   'COMSPEC',
 ];
 
-function increasedNemotronMaxTokens(maxTokens) {
-  const increased = Math.min(Math.ceil(maxTokens * NEMOTRON_TOKEN_RETRY_MULTIPLIER), MAX_COMPLETION_TOKENS);
+function increasedSolarMiniMaxTokens(maxTokens) {
+  const increased = Math.min(Math.ceil(maxTokens * SOLAR_MINI_TOKEN_RETRY_MULTIPLIER), MAX_COMPLETION_TOKENS);
   return increased > maxTokens ? increased : null;
 }
 
@@ -643,7 +643,7 @@ export function catalogCandidates(source, data, quarantinedKeys = new Set()) {
       if (UNPINNABLE_ROUTER_MODELS.has(row.id)) return false;
       // OpenCode's catalog has no price fields; only provider-owned -free IDs qualify.
       if (source === 'opencode') {
-        return row.owned_by === 'opencode' && (row.id.endsWith('-free') || row.id === NEMOTRON_3_ULTRA_FREE_MODEL);
+        return row.owned_by === 'opencode' && (row.id.endsWith('-free') || row.id === SOLAR_MINI_4_5_MODEL);
       }
       // Groq's model catalog does not expose pricing. Routing is additionally
       // gated by an explicit free-plan opt-in before this catalog is requested.
@@ -656,7 +656,7 @@ export function catalogCandidates(source, data, quarantinedKeys = new Set()) {
       source,
       model: row.id,
       name: row.name ?? row.id,
-      ...(source === 'opencode' && row.id === NEMOTRON_3_ULTRA_FREE_MODEL ? { providerOwned: true } : {}),
+      ...(source === 'opencode' && row.id === SOLAR_MINI_4_5_MODEL ? { providerOwned: true } : {}),
     }));
   return candidates;
 }
@@ -1375,12 +1375,12 @@ export async function runOpenCodeCompletion({
   terminateWindowsProcessTreeImpl = terminateWindowsProcessTree,
 }) {
   if (isDisabledFreeModel(model)) {
-    return { error: 'Nemotron model ID is not approved by free-model policy' };
+    return { error: 'Model ID is not approved by free-model policy' };
   }
-  const exactNemotron = model === NEMOTRON_3_ULTRA_FREE_MODEL;
+  const exactSolarMini = model === SOLAR_MINI_4_5_MODEL;
   if (
     typeof model !== 'string' ||
-    (!/^[A-Za-z0-9._/-]+-free$/.test(model) && !(exactNemotron && providerOwned === true))
+    (!/^[A-Za-z0-9._/-]+-free$/.test(model) && !(exactSolarMini && providerOwned === true))
   ) {
     return { error: 'OpenCode model is not an eligible free catalog ID' };
   }
@@ -2119,16 +2119,16 @@ export async function completeWithFreeModel(prompt, options = {}) {
             continue;
           }
           if (result?.finishReason === 'length') {
-            const isNemotron = candidate.model === NEMOTRON_3_ULTRA_FREE_MODEL;
-            const alreadyRetried = candidate.nemotronTokenRetry === true;
-            const increasedTokens = increasedNemotronMaxTokens(routeMaxTokens);
-            if (isNemotron && !alreadyRetried && increasedTokens !== null) {
+            const isSolarMini = candidate.model === SOLAR_MINI_4_5_MODEL;
+            const alreadyRetried = candidate.solarMiniTokenRetry === true;
+            const increasedTokens = increasedSolarMiniMaxTokens(routeMaxTokens);
+            if (isSolarMini && !alreadyRetried && increasedTokens !== null) {
               stderr.write(
-                `Nemotron 3 Ultra finish_reason=length; retrying with ${increasedTokens} tokens (was ${routeMaxTokens}).\n`
+                `Upstage: Solar Mini 4.5 finish_reason=length; retrying with ${increasedTokens} tokens (was ${routeMaxTokens}).\n`
               );
               available.splice(candidateIndex + 1, 0, {
                 ...candidate,
-                nemotronTokenRetry: true,
+                solarMiniTokenRetry: true,
                 maxTokensOverride: increasedTokens,
               });
               continue;
@@ -2309,16 +2309,16 @@ export async function completeWithFreeModel(prompt, options = {}) {
           }
           if (isContentPolicyError(result)) stopForContentPolicy(candidate);
           if (result?.finishReason === 'length') {
-            const isNemotron = candidate.model === NEMOTRON_3_ULTRA_FREE_MODEL;
-            const alreadyRetried = candidate.nemotronTokenRetry === true;
-            const increasedTokens = increasedNemotronMaxTokens(routeMaxTokens);
-            if (isNemotron && !alreadyRetried && increasedTokens !== null) {
+            const isSolarMini = candidate.model === SOLAR_MINI_4_5_MODEL;
+            const alreadyRetried = candidate.solarMiniTokenRetry === true;
+            const increasedTokens = increasedSolarMiniMaxTokens(routeMaxTokens);
+            if (isSolarMini && !alreadyRetried && increasedTokens !== null) {
               stderr.write(
-                `Nemotron 3 Ultra finish_reason=length; retrying with ${increasedTokens} tokens (was ${effectiveMaxTokens}).\n`
+                `Upstage: Solar Mini 4.5 finish_reason=length; retrying with ${increasedTokens} tokens (was ${effectiveMaxTokens}).\n`
               );
               available.splice(candidateIndex + 1, 0, {
                 ...candidate,
-                nemotronTokenRetry: true,
+                solarMiniTokenRetry: true,
                 maxTokensOverride: increasedTokens,
               });
               continue;
@@ -2502,18 +2502,18 @@ export async function completeWithFreeModel(prompt, options = {}) {
         continue;
       }
       if (response.ok && finishReason === 'length' && candidate.source === 'openrouter') {
-        const isNemotron = candidate.model === NEMOTRON_3_ULTRA_FREE_MODEL;
-        const alreadyRetried = candidate.nemotronTokenRetry === true;
-        const increasedTokens = increasedNemotronMaxTokens(routeMaxTokens);
-        if (isNemotron && !alreadyRetried && increasedTokens !== null) {
+        const isSolarMini = candidate.model === SOLAR_MINI_4_5_MODEL;
+        const alreadyRetried = candidate.solarMiniTokenRetry === true;
+        const increasedTokens = increasedSolarMiniMaxTokens(routeMaxTokens);
+        if (isSolarMini && !alreadyRetried && increasedTokens !== null) {
           const quotaAvailable = await refreshOpenRouterQuotaAfterAttempt();
           if (quotaAvailable) {
             stderr.write(
-              `Nemotron 3 Ultra finish_reason=length; retrying with ${increasedTokens} tokens (was ${routeMaxTokens}).\n`
+              `Upstage: Solar Mini 4.5 finish_reason=length; retrying with ${increasedTokens} tokens (was ${routeMaxTokens}).\n`
             );
             available.splice(candidateIndex + 1, 0, {
               ...candidate,
-              nemotronTokenRetry: true,
+              solarMiniTokenRetry: true,
               maxTokensOverride: increasedTokens,
             });
             continue;
@@ -2608,10 +2608,10 @@ function usage() {
     '       node scripts/free-research.mjs --prompt-file PATH --url-list PATH --output-file PATH [--max-tokens N]\n' +
     '--list fetches public model catalogs; configured=null means local CLI credentials were not checked.\n' +
     'configured=false means provider credentials/opt-in are missing, not that a model is invalid.\n' +
-    'Model strength determines routing priority: exact Nemotron 3 Ultra routes are attempted across eligible providers before weaker models. Nemotron requests use high reasoning where supported, at least 4,096 output tokens, and a 30-minute timeout. Other routes default to 1,200 tokens; Groq keeps its 1,024-token reasoning floor.\n' +
+    'Strength determines routing priority: exact Upstage: Solar Mini 4.5 routes are attempted across eligible providers before weaker models. Solar Mini 4.5 requests use high reasoning where supported, at least 4,096 output tokens, and a 30-minute timeout. Other routes default to 1,200 tokens; Groq keeps its 1,024-token reasoning floor.\n' +
     'Kilo completions use the authenticated Kilo CLI; set KILO_CLI only when its automatic discovery fails.\n' +
     'When both --provider and --model are set, only that exact pair is eligible; either flag alone limits only that dimension.\n' +
-    'Nemotron inference uses 30 minutes; other inference uses five minutes. Catalog and quota checks use 15 seconds.\n' +
+    'Solar Mini 4.5 inference uses 30 minutes; other inference uses five minutes. Catalog and quota checks use 15 seconds.\n' +
     'Groq routing requires GROQ_API_KEY and GROQ_FREE_PLAN=1 because its catalog does not expose free pricing.\n' +
     'OpenCode free models run through the opencode CLI with tool permissions denied.\n' +
     '--openrouter-quota reports the server-side daily free-model request count without sending an inference request.\n' +

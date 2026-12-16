@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { isEntryPoint } from './lib/entrypoint.mjs';
-import { gateDefinitionHash, recordPass, snapshotWorktree } from './lib/push-gate-stamp.mjs';
+import { gateDefinitionHash, recordPass, snapshotWorktree, verifyGateCheckout } from './lib/push-gate-stamp.mjs';
 import { pushGateEnvironment } from './lib/vitest-worker-policy.mjs';
 import { runQuiet } from './quiet-command.mjs';
 
@@ -26,9 +26,26 @@ export async function runPushGate({
 } = {}) {
   // The state the gate starts from: a pass is stamped only if the checkout was clean here and is at the end.
   const before = snapshotWorktree(cwd);
+  // The hook supplies Git's pushed object IDs. A direct, on-demand gate has no push to verify.
+  const pushed = env.PH_PUSHED_SHAS === undefined ? null : env.PH_PUSHED_SHAS.trim().split(/\s+/).filter(Boolean);
+  if (pushed !== null) {
+    const verdict = verifyGateCheckout(cwd, pushed, before);
+    if (!verdict.ok) {
+      write(`push gate refused: ${verdict.reason}. Check out the exact pushed tree in a clean task worktree.`);
+      return 1;
+    }
+  }
   for (const [command, args] of commands) {
     const status = await run(command, args, { env, cwd });
     if (status !== 0) return Number.isInteger(status) && status > 0 && status <= 255 ? status : 1;
+  }
+  if (pushed !== null) {
+    const after = snapshotWorktree(cwd);
+    const verdict = verifyGateCheckout(cwd, pushed, after);
+    if (!verdict.ok || after.commitSha !== before.commitSha) {
+      write(`push gate refused: ${verdict.reason ?? 'HEAD moved while the gate ran'}.`);
+      return 1;
+    }
   }
   const stamp = recordPass({ cwd, before, gateHash: gateDefinitionHash(commands) });
   write(

@@ -51,6 +51,13 @@ its push, the command reports the partial result and
 leaves the mirror untouched. Audit the new mirror tip and rerun with the
 accepted origin SHA; never force-push to resolve the divergence.
 
+Network operations use a temporary Git repository with URL rewrite configuration
+excluded. The source checkout's pre-push hook still runs with its original
+working directory and environment. A missing hook blocks the push. Transport
+settings for SSH, HTTP and credential helpers are carried into the temporary
+process. Fetched objects are imported into the source repository for ancestry
+checks, and temporary publication refs are removed after the check.
+
 If the remotes diverge, compare their live tips, merge base, unique commits,
 and tree changes before acting. Preserve both histories in an origin-based
 candidate when the unique work is accepted. Do not reset local `main`, overwrite

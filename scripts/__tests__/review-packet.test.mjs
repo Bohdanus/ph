@@ -128,7 +128,7 @@ describe('buildPacket', () => {
 
 describe('author exclusion', () => {
   it('unifies families by vendor, so aliases and sibling models are one family', () => {
-    expect(modelFamily('[kilo/nvidia/nemotron-3-ultra-550b-a55b:free]')).toBe('nvidia');
+    expect(modelFamily('[kilo/upstage/solar-mini-4-5-free]')).toBe('upstage');
     expect(modelFamily('nvidia/some-other-model')).toBe('nvidia');
     for (const id of ['opus', 'Sonnet 5.5'.replace(' ', '-'), 'anthropic/claude-x', 'claude-sonnet-5-5', 'haiku-5-5'])
       expect(modelFamily(id)).toBe('anthropic');
@@ -143,7 +143,7 @@ describe('author exclusion', () => {
     expect(authorConflict(packet, 'claude-opus-5-5')).toBe(true);
     expect(authorConflict(packet, 'anthropic/whatever')).toBe(true);
     expect(authorConflict(packet, 'openai/gpt-oss-120b:free')).toBe(true);
-    expect(authorConflict(packet, 'nvidia/nemotron-3-ultra-550b-a55b:free')).toBe(false);
+    expect(authorConflict(packet, 'upstage/solar-mini-4-5-free')).toBe(false);
     expect(authorConflict(buildPacket({ ...base, authors: ['human:alex'], material: CHUNK }), 'claude-opus-5-5')).toBe(
       false
     );

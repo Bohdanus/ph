@@ -188,9 +188,9 @@ Supported sources are `kilo`, `openrouter`, `groq`, and `opencode`. The quaranti
 provider/model routes; it does not imply that every provider exposes a quota preflight. This runner
 currently reads the daily free-model counter for OpenRouter.
 Supported reasons are `rate_limit`, `provider_outage`, `model_unavailable`,
-`poor_performance`, and `non_zero_cost`. Nemotron 3 Ultra is approved only for the exact
-`nvidia/nemotron-3-ultra-550b-a55b:free` route on OpenRouter and Kilo. Other Nemotron variants and
-providers remain blocked. The exact Kilo Nemotron route is excluded from automatic model-quarantine
+`poor_performance`, and `non_zero_cost`. Upstage: Solar Mini 4.5 is approved only for the exact
+`upstage/solar-mini-4-5-free` route on Kilo. Other noncanonical model variants and
+providers remain blocked. The exact Kilo Solar Mini 4.5 route is excluded from automatic model-quarantine
 writes; a Kilo HTTP 429 still triggers the one-hour source cooldown described in `MODELS.md`.
 Persistent quarantine entries for that exact route require operator action. Migration v4 removes
 legacy `poor_performance` entries for this exact model on OpenRouter and Kilo the first time it
@@ -236,15 +236,14 @@ expire after seven days, so the owning active session/goal must renew them as ne
 Serialize quarantine mutations through the CLI lock; if a schedule collides with another
 writer, retry on a later pass.
 
-## Approved Nemotron route
+## Approved Solar route
 
-Use Nemotron 3 Ultra as the recommended free model through OpenRouter after confirming the exact
+Use Upstage: Solar Mini 4.5 as the recommended free model through Kilo after confirming the exact
 model ID, zero catalog price, and positive account quota. The exact route is also allowed through
-Kilo's authenticated Gateway CLI. Other Nemotron IDs and unapproved providers are rejected before
-catalog lookup or child launch. For `--max-tokens 4000`, OpenRouter applies an API output limit;
-Kilo receives only a response-length instruction and its model controls actual output length.
-If the preferred route is unavailable, follow the fallback order in `MODELS.md`; never use paid
-fallback.
+Kilo's authenticated Gateway CLI. Other noncanonical model IDs and unapproved providers are rejected before
+catalog lookup or child launch. For `--max-tokens 4000`, Kilo receives only a response-length
+instruction and its model controls actual output length. If the preferred route is unavailable, follow
+the fallback order in `MODELS.md`; never use paid fallback.
 
 ## References
 

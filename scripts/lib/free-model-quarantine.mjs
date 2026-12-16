@@ -32,21 +32,21 @@ const MIGRATION_V2_QUARANTINES = [
   { source: 'openrouter', model: 'xingchen-agi/xing4.0-29b-a4b:free', reason: 'rate_limit' },
   { source: 'openrouter', model: 'google/gemma-4-26b-a4b-it:free', reason: 'rate_limit' },
   { source: 'kilo', model: 'kilo-auto/free', reason: 'poor_performance' },
-  { source: 'kilo', model: 'nvidia/nemotron-3.5-super-vl:free', reason: 'poor_performance' },
+  { source: 'kilo', model: 'cohere/north-mini-code:free', reason: 'poor_performance' },
   { source: 'kilo', model: 'recursive/flint-v1.0:free', reason: 'poor_performance' },
 ];
 const MIGRATION_V4_RELEASES = [
-  { source: 'kilo', model: 'nvidia/nemotron-3-ultra-550b-a55b:free' },
-  { source: 'openrouter', model: 'nvidia/nemotron-3-ultra-550b-a55b:free' },
+  { source: 'kilo', model: 'upstage/solar-mini-4-5-free' },
+  { source: 'openrouter', model: 'upstage/solar-mini-4-5-free' },
 ];
 
-const KILO_NEMOTRON_3_ULTRA_ID = 'nvidia/nemotron-3-ultra-550b-a55b';
+const KILO_SOLAR_MINI_4_5_ID = 'upstage/solar-mini-4-5-free';
 
 export function isOperatorOnlyQuarantine(source, model) {
   return (
     source === 'kilo' &&
     typeof model === 'string' &&
-    model.toLowerCase().replace(/:free$/, '') === KILO_NEMOTRON_3_ULTRA_ID
+    model.toLowerCase().replace(/:free$/, '') === KILO_SOLAR_MINI_4_5_ID
   );
 }
 

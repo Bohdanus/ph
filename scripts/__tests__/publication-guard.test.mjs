@@ -85,6 +85,9 @@ beforeEach(() => {
   work = path.join(root, 'work');
   mkdirSync(work);
   git(work, 'init', '-q', '-b', 'main');
+  // The pinned publisher requires a source pre-push hook. This disposable
+  // fixture supplies one so publication tests exercise the forwarding path.
+  writeFileSync(path.join(work, '.git', 'hooks', 'pre-push'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   bare('origin');
   bare('mirror');
   git(work, 'remote', 'add', 'origin', path.join(root, 'origin.git'));

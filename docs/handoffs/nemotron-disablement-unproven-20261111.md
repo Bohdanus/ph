@@ -15,8 +15,8 @@
 Nemotron IDs and catalog display names are filtered from the free-model pool. Direct Kilo and
 OpenCode adapter calls reject Nemotron IDs, validation rejects them before network or quota checks,
 and the subagent launcher requires an explicit live model/provider pair. The default quarantine
-migration records the canonical `nvidia/nemotron-3-ultra-550b-a55b:free` route for 168 hours on Kilo,
-OpenRouter, and OpenCode. The family-wide disable remains active after expiry.
+migration records the canonical `upstage/solar-mini-4-5-free` route for 168 hours on Kilo
+and OpenRouter. The family-wide disable remains active after expiry.
 
 The shared ignored quarantine file was migrated on 2026-11-11. Those three entries expire at
 `2026-11-18T16:07:34.633Z` and do not change the tracked tree.

@@ -294,14 +294,14 @@ describe('free-model pool persistent state', () => {
     });
   }, 15_000);
 
-  it('leaves Kilo Nemotron 3 Ultra quarantine decisions to the operator', async () => {
+  it('leaves Kilo Upstage: Solar Mini 4.5 quarantine decisions to the operator', async () => {
     await withStateFiles(async ({ quarantineFile, stateFile }) => {
       const now = Date.parse('2026-10-26T12:00:00.000Z');
       let outcome;
       for (let index = 0; index < 251; index += 1) {
         outcome = await recordModelFailure({
           source: 'kilo',
-          model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+          model: 'upstage/solar-mini-4-5-free',
           quarantineFile,
           stateFile,
           now: now + index,
@@ -315,11 +315,9 @@ describe('free-model pool persistent state', () => {
         operatorManaged: true,
       });
       expect(
-        (await readFreeModelPoolState(stateFile)).modelFailures['kilo:nvidia/nemotron-3-ultra-550b-a55b:free'].failures
+        (await readFreeModelPoolState(stateFile)).modelFailures['kilo:upstage/solar-mini-4-5-free'].failures
       ).toHaveLength(250);
-      expect(
-        (await readQuarantineState(quarantineFile)).entries['kilo:nvidia/nemotron-3-ultra-550b-a55b:free']
-      ).toBeUndefined();
+      expect((await readQuarantineState(quarantineFile)).entries['kilo:upstage/solar-mini-4-5-free']).toBeUndefined();
     });
   }, 15_000);
 });
