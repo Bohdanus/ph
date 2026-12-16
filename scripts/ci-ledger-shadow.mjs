@@ -279,7 +279,10 @@ function runCoverage(obs, rows) {
     const named = readNamedFailures(r.job.failureEvidence, evidenceText(r.job));
     if (named.failuresTruncated) reasons.push(`job-named-failures-truncated:${r.job.name}`);
     if (named.invalidEntries) reasons.push(`job-invalid-named-failures:${r.job.name}`);
-    if (r.job.failureEvidence?.truncated && !Array.isArray(r.job.failureEvidence?.failures)) {
+    if (
+      r.job.failureEvidence?.truncated &&
+      (!Array.isArray(r.job.failureEvidence?.failures) || !named.failures.length)
+    ) {
       reasons.push(`job-truncated-excerpt-without-full-log-identities:${r.job.name}`);
     }
   }
@@ -425,6 +428,16 @@ export function planLedger(input) {
           : job.failureEvidence?.status === 'captured' && !named.invalidEntries
             ? 'scoped-complete'
             : 'partial';
+      if (!EPISODE_CLASSES.has(cls)) {
+        findings.push({
+          kind: 'job-without-actionable-failure',
+          run: run.id,
+          scope,
+          classification: cls,
+          details: evidenceDetail,
+        });
+        continue;
+      }
       const signatures = cls === 'unknown' ? named.failures : [];
       const incidentFingerprints = signatures.length
         ? [...new Set(signatures.map(({ identity }) => testFingerprint(identity)))]

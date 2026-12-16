@@ -200,6 +200,14 @@ it('treats a truncated legacy excerpt as incomplete even when it contains a test
   expect(plan.watermark.runId).toBe(0);
 });
 
+it('keeps truncated unnamed evidence incomplete even when the full-log list is empty', () => {
+  const failed = job('Unit', 'Test', 'Error: unnamed failure');
+  Object.assign(failed.failureEvidence, { truncated: true, failures: [] });
+  const plan = planLedger({ repo: REPO, workflowId: WF, observations: [obs(run(49, 'failure', 'a'), [failed])] });
+  expect(plan.coverage[49].complete).toBe(false);
+  expect(plan.watermark.runId).toBe(0);
+});
+
 it('does not close a named episode when only another shard passed', () => {
   const fp = testFingerprint('e2e/a.spec.ts > case');
   const green = {
@@ -240,9 +248,9 @@ describe('replay of the real CI #366 observer report (run 49093406209)', () => {
     });
   });
 
-  it('records one failure per non-success job with platform in the scope and the job name intact', () => {
+  it('records actionable failures with platform in the scope and the job name intact', () => {
     const rows = fns(plan, 'ci.record_failure').map((o) => o.args);
-    expect(new Set(rows.map((r) => r.p_job)).size).toBe(5);
+    expect(new Set(rows.map((r) => r.p_job)).size).toBe(4);
     const mac = rows.find((r) => r.p_job.startsWith('e2e (macos'));
     expect(mac.p_scope).toBe('main|macos|e2e');
     expect(mac.p_step).toBe('Run Playwright specs');
@@ -260,9 +268,10 @@ describe('replay of the real CI #366 observer report (run 49093406209)', () => {
   });
 
   it('gives the aggregate ci job the derived class and no episode', () => {
-    const agg = fns(plan, 'ci.record_failure').find((o) => o.args.p_job === 'ci').args;
-    expect(agg.p_class).toBe('unknown');
-    expect(fns(plan, 'ci.record_failure').find((o) => o.args.p_job === 'ci').details.classification).toBe('derived');
+    expect(fns(plan, 'ci.record_failure').some((o) => o.args.p_job === 'ci')).toBe(false);
+    expect(plan.findings).toContainEqual(
+      expect.objectContaining({ kind: 'job-without-actionable-failure', classification: 'derived' })
+    );
     expect(fns(plan, 'ci.open_episode').map((o) => o.args.p_scope)).not.toContain('main|unknown|ci');
   });
 
@@ -884,7 +893,10 @@ describe('review findings: incomplete is never complete', () => {
   it('a lone aggregate ci failure is not derived: it is a coverage gap', () => {
     const lone = obs(run(5, 'failure', 'a'), [job('ci', 'Enforce required checks', '##[error] needs failed')]);
     const plan = planLedger({ repo: REPO, workflowId: WF, observations: [lone] });
-    expect(fns(plan, 'ci.record_failure')[0].details.classification).toBe('incomplete-coverage');
+    expect(fns(plan, 'ci.record_failure')).toHaveLength(0);
+    expect(plan.findings).toContainEqual(
+      expect.objectContaining({ kind: 'job-without-actionable-failure', classification: 'incomplete-coverage' })
+    );
     expect(plan.coverage[5].complete).toBe(false);
   });
 

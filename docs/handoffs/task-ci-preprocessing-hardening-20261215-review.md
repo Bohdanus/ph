@@ -13,6 +13,9 @@ test inventory entry. A free ledger review also found that failure and episode
 fingerprints differed. The implementation now requires explicit fingerprint
 proof to close episodes and uses the same fingerprint for each recorded failure
 and episode. Strict artifact validation rejects incomplete or foreign identities.
+The second Luna review also found truncated unnamed evidence and nonactionable
+jobs in proposed failure records. Both now remain visible as coverage gaps or
+findings without producing misleading failure records.
 
 The live ledger requires versioned fingerprints and enumerated values for
 classification, evidence and baseline. The planner now emits values within those
@@ -24,11 +27,12 @@ PEWORK-268 overlap. No changes were made to that ticket or its owner’s work.
 
 ## Validation
 
-The focused ledger, observer and inventory tests passed with 237 tests after the
+The focused ledger, observer and inventory tests passed with 238 tests after the
 review fixes. Earlier full unit, E2E helper coverage, typecheck, lint and build
 gates passed before these final fixes. Rerun the applicable gates on the final
-candidate before landing. The free extraction and workflow reviews encountered
-provider failures. The final candidate requires review of the changed behavior.
+candidate before landing. Free ledger and lock reviews completed on the earlier
+candidate. Some extraction, workflow and drift reviews encountered provider
+failures. The final candidate requires review of the changed behavior.
 
 ## Limits
 
