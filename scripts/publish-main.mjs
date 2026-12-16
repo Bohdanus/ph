@@ -109,6 +109,15 @@ function assertPublicationEndpoint(remote, cwd, dependencies) {
   return urls;
 }
 
+/** Fail before any remote mutation when origin and mirror share a push destination. */
+function assertDistinctPublicationEndpoints(cwd, dependencies) {
+  const originUrls = assertPublicationEndpoint('origin', cwd, dependencies);
+  const mirrorUrls = new Set(assertPublicationEndpoint('mirror', cwd, dependencies));
+  if (originUrls.some((url) => mirrorUrls.has(url))) {
+    throw new Error('origin and mirror must have distinct push URLs');
+  }
+}
+
 function readRemoteMain(remote, cwd, dependencies) {
   return readPushEndpointsMain(remote, cwd, dependencies);
 }
@@ -295,6 +304,7 @@ async function publishOnce(normalizedSha, cwd, deps, guard) {
   const resolvedSha = deps.git(['rev-parse', '--verify', `${normalizedSha}^{commit}`], { cwd }).toLowerCase();
   if (resolvedSha !== normalizedSha) throw new Error('the supplied SHA does not resolve to that exact commit');
 
+  assertDistinctPublicationEndpoints(cwd, deps);
   const initialOriginSha = readRemoteMain('origin', cwd, deps);
   const initialMirrorSha = readRemoteMain('mirror', cwd, deps);
   const originSha = fetchRemoteMain('origin', initialOriginSha, cwd, deps);

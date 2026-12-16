@@ -113,6 +113,37 @@ describe('parseArgs', () => {
 });
 
 describe('publishMain', () => {
+  it.each([
+    ['the same single endpoint', { origin: [PUSH_URL], mirror: [PUSH_URL] }],
+    ['a partially overlapping endpoint list', { origin: [PUSH_URL, MIRROR_URL], mirror: [MIRROR_URL] }],
+  ])('refuses %s before any network call or gate', async (_label, endpoints) => {
+    const harness = createHarness();
+    const gateRuns = [];
+    const guard = {
+      ...readyGuard,
+      waitForCi: async (...args) => {
+        gateRuns.push(args);
+        return { outcome: 'READY' };
+      },
+    };
+    const gitResult = (args, options) => {
+      if (args[0] === 'remote' && args[1] === 'get-url') {
+        const remote = args.at(-1);
+        return { status: 0, stdout: `${endpoints[remote].join('\n')}\n`, stderr: '' };
+      }
+      return harness.gitResult(args, options);
+    };
+    await expect(publishMain(REVIEWED, { dependencies: { ...harness, guard, gitResult } })).rejects.toThrow(
+      /distinct push URLs/
+    );
+    expect(
+      harness.calls.some(
+        ({ args }) => ['fetch', 'push'].includes(args[0]) || (args[0] === 'ls-remote' && args[1] !== '--get-url')
+      )
+    ).toBe(false);
+    expect(gateRuns).toEqual([]);
+  });
+
   it('publishes the pinned SHA to origin before mirror and verifies both', async () => {
     const harness = createHarness();
 
