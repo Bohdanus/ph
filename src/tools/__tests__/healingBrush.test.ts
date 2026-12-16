@@ -191,10 +191,9 @@ describe('healingBrush constants', () => {
   });
 });
 
-describe('healingBrush luminance correction', () => {
-  it('corrects destination luminance toward source luminance at full opacity', () => {
-    // Dest is mid-grey (128,128,128), source is bright blue (0,0,255) with luma ~29
-    // At full opacity, destination should shift toward source luma
+describe('healingBrush flat-boundary cloning', () => {
+  it('preserves the source texture with an unchanged flat boundary at full opacity', () => {
+    // The source and destination boundaries are both grey, so the correction is zero.
     const data = new Uint8ClampedArray(size.width * size.height * 4);
     for (let i = 0; i < data.length; i += 4) {
       data[i] = 128;
@@ -202,20 +201,14 @@ describe('healingBrush luminance correction', () => {
       data[i + 2] = 128;
       data[i + 3] = 255;
     }
-    // Make source pixel at (4,4) blue
-    const srcIdx = (4 * size.width + 4) * 4;
+    const srcIdx = (1 * size.width + 1) * 4;
     data[srcIdx] = 0;
     data[srcIdx + 1] = 0;
     data[srcIdx + 2] = 255;
     data[srcIdx + 3] = 255;
 
-    const canvas = run(data, args({ size: 3, opacity: 1, source: { x: 4, y: 4 }, points: [{ x: 4, y: 4 }] }));
-    const [r, g, b] = at(canvas.pixels, 4, 4);
-    // Luminance of source blue ~ 29, dest grey 128
-    // Correction should pull toward 29
-    expect(r).toBeLessThan(128);
-    expect(g).toBeLessThan(128);
-    expect(b).toBeGreaterThan(128); // Blue channel should increase
+    const canvas = run(data, args({ size: 3, opacity: 1, source: { x: 1, y: 1 }, points: [{ x: 4, y: 4 }] }));
+    expect(at(canvas.pixels, 4, 4)).toEqual([0, 0, 255, 255]);
   });
 
   it('at zero opacity, destination is unchanged', () => {
