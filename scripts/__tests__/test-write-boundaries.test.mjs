@@ -14,8 +14,8 @@ function scriptTests() {
 const REVIEWED = {
   'protection-profile.test.mjs': {
     scope:
-      'Disposable repositories and a local bare remote in unique OS temporary directories. Tests copy scripts and hooks, provision through a PTY, and write fixture changes, custom hooks and symlinks. No production repository or network is accessed.',
-    patterns: `filesystem-write:chmodSync=2 filesystem-write:rmSync=5 filesystem-write:mkdtempSync=1 subprocess:spawnSync=1 filesystem-write:cpSync=3 filesystem-write:writeFileSync=37 filesystem-write:symlinkSync=1`,
+      'Disposable repositories and a local bare remote in unique OS temporary directories. Tests copy scripts and hooks, provision profiles, and write fixture changes, custom hooks and symlinks. No production repository or network is accessed.',
+    patterns: `filesystem-write:chmodSync=2 filesystem-write:rmSync=6 filesystem-write:mkdtempSync=1 subprocess:spawnSync=1 filesystem-write:cpSync=3 filesystem-write:writeFileSync=43 filesystem-write:symlinkSync=1`,
   },
   'assert-worktree.test.mjs': {
     scope:

@@ -446,6 +446,7 @@ describe('runPushGate', () => {
     const ran = [];
     const status = await runPushGate({
       cwd: repo.dir,
+      env: {},
       run: async (command, args) => (ran.push([command, args]), 0),
       write: (line) => lines.push(line),
     });
@@ -458,7 +459,12 @@ describe('runPushGate', () => {
   it('runs every command in the checkout it snapshots', async () => {
     const repo = makeRepo();
     const seen = [];
-    await runPushGate({ cwd: repo.dir, run: async (_c, _a, options) => (seen.push(options.cwd), 0), write: () => {} });
+    await runPushGate({
+      cwd: repo.dir,
+      env: {},
+      run: async (_c, _a, options) => (seen.push(options.cwd), 0),
+      write: () => {},
+    });
     expect(seen).toEqual(PUSH_GATE_COMMANDS.map(() => repo.dir));
   });
 
@@ -467,6 +473,7 @@ describe('runPushGate', () => {
     const ran = [];
     const status = await runPushGate({
       cwd: repo.dir,
+      env: {},
       run: async (command, args) => (ran.push(args), ran.length === 1 ? 7 : 0),
       write: () => {},
     });
@@ -477,14 +484,14 @@ describe('runPushGate', () => {
 
   it.each([[null], [undefined], [-1], [256], [1.5]])('maps an unusable exit status %s to 1', async (bad) => {
     const repo = makeRepo();
-    expect(await runPushGate({ cwd: repo.dir, run: async () => bad, write: () => {} })).toBe(1);
+    expect(await runPushGate({ cwd: repo.dir, env: {}, run: async () => bad, write: () => {} })).toBe(1);
   });
 
   it('does not stamp a gate run over uncommitted changes, but still passes', async () => {
     const repo = makeRepo();
     writeFileSync(join(repo.dir, 'a.txt'), 'uncommitted\n');
     const lines = [];
-    expect(await runPushGate({ cwd: repo.dir, run: ok, write: (line) => lines.push(line) })).toBe(0);
+    expect(await runPushGate({ cwd: repo.dir, env: {}, run: ok, write: (line) => lines.push(line) })).toBe(0);
     expect(lines[0]).toMatch(/not recorded .*uncommitted changes/);
     repo.git('checkout', '--', 'a.txt');
     expect(checkPush({ cwd: repo.dir, shas: [repo.head()], gateHash: GATE, env: {} }).reuse).toBe(false);
@@ -495,6 +502,7 @@ describe('runPushGate', () => {
     const lines = [];
     const status = await runPushGate({
       cwd: repo.dir,
+      env: {},
       run: async () => (writeFileSync(join(repo.dir, 'a.txt'), 'rewritten\n'), 0),
       write: (line) => lines.push(line),
     });

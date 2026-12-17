@@ -36,6 +36,15 @@ function fixture() {
   };
   ok('git', ['init', '-b', 'main', repo], root);
   cpSync(join(source, 'scripts'), join(repo, 'scripts'), { recursive: true });
+  const helper = join(repo, 'scripts', 'lib', 'protection-profile.mjs');
+  const marker = join(root, 'human-machine');
+  writeFileSync(
+    helper,
+    readFileSync(helper, 'utf8')
+      .replace("'/etc/ph-human-machine'", JSON.stringify(marker))
+      .replace('info.uid === 0', 'info.uid === process.getuid()')
+  );
+  writeFileSync(marker, 'ph-human-machine-v1\n', { mode: 0o600 });
   cpSync(join(source, '.husky'), join(repo, '.husky'), { recursive: true });
   cpSync(join(source, '.gitattributes'), join(repo, '.gitattributes'));
   const scripts = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8')).scripts;
@@ -94,27 +103,61 @@ function fixture() {
         ok('git', ['config', '--local', '--unset-all', key]);
     }
   };
-  return { root, repo, env, run, ok, provision, independent };
+  return { root, repo, env, run, ok, provision, independent, marker };
 }
 
 describe.skipIf(process.platform === 'win32')('operator protection profiles', () => {
   vi.setConfig({ testTimeout: 60_000 });
+
+  it('provisions an opted-in clone before prepare without weakening linked worktrees', () => {
+    const f = fixture();
+    rmSync(f.marker);
+    expect(f.run('npm', ['run', 'human']).status).not.toBe(0);
+    writeFileSync(f.marker, 'ph-human-machine-v1\n', { mode: 0o600 });
+    const enabled = f.run('npm', ['run', 'human'], f.repo, undefined, { CODEX_THREAD_ID: 'fixture' });
+    expect(enabled.status, enabled.stderr).toBe(0);
+    const hooks = f.ok('git', ['config', '--get', 'core.hooksPath']);
+    expect(readdirSync(hooks)).toEqual([]);
+    f.ok('npm', ['run', 'prepare']);
+    expect(f.ok('git', ['config', '--get', 'core.hooksPath'])).toBe(hooks);
+    writeFileSync(join(f.repo, 'change'), 'human');
+    f.ok('git', ['add', 'change']);
+    f.ok('git', ['commit', '-m', 'human without a trailer']);
+    const task = join(f.root, 'task');
+    f.ok('git', ['worktree', 'add', '-b', 'task', task]);
+    expect(f.ok('git', ['config', '--get', 'core.hooksPath'], task)).not.toBe(hooks);
+    expect(f.run('git', ['commit', '--allow-empty', '-m', 'missing chat'], task).status).not.toBe(0);
+    expect(f.run('npm', ['run', 'human'], task).status).not.toBe(0);
+    expect(f.run('npm', ['run', 'mode', '--', 'linked', 'pre-commit'], task).status).not.toBe(0);
+    const config = join(f.repo, '.git', 'ph-human-clone.config');
+    const original = readFileSync(config, 'utf8');
+    writeFileSync(config, original + '\n[custom]\n\tvalue = keep\n');
+    expect(f.run('npm', ['run', 'nohuman']).status).not.toBe(0);
+    expect(readFileSync(config, 'utf8')).toContain('keep');
+    writeFileSync(config, original);
+    f.ok('npm', ['run', 'nohuman']);
+    expect(f.ok('git', ['config', '--get', 'core.hooksPath'])).not.toBe(hooks);
+    expect(f.run('git', ['commit', '--allow-empty', '-m', 'missing chat']).status).not.toBe(0);
+  });
 
   it('keeps human mode through prepare, branch changes, commits and feature pushes', () => {
     const f = fixture();
     const remote = join(f.root, 'remote.git');
     f.ok('git', ['init', '--bare', remote], f.root);
     f.ok('git', ['remote', 'add', 'origin', remote]);
-    expect(f.run('node', ['scripts/protection-profile.mjs', 'human']).status).not.toBe(0);
-    expect(f.run('npm', ['run', 'human']).status).not.toBe(0);
-    expect(f.provision(['human'], f.repo, { CLAUDECODE: '1' }).status).not.toBe(0);
+    expect(f.run('node', ['scripts/protection-profile.mjs', 'human']).status).toBe(0);
+    const restored = f.run('npm', ['run', 'nohuman']);
+    expect(restored.status, restored.stderr).toBe(0);
+    f.independent();
+    expect(f.provision(['guarded-human'], f.repo, { CLAUDECODE: '1' }).status).not.toBe(0);
     f.independent();
     const trackedCommit = join(f.repo, '.husky', 'pre-commit');
     const originalCommit = readFileSync(trackedCommit, 'utf8');
     writeFileSync(trackedCommit, '#!/bin/sh\nexit 42\n');
-    expect(f.provision(['human'], f.repo, {}, true).status).not.toBe(0);
+    expect(f.provision(['guarded-human'], f.repo, {}, true).status).not.toBe(0);
     writeFileSync(trackedCommit, originalCommit);
-    expect(f.provision(['human'], f.repo, {}, true).status).toBe(0);
+    const guarded = f.provision(['guarded-human']);
+    expect(guarded.status, guarded.stdout + guarded.stderr).toBe(0);
     const prepare = () => f.ok('npm', ['run', 'prepare']);
     expect(prepare()).toContain('human profile');
     expect(f.run('npm', ['install', '--offline', '--no-audit', '--no-fund']).status).toBe(0);
@@ -228,7 +271,7 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     f.ok('git', ['worktree', 'add', '-b', 'task', task]);
     f.ok('git', ['worktree', 'add', '-b', 'sibling', sibling]);
     const status = (cwd) => JSON.parse(f.ok('node', ['scripts/protection-profile.mjs', 'status'], cwd));
-    expect(f.provision(['human'], f.repo).status).not.toBe(0);
+    expect(f.provision(['guarded-human'], f.repo).status).not.toBe(0);
     expect(status(f.repo).mode).toBe('strict');
     expect(status(task).mode).toBe('strict');
     expect(status(sibling).mode).toBe('strict');
@@ -257,7 +300,7 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     const status = (cwd) => JSON.parse(f.ok('node', ['scripts/protection-profile.mjs', 'status'], cwd));
     expect(status(f.repo).mode).toBe('strict');
     expect(status(task).mode).toBe('strict');
-    expect(f.provision(['human'], task).status).not.toBe(0);
+    expect(f.provision(['guarded-human'], task).status).not.toBe(0);
     expect(status(task).mode).toBe('strict');
     expect(status(f.repo).mode).toBe('strict');
     writeFileSync(join(task, 'task'), 'human');
@@ -282,7 +325,7 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     const status = (cwd) => JSON.parse(f.ok('node', ['scripts/protection-profile.mjs', 'status'], cwd));
     expect(status(f.repo).mode).toBe('strict');
     expect(status(task).mode).toBe('strict');
-    expect(f.provision(['human'], task).status).not.toBe(0);
+    expect(f.provision(['guarded-human'], task).status).not.toBe(0);
     expect(status(task).mode).toBe('strict');
     expect(status(f.repo).mode).toBe('strict');
     writeFileSync(join(task, 'task'), 'human');
@@ -309,7 +352,7 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
       expect(f.run('node', ['scripts/protection-profile.mjs', 'status'], task).status).not.toBe(0);
       chmodSync(hook, 0o755);
     }
-    expect(f.provision(['human'], task).status).not.toBe(0);
+    expect(f.provision(['guarded-human'], task).status).not.toBe(0);
     expect(status(task).mode).toBe('linked');
     writeFileSync(join(task, 'task'), 'human');
     f.ok('git', ['add', 'task'], task);
@@ -335,7 +378,7 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     expect(status(task).mode).toBe('agent');
     expect(f.provision(['linked', 'pre-commit'], task).status).toBe(0);
     expect(status(task).mode).toBe('linked');
-    expect(f.provision(['human'], task).status).not.toBe(0);
+    expect(f.provision(['guarded-human'], task).status).not.toBe(0);
     expect(status(task).mode).toBe('linked');
     expect(f.provision(['strict'], task).status).toBe(0);
     expect(status(task).mode).toBe('agent');
@@ -390,7 +433,7 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     f.independent();
     const gate = f.ok('git', ['config', '--local', '--get', 'core.hooksPath']);
     f.ok('git', ['config', '--local', 'ph.protectionProfile', 'agent']);
-    expect(f.provision(['human']).status).toBe(0);
+    expect(f.provision(['guarded-human']).status).toBe(0);
     expect(f.provision(['nohuman']).status).toBe(0);
     expect(f.run('git', ['config', '--worktree', '--get', 'core.hooksPath']).status).toBe(1);
     expect(f.run('git', ['config', '--worktree', '--get', 'ph.protectionProfile']).status).toBe(1);
@@ -399,7 +442,7 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     f.ok('git', ['config', '--worktree', 'ph.protectionProfile', 'agent']);
     f.ok('git', ['config', '--worktree', 'core.hooksPath', gate]);
     f.independent();
-    expect(f.provision(['human']).status).toBe(0);
+    expect(f.provision(['guarded-human']).status).toBe(0);
     expect(f.provision(['nohuman']).status).toBe(0);
     expect(f.ok('git', ['config', '--worktree', '--get', 'core.hooksPath'])).toBe(gate);
     expect(f.ok('git', ['config', '--worktree', '--get', 'ph.protectionProfile'])).toBe('agent');
@@ -409,7 +452,7 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     const f = fixture();
     f.ok('npm', ['run', 'prepare']);
     f.independent();
-    expect(f.provision(['human']).status).toBe(0);
+    expect(f.provision(['guarded-human']).status).toBe(0);
     const path = join(realpathSync(join(f.repo, '.git')), 'ph-protection-profile.json');
     const manifest = JSON.parse(readFileSync(path, 'utf8'));
     delete manifest.configScope;
@@ -431,7 +474,7 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     const f = fixture();
     f.ok('npm', ['run', 'prepare']);
     f.independent();
-    expect(f.provision(['human']).status).toBe(0);
+    expect(f.provision(['guarded-human']).status).toBe(0);
     const gitDir = realpathSync(join(f.repo, '.git'));
     const manifest = join(gitDir, 'ph-protection-profile.json');
     f.ok('git', ['config', '--local', 'extensions.worktreeConfig', 'false']);
@@ -447,7 +490,7 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     const f = fixture();
     f.ok('npm', ['run', 'prepare']);
     f.independent();
-    expect(f.provision(['human']).status).toBe(0);
+    expect(f.provision(['guarded-human']).status).toBe(0);
     const path = join(realpathSync(join(f.repo, '.git')), 'ph-protection-profile.json');
     const manifest = JSON.parse(readFileSync(path, 'utf8'));
     manifest.previousHooksPath = join(f.root, 'unmanaged');
@@ -459,7 +502,7 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
 
   it('restores shared ref protection when a standalone clone gains a linked worktree', () => {
     const f = fixture();
-    expect(f.provision(['human']).status).toBe(0);
+    expect(f.provision(['guarded-human']).status).toBe(0);
     const old = f.ok('git', ['rev-parse', 'main']);
     const next = f.ok('git', ['commit-tree', 'HEAD^{tree}', '-p', old, '-m', 'fixture']);
     const task = join(f.root, 'task');
@@ -488,7 +531,7 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     expect(f.ok('node', ['-e', "console.log(require('fs').readlinkSync('node_modules/.bin/tsc'))"])).toContain(
       'tsc-guard.mjs'
     );
-    expect(f.provision(['human']).status).toBe(0);
+    expect(f.provision(['guarded-human']).status).toBe(0);
     f.ok('node', ['scripts/install-tsc-guard.mjs']);
     expect(f.ok('node', ['-e', "console.log(require('fs').readlinkSync('node_modules/.bin/tsc'))"])).toContain(
       'typescript/bin/tsc'
@@ -545,7 +588,7 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     f.ok('npm', ['run', 'prepare']);
     f.independent();
     f.ok('git', ['config', '--file', join(f.repo, '.git', 'config'), 'core.hooksPath', '.git/hooks'], f.repo);
-    expect(f.provision(['human']).status).not.toBe(0);
+    expect(f.provision(['guarded-human']).status).not.toBe(0);
     expect(JSON.parse(f.ok('node', ['scripts/protection-profile.mjs', 'status'], f.repo)).mode).toBe('strict');
   });
 
@@ -553,17 +596,17 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     const f = fixture();
     const hook = join(f.repo, '.git', 'hooks', 'pre-commit');
     writeFileSync(hook, '#!/bin/sh\nexit 42\n');
-    expect(f.provision(['human']).status).not.toBe(0);
+    expect(f.provision(['guarded-human']).status).not.toBe(0);
     expect(readFileSync(hook, 'utf8')).toContain('exit 42');
     rmSync(hook);
-    expect(f.provision(['human']).status).toBe(0);
+    expect(f.provision(['guarded-human']).status).toBe(0);
     writeFileSync(join(f.repo, 'change'), 'human');
     f.ok('git', ['add', 'change'], f.repo);
     f.ok('git', ['commit', '-m', 'human bypasses native hooks'], f.repo);
     const manifest = join(f.repo, '.git', 'ph-protection-profile.json');
     rmSync(manifest);
     symlinkSync(hook, manifest);
-    expect(f.provision(['human']).status).not.toBe(0);
+    expect(f.provision(['guarded-human']).status).not.toBe(0);
     rmSync(manifest);
     f.ok('git', ['config', '--worktree', 'ph.protectionProfile', 'bogus']);
     expect(f.run('node', ['scripts/protection-profile.mjs', 'status']).status).not.toBe(0);
@@ -591,6 +634,6 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
       expect(readFileSync(join(f.repo, '.husky', name), 'utf8')).not.toContain('\r');
     }
     expect(f.run('node', ['scripts/protection-profile.mjs', 'check-hooks', 'pre-commit', 'pre-push']).status).toBe(0);
-    expect(f.provision(['human']).status).toBe(0);
+    expect(f.provision(['guarded-human']).status).toBe(0);
   });
 });

@@ -239,6 +239,16 @@ function restoreNpmLink() {
  * whole mechanism exists to end.
  */
 function main() {
+  if (process.argv.includes('--restore-human')) {
+    try {
+      if (alreadyGuarded()) restoreNpmLink();
+      return;
+    } catch (error) {
+      process.stderr.write('tsc-guard: could not restore compiler: ' + error.message + '\n');
+      process.exitCode = 1;
+      return;
+    }
+  }
   if (process.argv.includes('--restore-strict')) {
     try {
       const result = install();
