@@ -48,7 +48,7 @@ export type ToolControl = {
   /** Whether the app renders this control. */
   status: ToolControlStatus;
   /**
-   * The app's rendering of the control, as `file:line` into the working tree. Required for
+   * The app's rendering of the control, as a file path in the working tree (no line numbers: they rot). Required for
    * every status except `missing`; omit it only when there is genuinely nothing to point at.
    */
   appRef?: string;
@@ -125,7 +125,7 @@ export type ToolDescription = {
   /** How much of the tool the app implements. */
   implementation: ToolImplementationStatus;
   /**
-   * `file:line` into the working tree for the app's implementation, at least one entry. A
+   * File paths in the working tree (no line numbers) for the app's implementation, at least one entry. A
    * tool the app does not implement still cites where the absence is declared.
    */
   implementationRefs: readonly string[];

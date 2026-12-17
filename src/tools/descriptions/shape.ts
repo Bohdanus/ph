@@ -19,7 +19,7 @@ const modeControl: ToolControl = {
   detail:
     'The first of the two controls Adobe names Mode, and the one at the left of the bar: the three-button drawing-mode group, where Shape creates a filled shape layer, Path creates a vector path with no pixels, and Pixels rasterizes the shape straight into the current layer. Shape is the default.',
   status: 'partial',
-  appRef: 'src/components/ToolbarsRight/Figures/Shape.tsx:272',
+  appRef: 'src/components/ToolbarsRight/Figures/Shape.tsx',
 };
 
 const fillControl: ToolControl = {
@@ -27,7 +27,7 @@ const fillControl: ToolControl = {
   detail:
     'The interior colour of the shape, as a swatch offering None, Solid Color, Gradient or Pattern. Fill and Stroke are independent: a shape can have a fill and no stroke, or the reverse. THIS APP DIVERGES: No separate Fill swatch with None/Solid/Gradient/Pattern menu. Only a single wired "Filled" checkbox over one shared app colour — the fill is whatever the global background colour currently is, and there is no way to choose None, Gradient, or Pattern fill independently.',
   status: 'partial',
-  appRef: 'src/components/ToolbarsRight/Figures/Shape.tsx:409',
+  appRef: 'src/components/ToolbarsRight/Figures/Shape.tsx',
 };
 
 const strokeControl: ToolControl = {
@@ -35,7 +35,7 @@ const strokeControl: ToolControl = {
   detail:
     'The colour of the outline, as a second swatch with the same None / Solid Color / Gradient / Pattern choices. Set it to None to draw a fill with no outline. THIS APP DIVERGES: no separate Stroke swatch or stroke-off control. Its single "Filled" checkbox controls fill only; stroke is always drawn using the app stroke color and width. The app seeds a 5 px stroke where Photoshop seeds 1 px, so an untouched shape is drawn five times as heavy as Photoshop would draw it.',
   status: 'partial',
-  appRef: 'src/components/ToolbarsRight/Figures/Shape.tsx:290',
+  appRef: 'src/components/ToolbarsRight/Figures/Shape.tsx',
 };
 
 const strokeWidthControl: ToolControl = {
@@ -43,7 +43,7 @@ const strokeWidthControl: ToolControl = {
   detail:
     'Thickness of the stroke in pixels. Photoshop adds a 1 px black stroke by default. THIS APP DIVERGES: the app exposes a 0.5–500 px Thickness slider and seeds it at 5 px, so a new shape starts with a stroke five times as heavy.',
   status: 'partial',
-  appRef: 'src/components/ToolbarsRight/Figures/Shape.tsx:290',
+  appRef: 'src/components/ToolbarsRight/Figures/Shape.tsx',
 };
 
 const strokeTypeControl: ToolControl = {
@@ -51,7 +51,7 @@ const strokeTypeControl: ToolControl = {
   detail:
     'Opens Photoshop’s Stroke Options panel, which sets line style (Solid, Dashed or Dotted, with a custom dash array under More Options), stroke alignment (Inside, Center or Outside), end Caps (Butt, Round, Square) and corner joins (Miter, Round, Bevel; not applicable to the Line tool). Centered alignment, solid style and Butt cap are defaults. THIS APP DIVERGES: no Stroke Options panel, alignment selector or corner-join selector. The app has its own Dashed checkbox and Dash/Gap sliders; a Cap dropdown is available for the Line figure only, rather than for any stroked path.',
   status: 'partial',
-  appRef: 'src/components/ToolbarsRight/Figures/Shape.tsx:424',
+  appRef: 'src/components/ToolbarsRight/Figures/Shape.tsx',
 };
 
 const weightControl: ToolControl = {
@@ -66,7 +66,7 @@ const opacityControl: ToolControl = {
   detail:
     'Pixel mode only in Photoshop: opacity of the rasterized shape, 1–100%. Shape and Path modes expose no Opacity slider. THIS APP DIVERGES: Opacity is present in all three app modes; it affects fill and stroke in Shape/Pixels modes and stroke only in Path mode, where fill is suppressed. The app rasterizes this Path-mode stroke rather than producing a true vector path.',
   status: 'partial',
-  appRef: 'src/components/ToolbarsRight/Figures/Shape.tsx:489',
+  appRef: 'src/components/ToolbarsRight/Figures/Shape.tsx',
 };
 
 /**
@@ -145,7 +145,7 @@ const shapeWHControl: ToolControl = {
   // fields, because the divergence this row is filed `partial` for is the entry point — the
   // fields are the Adobe `detail` above, and the field-by-field comparison is in each figure's
   // `appNotes`.
-  appRef: 'src/components/Main/ShapeToolArea.tsx:205',
+  appRef: 'src/components/Main/ShapeToolArea.tsx',
 };
 
 /**
@@ -186,7 +186,7 @@ const radiusControl: ToolControl = {
   // this is the `figure === 'rectangle'` gate and the Radius slider it wraps. The
   // processor line `src/tools/shape.ts:240` is `const radius = args.cornerRadius ?? 0`,
   // which is where the value is consumed, not where the control is drawn.
-  appRef: 'src/components/ToolbarsRight/Figures/Shape.tsx:317',
+  appRef: 'src/components/ToolbarsRight/Figures/Shape.tsx',
 };
 
 const missingRadiusControl: ToolControl = {
@@ -199,7 +199,7 @@ const starPointsControl: ToolControl = {
   control: 'Number of Points',
   detail: 'Number of outer points in the star. This app reuses the Polygon bounds of 3–100 points and defaults to 5.',
   status: 'present',
-  appRef: 'src/components/ToolbarsRight/Figures/Shape.tsx:353',
+  appRef: 'src/components/ToolbarsRight/Figures/Shape.tsx',
 };
 
 const starRatioControl: ToolControl = {
@@ -207,7 +207,7 @@ const starRatioControl: ToolControl = {
   detail:
     'Percentage of the outer radius used by each inner vertex, controlling the depth of the star indents. Adobe documents Inner Radius and Outer Radius, but not an exact default; this app represents their ratio as 1–99% and chooses 50% as an app-side default.',
   status: 'present',
-  appRef: 'src/components/ToolbarsRight/Figures/Shape.tsx:377',
+  appRef: 'src/components/ToolbarsRight/Figures/Shape.tsx',
 };
 
 const shiftSquareModifier: ToolModifier = {
@@ -262,7 +262,7 @@ const shapeToolShortcuts: readonly ToolShortcut[] = [shapeGroupShortcut, shapeCy
  * is exactly what makes it dangerous, and `missing` would deny a fact a screenshot shows.
  * The controls with no chip in the list are `missing` and carry no `appRef` at all.
  */
-const CUSTOM_SHAPE_CHIPS = 'src/components/ToolbarsRight/toolbarPlaceholderConfig.ts:37';
+const CUSTOM_SHAPE_CHIPS = 'src/components/ToolbarsRight/toolbarPlaceholderConfig.ts';
 
 /**
  * Drop the `appRef` key rather than blanking it.
@@ -292,11 +292,11 @@ export const shapeDescriptions: Record<
     shortcuts: shapeToolShortcuts,
     implementation: 'partial',
     implementationRefs: [
-      'src/tools/toolProcessors.ts:170',
-      'src/tools/shape.ts:251',
-      'src/tools/shape.ts:107',
-      'src/components/ToolbarsRight/Figures/Shape.tsx:225',
-      'src/tools/toolsMap.ts:65',
+      'src/tools/toolProcessors.ts',
+      'src/tools/shape.ts',
+      'src/tools/shape.ts',
+      'src/components/ToolbarsRight/Figures/Shape.tsx',
+      'src/tools/toolsMap.ts',
     ],
     appNotes:
       'The Star entry is now present in the app’s seven-entry shapes fly-out (`toolbar-mapping.ts`), and the `shape` registry entry this description hangs off remains the group container rather than a tool the rail displays by itself. The processor is live and every drag commits a layer, so nothing here is a placeholder, but the group diverges from Photoshop in three further ways worth naming. Path mode does not create a path: the mode only suppresses the fill inside the rasterizer, so a Path-mode shape still rasterizes to a layer with a stroke. Pixels mode is not a mode of its own: the figure is rasterized and put on a new layer exactly as in Shape mode, where Photoshop paints straight into the active layer and leaves nothing new in the Layers panel. And the options bar shares one colour with the rest of the app rather than carrying its own Fill and Stroke swatches, so the fill is whatever the global background colour currently is and there is no way to turn the stroke off at all. A click with no drag is the group’s one place where the app meets Adobe head-on: Adobe documents the click dialog in a single sentence, for the rectangle — "Click on the canvas to bring up the Create Rectangle dialog" — and the app opens a `CreateShapeDialog` modal for every figure except the Line, titled per figure, offering Width, Height and From Center, plus a Corner Radius field on the rectangle that is seeded from that figure’s live Radius slider and applied to the layer being created rather than to the bar. The click itself commits nothing: OK is the only commit, Cancel, the backdrop, the header × and Escape all close without one, and OK is disabled outright while a dimension is under 1 px. The Line is the exception and is excluded by contract rather than by taste — Adobe documents the drag and the release for it and never names a Create Line dialog, so a click there refuses on the console instead of inventing a dialog Adobe has not got. What the dialog still leaves out is per-figure rather than shared, and the triangle and polygon entries below each name their own figure’s gaps against what this renderer can honour.',
@@ -326,11 +326,11 @@ export const shapeDescriptions: Record<
     shortcuts: [shapeGroupShortcut],
     implementation: 'partial',
     implementationRefs: [
-      'src/tools/toolProcessors.ts:369',
-      'src/tools/shape.ts:262',
-      'src/tools/shape.ts:277',
-      'src/components/ToolbarsRight/Figures/Shape.tsx:253',
-      'src/tools/settings.ts:49',
+      'src/tools/toolProcessors.ts',
+      'src/tools/shape.ts',
+      'src/tools/shape.ts',
+      'src/components/ToolbarsRight/Figures/Shape.tsx',
+      'src/tools/settings.ts',
     ],
     appNotes:
       'The drag geometry, Shift, Alt and the corner radius all behave as they do in Photoshop, and the radius is clamped to half the shorter side exactly as a rounded rectangle must be. That is the whole of what is right, and the divergences below are why the verdict is `partial` and not `implemented`. The three the group carries apply to the Rectangle verbatim: Path mode does not create a path, Pixels mode rasterizes onto a new layer exactly as Shape mode does rather than painting into the active one, and the options bar shares one colour with the rest of the app rather than carrying its own Fill and Stroke swatches, so the fill is whatever the global background colour currently is and there is no way to turn the stroke off at all. The Rectangle adds two divergences of its own, and the first is a default rather than a gap: it seeds a 5 px stroke where Photoshop seeds 1 px, so an untouched rectangle is drawn five times as heavy as Photoshop would draw it. The Radius slider runs 0–250 px with no numeric entry on the bar, and only the rectangle gets a radius — the app gates the whole control on this figure. Fill and Stroke are on the bar, then, and `partial` in the table above is the honest reading of them: what the app renders is a single wired `Filled` checkbox over its one shared colour, and it is the separate swatches with their None / Solid / Gradient / Pattern menu that are missing, not the controls. The mode group, the stroke width, the stroke type and the opacity each diverge from Photoshop’s control in the same way, and the path weight, the pixel-mode blend mode, the anti-alias control, the three path-operation rows and the gear are absent outright. A bare click is where this figure is at its closest: Adobe’s one documented sentence is this figure’s own, and all four of the fields it names — Width, Height, corner radii and align from centre — are in the app’s Create Rectangle dialog, so nothing is left over on this figure. The corner radius is seeded from the bar’s live slider and applied to the layer being created, so a radius typed in the dialog does not rewrite the slider behind the user’s back. What diverges is the entry point rather than the fields: `Shape W&H` is a control on Photoshop’s bar and this app’s bar has none, so here the exact geometry is reachable only by opening the dialog with a click.',
@@ -355,11 +355,11 @@ export const shapeDescriptions: Record<
     shortcuts: [shapeGroupShortcut],
     implementation: 'partial',
     implementationRefs: [
-      'src/tools/toolProcessors.ts:370',
-      'src/tools/shape.ts:286',
-      'src/tools/shape.ts:107',
-      'src/components/ToolbarsRight/Figures/Shape.tsx:253',
-      'src/tools/settings.ts:50',
+      'src/tools/toolProcessors.ts',
+      'src/tools/shape.ts',
+      'src/tools/shape.ts',
+      'src/components/ToolbarsRight/Figures/Shape.tsx',
+      'src/tools/settings.ts',
     ],
     appNotes:
       'The geometry matches: the ellipse is drawn as a real ctx.ellipse from the half-extents of the drag box, and Shift produces a true circle rather than a square-boxed oval. That is the whole of what is right, and the divergences below are why the verdict is `partial` and not `implemented`. The three the group carries apply to the Ellipse verbatim: Path mode does not create a path, Pixels mode rasterizes onto a new layer exactly as Shape mode does rather than painting into the active one, and the options bar shares one colour with the rest of the app rather than carrying its own Fill and Stroke swatches, so the fill is whatever the global background colour currently is and there is no way to turn the stroke off at all. The Ellipse then carries the same wrong default as every other figure, a 5 px stroke where Photoshop seeds 1 px, and keeps a cornerRadius: 0 key in its persisted defaults for a control its own bar withholds. Withholding Radius is the app’s rectangle-only gate, and that is a judgment about Photoshop rather than a documented match, since the only evidence for it is a third-party page and no desktop Adobe page enumerating the Ellipse tool’s bar was found. The bar itself is the shared one — the Ellipse gets no control of its own, so the options bar names it and shows the same controls every figure gets: the tool-mode select, the thickness slider, the Filled checkbox, the dashed toggle with its dash and gap sliders, the opacity slider and the live preview. That is the same set the rectangle has minus the radius, so the same reading applies to each: fill and stroke are on the bar as a wired Filled checkbox over one shared colour rather than as Photoshop’s two swatches, the mode group, the stroke type and the opacity each diverge from Photoshop’s control, and the path weight, the pixel-mode blend mode, the anti-alias control, the three path-operation rows and the gear are absent outright. A bare click opens the app’s Create Ellipse dialog, titled per figure, with Width, Height and From Center and no corner radius — the same gate as the bar’s, on a figure whose corners are not rounded anywhere on either side. Adobe’s own documentation of a click dialog is the rectangle’s, so this figure’s dialog is the app’s field set rather than a documented one.',
@@ -386,7 +386,7 @@ export const shapeDescriptions: Record<
         detail:
           'Appearance of the two ends of a segment: Butt, Round or Square. Photoshop exposes these through Stroke Options for stroked paths. THIS APP DIVERGES: its Cap dropdown is restricted to the Line figure.',
         status: 'partial',
-        appRef: 'src/components/ToolbarsRight/Figures/Shape.tsx:392',
+        appRef: 'src/components/ToolbarsRight/Figures/Shape.tsx',
       },
       {
         control: 'Arrowheads',
@@ -399,11 +399,11 @@ export const shapeDescriptions: Record<
     shortcuts: [shapeGroupShortcut],
     implementation: 'partial',
     implementationRefs: [
-      'src/tools/toolProcessors.ts:373',
-      'src/tools/shape.ts:237',
-      'src/tools/shape.ts:117',
-      'src/components/ToolbarsRight/Figures/Shape.tsx:392',
-      'src/tools/settings.ts:52',
+      'src/tools/toolProcessors.ts',
+      'src/tools/shape.ts',
+      'src/tools/shape.ts',
+      'src/components/ToolbarsRight/Figures/Shape.tsx',
+      'src/tools/settings.ts',
     ],
     appNotes:
       'The drag is the tool, and the drag is right: `normalizeShapeGeometry` routes the line figure to `snapLineGeometry`, which quantizes the drag angle to `LINE_ANGLE_STEP` — `Math.PI / 4` — so a Shift-drag snaps to a multiple of 45 degrees exactly as Adobe specifies, and unlike every other figure the line is not squared by Shift. The two things that are missing are the arrowheads and the shape of the bar. Arrowheads are absent outright — `drawShape` strokes a bare moveTo/lineTo pair, with no start or end cap geometry — which is why a line here can never become an arrow, and that is what keeps the verdict at `partial` rather than `implemented`: the tool that draws arrows does not draw them. The Cap select the app renders for this figure offers Photoshop’s three cap styles but only the Line figure gets one, where Photoshop offers caps for any stroked path, through the Stroke Options panel rather than a bar-level select. A bare click gets no dialog at all on this figure, and that is the contract rather than a gap: Adobe documents the Line tool as a drag and a release and never names a Create Line dialog, so the click refuses on the console instead of opening a dialog Adobe has not got. A line has no Width and Height on Adobe’s side either, so the drag is the only place either can give it a length.',
@@ -437,11 +437,11 @@ export const shapeDescriptions: Record<
     shortcuts: [shapeGroupShortcut],
     implementation: 'partial',
     implementationRefs: [
-      'src/tools/toolProcessors.ts:371',
-      'src/tools/shape.ts:277',
-      'src/tools/shape.ts:247',
-      'src/tools/shape.ts:115',
-      'src/tools/settings.ts:51',
+      'src/tools/toolProcessors.ts',
+      'src/tools/shape.ts',
+      'src/tools/shape.ts',
+      'src/tools/shape.ts',
+      'src/tools/settings.ts',
     ],
     appNotes:
       'The geometry is wrong in the specific way the premise correction warns about. The app inscribes a regular three-sided polygon in the drag box, so a wide drag yields a squat isosceles-looking triangle only by accident, and Shift squares the drag box instead of forcing equilateral — for a 3-gon inscribed in a square box, that is not h = √3⁄2 · w. Because the figure is built by the shared triangle/polygon branch, its Radius field is both absent from the bar and unimplemented in the renderer, so its corners can never be rounded. The Shift behaviour is version-dependent in wording only: the equilateral constraint has been the tool’s Shift since 2021 (v22), and later versions add the persistent Equilateral checkbox to the gear menu. A bare click opens the app’s Create Triangle dialog with Width, Height and From Center, so of the five things Adobe documents for this figure’s click dialog — Width, Height, Corner Radius, Equilateral and From Center — three can be typed here and two are gaps. Equilateral is absent outright, and it is the same gap the Shift row above reaches from the other direction. Corner Radius is withheld rather than absent: `drawShape` reads `cornerRadius` in its rectangle branch only, so a triangle field would take a value and round nothing, and this figure’s corners cannot be rounded here either way.',
@@ -473,7 +473,7 @@ export const shapeDescriptions: Record<
         // Required by toolDescriptions.test.ts for every status but `missing`, and it is
         // the point of the field: the gate that keeps it off the other four figures is
         // the line above this one, and the input itself is the control.
-        appRef: 'src/components/ToolbarsRight/Figures/Shape.tsx:295',
+        appRef: 'src/components/ToolbarsRight/Figures/Shape.tsx',
       },
       missingRadiusControl,
     ],
@@ -493,11 +493,11 @@ export const shapeDescriptions: Record<
       // ERASER entry's `commit: 'raster'`, and `shape.ts:205`/`:210` pointed at
       // `if (figure === 'line')` and the `} else if` that follows it. Nothing
       // checked the line's content, so every one of them still read plausibly.
-      'src/tools/toolProcessors.ts:372',
-      'src/tools/shape.ts:218',
-      'src/tools/shape.ts:247',
-      'src/components/ToolbarsRight/Figures/Shape.tsx:353',
-      'src/tools/settings.ts:52',
+      'src/tools/toolProcessors.ts',
+      'src/tools/shape.ts',
+      'src/tools/shape.ts',
+      'src/components/ToolbarsRight/Figures/Shape.tsx',
+      'src/tools/settings.ts',
     ],
     appNotes:
       "The load-bearing premise is right here: the app builds a regular n-gon in the drag box, so the drag-defined model is already correct, and the side count is a real setting seeded at 5, matching Photoshop — though the regularity itself is an inference from Adobe's drag instruction rather than something Adobe states. Sides is on the bar for this figure, takes the integers 3 through 100 — Adobe's own floor and ceiling — and persists per figure. The separate Star figure now owns its points and Star Ratio controls, so Polygon does not claim those controls. The `[` and `]` rows Photoshop gives this tool are still absent from the table above, but the reason has changed and the old one would now be a falsehood: the side count does exist at runtime, and the gap is that the app's bracket keys reach only the eight tools that carry a tip Size, so they have nothing to act on. The Radius field is withheld from the bar for this figure, matching the app's rectangle-only gate but not Photoshop, which third-party sources say offers it. Shift squares the drag box rather than constraining the polygon's own proportions, and the Control-drag rotation the Polygon tool has over every other figure is not implemented — which is why `Control` is absent from the `modifiers` table above: in this app holding it while drawing a polygon changes nothing. A bare click opens the app's Create Polygon dialog with Width, Height and From Center, and no field of this figure's own geometry is in it: the dialog commits the bar's current Sides rather than taking one of its own. The polygon is the one figure whose full click-dialog list Adobe published and then stopped publishing: a January 2021 archive of `drawing-shapes.html` names Symmetric, Number of Sides, Corner Radius, Star Ratio and Smooth Star Indents beside Width & Height and From Center, and the current page carries none of them — and of those the renderer reads only Number of Sides, from the bar rather than from the dialog, because no star or indent argument is read at all. Those are gaps rather than withheld fields, and the dialog is not where any of them can be closed.",
@@ -531,12 +531,12 @@ export const shapeDescriptions: Record<
     shortcuts: [shapeGroupShortcut],
     implementation: 'partial',
     implementationRefs: [
-      'src/tools/toolProcessors.ts:191',
-      'src/tools/shape.ts:242',
-      'src/tools/shape.ts:107',
-      'src/components/ToolbarsRight/Figures/Shape.tsx:353',
-      'src/components/ToolbarsRight/Figures/Shape.tsx:377',
-      'src/tools/settings.ts:67',
+      'src/tools/toolProcessors.ts',
+      'src/tools/shape.ts',
+      'src/tools/shape.ts',
+      'src/components/ToolbarsRight/Figures/Shape.tsx',
+      'src/components/ToolbarsRight/Figures/Shape.tsx',
+      'src/tools/settings.ts',
     ],
     appNotes:
       'The Star is implemented as another figure in the shared shape processor. Its path alternates outer and inner vertices, points default to 5, and the Star Ratio / Indent control reaches the renderer. Shape, Path and Pixels modes, Fill/Stroke behaviour, Shift constraint and Alt-from-center are inherited from the existing family. Adobe does not publish exact inner/outer defaults or all min/max bounds, so the 50% ratio default and 1–99% app range are explicit app decisions, not Adobe defaults. Corner Radius, Photoshop’s separate Inner Radius and Outer Radius fields, and true vector/path-mode commits remain limitations of the shared app architecture.',
@@ -611,12 +611,12 @@ export const shapeDescriptions: Record<
     shortcuts: [shapeGroupShortcut],
     implementation: 'placeholder',
     implementationRefs: [
-      'src/tools/toolProcessors.ts:374',
-      'src/tools/toolProcessors.ts:170',
-      'src/tools/toolsMap.ts:180',
-      'src/components/Main/Main.tsx:82',
-      'src/tools/settings.ts:48',
-      'src/components/ToolbarsRight/toolbarPlaceholderConfig.ts:37',
+      'src/tools/toolProcessors.ts',
+      'src/tools/toolProcessors.ts',
+      'src/tools/toolsMap.ts',
+      'src/components/Main/Main.tsx',
+      'src/tools/settings.ts',
+      'src/components/ToolbarsRight/toolbarPlaceholderConfig.ts',
     ],
     appNotes:
       "Registered, selectable, and a dead button. The processor row declares commit: 'unimplemented' and wires the shared unimplemented rasterizer, the tools map renders PlaceholderTool with a TODO badge, and the only state the settings hold is the tool name — no shape preset, no fill, no geometry. The placeholder panel does list Photoshop’s real control names for this bar, so the six chips a user sees are the genuine Photoshop set rather than placeholders for placeholders: Tool Mode, Fill, Stroke, W/H, Shape Picker, Path Operations. That is why those six rows read `inert` and not `missing` — the names are on screen and nothing is wired behind any of them, which is the exact shape the `inert` status exists for. The three rows that were `partial` above are also `missing` rather than partial, but for the opposite reason: Stroke width, Stroke type and Opacity have no chip in this tool's list at all, and the real shape bar that carries them never renders here, because this tool is absent from the canvas dispatch that gives the other five figures their gesture surface. It is a `display: none` area, so the three modifiers named above — Shift, Alt and Space — are bound to nothing either, and the app’s Shift constraint, which squares the drag box for every figure except the line, has no drag to apply to. That is also the whole of the app side of the Shape W&H row: a bare click opens a Create <Figure> dialog on the five figures that mount `ShapeToolArea`, and this tool mounts `DummyToolArea` instead, so none of that runs here and a click with no drag does nothing rather than opening a sized dialog. Subtract needs a multi-subpath model with a fill rule, which a single convex outline cannot express, so the boolean operations are not a bar toggle away; they are a data-model decision first.",

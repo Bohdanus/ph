@@ -31,7 +31,7 @@ export const paintDescriptions: Record<
         detail:
           "The tip thumbnail and the chevron beside it, and the leftmost of the bar's own controls once the Tool Preset Picker is set aside. Clicking it opens a popout from which the tip's Size and Hardness can be changed temporarily, plus an Angle/Roundness drag widget, a settings gear, a New Preset button and a grid of tip thumbnails. Size is the tip diameter in pixels, 1 to 5000. Current Photoshop carries no top-bar Size and no top-bar Hardness for this tool: both live in this popout and in the Brush Settings panel, and the popout is where a temporary change is made. The settings-snapshot picker this app renders in the same position is not standing in for the Tool Preset Picker.",
         status: 'partial',
-        appRef: 'src/components/ToolbarsRight/Paint/Paint.tsx:137',
+        appRef: 'src/components/ToolbarsRight/Paint/Paint.tsx',
       },
       {
         control: 'Toggle the Brush Settings panel',
@@ -44,14 +44,14 @@ export const paintDescriptions: Record<
         detail:
           'The blend mode the stroke composites with. The app offers sixteen canvas compositing operations: Normal, Darken, Multiply, Color Burn, Lighten, Screen, Color Dodge, Overlay, Soft Light, Hard Light, Difference, Exclusion, Hue, Saturation, Color and Luminosity. Photoshop additionally offers Behind for the Brush and Clear for the painting tools, but those values are not present in this bar. Default Normal. Adobe’s blending-mode page lists 11 modes for 32-bit images; its 32-bpc HDR support page lists 15 for 32-bpc HDR images. Since 32-bpc HDR is a 32-bit scope, the lists overlap, and Adobe does not reconcile their different counts. The blending-mode page says availability varies by tool and image mode.',
         status: 'partial',
-        appRef: 'src/components/ToolbarsRight/Paint/Paint.tsx:131',
+        appRef: 'src/components/ToolbarsRight/Paint/Paint.tsx',
       },
       {
         control: 'Opacity',
         detail:
           "A label with a numeric field, 0 to 100 percent. Default 100. A hard ceiling for one stroke, not a per-dab rate. The app seeds its Brush at 100 percent, matching Photoshop's 100.",
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/Paint/Paint.tsx:123',
+        appRef: 'src/components/ToolbarsRight/Paint/Paint.tsx',
       },
       {
         control: 'Always Use Pressure for Opacity',
@@ -76,7 +76,7 @@ export const paintDescriptions: Record<
         detail:
           "A numeric field, 0 to 100 percent, beside a gear. Default 10. The amount of stroke smoothing. Of the controls on this bar, three carry across to the Pencil and the Eraser's bars: Opacity, Smoothing and Symmetry. The gear beside it opens Smoothing Options.",
         status: 'partial',
-        appRef: 'src/util/draw.ts:96',
+        appRef: 'src/util/draw.ts',
       },
       {
         control: 'Smoothing Options',
@@ -139,15 +139,15 @@ export const paintDescriptions: Record<
     ],
     implementation: 'partial',
     implementationRefs: [
-      'src/tools/toolProcessors.ts:276',
-      'src/tools/brush.ts:70',
-      'src/components/ToolbarsRight/Paint/Paint.tsx:43',
-      'src/components/Main/DrawToolArea.tsx:143',
-      'src/tools/brush.ts:109',
-      'src/contexts/layer-utils.ts:230',
-      'src/tools/settings.ts:140',
-      'src/components/Common/AppKeyboardShortcuts.tsx:88',
-      'src/components/Common/AppKeyboardShortcuts.tsx:101',
+      'src/tools/toolProcessors.ts',
+      'src/tools/brush.ts',
+      'src/components/ToolbarsRight/Paint/Paint.tsx',
+      'src/components/Main/DrawToolArea.tsx',
+      'src/tools/brush.ts',
+      'src/contexts/layer-utils.ts',
+      'src/tools/settings.ts',
+      'src/components/Common/AppKeyboardShortcuts.tsx',
+      'src/components/Common/AppKeyboardShortcuts.tsx',
     ],
     appNotes:
       "A real painting tool, and the closest of the seven: a drag paints the foreground colour, one mouse-up is one history state, and Opacity behaves as Photoshop's per-stroke ceiling because the stroke is a single alpha-weighted pass over the whole path, though the bar seeds it at 100 percent, matching Photoshop's 100. The divergences are structural. There is no Flow and therefore no within-stroke build-up; there is no tip, so no Hardness, Spacing, angle, roundness, shape dynamics, scattering or texture, and so no Brush Angle; there is no Airbrush, no stylus pressure, no symmetry and no Brush Settings panel. Mode offers sixteen canvas compositing operations rather than Photoshop's 29 for this tool, and it is applied to the layer the stroke creates rather than to the stroke's own pixels. The Size the app renders directly on the bar is the app's own addition — current Photoshop carries no top-bar Size or Hardness here, both living in the Brush Preset picker popout and the Brush Settings panel — and it is capped at 500 px, not the 5000 the picker offers, because a stroke is rasterized into a canvas padded by the full tip width and committed as its own layer. Smoothing is real but a different algorithm: it pulls each sampled interior point toward the midpoint of its neighbours, whereas Photoshop's is a trailing anchor over the raw input stream, so the app has no catch-up and no pulled-string slack. The largest divergence is not in the bar at all — a brush stroke is committed by creating a NEW layer rather than by painting the active one. One caveat on the bindings above, and it is narrower than an earlier version of this record claimed: `B` selects the tool, and the four shortcut rows that follow it ARE implemented. `AppKeyboardShortcuts.tsx` keeps a per-tool `tipSizeField` table and a per-tool `opacityField` table, the brush appears in both, and `[`, `]`, `0` and `1` are registered against them — so `[` and `]` step the tip size by one pixel and `0` and `1` set Opacity to 100% and 10%. The Alt and Shift modifiers above are Photoshop's own and the app binds neither: `AppKeyboardShortcuts.tsx` is the complete global table, it registers no Alt override and no Shift constraint for any paint tool, and `altKey` in a pointer handler is read only by the shape, the magnetic lasso, the elliptical selection and the clone stamp.",
@@ -193,7 +193,7 @@ export const paintDescriptions: Record<
         detail:
           "The tip thumbnail and its chevron, and the leftmost of the bar's own controls once the Tool Preset Picker is set aside. Clicking it opens a popout whose Size and Hardness change the tip temporarily, plus an Angle/Roundness widget, a settings gear, a New Preset button and a grid of tips. Size is the tip diameter in pixels, 1 to 5000. The Pencil offers hard-edged tips only, so its Hardness is fixed. Current Photoshop carries no top-bar Size and no top-bar Hardness for this tool, for the same reason as on the Brush. The settings-snapshot picker this app renders in the same position is not standing in for the Tool Preset Picker.",
         status: 'partial',
-        appRef: 'src/components/ToolbarsRight/Paint/Paint.tsx:137',
+        appRef: 'src/components/ToolbarsRight/Paint/Paint.tsx',
       },
       {
         control: 'Toggle the Brush Settings panel',
@@ -205,14 +205,14 @@ export const paintDescriptions: Record<
         detail:
           'The blend mode the stroke composites with. The app offers sixteen canvas compositing operations: Normal, Darken, Multiply, Color Burn, Lighten, Screen, Color Dodge, Overlay, Soft Light, Hard Light, Difference, Exclusion, Hue, Saturation, Color and Luminosity. Photoshop additionally offers Clear for the Pencil, but that value is not present in this bar; Behind is Brush-only. Default Normal. Adobe’s blending-mode page lists 11 modes for 32-bit images; its 32-bpc HDR support page lists 15 for 32-bpc HDR images. Since 32-bpc HDR is a 32-bit scope, the lists overlap, and Adobe does not reconcile their different counts. The blending-mode page says availability varies by tool and image mode.',
         status: 'partial',
-        appRef: 'src/components/ToolbarsRight/Paint/Paint.tsx:131',
+        appRef: 'src/components/ToolbarsRight/Paint/Paint.tsx',
       },
       {
         control: 'Opacity',
         detail:
           "A label with a numeric field, 0 to 100 percent. Default 100. A hard ceiling for one stroke. The app seeds its Pencil at 100 percent, matching Photoshop's 100.",
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/Paint/Paint.tsx:123',
+        appRef: 'src/components/ToolbarsRight/Paint/Paint.tsx',
       },
       {
         control: 'Always Use Pressure for Opacity',
@@ -231,7 +231,7 @@ export const paintDescriptions: Record<
         detail:
           'A numeric field, 0 to 100 percent, beside a gear. Default 10. One of only four tools that carry it, with the Brush, the Mixer Brush and the Eraser.',
         status: 'partial',
-        appRef: 'src/util/draw.ts:96',
+        appRef: 'src/util/draw.ts',
       },
       {
         control: 'Smoothing Options',
@@ -319,12 +319,12 @@ export const paintDescriptions: Record<
     ],
     implementation: 'partial',
     implementationRefs: [
-      'src/tools/toolProcessors.ts:297',
-      'src/components/ToolbarsRight/Paint/Paint.tsx:43',
-      'src/components/Main/DrawToolArea.tsx:143',
-      'src/tools/settings.ts:157',
-      'src/components/Common/AppKeyboardShortcuts.tsx:88',
-      'src/components/Common/AppKeyboardShortcuts.tsx:101',
+      'src/tools/toolProcessors.ts',
+      'src/components/ToolbarsRight/Paint/Paint.tsx',
+      'src/components/Main/DrawToolArea.tsx',
+      'src/tools/settings.ts',
+      'src/components/Common/AppKeyboardShortcuts.tsx',
+      'src/components/Common/AppKeyboardShortcuts.tsx',
     ],
     appNotes:
       "The app renders the Pencil through the same bar factory as the Brush, with its own three synthetic presets, and its stroke is one round-capped pass of the same painter. That reproduces the hard edge, so the two agree on the one property that distinguishes them, but it is a hard edge by construction rather than by a hard tip: a round cap is aliased because the canvas rasterizes it that way, and there is no tip model that could be made soft. The Pencil's one own feature, Auto Erase, is absent entirely — there is no background color in the app's tool state, so the checkbox has nothing to decide between, and no component renders it. Mode offers sixteen canvas operations and is applied to the layer the stroke creates, not to the stroke's pixels. The Size the app renders directly on the bar is the app's own addition — current Photoshop carries no top-bar Size or Hardness here — and it is capped at 500 px rather than the 5000 the picker offers, and the shared bar seeds Opacity at 100 percent, matching Photoshop's 100. The `Alt` and `Shift` modifiers above are Photoshop's own and the app binds neither: `AppKeyboardShortcuts.tsx` is the complete global table, it registers no Alt override and no Shift constraint for any paint tool, and `altKey` in a pointer handler is read only by the shape, the magnetic lasso, the elliptical selection and the clone stamp. The `[`, `]`, `0` and `1` shortcut rows, by contrast, ARE implemented: the global table's `tipSizeField` and `opacityField` maps both list the pencil. The Pencil has no keyboard shortcut of its own here for the tool-select row: it is reached by cycling the Brush tile with Shift+B, where Photoshop binds it to N. As with the Brush, each stroke creates a new layer rather than painting the active one.",
@@ -377,28 +377,28 @@ export const paintDescriptions: Record<
         control: 'Opacity',
         detail: 'The strength of the replacement, 0 to 100 percent. Default 100.',
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/ColorReplacement/ColorReplacement.tsx:162',
+        appRef: 'src/components/ToolbarsRight/ColorReplacement/ColorReplacement.tsx',
       },
       {
         control: 'Sampling',
         detail:
           'Three small icons. Continuous resamples the color under the crosshair as you drag; Once locks the color of the first click for the whole stroke; Background Swatch replaces only areas containing the current background color. Adobe does not state which is the default; a third-party walkthrough of the current tool says Continuous. THIS APP DIVERGES: ColorReplacement.tsx renders a Sampling dropdown with "current-layer" | "all-layers" (disabled) — wrong semantics entirely. Photoshop\'s Continuous/Once/Background Swatch are not represented.',
         status: 'inert',
-        appRef: 'src/components/ToolbarsRight/ColorReplacement/ColorReplacement.tsx:94',
+        appRef: 'src/components/ToolbarsRight/ColorReplacement/ColorReplacement.tsx',
       },
       {
         control: 'Limits',
         detail:
           'A dropdown. Contiguous replaces colors contiguous with the pixel under the pointer; Discontiguous replaces the sampled color wherever it occurs under the pointer; Find Edges replaces connected areas containing the sampled color while preserving the sharpness of shape. Adobe does not state which is the default; two third-party walkthroughs of the current tool say Contiguous. THIS APP DIVERGES: ColorReplacement.tsx LIMITS_OPTIONS has "contiguous" | "discontinuous" — second entry is spelled "Discontinuous" where Adobe writes "Discontiguous". Find Edges missing.',
         status: 'partial',
-        appRef: 'src/components/ToolbarsRight/ColorReplacement/ColorReplacement.tsx:105',
+        appRef: 'src/components/ToolbarsRight/ColorReplacement/ColorReplacement.tsx',
       },
       {
         control: 'Tolerance',
         detail:
           "A percentage slider: a lower percentage replaces colors more similar to the sampled color, while a higher percentage widens the range. Adobe's archived 2015 reference does not state numeric bounds, a default, or the matching algorithm. A CS3/CS4 manual transcript on third-party mirrors says 0–255, but that range is not corroborated by Adobe and is unresolved. Third-party tutorials commonly cite 30% as the default; Adobe does not establish it.",
         status: 'partial',
-        appRef: 'src/components/ToolbarsRight/ColorReplacement/ColorReplacement.tsx:121',
+        appRef: 'src/components/ToolbarsRight/ColorReplacement/ColorReplacement.tsx',
       },
       {
         control: 'Anti-aliased',
@@ -434,15 +434,15 @@ export const paintDescriptions: Record<
     ],
     implementation: 'partial',
     implementationRefs: [
-      'src/tools/toolsMap.ts:138',
-      'src/components/ToolbarsRight/ColorReplacement/ColorReplacement.tsx:71',
-      'src/components/Main/ColorReplacementToolArea.tsx:141',
-      'src/tools/colorReplacement.ts:182',
-      'src/tools/colorReplacement.ts:313',
-      'src/tools/toolProcessors.ts:310',
-      'src/tools/settings.ts:174',
-      'src/components/Common/AppKeyboardShortcuts.tsx:796',
-      'src/components/Common/AppKeyboardShortcuts.tsx:804',
+      'src/tools/toolsMap.ts',
+      'src/components/ToolbarsRight/ColorReplacement/ColorReplacement.tsx',
+      'src/components/Main/ColorReplacementToolArea.tsx',
+      'src/tools/colorReplacement.ts',
+      'src/tools/colorReplacement.ts',
+      'src/tools/toolProcessors.ts',
+      'src/tools/settings.ts',
+      'src/components/Common/AppKeyboardShortcuts.tsx',
+      'src/components/Common/AppKeyboardShortcuts.tsx',
     ],
     appNotes:
       'A real substitution, and nothing like the spray can in black the previous version of this record described. The gesture is two steps in one area: a click with no sample yet is an eyedropper that reads the active layer\'s own pixels and stores the colour to replace (`ColorReplacementToolArea.tsx:108-116`), and every press after that opens a drag. The replacement colour is read off the live store at pointer-up (`ColorReplacementToolArea.tsx:141`) rather than mirrored into the args by a bar, so changing the foreground while the tool stays selected takes effect on the next stroke — which is why the options bar renders the foreground as a readout and writes no colour at all. What the commit writes is the substitution the tool is named for: `replaceColorPreservingLuminance` (`colorReplacement.ts:182`) applies a single luminance OFFSET, `out = replacement + (L - L_replacement)`, so each replaced pixel keeps its own shading and only its hue and chroma move. It edits the ACTIVE layer in place through `updateLayerByTool` (`ColorReplacementToolArea.tsx:166`) and never creates one, and Opacity is the strength of the substitution rather than a canvas `globalAlpha`, so a 50 percent replacement is a half-tint of the same shading rather than a half-transparent wash of a solid. Four of the controls are genuinely live and the region arithmetic behind them is real: Tolerance is a squared three-channel RGB distance, and Limits decides reach rather than membership, with Contiguous flooding out from every matching pixel the stroke touched, one call per region (`colorReplacement.ts:376-398`), and Discontiguous replacing only what is under the brush. Five things diverge. `Limits` offers two of Adobe\'s three entries, so Find Edges is unreachable, and the second is spelled `Discontinuous` where Adobe writes `Discontiguous` (`ColorReplacement.tsx:22`). `Tolerance` is an app-specific 0-100 scale, converted before it reaches the shared fill code; Adobe documents qualitative percentage behavior without numeric bounds, so exact parity is unverified. `Sampling` is rendered with wrong semantics ("current-layer" | "all-layers" instead of Continuous/Once/Background Swatch). `Mode` is absent entirely — the tool substitutes luminance directly rather than using canvas composite modes. `Smoothness` replaces Anti-aliased with a 0-50 slider. Size slider (1-200) on bar contradicts Adobe\'s popout placement. No Mode control means the tool always operates as a Color-mode replacement in spirit but with no user control. No Airbrush, no Brush Angle, no pressure, no Tool Preset Picker, no Brush Preset Picker popout. The two-gesture interaction (click to sample, drag to replace) is implemented and matches the documented behavior. Contiguous flood fill per region uses four-connected queue. Luminance-preserving substitution formula is correct.',
@@ -487,28 +487,28 @@ export const paintDescriptions: Record<
         detail:
           'A dropdown of Brush, Pencil and Block. Brush erases with adjustable softness and opacity; Pencil erases with hard edges and is fixed at 100 percent hardness; Block erases in a fixed-size square shape with no opacity control.',
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/Eraser/Eraser.tsx:38',
+        appRef: 'src/components/ToolbarsRight/Eraser/Eraser.tsx',
       },
       {
         control: 'Size',
         detail:
           "The tip diameter in pixels. Adobe's current page names the control on the bar but gives no range, and a third-party Elements walkthrough gives 1 to 2500; neither figure could be confirmed against an Adobe page for this tool.",
         status: 'partial',
-        appRef: 'src/components/ToolbarsRight/Eraser/Eraser.tsx:42',
+        appRef: 'src/components/ToolbarsRight/Eraser/Eraser.tsx',
       },
       {
         control: 'Hardness',
         detail:
           'A slider, 0 to 100 percent, in the Brush and Pencil modes. Pencil mode is fixed at 100. Block mode has no hardness.',
         status: 'partial',
-        appRef: 'src/components/ToolbarsRight/Eraser/Eraser.tsx:46',
+        appRef: 'src/components/ToolbarsRight/Eraser/Eraser.tsx',
       },
       {
         control: 'Opacity',
         detail:
           'A label with a numeric field, 0 to 100 percent. Default 100. 100 erases pixels completely, lower erases partially. Not available in Block mode, and Adobe removes the control there rather than greying it.',
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/Eraser/Eraser.tsx:57',
+        appRef: 'src/components/ToolbarsRight/Eraser/Eraser.tsx',
       },
       {
         control: 'Always Use Pressure for Opacity',
@@ -521,7 +521,7 @@ export const paintDescriptions: Record<
         detail:
           'Controls how quickly erasure builds across dabs beneath the Opacity ceiling; Photoshop offers it in Brush and Pencil modes. Adobe documents the default but the numeric lower bound was not verified in this audit. THIS APP implements Flow for Brush and Pencil: its slider uses 1–100%, defaults to 100%, and the processor accumulates per-dab coverage up to Opacity. Block mode omits Flow, as Photoshop does.',
         status: 'partial',
-        appRef: 'src/components/ToolbarsRight/Eraser/Eraser.tsx:151',
+        appRef: 'src/components/ToolbarsRight/Eraser/Eraser.tsx',
       },
       {
         control: 'Airbrush',
@@ -607,17 +607,17 @@ export const paintDescriptions: Record<
     ],
     implementation: 'partial',
     implementationRefs: [
-      'src/tools/toolsMap.ts:143',
-      'src/tools/eraser.ts:26',
-      'src/tools/eraser.ts:85',
-      'src/tools/eraser.ts:215',
-      'src/components/Main/EraserToolArea.tsx:211',
-      'src/components/ToolbarsRight/Eraser/Eraser.tsx:38',
-      'src/tools/settings.ts:192',
-      'src/components/Common/AppKeyboardShortcuts.tsx:88',
-      'src/components/Common/AppKeyboardShortcuts.tsx:101',
-      'src/components/Common/AppKeyboardShortcuts.tsx:910',
-      'src/components/Common/AppKeyboardShortcuts.tsx:918',
+      'src/tools/toolsMap.ts',
+      'src/tools/eraser.ts',
+      'src/tools/eraser.ts',
+      'src/tools/eraser.ts',
+      'src/components/Main/EraserToolArea.tsx',
+      'src/components/ToolbarsRight/Eraser/Eraser.tsx',
+      'src/tools/settings.ts',
+      'src/components/Common/AppKeyboardShortcuts.tsx',
+      'src/components/Common/AppKeyboardShortcuts.tsx',
+      'src/components/Common/AppKeyboardShortcuts.tsx',
+      'src/components/Common/AppKeyboardShortcuts.tsx',
     ],
     appNotes: [
       'The Eraser edits the active layer in place by subtracting alpha; one pointer-up produces one history action. Brush uses a soft stamped tip, Pencil is hard-edged, and Block stamps a square. Size is capped at 500 px; Opacity is the stroke-strength ceiling and is correctly absent in Block mode.',
@@ -649,20 +649,20 @@ export const paintDescriptions: Record<
         detail:
           'A slider, 0 to 255. A low tolerance erases only pixels within a very narrow range of the clicked pixel; a high tolerance erases within a broader range. Adobe does not document a default; a widely-cited third-party value is 32.',
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/MagicEraser/MagicEraser.tsx:34',
+        appRef: 'src/components/ToolbarsRight/MagicEraser/MagicEraser.tsx',
       },
       {
         control: 'Anti-alias',
         detail: 'A checkbox that smooths the edges of the erased area. On by default.',
         status: 'inert',
-        appRef: 'src/components/ToolbarsRight/MagicEraser/MagicEraser.tsx:80',
+        appRef: 'src/components/ToolbarsRight/MagicEraser/MagicEraser.tsx',
       },
       {
         control: 'Contiguous',
         detail:
           'A checkbox. On (the default) erases only pixels contiguous to the one clicked; off erases every similar pixel in the layer.',
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/MagicEraser/MagicEraser.tsx:38',
+        appRef: 'src/components/ToolbarsRight/MagicEraser/MagicEraser.tsx',
       },
       {
         control: 'Sample All Layers',
@@ -675,7 +675,7 @@ export const paintDescriptions: Record<
         detail:
           'A label with a numeric field, 0 to 100 percent. Default 100. 100 erases the selected pixels completely; lower erases partially, leaving some of the color visible.',
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/MagicEraser/MagicEraser.tsx:44',
+        appRef: 'src/components/ToolbarsRight/MagicEraser/MagicEraser.tsx',
       },
     ],
     modifiers: [],
@@ -688,13 +688,13 @@ export const paintDescriptions: Record<
     ],
     implementation: 'partial',
     implementationRefs: [
-      'src/tools/toolsMap.ts:144',
-      'src/tools/fill.ts:163',
-      'src/util/floodFill.ts:76',
-      'src/components/Main/FillToolArea.tsx:91',
-      'src/components/ToolbarsRight/MagicEraser/MagicEraser.tsx:24',
-      'src/tools/settings.ts:206',
-      'src/components/Common/AppKeyboardShortcuts.tsx:918',
+      'src/tools/toolsMap.ts',
+      'src/tools/fill.ts',
+      'src/util/floodFill.ts',
+      'src/components/Main/FillToolArea.tsx',
+      'src/components/ToolbarsRight/MagicEraser/MagicEraser.tsx',
+      'src/tools/settings.ts',
+      'src/components/Common/AppKeyboardShortcuts.tsx',
     ],
     appNotes:
       "A working flood-based eraser: one click, one atomic commit, a hard 0-255 tolerance, 4-connected Contiguous as a real 4-neighbor scan, and an Opacity that scales the alpha removed per pixel so a partial erase is a partial erase. The 0-255 numeric scale and default 32 are widely reported for Photoshop but are not established by Adobe's current page; the scale is therefore an app fact, not a verified Photoshop match. It shares its args type with the Paint Bucket and both run the same mask code. Anti-alias renders with the app's legacy `Anti-aliased` spelling and Photoshop's checked state, but the input is disabled and the flood fill produces a hard-threshold boolean mask, so there is no coverage to smooth. Sample All Layers is absent, and the tool reads only the active layer's own raster. There is no preview. Unlike the previously incorrect note, the app does bind Shift+E: its eraser-group shortcut cycles between Eraser and Magic Eraser (`selectEraserTool` in `AppKeyboardShortcuts.tsx`). Its bar is the shared fill bar, built by `createFillToolbar` and rendered in `MagicEraser.tsx`.",
@@ -726,7 +726,7 @@ export const paintDescriptions: Record<
         detail:
           'A dropdown choosing Foreground or Pattern; choosing Pattern enables a second dropdown from which a pattern is picked. Default Foreground.',
         status: 'partial',
-        appRef: 'src/components/ToolbarsRight/MagicEraser/PaintBucket.tsx:51',
+        appRef: 'src/components/ToolbarsRight/MagicEraser/PaintBucket.tsx',
       },
       {
         control: 'Mode',
@@ -739,27 +739,27 @@ export const paintDescriptions: Record<
         detail:
           'A label with a numeric field, 0 to 100 percent. Adobe states that lower values create more transparent fills. Default 100.',
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/MagicEraser/MagicEraser.tsx:44',
+        appRef: 'src/components/ToolbarsRight/MagicEraser/MagicEraser.tsx',
       },
       {
         control: 'Tolerance',
         detail:
           'A slider, 0 to 255. Lower values such as 10 to 20 fill only similar colors; values of 100 or more fill a broader range. Adobe does not document a default; a widely-cited third-party value is 32.',
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/MagicEraser/MagicEraser.tsx:34',
+        appRef: 'src/components/ToolbarsRight/MagicEraser/MagicEraser.tsx',
       },
       {
         control: 'Anti-alias',
         detail: 'A checkbox that smooths the edges of the filled area. On by default.',
         status: 'inert',
-        appRef: 'src/components/ToolbarsRight/MagicEraser/MagicEraser.tsx:80',
+        appRef: 'src/components/ToolbarsRight/MagicEraser/MagicEraser.tsx',
       },
       {
         control: 'Contiguous',
         detail:
           'A checkbox. On (the default) fills only pixels contiguous to the click; off fills all similar pixels in the image.',
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/MagicEraser/MagicEraser.tsx:38',
+        appRef: 'src/components/ToolbarsRight/MagicEraser/MagicEraser.tsx',
       },
       {
         control: 'All Layers',
@@ -774,15 +774,15 @@ export const paintDescriptions: Record<
     ],
     implementation: 'partial',
     implementationRefs: [
-      'src/tools/toolsMap.ts:145',
-      'src/tools/fill.ts:129',
-      'src/tools/fill.ts:151',
-      'src/components/Main/FillToolArea.tsx:154',
-      'src/components/Main/FillToolArea.tsx:160',
-      'src/components/ToolbarsRight/MagicEraser/PaintBucket.tsx:35',
-      'src/tools/settings.ts:215',
-      'src/components/Common/AppKeyboardShortcuts.tsx:870',
-      'src/components/Common/AppKeyboardShortcuts.tsx:878',
+      'src/tools/toolsMap.ts',
+      'src/tools/fill.ts',
+      'src/tools/fill.ts',
+      'src/components/Main/FillToolArea.tsx',
+      'src/components/Main/FillToolArea.tsx',
+      'src/components/ToolbarsRight/MagicEraser/PaintBucket.tsx',
+      'src/tools/settings.ts',
+      'src/components/Common/AppKeyboardShortcuts.tsx',
+      'src/components/Common/AppKeyboardShortcuts.tsx',
     ],
     appNotes:
       'The Paint Bucket shares its flood-fill implementation with the Magic Eraser and both run the same mask code. Tolerance 0-255, Contiguous 4-connected, Opacity scales alpha added. Fill dropdown (Foreground/Pattern) present but Pattern fills use a hardcoded checkerboard. Mode missing (default Normal). Anti-alias inert (disabled checkbox, flood fill produces hard threshold). All Layers missing. No Sample All Layers equivalent for bucket. G shortcut selects Paint Bucket; Shift+G cycles to Gradient. Tool shares slot with Gradient in Photoshop; this app has them on separate tiles.',
@@ -828,7 +828,7 @@ export const paintDescriptions: Record<
         control: 'Opacity',
         detail: 'A label with a numeric field, 0 to 100 percent. Default 100. The strength of each stamped copy.',
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/CloneStamp/CloneStamp.tsx:170',
+        appRef: 'src/components/ToolbarsRight/CloneStamp/CloneStamp.tsx',
       },
       {
         control: 'Always Use Pressure for Opacity',
@@ -841,14 +841,14 @@ export const paintDescriptions: Record<
         detail:
           "A per-dab build-up rate beneath the Opacity ceiling. Adobe's current Clone Stamp page does not publish numeric bounds. THIS APP IMPLEMENTS FLOW separately from Opacity: the bar exposes a 1–100% slider, defaults to 100%, persists `flow`, and the processor accumulates per-pixel coverage across dabs up to the Opacity ceiling.",
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/CloneStamp/CloneStamp.tsx:187',
+        appRef: 'src/components/ToolbarsRight/CloneStamp/CloneStamp.tsx',
       },
       {
         control: 'Aligned',
         detail:
           'Checkbox controlling how the source point advances between strokes. Photoshop’s current guide distinguishes the most recent sampling point (on) from restarting at the original point (off), but does not state the default. The app defaults off; when on, it advances the source by each committed stroke displacement.',
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/CloneStamp/CloneStamp.tsx:201',
+        appRef: 'src/components/ToolbarsRight/CloneStamp/CloneStamp.tsx',
       },
       {
         control: 'Airbrush',
@@ -934,16 +934,16 @@ export const paintDescriptions: Record<
     ],
     implementation: 'partial',
     implementationRefs: [
-      'src/tools/toolsMap.ts:146',
-      'src/tools/cloneStamp.ts:345',
-      'src/tools/cloneStamp.ts:198',
-      'src/components/Main/CloneStampToolArea.tsx:316',
-      'src/components/Main/CloneStampToolArea.tsx:401',
-      'src/components/ToolbarsRight/CloneStamp/CloneStamp.tsx:76',
-      'src/tools/settings.ts:228',
-      'src/components/Common/AppKeyboardShortcuts.tsx:88',
-      'src/components/Common/AppKeyboardShortcuts.tsx:101',
-      'src/components/Common/AppKeyboardShortcuts.tsx:925',
+      'src/tools/toolsMap.ts',
+      'src/tools/cloneStamp.ts',
+      'src/tools/cloneStamp.ts',
+      'src/components/Main/CloneStampToolArea.tsx',
+      'src/components/Main/CloneStampToolArea.tsx',
+      'src/components/ToolbarsRight/CloneStamp/CloneStamp.tsx',
+      'src/tools/settings.ts',
+      'src/components/Common/AppKeyboardShortcuts.tsx',
+      'src/components/Common/AppKeyboardShortcuts.tsx',
+      'src/components/Common/AppKeyboardShortcuts.tsx',
     ],
     appNotes:
       'The app requires an Alt/Option-clicked source and a writable active raster layer; no source refuses the gesture, and bedrock or locked layers cannot be painted. A stroke previews on pointer move and commits one raster history action on release, respecting the active selection. Aligned advances the sampled source by each committed stroke displacement. With Aligned off, each new stroke returns to the original Alt/Option source. New actions persist per-stroke `samplingOffset` for deterministic history replay; legacy actions without that field retain their original offset calculation. Opacity controls the maximum source-over coverage, while the separate 1–100% Flow slider accumulates per-dab coverage up to Opacity; historical actions without Flow retain their original renderer. Size is limited to the app slider range (1–500 px), not Photoshop’s larger maximum. Sample is not exposed and reads the active layer only. Mode, Airbrush, Ignore Adjustment Layers, Clone Source panel, Brush Preset Picker, pressure controls, Smoothing and Brush Angle are absent. The app exposes Hardness and an Aligned checkbox. `S`, `[`, `]`, `0` and `1` are bound to the Clone Stamp.',
@@ -968,13 +968,13 @@ export const paintDescriptions: Record<
         detail:
           'A slider, 0 to 100 percent. Maps to radius proportional to image dimensions, seeded at 50. Implementation: radius = Math.max(2, Math.round(Math.min(width, height) * (0.005 + (size/100) * 0.025))).',
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/RedEye/RedEye.tsx:34',
+        appRef: 'src/components/ToolbarsRight/RedEye/RedEye.tsx',
       },
       {
         control: 'Darken Amount',
         detail: 'A slider, 0 to 100 percent, seeded at 50. Sets how much to darken the corrected pixels.',
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/RedEye/RedEye.tsx:44',
+        appRef: 'src/components/ToolbarsRight/RedEye/RedEye.tsx',
       },
     ],
     modifiers: [],
@@ -987,11 +987,11 @@ export const paintDescriptions: Record<
     ],
     implementation: 'partial',
     implementationRefs: [
-      'src/tools/toolsMap.ts:147',
-      'src/tools/redEye.ts:39',
-      'src/components/Main/RedEyeToolArea.tsx:71',
-      'src/components/ToolbarsRight/RedEye/RedEye.tsx:24',
-      'src/tools/settings.ts:241',
+      'src/tools/toolsMap.ts',
+      'src/tools/redEye.ts',
+      'src/components/Main/RedEyeToolArea.tsx',
+      'src/components/ToolbarsRight/RedEye/RedEye.tsx',
+      'src/tools/settings.ts',
     ],
     appNotes:
       "Red Eye uses bounded connected red-pixel correction (not Photoshop's proprietary detector). Pupil Size and Darken Amount controls present with 0-100 ranges. MAX_PIXELS limit of 50,000 prevents runaway corrections. One click, one commit, edits active layer in place. No Alt/Shift modifiers. J shortcut not bound for Red Eye specifically — healing family reached via Healing Brush tile.",
@@ -1066,11 +1066,11 @@ export const paintDescriptions: Record<
     ],
     implementation: 'partial',
     implementationRefs: [
-      'src/tools/toolsMap.ts:137',
-      'src/tools/spotHealing.ts:39',
-      'src/components/Main/SpotHealingToolArea.tsx:60',
-      'src/components/ToolbarsRight/SpotHealing/SpotHealing.tsx:24',
-      'src/tools/settings.ts:250',
+      'src/tools/toolsMap.ts',
+      'src/tools/spotHealing.ts',
+      'src/components/Main/SpotHealingToolArea.tsx',
+      'src/components/ToolbarsRight/SpotHealing/SpotHealing.tsx',
+      'src/tools/settings.ts',
     ],
     appNotes:
       'Spot Healing uses a deterministic outward-ring sampling approximation without luminance correction. Edits active layer only. Size, Hardness, Opacity present. Type/Mode/Sample/Diffusion missing. No Alt modifier. J shortcut selects healing tile.',
@@ -1108,14 +1108,14 @@ export const paintDescriptions: Record<
         control: 'Source',
         detail: 'A radio group: Sampled (Alt-click sets source) or Pattern. Default Sampled. Pattern deferred.',
         status: 'partial',
-        appRef: 'src/components/Main/HealingBrushToolArea.tsx:115',
+        appRef: 'src/components/Main/HealingBrushToolArea.tsx',
       },
       {
         control: 'Aligned',
         detail:
           'A checkbox. With Aligned on, the app advances the source by each completed stroke displacement; with it off, each new stroke starts from the original Alt/Option-clicked source. Both modes keep the source offset fixed during a drag. New actions save that per-stroke offset for replay; older actions without it retain their original renderer.',
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/HealingBrush/HealingBrush.tsx:88',
+        appRef: 'src/components/ToolbarsRight/HealingBrush/HealingBrush.tsx',
       },
       {
         control: 'Sample',
@@ -1161,13 +1161,13 @@ export const paintDescriptions: Record<
     ],
     implementation: 'partial',
     implementationRefs: [
-      'src/tools/toolsMap.ts:128',
-      'src/tools/healingBrush.ts:75',
-      'src/components/Main/HealingBrushToolArea.tsx:78',
-      'src/components/Main/HealingBrushToolArea.tsx:115',
-      'src/components/ToolbarsRight/HealingBrush/HealingBrush.tsx:88',
-      'src/tools/settings.ts:390',
-      'src/components/Common/AppKeyboardShortcuts.tsx:607',
+      'src/tools/toolsMap.ts',
+      'src/tools/healingBrush.ts',
+      'src/components/Main/HealingBrushToolArea.tsx',
+      'src/components/Main/HealingBrushToolArea.tsx',
+      'src/components/ToolbarsRight/HealingBrush/HealingBrush.tsx',
+      'src/tools/settings.ts',
+      'src/components/Common/AppKeyboardShortcuts.tsx',
     ],
     appNotes:
       'Healing Brush uses an Alt/Option-clicked source, copies texture with luminance correction and edits the active layer. Size, Hardness, Opacity and Aligned are present; Sample and Diffusion controls are absent, and Pattern source is unavailable. Aligned advances the source by each completed stroke displacement; with Aligned off, each stroke starts from the original Alt/Option source. Both modes use a fixed source offset within the stroke. New actions persist `samplingOffset` for deterministic history replay, while historical actions without that field keep their original renderer. J selects Healing Brush directly.',
