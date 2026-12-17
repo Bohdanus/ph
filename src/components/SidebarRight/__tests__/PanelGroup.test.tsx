@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import PanelGroup, { type PanelGroupProps } from '../PanelGroup.tsx';
 
@@ -571,7 +572,7 @@ describe('PanelGroup', () => {
       expect(tooltip).toMatch(/double-?click/i);
     });
 
-    it.fails('does not double-toggle when Enter fires while Space is held', () => {
+    it('does not double-toggle when Enter fires while Space is held', () => {
       const { control, onToggleRolledUp } = setup();
 
       // Space arms the keyup toggle on keydown. Enter then fires its own on keydown. The ref is
@@ -582,6 +583,104 @@ describe('PanelGroup', () => {
       press(control, 'keyup', { key: ' ' });
 
       expect(onToggleRolledUp).toHaveBeenCalledTimes(1);
+    });
+
+    it('a Space released after focus left and came back activates nothing, and the next ordinary Space activates once', () => {
+      const { control, onToggleRolledUp } = setup();
+
+      act(() => {
+        control.focus();
+      });
+      press(control, 'keydown', { key: ' ' });
+      act(() => {
+        control.blur();
+        control.focus();
+      });
+      expect(press(control, 'keyup', { key: ' ' })).toBe(false);
+      expect(onToggleRolledUp).not.toHaveBeenCalled();
+
+      press(control, 'keydown', { key: ' ' });
+      press(control, 'keyup', { key: ' ' });
+      expect(onToggleRolledUp).toHaveBeenCalledTimes(1);
+    });
+
+    it('a completed Space then an independent Enter are two activations, not suppressed', () => {
+      const { control, onToggleRolledUp } = setup();
+
+      press(control, 'keydown', { key: ' ' });
+      press(control, 'keyup', { key: ' ' });
+      press(control, 'keydown', { key: 'Enter' });
+
+      expect(onToggleRolledUp).toHaveBeenCalledTimes(2);
+    });
+
+    it('Enter, then a later Space chord, still activates that Space once', () => {
+      const { control, onToggleRolledUp } = setup();
+
+      press(control, 'keydown', { key: ' ' });
+      press(control, 'keydown', { key: 'Enter' });
+      press(control, 'keyup', { key: ' ' });
+      press(control, 'keydown', { key: ' ' });
+      press(control, 'keyup', { key: ' ' });
+
+      expect(onToggleRolledUp).toHaveBeenCalledTimes(2);
+    });
+
+    it('a repeated Space keydown alone never arms the toggle', () => {
+      const { control, onToggleRolledUp } = setup();
+
+      press(control, 'keydown', { key: ' ', repeat: true });
+      press(control, 'keyup', { key: ' ' });
+
+      expect(onToggleRolledUp).not.toHaveBeenCalled();
+    });
+
+    it('a key on the sibling header action does not toggle the panel', () => {
+      const action = vi.fn();
+      const { control, onToggleRolledUp, getByTestId } = setup({
+        headerAction: (
+          <button type="button" data-testid="sibling" onClick={action}>
+            Collapse
+          </button>
+        ),
+      });
+      const sibling = getByTestId('sibling');
+
+      press(sibling, 'keydown', { key: 'Enter' });
+      press(sibling, 'keydown', { key: ' ' });
+      press(sibling, 'keyup', { key: ' ' });
+
+      expect(onToggleRolledUp).not.toHaveBeenCalled();
+      expect(control.getAttribute('aria-expanded')).toBe('true');
+    });
+
+    it('the visible panel state, not only the callback, changes exactly once for Space, Enter, Space-up', () => {
+      const Harness = () => {
+        const [rolled, setRolled] = useState(false);
+        return (
+          <PanelGroup
+            id="layers"
+            title="Layers"
+            isRolledUp={rolled}
+            isDragging={false}
+            onToggleRolledUp={() => setRolled((value) => !value)}
+            onDragStart={vi.fn()}
+            onDrag={vi.fn()}
+            onDragEnd={vi.fn()}
+          >
+            <p>{BODY_MARKER}</p>
+          </PanelGroup>
+        );
+      };
+      const { getByTestId } = render(<Harness />);
+      const control = getByTestId('panel-header-layers');
+      expect(control.getAttribute('aria-expanded')).toBe('true');
+
+      press(control, 'keydown', { key: ' ' });
+      press(control, 'keydown', { key: 'Enter' });
+      press(control, 'keyup', { key: ' ' });
+
+      expect(control.getAttribute('aria-expanded')).toBe('false');
     });
   });
 });
