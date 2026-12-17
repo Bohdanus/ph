@@ -184,6 +184,11 @@ export const magicEraser =
     fillLayer(params, args, (region, fillArgs, selectionMask) => {
       const { data, width } = region.imageData;
       const { left, top, right, bottom } = region.bounds;
+      // An opacity that is not a finite number cannot say how much to erase, so it erases nothing
+      // (the bucket's `blendPixel` refuses the same inputs); a finite one outside 0..1 is clamped,
+      // so a negative value can no longer ADD alpha and a value above 1 cannot overshoot.
+      const opacity = Number.isFinite(fillArgs.alpha) ? Math.min(1, fillArgs.alpha) : 0;
+      if (!(opacity > 0)) return;
 
       for (let y = top; y <= bottom; y++) {
         for (let x = left; x <= right; x++) {
@@ -191,7 +196,9 @@ export const magicEraser =
           if (!region.mask[pixelIndex]) continue;
 
           const coverage = selectionMask ? selectionMask[pixelIndex] / 255 : 1;
-          const effectiveAlpha = fillArgs.alpha * coverage;
+          // Outside the selection nothing is erased, before any alpha arithmetic touches the pixel.
+          if (!(coverage > 0)) continue;
+          const effectiveAlpha = opacity * coverage;
           data[pixelIndex * 4 + 3] = Math.round(data[pixelIndex * 4 + 3] * (1 - effectiveAlpha));
         }
       }

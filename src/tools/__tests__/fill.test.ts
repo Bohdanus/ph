@@ -12,6 +12,19 @@ import { toolProcessors } from '../toolProcessors.ts';
 import { defaultSettings } from '../settings.ts';
 import { createPixelCanvasContext } from '../../test/setup.ts';
 
+// The recorder below replaces `OffscreenCanvas` for the whole file, and the real selection rasteriser
+// draws through one, so a selection's mask cannot be produced here. The mask is the one thing the
+// selection tests need to control, so it is supplied directly; the processor's own use of it is real.
+const selectionMask = vi.hoisted(() => ({ current: null as Uint8Array | null }));
+vi.mock('../../util/selection.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../util/selection.ts')>();
+  return {
+    ...actual,
+    createSelectionAlphaMask: (...args: Parameters<typeof actual.createSelectionAlphaMask>) =>
+      selectionMask.current ?? actual.createSelectionAlphaMask(...args),
+  };
+});
+
 const SIZE = { width: 4, height: 4 };
 
 /**
@@ -374,6 +387,130 @@ describe('magicEraser processor', () => {
     const [canvas] = magicEraser({ size, bitmap: bmp })(fillArgs({ toolName: 'magic-eraser', pos: { x: 0, y: 0 } }));
     expect(canvas.width).toBe(4);
     expect(canvas.height).toBe(1);
+  });
+});
+
+describe('magicEraser opacity boundary', () => {
+  /** The L-shaped red region at alpha 100, so an opacity that adds alpha is visible against 100. */
+  const partiallyTransparent = (): Uint8ClampedArray => {
+    const data = sourcePixels();
+    for (const [x, y] of RED_PIXELS) data[(y * SIZE.width + x) * 4 + 3] = 100;
+    return data;
+  };
+  const erase = (alpha: number, extra: Partial<FillToolArgs> = {}) =>
+    writtenPixels(run(magicEraser, partiallyTransparent(), fillArgs({ toolName: 'magic-eraser', alpha, ...extra })));
+  const expectUntouched = (pixels: Uint8ClampedArray) => {
+    for (const [x, y] of [
+      [0, 0],
+      [1, 0],
+      [0, 1],
+      [3, 3],
+    ]) {
+      expect(alphaAt(pixels, x, y)).toBe(100);
+      expect(rgbAt(pixels, x, y)).toEqual([255, 0, 0]);
+    }
+  };
+
+  it('erases a valid half opacity from alpha 100 to 50 and leaves RGB alone', () => {
+    const pixels = erase(0.5);
+    expect(alphaAt(pixels, 0, 0)).toBe(50);
+    expect(alphaAt(pixels, 1, 0)).toBe(50);
+    expect(alphaAt(pixels, 0, 1)).toBe(50);
+    expect(alphaAt(pixels, 3, 3)).toBe(100);
+    expect(rgbAt(pixels, 0, 0)).toEqual([255, 0, 0]);
+  });
+
+  it('keeps the two ends of the valid range: 1 clears the region, 0 changes nothing', () => {
+    const full = erase(1);
+    expect([alphaAt(full, 0, 0), alphaAt(full, 1, 0), alphaAt(full, 0, 1)]).toEqual([0, 0, 0]);
+    expectUntouched(erase(0));
+  });
+
+  it.each([
+    ['NaN', Number.NaN],
+    ['+Infinity', Number.POSITIVE_INFINITY],
+    ['-Infinity', Number.NEGATIVE_INFINITY],
+  ])('leaves every pixel alone for a %s opacity', (_name, alpha) => {
+    expectUntouched(erase(alpha));
+  });
+
+  it('never adds opacity for a negative opacity', () => {
+    expectUntouched(erase(-0.5));
+    expectUntouched(erase(-1000));
+  });
+
+  it('treats an opacity above 1 as 1', () => {
+    const pixels = erase(7);
+    expect([alphaAt(pixels, 0, 0), alphaAt(pixels, 1, 0), alphaAt(pixels, 0, 1)]).toEqual([0, 0, 0]);
+    expect(alphaAt(pixels, 3, 3)).toBe(100);
+  });
+
+  it('leaves a non-number opacity alone', () => {
+    expectUntouched(erase(undefined as unknown as number));
+    expectUntouched(erase('0.5' as unknown as number));
+  });
+
+  describe('with a selection', () => {
+    const selection = {
+      points: [
+        { x: 0, y: 0 },
+        { x: 1, y: 0 },
+        { x: 1, y: 4 },
+        { x: 0, y: 4 },
+      ],
+      featherRadius: 0,
+      antiAlias: true,
+    };
+    /** Column 0 gets `value`, everything else coverage 0. */
+    const columnMask = (value: number) => {
+      const mask = new Uint8Array(SIZE.width * SIZE.height);
+      for (let y = 0; y < SIZE.height; y++) mask[y * SIZE.width] = value;
+      return mask;
+    };
+    afterEach(() => {
+      selectionMask.current = null;
+    });
+
+    it.each([
+      ['NaN', Number.NaN],
+      ['+Infinity', Number.POSITIVE_INFINITY],
+    ])('does not clear pixels outside the selection for a %s opacity', (_name, alpha) => {
+      selectionMask.current = columnMask(255);
+      expectUntouched(erase(alpha, { selection }));
+    });
+
+    it('erases only the selected column at a valid opacity and keeps zero-coverage pixels at 100', () => {
+      selectionMask.current = columnMask(255);
+      const pixels = erase(1, { selection });
+      expect(alphaAt(pixels, 0, 0)).toBe(0);
+      expect(alphaAt(pixels, 0, 1)).toBe(0);
+      expect(alphaAt(pixels, 1, 0)).toBe(100);
+      expect(alphaAt(pixels, 3, 3)).toBe(100);
+    });
+
+    it('scales the erase by partial selection coverage', () => {
+      selectionMask.current = columnMask(128);
+      const pixels = erase(1, { selection });
+      expect(alphaAt(pixels, 0, 0)).toBe(Math.round(100 * (1 - 128 / 255)));
+      expect(alphaAt(pixels, 1, 0)).toBe(100);
+      selectionMask.current = columnMask(128);
+      expect(alphaAt(erase(0.5, { selection }), 0, 0)).toBe(Math.round(100 * (1 - 0.5 * (128 / 255))));
+    });
+
+    it('clamps an opacity above 1 before it meets partial coverage', () => {
+      selectionMask.current = columnMask(128);
+      const clamped = alphaAt(erase(7, { selection }), 0, 0);
+      selectionMask.current = columnMask(128);
+      expect(clamped).toBe(alphaAt(erase(1, { selection }), 0, 0));
+      expect(clamped).toBe(Math.round(100 * (1 - 128 / 255)));
+    });
+
+    it('does not turn a zero-coverage pixel into NaN through an infinite opacity', () => {
+      selectionMask.current = columnMask(0);
+      expectUntouched(erase(Number.POSITIVE_INFINITY, { selection }));
+      selectionMask.current = columnMask(0);
+      expectUntouched(erase(1, { selection }));
+    });
   });
 });
 
