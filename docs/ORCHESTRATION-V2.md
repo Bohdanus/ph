@@ -148,7 +148,11 @@ New components: `scripts/lib/ph-lock/` (WP3), `scripts/task-start.mjs`, `scripts
 
 **Primitive.** `flock(2)` held by a tiny perl "keeper" process. Node has no flock, and perl ships by default on macOS and Ubuntu (UNVERIFIED on the operator's WSL image; spike S6 confirms `perl -MFcntl -e1` works there and inside each host's sandbox). The kernel releases the lock on any death of the keeper.
 
-**Location.** `<git-common-dir>/ph-locks/` (all worktrees of a clone share it, as the board does today). `PH_LOCK_DIR` overrides it, e.g. for a machine-wide directory. The directory MUST be on a local POSIX filesystem: refuse and run unprotected (P4) on `9p`/`v9fs`/`drvfs`/`nfs`/`cifs` (Linux: check the mount type in `/proc/self/mountinfo`; macOS: `mount` shows `local`).
+**Location.** The `suite`, `e2e` and `heavy` classes guard machine resources (CPU, RAM, the browser), so they are taken in TWO places, always in this order: the clone slot in `<git-common-dir>/ph-locks/` first, then the machine slot in `~/.ph-locks` (override `PH_MACHINE_LOCK_DIR`). Every actor of one clone therefore still meets on the clone slot, including a worktree on older code or a sandbox that cannot write the machine directory (those take the clone slot only), and the machine slot adds exclusion against other clones. The machine directory must be a real directory owned by the user and not writable by others, or it is skipped with a logged line; a failed check is retried on the next acquisition. The machine heavy pool is capped at the RAM-derived count whatever `PH_HEAVY_SLOTS` says. The `land` class guards one repository's `main` and uses the clone directory only. `PH_LOCK_SCOPE=clone` skips the machine slot. `PH_LOCK_DIR` overrides everything (one directory, all classes; the tests use it). `listHolders` reads both directories and creates nothing.
+
+**Max-hold with several slots.** A keeper's max-hold watchdog starts when its slot is held; for a caller that still queues for more slots (the machine slot, or the next class of `acquireMany`) it is deferred and armed (`ARM`) only once the LAST slot is held, so queueing is never counted as holding and a waiting caller is never killed by its own lock. One `PH_LOCK_MAX_WAIT` budget covers all slots.
+
+**Unprovable stale holders (Darwin).** Unchanged: a stale holder whose group still exists, or cannot be inspected, and whose identity cannot be proven is never dropped or signalled (a different start token on a live group is refused as well). The refusal now names the blocking record and the live member pids so the orphan can be stopped or the record removed by hand.
 
 **Classes.**
 
@@ -294,7 +298,7 @@ Not to be built until WP1 and WP3 have run for at least two weeks and the data j
 | holder hangs                           | `maxHold` (60 min) kills the group and frees the slot                                     | bounded                                             |
 | perl missing / dir unwritable / bad FS | run unprotected, loud line, recorded                                                      | D2: never fail because of the lock                  |
 | `CI=0` or `CI=false`                   | treated as not-CI (strict parse), lock used                                               | fixes the `Boolean(CI)` bug                         |
-| two clones on one machine              | separate lock dirs unless `PH_LOCK_DIR` points to a shared directory                      | documented; operator can opt in                     |
+| two clones on one machine              | `suite`/`e2e`/`heavy` also take a machine slot; `land` stays per clone                    | documented; operator can opt in                     |
 
 ---
 

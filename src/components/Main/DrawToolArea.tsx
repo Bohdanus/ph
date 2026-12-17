@@ -379,6 +379,10 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
       pos,
     };
 
+    // `null` is a refusal (a stale document, another document gesture, an unpublished render). The stroke is
+    // abandoned, not retried: replaying it later could land it in a document it was not drawn on. The reset below
+    // therefore runs for both answers, so a refused stroke keeps no claim, no samples and no overlay, and the next
+    // press starts clean.
     createLayerFromTool(fullArgs);
 
     pointsRef.current = [];

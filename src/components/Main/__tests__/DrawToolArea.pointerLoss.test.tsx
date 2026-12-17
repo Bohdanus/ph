@@ -131,6 +131,40 @@ function strokeFourDabs(area: Area, y: number) {
   for (const x of [80, 120, 160, 200]) drag(area, x, y);
 }
 
+describe('DrawToolArea: a commit the document refuses (PEWORK-617)', () => {
+  beforeEach(() => {
+    containerRef.current = makeContainer();
+    createLayerFromToolMock.mockReset();
+    resetDocumentGestures();
+  });
+
+  it('ends the stroke without success: no claim, no overlay, no samples, and the next stroke is its own', () => {
+    // `useLayers().createLayerFromTool` answers null for a stale document, an open document gesture or an
+    // unpublished render (see useLayer.creation.edge.test.tsx, which pins those refusals on the real store).
+    createLayerFromToolMock.mockReturnValueOnce(null);
+    const { area, overlayCtx } = renderArea();
+    strokeFourDabs(area, 50);
+    vi.mocked(overlayCtx.clearRect).mockClear();
+
+    release(area, 220, 50);
+
+    expect(createLayerFromToolMock).toHaveBeenCalledTimes(1);
+    expect(isDocumentGestureOpen()).toBe(false);
+    expect(overlayCtx.clearRect).toHaveBeenCalledWith(0, 0, 640, 480);
+
+    // The refused stroke is not replayed into the next one, and the next one commits normally.
+    createLayerFromToolMock.mockReturnValue({ id: 'layer' });
+    press(area, 40, 150);
+    drag(area, 90, 150);
+    release(area, 140, 150);
+
+    expect(createLayerFromToolMock).toHaveBeenCalledTimes(2);
+    expect(committedPoints(0)).toHaveLength(6);
+    expect(committedPoints(1)).toHaveLength(3);
+    expect(isDocumentGestureOpen()).toBe(false);
+  });
+});
+
 describe('DrawToolArea: a stroke whose end the application never hears about', () => {
   beforeEach(() => {
     containerRef.current = makeContainer();

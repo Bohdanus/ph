@@ -218,6 +218,13 @@ export const useApp = (): UseAppType => {
           closeOwnedRasters(createdRasters);
           throw error;
         }
+        // Only the presentation scope closes these rasters when the document is released, so unadopted ones would leak for the life
+        // of the page. Adoption skips bitmaps it already tracks, so retrying after a partial adoption is safe.
+        try {
+          adoptLayerBitmaps(createdRasters.map((raster) => raster.bitmap));
+        } catch (retryError) {
+          console.error('Retry of presentation-scope adoption failed; the import rasters stay open', retryError);
+        }
         console.error('Document published but its rasters were not adopted by the presentation scope', error);
       }
       return true;

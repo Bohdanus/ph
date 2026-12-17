@@ -23,7 +23,16 @@ import { freezeCheckout, freezeStatus, thawCheckout } from '../lib/landing/conve
 import { main as mainFreeze } from '../main-freeze.mjs';
 import { resolvePaths } from '../main-landing.mjs';
 import { registerMainWorktree } from '../main-worktree-guard.mjs';
-import { parseArgs, provisionTask, TaskProvisionError, main as taskMain } from '../task-start.mjs';
+import {
+  commandFailure,
+  MAX_FAILURE_REPORT_BYTES,
+  parseArgs,
+  provisionTask,
+  sanitizeFailureText,
+  serializeFailureReport,
+  TaskProvisionError,
+  main as taskMain,
+} from '../task-start.mjs';
 import { currentGitDir, readOwnerRecord } from '../lib/ownership/index.mjs';
 import { acquire as acquirePhLock } from '../lib/ph-lock/index.mjs';
 
@@ -984,5 +993,623 @@ describe('task worktree provisioning', () => {
       nativeChatId: 'ses_0123456789ABCDEFGHijklmnop',
     });
     expect(() => parseArgs(['steady-task', '--adopt', '/tmp/another'])).toThrow(/either a slug or --adopt/);
+  });
+});
+
+describe('failure report hardening', () => {
+  const chat = '01a21228-64ff-7793-bf7b-8c317cc72601';
+  const baseOptions = (repo, extra = {}) => ({
+    cwd: repo.root,
+    slug: 'hardened',
+    host: 'codex',
+    nativeChatId: chat,
+    now: new Date('2026-12-15T12:00:00Z'),
+    install: () => 'ok',
+    installDeps: () => {},
+    ...extra,
+  });
+  const worktreeCount = (repo) => repo.git('worktree', 'list', '--porcelain').match(/^worktree /gm).length;
+  const failureOf = (promise) =>
+    promise.then(
+      () => {
+        throw new Error('expected provisioning to fail');
+      },
+      (error) => error
+    );
+  /** Runs the CLI entry point against a fixture repository and captures what it writes. */
+  async function runCli(repo, argv, extra = {}) {
+    const out = [];
+    const err = [];
+    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation((text) => (out.push(String(text)), true));
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation((text) => (err.push(String(text)), true));
+    try {
+      const code = await taskMain(argv, {
+        provision: (options) => provisionTask({ ...baseOptions(repo, extra), ...options, cwd: repo.root }),
+      });
+      return { code, stdout: out.join(''), stderr: err.join('') };
+    } finally {
+      stdout.mockRestore();
+      stderr.mockRestore();
+    }
+  }
+
+  it.each([null, undefined, 0, ''])(
+    'treats a thrown %j as a failure with a receipt, never as success',
+    async (thrown) => {
+      const repo = createRepo();
+      const installDeps = vi.fn();
+      const hooks = await failureOf(
+        provisionTask(
+          baseOptions(repo, {
+            slug: 'falsy-hooks',
+            install: () => {
+              throw thrown;
+            },
+            installDeps,
+          })
+        )
+      );
+      expect(hooks).toBeInstanceOf(TaskProvisionError);
+      expect(hooks.cause).toBe(thrown);
+      expect(hooks).toMatchObject({
+        stage: 'hooks',
+        message: 'non-Error value thrown: ' + String(thrown),
+        receipt: { ownerStatus: 'verified', completedStages: ['worktree', 'owner'] },
+      });
+      expect(installDeps).not.toHaveBeenCalled();
+      const deps = await failureOf(
+        provisionTask(
+          baseOptions(repo, {
+            slug: 'falsy-deps',
+            deps: 'ci',
+            installDeps: () => {
+              throw thrown;
+            },
+          })
+        )
+      );
+      expect(deps).toMatchObject({
+        stage: 'dependencies',
+        receipt: { completedStages: ['worktree', 'owner', 'hooks', 'lock-released'] },
+      });
+      const release = await failureOf(
+        provisionTask(
+          baseOptions(repo, {
+            slug: 'falsy-release',
+            acquireLock: async (...args) => {
+              const lock = await acquirePhLock(...args);
+              return {
+                protected: lock.protected,
+                release: async () => {
+                  await lock.release();
+                  throw thrown;
+                },
+              };
+            },
+          })
+        )
+      );
+      expect(release).toMatchObject({
+        stage: 'lock-release',
+        receipt: { nextAction: 'preserve-until-land-lock-is-verified' },
+      });
+      const early = await failureOf(
+        provisionTask(
+          baseOptions(repo, {
+            slug: 'falsy-early',
+            resolveDesignation: () => {
+              throw thrown;
+            },
+          })
+        )
+      );
+      expect(early).toMatchObject({ stage: 'preflight', receipt: null });
+      expect(early.cause).toBe(thrown);
+      expect(worktreeCount(repo)).toBe(4);
+      const lock = await acquirePhLock('land', { cwd: repo.root, command: 'test-after-falsy', log: () => {} });
+      expect(lock.protected).toBe(true);
+      await lock.release();
+    }
+  );
+
+  it('keeps the receipt when the thrown value cannot be described', async () => {
+    const repo = createRepo();
+    const toStringThrows = {
+      toString() {
+        throw new Error('toString exploded');
+      },
+    };
+    const messageThrows = new Error('hidden');
+    Object.defineProperty(messageThrows, 'message', {
+      get() {
+        throw new Error('getter exploded');
+      },
+    });
+    const codeThrows = new Error('plain text');
+    Object.defineProperty(codeThrows, 'code', {
+      get() {
+        throw new Error('code exploded');
+      },
+    });
+    for (const [slug, hostile, text] of [
+      ['to-string', toStringThrows, 'unprintable failure'],
+      ['message', messageThrows, 'unprintable failure'],
+      ['code', codeThrows, 'plain text'],
+    ]) {
+      const failure = await failureOf(
+        provisionTask(
+          baseOptions(repo, {
+            slug: 'hostile-' + slug,
+            install: () => {
+              throw hostile;
+            },
+          })
+        )
+      );
+      expect(failure).toBeInstanceOf(TaskProvisionError);
+      expect(failure.cause).toBe(hostile);
+      expect(failure).toMatchObject({ stage: 'hooks', message: text, receipt: { ownerStatus: 'verified' } });
+    }
+    const run = await runCli(repo, ['hostile-to-string', '--json', '--chat', chat], {
+      install: () => {
+        throw toStringThrows;
+      },
+    });
+    expect(run.code).toBe(1);
+    expect(JSON.parse(run.stdout)).toMatchObject({ ok: false, error: 'unprintable failure', stage: 'hooks' });
+    const quiet = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      const unprintable = await taskMain(['x'], {
+        provision: async () => {
+          throw toStringThrows;
+        },
+      });
+      expect(unprintable).toBe(1);
+      expect(quiet.mock.calls.map(([text]) => String(text)).join('')).toBe('task:start: unprintable failure\n');
+    } finally {
+      quiet.mockRestore();
+    }
+  });
+
+  it('awaits asynchronous installers and treats their rejection as a failed stage', async () => {
+    const repo = createRepo();
+    const late = await provisionTask(
+      baseOptions(repo, {
+        slug: 'late-hooks',
+        install: () => new Promise((resolveLate) => setTimeout(() => resolveLate('late hooks'), 40)),
+      })
+    );
+    expect(late.hookOutput).toBe('late hooks');
+    const rejectedHooks = await failureOf(
+      provisionTask(
+        baseOptions(repo, { slug: 'rejected-hooks', install: () => Promise.reject(new Error('async hook failure')) })
+      )
+    );
+    expect(rejectedHooks).toMatchObject({
+      stage: 'hooks',
+      message: 'async hook failure',
+      receipt: { ownerStatus: 'verified' },
+    });
+    let finished = false;
+    await provisionTask(
+      baseOptions(repo, {
+        slug: 'late-deps',
+        deps: 'ci',
+        installDeps: () =>
+          new Promise((resolveLate) =>
+            setTimeout(() => {
+              finished = true;
+              resolveLate();
+            }, 40)
+          ),
+      })
+    );
+    expect(finished).toBe(true);
+    const rejectedDeps = await failureOf(
+      provisionTask(
+        baseOptions(repo, {
+          slug: 'rejected-deps',
+          deps: 'ci',
+          installDeps: () => Promise.reject(new Error('async deps failure')),
+        })
+      )
+    );
+    expect(rejectedDeps).toMatchObject({ stage: 'dependencies', message: 'async deps failure' });
+  });
+
+  it('reports a checkout that left its branch without claiming it, and never a stranger at the slug path', async () => {
+    const repo = createRepo();
+    const drifted = await failureOf(
+      provisionTask(
+        baseOptions(repo, {
+          slug: 'drifting',
+          install: (path) => {
+            repo.git('-C', path, 'checkout', '-q', '-b', 'drifted/elsewhere');
+            throw new Error('hook failed after drift');
+          },
+        })
+      )
+    );
+    expect(drifted).toMatchObject({
+      stage: 'hooks',
+      receipt: {
+        branch: 'drifted/elsewhere',
+        expectedBranch: 'task/drifting-20261215',
+        branchDrift: true,
+        ownerStatus: 'unknown',
+        owner: null,
+        nextAction: 'preserve-for-actual-owner',
+      },
+    });
+    const stranger = join(repo.root, '.kilo', 'worktrees', 'stranger');
+    repo.git('worktree', 'add', '-q', '-b', 'agent/not-this-task', stranger, 'main');
+    const refused = await failureOf(provisionTask(baseOptions(repo, { slug: 'stranger' })));
+    expect(refused).toMatchObject({ stage: 'worktree', receipt: null });
+    expect(worktreeCount(repo)).toBe(3);
+  });
+
+  it('prints a sanitised, bounded --json failure, names the failing command and writes no success line', async () => {
+    const repo = createRepo();
+    const leak = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
+    const run = await runCli(repo, ['cmd-failure', '--json', '--chat', chat], {
+      install: () => {
+        throw commandFailure(
+          'install-git-hooks',
+          { status: 3, stderr: 'hooks broke token=' + leak + ' in /Users/someone/secret/dir\n', stdout: '' },
+          'x'
+        );
+      },
+    });
+    expect(run.code).toBe(1);
+    expect(run.stdout).not.toContain(leak);
+    expect(run.stdout).not.toContain('/Users/someone');
+    expect(Buffer.byteLength(run.stdout)).toBeLessThanOrEqual(MAX_FAILURE_REPORT_BYTES);
+    const report = JSON.parse(run.stdout);
+    expect(report).toMatchObject({
+      ok: false,
+      stage: 'hooks',
+      failure: { command: 'install-git-hooks', exitStatus: 3 },
+      receipt: { ownerStatus: 'verified' },
+    });
+    expect(report.error).toBe('hooks broke token=<redacted> in <path>');
+    expect(run.stdout).not.toContain('PH_WORKTREE=');
+    const leakyRelease = await runCli(repo, ['cmd-failure', '--json', '--chat', chat], {
+      install: () => {
+        throw new Error('hook failed');
+      },
+      acquireLock: async (...args) => {
+        const lock = await acquirePhLock(...args);
+        return {
+          protected: lock.protected,
+          release: async () => {
+            await lock.release();
+            throw new Error('release failed password: ' + leak + ' at /Users/someone/lock');
+          },
+        };
+      },
+    });
+    expect(leakyRelease.code).toBe(1);
+    expect(leakyRelease.stdout).not.toContain(leak);
+    expect(leakyRelease.stdout).not.toContain('/Users/someone');
+    expect(JSON.parse(leakyRelease.stdout)).toMatchObject({
+      releaseError: 'release failed password: <redacted> at <path>',
+    });
+    const text = await runCli(repo, ['cmd-failure2', '--chat', chat], {
+      install: () => {
+        throw new Error('plain');
+      },
+    });
+    expect(text).toMatchObject({ code: 1, stdout: '' });
+    expect(text.stderr).not.toContain('PH_WORKTREE=');
+    expect(commandFailure('npm ci', { status: 1, stderr: '', stdout: 'out' }, 'fallback')).toMatchObject({
+      message: 'out',
+      command: 'npm ci',
+      exitStatus: 1,
+    });
+    const implausible = new TaskProvisionError(
+      Object.assign(new Error('x'), { command: 'rm -rf /; echo "$(id)"', exitStatus: 999 }),
+      'hooks',
+      null
+    );
+    expect(implausible.failure).toEqual({ command: null, exitStatus: null });
+  });
+
+  it('bounds the whole --json failure report whatever the path, branch and text hold', () => {
+    const huge = 'q"\u{1F600}\\'.repeat(2000);
+    const receipt = {
+      worktreePath: '/' + '"'.repeat(1900),
+      branch: 'agent/' + '\u{1F600}'.repeat(200),
+      nextAction: 'preserve-for-actual-owner',
+      completedStages: ['worktree', 'owner'],
+    };
+    for (const report of [
+      {
+        ok: false,
+        error: huge,
+        stage: 'hooks',
+        receipt,
+        releaseError: huge,
+        failure: { command: 'npm ci', exitStatus: 1 },
+      },
+      {
+        ok: false,
+        error: 'short',
+        stage: 'x'.repeat(5000),
+        receipt: { ...receipt, nextAction: huge },
+        releaseError: huge,
+      },
+      { ok: false, error: huge, stage: null, receipt: null },
+    ]) {
+      const text = serializeFailureReport(report);
+      expect(Buffer.byteLength(text)).toBeLessThanOrEqual(MAX_FAILURE_REPORT_BYTES);
+      expect(JSON.parse(text)).toMatchObject({ ok: false });
+    }
+    const clipped = JSON.parse(serializeFailureReport({ ok: false, error: huge, stage: 'hooks', receipt }));
+    expect(clipped).toMatchObject({
+      truncated: true,
+      stage: 'hooks',
+      receipt: { nextAction: 'preserve-for-actual-owner' },
+    });
+    expect(clipped.receipt.worktreePath.startsWith('/"')).toBe(true);
+    expect(clipped.receipt.worktreePath.endsWith('...[truncated]')).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(clipped.receipt.worktreePath))).toBeLessThanOrEqual(1002);
+    const small = { ok: false, error: 'e', stage: 'hooks', receipt: { worktreePath: '/v' } };
+    expect(serializeFailureReport(small)).toBe(JSON.stringify(small, null, 2) + '\n');
+  });
+
+  describe('main() failure output', () => {
+    /** Runs main() with a provision stub that throws `thrown` and captures stdout, stderr and the exit code. */
+    async function runThrowing(thrown, argv = ['slug', '--chat', chat]) {
+      const out = [];
+      const err = [];
+      const stdout = vi.spyOn(process.stdout, 'write').mockImplementation((text) => (out.push(String(text)), true));
+      const stderr = vi.spyOn(process.stderr, 'write').mockImplementation((text) => (err.push(String(text)), true));
+      try {
+        const code = await taskMain(argv, {
+          provision: async () => {
+            throw thrown;
+          },
+        });
+        return { code, stdout: out.join(''), stderr: err.join('') };
+      } finally {
+        stdout.mockRestore();
+        stderr.mockRestore();
+      }
+    }
+
+    it('sanitises and bounds the stderr line in --json mode', async () => {
+      const leak = 'hunter2xyzQ';
+      const thrown = new Error('clone failed password: ' + leak + ' at /Users/someone/x ' + 'w '.repeat(2000));
+      const result = await runThrowing(thrown, ['slug', '--chat', chat, '--json']);
+      expect(result.code).toBe(1);
+      expect(result.stderr).not.toContain(leak);
+      expect(result.stderr).not.toContain('/Users/someone');
+      expect(result.stderr.startsWith('task:start: clone failed password: <redacted> at <path> ')).toBe(true);
+      expect(result.stderr.length).toBeLessThanOrEqual('task:start: '.length + 500 + '...[truncated]'.length + 1);
+    });
+
+    it('keeps the text-mode stderr line byte-identical to the raw message', async () => {
+      const sha = '0123456789abcdef0123456789abcdef01234567';
+      const message = [
+        "fatal: '/work/.kilo/worktrees/x' is a missing but locked worktree;",
+        'lock file /repo/.git/ph/main.lock held by ' + sha,
+        '\tat designated main /repo',
+      ].join('\n');
+      const result = await runThrowing(new Error(message), ['slug', '--chat', chat]);
+      expect(result.code).toBe(1);
+      expect(result.stdout).toBe('');
+      expect(result.stderr).toBe('task:start: ' + message + '\n');
+    });
+
+    it('keeps the preserved worktree path in the stderr line', async () => {
+      const receipt = { worktreePath: '/work/.kilo/worktrees/keep-me', branch: 'b', nextAction: 'preserve' };
+      const thrown = new TaskProvisionError(
+        new Error('hook failed in /work/.kilo/worktrees/keep-me/a.txt'),
+        'hooks',
+        receipt
+      );
+      for (const argv of [
+        ['slug', '--chat', chat, '--json'],
+        ['slug', '--chat', chat],
+      ]) {
+        const result = await runThrowing(thrown, argv);
+        expect(result.stderr).toContain('task:start: hook failed in /work/.kilo/worktrees/keep-me/a.txt\n');
+      }
+    });
+
+    it('leaves a plain non-secret Error message on stderr byte-for-byte', async () => {
+      const plain = 'git worktree add failed: branch already exists';
+      for (const argv of [
+        ['slug', '--chat', chat, '--json'],
+        ['slug', '--chat', chat],
+      ]) {
+        const result = await runThrowing(new Error(plain), argv);
+        expect(result.code).toBe(1);
+        expect(result.stderr).toBe('task:start: ' + plain + '\n');
+      }
+    });
+
+    it('still prints one fallback JSON line and exits 1 when describing the throw fails', async () => {
+      const hostile = new Proxy(
+        {},
+        {
+          getPrototypeOf() {
+            throw new Error('trap');
+          },
+        }
+      );
+      const circular = { worktreePath: '/w', branch: 'b', nextAction: 'n' };
+      circular.self = circular;
+      const bigint = { worktreePath: '/w', branch: 'b', nextAction: 'n', size: 10n };
+      for (const thrown of [
+        hostile,
+        new TaskProvisionError(new Error('x'), 'hooks', circular),
+        new TaskProvisionError(new Error('x'), 'hooks', bigint),
+      ]) {
+        const json = await runThrowing(thrown, ['slug', '--chat', chat, '--json']);
+        expect(json.code).toBe(1);
+        expect(json.stdout).toBe('{"ok":false,"truncated":true}\n');
+        expect(json.stderr.split('\n').filter(Boolean)).toHaveLength(1);
+        expect(json.stderr.length).toBeLessThan(600);
+        const text = await runThrowing(thrown, ['slug', '--chat', chat]);
+        expect(text.code).toBe(1);
+        expect(text.stdout).toBe('');
+        expect(text.stderr.startsWith('task:start: ')).toBe(true);
+        // A receipt that cannot be serialised is still printable as the preserved-worktree line plus the message.
+        expect(text.stderr.split('\n').filter(Boolean).length).toBeLessThanOrEqual(2);
+        expect(text.stderr.length).toBeLessThan(1200);
+      }
+    });
+  });
+
+  describe('sanitised failure text', () => {
+    const noEnv = { env: {} };
+    it.each([
+      [
+        'classic token prefixes',
+        'ghp_abcdefghijklmnopqrstuvwxyz0123456789 npm_abcdefghijklmnopqrstuvwxyz0123456789 xoxb-123456789012-abcdefghijkl sk-ant-api03-AbCdEfGhIjKlMnOpQrStUv glpat-abcdefghij1234567890 AKIAIOSFODNN7EXAMPLE',
+      ],
+      ['bare JWT', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSM'],
+      ['Bearer and Basic', 'Bearer abc123tokenvalueXYZ Basic dXNlcjpwYXNzd29yZA=='],
+      ['Authorization header', 'Authorization: Digest username=bob response=abc123short'],
+      ['--flag value', 'tool --password hunter2xyzQ --api-key shortone'],
+      ['spaced assignment', 'PASSWORD = hunter2xyzQ client_secret = hunter2xyzQ'],
+      ['colon form', 'password: hunter2xyzQ api_key: "my secret value"'],
+      ['JSON member', '{"token":"hunter2xyzQ","password" : "hunter2xyzQ"}'],
+      ['URL credentials', 'https://user:hunter2xyzQ@example.com/repo.git postgres://admin:hunter2xyzQ@db:5432/x'],
+      ['npmrc auth', '//registry.npmjs.org/:_authToken=hunter2xyzQ'],
+      ['private key block', '-----BEGIN PRIVATE KEY----- hunter2xyzQ -----END PRIVATE KEY-----'],
+      ['slack webhook', 'https://hooks.slack.com/services/T000/B000/hunter2xyzQ'],
+      ['kilo chat id', 'chat ses_ABCDEFGHIJKLMNOPQRSTUVWXYZ'],
+    ])('redacts %s', (_label, text) => {
+      const out = sanitizeFailureText(text, noEnv);
+      for (const secret of [
+        'ghp_abcdef',
+        'npm_abcdef',
+        'xoxb-1234',
+        'sk-ant-api03',
+        'glpat-abc',
+        'AKIAIOSFODNN7',
+        'eyJhbGci',
+        'abc123tokenvalueXYZ',
+        'dXNlcjpw',
+        'abc123short',
+        'hunter2xyzQ',
+        'shortone',
+        'my secret value',
+        'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+      ]) {
+        expect(out).not.toContain(secret);
+      }
+      expect(out).toContain('<redacted>');
+    });
+
+    it.each([
+      ['pwd assignment', 'login pwd=hunter2xyzQ done', 'hunter2xyzQ'],
+      ['--pass flag', 'tool --pass hunter2xyzQ --verbose', 'hunter2xyzQ'],
+      ['sshpass -p', 'sshpass -p hunter2xyzQ ssh host', 'hunter2xyzQ'],
+      ['sshpass -p with other flags', 'sshpass -v -p hunter2xyzQ ssh host', 'hunter2xyzQ'],
+      ['curl -u', 'curl -u admin:hunter2xyzQ https://example.com/api', 'hunter2xyzQ'],
+      ['bare -u user:pass', 'tool -u admin:hunter2xyzQ --x', 'hunter2xyzQ'],
+      ['bare user:pass@host', 'connect admin:hunter2xyzQ@db.example.com failed', 'hunter2xyzQ'],
+      ['glued -u user:pass', 'curl -uadmin:hunter2xyzQ https://example.com', 'hunter2xyzQ'],
+      ['-u with empty user', 'curl -u:hunter2xyzQ https://example.com', 'hunter2xyzQ'],
+      ['--passphrase flag', 'gpg --passphrase hunter2xyzQ --batch', 'hunter2xyzQ'],
+      ['passphrase assignment', 'passphrase=hunter2xyzQ', 'hunter2xyzQ'],
+      ['Bearer with colon', 'sent Bearer: hunter2xyzQ here', 'hunter2xyzQ'],
+      ['Cookie later pairs', 'Cookie: a=one; b=hunter2xyzQ; c=other', 'hunter2xyzQ'],
+      ['Cookie last pair', 'Cookie: a=one; b=two; c=hunter2xyzQ', 'hunter2xyzQ'],
+      ['Set-Cookie later pairs', 'Set-Cookie: sid=one; Path=/; theme=hunter2xyzQ; HttpOnly', 'hunter2xyzQ'],
+    ])('also redacts %s', (_label, text, secret) => {
+      const out = sanitizeFailureText(text, noEnv);
+      expect(out).not.toContain(secret);
+      expect(out).toContain('<redacted>');
+    });
+
+    it('keeps text near the new redactions readable', () => {
+      expect(sanitizeFailureText('Cookie: a=1; b=2 then failed to parse', noEnv)).toBe(
+        'Cookie: <redacted> then failed to parse'
+      );
+      expect(sanitizeFailureText('git push -u origin feature/x && git branch --passthrough', noEnv)).toBe(
+        'git push -u origin feature/x && git branch --passthrough'
+      );
+      expect(sanitizeFailureText('at 12:30 on host a@b.example', noEnv)).toBe('at 12:30 on host a@b.example');
+    });
+
+    it('keeps branch names, worktree paths and SHAs in nextAction untouched', () => {
+      const worktree = '/work/.kilo/worktrees/pw-940';
+      const text = 'preserve: ' + worktree + ' branch task/pework-940-x-20261217 at 1eeb56bb6a1c -u origin/main';
+      expect(sanitizeFailureText(text, { env: {}, worktreePath: worktree })).toBe(text);
+    });
+
+    it('keeps file:/// URLs readable while still redacting the path', () => {
+      expect(sanitizeFailureText('open file:///Users/someone/secret.txt failed', noEnv)).toBe(
+        'open file://<path> failed'
+      );
+      expect(sanitizeFailureText('see /Users/someone/secret.txt', noEnv)).toBe('see <path>');
+    });
+
+    it('stays linear on 500 KB repeats of the new shapes', () => {
+      const started = performance.now();
+      for (const unit of [
+        'pwd=',
+        '--pass ',
+        'sshpass -p ',
+        'sshpass -v -v -v ',
+        'curl -u ',
+        '-u a:',
+        'a:b@',
+        'a:',
+        'Bearer: ',
+        'Cookie: a=1;',
+        'Set-Cookie: ',
+        'a=1; ',
+        'file:///',
+      ]) {
+        const out = sanitizeFailureText(unit.repeat(Math.ceil(500_000 / unit.length)), noEnv);
+        expect(out.length).toBeLessThanOrEqual(500 + '...[truncated]'.length);
+      }
+      expect(performance.now() - started).toBeLessThan(3000);
+    });
+
+    it('keeps the preserved worktree path, masks other paths and the live value of sensitive variables', () => {
+      const worktree = '/work/.kilo/worktrees/keep-me';
+      const out = sanitizeFailureText(
+        `cannot write ${worktree}/a.txt and /home/someone/.ssh/id_rsa C:\\Users\\x\\y with zzLiveSecret99 here`,
+        {
+          worktreePath: worktree,
+          env: { MY_PRIVATE_THING: 'zzLiveSecret99', HARMLESS_NAME: 'visible-value' },
+        }
+      );
+      expect(out).toBe(`cannot write ${worktree}/a.txt and <path> <path> with <redacted> here`);
+    });
+
+    it('collapses escape sequences and control characters to one bounded line', () => {
+      expect(sanitizeFailureText('\u001b[31mred\u001b[0m a\nb\u0007c\td', noEnv)).toBe('red a b c d');
+      const clipped = sanitizeFailureText('word '.repeat(5000), noEnv);
+      expect(clipped.length).toBeLessThanOrEqual(500 + '...[truncated]'.length);
+      expect(clipped.endsWith('...[truncated]')).toBe(true);
+    });
+
+    it('stays linear on hostile 500 KB inputs', () => {
+      const started = performance.now();
+      for (const unit of [
+        'token',
+        'password: ',
+        'a=',
+        '"',
+        'Bearer ',
+        'https://',
+        '--token ',
+        '"a":"',
+        'a:',
+        'A1_'.repeat(11) + ' ',
+        '-----BEGIN A-----',
+      ]) {
+        const out = sanitizeFailureText(unit.repeat(Math.ceil(500_000 / unit.length)), noEnv);
+        expect(out.length).toBeLessThanOrEqual(500 + '...[truncated]'.length);
+      }
+      expect(performance.now() - started).toBeLessThan(3000);
+    });
   });
 });

@@ -109,3 +109,28 @@ Slices 1 to 4 are refactors with no visible change, which is why they can ship b
 
 The document count limit, tab versus window presentation, whether closing the last session returns to an
 empty workspace, and the keyboard shortcuts. Those need a product decision before slice 5.
+
+## Open review findings on the session owner (17 Dec 2026)
+
+A read-only review of the session owner code on local main found the following. Nothing in production builds the
+workspace store or dispatches the park, switch or close actions yet, so every item is latent until the binding is wired.
+The review was done by a model subagent, not the registered independent review; verify each item before acting.
+
+- **Effect cleanups can dispose a live document.** The provider cleanups keyed on the live document id decide from the
+  parked set at cleanup time. The dispatcher edits that set synchronously, so a switch A to B followed by B to A before
+  React flushes passive effects can run A's pending cleanup while A is live. Skip the cleanup when the dispatcher's
+  current document id equals the released id, and add a test. Source verified; the React timing was not reproduced.
+- **No activation epoch in the store.** The lifecycle claim that a render begun in A before A to B to A is refused after
+  the round trip is not implemented: the store restores the same document id and revisions, and production code does not
+  use presentation tokens. Correct the store-session header and either implement the epoch or weaken the claim.
+- **Plain replacement while photos are parked.** A document replacement that does not retain the outgoing photo disposes
+  the live photo but leaves the registry naming it active, so later publishes throw and closing the last photo is refused.
+  The ordinary open route must go through the multi-photo add path, or be refused while anything is parked.
+- **Unsaved parked photos.** The unload prompt reads only the live document's unsaved flag, and autosave has a single
+  key, so a switch lets B overwrite A's autosave record.
+- **Smaller items.** Revisions are not unique across documents because a replacement sets live revision plus one. The
+  close decision for the active photo can read a stale synced slice. The switch does not call the open-gesture refusal.
+  View state and the colour sampler store are still single-document.
+- **Test defect.** The park-switch test that a presentation promotion begun for A cannot reach B passes with or without
+  its guard, because the layer has no canvas and a fresh canvas matches nothing. Give the layer a real canvas and assert
+  that a promotion with A's canvas succeeds while A is live.
