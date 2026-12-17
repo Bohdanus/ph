@@ -71,7 +71,7 @@
  * - Marks `incomplete` (the data is bad; the diagnostic must still report what it can):
  *   - an expected phase is absent from `phases`, has a missing or non-finite timestamp (a negative one is the probe's
  *     "not seen yet" sentinel and counts as missing), is reversed (`endMs < startMs`), repeats another phase's name, has no
- *     usable name or is named `outside`: it is listed in `missingPhases` and is not used for attribution;
+ *     usable name (or an unreadable phase could be it) or is named `outside`, even when no phase carries that name: it is listed in `missingPhases` and is not used for attribution;
  *   - an event is not an object, has a blank `kind`, a start that is not a finite number >= 0, a duration that is not
  *     a finite number >= 0, a start plus duration that is not finite (`Number.MAX_VALUE` twice), an `id` that is
  *     neither a non-empty string nor a finite number, or a getter that throws: it is listed in `rejected` with a
@@ -351,9 +351,14 @@ export function attributePhaseEvidence<T extends PhaseEvent>(
 
   const usableNames = new Set(usable.map((phase) => phase.name));
   const missingPhases: PhaseEvidence<T>['missingPhases'] = [];
+  const hasUnreadablePhase = reports.some((report) => report.problem === 'unreadable');
   for (const name of expected) {
     if (usableNames.has(name)) continue;
-    missingPhases.push({ name, reason: problemOf.get(name) ?? 'absent' });
+    // An unreadable phase has no knowable name, so it may be this expected one: report the read failure, not 'absent'.
+    // The reserved name can never be a usable phase, whether or not a phase carries it.
+    const fallback: PhaseProblem | 'absent' =
+      name === OUTSIDE_PHASE ? 'reserved-name' : hasUnreadablePhase ? 'unreadable' : 'absent';
+    missingPhases.push({ name, reason: problemOf.get(name) ?? fallback });
   }
   const phaseIncomplete = missingPhases.length > 0;
 

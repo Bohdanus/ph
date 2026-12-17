@@ -329,6 +329,14 @@ describe('missing and reversed timestamps', () => {
     expect(nameless.phases[2]).toMatchObject({ usable: false, problem: 'invalid-name' });
   });
 
+  it('reports an expected reserved name as reserved-name even when no phase carries it', () => {
+    const evidence = attributePhaseEvidence([task(1500, 100)], [RUN, COMMIT], {
+      expectedPhases: ['run', 'commit', OUTSIDE_PHASE],
+    });
+    expect(evidence.missingPhases).toEqual([{ name: OUTSIDE_PHASE, reason: 'reserved-name' }]);
+    expect(evidence.incomplete).toBe(true);
+  });
+
   it('reports the first problem when an expected name appears twice and both copies are bad', () => {
     const evidence = run([
       { name: 'run', startMs: 9, endMs: 1 },
@@ -710,7 +718,7 @@ describe('hardening', () => {
     } as unknown as PhaseWindowInput;
     const evidence = attributePhaseEvidence([task(1500, 10)], [RUN, throwing, nameless]);
     expect(evidence.phases.map((item) => item.problem)).toEqual([undefined, 'unreadable', 'invalid-name']);
-    expect(evidence.missingPhases).toEqual([{ name: 'commit', reason: 'absent' }]);
+    expect(evidence.missingPhases).toEqual([{ name: 'commit', reason: 'unreadable' }]);
     expect(evidence.incomplete).toBe(true);
     expect(evidence.events[0].attributedPhase).toBe('run');
   });
