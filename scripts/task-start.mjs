@@ -393,17 +393,24 @@ function assertDesignationUnchanged(resolveDesignation, repoRoot, expected) {
 
 // The lock handle may return after sending SIGTERM without observing keeper
 // exit. Probe the single land slot with the same nonblocking keeper protocol.
-// A busy or unreadable slot is inconclusive, including when another owner wins it.
+// A busy or unreadable slot is inconclusive, including when another owner wins it. Another landing
+// commonly takes the slot the moment this one lets go, so a busy slot is waited out for about 30
+// seconds (the time a retry by hand needed) before release is reported as unconfirmed. It is
+// still fail-closed: the slot must be seen free, and an unreadable probe never confirms.
+const CONFIRM_RELEASE_ATTEMPTS = 20;
+const CONFIRM_RELEASE_PAUSE_MS = 1_500;
 async function confirmLandReleased(repoRoot) {
   try {
     const commonDir = git(repoRoot, 'rev-parse', '--path-format=absolute', '--git-common-dir');
     const lockRoot = process.env.PH_LOCK_DIR ? resolve(process.env.PH_LOCK_DIR) : join(commonDir, 'ph-locks');
     const slot = join(lockRoot, 'land-0.lock');
     const keeper = join(import.meta.dirname, 'lib', 'ph-lock', 'keeper.pl');
-    for (let attempt = 0; attempt < 3; attempt += 1) {
+    for (let attempt = 0; attempt < CONFIRM_RELEASE_ATTEMPTS; attempt += 1) {
       const probe = run('perl', [keeper, '--probe', slot], { cwd: repoRoot, timeout: 5_000 });
       if (probe.status === 0 && probe.stdout.trim() === 'STALE') return true;
-      if (attempt < 2) await new Promise((resolveWait) => setTimeout(resolveWait, 100));
+      if (attempt < CONFIRM_RELEASE_ATTEMPTS - 1) {
+        await new Promise((resolveWait) => setTimeout(resolveWait, attempt < 2 ? 100 : CONFIRM_RELEASE_PAUSE_MS));
+      }
     }
   } catch {
     // An unavailable probe cannot confirm release.
