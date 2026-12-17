@@ -14,17 +14,24 @@
  * ordered by the input index of the node it names (a cycle names its member that comes first in input order).
  *
  * Cost is linear in the number of nodes: the parent walk settles each node once (see `walkParents`).
+ *
+ * PEWORK-116 (PH-30-S02, ADR 0007) adds the version 1.1 contract (`minor: 1`): a required `clipped` flag on every
+ * node and `isolation: 'pass-through'` on groups. Node-local refusals (`pass-through-on-leaf`, `clipped-pass-through`)
+ * belong to the shape phase; refusals that need sibling order (`clip-without-base`, `pass-through-clip-base`) run in a
+ * last phase, after depth, over the already-sorted child lists. A 1.0 document is validated exactly as in S01.
  */
 import {
   MAX_TOPOLOGY_COORDINATE,
   MAX_TOPOLOGY_DEPTH,
   MAX_TOPOLOGY_NODES,
   TOPOLOGY_BLEND_MODES,
+  TOPOLOGY_MINOR_CLIPPING,
   TOPOLOGY_VERSION,
   type MaskFrame,
   type TopologyBlendMode,
   type TopologyContentRef,
   type TopologyDocument,
+  type TopologyIsolation,
   type TopologyMaskRef,
   type TopologyNode,
   type TopologyNodeId,
@@ -42,6 +49,13 @@ export type ValidatedTopology = Readonly<{
   roots: readonly TopologyNodeId[];
   /** Child ids of every group, back to front (an empty group maps to an empty list). */
   childrenOf: Readonly<Record<TopologyNodeId, readonly TopologyNodeId[]>>;
+  /**
+   * PEWORK-116: the base of every clipped node (the nearest non-clipped sibling below it). Empty for a 1.0 document.
+   * Derived from `clipped` flags and sibling order; never stored in the document.
+   */
+  clipBaseOf: Readonly<Record<TopologyNodeId, TopologyNodeId>>;
+  /** PEWORK-116: the clip run over every base that has one, back to front. A node with no run is absent. */
+  clipRunOf: Readonly<Record<TopologyNodeId, readonly TopologyNodeId[]>>;
 }>;
 
 const NODE_KEYS = new Set([
@@ -59,6 +73,8 @@ const NODE_KEYS = new Set([
   'isolation',
 ]);
 const LEAF_ONLY_KEYS = new Set(['content']);
+/** Keys a version 1.1 node may carry in addition to `NODE_KEYS`. */
+const MINOR_CLIPPING_KEYS = new Set(['clipped']);
 const GROUP_ONLY_KEYS = new Set(['isolation']);
 const MASK_KEYS = new Set(['assetId', 'revision', 'frame', 'origin', 'outside']);
 const CONTENT_KEYS = new Set(['contentId', 'revision', 'width', 'height']);
@@ -188,7 +204,7 @@ function parseContent(value: unknown, nodeId: string, issues: Issues): TopologyC
   return Object.freeze({ contentId, revision, width, height });
 }
 
-function parseNode(value: unknown, index: number, issues: Issues): TopologyNode | null {
+function parseNode(value: unknown, index: number, issues: Issues, clipping: boolean): TopologyNode | null {
   const fields = readPlain(value);
   if (!fields) {
     issues.push(refusal('malformed', null, `nodes[${index}] is not a plain object`));
@@ -210,13 +226,21 @@ function parseNode(value: unknown, index: number, issues: Issues): TopologyNode 
     return null;
   }
   const allowed = new Set(
-    [...NODE_KEYS].filter((key) => !(kind === 'leaf' ? GROUP_ONLY_KEYS : LEAF_ONLY_KEYS).has(key))
+    [...NODE_KEYS, ...(clipping ? MINOR_CLIPPING_KEYS : [])].filter(
+      (key) => !(kind === 'leaf' ? GROUP_ONLY_KEYS : LEAF_ONLY_KEYS).has(key)
+    )
   );
-  const extra = extraKeys(fields, allowed);
+  const { parentId, order, visible, opacity, fill, blendMode, clipped, isolation } = fields;
+  // Version 1.1: pass-through is a group-only structure. A leaf that asks for it (either spelling) gets its own code.
+  const leafPassThrough = clipping && kind === 'leaf' && (blendMode === 'pass-through' || isolation === 'pass-through');
+  if (leafPassThrough) issues.push(refusal('pass-through-on-leaf', id, 'only a group can be pass-through'));
+  const extra = extraKeys(fields, allowed).filter((key) => !(leafPassThrough && key === 'isolation'));
   if (extra.length > 0) {
     issues.push(refusal('unsupported-structure', id, `${kind} has unsupported keys: ${extra.join(', ')}`));
   }
-  const { parentId, order, visible, opacity, fill, blendMode } = fields;
+  if (clipping && typeof clipped !== 'boolean') {
+    issues.push(refusal('malformed', id, 'clipped must be a boolean in a version 1.1 document'));
+  }
   if (parentId !== null && !isNonEmptyString(parentId)) {
     issues.push(refusal('malformed', id, 'parentId must be null or a non-empty string'));
   }
@@ -226,6 +250,12 @@ function parseNode(value: unknown, index: number, issues: Issues): TopologyNode 
   if (!isUnit(fill)) issues.push(refusal('malformed', id, 'fill must be a finite number in [0, 1]'));
   if (typeof blendMode !== 'string') {
     issues.push(refusal('malformed', id, 'blendMode must be a string'));
+  } else if (leafPassThrough && blendMode === 'pass-through') {
+    // Already refused as pass-through-on-leaf.
+  } else if (clipping && blendMode === 'pass-through') {
+    issues.push(
+      refusal('unsupported-structure', id, `pass-through is recorded as isolation 'pass-through', not as a blend mode`)
+    );
   } else if (!BLEND_MODES.has(blendMode)) {
     // A string the legacy layer model never records (pass-through, plus-lighter, ...) is a structure this version
     // cannot carry: refused, never drawn as Normal.
@@ -239,16 +269,26 @@ function parseNode(value: unknown, index: number, issues: Issues): TopologyNode 
   let content: TopologyContentRef | null = null;
   if (kind === 'leaf') {
     content = parseContent(fields.content, id, issues);
-  } else if (fields.isolation !== 'isolated') {
+  } else if (clipping && isolation === 'pass-through') {
+    if (blendMode !== 'source-over' && blendMode !== 'pass-through') {
+      issues.push(
+        refusal('unsupported-structure', id, `a pass-through group has no blend mode of its own; record 'source-over'`)
+      );
+    }
+    if (clipped === true) {
+      issues.push(refusal('clipped-pass-through', id, 'a pass-through group cannot be clipped'));
+    }
+  } else if (isolation !== 'isolated') {
     issues.push(
-      typeof fields.isolation === 'string'
-        ? refusal('unsupported-structure', id, `group isolation '${fields.isolation}' is not supported`)
+      typeof isolation === 'string'
+        ? refusal('unsupported-structure', id, `group isolation '${isolation}' is not supported`)
         : refusal('malformed', id, `group isolation must be 'isolated'`)
     );
   }
   if (issues.length > before || !offset || mask === undefined) return null;
 
   const common = {
+    ...(clipping ? { clipped: clipped as boolean } : {}),
     id,
     parentId: parentId as TopologyNodeId | null,
     order: order as number,
@@ -261,7 +301,7 @@ function parseNode(value: unknown, index: number, issues: Issues): TopologyNode 
   };
   return kind === 'leaf'
     ? Object.freeze({ ...common, kind: 'leaf' as const, content: content as TopologyContentRef })
-    : Object.freeze({ ...common, kind: 'group' as const, isolation: 'isolated' as const });
+    : Object.freeze({ ...common, kind: 'group' as const, isolation: isolation as TopologyIsolation });
 }
 
 type CycleFound = { members: TopologyNodeId[]; reportedOn: TopologyNodeId };
@@ -331,7 +371,7 @@ function validateUnsafe(input: unknown): TopologyResult<ValidatedTopology> {
   if (known) return accept(known);
   const top = readPlain(input);
   if (!top) return refuse([refusal('malformed', null, 'document is not a plain object')]);
-  const extraTop = extraKeys(top, new Set(['version', 'nodes']));
+  const extraTop = extraKeys(top, new Set(['version', 'nodes', 'minor']));
   if (typeof top.version !== 'number') {
     return refuse([refusal('malformed', null, 'document version must be a number')]);
   }
@@ -341,6 +381,17 @@ function validateUnsafe(input: unknown): TopologyResult<ValidatedTopology> {
   if (extraTop.length > 0) {
     return refuse([refusal('unsupported-structure', null, `document has unsupported keys: ${extraTop.join(', ')}`)]);
   }
+  // Version 1.1 (ADR 0007): `minor: 1` admits clipping and pass-through. An absent `minor` is 1.0, exactly S01.
+  const hasMinor = 'minor' in top;
+  if (hasMinor && typeof top.minor !== 'number') {
+    return refuse([refusal('malformed', null, 'document minor version must be a number')]);
+  }
+  if (hasMinor && top.minor !== TOPOLOGY_MINOR_CLIPPING) {
+    return refuse([
+      refusal('unsupported-version', null, `version 1.${String(top.minor)} is not readable by this build`),
+    ]);
+  }
+  const clipping = hasMinor;
   if (!Array.isArray(top.nodes)) return refuse([refusal('malformed', null, 'document nodes must be an array')]);
   const count = top.nodes.length;
   if (count > MAX_TOPOLOGY_NODES) {
@@ -370,7 +421,7 @@ function validateUnsafe(input: unknown): TopologyResult<ValidatedTopology> {
   const shapeIssues: Issues = [];
   const nodes: TopologyNode[] = [];
   rawNodes.forEach((raw, index) => {
-    const node = parseNode(raw, index, shapeIssues);
+    const node = parseNode(raw, index, shapeIssues, clipping);
     if (node) nodes.push(node);
   });
   if (shapeIssues.length > 0) return refuse(shapeIssues);
@@ -458,11 +509,60 @@ function validateUnsafe(input: unknown): TopologyResult<ValidatedTopology> {
   roots.sort(byOrder);
   for (const id of Object.keys(childrenOf)) Object.freeze(childrenOf[id].sort(byOrder));
 
+  // Phase 5 (version 1.1): clipping. Runs are maximal stretches of consecutive clipped siblings; the base of a run is
+  // the sibling directly below it, which is unclipped by maximality. Linear: each child list is scanned once.
+  const clipBaseOf: Record<string, TopologyNodeId> = Object.create(null);
+  const clipRunOf: Record<string, TopologyNodeId[]> = Object.create(null);
+  const clipIssues: { index: number; issue: TopologyRefusal }[] = [];
+  if (clipping) {
+    const scan = (siblings: readonly TopologyNodeId[]) => {
+      let base: TopologyNodeId | null = null;
+      for (const id of siblings) {
+        const node = nodesById[id];
+        if (!node.clipped) {
+          base = id;
+          continue;
+        }
+        if (base === null) {
+          clipIssues.push({
+            index: indexOf[id],
+            issue: refusal('clip-without-base', id, 'a clipped node has no unclipped sibling below it'),
+          });
+          continue;
+        }
+        const baseNode = nodesById[base];
+        if (!(base in clipRunOf)) {
+          clipRunOf[base] = [];
+          if (baseNode.kind === 'group' && baseNode.isolation === 'pass-through') {
+            clipIssues.push({
+              index: indexOf[base],
+              issue: refusal('pass-through-clip-base', base, 'a pass-through group cannot be a clipping base'),
+            });
+          }
+        }
+        clipRunOf[base].push(id);
+        clipBaseOf[id] = base;
+      }
+    };
+    scan(roots);
+    for (const id of Object.keys(childrenOf)) scan(childrenOf[id]);
+  }
+  if (clipIssues.length > 0) {
+    return refuse(clipIssues.sort((left, right) => left.index - right.index).map((entry) => entry.issue));
+  }
+  for (const id of Object.keys(clipRunOf)) Object.freeze(clipRunOf[id]);
+
   const validated: ValidatedTopology = Object.freeze({
-    document: Object.freeze({ version: TOPOLOGY_VERSION, nodes: Object.freeze(nodes) }),
+    document: Object.freeze(
+      clipping
+        ? { version: TOPOLOGY_VERSION, minor: TOPOLOGY_MINOR_CLIPPING, nodes: Object.freeze(nodes) }
+        : { version: TOPOLOGY_VERSION, nodes: Object.freeze(nodes) }
+    ),
     nodesById: Object.freeze(nodesById),
     roots: Object.freeze(roots),
     childrenOf: Object.freeze(childrenOf),
+    clipBaseOf: Object.freeze(clipBaseOf),
+    clipRunOf: Object.freeze(clipRunOf),
   });
   validatedDocuments.set(validated.document, validated);
   return accept(validated);

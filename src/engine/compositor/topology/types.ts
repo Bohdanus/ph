@@ -13,6 +13,15 @@
 export const TOPOLOGY_VERSION = 1;
 
 /**
+ * PEWORK-116 (PH-30-S02): the additive minor revision that carries clipping and pass-through groups. A version-1
+ * document without a `minor` key is exactly the S01 contract (no `clipped` key, `isolation: 'isolated'` only). A
+ * document with `minor: 1` requires `clipped: boolean` on every node and may record `isolation: 'pass-through'`.
+ * Any other `minor` value is `unsupported-version`. An S01 build refuses a 1.1 document (`minor` is an unknown top
+ * key there), so a 1.1 document can never be read by a build that would drop its clipping. See ADR 0007.
+ */
+export const TOPOLOGY_MINOR_CLIPPING = 1;
+
+/**
  * The deepest group nesting accepted (top-level nodes are depth 1). It bounds recursion and scratch use; a deeper
  * document is refused as `depth-exceeded`, never truncated.
  */
@@ -85,6 +94,12 @@ export type TopologyMaskRef = Readonly<{
 export type TopologyContentRef = Readonly<{ contentId: string; revision: number; width: number; height: number }>;
 
 type NodeCommon = Readonly<{
+  /**
+   * Version 1.1 only (absent in a 1.0 document, which has no clipping). A clipped node is clipped to its base: the
+   * nearest sibling below it (lower `order`, same parent) that is not clipped. Consecutive clipped siblings form one
+   * clip run over one base. See ADR 0007.
+   */
+  clipped?: boolean;
   id: TopologyNodeId;
   /** `null` places the node at the document root. */
   parentId: TopologyNodeId | null;
@@ -110,12 +125,21 @@ export type TopologyLeafNode = NodeCommon & Readonly<{ kind: 'leaf'; content: To
  * faded and blended into the parent. `isolation` is a literal so that pass-through (PH-30-S02) needs a new value, not
  * a reinterpretation of an old document.
  */
-export type TopologyGroupNode = NodeCommon & Readonly<{ kind: 'group'; isolation: 'isolated' }>;
+export type TopologyGroupNode = NodeCommon & Readonly<{ kind: 'group'; isolation: TopologyIsolation }>;
+
+/**
+ * `isolated` (S01): children compose onto a transparent scratch. `pass-through` (version 1.1 only, ADR 0007):
+ * children compose straight into the parent's backdrop and the group's opacity and mask cross-fade between the
+ * backdrop before and after them. A pass-through group has no blend mode of its own and records `source-over`.
+ */
+export type TopologyIsolation = 'isolated' | 'pass-through';
 
 export type TopologyNode = TopologyLeafNode | TopologyGroupNode;
 
 export type TopologyDocument = Readonly<{
   version: typeof TOPOLOGY_VERSION;
+  /** Absent for a 1.0 document; `1` for a 1.1 document (clipping and pass-through). */
+  minor?: typeof TOPOLOGY_MINOR_CLIPPING;
   nodes: readonly TopologyNode[];
 }>;
 
@@ -136,6 +160,11 @@ export type TopologyRefusalCode =
   | 'cycle'
   | 'depth-exceeded'
   | 'ambiguous-ownership'
+  // clipping and pass-through (version 1.1, ADR 0007)
+  | 'clip-without-base'
+  | 'pass-through-on-leaf'
+  | 'clipped-pass-through'
+  | 'pass-through-clip-base'
   // snapshot pinning
   | 'unpinned-snapshot'
   | 'malformed-frame'

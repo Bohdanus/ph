@@ -19,6 +19,15 @@
  *  - Scratch: one frame-sized surface per nesting level of contributing groups, reused across siblings. The
  *    requirement is computed up front and refused when it exceeds `scratchBudgetBytes`. The output surface is not
  *    scratch and is not counted.
+ *
+ * PEWORK-116 (PH-30-S02, docs/adr/0007-clipping-and-pass-through.md) adds, for version 1.1 documents:
+ *  - clip units: a base and its run of clipped siblings drawn as one unit (the clip shape is the base's alpha times
+ *    its mask; the base's Fill paints only the base; the base's opacity fades the whole unit);
+ *  - pass-through groups: children drawn straight into the parent's surface, then cross-faded with a snapshot of the
+ *    backdrop taken before them by the group's mask and opacity.
+ *  Scratch is now a stack of frame-sized surfaces whose peak is planned by a dry run of the very traversal that
+ *  draws (`traverse`), so the budget check and the drawing cannot disagree. For a 1.0 document the stack peak equals
+ *  the S01 nesting count and the pixels are computed by the same expressions.
  */
 import { accept, refusal, refuse, validateTopology, type ValidatedTopology } from './validate.ts';
 import type {
@@ -28,7 +37,6 @@ import type {
   TopologyMaskRef,
   TopologyNode,
   TopologyNodeId,
-  TopologyOffset,
   TopologyRefusal,
   TopologyResult,
 } from './types.ts';
@@ -255,48 +263,26 @@ export function pinTopologySnapshot(input: PinInput): TopologyResult<TopologySna
 }
 
 /**
- * Which visible groups contribute (have at least one visible leaf below them through visible groups), and the
- * deepest nesting of contributing groups. Hidden subtrees and empty groups need no scratch.
+ * Which nodes contribute pixels: a visible leaf, or a visible group with at least one contributing child that is not
+ * clipped (clipped children only draw through their base, so they cannot make a group contribute on their own). Every
+ * node is settled, clipped members included. Hidden subtrees and empty groups need no scratch.
  */
-function planScratch(topology: ValidatedTopology): { contributes: ReadonlySet<TopologyNodeId>; levels: number } {
+function contributingNodes(topology: ValidatedTopology): ReadonlySet<TopologyNodeId> {
   const contributes = new Set<TopologyNodeId>();
-  let levels = 0;
-  const visit = (ids: readonly TopologyNodeId[], level: number): boolean => {
+  const settle = (id: TopologyNodeId): boolean => {
+    const node = topology.nodesById[id];
     let any = false;
-    for (const id of ids) {
-      const node = topology.nodesById[id];
-      if (!node.visible) continue;
-      if (node.kind === 'leaf') {
-        any = true;
-      } else if (visit(topology.childrenOf[id], level + 1)) {
-        contributes.add(id);
-        levels = Math.max(levels, level + 1);
-        any = true;
+    if (node.kind === 'group') {
+      for (const child of topology.childrenOf[id]) {
+        if (settle(child) && !topology.nodesById[child].clipped) any = true;
       }
     }
-    return any;
+    const result = node.visible && (node.kind === 'leaf' || any);
+    if (result) contributes.add(id);
+    return result;
   };
-  visit(topology.roots, 0);
-  return { contributes, levels };
-}
-
-/** Blend modes on drawn nodes. Hidden nodes, and nodes under hidden groups, are not drawn and not checked. */
-function checkCapability(topology: ValidatedTopology, contributes: ReadonlySet<TopologyNodeId>): TopologyRefusal[] {
-  const issues: TopologyRefusal[] = [];
-  const visit = (ids: readonly TopologyNodeId[]) => {
-    for (const id of ids) {
-      const node = topology.nodesById[id];
-      if (!node.visible || (node.kind === 'group' && !contributes.has(id))) continue;
-      if (node.blendMode !== 'source-over') {
-        issues.push(
-          refusal('unsupported-blend-mode', id, `blend mode '${node.blendMode}' is recorded but not evaluated in S01`)
-        );
-      }
-      if (node.kind === 'group') visit(topology.childrenOf[id]);
-    }
-  };
-  visit(topology.roots);
-  return issues;
+  for (const id of topology.roots) settle(id);
+  return contributes;
 }
 
 type Placement = Readonly<{ x: number; y: number }>;
@@ -326,29 +312,69 @@ function blendPixel(src: Float32Array, srcIndex: number, dst: Float32Array, dstI
   dst[dstIndex + 3] = src[srcIndex + 3] * k + dst[dstIndex + 3] * inverse;
 }
 
-function render(
+/** One node's mask, resolved for drawing: the ref, its pinned raster and where its origin lands. */
+type ResolvedMask = Readonly<{ ref: TopologyMaskRef; raster: MaskRaster; at: Placement }> | null;
+
+/**
+ * The traversal shared by planning and rendering. With `dry` set it touches no pixels: it only records the deepest
+ * scratch stack (`peak`) and the blend-mode capability refusals of every node that would be drawn, in drawing order.
+ * Planning and drawing therefore cannot disagree about which surfaces are needed (ADR 0007, "Scratch").
+ *
+ * Surfaces form a stack: `depth` is the number of surfaces live at the moment. An isolated group takes one for its
+ * result; a pass-through group takes one for its backdrop snapshot unless its cross-fade factor is exactly 1 without a
+ * mask; a clip unit takes one for its clipped stack, plus one for its base's result when the base is a group.
+ * Surfaces at one depth are reused (cleared) by later siblings.
+ */
+function traverse(
   state: PinnedState,
   frame: EvaluationFrame,
   contributes: ReadonlySet<TopologyNodeId>,
-  frameBytes: number
-): { pixels: Float32Array; surfacesAllocated: number } {
+  dry: boolean,
+  plannedSurfaces: number
+): { pixels: Float32Array; peak: number; capability: TopologyRefusal[] } {
   const { topology } = state;
-  const output = new Float32Array(frame.width * frame.height * 4);
+  const pixelCount = frame.width * frame.height;
+  const output = dry ? new Float32Array(0) : new Float32Array(pixelCount * 4);
   const pool: Float32Array[] = [];
+  const capability: TopologyRefusal[] = [];
+  let peak = 0;
+
+  const acquire = (depth: number): Float32Array => {
+    peak = Math.max(peak, depth + 1);
+    if (dry) return output;
+    if (depth >= plannedSurfaces) throw new Error(`scratch depth ${depth} exceeds the planned ${plannedSurfaces}`);
+    const existing = pool[depth];
+    if (existing) {
+      existing.fill(0);
+      return existing;
+    }
+    return (pool[depth] = new Float32Array(pixelCount * 4));
+  };
+
+  const checkBlend = (node: TopologyNode) => {
+    if (dry && node.blendMode !== 'source-over') {
+      capability.push(
+        refusal('unsupported-blend-mode', node.id, `blend mode '${node.blendMode}' is recorded but not evaluated`)
+      );
+    }
+  };
+
+  const resolveMask = (node: TopologyNode, local: Placement, parent: Placement): ResolvedMask =>
+    node.mask
+      ? { ref: node.mask, raster: state.masks[node.mask.assetId], at: maskPlacement(node.mask, local, parent) }
+      : null;
 
   const drawLeaf = (node: TopologyLeafNode, target: Float32Array, local: Placement, parent: Placement) => {
     const raster = state.contents[node.content.contentId];
     const alpha = node.opacity * node.fill;
-    const mask = node.mask;
-    const maskRaster = mask ? state.masks[mask.assetId] : null;
-    const maskAt = mask ? maskPlacement(mask, local, parent) : null;
+    const mask = resolveMask(node, local, parent);
     const x0 = Math.max(local.x, frame.x);
     const y0 = Math.max(local.y, frame.y);
     const x1 = Math.min(local.x + raster.width, frame.x + frame.width);
     const y1 = Math.min(local.y + raster.height, frame.y + frame.height);
     for (let docY = y0; docY < y1; docY += 1) {
       for (let docX = x0; docX < x1; docX += 1) {
-        const k = mask && maskRaster && maskAt ? coverageAt(mask, maskRaster, maskAt, docX, docY) * alpha : alpha;
+        const k = mask ? coverageAt(mask.ref, mask.raster, mask.at, docX, docY) * alpha : alpha;
         const srcIndex = ((docY - local.y) * raster.width + (docX - local.x)) * 4;
         const dstIndex = ((docY - frame.y) * frame.width + (docX - frame.x)) * 4;
         blendPixel(raster.pixels, srcIndex, target, dstIndex, k);
@@ -364,41 +390,170 @@ function render(
     parent: Placement
   ) => {
     const alpha = node.opacity * node.fill;
-    const mask = node.mask;
-    const maskRaster = mask ? state.masks[mask.assetId] : null;
-    const maskAt = mask ? maskPlacement(mask, local, parent) : null;
+    const mask = resolveMask(node, local, parent);
     for (let row = 0; row < frame.height; row += 1) {
       for (let column = 0; column < frame.width; column += 1) {
         const index = (row * frame.width + column) * 4;
-        const k =
-          mask && maskRaster && maskAt
-            ? coverageAt(mask, maskRaster, maskAt, frame.x + column, frame.y + row) * alpha
-            : alpha;
+        const k = mask ? coverageAt(mask.ref, mask.raster, mask.at, frame.x + column, frame.y + row) * alpha : alpha;
         blendPixel(result, index, target, index, k);
       }
     }
   };
 
-  const compose = (ids: readonly TopologyNodeId[], target: Float32Array, space: Placement, level: number) => {
+  /**
+   * Pass-through cross-fade (ADR 0007): `target = before + (target - before) * k` per channel, with
+   * `k = coverage * (opacity * fill)`, or exactly `opacity * fill` without a mask. `before` is the backdrop snapshot
+   * taken before the children were drawn straight into `target`.
+   */
+  const crossFade = (
+    node: TopologyNode,
+    before: Float32Array,
+    target: Float32Array,
+    local: Placement,
+    parent: Placement
+  ) => {
+    const alpha = node.opacity * node.fill;
+    const mask = resolveMask(node, local, parent);
+    for (let row = 0; row < frame.height; row += 1) {
+      for (let column = 0; column < frame.width; column += 1) {
+        const index = (row * frame.width + column) * 4;
+        const k = mask ? coverageAt(mask.ref, mask.raster, mask.at, frame.x + column, frame.y + row) * alpha : alpha;
+        for (let channel = 0; channel < 4; channel += 1) {
+          target[index + channel] = before[index + channel] + (target[index + channel] - before[index + channel]) * k;
+        }
+      }
+    }
+  };
+
+  /**
+   * One clip unit (ADR 0007): the base `B` and its clipped stack `T` (drawn members composed by the ordinary rules on
+   * a cleared surface). Per pixel, with `r` the base's result (its raster, or its isolated group result), `m` its mask
+   * coverage, `f` its Fill and `o` its opacity:
+   *   a  = r.alpha * m             (exactly r.alpha without a mask)  the clip shape: Fill and opacity do not shape it
+   *   kb = m * f                   (exactly f without a mask)        the base's own paint factor
+   *   u  = t * a + (r * kb) * (1 - t.alpha)                          per channel, alpha included
+   *   dst = u * o + dst * (1 - u.alpha * o)                          the unit blends with the base's opacity
+   */
+  const drawUnit = (
+    base: TopologyNode,
+    baseResult: Float32Array | null,
+    stack: Float32Array,
+    target: Float32Array,
+    local: Placement,
+    parent: Placement
+  ) => {
+    const opacity = base.opacity;
+    const fill = base.fill;
+    const mask = resolveMask(base, local, parent);
+    let source: Float32Array;
+    let sourceWidth: number;
+    let originX: number;
+    let originY: number;
+    let x0: number;
+    let y0: number;
+    let x1: number;
+    let y1: number;
+    if (base.kind === 'leaf') {
+      const raster = state.contents[base.content.contentId];
+      source = raster.pixels;
+      sourceWidth = raster.width;
+      originX = local.x;
+      originY = local.y;
+      x0 = Math.max(local.x, frame.x);
+      y0 = Math.max(local.y, frame.y);
+      x1 = Math.min(local.x + raster.width, frame.x + frame.width);
+      y1 = Math.min(local.y + raster.height, frame.y + frame.height);
+    } else {
+      source = baseResult as Float32Array;
+      sourceWidth = frame.width;
+      originX = frame.x;
+      originY = frame.y;
+      x0 = frame.x;
+      y0 = frame.y;
+      x1 = frame.x + frame.width;
+      y1 = frame.y + frame.height;
+    }
+    for (let docY = y0; docY < y1; docY += 1) {
+      for (let docX = x0; docX < x1; docX += 1) {
+        const s = ((docY - originY) * sourceWidth + (docX - originX)) * 4;
+        const d = ((docY - frame.y) * frame.width + (docX - frame.x)) * 4;
+        const coverage = mask ? coverageAt(mask.ref, mask.raster, mask.at, docX, docY) : 1;
+        const shape = mask ? source[s + 3] * coverage : source[s + 3];
+        const paint = mask ? coverage * fill : fill;
+        const keep = 1 - stack[d + 3];
+        const u0 = stack[d] * shape + source[s] * paint * keep;
+        const u1 = stack[d + 1] * shape + source[s + 1] * paint * keep;
+        const u2 = stack[d + 2] * shape + source[s + 2] * paint * keep;
+        const u3 = stack[d + 3] * shape + source[s + 3] * paint * keep;
+        const inverse = 1 - u3 * opacity;
+        target[d] = u0 * opacity + target[d] * inverse;
+        target[d + 1] = u1 * opacity + target[d + 1] * inverse;
+        target[d + 2] = u2 * opacity + target[d + 2] * inverse;
+        target[d + 3] = u3 * opacity + target[d + 3] * inverse;
+      }
+    }
+  };
+
+  const drawNode = (node: TopologyNode, target: Float32Array, space: Placement, depth: number) => {
+    checkBlend(node);
+    const local: Placement = { x: space.x + node.offset.x, y: space.y + node.offset.y };
+    if (node.kind === 'leaf') {
+      if (!dry) drawLeaf(node, target, local, space);
+      return;
+    }
+    if (node.isolation === 'isolated') {
+      const scratch = acquire(depth);
+      compose(topology.childrenOf[node.id], scratch, local, depth + 1);
+      if (!dry) drawGroupResult(node, scratch, target, local, space);
+      return;
+    }
+    // Pass-through: no snapshot is needed when the cross-fade factor is exactly 1 everywhere.
+    const needsBackdrop = node.mask !== null || node.opacity * node.fill !== 1;
+    const before = needsBackdrop ? acquire(depth) : null;
+    if (before && !dry) before.set(target);
+    compose(topology.childrenOf[node.id], target, local, needsBackdrop ? depth + 1 : depth);
+    if (before && !dry) crossFade(node, before, target, local, space);
+  };
+
+  const drawClipUnit = (
+    base: TopologyNode,
+    members: readonly TopologyNode[],
+    target: Float32Array,
+    space: Placement,
+    depth: number
+  ) => {
+    checkBlend(base);
+    const local: Placement = { x: space.x + base.offset.x, y: space.y + base.offset.y };
+    let next = depth;
+    let baseResult: Float32Array | null = null;
+    if (base.kind === 'group') {
+      // Validation refuses a pass-through base, so a group base is isolated.
+      baseResult = acquire(next);
+      next += 1;
+      compose(topology.childrenOf[base.id], baseResult, local, next);
+    }
+    const stack = acquire(next);
+    next += 1;
+    for (const member of members) drawNode(member, stack, space, next);
+    if (!dry) drawUnit(base, baseResult, stack, target, local, space);
+  };
+
+  const compose = (ids: readonly TopologyNodeId[], target: Float32Array, space: Placement, depth: number) => {
     for (const id of ids) {
       const node = topology.nodesById[id];
-      if (!node.visible) continue;
-      const local: TopologyOffset = { x: space.x + node.offset.x, y: space.y + node.offset.y };
-      if (node.kind === 'leaf') {
-        drawLeaf(node, target, local, space);
-        continue;
-      }
-      if (!contributes.has(id)) continue;
-      let scratch = pool[level];
-      if (scratch) scratch.fill(0);
-      else scratch = pool[level] = new Float32Array(frameBytes / 4);
-      compose(topology.childrenOf[id], scratch, local, level + 1);
-      drawGroupResult(node, scratch, target, local, space);
+      // A clipped node is drawn by its base's unit; a non-contributing base takes its whole run with it.
+      if (node.clipped || !contributes.has(id)) continue;
+      const run = topology.clipRunOf[id];
+      const members = run
+        ? run.filter((member) => contributes.has(member)).map((member) => topology.nodesById[member])
+        : [];
+      if (members.length === 0) drawNode(node, target, space, depth);
+      else drawClipUnit(node, members, target, space, depth);
     }
   };
 
   compose(topology.roots, output, { x: 0, y: 0 }, 0);
-  return { pixels: output, surfacesAllocated: pool.length };
+  return { pixels: output, peak, capability };
 }
 
 function evaluateUnsafe(snapshot: TopologySnapshot, options: EvaluateOptions): TopologyResult<TopologyEvaluation> {
@@ -410,24 +565,23 @@ function evaluateUnsafe(snapshot: TopologySnapshot, options: EvaluateOptions): T
   if (!state) {
     return refuse([refusal('unpinned-snapshot', null, 'evaluate only snapshots minted by pinTopologySnapshot')]);
   }
-  const { topology } = state;
-  const { contributes, levels } = planScratch(topology);
-  const capabilityIssues = checkCapability(topology, contributes);
-  if (capabilityIssues.length > 0) return refuse(capabilityIssues);
+  const contributes = contributingNodes(state.topology);
+  const plan = traverse(state, snapshot.frame, contributes, true, 0);
+  if (plan.capability.length > 0) return refuse(plan.capability);
 
   const frameBytes = snapshot.frame.width * snapshot.frame.height * SURFACE_BYTES_PER_PIXEL;
-  const required = levels * frameBytes;
+  const required = plan.peak * frameBytes;
   if (required > budget) {
     return refuse([
       refusal(
         'scratch-budget-exceeded',
         null,
-        `${levels} nested group level(s) need ${required} scratch bytes; the budget is ${budget}`
+        `${plan.peak} scratch surface(s) need ${required} scratch bytes; the budget is ${budget}`
       ),
     ]);
   }
 
-  const { pixels, surfacesAllocated } = render(state, snapshot.frame, contributes, frameBytes);
+  const { pixels, peak: surfacesAllocated } = traverse(state, snapshot.frame, contributes, false, plan.peak);
   return accept(
     Object.freeze({
       frame: snapshot.frame,
