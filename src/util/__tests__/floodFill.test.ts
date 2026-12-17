@@ -383,6 +383,60 @@ describe('degenerate input', () => {
     expect(createFloodFillMask(createImageData(4, 4, [0, 0, 0, 255]), seed)).toBeNull();
   });
 
+  // PEWORK-590: a seed that is not a coordinate must be refused before the pixel buffer is touched.
+  describe('a malformed seed is refused before any pixel is read', () => {
+    const seeds: Array<[string, { x: number; y: number }]> = [
+      ['NaN x', { x: Number.NaN, y: 0 }],
+      ['NaN y', { x: 0, y: Number.NaN }],
+      ['NaN x and y', { x: Number.NaN, y: Number.NaN }],
+      ['+Infinity x', { x: Number.POSITIVE_INFINITY, y: 0 }],
+      ['-Infinity y', { x: 0, y: Number.NEGATIVE_INFINITY }],
+      ['a negative x', { x: -1, y: 0 }],
+      ['a y past the last row', { x: 0, y: 4 }],
+    ];
+
+    /** A valid 4x4 image whose pixel buffer counts every read of `data`. */
+    const countingImage = () => {
+      const reads = { count: 0 };
+      const image = {
+        colorSpace: 'srgb',
+        width: 4,
+        height: 4,
+        get data() {
+          reads.count += 1;
+          return new Uint8ClampedArray(4 * 4 * 4).fill(255);
+        },
+      } as unknown as ImageData;
+      return { image, reads };
+    };
+
+    const entries: Array<[string, (image: ImageData, seed: { x: number; y: number }, contiguous: boolean) => unknown]> =
+      [
+        ['createFloodFillMask', (image, seed, contiguous) => createFloodFillMask(image, seed, { contiguous })],
+        [
+          'createMagicWandSelectionFromImageData',
+          (image, seed, contiguous) => createMagicWandSelectionFromImageData(image, seed, { contiguous }),
+        ],
+      ];
+
+    describe.each(entries)('%s', (_name, run) => {
+      it.each(seeds.flatMap(([label, seed]) => [true, false].map((contiguous) => [label, contiguous, seed] as const)))(
+        'returns null for %s, contiguous %s, without reading the pixels',
+        (_label, contiguous, seed) => {
+          const { image, reads } = countingImage();
+          expect(run(image, seed, contiguous)).toBeNull();
+          expect(reads.count).toBe(0);
+        }
+      );
+
+      it('control: a valid fractional seed is not refused and the pixels are read', () => {
+        const { image, reads } = countingImage();
+        expect(run(image, { x: 1.9, y: 2.5 }, true)).not.toBeNull();
+        expect(reads.count).toBeGreaterThan(0);
+      });
+    });
+  });
+
   it.each([
     ['zero width', 0, 4],
     ['zero height', 4, 0],

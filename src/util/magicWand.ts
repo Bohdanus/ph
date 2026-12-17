@@ -160,12 +160,13 @@ export function createMagicWandSelectionFromImageData(
   const { width, height } = imageData;
   if (width <= 0 || height <= 0 || !isRasterSelectionSizeWithinBudget(width, height)) return null;
 
-  const { data } = imageData;
-
   const seedX = Math.floor(seed.x);
   const seedY = Math.floor(seed.y);
-  if (seedX < 0 || seedY < 0 || seedX >= width || seedY >= height) return null;
+  // Written as "inside" so a NaN coordinate (every comparison false) is refused here, before any pixel is read
+  // or a mask allocated, instead of falling through as an out-of-image seed that is not out of the image.
+  if (!(seedX >= 0 && seedY >= 0 && seedX < width && seedY < height)) return null;
 
+  const { data } = imageData;
   const sampleColor = getPixelColor(data, getIndex(seedX, seedY, width));
   const tolerance = getToleranceDistance(options.tolerance ?? 0);
   const maskResult =
