@@ -38,14 +38,17 @@ export type SaveOutcome<O> =
   | Readonly<{ status: 'failure'; error: unknown }>
   | Readonly<{ status: 'cancelled' }>;
 
-export type BeginRefusal = 'missing-target' | 'closed' | 'malformed-target';
+export type BeginRefusal = 'missing-target' | 'closed' | 'malformed-target' | 'snapshot-failed';
+
+/** Produces the data the encoder will read and the pin will keep. Must return a copy (or deeply frozen data). */
+export type SnapshotFn<T> = (data: T) => T;
 
 export type PinnedSave<T> = Readonly<{
   token: DataToken;
   label: string;
   /** Lifetime ids open when the save began: a same-label session outside this set is a replacement, not a sibling. */
   openIdsAtStart: readonly SessionLifetimeId[];
-  /** The accepted data captured at save start: what the encoder was given. */
+  /** The snapshot taken at save start: exactly what the encoder was given. */
   data: T;
   /** True once the save has been drained by a settle. */
   readonly drained: boolean;
@@ -54,7 +57,13 @@ export type PinnedSave<T> = Readonly<{
 export type StaleSaveReason = 'edited' | 'closed' | 'replaced' | 'missing';
 
 export type SettleRefusal =
-  StaleSaveReason | 'failure' | 'cancelled' | 'already-settled' | 'malformed-save' | 'malformed-outcome';
+  | StaleSaveReason
+  | 'failure'
+  | 'cancelled'
+  | 'already-settled'
+  | 'malformed-save'
+  | 'malformed-outcome'
+  | 'foreign-outcome';
 
 export type SettleDecision<O> =
   | Readonly<{ acknowledge: true; sessionId: SessionLifetimeId; revision: number; branchRevision: number; output: O }>
@@ -67,14 +76,31 @@ export type BeginResult<T, O> =
 /** One-shot drain state, private to the module; the exposed `drained` flag reads it. */
 const drainState = new WeakMap<object, { drained: boolean }>();
 
+/** Outcomes this module produced, each bound to the one pin it belongs to. A literal object is never in here. */
+const outcomeOwner = new WeakMap<object, object>();
+
 const refuse = (reason: SettleRefusal, sessionId?: SessionLifetimeId): SettleDecision<never> =>
   Object.freeze(sessionId === undefined ? { acknowledge: false, reason } : { acknowledge: false, reason, sessionId });
 
-/** Starts a pinned save of exactly `sessionId`. Never falls back to the active session. */
+/**
+ * Starts a pinned save of exactly `sessionId`. Never falls back to the active session.
+ *
+ * CAPTURE. The accepted data is passed through `snapshot` (default: identity) and the RESULT is what the encoder
+ * receives and the pin stores. With the identity default the capture is by REFERENCE: if the live data is a mutable
+ * buffer edited in place during the encode, the encoder sees the edit. The registry's own updates replace `data`
+ * and never mutate it, but that is not a guarantee about the caller's payload. Callers that can mutate in place must
+ * pass a copying `snapshot` (or hand in deeply frozen data).
+ *
+ * LINEAGE. Ids are provider ordinals (`session-N`), so a registry from a different lineage can reuse an id.
+ * `settlePinnedSave` must therefore be given the SAME registry lineage that `beginPinnedSave` was given (the same
+ * workspace evolving through its reducers). The registry exposes no lineage token, so this is a caller obligation,
+ * not something this module can check.
+ */
 export function beginPinnedSave<T, O>(
   registry: SessionRegistry<T>,
   sessionId: unknown,
-  encode: EncodeFn<T, O>
+  encode: EncodeFn<T, O>,
+  snapshot: SnapshotFn<T> = (data) => data
 ): BeginResult<T, O> {
   if (typeof sessionId !== 'string' || sessionId.length === 0)
     return Object.freeze({ ok: false, reason: 'malformed-target' });
@@ -82,30 +108,47 @@ export function beginPinnedSave<T, O>(
   if (session === null) {
     return Object.freeze({ ok: false, reason: registry.closedIds.includes(sessionId) ? 'closed' : 'missing-target' });
   }
-  const state = { drained: false };
-  const pinned = Object.freeze({
-    token: captureDataToken({
+  let token: DataToken;
+  let captured: T;
+  try {
+    token = captureDataToken({
       sessionId: session.id,
       revision: session.revision,
       branchRevision: session.branchRevision,
-    }),
+    });
+  } catch {
+    return Object.freeze({ ok: false, reason: 'malformed-target' });
+  }
+  try {
+    captured = snapshot(session.data);
+  } catch {
+    return Object.freeze({ ok: false, reason: 'snapshot-failed' });
+  }
+  const state = { drained: false };
+  const pinned = Object.freeze({
+    token,
     label: session.label,
     openIdsAtStart: Object.freeze(registry.sessions.map((s) => s.id)),
-    data: session.data,
+    data: captured,
     get drained() {
       return state.drained;
     },
   }) as PinnedSave<T>;
   drainState.set(pinned, state);
-  // The captured data is passed by value now; the encoder never sees the registry again.
+  // The encoder receives the snapshot and never sees the registry again.
+  const bind = (value: SaveOutcome<O>): SaveOutcome<O> => {
+    const frozen = Object.freeze(value);
+    outcomeOwner.set(frozen, pinned);
+    return frozen;
+  };
   const outcome = (async (): Promise<SaveOutcome<O>> => {
     try {
       const result = await encode(pinned.data);
-      if (result && result.status === 'success') return Object.freeze({ status: 'success', output: result.output });
-      if (result && result.status === 'cancelled') return Object.freeze({ status: 'cancelled' });
-      return Object.freeze({ status: 'failure', error: new TypeError('encode returned an unknown result') });
+      if (result && result.status === 'success') return bind({ status: 'success', output: result.output });
+      if (result && result.status === 'cancelled') return bind({ status: 'cancelled' });
+      return bind({ status: 'failure', error: new TypeError('encode returned an unknown result') });
     } catch (error) {
-      return Object.freeze({ status: 'failure', error });
+      return bind({ status: 'failure', error });
     }
   })();
   return Object.freeze({ ok: true, pinned, outcome });
@@ -124,6 +167,7 @@ export function settlePinnedSave<T, O>(
   if (state === undefined) return refuse('malformed-save');
   const status = typeof outcome === 'object' && outcome !== null ? outcome.status : undefined;
   if (status !== 'success' && status !== 'failure' && status !== 'cancelled') return refuse('malformed-outcome');
+  if (outcomeOwner.get(outcome) !== pinned) return refuse('foreign-outcome', pinned.token.sessionId);
   if (state.drained) return refuse('already-settled', pinned.token.sessionId);
   state.drained = true;
   const sessionId = pinned.token.sessionId;
@@ -141,6 +185,8 @@ export function settlePinnedSave<T, O>(
     });
   }
   switch (check.reason) {
+    // `updateSessionData` advances `revision` on every update (a branch change advances both), so through the
+    // registry a branch-only difference cannot occur; the branch case is kept because the token check compares it.
     case 'revision-changed':
     case 'branch-changed':
       return refuse('edited', sessionId);
@@ -166,12 +212,13 @@ export async function runPinnedSave<T, O>(
   registry: SessionRegistry<T>,
   sessionId: unknown,
   encode: EncodeFn<T, O>,
-  getRegistry: () => SessionRegistry<T>
+  getRegistry: () => SessionRegistry<T>,
+  snapshot?: SnapshotFn<T>
 ): Promise<
   | Readonly<{ started: false; reason: BeginRefusal }>
   | Readonly<{ started: true; pinned: PinnedSave<T>; decision: SettleDecision<O> }>
 > {
-  const begun = beginPinnedSave(registry, sessionId, encode);
+  const begun = beginPinnedSave(registry, sessionId, encode, snapshot);
   if (!begun.ok) return Object.freeze({ started: false, reason: begun.reason });
   const outcome = await begun.outcome;
   return Object.freeze({

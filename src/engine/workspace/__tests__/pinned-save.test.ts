@@ -30,8 +30,13 @@ const must = <T>(r: { ok: boolean; registry: SessionRegistry<T> }) => {
   expect(r.ok).toBe(true);
   return r.registry;
 };
-const begin = (registry: SessionRegistry<Doc>, id: string, encode: (d: Doc) => Promise<EncodeResult<string>>) => {
-  const r = beginPinnedSave(registry, id, encode);
+const begin = (
+  registry: SessionRegistry<Doc>,
+  id: string,
+  encode: (d: Doc) => Promise<EncodeResult<string>>,
+  snapshot?: (d: Doc) => Doc
+) => {
+  const r = beginPinnedSave(registry, id, encode, snapshot);
   if (!r.ok) throw new Error(`begin refused: ${r.reason}`);
   return r;
 };
@@ -198,22 +203,43 @@ describe('settlePinnedSave: drains exactly once', () => {
     expect(r.pinned.drained).toBe(true);
     const second = settlePinnedSave(registry, r.pinned, outcome);
     expect(second).toMatchObject({ acknowledge: false, reason: 'already-settled' });
-    // Even a success arriving after a failure drain cannot acknowledge.
+    // A literal success is not this save's outcome, so it can neither revive nor re-drain it.
     const late = settlePinnedSave(registry, r.pinned, { status: 'success', output: 'late' });
-    expect(late).toMatchObject({ acknowledge: false, reason: 'already-settled' });
+    expect(late).toMatchObject({ acknowledge: false, reason: 'foreign-outcome' });
     expect(first.acknowledge).toBe(_name === 'success');
   });
 
-  it('a failure then a late success acknowledges nothing; a success then a failure does not revoke it', async () => {
+  it('a drained failure cannot be followed by an acknowledging success from another save', async () => {
     const { registry, a } = twoPhotos();
-    const r = begin(registry, a, okEncode);
-    const first = settlePinnedSave(registry, r.pinned, { status: 'success', output: 'o' });
-    expect(first.acknowledge).toBe(true);
-    expect(settlePinnedSave(registry, r.pinned, { status: 'failure', error: 1 }).acknowledge).toBe(false);
+    const failed = begin(registry, a, async () => {
+      throw new Error('x');
+    });
+    const good = begin(registry, a, okEncode);
+    settlePinnedSave(registry, failed.pinned, await failed.outcome);
+    expect(settlePinnedSave(registry, failed.pinned, await good.outcome)).toMatchObject({
+      acknowledge: false,
+      reason: 'foreign-outcome',
+    });
+    // The good save is still intact and acknowledges once.
+    expect(settlePinnedSave(registry, good.pinned, await good.outcome).acknowledge).toBe(true);
+    expect(settlePinnedSave(registry, good.pinned, await good.outcome)).toMatchObject({ reason: 'already-settled' });
+  });
 
-    const r2 = begin(registry, a, okEncode);
-    settlePinnedSave(registry, r2.pinned, { status: 'failure', error: 1 });
-    expect(settlePinnedSave(registry, r2.pinned, { status: 'success', output: 'o' }).acknowledge).toBe(false);
+  it('refuses a success that belongs to another save (foreign-outcome) without draining either', async () => {
+    const { registry, a, b } = twoPhotos();
+    const first = begin(registry, a, okEncode);
+    const other = begin(registry, b, okEncode);
+    const foreign = await other.outcome;
+    expect(settlePinnedSave(registry, first.pinned, foreign)).toMatchObject({
+      acknowledge: false,
+      reason: 'foreign-outcome',
+    });
+    expect(first.pinned.drained).toBe(false);
+    expect(other.pinned.drained).toBe(false);
+    // A hand-built copy of a real outcome is also foreign.
+    const copy = { ...(await first.outcome) };
+    expect(settlePinnedSave(registry, first.pinned, copy)).toMatchObject({ reason: 'foreign-outcome' });
+    expect(settlePinnedSave(registry, first.pinned, await first.outcome).acknowledge).toBe(true);
   });
 
   it('does not consume the save on a malformed outcome or a forged save handle', async () => {
@@ -224,13 +250,13 @@ describe('settlePinnedSave: drains exactly once', () => {
       reason: 'malformed-outcome',
     });
     expect(r.pinned.drained).toBe(false);
-    expect(settlePinnedSave(registry, r.pinned, { status: 'success', output: 'o' }).acknowledge).toBe(true);
+    expect(settlePinnedSave(registry, r.pinned, await r.outcome).acknowledge).toBe(true);
     const forged = { ...r.pinned } as PinnedSave<Doc>;
-    expect(settlePinnedSave(registry, forged, { status: 'success', output: 'o' })).toMatchObject({
+    expect(settlePinnedSave(registry, forged, await r.outcome)).toMatchObject({
       acknowledge: false,
       reason: 'malformed-save',
     });
-    expect(settlePinnedSave(registry, null as never, { status: 'success', output: 'o' })).toMatchObject({
+    expect(settlePinnedSave(registry, null as never, await r.outcome)).toMatchObject({
       reason: 'malformed-save',
     });
   });
@@ -293,5 +319,115 @@ describe('purity and ordering', () => {
     const closed = must(closeSession(registry, a));
     const refused = await runPinnedSave(closed, a, okEncode, () => closed);
     expect(refused).toEqual({ started: false, reason: 'closed' });
+  });
+});
+
+describe('snapshot, lineage and refusal style', () => {
+  it('with a copying snapshot an in-place mutation of the live bytes during encode does not change what was encoded', async () => {
+    const { registry, a } = twoPhotos();
+    const live = registry.sessions.find((x) => x.id === a)!.data;
+    let release!: () => void;
+    const gate = new Promise<void>((res) => {
+      release = res;
+    });
+    let seen: number[] = [];
+    const r = begin(
+      registry,
+      a,
+      async (d) => {
+        await gate;
+        seen = [...d.bytes];
+        return { status: 'success', output: 'x' };
+      },
+      (d) => ({ ...d, bytes: d.bytes.slice() })
+    );
+    live.bytes.fill(7);
+    release();
+    await r.outcome;
+    expect(seen).toEqual(A_BYTES);
+    expect(r.pinned.data.bytes).not.toBe(live.bytes);
+  });
+
+  it('documents the limit: the default capture is by reference, so an in-place mutation IS seen', async () => {
+    const { registry, a } = twoPhotos();
+    const live = registry.sessions.find((x) => x.id === a)!.data;
+    let release!: () => void;
+    const gate = new Promise<void>((res) => {
+      release = res;
+    });
+    let seen: number[] = [];
+    const r = begin(registry, a, async (d) => {
+      await gate;
+      seen = [...d.bytes];
+      return { status: 'success', output: 'x' };
+    });
+    live.bytes.fill(7);
+    release();
+    await r.outcome;
+    expect(seen).toEqual([7, 7, 7, 7, 7, 7, 7, 7]);
+  });
+
+  it('a throwing snapshot is a typed refusal and never reaches the encoder', () => {
+    const { registry, a } = twoPhotos();
+    let calls = 0;
+    const r = beginPinnedSave(
+      registry,
+      a,
+      async () => {
+        calls += 1;
+        return { status: 'cancelled' };
+      },
+      () => {
+        throw new Error('copy failed');
+      }
+    );
+    expect(r).toEqual({ ok: false, reason: 'snapshot-failed' });
+    expect(calls).toBe(0);
+  });
+
+  it('runPinnedSave forwards the snapshot', async () => {
+    const { registry, a } = twoPhotos();
+    let seen: Uint8Array | undefined;
+    const res = await runPinnedSave(
+      registry,
+      a,
+      async (d) => {
+        seen = d.bytes;
+        return { status: 'success', output: 'x' };
+      },
+      () => registry,
+      (d) => ({ ...d, bytes: d.bytes.slice() })
+    );
+    expect(res.started && res.decision.acknowledge).toBe(true);
+    expect(seen).not.toBe(registry.sessions[0].data.bytes);
+  });
+
+  it('pins current behaviour: ids are ordinals, so a DIFFERENT registry lineage can acknowledge (caller obligation)', async () => {
+    // Not a safety claim: settle must be given the same lineage as begin. Another lineage with an equal id and
+    // equal revisions is indistinguishable here, because the registry exposes no lineage token.
+    const { registry, a } = twoPhotos();
+    const r = begin(registry, a, okEncode);
+    const other = twoPhotos().registry;
+    expect(settlePinnedSave(other, r.pinned, await r.outcome).acknowledge).toBe(true);
+  });
+
+  it('an unrelated, differently named session opened after A closed leaves the refusal as closed', async () => {
+    const { registry, a } = twoPhotos();
+    const r = begin(registry, a, okEncode);
+    const closed = must(closeSession(registry, a));
+    const next = openSession(closed, { label: 'other.png', data: doc(5) });
+    expect(settlePinnedSave(next.registry, r.pinned, await r.outcome)).toMatchObject({
+      acknowledge: false,
+      reason: 'closed',
+    });
+  });
+
+  it('returns a typed malformed-target refusal, not a throw, for a record with a malformed revision', () => {
+    const { registry, a } = twoPhotos();
+    const broken = {
+      ...registry,
+      sessions: registry.sessions.map((x) => (x.id === a ? { ...x, revision: -1 } : x)),
+    } as SessionRegistry<Doc>;
+    expect(beginPinnedSave(broken, a, okEncode)).toEqual({ ok: false, reason: 'malformed-target' });
   });
 });
