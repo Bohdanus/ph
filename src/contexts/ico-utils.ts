@@ -106,6 +106,10 @@ function decodeBmpIcon(data: Uint8Array): ReturnType<typeof decodeBmp> {
   new Uint8Array(synthetic, 14, pixelDataOffset).set(data.subarray(0, pixelDataOffset));
   const syntheticDib = new DataView(synthetic, 14);
   syntheticDib.setInt32(8, height, true);
+  // The 16-byte mask block is the BITMAPV3INFOHEADER layout (40 header bytes plus four mask DWORDs, the
+  // last one alpha). `decodeBmp` reads the alpha DWORD only for a header declaring 56 bytes, and an ICO
+  // always declares 40, so without this the explicit alpha was dropped and only the AND mask survived.
+  if (auxiliarySize === 16) syntheticDib.setUint32(0, 56, true);
   new Uint8Array(synthetic, 14 + pixelDataOffset).set(data.subarray(pixelDataOffset, pixelDataOffset + xorSize));
 
   const decoded = decodeBmp(synthetic);

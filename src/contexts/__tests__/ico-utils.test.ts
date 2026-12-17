@@ -434,6 +434,71 @@ describe('ICO decoding of 32-bit DIB entries', () => {
   });
 });
 
+describe('ICO decoding of explicit alpha in a 40-byte BI_BITFIELDS header', () => {
+  /** A 16-byte mask block (RGB plus alpha) and room for both forms, so the wide reading is the one used. */
+  function alphaIcon(rows: IconRow[], width: number, masks?: number[]) {
+    return icon(
+      buildDib({
+        width,
+        height: 1,
+        bitsPerPixel: 32,
+        compression: 3,
+        maskBytes: 16,
+        masks,
+        trailingBytes: 8,
+        rows,
+      }),
+      width,
+      1
+    );
+  }
+
+  it('keeps explicit partial alpha when the AND mask is clear', async () => {
+    installImageHarness();
+    const image = await decodeIco(alphaIcon([{ rgba: [10, 20, 30, 64, 40, 50, 60, 192] }], 2));
+    expect(Array.from(image.data)).toEqual([10, 20, 30, 64, 40, 50, 60, 192]);
+  });
+
+  it('lets a set AND-mask bit override explicit alpha to fully transparent', async () => {
+    installImageHarness();
+    const image = await decodeIco(
+      alphaIcon([{ rgba: [10, 20, 30, 64, 40, 50, 60, 192], transparent: [true, false] }], 2)
+    );
+    expect(Array.from(image.data)).toEqual([10, 20, 30, 0, 40, 50, 60, 192]);
+  });
+
+  it('keeps zero and full explicit alpha exactly', async () => {
+    installImageHarness();
+    const image = await decodeIco(alphaIcon([{ rgba: [1, 2, 3, 0, 4, 5, 6, 255] }], 2));
+    expect(Array.from(image.data)).toEqual([1, 2, 3, 0, 4, 5, 6, 255]);
+  });
+
+  it('stays opaque when the three-mask block has no alpha DWORD and the AND mask is clear', async () => {
+    installImageHarness();
+    const dib = buildDib({
+      width: 2,
+      height: 1,
+      bitsPerPixel: 32,
+      compression: 3,
+      maskBytes: 12,
+      // The first pixel's four bytes sit where a wrongly assumed alpha DWORD would be read, and they
+      // spell the usual alpha mask, so a decoder that read them would keep the 64 below.
+      rows: [{ rgba: [0, 0, 0, 255, 10, 20, 30, 64] }],
+    });
+    expect(Array.from((await decodeIco(icon(dib, 2, 1))).data)).toEqual([0, 0, 0, 255, 10, 20, 30, 255]);
+  });
+
+  it('honours an alpha mask that is not the top byte', async () => {
+    installImageHarness();
+    // Channel order is still B, G, R, A in memory, so a mask of 0x000000ff on the alpha DWORD reads the
+    // first byte (blue) as alpha: this pins that the mask value, not a fixed byte, selects the channel.
+    const image = await decodeIco(
+      alphaIcon([{ rgba: [10, 20, 30, 64] }], 1, [0x00ff0000, 0x0000ff00, 0x000000ff, 0x000000ff])
+    );
+    expect(image.data[3]).toBe(30);
+  });
+});
+
 describe('ICO decoding of legacy colour depths', () => {
   it('decodes an 8-bit palette icon', async () => {
     installImageHarness();
