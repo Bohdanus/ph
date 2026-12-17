@@ -226,27 +226,27 @@ function bandPoints(): Point[][] {
 }
 
 /** The same band as a committed store selection, for the move arm's fixture. */
-function bandSelection(row: number, id = 'selection-1'): Selection {
+function bandSelection(row: number, id = 'selection-1', originX = 0): Selection {
   return {
     id,
     isActive: true,
     geometry: 'rectangle',
     sourceTool: 'rectangular-selection',
     lifecycle: 'committed',
-    pos: { x: 0, y: row, width: 200, height: MARQUEE_THICKNESS_PX },
+    pos: { x: originX, y: row, width: 200, height: MARQUEE_THICKNESS_PX },
     points: bandPoints(),
   };
 }
 
 /** The band a COLUMN press makes, as a committed store selection. */
-function columnBandSelection(column: number, id = 'selection-1'): Selection {
+function columnBandSelection(column: number, id = 'selection-1', originY = 0): Selection {
   return {
     id,
     isActive: true,
     geometry: 'rectangle',
     sourceTool: 'rectangular-selection',
     lifecycle: 'committed',
-    pos: { x: column, y: 0, width: MARQUEE_THICKNESS_PX, height: 120 },
+    pos: { x: column, y: originY, width: MARQUEE_THICKNESS_PX, height: 120 },
     points: [
       [
         { x: 0, y: 0 },
@@ -462,10 +462,11 @@ describe('SingleRowColumnMarqueeToolArea', () => {
       gesture(toolArea, [canvas(0, 0)]);
 
       const selection = committedSelection(singleSelectionEdit());
-      // `x: 0`, not the frame's 30: a row band starts at the DOCUMENT's left edge, and a stored
-      // `pos` is document space, so the band is `{0, 40}` there and canvas `(-30, 0)` once the
-      // ants map it back — which is the canvas the press happened on.
-      expect(selection.pos).toEqual({ x: 0, y: 40, width: 200, height: 1 });
+      // `x: 30`, the frame's left edge: a row band spans the VISIBLE frame, so on a cropped document it
+      // starts where the crop starts and is canvas `(0, 0)` once the ants map it back, the canvas the
+      // press happened on. (An earlier version of this case expected `x: 0`, the document's own left
+      // edge, which put the band 30 pixels left of the crop and cut 30 pixels off its right end.)
+      expect(selection.pos).toEqual({ x: 30, y: 40, width: 200, height: 1 });
     });
   });
 
@@ -549,9 +550,9 @@ describe('SingleRowColumnMarqueeToolArea', () => {
       gesture(toolArea, [canvas(5, 5), canvas(95, 5)]);
 
       const selection = committedSelection(singleSelectionEdit());
-      // `y: 0`, not the frame's 40: a column band starts at the DOCUMENT's top edge, for the same
-      // reason the row band starts at its left one.
-      expect(selection.pos).toEqual({ x: 125, y: 0, width: 1, height: 120 });
+      // `y: 40`, the frame's top edge: a column band spans the visible frame, for the same reason the
+      // row band starts at its left edge.
+      expect(selection.pos).toEqual({ x: 125, y: 40, width: 1, height: 120 });
     });
   });
 
@@ -579,7 +580,7 @@ describe('SingleRowColumnMarqueeToolArea', () => {
 
     it('moves only on the document delta, never on the frame offset', () => {
       storeState.documentFrame = OFFSET_FRAME;
-      storeState.selections = [bandSelection(60)];
+      storeState.selections = [bandSelection(60, 'selection-1', OFFSET_FRAME.x)];
       storeState.activeSelectionId = 'selection-1';
       const toolArea = renderArea();
 
@@ -593,7 +594,7 @@ describe('SingleRowColumnMarqueeToolArea', () => {
 
     it('moves the band down by exactly the pointer delta', () => {
       storeState.documentFrame = OFFSET_FRAME;
-      storeState.selections = [bandSelection(60)];
+      storeState.selections = [bandSelection(60, 'selection-1', OFFSET_FRAME.x)];
       storeState.activeSelectionId = 'selection-1';
       const toolArea = renderArea();
 
@@ -601,7 +602,7 @@ describe('SingleRowColumnMarqueeToolArea', () => {
       gesture(toolArea, [canvas(100, 20), canvas(100, 50)]);
 
       const [moved] = singleSelectionEdit().payload.updates.selections;
-      expect(moved.pos).toEqual({ x: 0, y: 90, width: 200, height: 1 });
+      expect(moved.pos).toEqual({ x: 30, y: 90, width: 200, height: 1 });
     });
 
     it('commits nothing when the drag ends where it started', () => {
@@ -682,7 +683,7 @@ describe('SingleRowColumnMarqueeToolArea', () => {
 
     it('lands a moved band on an integral row even from a fractional pointer', () => {
       storeState.documentFrame = OFFSET_FRAME;
-      storeState.selections = [bandSelection(60)];
+      storeState.selections = [bandSelection(60, 'selection-1', OFFSET_FRAME.x)];
       storeState.activeSelectionId = 'selection-1';
       const toolArea = renderArea();
 
@@ -691,7 +692,7 @@ describe('SingleRowColumnMarqueeToolArea', () => {
       gesture(toolArea, [canvas(100, 20), canvas(100, 40.4)]);
 
       const [moved] = singleSelectionEdit().payload.updates.selections;
-      expect(moved.pos).toEqual({ x: 0, y: 80, width: 200, height: 1 });
+      expect(moved.pos).toEqual({ x: 30, y: 80, width: 200, height: 1 });
     });
 
     it('treats a press one row ABOVE the band as a fresh draw, because the hit area is one pixel', () => {
@@ -1318,10 +1319,12 @@ describe('SingleRowColumnMarqueeToolArea', () => {
       fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, ...canvas(5, 40) });
       fireEvent.pointerMove(toolArea, { button: 0, pointerId: 1, ...canvas(5, 40) });
 
-      expect(ctx.moveTo).toHaveBeenCalledWith(-30, 40);
-      expect(ctx.lineTo).toHaveBeenCalledWith(170, 40);
-      expect(ctx.lineTo).toHaveBeenCalledWith(170, 41);
-      expect(ctx.lineTo).toHaveBeenCalledWith(-30, 41);
+      // The band spans the visible frame, so on canvas it runs from x = 0 to the frame's width, not from
+      // -30 to 170 as it did while it was built against document coordinates.
+      expect(ctx.moveTo).toHaveBeenCalledWith(0, 40);
+      expect(ctx.lineTo).toHaveBeenCalledWith(200, 40);
+      expect(ctx.lineTo).toHaveBeenCalledWith(200, 41);
+      expect(ctx.lineTo).toHaveBeenCalledWith(0, 41);
     });
 
     it('clears the overlay on release, so the preview does not outlive the gesture', () => {
@@ -1532,5 +1535,225 @@ describe('committed band geometry, read through the store readers', () => {
 
     expect([...new Set(rows)].sort()).toEqual([30, 31]);
     expect([...new Set(corners.map((point) => point.x))].sort()).toEqual([0, 200]);
+  });
+
+  /**
+   * PEWORK-603: a band is built and clamped against the VISIBLE frame, then positioned once in document
+   * space. Every case here uses a frame whose origin is not (0, 0), because on an uncropped document the
+   * frame origin is zero and a clamp against document coordinates is indistinguishable from the right one.
+   *
+   * The arithmetic is the card's: frame {x: 30, y: 40, width: 200, height: 120}, a single-row click at
+   * frame-local (80, 100) must commit {x: 30, y: 140, width: 200, height: 1}.
+   */
+  describe('a band on a cropped document spans the visible frame (PEWORK-603)', () => {
+    it('row: a click at local (80, 100) commits the full frame width at document row 140', () => {
+      storeState.documentFrame = OFFSET_FRAME;
+      const toolArea = renderArea();
+
+      gesture(toolArea, [canvas(80, 100)]);
+
+      expect(committedSelection(singleSelectionEdit()).pos).toEqual({ x: 30, y: 140, width: 200, height: 1 });
+    });
+
+    it('column: a click at local (190, 100) commits the full frame height at document column 220', () => {
+      storeState.documentFrame = OFFSET_FRAME;
+      storeState.toolName = 'single-column-marquee';
+      const toolArea = renderArea();
+
+      gesture(toolArea, [canvas(190, 100)]);
+
+      expect(committedSelection(singleSelectionEdit()).pos).toEqual({ x: 220, y: 40, width: 1, height: 120 });
+    });
+
+    it.each([
+      ['the first row', canvas(80, 0), 40],
+      ['the last row', canvas(80, 119), 159],
+      ['a press above the frame, clamped to the first row', canvas(80, -50), 40],
+      ['a press below the frame, clamped to the LAST row of the frame, not of the document', canvas(80, 500), 159],
+    ])('row: %s', (_label, point, documentRow) => {
+      storeState.documentFrame = OFFSET_FRAME;
+      const toolArea = renderArea();
+
+      gesture(toolArea, [point]);
+
+      expect(committedSelection(singleSelectionEdit()).pos).toEqual({
+        x: 30,
+        y: documentRow,
+        width: 200,
+        height: 1,
+      });
+    });
+
+    it.each([
+      ['the first column', canvas(0, 50), 30],
+      ['the last column', canvas(199, 50), 229],
+      ['a press left of the frame, clamped to the first column', canvas(-50, 50), 30],
+      ['a press right of the frame, clamped to the last column of the frame', canvas(500, 50), 229],
+    ])('column: %s', (_label, point, documentColumn) => {
+      storeState.documentFrame = OFFSET_FRAME;
+      storeState.toolName = 'single-column-marquee';
+      const toolArea = renderArea();
+
+      gesture(toolArea, [point]);
+
+      expect(committedSelection(singleSelectionEdit()).pos).toEqual({
+        x: documentColumn,
+        y: 40,
+        width: 1,
+        height: 120,
+      });
+    });
+
+    it('works with a negative frame origin (a document cropped past its top-left)', () => {
+      storeState.documentFrame = { x: -20, y: -10, width: 200, height: 120 };
+      const toolArea = renderArea();
+
+      gesture(toolArea, [canvas(80, 100)]);
+
+      expect(committedSelection(singleSelectionEdit()).pos).toEqual({ x: -20, y: 90, width: 200, height: 1 });
+    });
+
+    it('a zero-origin frame is unchanged: the band starts at x 0', () => {
+      storeState.documentFrame = { x: 0, y: 0, width: 200, height: 120 };
+      const toolArea = renderArea();
+
+      gesture(toolArea, [canvas(80, 100)]);
+
+      expect(committedSelection(singleSelectionEdit()).pos).toEqual({ x: 0, y: 100, width: 200, height: 1 });
+    });
+
+    it('the stored points stay relative to the band origin, so the ants draw it on the crop', () => {
+      storeState.documentFrame = OFFSET_FRAME;
+      const toolArea = renderArea();
+
+      gesture(toolArea, [canvas(80, 100)]);
+
+      expect(committedSelection(singleSelectionEdit()).points).toEqual(bandPoints());
+    });
+
+    it('a press at the far cross-axis edge of the band grabs it and moves it', () => {
+      storeState.documentFrame = OFFSET_FRAME;
+      storeState.selections = [bandSelection(60, 'selection-1', OFFSET_FRAME.x)];
+      storeState.activeSelectionId = 'selection-1';
+
+      // Canvas x 199 is document x 229, the band's last column: a MOVE of the existing band.
+      gesture(renderArea(), [canvas(199, 20), canvas(199, 30)]);
+      const moved = singleSelectionEdit().payload.updates.selections;
+      expect(moved).toHaveLength(1);
+      expect(moved[0].id).toBe('selection-1');
+      expect(moved[0].pos).toEqual({ x: 30, y: 70, width: 200, height: 1 });
+    });
+
+    it('a press one pixel past the band end draws a new band instead of moving the old one', () => {
+      storeState.documentFrame = OFFSET_FRAME;
+      storeState.selections = [bandSelection(60, 'selection-1', OFFSET_FRAME.x)];
+      storeState.activeSelectionId = 'selection-1';
+
+      // Canvas x 200 is document x 230, one past the band's last column (229), on the band's own row.
+      gesture(renderArea(), [canvas(200, 20)]);
+
+      const { selections } = singleSelectionEdit().payload.updates;
+      expect(selections.map((selection) => selection.id)).toContain('selection-1');
+      expect(selections).toHaveLength(2);
+      expect(committedSelection(singleSelectionEdit()).id).not.toBe('selection-1');
+    });
+
+    it('a drag that ends on the band it started on writes nothing on a cropped document (row)', () => {
+      storeState.documentFrame = OFFSET_FRAME;
+      storeState.selections = [bandSelection(60, 'selection-1', OFFSET_FRAME.x)];
+      storeState.activeSelectionId = 'selection-1';
+
+      // Out to canvas row 50 (document 90) and back to row 20 (document 60), the band's own row.
+      gesture(renderArea(), [canvas(100, 20), canvas(100, 50), canvas(100, 20)]);
+
+      expect(selectionEdits()).toEqual([]);
+    });
+
+    it('a drag that ends on the band it started on writes nothing on a cropped document (column)', () => {
+      storeState.documentFrame = OFFSET_FRAME;
+      storeState.toolName = 'single-column-marquee';
+      storeState.selections = [columnBandSelection(125, 'selection-1', OFFSET_FRAME.y)];
+      storeState.activeSelectionId = 'selection-1';
+
+      gesture(renderArea(), [canvas(95, 60), canvas(105, 60), canvas(95, 60)]);
+
+      expect(selectionEdits()).toEqual([]);
+    });
+
+    it('a row band handed to the column tool stays a row band on a cropped document', () => {
+      storeState.documentFrame = OFFSET_FRAME;
+      storeState.toolName = 'single-column-marquee';
+      storeState.selections = [bandSelection(60, 'selection-1', OFFSET_FRAME.x)];
+      storeState.activeSelectionId = 'selection-1';
+
+      // Canvas (100, 20) is document (130, 60): on the row band. The column tool moves it as a ROW.
+      gesture(renderArea(), [canvas(100, 20), canvas(100, 50)]);
+
+      const [moved] = singleSelectionEdit().payload.updates.selections;
+      expect(moved.pos).toEqual({ x: 30, y: 90, width: 200, height: 1 });
+    });
+
+    // The band row is read from the frame-local pointer as it arrives. Converting it to document space and back,
+    // `(4 + 0.1) - 0.1`, is 3.9999999999999996, which floors one row early; crop only produces integer frames, but
+    // a stored or imported frame may be fractional.
+    it('uses the frame-local pointer as it arrives, so a fractional frame origin cannot shift the row', () => {
+      storeState.documentFrame = { x: 0.1, y: 0.1, width: 200, height: 120 };
+      const toolArea = renderArea();
+
+      gesture(toolArea, [canvas(80, 4)]);
+
+      expect(committedSelection(singleSelectionEdit()).pos).toEqual({ x: 0 + 0.1, y: 4 + 0.1, width: 200, height: 1 });
+    });
+
+    it('a column band on a cropped document is grabbed and moved along its own axis only', () => {
+      storeState.documentFrame = OFFSET_FRAME;
+      storeState.toolName = 'single-column-marquee';
+      storeState.selections = [columnBandSelection(125, 'selection-1', OFFSET_FRAME.y)];
+      storeState.activeSelectionId = 'selection-1';
+
+      // Canvas x 95 is document column 125; dragging to canvas x 105 is document column 135.
+      gesture(renderArea(), [canvas(95, 60), canvas(105, 90)]);
+
+      const [moved] = singleSelectionEdit().payload.updates.selections;
+      expect(moved.pos).toEqual({ x: 135, y: 40, width: 1, height: 120 });
+    });
+
+    it('a band left over from before the crop (document-origin) is not mistaken for a band of the cropped frame', () => {
+      storeState.documentFrame = OFFSET_FRAME;
+      // x 0 is not the frame's left edge, so this rect does not span the visible frame: it is not a band.
+      storeState.selections = [bandSelection(60, 'selection-1', 0)];
+      storeState.activeSelectionId = 'selection-1';
+
+      gesture(renderArea(), [canvas(100, 20)]);
+
+      // A press that is not on a band starts a fresh create: the old selection is not moved.
+      const edit = singleSelectionEdit();
+      expect(edit.payload.updates.selections.some((selection) => selection.id !== 'selection-1')).toBe(true);
+    });
+
+    it('paints a column preview on the crop at the pointer column', () => {
+      storeState.documentFrame = OFFSET_FRAME;
+      storeState.toolName = 'single-column-marquee';
+      const ctx = createOverlayContext();
+      const toolArea = renderArea(ctx);
+
+      fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, ...canvas(95, 5) });
+      fireEvent.pointerMove(toolArea, { button: 0, pointerId: 1, ...canvas(95, 5) });
+
+      expect(ctx.moveTo).toHaveBeenCalledWith(95, 0);
+      expect(ctx.lineTo).toHaveBeenCalledWith(96, 0);
+      expect(ctx.lineTo).toHaveBeenCalledWith(96, 120);
+      expect(ctx.lineTo).toHaveBeenCalledWith(95, 120);
+    });
+
+    it('cancelling a gesture on a cropped document writes nothing', () => {
+      storeState.documentFrame = OFFSET_FRAME;
+      const toolArea = renderArea();
+
+      fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, ...canvas(80, 100) });
+      fireEvent.pointerCancel(toolArea, { button: 0, pointerId: 1 });
+
+      expect(selectionEdits()).toEqual([]);
+    });
   });
 });
