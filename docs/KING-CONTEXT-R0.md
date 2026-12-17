@@ -34,4 +34,14 @@ The `ph-coord-spike` SQL connection reported `current_user = postgres`. It can w
 
 R0 helpers remain read-only. Their templates and tests do not establish live enrollment.
 
-The exact `PEWORK-227` plan in King remains the coordination record for R0. It was still Proposed and unowned on the last read. This candidate does not change ticket state, owner, or attempt. The optional Nemotron work in the existing plan is not part of this runtime: free models may review this code, but they do not choose rows, call King, or influence ACK/claim behavior.
+## Offline obligation report fixture
+
+`scripts/lib/king-obligation-reconciliation.mjs` accepts explicit snapshot fixtures and returns a deterministic obligation report. It does not open a Supabase connection or call the authenticated King client. This is a data-model and fail-closed behavior fixture only; it does not prove that a live reader can obtain these records or that a live inbox can be reconciled.
+
+The caller supplies separately keyed obligations, current work-item rows, immutable handoffs, delivery observations, content dispositions, explicit supersession evidence, an authorized supersession-authority roster, an `asOf` timestamp, and a completeness flag for every source. An obligation key is stable across repeated reports, while separate keys on the same work item remain separate. Its age begins at the first handoff and does not reset when a later message reports the same obligation. The exact seen-message-ID set is used for inbox continuation; a high numeric ID is never a watermark.
+
+Only a reply to the latest handoff with the exact message ID and code, work item, attempt, evidence revision, sender, and recipient can be considered. Its content must be explicitly classified as verified and have an independent verifier. The reply itself proves delivery when there is no separate delivery receipt. A reply about older evidence does not clear a newer obligation. A blocked reply remains outstanding and carries its route and checkpoint; it is no longer shown as awaiting a reply. Explicit supersession requires a readable, verified source naming the exact old and new obligation, an authorized source sender, and a different verifier. Unreadable, unauthorized, contradictory, or incomplete evidence stays unknown or open. The report never writes an ACK, claim, owner, task state, receipt, or schema change.
+
+The fixture includes the 16 Dec executor example: PEMSG-2271 preserves the attempt-1 candidate referenced by PEMSG-2260, but that reply changes the next work to candidate review and lawful disposition. It is not treated as an ACK, reassignment, or closure. The candidate reference is retained and the original obligation age remains visible.
+
+PEWORK-227 remains the coordination record for this bounded R0 shadow slice. A fixture result is not proof of live runtime enrollment, rollout readiness, task completion, or authorization to change coordination state. Free-model review is advisory and does not choose rows, call King, or influence ACK/claim behavior.
