@@ -58,7 +58,13 @@ const storeState = {
   totalSize: { width: 800, height: 600 },
   documentId: 'document-a',
   documentFrame: { x: 0, y: 0, width: 800, height: 600 },
+  viewState: { zoom: 1, fitScaleCompensation: 1, rotation: 0, panX: 0, panY: 0, fitToScreen: true },
 };
+
+const displayState = { fit: 1, dpr: 1 };
+
+vi.mock('../../../hooks/useWorkspaceFitScale.ts', () => ({ useWorkspaceFitScale: () => displayState.fit }));
+vi.mock('../../../hooks/useDevicePixelRatio.ts', () => ({ useDevicePixelRatio: () => displayState.dpr }));
 
 vi.mock('../../../contexts/StoreContext.tsx', () => ({
   useStore: () => [storeState, h.dispatch],
@@ -143,6 +149,9 @@ describe('RulerToolArea', () => {
     storeState.documentId = 'document-a';
     storeState.documentFrame = { x: 0, y: 0, width: 800, height: 600 };
     storeState.totalSize = { width: 800, height: 600 };
+    storeState.viewState = { zoom: 1, fitScaleCompensation: 1, rotation: 0, panX: 0, panY: 0, fitToScreen: true };
+    displayState.fit = 1;
+    displayState.dpr = 1;
     strokes.length = 0;
     currentPath.length = 0;
     ctx.beginPath.mockClear();
@@ -394,6 +403,99 @@ describe('RulerToolArea', () => {
     const edge = strokes[strokes.length - 4];
     expect(face.width).toBe(1);
     expect(edge.width).toBe(3);
+  });
+
+  describe('screen-sized rule under live view changes (PEWORK-612)', () => {
+    const stableOverlayRef = { current: ctx as unknown as CanvasRenderingContext2D };
+    const rerenderStable = (view_: ReturnType<typeof renderArea>) =>
+      view_.rerender(
+        <>
+          <RulerToolArea className="test" overlayCtxRef={stableOverlayRef} />
+          <Probe />
+        </>
+      );
+    const lastFace = () => strokes[strokes.length - 1].width;
+    const lastEdge = () => strokes[strokes.length - 4].width;
+
+    const drawnLine = () => {
+      const rendered = renderArea();
+      act(() => {
+        drag(rendered.container, { x: 10, y: 10 }, { x: 110, y: 10 });
+      });
+      return rendered;
+    };
+
+    it.each([
+      [0.5, 1, 2, 6],
+      [0.5, 4, 0.5, 1.5],
+      [1, 0.5, 2, 6],
+      [0.4, 2.5, 1, 3],
+    ])('at fit %f and view zoom %f the stationary line repaints at 1 and 3 screen pixels', (fit, zoom, face, edge) => {
+      displayState.fit = 0.5;
+      const rendered = drawnLine();
+      expect(lastFace()).toBe(2);
+
+      displayState.fit = fit;
+      storeState.viewState = { ...storeState.viewState, zoom };
+      rerenderStable(rendered);
+
+      expect(lastFace()).toBeCloseTo(face, 10);
+      expect(lastEdge()).toBeCloseTo(edge, 10);
+      expect(h.dispatch).not.toHaveBeenCalled();
+    });
+
+    it('includes the fit compensation in the effective zoom', () => {
+      const rendered = drawnLine();
+      storeState.viewState = { ...storeState.viewState, zoom: 2, fitScaleCompensation: 0.5 };
+      rerenderStable(rendered);
+      expect(lastFace()).toBe(1);
+
+      storeState.viewState = { ...storeState.viewState, zoom: 2, fitScaleCompensation: 2 };
+      rerenderStable(rendered);
+      expect(lastFace()).toBe(0.25);
+    });
+
+    it('repaints when only the display density changes, and keeps the measurement', () => {
+      const rendered = drawnLine();
+      const published = probeOf(rendered.container);
+      ctx.clearRect.mockClear();
+      const before = strokes.length;
+
+      displayState.dpr = 2;
+      rerenderStable(rendered);
+
+      expect(strokes.length).toBeGreaterThan(before);
+      expect(ctx.clearRect).toHaveBeenCalled();
+      expect(probeOf(rendered.container)).toBe(published);
+      // Logical scale, not device scale: the density is already in the canvas transform.
+      expect(lastFace()).toBe(1);
+
+      displayState.dpr = 1;
+      ctx.clearRect.mockClear();
+      rerenderStable(rendered);
+      expect(ctx.clearRect).toHaveBeenCalled();
+    });
+
+    it('does not repaint when nothing the rule depends on changed', () => {
+      const rendered = drawnLine();
+      rerenderStable(rendered); // settles the overlay ref identity the helper passes on every render
+      const before = strokes.length;
+
+      rerenderStable(rendered);
+
+      expect(strokes.length).toBe(before);
+    });
+
+    it('a new drag after a zoom still draws at screen size', () => {
+      const rendered = drawnLine();
+      storeState.viewState = { ...storeState.viewState, zoom: 4 };
+      rerenderStable(rendered);
+      act(() => {
+        drag(rendered.container, { x: 20, y: 20 }, { x: 120, y: 20 });
+      });
+
+      expect(lastFace()).toBe(0.25);
+    });
   });
 
   it('honours a hit radius that is reachable, in document pixels', () => {
