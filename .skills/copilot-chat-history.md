@@ -6,6 +6,7 @@ description: Locate and query GitHub Copilot Chat panel and Agent sessions from 
 # Copilot Chat History
 
 Use this skill to find, search, summarize, or export historical GitHub Copilot Chat conversations. Do not authenticate to GitHub or access remote hosts unless explicitly authorized.
+Another local agent host may use it only when it has authorized filesystem access to the relevant Copilot data store; an inaccessible store is an unknown source, not evidence that no session exists.
 
 ## Safety
 

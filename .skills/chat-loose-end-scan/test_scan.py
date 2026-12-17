@@ -207,6 +207,49 @@ class ForwardReferenceTests(unittest.TestCase):
 
         self.assertEqual(refs, [])
 
+    def test_exact_generated_session_titles_are_not_reference_needles(self):
+        titles = [
+            "New session - 2026-12-03T12:06:30.601Z",
+            "New session - 2026-12-03T12:06:30+01:00",
+        ]
+        for index, title in enumerate(titles):
+            target_id = f"target-{index}"
+            later_id = f"later-{index}"
+            self.add_session(target_id, title, 100 + index, 250 + index)
+            self.add_session(later_id, f"Later {index}", 260 + index, 300 + index)
+            self.add_text(later_id, f"generated-title-{index}", f"Continues {title}.", 270 + index)
+
+        rows = window_sessions(self.con, "/repo", 100, 400)
+        ids = [row["id"] for row in rows]
+        index = {row["id"]: dict(row) for row in rows}
+        last_times = last_part_times(self.con, ids)
+        refs = forward_refs(self.con, ids, index, last_times)
+
+        self.assertEqual(refs["target-0"], [])
+        self.assertEqual(refs["target-1"], [])
+
+    def test_non_generated_or_invalid_timestamp_titles_remain_reference_needles(self):
+        titles = [
+            "New session - 2026-12-03T12:06:30.601Z follow-up",
+            "New session - 2026-99-99T12:06:30Z",
+            "new session - 2026-12-03T12:06:30Z",
+        ]
+        for index, title in enumerate(titles):
+            target_id = f"target-{index}"
+            later_id = f"later-{index}"
+            self.add_session(target_id, title, 100 + index, 250 + index)
+            self.add_session(later_id, f"Later {index}", 260 + index, 300 + index)
+            self.add_text(later_id, f"custom-title-{index}", f"Continues {title}.", 270 + index)
+
+        rows = window_sessions(self.con, "/repo", 100, 400)
+        ids = [row["id"] for row in rows]
+        index = {row["id"]: dict(row) for row in rows}
+        last_times = last_part_times(self.con, ids)
+        refs = forward_refs(self.con, ids, index, last_times)
+
+        self.assertEqual({edge["by"] for edge in refs["target-0"]}, {"later-0"})
+        self.assertEqual({edge["by"] for edge in refs["target-1"]}, {"later-1"})
+
     def test_hyphenated_session_id_does_not_match_a_longer_hyphenated_token(self):
         self.add_session("abc-def", "Target", 100, 250)
         self.add_session("exact", "Exact reference", 140, 180)

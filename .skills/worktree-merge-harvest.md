@@ -429,7 +429,7 @@ pin asserts something still true, it stays.
 
 ## Step 6 — land, delete, record
 
-> **Current landing procedure:** start or adopt the coordinator worktree with `npm run task:start`. Keep the candidate-side sync merge below in the candidate worktree, then use the pinned `main:landing land` wrapper for the main update. Check landing mode and occupancy first. While mode is `legacy`, the old owner-tracked recovery protocol remains active; CAS is not the default until 10 consecutive `shadow-ok` results. See [ORCHESTRATION-V2](../docs/ORCHESTRATION-V2.md).
+> **Current landing procedure:** start or adopt the coordinator worktree with `npm run task:start`. Keep the candidate-side sync merge below in the candidate worktree, then use the pinned `main:landing land` wrapper for the main update. Check landing mode and occupancy first. While mode is `legacy`, the old owner-tracked recovery protocol remains active; CAS is not the default until 10 consecutive `shadow-ok` results. See repository-root `docs/ORCHESTRATION-V2.md`.
 
 Only here, and only for branches that came through steps 1–5.
 
@@ -681,7 +681,7 @@ skipped its own safety steps.
   conflict sides, or resolve a merge there: those operations can destroy another
   session's uncommitted work or record an unreviewed resolution. The sole
   metadata-recovery exception is `git worktree repair` when the Git manual
-  requires running it from main. Follow [Recovering Git metadata](../docs/ORCHESTRATION.md#recovering-git-metadata): stop writers, take and compare an independent
+  requires running it from main. Follow the “Recovering Git metadata” section in repository-root `docs/ORCHESTRATION.md`: stop writers, take and compare an independent
   backup, and run only the documented repair after confirming the affected paths
   and admin directories. It may repair worktree links; it is never a merge or a
   working-tree-content fix. If a merge conflicts in `main`, `git merge --abort`
