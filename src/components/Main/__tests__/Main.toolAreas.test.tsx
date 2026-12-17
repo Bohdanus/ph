@@ -34,6 +34,8 @@ const GuardedMain = () => (
 
 const setBlankImage = vi.hoisted(() => vi.fn());
 const setImageFromUpload = vi.hoisted(() => vi.fn());
+/** The module-level import revision of `useApp`, held by the test so a replacement can "begin" at a chosen moment. */
+const importRevision = vi.hoisted(() => ({ current: 0 }));
 const openLoadImageDialog = vi.hoisted(() => vi.fn());
 const openNewImageDialog = vi.hoisted(() => vi.fn());
 const drawAllLayers = vi.hoisted(() => vi.fn());
@@ -83,7 +85,10 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
   useStore: () => [storeState, vi.fn()],
 }));
 
-vi.mock('../../../hooks/useApp.ts', () => ({ useApp: () => ({ setBlankImage, setImageFromUpload }) }));
+vi.mock('../../../hooks/useApp.ts', () => ({
+  useApp: () => ({ setBlankImage, setImageFromUpload }),
+  documentImportRevision: () => importRevision.current,
+}));
 vi.mock('../../../contexts/useFile.tsx', () => ({ useFile: () => ({ openLoadImageDialog, openNewImageDialog }) }));
 vi.mock('../../../contexts/AutoSaveContext.tsx', () => ({ useAutoSave: () => ({ isCheckingAutosave: false }) }));
 vi.mock('../../../contexts/useLayer.ts', () => ({ useLayers: () => ({ drawAllLayers }) }));
@@ -1063,7 +1068,9 @@ describe('Main file drop', () => {
 
     dropOnMain(main);
 
-    await waitFor(() => expect(setImageFromUpload).toHaveBeenCalledWith({ fileName: 'photo.png' }));
+    await waitFor(() =>
+      expect(setImageFromUpload).toHaveBeenCalledWith({ fileName: 'photo.png' }, { startedAtRevision: 0 })
+    );
     expect(loadDocumentFile).toHaveBeenCalledExactlyOnceWith(file);
     expect(main.className).not.toContain('border-dashed');
     // A document at rest has nothing to discard, so `confirmDiscard` resolves `true` without
@@ -1071,6 +1078,96 @@ describe('Main file drop', () => {
     // the claim, and this is what keeps a guard that prompted for an empty document from
     // passing by resolving `true` anyway.
     expect(screen.queryByTestId('confirm-dialog')).not.toBeInTheDocument();
+  });
+
+  describe('against a document replacement that begins while the drop is still working (PEWORK-600, PEWORK-601)', () => {
+    /** A promise the test settles by hand, so the moment the decode finishes is the test's choice. */
+    const deferred = <T,>() => {
+      let resolve!: (value: T) => void;
+      let reject!: (reason: unknown) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    };
+
+    beforeEach(() => {
+      importRevision.current = 7;
+    });
+
+    afterEach(() => {
+      importRevision.current = 0;
+    });
+
+    it('hands the revision observed at the drop to the import, so a replacement during the decode overtakes it', async () => {
+      const decode = deferred<{ fileName: string }>();
+      loadDocumentFile.mockReturnValueOnce(decode.promise);
+      render(<GuardedMain />);
+
+      dropOnMain(screen.getByRole('main'));
+      await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(1));
+      // New B commits while A is still decoding: the revision moves on.
+      importRevision.current = 8;
+      decode.resolve({ fileName: 'a.png' });
+
+      await waitFor(() => expect(setImageFromUpload).toHaveBeenCalledTimes(1));
+      // The token is the one observed BEFORE the first await (7), not the current one (8): `setImageFromUpload`
+      // compares it with its live counter and opens nothing, so B stays.
+      expect(setImageFromUpload).toHaveBeenCalledWith({ fileName: 'a.png' }, { startedAtRevision: 7 });
+    });
+
+    it('lets the later of two overlapping drops win even when the earlier one finishes decoding last', async () => {
+      const first = deferred<{ fileName: string }>();
+      const second = deferred<{ fileName: string }>();
+      loadDocumentFile.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+      render(<GuardedMain />);
+      const main = screen.getByRole('main');
+
+      dropOnMain(main);
+      await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(1));
+      dropOnMain(main);
+      await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(2));
+      second.resolve({ fileName: 'second.png' });
+      await waitFor(() => expect(setImageFromUpload).toHaveBeenCalledTimes(1));
+      first.resolve({ fileName: 'first.png' });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(setImageFromUpload).toHaveBeenCalledExactlyOnceWith({ fileName: 'second.png' }, { startedAtRevision: 7 });
+    });
+
+    it('does not decode at all when a replacement began while the discard prompt was open', async () => {
+      storeState.hasUnsavedChanges = true;
+      render(<GuardedMain />);
+
+      dropOnMain(screen.getByRole('main'));
+      expect(await screen.findByTestId('confirm-dialog')).toBeInTheDocument();
+      // A New document committed from elsewhere while the prompt is on screen; the user then accepts the discard.
+      importRevision.current = 8;
+      fireEvent.click(screen.getByTestId('confirm-dialog-confirm-button'));
+
+      await waitFor(() => expect(screen.queryByTestId('confirm-dialog')).not.toBeInTheDocument());
+      expect(loadDocumentFile).not.toHaveBeenCalled();
+      expect(setImageFromUpload).not.toHaveBeenCalled();
+    });
+
+    it('opens nothing and logs one failure when the decode rejects after a replacement', async () => {
+      const decode = deferred<{ fileName: string }>();
+      loadDocumentFile.mockReturnValueOnce(decode.promise);
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      render(<GuardedMain />);
+
+      dropOnMain(screen.getByRole('main'));
+      await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(1));
+      importRevision.current = 8;
+      decode.reject(new Error('unsupported'));
+
+      await waitFor(() => expect(logged).toHaveBeenCalledWith('Failed to open file:', new Error('unsupported')));
+      expect(setImageFromUpload).not.toHaveBeenCalled();
+      logged.mockRestore();
+    });
   });
 
   it('ignores a drop that carries no files', () => {
@@ -1149,7 +1246,9 @@ describe('Main file drop', () => {
     // The payload is what the drop actually publishes: `setImageFromUpload(await loadDocumentFile(file))`,
     // and the decoder resolves the document `beforeEach` installed, so a handler that published
     // the `File`, a name string or the frame instead would fail here.
-    await waitFor(() => expect(setImageFromUpload).toHaveBeenCalledExactlyOnceWith({ fileName: 'photo.png' }));
+    await waitFor(() =>
+      expect(setImageFromUpload).toHaveBeenCalledExactlyOnceWith({ fileName: 'photo.png' }, { startedAtRevision: 0 })
+    );
     expect(screen.queryByTestId('confirm-dialog')).not.toBeInTheDocument();
   });
 
@@ -1168,7 +1267,9 @@ describe('Main file drop', () => {
 
     // The published payload is the decoded document, not the dropped `File`: accepting the prompt
     // unblocks one `setImageFromUpload(await loadDocumentFile(file))`, so one drop publishes once.
-    await waitFor(() => expect(setImageFromUpload).toHaveBeenCalledExactlyOnceWith({ fileName: 'photo.png' }));
+    await waitFor(() =>
+      expect(setImageFromUpload).toHaveBeenCalledExactlyOnceWith({ fileName: 'photo.png' }, { startedAtRevision: 0 })
+    );
     await waitFor(() => expect(screen.queryByTestId('confirm-dialog')).not.toBeInTheDocument());
   });
 

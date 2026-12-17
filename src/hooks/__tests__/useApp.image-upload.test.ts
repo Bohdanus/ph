@@ -1,7 +1,7 @@
 import { act, render, screen } from '@testing-library/react';
 import { createElement, useSyncExternalStore } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useApp } from '../useApp.ts';
+import { documentImportRevision, useApp } from '../useApp.ts';
 import type { Layer } from '../../contexts/layer-types.ts';
 import type { PsdDocument } from '../../contexts/psd-utils.ts';
 import type { ImageUploadResponse } from '../../contexts/useFile.tsx';
@@ -211,6 +211,22 @@ describe('useApp setImageFromUpload', () => {
 
     expect(harness.canvasSize).toEqual({ width: 100, height: 50 });
     expect(harness.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('opens nothing from a raster upload whose caller began before a newer document replacement (PEWORK-600)', async () => {
+    const app = useApp();
+    const startedAtRevision = documentImportRevision();
+    app.setBlankImage({ color: '#ffffff', opacity: 1, size: { width: 100, height: 50 }, isBedrock: true });
+    layerMocks.createLayerFromBitmap.mockClear();
+    harness.dispatch.mockClear();
+
+    await expect(
+      app.setImageFromUpload({ fileName: 'late.png', image: createImage(80, 40) }, { startedAtRevision })
+    ).resolves.toBe(false);
+
+    expect(layerMocks.createLayerFromBitmap).not.toHaveBeenCalled();
+    expect(harness.dispatch).not.toHaveBeenCalled();
+    expect(harness.canvasSize).toEqual({ width: 100, height: 50 });
   });
 
   it('renames the rendered document once the image layer exists', async () => {

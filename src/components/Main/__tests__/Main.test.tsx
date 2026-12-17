@@ -55,6 +55,7 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
 
 vi.mock('../../../hooks/useApp.ts', () => ({
   useApp: () => ({ setBlankImage: vi.fn(), setImageFromUpload: vi.fn() }),
+  documentImportRevision: () => 0,
 }));
 
 vi.mock('../../../contexts/useFile.tsx', () => ({
