@@ -1023,6 +1023,113 @@ const MODULE_STATE: Readonly<Record<string, readonly [ModuleStateVerdict, string
   ],
 };
 
+/**
+ * Every module-level mutable container (an empty `new Map`, `new Set`, `new WeakMap`, `new WeakSet`, `new Array`,
+ * `[]`, or a `{ current: ... }` box) in src/contexts, src/hooks, src/filters and src/tools, plus the `let` state of the
+ * three singleton stores the let census does not reach. The verdict vocabulary is the let census's: there is no
+ * separate "content-addressed" or "weak by identity" verdict, so those are `app-global` and say so in the reason.
+ * A populated literal table (`new Set([...])`) is a read-only lookup and is not a container here.
+ */
+const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, string]>> = {
+  'src/contexts/history-model.ts ownDeepFrozenCopies': [
+    'app-global',
+    'a WeakSet keyed by object identity: the proof that a document was frozen by this module, not session data',
+  ],
+  'src/contexts/layer-renderer.ts rasterPreviewCanvases': [
+    'app-global',
+    'a WeakSet keyed by canvas identity (weak, content-addressed by object), not by session',
+  ],
+  'src/contexts/layer-renderer.ts sourceOnlyShapeBitmapCache': [
+    'app-global',
+    'a WeakMap keyed by bitmap identity, memoizing a pure comparison',
+  ],
+  'src/contexts/materialization.ts nestedKeyIds': [
+    'app-global',
+    'a key-string to id intern table, content-addressed (nearest verdict: app-global) and bounded by eviction',
+  ],
+  'src/contexts/render-telemetry.ts listeners': ['app-global', 'subscribers to render telemetry'],
+  'src/contexts/render-telemetry.ts ring': ['app-global', 'a fixed-size telemetry ring buffer'],
+  'src/contexts/useHistory.ts undoRedoTimings': [
+    'app-global',
+    'development-only undo and redo timing samples for replay budget measurement',
+  ],
+  'src/contexts/useLayer.ts smallCapsDraftOnLastPaintByCanvas': [
+    'app-global',
+    'a WeakMap keyed by canvas element identity, not by session',
+  ],
+  'src/contexts/view-state.ts viewStateRef': [
+    'session-scoped-required',
+    'one shared view-state box for whichever document is displayed, while view state is session data; needs owner decision on how activation swaps it',
+  ],
+  'src/filters/fade.ts CHANNELS': [
+    'app-global',
+    'a registry filled once at module load from the blend-mode registry, read-only afterwards',
+  ],
+  'src/filters/precomputed-filter-result.ts pending': [
+    'session-gated',
+    'one handed-over filter result, cleared by the dialog commit; it holds a raster of one document, so it must not survive a session change (needs owner decision)',
+  ],
+  'src/hooks/document-gesture.ts documentGestureListeners': [
+    'app-global',
+    'subscribers to the open-gesture state; the gesture itself is session-gated',
+  ],
+  'src/hooks/filter-gallery-draft.ts draftOwners': [
+    'session-gated',
+    'the open galleries and filter dialogs of the active session only, consulted by commands that must not commit a draft',
+  ],
+  'src/hooks/useFilterDialog.ts rememberedParams': [
+    'app-global',
+    "each filter's last OK values for the life of the app, never stored and not tied to a document",
+  ],
+  'src/hooks/usePaintStroke.ts IDLE_POINTS': ['app-global', 'a shared empty-array identity that is never mutated'],
+  'src/hooks/useRect.ts ROTATION_CURSOR_CACHE': [
+    'app-global',
+    'a bounded cursor-image cache keyed by rotation angle, which is content',
+  ],
+  'src/hooks/useSelectionAnts.ts selectionOutlineCache': [
+    'app-global',
+    'a cache keyed by mask data, which is content, not a session id',
+  ],
+  'src/tools/color-sampler-store.ts current': [
+    'session-scoped-required',
+    'one sampler list for the displayed document, dropped when the frame identity changes rather than kept per session (needs owner decision)',
+  ],
+  'src/tools/color-sampler-store.ts epoch': [
+    'session-scoped-required',
+    'bumps when the samplers are dropped for another frame; follows the sampler list (needs owner decision)',
+  ],
+  'src/tools/color-sampler-store.ts frameKey': [
+    'session-scoped-required',
+    'the frame identity the sampler list belongs to; follows the sampler list (needs owner decision)',
+  ],
+  'src/tools/color-sampler-store.ts listeners': ['app-global', 'subscribers to the sampler store'],
+  'src/tools/ruler-measurement-store.ts current': [
+    'session-scoped-required',
+    'one measuring line for the displayed document, dropped when the document id or frame changes rather than kept per session (needs owner decision)',
+  ],
+  'src/tools/ruler-measurement-store.ts frameKey': [
+    'session-scoped-required',
+    'the document and frame identity the line belongs to; follows the line (needs owner decision)',
+  ],
+  'src/tools/ruler-measurement-store.ts listeners': ['app-global', 'subscribers to the ruler store'],
+  'src/tools/text.ts canvasCapsMode': ['app-global', 'a WeakMap keyed by canvas context identity, not by session'],
+  'src/tools/text.ts nativeSmallCapsCache': [
+    'app-global',
+    'a WeakMap keyed by canvas context identity holding a font-capability probe',
+  ],
+  'src/tools/text.ts textRasterCache': [
+    'app-global',
+    'a bounded LRU of text rasters keyed by a content key (nearest verdict: app-global)',
+  ],
+};
+
+/** `let` state in singleton stores the container scanner would otherwise miss, classified with the containers. */
+const CONTAINER_LET_FILES = [
+  'src/filters/precomputed-filter-result.ts',
+  'src/tools/color-sampler-store.ts',
+  'src/tools/ruler-measurement-store.ts',
+] as const;
+
 const repositoryRoot = resolve(import.meta.dirname, '../../..');
 const read = (relative: string): string => readFileSync(join(repositoryRoot, relative), 'utf8');
 
@@ -1053,6 +1160,37 @@ const moduleLevelLets = (): string[] => {
       if (!/\.(ts|tsx)$/.test(name) || /\.test\./.test(name)) continue;
       for (const letName of letNames(read(`${directory}/${name}`))) found.push(`${directory}/${name} ${letName}`);
     }
+  }
+  return found.sort();
+};
+
+const CONTAINER_DIRECTORIES = ['src/contexts', 'src/hooks', 'src/filters', 'src/tools'] as const;
+
+/**
+ * Column-0 `const NAME` (exported or not) initialised with an empty Map, Set, WeakMap, WeakSet or Array, `[]`,
+ * or a `{ current: ... }` box. Indented declarations are function locals and never match.
+ */
+const CONTAINER_DECLARATION =
+  /^(?:export )?const ([A-Za-z0-9_]+)(?:\s*:\s*[^=\n]+)?\s*=\s*(?:new (?:Map|Set|WeakMap|WeakSet)(?:<.*>)?\(\)|new Array\(|\[\]|\{\s*current\s*:)/gm;
+
+const containerNames = (source: string): string[] => [...source.matchAll(CONTAINER_DECLARATION)].map((m) => m[1]!);
+
+const sourceFiles = (directory: string): string[] =>
+  readdirSync(join(repositoryRoot, directory), { withFileTypes: true }).flatMap((entry) => {
+    const path = `${directory}/${entry.name}`;
+    if (entry.isDirectory()) return entry.name === '__tests__' ? [] : sourceFiles(path);
+    return /\.(ts|tsx)$/.test(entry.name) && !/\.test\./.test(entry.name) ? [path] : [];
+  });
+
+const moduleLevelContainers = (): string[] => {
+  const found: string[] = [];
+  for (const directory of CONTAINER_DIRECTORIES) {
+    for (const path of sourceFiles(directory)) {
+      for (const name of containerNames(read(path))) found.push(`${path} ${name}`);
+    }
+  }
+  for (const path of CONTAINER_LET_FILES) {
+    for (const name of letNames(read(path))) found.push(`${path} ${name}`);
   }
   return found.sort();
 };
@@ -1137,6 +1275,43 @@ describe('census: the store actions, fields and module state, classified', () =>
     expect(Object.keys(MODULE_STATE).filter((l) => !lets.includes(l))).toEqual([]);
     expect(lets.length).toBe(22);
     expect(read('src/contexts/useFile.tsx')).not.toMatch(/lastExportMarker|getLastExportMarker|exportMarkerSeq/);
+  });
+
+  it('the container scanner finds a Map container and a { current } box and ignores locals and populated tables', () => {
+    const sample = [
+      'const cache = new Map<string, number>();',
+      'export const ref: { current: number | null } = { current: null };',
+      'export const box = { current: 0 };',
+      'const weak = new WeakMap<object, string>();',
+      'const items: string[] = [];',
+      'const table = new Set([1, 2]);',
+      '  const local = new Map();',
+      'function f() {',
+      '  const inner = new Set();',
+      '}',
+    ].join('\n');
+    expect(containerNames(sample)).toEqual(['cache', 'ref', 'box', 'weak', 'items']);
+  });
+
+  it('every module-level container in src/contexts, src/hooks, src/filters and src/tools has a verdict, and none is stale', () => {
+    const containers = moduleLevelContainers();
+    expect(containers.filter((c) => !Object.hasOwn(MODULE_CONTAINERS, c))).toEqual([]);
+    expect(Object.keys(MODULE_CONTAINERS).filter((c) => !containers.includes(c))).toEqual([]);
+    expect(containers.length).toBe(27);
+  });
+
+  it('the named containers are in the container census', () => {
+    for (const key of [
+      'src/contexts/view-state.ts viewStateRef',
+      'src/hooks/filter-gallery-draft.ts draftOwners',
+      'src/hooks/useFilterDialog.ts rememberedParams',
+      'src/hooks/document-gesture.ts documentGestureListeners',
+      'src/filters/precomputed-filter-result.ts pending',
+      'src/tools/color-sampler-store.ts current',
+      'src/tools/ruler-measurement-store.ts current',
+    ]) {
+      expect(Object.hasOwn(MODULE_CONTAINERS, key), key).toBe(true);
+    }
   });
 
   it('exactly one module-level counter must become per-session, and two are gated by the open gesture', () => {
