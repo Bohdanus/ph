@@ -25,52 +25,86 @@ const PIXELS: Record<string, number[]> = {
 const STORED = ['A', 'B', 'C', 'D', 'E', 'F'];
 const [WIDTH, HEIGHT] = [2, 3];
 
-function u16(bytes: Uint8Array, offset: number, value: number) {
-  bytes[offset] = value & 0xff;
-  bytes[offset + 1] = (value >>> 8) & 0xff;
+interface TiffOptions {
+  bigEndian?: boolean;
+  /** One strip per row (RowsPerStrip 1) instead of a single strip. */
+  perRowStrips?: boolean;
 }
 
-function u32(bytes: Uint8Array, offset: number, value: number) {
-  u16(bytes, offset, value & 0xffff);
-  u16(bytes, offset + 2, value >>> 16);
+/** The Orientation entry: `type` 1 BYTE, 3 SHORT, 4 LONG; `count` > 1 writes `value` as the raw 4-byte field (little-endian only). */
+interface OrientationTag {
+  type?: 1 | 3 | 4;
+  count: number;
+  value: number;
 }
 
-/** A little-endian, uncompressed, one-strip RGBA (unassociated alpha) TIFF. `orientation` is the raw 4-byte value field. */
-function rgbaTiff(width: number, height: number, names: string[], orientation?: { count: number; value: number }) {
+/**
+ * An uncompressed RGBA (unassociated alpha) TIFF. Values that fit the 4-byte field are stored inline in the width of
+ * their type, larger ones as an offset, as the format requires.
+ */
+function rgbaTiff(
+  width: number,
+  height: number,
+  names: string[],
+  orientation?: OrientationTag,
+  { bigEndian = false, perRowStrips = false }: TiffOptions = {}
+) {
+  const u16 = (bytes: Uint8Array, offset: number, value: number) => {
+    bytes[offset + (bigEndian ? 1 : 0)] = value & 0xff;
+    bytes[offset + (bigEndian ? 0 : 1)] = (value >>> 8) & 0xff;
+  };
+  const u32 = (bytes: Uint8Array, offset: number, value: number) => {
+    u16(bytes, offset + (bigEndian ? 2 : 0), value & 0xffff);
+    u16(bytes, offset + (bigEndian ? 0 : 2), value >>> 16);
+  };
+  const strips = perRowStrips ? height : 1;
   const entryCount = orientation ? 11 : 10;
   const ifdSize = 2 + entryCount * 12 + 4;
   const bitsOffset = 8 + ifdSize;
-  const stripOffset = bitsOffset + 8;
-  const stripLength = width * height * 4;
-  const bytes = new Uint8Array(stripOffset + stripLength);
-  bytes.set([0x49, 0x49, 42, 0, 8, 0, 0, 0]);
+  const offsetsArray = bitsOffset + 8;
+  const countsArray = offsetsArray + (strips > 1 ? strips * 4 : 0);
+  const dataOffset = countsArray + (strips > 1 ? strips * 4 : 0);
+  const rowBytes = width * 4;
+  const bytes = new Uint8Array(dataOffset + rowBytes * height);
+  bytes.set(bigEndian ? [0x4d, 0x4d, 0, 42, 0, 0, 0, 8] : [0x49, 0x49, 42, 0, 8, 0, 0, 0]);
   u16(bytes, 8, entryCount);
-  // [tag, type (3 SHORT, 4 LONG), count, value field]; sorted by tag, as the format requires.
+  // [tag, type (1 BYTE, 3 SHORT, 4 LONG), count, value or offset]; sorted by tag, as the format requires.
   const entries: Array<[number, number, number, number]> = [
     [256, 3, 1, width],
     [257, 3, 1, height],
     [258, 3, 4, bitsOffset],
     [259, 3, 1, 1],
     [262, 3, 1, 2],
-    [273, 4, 1, stripOffset],
-    ...(orientation
-      ? ([[274, 3, orientation.count, orientation.value]] as Array<[number, number, number, number]>)
-      : []),
+    [273, 4, strips, strips > 1 ? offsetsArray : dataOffset],
+    ...(orientation ? ([[274, orientation.type ?? 3, orientation.count, orientation.value]] as typeof entries) : []),
     [277, 3, 1, 4],
-    [278, 3, 1, height],
-    [279, 4, 1, stripLength],
+    [278, 3, 1, perRowStrips ? 1 : height],
+    [279, 4, strips, strips > 1 ? countsArray : rowBytes * height],
     [338, 3, 1, 2],
   ];
+  const typeSize: Record<number, number> = { 1: 1, 3: 2, 4: 4 };
   entries.forEach(([tag, type, count, value], index) => {
     const offset = 10 + index * 12;
     u16(bytes, offset, tag);
     u16(bytes, offset + 2, type);
     u32(bytes, offset + 4, count);
-    u32(bytes, offset + 8, value);
+    const field = offset + 8;
+    if (typeSize[type] * count > 4) u32(bytes, field, value);
+    else if (count > 1)
+      u32(bytes, field, value); // raw field, e.g. two SHORTs (little-endian tests only)
+    else if (type === 1) bytes[field] = value;
+    else if (type === 3) u16(bytes, field, value);
+    else u32(bytes, field, value);
   });
   u32(bytes, 10 + entryCount * 12, 0);
   [8, 8, 8, 8].forEach((bits, index) => u16(bytes, bitsOffset + index * 2, bits));
-  names.forEach((name, index) => bytes.set(PIXELS[name], stripOffset + index * 4));
+  if (strips > 1) {
+    for (let row = 0; row < strips; row += 1) {
+      u32(bytes, offsetsArray + row * 4, dataOffset + row * rowBytes);
+      u32(bytes, countsArray + row * 4, rowBytes);
+    }
+  }
+  names.forEach((name, index) => bytes.set(PIXELS[name], dataOffset + index * 4));
   return new Blob([bytes.buffer as ArrayBuffer], { type: 'image/tiff' });
 }
 
@@ -174,4 +208,63 @@ describe('loadTiffFile honours the Orientation tag', () => {
       expect(decoded).toEqual({ width: 2, height: 3, rows: ['AB', 'CD', 'EF'] });
     }
   );
+});
+
+describe('loadTiffFile orientation across file layouts', () => {
+  const expected: Record<number, string[]> = {
+    1: ['AB', 'CD', 'EF'],
+    2: ['BA', 'DC', 'FE'],
+    3: ['FE', 'DC', 'BA'],
+    4: ['EF', 'CD', 'AB'],
+    5: ['ACE', 'BDF'],
+    6: ['ECA', 'FDB'],
+    7: ['FDB', 'ECA'],
+    8: ['BDF', 'ACE'],
+  };
+
+  it.each([1, 2, 3, 4, 5, 6, 7, 8])('big-endian file, SHORT tag: orientation %i', async (value) => {
+    const decoded = await decodedGrid(rgbaTiff(WIDTH, HEIGHT, STORED, { count: 1, value }, { bigEndian: true }));
+    expect(decoded.rows).toEqual(expected[value]);
+  });
+
+  it.each([
+    ['little-endian BYTE', { type: 1 as const }, false],
+    ['little-endian LONG', { type: 4 as const }, false],
+    ['big-endian BYTE', { type: 1 as const }, true],
+    ['big-endian LONG', { type: 4 as const }, true],
+  ])('%s Orientation tag is read the same as SHORT', async (_name, { type }, bigEndian) => {
+    for (const value of [3, 6, 8]) {
+      const decoded = await decodedGrid(rgbaTiff(WIDTH, HEIGHT, STORED, { type, count: 1, value }, { bigEndian }));
+      expect(decoded.rows).toEqual(expected[value]);
+    }
+  });
+
+  it.each([5, 6, 7, 8])('one strip per row (multi-strip), orientation %i', async (value) => {
+    const decoded = await decodedGrid(rgbaTiff(WIDTH, HEIGHT, STORED, { count: 1, value }, { perRowStrips: true }));
+    expect(decoded.rows).toEqual(expected[value]);
+  });
+
+  it('multi-strip and big-endian together still decode an untagged file in stored order', async () => {
+    const decoded = await decodedGrid(
+      rgbaTiff(WIDTH, HEIGHT, STORED, undefined, { bigEndian: true, perRowStrips: true })
+    );
+    expect(decoded).toEqual({ width: 2, height: 3, rows: ['AB', 'CD', 'EF'] });
+  });
+
+  // Single-row and single-column images: the quarter-turn values must still swap width and height.
+  it.each([
+    // [orientation, stored width, stored height, stored names, visual rows]
+    [6, 3, 1, 'ABC', ['A', 'B', 'C']],
+    [8, 3, 1, 'ABC', ['C', 'B', 'A']],
+    [6, 1, 3, 'ACE', ['ECA']],
+    [8, 1, 3, 'ACE', ['ACE']],
+    [5, 1, 3, 'ACE', ['ACE']],
+    [7, 3, 1, 'ABC', ['C', 'B', 'A']],
+    [2, 1, 3, 'ACE', ['A', 'C', 'E']],
+    [4, 3, 1, 'ABC', ['ABC']],
+  ])('orientation %i on a stored %ix%i image (%s)', async (value, width, height, names, rows) => {
+    const decoded = await decodedGrid(rgbaTiff(width, height, [...names], { count: 1, value }));
+    expect(decoded.rows).toEqual(rows);
+    expect({ width: decoded.width, height: decoded.height }).toEqual({ width: rows[0].length, height: rows.length });
+  });
 });
