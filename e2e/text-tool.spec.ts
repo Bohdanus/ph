@@ -18,7 +18,7 @@ import {
 import { waitForCanvasPixels } from './helpers/canvas-redraw';
 import { captureCanvasScreenshot } from './helpers/cdp-helpers';
 import { imageBoundsToCss, imagePointToCss } from './helpers/screenshot-scale';
-import { clickToolButton } from './helpers/toolbar-helpers';
+import { clickToolButton, withBarMore } from './helpers/toolbar-helpers';
 
 /**
  * The Text tool had no end-to-end coverage: `e2e/color.spec.ts` is a single test about
@@ -2192,7 +2192,7 @@ test.describe('Text tool', () => {
       {
         name: 'text-tracked',
         rect: SECOND_DRAFT_RECT,
-        apply: async () => page.locator('#tracking-slider').fill('400'),
+        apply: async () => withBarMore(page, async () => page.locator('#tracking-slider').fill('400')),
       },
     ]);
 

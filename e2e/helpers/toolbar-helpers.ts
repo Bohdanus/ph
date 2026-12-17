@@ -925,3 +925,22 @@ export async function navigateAndSelectInFlyout(
   await page.keyboard.press('Enter');
   await expect(page.getByRole('menu')).toBeHidden({ timeout: 1000 });
 }
+
+/**
+ * Opens the options bar's "More" panel when the current tool's controls did not all fit one row (a mouse
+ * layout moves the overflow there instead of scrolling). A no-op when every control is already on the bar.
+ */
+export const openBarMoreIfPresent = async (page: Page): Promise<void> => {
+  const more = page.getByRole('button', { name: 'More options' });
+  if ((await more.count()) === 0) return;
+  if ((await more.getAttribute('aria-expanded')) !== 'true') await more.click();
+};
+
+/** Runs `action` with the More panel open and closes the panel afterwards, so it cannot cover the canvas. */
+export const withBarMore = async (page: Page, action: () => Promise<void>): Promise<void> => {
+  const more = page.getByRole('button', { name: 'More options' });
+  const opened = (await more.count()) > 0 && (await more.getAttribute('aria-expanded')) !== 'true';
+  if (opened) await more.click();
+  await action();
+  if (opened && (await more.count()) > 0 && (await more.getAttribute('aria-expanded')) === 'true') await more.click();
+};

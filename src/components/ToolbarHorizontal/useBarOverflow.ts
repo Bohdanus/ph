@@ -15,6 +15,8 @@ export const BAR_FINE_POINTER_QUERY = '(pointer: fine) and (hover: hover)';
 /** Width reserved for the More button, and the gap between it and the controls. */
 const MORE_BUTTON_RESERVE = 72;
 
+const PINNED_BUTTON = /^(Commit|Cancel|Apply|Done|Copy|Paste|Deselect|Clear)$/i;
+
 const rowOf = (wrapper: HTMLElement): HTMLElement | null => {
   let element: Element | null = wrapper.firstElementChild;
   while (element && element.children.length === 1 && element.firstElementChild) {
@@ -25,7 +27,7 @@ const rowOf = (wrapper: HTMLElement): HTMLElement | null => {
 
 /** Help boxes (the blue hint) get their full text in `data-help` for the hover popover and a `title`. */
 const tagHelp = (row: HTMLElement) => {
-  for (const box of Array.from(row.querySelectorAll<HTMLElement>('[class*="bg-blue-50"]'))) {
+  for (const box of Array.from(row.querySelectorAll<HTMLElement>('.bg-blue-50'))) {
     const text = Array.from(box.children)
       .map((line) => line.textContent?.trim() ?? '')
       .filter(Boolean)
@@ -46,6 +48,15 @@ export function useBarOverflow(wrapperRef: RefObject<HTMLElement | null>, toolKe
     if (!row) return;
     const children = Array.from(row.children).filter((child): child is HTMLElement => child instanceof HTMLElement);
     // Help text is flexible (it shrinks to an ellipsis) and is never moved into More: it must stay visible.
+    // Pinned controls are never moved into More: the action buttons that finish or undo what the bar is for
+    // (Commit, Cancel, Copy, Paste...), live readouts, and anything a panel marks `data-bar-pin`. A bar that
+    // cannot show them is a bar a user cannot finish a task in, and every flow test drives them.
+    const isPinned = (child: HTMLElement) =>
+      child.hasAttribute('data-bar-pin') ||
+      !!child.querySelector('[data-bar-pin],[role="status"],[aria-live]') ||
+      Array.from(child.matches('button') ? [child] : child.querySelectorAll('button')).some((button) =>
+        PINNED_BUTTON.test(button.textContent?.trim() ?? '')
+      );
     const isHelp = (child: HTMLElement) =>
       child.hasAttribute('data-bar-help') || !!child.querySelector('[data-bar-help]');
     for (const child of children) child.removeAttribute('data-bar-overflow');
@@ -59,33 +70,26 @@ export function useBarOverflow(wrapperRef: RefObject<HTMLElement | null>, toolKe
     row.setAttribute('data-bar-row', '');
     const gap = Number.parseFloat(getComputedStyle(row).columnGap) || 0;
     const available = wrapper.clientWidth;
-    let used = 0;
-    let firstOverflow = -1;
-    children.forEach((child, index) => {
-      const width = child.offsetWidth;
-      if (width === 0 || isHelp(child)) return;
-      used += width + (index === 0 ? 0 : gap);
-      if (firstOverflow === -1 && used > available) firstOverflow = index;
-    });
-    if (firstOverflow === -1) {
+    const shown = children.filter((child) => child.offsetWidth > 0 && !isHelp(child));
+    const widthOf = (items: HTMLElement[]) =>
+      items.reduce((sum, child, index) => sum + child.offsetWidth + (index === 0 ? 0 : gap), 0);
+    if (widthOf(shown) <= available) {
       setOverflowing(false);
       return;
     }
-    // Re-measure with room for the More button: pull back until the visible controls leave space for it.
-    let visibleWidth = 0;
-    let cut = children.length;
-    for (let index = 0; index < children.length; index++) {
-      const width = children[index].offsetWidth;
-      if (width === 0 || isHelp(children[index])) continue;
-      const next = visibleWidth + width + (visibleWidth === 0 ? 0 : gap);
-      if (next > available - MORE_BUTTON_RESERVE) {
-        cut = index;
-        break;
-      }
-      visibleWidth = next;
-    }
-    for (let index = cut; index < children.length; index++) {
-      if (!isHelp(children[index])) children[index].setAttribute('data-bar-overflow', '');
+    // Move controls into More until the rest plus the More button fits. Sliders go first (the widest and the
+    // least needed at a glance), then anything else, each from the end of the bar; pinned controls and help
+    // text never move.
+    const isSlider = (child: HTMLElement) => !!child.querySelector('input[type="range"]');
+    const candidates = shown
+      .map((child, order) => ({ child, order }))
+      .filter(({ child }) => !isPinned(child))
+      .sort((a, b) => Number(isSlider(b.child)) - Number(isSlider(a.child)) || b.order - a.order);
+    const remaining = new Set(shown);
+    for (const { child } of candidates) {
+      if (widthOf(Array.from(remaining)) <= available - MORE_BUTTON_RESERVE) break;
+      remaining.delete(child);
+      child.setAttribute('data-bar-overflow', '');
     }
     setOverflowing(true);
   }, [wrapperRef]);
