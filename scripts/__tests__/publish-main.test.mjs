@@ -18,6 +18,19 @@ const ADVANCED = 'd'.repeat(40);
 const LANDING = 'e'.repeat(40);
 const DELIVERED = '1'.repeat(40);
 
+// The temp-space preflight reads the host's disk, which these tests are not about: every harness injects a healthy
+// answer by default, and the tests about the preflight inject their own.
+const SPACE_OK = { ok: true };
+const SPACE_LOW = {
+  ok: false,
+  reason: '/tmp has 12 MiB free, below the 1024 MiB floor; free space or set TMPDIR to a real disk',
+};
+/** A tmpSpace that answers from a script, then repeats its last answer, and counts how often it was asked. */
+function scripted(...answers) {
+  const asked = { n: 0 };
+  return { asked, tmpSpace: () => answers[Math.min(asked.n++, answers.length - 1)] };
+}
+
 function createHarness({
   origin = ORIGIN,
   mirror = ORIGIN,
@@ -147,6 +160,7 @@ function createHarness({
     proof,
     destinations,
     tree,
+    tmpSpace: () => SPACE_OK,
   };
 }
 
@@ -387,6 +401,124 @@ describe('publishMain', () => {
       expect(harness.gateRuns).toEqual([REVIEWED]);
     }
   );
+});
+
+describe('publishMain temp-space preflight: it protects a gate run, never a no-op (PEWORK-945)', () => {
+  const countingGuard = () => {
+    const leases = { calls: 0, releases: 0 };
+    return {
+      leases,
+      guard: {
+        ...readyGuard,
+        lease: async () => (leases.calls++, { ok: true, release: async () => void leases.releases++ }),
+      },
+    };
+  };
+  const run = (harness, { tmpSpace, guard }) =>
+    publishMain(REVIEWED, { cwd: '/repo', dependencies: { ...harness, guard, tmpSpace } });
+
+  it('an already-delivered candidate is ALREADY-DELIVERED (exit 0) however low the space is: no gate, no push', async () => {
+    const harness = createHarness({ origin: REVIEWED, mirror: REVIEWED, ancestry: [[REVIEWED, REVIEWED]] });
+    const { leases, guard } = countingGuard();
+
+    const result = await run(harness, { guard, tmpSpace: scripted(SPACE_LOW).tmpSpace });
+
+    expect(result).toMatchObject({
+      outcome: OUTCOME.ALREADY_DELIVERED,
+      sha: REVIEWED,
+      pushes: { origin: 0, mirror: 0 },
+    });
+    expect(exitCodeFor(result.outcome)).toBe(0);
+    expect(harness.gateRuns).toEqual([]);
+    expect(harness.pushes).toEqual([]);
+    expect(leases).toEqual({ calls: 1, releases: 1 });
+  });
+
+  it('a delivery that its push endpoint does not confirm is no exemption: still TMP-SPACE-LOW (73), before the lease', async () => {
+    const harness = createHarness({ origin: REVIEWED, mirror: REVIEWED, ancestry: [[REVIEWED, REVIEWED]] });
+    let reads = 0;
+    // Every second read of the origin push URL (the confirming read-back) answers with a different tip.
+    const git = (args, options) =>
+      args[0] === 'ls-remote' && args[2] === PUSH_URL && ++reads % 2 === 0
+        ? `${ADVANCED}\trefs/heads/main`
+        : harness.git(args, options);
+    const { leases, guard } = countingGuard();
+
+    const result = await run({ ...harness, git }, { guard, tmpSpace: scripted(SPACE_LOW).tmpSpace });
+
+    expect(result).toMatchObject({ outcome: OUTCOME.TMP_SPACE_LOW, reason: SPACE_LOW.reason });
+    expect(exitCodeFor(result.outcome)).toBe(73);
+    expect(leases.calls).toBe(0);
+    expect(harness.gateRuns).toEqual([]);
+  });
+
+  it('a candidate that must run the gate is TMP-SPACE-LOW (73) at once when the space is low: no lease, gate or push', async () => {
+    const harness = createHarness();
+    const { leases, guard } = countingGuard();
+
+    const result = await run(harness, { guard, tmpSpace: scripted(SPACE_LOW).tmpSpace });
+
+    expect(result).toMatchObject({ outcome: OUTCOME.TMP_SPACE_LOW, sha: REVIEWED, pushes: { origin: 0, mirror: 0 } });
+    expect(result.reason).toBe(SPACE_LOW.reason);
+    expect(exitCodeFor(result.outcome)).toBe(73);
+    expect(leases.calls).toBe(0);
+    expect(harness.gateRuns).toEqual([]);
+    expect(harness.pushes).toEqual([]);
+  });
+
+  it('asks again right before the gate: space that was fine at the start but is low once the lease is won refuses the gate', async () => {
+    const harness = createHarness();
+    const { leases, guard } = countingGuard();
+    const space = scripted(SPACE_OK, SPACE_LOW);
+
+    const result = await run(harness, { guard, tmpSpace: space.tmpSpace });
+
+    expect(result).toMatchObject({
+      outcome: OUTCOME.TMP_SPACE_LOW,
+      phase: 'gate',
+      reason: SPACE_LOW.reason,
+      pushes: { origin: 0, mirror: 0 },
+    });
+    expect(exitCodeFor(result.outcome)).toBe(73);
+    expect(space.asked.n).toBe(2);
+    expect(leases).toEqual({ calls: 1, releases: 1 });
+    expect(harness.gateRuns).toEqual([]);
+    expect(harness.pushes).toEqual([]);
+  });
+
+  describe('with a proof from an earlier run of the same candidate', () => {
+    const afterGateButBeforePush = async (harness) => {
+      const guard = { ...readyGuard, waitForCi: async () => ({ outcome: OUTCOME.DEFERRED, reason: 'CI busy' }) };
+      const first = await run(harness, { guard, tmpSpace: () => SPACE_OK });
+      expect(first.outcome).toBe(OUTCOME.DEFERRED);
+      expect(harness.gateRuns).toEqual([REVIEWED]);
+    };
+
+    it('a proof that still holds makes the gate a no-op, so low space does not refuse it: published with no second gate', async () => {
+      const harness = createHarness();
+      await afterGateButBeforePush(harness);
+
+      const result = await run(harness, { guard: readyGuard, tmpSpace: scripted(SPACE_LOW).tmpSpace });
+
+      expect(result).toMatchObject({ outcome: OUTCOME.PUBLISHED, pushes: { origin: 1, mirror: 1 } });
+      expect(harness.gateRuns).toEqual([REVIEWED]);
+    });
+
+    it('a proof that no longer holds needs a new gate, and low space refuses that gate (73) without discarding the proof', async () => {
+      const harness = createHarness();
+      await afterGateButBeforePush(harness);
+      harness.proof.save({ ...harness.proof.load(), passedAtMs: 0 });
+      const kept = harness.proof.load();
+
+      const result = await run(harness, { guard: readyGuard, tmpSpace: scripted(SPACE_LOW).tmpSpace });
+
+      expect(result).toMatchObject({ outcome: OUTCOME.TMP_SPACE_LOW, phase: 'gate', pushes: { origin: 0, mirror: 0 } });
+      expect(exitCodeFor(result.outcome)).toBe(73);
+      expect(harness.gateRuns).toEqual([REVIEWED]);
+      expect(harness.pushes).toEqual([]);
+      expect(harness.proof.load()).toEqual(kept);
+    });
+  });
 });
 
 describe('the SSH keepalive hand-off (PEWORK-268)', () => {
@@ -826,8 +958,9 @@ describe('publishMain --until-delivered: waiting is opt-in and never publishes b
     expect(rig.harness.gateRuns).toEqual([REVIEWED]);
     expect(rig.harness.pushes.map(({ remote }) => remote)).toEqual(['origin', 'mirror']);
     expect(rig.ci.waits).toBe(1);
-    // Three attempts each read both tips fresh (2 fetches each); the publication then reads its own pair.
-    expect(rig.fetches()).toBe(3 * 2 + 2);
+    // Three attempts each read both tips fresh (2 fetches each), the won lease reads them once more, and the
+    // publication then reads its own pair.
+    expect(rig.fetches()).toBe(3 * 2 + 2 + 2);
   });
 
   it('BUSY until the budget ends: BUSY (75) that says the wait budget ended, no publication, a bounded number of sleeps', async () => {
@@ -968,15 +1101,238 @@ describe('publishMain --until-delivered: waiting is opt-in and never publishes b
     expectNoPublication(rig);
   });
 
-  it('after the wait the normal publication still refuses a candidate that does not contain origin, and releases the lease', async () => {
+  it('after the wait, with the landing commit still undelivered, the normal publication still refuses a candidate that does not contain origin, and releases the lease', async () => {
     const rig = waitRig({ lease: (n) => (n === 1 ? HOLDER : free), ancestry: [[ORIGIN, ORIGIN]] });
 
     await expect(rig.run()).rejects.toThrow(/origin\/main is not an ancestor/);
 
     expect(rig.sleeps).toHaveLength(1);
     expect(rig.leases).toMatchObject({ calls: 2, releases: 1 });
+    // Two reads before the lease, one under it, then the publication's own.
+    expect(rig.fetches()).toBe(2 * 2 + 2 + 2);
     expect(rig.harness.gateRuns).toEqual([]);
     expect(rig.harness.pushes).toEqual([]);
+  });
+
+  describe('the landing commit delivered between the last read and winning the lease (the lease makes the tips stable)', () => {
+    /** The first lease is won at the very moment another publisher's delivery lands: `delivery` sets what the remotes then hold. */
+    const landsWhileWinning = (delivery, extra = {}) => {
+      let rig;
+      rig = waitRig({
+        lease: () => {
+          Object.assign(rig.harness.remoteTips, delivery);
+          return free;
+        },
+        ...extra,
+      });
+      return rig;
+    };
+
+    it('both tips contain it: ALREADY-DELIVERED (0), the lease released, and no gate, push or CI wait', async () => {
+      const rig = landsWhileWinning({ origin: DELIVERED, mirror: DELIVERED });
+
+      const result = await rig.run();
+
+      expect(result).toMatchObject({
+        outcome: OUTCOME.ALREADY_DELIVERED,
+        sha: REVIEWED,
+        origin: DELIVERED,
+        mirror: DELIVERED,
+        pushes: { origin: 0, mirror: 0 },
+      });
+      expect(exitCodeFor(result.outcome)).toBe(0);
+      expect(result.reason).toContain(LANDING);
+      expect(rig.leases).toMatchObject({ calls: 1, releases: 1 });
+      expect(rig.sleeps).toEqual([]);
+      expect(rig.harness.gateRuns).toEqual([]);
+      expect(rig.harness.pushes).toEqual([]);
+      expect(rig.ci.waits).toBe(0);
+      // One read before the lease and one under it.
+      expect(rig.fetches()).toBe(2 * 2);
+    });
+
+    it.each([
+      ['only origin has it: MIRROR-PENDING (75)', OUTCOME.MIRROR_PENDING, 75, { origin: DELIVERED, mirror: ORIGIN }],
+      ['only the mirror has it: RECONCILE (1)', OUTCOME.RECONCILE, 1, { origin: ORIGIN, mirror: DELIVERED }],
+    ])('%s, the lease released, nothing published', async (_label, outcome, exit, tips) => {
+      const rig = landsWhileWinning(tips);
+
+      const result = await rig.run();
+
+      expect(result).toMatchObject({ outcome, sha: REVIEWED, pushes: { origin: 0, mirror: 0 } });
+      expect(exitCodeFor(result.outcome)).toBe(exit);
+      expect(rig.leases).toMatchObject({ calls: 1, releases: 1 });
+      expect(rig.harness.gateRuns).toEqual([]);
+      expect(rig.harness.pushes).toEqual([]);
+      expect(rig.ci.waits).toBe(0);
+    });
+
+    it('a tip that cannot be read under the lease: the lease is released, that round is blocked, and the next poll publishes normally', async () => {
+      const pushEndpoints = {};
+      const rig = waitRig({
+        pushEndpoints,
+        lease: (n) => {
+          if (n === 1) pushEndpoints[PUSH_URL] = new Error('Connection reset by peer');
+          return free;
+        },
+        onSleep: () => void delete pushEndpoints[PUSH_URL],
+      });
+
+      const result = await rig.run();
+
+      expect(result).toMatchObject({ outcome: OUTCOME.PUBLISHED, pushes: { origin: 1, mirror: 1 } });
+      expect(rig.sleeps).toEqual([60_000]);
+      // The first win was given back unused; the second one carried the one publication.
+      expect(rig.leases).toMatchObject({ calls: 2, releases: 2 });
+      expect(rig.harness.gateRuns).toEqual([REVIEWED]);
+    });
+
+    it('a tip that stays unreadable under the lease to the end of the budget is DEFERRED (75), never published, every lease released', async () => {
+      const pushEndpoints = {};
+      const rig = waitRig({
+        pushEndpoints,
+        lease: () => {
+          pushEndpoints[PUSH_URL] = new Error('Connection reset by peer https://user:secret@example.invalid/r');
+          return free;
+        },
+      });
+
+      const result = await rig.run({ waitSec: 120 });
+
+      // Once the endpoint fails, the pre-lease read fails too, so only the first round reached the lease.
+      expect(result).toMatchObject({ outcome: OUTCOME.DEFERRED, pushes: { origin: 0, mirror: 0 } });
+      expect(exitCodeFor(result.outcome)).toBe(75);
+      expect(result.reason).toContain('wait budget of 120 s ended');
+      expect(result.reason).toContain('Connection reset by peer');
+      expect(result.reason).not.toContain('secret');
+      expect(rig.leases.releases).toBe(rig.leases.calls);
+      expect(rig.leases.calls).toBe(1);
+      expect(rig.harness.gateRuns).toEqual([]);
+      expect(rig.harness.pushes).toEqual([]);
+    });
+
+    it('a delivery its push endpoint does not confirm under the lease is never claimed: the lease is released and the round is DEFERRED', async () => {
+      let windowReads = null;
+      const rig = landsWhileWinning(
+        { origin: DELIVERED, mirror: DELIVERED },
+        {
+          // From the moment the lease is won, every second read of the origin push URL (the confirming read) differs.
+          wrapGit: (inner) => (args, options) =>
+            windowReads !== null && args[0] === 'ls-remote' && args[2] === PUSH_URL && ++windowReads % 2 === 0
+              ? `${ADVANCED}\trefs/heads/main`
+              : inner(args, options),
+        }
+      );
+      const grant = rig.dependencies.guard.lease;
+      rig.dependencies.guard.lease = async (candidate) => {
+        const answer = await grant(candidate);
+        windowReads ??= 0;
+        return answer;
+      };
+
+      const result = await rig.run({ waitSec: 120 });
+
+      expect(result).toMatchObject({ outcome: OUTCOME.DEFERRED, pushes: { origin: 0, mirror: 0 } });
+      expect(result.reason).toContain('could not confirm');
+      expect(rig.leases).toMatchObject({ calls: 1, releases: 1 });
+      expect(rig.harness.gateRuns).toEqual([]);
+      expect(rig.ci.waits).toBe(0);
+    });
+
+    it('a push configuration the publication would refuse, met under the lease, throws and still releases the lease', async () => {
+      const rig = waitRig({ lease: () => free });
+      const destinations = rig.dependencies.destinations;
+      let listings = 0;
+      rig.dependencies.destinations = () => {
+        if (++listings === 2) return { origin: [PUSH_URL, MIRROR_PUSH_URL], mirror: [MIRROR_PUSH_URL] };
+        return destinations();
+      };
+
+      await expect(rig.run()).rejects.toThrow(/exactly one push URL/);
+
+      expect(rig.leases).toMatchObject({ calls: 1, releases: 1 });
+      expect(rig.harness.gateRuns).toEqual([]);
+      expect(rig.harness.pushes).toEqual([]);
+    });
+  });
+
+  describe('the temp-space preflight around a wait', () => {
+    it('a landing commit already delivered ends the wait with ALREADY-DELIVERED (0) even when the space is low', async () => {
+      const rig = waitRig({ origin: DELIVERED, mirror: DELIVERED });
+      rig.dependencies.tmpSpace = scripted(SPACE_LOW).tmpSpace;
+
+      const result = await rig.run();
+
+      expect(result).toMatchObject({ outcome: OUTCOME.ALREADY_DELIVERED, pushes: { origin: 0, mirror: 0 } });
+      expect(exitCodeFor(result.outcome)).toBe(0);
+      expect(rig.leases.calls).toBe(0);
+      expectNoPublication(rig);
+    });
+
+    it('nothing delivered and the space low is TMP-SPACE-LOW (73) before any wait or lease', async () => {
+      const rig = waitRig({ lease: () => free });
+      rig.dependencies.tmpSpace = scripted(SPACE_LOW).tmpSpace;
+
+      const result = await rig.run();
+
+      expect(result).toMatchObject({ outcome: OUTCOME.TMP_SPACE_LOW, pushes: { origin: 0, mirror: 0 } });
+      expect(exitCodeFor(result.outcome)).toBe(73);
+      expect(rig.sleeps).toEqual([]);
+      expect(rig.leases.calls).toBe(0);
+      expectNoPublication(rig);
+    });
+
+    it('space that was fine before the wait but is low once the lease is won refuses the gate (73), with the lease released', async () => {
+      const rig = waitRig({ lease: (n) => (n === 1 ? HOLDER : free) });
+      const space = scripted(SPACE_OK, SPACE_LOW);
+      rig.dependencies.tmpSpace = space.tmpSpace;
+
+      const result = await rig.run();
+
+      expect(result).toMatchObject({
+        outcome: OUTCOME.TMP_SPACE_LOW,
+        sha: REVIEWED,
+        phase: 'gate',
+        pushes: { origin: 0, mirror: 0 },
+      });
+      expect(exitCodeFor(result.outcome)).toBe(73);
+      expect(space.asked.n).toBe(2);
+      expect(rig.sleeps).toHaveLength(1);
+      expect(rig.leases).toMatchObject({ calls: 2, releases: 1 });
+      expect(rig.harness.gateRuns).toEqual([]);
+      expect(rig.harness.pushes).toEqual([]);
+      expect(rig.ci.waits).toBe(0);
+    });
+  });
+
+  it('refuses a candidate SHA this repository does not have before it waits, reads a remote or takes the lease', async () => {
+    const rig = waitRig({
+      lease: () => free,
+      wrapGit: (inner) => (args, options) => {
+        if (args[0] === 'rev-parse' && args[2] === `${REVIEWED}^{commit}`) throw new Error('fatal: bad object');
+        return inner(args, options);
+      },
+    });
+
+    await expect(rig.run()).rejects.toThrow(/bad object/);
+
+    expect(rig.sleeps).toEqual([]);
+    expect(rig.fetches()).toBe(0);
+    expect(rig.leases.calls).toBe(0);
+    expectNoPublication(rig);
+  });
+
+  it('refuses a candidate SHA that resolves to another commit before it waits or takes the lease', async () => {
+    const rig = waitRig({
+      lease: () => free,
+      wrapGit: (inner) => (args, options) =>
+        args[0] === 'rev-parse' && args[2] === `${REVIEWED}^{commit}` ? ADVANCED : inner(args, options),
+    });
+
+    await expect(rig.run()).rejects.toThrow(/does not resolve to that exact commit/);
+
+    expect(rig.fetches()).toBe(0);
+    expect(rig.leases.calls).toBe(0);
   });
 
   it.each([

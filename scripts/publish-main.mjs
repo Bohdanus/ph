@@ -307,6 +307,10 @@ function unconfirmedDelivery({ origin, mirror }, cwd, deps) {
  *   both contain the landing commit  -> ALREADY-DELIVERED (the wait is over; nothing is published)
  *   only origin / only the mirror    -> MIRROR-PENDING / RECONCILE as classifyDelivery says (no waiting for it)
  *   neither                          -> try the lease; free: the normal publication runs, BUSY: pause and go again
+ * The tips read before the attempt are only a hint: a publisher may deliver between that read and the moment the
+ * lease is won. So a won lease reads both tips AGAIN (the lease makes them stable) and judges them the same way; the
+ * normal publication runs only if the landing commit is still in neither, and in every other case the lease is
+ * released before anything is returned (an unreadable or unconfirmed read blocks that round like any other).
  * The budget ends the wait with BUSY (or DEFERRED when the tips stayed unreadable). It is bounded twice: by the
  * clock and by a poll count derived from the budget, so a stuck clock cannot make it unbounded.
  * @returns {Promise<{ lease: { ok: true; release: () => Promise<void> } } | { result: object }>}
@@ -315,8 +319,6 @@ async function acquireLeaseOrDelivery({ sha, landingSha, waitSec }, cwd, deps, g
   const { budgetMs, maxPolls, pollMs } = deliveryWaitBudget(waitSec);
   const sleep = dependencies.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   const now = dependencies.now ?? Date.now;
-  const resolved = deps.git(['rev-parse', '--verify', `${landingSha}^{commit}`], { cwd }).toLowerCase();
-  if (resolved !== landingSha) throw new Error('the --until-delivered SHA does not resolve to that exact commit');
 
   let polls = 0;
   const finish = (outcome, reason, extra = {}) => ({
@@ -326,45 +328,78 @@ async function acquireLeaseOrDelivery({ sha, landingSha, waitSec }, cwd, deps, g
       transport: transportReport(deps),
     },
   });
-  const started = now();
-  for (;;) {
-    const seen = observeLanding(landingSha, cwd, deps);
-    // Why this round neither ended the wait nor won the lease.
-    let blocked;
+  /**
+   * What one fresh read of both tips means: the wait is over (`done`, the result to return), this round is
+   * blocked (`blocked`, why and with what outcome), or the landing commit is in neither (`open`, with the tips).
+   */
+  const judge = (seen) => {
     if (seen.error) {
-      blocked = {
-        outcome: OUTCOME.DEFERRED,
-        why: `the live origin/mirror tips could not be established (${sanitizeFailure(seen.error)})`,
+      return {
+        blocked: {
+          outcome: OUTCOME.DEFERRED,
+          why: `the live origin/mirror tips could not be established (${sanitizeFailure(seen.error)})`,
+        },
       };
-    } else {
-      const delivery = classifyDelivery(seen);
-      const tips = { origin: seen.origin, mirror: seen.mirror };
-      if (delivery === OUTCOME.ALREADY_DELIVERED) {
-        const unconfirmed = unconfirmedDelivery(seen, cwd, deps);
-        if (unconfirmed === null) {
-          return finish(
+    }
+    const delivery = classifyDelivery(seen);
+    const tips = { origin: seen.origin, mirror: seen.mirror };
+    if (delivery === OUTCOME.ALREADY_DELIVERED) {
+      const unconfirmed = unconfirmedDelivery(seen, cwd, deps);
+      if (unconfirmed === null) {
+        return {
+          done: finish(
             OUTCOME.ALREADY_DELIVERED,
             `landing commit ${landingSha} is contained in both origin/main and mirror/main; candidate ${sha} was not published and nothing was gated, pushed or polled`,
             tips
-          );
-        }
-        blocked = { outcome: OUTCOME.DEFERRED, why: unconfirmed };
-      } else if (delivery === OUTCOME.MIRROR_PENDING) {
-        return finish(
+          ),
+        };
+      }
+      return { blocked: { outcome: OUTCOME.DEFERRED, why: unconfirmed } };
+    }
+    if (delivery === OUTCOME.MIRROR_PENDING) {
+      return {
+        done: finish(
           OUTCOME.MIRROR_PENDING,
           `origin/main contains landing commit ${landingSha} but mirror/main does not; not waiting for the mirror leg, which is the normal publication (rerun without --until-delivered). Nothing was published by this wait`,
           { ...tips, disposition: 'PARTIAL' }
-        );
-      } else if (delivery === OUTCOME.RECONCILE) {
-        return finish(
+        ),
+      };
+    }
+    if (delivery === OUTCOME.RECONCILE) {
+      return {
+        done: finish(
           OUTCOME.RECONCILE,
           `mirror/main contains landing commit ${landingSha} but origin/main does not; audit mirror-only history before publishing. Nothing was published by this wait`,
           tips
-        );
+        ),
+      };
+    }
+    return { open: true, tips };
+  };
+
+  const started = now();
+  for (;;) {
+    const round = judge(observeLanding(landingSha, cwd, deps));
+    if (round.done) return round.done;
+    // Why this round neither ended the wait nor won the lease.
+    let blocked = round.blocked;
+    if (round.open) {
+      const lease = await guard.lease(sha);
+      if (!lease.ok) {
+        blocked = { outcome: OUTCOME.BUSY, why: lease.reason, tips: round.tips };
       } else {
-        const lease = await guard.lease(sha);
-        if (lease.ok) return { lease };
-        blocked = { outcome: OUTCOME.BUSY, why: lease.reason, tips };
+        // Won, so the tips are stable now: read them again before committing to a gate and pushes.
+        let held;
+        try {
+          held = judge(observeLanding(landingSha, cwd, deps));
+        } catch (error) {
+          await lease.release();
+          throw error;
+        }
+        if (held.open) return { lease };
+        await lease.release();
+        if (held.done) return held.done;
+        blocked = held.blocked;
       }
     }
 
@@ -378,6 +413,42 @@ async function acquireLeaseOrDelivery({ sha, landingSha, waitSec }, cwd, deps, g
     }
     polls += 1;
     await sleep(Math.min(pollMs, remainingMs));
+  }
+}
+
+/**
+ * The commits a wait names must exist here before it waits at all: a typo in either SHA fails now, from the local
+ * object store, not after up to two hours of polling. The candidate's own resolution check repeats under the lease.
+ */
+function resolveWaitCommits({ sha, landingSha }, cwd, deps) {
+  const resolve = (commit) => deps.git(['rev-parse', '--verify', `${commit}^{commit}`], { cwd }).toLowerCase();
+  if (resolve(sha) !== sha) throw new Error('the supplied SHA does not resolve to that exact commit');
+  if (resolve(landingSha) !== landingSha) {
+    throw new Error('the --until-delivered SHA does not resolve to that exact commit');
+  }
+}
+
+/**
+ * Whether a candidate that finds the temp space low may still be served without running a gate. The refusal protects
+ * a gate run, so it must not turn a harmless no-op into a failure on a full disk: a candidate whose target (the
+ * candidate itself, or the landing commit of a wait) is already delivered, or that holds a publication proof for this
+ * exact commit (which may make the gate a no-op), is let through to the normal flow. The normal flow asks again right
+ * before any gate would run, so nothing that needs one is let through for good.
+ * Read-only and best-effort: the same pinned destinations, live tips and push-endpoint confirmation the publication
+ * uses, and ANY doubt (unreadable tips, a refused configuration, an unconfirmed delivery, an unreadable proof) answers
+ * false, which is the refusal.
+ */
+function mayNeedNoGate(target, sha, cwd, deps) {
+  try {
+    if (deps.proof.load()?.sha === sha) return true;
+    const seen = observeLanding(target, cwd, deps);
+    return (
+      !seen.error &&
+      classifyDelivery(seen) === OUTCOME.ALREADY_DELIVERED &&
+      unconfirmedDelivery(seen, cwd, deps) === null
+    );
+  } catch {
+    return false;
   }
 }
 
@@ -449,9 +520,16 @@ export async function publishMain(
   deps.proof =
     dependencies.proof ?? fileProofStore(path.resolve(cwd, deps.git(['rev-parse', '--git-common-dir'], { cwd })));
 
-  // Cheapest check first: before the lease, the heavy slot or any gate.
-  const space = (dependencies.tmpSpace ?? (() => checkTmpSpace({ env })))();
-  if (!space.ok) return outcomeResult(OUTCOME.TMP_SPACE_LOW, normalizedSha, space.reason);
+  if (waitPlan) resolveWaitCommits(waitPlan, cwd, deps);
+
+  // Cheapest check first: before the lease, the heavy slot or any gate. Low space refuses a candidate that has to
+  // run a gate; one that is already delivered, or may resume from its proof, is let through, and ensureGate asks
+  // again right before it would really run the gate (after the lease and after any wait).
+  deps.tmpSpace = dependencies.tmpSpace ?? (() => checkTmpSpace({ env }));
+  const space = deps.tmpSpace();
+  if (!space.ok && !mayNeedNoGate(waitPlan?.landingSha ?? normalizedSha, normalizedSha, cwd, deps)) {
+    return outcomeResult(OUTCOME.TMP_SPACE_LOW, normalizedSha, space.reason);
+  }
 
   let lease;
   if (waitPlan) {
@@ -586,6 +664,13 @@ async function ensureGate(sha, tips, deps) {
   }
   if (deps.gateRuns > 0) {
     return stop('a remote moved after the gate passed; nothing was published. Rerun for a new batch.');
+  }
+
+  // The last moment before a gate run, so the only one that matters: a candidate that is already delivered, or whose
+  // proof still holds, never gets here, and one that waited for the lease may find the disk fuller than at the start.
+  const space = deps.tmpSpace();
+  if (!space.ok) {
+    return { stop: outcomeResult(OUTCOME.TMP_SPACE_LOW, sha, space.reason, { ...tips, phase: 'gate' }) };
   }
 
   const gate = await deps.gate(sha);
