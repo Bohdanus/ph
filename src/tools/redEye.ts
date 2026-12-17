@@ -1,11 +1,18 @@
 import type { Point } from '../contexts/general-types.ts';
 import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
 
+/**
+ * Additive discriminator for the darkening arithmetic (PEWORK-564). Recorded history without
+ * `algorithm` replays with the original arithmetic, byte for byte; new corrections record 2.
+ */
+export const RED_EYE_DARKEN_ALGORITHM = 2 as const;
+
 export type RedEyeToolArgs = {
   pupilSize: number;
   darkenAmount: number;
   point: Point | null;
   toolName: 'red-eye';
+  algorithm?: typeof RED_EYE_DARKEN_ALGORITHM;
 };
 
 export type RedEyeToolSettings = Omit<RedEyeToolArgs, 'point'>;
@@ -39,7 +46,8 @@ export const correctRedEyePixels = (
   image: RgbaImage,
   point: Point,
   pupilSize: number,
-  darkenAmount: number
+  darkenAmount: number,
+  algorithm?: number
 ): RedEyeCorrection => {
   const { width, height, data } = image;
   if (
@@ -119,7 +127,13 @@ export const correctRedEyePixels = (
     const green = data[offset + 1];
     const blue = data[offset + 2];
     const neutralRed = Math.max(green, blue);
-    const correctedRed = Math.round(neutralRed + (Math.min(red, neutralRed) - neutralRed) * darken);
+    // Legacy arithmetic: red is always set to neutralRed (red > neutralRed for every accepted
+    // pixel), so Darken Amount never touched red and 100% left a red residue. Algorithm 2
+    // scales it like green and blue, which also keeps red equal to max(green, blue).
+    const correctedRed =
+      algorithm === RED_EYE_DARKEN_ALGORITHM
+        ? Math.round(neutralRed * (1 - darken))
+        : Math.round(neutralRed + (Math.min(red, neutralRed) - neutralRed) * darken);
     const correctedGreen = Math.round(green * (1 - darken));
     const correctedBlue = Math.round(blue * (1 - darken));
     if (red === correctedRed && green === correctedGreen && blue === correctedBlue) continue;
@@ -148,7 +162,7 @@ export const redEye =
 
     context.drawImage(bitmap, 0, 0, width, height);
     const image = context.getImageData(0, 0, width, height);
-    const correction = correctRedEyePixels(image, args.point, args.pupilSize, args.darkenAmount);
+    const correction = correctRedEyePixels(image, args.point, args.pupilSize, args.darkenAmount, args.algorithm);
     if (correction.status === 'too-large') {
       throw new Error(`Red Eye region exceeds ${RED_EYE_MAX_PIXELS} pixels`);
     }

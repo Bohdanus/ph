@@ -9,6 +9,7 @@ import {
   RED_EYE_DARKEN_AMOUNT_MAX,
   RED_EYE_DEFAULT_PUPIL_SIZE,
   RED_EYE_DEFAULT_DARKEN_AMOUNT,
+  RED_EYE_DARKEN_ALGORITHM,
 } from '../redEye.ts';
 
 const imageWithPixels = (width: number, height: number, pixels: Record<number, [number, number, number, number]>) => {
@@ -296,5 +297,108 @@ describe('correctRedEyePixels edge cases', () => {
       status: 'changed',
       pixelsChanged: 1,
     });
+  });
+});
+
+describe('red-eye darken algorithm 2 (PEWORK-564)', () => {
+  const run = (rgba: [number, number, number, number], darken: number, algorithm?: number) => {
+    const image = imageWithPixels(3, 3, { 4: rgba });
+    const result = correctRedEyePixels(image, { x: 1, y: 1 }, 50, darken, algorithm);
+    return { result, pixel: [...image.data.slice(16, 20)], image };
+  };
+  const luminance = ([r, g, b]: number[]) => 0.299 * r + 0.587 * g + 0.114 * b;
+
+  it('discriminator constant is 2', () => {
+    expect(RED_EYE_DARKEN_ALGORITHM).toBe(2);
+  });
+
+  it('legacy arithmetic (no algorithm) keeps its exact bytes, including the red residue at 100%', () => {
+    expect(run([200, 80, 40, 255], 0).pixel).toEqual([80, 80, 40, 255]);
+    expect(run([200, 80, 40, 255], 50).pixel).toEqual([80, 40, 20, 255]);
+    expect(run([200, 80, 40, 255], 100).pixel).toEqual([80, 0, 0, 255]);
+    expect(run([200, 80, 40, 255], 100, 1).pixel).toEqual([80, 0, 0, 255]);
+  });
+
+  it('algorithm 2 darkens red together with green and blue', () => {
+    expect(run([200, 80, 40, 255], 0, 2).pixel).toEqual([80, 80, 40, 255]);
+    expect(run([200, 80, 40, 255], 50, 2).pixel).toEqual([40, 40, 20, 255]);
+    expect(run([200, 80, 40, 255], 100, 2).pixel).toEqual([0, 0, 0, 255]);
+  });
+
+  it('algorithm 2 equals the legacy result at 0% darken, so only the darkening changes', () => {
+    for (const rgba of [
+      [200, 80, 40, 255],
+      [255, 0, 0, 255],
+      [150, 30, 120, 90],
+    ] as [number, number, number, number][]) {
+      expect(run(rgba, 0, 2).pixel).toEqual(run(rgba, 0).pixel);
+    }
+  });
+
+  it('algorithm 2 never leaves a pixel red-dominant and never brightens it as darken grows', () => {
+    for (const rgba of [
+      [200, 80, 40, 255],
+      [180, 30, 120, 255],
+      [255, 0, 0, 255],
+      [90, 60, 10, 128],
+    ] as [number, number, number, number][]) {
+      let previous = Infinity;
+      for (let darken = 0; darken <= 100; darken += 10) {
+        const { pixel } = run(rgba, darken, 2);
+        expect(pixel[0]).toBeLessThanOrEqual(Math.max(pixel[1]!, pixel[2]!));
+        expect(pixel[3]).toBe(rgba[3]);
+        const value = luminance(pixel);
+        expect(value).toBeLessThanOrEqual(previous);
+        previous = value;
+      }
+    }
+  });
+
+  it('the legacy arithmetic is still red at 100%, which is what algorithm 2 fixes', () => {
+    const pixel = run([200, 80, 40, 255], 100).pixel;
+    expect(pixel[0]!).toBeGreaterThan(Math.max(pixel[1]!, pixel[2]!));
+  });
+
+  it('leaves neutral, non-connected and transparent pixels unchanged', () => {
+    const image = imageWithPixels(8, 1, {
+      0: [10, 200, 10, 255],
+      3: [200, 80, 40, 255],
+      4: [200, 80, 40, 0],
+      7: [220, 20, 20, 255],
+    });
+    const before = [...image.data];
+    correctRedEyePixels(image, { x: 3, y: 0 }, 0, 100, 2);
+    const after = [...image.data];
+    expect(after.slice(0, 4)).toEqual(before.slice(0, 4));
+    expect(after.slice(16, 20)).toEqual(before.slice(16, 20));
+    expect(after.slice(28, 32)).toEqual(before.slice(28, 32));
+    expect(after.slice(12, 16)).toEqual([0, 0, 0, 255]);
+  });
+
+  it('refuses a region over the pixel limit and leaves the data untouched', () => {
+    const size = 4300;
+    const image = { width: size, height: size, data: new Uint8ClampedArray(size * size * 4) };
+    for (let i = 0; i < image.data.length; i += 4) {
+      image.data[i] = 200;
+      image.data[i + 1] = 80;
+      image.data[i + 2] = 40;
+      image.data[i + 3] = 255;
+    }
+    const snapshot = image.data.slice(0, 64);
+    const result = correctRedEyePixels(image, { x: 2150, y: 2150 }, 100, 100, 2);
+    expect(result).toEqual({ status: 'too-large', pixelsChanged: 0 });
+    expect([...image.data.slice(0, 64)]).toEqual([...snapshot]);
+  });
+
+  it('the discriminator survives a JSON round trip and an absent one stays absent', () => {
+    const recorded = { toolName: 'red-eye', pupilSize: 50, darkenAmount: 100, point: { x: 1, y: 1 }, algorithm: 2 };
+    const replayed = JSON.parse(JSON.stringify(recorded)) as typeof recorded;
+    expect(run([200, 80, 40, 255], replayed.darkenAmount, replayed.algorithm).pixel).toEqual([0, 0, 0, 255]);
+    const { algorithm: _dropped, ...legacy } = recorded;
+    const legacyReplayed = JSON.parse(JSON.stringify(legacy)) as { algorithm?: number; darkenAmount: number };
+    expect('algorithm' in legacyReplayed).toBe(false);
+    expect(run([200, 80, 40, 255], legacyReplayed.darkenAmount, legacyReplayed.algorithm).pixel).toEqual([
+      80, 0, 0, 255,
+    ]);
   });
 });

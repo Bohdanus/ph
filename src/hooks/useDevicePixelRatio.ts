@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useSyncExternalStore } from 'react';
 
 /**
  * `window.devicePixelRatio`, guarded, and re-read when the window moves to a display with a
@@ -20,26 +20,61 @@ export function currentDevicePixelRatio(): number {
   return Number.isFinite(ratio) && ratio > 0 ? ratio : 1;
 }
 
+/**
+ * Subscribes to every way the ratio can move. A `useSyncExternalStore` subscription is used because it
+ * re-reads the snapshot right after subscribing: a change that landed between the render's read and
+ * this subscription already matches the new query, so no event would ever announce it, and the
+ * re-read is what catches it (without a synchronous `setState` in an effect).
+ */
+function subscribeToDevicePixelRatio(onStoreChange: () => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+
+  let query: MediaQueryList | null = null;
+  // The ratio the live query was built from. Compared on every refresh so a notification that leaves
+  // the ratio alone does not tear the subscription down and rebuild it.
+  let subscribedFor = currentDevicePixelRatio();
+
+  const subscribeQuery = () => {
+    if (typeof window.matchMedia !== 'function') return;
+    // Built from the same sanitised value the snapshot returns, never from the raw property: a NaN would
+    // otherwise produce `(resolution: NaNdppx)`, a query that can never match or announce anything.
+    query = window.matchMedia(`(resolution: ${subscribedFor}dppx)`);
+    query.addEventListener('change', refresh);
+  };
+  const unsubscribeQuery = () => {
+    query?.removeEventListener('change', refresh);
+    query = null;
+  };
+  /**
+   * Point the live query at the current ratio. The ratio is re-read after each rebuild, because it can
+   * move while the query is being created (a change in that gap already matches the new query and
+   * would never be announced); the pass count is bounded so a ratio that never settles cannot spin.
+   */
+  function syncQuery() {
+    for (let pass = 0; pass < 3; pass++) {
+      const next = currentDevicePixelRatio();
+      if (next === subscribedFor) return;
+      unsubscribeQuery();
+      subscribedFor = next;
+      subscribeQuery();
+    }
+  }
+  function refresh() {
+    syncQuery();
+    onStoreChange();
+  }
+
+  subscribeQuery();
+  syncQuery();
+  // A resize is the fallback notification where the query never fires, and the way a zoom is noticed.
+  window.addEventListener('resize', refresh);
+
+  return () => {
+    unsubscribeQuery();
+    window.removeEventListener('resize', refresh);
+  };
+}
+
 export function useDevicePixelRatio(): number {
-  const [ratio, setRatio] = useState(currentDevicePixelRatio);
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-
-    let query: MediaQueryList | null = null;
-
-    const onChange = () => {
-      setRatio(currentDevicePixelRatio());
-      query?.removeEventListener('change', onChange);
-      query = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
-      query.addEventListener('change', onChange);
-    };
-
-    query = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
-    query.addEventListener('change', onChange);
-
-    return () => query?.removeEventListener('change', onChange);
-  }, []);
-
-  return ratio;
+  return useSyncExternalStore(subscribeToDevicePixelRatio, currentDevicePixelRatio, () => 1);
 }

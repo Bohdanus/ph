@@ -9,7 +9,7 @@ import { processorPresentationBounds, stageProcessorInputForTool } from '../../c
 import { canvasToDocumentPoint, documentFrameFromSize } from '../../contexts/document-frame.ts';
 import { readLayerImageData } from '../../tools/colorReplacement.ts';
 import { findToolProcessor } from '../../tools/toolProcessors.ts';
-import { correctRedEyePixels, type RedEyeToolArgs } from '../../tools/redEye.ts';
+import { correctRedEyePixels, RED_EYE_DARKEN_ALGORITHM, type RedEyeToolArgs } from '../../tools/redEye.ts';
 
 type RedEyeToolAreaProps = { className?: string };
 
@@ -63,14 +63,14 @@ export const RedEyeToolArea = ({ className }: RedEyeToolAreaProps) => {
     }
 
     const point = toLayerPoint(getLocalCoords(event));
-    const correction = correctRedEyePixels(image, point, args.pupilSize, args.darkenAmount);
+    const correction = correctRedEyePixels(image, point, args.pupilSize, args.darkenAmount, RED_EYE_DARKEN_ALGORITHM);
     if (correction.status === 'too-large') {
       console.error(RED_EYE_REGION_TOO_LARGE, `the red region at ${point.x}, ${point.y} exceeds the correction limit`);
       return;
     }
     if (correction.status === 'unchanged') return;
 
-    updateLayerByTool({ toolArgs: { ...args, point } });
+    updateLayerByTool({ toolArgs: { ...args, point, algorithm: RED_EYE_DARKEN_ALGORITHM } });
   };
 
   return <div className={`${className} cursor-crosshair`} onPointerDown={handlePointerDown} />;
