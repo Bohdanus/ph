@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 
-import type { Point, Size } from '../contexts/general-types.ts';
+import type { Point } from '../contexts/general-types.ts';
+import type { DocumentFrame } from '../contexts/document-frame.ts';
 import {
   COLOR_SAMPLER_MAX_SAMPLES,
   type ColorSampler,
@@ -31,7 +32,9 @@ import {
  * nowhere to put them that a document does not own.
  */
 let current: readonly ColorSampler[] = [];
-let frameSize = '';
+let frameKey = '';
+/** Bumped whenever the samplers are dropped for a different frame, so a held drag can tell it is stale. */
+let epoch = 0;
 let listeners: readonly (() => void)[] = [];
 
 const emit = () => {
@@ -117,34 +120,50 @@ export const clearColorSamplers = (): void => {
  */
 export const colorSamplerAt = (point: Point): ColorSampler | null => samplerAt(current, point);
 
+/** Which document, and which frame of it, a set of samplers was placed on. */
+export type ColorSamplerFrameIdentity = Readonly<{ documentId: string }> & DocumentFrame;
+
 /**
- * Drops samplers that belong to a document this size cannot be showing.
+ * Drops samplers that belong to a document or frame that is no longer the one on screen.
  *
- * A size that has not changed is the overwhelmingly common case, so the comparison is a string
- * compare and the subscribers are not woken. Called from the tool area with the current frame size
- * on every paint.
+ * The samplers are kept only while the document id, the frame origin (x, y) and the frame size are all
+ * unchanged: a same-size File New or Open has another id, a crop or origin shift moves x or y, a resize
+ * changes the size. The size alone (the previous key) kept four markers on document A alive when a
+ * same-size document B replaced it. It is called by BOTH tools that read or write the list, before
+ * they hit-test, remove or place, and by the Color Sampler on every identity change while mounted: the
+ * Eyedropper's Shift-click can reach the store before the Color Sampler was ever mounted, and a
+ * sync that only ran while that area was mounted left the old document's markers in place until then.
+ * An unchanged identity is the overwhelmingly common case, so the comparison is a string compare and
+ * the subscribers are not woken.
  */
-export const syncColorSamplerFrameSize = (size: Size): void => {
-  const key = `${size.width}x${size.height}`;
-  if (key === frameSize) return;
-  // The FIRST registration is not a size change, and treating it as one dropped every sampler that
-  // was placed while another tool held the tile — the Eyedropper's Shift-click path, which is how
-  // Adobe says a sampler is added from another tool. An empty `frameSize` means "nothing has been
-  // observed yet", which is not the same statement as "the document changed", and conflating them
-  // loses the samplers the moment this tool is first selected.
-  if (frameSize === '') {
-    frameSize = key;
+export const syncColorSamplerFrame = (frame: ColorSamplerFrameIdentity): void => {
+  const key = JSON.stringify([frame.documentId, frame.x, frame.y, frame.width, frame.height]);
+  if (key === frameKey) return;
+  // The FIRST registration is not a change, and treating it as one dropped every sampler that was
+  // placed while another tool held the tile. An empty key means "nothing has been observed yet",
+  // which is not the same statement as "the document changed".
+  if (frameKey === '') {
+    frameKey = key;
     return;
   }
-  frameSize = key;
+  frameKey = key;
+  epoch += 1;
   if (current.length === 0) return;
   publish([]);
 };
 
+/**
+ * A token that changes whenever the samplers are dropped for another frame. A gesture records it when
+ * it picks a marker up and abandons itself if it changed, so a drag that outlives a document
+ * replacement cannot move or delete a newly placed sampler that reuses the same number.
+ */
+export const colorSamplerEpoch = (): number => epoch;
+
 /** Test seam: the whole module state, so a test can start from a known list. */
 export const resetColorSamplersForTest = (): void => {
   current = [];
-  frameSize = '';
+  frameKey = '';
+  epoch = 0;
   listeners = [];
 };
 

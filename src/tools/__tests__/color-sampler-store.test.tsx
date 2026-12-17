@@ -9,7 +9,8 @@ import {
   moveColorSampler,
   removeColorSampler,
   resetColorSamplersForTest,
-  syncColorSamplerFrameSize,
+  syncColorSamplerFrame,
+  colorSamplerEpoch,
   useColorSamplers,
 } from '../color-sampler-store.ts';
 
@@ -205,7 +206,7 @@ describe('colorSamplerAt', () => {
   });
 });
 
-describe('syncColorSamplerFrameSize', () => {
+describe('syncColorSamplerFrame', () => {
   beforeEach(() => resetColorSamplersForTest());
 
   it('registers a first size WITHOUT dropping samplers, because nothing has been observed yet', () => {
@@ -214,7 +215,7 @@ describe('syncColorSamplerFrameSize', () => {
     // tool was first selected, because an empty `frameSize` was read as "the document changed".
     const placed = readThrough(() => {
       addColorSampler({ x: 0, y: 0 }, SAMPLE);
-      syncColorSamplerFrameSize({ width: 800, height: 600 });
+      syncColorSamplerFrame({ documentId: 'A', x: 0, y: 0, width: 800, height: 600 });
     });
 
     expect(placed).toHaveLength(1);
@@ -224,9 +225,9 @@ describe('syncColorSamplerFrameSize', () => {
     // A size change is the cheapest signal that this is a different document, and it also covers a
     // crop, whose sampler would otherwise sit against an origin that has moved.
     const placed = readThrough(() => {
-      syncColorSamplerFrameSize({ width: 800, height: 600 });
+      syncColorSamplerFrame({ documentId: 'A', x: 0, y: 0, width: 800, height: 600 });
       addColorSampler({ x: 0, y: 0 }, SAMPLE);
-      syncColorSamplerFrameSize({ width: 400, height: 300 });
+      syncColorSamplerFrame({ documentId: 'A', x: 0, y: 0, width: 400, height: 300 });
     });
 
     expect(placed).toEqual([]);
@@ -238,33 +239,113 @@ describe('syncColorSamplerFrameSize', () => {
     // test that placed a sampler first would be asserting against a sequence the app cannot reach,
     // and the first sync would legitimately drop it as belonging to a document of no known size.
     const placed = readThrough(() => {
-      syncColorSamplerFrameSize({ width: 800, height: 600 });
+      syncColorSamplerFrame({ documentId: 'A', x: 0, y: 0, width: 800, height: 600 });
       addColorSampler({ x: 0, y: 0 }, SAMPLE);
-      syncColorSamplerFrameSize({ width: 800, height: 600 });
+      syncColorSamplerFrame({ documentId: 'A', x: 0, y: 0, width: 800, height: 600 });
     });
 
     expect(placed).toHaveLength(1);
   });
 
-  it('does NOT re-publish when the size is unchanged', () => {
+  it('does NOT re-publish when the identity is unchanged', () => {
     // The tool area calls this on every paint, so waking subscribers each time would re-render the
     // options bar on every pointer event. Identity is the only thing that can catch that.
     renders = [];
     const view = render(<Probe />);
     act(() => {
-      syncColorSamplerFrameSize({ width: 800, height: 600 });
+      syncColorSamplerFrame({ documentId: 'A', x: 0, y: 0, width: 800, height: 600 });
       addColorSampler({ x: 0, y: 0 }, SAMPLE);
-      syncColorSamplerFrameSize({ width: 800, height: 600 });
+      syncColorSamplerFrame({ documentId: 'A', x: 0, y: 0, width: 800, height: 600 });
     });
     const afterFirst = renders[renders.length - 1];
     renders = [];
     act(() => {
-      syncColorSamplerFrameSize({ width: 800, height: 600 });
+      syncColorSamplerFrame({ documentId: 'A', x: 0, y: 0, width: 800, height: 600 });
     });
 
     expect(renders, 'a repeated size must not notify a subscriber').toHaveLength(0);
     expect(afterFirst).toHaveLength(1);
     view.unmount();
+  });
+});
+
+describe('syncColorSamplerFrame identity (PEWORK-587)', () => {
+  beforeEach(() => resetColorSamplersForTest());
+  const frame = (over: Partial<{ documentId: string; x: number; y: number; width: number; height: number }> = {}) => ({
+    documentId: 'A',
+    x: 0,
+    y: 0,
+    width: 800,
+    height: 600,
+    ...over,
+  });
+  const placeFour = () => {
+    for (let i = 0; i < 4; i++) addColorSampler({ x: i * 50, y: 0 }, SAMPLE);
+  };
+
+  it('drops all four markers when a same-size document with another id replaces the document', () => {
+    const left = readThrough(() => {
+      syncColorSamplerFrame(frame());
+      placeFour();
+      syncColorSamplerFrame(frame({ documentId: 'B' }));
+    });
+
+    expect(left).toEqual([]);
+  });
+
+  it('lets the replacement document place a fresh #1 afterwards', () => {
+    const after = readThrough(() => {
+      syncColorSamplerFrame(frame());
+      placeFour();
+      syncColorSamplerFrame(frame({ documentId: 'B' }));
+      addColorSampler({ x: 5, y: 5 }, SAMPLE);
+    });
+
+    expect(after.map((sampler) => sampler.id)).toEqual([1]);
+  });
+
+  it.each([
+    ['origin x', { x: 10 }],
+    ['origin y', { y: 10 }],
+    ['width', { width: 801 }],
+    ['height', { height: 601 }],
+  ])('drops the markers when only the frame %s changes', (_name, change) => {
+    const left = readThrough(() => {
+      syncColorSamplerFrame(frame());
+      addColorSampler({ x: 0, y: 0 }, SAMPLE);
+      syncColorSamplerFrame(frame(change));
+    });
+
+    expect(left).toEqual([]);
+  });
+
+  it('keeps the markers for the same document when the identity is unchanged', () => {
+    const kept = readThrough(() => {
+      syncColorSamplerFrame(frame());
+      placeFour();
+      syncColorSamplerFrame(frame());
+    });
+
+    expect(kept).toHaveLength(4);
+  });
+
+  it('does not drop markers placed before the first identity was ever observed', () => {
+    const kept = readThrough(() => {
+      addColorSampler({ x: 0, y: 0 }, SAMPLE);
+      syncColorSamplerFrame(frame());
+    });
+
+    expect(kept).toHaveLength(1);
+  });
+
+  it('advances the epoch only when the frame actually changed', () => {
+    syncColorSamplerFrame(frame());
+    const first = colorSamplerEpoch();
+    syncColorSamplerFrame(frame());
+    expect(colorSamplerEpoch()).toBe(first);
+
+    syncColorSamplerFrame(frame({ documentId: 'B' }));
+    expect(colorSamplerEpoch()).toBe(first + 1);
   });
 });
 

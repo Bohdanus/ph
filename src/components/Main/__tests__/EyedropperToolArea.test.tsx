@@ -7,7 +7,11 @@ import {
 } from '../EyedropperToolArea.tsx';
 import type { EyedropperToolArgs } from '../../../tools/eyedropper.ts';
 import { EYEDROPPER_SAMPLE_SIZE_OPTIONS } from '../../../tools/eyedropper.ts';
-import { resetColorSamplersForTest, useColorSamplers } from '../../../tools/color-sampler-store.ts';
+import {
+  resetColorSamplersForTest,
+  syncColorSamplerFrame,
+  useColorSamplers,
+} from '../../../tools/color-sampler-store.ts';
 import type { ColorSampler } from '../../../tools/colorSampler.ts';
 
 /** The published sampler list, read over a real subscription rather than off the module. */
@@ -22,9 +26,11 @@ const dispatchMock = vi.hoisted(() => vi.fn());
 const workspaceCanvas = vi.hoisted(() => document.createElement('canvas'));
 const storeState = vi.hoisted(
   (): {
+    documentId: string;
     documentFrame: { x: number; y: number; width: number; height: number } | null;
     renderSelector: { source: 'legacy' | 'pending' | 'durable' };
   } => ({
+    documentId: 'doc-A',
     documentFrame: { x: 0, y: 0, width: 4, height: 4 },
     renderSelector: { source: 'legacy' },
   })
@@ -43,6 +49,9 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
       totalSize: { width: 4, height: 4 },
       color: '#000000',
       backgroundColor: '#ffffff',
+      get documentId() {
+        return storeState.documentId;
+      },
       get documentFrame() {
         return storeState.documentFrame;
       },
@@ -575,6 +584,7 @@ describe('EyedropperToolArea Shift-click, which places a color sampler', () => {
     dispatchMock.mockClear();
     resetColorSamplersForTest();
     storeState.documentFrame = { x: 0, y: 0, width: 4, height: 4 };
+    storeState.documentId = 'doc-A';
     storeState.renderSelector.source = 'legacy';
     toolState.toolArgs = { sampleSize: 1, sampleAllLayers: false, toolName: 'eyedropper' };
     composited = createCompositedImageData(4, 4);
@@ -612,6 +622,29 @@ describe('EyedropperToolArea Shift-click, which places a color sampler', () => {
     // behaviour — the two gestures are alternatives, not a sequence.
     expect(colorActions()).toEqual([]);
     expect(historyActions()).toEqual([]);
+  });
+
+  it('places a fresh #1 on the first Shift-click in a same-size replacement document, before any sampler tool synced it', () => {
+    const view = render(<EyedropperToolArea className="test-eyedropper-area" />);
+    const toolArea = view.container.firstElementChild as HTMLDivElement;
+    for (const x of [0, 1, 2, 3])
+      fireEvent.pointerDown(toolArea, { button: 0, clientX: x, clientY: 0, shiftKey: true });
+    expect(storedSamplers()).toHaveLength(4);
+
+    storeState.documentId = 'doc-B';
+    view.rerender(<EyedropperToolArea className="test-eyedropper-area" />);
+    fireEvent.pointerDown(toolArea, { button: 0, clientX: 1, clientY: 1, shiftKey: true });
+
+    expect(storedSamplers()).toEqual([{ id: 1, point: { x: 1, y: 1 }, color: expect.any(String) }]);
+  });
+
+  it('keeps a first-ever Eyedropper placement when the same document later shows the Color Sampler', () => {
+    const toolArea = renderArea();
+    fireEvent.pointerDown(toolArea, { button: 0, clientX: 1, clientY: 0, shiftKey: true });
+
+    syncColorSamplerFrame({ documentId: 'doc-A', x: 0, y: 0, width: 4, height: 4 });
+
+    expect(storedSamplers()).toHaveLength(1);
   });
 
   it('still sets the foreground on a click with no modifier, so Alt keeps meaning background', () => {
