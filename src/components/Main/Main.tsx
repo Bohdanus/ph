@@ -35,7 +35,7 @@ import { ViewToolArea, type ViewToolMode } from './ViewToolArea.tsx';
 import { useTheme } from '../../contexts/ThemeContext.tsx';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { PRIMARY_BUTTON_LARGE } from '../ToolbarsRight/buttonStyles.ts';
-import { useApp } from '../../hooks/useApp.ts';
+import { documentImportRevision, useApp } from '../../hooks/useApp.ts';
 import { useFile } from '../../contexts/useFile.tsx';
 import { useAutoSave } from '../../contexts/AutoSaveContext.tsx';
 import { loadDocumentFile } from '../../contexts/image-load-save-utils.ts';
@@ -311,8 +311,14 @@ const Main = () => {
       // Inside the `try`, so a rejection from the guard is reported through the same channel
       // as a decode failure rather than escaping as an unhandled rejection.
       try {
+        // The revision this drop began under, taken before the first await. A document replacement that begins
+        // while the prompt is open or the file decodes (New, another open, a recovery) overtakes this drop, and
+        // `setImageFromUpload` then opens nothing instead of replacing the newer document (PEWORK-600, PEWORK-601).
+        const startedAtRevision = documentImportRevision();
         if (!(await confirmDiscard('open-document'))) return;
-        await setImageFromUpload(await loadDocumentFile(file));
+        // Overtaken while the prompt was open: do not spend a decode on a drop that can no longer open.
+        if (documentImportRevision() !== startedAtRevision) return;
+        await setImageFromUpload(await loadDocumentFile(file), { startedAtRevision });
       } catch (error) {
         console.error('Failed to open file:', error);
       }
