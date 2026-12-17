@@ -8,7 +8,8 @@
  *    thirty photos is not sluggish;
  *  - it collapses when the pointer has left the strip for `COLLAPSE_GRACE_MS` (a short grace, so a pointer that
  *    slips off the edge and comes straight back keeps the effect).
- * Only a mouse or pen can start it. Touch has no hover, and keyboard focus never magnifies.
+ * Only a mouse or pen can start it. Touch has no hover, and keyboard focus never magnifies. There is deliberately no
+ * reduced-motion branch: the owner decided the feature is wanted on every setup.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 
@@ -24,8 +25,6 @@ export const SCALE_BY_DISTANCE: readonly number[] = [1.5, 1.25, 1.1];
 
 /** Edge of one square thumbnail cell, in px. */
 export const THUMB_SIZE = 88;
-/** Room above the cells for the largest scale to grow into, so the strip height never changes while it animates. */
-export const HEADROOM_PX = Math.ceil((SCALE_BY_DISTANCE[0] - 1) * THUMB_SIZE);
 /** Side room so a magnified first or last cell is not clipped by the scroller. */
 export const SIDE_ROOM_PX = Math.ceil(((SCALE_BY_DISTANCE[0] - 1) * THUMB_SIZE) / 2);
 
@@ -47,10 +46,9 @@ export type Magnification = {
 };
 
 /**
- * @param count   number of cells; a magnified index past the end after the list shrinks is dropped
- * @param enabled false turns the effect off and clears it (reduced motion, or a caller that wants none)
+ * @param count number of cells; a magnified index past the end after the list shrinks is dropped
  */
-export function useMagnification(count: number, enabled: boolean): Magnification {
+export function useMagnification(count: number): Magnification {
   const [center, setCenter] = useState<number | null>(null);
   // The magnification is "armed" exactly while a cell is magnified: from the moment a dwell completes until the
   // collapse. That is what removes the delay, so the callbacks read it through a ref that follows the state.
@@ -58,13 +56,8 @@ export function useMagnification(count: number, enabled: boolean): Magnification
   useEffect(() => {
     centerRef.current = center;
   }, [center]);
-  // Turning the effect off, or the cell under it disappearing, clears it. This is the documented way to derive state
-  // from props: set it while rendering, not in an effect.
-  const [wasEnabled, setWasEnabled] = useState(enabled);
-  if (wasEnabled !== enabled) {
-    setWasEnabled(enabled);
-    if (!enabled) setCenter(null);
-  }
+  // The cell under the magnification disappearing clears it. This is the documented way to derive state from props:
+  // set it while rendering, not in an effect.
   if (center !== null && center >= count) setCenter(null);
   const pending = useRef<number | null>(null);
   const dwellTimer = useRef<Timer | null>(null);
@@ -88,7 +81,7 @@ export function useMagnification(count: number, enabled: boolean): Magnification
 
   const enter = useCallback(
     (index: number, pointerType: string) => {
-      if (!enabled || pointerType === 'touch') return;
+      if (pointerType === 'touch') return;
       clearGrace();
       if (centerRef.current !== null) {
         clearDwell();
@@ -106,7 +99,7 @@ export function useMagnification(count: number, enabled: boolean): Magnification
         setCenter(index);
       }, DWELL_MS);
     },
-    [enabled, clearDwell, clearGrace]
+    [clearDwell, clearGrace]
   );
 
   const leave = useCallback(() => {
@@ -116,12 +109,6 @@ export function useMagnification(count: number, enabled: boolean): Magnification
     graceTimer.current = setTimeout(reset, COLLAPSE_GRACE_MS);
   }, [clearDwell, clearGrace, reset]);
 
-  // Turning the effect off stops any wait in progress.
-  useEffect(() => {
-    if (enabled) return;
-    clearDwell();
-    clearGrace();
-  }, [enabled, clearDwell, clearGrace]);
   // Timers never outlive the component.
   useEffect(
     () => () => {

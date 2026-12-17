@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import PhotoCarousel, { type PhotoCarouselPhoto } from '../PhotoCarousel.tsx';
-import { DWELL_MS, HEADROOM_PX, SCALE_BY_DISTANCE, scaleAt, THUMB_SIZE } from '../magnification.ts';
+import { DWELL_MS, SCALE_BY_DISTANCE, scaleAt, SIDE_ROOM_PX, THUMB_SIZE } from '../magnification.ts';
 
 const A: PhotoCarouselPhoto = { id: 'a', label: 'cat.jpg', dirty: false };
 const B: PhotoCarouselPhoto = { id: 'b', label: 'dog.jpg', dirty: false };
@@ -120,7 +120,7 @@ describe('PhotoCarousel dirty state and close', () => {
     mount([{ ...A, dirty: true }, B]);
     expect(within(tabs()[0]).getByText('unsaved changes')).toBeInTheDocument();
     expect(within(tabs()[1]).queryByText('unsaved changes')).toBeNull();
-    expect(screen.getAllByTestId('photo-carousel-dirty')).toHaveLength(1);
+    expect(within(screen.getByRole('tablist')).getAllByTestId('photo-carousel-dirty')).toHaveLength(1);
   });
 
   it('close click calls onClose once with that id and never activates', () => {
@@ -367,16 +367,23 @@ describe('PhotoCarousel overflow', () => {
 describe('PhotoCarousel thumbnails and size', () => {
   it('shows a caller-supplied thumbnail and keeps the name for assistive technology', () => {
     mount([{ ...A, thumbnailUrl: 'blob:cat' }, B]);
-    const img = screen.getByTestId('photo-carousel-thumb');
+    const img = within(screen.getByRole('tablist')).getByTestId('photo-carousel-thumb');
+    // The lens twin shows the same picture.
+    expect(screen.getAllByTestId('photo-carousel-thumb')).toHaveLength(2);
     expect(img).toHaveAttribute('src', 'blob:cat');
     expect(img).toHaveAttribute('alt', '');
     expect(tabs()[0]).toHaveTextContent('cat.jpg');
   });
 
-  it('shows the name in the cell when there is no thumbnail', () => {
+  it('shows a neutral placeholder, not the file name, until a thumbnail is ready', () => {
     mount([A, B]);
     expect(screen.queryByTestId('photo-carousel-thumb')).toBeNull();
-    expect(tabs()[1]).toHaveTextContent('dog.jpg');
+    // One in the row and one in the lens for each of the two photos.
+    const placeholders = screen.getAllByTestId('photo-carousel-placeholder');
+    expect(placeholders).toHaveLength(4);
+    expect(placeholders.every((n) => n.textContent === '')).toBe(true);
+    // The name stays available to assistive technology, but nothing paints it.
+    expect(tabs()[1].querySelector('.sr-only')).toHaveTextContent('dog.jpg');
   });
 
   it('renders thirty photos as thirty cells of one fixed size', () => {
@@ -385,7 +392,7 @@ describe('PhotoCarousel thumbnails and size', () => {
     const cells = screen.getAllByTestId('photo-carousel-item');
     expect(cells).toHaveLength(30);
     expect(new Set(cells.map((c) => `${c.style.width}x${c.style.height}`)).size).toBe(1);
-    expect(screen.getAllByTestId('photo-carousel-dirty')).toHaveLength(5);
+    expect(within(screen.getByRole('tablist')).getAllByTestId('photo-carousel-dirty')).toHaveLength(5);
   });
 
   it('marks the active cell with a border and no other cell', () => {
@@ -403,7 +410,7 @@ describe('PhotoCarousel scaling rules', () => {
   });
 
   it('keeps the grow-room consistent with the largest scale', () => {
-    expect(HEADROOM_PX).toBe(Math.ceil((SCALE_BY_DISTANCE[0] - 1) * THUMB_SIZE));
+    expect(SIDE_ROOM_PX).toBe(Math.ceil(((SCALE_BY_DISTANCE[0] - 1) * THUMB_SIZE) / 2));
     expect(SCALE_BY_DISTANCE[0]).toBeLessThanOrEqual(1.6);
     expect(DWELL_MS).toBe(700);
   });
@@ -411,8 +418,11 @@ describe('PhotoCarousel scaling rules', () => {
 
 describe('PhotoCarousel magnification', () => {
   const five = ['a', 'b', 'c', 'd', 'e'].map((id) => ({ id, label: `${id}.jpg`, dirty: false }));
-  const scales = () => screen.getAllByTestId('photo-carousel-item').map((c) => Number(c.getAttribute('data-scale')));
+  const scales = () =>
+    screen.getAllByTestId('photo-carousel-lens-item').map((c) => Number(c.getAttribute('data-scale')));
+  // Hover reaches the real cell; the lens twin takes over once it is magnified.
   const cell = (i: number) => screen.getAllByTestId('photo-carousel-item')[i];
+  const twin = (i: number) => screen.getAllByTestId('photo-carousel-lens-item')[i];
 
   /** A pointer entering a cell; jsdom has no PointerEvent, so the type is attached by hand. */
   const hover = (i: number, pointerType = 'mouse') => {
@@ -428,7 +438,6 @@ describe('PhotoCarousel magnification', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => {
     vi.useRealTimers();
-    delete (window as { matchMedia?: unknown }).matchMedia;
   });
 
   it('does nothing until the pointer has rested 700 ms', () => {
@@ -509,34 +518,54 @@ describe('PhotoCarousel magnification', () => {
     expect(scales()).toEqual([1, 1, 1, 1, 1]);
   });
 
-  it('does not change the layout box while magnified', () => {
+  it('draws the magnified cell in the lens, anchored at its bottom, and leaves the row alone', () => {
     mount(five);
     hover(2);
     advance(700);
-    const item = cell(2);
-    expect(item.style.width).toBe(`${THUMB_SIZE}px`);
-    expect(item.style.height).toBe(`${THUMB_SIZE}px`);
-    expect(item.style.transformOrigin).toBe('50% 100%');
-    expect(item.style.transform).toBe('scale(1.5)');
+    const row = cell(2);
+    expect(row.style.transform).toBe('');
+    expect(row.style.width).toBe(`${THUMB_SIZE}px`);
+    const t = twin(2);
+    expect(t.style.transform).toBe('scale(1.5)');
+    expect(t.style.transformOrigin).toBe('50% 100%');
+    expect(t.style.visibility).toBe('visible');
+    expect(t.style.left).toBe(`${SIDE_ROOM_PX + 2 * THUMB_SIZE}px`);
+    expect(twin(0).style.visibility).toBe('visible');
+    expect(screen.getByTestId('photo-carousel-lens')).toHaveAttribute('aria-hidden', 'true');
   });
 
-  it('still magnifies under prefers-reduced-motion, but instantly with no animation', () => {
-    window.matchMedia = vi.fn().mockReturnValue({
-      matches: true,
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-    }) as unknown as typeof window.matchMedia;
+  it('reserves no space above the row', () => {
     mount(five);
-    expect(cell(2).style.transition).toBe('');
-    hover(2);
+    expect(screen.getByTestId('photo-carousel').style.paddingTop).toBe('');
+    expect(screen.getByTestId('photo-carousel-lens').style.height).toBe(`${THUMB_SIZE}px`);
+  });
+
+  it('hides the twins while nothing is magnified, and animates both ways', () => {
+    mount(five);
+    expect(twin(1).style.visibility).toBe('hidden');
+    expect(twin(1).style.pointerEvents).toBe('none');
+    expect(twin(1).style.transition).toContain('transform');
+  });
+
+  it('a twin enters, activates and closes exactly like its cell', () => {
+    mount(five, 'a');
+    hover(1);
     advance(700);
-    expect(scales()[2]).toBe(1.5);
-    expect(cell(2).style.transition).toBe('');
+    hover(3);
+    expect(scales()[3]).toBe(1.5);
+    fireEvent.click(twin(3));
+    expect(onActivate).toHaveBeenCalledWith('d');
+    fireEvent.click(within(twin(3)).getByTestId('photo-carousel-lens-close'));
+    expect(onClose).toHaveBeenCalledWith('d');
+    expect(onActivate).toHaveBeenCalledTimes(1);
   });
 
-  it('animates the size change when motion is not reduced', () => {
+  it('keeps the twins lined up with the row as it scrolls', () => {
     mount(five);
-    expect(cell(2).style.transition).toContain('transform');
+    const strip = screen.getByTestId('photo-carousel');
+    Object.defineProperty(strip, 'scrollLeft', { configurable: true, value: 100 });
+    fireEvent.scroll(strip);
+    expect(twin(2).style.left).toBe(`${SIDE_ROOM_PX + 2 * THUMB_SIZE - 100}px`);
   });
 
   it('drops the magnification when the magnified photo is closed out of the list', () => {
