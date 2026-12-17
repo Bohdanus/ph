@@ -554,3 +554,94 @@ describe('determinism and inputs', () => {
     expect(result.ok).toBe(true);
   });
 });
+
+describe('pinning reads every caller-supplied value once', () => {
+  /** An object whose properties are counting getters; `values[key]` lists the answer for each successive read. */
+  const shifty = <T extends object>(values: Record<string, readonly unknown[]>) => {
+    const reads: Record<string, number> = {};
+    const target = {};
+    for (const [key, answers] of Object.entries(values)) {
+      reads[key] = 0;
+      Object.defineProperty(target, key, {
+        enumerable: true,
+        get: () => answers[Math.min(reads[key]++, answers.length - 1)],
+      });
+    }
+    return { object: target as T, reads };
+  };
+
+  const redLeaf = [leaf('red')];
+
+  it('reads the frame once: a size that grows on the second read is never allocated', () => {
+    const { object: frame, reads } = shifty<EvaluationFrame>({ x: [0], y: [0], width: [1, 3000], height: [1, 3000] });
+    const pinned = pinTopologySnapshot({
+      document: doc(redLeaf),
+      frame,
+      contents: { red: solid(1, 1, RED) },
+      masks: {},
+    });
+    if (!pinned.ok) throw new Error('refused');
+    expect(pinned.value.frame).toEqual({ x: 0, y: 0, width: 1, height: 1 });
+    expect(reads).toEqual({ x: 1, y: 1, width: 1, height: 1 });
+    expect(mustOk(evaluateTopology(pinned.value, { scratchBudgetBytes: 0 })).pixels.length).toBe(4);
+  });
+
+  it('reads the frame once: an oversized first answer is refused whatever later reads say', () => {
+    const { object: frame } = shifty<EvaluationFrame>({
+      x: [0],
+      y: [0],
+      width: [MAX_FRAME_PIXELS + 1, 1],
+      height: [1],
+    });
+    const pinned = pinTopologySnapshot({
+      document: doc(redLeaf),
+      frame,
+      contents: { red: solid(1, 1, RED) },
+      masks: {},
+    });
+    expect(refusedWith(pinned as TopologyResult<never>)).toEqual(['malformed-frame']);
+  });
+
+  it('reads content pixels, size and revision once: what was checked is what is drawn', () => {
+    const good = solid(1, 1, RED);
+    const { object: raster, reads } = shifty<ContentRaster>({
+      revision: [1, 99],
+      width: [1, 2],
+      height: [1, 2],
+      pixels: [good.pixels, new Float32Array(0)],
+    });
+    // autoSize off: the helper must not read the raster before pinning does.
+    const result = run({ nodes: redLeaf, contents: { red: raster }, autoSize: false });
+    expect(pixels(result)(0)).toEqual(premul(RED));
+    expect(reads).toEqual({ revision: 1, width: 1, height: 1, pixels: 1 });
+  });
+
+  it('reads mask coverage once', () => {
+    const { object: mask, reads } = shifty<MaskRaster>({
+      revision: [1],
+      width: [1],
+      height: [1],
+      coverage: [Float32Array.of(0.5), new Float32Array(0)],
+    });
+    const nodes = [
+      leaf('red', { mask: { assetId: 'm', revision: 1, frame: 'node', origin: { x: 0, y: 0 }, outside: 0 } }),
+    ];
+    const result = run({ nodes, contents: { red: solid(1, 1, RED) }, masks: { m: mask }, autoSize: false });
+    expect(pixels(result)(0)).toEqual(premul(RED, 0.5));
+    expect(reads.coverage).toBe(1);
+  });
+
+  it('does not invoke an accessor in the content or mask table', () => {
+    let calls = 0;
+    const contents = {};
+    Object.defineProperty(contents, 'red', { enumerable: true, get: () => (calls++, solid(1, 1, RED)) });
+    expect(refusedWith(run({ nodes: redLeaf, contents, autoSize: false }))).toEqual(['missing-content']);
+    expect(calls).toBe(0);
+  });
+
+  it('refuses a Float32Array subclass, which could override length', () => {
+    class Lying extends Float32Array {}
+    const contents = { red: Object.freeze({ revision: 1, width: 1, height: 1, pixels: Lying.of(1, 0, 0, 1) }) };
+    expect(refusedWith(run({ nodes: redLeaf, contents }))).toEqual(['malformed-content']);
+  });
+});

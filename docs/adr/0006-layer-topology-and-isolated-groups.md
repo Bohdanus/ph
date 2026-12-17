@@ -99,8 +99,16 @@ consistent revision set, or refuses:
   properties only;
 - each present revision must equal the revision the node pins (`stale-content`, `stale-mask`), and a content raster's
   size must equal the size the leaf pins (`content-size-mismatch`);
-- rasters must be well formed: positive integer size, matching length, a non-shared `Float32Array` (a shared buffer
-  could change while it is copied), premultiplied values in range (`malformed-content`, `malformed-mask`).
+- rasters must be well formed: positive integer size, a plain (not subclassed) non-shared `Float32Array` (a shared
+  buffer could change while it is copied, a subclass could override `length`), a copied length that matches the size,
+  and premultiplied values in range (`malformed-content`, `malformed-mask`).
+
+**Read once.** Caller-supplied objects may be Proxies or carry getters that answer differently on each read. Pinning
+and migration read every caller field exactly once into locals (the frame, each table entry, each raster's revision,
+size and pixels, each layer's fields, its chosen bounds, each operation's `enabled`, each `contentOf` answer) and run
+every check, and build every output, from those locals only. A table entry that is an accessor is not invoked and
+reads as absent. Validation already reads documents through own data descriptors, once each. Tests use counting
+getters that change their answer after the first read.
 
 Every referenced raster is then **copied** into storage that only the evaluator can reach; the values are checked on the
 copy. The returned snapshot exposes only the frozen document and frame. `evaluateTopology` accepts only snapshots minted
@@ -152,6 +160,11 @@ copy: integer bounds whose width and height equal that raster's size, and no ena
 else is refused as `unsupported-structure` with the layer named, never guessed: a fractional bound, a raster that would
 be scaled into its bounds, enabled operations without a baked presentation, empty bounds. Content id = layer id.
 
+Refusal is per document: **one layer the topology cannot carry refuses the migration of the whole document.** An empty
+legacy layer (for example one left with zero-size bounds after a crop) is such a layer. The migration does not drop it,
+because dropping a layer is a silent edit. Whether integration drops empty layers first (as an explicit, recorded
+step) or keeps such documents on the flat path is a decision for the integration owner (handoff item 3).
+
 **What is proven, and what is not.** For ten seeded flat fixtures (overlaps, off-frame, hidden layers, repeated orders,
 missing Fill, and about half the layers drawn at presentation bounds that differ from `pos` in place and size) plus a
 hand-computed stack, the topology evaluation equals an independent CPU restatement of that 1:1 draw rule with
@@ -181,7 +194,8 @@ owner:
    through the existing authority. No second authority.
 3. `src/contexts/durable-compositor.ts` and the frozen composite sampling (PH-13): choose the topology path only for
    documents that carry a topology record; flat documents stay on the flat path. Owns the parity test of migrated
-   documents against the real canvas path (8-bit, `drawImage`, direct affine draws) under ADR 0002.
+   documents against the real canvas path (8-bit, `drawImage`, direct affine draws) under ADR 0002, and the
+   drop-or-refuse decision for documents with a layer the migration refuses (an empty layer after a crop, say).
 4. Soft-mask assets and their revisions (PH-19): the store behind `assetId` and `revision`.
 5. `StoreContext` and the document registry/schema: a schema version bump that carries the topology record, with old
    documents read unchanged.

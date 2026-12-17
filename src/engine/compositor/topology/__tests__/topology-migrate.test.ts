@@ -259,3 +259,51 @@ describe('flat documents evaluate identically through the topology (tolerance 0)
     expect(Array.from(evaluated.pixels)).toEqual([1, 0, 0, 1, 0.75, 0, 0.25, 1, 0, 0, 0.25, 0.25]);
   });
 });
+
+describe('migration reads every caller-supplied value once', () => {
+  it('reads each layer field, the chosen bounds, each operation and the content answer once', () => {
+    const reads: Record<string, number> = {};
+    const counted = <T extends object>(prefix: string, values: Record<string, readonly unknown[]>): T => {
+      const target = {};
+      for (const [key, answers] of Object.entries(values)) {
+        const name = `${prefix}.${key}`;
+        reads[name] = 0;
+        Object.defineProperty(target, key, {
+          enumerable: true,
+          get: () => answers[Math.min(reads[name]++, answers.length - 1)],
+        });
+      }
+      return target as T;
+    };
+    const operation = counted<{ enabled: boolean }>('op', { enabled: [false, true] });
+    const layer = counted<FlatLayerLike>('layer', {
+      id: ['a', 'b'],
+      visible: [true, false],
+      opacity: [0.5, 2],
+      fillOpacity: [0.5, Number.NaN],
+      blendMode: ['source-over', 'pass-through'],
+      order: [0, Number.NaN],
+      pos: [counted('pos', { x: [1, 0.5], y: [2, 0.5], width: [3, 4], height: [1, 0] }), null],
+      presentationBounds: [null, at(0, 0, 9, 9)],
+      operations: [[operation], [{ enabled: true }]],
+    });
+    const content = counted<MaterializedContent>('content', { revision: [4, -1], width: [3, 9], height: [1, 9] });
+    const result = migrateFlatLayers(
+      { a: layer, z: flat('z', { order: 1 }) },
+      {
+        contentOf: (id) => (id === 'a' ? content : { revision: 1, width: 1, height: 1 }),
+      }
+    );
+    if (!result.ok) throw new Error(JSON.stringify(result.refusals));
+    expect(result.value.nodesById.a).toMatchObject({
+      order: 0,
+      visible: true,
+      opacity: 0.5,
+      fill: 0.5,
+      blendMode: 'source-over',
+      offset: { x: 1, y: 2 },
+      content: { revision: 4, width: 3, height: 1 },
+    });
+    expect(Object.values(reads).every((count) => count === 1)).toBe(true);
+  });
+});

@@ -49,28 +49,76 @@ export type MigrateFlatOptions = Readonly<{
   contentOf: (layerId: string) => MaterializedContent;
 }>;
 
-function migrateUnsafe(layers: FlatLayersLike, options: MigrateFlatOptions): TopologyResult<ValidatedTopology> {
-  const entries = Object.entries(layers);
-  for (const [key, layer] of entries) {
-    if (typeof layer !== 'object' || layer === null || layer.id !== key) {
-      return refuse([refusal('malformed', key, `record key '${key}' is not the id of its layer`)]);
-    }
-    if (typeof layer.order !== 'number' || !Number.isFinite(layer.order)) {
-      return refuse([refusal('malformed', key, 'layer order must be a finite number')]);
+/** One layer's fields, each read from the caller's record exactly once. */
+type LayerReading = Readonly<{
+  id: string;
+  visible: unknown;
+  opacity: unknown;
+  fill: unknown;
+  blendMode: unknown;
+  order: number;
+  baked: boolean;
+  bounds: Readonly<{ x: unknown; y: unknown; width: unknown; height: unknown }> | null;
+  unbakedOperations: boolean;
+}>;
+
+/**
+ * Reads a layer once. READ-ONCE RULE: the caller's objects may be Proxies or carry getters, so every field (and the
+ * chosen bounds and each operation's `enabled`) is read exactly once here; sorting, checks and the emitted node use only
+ * the locals, so a field cannot pass a check with one value and be emitted with another.
+ */
+function readLayer(key: string, layer: unknown): LayerReading | string {
+  if (typeof layer !== 'object' || layer === null) return `record key '${key}' does not hold a layer`;
+  const { id, visible, opacity, fillOpacity, blendMode, order, pos, presentationBounds, operations } =
+    layer as FlatLayerLike;
+  if (id !== key) return `record key '${key}' is not the id of its layer`;
+  if (typeof order !== 'number' || !Number.isFinite(order)) return 'layer order must be a finite number';
+  const baked = presentationBounds !== null && presentationBounds !== undefined;
+  const chosen: unknown = baked ? presentationBounds : pos;
+  let bounds: LayerReading['bounds'] = null;
+  if (typeof chosen === 'object' && chosen !== null) {
+    const { x, y, width, height } = chosen as FlatPlacement;
+    bounds = { x, y, width, height };
+  }
+  let enabled = false;
+  if (!baked) {
+    for (const operation of (operations ?? []) as readonly unknown[]) {
+      if (typeof operation === 'object' && operation !== null && (operation as { enabled?: unknown }).enabled) {
+        enabled = true;
+      }
     }
   }
+  return {
+    id: key,
+    visible,
+    opacity,
+    fill: fillOpacity ?? 1,
+    blendMode,
+    order,
+    baked,
+    bounds,
+    unbakedOperations: enabled,
+  };
+}
+
+function migrateUnsafe(layers: FlatLayersLike, options: MigrateFlatOptions): TopologyResult<ValidatedTopology> {
+  const readings: LayerReading[] = [];
+  for (const [key, layer] of Object.entries(layers)) {
+    const reading = readLayer(key, layer);
+    if (typeof reading === 'string') return refuse([refusal('malformed', key, reading)]);
+    readings.push(reading);
+  }
   // Same ranking as the durable compositor's `orderedLayers`: Array.prototype.sort is stable.
-  const ranked = entries.map(([, layer]) => layer).sort((left, right) => left.order - right.order);
+  const ranked = readings.sort((left, right) => left.order - right.order);
   const issues = [];
   const nodes = [];
   for (const [rank, layer] of ranked.entries()) {
-    const baked = layer.presentationBounds !== null && layer.presentationBounds !== undefined;
-    const bounds = baked ? layer.presentationBounds : layer.pos;
-    if (!bounds || typeof bounds !== 'object') {
+    const { bounds } = layer;
+    if (!bounds) {
       issues.push(refusal('malformed', layer.id, 'layer has no draw bounds'));
       continue;
     }
-    if (!baked && (layer.operations ?? []).some((operation) => operation.enabled)) {
+    if (layer.unbakedOperations) {
       issues.push(
         refusal('unsupported-structure', layer.id, 'enabled operations are not baked into a presentation raster')
       );
@@ -80,13 +128,13 @@ function migrateUnsafe(layers: FlatLayersLike, options: MigrateFlatOptions): Top
       issues.push(refusal('unsupported-structure', layer.id, 'empty draw bounds'));
       continue;
     }
-    const content = options.contentOf(layer.id);
-    if (content.width !== bounds.width || content.height !== bounds.height) {
+    const { revision, width, height } = options.contentOf(layer.id);
+    if (width !== bounds.width || height !== bounds.height) {
       issues.push(
         refusal(
           'unsupported-structure',
           layer.id,
-          `raster ${content.width}x${content.height} would be scaled into bounds ${bounds.width}x${bounds.height}`
+          `raster ${String(width)}x${String(height)} would be scaled into bounds ${String(bounds.width)}x${String(bounds.height)}`
         )
       );
       continue;
@@ -98,14 +146,15 @@ function migrateUnsafe(layers: FlatLayersLike, options: MigrateFlatOptions): Top
       order: rank,
       visible: layer.visible,
       opacity: layer.opacity,
-      fill: layer.fillOpacity ?? 1,
+      fill: layer.fill,
       blendMode: layer.blendMode,
       offset: { x: bounds.x, y: bounds.y },
       mask: null,
-      content: { contentId: layer.id, revision: content.revision, width: content.width, height: content.height },
+      content: { contentId: layer.id, revision, width, height },
     });
   }
   if (issues.length > 0) return refuse(issues);
+  // `validateTopology` reads this plain, locally built document; it never re-reads the caller's layers.
   return validateTopology({ version: TOPOLOGY_VERSION, nodes });
 }
 

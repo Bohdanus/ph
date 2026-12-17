@@ -80,12 +80,27 @@ export type TopologyEvaluation = Readonly<{
   scratch: Readonly<{ surfacesAllocated: number; peakBytes: number; budgetBytes: number }>;
 }>;
 
-const hasOwn = (record: object, key: string): boolean => Object.prototype.hasOwnProperty.call(record, key);
 const isDimension = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0;
 
-/** True when the array is a plain (not shared) `Float32Array`: a shared buffer could change while it is copied. */
+/**
+ * True when the array is a plain (not shared, not subclassed) `Float32Array`: a shared buffer could change while it is
+ * copied, and a subclass could override `length` or `buffer`.
+ */
 const isOwnFloat32 = (value: unknown): value is Float32Array =>
-  value instanceof Float32Array && value.buffer instanceof ArrayBuffer;
+  value instanceof Float32Array &&
+  Object.getPrototypeOf(value) === Float32Array.prototype &&
+  value.buffer instanceof ArrayBuffer;
+
+/**
+ * Reads one own data property exactly once. An accessor is not invoked (it could answer differently on each read), so
+ * it reads as absent. READ-ONCE RULE: every caller-supplied object in pinning is read through this or through a single
+ * destructuring into locals, and all checks and the copy use those locals, so a getter or Proxy cannot pass a check
+ * with one value and be used with another.
+ */
+function ownDataValue(record: object, key: string): unknown {
+  const descriptor = Object.getOwnPropertyDescriptor(record, key);
+  return descriptor && 'value' in descriptor ? descriptor.value : undefined;
+}
 
 /** Checks the values of a private copy (checking the copy, not the caller's array, leaves no gap between the two). */
 function checkContentValues(pixels: Float32Array): string | null {
@@ -109,83 +124,93 @@ function checkMaskValues(coverage: Float32Array): string | null {
   return null;
 }
 
-/** Pins one leaf's content: a private frozen copy, or the refusal. */
+/** Pins one leaf's content: a private frozen copy, or the refusal. Reads the caller's record once (see `ownDataValue`). */
 function pinContent(
   nodeId: string,
   ref: TopologyContentRef,
   table: PinInput['contents']
 ): ContentRaster | TopologyRefusal {
-  const { contentId, revision } = ref;
-  const raster = hasOwn(table, contentId) ? table[contentId] : undefined;
-  if (!raster) return refusal('missing-content', nodeId, `content '${contentId}' is not in the snapshot`);
-  if (raster.revision !== revision) {
-    return refusal('stale-content', nodeId, `content '${contentId}' is at ${raster.revision}, node pins ${revision}`);
+  const { contentId } = ref;
+  const raster = ownDataValue(table, contentId);
+  if (typeof raster !== 'object' || raster === null) {
+    return refusal('missing-content', nodeId, `content '${contentId}' is not in the snapshot`);
   }
-  if (!isDimension(raster.width) || !isDimension(raster.height)) {
+  const { revision, width, height, pixels } = raster as ContentRaster;
+  if (revision !== ref.revision) {
+    return refusal('stale-content', nodeId, `content '${contentId}' is at ${revision}, node pins ${ref.revision}`);
+  }
+  if (!isDimension(width) || !isDimension(height)) {
     return refusal('malformed-content', nodeId, 'content size must be positive integers');
   }
-  if (raster.width !== ref.width || raster.height !== ref.height) {
+  if (width !== ref.width || height !== ref.height) {
     return refusal(
       'content-size-mismatch',
       nodeId,
-      `content '${contentId}' is ${raster.width}x${raster.height}, node pins ${ref.width}x${ref.height}`
+      `content '${contentId}' is ${width}x${height}, node pins ${ref.width}x${ref.height}`
     );
   }
-  if (!isOwnFloat32(raster.pixels)) {
-    return refusal('malformed-content', nodeId, 'content pixels must be a non-shared Float32Array');
+  if (!isOwnFloat32(pixels)) {
+    return refusal('malformed-content', nodeId, 'content pixels must be a plain non-shared Float32Array');
   }
-  if (raster.pixels.length !== raster.width * raster.height * 4) {
+  const copy = new Float32Array(pixels);
+  // Checked on the copy, so the count that is checked is the count that is drawn.
+  if (copy.length !== width * height * 4) {
     return refusal('malformed-content', nodeId, `content '${contentId}' has the wrong pixel count`);
   }
-  const copy = new Float32Array(raster.pixels);
   const problem = checkContentValues(copy);
   if (problem) return refusal('malformed-content', nodeId, problem);
-  return Object.freeze({ revision, width: raster.width, height: raster.height, pixels: copy });
+  return Object.freeze({ revision, width, height, pixels: copy });
 }
 
-/** Pins one node's mask: a private frozen copy, or the refusal. */
+/** Pins one node's mask: a private frozen copy, or the refusal. Reads the caller's record once. */
 function pinMask(nodeId: string, ref: TopologyMaskRef, table: PinInput['masks']): MaskRaster | TopologyRefusal {
-  const { assetId, revision } = ref;
-  const raster = hasOwn(table, assetId) ? table[assetId] : undefined;
-  if (!raster) return refusal('dangling-mask', nodeId, `mask '${assetId}' is not in the snapshot`);
-  if (raster.revision !== revision) {
-    return refusal('stale-mask', nodeId, `mask '${assetId}' is at ${raster.revision}, node pins ${revision}`);
+  const { assetId } = ref;
+  const raster = ownDataValue(table, assetId);
+  if (typeof raster !== 'object' || raster === null) {
+    return refusal('dangling-mask', nodeId, `mask '${assetId}' is not in the snapshot`);
   }
-  if (!isDimension(raster.width) || !isDimension(raster.height)) {
+  const { revision, width, height, coverage } = raster as MaskRaster;
+  if (revision !== ref.revision) {
+    return refusal('stale-mask', nodeId, `mask '${assetId}' is at ${revision}, node pins ${ref.revision}`);
+  }
+  if (!isDimension(width) || !isDimension(height)) {
     return refusal('malformed-mask', nodeId, 'mask size must be positive integers');
   }
-  if (!isOwnFloat32(raster.coverage)) {
-    return refusal('malformed-mask', nodeId, 'mask coverage must be a non-shared Float32Array');
+  if (!isOwnFloat32(coverage)) {
+    return refusal('malformed-mask', nodeId, 'mask coverage must be a plain non-shared Float32Array');
   }
-  if (raster.coverage.length !== raster.width * raster.height) {
+  const copy = new Float32Array(coverage);
+  if (copy.length !== width * height) {
     return refusal('malformed-mask', nodeId, 'mask has the wrong coverage count');
   }
-  const copy = new Float32Array(raster.coverage);
   const problem = checkMaskValues(copy);
   if (problem) return refusal('malformed-mask', nodeId, problem);
-  return Object.freeze({ revision, width: raster.width, height: raster.height, coverage: copy });
+  return Object.freeze({ revision, width, height, coverage: copy });
 }
 
 const isRefusal = (value: object): value is TopologyRefusal => 'code' in value;
 
-function checkFrame(frame: unknown): string | null {
-  if (typeof frame !== 'object' || frame === null) return 'frame must be an object';
-  const { x, y, width, height } = frame as EvaluationFrame;
+/** Reads a frame once into locals and checks those; the returned frame is built only from them. */
+function readFrame(value: unknown): EvaluationFrame | string {
+  if (typeof value !== 'object' || value === null) return 'frame must be an object';
+  const { x, y, width, height } = value as EvaluationFrame;
   if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y)) return 'frame origin must be integers';
   if (!isDimension(width) || !isDimension(height)) return 'frame size must be positive integers';
   if (width * height > MAX_FRAME_PIXELS) return `frame exceeds ${MAX_FRAME_PIXELS} pixels`;
-  return null;
+  return Object.freeze({ x, y, width, height });
 }
 
 function pinUnsafe(input: PinInput): TopologyResult<TopologySnapshot> {
-  if (typeof input !== 'object' || input === null)
+  if (typeof input !== 'object' || input === null) {
     return refuse([refusal('malformed', null, 'pin input is not an object')]);
-  const frameProblem = checkFrame(input.frame);
-  if (frameProblem) return refuse([refusal('malformed-frame', null, frameProblem)]);
-  const validated = validateTopology(input.document);
+  }
+  // Each input field is read exactly once.
+  const { document, frame: rawFrame, contents: contentTable, masks: maskTable } = input;
+  const frame = readFrame(rawFrame);
+  if (typeof frame === 'string') return refuse([refusal('malformed-frame', null, frame)]);
+  const validated = validateTopology(document);
   if (!validated.ok) return validated;
   const topology = validated.value;
-  const { contents: contentTable, masks: maskTable } = input;
   if (
     typeof contentTable !== 'object' ||
     contentTable === null ||
@@ -212,11 +237,7 @@ function pinUnsafe(input: PinInput): TopologyResult<TopologySnapshot> {
   }
   if (issues.length > 0) return refuse(issues);
 
-  const { x, y, width, height } = input.frame;
-  const snapshot: TopologySnapshot = Object.freeze({
-    document: topology.document,
-    frame: Object.freeze({ x, y, width, height }),
-  });
+  const snapshot: TopologySnapshot = Object.freeze({ document: topology.document, frame });
   pinned.set(snapshot, Object.freeze({ topology, contents: Object.freeze(contents), masks: Object.freeze(masks) }));
   return accept(snapshot);
 }
