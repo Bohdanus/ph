@@ -3,7 +3,9 @@
  * docs/adr/0006-layer-topology-and-isolated-groups.md for the contract and the integration handoff.
  */
 export {
+  MAX_TOPOLOGY_COORDINATE,
   MAX_TOPOLOGY_DEPTH,
+  MAX_TOPOLOGY_NODES,
   TOPOLOGY_BLEND_MODES,
   TOPOLOGY_VERSION,
   type MaskFrame,
@@ -21,7 +23,14 @@ export {
   type TopologyResult,
 } from './types.ts';
 export { validateTopology, type ValidatedTopology } from './validate.ts';
-export { migrateFlatLayers, type FlatLayerLike, type FlatLayersLike, type MigrateFlatOptions } from './migrate.ts';
+export {
+  migrateFlatLayers,
+  type FlatLayerLike,
+  type FlatLayersLike,
+  type FlatPlacement,
+  type MaterializedContent,
+  type MigrateFlatOptions,
+} from './migrate.ts';
 export {
   MAX_FRAME_PIXELS,
   SURFACE_BYTES_PER_PIXEL,
@@ -31,6 +40,7 @@ export {
   type EvaluateOptions,
   type EvaluationFrame,
   type MaskRaster,
+  type PinInput,
   type TopologyEvaluation,
   type TopologySnapshot,
 } from './evaluate.ts';

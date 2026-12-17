@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_TOPOLOGY_DEPTH, type TopologyRefusalCode, type TopologyResult } from '../types.ts';
+import { MAX_TOPOLOGY_DEPTH, MAX_TOPOLOGY_NODES, type TopologyRefusalCode, type TopologyResult } from '../types.ts';
 import { validateTopology, type ValidatedTopology } from '../validate.ts';
 import { doc, group, leaf, type RawNode } from './fixtures.ts';
 
@@ -119,7 +119,13 @@ describe('topology validation: refusals', () => {
     ['NaN opacity', { opacity: Number.NaN }],
     ['fractional order', { order: 0.5 }],
     ['string visible', { visible: 'yes' }],
-    ['unknown blend mode', { blendMode: 'plus-lighter' }],
+    ['a non-string blend mode', { blendMode: 3 }],
+    ['content without a size', { content: { contentId: 'a', revision: 1 } }],
+    ['content of zero width', { content: { contentId: 'a', revision: 1, width: 0, height: 1 } }],
+    [
+      'content wider than the coordinate bound',
+      { content: { contentId: 'a', revision: 1, width: 2 ** 30 + 1, height: 1 } },
+    ],
     ['empty parent id', { parentId: '' }],
     ['non-finite offset', { offset: { x: Infinity, y: 0 } }],
     ['missing content', { content: undefined }],
@@ -166,7 +172,15 @@ describe('topology validation: refusals', () => {
     ['isolation on a leaf', leaf('a', { isolation: 'isolated' })],
     ['a linked-mask flag', leaf('a', { mask: mask('m', { linked: true }) })],
     ['a fractional mask origin', leaf('a', { mask: mask('m', { origin: { x: 0, y: 0.25 } }) })],
-    ['content with a transform', leaf('a', { content: { contentId: 'a', revision: 1, matrix: [] } })],
+    [
+      'content with a transform',
+      leaf('a', { content: { contentId: 'a', revision: 1, width: 1, height: 1, matrix: [] } }),
+    ],
+    ['a legacy-unknown blend mode', leaf('a', { blendMode: 'plus-lighter' })],
+    ['a group Fill below 1', group('a', { fill: 0.5 })],
+    ['an offset beyond 2^30', leaf('a', { offset: { x: 2 ** 30 + 1, y: 0 } })],
+    ['a negative offset beyond 2^30', leaf('a', { offset: { x: 0, y: -(2 ** 30) - 1 } })],
+    ['a mask origin beyond 2^30', leaf('a', { mask: mask('m', { origin: { x: 2 ** 31, y: 0 } }) })],
   ])('refuses %s as unsupported-structure, never dropping it', (_label, node) => {
     expect(codes(validateTopology(doc([node])))).toEqual([['unsupported-structure', 'a']]);
   });
@@ -191,7 +205,11 @@ describe('topology validation: refusals', () => {
   it('refuses a parent that does not exist and a parent that is a leaf', () => {
     expect(codes(validateTopology(doc([leaf('a', { parentId: 'nope' })])))).toEqual([['dangling-parent', 'a']]);
     expect(
-      codes(validateTopology(doc([leaf('p'), leaf('a', { parentId: 'p', content: { contentId: 'x', revision: 1 } })])))
+      codes(
+        validateTopology(
+          doc([leaf('p'), leaf('a', { parentId: 'p', content: { contentId: 'x', revision: 1, width: 1, height: 1 } })])
+        )
+      )
     ).toEqual([['leaf-parent', 'a']]);
   });
 
@@ -209,7 +227,10 @@ describe('topology validation: refusals', () => {
   });
 
   it('refuses shared content and shared mask assets as ambiguous ownership', () => {
-    const sharedContent = doc([leaf('a'), leaf('b', { order: 1, content: { contentId: 'a', revision: 1 } })]);
+    const sharedContent = doc([
+      leaf('a'),
+      leaf('b', { order: 1, content: { contentId: 'a', revision: 1, width: 1, height: 1 } }),
+    ]);
     expect(codes(validateTopology(sharedContent))).toEqual([['ambiguous-ownership', 'b']]);
     const sharedMask = doc([group('g', { mask: mask('m') }), leaf('b', { order: 1, mask: mask('m') })]);
     expect(codes(validateTopology(sharedMask))).toEqual([['ambiguous-ownership', 'b']]);
@@ -243,5 +264,90 @@ describe('topology validation: refusals', () => {
     }
     nodes.push(leaf('deep', { parentId: `g${MAX_TOPOLOGY_DEPTH - 1}` }));
     expect(codes(validateTopology(doc(nodes)))).toEqual([['depth-exceeded', 'deep']]);
+  });
+});
+
+describe('topology validation: size, linear cost and refusal order', () => {
+  it('accepts an offset of exactly 2^30 and a leaf Fill below 1', () => {
+    const nodes = [leaf('a', { offset: { x: 2 ** 30, y: -(2 ** 30) }, fill: 0.25 })];
+    expect(validateTopology(doc(nodes)).ok).toBe(true);
+  });
+
+  it(`refuses more than ${MAX_TOPOLOGY_NODES} nodes before reading any`, () => {
+    const nodes = new Array(MAX_TOPOLOGY_NODES + 1).fill(null);
+    expect(codes(validateTopology(doc(nodes)))).toEqual([['too-many-nodes', null]]);
+  });
+
+  it('refuses extra own properties on the nodes array, and a nodes array with another prototype', () => {
+    const nodes = Object.assign([leaf('a')], { extra: true });
+    expect(codes(validateTopology(doc(nodes)))).toEqual([['unsupported-structure', null]]);
+    const symbolKeyed = Object.assign([leaf('a')], { [Symbol('s')]: 1 });
+    expect(codes(validateTopology(doc(symbolKeyed)))).toEqual([['unsupported-structure', null]]);
+    class Nodes extends Array {}
+    expect(codes(validateTopology(doc(Nodes.from([leaf('a')]))))).toEqual([['malformed', null]]);
+  });
+
+  it('validates a 20k-node chain in linear time', () => {
+    const chain: RawNode[] = [];
+    const length = 20_000;
+    // Listed leaf-first so that every walk starts at the bottom: the quadratic worst case of a naive walk.
+    for (let index = length - 1; index >= 0; index -= 1) {
+      chain.push(
+        index === length - 1
+          ? leaf(`n${index}`, { parentId: `n${index - 1}` })
+          : group(`n${index}`, { parentId: index === 0 ? null : `n${index - 1}` })
+      );
+    }
+    const started = performance.now();
+    const result = validateTopology(doc(chain));
+    const elapsed = performance.now() - started;
+    expect(result.ok).toBe(false);
+    expect(result.ok ? 0 : result.refusals.length).toBe(length - MAX_TOPOLOGY_DEPTH);
+    expect(elapsed).toBeLessThan(1500);
+  });
+
+  it('finds a cycle at the top of a 20k-node chain in linear time', () => {
+    const chain: RawNode[] = [];
+    const length = 20_000;
+    for (let index = length - 1; index >= 0; index -= 1) {
+      // n0's parent is n1: n0 and n1 form a cycle above everything else.
+      chain.push(group(`n${index}`, { parentId: index === 0 ? 'n1' : `n${index - 1}`, order: index === 0 ? 1 : 0 }));
+    }
+    const started = performance.now();
+    const result = validateTopology(doc(chain));
+    const elapsed = performance.now() - started;
+    expect(codes(result)).toEqual([['cycle', 'n1']]);
+    expect(elapsed).toBeLessThan(1500);
+  });
+
+  it('names a cycle by its member that comes first in input order, not by the node that led to it', () => {
+    const nodes = [
+      leaf('below', { parentId: 'c', order: 1 }),
+      group('b', { parentId: 'c' }),
+      group('c', { parentId: 'b' }),
+    ];
+    expect(codes(validateTopology(doc(nodes)))).toEqual([['cycle', 'b']]);
+  });
+
+  it('orders reference refusals by the input index of the node they name', () => {
+    const nodes = [
+      group('a', { parentId: 'b' }),
+      group('b', { parentId: 'a' }),
+      leaf('z', { parentId: 'missing' }),
+      leaf('y', { order: 0 }),
+      leaf('x', { order: 0 }),
+    ];
+    expect(codes(validateTopology(doc(nodes)))).toEqual([
+      ['cycle', 'a'],
+      ['dangling-parent', 'z'],
+      ['duplicate-order', 'x'],
+    ]);
+  });
+
+  it('returns the same validated value for a document it already produced', () => {
+    const first = validateTopology(doc([leaf('a')]));
+    if (!first.ok) throw new Error('refused');
+    const again = validateTopology(first.value.document);
+    expect(again.ok && again.value).toBe(first.value);
   });
 });

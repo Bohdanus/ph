@@ -18,6 +18,15 @@ export const TOPOLOGY_VERSION = 1;
  */
 export const MAX_TOPOLOGY_DEPTH = 32;
 
+/** The most nodes a document may hold. A larger document is refused (`too-many-nodes`) before any node is read. */
+export const MAX_TOPOLOGY_NODES = 100_000;
+
+/**
+ * The largest magnitude of an offset or mask origin, and the largest content size. Larger values are refused as
+ * `unsupported-structure`; the bound keeps every accumulated coordinate (32 levels deep) a safe integer.
+ */
+export const MAX_TOPOLOGY_COORDINATE = 2 ** 30;
+
 /**
  * Blend modes a node may record. The values mirror `LAYER_BLEND_MODES` in `src/contexts/layer-types.ts` without
  * importing it (a test pins the two lists together). Recording a mode is not evaluating it: the S01 evaluator draws
@@ -69,8 +78,11 @@ export type TopologyMaskRef = Readonly<{
   outside: 0 | 1;
 }>;
 
-/** A reference to a leaf's materialized raster content at an exact revision. */
-export type TopologyContentRef = Readonly<{ contentId: string; revision: number }>;
+/**
+ * A reference to a leaf's materialized raster content at an exact revision, with the size it must have. The raster is
+ * drawn 1:1 at the leaf's offset: a pinned raster of any other size is refused (`content-size-mismatch`), never scaled.
+ */
+export type TopologyContentRef = Readonly<{ contentId: string; revision: number; width: number; height: number }>;
 
 type NodeCommon = Readonly<{
   id: TopologyNodeId;
@@ -81,7 +93,10 @@ type NodeCommon = Readonly<{
   visible: boolean;
   /** [0, 1]. */
   opacity: number;
-  /** [0, 1]. Multiplied with `opacity` as one factor (see the ADR for why the order is frozen). */
+  /**
+   * [0, 1]. Multiplied with `opacity` as one factor (see the ADR for why the order is frozen). A group's `fill` must
+   * be 1 in version 1: Photoshop has no group Fill, so anything else is refused as `unsupported-structure`.
+   */
   fill: number;
   blendMode: TopologyBlendMode;
   offset: TopologyOffset;
@@ -111,6 +126,7 @@ export type TopologyDocument = Readonly<{
 export type TopologyRefusalCode =
   // document shape
   | 'malformed'
+  | 'too-many-nodes'
   | 'unsupported-version'
   | 'unsupported-structure'
   | 'duplicate-id'
@@ -121,10 +137,11 @@ export type TopologyRefusalCode =
   | 'depth-exceeded'
   | 'ambiguous-ownership'
   // snapshot pinning
-  | 'snapshot-not-frozen'
+  | 'unpinned-snapshot'
   | 'malformed-frame'
   | 'missing-content'
   | 'stale-content'
+  | 'content-size-mismatch'
   | 'malformed-content'
   | 'dangling-mask'
   | 'stale-mask'

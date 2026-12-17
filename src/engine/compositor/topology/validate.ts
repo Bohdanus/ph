@@ -8,12 +8,17 @@
  * from what was recorded.
  *
  * Checks run in phases and a phase only runs when the earlier ones passed, so every refusal is about a document whose
- * earlier invariants hold: shape (`malformed`, `unsupported-version`, `unsupported-structure`), then identity
- * (`duplicate-id`), then references (`dangling-parent`, `leaf-parent`, `duplicate-order`, `ambiguous-ownership`,
- * `cycle`), then `depth-exceeded`. Within a phase every refusal is reported, in node input order.
+ * earlier invariants hold: size (`too-many-nodes`), shape (`malformed`, `unsupported-version`,
+ * `unsupported-structure`), then identity (`duplicate-id`), then references (`dangling-parent`, `leaf-parent`,
+ * `duplicate-order`, `ambiguous-ownership`, `cycle`), then `depth-exceeded`. Within a phase every refusal is reported,
+ * ordered by the input index of the node it names (a cycle names its member that comes first in input order).
+ *
+ * Cost is linear in the number of nodes: the parent walk settles each node once (see `walkParents`).
  */
 import {
+  MAX_TOPOLOGY_COORDINATE,
   MAX_TOPOLOGY_DEPTH,
+  MAX_TOPOLOGY_NODES,
   TOPOLOGY_BLEND_MODES,
   TOPOLOGY_VERSION,
   type MaskFrame,
@@ -56,7 +61,7 @@ const NODE_KEYS = new Set([
 const LEAF_ONLY_KEYS = new Set(['content']);
 const GROUP_ONLY_KEYS = new Set(['isolation']);
 const MASK_KEYS = new Set(['assetId', 'revision', 'frame', 'origin', 'outside']);
-const CONTENT_KEYS = new Set(['contentId', 'revision']);
+const CONTENT_KEYS = new Set(['contentId', 'revision', 'width', 'height']);
 const OFFSET_KEYS = new Set(['x', 'y']);
 const BLEND_MODES: ReadonlySet<string> = new Set(TOPOLOGY_BLEND_MODES);
 
@@ -87,6 +92,8 @@ const isNonEmptyString = (value: unknown): value is string => typeof value === '
 const isRevision = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 const isUnit = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1;
+const isSize = (value: unknown): value is number =>
+  Number.isSafeInteger(value) && (value as number) > 0 && (value as number) <= MAX_TOPOLOGY_COORDINATE;
 
 type Issues = TopologyRefusal[];
 
@@ -113,6 +120,10 @@ function parseOffset(value: unknown, nodeId: string, label: string, issues: Issu
   if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y)) {
     // A fractional translation needs resampling: content must be materialized first, never rounded here.
     issues.push(refusal('unsupported-structure', nodeId, `${label} is fractional (${x}, ${y})`));
+    return null;
+  }
+  if (Math.abs(x) > MAX_TOPOLOGY_COORDINATE || Math.abs(y) > MAX_TOPOLOGY_COORDINATE) {
+    issues.push(refusal('unsupported-structure', nodeId, `${label} exceeds ±${MAX_TOPOLOGY_COORDINATE}`));
     return null;
   }
   return Object.freeze({ x, y });
@@ -161,14 +172,20 @@ function parseContent(value: unknown, nodeId: string, issues: Issues): TopologyC
     issues.push(refusal('unsupported-structure', nodeId, `content has unsupported keys: ${extra.join(', ')}`));
     return null;
   }
-  const { contentId, revision } = fields;
+  const { contentId, revision, width, height } = fields;
   if (!isNonEmptyString(contentId) || !isRevision(revision)) {
     issues.push(
       refusal('malformed', nodeId, 'content needs a non-empty contentId and a non-negative integer revision')
     );
     return null;
   }
-  return Object.freeze({ contentId, revision });
+  if (!isSize(width) || !isSize(height)) {
+    issues.push(
+      refusal('malformed', nodeId, `content width and height must be integers in [1, ${MAX_TOPOLOGY_COORDINATE}]`)
+    );
+    return null;
+  }
+  return Object.freeze({ contentId, revision, width, height });
 }
 
 function parseNode(value: unknown, index: number, issues: Issues): TopologyNode | null {
@@ -207,12 +224,15 @@ function parseNode(value: unknown, index: number, issues: Issues): TopologyNode 
   if (typeof visible !== 'boolean') issues.push(refusal('malformed', id, 'visible must be a boolean'));
   if (!isUnit(opacity)) issues.push(refusal('malformed', id, 'opacity must be a finite number in [0, 1]'));
   if (!isUnit(fill)) issues.push(refusal('malformed', id, 'fill must be a finite number in [0, 1]'));
-  if (typeof blendMode !== 'string' || !BLEND_MODES.has(blendMode)) {
-    issues.push(
-      blendMode === 'pass-through'
-        ? refusal('unsupported-structure', id, 'pass-through blending is deferred to PH-30-S02')
-        : refusal('malformed', id, `blendMode ${String(blendMode)} is not a known blend mode`)
-    );
+  if (typeof blendMode !== 'string') {
+    issues.push(refusal('malformed', id, 'blendMode must be a string'));
+  } else if (!BLEND_MODES.has(blendMode)) {
+    // A string the legacy layer model never records (pass-through, plus-lighter, ...) is a structure this version
+    // cannot carry: refused, never drawn as Normal.
+    issues.push(refusal('unsupported-structure', id, `blend mode '${blendMode}' is not supported in version 1`));
+  }
+  if (kind === 'group' && isUnit(fill) && fill !== 1) {
+    issues.push(refusal('unsupported-structure', id, 'a group Fill other than 1 is not supported in version 1'));
   }
   const offset = parseOffset(fields.offset, id, 'offset', issues);
   const mask = parseMask(fields.mask, id, issues);
@@ -244,7 +264,71 @@ function parseNode(value: unknown, index: number, issues: Issues): TopologyNode 
     : Object.freeze({ ...common, kind: 'group' as const, isolation: 'isolated' as const });
 }
 
+type CycleFound = { members: TopologyNodeId[]; reportedOn: TopologyNodeId };
+
+/**
+ * Walks every parent chain once. Each node is settled exactly once, with its depth (top-level nodes are 1), so the
+ * whole walk is linear in the number of nodes even for a 100k-node chain. A chain that ends at a missing parent
+ * settles as depth NaN; one that reaches a node already on the current path has found a cycle, and every node on that
+ * path settles as depth Infinity, so later walks that reach them stop at once and the cycle is reported only once.
+ */
+function walkParents(
+  nodes: readonly TopologyNode[],
+  nodesById: Readonly<Record<TopologyNodeId, TopologyNode>>,
+  indexOf: Readonly<Record<TopologyNodeId, number>>
+): { depthOf: Record<TopologyNodeId, number>; cycles: CycleFound[] } {
+  const depthOf: Record<TopologyNodeId, number> = Object.create(null);
+  const onPath: Record<TopologyNodeId, number> = Object.create(null);
+  const cycles: CycleFound[] = [];
+  for (const start of nodes) {
+    if (start.id in depthOf) continue;
+    const path: TopologyNodeId[] = [];
+    let cursor: TopologyNode | undefined = start;
+    let base: number;
+    for (;;) {
+      if (!cursor) {
+        base = Number.NaN;
+        break;
+      }
+      if (cursor.id in depthOf) {
+        base = depthOf[cursor.id];
+        break;
+      }
+      if (cursor.id in onPath) {
+        const members = path.slice(onPath[cursor.id]);
+        const reportedOn = members.reduce((best, id) => (indexOf[id] < indexOf[best] ? id : best));
+        cycles.push({ members, reportedOn });
+        base = Number.POSITIVE_INFINITY;
+        break;
+      }
+      onPath[cursor.id] = path.length;
+      path.push(cursor.id);
+      if (cursor.parentId === null) {
+        base = 0;
+        break;
+      }
+      cursor = nodesById[cursor.parentId];
+    }
+    // Settle the path from the top down: each node is one deeper than the node above it.
+    for (let index = path.length - 1, depth = base + 1; index >= 0; index -= 1, depth += 1) {
+      depthOf[path[index]] = depth;
+      delete onPath[path[index]];
+    }
+  }
+  return { depthOf, cycles };
+}
+
+/** Documents this module produced, with their index: a validated document is never re-read. */
+const validatedDocuments = new WeakMap<object, ValidatedTopology>();
+
+/** The validated index of a document `validateTopology` produced, or undefined for any other value. */
+export function validatedTopologyOf(document: unknown): ValidatedTopology | undefined {
+  return typeof document === 'object' && document !== null ? validatedDocuments.get(document) : undefined;
+}
+
 function validateUnsafe(input: unknown): TopologyResult<ValidatedTopology> {
+  const known = validatedTopologyOf(input);
+  if (known) return accept(known);
   const top = readPlain(input);
   if (!top) return refuse([refusal('malformed', null, 'document is not a plain object')]);
   const extraTop = extraKeys(top, new Set(['version', 'nodes']));
@@ -258,9 +342,23 @@ function validateUnsafe(input: unknown): TopologyResult<ValidatedTopology> {
     return refuse([refusal('unsupported-structure', null, `document has unsupported keys: ${extraTop.join(', ')}`)]);
   }
   if (!Array.isArray(top.nodes)) return refuse([refusal('malformed', null, 'document nodes must be an array')]);
+  const count = top.nodes.length;
+  if (count > MAX_TOPOLOGY_NODES) {
+    return refuse([refusal('too-many-nodes', null, `${count} nodes exceed ${MAX_TOPOLOGY_NODES}`)]);
+  }
+  if (Object.getPrototypeOf(top.nodes) !== Array.prototype) {
+    return refuse([refusal('malformed', null, 'document nodes must be a plain array')]);
+  }
+  const extraArrayKeys = Reflect.ownKeys(top.nodes).filter(
+    (key) => key !== 'length' && !(typeof key === 'string' && /^(0|[1-9]\d*)$/.test(key) && Number(key) < count)
+  );
+  if (extraArrayKeys.length > 0) {
+    const names = extraArrayKeys.map((key) => String(key)).join(', ');
+    return refuse([refusal('unsupported-structure', null, `document nodes array has extra properties: ${names}`)]);
+  }
   // Read the array through its descriptors too: holes and accessors are malformed, not skipped.
   const rawNodes: unknown[] = [];
-  for (let index = 0; index < top.nodes.length; index += 1) {
+  for (let index = 0; index < count; index += 1) {
     const descriptor = Object.getOwnPropertyDescriptor(top.nodes, index);
     if (!descriptor || !('value' in descriptor)) {
       return refuse([refusal('malformed', null, `nodes[${index}] is a hole or an accessor`)]);
@@ -286,8 +384,11 @@ function validateUnsafe(input: unknown): TopologyResult<ValidatedTopology> {
   }
   if (identityIssues.length > 0) return refuse(identityIssues);
 
-  // Phase 3: references.
-  const referenceIssues: Issues = [];
+  // Phase 3: references. Refusals are collected with the input index of the node they name, then ordered by it.
+  const indexOf: Record<string, number> = Object.create(null);
+  nodes.forEach((node, index) => (indexOf[node.id] = index));
+  const referenceIssues: { index: number; issue: TopologyRefusal }[] = [];
+  const report = (issue: TopologyRefusal) => referenceIssues.push({ index: indexOf[issue.nodeId as string], issue });
   const siblingOrders: Record<string, Record<string, TopologyNodeId>> = Object.create(null);
   const contentOwner: Record<string, TopologyNodeId> = Object.create(null);
   const maskOwner: Record<string, TopologyNodeId> = Object.create(null);
@@ -296,25 +397,23 @@ function validateUnsafe(input: unknown): TopologyResult<ValidatedTopology> {
     if (node.parentId !== null) {
       const parent = nodesById[node.parentId];
       if (!parent) {
-        referenceIssues.push(refusal('dangling-parent', node.id, `parent '${node.parentId}' does not exist`));
+        report(refusal('dangling-parent', node.id, `parent '${node.parentId}' does not exist`));
       } else if (parent.kind !== 'group') {
-        referenceIssues.push(refusal('leaf-parent', node.id, `parent '${node.parentId}' is a leaf`));
+        report(refusal('leaf-parent', node.id, `parent '${node.parentId}' is a leaf`));
       }
     }
     const siblingKey = node.parentId === null ? ROOT_KEY : `p:${node.parentId}`;
     const orders = (siblingOrders[siblingKey] ??= Object.create(null) as Record<string, TopologyNodeId>);
     const rival = orders[String(node.order)];
     if (rival !== undefined) {
-      referenceIssues.push(
-        refusal('duplicate-order', node.id, `order ${node.order} is already used by sibling '${rival}'`)
-      );
+      report(refusal('duplicate-order', node.id, `order ${node.order} is already used by sibling '${rival}'`));
     } else {
       orders[String(node.order)] = node.id;
     }
     if (node.kind === 'leaf') {
       const owner = contentOwner[node.content.contentId];
       if (owner !== undefined) {
-        referenceIssues.push(
+        report(
           refusal('ambiguous-ownership', node.id, `content '${node.content.contentId}' is also owned by '${owner}'`)
         );
       } else {
@@ -324,45 +423,27 @@ function validateUnsafe(input: unknown): TopologyResult<ValidatedTopology> {
     if (node.mask) {
       const owner = maskOwner[node.mask.assetId];
       if (owner !== undefined) {
-        referenceIssues.push(
-          refusal('ambiguous-ownership', node.id, `mask '${node.mask.assetId}' is also owned by '${owner}'`)
-        );
+        report(refusal('ambiguous-ownership', node.id, `mask '${node.mask.assetId}' is also owned by '${owner}'`));
       } else {
         maskOwner[node.mask.assetId] = node.id;
       }
     }
   }
-  // A cycle is reported once, on its member that comes first in input order.
-  const reported = new Set<TopologyNodeId>();
-  for (const node of nodes) {
-    const path: TopologyNodeId[] = [];
-    const onPath = new Set<TopologyNodeId>();
-    let cursor: TopologyNode | undefined = node;
-    while (cursor && cursor.parentId !== null && !onPath.has(cursor.id)) {
-      onPath.add(cursor.id);
-      path.push(cursor.id);
-      cursor = nodesById[cursor.parentId];
-    }
-    if (cursor && onPath.has(cursor.id) && !reported.has(cursor.id)) {
-      const cycle = path.slice(path.indexOf(cursor.id));
-      cycle.forEach((id) => reported.add(id));
-      referenceIssues.push(refusal('cycle', node.id, `parent chain loops: ${[...cycle, cursor.id].join(' -> ')}`));
-    }
+  const { depthOf, cycles } = walkParents(nodes, nodesById, indexOf);
+  for (const cycle of cycles) {
+    report(
+      refusal('cycle', cycle.reportedOn, `parent chain loops: ${[...cycle.members, cycle.members[0]].join(' -> ')}`)
+    );
   }
-  if (referenceIssues.length > 0) return refuse(referenceIssues);
+  if (referenceIssues.length > 0) {
+    // Array.prototype.sort is stable: refusals about one node keep the order they were found in.
+    return refuse(referenceIssues.sort((left, right) => left.index - right.index).map((entry) => entry.issue));
+  }
 
-  // Phase 4: depth. The graph is now a forest of groups with leaves, so every parent walk ends at the root.
+  // Phase 4: depth. The graph is now a forest of groups with leaves, so every depth is finite.
   const depthIssues: Issues = [];
   for (const node of nodes) {
-    let depth = 1;
-    // Bounded walk: the cycle phase already guarantees termination, this keeps it so if that phase ever regresses.
-    for (
-      let cursor = node;
-      cursor.parentId !== null && depth <= MAX_TOPOLOGY_DEPTH;
-      cursor = nodesById[cursor.parentId]
-    ) {
-      depth += 1;
-    }
+    const depth = depthOf[node.id];
     if (depth > MAX_TOPOLOGY_DEPTH) {
       depthIssues.push(refusal('depth-exceeded', node.id, `depth ${depth} exceeds ${MAX_TOPOLOGY_DEPTH}`));
     }
@@ -377,14 +458,14 @@ function validateUnsafe(input: unknown): TopologyResult<ValidatedTopology> {
   roots.sort(byOrder);
   for (const id of Object.keys(childrenOf)) Object.freeze(childrenOf[id].sort(byOrder));
 
-  return accept(
-    Object.freeze({
-      document: Object.freeze({ version: TOPOLOGY_VERSION, nodes: Object.freeze(nodes) }),
-      nodesById: Object.freeze(nodesById),
-      roots: Object.freeze(roots),
-      childrenOf: Object.freeze(childrenOf),
-    })
-  );
+  const validated: ValidatedTopology = Object.freeze({
+    document: Object.freeze({ version: TOPOLOGY_VERSION, nodes: Object.freeze(nodes) }),
+    nodesById: Object.freeze(nodesById),
+    roots: Object.freeze(roots),
+    childrenOf: Object.freeze(childrenOf),
+  });
+  validatedDocuments.set(validated.document, validated);
+  return accept(validated);
 }
 
 /**

@@ -22,13 +22,42 @@ type Inputs = {
   contents?: Record<string, ContentRaster>;
   masks?: Record<string, MaskRaster>;
   frame?: EvaluationFrame;
+  /** Copy each leaf's pinned content size from its raster (default true), so fixtures only state sizes once. */
+  autoSize?: boolean;
 };
 
-const snapshotOf = ({ nodes, contents = {}, masks = {}, frame = { x: 0, y: 0, width: 4, height: 1 } }: Inputs) =>
-  pinTopologySnapshot({ document: doc(nodes), frame, contents, masks });
+const isSize = (value: unknown) => Number.isSafeInteger(value) && (value as number) > 0;
 
-const run = (inputs: Inputs, budget = BIG_BUDGET): TopologyResult<TopologyEvaluation> =>
-  evaluateTopology(snapshotOf(inputs), { scratchBudgetBytes: budget });
+/** Leaves whose content ref takes the size of the raster supplied for it. */
+function sizedFrom(nodes: readonly RawNode[], contents: Record<string, ContentRaster>): RawNode[] {
+  return nodes.map((node) => {
+    const content = node.content as { contentId?: string } | undefined;
+    const raster = content?.contentId !== undefined ? contents[content.contentId] : undefined;
+    if (node.kind !== 'leaf' || !raster || !isSize(raster.width) || !isSize(raster.height)) return node;
+    return { ...node, content: { ...content, width: raster.width, height: raster.height } };
+  });
+}
+
+const snapshotOf = ({
+  nodes,
+  contents = {},
+  masks = {},
+  frame = { x: 0, y: 0, width: 4, height: 1 },
+  autoSize = true,
+}: Inputs): TopologyResult<TopologySnapshot> =>
+  pinTopologySnapshot({ document: doc(autoSize ? sizedFrom(nodes, contents) : nodes), frame, contents, masks });
+
+const mustPin = (inputs: Inputs): TopologySnapshot => {
+  const result = snapshotOf(inputs);
+  if (!result.ok) throw new Error(`expected a pin, got ${JSON.stringify(result.refusals)}`);
+  return result.value;
+};
+
+/** Pins then evaluates; a pinning refusal is returned as the result. */
+const run = (inputs: Inputs, budget = BIG_BUDGET): TopologyResult<TopologyEvaluation> => {
+  const pinned = snapshotOf(inputs);
+  return pinned.ok ? evaluateTopology(pinned.value, { scratchBudgetBytes: budget }) : pinned;
+};
 
 const mustOk = (result: TopologyResult<TopologyEvaluation>): TopologyEvaluation => {
   if (!result.ok) throw new Error(`expected ok, got ${JSON.stringify(result.refusals)}`);
@@ -68,9 +97,9 @@ describe('isolated groups: the frozen order of operations', () => {
     expect(pixels(result)(0)).toEqual([0.25, 0, 0, 0.25]);
   });
 
-  it('multiplies group opacity and Fill into one factor', () => {
+  it('applies group opacity to the composed group result', () => {
     const result = run({
-      nodes: [group('g', { opacity: 0.5, fill: 0.5 }), leaf('red', { parentId: 'g' })],
+      nodes: [group('g', { opacity: 0.25 }), leaf('red', { parentId: 'g' })],
       contents: { red: solid(1, 1, RED) },
     });
     expect(pixels(result)(0)).toEqual([0.25, 0, 0, 0.25]);
@@ -316,27 +345,29 @@ describe('snapshot pinning refusals', () => {
     expect(run(base()).ok).toBe(true);
   });
 
-  it('refuses a snapshot or table that is not frozen', () => {
-    const pinned = snapshotOf(base());
+  it('refuses to evaluate a snapshot it did not mint, however it looks', () => {
+    const pinned = mustPin(base());
     const options = { scratchBudgetBytes: BIG_BUDGET };
-    expect(refusedWith(evaluateTopology({ ...pinned }, options))).toEqual(['snapshot-not-frozen']);
-    expect(
-      refusedWith(evaluateTopology(Object.freeze({ ...pinned, contents: { ...pinned.contents } }), options))
-    ).toEqual(['snapshot-not-frozen']);
-    expect(refusedWith(evaluateTopology(Object.freeze({ ...pinned, masks: { ...pinned.masks } }), options))).toEqual([
-      'snapshot-not-frozen',
-    ]);
-    expect(refusedWith(evaluateTopology(null as unknown as TopologySnapshot, options))).toEqual([
-      'snapshot-not-frozen',
-    ]);
+    expect(refusedWith(evaluateTopology({ ...pinned }, options))).toEqual(['unpinned-snapshot']);
+    expect(refusedWith(evaluateTopology(Object.freeze({ ...pinned }), options))).toEqual(['unpinned-snapshot']);
+    expect(refusedWith(evaluateTopology(null as unknown as TopologySnapshot, options))).toEqual(['unpinned-snapshot']);
+    expect(evaluateTopology(pinned, options).ok).toBe(true);
   });
 
-  it('refuses a content or mask record that is not frozen', () => {
-    const pinned = snapshotOf(base());
-    const thawedContent = Object.freeze({ ...pinned, contents: Object.freeze({ red: { ...pinned.contents.red } }) });
-    expect(refusedWith(evaluateTopology(thawedContent, { scratchBudgetBytes: 0 }))).toEqual(['malformed-content']);
-    const thawedMask = Object.freeze({ ...pinned, masks: Object.freeze({ m: { ...pinned.masks.m } }) });
-    expect(refusedWith(evaluateTopology(thawedMask, { scratchBudgetBytes: 0 }))).toEqual(['malformed-mask']);
+  it('exposes only the frozen validated document and frame', () => {
+    const pinned = mustPin(base());
+    expect(Object.keys(pinned).sort()).toEqual(['document', 'frame']);
+    expect(Object.isFrozen(pinned)).toBe(true);
+    expect(Object.isFrozen(pinned.frame)).toBe(true);
+    expect(Object.isFrozen(pinned.document.nodes[0])).toBe(true);
+  });
+
+  it('refuses a raster whose size differs from the size the leaf pins, instead of scaling it', () => {
+    const nodes = [leaf('red', { content: { contentId: 'red', revision: 1, width: 2, height: 1 } })];
+    const result = run({ nodes, contents: { red: solid(1, 1, RED) }, autoSize: false });
+    expect(refusedWith(result)).toEqual(['content-size-mismatch']);
+    const taller = run({ nodes, contents: { red: solid(2, 2, RED) }, autoSize: false });
+    expect(refusedWith(taller)).toEqual(['content-size-mismatch']);
   });
 
   it.each([
@@ -353,25 +384,15 @@ describe('snapshot pinning refusals', () => {
   });
 
   it('does not resolve content through the prototype chain', () => {
-    const nodes = [leaf('a', { content: { contentId: 'toString', revision: 1 } })];
+    const nodes = [leaf('a', { content: { contentId: 'toString', revision: 1, width: 1, height: 1 } })];
     expect(refusedWith(run({ nodes, contents: {} }))).toEqual(['missing-content']);
-    // A hand-built snapshot whose tables keep Object.prototype must not find `toString` either.
-    const handBuilt: TopologySnapshot = Object.freeze({
-      document: doc(nodes),
-      frame: Object.freeze({ x: 0, y: 0, width: 1, height: 1 }),
-      contents: Object.freeze({}),
-      masks: Object.freeze({}),
-    });
-    expect(refusedWith(evaluateTopology(handBuilt, { scratchBudgetBytes: 0 }))).toEqual(['missing-content']);
+    // The tables above keep Object.prototype: masks must not resolve through it either.
     const maskNodes = [
       leaf('b', { mask: { assetId: 'valueOf', revision: 1, frame: 'node', origin: { x: 0, y: 0 }, outside: 0 } }),
     ];
-    const handBuiltMask: TopologySnapshot = Object.freeze({
-      ...handBuilt,
-      document: doc(maskNodes),
-      contents: Object.freeze({ b: solid(1, 1, RED) }),
-    });
-    expect(refusedWith(evaluateTopology(handBuiltMask, { scratchBudgetBytes: 0 }))).toEqual(['dangling-mask']);
+    expect(refusedWith(run({ nodes: maskNodes, contents: { b: solid(1, 1, RED) }, masks: {} }))).toEqual([
+      'dangling-mask',
+    ]);
   });
 
   it.each([
@@ -462,10 +483,9 @@ describe('determinism and inputs', () => {
         order: 1,
         offset: { x: 1, y: 1 },
         opacity: 0.6,
-        fill: 0.9,
         mask: { assetId: 'm', revision: 1, frame: 'node', origin: { x: 1, y: 0 }, outside: 1 },
       }),
-      leaf('b', { parentId: 'g', order: 0, offset: { x: -1, y: 0 } }),
+      leaf('b', { parentId: 'g', order: 0, fill: 0.9, offset: { x: -1, y: 0 } }),
       group('h', { parentId: 'g', order: 1, opacity: 0.5 }),
       leaf('c', { parentId: 'h', order: 0, fill: 0.5, offset: { x: 2, y: -1 } }),
       leaf('d', { order: 2, visible: false }),
@@ -491,12 +511,7 @@ describe('determinism and inputs', () => {
       Object.entries(inputs.contents).map(([id, r]) => [id, Array.from(r.pixels)])
     );
     const maskBefore = Array.from(inputs.masks.m.coverage);
-    const snapshot = pinTopologySnapshot({
-      document,
-      frame: inputs.frame,
-      contents: inputs.contents,
-      masks: inputs.masks,
-    });
+    const snapshot = mustPin({ ...inputs, nodes: document.nodes });
     mustOk(evaluateTopology(snapshot, { scratchBudgetBytes: BIG_BUDGET }));
     expect(document).toEqual(documentBefore);
     for (const [id, raster] of Object.entries(inputs.contents))
@@ -511,15 +526,31 @@ describe('determinism and inputs', () => {
     expect(Object.isFrozen(first)).toBe(true);
   });
 
-  it('pins its tables: later changes to the caller records do not reach the snapshot', () => {
-    const contents: Record<string, ContentRaster> = { red: solid(1, 1, RED) };
-    const snapshot = pinTopologySnapshot({
-      document: doc([leaf('red')]),
-      frame: { x: 0, y: 0, width: 1, height: 1 },
-      contents,
-      masks: {},
+  it('pins by copy: changing the caller document, records or pixels after pinning changes nothing', () => {
+    const inputs = scene();
+    const expected = mustOk(run(scene())).pixels;
+    const document = doc(sizedFrom(inputs.nodes, inputs.contents));
+    const snapshot = mustPin({ ...inputs, nodes: document.nodes, autoSize: false });
+
+    // Same-revision mutation of every input the caller still holds.
+    (document.nodes[0] as { opacity: number }).opacity = 0;
+    (document.nodes as RawNode[]).push(leaf('late'));
+    for (const raster of Object.values(inputs.contents)) raster.pixels.fill(0);
+    inputs.masks.m.coverage.fill(0);
+    inputs.contents.a = solid(5, 4, BLUE);
+
+    const after = mustOk(evaluateTopology(snapshot, { scratchBudgetBytes: BIG_BUDGET }));
+    expect(Array.from(after.pixels)).toEqual(Array.from(expected));
+  });
+
+  it('copies only what the document references', () => {
+    const result = run({
+      nodes: [leaf('red')],
+      contents: {
+        red: solid(1, 1, RED),
+        unused: Object.freeze({ revision: 1, width: 1, height: 1, pixels: Float32Array.of(Number.NaN, 0, 0, 1) }),
+      },
     });
-    contents.red = solid(1, 1, BLUE, 9);
-    expect(evaluateTopology(snapshot, { scratchBudgetBytes: 0 }).ok).toBe(true);
+    expect(result.ok).toBe(true);
   });
 });

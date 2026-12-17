@@ -6,11 +6,13 @@
  * surfaces in [0, 1], `source-over` only, integer offsets only. It is not wired into the app.
  *
  * CONTRACT (frozen in docs/adr/0006-layer-topology-and-isolated-groups.md).
- *  - Input is one frozen snapshot: the document, the evaluation frame, and every referenced content raster and mask
- *    asset with its revision. Each leaf's content revision and each mask revision must equal the snapshot's, for
- *    every node (hidden ones too): a snapshot is a complete, consistent revision set or it is refused.
- *  - Every refusal (document, pinning, capability, budget) is decided before the first pixel is written; a refused
- *    evaluation allocates no surface and returns no pixels. Nothing throws and no input is mutated.
+ *  - Input is one snapshot minted by `pinTopologySnapshot`, which validates the document (keeping its deep frozen
+ *    copy), checks that every leaf's content and every mask is present at exactly the revision and size the node pins
+ *    (hidden nodes too: a snapshot is a complete, consistent revision set), and COPIES the referenced pixels into
+ *    storage only this module can reach. Nothing the caller holds after pinning can change what is evaluated, and a
+ *    snapshot not minted here is refused (`unpinned-snapshot`).
+ *  - Every refusal (document, pinning, capability, budget) is decided before the first output pixel is written; a
+ *    refused evaluation allocates no surface and returns no pixels. Nothing throws and no input is mutated.
  *  - An isolated group composes its visible children, back to front, onto a cleared scratch surface. The result is
  *    then, per pixel: multiplied by mask coverage, then by `opacity * fill` (one factor), then `source-over` blended
  *    into the parent. A leaf follows the same order with its content raster as the "result".
@@ -20,6 +22,8 @@
  */
 import { accept, refusal, refuse, validateTopology, type ValidatedTopology } from './validate.ts';
 import type {
+  TopologyContentRef,
+  TopologyDocument,
   TopologyLeafNode,
   TopologyMaskRef,
   TopologyNode,
@@ -44,12 +48,28 @@ export type MaskRaster = Readonly<{ revision: number; width: number; height: num
 /** The document-space rectangle that is evaluated. */
 export type EvaluationFrame = Readonly<{ x: number; y: number; width: number; height: number }>;
 
+/** An opaque pinned snapshot. Its rasters are private copies, reachable only by `evaluateTopology`. */
 export type TopologySnapshot = Readonly<{
+  /** The validated, deep frozen document. */
+  document: TopologyDocument;
+  frame: EvaluationFrame;
+}>;
+
+export type PinInput = Readonly<{
   document: unknown;
   frame: EvaluationFrame;
   contents: Readonly<Record<string, ContentRaster>>;
   masks: Readonly<Record<string, MaskRaster>>;
 }>;
+
+type PinnedState = Readonly<{
+  topology: ValidatedTopology;
+  contents: Readonly<Record<string, ContentRaster>>;
+  masks: Readonly<Record<string, MaskRaster>>;
+}>;
+
+/** Snapshots this module minted, with their private copies. */
+const pinned = new WeakMap<TopologySnapshot, PinnedState>();
 
 export type EvaluateOptions = Readonly<{ scratchBudgetBytes: number }>;
 
@@ -60,41 +80,15 @@ export type TopologyEvaluation = Readonly<{
   scratch: Readonly<{ surfacesAllocated: number; peakBytes: number; budgetBytes: number }>;
 }>;
 
-/**
- * Builds a snapshot whose object graph (not the pixel arrays, which JavaScript cannot freeze) is frozen. The tables
- * are copied, so later changes to the caller's records do not reach the snapshot.
- */
-export function pinTopologySnapshot(input: {
-  document: unknown;
-  frame: EvaluationFrame;
-  contents: Readonly<Record<string, ContentRaster>>;
-  masks: Readonly<Record<string, MaskRaster>>;
-}): TopologySnapshot {
-  const contents: Record<string, ContentRaster> = Object.create(null);
-  for (const [id, raster] of Object.entries(input.contents)) contents[id] = Object.freeze({ ...raster });
-  const masks: Record<string, MaskRaster> = Object.create(null);
-  for (const [id, raster] of Object.entries(input.masks)) masks[id] = Object.freeze({ ...raster });
-  return Object.freeze({
-    document: input.document,
-    frame: Object.freeze({ ...input.frame }),
-    contents: Object.freeze(contents),
-    masks: Object.freeze(masks),
-  });
-}
-
 const hasOwn = (record: object, key: string): boolean => Object.prototype.hasOwnProperty.call(record, key);
 const isDimension = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0;
 
-/** True when the array is a plain (not shared) `Float32Array`: a shared buffer could change during evaluation. */
+/** True when the array is a plain (not shared) `Float32Array`: a shared buffer could change while it is copied. */
 const isOwnFloat32 = (value: unknown): value is Float32Array =>
   value instanceof Float32Array && value.buffer instanceof ArrayBuffer;
 
-function checkContent(id: string, raster: ContentRaster): string | null {
-  if (!Object.isFrozen(raster)) return 'content record is not frozen';
-  if (!isDimension(raster.width) || !isDimension(raster.height)) return 'content size must be positive integers';
-  if (!isOwnFloat32(raster.pixels)) return 'content pixels must be a non-shared Float32Array';
-  if (raster.pixels.length !== raster.width * raster.height * 4) return `content '${id}' has the wrong pixel count`;
-  const pixels = raster.pixels;
+/** Checks the values of a private copy (checking the copy, not the caller's array, leaves no gap between the two). */
+function checkContentValues(pixels: Float32Array): string | null {
   for (let index = 0; index < pixels.length; index += 4) {
     const alpha = pixels[index + 3];
     // `!(x >= 0 && x <= bound)` also catches NaN.
@@ -107,51 +101,136 @@ function checkContent(id: string, raster: ContentRaster): string | null {
   return null;
 }
 
-function checkMask(raster: MaskRaster): string | null {
-  if (!Object.isFrozen(raster)) return 'mask record is not frozen';
-  if (!isDimension(raster.width) || !isDimension(raster.height)) return 'mask size must be positive integers';
-  if (!isOwnFloat32(raster.coverage)) return 'mask coverage must be a non-shared Float32Array';
-  if (raster.coverage.length !== raster.width * raster.height) return 'mask has the wrong coverage count';
-  for (let index = 0; index < raster.coverage.length; index += 1) {
-    const value = raster.coverage[index];
+function checkMaskValues(coverage: Float32Array): string | null {
+  for (let index = 0; index < coverage.length; index += 1) {
+    const value = coverage[index];
     if (!(value >= 0 && value <= 1)) return `coverage at ${index} is outside [0, 1]`;
   }
   return null;
 }
 
-function checkPins(topology: ValidatedTopology, snapshot: TopologySnapshot): TopologyRefusal[] {
+/** Pins one leaf's content: a private frozen copy, or the refusal. */
+function pinContent(
+  nodeId: string,
+  ref: TopologyContentRef,
+  table: PinInput['contents']
+): ContentRaster | TopologyRefusal {
+  const { contentId, revision } = ref;
+  const raster = hasOwn(table, contentId) ? table[contentId] : undefined;
+  if (!raster) return refusal('missing-content', nodeId, `content '${contentId}' is not in the snapshot`);
+  if (raster.revision !== revision) {
+    return refusal('stale-content', nodeId, `content '${contentId}' is at ${raster.revision}, node pins ${revision}`);
+  }
+  if (!isDimension(raster.width) || !isDimension(raster.height)) {
+    return refusal('malformed-content', nodeId, 'content size must be positive integers');
+  }
+  if (raster.width !== ref.width || raster.height !== ref.height) {
+    return refusal(
+      'content-size-mismatch',
+      nodeId,
+      `content '${contentId}' is ${raster.width}x${raster.height}, node pins ${ref.width}x${ref.height}`
+    );
+  }
+  if (!isOwnFloat32(raster.pixels)) {
+    return refusal('malformed-content', nodeId, 'content pixels must be a non-shared Float32Array');
+  }
+  if (raster.pixels.length !== raster.width * raster.height * 4) {
+    return refusal('malformed-content', nodeId, `content '${contentId}' has the wrong pixel count`);
+  }
+  const copy = new Float32Array(raster.pixels);
+  const problem = checkContentValues(copy);
+  if (problem) return refusal('malformed-content', nodeId, problem);
+  return Object.freeze({ revision, width: raster.width, height: raster.height, pixels: copy });
+}
+
+/** Pins one node's mask: a private frozen copy, or the refusal. */
+function pinMask(nodeId: string, ref: TopologyMaskRef, table: PinInput['masks']): MaskRaster | TopologyRefusal {
+  const { assetId, revision } = ref;
+  const raster = hasOwn(table, assetId) ? table[assetId] : undefined;
+  if (!raster) return refusal('dangling-mask', nodeId, `mask '${assetId}' is not in the snapshot`);
+  if (raster.revision !== revision) {
+    return refusal('stale-mask', nodeId, `mask '${assetId}' is at ${raster.revision}, node pins ${revision}`);
+  }
+  if (!isDimension(raster.width) || !isDimension(raster.height)) {
+    return refusal('malformed-mask', nodeId, 'mask size must be positive integers');
+  }
+  if (!isOwnFloat32(raster.coverage)) {
+    return refusal('malformed-mask', nodeId, 'mask coverage must be a non-shared Float32Array');
+  }
+  if (raster.coverage.length !== raster.width * raster.height) {
+    return refusal('malformed-mask', nodeId, 'mask has the wrong coverage count');
+  }
+  const copy = new Float32Array(raster.coverage);
+  const problem = checkMaskValues(copy);
+  if (problem) return refusal('malformed-mask', nodeId, problem);
+  return Object.freeze({ revision, width: raster.width, height: raster.height, coverage: copy });
+}
+
+const isRefusal = (value: object): value is TopologyRefusal => 'code' in value;
+
+function checkFrame(frame: unknown): string | null {
+  if (typeof frame !== 'object' || frame === null) return 'frame must be an object';
+  const { x, y, width, height } = frame as EvaluationFrame;
+  if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y)) return 'frame origin must be integers';
+  if (!isDimension(width) || !isDimension(height)) return 'frame size must be positive integers';
+  if (width * height > MAX_FRAME_PIXELS) return `frame exceeds ${MAX_FRAME_PIXELS} pixels`;
+  return null;
+}
+
+function pinUnsafe(input: PinInput): TopologyResult<TopologySnapshot> {
+  if (typeof input !== 'object' || input === null)
+    return refuse([refusal('malformed', null, 'pin input is not an object')]);
+  const frameProblem = checkFrame(input.frame);
+  if (frameProblem) return refuse([refusal('malformed-frame', null, frameProblem)]);
+  const validated = validateTopology(input.document);
+  if (!validated.ok) return validated;
+  const topology = validated.value;
+  const { contents: contentTable, masks: maskTable } = input;
+  if (
+    typeof contentTable !== 'object' ||
+    contentTable === null ||
+    typeof maskTable !== 'object' ||
+    maskTable === null
+  ) {
+    return refuse([refusal('malformed', null, 'contents and masks must be objects')]);
+  }
+
   const issues: TopologyRefusal[] = [];
+  const contents: Record<string, ContentRaster> = Object.create(null);
+  const masks: Record<string, MaskRaster> = Object.create(null);
   for (const node of topology.document.nodes) {
     if (node.kind === 'leaf') {
-      const { contentId, revision } = node.content;
-      const raster = hasOwn(snapshot.contents, contentId) ? snapshot.contents[contentId] : undefined;
-      if (!raster) {
-        issues.push(refusal('missing-content', node.id, `content '${contentId}' is not in the snapshot`));
-      } else if (raster.revision !== revision) {
-        issues.push(
-          refusal('stale-content', node.id, `content '${contentId}' is at ${raster.revision}, node pins ${revision}`)
-        );
-      } else {
-        const problem = checkContent(contentId, raster);
-        if (problem) issues.push(refusal('malformed-content', node.id, problem));
-      }
+      const result = pinContent(node.id, node.content, contentTable);
+      if (isRefusal(result)) issues.push(result);
+      else contents[node.content.contentId] = result;
     }
     if (node.mask) {
-      const { assetId, revision } = node.mask;
-      const raster = hasOwn(snapshot.masks, assetId) ? snapshot.masks[assetId] : undefined;
-      if (!raster) {
-        issues.push(refusal('dangling-mask', node.id, `mask '${assetId}' is not in the snapshot`));
-      } else if (raster.revision !== revision) {
-        issues.push(
-          refusal('stale-mask', node.id, `mask '${assetId}' is at ${raster.revision}, node pins ${revision}`)
-        );
-      } else {
-        const problem = checkMask(raster);
-        if (problem) issues.push(refusal('malformed-mask', node.id, problem));
-      }
+      const result = pinMask(node.id, node.mask, maskTable);
+      if (isRefusal(result)) issues.push(result);
+      else masks[node.mask.assetId] = result;
     }
   }
-  return issues;
+  if (issues.length > 0) return refuse(issues);
+
+  const { x, y, width, height } = input.frame;
+  const snapshot: TopologySnapshot = Object.freeze({
+    document: topology.document,
+    frame: Object.freeze({ x, y, width, height }),
+  });
+  pinned.set(snapshot, Object.freeze({ topology, contents: Object.freeze(contents), masks: Object.freeze(masks) }));
+  return accept(snapshot);
+}
+
+/**
+ * Pins a complete, consistent input revision set: validates the document, checks every referenced raster and copies
+ * it. Entries no node references are ignored and not copied. Never throws; refuses instead.
+ */
+export function pinTopologySnapshot(input: PinInput): TopologyResult<TopologySnapshot> {
+  try {
+    return pinUnsafe(input);
+  } catch (error) {
+    return refuse([refusal('malformed', null, `pin input could not be read: ${String(error)}`)]);
+  }
 }
 
 /**
@@ -227,20 +306,20 @@ function blendPixel(src: Float32Array, srcIndex: number, dst: Float32Array, dstI
 }
 
 function render(
-  topology: ValidatedTopology,
-  snapshot: TopologySnapshot,
+  state: PinnedState,
+  frame: EvaluationFrame,
   contributes: ReadonlySet<TopologyNodeId>,
   frameBytes: number
 ): { pixels: Float32Array; surfacesAllocated: number } {
-  const { frame } = snapshot;
+  const { topology } = state;
   const output = new Float32Array(frame.width * frame.height * 4);
   const pool: Float32Array[] = [];
 
   const drawLeaf = (node: TopologyLeafNode, target: Float32Array, local: Placement, parent: Placement) => {
-    const raster = snapshot.contents[node.content.contentId];
+    const raster = state.contents[node.content.contentId];
     const alpha = node.opacity * node.fill;
     const mask = node.mask;
-    const maskRaster = mask ? snapshot.masks[mask.assetId] : null;
+    const maskRaster = mask ? state.masks[mask.assetId] : null;
     const maskAt = mask ? maskPlacement(mask, local, parent) : null;
     const x0 = Math.max(local.x, frame.x);
     const y0 = Math.max(local.y, frame.y);
@@ -265,7 +344,7 @@ function render(
   ) => {
     const alpha = node.opacity * node.fill;
     const mask = node.mask;
-    const maskRaster = mask ? snapshot.masks[mask.assetId] : null;
+    const maskRaster = mask ? state.masks[mask.assetId] : null;
     const maskAt = mask ? maskPlacement(mask, local, parent) : null;
     for (let row = 0; row < frame.height; row += 1) {
       for (let column = 0; column < frame.width; column += 1) {
@@ -301,43 +380,16 @@ function render(
   return { pixels: output, surfacesAllocated: pool.length };
 }
 
-function checkFrame(frame: unknown): string | null {
-  if (typeof frame !== 'object' || frame === null || !Object.isFrozen(frame)) return 'frame must be a frozen object';
-  const { x, y, width, height } = frame as EvaluationFrame;
-  if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y)) return 'frame origin must be integers';
-  if (!isDimension(width) || !isDimension(height)) return 'frame size must be positive integers';
-  if (width * height > MAX_FRAME_PIXELS) return `frame exceeds ${MAX_FRAME_PIXELS} pixels`;
-  return null;
-}
-
 function evaluateUnsafe(snapshot: TopologySnapshot, options: EvaluateOptions): TopologyResult<TopologyEvaluation> {
   const budget = options?.scratchBudgetBytes;
   if (!Number.isSafeInteger(budget) || budget < 0) {
     return refuse([refusal('malformed', null, 'scratchBudgetBytes must be a non-negative integer')]);
   }
-  if (
-    typeof snapshot !== 'object' ||
-    snapshot === null ||
-    !Object.isFrozen(snapshot) ||
-    typeof snapshot.contents !== 'object' ||
-    snapshot.contents === null ||
-    !Object.isFrozen(snapshot.contents) ||
-    typeof snapshot.masks !== 'object' ||
-    snapshot.masks === null ||
-    !Object.isFrozen(snapshot.masks)
-  ) {
-    return refuse([refusal('snapshot-not-frozen', null, 'snapshot and its content and mask tables must be frozen')]);
+  const state = typeof snapshot === 'object' && snapshot !== null ? pinned.get(snapshot) : undefined;
+  if (!state) {
+    return refuse([refusal('unpinned-snapshot', null, 'evaluate only snapshots minted by pinTopologySnapshot')]);
   }
-  const frameProblem = checkFrame(snapshot.frame);
-  if (frameProblem) return refuse([refusal('malformed-frame', null, frameProblem)]);
-
-  const validated = validateTopology(snapshot.document);
-  if (!validated.ok) return validated;
-  const topology = validated.value;
-
-  const pinIssues = checkPins(topology, snapshot);
-  if (pinIssues.length > 0) return refuse(pinIssues);
-
+  const { topology } = state;
   const { contributes, levels } = planScratch(topology);
   const capabilityIssues = checkCapability(topology, contributes);
   if (capabilityIssues.length > 0) return refuse(capabilityIssues);
@@ -354,7 +406,7 @@ function evaluateUnsafe(snapshot: TopologySnapshot, options: EvaluateOptions): T
     ]);
   }
 
-  const { pixels, surfacesAllocated } = render(topology, snapshot, contributes, frameBytes);
+  const { pixels, surfacesAllocated } = render(state, snapshot.frame, contributes, frameBytes);
   return accept(
     Object.freeze({
       frame: snapshot.frame,

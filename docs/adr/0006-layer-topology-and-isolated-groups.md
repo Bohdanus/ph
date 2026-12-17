@@ -1,6 +1,6 @@
 # ADR 0006: Layer topology, isolated groups and masks
 
-- Status: **Proposed.** The owner decides; the open questions at the end need an answer before integration.
+- Status: **Proposed.** Revised after the first independent review (decisions recorded under [Decisions taken in review](#decisions-taken-in-review)).
 - Date: 2026-12-17
 - Card: PEWORK-114 (PH-30-S01), the first slice of the PH-30 layer-topology epic (PEWORK-119)
 - Baseline: `main` at `5d0d3917f`
@@ -33,13 +33,17 @@ TopologyNode     = leaf | group, each with
   order      safe integer; rank among siblings, lower is further back; unique among siblings
   visible    boolean
   opacity    [0, 1]
-  fill       [0, 1]
+  fill       [0, 1] on a leaf; exactly 1 on a group (version 1)
   blendMode  one of the 16 legacy LAYER_BLEND_MODES values
-  offset     { x, y } safe integers
-  mask       null | { assetId, revision, frame: 'node' | 'parent', origin: { x, y } integers, outside: 0 | 1 }
-leaf:  content { contentId, revision }   (the leaf's materialized raster at a pinned revision)
-group: isolation 'isolated'              (a literal; pass-through will be a new value, see S02)
+  offset     { x, y } integers, |x|, |y| <= 2^30
+  mask       null | { assetId, revision, frame: 'node' | 'parent', origin: { x, y } integers <= 2^30 in magnitude,
+                      outside: 0 | 1 }
+leaf:  content { contentId, revision, width, height }   (the leaf's materialized raster, its pinned revision and size)
+group: isolation 'isolated'                             (a literal; pass-through will be a new value, see S02)
 ```
+
+A document holds at most 100,000 nodes (`too-many-nodes`, checked before any node is read) and nests at most 32 levels
+(`depth-exceeded`). The nodes array must be a plain array with no other own properties.
 
 - **Node identity** is the id and nothing else. Array position in `nodes` carries no meaning; z-order comes only from
   `parentId` + `order`. Evaluation is byte-identical for any permutation of `nodes` (tested).
@@ -48,11 +52,16 @@ group: isolation 'isolated'              (a literal; pass-through will be a new 
 - **Coordinates.** Each node has a local space. A leaf's local origin is its raster's top-left; a group's local origin
   is the origin of its children's space. `offset` places the local space in the parent's space. Document space is the
   root's space. Offsets are integers: a fractional offset needs resampling, so content with one must be materialized
-  first; the topology refuses it (`unsupported-structure`) and never rounds.
+  first; the topology refuses it (`unsupported-structure`) and never rounds. A leaf's raster is drawn 1:1 at its
+  offset; its size is part of the content ref, and a pinned raster of another size is refused
+  (`content-size-mismatch`), never scaled.
 - **Mask coordinates.** The mask's `origin` is measured in the node's local space (`frame: 'node'`, the mask moves with
   the node, Photoshop's linked mask) or in the space the node sits in (`frame: 'parent'`, the mask stays put when the
   node moves, unlinked). Inside its rectangle a mask's coverage is its stored value in [0, 1]; outside it is `outside`
   (Photoshop's mask background colour: 0 hides, 1 reveals).
+- **A mask only multiplies.** It scales the node's result and cannot add coverage, so it never affects pixels outside
+  what the node itself covers: for a leaf, outside the leaf's raster; for a group, outside what its children drew.
+  `outside: 1` reveals the node's own pixels beyond the mask rectangle; it does not create new ones.
 
 ### Order of operations (frozen)
 
@@ -69,9 +78,8 @@ Surfaces are premultiplied RGBA. For every visible node, back to front among sib
 Steps 2 and 3 commute mathematically. The order is frozen anyway so that every back end rounds the same way, and so that
 a future step between them (layer styles, S04-S06) has a defined place.
 
-- **Group Fill.** Photoshop greys out Fill on a group; PSD import today approximates a group's Fill as opacity. Here
-  group `fill` is kept as data and multiplies like opacity. This matters only once layer styles exist (Fill excludes
-  effects, opacity does not). See open question 2.
+- **Group Fill.** Photoshop has no Fill on a group, so version 1 refuses a group `fill` other than 1
+  (`unsupported-structure`); a PSD round trip cannot invent one. Leaf Fill is kept and multiplies with opacity.
 - **Hidden** nodes and everything below a hidden group are not drawn.
 - **Empty groups** (no visible leaf below them through visible groups) are no-ops: an isolated group of nothing is
   transparent, and transparent `source-over` changes nothing. They need no scratch and their blend mode is not
@@ -81,31 +89,42 @@ a future step between them (layer styles, S04-S06) has a defined place.
 
 ### Pinning
 
-The evaluator takes one frozen snapshot: the document, the evaluation frame, and tables of content rasters and mask
-assets, each with a revision. A snapshot is a complete, consistent revision set:
+`pinTopologySnapshot({ document, frame, contents, masks })` turns caller-owned inputs into one opaque, complete,
+consistent revision set, or refuses:
 
+- the frame must have integer origin and positive integer size, at most 2^22 pixels (`malformed-frame`);
+- the document is validated (all document refusals come from here) and only its deep frozen validated copy is kept;
 - every leaf's content and every node's mask must be present, **hidden nodes included** (`missing-content`,
-  `dangling-mask`), so a snapshot identifies the whole document state, not just the visible part;
-- each present revision must equal the revision the node pins (`stale-content`, `stale-mask`);
-- rasters must be well formed: positive integer size, matching length, non-shared `Float32Array` (a shared buffer could
-  change during evaluation), premultiplied values in range, frozen records (`malformed-content`, `malformed-mask`);
-- the snapshot and its tables must be frozen (`snapshot-not-frozen`); `pinTopologySnapshot` builds one and copies the
-  tables, so later changes to the caller's records do not reach it. JavaScript cannot freeze typed-array contents;
-  evaluation is synchronous and refuses shared buffers, so the pixels cannot change while it runs.
+  `dangling-mask`), so a snapshot identifies the whole document state, not just the visible part. Lookups use own
+  properties only;
+- each present revision must equal the revision the node pins (`stale-content`, `stale-mask`), and a content raster's
+  size must equal the size the leaf pins (`content-size-mismatch`);
+- rasters must be well formed: positive integer size, matching length, a non-shared `Float32Array` (a shared buffer
+  could change while it is copied), premultiplied values in range (`malformed-content`, `malformed-mask`).
 
-Entries in the tables that no node references are allowed and ignored.
+Every referenced raster is then **copied** into storage that only the evaluator can reach; the values are checked on the
+copy. The returned snapshot exposes only the frozen document and frame. `evaluateTopology` accepts only snapshots minted
+this way (`unpinned-snapshot`). So nothing the caller still holds (the document object, the tables, the pixel arrays) can
+change what a pinned snapshot evaluates, including a same-revision mutation. Copying costs one extra pass and one copy
+of each referenced raster; the reference already scans every value to check it, and it serves small surfaces, so the
+copy is the simpler guarantee. Without it the revision would have to be trusted, and a mutation that keeps the revision
+would be undetectable. Entries no node references are ignored and not copied.
 
 ### Refusal, never repair
 
 Every refusal is a returned value (`{ ok: false, refusals }`), nothing throws, and nothing is mutated. All refusals are
-decided before the first pixel is written; a refused evaluation allocates no surface. Validation runs in phases, and a
-later phase only runs on a document that passed the earlier ones: shape (`malformed`, `unsupported-version`,
-`unsupported-structure`), identity (`duplicate-id`), references (`dangling-parent`, `leaf-parent`, `duplicate-order`,
-`ambiguous-ownership`, `cycle`), depth (`depth-exceeded`, at more than 32 levels). Evaluation then checks pinning,
-capability and the scratch budget. Within a phase all refusals are reported, in input order.
+decided before the first output pixel is written; a refused evaluation allocates no surface. Validation runs in phases,
+and a later phase only runs on a document that passed the earlier ones: size (`too-many-nodes`), shape (`malformed`,
+`unsupported-version`, `unsupported-structure`), identity (`duplicate-id`), references (`dangling-parent`,
+`leaf-parent`, `duplicate-order`, `ambiguous-ownership`, `cycle`), depth (`depth-exceeded`, at more than 32 levels).
+Within a phase all refusals are reported, ordered by the input index of the node they name; a cycle is named by its
+member that comes first in input order. Validation is linear in the number of nodes: each parent chain is walked once
+and every node is settled once (a 20,000-node chain validates in milliseconds; tested with a time bound). Pinning then
+checks the inputs, and evaluation checks capability and the scratch budget.
 
-**Unsupported structures are refused, never flattened.** An unknown key, kind, isolation value, `pass-through`, a
-fractional offset or a transform field is `unsupported-structure`. Dropping it would render an editable document
+**Unsupported structures are refused, never flattened.** An unknown key (on a node, a sub-record, the document or the
+nodes array), kind, isolation value, a blend-mode string outside the legacy list (`pass-through`, `plus-lighter`, ...),
+a group Fill other than 1, a fractional or out-of-range offset or a transform field is `unsupported-structure`. Dropping it would render an editable document
 differently from what was recorded, which the epic forbids.
 
 ### Scratch
@@ -114,18 +133,32 @@ One frame-sized scratch surface per nesting level of contributing groups, reused
 use. The requirement (`levels * width * height * 16` bytes) is computed before rendering and refused when it exceeds the
 caller's `scratchBudgetBytes` (`scratch-budget-exceeded`). The output surface is not scratch and is not counted. A flat
 document needs no scratch. The reference evaluator also caps a frame at 2^22 pixels (`malformed-frame`): it is a
-reference for small surfaces, not a production renderer.
+reference for small surfaces, not a production renderer. The frame-sized, per-level scratch is the **reference's**
+memory model; a production renderer is bound to the reference's pixels, not to its memory model (it may clip scratch to
+group bounds, tile, or use the GPU).
 
 ### Legacy documents
 
 A document without a topology record keeps rendering through the flat path, unchanged; nothing in this slice touches
-it. `migrateFlatLayers` maps a flat record to a version-1 topology losslessly: every layer becomes a root leaf, ranked
-by the same stable `order` sort the durable compositor uses (ties keep record enumeration order), with the same
-visibility, opacity, Fill (missing reads as 1, as the legacy renderers read it), blend mode and integer position, and
-content id = layer id. Proof: for seeded flat fixtures (overlaps, off-frame, hidden layers, repeated orders, missing
-Fill) the topology evaluation equals an independent restatement of the flat compositor with **tolerance 0** (exact
-`Float32` equality). A legacy document stays on its recorded semantics: no linear-light or other reinterpretation is
-introduced, and the migration refuses what it cannot carry exactly (a fractional position) instead of rounding.
+it. A legacy document stays on its recorded semantics: no linear-light or other reinterpretation is introduced.
+
+`migrateFlatLayers` maps a flat record to a version-1 topology, every layer becoming a root leaf. What it carries
+exactly: the z-order (the same stable `order` sort the durable compositor uses; ties keep record enumeration order),
+visibility, opacity, Fill (missing reads as 1, as the legacy renderers read it), blend mode, and the **draw
+placement**: the legacy renderer draws a layer's raster scaled into its draw bounds (`presentationBounds` when a baked
+presentation exists, else `pos`) after any operation not baked into it. The caller supplies, through `contentOf`, the
+revision and pixel size of the raster the legacy path draws. A leaf is produced only when the legacy draw is a 1:1
+copy: integer bounds whose width and height equal that raster's size, and no enabled operation left unbaked. Everything
+else is refused as `unsupported-structure` with the layer named, never guessed: a fractional bound, a raster that would
+be scaled into its bounds, enabled operations without a baked presentation, empty bounds. Content id = layer id.
+
+**What is proven, and what is not.** For ten seeded flat fixtures (overlaps, off-frame, hidden layers, repeated orders,
+missing Fill, and about half the layers drawn at presentation bounds that differ from `pos` in place and size) plus a
+hand-computed stack, the topology evaluation equals an independent CPU restatement of that 1:1 draw rule with
+**tolerance 0** (exact `Float32` equality). That restatement is not the canvas renderer: it does not model 8-bit
+storage, `drawImage` resampling, the durable compositor's direct affine path, or how the caller obtains the baked
+raster. Equivalence with the real canvas path, within ADR 0002's parity bar, is an integration test for whoever wires
+the topology path in (handoff item 3).
 
 ## Deferred to later slices
 
@@ -142,11 +175,13 @@ These changes are outside this slice because they touch shared files with other 
 owner:
 
 1. `src/contexts/layer-types.ts`: where the topology record lives in the durable document (beside `LayersRecord`, not
-   in it), and the pinning of a leaf's content revision to the layer's materialization.
+   in it), and the pinning of a leaf's content revision and size to the layer's materialization (`contentOf` for the
+   migration: the baked presentation raster when `presentationBounds` is set).
 2. `src/contexts/history-model.ts` and the history bridge (PH-11): topology edits as titled, replayable history entries
    through the existing authority. No second authority.
 3. `src/contexts/durable-compositor.ts` and the frozen composite sampling (PH-13): choose the topology path only for
-   documents that carry a topology record; flat documents stay on the flat path.
+   documents that carry a topology record; flat documents stay on the flat path. Owns the parity test of migrated
+   documents against the real canvas path (8-bit, `drawImage`, direct affine draws) under ADR 0002.
 4. Soft-mask assets and their revisions (PH-19): the store behind `assetId` and `revision`.
 5. `StoreContext` and the document registry/schema: a schema version bump that carries the topology record, with old
    documents read unchanged.
@@ -155,19 +190,18 @@ owner:
 7. A test that pins `TOPOLOGY_BLEND_MODES` to `LAYER_BLEND_MODES` exists here; the owner of the latter should keep it
    green when adding a mode.
 
+## Decisions taken in review
+
+- **Group Fill:** refused unless 1 in version 1 (was: kept and multiplied).
+- **Unknown keys:** refused everywhere, including extra own properties on the nodes array.
+- **Mask edge:** a mask only multiplies (see [Mask coordinates](#document)); stated as contract, not a question.
+- **Frame-sized scratch:** the reference's memory model only; production renderers are not bound to it.
+- **Migration order values (accepted as designed):** migrated leaves get their rank (0..n-1) as `order`; z-order is
+  identical and the legacy order numbers are not kept.
+- **Hidden content pinning (accepted as designed):** hidden leaves and masks must be pinned too.
+- **Capability checks on hidden nodes (accepted as designed):** a hidden node with an unevaluated blend mode is
+  accepted, because it is not drawn; refusing it would make a visibility toggle decide whether a document renders.
+
 ## Open questions
 
-1. **Migration order values.** Migrated leaves get their rank (0..n-1) as `order`, not the legacy `order` number. Z-order
-   is identical, but the original numbers are not kept. Should they be preserved (and ties refused instead)?
-2. **Group Fill.** Kept and multiplied like opacity. Photoshop has no group Fill; should a group with `fill != 1` be
-   refused instead, so a PSD round trip cannot invent one?
-3. **Hidden content pinning.** Hidden leaves must be pinned too. This makes a snapshot a complete revision set but means
-   a missing hidden raster blocks rendering. Is that the right trade?
-4. **Capability checks on hidden nodes.** A hidden node with an unevaluated blend mode is accepted (it is not drawn).
-   The alternative, refusing it, would make visibility toggles change whether a document renders at all.
-5. **Unknown keys.** Every unknown key is `unsupported-structure`, including typos. A future version adds keys under a
-   new `version`, so this should not block forward compatibility, but it is stricter than most readers.
-6. **Mask on the content edge.** A leaf's mask covers only the leaf's raster: pixels outside the raster are transparent
-   whatever the mask says. A group's mask covers the whole frame. This matches Photoshop for revealing masks, but a
-   `parent`-frame mask on a moved leaf can be surprising.
-7. **Frame-sized scratch.** Simple and bounded, but a small group in a large document pays the full frame per level.
+None outstanding from this slice. Pass-through, clipping and adjustments are scoped to their own slices above.

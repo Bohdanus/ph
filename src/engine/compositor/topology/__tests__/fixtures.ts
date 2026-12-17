@@ -1,10 +1,12 @@
 /**
  * Builders and the flat reference oracle for the topology tests.
  *
- * `flatOracle` is an independent restatement of today's flat compositor (durable-compositor.ts) on CPU surfaces:
- * layers sorted by `order` (stable), hidden ones skipped, each drawn at its integer `pos` with `source-over` and
- * `globalAlpha = opacity * fillOpacity`. It shares no code with `evaluate.ts`; parity with it is asserted with
- * tolerance 0 (exact `Float32` equality), because both apply the same premultiplied arithmetic in the same order.
+ * `flatOracle` is an independent restatement of today's flat draw rule (durable-compositor.ts `orderedLayers`, and
+ * layer-renderer.ts `drawLayerSource`) on CPU surfaces: layers sorted by `order` (stable), hidden ones skipped, each
+ * raster drawn into its draw bounds (`presentationBounds` when set, else `pos`) with `source-over` and
+ * `globalAlpha = opacity * fillOpacity`. It models only the 1:1 case (bounds size = raster size, integer bounds) and
+ * throws otherwise, because it does not restate canvas resampling. It shares no code with `evaluate.ts`; parity with
+ * it is asserted with tolerance 0 (exact `Float32` equality). It is NOT the canvas renderer (8-bit, drawImage).
  */
 import type { ContentRaster, MaskRaster } from '../evaluate.ts';
 import type { FlatLayerLike } from '../migrate.ts';
@@ -24,7 +26,7 @@ export const leaf = (id: string, overrides: RawNode = {}): RawNode => ({
   blendMode: 'source-over',
   offset: { x: 0, y: 0 },
   mask: null,
-  content: { contentId: id, revision: 1 },
+  content: { contentId: id, revision: 1, width: 1, height: 1 },
   ...overrides,
 });
 
@@ -111,11 +113,15 @@ export function flatOracle(
   for (const layer of ordered) {
     if (!layer.visible) continue;
     const raster = rasters[layer.id];
+    const bounds = layer.presentationBounds ?? layer.pos;
+    if (bounds.width !== raster.width || bounds.height !== raster.height || !Number.isInteger(bounds.x + bounds.y)) {
+      throw new Error(`flat oracle models only 1:1 integer placement (layer ${layer.id})`);
+    }
     const globalAlpha = layer.opacity * (layer.fillOpacity ?? 1);
     for (let y = 0; y < raster.height; y += 1) {
       for (let x = 0; x < raster.width; x += 1) {
-        const docX = layer.pos.x + x;
-        const docY = layer.pos.y + y;
+        const docX = bounds.x + x;
+        const docY = bounds.y + y;
         if (docX < frame.x || docY < frame.y || docX >= frame.x + frame.width || docY >= frame.y + frame.height)
           continue;
         const s = (y * raster.width + x) * 4;
