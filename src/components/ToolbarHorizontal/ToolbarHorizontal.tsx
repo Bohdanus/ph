@@ -2,7 +2,7 @@ import { toolsMap } from '../../tools/toolsMap.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
 
 const TOOLBAR_BASE_CLASS =
-  'toolbar-horizontal bg-gray-100 dark:bg-[#535353] border-b border-gray-300 dark:border-[#3a3a3a] h-[50px] [grid-area:toolbar] max-md:hidden';
+  'toolbar-horizontal bg-gray-100 dark:bg-gray-800 border-b border-gray-300 dark:border-gray-700 h-[50px] [grid-area:toolbar] max-md:hidden';
 
 const ToolbarHorizontal = () => {
   const [{ hasImage, toolName }] = useStore();

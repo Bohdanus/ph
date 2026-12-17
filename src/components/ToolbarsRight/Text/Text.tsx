@@ -417,7 +417,7 @@ const Text: React.FC<{}> = () => {
           onChange={handleFontSizeChange}
           onBlur={handleFontSizeCommit}
           onKeyDown={handleFontSizeKeyDown}
-          className="w-16 h-7 rounded border border-gray-300 bg-white px-1 text-sm text-gray-900 focus:border-blue-500 focus:outline-none dark:border-[#2a2a2a] dark:bg-[#3c3c3c] dark:text-white"
+          className="w-16 h-7 rounded border border-gray-300 bg-white px-1 text-sm text-gray-900 focus:border-blue-500 focus:outline-none dark:border-gray-600 dark:bg-gray-700 dark:text-white"
         />
       </div>
 
@@ -521,7 +521,7 @@ const Text: React.FC<{}> = () => {
             onChange={handleAlignChange}
             disabled={!alignmentEnabled}
             aria-describedby={!alignmentEnabled ? 'align-help' : undefined}
-            className="rounded border border-gray-300 bg-white px-1 h-7 text-xs focus:border-blue-500 focus:outline-none dark:border-[#2a2a2a] dark:bg-[#3c3c3c] dark:text-white"
+            className="rounded border border-gray-300 bg-white px-1 h-7 text-xs focus:border-blue-500 focus:outline-none dark:border-gray-600 dark:bg-gray-700 dark:text-white"
           >
             <option value="left">Left</option>
             <option value="center">Center</option>
