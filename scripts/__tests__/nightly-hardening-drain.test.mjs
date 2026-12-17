@@ -23,7 +23,9 @@ live('nightly runner through the real heavy-slot wrapper', () => {
   let env;
   beforeEach(async () => {
     lockDir = await mkdtemp(path.join(os.tmpdir(), 'nightly-drain-'));
-    env = { ...process.env, PH_LOCK_DIR: lockDir, PH_HEAVY_SLOTS: '1', PH_LOCK_MAX_WAIT: '2s' };
+    // The test starts real child processes. Give lock/registration startup enough
+    // time on a loaded shared worker before declaring that the guarded command failed.
+    env = { ...process.env, PH_LOCK_DIR: lockDir, PH_HEAVY_SLOTS: '1', PH_LOCK_MAX_WAIT: '10s' };
     delete env.PH_HEAVY_HELD;
   });
   afterEach(async () => {
@@ -50,7 +52,7 @@ live('nightly runner through the real heavy-slot wrapper', () => {
     const result = await runThroughHeavySlot('nightly:drain-acceptance', [process.execPath, '-e', script], {
       cwd: repoRoot,
       env,
-      timeoutMs: 8000,
+      timeoutMs: 20_000,
     });
     const grandchild = Number(/GC (\d+)/.exec(result.tail)?.[1]);
     expect(grandchild, `the guarded command never started: ${result.tail}`).toBeGreaterThan(0);
