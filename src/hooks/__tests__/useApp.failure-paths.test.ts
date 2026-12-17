@@ -22,6 +22,7 @@ import {
  */
 const harness = vi.hoisted(() => ({
   state: {
+    documentId: 'uninitialized',
     canvasRef: { current: null as HTMLCanvasElement | null },
     toolOverlayRef: { current: null as HTMLCanvasElement | null },
     rectOverlayRef: { current: null as HTMLCanvasElement | null },
@@ -102,6 +103,9 @@ describe('useApp failure paths', () => {
     harness.state.toolOverlayRef.current = null;
     harness.state.rectOverlayRef.current = null;
     harness.state.currentArgs.current = {};
+    harness.state.documentId = 'uninitialized';
+    harness.dispatch.mockReset();
+    harness.adoptLayerBitmaps.mockReset();
     harness.state.toolName = 'reposition';
     harness.state.activeSelectionId = null;
     harness.state.selections = [];
@@ -311,5 +315,92 @@ describe('useApp failure paths', () => {
 
     expect(harness.dispatch).not.toHaveBeenCalled();
     expect(harness.state.clearPreviewLayers).not.toHaveBeenCalled();
+  });
+
+  describe('cleanup after the document is published (PEWORK-631)', () => {
+    /** A PSD import whose rasters are made by a createImageBitmap stub we can watch close. */
+    function stubRasters() {
+      const made: { close: ReturnType<typeof vi.fn> }[] = [];
+      vi.stubGlobal(
+        'createImageBitmap',
+        vi.fn(async () => {
+          const bitmap = { width: 20, height: 30, close: vi.fn() };
+          made.push(bitmap);
+          return bitmap;
+        })
+      );
+      return made;
+    }
+    /** Publishing is observable the way the real store shows it: the live document id changes. */
+    function publishOnReplace() {
+      harness.dispatch.mockImplementation((action: { type: string; payload: { documentId: string } }) => {
+        if (action.type === 'REPLACE_DOCUMENT') harness.state.documentId = action.payload.documentId;
+      });
+    }
+
+    it('keeps the rasters open and does not reject when adoption fails AFTER the document was published', async () => {
+      const made = stubRasters();
+      publishOnReplace();
+      harness.adoptLayerBitmaps.mockImplementation(() => {
+        throw new Error('adoption failed');
+      });
+      const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      await expect(useUploadPsd()).resolves.toBe(true);
+
+      expect(made).toHaveLength(1);
+      expect(made[0]!.close).not.toHaveBeenCalled();
+      expect(harness.state.documentId).not.toBe('uninitialized');
+      expect(log).toHaveBeenCalledOnce();
+    });
+
+    it('keeps the rasters open when the dispatch itself throws after it committed', async () => {
+      const made = stubRasters();
+      harness.dispatch.mockImplementation((action: { type: string; payload: { documentId: string } }) => {
+        harness.state.documentId = action.payload.documentId;
+        throw new Error('post-commit failure');
+      });
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      await expect(useUploadPsd()).resolves.toBe(true);
+
+      expect(made[0]!.close).not.toHaveBeenCalled();
+    });
+
+    it('closes the rasters and rejects when the dispatch throws BEFORE anything was published', async () => {
+      const made = stubRasters();
+      const failure = new Error('rejected before commit');
+      harness.dispatch.mockImplementation(() => {
+        throw failure;
+      });
+
+      await expect(useUploadPsd()).rejects.toBe(failure);
+
+      expect(made[0]!.close).toHaveBeenCalledOnce();
+      expect(harness.adoptLayerBitmaps).not.toHaveBeenCalled();
+    });
+
+    it('closes the rasters and rejects when a canvas resize fails before the dispatch', async () => {
+      const made = stubRasters();
+      harness.state.canvasRef.current = document.createElement('canvas');
+      harness.state.clearPreviewLayers.mockImplementationOnce(() => {
+        throw new Error('preview teardown failed');
+      });
+
+      await expect(useUploadPsd()).rejects.toThrow('preview teardown failed');
+
+      expect(made[0]!.close).toHaveBeenCalledOnce();
+      expect(harness.dispatch).not.toHaveBeenCalled();
+    });
+
+    it('a normal import closes nothing and adopts the rasters once', async () => {
+      const made = stubRasters();
+      publishOnReplace();
+
+      await expect(useUploadPsd()).resolves.toBe(true);
+
+      expect(made[0]!.close).not.toHaveBeenCalled();
+      expect(harness.adoptLayerBitmaps).toHaveBeenCalledOnce();
+    });
   });
 });

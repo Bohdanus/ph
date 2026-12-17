@@ -155,6 +155,7 @@ export const useApp = (): UseAppType => {
           ];
         })
       ) as LayersRecord;
+      const documentId = uuidv4();
       try {
         const activeLayerId = Object.values(immutableLayers).sort((a, b) => b.order - a.order)[0]?.id ?? null;
         const baseline = Object.fromEntries(
@@ -170,7 +171,7 @@ export const useApp = (): UseAppType => {
         dispatch({
           type: 'REPLACE_DOCUMENT',
           payload: {
-            documentId: uuidv4(),
+            documentId,
             history: [
               createHistoryItem({
                 actionName: OPEN_DOCUMENT_ACTION,
@@ -207,8 +208,17 @@ export const useApp = (): UseAppType => {
             .filter((bitmap): bitmap is BitmapSource => bitmap !== null)
         );
       } catch (error) {
-        closeOwnedRasters(createdRasters);
-        throw error;
+        // Two different failures share this catch. BEFORE the document is published the rasters belong to nobody else, so they
+        // are closed and the import is rejected. AFTER it, the new document references those very bitmaps: closing them would
+        // leave a published document with dead layers, and rejecting would report a failed import for a document that is open.
+        // The published state is read from the store, not from a flag set around the dispatch, so a dispatch that throws after
+        // it committed is classified correctly too. A post-publication failure (the scope adoption) is reported, the rasters
+        // stay open under the document, and the import is not claimed to have rolled back.
+        if (getCurrentState().documentId !== documentId) {
+          closeOwnedRasters(createdRasters);
+          throw error;
+        }
+        console.error('Document published but its rasters were not adopted by the presentation scope', error);
       }
       return true;
     }
