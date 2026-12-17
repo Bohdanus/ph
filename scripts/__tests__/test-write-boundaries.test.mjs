@@ -629,6 +629,11 @@ const REVIEWED = {
       'Unit tests drive the client through in-memory fake runtime and transport objects (vi.fn); no filesystem, subprocess, network or database access. Classified here by PEWORK-268 because PEWORK-388 landed the file on main without an entry.',
     patterns: '',
   },
+  'king-obligation-reconciliation.test.mjs': {
+    scope:
+      'Pure in-memory reconciliation tests over synthetic obligation and inbox snapshots; no filesystem, subprocess, network or database access.',
+    patterns: '',
+  },
   'king-context-legacy-links.test.mjs': {
     scope:
       'Pure in-memory tests of the King compact-context formatter over invented, anonymised inbox and work item rows (including deep-frozen inputs to prove nothing is mutated); no filesystem, subprocess, environment, network or database access, and no King call is made.',
