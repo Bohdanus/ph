@@ -43,6 +43,8 @@ export type BeginRefusal = 'missing-target' | 'closed' | 'malformed-target';
 export type PinnedSave<T> = Readonly<{
   token: DataToken;
   label: string;
+  /** Lifetime ids open when the save began: a same-label session outside this set is a replacement, not a sibling. */
+  openIdsAtStart: readonly SessionLifetimeId[];
   /** The accepted data captured at save start: what the encoder was given. */
   data: T;
   /** True once the save has been drained by a settle. */
@@ -88,6 +90,7 @@ export function beginPinnedSave<T, O>(
       branchRevision: session.branchRevision,
     }),
     label: session.label,
+    openIdsAtStart: Object.freeze(registry.sessions.map((s) => s.id)),
     data: session.data,
     get drained() {
       return state.drained;
@@ -144,7 +147,9 @@ export function settlePinnedSave<T, O>(
     case 'closed':
     case 'missing-target':
     case 'other-session': {
-      const replaced = registryNow.sessions.some((s) => s.id !== sessionId && s.label === pinned.label);
+      const replaced = registryNow.sessions.some(
+        (s) => s.id !== sessionId && s.label === pinned.label && !pinned.openIdsAtStart.includes(s.id)
+      );
       if (replaced) return refuse('replaced', sessionId);
       return refuse(check.reason === 'closed' ? 'closed' : 'missing', sessionId);
     }
