@@ -716,4 +716,55 @@ describe('EllipticalSelectionToolArea', () => {
 
     expect(isDocumentGestureOpen()).toBe(false);
   });
+
+  describe('the drag preview is published only while a document gesture claim is open', () => {
+    /** Every observation: a non-null preview with no open claim is the violation. */
+    const observe = (seen: { preview: boolean; claim: boolean }[]) => {
+      seen.push({ preview: readSelectionDragPreview() !== null, claim: isDocumentGestureOpen() });
+    };
+
+    it.each(['pointerUp', 'pointerCancel'] as const)('a move drag ended by %s', (ending) => {
+      storeState.selections = [coveringSelection()];
+      storeState.activeSelectionId = 'selection-1';
+      const toolArea = renderArea();
+      const seen: { preview: boolean; claim: boolean }[] = [];
+
+      observe(seen);
+      fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 100, clientY: 60 });
+      observe(seen);
+      for (const x of [105, 120, 140]) {
+        fireEvent.pointerMove(toolArea, { button: 0, pointerId: 1, clientX: x, clientY: 80 });
+        observe(seen);
+      }
+      fireEvent[ending](toolArea, { button: 0, pointerId: 1, clientX: 140, clientY: 80 });
+      observe(seen);
+
+      expect(
+        seen.filter((point) => point.preview && !point.claim),
+        'a preview was visible without a claim'
+      ).toEqual([]);
+      expect(
+        seen.some((point) => point.preview),
+        'the drag did publish'
+      ).toBe(true);
+      expect(readSelectionDragPreview()).toBeNull();
+      expect(isDocumentGestureOpen()).toBe(false);
+    });
+
+    it('a create drag never shows a preview without the claim', () => {
+      const toolArea = renderArea();
+      const seen: { preview: boolean; claim: boolean }[] = [];
+      fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 100, clientY: 60 });
+      observe(seen);
+      for (const x of [105, 120, 140]) {
+        fireEvent.pointerMove(toolArea, { button: 0, pointerId: 1, clientX: x, clientY: 80 });
+        observe(seen);
+      }
+      fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1, clientX: 140, clientY: 80 });
+      observe(seen);
+      expect(seen.filter((point) => point.preview && !point.claim)).toEqual([]);
+      expect(readSelectionDragPreview()).toBeNull();
+      expect(isDocumentGestureOpen()).toBe(false);
+    });
+  });
 });
