@@ -9,14 +9,13 @@ sudo chmod 644 /etc/ph-human-machine
 ```
 
 Run `npm run human` in the clone. The root-owned marker is checked when
-provisioning and by project scripts. Removing it alone does not change Git's
-existing hooks setting. Run `npm run nohuman` in each enabled clone to restore
-hooks before removing the marker.
-It selects an empty Git hooks directory for the primary checkout and restores
-TypeScript's normal launcher. It persists across installs, prepares and branch
-switches. No terminal or agent environment check is required. Run
-`npm run mode -- status` to inspect it and `npm run nohuman` to restore the
-previous managed hooks and compiler guard. The default remains strict.
+provisioning and by project scripts. This selects an empty Git hooks directory
+for the primary checkout and restores TypeScript's normal launcher. The profile
+persists across installs, prepares and branch switches. No terminal or agent
+environment check is required. Run `npm run mode -- status` to inspect it.
+Removing the marker alone does not restore Git's existing hooks setting; run
+`npm run nohuman` in each enabled clone to restore the previous managed hooks
+and compiler guard before removing the marker. The default remains strict.
 
 The setting lives in this clone's Git configuration. A conditional include
 matches its primary Git directory only. Linked worktrees keep the shared managed

@@ -140,6 +140,50 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     expect(f.run('git', ['commit', '--allow-empty', '-m', 'missing chat']).status).not.toBe(0);
   });
 
+  it('keeps the shared main-push guard in a linked worktree created after hook-free human setup', () => {
+    const f = fixture();
+    const remote = join(f.root, 'remote.git');
+    f.ok('git', ['init', '--bare', remote], f.root);
+    f.ok('git', ['remote', 'add', 'origin', remote]);
+    f.ok('npm', ['run', 'prepare']);
+    const main = f.ok('git', ['rev-parse', 'refs/heads/main']);
+    // Seed the isolated bare fixture before enabling the profile; this is setup,
+    // not the behavior under test.
+    f.ok('git', ['-c', 'core.hooksPath=/dev/null', 'push', 'origin', 'refs/heads/main:refs/heads/main']);
+
+    const enabled = f.provision(['human'], f.repo, { CODEX_THREAD_ID: 'fixture' }, true);
+    expect(enabled.status, enabled.stdout + enabled.stderr).toBe(0);
+    const emptyHooks = f.ok('git', ['config', '--get', 'core.hooksPath']);
+    expect(readdirSync(emptyHooks)).toEqual([]);
+
+    const task = join(f.root, 'task');
+    f.ok('git', ['worktree', 'add', '-b', 'task', task]);
+    const common = realpathSync(join(f.repo, '.git'));
+    const sharedHooks = join(common, 'hooks-gate');
+    expect(f.ok('git', ['config', '--get', 'core.hooksPath'], task)).toBe(sharedHooks);
+
+    const next = f.ok('git', ['commit-tree', 'HEAD^{tree}', '-p', main, '-m', 'fixture'], task);
+    f.ok('git', ['update-ref', 'refs/heads/task', next, main], task);
+    const prePush = join(sharedHooks, 'pre-push');
+    const original = readFileSync(prePush, 'utf8');
+    try {
+      writeFileSync(
+        prePush,
+        '#!/bin/sh\ninput=$(cat)\ncase "$input" in *refs/heads/main*) echo "fixture main-ref guard" >&2; exit 27;; *) exit 0;; esac\n'
+      );
+      const featurePush = f.run('git', ['push', 'origin', 'refs/heads/task:refs/heads/feature'], task);
+      expect(featurePush.status, featurePush.stderr).toBe(0);
+      expect(f.ok('git', ['ls-remote', 'origin', 'refs/heads/feature'])).toContain(`${next}\trefs/heads/feature`);
+
+      const mainPush = f.run('git', ['push', 'origin', 'refs/heads/task:refs/heads/main'], task);
+      expect(mainPush.status).not.toBe(0);
+      expect(mainPush.stderr).toContain('fixture main-ref guard');
+      expect(f.ok('git', ['ls-remote', 'origin', 'refs/heads/main'])).toContain(`${main}\trefs/heads/main`);
+    } finally {
+      writeFileSync(prePush, original);
+    }
+  });
+
   it('keeps human mode through prepare, branch changes, commits and feature pushes', () => {
     const f = fixture();
     const remote = join(f.root, 'remote.git');
