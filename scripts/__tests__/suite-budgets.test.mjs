@@ -127,6 +127,7 @@ const BUDGETED = [
   'pinned-git-transport.test.mjs',
   'pin-playwright-browser-config.test.mjs',
   'ph-heavy-protection.test.mjs',
+  'ph-lock-machine-scope.test.mjs',
   'protection-profile.test.mjs',
   'suite-exclusion.test.mjs',
   'ph-lock.test.mjs',
