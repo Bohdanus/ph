@@ -51,6 +51,11 @@ The first whole-file read is the decode entry; the `ImageBitmap` is always alloc
 
 ## Findings that matter for a second open
 
+> **Status.** Findings 1 and 2 are closed for the single-document editor: the Open picker resolver by PEWORK-571,
+> the New dialog resolver by PEWORK-613 (a second request while the dialog is shown is refused with null, and an
+> unmounting provider settles a waiting request), and the delayed drop by PEWORK-600. The text below keeps the
+> original analysis; the multi-image ownership question in finding 4 is still open.
+
 1. **Picker resolver race (code reading, runtime unverified).** `openLoadImageDialog` overwrites
    `uploadResolverRef.current` without settling the previous resolver, so the first caller's promise never settles.
    `handleFileInputChange` awaits `loadDocumentFile` before it reads the resolver. With two overlapping Open

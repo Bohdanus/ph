@@ -289,6 +289,68 @@ describe('FileProvider openNewImageDialog', () => {
     await waitFor(() => expect(resolved).toHaveBeenCalledWith(null));
   });
 
+  describe('overlapping New requests (PEWORK-613)', () => {
+    const mountNew = () =>
+      render(
+        <FileProvider>
+          <Consumer />
+        </FileProvider>
+      );
+
+    /** Starts a New request and records every settlement, so "exactly once" is a count. */
+    const openNew = (sentinel: string) => {
+      const settled = vi.fn();
+      act(() => {
+        void filesRef.current!.openNewImageDialog().then((value) => settled(sentinel, value));
+      });
+      return settled;
+    };
+
+    it('refuses a second request while the first dialog is shown, and the first still gets the Create', async () => {
+      mountNew();
+      const first = openNew('A');
+      const second = openNew('B');
+
+      // The extra caller settles at once with null; it never owns the dialog and never gets the parameters.
+      await waitFor(() => expect(second).toHaveBeenCalledExactlyOnceWith('B', null));
+      expect(first).not.toHaveBeenCalled();
+      expect(screen.getAllByTestId('new-image-dialog')).toHaveLength(1);
+
+      fireEvent.click(screen.getByTestId('new-image-dialog-submit-button'));
+      await waitFor(() => expect(first).toHaveBeenCalledTimes(1));
+      expect(first).toHaveBeenCalledWith('A', expect.objectContaining({ size: { width: 800, height: 600 } }));
+      expect(second).toHaveBeenCalledTimes(1);
+    });
+
+    it('cancelling after a refused second request settles the first with null and leaves nothing pending', async () => {
+      mountNew();
+      const first = openNew('A');
+      const second = openNew('B');
+      await waitFor(() => expect(second).toHaveBeenCalledTimes(1));
+
+      fireEvent.click(screen.getByTestId('new-image-dialog-cancel-button'));
+      await waitFor(() => expect(first).toHaveBeenCalledExactlyOnceWith('A', null));
+
+      // A reopen after the cancel is a fresh request with its own dialog, not refused and not a ghost create.
+      const third = openNew('C');
+      expect(screen.getByTestId('new-image-dialog')).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('new-image-dialog-submit-button'));
+      await waitFor(() => expect(third).toHaveBeenCalledTimes(1));
+      expect(third).toHaveBeenCalledWith('C', expect.objectContaining({ isBedrock: true }));
+      expect(first).toHaveBeenCalledTimes(1);
+      expect(second).toHaveBeenCalledTimes(1);
+    });
+
+    it('settles a waiting request with null when the provider unmounts', async () => {
+      const { unmount } = mountNew();
+      const first = openNew('A');
+
+      unmount();
+
+      await waitFor(() => expect(first).toHaveBeenCalledExactlyOnceWith('A', null));
+    });
+  });
+
   it('updates width/height when preset changes', async () => {
     render(
       <FileProvider>
