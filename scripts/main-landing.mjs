@@ -1893,6 +1893,7 @@ export async function superviseWatcher(
     now = Date.now,
     killImpl = (pid) => process.kill(pid, 'SIGTERM'),
     selfProcessStartTokenImpl = processStartToken,
+    runtimeOverride = {},
   } = {}
 ) {
   let owner;
@@ -1904,6 +1905,8 @@ export async function superviseWatcher(
   if (!owner || owner.mode !== 'landing' || !owner.leaseId) return { state: 'none' };
   const recorded = owner.watcher;
   if (!recorded || !Number.isSafeInteger(recorded.pid)) return { state: 'unrecorded' };
+  // A watcher recorded by another host or PID namespace cannot be judged from here: never restart it.
+  if (!sameRuntime(recorded, runtimeOverride)) return { state: 'unknown' };
   const alive = aliveImpl(recorded.pid, recorded.startToken ?? null);
   if (alive === true) return { state: 'alive' };
   if (alive === null) return { state: 'unknown' };
@@ -1912,10 +1915,7 @@ export async function superviseWatcher(
   if (restarts >= WATCHER_MAX_RESTARTS) {
     if (!owner.watcherGaveUpNoted) {
       try {
-        updateOwnedRecord(paths, owner.leaseId, (current) => ({ ...current, watcherGaveUpNoted: true }), {
-          selfProcessStartTokenImpl,
-        });
-        postNote(
+        const posted = postNote(
           paths,
           'The landing watcher for lease ' +
             lease +
@@ -1923,6 +1923,11 @@ export async function superviseWatcher(
             (restarts + 1) +
             ' times; supervision stopped restarting it. No alerts or AUTO_MERGE failover run for this lease: inspect main:landing status.'
         );
+        if (posted !== false) {
+          updateOwnedRecord(paths, owner.leaseId, (current) => ({ ...current, watcherGaveUpNoted: true }), {
+            selfProcessStartTokenImpl,
+          });
+        }
       } catch {
         // The note is best effort.
       }
@@ -1933,6 +1938,13 @@ export async function superviseWatcher(
   try {
     newPid = await watcherStarter(paths, owner.leaseId);
   } catch (error) {
+    let leaseStillOurs = true;
+    try {
+      leaseStillOurs = readOwnerImpl(paths)?.leaseId === owner.leaseId;
+    } catch {
+      // Unknown: keep the note.
+    }
+    if (!leaseStillOurs) return { state: 'none' };
     try {
       postNote(
         paths,
@@ -1962,7 +1974,14 @@ export async function superviseWatcher(
         }
         return {
           ...current,
-          watcher: { pid: newPid, startToken: tokenOf(newPid) ?? null, startedAt: new Date(now()).toISOString() },
+          watcher: {
+            pid: newPid,
+            startToken: tokenOf(newPid) ?? null,
+            startedAt: new Date(now()).toISOString(),
+            host: hostname(),
+            platform: process.platform,
+            runtimeScopeToken: processRuntimeScopeToken(),
+          },
           watcherRestarts: restarts + 1,
         };
       },
@@ -2139,20 +2158,32 @@ async function landWithPhLock(paths, pins, cwd, { watcherStarter, mode }) {
     if (Number.isSafeInteger(watcherPid)) {
       // Recorded so a later landing attempt or `status` can tell a dead watcher from a live one and restart it.
       // Mutate the SAME object: the heartbeat timer holds a reference to it.
-      Object.assign(
-        owner,
-        pickWatcherFields(
-          updateOwnedRecord(paths, owner.leaseId, (current) => ({
-            ...current,
-            watcher: {
-              pid: watcherPid,
-              startToken: processStartToken(watcherPid) ?? null,
-              startedAt: new Date().toISOString(),
-            },
-            watcherRestarts: 0,
-          }))
-        )
-      );
+      // Best effort: supervision must never fail a landing.
+      try {
+        Object.assign(
+          owner,
+          pickWatcherFields(
+            updateOwnedRecord(paths, owner.leaseId, (current) => ({
+              ...current,
+              watcher: {
+                pid: watcherPid,
+                startToken: processStartToken(watcherPid) ?? null,
+                startedAt: new Date().toISOString(),
+                host: hostname(),
+                platform: process.platform,
+                runtimeScopeToken: processRuntimeScopeToken(),
+              },
+              watcherRestarts: 0,
+            }))
+          )
+        );
+      } catch (error) {
+        process.stderr.write(
+          'main-landing: could not record the watcher for supervision: ' +
+            safeText(error?.message ?? String(error), 200) +
+            '\n'
+        );
+      }
     }
     if (waitingForAutoMerge) {
       process.stdout.write(
