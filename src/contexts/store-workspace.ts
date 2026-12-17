@@ -39,6 +39,11 @@ export type StoreWorkspaceHost = Readonly<{
   dispatch: (action: Action) => void;
   /** Receives errors thrown by workspace listeners (see `createWorkspaceStore`). */
   onListenerError?: (error: unknown) => void;
+  /**
+   * Prepares the photo a switch is going to (decoding, say) and resolves with the slice to make live. Default: the saved slice
+   * as it is. The live photo may still be edited while this runs.
+   */
+  prepare?: (target: SessionRecord<DocumentSlice>, signal: AbortSignal) => Promise<DocumentSlice>;
 }>;
 
 export type AddPhotoRequest = Readonly<{
@@ -71,7 +76,7 @@ export type ClosePhotoOutcome =
 export function createStoreWorkspace(host: StoreWorkspaceHost) {
   const workspace = createWorkspaceStore<DocumentSlice, DocumentSlice>({
     onListenerError: host.onListenerError,
-    prepare: async (target) => target.data,
+    prepare: host.prepare ?? (async (target) => target.data),
     publish: (incoming, target, outgoing) => {
       const live = host.getCurrentState();
       if (live.documentId !== outgoing.data.documentId) throw new Error('the live photo is not the active session');
@@ -131,6 +136,10 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     const after = workspace.getSnapshot();
     // The user may have moved again while the neighbour was preparing; only close this photo if it is still a parked one.
     if (after.activeId === record.id || !getSession(after, record.id)) return { ok: false, reason: 'superseded' };
+    // The switch saved the slice this photo left with. An edit made while the neighbour was preparing is in that slice, not in
+    // what the user decided about: keep the photo, now parked, with the edit, rather than discard it.
+    const parked = getSession(after, record.id)!;
+    if (!checkStoreDataToken(liveToken, parked.data).ok) return { ok: false, reason: 'stale-target' };
     workspace.close(record.id);
     host.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: record.data.documentId } });
     return { ok: true, closedId: record.id, activeId: workspace.getSnapshot().activeId };

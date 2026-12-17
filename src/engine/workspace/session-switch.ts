@@ -62,9 +62,17 @@ export type SessionSwitcherDeps<T, P> = Readonly<{
    * newer switch request supersedes this one.
    */
   prepare: (target: SessionRecord<T>, signal: AbortSignal) => Promise<P>;
-  /** The synchronous commit of the prepared presentation (canvas, active id, panels). Must not return a promise. */
+  /**
+   * The synchronous commit of the prepared presentation (canvas, active id, panels). Must not return a promise.
+   * OWNERSHIP: if `publish` throws, the switch is rolled back and `prepared` is handed to `discard`. So `publish` must take
+   * ownership of `prepared` (attach the canvas, store the handle) only as its LAST action, after everything that can throw;
+   * otherwise a throw after adoption leaves a live resource that `discard` then releases.
+   */
   publish: (prepared: P, target: SessionRecord<T>, outgoing: SessionRecord<T>) => void;
-  /** Releases a preparation that will never be published. Called at most once per preparation; its errors are swallowed. */
+  /**
+   * Releases a preparation that will never be published: superseded, stale, or `publish` threw (see its ownership rule). Never
+   * called after a successful publish. Called at most once per preparation; its errors are swallowed.
+   */
   discard?: (prepared: P, target: SessionRecord<T>) => void;
   /**
    * Runs `step` as one atomic registry transaction: if it throws, the registry is what it was before the step (writes made

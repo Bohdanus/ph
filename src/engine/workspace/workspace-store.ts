@@ -16,9 +16,12 @@
  *    leave `activeId` null with survivors that `switchTo` can never reach. Callers switch to a neighbour first (closePhoto does);
  *    closing the active session when it is the ONLY one empties the workspace.
  *  - A switch is one transaction: activation and publication (including any write publish makes back into this store) happen
- *    with listeners silent, are undone silently if anything throws, and notify ONCE when they succeed.
+ *    with listeners silent and are undone if anything throws. Listeners are notified ONCE at the end of the outermost step,
+ *    whenever the step wrote anything: after a success they see the new registry; after a rollback they see the restored one,
+ *    so a reader that peeked at an intermediate snapshot during the step is told to read again.
  *  - Every listener is notified even when one throws. A write that happened stays; listener errors are reported afterwards
  *    through `onListenerError` (default: rethrown asynchronously, like an event listener's error), never thrown into the writer.
+ *    A handler that itself throws is reported the same asynchronous way, so notifying can never throw.
  */
 import {
   activateSession,
@@ -54,36 +57,53 @@ export function createWorkspaceStore<T, P>(options: WorkspaceStoreOptions<T, P>)
   let transaction = 0;
   const onListenerError = options.onListenerError ?? reportAsync;
 
+  /** Never throws: a listener error goes to the handler, and a handler error is rethrown on a microtask. */
   const notify = () => {
     // Snapshot the set: a listener may unsubscribe while being notified. Every listener runs even if an earlier one threw.
     for (const listener of [...listeners]) {
       try {
         listener();
       } catch (error) {
-        onListenerError(error);
+        try {
+          onListenerError(error);
+        } catch (handlerError) {
+          reportAsync(handlerError);
+        }
       }
     }
   };
 
+  /** Counts every accepted write, silent ones included, so a step knows whether it changed anything. */
+  let writes = 0;
+
   const setRegistry = (next: SessionRegistry<T>) => {
     if (next === registry) return;
     registry = next;
+    writes++;
     if (transaction === 0) notify();
   };
 
-  /** One atomic step: silent writes, a silent restore on a throw, one notification on success. */
+  /**
+   * One atomic step: silent writes, a restore on a throw, and one notification at the outermost level whenever the step wrote
+   * anything (success or rollback). Notifying cannot throw, so the step's own outcome is all the caller ever sees.
+   */
   const commit = (step: () => void) => {
     const before = registry;
+    const writesBefore = writes;
+    let failed = false;
+    let failure: unknown;
     transaction++;
     try {
       step();
     } catch (error) {
+      failed = true;
+      failure = error;
       registry = before;
-      throw error;
     } finally {
       transaction--;
     }
-    if (transaction === 0 && registry !== before) notify();
+    if (transaction === 0 && writes !== writesBefore) notify();
+    if (failed) throw failure;
   };
 
   const switcher = createSessionSwitcher<T, P>({
@@ -138,6 +158,11 @@ export function createWorkspaceStore<T, P>(options: WorkspaceStoreOptions<T, P>)
     update: (target: unknown, patch: Parameters<typeof updateSessionData<T>>[2]) =>
       apply(updateSessionData(registry, target, patch)),
     switchTo: (target: unknown): Promise<SwitchOutcome> => switcher.switchTo(target),
+    /**
+     * Groups writes made through this store's own writers into one atomic step: all stand or, if `step` throws, none do, and
+     * listeners hear once at the end. Steps may nest; only the outermost one notifies.
+     */
+    commit,
   };
 }
 

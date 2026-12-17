@@ -297,7 +297,7 @@ describe('store workspace: the registry and the live photo move together', () =>
     expect(errors).toEqual([boom]);
   });
 
-  it('a switch whose publish throws after saving the outgoing photo restores the registry silently', async () => {
+  it('a switch whose publish throws after saving the outgoing photo restores the registry, and says so once', async () => {
     const env = setup((host) => ({
       ...host,
       dispatch: (action) => {
@@ -312,8 +312,8 @@ describe('store workspace: the registry and the live photo move together', () =>
       env.binding.addPhoto({ label: 'photo.jpg', payload: replacePayload('photo-b', 'B') });
     });
     const before = env.binding.workspace.getSnapshot();
-    const listener = vi.fn();
-    env.binding.workspace.subscribe(listener);
+    const seen: unknown[] = [];
+    env.binding.workspace.subscribe(() => seen.push(env.binding.workspace.getSnapshot()));
 
     let outcome: unknown;
     await act(async () => {
@@ -321,9 +321,10 @@ describe('store workspace: the registry and the live photo move together', () =>
     });
 
     expect(outcome).toMatchObject({ ok: false, reason: 'publish-failed' });
-    // The outgoing save publish made reentrantly is part of the failed step: undone with it, and nobody was told.
+    // The outgoing save publish made reentrantly is part of the failed step: undone with it. Listeners hear once, of `before`.
     expect(env.binding.workspace.getSnapshot()).toBe(before);
-    expect(listener).not.toHaveBeenCalled();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toBe(before);
     expect(live(env.result).documentId).toBe('photo-b');
   });
 
@@ -568,6 +569,57 @@ describe('closing one photo (PEWORK-579)', () => {
       result.current.history.undo();
     });
     expect(live(result).layers.target?.name).toBe('A-target');
+  });
+
+  it('an edit of the ACTIVE photo while its neighbour prepares keeps it open and parked, with the edit', async () => {
+    let release: (() => void) | null = null;
+    let holding = false;
+    const env = setup((host) => ({
+      ...host,
+      prepare: async (target) => {
+        if (holding)
+          await new Promise<void>((resolve) => {
+            release = () => resolve();
+          });
+        return target.data;
+      },
+    }));
+    act(() => {
+      env.result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: replacePayload('photo-a', 'A') });
+    });
+    const a = env.binding.adoptLive('photo.jpg')!;
+    let b = '';
+    act(() => {
+      const added = env.binding.addPhoto({ label: 'photo.jpg', payload: replacePayload('photo-b', 'B') });
+      if (added.ok) b = added.sessionId;
+    });
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    holding = true;
+
+    let closing!: Promise<unknown>;
+    await act(async () => {
+      closing = env.binding.closePhoto(b, async () => 'discard');
+      for (let i = 0; i < 10 && !release; i++) await Promise.resolve();
+    });
+    expect(release).not.toBeNull();
+    // The decision is made; the neighbour is preparing; the user removes a layer from B meanwhile.
+    act(() => {
+      env.result.current.layers.removeLayer('target');
+    });
+    let outcome: unknown;
+    await act(async () => {
+      release!();
+      outcome = await closing;
+    });
+
+    expect(outcome).toEqual({ ok: false, reason: 'stale-target' });
+    // The switch to A happened; B stays open as a parked photo that keeps the edit.
+    expect(live(env.result).documentId).toBe('photo-a');
+    const snapshot = env.binding.workspace.getSnapshot();
+    expect(snapshot.activeId).toBe(a);
+    expect(snapshot.sessions.map((s) => s.id)).toEqual([a, b]);
+    expect(snapshot.sessions.find((s) => s.id === b)!.data.layers.target).toBeUndefined();
+    expect(dispose).not.toHaveBeenCalledWith('photo-b');
   });
 
   it('closing the active photo prefers the NEXT photo, and the previous one when it is last', async () => {

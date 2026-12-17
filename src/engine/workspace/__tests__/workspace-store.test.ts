@@ -133,7 +133,7 @@ describe('workspace store: the single owner of the session registry', () => {
     expect(store.getSnapshot().activeId).toBe(b);
   });
 
-  it('a throwing publish restores the registry silently: no listener sees the half-made switch', async () => {
+  it('a throwing publish restores the registry, and listeners hear once, of the restored registry', async () => {
     const store = createWorkspaceStore<Doc, string>({
       prepare: async () => 'canvas',
       publish: (_prepared, _target, outgoing) => {
@@ -143,14 +143,91 @@ describe('workspace store: the single owner of the session registry', () => {
     });
     store.open({ label: 'a', data: { name: 'a' } });
     const b = store.open({ label: 'b', data: { name: 'b' } });
-    const listener = vi.fn();
-    store.subscribe(listener);
+    const seen: unknown[] = [];
+    store.subscribe(() => seen.push(store.getSnapshot()));
     const before = store.getSnapshot();
 
     await expect(store.switchTo(b)).resolves.toMatchObject({ ok: false, reason: 'publish-failed' });
 
     expect(store.getSnapshot()).toBe(before);
+    // A reader that peeked at the intermediate snapshot during publish is told to read again, and reads `before`.
+    expect(seen).toEqual([before]);
+    expect(seen[0]).toBe(before);
+  });
+
+  it('a step that throws before writing anything notifies nobody', () => {
+    const { store } = make();
+    store.open({ label: 'a', data: { name: 'a' } });
+    const listener = vi.fn();
+    store.subscribe(listener);
+
+    expect(() =>
+      store.commit(() => {
+        throw new Error('nothing written');
+      })
+    ).toThrow('nothing written');
     expect(listener).not.toHaveBeenCalled();
+  });
+
+  it('nested steps: an inner throw caught by the outer step undoes only the inner writes, and listeners hear once', () => {
+    const { store } = make();
+    const a = store.open({ label: 'a', data: { name: 'a' } });
+    const listener = vi.fn();
+    store.subscribe(listener);
+
+    store.commit(() => {
+      store.update(a, { data: { name: 'outer-1' } });
+      try {
+        store.commit(() => {
+          store.update(a, { data: { name: 'inner' } });
+          throw new Error('inner failed');
+        });
+      } catch {
+        // The outer step carries on.
+      }
+      expect(store.getSnapshot().sessions[0]!.data.name).toBe('outer-1');
+      expect(listener).not.toHaveBeenCalled();
+      store.update(a, { data: { name: 'outer-2' } });
+    });
+
+    expect(store.getSnapshot().sessions[0]!.data.name).toBe('outer-2');
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it('an onListenerError that throws never turns a successful switch into a failure, and is reported asynchronously', async () => {
+    const discard = vi.fn();
+    const handlerError = new Error('handler failed');
+    const store = createWorkspaceStore<Doc, string>({
+      prepare: async () => 'canvas',
+      publish: () => {},
+      discard,
+      onListenerError: (error) => {
+        throw error === handlerError ? error : handlerError;
+      },
+    });
+    store.subscribe(() => {
+      throw new Error('listener failed');
+    });
+    const queued: (() => void)[] = [];
+    const spy = vi.spyOn(globalThis, 'queueMicrotask').mockImplementation((task) => {
+      queued.push(task);
+    });
+    let outcome: unknown;
+    let b: string | undefined;
+    try {
+      // Plain writers do not throw either.
+      expect(() => store.open({ label: 'a', data: { name: 'a' } })).not.toThrow();
+      b = store.open({ label: 'b', data: { name: 'b' } });
+      outcome = await store.switchTo(b);
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(outcome).toEqual({ ok: true });
+    expect(store.getSnapshot().activeId).toBe(b);
+    expect(discard).not.toHaveBeenCalled();
+    expect(queued).toHaveLength(3);
+    for (const task of queued) expect(task).toThrow(handlerError);
   });
 
   it('a throwing listener does not stop later listeners nor fail the write; its error is reported', async () => {
