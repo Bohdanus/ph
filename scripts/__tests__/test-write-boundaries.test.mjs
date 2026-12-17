@@ -315,7 +315,7 @@ const REVIEWED = {
   'main-worktree-guard.test.mjs': {
     scope:
       'Git and hook fixtures use temporary repositories; review child cwd and any environment passed to subprocesses.',
-    patterns: `filesystem-write:mkdtempSync=15 filesystem-write:mkdirSync=6 filesystem-write:rmSync=19 filesystem-write:writeFileSync=39 subprocess:execFileSync=1 subprocess:spawnSync=49`,
+    patterns: `filesystem-write:mkdtempSync=15 filesystem-write:mkdirSync=6 filesystem-write:rmSync=19 filesystem-write:writeFileSync=39 subprocess:execFileSync=1 subprocess:spawnSync=50`,
   },
   'merge-release.test.mjs': {
     scope: 'Git and filesystem fixtures use a unique temporary repository.',
@@ -671,6 +671,11 @@ const REVIEWED = {
     scope:
       'Landing fault-injection tests create temporary Git repositories and spawn child processes under unique OS temporary directories; cleaned up in afterEach.',
     patterns: `subprocess:execFileSync=2 filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=4 filesystem-write:writeFileSync=13 filesystem-write:copyFileSync=1 filesystem-write:chmodSync=1 filesystem-write:rmSync=1 process-env-write:assignment:PH_LANDING_MODE=4 process-env-write:delete:PH_LANDING_MODE=2 subprocess:spawn=2 subprocess:spawnSync=7 filesystem-write:utimesSync=1`,
+  },
+  'main-landing-watcher-supervision.test.mjs': {
+    scope:
+      'Watcher supervision tests write owner.json fixtures under unique OS temporary directories (mkdtempSync); cleaned up in afterEach.',
+    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=3 filesystem-write:writeFileSync=3`,
   },
   'main-landing-alert.test.mjs': {
     scope:
