@@ -230,6 +230,64 @@ describe('fuseLayers', () => {
     expect(exposureWeights(mid)[8 * 16 + 8]).toBeGreaterThan(exposureWeights(clipped)[8 * 16 + 8]);
   });
 
+  describe('weight measures', () => {
+    // Interior pixel of a 3x3 image: centre (0.6, 0.5, 0.3) among four-neighbours (0.5, 0.5, 0.5).
+    // Mertens measures worked out by hand for the centre pixel:
+    //   contrast        |3x3 Laplacian of Rec. 709 luma| = |4 * 0.5 - 4 * 0.50682| = 0.02728
+    //   saturation      standard deviation of (0.6, 0.5, 0.3) = 0.124722
+    //   wellExposedness exp(-0.1^2 / 0.08) * exp(0) * exp(-0.2^2 / 0.08) = exp(-0.625) = 0.535261
+    const layer = rgb(3, 3, (x, y) => (x === 1 && y === 1 ? [0.6, 0.5, 0.3] : [0.5, 0.5, 0.5]));
+    const centre = 4;
+    const only = (measure: 'contrast' | 'saturation' | 'wellExposedness', extra = {}) => ({
+      contrast: 0,
+      saturation: 0,
+      wellExposedness: 0,
+      floor: 0,
+      [measure]: 1,
+      ...extra,
+    });
+
+    it('each exposure measure is its Mertens definition when it is the only one switched on', () => {
+      expect(exposureWeights(layer, only('contrast'))[centre]).toBeCloseTo(0.02728, 5);
+      expect(exposureWeights(layer, only('saturation'))[centre]).toBeCloseTo(0.124722, 5);
+      expect(exposureWeights(layer, only('wellExposedness'))[centre]).toBeCloseTo(0.535261, 5);
+    });
+
+    it('the measures multiply, their exponents apply, and sigma widens the well-exposedness Gaussian', () => {
+      const product = 0.02728 * 0.124722 * 0.535261;
+      expect(exposureWeights(layer, { floor: 0 })[centre]).toBeCloseTo(product, 6);
+      expect(exposureWeights(layer)[centre]).toBeCloseTo(product, 5); // default exponents 1, floor 1e-6
+      expect(exposureWeights(layer, only('contrast', { contrast: 2 }))[centre]).toBeCloseTo(0.02728 ** 2, 6);
+      // sigma 0.1: exp(-0.1^2 / 0.02) * exp(-0.2^2 / 0.02) = exp(-2.5)
+      expect(exposureWeights(layer, only('wellExposedness', { sigma: 0.1 }))[centre]).toBeCloseTo(Math.exp(-2.5), 5);
+    });
+
+    it('focus weight is the local RMS Laplacian raised to an exponent that defaults to 2', () => {
+      // A single bright pixel in a dark 3x3 image: Laplacian -4 at the centre, no smoothing window.
+      const spike = gray(3, 3, (x, y) => (x === 1 && y === 1 ? 1 : 0));
+      const base = { window: 0, floor: 0 };
+      expect(focusWeights(spike, base)[centre]).toBeCloseTo(16, 4); // 4 ** 2
+      expect(focusWeights(spike, { ...base, exponent: 1 })[centre]).toBeCloseTo(4, 4);
+      expect(focusWeights(spike, { ...base, exponent: 3 })[centre]).toBeCloseTo(64, 3);
+    });
+
+    it('a fourth channel is treated as a colour channel, not as alpha (alpha is not ignored by fusion)', () => {
+      const withAlpha = (alpha: number): FloatImage => {
+        const data = new Float32Array(16 * 16 * 4);
+        for (let i = 0; i < 256; i++) data.set([0.5 + 0.1 * Math.sin(i % 16), 0.45, 0.4, alpha], i * 4);
+        return { width: 16, height: 16, channels: 4, data };
+      };
+      const at = 8 * 16 + 8;
+      // Same RGB, different alpha: the saturation spread and the well-exposedness product see it.
+      expect(exposureWeights(withAlpha(0.5))[at]).toBeGreaterThan(2 * exposureWeights(withAlpha(1))[at]);
+      // And the alpha plane is blended like colour: the result lies strictly between the inputs.
+      const fused = fuseLayers([withAlpha(1), withAlpha(0.5)], { mode: 'exposure' });
+      const alpha = fused.data[at * 4 + 3];
+      expect(alpha).toBeGreaterThan(0.5);
+      expect(alpha).toBeLessThan(1);
+    });
+  });
+
   it('is deterministic', () => {
     const a = rgb(33, 21, (x, y) => [textured(x, y), textured(y, x), 0.5]);
     const b = rgb(33, 21, (x, y) => [textured(x * 1.1, y), textured(y, x * 0.9), 0.4]);
