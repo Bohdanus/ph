@@ -171,6 +171,15 @@ describe('withFileExtension', () => {
     expect(withFileExtension('   ', 'png')).toBe('image.png');
   });
 
+  it('uses the default stem when the input is only a known extension', () => {
+    expect(withFileExtension('.png', 'jpeg')).toBe('image.jpeg');
+    expect(withFileExtension('  .JpG  ', 'image/png')).toBe('image.png');
+    expect(withFileExtension('.psd', '.WEBP')).toBe('image.webp');
+    expect(withFileExtension('photo.v2.PNG', 'jpeg')).toBe('photo.v2.jpeg');
+    expect(withFileExtension('photo.jpg', 'png')).toBe('photo.png');
+    expect(withFileExtension('photo.txt', 'png')).toBe('photo.txt.png');
+  });
+
   it('composes with stripOutputFileExtension', () => {
     expect(stripOutputFileExtension(withFileExtension('photo.png', 'webp'))).toBe('photo');
   });
