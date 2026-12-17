@@ -51,6 +51,24 @@ const Color: React.FC<{}> = () => {
     }
   };
 
+  /**
+   * Publishes the adjustment still waiting for its animation frame, now, and drops the frame. Merge all captures
+   * the canvas as it is, so an input that is only queued would be merged stale, or published by the frame while
+   * the merge's async capture is running and refused as dirty state (PEWORK-595). Idempotent: with nothing
+   * queued it only clears an already-empty frame handle.
+   */
+  const flushPendingUpdate = () => {
+    if (rafIdRef.current !== null) {
+      cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+    if (pendingUpdateRef.current !== null) {
+      tempUpdateLayer({ toolArgs: pendingUpdateRef.current });
+      setToolArgs(pendingUpdateRef.current);
+      pendingUpdateRef.current = null;
+    }
+  };
+
   const handleGrayscaleChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const grayscale = Number(event.target.value);
     const base = pendingUpdateRef.current ?? args;
@@ -78,6 +96,7 @@ const Color: React.FC<{}> = () => {
   const handleMergeAll = () => {
     if (mergePendingRef.current) return;
     mergePendingRef.current = true;
+    flushPendingUpdate();
 
     void Promise.resolve(mergeAllLayers())
       .catch((error: unknown) => {
