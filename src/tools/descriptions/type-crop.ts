@@ -25,7 +25,7 @@ export const typeCropDescriptions: Record<'text' | 'crop', ToolDescription> = {
         detail:
           'A combo box showing every font available to Photoshop in a WYSIWYG list, each entry rendered in its own face so the list previews the fonts. The app renders a native `<select>` with system fonts; no WYSIWYG preview.',
         status: 'partial',
-        appRef: 'src/components/ToolbarsRight/Text/Text.tsx:361',
+        appRef: 'src/components/ToolbarsRight/Text/Text.tsx:365',
       },
       {
         control: 'Font Style',
@@ -38,21 +38,21 @@ export const typeCropDescriptions: Record<'text' | 'crop', ToolDescription> = {
         detail:
           'The type size, entered in points by default and accepting a unit suffix. `TypeUnits` is `MILLIMETERS / PIXELS / POINTS`. The app renders a number input with a unit suffix selector (px/pt/mm).',
         status: 'partial',
-        appRef: 'src/components/ToolbarsRight/Text/Text.tsx:395',
+        appRef: 'src/components/ToolbarsRight/Text/Text.tsx:399',
       },
       {
         control: 'Text color',
         detail:
           'A color swatch that opens the Color Picker and sets the type fill, also reachable by Alt+Backspace for the foreground color and Ctrl+Backspace for the background color. Selecting characters rather than the layer limits the change to those characters. The app renders a color input for the whole layer; no per-character color.',
         status: 'partial',
-        appRef: 'src/components/ToolbarsRight/Text/Text.tsx:491',
+        appRef: 'src/components/ToolbarsRight/Text/Text.tsx:495',
       },
       {
         control: 'Align Text Left / Center Text / Align Text Right',
         detail:
           'A row of three buttons that set paragraph alignment, defaulting to Align Text Left. Justify Last Left, Justify Last Centered, Justify Last Right and Justify All live in the Paragraph panel. The app renders all three alignment buttons; they apply to the whole layer (paragraph type only).',
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/Text/Text.tsx:503',
+        appRef: 'src/components/ToolbarsRight/Text/Text.tsx:507',
       },
       {
         control: 'Toggle the type on a path',
@@ -83,33 +83,33 @@ export const typeCropDescriptions: Record<'text' | 'crop', ToolDescription> = {
         detail:
           'The check mark and the cancel cross, which appear only while a type layer is in edit mode — Adobe\'s own test for edit mode is that they are there: "look in the options bar — if you see the Commit button and the Cancel button, the type tool is in edit mode." Commit also fires on the numeric keypad\'s Enter and on Ctrl+Enter (Windows) or Command+Return (Mac OS). Esc commits by default, and the Use Esc key to commit text preference that flips it to cancel moved from Edit > Preferences > Type to Settings > Type in 23.0. The app renders Commit/Cancel buttons in edit mode; Escape commits (not cancels) by default; Enter on keypad commits; no preference to flip Escape behavior.',
         status: 'partial',
-        appRef: 'src/components/ToolbarsRight/Text/Text.tsx:619',
+        appRef: 'src/components/ToolbarsRight/Text/Text.tsx:623',
       },
       {
         control: 'Leading',
         detail:
           'The distance between baselines, in points. Auto leading is 120% of the type size. The app renders a leading input (number with unit).',
         status: 'partial',
-        appRef: 'src/components/ToolbarsRight/Text/Text.tsx:350',
+        appRef: 'src/components/ToolbarsRight/Text/Text.tsx:354',
       },
       {
         control: 'Tracking',
         detail: 'The space between all characters in the selection, in 1/1000 em. The app renders a tracking input.',
         status: 'partial',
-        appRef: 'src/components/ToolbarsRight/Text/Text.tsx:362',
+        appRef: 'src/components/ToolbarsRight/Text/Text.tsx:366',
       },
       {
         control: 'All Caps',
         detail: 'A checkbox that renders all characters as capitals. The app renders this checkbox.',
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/Text/Text.tsx:378',
+        appRef: 'src/components/ToolbarsRight/Text/Text.tsx:382',
       },
       {
         control: 'Small Caps',
         detail:
           'A checkbox that renders lowercase letters as smaller capitals. The app renders this checkbox and previews Small Caps in the draft via a canvas overlay (`publishSmallCapsTextDraftPreview`).',
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/Text/Text.tsx:384',
+        appRef: 'src/components/ToolbarsRight/Text/Text.tsx:388',
       },
       {
         control: 'Superscript / Subscript',
@@ -121,7 +121,7 @@ export const typeCropDescriptions: Record<'text' | 'crop', ToolDescription> = {
         detail:
           'Checkboxes for underline and strikethrough. The app renders both as toggle buttons in the Text options bar.',
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/Text/Text.tsx:517',
+        appRef: 'src/components/ToolbarsRight/Text/Text.tsx:521',
       },
       {
         control: 'Anti-aliasing',
