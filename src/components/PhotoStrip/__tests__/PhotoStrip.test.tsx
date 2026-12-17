@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import PhotoStrip, { type PhotoStripPhoto } from '../PhotoStrip.tsx';
 
@@ -56,6 +56,21 @@ describe('PhotoStrip naming and identity', () => {
   it('does not add an ordinal to unique labels', () => {
     mount([A, B]);
     expect(tabs().map((t) => t.textContent)).toEqual(['cat.jpg', 'dog.jpg']);
+  });
+
+  it('keeps every generated name unique when a label already looks like an ordinal', () => {
+    mount([
+      { id: '1', label: 'IMG', dirty: false },
+      { id: '2', label: 'IMG', dirty: false },
+      { id: '3', label: 'IMG (2)', dirty: false },
+    ]);
+    const texts = tabs().map((t) => t.textContent);
+    expect(new Set(texts).size).toBe(3);
+    expect(texts[2]).toBe('IMG (2)');
+    const names = closers().map((c) => c.getAttribute('aria-label'));
+    expect(new Set(names).size).toBe(3);
+    fireEvent.click(closers()[1]);
+    expect(onClose).toHaveBeenCalledWith('2');
   });
 
   it('keeps photos with the same label but different ids distinct for activate and close', () => {
@@ -195,14 +210,6 @@ describe('PhotoStrip keyboard', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it('Delete closes the focused tab only', () => {
-    mount([A, B, C], 'a');
-    fireEvent.keyDown(tabs()[1], { key: 'Delete' });
-    expect(onClose).toHaveBeenCalledTimes(1);
-    expect(onClose).toHaveBeenCalledWith('b');
-    expect(onActivate).not.toHaveBeenCalled();
-  });
-
   it('plain focus changes never activate or close', () => {
     mount([A, B], 'a');
     tabs()[1].focus();
@@ -217,7 +224,7 @@ describe('PhotoStrip keyboard', () => {
     const input = document.createElement('input');
     screen.getByRole('tablist').appendChild(input);
     input.focus();
-    for (const key of ['ArrowRight', 'Home', 'End', 'Enter', ' ', 'Delete']) fireEvent.keyDown(input, { key });
+    for (const key of ['ArrowRight', 'Home', 'End', 'Enter', ' ']) fireEvent.keyDown(input, { key });
     expect(onActivate).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
     expect(tabs()[0]).not.toHaveFocus();
@@ -228,7 +235,7 @@ describe('PhotoStrip keyboard', () => {
     mount([A, B], 'a');
     const field = document.createElement('input');
     tabs()[0].appendChild(field);
-    for (const key of ['ArrowRight', 'End', 'Enter', ' ', 'Delete']) fireEvent.keyDown(field, { key });
+    for (const key of ['ArrowRight', 'End', 'Enter', ' ']) fireEvent.keyDown(field, { key });
     expect(onActivate).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
     expect(tabs()[1]).not.toHaveFocus();
@@ -241,15 +248,14 @@ describe('PhotoStrip keyboard', () => {
     const editable = document.createElement('div');
     editable.setAttribute('contenteditable', 'true');
     list.append(area, editable);
-    for (const el of [area, editable]) fireEvent.keyDown(el, { key: 'Delete' });
+    for (const el of [area, editable]) for (const key of ['Delete', 'Enter', ' ']) fireEvent.keyDown(el, { key });
     expect(onClose).not.toHaveBeenCalled();
   });
 
   it('leaves modified key chords alone', () => {
     mount([A, B], 'a');
-    fireEvent.keyDown(tabs()[0], { key: 'Delete', ctrlKey: true });
-    fireEvent.keyDown(tabs()[0], { key: 'Enter', metaKey: true });
-    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.keyDown(tabs()[1], { key: 'Enter', metaKey: true });
+    fireEvent.keyDown(tabs()[1], { key: ' ', ctrlKey: true });
     expect(onActivate).not.toHaveBeenCalled();
   });
 
@@ -257,6 +263,77 @@ describe('PhotoStrip keyboard', () => {
     mount([A, B], 'a');
     fireEvent.keyDown(closers()[1], { key: 'Enter' });
     expect(onActivate).not.toHaveBeenCalled();
+  });
+});
+
+describe('PhotoStrip keyboard close and focus', () => {
+  it('no key on a tab closes it, including Delete', () => {
+    mount([{ ...A, dirty: true }, B], 'a');
+    for (const key of ['Delete', 'Backspace', 'Enter', ' ']) fireEvent.keyDown(tabs()[0], { key });
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('only the current tab stop has a tabbable close control', () => {
+    mount([A, B, C], 'b');
+    expect(closers().map((c) => c.tabIndex)).toEqual([-1, 0, -1]);
+  });
+
+  it('the tabbable close control closes only its id and never activates', () => {
+    mount([A, B, C], 'b');
+    act(() => closers()[1].focus());
+    fireEvent.keyDown(closers()[1], { key: 'Enter' });
+    fireEvent.click(closers()[1]);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledWith('b');
+    expect(onActivate).not.toHaveBeenCalled();
+  });
+
+  it('moves focus to the new tab stop when the focused tab disappears', () => {
+    const { rerenderWith } = mount([A, B, C], 'a');
+    act(() => tabs()[1].focus());
+    rerenderWith([A, C], 'a');
+    expect(tabs()[0]).toHaveFocus();
+    expect(tabs().map((t) => t.tabIndex)).toEqual([0, -1]);
+    expect(onActivate).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('drops a vanished focused tab without stealing focus when focus is outside', () => {
+    const outside = document.createElement('button');
+    document.body.appendChild(outside);
+    try {
+      const { rerenderWith } = mount([A, B, C], 'a');
+      act(() => tabs()[1].focus());
+      act(() => outside.focus());
+      rerenderWith([A, C], 'c');
+      expect(outside).toHaveFocus();
+      expect(tabs().map((t) => t.tabIndex)).toEqual([-1, 0]);
+    } finally {
+      outside.remove();
+    }
+  });
+
+  it('the tab stop follows the active photo again after focus leaves the strip', () => {
+    const { rerenderWith } = mount([A, B, C], 'a');
+    act(() => tabs()[1].focus());
+    expect(tabs().map((t) => t.tabIndex)).toEqual([-1, 0, -1]);
+    act(() => tabs()[1].blur());
+    expect(tabs().map((t) => t.tabIndex)).toEqual([0, -1, -1]);
+    rerenderWith([A, B, C], 'c');
+    expect(tabs().map((t) => t.tabIndex)).toEqual([-1, -1, 0]);
+  });
+
+  it('keeps the stop while focus moves between the tab and its close control', () => {
+    mount([A, B], 'a');
+    act(() => tabs()[1].focus());
+    act(() => closers()[1].focus());
+    expect(tabs().map((t) => t.tabIndex)).toEqual([-1, 0]);
+  });
+
+  it('gives tabs and close controls a touch-sized hit area', () => {
+    mount([A, B]);
+    expect(tabs()[0].className).toContain('h-10');
+    expect(closers()[0].className).toMatch(/\bh-10\b.*\bw-10\b/);
   });
 });
 
