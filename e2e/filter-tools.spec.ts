@@ -1,4 +1,5 @@
 import { expect, type Page, test } from './fixtures/extended-test';
+import { experimentalToolTest } from './helpers/experimental-tools';
 import {
   type BoundingBox,
   documentToCanvasOffset,
@@ -318,46 +319,49 @@ test.describe('Adjustment tools', () => {
   });
 
   test.describe('Blur', () => {
-    test('a radius of zero is an exact no-op, and a radius carries colour off the stroke', async ({ page }) => {
-      test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
-      const { onLine } = await drawCornerToCornerStroke(page);
-      const beside = besideTheLine(onLine);
+    experimentalToolTest(
+      'a radius of zero is an exact no-op, and a radius carries colour off the stroke',
+      async ({ page }) => {
+        test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
+        const { onLine } = await drawCornerToCornerStroke(page);
+        const beside = besideTheLine(onLine);
 
-      await openToolFlyout(page, 'blur');
-      await selectFromFlyout(page, { toolName: 'blur', label: 'Blur Tool' });
-      const radius = page.getByRole('slider', { name: /^Blur Radius/ });
-      await expect(radius).toBeVisible();
+        await openToolFlyout(page, 'blur');
+        await selectFromFlyout(page, { toolName: 'blur', label: 'Blur Tool' });
+        const radius = page.getByRole('slider', { name: /^Blur Radius/ });
+        await expect(radius).toBeVisible();
 
-      const before = await sampleDocumentPoint(page, beside.x, beside.y);
-      expect(before, 'the sample point must exist on the canvas').toBeTruthy();
-      expect(before!.red, 'it is the layer over the white bedrock to begin with').toBeGreaterThan(UNTOUCHED_RED);
+        const before = await sampleDocumentPoint(page, beside.x, beside.y);
+        expect(before, 'the sample point must exist on the canvas').toBeTruthy();
+        expect(before!.red, 'it is the layer over the white bedrock to begin with').toBeGreaterThan(UNTOUCHED_RED);
 
-      await radius.fill(BLUR_RADIUS);
-      await expect(radius).toHaveValue(BLUR_RADIUS);
-      // The filter runs over the whole layer, so the stroke's own colour arrives at a point
-      // that was background a moment ago. A fixed sleep here would race the repaint; the
-      // poll is the wait.
-      await expect
-        .poll(async () => (await sampleDocumentPoint(page, beside.x, beside.y))?.red ?? 255, {
-          message: 'the blur must carry colour off the stroke into its own layer',
-        })
-        .toBeLessThan(BLURRED_RED);
+        await radius.fill(BLUR_RADIUS);
+        await expect(radius).toHaveValue(BLUR_RADIUS);
+        // The filter runs over the whole layer, so the stroke's own colour arrives at a point
+        // that was background a moment ago. A fixed sleep here would race the repaint; the
+        // poll is the wait.
+        await expect
+          .poll(async () => (await sampleDocumentPoint(page, beside.x, beside.y))?.red ?? 255, {
+            message: 'the blur must carry colour off the stroke into its own layer',
+          })
+          .toBeLessThan(BLURRED_RED);
 
-      // Zero has to be a ROUND TRIP to be tested at all. It is also this control's seeded
-      // default, and a controlled input set to the value it already holds fires no store
-      // update — so `fill('0')` on a cold panel changes nothing and the assertion would be
-      // comparing the pre-blur pixels with themselves. Going up first and back down is the
-      // only shape in which "a radius of zero is a no-op" can fail.
-      await radius.fill('0');
-      await expect(radius).toHaveValue('0');
-      await expect
-        .poll(async () => (await sampleDocumentPoint(page, beside.x, beside.y))?.red ?? 0, {
-          message: 'a radius of zero must put every pixel back exactly where it was',
-        })
-        .toBeGreaterThan(UNTOUCHED_RED);
-    });
+        // Zero has to be a ROUND TRIP to be tested at all. It is also this control's seeded
+        // default, and a controlled input set to the value it already holds fires no store
+        // update — so `fill('0')` on a cold panel changes nothing and the assertion would be
+        // comparing the pre-blur pixels with themselves. Going up first and back down is the
+        // only shape in which "a radius of zero is a no-op" can fail.
+        await radius.fill('0');
+        await expect(radius).toHaveValue('0');
+        await expect
+          .poll(async () => (await sampleDocumentPoint(page, beside.x, beside.y))?.red ?? 0, {
+            message: 'a radius of zero must put every pixel back exactly where it was',
+          })
+          .toBeGreaterThan(UNTOUCHED_RED);
+      }
+    );
 
-    test('the reset control discards the preview and only the preview', async ({ page }) => {
+    experimentalToolTest('the reset control discards the preview and only the preview', async ({ page }) => {
       test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
       const { onLine } = await drawCornerToCornerStroke(page);
       const beside = besideTheLine(onLine);

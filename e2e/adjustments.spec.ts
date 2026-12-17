@@ -1,4 +1,5 @@
 import { expect, type Page, test } from './fixtures/extended-test';
+import { experimentalToolTest } from './helpers/experimental-tools';
 import {
   type BoundingBox,
   documentToCanvasOffset,
@@ -317,7 +318,7 @@ test.describe('Blur adjustment', () => {
     await page.goto('/');
   });
 
-  test('a non-zero radius disperses the stroke off its hard edge', async ({ page }, testInfo) => {
+  experimentalToolTest('a non-zero radius disperses the stroke off its hard edge', async ({ page }, testInfo) => {
     const { box, clip } = await drawStroke(page, BLACK_STROKE);
     const before = await takeLineScreenshot(page, box, 'blur-before', testInfo, clip);
     const beforeBounds = await getDarkPixelBounds(before, WHOLE_CAPTURE);

@@ -115,9 +115,9 @@ paid-verdict`, and the controller ingests it. The answer must echo the paid tag 
 # 1. add packets (spec: code, attempt, candidate sha, material or materialFile, authors[])
 node scripts/review-queue.mjs enqueue --dir ~/.ph-review-queue/ctl --spec packet.json --priority 1
 # 2. see the order without calling any model
-node scripts/review-queue.mjs run --dir ~/.ph-review-queue/ctl --routes openrouter:nvidia/nemotron-3-ultra-550b-a55b:free --concurrency 4 --dry-run
+node scripts/review-queue.mjs run --dir ~/.ph-review-queue/ctl --routes kilo:upstage/solar-mini-4-5-free --concurrency 4 --dry-run
 # 3. run live (one controller per directory; a second start is refused)
-node scripts/review-queue.mjs run --dir ~/.ph-review-queue/ctl --routes openrouter:nvidia/nemotron-3-ultra-550b-a55b:free --concurrency 4 --live
+node scripts/review-queue.mjs run --dir ~/.ph-review-queue/ctl --routes kilo:upstage/solar-mini-4-5-free --concurrency 4 --live
 # 3b. add --canary canary.json (a packet spec plus "token") to disable any route that cannot find the planted defect
 # 3c. one ticket review: five slots (F1-F4 free, P1 paid); spec adds acceptance and contributors[] (required)
 node scripts/review-queue.mjs collect --code PEWORK-274 --out ticket.json --acceptance-file acceptance.txt   # spec from git
@@ -145,6 +145,14 @@ commits, too many files, too many bytes) the spec says `bounded` and every slot 
 
 ## Mutation isolation (incident 1538)
 
+Run focused mutation commands through `runInFixture`, which uses the process supervisor and Linux sandbox.
+For other focused commands, use `node scripts/supervise-test.mjs 120000 -- npm exec vitest run <test>`.
+The deadline is in milliseconds. The supervisor starts a process group, sends TERM and then KILL
+when necessary, and checks for remaining live members. A timeout exits with 124. Commands that
+leave their process group deliberately cannot be contained by this mechanism. On Windows run
+through WSL. The supervisor bounds captured output and does not limit memory allocation. The Linux fixture also uses
+a PID namespace so detached descendants cannot outlive the sandbox.
+
 A reviewer once applied a mutant after its scratch setup had failed, and the command ran in the real repository (three
 designation keys and a marker changed). A temp-directory prefix does not prevent that. `scripts/lib/mutation-fixture.mjs`
 does: any step that must write (a mutant, a build, a test that leaves files) runs through `runInFixture`, which re-verifies
@@ -160,19 +168,25 @@ the fixture first and starts nothing if it cannot.
   dir, common dir or top level, a remote, hooks that are not an empty directory inside the root, and local config that can
   start a program or reach out (`core.worktree`, `core.fsmonitor`, `core.sshCommand`, `include`, aliases, filter drivers,
   credential helpers, `url.*.insteadOf`).
-- **No inherited routing.** Children get the caller's environment minus every `GIT_*` variable (`GIT_DIR`, `GIT_WORK_TREE`,
-  `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, object-directory and alternate variables, `GIT_CONFIG_*`), with system and global Git
-  config off and prompts off. Each start has an explicit absolute `cwd` inside the clone and an argv array: never a shell.
+- **No inherited routing.** Fixture children receive a small environment with system and global Git
+  config off, prompts off, and Git protocols disabled. Each start has an explicit absolute `cwd`
+  inside the clone and an argv array. Setup permits the local file transport only.
+- **OS containment.** Linux/WSL uses bubblewrap. During setup the source worktree and common Git
+  directory are read-only. During mutation they are absent from the sandbox, and only the clone
+  and fixture home are writable. Network access is denied. Linux requires /usr/bin/bwrap with
+  working user namespaces. Other platforms and unavailable sandboxes fail closed. The Linux isolation suite
+  reports its positive checks as skipped when the sandbox cannot start and verifies refusal on that host.
+- **Mount checks.** Linux checks mount roots for aliases of protected paths and runtime files.
+  It refuses nested mounts in a production repository or fixture, including before cleanup.
+  A privileged actor changing mounts concurrently remains outside the process isolation boundary.
 - **Tested only on disposable repositories.** `scripts/__tests__/mutation-fixture.test.mjs` builds a source, a sentinel that
   stands for the real checkout (hashed byte for byte before and after) and the fixtures; failed or unverifiable setups
   must start zero mutating children and leave the sentinel identical, and a healthy fixture must still run its mutation.
   No probe in it touches a real checkout.
 - **Not covered.** This is the verifier and launcher, not a runner: the controller's reviewers are tool-free and never
-  mutate, so nothing in the controller calls it yet; whoever starts a mutating step (a paid reviewer's harness, a
-  mutation-check script) must go through it. A hostile process that already has the user's file access can still write the
-  real checkout directly; the fixture prevents a mistaken start, not an adversary. The tests use POSIX symlinks and `sh`
-  hooks and are skipped on the Windows runner (listed in the inventory in `e2e-timeout-contract.test.mjs`), so junction
-  handling is written but not exercised on a Windows host.
+  mutate, so nothing in the controller calls it yet. Any future mutating step must use the fixture.
+  The tests exercise Linux/WSL containment and POSIX links. Windows runs are skipped and native
+  mutation is refused outside Linux/WSL until equivalent containment is verified on those hosts.
 
 ## Known limits
 

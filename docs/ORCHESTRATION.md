@@ -51,6 +51,13 @@ its push, the command reports the partial result and
 leaves the mirror untouched. Audit the new mirror tip and rerun with the
 accepted origin SHA; never force-push to resolve the divergence.
 
+Network operations use a temporary Git repository with URL rewrite configuration
+excluded. The source checkout's pre-push hook still runs with its original
+working directory and environment. A missing hook blocks the push. Transport
+settings for SSH, HTTP and credential helpers are carried into the temporary
+process. Fetched objects are imported into the source repository for ancestry
+checks, and temporary publication refs are removed after the check.
+
 If the remotes diverge, compare their live tips, merge base, unique commits,
 and tree changes before acting. Preserve both histories in an origin-based
 candidate when the unique work is accepted. Do not reset local `main`, overwrite
@@ -1076,6 +1083,24 @@ or the index. Re-review all preserved work under the normal landing procedure. D
 use either preserve mode for a live or unresolved merge. Board file claims are
 separate: wait for their leases to expire or release them as their owner; Git recovery
 never overrides or clears board locks.
+
+For a clean worktree whose orphan marker names a different tree, use
+`--preserve-clean-worktree` for the read-only preflight. For staged work with no
+unstaged tracked changes, use `--preserve-staged-worktree`. Both modes require the
+additional `--expected-index-entries-sha256` pin on apply, alongside the HEAD and
+three worktree pins described above. Clean mode requires a marker tree different
+from `HEAD^{tree}`. Staged mode requires at least one staged path and anchors the
+staged index tree under `refs/recovery/auto-merge-index/<HEAD>/<TREE>` before removing
+the marker. Both modes reject hidden index flags and preserve the working files.
+Their content pin includes the raw bytes of every tracked file and each
+non-ignored untracked file, including files Git considers unchanged after
+normalization. This can take longer on large worktrees. Staged recovery derives
+the tree from a verified temporary index copy so the original index stays
+untouched. Split indexes are refused, and the resulting tree must represent every
+pinned index entry. Recovery refs must be direct refs, and inherited Git repository or
+index overrides are rejected.
+Keep both recovery refs when reviewing staged work. Confirm the owner and its
+processes have stopped and check board ownership before applying either mode.
 
 ## The list of worktrees: `WORKTREES.json`
 

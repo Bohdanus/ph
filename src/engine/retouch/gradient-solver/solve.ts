@@ -109,11 +109,16 @@ export function solveWeighted(domain: WeightedDomain, options: SolveOptions): So
   // The unknown count is only known after analyzeAnchoring, which allocates per raster pixel, so a raster-size limit
   // has to come first or one unknown on a huge raster is not bounded by anything (PEWORK-325, review of PEWORK-99).
   const maxPixels = finiteOr(options.maxPixels, DEFAULT_MAX_PIXELS);
-  // A NaN dimension makes `total > maxPixels` false, two negative dimensions multiply to a positive count, and a
-  // fractional one is no raster at all, so the size gate refuses anything but two non-negative integer dimensions (an
-  // Infinity dimension is not an integer; a product that overflows to Infinity exceeds every finite maxPixels) (paid and
-  // independent reviews of PEWORK-99).
-  const admissibleDimensions = Number.isInteger(width) && Number.isInteger(height) && width >= 0 && height >= 0;
+  // Validate both dimensions and their product before allocating or walking the raster. A NaN dimension makes
+  // `total > maxPixels` false, two negative dimensions multiply to a positive count, a fractional one is no raster at all,
+  // and a large product can lose precision, so only safe-integer dimensions with a safe-integer product pass (an Infinity
+  // dimension is not an integer) (paid and independent reviews of PEWORK-99).
+  const admissibleDimensions =
+    Number.isSafeInteger(width) &&
+    Number.isSafeInteger(height) &&
+    width >= 0 &&
+    height >= 0 &&
+    Number.isSafeInteger(total);
   if (!admissibleDimensions || total > maxPixels) {
     return {
       field: null,
@@ -130,6 +135,24 @@ export function solveWeighted(domain: WeightedDomain, options: SolveOptions): So
         reason: admissibleDimensions
           ? `${total} pixels exceed the limit of ${maxPixels}`
           : `${width}x${height} is not an admissible raster size`,
+      },
+    };
+  }
+  // An empty raster has no components or unknowns. Avoid row-wise operator loops when only one
+  // dimension is zero and the other is very large.
+  if (total === 0) {
+    return {
+      field: new Float64Array(0),
+      receipt: {
+        status: 'converged',
+        admitted: true,
+        iterations: 0,
+        residualNorm: 0,
+        relativeResidual: 0,
+        unknowns: 0,
+        components: 0,
+        unanchoredComponents: 0,
+        unanchoredPixels: 0,
       },
     };
   }

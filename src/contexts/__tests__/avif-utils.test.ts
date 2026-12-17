@@ -1,8 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { encodeAvif, loadAvifFile } from '../avif-utils.ts';
 
-const { decode, encode } = vi.hoisted(() => ({ decode: vi.fn(), encode: vi.fn() }));
+const { decode, encode, init } = vi.hoisted(() => ({
+  decode: vi.fn(),
+  encode: vi.fn(),
+  init: vi.fn((_options: unknown) => Promise.resolve()),
+}));
 vi.mock('@jsquash/avif', () => ({ decode, encode }));
+vi.mock('@jsquash/avif/encode', () => ({ init }));
 
 type StubImage = HTMLImageElement;
 
@@ -42,6 +47,24 @@ afterEach(() => {
   vi.unstubAllGlobals();
   decode.mockReset();
   encode.mockReset();
+  init.mockReset().mockResolvedValue(undefined);
+});
+
+describe('AVIF encoder initialization', () => {
+  it('uses the bundled WASM URLs, shares initialization, and retries after failure', async () => {
+    vi.resetModules();
+    const { ensureAvifEncoderReady } = await import('../avif-utils.ts');
+    init.mockRejectedValueOnce(new Error('codec unavailable'));
+    const first = ensureAvifEncoderReady();
+    expect(ensureAvifEncoderReady()).toBe(first);
+    await expect(first).rejects.toThrow('codec unavailable');
+    await expect(ensureAvifEncoderReady()).resolves.toBeUndefined();
+    expect(init).toHaveBeenCalledTimes(2);
+    const options = init.mock.calls[0]?.[0] as unknown as { locateFile: (file: string, prefix: string) => string };
+    expect(options.locateFile('avif_enc.wasm', '/wrong/')).toContain('avif_enc.wasm');
+    expect(options.locateFile('avif_enc_mt.wasm', '/wrong/')).toContain('avif_enc_mt.wasm');
+    expect(options.locateFile('other.data', '/prefix/')).toBe('/prefix/other.data');
+  });
 });
 
 function canvasOf(width: number, height: number, data: Uint8ClampedArray) {
@@ -159,6 +182,68 @@ describe('AVIF encoding', () => {
       { data: expect.any(Uint8ClampedArray), width: 10000, height: 8000 },
       { quality: 80 }
     );
+  });
+});
+
+describe('AVIF encoding when the canvas changes during codec startup', () => {
+  /** A canvas whose pixel reads are observable, plus a codec start-up the test resolves by hand. */
+  async function deferredStartup(width: number, height: number) {
+    vi.resetModules();
+    const fresh = await import('../avif-utils.ts');
+    let release!: () => void;
+    init.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        release = resolve;
+      })
+    );
+    const getImageData = vi.fn(() => ({ data: new Uint8ClampedArray(0), width: canvas.width, height: canvas.height }));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    vi.spyOn(canvas, 'getContext').mockReturnValue({ getImageData } as unknown as CanvasRenderingContext2D);
+    return { canvas, getImageData, release, encodeAvif: fresh.encodeAvif };
+  }
+
+  it('refuses a canvas enlarged past the budget while the codec starts, before any pixel is read', async () => {
+    const { canvas, getImageData, release, encodeAvif: encodeFresh } = await deferredStartup(10, 10);
+    const pending = encodeFresh(canvas);
+    const settled = expect(pending).rejects.toThrow(
+      'AVIF image is too large to save (10000×8001). Maximum is 80000000 pixels.'
+    );
+    canvas.width = 10000;
+    canvas.height = 8001;
+    release();
+    await settled;
+    expect(getImageData).not.toHaveBeenCalled();
+    expect(encode).not.toHaveBeenCalled();
+  });
+
+  it('refuses a canvas reshaped into an invalid geometry while the codec starts', async () => {
+    const { canvas, getImageData, release, encodeAvif: encodeFresh } = await deferredStartup(10, 10);
+    const pending = encodeFresh(canvas);
+    const settled = expect(pending).rejects.toThrow('AVIF image has invalid dimensions to save (0×10).');
+    canvas.width = 0;
+    release();
+    await settled;
+    expect(getImageData).not.toHaveBeenCalled();
+    expect(encode).not.toHaveBeenCalled();
+  });
+
+  it('still encodes a canvas that stays valid across the codec start-up', async () => {
+    const { canvas, getImageData, release, encodeAvif: encodeFresh } = await deferredStartup(10, 10);
+    encode.mockResolvedValue(new ArrayBuffer(3));
+    const pending = encodeFresh(canvas);
+    release();
+    await expect(pending).resolves.toBeInstanceOf(Blob);
+    expect(getImageData).toHaveBeenCalledTimes(1);
+    expect(encode).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses an initially oversized canvas before the codec is started at all', async () => {
+    const { canvas, release, encodeAvif: encodeFresh } = await deferredStartup(10000, 8001);
+    await expect(encodeFresh(canvas)).rejects.toThrow('AVIF image is too large to save');
+    expect(init).not.toHaveBeenCalled();
+    release();
   });
 });
 

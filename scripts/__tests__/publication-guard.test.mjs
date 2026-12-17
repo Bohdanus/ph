@@ -70,6 +70,8 @@ function guardWith(snapshots, { slow = 0, timeoutMs = 20_000 } = {}) {
 }
 
 const IDLE = { registered: true, active: [] };
+// The gate and its proof are the subject of publication-batch.test.mjs; this suite is about the lease and CI.
+const gate = async () => ({ status: 0 });
 const BUSY = { registered: true, active: [{ id: 9, status: 'in_progress' }] };
 const UNREGISTERED = { registered: false, active: [] };
 
@@ -83,6 +85,9 @@ beforeEach(() => {
   work = path.join(root, 'work');
   mkdirSync(work);
   git(work, 'init', '-q', '-b', 'main');
+  // The pinned publisher requires a source pre-push hook. This disposable
+  // fixture supplies one so publication tests exercise the forwarding path.
+  writeFileSync(path.join(work, '.git', 'hooks', 'pre-push'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   bare('origin');
   bare('mirror');
   git(work, 'remote', 'add', 'origin', path.join(root, 'origin.git'));
@@ -119,7 +124,7 @@ describe('classifyDelivery / exitCodeFor', () => {
 describe('publishMain through real git remotes', () => {
   it('publishes one batch: exactly one push to origin and one to the mirror', async () => {
     const { guard, state } = guardWith([IDLE]);
-    const result = await publishMain(candidate, { cwd: work, dependencies: { guard } });
+    const result = await publishMain(candidate, { cwd: work, dependencies: { guard, gate } });
     expect(result).toMatchObject({ outcome: OUTCOME.PUBLISHED, pushes: { origin: 1, mirror: 1 } });
     expect([pushCount('origin'), pushCount('mirror')]).toEqual([1, 1]);
     expect([remoteMain('origin'), remoteMain('mirror')]).toEqual([candidate, candidate]);
@@ -132,7 +137,7 @@ describe('publishMain through real git remotes', () => {
     rmSync(path.join(counters, 'origin'), { force: true });
     rmSync(path.join(counters, 'mirror'), { force: true });
     const { guard, state } = guardWith([IDLE]);
-    const result = await publishMain(candidate, { cwd: work, dependencies: { guard } });
+    const result = await publishMain(candidate, { cwd: work, dependencies: { guard, gate } });
     expect(result.outcome).toBe(OUTCOME.ALREADY_DELIVERED);
     expect([pushCount('origin'), pushCount('mirror'), state.reads]).toEqual([0, 0, 0]);
   });
@@ -146,7 +151,7 @@ describe('publishMain through real git remotes', () => {
     rmSync(path.join(counters, 'origin'), { force: true });
     rmSync(path.join(counters, 'mirror'), { force: true });
     const { guard, state } = guardWith([IDLE]);
-    const result = await publishMain(candidate, { cwd: work, dependencies: { guard } });
+    const result = await publishMain(candidate, { cwd: work, dependencies: { guard, gate } });
     expect(result.outcome).toBe(OUTCOME.ALREADY_DELIVERED);
     expect([pushCount('origin'), pushCount('mirror'), state.reads]).toEqual([0, 0, 0]);
     expect(remoteMain('origin')).toBe(later);
@@ -156,7 +161,7 @@ describe('publishMain through real git remotes', () => {
     git(work, 'push', '-q', 'origin', 'main');
     rmSync(path.join(counters, 'origin'), { force: true });
     const { guard } = guardWith([IDLE]);
-    const result = await publishMain(candidate, { cwd: work, dependencies: { guard } });
+    const result = await publishMain(candidate, { cwd: work, dependencies: { guard, gate } });
     expect(result).toMatchObject({ outcome: OUTCOME.PUBLISHED, delivery: OUTCOME.MIRROR_PENDING });
     expect([pushCount('origin'), pushCount('mirror')]).toEqual([0, 1]);
     expect(remoteMain('mirror')).toBe(candidate);
@@ -169,7 +174,7 @@ describe('publishMain through real git remotes', () => {
     ['the CI status is malformed', [{}]],
   ])('%s: DEFERRED with zero pushes, and the wait never turns into permission', async (_name, snapshots) => {
     const { guard } = guardWith(snapshots, { timeoutMs: 300 });
-    const result = await publishMain(candidate, { cwd: work, dependencies: { guard } });
+    const result = await publishMain(candidate, { cwd: work, dependencies: { guard, gate } });
     expect(result.outcome).toBe(OUTCOME.DEFERRED);
     expect([pushCount('origin'), pushCount('mirror')]).toEqual([0, 0]);
     expect([remoteMain('origin'), remoteMain('mirror')]).toEqual([base, base]);
@@ -177,7 +182,7 @@ describe('publishMain through real git remotes', () => {
 
   it('CI that becomes idle during the wait releases the publication (a bounded wait, not a refusal)', async () => {
     const { guard } = guardWith([BUSY, BUSY, IDLE, IDLE]);
-    const result = await publishMain(candidate, { cwd: work, dependencies: { guard } });
+    const result = await publishMain(candidate, { cwd: work, dependencies: { guard, gate } });
     expect(result.outcome).toBe(OUTCOME.PUBLISHED);
     expect([pushCount('origin'), pushCount('mirror')]).toEqual([1, 1]);
   });
@@ -185,8 +190,8 @@ describe('publishMain through real git remotes', () => {
   it('two concurrent requests for the same candidate: one publication batch, the other is BUSY with zero work', async () => {
     const { guard, state } = guardWith([IDLE], { slow: 40 });
     const [a, b] = await Promise.all([
-      publishMain(candidate, { cwd: work, dependencies: { guard } }),
-      publishMain(candidate, { cwd: work, dependencies: { guard } }),
+      publishMain(candidate, { cwd: work, dependencies: { guard, gate } }),
+      publishMain(candidate, { cwd: work, dependencies: { guard, gate } }),
     ]);
     const outcomes = [a.outcome, b.outcome].sort();
     expect(outcomes).toEqual([OUTCOME.BUSY, OUTCOME.PUBLISHED]);
@@ -194,7 +199,7 @@ describe('publishMain through real git remotes', () => {
     // Only the lease holder read CI: a duplicate never starts a validation.
     expect(state.reads).toBe(2);
     // The lease is released: the next request sees the delivery and does nothing.
-    const again = await publishMain(candidate, { cwd: work, dependencies: { guard } });
+    const again = await publishMain(candidate, { cwd: work, dependencies: { guard, gate } });
     expect(again.outcome).toBe(OUTCOME.ALREADY_DELIVERED);
     expect([pushCount('origin'), pushCount('mirror')]).toEqual([1, 1]);
   });
@@ -203,8 +208,8 @@ describe('publishMain through real git remotes', () => {
     const other = commit('other');
     const { guard } = guardWith([IDLE], { slow: 40 });
     const [a, b] = await Promise.all([
-      publishMain(candidate, { cwd: work, dependencies: { guard } }),
-      publishMain(other, { cwd: work, dependencies: { guard } }),
+      publishMain(candidate, { cwd: work, dependencies: { guard, gate } }),
+      publishMain(other, { cwd: work, dependencies: { guard, gate } }),
     ]);
     expect([a.outcome, b.outcome].sort()).toEqual([OUTCOME.BUSY, OUTCOME.PUBLISHED]);
     expect(pushCount('origin')).toBe(1);
@@ -228,7 +233,9 @@ describe('publishMain through real git remotes', () => {
       },
     });
     // The re-preflight sees an origin that is no longer an ancestor of the candidate: refused, no push of ours.
-    await expect(publishMain(candidate, { cwd: work, dependencies: { guard } })).rejects.toThrow(/not an ancestor/);
+    await expect(publishMain(candidate, { cwd: work, dependencies: { guard, gate } })).rejects.toThrow(
+      /not an ancestor/
+    );
     expect(pushCount('mirror')).toBe(0);
     expect(pushCount('origin')).toBe(1); // only the other writer's push
   });
@@ -238,18 +245,18 @@ describe('publishMain through real git remotes', () => {
     const stray = commit('unrelated root');
     git(work, 'checkout', '-q', 'main');
     const { guard, state } = guardWith([IDLE]);
-    await expect(publishMain(stray, { cwd: work, dependencies: { guard } })).rejects.toThrow(/not an ancestor/);
+    await expect(publishMain(stray, { cwd: work, dependencies: { guard, gate } })).rejects.toThrow(/not an ancestor/);
     expect([pushCount('origin'), pushCount('mirror'), state.reads]).toEqual([0, 0, 0]);
   });
   it('a mirror leg that fails after origin published is MIRROR-PENDING (75), and the rerun pushes only the mirror', async () => {
     writeFileSync(path.join(counters, 'reject-mirror'), '');
     const { guard } = guardWith([IDLE]);
-    const first = await publishMain(candidate, { cwd: work, dependencies: { guard } });
+    const first = await publishMain(candidate, { cwd: work, dependencies: { guard, gate } });
     expect(first).toMatchObject({ outcome: OUTCOME.MIRROR_PENDING, pushes: { origin: 1, mirror: 1 } });
     expect(exitCodeFor(first.outcome)).toBe(75);
     expect([remoteMain('origin'), remoteMain('mirror')]).toEqual([candidate, base]);
     rmSync(path.join(counters, 'reject-mirror'));
-    const second = await publishMain(candidate, { cwd: work, dependencies: { guard } });
+    const second = await publishMain(candidate, { cwd: work, dependencies: { guard, gate } });
     expect(second).toMatchObject({ outcome: OUTCOME.PUBLISHED, delivery: OUTCOME.MIRROR_PENDING });
     expect([pushCount('origin'), pushCount('mirror')]).toEqual([1, 1]);
     expect(remoteMain('mirror')).toBe(candidate);
@@ -261,7 +268,7 @@ describe('publishMain through real git remotes', () => {
     rmSync(path.join(counters, 'mirror'), { force: true });
     rmSync(path.join(counters, 'origin'), { force: true });
     const { guard, state } = guardWith([IDLE]);
-    const result = await publishMain(candidate, { cwd: work, dependencies: { guard } });
+    const result = await publishMain(candidate, { cwd: work, dependencies: { guard, gate } });
     expect(result.outcome).toBe(OUTCOME.RECONCILE);
     expect([pushCount('origin'), pushCount('mirror'), state.reads]).toEqual([0, 0, 0]);
   });
@@ -275,7 +282,7 @@ describe('publishMain through real git remotes', () => {
       JSON.stringify({ pid: Number(dead), at: Date.now(), token: 'killed', candidate })
     );
     const { guard } = guardWith([IDLE]);
-    const result = await publishMain(candidate, { cwd: work, dependencies: { guard } });
+    const result = await publishMain(candidate, { cwd: work, dependencies: { guard, gate } });
     expect(result.outcome).toBe(OUTCOME.PUBLISHED);
   });
 
@@ -285,7 +292,7 @@ describe('publishMain through real git remotes', () => {
       JSON.stringify({ pid: process.pid, at: 0, token: 'live', candidate })
     );
     const { guard, state } = guardWith([IDLE]);
-    const result = await publishMain(candidate, { cwd: work, dependencies: { guard } });
+    const result = await publishMain(candidate, { cwd: work, dependencies: { guard, gate } });
     expect(result.outcome).toBe(OUTCOME.BUSY);
     expect([pushCount('origin'), pushCount('mirror'), state.reads]).toEqual([0, 0, 0]);
   });

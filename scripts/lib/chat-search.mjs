@@ -799,7 +799,7 @@ export async function matchCodexRollout(filePath, terms, sinceEpoch, options = {
 }
 
 function extractThreadIdFromFilename(filePath) {
-  const filename = filePath.split('/').pop() || '';
+  const filename = basename(filePath);
   // rollout-<timestamp>-<threadId>.jsonl (threadId is UUID)
   const m = filename.match(/^rollout-[^-]+-(.+)\.jsonl$/);
   return m ? m[1] : null;

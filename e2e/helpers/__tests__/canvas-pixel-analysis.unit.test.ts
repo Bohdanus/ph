@@ -45,6 +45,20 @@ const { DARK_THRESHOLD, DARK_PIXEL_THRESHOLD, NEAR_WHITE_THRESHOLD, RED_PIXEL_RE
 const gray = (level: number): Color => ({ red: level, green: level, blue: level });
 
 describe('dominantRed', () => {
+  it('averages a sample by opacity while preserving stored RGB at a single pixel', async () => {
+    const image = createImageData(3, 1);
+    setPixel(image, 0, 0, RED, 1);
+    setPixel(image, 1, 0, { red: 0, green: 0, blue: 255 }, 255);
+    expect(await getColorAtPoint(image, 0, 0, 1)).toEqual({ red: 1, green: 0, blue: 254 });
+    expect(await getColorAtPoint(image, 0, 0, 0)).toEqual(RED);
+  });
+  it('ranks translucent reds by their combined opacity', async () => {
+    const image = createImageData(3, 1);
+    setPixel(image, 0, 0, RED, 1);
+    setPixel(image, 1, 0, RED, 1);
+    setPixel(image, 2, 0, { red: 200, green: 20, blue: 20 }, 255);
+    expect(await dominantRed(image)).toEqual({ red: 200, green: 20, blue: 20, count: 1 });
+  });
   const NON_RED: { name: string; color: Color; alpha?: number }[] = [
     { name: 'white', color: WHITE },
     { name: 'non-dominant green', color: { red: 100, green: 200, blue: 50 } },
@@ -96,13 +110,18 @@ describe('dominantRed', () => {
     expect(await dominantRed(image)).toEqual({ red: 255, green: 0, blue: 0, count: 3 });
   });
 
-  it('counts each nonzero-alpha stored red sample once', async () => {
+  it('weights each nonzero-alpha stored red sample by alpha', async () => {
     const image = createImageData(3, 1);
     setPixel(image, 0, 0, RED, 128);
     setPixel(image, 1, 0, RED);
     setPixel(image, 2, 0, GREEN);
 
-    expect(await dominantRed(image)).toEqual({ red: 255, green: 0, blue: 0, count: 2 });
+    const result = await dominantRed(image);
+    expect(result).not.toBeNull();
+    expect(result!.red).toBe(255);
+    expect(result!.green).toBe(0);
+    expect(result!.blue).toBe(0);
+    expect(result!.count).toBeCloseTo(128 / 255 + 1, 5);
   });
 });
 

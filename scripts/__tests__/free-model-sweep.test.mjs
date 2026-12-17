@@ -41,13 +41,13 @@ describe('free-model-sweep evidence classification', () => {
     const logPath = join(directory, 'opencode.log');
     const now = Date.parse('2026-10-29T12:00:00.000Z');
     const line = (minute, session, run) =>
-      `timestamp=2026-10-29T11:${String(minute).padStart(2, '0')}:00.000Z level=ERROR providerID=kilo modelID=nvidia/nemotron-3-ultra-550b-a55b:free session.id=${session} run=${run} error.error="Rate limit exceeded"`;
+      `timestamp=2026-10-29T11:${String(minute).padStart(2, '0')}:00.000Z level=ERROR providerID=kilo modelID=upstage/solar-mini-4-5-free session.id=${session} run=${run} error.error="Rate limit exceeded"`;
 
     try {
       await writeFile(
         logPath,
         [
-          'timestamp=2026-10-29T10:59:59.000Z level=INFO providerID=kilo modelID=nvidia/nemotron-3-ultra-550b-a55b:free session.id=before-window run=old-run',
+          'timestamp=2026-10-29T10:59:59.000Z level=INFO providerID=kilo modelID=upstage/solar-mini-4-5-free session.id=before-window run=old-run',
           line(1, 'self', 'own-run'),
           line(2, 'child-session', 'own-run'),
           line(3, 'session-a', 'run-a'),
@@ -66,7 +66,7 @@ describe('free-model-sweep evidence classification', () => {
       expect(result.complete).toBe(true);
       expect(result.events).toHaveLength(4);
       expect(result.ignored).toEqual({ selfSession: 1, selfRun: 1 });
-      expect(result.events.every((event) => event.model === 'nvidia/nemotron-3-ultra-550b-a55b:free')).toBe(true);
+      expect(result.events.every((event) => event.model === 'upstage/solar-mini-4-5-free')).toBe(true);
       expect(result.events.every((event) => !('raw' in event) && !('error' in event))).toBe(true);
       expect(classifyCandidates(result.events)[0]).toMatchObject({
         rateLimitEvents: 4,
@@ -129,7 +129,7 @@ describe('free-model-sweep evidence classification', () => {
     const now = Date.parse('2026-10-29T12:00:00.000Z');
     const entry = {
       source: 'kilo',
-      model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+      model: 'upstage/solar-mini-4-5-free',
       reason: 'rate_limit',
       quarantinedAt: new Date(now - 2 * 60 * 60 * 1000).toISOString(),
       expiresAt: new Date(now - 60 * 60 * 1000).toISOString(),
@@ -138,20 +138,20 @@ describe('free-model-sweep evidence classification', () => {
     try {
       await writeFile(
         quarantinePath,
-        JSON.stringify({ schemaVersion: 1, entries: { 'kilo:nvidia/nemotron-3-ultra-550b-a55b:free': entry } })
+        JSON.stringify({ schemaVersion: 1, entries: { 'kilo:upstage/solar-mini-4-5-free': entry } })
       );
 
       expect(await readQuarantineSnapshot(quarantinePath, now)).toEqual([
         {
-          key: 'kilo:nvidia/nemotron-3-ultra-550b-a55b:free',
+          key: 'kilo:upstage/solar-mini-4-5-free',
           reason: 'rate_limit',
           expiresAt: entry.expiresAt,
           active: false,
         },
       ]);
-      expect(
-        JSON.parse(await readFile(quarantinePath, 'utf8')).entries['kilo:nvidia/nemotron-3-ultra-550b-a55b:free']
-      ).toEqual(entry);
+      expect(JSON.parse(await readFile(quarantinePath, 'utf8')).entries['kilo:upstage/solar-mini-4-5-free']).toEqual(
+        entry
+      );
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
@@ -278,7 +278,7 @@ describe('free-model-sweep evidence classification', () => {
         part_id: 'part-a',
         occurred_at: '2026-10-29 10:00:00Z',
         provider_id: 'kilo',
-        model_id: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+        model_id: 'upstage/solar-mini-4-5-free',
         error: '[Kilo] Rate limit exceeded',
       },
       {
@@ -286,7 +286,7 @@ describe('free-model-sweep evidence classification', () => {
         part_id: 'part-a',
         occurred_at: '2026-10-29 10:00:00Z',
         provider_id: 'kilo',
-        model_id: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+        model_id: 'upstage/solar-mini-4-5-free',
         error: '[Kilo] Rate limit exceeded',
       },
       {
@@ -294,7 +294,7 @@ describe('free-model-sweep evidence classification', () => {
         part_id: 'part-self',
         occurred_at: '2026-10-29 10:01:00Z',
         provider_id: 'kilo',
-        model_id: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+        model_id: 'upstage/solar-mini-4-5-free',
         error: '[Kilo] Rate limit exceeded',
       },
       {
@@ -319,7 +319,7 @@ describe('free-model-sweep evidence classification', () => {
     expect(summary.events).toHaveLength(1);
     expect(summary.events[0]).toMatchObject({
       source: 'kilo',
-      model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+      model: 'upstage/solar-mini-4-5-free',
       classification: 'explicit_upstream_rate_limit',
       sessionId: 'session-a',
       partId: 'part-a',
@@ -332,7 +332,7 @@ describe('free-model-sweep evidence classification', () => {
     const events = [
       {
         source: 'kilo',
-        model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+        model: 'upstage/solar-mini-4-5-free',
         classification: 'explicit_upstream_rate_limit',
         sessionId: 's1',
         runId: 'r1',
@@ -341,7 +341,7 @@ describe('free-model-sweep evidence classification', () => {
       },
       {
         source: 'kilo',
-        model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+        model: 'upstage/solar-mini-4-5-free',
         classification: 'explicit_upstream_rate_limit',
         sessionId: 's2',
         runId: 'r2',
@@ -369,7 +369,7 @@ describe('free-model-sweep evidence classification', () => {
     expect(classifyCandidates(events)).toEqual([
       expect.objectContaining({
         source: 'kilo',
-        model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+        model: 'upstage/solar-mini-4-5-free',
         rateLimitEvents: 2,
         sessionCount: 2,
         recommendation: 'manual_review_candidate',
@@ -388,7 +388,7 @@ describe('free-model-sweep evidence classification', () => {
     const candidate = classifyCandidates([
       {
         source: 'kilo',
-        model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+        model: 'upstage/solar-mini-4-5-free',
         classification: 'explicit_upstream_rate_limit',
         sessionId: 's1',
         runId: 'same-run',
@@ -397,7 +397,7 @@ describe('free-model-sweep evidence classification', () => {
       },
       {
         source: 'kilo',
-        model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+        model: 'upstage/solar-mini-4-5-free',
         classification: 'explicit_upstream_rate_limit',
         sessionId: 's2',
         runId: 'same-run',
@@ -406,7 +406,7 @@ describe('free-model-sweep evidence classification', () => {
       },
       {
         source: 'kilo',
-        model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+        model: 'upstage/solar-mini-4-5-free',
         classification: 'explicit_upstream_rate_limit',
         sessionId: 's3',
         runId: 'same-run',
@@ -431,7 +431,7 @@ describe('free-model-sweep evidence classification', () => {
         payload: {
           id: 'record-1',
           type: 'custom_tool_call_output',
-          output: '[Kilo] Rate limit exceeded for nvidia/nemotron-3-ultra-550b-a55b:free',
+          output: '[Kilo] Rate limit exceeded for upstage/solar-mini-4-5-free',
         },
       }),
       JSON.stringify({
@@ -440,8 +440,7 @@ describe('free-model-sweep evidence classification', () => {
         payload: {
           id: 'record-2',
           type: 'custom_tool_call_output',
-          output:
-            'Rate limit exceeded while comparing nvidia/nemotron-3-ultra-550b-a55b:free and google/gemma-4-31b-it:free',
+          output: 'Rate limit exceeded while comparing upstage/solar-mini-4-5-free and google/gemma-4-31b-it:free',
         },
       }),
       JSON.stringify({
@@ -449,7 +448,7 @@ describe('free-model-sweep evidence classification', () => {
         payload: {
           id: 'record-3',
           type: 'message',
-          content: 'Rate limit exceeded for nvidia/nemotron-3-ultra-550b-a55b:free',
+          content: 'Rate limit exceeded for upstage/solar-mini-4-5-free',
         },
       }),
     ].join('\n');
@@ -458,7 +457,7 @@ describe('free-model-sweep evidence classification', () => {
       {
         threadId: 'thread-1',
         recordId: 'record-1',
-        model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+        model: 'upstage/solar-mini-4-5-free',
         source: 'unknown',
         classification: 'explicit_upstream_rate_limit',
         occurredAt: '2026-10-29T10:00:00.000Z',
@@ -474,7 +473,7 @@ describe('free-model-sweep evidence classification', () => {
         payload: {
           id: 'old-record',
           type: 'custom_tool_call_output',
-          output: 'Rate limit exceeded for nvidia/nemotron-3-ultra-550b-a55b:free',
+          output: 'Rate limit exceeded for upstage/solar-mini-4-5-free',
         },
       }),
       JSON.stringify({
@@ -483,7 +482,7 @@ describe('free-model-sweep evidence classification', () => {
         payload: {
           id: 'current-record',
           type: 'custom_tool_call_output',
-          output: 'Rate limit exceeded for nvidia/nemotron-3-ultra-550b-a55b:free',
+          output: 'Rate limit exceeded for upstage/solar-mini-4-5-free',
         },
       }),
     ].join('\n');

@@ -42,7 +42,7 @@ describe('free-model quarantine lifecycle', () => {
     );
   });
 
-  it('migrates legacy quarantines once without reseeding the restored Nemotron route', async () => {
+  it('migrates legacy quarantines once without reseeding the restored Solar route', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'free-model-quarantine-migration-'));
     const filePath = join(directory, 'state.json');
     const now = Date.parse('2026-10-26T12:00:00.000Z');
@@ -59,7 +59,7 @@ describe('free-model quarantine lifecycle', () => {
         'openrouter:xingchen-agi/xing4.0-29b-a4b:free',
         'openrouter:google/gemma-4-26b-a4b-it:free',
         'kilo:kilo-auto/free',
-        'kilo:nvidia/nemotron-3.5-super-vl:free',
+        'kilo:cohere/north-mini-code:free',
         'kilo:recursive/flint-v1.0:free',
       ]);
       expect(state.migration_v2).toBe(true);
@@ -152,7 +152,7 @@ describe('free-model quarantine lifecycle', () => {
     }
   });
 
-  it('clears obsolete poor-performance holds for approved Nemotron routes and preserves OpenCode', async () => {
+  it('clears obsolete poor-performance holds for approved Solar routes and preserves OpenCode', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'free-model-quarantine-v4-migration-'));
     const filePath = join(directory, 'state.json');
     const now = Date.parse('2026-11-11T12:00:00.000Z');
@@ -164,9 +164,9 @@ describe('free-model quarantine lifecycle', () => {
       hours: 6,
       now: now - 60 * 60 * 1000,
     });
-    const nemotronModel = 'nvidia/nemotron-3-ultra-550b-a55b:free';
+    const solarModel = 'upstage/solar-mini-4-5-free';
     for (const source of ['kilo', 'openrouter', 'opencode']) {
-      upsertQuarantine(state, { source, model: nemotronModel, reason: 'poor_performance', now });
+      upsertQuarantine(state, { source, model: solarModel, reason: 'poor_performance', now });
     }
 
     try {
@@ -176,23 +176,23 @@ describe('free-model quarantine lifecycle', () => {
       expect(migrated.migration_v3).toBe(true);
       expect(migrated.migration_v4).toBe(true);
       for (const source of ['kilo', 'openrouter']) {
-        expect(migrated.entries[`${source}:${nemotronModel}`]).toBeUndefined();
+        expect(migrated.entries[`${source}:${solarModel}`]).toBeUndefined();
       }
-      expect(migrated.entries[`opencode:${nemotronModel}`]).toEqual(state.entries[`opencode:${nemotronModel}`]);
+      expect(migrated.entries[`opencode:${solarModel}`]).toEqual(state.entries[`opencode:${solarModel}`]);
       expect(activeQuarantineKeys(migrated, now).size).toBe(2);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
   });
 
-  it('preserves an exact Nemotron route quarantine with a reason other than poor performance', async () => {
+  it('preserves an exact Solar route quarantine with a reason other than poor performance', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'free-model-quarantine-v4-preserve-'));
     const filePath = join(directory, 'state.json');
     const now = Date.parse('2026-11-11T12:00:00.000Z');
     const state = { schemaVersion: 1, migration_v2: true, migration_v3: true, entries: {} };
     const key = upsertQuarantine(state, {
       source: 'openrouter',
-      model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+      model: 'upstage/solar-mini-4-5-free',
       reason: 'rate_limit',
       now,
     });
@@ -424,10 +424,10 @@ describe('free-model quarantine lifecycle', () => {
     ).toThrow(/supported quarantine reason/);
   });
 
-  it('keeps Kilo Nemotron 3 Ultra operator-managed without blocking manual quarantine', () => {
-    const model = 'nvidia/nemotron-3-ultra-550b-a55b:free';
+  it('keeps Kilo Upstage: Solar Mini 4.5 operator-managed without blocking manual quarantine', () => {
+    const model = 'upstage/solar-mini-4-5-free';
     expect(isOperatorOnlyQuarantine('kilo', model)).toBe(true);
-    expect(isOperatorOnlyQuarantine('kilo', model.slice(0, -':free'.length))).toBe(true);
+    expect(isOperatorOnlyQuarantine('kilo', model.slice(0, -'-free'.length))).toBe(false);
     expect(isOperatorOnlyQuarantine('openrouter', model)).toBe(false);
     expect(isOperatorOnlyQuarantine('kilo', 'vendor/other-model:free')).toBe(false);
 

@@ -31,15 +31,28 @@ export function suiteExclusionRequired(env = process.env, platform = process.pla
   return platform === 'linux' || platform === 'darwin';
 }
 
-export function parentPid(pid) {
-  const result = spawnSync('ps', ['-o', 'ppid=', '-p', String(pid)], {
-    encoding: 'utf8',
-    timeout: 5_000,
-    windowsHide: true,
-  });
-  if (result.error || result.status !== 0) return null;
-  const parent = Number.parseInt(result.stdout.trim(), 10);
-  return Number.isInteger(parent) && parent > 0 ? parent : null;
+export function parentPid(
+  pid,
+  { platform = process.platform, run = spawnSync, systemRoot = process.env.SystemRoot } = {}
+) {
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0xffffffff) return null;
+  const windows = platform === 'win32';
+  const executable = windows
+    ? systemRoot
+      ? `${systemRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`
+      : 'powershell.exe'
+    : 'ps';
+  // The PID is validated above. Query only the parent ID, and fail closed if the process has exited.
+  const command = `$ErrorActionPreference='Stop'; $p=Get-CimInstance -ClassName Win32_Process -Filter 'ProcessId = ${pid}'; if ($null -eq $p) { exit 1 }; [Console]::WriteLine($p.ParentProcessId)`;
+  const args = windows
+    ? ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command]
+    : ['-o', 'ppid=', '-p', String(pid)];
+  const result = run(executable, args, { encoding: 'utf8', timeout: windows ? 30_000 : 5_000, windowsHide: true });
+  if (result.error || result.status !== 0 || typeof result.stdout !== 'string') return null;
+  const output = result.stdout.trim();
+  if (!/^[0-9]+$/.test(output)) return null;
+  const parent = Number(output);
+  return Number.isSafeInteger(parent) && parent > 0 && parent <= 0xffffffff ? parent : null;
 }
 
 /** The process's ancestors, nearest first, ending at init or after `limit` hops. */

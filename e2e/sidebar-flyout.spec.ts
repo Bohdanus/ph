@@ -1,4 +1,5 @@
 import { expect, test, type Page } from './fixtures/extended-test';
+import { experimentalToolTest } from './helpers/experimental-tools';
 import {
   getWorkspaceCanvas,
   hasDarkPixels,
@@ -556,7 +557,8 @@ test.describe('SidebarLeft - Flyout Interactions', () => {
     await expect(flyout).toContainText('Magnetic Lasso Tool');
   });
 
-  test('all pen tools present in flyout', async ({ page }) => {
+  // Unfinished tools are hidden in the default build. Retain this scenario for hardening.
+  experimentalToolTest('all pen tools present in flyout', async ({ page }) => {
     // The ONE kind of test here that is deliberately not about a tile: the Pen group is a
     // collapsed row at an ordinary window, so `openToolFlyout` reaches it through the
     // three-dots tile and the claim under test is the one that has to survive the collapse —
@@ -861,7 +863,7 @@ test.describe('SidebarLeft - Flyout Interactions', () => {
     // by the hiding, which the clamp turns into the viewport's top-left corner, leaving a
     // menu painted and clickable over a mobile shell with no tile under it.
     await expectTileOnRail(page, WAND);
-    await openToolFlyout(page, WAND);
+    await openToolFlyoutViaRightClick(page, WAND);
     await expect(page.getByRole('menu')).toBeVisible();
 
     await page.setViewportSize({ width: 600, height: 720 });

@@ -969,6 +969,10 @@ type ModuleStateVerdict = 'app-global' | 'session-scoped-required' | 'session-ga
 
 /** Every module-level `let` in src/contexts and src/hooks, with its verdict and the reason. */
 const MODULE_STATE: Readonly<Record<string, readonly [ModuleStateVerdict, string]>> = {
+  'src/contexts/avif-utils.ts encoderReady': [
+    'app-global',
+    'one cached encoder initialization promise for the codec, reset on failure',
+  ],
   'src/contexts/StoreContext.tsx forceLegacyMode': ['app-global', 'a dev and test switch for the whole app'],
   'src/contexts/asset-registry.ts defaultRegistry': [
     'app-global',
@@ -1128,7 +1132,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const lets = moduleLevelLets();
     expect(lets.filter((l) => !Object.hasOwn(MODULE_STATE, l))).toEqual([]);
     expect(Object.keys(MODULE_STATE).filter((l) => !lets.includes(l))).toEqual([]);
-    expect(lets.length).toBe(21);
+    expect(lets.length).toBe(22);
   });
 
   it('exactly one module-level counter must become per-session, and two are gated by the open gesture', () => {

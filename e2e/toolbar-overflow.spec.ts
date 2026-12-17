@@ -2,6 +2,7 @@ import { expect, test, type Page } from './fixtures/extended-test';
 import { getWorkspaceCanvas } from './helpers/canvas-helpers';
 import { waitForFlyoutFocus } from './helpers/toolbar-helpers';
 import { slugifyToolLabel, toolbarMap, type ToolbarTool } from '../toolbar-mapping.ts';
+import { isVisibleTool } from './helpers/experimental-tools';
 
 /**
  * The rail's overflow rule, end to end.
@@ -60,9 +61,12 @@ const itemTestId = (tool: ToolbarTool) => `tool-flyout-item-${tool.name}-${slugi
  * reachability test pass without checking anything. The map is the source of truth, and the
  * specs import it — precedent at `e2e/helpers/__tests__/toolbar-helpers.unit.test.ts`.
  */
-const ALL_TOOLS: readonly ToolbarTool[] = toolbarMap.flat(2);
+const ALL_TOOLS: readonly ToolbarTool[] = (toolbarMap.flat(2) as ToolbarTool[]).filter(isVisibleTool);
 const ALL_GROUPS: readonly { name: string; tools: readonly ToolbarTool[] }[] = toolbarMap.flatMap((section) =>
-  section.map((group) => ({ name: group[0].name, tools: group }))
+  section.flatMap((group) => {
+    const tools = (group as readonly ToolbarTool[]).filter(isVisibleTool);
+    return tools[0] ? [{ name: tools[0].name, tools }] : [];
+  })
 );
 
 /** Open a canvas. The rail only exists with a document open, so every test needs one. */
@@ -92,7 +96,7 @@ test.describe('Left tool rail overflow', () => {
     // A tile with nothing to hold is noise, so it is not rendered at all rather than
     // rendered disabled: a permanent dead affordance trains people to look past it.
     await expect(overflowTile(page)).toBeHidden();
-    await expect(page.locator('[data-testid^="tool-button-"]:visible')).toHaveCount(toolbarMap.flat().length);
+    await expect(page.locator('[data-testid^="tool-button-"]:visible')).toHaveCount(ALL_GROUPS.length);
   });
 
   test('a short rail collapses a SUFFIX of the rows, and keeps the top', async ({ page }) => {
@@ -197,7 +201,7 @@ test.describe('Left tool rail overflow', () => {
     await page.setViewportSize(TALL);
 
     await expect(overflowTile(page)).toBeHidden();
-    await expect(page.locator('[data-testid^="tool-button-"]:visible')).toHaveCount(toolbarMap.flat().length);
+    await expect(page.locator('[data-testid^="tool-button-"]:visible')).toHaveCount(ALL_GROUPS.length);
   });
 
   test('the rail no longer makes the page scroll', async ({ page }) => {
@@ -237,7 +241,9 @@ test.describe('Left tool rail overflow', () => {
     let indexInSection = 0;
     let openable: { name: string; tools: readonly ToolbarTool[] } | undefined;
     for (let s = toolbarMap.length - 1; s >= 0 && !openable; s -= 1) {
-      const groups = toolbarMap[s];
+      const groups = toolbarMap[s]
+        .map((group) => (group as readonly ToolbarTool[]).filter(isVisibleTool))
+        .filter((group) => group.length > 0);
       for (let g = groups.length - 1; g >= 0; g -= 1) {
         if (groups[g].length > 1) {
           openable = { name: groups[g][0].name, tools: groups[g] };

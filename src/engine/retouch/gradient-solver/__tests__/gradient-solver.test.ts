@@ -490,6 +490,8 @@ describe('agreement with the shared PEWORK-43 Poisson solver', () => {
     ['fractional width', 2.5, 2],
     ['fractional height', 3, 2.5],
     ['infinite width', Infinity, 3],
+    ['unsafe width even with zero height', Number.MAX_SAFE_INTEGER + 1, 0],
+    ['unsafe pixel count', Number.MAX_SAFE_INTEGER, 2],
   ])('refuses a %s raster instead of admitting an empty field (paid review of PEWORK-99)', (_name, width, height) => {
     const domain = {
       ...uniformDomain(
@@ -505,6 +507,25 @@ describe('agreement with the shared PEWORK-43 Poisson solver', () => {
     expect(result.receipt.admitted).toBe(false);
     expect(result.field).toBeNull();
     expect(result.receipt.reason).toMatch(/not an admissible raster size/);
+  });
+
+  it.each([
+    [0, 0],
+    [0, Number.MAX_SAFE_INTEGER],
+    [Number.MAX_SAFE_INTEGER, 0],
+  ])('returns an empty solution without reading the mask for %sx%s', (width, height) => {
+    const domain = {
+      ...uniformDomain(1, 1, new Uint8Array(1)),
+      width,
+      height,
+      get unknown(): Uint8Array {
+        throw new Error('an empty raster must not read its mask');
+      },
+    };
+    const result = solveWeighted(domain, { boundary: new Float64Array(0) });
+    expect(result.receipt.status).toBe('converged');
+    expect(result.receipt.admitted).toBe(true);
+    expect(result.field).toEqual(new Float64Array(0));
   });
 
   describe('extreme finite input is refused, never admitted with a NaN residual', () => {

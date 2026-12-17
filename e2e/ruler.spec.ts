@@ -1,4 +1,6 @@
 import { expect, type Page, test } from './fixtures/extended-test';
+import { experimentalToolTest } from './helpers/experimental-tools';
+import { acceptDiscardPrompt } from './helpers/discard-prompt';
 import { clickToolButton, openToolFlyout, selectFromFlyout } from './helpers/toolbar-helpers';
 
 import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
@@ -88,6 +90,43 @@ test.describe('the Ruler tool', () => {
     await expect(page.getByTestId('ruler-clear')).toBeDisabled();
   });
 
+  test('a same-size new document clears the old ruler line and accepts a fresh one', async ({ page }) => {
+    test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
+    const newSameSizeDocument = async (discard = false) => {
+      await page.getByTestId('header-file-menu-button').click();
+      await page.getByTestId('header-file-new-button').click();
+      if (discard) await acceptDiscardPrompt(page);
+      await expect(page.getByTestId('new-image-dialog')).toBeVisible();
+      await page.getByTestId('new-image-width-input').fill('640');
+      await page.getByTestId('new-image-height-input').fill('480');
+      await page.getByTestId('new-image-dialog-submit-button').click();
+      await expect(page.getByTestId('new-image-dialog')).toHaveCount(0);
+      await expect(page.getByTestId('workspace-canvas')).toBeVisible();
+    };
+    const drawMeasurement = async () => {
+      const box = await page.getByTestId('workspace-canvas').boundingBox();
+      expect(box).not.toBeNull();
+      await page.mouse.move(box!.x + box!.width * 0.4, box!.y + box!.height * 0.4);
+      await page.mouse.down();
+      await page.mouse.move(box!.x + box!.width * 0.6, box!.y + box!.height * 0.5, { steps: 6 });
+      await page.mouse.up();
+      await expect(readout(page, 'ruler-d1')).not.toHaveText('');
+    };
+
+    await newSameSizeDocument();
+    await clickToolButton(page, 'eyedropper');
+    await openToolFlyout(page, 'eyedropper');
+    await selectFromFlyout(page, { toolName: 'ruler', label: 'Ruler Tool' });
+    await expectRulerActive(page);
+    await drawMeasurement();
+
+    await newSameSizeDocument(true);
+    await expect(readout(page, 'ruler-d1')).toHaveText('');
+    await expect(page.getByTestId('ruler-clear')).toBeDisabled();
+    await drawMeasurement();
+    await expect(page.getByTestId('ruler-clear')).toBeEnabled();
+  });
+
   test('records no history state, because a measuring line is nonprinting', async ({ page }) => {
     test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
     await clickToolButton(page, 'eyedropper');
@@ -125,7 +164,8 @@ test.describe('the Ruler tool', () => {
     await expect(page.getByRole('combobox', { name: 'Sample Size' }), 'the cycle wraps').toBeVisible();
   });
 
-  test('dims every unimplemented tool in the rail flyouts, and no working one', async ({ page }) => {
+  // Unfinished tools are hidden in the default build. Retain this scenario for hardening.
+  experimentalToolTest('dims every unimplemented tool in the rail flyouts, and no working one', async ({ page }) => {
     test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
 
     // The graying is a visual claim, so this reads the COMPUTED FILTER rather than the class name:
@@ -150,22 +190,25 @@ test.describe('the Ruler tool', () => {
     await expect(await filterOfRow('convert-point'), 'an unimplemented row is dimmed').toContain('grayscale');
   });
 
-  test('dims the Custom Shape row while leaving the working rows of its flyout alone', async ({ page }) => {
-    test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
+  experimentalToolTest(
+    'dims the Custom Shape row while leaving the working rows of its flyout alone',
+    async ({ page }) => {
+      test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
 
-    // The shape flyout's rows are all `name: 'shape'` with a `figure`, so the id half carries the
-    // figure's label slug rather than a distinct tool name — the Custom Shape row is the only one
-    // in that flyout with a name of its own.
-    const filterOfId = (testId: string) =>
-      page.getByTestId(testId).evaluate((node) => window.getComputedStyle(node).filter);
+      // The shape flyout's rows are all `name: 'shape'` with a `figure`, so the id half carries the
+      // figure's label slug rather than a distinct tool name — the Custom Shape row is the only one
+      // in that flyout with a name of its own.
+      const filterOfId = (testId: string) =>
+        page.getByTestId(testId).evaluate((node) => window.getComputedStyle(node).filter);
 
-    await clickToolButton(page, 'shape');
-    await openToolFlyout(page, 'shape');
+      await clickToolButton(page, 'shape');
+      await openToolFlyout(page, 'shape');
 
-    await expect(
-      await filterOfId('tool-flyout-item-custom-shape-custom-shape-tool'),
-      'Custom Shape is unimplemented'
-    ).toContain('grayscale');
-    await expect(await filterOfId('tool-flyout-item-shape-line-tool'), 'the Line tool works').toBe('none');
-  });
+      await expect(
+        await filterOfId('tool-flyout-item-custom-shape-custom-shape-tool'),
+        'Custom Shape is unimplemented'
+      ).toContain('grayscale');
+      await expect(await filterOfId('tool-flyout-item-shape-line-tool'), 'the Line tool works').toBe('none');
+    }
+  );
 });

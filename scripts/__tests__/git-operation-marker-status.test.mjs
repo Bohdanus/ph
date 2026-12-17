@@ -284,7 +284,7 @@ describe('probeOperationMarkers with an injected filesystem', () => {
     it('turns a statSync that returns undefined for a marker into unknown (inconsistent)', () => {
       const fs = fakeFs({ markers: { MERGE_HEAD: 'file' } });
       const stat = fs.statSync;
-      fs.statSync = (path) => (path.endsWith('/MERGE_HEAD') ? undefined : stat(path));
+      fs.statSync = (path) => (String(path).replaceAll('\\', '/').endsWith('/MERGE_HEAD') ? undefined : stat(path));
       const result = probeOperationMarkers(GIT_DIR, { fs });
       expect(result.operations).toEqual([]);
       expect(result.unknown[0]).toMatchObject({ marker: 'MERGE_HEAD', reason: 'inconsistent' });

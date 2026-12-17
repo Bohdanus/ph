@@ -23,7 +23,9 @@ import { freezeCheckout, freezeStatus, thawCheckout } from '../lib/landing/conve
 import { main as mainFreeze } from '../main-freeze.mjs';
 import { resolvePaths } from '../main-landing.mjs';
 import { registerMainWorktree } from '../main-worktree-guard.mjs';
-import { parseArgs, provisionTask } from '../task-start.mjs';
+import { parseArgs, provisionTask, TaskProvisionError, main as taskMain } from '../task-start.mjs';
+import { currentGitDir, readOwnerRecord } from '../lib/ownership/index.mjs';
+import { acquire as acquirePhLock } from '../lib/ph-lock/index.mjs';
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -61,6 +63,355 @@ afterEach(() => {
 });
 
 describe('task worktree provisioning', () => {
+  const chat = '01a21228-64ff-7793-bf7b-8c317cc72601';
+  const otherChat = '01a21870-c1f5-7a21-b6a2-7230fe4b244a';
+
+  it('receipts a hook failure and resumes only the exact owned worktree', async () => {
+    const repo = createRepo();
+    const options = { cwd: repo.root, slug: 'partial-hooks', host: 'codex', nativeChatId: chat };
+    const failure = await provisionTask({
+      ...options,
+      install: () => {
+        throw new Error('injected hook failure');
+      },
+      installDeps: () => {
+        throw new Error('dependencies must not run');
+      },
+    }).catch((error) => error);
+    expect(failure).toBeInstanceOf(TaskProvisionError);
+    expect(failure.stage).toBe('hooks');
+    const receipt = failure.receipt;
+    expect(receipt).toMatchObject({
+      branch: 'task/partial-hooks-' + new Date().toISOString().slice(0, 10).replace(/-/g, ''),
+      baseSha: repo.git('rev-parse', 'main'),
+      headSha: repo.git('rev-parse', 'main'),
+      ownerStatus: 'verified',
+      owner: { host: 'codex', matchesRequestedOwner: true },
+      completedStages: ['worktree', 'owner'],
+      nextAction: 'retry-exact-worktree-with-same-owner',
+    });
+    const owner = readOwnerRecord(currentGitDir(receipt.worktreePath), {
+      worktreePath: receipt.worktreePath,
+      branch: receipt.branch,
+    });
+    expect(receipt.owner.id).toBe(owner.id);
+    expect(repo.git('worktree', 'list', '--porcelain').match(/^worktree /gm)).toHaveLength(2);
+    const resumed = await provisionTask({ ...options, install: () => 'ok', installDeps: () => {} });
+    expect(resumed).toMatchObject({
+      worktreePath: receipt.worktreePath,
+      branch: receipt.branch,
+      ownerId: owner.id,
+      created: false,
+    });
+    expect(repo.git('worktree', 'list', '--porcelain').match(/^worktree /gm)).toHaveLength(2);
+    expect(freezeStatus({ cwd: repo.root, gitDir: repo.commonDir })).toBe('frozen');
+    expect(repo.git('status', '--porcelain=v1')).toBe('');
+  });
+
+  it('receipts dependency failure after releasing the real landing lock', async () => {
+    const repo = createRepo();
+    let released = false;
+    const failure = await provisionTask({
+      cwd: repo.root,
+      slug: 'partial-deps',
+      host: 'codex',
+      nativeChatId: chat,
+      deps: 'ci',
+      acquireLock: async (...args) => {
+        const lock = await acquirePhLock(...args);
+        return {
+          protected: lock.protected,
+          release: async () => {
+            await lock.release();
+            released = true;
+          },
+        };
+      },
+      install: () => 'ok',
+      installDeps: () => {
+        expect(released).toBe(true);
+        throw new Error('injected npm ci failure');
+      },
+    }).catch((error) => error);
+    expect(failure).toBeInstanceOf(TaskProvisionError);
+    expect(failure.stage).toBe('dependencies');
+    expect(failure.receipt).toMatchObject({
+      ownerStatus: 'verified',
+      owner: { matchesRequestedOwner: true },
+      completedStages: ['worktree', 'owner', 'hooks', 'lock-released'],
+    });
+    const lock = await acquirePhLock('land', { cwd: repo.root, command: 'test-after-failure', log: () => {} });
+    expect(lock.protected).toBe(true);
+    await lock.release();
+    expect(repo.git('worktree', 'list', '--porcelain').match(/^worktree /gm)).toHaveLength(2);
+  });
+
+  it('leaves foreign ownership intact and refuses an ambiguous unregistered path', async () => {
+    const repo = createRepo();
+    const options = { cwd: repo.root, slug: 'foreign-task', host: 'codex', nativeChatId: chat };
+    const first = await provisionTask({ ...options, install: () => 'ok', installDeps: () => {} });
+    const failure = await provisionTask({
+      ...options,
+      nativeChatId: otherChat,
+      install: () => {
+        throw new Error('must not install');
+      },
+      installDeps: () => {},
+    }).catch((error) => error);
+    expect(failure).toBeInstanceOf(TaskProvisionError);
+    expect(failure.stage).toBe('owner');
+    expect(failure.receipt).toMatchObject({
+      worktreePath: first.worktreePath,
+      ownerStatus: 'verified',
+      owner: { id: first.ownerId, matchesRequestedOwner: false },
+      nextAction: 'preserve-for-actual-owner',
+    });
+    const ambiguous = join(repo.root, '.kilo', 'worktrees', 'ambiguous-task');
+    mkdirSync(ambiguous);
+    const refused = await provisionTask({
+      ...options,
+      slug: 'ambiguous-task',
+      install: () => 'ok',
+      installDeps: () => {},
+    }).catch((error) => error);
+    expect(refused.stage).toBe('worktree');
+    expect(refused.receipt).toBeNull();
+    expect(existsSync(ambiguous)).toBe(true);
+    expect(repo.git('worktree', 'list', '--porcelain').match(/^worktree /gm)).toHaveLength(2);
+  });
+
+  it('does not invent a receipt before creation or reclaim an ownerless task', async () => {
+    const repo = createRepo();
+    const options = { cwd: repo.root, host: 'codex', nativeChatId: chat, install: () => 'ok', installDeps: () => {} };
+    const early = await provisionTask({ ...options, slug: 'bad-base', base: 'missing-ref' }).catch((error) => error);
+    expect(early).toBeInstanceOf(TaskProvisionError);
+    expect(early).toMatchObject({ stage: 'preflight', receipt: null });
+    const date = new Date('2026-12-15T12:00:00Z');
+    const path = join(repo.root, '.kilo', 'worktrees', 'ownerless-task');
+    mkdirSync(join(repo.root, '.kilo', 'worktrees'), { recursive: true });
+    repo.git('worktree', 'add', '-q', '-b', 'task/ownerless-task-20261215', path, 'main');
+    const refused = await provisionTask({ ...options, slug: 'ownerless-task', now: date }).catch((error) => error);
+    expect(refused).toMatchObject({
+      stage: 'owner',
+      receipt: { worktreePath: path, ownerStatus: 'absent', owner: null, nextAction: 'preserve-for-actual-owner' },
+    });
+    expect(readOwnerRecord(currentGitDir(path))).toBeNull();
+  });
+
+  it('preserves a newly created worktree when ownership cannot be recorded', async () => {
+    const repo = createRepo();
+    const options = { cwd: repo.root, slug: 'failed-owner', host: 'codex', nativeChatId: 'invalid' };
+    const failure = await provisionTask({ ...options, install: () => 'ok', installDeps: () => {} }).catch(
+      (error) => error
+    );
+    expect(failure).toMatchObject({
+      stage: 'owner',
+      receipt: {
+        baseSha: repo.git('rev-parse', 'main'),
+        ownerStatus: 'absent',
+        owner: null,
+        completedStages: ['worktree'],
+        nextAction: 'preserve-for-actual-owner',
+      },
+    });
+    expect(readOwnerRecord(currentGitDir(failure.receipt.worktreePath))).toBeNull();
+    const retry = await provisionTask({
+      ...options,
+      nativeChatId: chat,
+      install: () => 'ok',
+      installDeps: () => {},
+    }).catch((error) => error);
+    expect(retry).toMatchObject({ stage: 'owner', receipt: { ownerStatus: 'absent' } });
+    expect(repo.git('worktree', 'list', '--porcelain').match(/^worktree /gm)).toHaveLength(2);
+  });
+
+  it('reports the actual adopted HEAD and leaves the original base unknown', async () => {
+    const repo = createRepo();
+    const path = join(repo.root, '.kilo', 'worktrees', 'adopted-branch');
+    mkdirSync(join(repo.root, '.kilo', 'worktrees'), { recursive: true });
+    repo.git('worktree', 'add', '-q', '-b', 'agent/adopted-branch', path, 'main');
+    writeFileSync(join(path, 'change.txt'), 'change\n');
+    execFileSync('git', ['add', 'change.txt'], { cwd: path });
+    execFileSync('git', ['commit', '-qm', 'change'], { cwd: path });
+    const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: path, encoding: 'utf8' }).trim();
+    const failure = await provisionTask({
+      cwd: repo.root,
+      adopt: path,
+      host: 'codex',
+      nativeChatId: chat,
+      install: () => {
+        throw new Error('hook');
+      },
+      installDeps: () => {},
+    }).catch((error) => error);
+    expect(failure).toMatchObject({
+      stage: 'hooks',
+      receipt: {
+        worktreePath: path,
+        branch: 'agent/adopted-branch',
+        baseSha: null,
+        requestedBaseSha: repo.git('rev-parse', 'main'),
+        headSha: head,
+        ownerStatus: 'verified',
+        nextAction: 'retry-exact-worktree-with-same-owner',
+      },
+    });
+    expect(head).not.toBe(repo.git('rev-parse', 'main'));
+    expect(repo.git('worktree', 'list', '--porcelain').match(/^worktree /gm)).toHaveLength(2);
+  });
+
+  it('refuses reuse when a native chat identity is missing', async () => {
+    const repo = createRepo();
+    const options = {
+      cwd: repo.root,
+      slug: 'no-chat',
+      host: 'codex',
+      nativeChatId: null,
+      install: () => 'ok',
+      installDeps: () => {},
+    };
+    const first = await provisionTask(options);
+    const failure = await provisionTask(options).catch((error) => error);
+    expect(failure).toMatchObject({
+      stage: 'owner',
+      receipt: {
+        worktreePath: first.worktreePath,
+        owner: { id: first.ownerId, matchesRequestedOwner: false },
+        nextAction: 'preserve-for-actual-owner',
+      },
+    });
+    const adopt = await provisionTask({ ...options, slug: null, adopt: first.worktreePath }).catch((error) => error);
+    expect(adopt).toMatchObject({ stage: 'owner', receipt: { owner: { id: first.ownerId } } });
+    expect(repo.git('worktree', 'list', '--porcelain').match(/^worktree /gm)).toHaveLength(2);
+  });
+
+  it('preserves the original failure when releasing the land lock also fails', async () => {
+    const repo = createRepo();
+    const failure = await provisionTask({
+      cwd: repo.root,
+      slug: 'release-failure',
+      host: 'codex',
+      nativeChatId: chat,
+      acquireLock: async (...args) => {
+        const lock = await acquirePhLock(...args);
+        return {
+          protected: lock.protected,
+          release: async () => {
+            await lock.release();
+            throw new Error('release uncertain');
+          },
+        };
+      },
+      install: () => {
+        throw new Error('hook failed');
+      },
+      installDeps: () => {
+        throw new Error('must not install dependencies');
+      },
+    }).catch((error) => error);
+    expect(failure).toMatchObject({
+      message: 'hook failed',
+      stage: 'hooks',
+      releaseError: 'release uncertain',
+      receipt: { nextAction: 'preserve-until-land-lock-is-verified', completedStages: ['worktree', 'owner'] },
+    });
+    const lock = await acquirePhLock('land', { cwd: repo.root, command: 'test-after-release-error', log: () => {} });
+    expect(lock.protected).toBe(true);
+    await lock.release();
+  });
+
+  it('does not install dependencies when release returns with the keeper still holding the slot', async () => {
+    const repo = createRepo();
+    const installDeps = vi.fn();
+    let held;
+    try {
+      const failure = await provisionTask({
+        cwd: repo.root,
+        slug: 'unconfirmed-release',
+        host: 'codex',
+        nativeChatId: chat,
+        deps: 'ci',
+        acquireLock: async (...args) => {
+          held = await acquirePhLock(...args);
+          return { protected: held.protected, release: async () => {} };
+        },
+        install: () => 'ok',
+        installDeps,
+      }).catch((error) => error);
+      expect(failure).toMatchObject({
+        stage: 'lock-release',
+        message: 'land lock release could not be confirmed',
+        receipt: {
+          nextAction: 'preserve-until-land-lock-is-verified',
+          completedStages: ['worktree', 'owner', 'hooks'],
+        },
+      });
+      expect(installDeps).not.toHaveBeenCalled();
+    } finally {
+      if (held) await held.release();
+    }
+  });
+
+  it('reports a release failure after successful hooks without starting dependencies', async () => {
+    const repo = createRepo();
+    const installDeps = vi.fn();
+    const failure = await provisionTask({
+      cwd: repo.root,
+      slug: 'release-only',
+      host: 'codex',
+      nativeChatId: chat,
+      acquireLock: async (...args) => {
+        const lock = await acquirePhLock(...args);
+        return {
+          protected: lock.protected,
+          release: async () => {
+            await lock.release();
+            throw new Error('release uncertain');
+          },
+        };
+      },
+      install: () => 'ok',
+      installDeps,
+    }).catch((error) => error);
+    expect(failure).toMatchObject({
+      message: 'release uncertain',
+      stage: 'lock-release',
+      receipt: { nextAction: 'preserve-until-land-lock-is-verified', completedStages: ['worktree', 'owner', 'hooks'] },
+    });
+    expect(installDeps).not.toHaveBeenCalled();
+  });
+
+  it('reports partial failures as JSON with a nonzero exit and keeps success output compatible', async () => {
+    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      const error = new TaskProvisionError(new Error('hook failed'), 'hooks', { worktreePath: '/verified' });
+      expect(
+        await taskMain(['example', '--json'], {
+          provision: async () => {
+            throw error;
+          },
+        })
+      ).toBe(1);
+      expect(JSON.parse(String(stdout.mock.calls[0][0]))).toEqual({
+        ok: false,
+        error: 'hook failed',
+        stage: 'hooks',
+        receipt: { worktreePath: '/verified' },
+      });
+      stdout.mockClear();
+      const result = { ok: true, worktreePath: '/verified', branch: 'task/example', baseSha: 'abc', ownerId: 'owner' };
+      expect(await taskMain(['example', '--json'], { provision: async () => result })).toBe(0);
+      expect(JSON.parse(String(stdout.mock.calls[0][0]))).toEqual(result);
+      stdout.mockClear();
+      expect(await taskMain(['example'], { provision: async () => result })).toBe(0);
+      expect(stdout.mock.calls.map(([value]) => String(value)).join('')).toContain('PH_WORKTREE=/verified\n');
+    } finally {
+      stdout.mockRestore();
+      stderr.mockRestore();
+    }
+  });
+
   it('is idempotent for a slug even when it is rerun on a later date', async () => {
     const repo = createRepo();
     const install = () => 'hooks installed';
@@ -68,7 +419,7 @@ describe('task worktree provisioning', () => {
       cwd: repo.root,
       slug: 'steady-task',
       host: 'codex',
-      nativeChatId: null,
+      nativeChatId: chat,
       now: new Date('2026-11-28T12:00:00.000Z'),
       install,
       installDeps: () => {},
@@ -77,7 +428,7 @@ describe('task worktree provisioning', () => {
       cwd: repo.root,
       slug: 'steady-task',
       host: 'codex',
-      nativeChatId: null,
+      nativeChatId: chat,
       now: new Date('2026-12-02T12:00:00.000Z'),
       install,
       installDeps: () => {},
@@ -224,6 +575,7 @@ describe('task worktree provisioning', () => {
       slug: 'after-designation-switch',
       host: 'codex',
       nativeChatId: null,
+      verifyRelease: async () => true,
       acquireLock: async () => {
         // Model recovery winning the same serialized lane while task:start waits.
         expect(registerMainWorktree(replacementPath, { required: true })).toBe(true);
@@ -308,6 +660,7 @@ describe('task worktree provisioning', () => {
           slug: 'swapped',
           host: 'codex',
           nativeChatId: null,
+          verifyRelease: async () => true,
           acquireLock: async () => lockOf(events),
           resolveDesignation: (cwd) => {
             calls += 1;
@@ -342,6 +695,7 @@ describe('task worktree provisioning', () => {
           slug: `swap-${field.toLowerCase()}`,
           host: 'codex',
           nativeChatId: null,
+          verifyRelease: async () => true,
           acquireLock: async () => lockOf(events),
           resolveDesignation: (cwd) => {
             calls += 1;
@@ -368,6 +722,8 @@ describe('task worktree provisioning', () => {
           slug: 'late-recheck',
           host: 'codex',
           nativeChatId: null,
+          verifyRelease: async () => true,
+          verifyRelease: async () => true,
           acquireLock: async () => lockOf([]),
           resolveDesignation: (cwd) => {
             // What ensureMainReady and its beforeFreeze container setup leave behind, as seen at each read.
@@ -399,6 +755,7 @@ describe('task worktree provisioning', () => {
             slug: `noid-${missingAt}`,
             host: 'codex',
             nativeChatId: null,
+            verifyRelease: async () => true,
             acquireLock: async () => lockOf(events),
             resolveDesignation: (cwd) => {
               calls += 1;
@@ -425,6 +782,7 @@ describe('task worktree provisioning', () => {
         slug: 'aliased',
         host: 'codex',
         nativeChatId: null,
+        verifyRelease: async () => true,
         acquireLock: async () => lockOf([]),
         resolveDesignation: (cwd) => {
           calls += 1;
@@ -447,6 +805,7 @@ describe('task worktree provisioning', () => {
           slug: 'same-path',
           host: 'codex',
           nativeChatId: null,
+          verifyRelease: async () => true,
           acquireLock: async () => lockOf(events),
           resolveDesignation: (cwd) => {
             reads += 1;
@@ -484,6 +843,7 @@ describe('task worktree provisioning', () => {
           slug: 'from-retired',
           host: 'codex',
           nativeChatId: null,
+          verifyRelease: async () => true,
           acquireLock: async () => {
             rotate();
             return lockOf(events);
@@ -603,6 +963,7 @@ describe('task worktree provisioning', () => {
       slug: 'bare-child',
       host: 'codex',
       nativeChatId: null,
+      verifyRelease: async () => true,
       acquireLock: async () => ({ protected: true, release: async () => {} }),
       install: () => 'hooks installed',
       installDeps: () => {},

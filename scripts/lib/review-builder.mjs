@@ -29,7 +29,7 @@ export function authorFromTrailer(name) {
   if (/\bclaude\b|\bsonnet\b|\bopus\b|\bhaiku\b|\bfable\b/.test(lowered)) return 'claude-sonnet-5-5';
   if (/\bgpt\b|\bcodex\b|\bopenai\b|\bchatgpt\b/.test(lowered)) return 'openai/gpt-5';
   if (/\bgemini\b/.test(lowered)) return 'google/gemini';
-  if (/\bnemotron\b/.test(lowered)) return 'nvidia/nemotron';
+  if (/\bsolar[\s-]*mini\b/.test(lowered)) return 'upstage/solar-mini';
   if (/\bkilo\b/.test(lowered)) return 'human:kilo';
   // any other family the reviewer routes can have (qwen, deepseek, glm, kimi, llama, mistral, grok, gemma, ...)
   const id = lowered.replace(/\s+/g, '-');

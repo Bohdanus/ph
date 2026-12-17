@@ -18,6 +18,7 @@ import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import type { ToolName } from '../../contexts/tool-types.ts';
 import { descriptionKeyFor } from '../../tools/descriptions/tooltips.ts';
 import { findToolProcessor, toolProcessors } from '../../tools/toolProcessors.ts';
+import { isToolVisible } from '../../tools/tool-visibility.ts';
 import { useIsMobileViewport, useIsTabletViewport } from '../../hooks/useMediaQuery.ts';
 import { useFirstUse } from '../../hooks/useFirstUse.ts';
 import { DEFAULT_VIEW_STATE, resetViewTransformPreservingPreferences } from '../../contexts/view-state.ts';
@@ -27,27 +28,8 @@ import type { ToolbarOverflowPlan, ToolbarSlot } from './toolbar-overflow.ts';
 import './SidebarLeft.scss';
 
 /**
- * THE RULE: a tool is unimplemented exactly when its entry in `toolProcessors`
- * (`src/tools/toolProcessors.ts`) carries `commit: 'unimplemented'`. That registry is the
- * source of truth, so the set is DERIVED from it here rather than written out, and that is
- * the whole point: a hand-maintained list is a second answer to a question the registry
- * already answers, and it goes stale the moment a tool is implemented and nobody edits this
- * file. A tile greyed out on the strength of a list, over a tool that now commits pixels, is
- * a lie the rail cannot take back — and nothing in the app would report it, because the dim
- * is a CSS class.
- *
- * There is a second, INDEPENDENT signal for the same fact: `implementation: 'placeholder'`
- * in the description records under `src/tools/descriptions/`, which `ToolTooltip` already
- * reads and prints as its status line. The registry is the one used here because it is the
- * narrower claim — dimming a tile is a statement about BEHAVIOUR, where `placeholder` is a
- * documentation status a tool could carry while committing pixels. Today both sets are the
- * same seven names, the Pen family and Custom Shape, and they come from different files, so
- * neither can quietly become the only one.
- *
- * `Object.keys` over the registry rather than a typed union, and `findToolProcessor` for the
- * lookup, because it is the registry's own single lookup point: the pixel-free `eyedropper`
- * is then absent from the set because no entry exists for it, rather than because an
- * exception here has to name it.
+ * In the experimental build, dim unimplemented tools according to their processor
+ * registration. The ordinary build filters these tools from the rail altogether.
  */
 const UNIMPLEMENTED_TOOL_NAMES: ReadonlySet<ToolName> = new Set(
   (Object.keys(toolProcessors) as ToolName[]).filter(
@@ -59,19 +41,8 @@ const UNIMPLEMENTED_TOOL_NAMES: ReadonlySet<ToolName> = new Set(
 const isUnimplementedTool = (toolName: ToolName): boolean => UNIMPLEMENTED_TOOL_NAMES.has(toolName);
 
 /**
- * The class a tile and a flyout item wear for a tool that does not work yet.
- *
- * The treatment itself — the `filter` and the two numbers in it — lives in
- * `SidebarLeft.scss`, because a filter that long does not belong in a `className`
- * expression, and because a theme decision belongs in the stylesheet where the theme is.
- *
- * VISUAL ONLY, and that is load-bearing rather than cautious. There is no `disabled`, no
- * `aria-disabled`, no `pointer-events: none` and no early return anywhere near this class,
- * because selecting a placeholder tool is what opens its placeholder options bar — the
- * existing documented behaviour of the roster — and a dim that stopped responding would take
- * that away while looking like a more polite version of the same button. The tooltip stays
- * undimmed as well: it is portalled to `document.body` by `AnchoredOverlay`, so the reason
- * the tile is dimmed is the one thing about it still drawn at full strength.
+ * Experimental placeholders remain selectable so their settings can be inspected
+ * while hardening them. The stylesheet supplies the visual treatment.
  */
 const UNIMPLEMENTED_TOOL_CLASS = 'tool-unimplemented';
 
@@ -214,7 +185,16 @@ const OVERFLOW_GROUP_KEY = 'overflow';
  */
 const OVERFLOW_IDENTITY: ToolGroupIdentity = { label: MORE_TOOLS_LABEL, Icon: MoreToolsIcon };
 
-const toolbarGroups = toolbarMap.flat();
+// Use the same filtered groups for the rail and its overflow planner.
+const visibleToolbarMap = toolbarMap
+  .map((section) =>
+    section.map((group) =>
+      (group as readonly ToolbarTool[]).filter((tool) => isToolVisible(descriptionKeyFor(tool.name, tool.figure)))
+    )
+  )
+  .map((section) => section.filter((group) => group.length > 0))
+  .filter((section) => section.length > 0);
+const toolbarGroups = visibleToolbarMap.flat();
 
 /**
  * What a tile draws, when the tile is not one specific tool.
@@ -356,7 +336,7 @@ const SidebarLeft = () => {
     // index in one addition. `toolbarMap` is the source of the lengths, so this cannot drift
     // from the grid the two-column branch actually renders.
     const sectionOffsets: number[] = [];
-    toolbarMap.reduce((offset, section) => {
+    visibleToolbarMap.reduce((offset, section) => {
       sectionOffsets.push(offset);
       return offset + section.length;
     }, 0);
@@ -375,7 +355,7 @@ const SidebarLeft = () => {
    */
   const toolbarSlots = useMemo<ToolbarSlot[]>(() => {
     if (isSingleColumnMode) {
-      return toolbarMap.flatMap((section, sectionIndex) =>
+      return visibleToolbarMap.flatMap((section, sectionIndex) =>
         section.map((_group, groupIndex) => ({ keys: [groupKey(sectionIndex, groupIndex)], sectionIndex }))
       );
     }
@@ -414,7 +394,7 @@ const SidebarLeft = () => {
   const overflowToolsForPlan = useCallback(
     (plan: ToolbarOverflowPlan): ToolbarTool[] => {
       const tools: ToolbarTool[] = [];
-      toolbarMap.forEach((section, sectionIndex) => {
+      visibleToolbarMap.forEach((section, sectionIndex) => {
         section.forEach((group, groupIndex) => {
           if (!plan.collapsedKeys.includes(groupKey(sectionIndex, groupIndex))) return;
           tools.push(...group);
@@ -1123,7 +1103,7 @@ const SidebarLeft = () => {
    * subscribes to the measured store. The planner still marks which rows and overflow menu
    * entries belong in the visible rail at the current slot height.
    */
-  const singleColumnSections: { sectionIndex: number; entries: ToolbarEntry[] }[] = toolbarMap.map(
+  const singleColumnSections: { sectionIndex: number; entries: ToolbarEntry[] }[] = visibleToolbarMap.map(
     (section, sectionIndex) => ({
       sectionIndex,
       entries: section.map((group, groupIndex): ToolbarEntry => ({

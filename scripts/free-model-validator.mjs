@@ -61,7 +61,7 @@ export async function validateSubagentConfigs(
   const disabled = normalized.find(({ model }) => isDisabledFreeModel(model));
   if (disabled) {
     throw new Error(
-      `Nemotron model/provider pair is not approved by free-model policy: ${disabled.model} via ${disabled.provider}`
+      `Model/provider pair is not approved by free-model policy: ${disabled.model} via ${disabled.provider}`
     );
   }
   const needsOpenRouter = normalized.some(({ provider }) => provider === 'openrouter');
