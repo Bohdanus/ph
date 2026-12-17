@@ -3,13 +3,14 @@ import { useCallback, useEffect, useState, type RefObject } from 'react';
 /**
  * Mouse-and-desktop overflow policy for the options bar (UI-POLISH epic): when a tool's controls do not fit
  * one row, the trailing controls move into a "More" panel instead of scrolling. Touch and the tablet band
- * keep the horizontal scroll, which is the right gesture there, so this only runs for a fine pointer at
- * desktop width.
+ * keep the horizontal scroll, which is the right gesture there. Touch is decided by the PRIMARY pointer
+ * (`pointer: coarse`), never by width or by `any-pointer`: a small laptop and a touch laptop both have a
+ * fine primary pointer and get More; an iPad Pro of any size is coarse and scrolls.
  *
  * The tool panels own their DOM, so nothing is moved or removed: overflowing children are tagged with a
  * `data-bar-overflow` attribute (hidden by CSS until the panel is open) and the row with `data-bar-row`.
  */
-export const BAR_FINE_POINTER_QUERY = '(pointer: fine) and (min-width: 1024px)';
+export const BAR_FINE_POINTER_QUERY = '(pointer: fine) and (hover: hover)';
 
 /** Width reserved for the More button, and the gap between it and the controls. */
 const MORE_BUTTON_RESERVE = 72;
@@ -20,6 +21,18 @@ const rowOf = (wrapper: HTMLElement): HTMLElement | null => {
     element = element.firstElementChild;
   }
   return element instanceof HTMLElement ? element : null;
+};
+
+/** Help boxes (the blue hint) get their full text in `data-help` for the hover popover and a `title`. */
+const tagHelp = (row: HTMLElement) => {
+  for (const box of Array.from(row.querySelectorAll<HTMLElement>('[class*="bg-blue-50"]'))) {
+    const text = Array.from(box.children)
+      .map((line) => line.textContent?.trim() ?? '')
+      .filter(Boolean)
+      .join('\n');
+    box.setAttribute('data-bar-help', '');
+    box.setAttribute('data-help', text || (box.textContent?.trim() ?? ''));
+  }
 };
 
 export function useBarOverflow(wrapperRef: RefObject<HTMLElement | null>, toolKey: string) {
@@ -34,6 +47,7 @@ export function useBarOverflow(wrapperRef: RefObject<HTMLElement | null>, toolKe
     const children = Array.from(row.children).filter((child): child is HTMLElement => child instanceof HTMLElement);
     for (const child of children) child.removeAttribute('data-bar-overflow');
     row.removeAttribute('data-bar-row');
+    tagHelp(row);
     const fine = typeof window.matchMedia === 'function' && window.matchMedia(BAR_FINE_POINTER_QUERY).matches;
     if (!fine) {
       setOverflowing(false);

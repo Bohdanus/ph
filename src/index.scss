@@ -327,11 +327,71 @@ body {
   }
 }
 
-// Fine pointer at desktop width: a tool whose controls do not fit moves its trailing controls into a "More"
+// A touch device (primary pointer is coarse, whatever the width: an iPad Pro is touch, a touch laptop
+// driven by its trackpad is not) scrolls a wide bar sideways; the mouse policy above uses a More panel.
+@media (pointer: coarse) {
+  .toolbar-horizontal {
+    overflow-x: auto;
+
+    > div {
+      min-width: max-content;
+    }
+  }
+}
+
+.toolbar-horizontal {
+  // Help text never scrolls: one line in the bar, the rest on hover (mouse) or not at all (touch).
+  [data-bar-help] {
+    position: relative;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    flex-shrink: 1;
+    height: 28px;
+    max-width: 20rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+
+    > :first-child {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin: 0;
+    }
+
+    > :not(:first-child) {
+      display: none;
+    }
+  }
+
+  // One look for every dropdown and text field.
+  select,
+  input:not([type='range']):not([type='checkbox']):not([type='radio']):not([type='color']) {
+    border: 1px solid var(--color-gray-300);
+    background-color: var(--color-white);
+    color: var(--color-gray-900);
+  }
+
+  select:disabled {
+    opacity: 0.6;
+  }
+}
+
+.dark .toolbar-horizontal {
+  select,
+  input:not([type='range']):not([type='checkbox']):not([type='radio']):not([type='color']) {
+    border-color: var(--color-gray-600);
+    background-color: var(--color-gray-700);
+    color: var(--color-gray-100);
+  }
+}
+
+// Primary pointer is a mouse or trackpad (at any width; a small laptop and a touch laptop both count): a tool whose controls do not fit moves its trailing controls into a "More"
 // panel (see useBarOverflow). Touch and the tablet band keep their horizontal scroll.
-@media (pointer: fine) and (min-width: 1024px) {
+@media (pointer: fine) and (hover: hover) {
   .toolbar-horizontal {
     position: relative;
+    overflow-x: visible;
 
     > div {
       min-width: 0;
@@ -339,6 +399,29 @@ body {
 
     [data-bar-row] {
       overflow: visible;
+    }
+
+    // Help text: first line only, the full text drops down on hover.
+    [data-bar-help]:hover {
+      overflow: visible;
+      z-index: 60;
+    }
+
+    [data-bar-help]:hover::after {
+      content: attr(data-help);
+      position: absolute;
+      top: calc(100% + 4px);
+      left: 0;
+      width: max-content;
+      max-width: 22rem;
+      white-space: pre-line;
+      padding: 0.375rem 0.5rem;
+      border: 1px solid var(--color-blue-200);
+      border-radius: 0.25rem;
+      background: var(--color-blue-50);
+      color: var(--color-blue-800);
+      font-size: 11px;
+      box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.15);
     }
 
     [data-more-open='']:not(:has(*)) {
@@ -367,6 +450,12 @@ body {
 
       // The reserved More button column stays visible and clickable beside the panel.
     }
+  }
+
+  .dark .toolbar-horizontal [data-bar-help]:hover::after {
+    border-color: var(--color-blue-800);
+    background: var(--color-blue-950);
+    color: var(--color-blue-300);
   }
 
   .dark .toolbar-horizontal > div[data-more-open] [data-bar-row] {
