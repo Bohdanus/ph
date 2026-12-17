@@ -523,7 +523,9 @@ export const samplePixelAt = (imageData: ImageData, point: Point): RgbaColor | n
   const { data, width, height } = imageData;
   const x = Math.floor(point.x);
   const y = Math.floor(point.y);
-  if (width <= 0 || height <= 0 || x < 0 || y < 0 || x >= width || y >= height) return null;
+  // Written as "inside the image" so a NaN coordinate, for which every comparison is false, is refused too. Read
+  // as an out-of-range test it would reach `data[NaN]` and return a colour whose channels are all undefined.
+  if (!(width > 0 && height > 0 && x >= 0 && y >= 0 && x < width && y < height)) return null;
 
   const dataIndex = (y * width + x) * 4;
 

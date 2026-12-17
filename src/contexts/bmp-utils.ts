@@ -91,16 +91,8 @@ export async function preflightBmpFile(
     const masksView = new DataView(masksBuffer);
     ensureRange(masksView, 0, 16);
     const masks = Array.from({ length: 4 }, (_, index) => masksView.getUint32(index * 4, true));
-    if (bitsPerPixel === 16 && masks.some((mask) => mask > 0xffff)) {
-      throw new Error('Invalid BMP bitfield mask');
-    }
     if (masks[3] === 0) throw new Error('Invalid BMP alpha bitfield mask');
-    if (
-      masks.some((mask) => !isContiguousBitMask(mask)) ||
-      masks.some((mask, index) => masks.slice(index + 1).some((otherMask) => (mask & otherMask) !== 0))
-    ) {
-      throw new Error('Invalid BMP bitfield mask');
-    }
+    assertValidBitfieldMasks(masks, bitsPerPixel);
   }
 
   const rowStride = Math.ceil((width * bitsPerPixel) / 32) * 4;
@@ -146,6 +138,17 @@ function isContiguousBitMask(mask: number): boolean {
   return (normalizedMask & (normalizedMask + 1)) === 0;
 }
 
+/** Each mask is one unbroken run of bits (or none), no two share a bit, and all fit the pixel. */
+function assertValidBitfieldMasks(masks: number[], bitsPerPixel: number) {
+  if (
+    (bitsPerPixel === 16 && masks.some((mask) => mask > 0xffff)) ||
+    masks.some((mask) => !isContiguousBitMask(mask)) ||
+    masks.some((mask, index) => masks.slice(index + 1).some((otherMask) => (mask & otherMask) !== 0))
+  ) {
+    throw new Error('Invalid BMP bitfield mask');
+  }
+}
+
 function channelFromMask(value: number, mask: number): number {
   if (!mask) return 0;
   let shift = 0;
@@ -184,8 +187,15 @@ export function decodeBmp(buffer: ArrayBuffer): RgbaImageData {
     );
   }
   const rowStride = Math.ceil((width * bitsPerPixel) / 32) * 4;
+  // Header, trailing masks and palette all precede the pixels; an offset inside them would decode
+  // metadata as image data.
+  let metadataEnd = dibOffset + dibSize;
+  if (compression === BI_BITFIELDS && dibSize < 52) metadataEnd += 12;
+  const paletteCount = bitsPerPixel <= 8 ? colorsUsed || 1 << bitsPerPixel : 0;
+  if (paletteCount > 1 << bitsPerPixel) throw new Error('Invalid BMP palette');
+  metadataEnd += paletteCount * 4;
+  if (metadataEnd > pixelOffset) throw new Error('Invalid BMP pixel data offset');
   ensureRange(view, pixelOffset, rowStride * height);
-  const output = new Uint8ClampedArray(width * height * 4);
 
   let redMask = 0x00ff0000;
   let greenMask = 0x0000ff00;
@@ -198,12 +208,14 @@ export function decodeBmp(buffer: ArrayBuffer): RgbaImageData {
     greenMask = view.getUint32(maskOffset + 4, true);
     blueMask = view.getUint32(maskOffset + 8, true);
     if (bitsPerPixel === 32 && dibSize >= 56) alphaMask = view.getUint32(maskOffset + 12, true);
+    assertValidBitfieldMasks([redMask, greenMask, blueMask, alphaMask], bitsPerPixel);
   }
+
+  // Every metadata check above has passed; only now is the output buffer allocated.
+  const output = new Uint8ClampedArray(width * height * 4);
 
   const palette: number[][] = [];
   if (bitsPerPixel <= 8) {
-    const paletteCount = colorsUsed || 1 << bitsPerPixel;
-    if (paletteCount > 1 << bitsPerPixel) throw new Error('Invalid BMP palette');
     const paletteOffset = dibOffset + dibSize;
     ensureRange(view, paletteOffset, paletteCount * 4);
     for (let index = 0; index < paletteCount; index++) {
