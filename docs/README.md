@@ -69,6 +69,7 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`adr/0005-filter-execution-model.md`](adr/0005-filter-execution-model.md)                                                 | Proposed filter execution model (PEWORK-242): measured preview, apply and undo cost, WebGL2 plus checkpoints |
 | [`adr/0006-layer-topology-and-isolated-groups.md`](adr/0006-layer-topology-and-isolated-groups.md)                         | Proposed layer topology (PEWORK-114): node identity, isolated groups, masks, refusals, integration handoff   |
 | [`adr/0007-clipping-and-pass-through.md`](adr/0007-clipping-and-pass-through.md)                                           | Proposed clipping runs and pass-through groups (PEWORK-116): topology 1.1, formulas, refusals, PSD table     |
+| [`adr/0009-face-selection-poc.md`](adr/0009-face-selection-poc.md)                                                         | Proposed Face Selection PoC (PEWORK-1026): face-oval preview, detector contract, undoable apply, not wired   |
 | [`adr/0001-opus-review-prompt.md`](adr/0001-opus-review-prompt.md)                                                         | The bounded prompt for an independent review of the proposed architecture decision                           |
 
 ## Working practice
