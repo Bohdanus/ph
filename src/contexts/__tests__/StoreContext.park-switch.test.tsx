@@ -122,7 +122,7 @@ describe('parking and switching documents in the store', () => {
     expect(live(result).layers).toBe(b.layers);
   });
 
-  it('an edit made to A survives leaving and returning, and Undo on the returned A works; leaving mid-replay is refused', async () => {
+  it('an edit made to A survives leaving and returning, and Undo on the returned A works', async () => {
     const result = setup();
     openPhoto(result, 'photo-a', 'A', false);
     act(() => {
@@ -131,8 +131,6 @@ describe('parking and switching documents in the store', () => {
     expect(live(result).layers.target).toBeUndefined();
     const a = leave(result);
     openPhoto(result, 'photo-b', 'B', true);
-    const historyB = live(result).history;
-    const parkedB = leave(result);
 
     act(() => {
       result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: a } });
@@ -145,14 +143,6 @@ describe('parking and switching documents in the store', () => {
     });
     expect(live(result).layers.target).toBeDefined();
     expect(live(result).documentId).toBe('photo-a');
-
-    // The undo's presentation has not been finalized, so the store will not let A leave until it is: a switch now is refused.
-    const underReplay = live(result);
-    act(() => {
-      result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: parkedB } });
-    });
-    expect(live(result)).toBe(underReplay);
-    expect(historyB).toHaveLength(1);
   });
 
   it('refuses a switch while the live photo has an unpublished history replay, and allows it once that attempt is cancelled', () => {
