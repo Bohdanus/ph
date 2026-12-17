@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { acquire, groupReuseProven, heavySlotCount, listHolders, machineLockRoot } from '../lib/ph-lock/index.mjs';
+import { acquire, acquireMany, heavySlotCount, listHolders, machineLockRoot } from '../lib/ph-lock/index.mjs';
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -237,12 +237,12 @@ describe('ph-lock: machine-wide scope for machine resources', () => {
     const legacy = await acquire('e2e', { env: envFor(machine, { PH_LOCK_SCOPE: 'clone' }), cwd: cloneA, log: quiet });
     try {
       const startedAt = Date.now();
-      const waiting = acquire('e2e', { env: envFor(machine, { PH_LOCK_MAX_WAIT: '1800ms' }), cwd: cloneA, log: quiet });
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+      const waiting = acquire('e2e', { env: envFor(machine, { PH_LOCK_MAX_WAIT: '6s' }), cwd: cloneA, log: quiet });
+      await new Promise((resolve) => setTimeout(resolve, 3000));
       await legacy.release();
       const result = await waiting;
       expect(result.protected).toBe(false);
-      expect(Date.now() - startedAt, 'one budget for both slots').toBeLessThan(2400);
+      expect(Date.now() - startedAt, 'one budget for both slots').toBeLessThan(7500);
     } finally {
       await otherClone.release();
     }
@@ -490,6 +490,54 @@ describe('ph-lock: max-hold and shared directories', () => {
     );
     expect(end).not.toBe('still running');
     expect(end.signal).toBe('SIGTERM');
+  });
+
+  it('reads ARM and the next command from ONE write (no buffered-read stall)', async () => {
+    const parent = temp('ph-lock-keeper-');
+    const keeperPath = path.resolve(process.cwd(), 'scripts/lib/ph-lock/keeper.pl');
+    const keeper = spawn(
+      'perl',
+      [
+        keeperPath,
+        JSON.stringify([path.join(parent, 'slot.lock')]),
+        path.join(parent, 'record.json'),
+        JSON.stringify({ id: 'x', pid: process.pid }),
+        '0',
+        '',
+        'defer',
+      ],
+      { stdio: ['pipe', 'pipe', 'ignore'] }
+    );
+    let output = '';
+    keeper.stdout.on('data', (chunk) => (output += chunk));
+    const waitFor = async (text, ms) => {
+      const until = Date.now() + ms;
+      while (Date.now() < until && !output.includes(text)) await new Promise((resolve) => setTimeout(resolve, 25));
+      return output.includes(text);
+    };
+    try {
+      expect(await waitFor('ACQUIRED', 5000)).toBe(true);
+      keeper.stdin.write(`ARM\nPGID ${process.pid + 100000}\nRELEASE\n`);
+      expect(await waitFor('GROUPED', 2000), output).toBe(true);
+      expect(await waitFor('RELEASED', 2000), output).toBe(true);
+    } finally {
+      keeper.kill('SIGKILL');
+    }
+  });
+
+  it('acquireMany arms EVERY part, not just the last', async () => {
+    const armed = [];
+    const stub = async (className) => ({
+      protected: true,
+      status: 'locked',
+      reason: null,
+      release: async () => {},
+      registerGroup: async () => true,
+      onLost: () => () => {},
+      arm: () => armed.push(className),
+    });
+    await acquireMany(['suite', 'e2e', 'heavy'], { acquireLock: stub, env: {}, log: quiet });
+    expect(armed.sort()).toEqual(['e2e', 'heavy', 'suite']);
   });
 
   it('ignores holder records in a machine directory that this user does not own exclusively', async () => {

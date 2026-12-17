@@ -29,6 +29,7 @@ if (($ARGV[0] // '') eq '--reap-mutex') {
 my ($locks_json, $record_path, $metadata_json, $max_hold_ms, $admission_path, $defer_arm) = @ARGV;
 # A caller that still has to take more slots sends ARM when its LAST slot is held; until then the max-hold watchdog does not run,
 # because it would otherwise kill the waiting caller for time spent queueing.
+my $inbox = '';
 my $armed = (($defer_arm // '') eq 'defer') ? 0 : 1;
 my $locks = decode_json($locks_json);
 my $meta = decode_json($metadata_json);
@@ -106,8 +107,8 @@ if (@$locks == 1) {
     last if $lock_fh;
     $cursor = ($cursor + 1) % scalar(@$locks);
     if ($selector->can_read(0.5 + rand(0.25))) {
-      my $line = <STDIN>;
-      last unless defined $line;
+      my $read = sysread(STDIN, my $discard, 4096);
+      last unless $read;
     }
   }
   close $admission_fh if $admission_fh;
@@ -128,18 +129,22 @@ while (!$stop && !$released) {
     print "EXPIRED\n"; $stop = 1; $hold_expired = 1; last;
   }
   next unless $selector->can_read(0.5);
-  my $line = <STDIN>;
-  if (!defined $line) { $stop = 1; last; }
-  chomp $line;
-  if ($line =~ /^PGID\s+(\d+)(?:\s+((?!PHGROUP=).+?))?(?:\s+PHGROUP=([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}))?$/ && $1 > 1) {
-    $pgid = 0 + $1; $meta->{pgid} = $pgid;
-    $meta->{groupStartToken} = $2 if defined $2;
-    $meta->{groupIdentityToken} = $3 if defined $3;
-    write_record($record_fh, $meta); print "GROUPED\n";
-  } elsif ($line eq 'ARM') {
-    $armed = 1; $acquired_at = time();
-  } elsif ($line eq 'RELEASE') {
-    $released = 1; print "RELEASED\n";
+  # sysread, not <STDIN>: a buffered read would pull "ARM\nPGID ..." in one gulp and return only the first line, leaving the second
+  # unread (the select sees an empty pipe) until another write arrives.
+  my $read = sysread(STDIN, $inbox, 4096, length $inbox);
+  if (!$read) { $stop = 1; last; }
+  while (!$stop && !$released && $inbox =~ s/^([^\n]*)\n//) {
+    my $line = $1;
+    if ($line =~ /^PGID\s+(\d+)(?:\s+((?!PHGROUP=).+?))?(?:\s+PHGROUP=([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}))?$/ && $1 > 1) {
+      $pgid = 0 + $1; $meta->{pgid} = $pgid;
+      $meta->{groupStartToken} = $2 if defined $2;
+      $meta->{groupIdentityToken} = $3 if defined $3;
+      write_record($record_fh, $meta); print "GROUPED\n";
+    } elsif ($line eq 'ARM') {
+      $armed = 1; $acquired_at = time();
+    } elsif ($line eq 'RELEASE') {
+      $released = 1; print "RELEASED\n";
+    }
   }
 }
 stop_group() if $stop && !$released;

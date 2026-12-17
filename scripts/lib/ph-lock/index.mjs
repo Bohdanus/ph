@@ -946,7 +946,8 @@ export async function acquire(className, options = {}) {
   if (!first.protected) return first;
   let secondOptions = partOptions;
   if (maxWait !== null) {
-    const remaining = Math.max(1, maxWait - (Date.now() - startedAt));
+    // Floor: a nearly spent budget must not fail a FREE slot on the fixed cost of starting its keeper.
+    const remaining = Math.max(2_000, maxWait - (Date.now() - startedAt));
     secondOptions = { ...partOptions, env: { ...env, PH_LOCK_MAX_WAIT: `${remaining}ms` } };
   }
   let second;
@@ -1008,7 +1009,7 @@ export async function acquireMany(classes, options = {}) {
   for (const className of classes) {
     let handle;
     try {
-      const remaining = maxWait === null ? null : Math.max(1, maxWait - (Date.now() - startedAt));
+      const remaining = maxWait === null ? null : Math.max(2_000, maxWait - (Date.now() - startedAt));
       const classOptions = {
         ...options,
         deferArm: true,
