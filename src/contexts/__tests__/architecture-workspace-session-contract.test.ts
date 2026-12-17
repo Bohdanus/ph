@@ -29,7 +29,7 @@
  *    session-owned, app-owned or surface-bound, so a new one cannot arrive unclassified;
  *  - every module-level `let` in `src/contexts` and `src/hooks` has a verdict.
  *
- * OWNERSHIP MAP (the classification tables below are the literal map): 27 reducer actions and about
+ * OWNERSHIP MAP (the classification tables below are the literal map): 30 reducer actions and about
  * thirty `StoreData` fields are session-owned; palette, tool name and the selection clipboard are
  * app-owned; the four canvas refs are surface-bound and re-bound on activation.
  *
@@ -895,6 +895,9 @@ const ACTION_OWNERSHIP = {
   COMMIT_DOCUMENT_EDIT: 'session',
   APPLY_HISTORY_REPLAY: 'session',
   REPLACE_DOCUMENT: 'session',
+  SWITCH_DOCUMENT: 'session',
+  RELEASE_PARKED_DOCUMENT: 'session',
+  CLOSE_LIVE_DOCUMENT: 'session',
   SET_COLOR: 'app',
   SET_BACKGROUND_COLOR: 'app',
   SWAP_COLORS: 'app',
@@ -1243,12 +1246,12 @@ describe('census: the store actions, fields and module state, classified', () =>
     expect(new Set(actions).size).toBe(actions.length);
     expect(actions.filter((a) => !Object.hasOwn(ACTION_OWNERSHIP, a))).toEqual([]);
     expect(Object.keys(ACTION_OWNERSHIP).filter((a) => !actions.includes(a))).toEqual([]);
-    expect(actions.length).toBe(34);
+    expect(actions.length).toBe(37);
   });
 
-  it('27 actions are session-owned, six are app-owned, and one is a typed no-op', () => {
+  it('30 actions are session-owned, six are app-owned, and one is a typed no-op', () => {
     const count = (kind: string) => Object.values(ACTION_OWNERSHIP).filter((v) => v === kind).length;
-    expect(count('session')).toBe(27);
+    expect(count('session')).toBe(30);
     expect(count('app')).toBe(6);
     expect(count('no-op')).toBe(1);
   });

@@ -139,6 +139,14 @@ const EXPECTED_WRITERS: readonly WriterSite[] = [
     reason: 'selection creation/move fallback omits the durable plan',
   },
   {
+    file: 'src/contexts/store-workspace.ts',
+    symbol: '<module>',
+    action: 'REPLACE_DOCUMENT',
+    writerClass: 'reconverts entirely',
+    reason:
+      'opening a second photo retains the outgoing document and replaces the live one with the complete incoming document',
+  },
+  {
     file: 'src/hooks/useApp.ts',
     symbol: 'setImageFromUpload',
     action: 'REPLACE_DOCUMENT',
@@ -363,7 +371,7 @@ describe('history writer census', () => {
       'conversion-only': writers.filter((writer) => writer.writerClass === 'conversion-only').length,
       'reconverts entirely': writers.filter((writer) => writer.writerClass === 'reconverts entirely').length,
     };
-    expect(counts).toEqual({ 'durable-routed': 7, 'conversion-only': 8, 'reconverts entirely': 5 });
+    expect(counts).toEqual({ 'durable-routed': 7, 'conversion-only': 8, 'reconverts entirely': 6 });
     console.info(`S9 history-writer census: ${writers.length} writers`, counts);
   }, 15_000);
 
