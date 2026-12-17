@@ -967,7 +967,7 @@ const DesktopHeader = () => {
           </button>
           {openMenu === 'window' && (
             <ul
-              className="absolute left-0 top-full z-10 min-w-[180px] list-none rounded border border-gray-600 bg-[#2b2f33] p-1 shadow-lg"
+              className="absolute left-0 top-full z-10 m-0 min-w-[180px] list-none rounded bg-white py-2 shadow-lg dark:bg-gray-800"
               data-testid="header-window-menu"
             >
               <li>
