@@ -351,7 +351,23 @@ describe('useApp failure paths', () => {
       expect(made).toHaveLength(1);
       expect(made[0]!.close).not.toHaveBeenCalled();
       expect(harness.state.documentId).not.toBe('uninitialized');
-      expect(log).toHaveBeenCalledOnce();
+      expect(log).toHaveBeenCalled();
+      // adopted once by the import, once by the retry
+      expect(harness.adoptLayerBitmaps).toHaveBeenCalledTimes(2);
+    });
+
+    it('retries adoption so a post-commit dispatch failure does not leak the rasters', async () => {
+      const made = stubRasters();
+      harness.dispatch.mockImplementation((action: { type: string; payload: { documentId: string } }) => {
+        harness.state.documentId = action.payload.documentId;
+        throw new Error('post-commit failure');
+      });
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      await expect(useUploadPsd()).resolves.toBe(true);
+
+      expect(harness.adoptLayerBitmaps).toHaveBeenCalledOnce();
+      expect(harness.adoptLayerBitmaps.mock.calls[0]![0]).toEqual(made);
     });
 
     it('keeps the rasters open when the dispatch itself throws after it committed', async () => {
@@ -369,6 +385,7 @@ describe('useApp failure paths', () => {
 
     it('closes the rasters and rejects when the dispatch throws BEFORE anything was published', async () => {
       const made = stubRasters();
+      harness.state.documentId = 'previous-doc';
       const failure = new Error('rejected before commit');
       harness.dispatch.mockImplementation(() => {
         throw failure;
@@ -380,7 +397,7 @@ describe('useApp failure paths', () => {
       expect(harness.adoptLayerBitmaps).not.toHaveBeenCalled();
     });
 
-    it('closes the rasters and rejects when a canvas resize fails before the dispatch', async () => {
+    it('closes the rasters and rejects when the preview teardown fails before the dispatch', async () => {
       const made = stubRasters();
       harness.state.canvasRef.current = document.createElement('canvas');
       harness.state.clearPreviewLayers.mockImplementationOnce(() => {
