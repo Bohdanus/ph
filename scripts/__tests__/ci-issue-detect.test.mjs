@@ -977,7 +977,7 @@ describe('CI Failure Analysis workflow artifact contract', () => {
     const workflow = readFileSync(
       join(import.meta.dirname, '..', '..', '.github', 'workflows', 'ci-failure-analysis.yml'),
       'utf8'
-    );
+    ).replace(/\r\n/g, '\n');
     expect(workflow).toContain("if: ${{ steps.analyze.outcome == 'success' && steps.receipt.outcome == 'success' }}");
     expect(workflow).toContain('--run-id "$RUN_ID" --run-attempt "$RUN_ATTEMPT" --head-sha "$HEAD_SHA"');
     expect(workflow).toMatch(/id: shadow\n[^\n]*\n\s*continue-on-error: true/);
