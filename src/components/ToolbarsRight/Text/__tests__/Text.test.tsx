@@ -1446,6 +1446,44 @@ describe('Text toolbar', () => {
     });
   });
 
+  describe('Commit flow when createLayerFromTool refuses with null (PEWORK-617)', () => {
+    // `createLayerFromTool` returns null, without throwing, when the document it was built for is stale, a
+    // gesture is open or the render snapshot is behind. No layer exists then, so the draft is the only copy.
+    it('keeps the exact draft and does not clear it when the create is refused', () => {
+      mockCreateLayerFromTool.mockImplementationOnce(() => null);
+      renderWithProvider(<Text />);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Commit' }));
+
+      expect(mockCreateLayerFromTool).toHaveBeenCalledTimes(1);
+      expect(mockSetToolArgs).not.toHaveBeenCalledWith(expect.objectContaining({ text: '', rect: null }));
+      expect(toolArgs.text).toBe('Hello');
+      expect(toolArgs.rect).not.toBeNull();
+    });
+
+    it('does not arm the re-entrancy guard, so a retry after a refusal creates the layer once', () => {
+      mockCreateLayerFromTool.mockImplementationOnce(() => null);
+      renderWithProvider(<Text />);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Commit' }));
+      mockCreateLayerFromTool.mockImplementation(() => ({ id: 'created' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Commit' }));
+
+      expect(mockCreateLayerFromTool).toHaveBeenCalledTimes(2);
+      expect(mockSetToolArgs).toHaveBeenCalledWith(expect.objectContaining({ text: '', rect: null }));
+    });
+
+    it('does not create a second layer when a successful Commit is repeated', () => {
+      mockCreateLayerFromTool.mockImplementation(() => ({ id: 'created' }));
+      renderWithProvider(<Text />);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Commit' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Commit' }));
+
+      expect(mockCreateLayerFromTool).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('keyboard navigation', () => {
     it('walks the bar left to right, including the line-height preset', async () => {
       // The pair is Adobe's edit-mode tell, so it is on the tab path only while a draft is open —

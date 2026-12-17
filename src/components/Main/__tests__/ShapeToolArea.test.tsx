@@ -659,6 +659,50 @@ describe('ShapeToolArea', () => {
       expect(createLayerFromToolMock).not.toHaveBeenCalled();
     });
 
+    describe('a refused commit (PEWORK-617)', () => {
+      // After the release the preview is either still the last thing painted on the overlay (the commit was
+      // refused, so the drawing is the only copy of the shape) or has been wiped by a whole-canvas clear.
+      const releaseAndReadOverlayOrder = () => {
+        const { toolArea } = renderToolArea();
+        act(() => {
+          fireEvent.pointerDown(toolArea, { button: 0, clientX: 10, clientY: 20 });
+        });
+        act(() => {
+          fireEvent.pointerMove(toolArea, { button: 0, clientX: 50, clientY: 60 });
+        });
+        act(() => {
+          fireEvent.pointerUp(toolArea, { button: 0, clientX: 50, clientY: 60 });
+        });
+        const wholeClears = vi
+          .mocked(storeMocks.ctx.clearRect)
+          .mock.calls.map((args, index) => ({
+            args,
+            order: vi.mocked(storeMocks.ctx.clearRect).mock.invocationCallOrder[index]!,
+          }))
+          .filter(({ args }) => args[0] === 0 && args[1] === 0 && args[2] === 640 && args[3] === 480);
+        const lastClear = Math.max(...wholeClears.map(({ order }) => order));
+        const lastPaint = Math.max(...drawShapeMock.mock.invocationCallOrder);
+        return { lastClear, lastPaint };
+      };
+
+      it('leaves the preview painted when createLayerFromTool refuses with null', () => {
+        createLayerFromToolMock.mockReturnValueOnce(null);
+
+        const { lastClear, lastPaint } = releaseAndReadOverlayOrder();
+
+        expect(createLayerFromToolMock).toHaveBeenCalledTimes(1);
+        expect(lastPaint).toBeGreaterThan(lastClear);
+      });
+
+      it('wipes the preview after the layer was created (control)', () => {
+        createLayerFromToolMock.mockReturnValueOnce({ id: 'created' });
+
+        const { lastClear, lastPaint } = releaseAndReadOverlayOrder();
+
+        expect(lastClear).toBeGreaterThan(lastPaint);
+      });
+    });
+
     it('creates a layer with correct pos for a rectangle figure', () => {
       const { container } = render(<ShapeToolArea overlayCtxRef={{ current: storeMocks.ctx }} />);
       const toolArea = container.firstElementChild as HTMLDivElement;

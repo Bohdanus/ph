@@ -313,7 +313,11 @@ const Text: React.FC<{}> = () => {
       // bricked, and no second attempt could recover it. Arming it after the create keeps the guard
       // doing its real job, which is a repeated invocation of THIS handler within one tick, without
       // letting a failure consume the user's next try.
-      createLayerFromTool({ args: committedArgs });
+      const created = createLayerFromTool({ args: committedArgs });
+      // A refused create (null: stale document, open gesture, stale render snapshot) made no layer. Consuming
+      // the draft or arming the guard now would lose the user's text and brick the retry, exactly as a throw
+      // did (PEWORK-617), so the draft stays and the next Commit tries again.
+      if (created === null) return;
     }
     appliedArgsRef.current = commitArgs;
     onChange(clearTextDraftArgs(persistedArgs));
