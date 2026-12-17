@@ -47,10 +47,18 @@ const LIQUIFY_GUARD_ITERATIONS = 14;
 export const LIQUIFY_MAX_PUSH_SUBSTEPS = 4096;
 /**
  * Most window pixels one push dab may plan, summed over its substeps (`2^27`). Every per-substep
- * buffer (field window, candidate, trial, guard stencil) is sized by the window, so this bounds both
- * allocation and iteration for large brushes. A step across the largest document's diagonal at
- * `LIQUIFY_MAX_RADIUS` and the maximum strength plans 14 substeps of at most 4.24 Mpx each (about
- * 59 Mpx), under half of the budget.
+ * buffer (field window, candidate, trial, guard stencil) is sized by the window, so this bounds the
+ * count of pixels allocated and iterated for large brushes. A step across the largest document's
+ * diagonal at `LIQUIFY_MAX_RADIUS` and the maximum strength plans 14 substeps of at most 4.24 Mpx
+ * each (about 59 Mpx), under half of the budget.
+ *
+ * The value is a pixel count, not a time or memory budget, and it was not calibrated against either.
+ * Without `options.bounds` the field is written wherever the windows land, and a dab accepted near
+ * the limit still runs synchronously for tens of seconds and grows the field by hundreds of MiB:
+ * measured on a developer Mac, radius 300 with 280 substeps (a plan of about 104 Mpx) wrote 79 M
+ * pixels in about 15 s, and an independent review measured 30 to 50 s at the limit for radius 100,
+ * 300 and 1024. With `bounds` the cost is capped by the document geometry instead. A caller that
+ * needs a responsive thread must pass `bounds` and split a long step into several dabs.
  */
 export const LIQUIFY_MAX_PUSH_WORK_PIXELS = 134_217_728;
 
