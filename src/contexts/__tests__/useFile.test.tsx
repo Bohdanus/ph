@@ -341,6 +341,21 @@ describe('FileProvider openNewImageDialog', () => {
       expect(second).toHaveBeenCalledTimes(1);
     });
 
+    it('Escape after a refused second request settles the first with null once, and a reopen is fresh', async () => {
+      mountNew();
+      const first = openNew('A');
+      const second = openNew('B');
+      await waitFor(() => expect(second).toHaveBeenCalledTimes(1));
+
+      fireEvent.keyDown(screen.getByTestId('new-image-dialog'), { key: 'Escape' });
+      await waitFor(() => expect(first).toHaveBeenCalledExactlyOnceWith('A', null));
+      expect(screen.queryByTestId('new-image-dialog')).toBeNull();
+
+      const third = openNew('C');
+      expect(screen.getByTestId('new-image-dialog')).toBeInTheDocument();
+      expect(third).not.toHaveBeenCalled();
+    });
+
     it('settles a waiting request with null when the provider unmounts', async () => {
       const { unmount } = mountNew();
       const first = openNew('A');
