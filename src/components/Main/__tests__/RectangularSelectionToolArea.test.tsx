@@ -3,7 +3,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { UseRectProps } from '../../../hooks/useRect.ts';
 import type { Selection } from '../../../contexts/general-types.ts';
 import { SELECTION_ACTION } from '../../../util/constants.ts';
-import { isDocumentGestureOpen, readDocumentGesture, resetDocumentGestures } from '../../../hooks/document-gesture.ts';
+import {
+  claimDocumentGesture,
+  isDocumentGestureOpen,
+  readDocumentGesture,
+  resetDocumentGestures,
+} from '../../../hooks/document-gesture.ts';
+import { readSelectionDragPreview } from '../../../hooks/selection-drag-preview.ts';
 import { RectangularSelectionToolArea } from '../RectangularSelectionToolArea.tsx';
 
 const dispatchMock = vi.hoisted(() => vi.fn());
@@ -20,6 +26,7 @@ const useRectPointerCancelMock = vi.hoisted(() => vi.fn());
  * refuses (a non-primary button, or a second pointer while one is already down).
  */
 const useRectIsMouseDown = vi.hoisted(() => ({ current: false }));
+const useRectRefusesPress = vi.hoisted(() => ({ current: false }));
 const rectangularToolArgs = vi.hoisted(() => ({
   toolName: 'rectangular-selection' as const,
   style: 'normal' as const,
@@ -70,7 +77,15 @@ vi.mock('../../../hooks/useRect.ts', () => ({
     // press, so a flat mock here silently starves both.
     return {
       pointerHandlers: {
-        onPointerDown: useRectPointerDownMock,
+        // The real hook leaves `isMouseDown` set after an accepted press and clears it when it
+        // refuses one (for example when pointer capture throws).
+        onPointerDown: (event: unknown) => {
+          const delegate: (event: unknown) => boolean = useRectPointerDownMock;
+          const result = delegate(event);
+          useRectIsMouseDown.current = !useRectRefusesPress.current;
+
+          return result;
+        },
         onPointerMove: vi.fn(),
         onPointerUp: vi.fn(),
         onPointerCancel: useRectPointerCancelMock,
@@ -136,6 +151,7 @@ describe('RectangularSelectionToolArea', () => {
     useRectPointerDownMock.mockReturnValue(false);
     useRectPointerCancelMock.mockReset();
     useRectIsMouseDown.current = false;
+    useRectRefusesPress.current = false;
     storeState.selections = [];
     storeState.activeSelectionId = null;
     useRectProps.current = null;
@@ -411,6 +427,39 @@ describe('RectangularSelectionToolArea', () => {
       unmount();
 
       expect(isDocumentGestureOpen()).toBe(false);
+    });
+
+    it('starts no drag and publishes no preview when another gesture already holds the claim', () => {
+      expect(claimDocumentGesture('paint-stroke', 1)).toBe(true);
+      const { container } = render(<RectangularSelectionToolArea className="test-rectangular-selection-area" />);
+      const toolArea = container.firstElementChild as HTMLDivElement;
+
+      fireEvent.pointerDown(toolArea, { button: 0, pointerId: 9, clientX: 20, clientY: 10 });
+      fireEvent.pointerMove(toolArea, { pointerId: 9, clientX: 60, clientY: 40 });
+      fireEvent.pointerUp(toolArea, { pointerId: 9, clientX: 60, clientY: 40 });
+
+      expect(useRectPointerDownMock).not.toHaveBeenCalled();
+      expect(readSelectionDragPreview()).toBeNull();
+      expect(dispatchMock).not.toHaveBeenCalled();
+      expect(selectionEdits()).toHaveLength(0);
+      expect(readDocumentGesture()).toEqual({ kind: 'paint-stroke', pointerId: 1 });
+    });
+
+    it('releases the claim and drafts nothing when useRect refuses the press after the claim', () => {
+      useRectRefusesPress.current = true;
+      const { container } = render(<RectangularSelectionToolArea className="test-rectangular-selection-area" />);
+      const toolArea = container.firstElementChild as HTMLDivElement;
+
+      fireEvent.pointerDown(toolArea, { button: 0, pointerId: 12, clientX: 20, clientY: 10 });
+
+      expect(useRectPointerDownMock).toHaveBeenCalledTimes(1);
+      expect(isDocumentGestureOpen()).toBe(false);
+      expect(dispatchMock).not.toHaveBeenCalled();
+
+      // A later press can claim again, so the keyboard is not left refused.
+      useRectRefusesPress.current = false;
+      fireEvent.pointerDown(toolArea, { button: 0, pointerId: 13, clientX: 20, clientY: 10 });
+      expect(readDocumentGesture()).toEqual({ kind: 'rectangular-selection', pointerId: 13 });
     });
 
     it('claims nothing for a press `useRect` refuses, so a right-click cannot hold the document', () => {

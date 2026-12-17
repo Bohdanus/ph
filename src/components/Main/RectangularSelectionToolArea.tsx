@@ -160,19 +160,29 @@ export const RectangularSelectionToolArea = ({ className }: rectangularSelection
     const startsGesture = event.button === 0 && !pointerState.isMouseDown.current;
     const pointerId = getPointerId(event);
 
+    // The claim, not the draft dispatch: a rectangle is the one gesture whose write lands on
+    // release, so the window between this press and the `onChangeEnd` above is exactly the window
+    // where a document-mutating shortcut would mutate the document the pending commit then
+    // truncates. Claimed before delegating: `useRect` publishes the marquee preview as soon as it accepts the
+    // press, so a refused claim must stop the press before it reaches the hook.
+    if (startsGesture) {
+      if (!claimDocumentGesture('rectangular-selection', pointerId)) return;
+      claimedPointerIdRef.current = pointerId;
+    }
+
     const isEditingCommittedSelection = pointerHandlers.onPointerDown(event);
+
+    // The hook leaves `isMouseDown` clear when it refuses a press (pointer capture can throw), and
+    // no `onChangeEnd` will ever come for it, so give back the claim just taken and draft nothing.
+    if (startsGesture && !pointerState.isMouseDown.current) {
+      releaseDocumentClaim();
+      return;
+    }
+
     isEditingCommittedSelectionRef.current = isEditingCommittedSelection;
 
     if (!isEditingCommittedSelection) {
       dispatch({ type: 'START_SELECTION_DRAFT', payload: { sourceTool: 'rectangular-selection' } });
-    }
-
-    // The claim, not the draft dispatch: a rectangle is the one gesture whose
-    // write lands on release, so the window between this press and the
-    // `onChangeEnd` above is exactly the window where a document-mutating
-    // shortcut would mutate the document the pending commit then truncates.
-    if (startsGesture && claimDocumentGesture('rectangular-selection', pointerId)) {
-      claimedPointerIdRef.current = pointerId;
     }
   };
 

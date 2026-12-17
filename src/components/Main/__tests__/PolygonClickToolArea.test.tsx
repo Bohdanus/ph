@@ -10,6 +10,7 @@ import {
   readDocumentGesture,
   resetDocumentGestures,
 } from '../../../hooks/document-gesture.ts';
+import { readSelectionDragPreview } from '../../../hooks/selection-drag-preview.ts';
 import { PolygonClickToolArea } from '../PolygonClickToolArea.tsx';
 
 const dispatchMock = vi.hoisted(() => vi.fn());
@@ -1074,6 +1075,27 @@ describe('PolygonClickToolArea', () => {
 
       expect(setPointerCapture).not.toHaveBeenCalled();
       expect(releasePointerCapture).not.toHaveBeenCalled();
+      expect(readDocumentGesture()).toEqual({ kind: 'brush-stroke', pointerId: 11 });
+    });
+
+    it('starts no drag, publishes no preview and commits nothing when its document claim is refused', () => {
+      storeState.selections = [committedTriangle()];
+      const toolArea = renderArea({ current: createMockContext() }).ctx;
+      expect(claimDocumentGesture('brush-stroke', 11)).toBe(true);
+
+      // Body drag and anchor drag both go through the same claim.
+      fireEvent.pointerDown(toolArea, { button: 0, pointerId: 7, clientX: 80, clientY: 40 });
+      fireEvent.pointerMove(toolArea, { pointerId: 7, clientX: 90, clientY: 55 });
+      expect(readSelectionDragPreview()).toBeNull();
+      fireEvent.pointerUp(toolArea, { pointerId: 7, clientX: 90, clientY: 55 });
+
+      fireEvent.pointerDown(toolArea, { button: 0, pointerId: 8, clientX: 10, clientY: 10 });
+      fireEvent.pointerMove(toolArea, { pointerId: 8, clientX: 40, clientY: 40 });
+      expect(readSelectionDragPreview()).toBeNull();
+      fireEvent.pointerUp(toolArea, { pointerId: 8, clientX: 40, clientY: 40 });
+
+      expect(readSelectionDragPreview()).toBeNull();
+      expect(selectionEdits()).toHaveLength(0);
       expect(readDocumentGesture()).toEqual({ kind: 'brush-stroke', pointerId: 11 });
     });
 
