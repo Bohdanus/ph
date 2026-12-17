@@ -1,7 +1,8 @@
+import { captureDataToken, checkDataToken } from '../engine/workspace/session-identity.ts';
 import { useCallback, useEffect, useRef } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { isEqual } from 'lodash-es';
-import { useStore } from './StoreContext.tsx';
+import { useStore, type StoreData } from './StoreContext.tsx';
 import type { BitmapSource, Ctx2D, RectXY } from './general-types.ts';
 import { useSetToolArgs } from './set-tool-args.ts';
 import {
@@ -1554,16 +1555,41 @@ export const useLayers = () => {
     return args?.toolName === 'text' && args.rect ? args : null;
   };
 
-  const getCurrentLayerWriteState = () => {
-    const current = getCurrentState();
-    if (
-      !isStoreMounted() ||
-      current.documentId !== documentId ||
-      current.documentRevision !== documentRevision ||
-      isDocumentGestureOpen()
-    ) {
+  // The layer writers below act on LIVE state, but only on behalf of the document this render was
+  // for. The identity of that document (its generated id and document revision) is captured
+  // once per render as a data token and judged against the live store by the session-identity check
+  // (PEWORK-576), not by hand-written field comparisons: a replaced document, even one with the same
+  // file name, layer ids and size, is another session, and a moved revision or branch is refused with
+  // a typed reason. There is no fallback to "whatever is active": a missing or malformed identity
+  // refuses the write. The raw ids are used (not `store-session.ts`, which reads the pre-document
+  // placeholder as no session) so that the legacy single-document behavior is unchanged: a store that
+  // never opened a document is its own constant identity here, as it was before.
+  const liveSessionObservation = (current: StoreData) =>
+    ({
+      sessionId: current.documentId,
+      revision: current.documentRevision,
+      // The branch is NOT part of this gate's identity: every append moves it, and the writers below
+      // are deliberately retained callbacks that rebase onto the live timeline after a same-turn
+      // append (the "retained" tests in useLayer.history.test.tsx). Pinned to 0 on both sides.
+      branchRevision: 0,
+      closed: false,
+      active: true,
+      activationEpoch: 1,
+    }) as const;
+  // `captureDataToken` throws on a malformed identity (empty id, non-integer revision). Rendering must never
+  // throw for that, so a malformed identity becomes no token, and a write with no token is refused.
+  const layerWriteToken = (() => {
+    try {
+      return captureDataToken({ sessionId: documentId, revision: documentRevision, branchRevision: 0 });
+    } catch {
       return null;
     }
+  })();
+
+  const getCurrentLayerWriteState = () => {
+    const current = getCurrentState();
+    if (!isStoreMounted() || isDocumentGestureOpen()) return null;
+    if (!layerWriteToken || !checkDataToken(layerWriteToken, liveSessionObservation(current)).ok) return null;
     return current;
   };
 
