@@ -16,11 +16,15 @@ import {
   preserveViewScaleCompensationAcrossDisplayScaleChange,
   preserveViewScaleCompensationAcrossFrameChange,
   relativeViewZoomForMagnification,
+  resetViewTransformPreservingPreferences,
   sliderPositionToViewZoom,
   viewportCenter,
+  viewStateForDocument,
+  viewTransformOf,
   viewZoomToSliderPosition,
   zoomAroundViewportPoint,
 } from '../view-state.ts';
+import type { ViewState } from '../view-state.ts';
 
 describe('view state transforms', () => {
   it('maps the slider endpoints to the supported zoom range', () => {
@@ -182,5 +186,82 @@ describe('view state transforms', () => {
         { width: 0, height: 0 }
       )
     ).toBe(0.5);
+  });
+});
+
+describe('per-document view transform helpers', () => {
+  const transformA = {
+    zoom: 4,
+    panX: 120,
+    panY: -30,
+    rotation: 15,
+    fitToScreen: false,
+    fitScaleCompensation: 0.8,
+    minimumZoomOverride: 0.01,
+  };
+  const current: ViewState = { ...DEFAULT_VIEW_STATE, showPixelGrid: false, scrubbyZoomEnabled: false };
+  const stateA: ViewState = { ...transformA, showPixelGrid: true, scrubbyZoomEnabled: true };
+
+  it('keeps the legacy reset output byte-identical', () => {
+    const inputs: ViewState[] = [
+      DEFAULT_VIEW_STATE,
+      current,
+      stateA,
+      { ...stateA, showPixelGrid: false, scrubbyZoomEnabled: false },
+      { ...stateA, showPixelGrid: undefined, scrubbyZoomEnabled: undefined },
+      { ...DEFAULT_VIEW_STATE, scrubbyZoomEnabled: false },
+    ];
+    const expected = [
+      '{"panX":0,"panY":0,"zoom":1,"fitScaleCompensation":1,"rotation":0,"fitToScreen":true,"scrubbyZoomEnabled":true,"showPixelGrid":true}',
+      '{"panX":0,"panY":0,"zoom":1,"fitScaleCompensation":1,"rotation":0,"fitToScreen":true,"scrubbyZoomEnabled":false,"showPixelGrid":false}',
+      '{"panX":0,"panY":0,"zoom":1,"fitScaleCompensation":1,"rotation":0,"fitToScreen":true,"scrubbyZoomEnabled":true,"showPixelGrid":true}',
+      '{"panX":0,"panY":0,"zoom":1,"fitScaleCompensation":1,"rotation":0,"fitToScreen":true,"scrubbyZoomEnabled":false,"showPixelGrid":false}',
+      '{"panX":0,"panY":0,"zoom":1,"fitScaleCompensation":1,"rotation":0,"fitToScreen":true,"scrubbyZoomEnabled":true,"showPixelGrid":true}',
+      '{"panX":0,"panY":0,"zoom":1,"fitScaleCompensation":1,"rotation":0,"fitToScreen":true,"scrubbyZoomEnabled":false,"showPixelGrid":true}',
+    ];
+    expect(inputs.map((input) => JSON.stringify(resetViewTransformPreservingPreferences(input)))).toEqual(expected);
+    for (const input of inputs) {
+      expect(Object.keys(resetViewTransformPreservingPreferences(input))).not.toContain('minimumZoomOverride');
+    }
+  });
+
+  it('applies a stored transform with the current preferences', () => {
+    const next = viewStateForDocument(current, viewTransformOf(stateA));
+    expect(next).toEqual({ ...transformA, showPixelGrid: false, scrubbyZoomEnabled: false });
+  });
+
+  it('falls back to the default transform and equals the reset output', () => {
+    const next = viewStateForDocument(stateA, undefined);
+    expect(next).toEqual(resetViewTransformPreservingPreferences(stateA));
+    expect(JSON.stringify(next)).toBe(JSON.stringify(resetViewTransformPreservingPreferences(stateA)));
+    expect('minimumZoomOverride' in next).toBe(false);
+    expect(viewStateForDocument(current, undefined)).toEqual({
+      ...DEFAULT_VIEW_STATE,
+      showPixelGrid: false,
+      scrubbyZoomEnabled: false,
+    });
+  });
+
+  it('extracts only transform keys and omits an unset minimum zoom override', () => {
+    const withOverride = viewTransformOf(stateA);
+    expect(withOverride).toEqual(transformA);
+    expect(Object.keys(withOverride)).not.toContain('showPixelGrid');
+    expect(Object.keys(withOverride)).not.toContain('scrubbyZoomEnabled');
+    const without = viewTransformOf(DEFAULT_VIEW_STATE);
+    expect(Object.keys(without).sort()).toEqual(
+      ['fitScaleCompensation', 'fitToScreen', 'panX', 'panY', 'rotation', 'zoom'].sort()
+    );
+    expect('minimumZoomOverride' in viewTransformOf({ ...DEFAULT_VIEW_STATE, minimumZoomOverride: undefined })).toBe(
+      false
+    );
+  });
+
+  it('returns a copy of the transform', () => {
+    const source: ViewState = { ...stateA };
+    const copy = viewTransformOf(source);
+    copy.panX = 999;
+    copy.minimumZoomOverride = 5;
+    expect(source.panX).toBe(120);
+    expect(source.minimumZoomOverride).toBe(0.01);
   });
 });

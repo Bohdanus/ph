@@ -29,13 +29,46 @@ export const DEFAULT_VIEW_STATE: ViewState = {
   showPixelGrid: true,
 };
 
-/** Reset pan, zoom, and rotation while keeping the user's view preferences. */
-export function resetViewTransformPreservingPreferences(current: ViewState): ViewState {
-  return {
-    ...DEFAULT_VIEW_STATE,
+/** The per-document part of the view; preferences such as the pixel grid are not included. */
+export type ViewTransform = Pick<
+  ViewState,
+  'panX' | 'panY' | 'zoom' | 'fitScaleCompensation' | 'rotation' | 'fitToScreen' | 'minimumZoomOverride'
+>;
+
+/** Copy only the transform keys of a view state, omitting an unset minimum zoom override. */
+export function viewTransformOf(state: ViewState): ViewTransform {
+  const transform: ViewTransform = {
+    panX: state.panX,
+    panY: state.panY,
+    zoom: state.zoom,
+    fitScaleCompensation: state.fitScaleCompensation,
+    rotation: state.rotation,
+    fitToScreen: state.fitToScreen,
+  };
+  if (state.minimumZoomOverride !== undefined) transform.minimumZoomOverride = state.minimumZoomOverride;
+  return transform;
+}
+
+/** Combine the user's current view preferences with one document's stored transform, or the default transform. */
+export function viewStateForDocument(current: ViewState, stored: ViewTransform | undefined): ViewState {
+  const transform = stored ?? viewTransformOf(DEFAULT_VIEW_STATE);
+  const next: ViewState = {
+    panX: transform.panX,
+    panY: transform.panY,
+    zoom: transform.zoom,
+    fitScaleCompensation: transform.fitScaleCompensation,
+    rotation: transform.rotation,
+    fitToScreen: transform.fitToScreen,
     scrubbyZoomEnabled: current.scrubbyZoomEnabled ?? DEFAULT_VIEW_STATE.scrubbyZoomEnabled,
     showPixelGrid: current.showPixelGrid ?? DEFAULT_VIEW_STATE.showPixelGrid,
   };
+  if (transform.minimumZoomOverride !== undefined) next.minimumZoomOverride = transform.minimumZoomOverride;
+  return next;
+}
+
+/** Reset pan, zoom, and rotation while keeping the user's view preferences. */
+export function resetViewTransformPreservingPreferences(current: ViewState): ViewState {
+  return viewStateForDocument(current, undefined);
 }
 
 /** Common Zoom tool magnifications from 6.25% through 3200%. */
