@@ -331,7 +331,7 @@ const Text: React.FC<{}> = () => {
   };
 
   return (
-    <div className="flex flex-row items-center gap-4 h-full w-full min-w-0 overflow-x-auto [&>*]:shrink-0">
+    <div className="flex flex-row items-center gap-3 h-full w-full min-w-0 overflow-x-auto [&>*]:shrink-0">
       {/*
        * Adobe's ONE visible tell for edit mode, and the reason there is no text field here any more.
        *
@@ -418,7 +418,7 @@ const Text: React.FC<{}> = () => {
         />
       </div>
 
-      <div className="h-6 w-px bg-gray-300 dark:bg-gray-600 mx-2" aria-hidden="true" />
+      <div className="h-6 w-px bg-gray-300 dark:bg-gray-600 mx-1" aria-hidden="true" />
 
       <div className="flex flex-col">
         <label htmlFor="line-height-slider" className="text-[10px] font-medium text-gray-700 dark:text-gray-300 mb-2">
@@ -434,7 +434,7 @@ const Text: React.FC<{}> = () => {
             step="0.05"
             value={style.lineHeight}
             onChange={handleLineHeightChange}
-            className="h-1.5 w-40 cursor-pointer appearance-none rounded-lg bg-gray-200 dark:bg-gray-700"
+            className="h-1.5 w-24 cursor-pointer appearance-none rounded-lg bg-gray-200 dark:bg-gray-700"
           />
           <span
             data-testid="line-height-readout"
@@ -474,7 +474,7 @@ const Text: React.FC<{}> = () => {
             step={1}
             value={style.tracking}
             onChange={handleTrackingChange}
-            className="h-1.5 w-40 cursor-pointer appearance-none rounded-lg bg-gray-200 dark:bg-gray-700"
+            className="h-1.5 w-24 cursor-pointer appearance-none rounded-lg bg-gray-200 dark:bg-gray-700"
           />
           <span
             data-testid="tracking-readout"
@@ -486,7 +486,7 @@ const Text: React.FC<{}> = () => {
         </div>
       </div>
 
-      <div className="h-6 w-px bg-gray-300 dark:bg-gray-600 mx-2" aria-hidden="true" />
+      <div className="h-6 w-px bg-gray-300 dark:bg-gray-600 mx-1" aria-hidden="true" />
 
       <div className="flex flex-col">
         <label htmlFor="text-color" className="mb-2 text-[10px] font-medium text-gray-700 dark:text-gray-300">
@@ -509,7 +509,7 @@ const Text: React.FC<{}> = () => {
             onChange={handleAlignChange}
             disabled={!alignmentEnabled}
             aria-describedby={!alignmentEnabled ? 'align-help' : undefined}
-            className="rounded border border-gray-300 bg-white px-1 h-9 text-sm focus:border-blue-500 focus:outline-none dark:border-gray-600 dark:bg-gray-700 dark:text-white"
+            className="rounded border border-gray-300 bg-white px-1 h-8 text-sm focus:border-blue-500 focus:outline-none dark:border-gray-600 dark:bg-gray-700 dark:text-white"
           >
             <option value="left">Left</option>
             <option value="center">Center</option>
@@ -523,7 +523,7 @@ const Text: React.FC<{}> = () => {
         )}
       </div>
 
-      <div className="h-6 w-px bg-gray-300 dark:bg-gray-600 mx-2" aria-hidden="true" />
+      <div className="h-6 w-px bg-gray-300 dark:bg-gray-600 mx-1" aria-hidden="true" />
 
       {/*
        * `aria-label` rather than the glyph, because a control whose accessible name is "B" tells a
@@ -536,7 +536,7 @@ const Text: React.FC<{}> = () => {
           id="text-bold"
           aria-label="Bold"
           aria-pressed={style.bold}
-          className={`w-9 h-9 flex items-center justify-center rounded border text-[20px] transition-colors focus:outline-none ${
+          className={`w-8 h-8 flex items-center justify-center rounded border text-[20px] transition-colors focus:outline-none ${
             style.bold ? TOGGLE_BUTTON_ACTIVE : TOGGLE_BUTTON_INACTIVE
           }`}
           onClick={() => publishStyle({ bold: !style.bold })}
@@ -547,7 +547,7 @@ const Text: React.FC<{}> = () => {
           id="text-italic"
           aria-label="Italic"
           aria-pressed={style.italic}
-          className={`w-9 h-9 flex items-center justify-center rounded border text-[20px] transition-colors focus:outline-none ${
+          className={`w-8 h-8 flex items-center justify-center rounded border text-[20px] transition-colors focus:outline-none ${
             style.italic ? TOGGLE_BUTTON_ACTIVE : TOGGLE_BUTTON_INACTIVE
           }`}
           onClick={() => publishStyle({ italic: !style.italic })}
@@ -564,7 +564,7 @@ const Text: React.FC<{}> = () => {
           id="text-all-caps"
           aria-label="All Caps"
           aria-pressed={style.allCaps}
-          className={`w-9 h-9 flex items-center justify-center rounded border text-[14px] transition-colors focus:outline-none ${
+          className={`w-8 h-8 flex items-center justify-center rounded border text-[14px] transition-colors focus:outline-none ${
             style.allCaps ? TOGGLE_BUTTON_ACTIVE : TOGGLE_BUTTON_INACTIVE
           }`}
           onClick={() => publishStyle({ allCaps: !style.allCaps })}
@@ -575,7 +575,7 @@ const Text: React.FC<{}> = () => {
           id="text-small-caps"
           aria-label="Small Caps"
           aria-pressed={style.smallCaps}
-          className={`w-9 h-9 flex items-center justify-center rounded border text-[14px] transition-colors focus:outline-none ${
+          className={`w-8 h-8 flex items-center justify-center rounded border text-[14px] transition-colors focus:outline-none ${
             style.smallCaps ? TOGGLE_BUTTON_ACTIVE : TOGGLE_BUTTON_INACTIVE
           }`}
           onClick={() => publishStyle({ smallCaps: !style.smallCaps })}
@@ -586,7 +586,7 @@ const Text: React.FC<{}> = () => {
           id="text-underline"
           aria-label="Underline"
           aria-pressed={style.underline}
-          className={`w-9 h-9 flex items-center justify-center rounded border text-[20px] transition-colors focus:outline-none ${
+          className={`w-8 h-8 flex items-center justify-center rounded border text-[20px] transition-colors focus:outline-none ${
             style.underline ? TOGGLE_BUTTON_ACTIVE : TOGGLE_BUTTON_INACTIVE
           }`}
           onClick={handleUnderlineToggle}
@@ -597,7 +597,7 @@ const Text: React.FC<{}> = () => {
           id="text-strikethrough"
           aria-label="Strikethrough"
           aria-pressed={style.strikethrough}
-          className={`w-9 h-9 flex items-center justify-center rounded border text-[20px] transition-colors focus:outline-none ${
+          className={`w-8 h-8 flex items-center justify-center rounded border text-[20px] transition-colors focus:outline-none ${
             style.strikethrough ? TOGGLE_BUTTON_ACTIVE : TOGGLE_BUTTON_INACTIVE
           }`}
           onClick={handleStrikethroughToggle}
@@ -606,7 +606,7 @@ const Text: React.FC<{}> = () => {
         </button>
       </div>
 
-      <div className="h-6 w-px bg-gray-300 dark:bg-gray-600 mx-2" aria-hidden="true" />
+      <div className="h-6 w-px bg-gray-300 dark:bg-gray-600 mx-1" aria-hidden="true" />
 
       {editing && (
         <div className="flex gap-2 ml-2">
