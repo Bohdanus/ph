@@ -180,6 +180,67 @@ describe('store workspace: the registry and the live photo move together', () =>
     expect(live(env.result).documentId).toBe('photo-b');
   });
 
+  it('a store whose reducer throws rolls the registry back, leaves the parked set alone, and a later valid switch works (PEWORK-946)', async () => {
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    let poison = true;
+    const env = setup((host) => ({
+      ...host,
+      dispatch: (action) => {
+        if (poison && action.type === 'SWITCH_DOCUMENT') {
+          const incoming = Object.defineProperty({ ...action.payload.incoming }, 'layers', {
+            enumerable: true,
+            get() {
+              throw new Error('boom');
+            },
+          });
+          host.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming } });
+          return;
+        }
+        host.dispatch(action);
+      },
+    }));
+    act(() => {
+      env.result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: replacePayload('photo-a', 'A') });
+    });
+    const a = env.binding.adoptLive('photo.jpg')!;
+    let b = '';
+    act(() => {
+      const outcome = env.binding.addPhoto({ label: 'photo.jpg', payload: replacePayload('photo-b', 'B') });
+      if (outcome.ok) b = outcome.sessionId;
+    });
+    const registryBefore = env.binding.workspace.getSnapshot();
+    const liveBefore = live(env.result);
+
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await env.binding.workspace.switchTo(a);
+    });
+
+    expect(outcome).toMatchObject({ ok: false, reason: 'publish-failed' });
+    expect(env.binding.workspace.getSnapshot().activeId).toBe(b);
+    expect(env.binding.workspace.getSnapshot().sessions.map((s) => s.id)).toEqual(
+      registryBefore.sessions.map((s) => s.id)
+    );
+    expect(live(env.result)).toBe(liveBefore);
+    // B is live and must not have been parked by the failed switch: releasing it is refused.
+    act(() => {
+      env.result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-b' } });
+    });
+    expect(dispose).not.toHaveBeenCalledWith('photo-b');
+
+    poison = false;
+    await act(async () => {
+      await expect(env.binding.workspace.switchTo(a)).resolves.toEqual({ ok: true });
+    });
+    expect(live(env.result).documentId).toBe('photo-a');
+    expect(env.binding.workspace.getSnapshot().activeId).toBe(a);
+    // B is parked now, so it can be released, and A (live) cannot.
+    act(() => {
+      env.result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-b' } });
+    });
+    expect(dispose).toHaveBeenCalledWith('photo-b');
+  });
+
   it('refuses to switch, and to add a photo, when something replaced the live photo behind the registry', async () => {
     const { result, binding, a } = twoPhotos();
     act(() => {
