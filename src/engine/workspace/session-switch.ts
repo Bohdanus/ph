@@ -18,7 +18,8 @@
  * this module has no history to write.
  *
  * ATOMICITY. Activation and publication run inside ONE `commit` step. A store that owns listeners passes its own `commit`, which
- * writes silently while the step runs, restores silently if it throws and notifies once if it succeeds; without one, the default
+ * writes silently while the step runs, restores the registry if it throws, and notifies ONCE at the end of the outermost step
+ * whenever the step wrote anything, after a success or a rollback alike (see `workspace-store.ts`); without one, the default
  * restores the registry read before the step on a throw. Writes the step makes reentrantly (publish saving the outgoing photo,
  * say) belong to the step: they stand together on success and are undone together on failure.
  *

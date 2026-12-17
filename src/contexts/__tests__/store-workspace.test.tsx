@@ -612,7 +612,7 @@ describe('closing one photo (PEWORK-579)', () => {
       outcome = await closing;
     });
 
-    expect(outcome).toEqual({ ok: false, reason: 'stale-target' });
+    expect(outcome).toEqual({ ok: false, reason: 'edited-while-switching' });
     // The switch to A happened; B stays open as a parked photo that keeps the edit.
     expect(live(env.result).documentId).toBe('photo-a');
     const snapshot = env.binding.workspace.getSnapshot();

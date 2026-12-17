@@ -94,7 +94,13 @@ export function createWorkspaceStore<T, P>(options: WorkspaceStoreOptions<T, P>)
     let failure: unknown;
     transaction++;
     try {
-      step();
+      const result: unknown = step();
+      // A step must be synchronous: anything it would do after an await would escape the transaction.
+      if (result !== null && (typeof result === 'object' || typeof result === 'function')) {
+        if (typeof (result as { then?: unknown }).then === 'function') {
+          throw new TypeError('workspace commit: the step returned a promise; a step must be synchronous');
+        }
+      }
     } catch (error) {
       failed = true;
       failure = error;
@@ -160,7 +166,8 @@ export function createWorkspaceStore<T, P>(options: WorkspaceStoreOptions<T, P>)
     switchTo: (target: unknown): Promise<SwitchOutcome> => switcher.switchTo(target),
     /**
      * Groups writes made through this store's own writers into one atomic step: all stand or, if `step` throws, none do, and
-     * listeners hear once at the end. Steps may nest; only the outermost one notifies.
+     * listeners hear once at the end. Steps may nest; only the outermost one notifies. `step` must be synchronous: a step that
+     * returns a promise or other thenable is rolled back and a TypeError is thrown.
      */
     commit,
   };

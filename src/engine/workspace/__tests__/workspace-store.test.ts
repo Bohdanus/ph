@@ -155,6 +155,37 @@ describe('workspace store: the single owner of the session registry', () => {
     expect(seen[0]).toBe(before);
   });
 
+  it.each([
+    ['a promise', () => Promise.resolve()],
+    ['a hand-written thenable', () => ({ then: () => {} })],
+  ])('a step that returns %s is rolled back with a TypeError', (_name, tail) => {
+    const { store } = make();
+    const a = store.open({ label: 'a', data: { name: 'a' } });
+    const before = store.getSnapshot();
+    const seen: unknown[] = [];
+    store.subscribe(() => seen.push(store.getSnapshot()));
+
+    expect(() =>
+      store.commit((() => {
+        store.update(a, { data: { name: 'written' } });
+        return tail();
+      }) as () => void)
+    ).toThrow(TypeError);
+    expect(store.getSnapshot()).toBe(before);
+    expect(seen).toEqual([before]);
+  });
+
+  it('a step that returns a plain value is not mistaken for a promise', () => {
+    const { store } = make();
+    const a = store.open({ label: 'a', data: { name: 'a' } });
+
+    store.commit((() => {
+      store.update(a, { data: { name: 'written' } });
+      return { then: 'not callable' };
+    }) as () => void);
+    expect(store.getSnapshot().sessions[0]!.data.name).toBe('written');
+  });
+
   it('a step that throws before writing anything notifies nobody', () => {
     const { store } = make();
     store.open({ label: 'a', data: { name: 'a' } });

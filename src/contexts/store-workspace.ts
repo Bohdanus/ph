@@ -67,6 +67,11 @@ export type ClosePhotoOutcome =
         | 'closed'
         | 'cancelled'
         | 'stale-target'
+        /**
+         * The photo was edited while its neighbour was preparing. Unlike every other refusal the workspace HAS moved: the
+         * neighbour is now active and live, and the photo is still open, parked, with the edit. Nothing was discarded.
+         */
+        | 'edited-while-switching'
         | 'live-mismatch'
         | 'neighbor-failed'
         | 'superseded'
@@ -139,7 +144,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     // The switch saved the slice this photo left with. An edit made while the neighbour was preparing is in that slice, not in
     // what the user decided about: keep the photo, now parked, with the edit, rather than discard it.
     const parked = getSession(after, record.id)!;
-    if (!checkStoreDataToken(liveToken, parked.data).ok) return { ok: false, reason: 'stale-target' };
+    if (!checkStoreDataToken(liveToken, parked.data).ok) return { ok: false, reason: 'edited-while-switching' };
     workspace.close(record.id);
     host.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: record.data.documentId } });
     return { ok: true, closedId: record.id, activeId: workspace.getSnapshot().activeId };
