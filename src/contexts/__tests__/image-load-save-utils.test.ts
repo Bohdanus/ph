@@ -282,6 +282,65 @@ describe('document downloads', () => {
     expect(downloads[0].name).toBe('design.webp');
   });
 
+  describe('a canvas encoder that fell back to another type', () => {
+    function stubBlob(canvas: HTMLCanvasElement, blob: Blob | null) {
+      return vi.spyOn(canvas, 'toBlob').mockImplementation((callback) => {
+        callback(blob);
+      });
+    }
+
+    it('refuses a WebP request answered with PNG bytes: no object URL, no click, an actionable message', async () => {
+      const canvas = document.createElement('canvas');
+      stubBlob(canvas, new Blob(['png'], { type: 'image/png' }));
+      await expect(saveImageToDisk(canvas, 'design', 'image/webp')).rejects.toThrow(
+        'This browser cannot encode WebP (it returned image/png). Choose another format.'
+      );
+      expect(createObjectURL).not.toHaveBeenCalled();
+      expect(downloads).toEqual([]);
+    });
+
+    it.each([
+      ['image/png', 'image/jpeg'],
+      ['image/jpeg', 'image/webp'],
+      ['image/webp', 'image/png'],
+    ])('refuses a %s request answered with %s', async (format, returned) => {
+      const canvas = document.createElement('canvas');
+      stubBlob(canvas, new Blob(['x'], { type: returned }));
+      await expect(saveImageToDisk(canvas, 'design', format)).rejects.toThrow('This browser cannot encode');
+      expect(downloads).toEqual([]);
+      expect(createObjectURL).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['image/png', 'image/png', undefined],
+      ['image/jpeg', 'image/jpeg', 0.5],
+      ['image/webp', 'image/webp', 0.5],
+      ['image/webp', 'IMAGE/WebP; charset=binary', undefined],
+    ])('still downloads a %s request answered with %s', async (format, returned, quality) => {
+      const canvas = document.createElement('canvas');
+      const blob = new Blob(['x'], { type: returned });
+      stubBlob(canvas, blob);
+      await saveImageToDisk(canvas, 'design', format, quality);
+      expect(createObjectURL).toHaveBeenCalledExactlyOnceWith(blob);
+      expect(downloads).toHaveLength(1);
+    });
+
+    it('keeps a blob that reports no type, because it says nothing about what it holds', async () => {
+      const canvas = document.createElement('canvas');
+      const blob = new Blob(['x']);
+      stubBlob(canvas, blob);
+      await saveImageToDisk(canvas, 'design', 'image/webp');
+      expect(createObjectURL).toHaveBeenCalledExactlyOnceWith(blob);
+    });
+
+    it('does not rewrite the file name or fall back silently when it refuses', async () => {
+      const canvas = document.createElement('canvas');
+      stubBlob(canvas, new Blob(['png'], { type: 'image/png' }));
+      await expect(saveImageToDisk(canvas, 'design.webp', 'webp')).rejects.toThrow();
+      expect(downloads).toEqual([]);
+    });
+  });
+
   it('rejects a failed canvas encoding without downloading', async () => {
     const canvas = document.createElement('canvas');
     vi.spyOn(canvas, 'toBlob').mockImplementation((callback) => {
