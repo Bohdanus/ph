@@ -31,8 +31,10 @@ Options: `colorSpace` (`'linear'` default, `'srgb'`), `highlight` (`{ amount, th
 - **Working space** is scene-linear by default (sRGB decode, average, encode). `'srgb'` averages encoded
   values and is kept only as a comparison.
 - **Highlight boost**: tap weight is multiplied by `1 + amount * smoothstep(threshold, 1, L)` of the tap's
-  linear luminance `L`, and the result is the gain-weighted mean (boost before blur, restore after, in one
-  pass). Gain is monotonic in `L` and bounded to `[1, 1 + amount]`; `amount` clamps to 0..32. The result
+  luminance `L` **in the working space**, and the result is the gain-weighted mean (boost before blur,
+  restore after, in one pass). In `'linear'` (the default) `L` is scene-linear; with `colorSpace: 'srgb'` it is
+  computed from the encoded values, so the same `threshold` starts the boost at a darker pixel (grey 140 is
+  linear 0.26 and encoded 0.55: not boosted in linear mode, boosted at the default 0.5 in sRGB mode). Gain is monotonic in `L` and bounded to `[1, 1 + amount]`; `amount` clamps to 0..32. The result
   stays within the range of the inputs, so nothing clips. A pixel already clipped to white (`L = 1`) gets
   the maximum gain and cannot be boosted further. `amount = 0` is a plain blur.
 - **Zero radius is an exact identity**: radii below 1 px contain only the centre tap, so the pixel is
@@ -48,12 +50,19 @@ Options: `colorSpace` (`'linear'` default, `'srgb'`), `highlight` (`{ amount, th
 - **Field Blur** interpolates pin radii by inverse-distance weighting (power 2, exact at pins). **Iris**
   is radius 0 inside a rotatable ellipse with a smoothstep rise over `feather` (a fraction of the ellipse).
   **Tilt-Shift** is radius 0 in a band at `angleDeg`, with a smoothstep rise over `transition` px on both sides.
+- **Angle convention**: y grows downwards and a positive `angleDeg` turns clockwise on screen. The Iris
+  semi-axis `rx` and the Tilt-Shift band run along `(cos a, sin a)`; Spin Blur's `angleDeg` is the total arc swept
+  through each pixel (centred on it, so `rho * angle / 2` px to each side, taps at equal arc spacing, 0 to 360).
+  At 360 degrees the two ends of the arc meet at the antipodal point, which is sampled once, so the circle uses
+  `2m` equal taps instead of `2m + 1`.
 
 ## Limits and cost
 
 - Cost is O(pixels x R^2) for the disc gather. Radii clamp to 64 px; line and arc kernels use at most 129
   taps, so very long arcs are undersampled. Images over 32 Mpx throw `RangeError`.
-- Memory: the output image plus one Float32Array radius field (4 bytes per pixel); no other buffers.
+- Memory: the output image plus, for Field, Iris and Tilt-Shift, two Float32Array radius fields alive at once
+  (the generated field and the sanitised copy the gather makes of it): 8 bytes per pixel, 256 MB at the 32 Mpx
+  cap. Spin and Path allocate nothing besides the output; no per-tap or per-row buffers.
 - Indicative timing from one noisy run on a developer laptop (512 x 512 noise, single thread; not a
   benchmark): about 2 s/Mpx at R = 5, 8 s/Mpx at R = 15, 49 s/Mpx at R = 40. No pyramid or downscaled
   preview fallback exists; callers needing speed at large R must downscale first.

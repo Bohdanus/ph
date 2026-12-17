@@ -2,6 +2,9 @@ import { useEffect, useRef, type PointerEvent, type RefObject } from 'react';
 
 import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
+import { useWorkspaceFitScale } from '../../hooks/useWorkspaceFitScale.ts';
+import { useDevicePixelRatio } from '../../hooks/useDevicePixelRatio.ts';
+import { DEFAULT_VIEW_STATE, effectiveViewZoom } from '../../contexts/view-state.ts';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import { clearCanvasBackingStore, resetOverlayAlpha } from '../../util/canvas.ts';
 import type { Point, Size } from '../../contexts/general-types.ts';
@@ -145,14 +148,24 @@ export const drawRulerRule = (ctx: CanvasRenderingContext2D, measurement: RulerM
  * constraint while Shift is held, and pointer-up leaves the line standing.
  */
 export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) => {
-  const [{ containerRef, totalSize, documentId, documentFrame: frame }] = useStore();
+  const [{ containerRef, totalSize, documentId, documentFrame: frame, viewState }] = useStore();
   const { toolArgs } = useCurrentTool();
   const measurement = useRulerMeasurement();
 
-  const { getLocalCoords, dimensionsRef, isPointerDownValid, isPointerMoveValid, isPointerUpValid } =
-    usePointerPosition({ ref: containerRef, imageSize: totalSize });
+  const { getLocalCoords, isPointerDownValid, isPointerMoveValid, isPointerUpValid } = usePointerPosition({
+    ref: containerRef,
+    imageSize: totalSize,
+  });
 
   const draftRef = useRef<RulerDraft | null>(null);
+
+  // The overlay is drawn in document pixels and shown through the contain fit AND the view zoom, so a
+  // rule that is one screen pixel wide divides by both (logical scale, not DPR: the backing-store ratio
+  // is already in the canvas transform). Both are reactive, so a keyboard zoom, a workspace resize or a
+  // display-density change repaints the stationary line instead of leaving it at its drawn width.
+  const fitScale = useWorkspaceFitScale();
+  const devicePixelRatio = useDevicePixelRatio();
+  const screenScale = fitScale * effectiveViewZoom(viewState ?? DEFAULT_VIEW_STATE);
 
   // Another document, or another origin or size of this one: the line is dropped rather than shown on
   // a document it was not drawn on. See the store's own doc.
@@ -167,8 +180,10 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
     // session, so a previous tool's `globalAlpha` leaks into this one's stroke.
     resetOverlayAlpha(ctx);
     clearCanvasBackingStore(ctx);
-    if (measurement) drawRulerRule(ctx, measurement, dimensionsRef.current.scale);
-  }, [measurement, dimensionsRef, overlayCtxRef]);
+    if (measurement) drawRulerRule(ctx, measurement, screenScale);
+    // `devicePixelRatio` is a dependency without being read: a DPR change makes Main reset the overlay's
+    // backing store (which wipes the pixels), and this repaint runs after that layout effect.
+  }, [measurement, screenScale, devicePixelRatio, overlayCtxRef]);
 
   // The overlay canvas is shared, so this area owns clearing what it drew. The size is read off the
   // canvas at call time rather than off `totalSize`, which is what keeps a resize from under-clearing.

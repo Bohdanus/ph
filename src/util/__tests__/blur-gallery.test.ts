@@ -8,6 +8,7 @@ import {
   irisBlur,
   irisBlurRadiusField,
   linearToSrgb8,
+  MAX_BLUR_PIXELS,
   MAX_BLUR_RADIUS,
   MAX_HIGHLIGHT_AMOUNT,
   pathBlur,
@@ -155,6 +156,36 @@ describe('radius field generators', () => {
     expect(a[32 * 41 + 20]).toBe(5);
     expect(b[20 * 41 + 32]).toBe(5);
     expect(b[32 * 41 + 20]).toBe(0);
+  });
+
+  it('iris: a positive angle turns the first semi-axis towards +y (clockwise on screen, y down)', () => {
+    // At 45 degrees the 20 px axis runs along (1, 1): (+13, +13) is inside, (+13, -13) is far outside.
+    const f = irisBlurRadiusField(101, 101, { cx: 50, cy: 50, rx: 20, ry: 8, radius: 10, angleDeg: 45, feather: 0 });
+    expect(f[63 * 101 + 63]).toBe(0);
+    expect(f[37 * 101 + 63]).toBe(10);
+    expect(f[37 * 101 + 37]).toBe(0);
+    expect(f[63 * 101 + 37]).toBe(10);
+  });
+
+  it('iris: the rise outside the ellipse is a smoothstep of (t - 1) / feather', () => {
+    // Circle of radius 20, feather 0.5, radius 16: t = 1.1 -> smoothstep(0.2), t = 1.25 -> smoothstep(0.5).
+    const f = irisBlurRadiusField(101, 101, { cx: 50, cy: 50, rx: 20, ry: 20, radius: 16, feather: 0.5 });
+    const smooth = (x: number): number => x * x * (3 - 2 * x);
+    expect(f[50 * 101 + 72]).toBeCloseTo(16 * smooth(0.2), 4); // a linear ramp would give 3.2
+    expect(f[50 * 101 + 73]).toBeCloseTo(16 * smooth(0.3), 4);
+    expect(f[50 * 101 + 75]).toBeCloseTo(8, 4);
+    expect(f[50 * 101 + 80]).toBe(16);
+  });
+
+  it('tilt-shift: a positive angle runs the band along (cos a, sin a), and the rise is a smoothstep over transition', () => {
+    const t = tiltShiftRadiusField(101, 101, { cx: 50, cy: 50, angleDeg: 45, focusHalfWidth: 5, radius: 10 });
+    expect(t[60 * 101 + 60]).toBe(0); // (+10, +10) is on the band axis
+    expect(t[40 * 101 + 60]).toBe(10); // (+10, -10) is 14 px off it
+    const f = tiltShiftRadiusField(41, 101, { cx: 20, cy: 50, focusHalfWidth: 5, transition: 20, radius: 16 });
+    const smooth = (x: number): number => x * x * (3 - 2 * x);
+    expect(f[(55 + 5) * 41]).toBeCloseTo(16 * smooth(0.25), 4);
+    expect(f[(55 + 10) * 41]).toBeCloseTo(8, 4); // half way through the transition; ignoring it would give 16
+    expect(f[(55 + 20) * 41]).toBe(16);
   });
 
   it('tilt-shift: sharp band, symmetric rise, angle rotates the band', () => {
@@ -460,6 +491,20 @@ describe('disc gather kernel', () => {
     ).toThrow(RangeError);
   });
 
+  it('enforces the 32 Mpx cap itself, before the data length is looked at', () => {
+    expect(MAX_BLUR_PIXELS).toBe(1 << 25);
+    const over = { width: 8192, height: 4097, data: new Uint8Array(0) }; // 33,562,624 pixels
+    expect(() => blurWithRadiusField(over, new Float32Array(0))).toThrow(/pixel cap/);
+    expect(() => spinBlur(over, { cx: 0, cy: 0, angleDeg: 10 })).toThrow(/pixel cap/);
+    expect(() => pathBlur(over, { points: [], length: 1 })).toThrow(/pixel cap/);
+    expect(() => fieldBlurRadiusField(8192, 4097, { pins: [] })).toThrow(/pixel cap/);
+    expect(() => irisBlurRadiusField(8192, 4097, { cx: 0, cy: 0, rx: 1, ry: 1, radius: 1 })).toThrow(/pixel cap/);
+    expect(() => tiltShiftRadiusField(8192, 4097, { cx: 0, cy: 0, focusHalfWidth: 1, radius: 1 })).toThrow(/pixel cap/);
+    // Exactly at the cap the size is accepted, so the (empty) data is what gets refused.
+    const atCap = { width: MAX_BLUR_PIXELS, height: 1, data: new Uint8Array(0) };
+    expect(() => blurWithRadiusField(atCap, new Float32Array(0))).toThrow(/does not match/);
+  });
+
   it('NaN and negative radii count as 0; oversized radii clamp to MAX_BLUR_RADIUS', () => {
     const img = noise(9, 9, 9);
     const bad = new Float32Array(81).fill(NaN);
@@ -637,6 +682,210 @@ describe('spinBlur', () => {
     };
     expect(dev(10)).toBeGreaterThanOrEqual(dev(30));
     expect(dev(30)).toBeGreaterThanOrEqual(dev(90));
+  });
+});
+
+describe('spinBlur geometry', () => {
+  const c = 20;
+  const white: Rgba = [255, 255, 255, 255];
+  const black: Rgba = [0, 0, 0, 255];
+  const dotAt = (dx: number, dy = 0): BlurImage =>
+    make(41, 41, (x, y) => (x === c + dx && y === c + dy ? white : black));
+  const srgb: BlurOptions = { colorSpace: 'srgb' };
+
+  it('sweeps angleDeg in total with 2m + 1 equal taps, m = floor(rho * angle / 2), and nothing beyond the arc', () => {
+    const out = spinBlur(dotAt(10), { cx: c, cy: c, angleDeg: 60 }, srgb);
+    // rho = 10 and 60 degrees: m = floor(5.23) = 5, so 11 taps and only the pixel itself hits the dot.
+    expect(px(out, c + 10, c)[0]).toBe(Math.round(255 / 11));
+    // The arc through a pixel spans +-30 degrees: 18 degrees away reaches the dot, 45 degrees does not.
+    expect(px(out, c + 9, c + 3)[0]).toBeGreaterThan(0);
+    expect(px(out, c + 7, c + 7)[0]).toBe(0);
+    expect(px(out, c + 5, c + 8)[0]).toBe(0); // 58 degrees away
+    // Mirror: the same holds on the other side of the dot.
+    expect(px(out, c + 9, c - 3)[0]).toBe(px(out, c + 9, c + 3)[0]);
+    expect(px(out, c + 7, c - 7)[0]).toBe(0);
+  });
+
+  it('copies a pixel whose half arc rho * angle / 2 is under 1 px bit-exactly', () => {
+    // rho = 4 and 17 degrees: half arc 0.59 px, so m = 0. A kernel that used rho * angle would blur it.
+    const out = spinBlur(dotAt(4), { cx: c, cy: c, angleDeg: 17 }, srgb);
+    expect(px(out, c + 4, c)).toEqual([255, 255, 255, 255]);
+  });
+
+  it('clamps the angle to 0..360 degrees', () => {
+    const dot = dotAt(10);
+    expect(
+      equalBytes(spinBlur(dot, { cx: c, cy: c, angleDeg: 720 }), spinBlur(dot, { cx: c, cy: c, angleDeg: 360 }))
+    ).toBe(true);
+    expect(equalBytes(spinBlur(dot, { cx: c, cy: c, angleDeg: -30 }), dot)).toBe(true);
+    expect(equalBytes(spinBlur(dot, { cx: c, cy: c, angleDeg: 0 }), dot)).toBe(true);
+  });
+
+  it('a full circle weights every location equally: the antipodal tap is not counted twice', () => {
+    const out = spinBlur(dotAt(10), { cx: c, cy: c, angleDeg: 360 }, srgb);
+    // m = floor(10 * 2 pi / 2) = 31 and 2m = 62 distinct taps: each carries 255 / 62 = 4.1.
+    const ring: number[] = [];
+    for (let y = 0; y < 41; y++) {
+      for (let x = 0; x < 41; x++) {
+        if (Math.abs(Math.hypot(x - c, y - c) - 10) < 0.5) ring.push(out.data[(y * 41 + x) * 4]);
+      }
+    }
+    expect(ring.length).toBeGreaterThan(50);
+    expect(Math.max(...ring)).toBeLessThanOrEqual(5); // with the double count the antipode reads 8
+    expect(px(out, c - 10, c)[0]).toBeLessThanOrEqual(5);
+    expect(px(out, c - 10, c)[0]).toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe('pathBlur geometry', () => {
+  const white: Rgba = [255, 255, 255, 255];
+  const black: Rgba = [0, 0, 0, 255];
+  const srgb: BlurOptions = { colorSpace: 'srgb' };
+  const columns = (width: number, height: number): BlurImage =>
+    make(width, height, (x) => (x % 2 === 0 ? white : black));
+
+  it('uses the nearest segment, not the nearest infinite line (ties go to the lowest index)', () => {
+    const image = columns(60, 40);
+    // (50, 3) lies 3 px from the infinite line of the first segment but 17 px from the second segment
+    // itself and 40 px from the first one: the second (diagonal) segment decides the direction.
+    const bend = [
+      { x: 0, y: 0 },
+      { x: 10, y: 0 },
+      { x: 50, y: 23 },
+    ];
+    const blur = (points: typeof bend): number[] => px(pathBlur(image, { points, length: 6 }, srgb), 50, 3);
+    expect(blur(bend)).toEqual(blur(bend.slice(1)));
+    expect(blur(bend)).not.toEqual(blur(bend.slice(0, 2)));
+
+    // (20, 20) is exactly 10 px from the horizontal first segment and from the vertical last one:
+    // the tie goes to the lower index, the horizontal one, which smears these columns.
+    const tie = [
+      { x: 15, y: 30 },
+      { x: 25, y: 30 },
+      { x: 30, y: 25 },
+      { x: 30, y: 15 },
+    ];
+    const square = columns(41, 41);
+    const at = (points: typeof tie): number[] => px(pathBlur(square, { points, length: 6 }, srgb), 20, 20);
+    expect(at(tie)).toEqual(at(tie.slice(0, 2)));
+    expect(at(tie)).not.toEqual(at(tie.slice(2)));
+    expect(at(tie.slice(2))).toEqual([255, 255, 255, 255]); // the vertical segment leaves the columns alone
+  });
+
+  it('fades the length linearly with the distance from the path and copies pixels at the influence radius', () => {
+    // Rows alternate white (even) and black; the path is the vertical line x = 20, length 16, influence 8.
+    // At distance d the length is 16 * (1 - d / 8), m = length / 2 taps on each side at 1 px spacing.
+    const rows = make(41, 41, (_x, y) => (y % 2 === 0 ? white : black));
+    const out = pathBlur(
+      rows,
+      {
+        points: [
+          { x: 20, y: 0 },
+          { x: 20, y: 40 },
+        ],
+        length: 16,
+        influence: 8,
+      },
+      srgb
+    );
+    const whiteTaps = (m: number): number => (m % 2 === 0 ? m + 1 : m); // even offsets -m..m at an even row
+    for (const [distance, m] of [
+      [0, 8],
+      [2, 6],
+      [4, 4],
+      [6, 2],
+      [7, 1],
+    ] as const) {
+      expect(px(out, 20 + distance, 20)[0], `distance ${distance}`).toBe(
+        Math.round((255 * whiteTaps(m)) / (2 * m + 1))
+      );
+    }
+    expect(px(out, 28, 20)).toEqual(px(rows, 28, 20)); // at the influence radius the blur is gone
+    expect(px(out, 35, 20)).toEqual(px(rows, 35, 20));
+  });
+
+  it('clamps the length to 2 * MAX_BLUR_RADIUS px (129 taps)', () => {
+    const tall = make(5, 301, (_x, y) => (y === 150 ? white : black));
+    const out = pathBlur(
+      tall,
+      {
+        points: [
+          { x: 2, y: 0 },
+          { x: 2, y: 300 },
+        ],
+        length: 1000,
+      },
+      srgb
+    );
+    expect(px(out, 2, 150)[0]).toBe(Math.round(255 / (2 * MAX_BLUR_RADIUS + 1)));
+    expect(px(out, 2, 150 + MAX_BLUR_RADIUS)[0]).toBe(2); // the last pixel whose reach touches the row
+    expect(px(out, 2, 150 + MAX_BLUR_RADIUS + 1)[0]).toBe(0);
+    expect(px(out, 2, 150 - MAX_BLUR_RADIUS - 1)[0]).toBe(0);
+  });
+});
+
+describe('highlight boost and alpha in the 1-D kernels', () => {
+  const black: Rgba = [0, 0, 0, 255];
+  const srgb: BlurOptions = { colorSpace: 'srgb' };
+  // A single coloured pixel at (10, 2) in a black 21 x 5 image; the path blurs along row 2 with
+  // m = 2, so the pixel at (9, 2) averages x = 7..11: four black taps and the coloured one.
+  const row = (colour: Rgba): BlurImage => make(21, 5, (x, y) => (x === 10 && y === 2 ? colour : black));
+  const along = [
+    { x: 0, y: 2 },
+    { x: 20, y: 2 },
+  ];
+  const blurred = (colour: Rgba, options: BlurOptions): number[] =>
+    px(pathBlur(row(colour), { points: along, length: 4 }, options), 9, 2);
+  const luma = (c: Rgba): number => (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]) / 255;
+
+  it('weights each tap by the highlight gain of its luminance (Rec. 709 weights)', () => {
+    for (const [colour, threshold] of [
+      [[255, 255, 255, 255], 0.5],
+      [[0, 255, 0, 255], 0.5],
+      [[255, 0, 0, 255], 0.1],
+      [[200, 100, 50, 255], 0.1],
+    ] as const) {
+      const gain = highlightGain(luma(colour), 8, threshold);
+      expect(gain).toBeGreaterThan(1);
+      const out = blurred(colour, { ...srgb, highlight: { amount: 8, threshold } });
+      for (let ch = 0; ch < 3; ch++) {
+        expect(out[ch], `${colour.join(',')} channel ${ch}`).toBe(Math.round((gain * colour[ch]) / (gain + 4)));
+      }
+    }
+    // A plain blur of the white pixel is 255 / 5; the boost lifts it to 255 * 9 / 13.
+    expect(blurred([255, 255, 255, 255], srgb)[0]).toBe(51);
+    expect(blurred([255, 255, 255, 255], { ...srgb, highlight: { amount: 8 } })[0]).toBe(177);
+  });
+
+  it('the default threshold is 0.5 and the luminance is taken in the working space', () => {
+    const grey: Rgba = [160, 160, 160, 255]; // encoded luminance 0.627, linear 0.35
+    const defaulted = blurred(grey, { ...srgb, highlight: { amount: 8 } });
+    expect(defaulted).toEqual(blurred(grey, { ...srgb, highlight: { amount: 8, threshold: 0.5 } }));
+    expect(defaulted[0]).toBeGreaterThan(blurred(grey, { ...srgb, highlight: { amount: 8, threshold: 0.7 } })[0]);
+    // Grey 140 is linear 0.26 and encoded 0.55: not boosted in linear light, boosted in sRGB.
+    const mid: Rgba = [140, 140, 140, 255];
+    expect(blurred(mid, { highlight: { amount: 8 } })).toEqual(blurred(mid, {}));
+    expect(blurred(mid, { ...srgb, highlight: { amount: 8 } })[0]).toBeGreaterThan(blurred(mid, srgb)[0]);
+  });
+
+  it('weights colour by partial alpha and averages alpha plainly', () => {
+    // x = 1 opaque red, x = 2 blue at alpha 51 (0.2), x = 3 opaque red: the blur at x = 2 is a weighted mean.
+    const image = make(5, 1, (x) =>
+      x === 1 ? [255, 0, 0, 255] : x === 2 ? [0, 0, 255, 51] : x === 3 ? [255, 0, 0, 255] : [0, 0, 0, 255]
+    );
+    const out = pathBlur(
+      image,
+      {
+        points: [
+          { x: 0, y: 0 },
+          { x: 4, y: 0 },
+        ],
+        length: 2,
+      },
+      srgb
+    );
+    // weights 1, 0.2, 1: red (255 * 2) / 2.2 = 232, blue 255 * 0.2 / 2.2 = 23; alpha (255 + 51 + 255) / 3 = 187
+    expect(px(out, 2, 0)).toEqual([232, 0, 23, 187]);
   });
 });
 

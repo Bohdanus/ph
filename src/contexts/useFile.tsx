@@ -431,11 +431,26 @@ export const FileProvider = ({ children }: FileProviderProps) => {
   };
 
   const openNewImageDialog = useCallback(() => {
+    // One New dialog at a time. A second request while one is shown is refused with null instead of overwriting the
+    // first resolver: overwritten, the first caller would never settle and Create could only reach the newer one
+    // (PEWORK-613). The refused caller treats it like a cancel; the shown dialog keeps its own request.
+    if (newResolverRef.current) return Promise.resolve<NewDocumentBlankParams | null>(null);
     setShowNewDialog(true);
     return new Promise<NewDocumentBlankParams | null>((resolve) => {
       newResolverRef.current = resolve;
     });
   }, []);
+
+  // A provider that goes away with a New dialog waiting settles that request as cancelled rather than leaving the
+  // caller's promise pending for good.
+  useEffect(
+    () => () => {
+      const waiting = newResolverRef.current;
+      newResolverRef.current = null;
+      waiting?.(null);
+    },
+    []
+  );
 
   const openLoadImageDialog = useCallback(() => {
     return new Promise<ImageUploadResponse | null>((resolve) => {

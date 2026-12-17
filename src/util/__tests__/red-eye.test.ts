@@ -6,6 +6,7 @@ import {
   MAX_DILATE_PX,
   MIN_SEED_PIXELS,
   petEyeScore,
+  RED_EYE_MAX_REGION_PIXELS,
   redEyeRegionAroundPoint,
   redEyeScore,
   rgbHueDegrees,
@@ -474,5 +475,180 @@ describe('review fixes (9 Dec 2026)', () => {
     expect(seg.status).toBe('no-pupil');
     expect(seg.weights.length).toBe(0);
     expect(seg.pupil.length).toBe(0);
+  });
+});
+
+describe('documented guarantees (independent review)', () => {
+  const smoothstep01 = (edge0: number, edge1: number, x: number): number => {
+    const t = Math.min(1, Math.max(0, (x - edge0) / (edge1 - edge0)));
+    return t * t * (3 - 2 * t);
+  };
+
+  /** A flat background with a hard-edged pupil disc of radius `radius` at the centre. */
+  const makeDisc = (background: Rgba, pupil: Rgba, radius: number, size = 40): Image => {
+    const image: Image = { width: size, height: size, data: new Uint8ClampedArray(size * size * 4) };
+    const c = size / 2;
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) setPx(image, x, y, Math.hypot(x - c, y - c) <= radius ? pupil : background);
+    }
+    return image;
+  };
+
+  const whole = (image: RedEyeImage): RedEyeRegion => ({ x: 0, y: 0, width: image.width, height: image.height });
+
+  it('scales the feather ring by the neighbour pixel own score: neutral surroundings stay at weight 0', () => {
+    // pupilSize 0 means no dilation, so everything outside the disc is feather ring.
+    const ringWeight = (surround: Rgba): number => {
+      const image = makeDisc(surround, RED_PUPIL, 4);
+      const seg = segmentRedEye(image, whole(image), { pupilSize: 0, feather: 2 });
+      expect(seg.status).toBe('ok');
+      return seg.weights[20 * 40 + 25]; // the first pixel outside the disc on the centre row
+    };
+    expect(ringWeight([100, 100, 100, 255])).toBe(0); // redness 0
+    const low = ringWeight([100, 70, 70, 255]); // redness 0.3
+    const high = ringWeight([100, 50, 50, 255]); // redness 0.5
+    expect(low).toBeGreaterThan(0);
+    // Same geometry, so the ratio of the two ring weights is the ratio of smoothsteps between a
+    // quarter of the 0.65 grow threshold and the threshold itself (3.97); no scaling gives 1,
+    // a ramp starting at 0 gives 1.95.
+    const expected = smoothstep01(0.1625, 0.65, 0.5) / smoothstep01(0.1625, 0.65, 0.3);
+    expect(high / low).toBeCloseTo(expected, 1);
+    expect(high).toBeLessThan(0.8);
+  });
+
+  it('never brightens an already dark pixel: the neutral level is capped at the pixel own base', () => {
+    const dark: Rgba = [60, 3, 3, 255]; // redness 0.95, base (G + B) / 2 = 3, below the default floor 10
+    const image = makeDisc(SKIN, dark, 4);
+    for (const options of [{}, { neutralFloor: 100 }, { darkenAmount: 100 }, { darkenAmount: 0, neutralFloor: 200 }]) {
+      const { copy } = run(image, options, whole(image));
+      expect(px(copy, 20, 20), JSON.stringify(options)).toEqual([3, 3, 3, 255]);
+    }
+  });
+
+  it('at darkenAmount 100 only 90 percent of the distance to neutralFloor is covered, so texture survives', () => {
+    const before = makeEye();
+    const centre = (options: RedEyeOptions): number[] => px(run(before, options).copy, 20, 20);
+    // base (38 + 34) / 2 = 36: 36 - (36 - 10) * 0.9 = 12.6 -> 13 (a full range would give the floor, 10)
+    expect(centre({ darkenAmount: 100 })).toEqual([13, 13, 13, 255]);
+    expect(centre({ darkenAmount: 0 })).toEqual([36, 36, 36, 255]);
+    const gradient = makeEye();
+    const levels = [22, 30, 38, 46, 54];
+    levels.forEach((v, i) => setPx(gradient, 20 + i - 2, 22, [220, v, v, 255]));
+    const out = run(gradient, { darkenAmount: 100 }).copy;
+    expect(levels.map((_, i) => px(out, 20 + i - 2, 22)[1])).toEqual([11, 12, 13, 14, 14]);
+  });
+
+  it('neutralFloor sets the level the darkening moves toward', () => {
+    const before = makeEye();
+    const centre = (neutralFloor?: number): number[] =>
+      px(run(before, { darkenAmount: 100, neutralFloor }).copy, 20, 20);
+    expect(centre(0)).toEqual([4, 4, 4, 255]); // 36 - 36 * 0.9 = 3.6
+    expect(centre(undefined)).toEqual([13, 13, 13, 255]); // default floor 10
+    expect(centre(30)).toEqual([31, 31, 31, 255]); // 36 - 6 * 0.9 = 30.6
+    expect(centre(-40)).toEqual(centre(0)); // clamped to 0..255
+  });
+
+  it('refuses regions over RED_EYE_MAX_REGION_PIXELS and images whose data is too short', () => {
+    expect(RED_EYE_MAX_REGION_PIXELS).toBe(4_000_000);
+    const huge: RedEyeImage = { width: 2001, height: 2001, data: new Uint8ClampedArray(0) }; // 4,004,001 px
+    const seg = segmentRedEye(huge, whole(huge));
+    expect(seg.status).toBe('region-too-large');
+    expect(seg.weights.length).toBe(0);
+    expect(seg.region).toEqual({ x: 0, y: 0, width: 2001, height: 2001 });
+    const result = correctRedEye(huge, whole(huge));
+    expect(result.status).toBe('region-too-large');
+    expect(result.pixelsChanged).toBe(0);
+
+    // Exactly 4,000,000 pixels is allowed (and, on flat skin, finds no pupil).
+    const limit: Image = { width: 4000, height: 1000, data: new Uint8ClampedArray(4000 * 1000 * 4) };
+    for (let i = 0; i < 4000 * 1000; i++) limit.data.set(SKIN, i * 4);
+    expect(correctRedEye(limit, whole(limit)).status).toBe('no-pupil');
+
+    const short: RedEyeImage = { width: 10, height: 10, data: new Uint8ClampedArray(10 * 10 * 4 - 1).fill(200) };
+    const refused = correctRedEye(short, whole(short));
+    expect(refused.status).toBe('empty-region');
+    expect(refused.region).toEqual({ x: 0, y: 0, width: 0, height: 0 });
+    expect(Array.from(short.data).every((v) => v === 200)).toBe(true);
+  });
+
+  it('dilates by at most 3 px, however large the pupil', () => {
+    expect(MAX_DILATE_PX).toBe(3); // the literal 3 below must follow the documented cap
+    const image = makeDisc([150, 140, 130, 255], RED_PUPIL, 14, 64);
+    const seg = segmentRedEye(image, whole(image), { pupilSize: 100, feather: 0 });
+    const pupil: Array<[number, number]> = [];
+    for (let i = 0; i < seg.pupil.length; i++) if (seg.pupil[i] === 1) pupil.push([i % 64, Math.floor(i / 64)]);
+    expect(pupil.length).toBeGreaterThan(500);
+    let farthest = 0;
+    for (let i = 0; i < seg.weights.length; i++) {
+      if (seg.weights[i] === 0) continue;
+      const x = i % 64;
+      const y = Math.floor(i / 64);
+      let nearest = Infinity;
+      for (const [px0, py0] of pupil) nearest = Math.min(nearest, Math.hypot(x - px0, y - py0));
+      farthest = Math.max(farthest, nearest);
+    }
+    expect(farthest).toBe(3); // dilated, but never past the cap (0.3 x radius 14 would allow 4)
+  });
+
+  it('uses Rec. 601 luma, not (G + B) / 2, as the neutral level in pet mode', () => {
+    const yellowGreen: Rgba = [200, 230, 40, 255]; // luma 199.4, (G + B) / 2 = 135
+    const before = makeEye(yellowGreen, 6);
+    const { copy, result } = run(before, { mode: 'pet', darkenAmount: 0 });
+    expect(result.status).toBe('changed');
+    expect(px(copy, 20, 21)).toEqual([199, 199, 199, 255]);
+  });
+
+  it('corrects the rim of a catchlight partially, along a smooth ramp in luma and in saturation', () => {
+    expect(catchlightStrength(192, 193, 192)).toBeCloseTo(0.5, 1); // luma half way between 170 and 215
+    expect(catchlightStrength(255, 220, 147)).toBeCloseTo(0.5, 1); // saturation half way between 0.30 and 0.55
+    expect(catchlightStrength(175, 175, 175)).toBeGreaterThan(0);
+    expect(catchlightStrength(175, 175, 175)).toBeLessThan(0.1);
+    expect(catchlightStrength(210, 210, 210)).toBeGreaterThan(0.9);
+    expect(catchlightStrength(210, 210, 210)).toBeLessThan(1);
+
+    const before = makeEye();
+    setPx(before, 21, 21, [192, 193, 192, 255]); // a rim pixel inside the pupil
+    const seg = segmentRedEye(before, REGION);
+    const weight = seg.weights[21 - REGION.x + (21 - REGION.y) * REGION.width];
+    expect(weight).toBeGreaterThan(0.4);
+    expect(weight).toBeLessThan(0.6);
+    const { copy } = run(before);
+    const now = px(copy, 21, 21)[0];
+    expect(now).toBeLessThan(192);
+    expect(now).toBeGreaterThan(100);
+  });
+
+  it('skips fully transparent pixels when scoring, so a larger transparent red blob cannot win maxPupils 1', () => {
+    const before = makeEye(RED_PUPIL, 3);
+    const blob: Array<[number, number]> = [];
+    for (let y = 9; y <= 15; y++) for (let x = 25; x <= 31; x++) blob.push([x, y]); // 49 px, more than the pupil
+    for (const [x, y] of blob) setPx(before, x, y, [RED_PUPIL[0], RED_PUPIL[1], RED_PUPIL[2], 0]);
+    const { copy, result } = run(before);
+    expect(result.status).toBe('changed');
+    expect(px(copy, 20, 20)[0]).toBeLessThan(120);
+    for (const [x, y] of blob) expect(px(copy, x, y)).toEqual([RED_PUPIL[0], RED_PUPIL[1], RED_PUPIL[2], 0]);
+  });
+
+  it('breaks a tie between equal pupils by the earliest pixel in row-major order', () => {
+    const image: Image = { width: 40, height: 40, data: new Uint8ClampedArray(40 * 40 * 4) };
+    for (let i = 0; i < 40 * 40; i++) image.data.set(SKIN, i * 4);
+    const square = (x0: number, y0: number): Array<[number, number]> => {
+      const out: Array<[number, number]> = [];
+      for (let y = y0; y < y0 + 3; y++) for (let x = x0; x < x0 + 3; x++) out.push([x, y]);
+      return out;
+    };
+    const early = square(26, 6); // first pixel in the top row, though it is the right-most
+    const late = square(6, 20);
+    for (const [x, y] of [...early, ...late]) setPx(image, x, y, RED_PUPIL);
+    const { copy, result } = run(image, {}, whole(image));
+    expect(result.status).toBe('changed');
+    expect(px(copy, 27, 7)[0]).toBeLessThan(120);
+    for (const [x, y] of late) expect(px(copy, x, y)).toEqual(Array.from(RED_PUPIL));
+  });
+
+  it('a petHueRange with min equal to max admits one hue, with the soft edge around it', () => {
+    const hue = rgbHueDegrees(70, 210, 100);
+    expect(petEyeScore(70, 210, 100, { min: hue, max: hue })).toBeGreaterThan(0.6);
+    expect(petEyeScore(40, 60, 220, { min: hue, max: hue })).toBe(0); // blue
   });
 });

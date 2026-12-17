@@ -775,11 +775,13 @@ export type PathSelection = {
  * selection).
  *
  * Soft-edge loss: RasterSelectionMask is binary, so every fractional value, including all
- * anti-aliasing and any feather, collapses to 0 or 1 and cannot be recovered. Edge pixels land
- * up to half a pixel off, so the selected area differs from the true area by at most the
- * count of partially covered pixels times 0.5, and in practice the signed error mostly
- * cancels. Keep the path (or the CoverageMask) as the source of truth, and re-derive the
- * selection after edits; soft selections need the fractional soft-mask asset (PH-19).
+ * anti-aliasing and any feather, collapses to 0 or 1 and cannot be recovered. A partially
+ * covered pixel with coverage c lands 1 - c off when selected and c off when not, so the
+ * selected area differs from the true area by at most the count of partially covered pixels
+ * times max(threshold, 1 - threshold): 0.5 at the default threshold, up to almost 1 for a
+ * threshold near 0 or 1. In practice the signed error mostly cancels. Keep the path (or the
+ * CoverageMask) as the source of truth, and re-derive the selection after edits; soft
+ * selections need the fractional soft-mask asset (PH-19).
  *
  * The coverage window must already be clipped to the document so the returned bounds are
  * valid selection bounds.

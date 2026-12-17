@@ -1,8 +1,8 @@
-import { fireEvent, render } from '@testing-library/react';
+import { act, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { COLOR_SAMPLER_READBACK_UNAVAILABLE } from '../../../tools/color-sampler-readback.ts';
-import { resetColorSamplersForTest, useColorSamplers } from '../../../tools/color-sampler-store.ts';
+import { addColorSampler, resetColorSamplersForTest, useColorSamplers } from '../../../tools/color-sampler-store.ts';
 import { COLOR_SAMPLER_HIT_RADIUS, type ColorSampler } from '../../../tools/colorSampler.ts';
 import { ColorSamplerToolArea } from '../ColorSamplerToolArea.tsx';
 
@@ -103,6 +103,8 @@ const storeState = {
   canvasRef: { current: workspace },
   containerRef: { current: document.createElement('div') },
   totalSize: { width: 800, height: 600 },
+  documentId: 'doc-A',
+  documentFrame: { x: 0, y: 0, width: 800, height: 600 } as { x: number; y: number; width: number; height: number },
   renderSelector: { source: 'legacy' as 'legacy' | 'pending' | 'durable' },
 };
 
@@ -187,6 +189,184 @@ function drag(
   fireEvent.pointerMove(area, { pointerId: 1, ...init });
   fireEvent.pointerUp(area, { button: 0, pointerId: 1, ...init });
 }
+
+describe('ColorSamplerToolArea document identity (PEWORK-587)', () => {
+  let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
+  let getContextSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    resetColorSamplersForTest();
+    workspace.width = 800;
+    workspace.height = 600;
+    workspace.removeAttribute('data-hidpi-ratio');
+    composited = new Uint8ClampedArray(workspace.width * workspace.height * 4);
+    fillCompositedOpaque();
+    strokes.length = 0;
+    outlines.length = 0;
+    faces.length = 0;
+    currentPath.length = 0;
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = '';
+    ctx.fillStyle = '';
+    ctx.font = '10px sans-serif';
+    ctx.textBaseline = 'alphabetic';
+    ctx.moveTo.mockImplementation((x: number, y: number) => void currentPath.push([x, y]));
+    ctx.lineTo.mockImplementation((x: number, y: number) => void currentPath.push([x, y]));
+    ctx.clearRect.mockClear();
+    readbackStub.getImageData.mockClear();
+    // Opt-in pixel read-back: the context `createMockCanvasContext` installs globally has no
+    // `getImageData` by design, which is exactly the branch the refusal test below has to be able to
+    // turn OFF deliberately.
+    getContextSpy = vi
+      .spyOn(workspace, 'getContext')
+      .mockReturnValue(readbackStub as unknown as CanvasRenderingContext2D);
+    consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    h.dispatch.mockReset();
+    h.getLocalCoords.mockReturnValue({ x: 0, y: 0 });
+    h.isPointerDownValid.mockReturnValue(true);
+    h.trackedPointerId.current = null;
+    h.dimensions.current.scale = 1;
+    storeState.renderSelector.source = 'legacy';
+    storeState.documentId = 'doc-A';
+    storeState.documentFrame = { x: 0, y: 0, width: 800, height: 600 };
+  });
+
+  afterEach(() => {
+    consoleErrorSpy.mockRestore();
+    getContextSpy.mockRestore();
+    overlay.getContext = originalGetContext;
+    storeState.documentId = 'doc-A';
+    storeState.documentFrame = { x: 0, y: 0, width: 800, height: 600 };
+  });
+
+  const fillFour = (el: HTMLElement) => {
+    for (const x of [100, 200, 300, 400]) click(el, { x, y: 100 });
+  };
+
+  it('drops the previous same-size document markers while the tool stays mounted, so the first press places a fresh #1', () => {
+    const view = renderArea();
+    const el = view.container;
+    fillFour(el);
+    expect(samplersAt(el)).toHaveLength(4);
+
+    storeState.documentId = 'doc-B';
+    view.rerender(
+      <>
+        <ColorSamplerToolArea
+          className="test"
+          overlayCtxRef={{ current: ctx as unknown as CanvasRenderingContext2D }}
+        />
+        <Probe />
+      </>
+    );
+    expect(samplersAt(el)).toEqual([]);
+
+    click(el, { x: 100, y: 100 });
+    expect(samplersAt(el).map((sampler) => sampler.id)).toEqual([1]);
+  });
+
+  it('drops the previous markers for a replacement that happened while the tool was hidden, at the first press', () => {
+    const first = renderArea();
+    fillFour(first.container);
+    first.unmount();
+
+    storeState.documentId = 'doc-B';
+    const second = renderArea();
+
+    expect(samplersAt(second.container)).toEqual([]);
+  });
+
+  it('keeps the markers across a tool switch within the same document', () => {
+    const first = renderArea();
+    fillFour(first.container);
+    first.unmount();
+
+    const second = renderArea();
+
+    expect(samplersAt(second.container)).toHaveLength(4);
+  });
+
+  it('drops markers when the frame origin shifts or the frame resizes', () => {
+    const view = renderArea();
+    click(view.container, { x: 100, y: 100 });
+    storeState.documentFrame = { x: 5, y: 0, width: 800, height: 600 };
+    view.rerender(
+      <>
+        <ColorSamplerToolArea
+          className="test"
+          overlayCtxRef={{ current: ctx as unknown as CanvasRenderingContext2D }}
+        />
+        <Probe />
+      </>
+    );
+
+    expect(samplersAt(view.container)).toEqual([]);
+  });
+
+  it('lets a drag started before a replacement neither move nor delete a new #1', () => {
+    const view = renderArea();
+    const el = view.container;
+    const area = areaOf(el);
+    click(el, { x: 200, y: 200 });
+
+    // Pick the old #1 up, and hold the pointer down.
+    pointer(204, 200);
+    fireEvent.pointerDown(area, { button: 0, pointerId: 1 });
+
+    // The document is replaced by a same-size one, and a new #1 is placed.
+    storeState.documentId = 'doc-B';
+    view.rerender(
+      <>
+        <ColorSamplerToolArea
+          className="test"
+          overlayCtxRef={{ current: ctx as unknown as CanvasRenderingContext2D }}
+        />
+        <Probe />
+      </>
+    );
+    act(() => {
+      addColorSampler({ x: 600, y: 400 }, '#abcdef');
+    });
+
+    // The old gesture finishes: outside the frame (a delete) and by moving.
+    pointer(900, 300);
+    fireEvent.pointerMove(area, { pointerId: 1 });
+    fireEvent.pointerUp(area, { button: 0, pointerId: 1 });
+
+    expect(samplersAt(el)).toEqual([{ id: 1, point: { x: 600, y: 400 }, color: '#abcdef' }]);
+  });
+  it('lets a drag started before a replacement not delete a new #1 when it is released outside the frame without a move', () => {
+    const view = renderArea();
+    const el = view.container;
+    const area = areaOf(el);
+    click(el, { x: 200, y: 200 });
+
+    // Pick the old #1 up, and hold the pointer down.
+    pointer(204, 200);
+    fireEvent.pointerDown(area, { button: 0, pointerId: 1 });
+
+    // The document is replaced by a same-size one, and a new #1 is placed.
+    storeState.documentId = 'doc-B';
+    view.rerender(
+      <>
+        <ColorSamplerToolArea
+          className="test"
+          overlayCtxRef={{ current: ctx as unknown as CanvasRenderingContext2D }}
+        />
+        <Probe />
+      </>
+    );
+    act(() => {
+      addColorSampler({ x: 600, y: 400 }, '#abcdef');
+    });
+
+    // The old gesture finishes: outside the frame (a delete) and by moving.
+    pointer(900, 300);
+    fireEvent.pointerUp(area, { button: 0, pointerId: 1 });
+
+    expect(samplersAt(el)).toEqual([{ id: 1, point: { x: 600, y: 400 }, color: '#abcdef' }]);
+  });
+});
 
 describe('ColorSamplerToolArea', () => {
   let consoleErrorSpy: ReturnType<typeof vi.spyOn>;

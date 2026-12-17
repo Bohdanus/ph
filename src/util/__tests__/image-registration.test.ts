@@ -255,17 +255,76 @@ describe('registerPlanes affine and homography', () => {
 });
 
 describe('registerPlanes explicit failure', () => {
-  it('refuses an unrelated pair instead of returning a transform', () => {
+  it('refuses an unrelated pair instead of returning a transform, with the stated reason', () => {
+    // Scenes 1 and 2: the first step already finds no positive correlation, so no correlation is
+    // reported. This is the pair the evidence table in docs/AUTO-ALIGN-BLEND.md quotes.
     const reference = render(makeScene(1), identityMap);
     const moving = render(makeScene(2), identityMap);
     for (const model of ['translation', 'affine', 'homography'] as const) {
       const result = registerPlanes(reference, moving, { model });
       expect(result.ok).toBe(false);
       if (!result.ok) {
-        expect(['low-correlation', 'negative-correlation', 'implausible-transform', 'singular-system']).toContain(
-          result.reason
-        );
+        expect(result.reason).toBe('negative-correlation');
+        expect(result.correlation).toBeNull();
         expect(result.message.length).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it('refuses an unrelated pair that does converge with low-correlation and reports the correlation reached', () => {
+    // Scenes 7 and 8 converge to a poor match: the refusal carries the measured correlation, which
+    // stays below the 0.8 default (the margin is documented as small in the open questions).
+    const reference = render(makeScene(7), identityMap);
+    const moving = render(makeScene(8), identityMap);
+    const expected = { translation: 0.356, affine: 0.514, homography: 0.499 } as const;
+    for (const model of ['translation', 'affine', 'homography'] as const) {
+      const result = registerPlanes(reference, moving, { model });
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.reason).toBe('low-correlation');
+        expect(result.correlation).toBeCloseTo(expected[model], 2);
+        expect(result.message).toContain('below the minimum');
+      }
+    }
+  });
+
+  it('refuses a pair that matches perfectly but overlaps by under half of the frame', () => {
+    const scene = makeScene(7);
+    const reference = render(scene, identityMap);
+    const moving = render(scene, (x, y) => [x - 50, y]);
+    const initial: Homography = { a: 1, b: 0, c: 50, d: 0, e: 1, f: 0, g: 0, h: 0, i: 1 };
+    const refused = registerPlanes(reference, moving, { model: 'translation', initial });
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) {
+      expect(refused.reason).toBe('insufficient-overlap');
+      expect(refused.correlation).toBeGreaterThan(0.99); // the match itself is fine ...
+      expect(refused.overlap).toBeGreaterThan(0.4);
+      expect(refused.overlap).toBeLessThan(0.5); // ... the frame coverage is what fails
+    }
+    // The same pair passes when the stated minimum is lowered, so only the overlap rule refused it.
+    const allowed = expectSuccess(
+      registerPlanes(reference, moving, { model: 'translation', initial, minOverlap: 0.4 })
+    );
+    expect(Math.abs(allowed.transform.c - 50)).toBeLessThan(0.05);
+    expect(allowed.overlap).toBeLessThan(0.5);
+  });
+
+  it('refuses a perspective divisor that leaves (0.5, 2) at a frame corner, on either side', () => {
+    const scene = makeScene(7);
+    const reference = render(scene, identityMap);
+    // reference -> moving: (x, y) -> (x, y) / (1 + g x). Its inverse is (u, v) -> (u, v) / (1 - g u).
+    for (const g of [0.012, -0.0058]) {
+      const moving = render(scene, (u, v) => {
+        const w = 1 - g * u;
+        return w > 0.05 ? [u / w, v / w] : [0, 0];
+      });
+      const initial: Homography = { a: 1, b: 0, c: 0, d: 0, e: 1, f: 0, g, h: 0, i: 1 };
+      const result = registerPlanes(reference, moving, { model: 'translation', initial });
+      expect(result.ok, `g = ${g}`).toBe(false);
+      if (!result.ok) {
+        expect(result.reason).toBe('implausible-transform');
+        expect(result.message).toContain('perspective divisor');
+        expect(result.correlation).toBeGreaterThan(0.8); // the data matched: only the divisor refused it
       }
     }
   });
@@ -330,6 +389,18 @@ describe('registerPlanes explicit failure', () => {
     const singular: Homography = { a: 0, b: 0, c: 0, d: 0, e: 0, f: 0, g: 0, h: 0, i: 1 };
     expect(() => registerPlanes(plane, plane, { initial: singular })).toThrow(RangeError);
   });
+
+  it('throws for a wrong data length even when the plane is also too small, and from registerImages', () => {
+    // docs/AUTO-ALIGN-BLEND.md: malformed input throws RangeError and is never an image outcome.
+    const tiny: Plane = { width: 6, height: 6, data: new Float32Array(36) };
+    expect(() => registerPlanes({ ...tiny, data: new Float32Array(3) }, tiny)).toThrow(RangeError);
+    expect(() => registerPlanes(tiny, { ...tiny, data: new Float32Array(3) })).toThrow(RangeError);
+    const good: FloatImage = { width: 16, height: 16, channels: 3, data: new Float32Array(16 * 16 * 3) };
+    const shortData: FloatImage = { ...good, data: new Float32Array(10) };
+    expect(() => registerImages(shortData, good)).toThrow(RangeError);
+    expect(() => registerImages(good, shortData)).toThrow(RangeError);
+    expect(() => registerImages(good, { ...good, channels: 1 })).toThrow(RangeError);
+  });
 });
 
 describe('registration determinism and resampling', () => {
@@ -358,6 +429,60 @@ describe('registration determinism and resampling', () => {
     }
     expect(validCount / (SIZE * SIZE)).toBeGreaterThan(0.9);
     expect(worst).toBeLessThan(0.01);
+  });
+
+  it('warpFloatImage resamples through the projective terms (exact on a linear ramp)', () => {
+    // Bilinear sampling reproduces a linear function exactly, so every valid output pixel must equal
+    // the ramp evaluated at the homography image of the pixel, perspective divisor included.
+    const ramp = (u: number, v: number): number => 0.2 + 0.01 * u + 0.004 * v;
+    const data = new Float32Array(SIZE * SIZE);
+    for (let y = 0; y < SIZE; y++) for (let x = 0; x < SIZE; x++) data[y * SIZE + x] = ramp(x, y);
+    const moving: FloatImage = { width: SIZE, height: SIZE, channels: 1, data };
+    const transform: Homography = { a: 1.02, b: 0.01, c: 3.5, d: -0.015, e: 0.98, f: -2.25, g: 2e-3, h: -1e-3, i: 1 };
+    const warped = warpFloatImage(moving, transform, 64, 48);
+    let valid = 0;
+    for (let y = 0; y < 48; y++) {
+      for (let x = 0; x < 64; x++) {
+        const mapped = applyHomography(transform, { x, y });
+        if (!mapped) continue;
+        const inside = mapped.x >= 0 && mapped.y >= 0 && mapped.x <= SIZE - 1 && mapped.y <= SIZE - 1;
+        expect(warped.valid[y * 64 + x]).toBe(inside ? 1 : 0);
+        if (!inside) continue;
+        valid++;
+        expect(warped.data[y * 64 + x]).toBeCloseTo(ramp(mapped.x, mapped.y), 5);
+      }
+    }
+    expect(valid).toBeGreaterThan(64 * 48 * 0.8);
+  });
+
+  it('hands the projective terms across pyramid levels unchanged (translation model keeps them fixed)', () => {
+    // The projective terms are held fixed unless the model is 'homography', so a coarse-to-fine run
+    // must return exactly the terms it was given: coordinates double per level and g, h halve.
+    const scene = makeScene(7);
+    const g = 2.5e-4;
+    const h = -1.5e-4;
+    const forward = (x: number, y: number): readonly [number, number] => {
+      const w = 1 + g * x + h * y;
+      return [(x + 1.8) / w, (y - 2.1) / w];
+    };
+    const inverse = (u: number, v: number): readonly [number, number] => {
+      let x = u;
+      let y = v;
+      for (let iteration = 0; iteration < 60; iteration++) {
+        const [fu, fv] = forward(x, y);
+        x -= (fu - u) * 0.98;
+        y -= (fv - v) * 0.98;
+      }
+      return [x, y];
+    };
+    const initial: Homography = { a: 1, b: 0, c: 1.8, d: 0, e: 1, f: -2.1, g, h, i: 1 };
+    const result = expectSuccess(
+      registerPlanes(render(scene, identityMap), render(scene, inverse), { model: 'translation', initial })
+    );
+    expect(result.levels).toBeGreaterThan(1);
+    expect(result.transform.g).toBe(g);
+    expect(result.transform.h).toBe(h);
+    expect(maxMappingError(result.transform, forward)).toBeLessThan(0.1);
   });
 
   it('registerImages works on RGB float images through luma', () => {

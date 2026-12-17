@@ -336,13 +336,43 @@ describe('reason lifetime', () => {
     rerender();
     expect(result.current.status).toBeNull();
 
+    // Back at the position it was reported in (undo then redo): leaving the scope retired the reason, so it does not
+    // return for a command that did not just run (PEWORK-606). A new refusal in this scope shows again.
     storeState.historyIndex = 3;
     rerender();
+    expect(result.current.status).toBeNull();
+    await act(async () => {
+      await result.current.applyCurves(lift);
+    });
     expect(result.current.status?.code).toBe('commit-refused');
     updateLayerByTool.mockResolvedValue(true);
     await act(async () => {
       await result.current.applyCurves(lift);
     });
+    expect(result.current.status).toBeNull();
+  });
+
+  it('ignores a panel refusal that arrives after the scope moved on, so it cannot show on return (PEWORK-606)', async () => {
+    let settle!: (committed: boolean) => void;
+    updateLayerByTool.mockReturnValueOnce(
+      new Promise<boolean>((resolve) => {
+        settle = resolve;
+      })
+    );
+    const { result, rerender } = renderHook(() => useApplyCurves());
+    const pending = result.current.applyCurves(lift);
+
+    // The user moves on while the commit is awaited, then the commit is refused.
+    storeState.historyIndex = 4;
+    rerender();
+    await act(async () => {
+      settle(false);
+      await pending;
+    });
+    expect(result.current.status).toBeNull();
+
+    storeState.historyIndex = 3;
+    rerender();
     expect(result.current.status).toBeNull();
   });
 

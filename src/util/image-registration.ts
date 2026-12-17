@@ -589,14 +589,15 @@ export function registerPlanes(reference: Plane, moving: Plane, options: Registr
   const minOverlap = options.minOverlap ?? 0.5;
   const maxScale = Math.max(1, options.maxScaleChange ?? 1.5);
 
-  if (Math.min(reference.width, reference.height, moving.width, moving.height) < MIN_IMAGE_SIDE) {
-    return failure('image-too-small', `both images need at least ${MIN_IMAGE_SIDE} pixels per side`);
-  }
+  // Malformed input is a caller bug and always throws, so check it before the size refusal.
   if (
     reference.data.length !== reference.width * reference.height ||
     moving.data.length !== moving.width * moving.height
   ) {
     throw new RangeError('registerPlanes: data length must be width * height');
+  }
+  if (Math.min(reference.width, reference.height, moving.width, moving.height) < MIN_IMAGE_SIDE) {
+    return failure('image-too-small', `both images need at least ${MIN_IMAGE_SIDE} pixels per side`);
   }
   if (options.initial && !isInvertibleHomography(options.initial)) {
     throw new RangeError('registerPlanes: the initial transform must be invertible');
@@ -625,6 +626,7 @@ export function registerPlanes(reference: Plane, moving: Plane, options: Registr
   if (isFail(final)) return failure(final.fail, final.message, { level: 0, correlation: lastCorrelation });
   const overlap = final.count / (finest.template.width * finest.template.height);
   const checks = { correlation: final.correlation, overlap };
+  // Defensive: a non-finite parameter leaves no valid pixel, so `evaluate` above already refused it.
   if (!p.every(Number.isFinite)) return failure('non-finite', 'the transform is not finite', checks);
   if (final.correlation < minCorrelation) {
     return failure(
@@ -651,12 +653,20 @@ export function registerPlanes(reference: Plane, moving: Plane, options: Registr
   };
 }
 
-/** Register `moving` to `reference` using their luma. */
+function assertFloatImage(image: FloatImage, label: string): void {
+  if (image.data.length !== image.width * image.height * image.channels) {
+    throw new RangeError(`${label}: data length must be width * height * channels`);
+  }
+}
+
+/** Register `moving` to `reference` using their luma. Throws RangeError when a data length does not match its size. */
 export function registerImages(
   reference: FloatImage,
   moving: FloatImage,
   options: RegistrationOptions = {}
 ): RegistrationResult {
+  assertFloatImage(reference, 'registerImages: reference');
+  assertFloatImage(moving, 'registerImages: moving');
   return registerPlanes(lumaPlane(reference), lumaPlane(moving), options);
 }
 
