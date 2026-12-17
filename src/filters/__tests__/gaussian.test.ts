@@ -169,6 +169,50 @@ describe('gaussianWeights', () => {
   });
 });
 
+describe('gaussianWeights and gaussianBlurRgba8 at a tiny positive radius (PEWORK-539)', () => {
+  // 2 * r * r underflows to 0 below about 1e-162; Number.MIN_VALUE is the extreme.
+  const tinyRadii = [Number.MIN_VALUE, 1e-320, 1e-200, 1e-170, 1e-163, 1e-100, 1e-9];
+  const fixture = rgba([
+    [255, 0, 0, 255],
+    [0, 255, 0, 128],
+    [0, 0, 255, 1],
+    [10, 20, 30, 0],
+    [200, 100, 50, 255],
+    [255, 255, 255, 64],
+  ]);
+
+  it.each(tinyRadii)('r = %s is the delta kernel: weight 16384 at the centre, nothing around it', (r) => {
+    const w = Array.from(gaussianWeights(r));
+    expect(w).toEqual([0, 16384, 0]);
+  });
+
+  it('a radius that does underflow gives the same table as one just above the underflow, and as 0.1', () => {
+    expect(Array.from(gaussianWeights(Number.MIN_VALUE))).toEqual(Array.from(gaussianWeights(1e-100)));
+    expect(Array.from(gaussianWeights(0.1))).toEqual([0, 16384, 0]);
+  });
+
+  it.each(tinyRadii)('r = %s blurs opaque and semitransparent pixels to a byte-exact copy, as r = 0.1 does', (r) => {
+    const out = gaussianBlurRgba8(fixture, 3, 2, r);
+    expect(Array.from(out)).toEqual(Array.from(fixture));
+    expect(Array.from(out)).toEqual(Array.from(gaussianBlurRgba8(fixture, 3, 2, 0.1)));
+  });
+
+  it('keeps an opaque image byte for byte, so a tiny positive blur approaches the identity instead of erasing it', () => {
+    const opaque = rgba([
+      [255, 0, 0, 255],
+      [0, 255, 0, 255],
+      [0, 0, 255, 255],
+      [200, 100, 50, 255],
+    ]);
+    expect(Array.from(gaussianBlurRgba8(opaque, 2, 2, Number.MIN_VALUE))).toEqual(Array.from(opaque));
+  });
+
+  it('r = 0 and r = 0.1 are unchanged controls', () => {
+    expect(Array.from(gaussianWeights(0))).toEqual([16384]);
+    expect(Array.from(gaussianBlurRgba8(fixture, 3, 2, 0))).toEqual(Array.from(fixture));
+  });
+});
+
 describe('gaussianBlurRgba8 golden vectors', () => {
   it('V1: 7x1 opaque black with white at x=3, r=1', () => {
     const src = rgba(Array.from({ length: 7 }, (_, x) => (x === 3 ? [255, 255, 255, 255] : [0, 0, 0, 255])));
