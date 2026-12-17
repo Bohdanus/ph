@@ -191,6 +191,165 @@ body {
   }
 }
 
+// Options bar contract (UI-POLISH epic, PEWORK-950). One rule set for every tool's panel so that
+// a panel cannot drift: labels sit to the LEFT of their control on one baseline (Photoshop's options
+// bar), every text-like input, select and button is 28px tall, and label text is one size.
+// Unlayered on purpose: it must win over the per-panel Tailwind utilities it normalises.
+.toolbar-horizontal {
+  label {
+    font-size: 11px;
+    line-height: 1.1;
+    white-space: nowrap;
+    margin: 0;
+  }
+
+  // A label that wraps its own control (the common slider and select shape) lays out as one row.
+  label:has(> input:not([type='checkbox']):not([type='radio'])),
+  label:has(> select) {
+    flex-direction: row;
+    align-items: center;
+    gap: 0.375rem;
+    min-width: 0;
+    width: auto;
+    flex-shrink: 0;
+  }
+
+  label:has(> input:not([type='range']):not([type='checkbox']):not([type='radio'])) > span,
+  label:has(> input[type='range']) > span {
+    margin-left: 0.25rem;
+  }
+
+  // Checkbox and radio: the box comes first, its label to the right (Photoshop), whatever the DOM order.
+  label:has(> input[type='checkbox']),
+  label:has(> input[type='radio']) {
+    display: inline-flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 0.375rem;
+    width: auto;
+    min-width: 0;
+    flex-shrink: 0;
+
+    > input {
+      order: -1;
+    }
+  }
+
+  // Value readouts inside a label sit next to its text; a `justify-between` label does not spread them apart.
+  label > span {
+    margin-left: 0.25rem;
+  }
+
+  label.justify-between,
+  label > span.justify-between {
+    justify-content: flex-start;
+  }
+
+  label output {
+    margin-left: 0.25rem;
+    font-weight: 700;
+  }
+
+  // A checkbox that is a sibling of its label (not wrapped by it): box first, label after.
+  div:has(> label + input[type='checkbox']) {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 0.375rem;
+    flex-shrink: 0;
+
+    > input {
+      order: -1;
+    }
+  }
+
+  // The bar is one row; a wrapping panel would spill out of its 50px height.
+  .flex-wrap {
+    flex-wrap: nowrap;
+  }
+
+  // One slider track length everywhere, so a row of sliders reads as one rhythm.
+  input[type='range'] {
+    width: 6rem;
+    flex-shrink: 0;
+  }
+
+  // A stacked label-over-control group becomes label-left-of-control.
+  .flex-col:has(> label:first-child),
+  .flex-col:has(> div > label:first-child) {
+    flex-direction: row;
+    align-items: center;
+    gap: 0.375rem;
+  }
+
+  input:not([type='range']):not([type='checkbox']):not([type='radio']):not([type='color']),
+  select,
+  button {
+    height: 28px;
+    min-height: 28px;
+    box-sizing: border-box;
+  }
+
+  input:not([type='range']):not([type='checkbox']):not([type='radio']):not([type='color']),
+  select {
+    font-size: 12px;
+  }
+
+  input[type='color'] {
+    height: 28px;
+    width: 3rem;
+  }
+}
+
+// Fine pointer at desktop width: a tool whose controls do not fit moves its trailing controls into a "More"
+// panel (see useBarOverflow). Touch and the tablet band keep their horizontal scroll.
+@media (pointer: fine) and (min-width: 1024px) {
+  .toolbar-horizontal {
+    position: relative;
+
+    > div {
+      min-width: 0;
+    }
+
+    [data-bar-row] {
+      overflow: visible;
+    }
+
+    [data-more-open='']:not(:has(*)) {
+      display: none;
+    }
+
+    > div:not([data-more-open]) [data-bar-overflow] {
+      display: none;
+    }
+
+    > div[data-more-open] [data-bar-row] {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 6rem;
+      z-index: 30;
+      height: auto;
+      min-height: 50px;
+      flex-wrap: wrap;
+      align-content: flex-start;
+      row-gap: 0.5rem;
+      padding: 11px 0 0.5rem 1rem;
+      border-bottom: 1px solid var(--color-gray-300);
+      background: var(--color-gray-100);
+      box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.15);
+
+      // The reserved More button column stays visible and clickable beside the panel.
+    }
+  }
+
+  .dark .toolbar-horizontal > div[data-more-open] [data-bar-row] {
+    border-bottom-color: var(--color-gray-700);
+    background: var(--color-gray-800);
+  }
+}
+
 // An options panel taller than the 50px bar (Curves, with its plot). Centred in a fixed 50px bar it
 // spills up over the menu bar, hiding the menus and taking the header's Undo and Redo clicks
 // (PEWORK-260), so on a fine-pointer desktop it hangs from the bar's top edge and drops down over
