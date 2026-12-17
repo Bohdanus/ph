@@ -145,9 +145,11 @@ const CHUNK_FLOATS = 16384;
 /**
  * The domain is two tuples of exactly three finite numbers with max above min on every channel, the
  * contract `parseCubeLut` enforces. It is checked tuple by tuple BEFORE the six numbers are laid out in
- * the header: flattened, a min of two and a max of four numbers would hash as a legal domain.
+ * the header: flattened, a min of two and a max of four numbers would hash as a legal domain. A domain whose
+ * max - min overflows to Infinity is accepted, as `parseCubeLut` accepts it. Returns the six validated
+ * numbers (min then max), read once by index, so the header hashes exactly what was checked.
  */
-function assertDomainTuples(domainMin: unknown, domainMax: unknown): void {
+function assertDomainTuples(domainMin: unknown, domainMax: unknown): number[] {
   const isTuple = (tuple: unknown): tuple is readonly number[] => {
     if (tuple === null || typeof tuple !== 'object' || (tuple as { length?: unknown }).length !== 3) return false;
     // Indexed, not iterated: a hole in a sparse array is a missing number, not an undefined one to skip.
@@ -160,11 +162,13 @@ function assertDomainTuples(domainMin: unknown, domainMax: unknown): void {
   if (!isTuple(domainMin) || !isTuple(domainMax)) {
     throw new RangeError('LUT domain must be two tuples of exactly three finite numbers');
   }
+  const values = [domainMin[0]!, domainMin[1]!, domainMin[2]!, domainMax[0]!, domainMax[1]!, domainMax[2]!];
   for (let axis = 0; axis < 3; axis++) {
-    if (!(domainMax[axis]! > domainMin[axis]!)) {
+    if (!(values[3 + axis]! > values[axis]!)) {
       throw new RangeError('LUT domain max must be greater than min on every channel');
     }
   }
+  return values;
 }
 
 /** `sha256:` + SHA-256 of the canonical byte form described at the top of this file. */
@@ -174,14 +178,14 @@ export function lutContentId(lut: Lut3D): string {
     throw new RangeError(`LUT size must be an integer from ${MIN_LUT3D_SIZE} to ${MAX_LUT3D_SIZE}`);
   }
   if (data.length !== size * size * size * 3) throw new RangeError('LUT data length does not match its size');
-  assertDomainTuples(domainMin, domainMax);
+  const domain = assertDomainTuples(domainMin, domainMax);
 
   const header = new Uint8Array(56);
   const view = new DataView(header.buffer);
   header.set([0x50, 0x48, 0x4c, 0x54], 0); // "PHLT"
   view.setUint16(4, 1, true);
   view.setUint16(6, size, true);
-  [...domainMin, ...domainMax].forEach((value, i) => {
+  domain.forEach((value, i) => {
     view.setFloat64(8 + i * 8, value === 0 ? 0 : value, true); // -0 is 0
   });
 

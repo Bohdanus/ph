@@ -80,6 +80,21 @@ describe('lutContentId: a domain tuple is three numbers, validated before it is 
     expect(() => lutContentId(tiny(min, max))).toThrow(/^LUT domain max must be greater/);
   });
 
+  it('hashes the indexed numbers it validated, not whatever the iterator yields', () => {
+    const tuple = (values: number[]) => ({
+      0: values[0],
+      1: values[1],
+      2: values[2],
+      length: 3,
+      *[Symbol.iterator]() {
+        yield Number.NaN;
+        yield Number.NaN;
+        yield Number.NaN;
+      },
+    });
+    expect(lutContentId(tiny(tuple([0, 0, 0]), tuple([1, 1, 1])))).toBe(TINY_ID);
+  });
+
   it('refuses a LUT with no domain at all', () => {
     expect(() => lutContentId({ ...tiny(), domainMin: undefined } as unknown as Lut3D)).toThrow(RangeError);
     expect(() => lutContentId({ ...tiny(), domainMax: undefined } as unknown as Lut3D)).toThrow(RangeError);
