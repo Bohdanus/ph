@@ -47,44 +47,6 @@ const INDEX_PATH = 'docs/README.md';
  */
 const ALLOWED_UNLISTED = new Map([
   [
-    'docs/handoffs/ps-transform-geometry-review-and-merge.md',
-    'covered by the docs/handoffs/ directory row, which states the ' +
-      '<branch>-<topic>.md naming convention. One row per merged branch would make the ' +
-      'index unbounded, and the set grows by exactly one line in HANDOFF.md at a time.',
-  ],
-  [
-    'docs/handoffs/merge-sweep-20261029.md',
-    'covered by the docs/handoffs/ directory row, which states the ' +
-      '<branch>-<topic>.md naming convention. One row per merged branch would make the ' +
-      'index unbounded, and the set grows by exactly one line in HANDOFF.md at a time.',
-  ],
-  [
-    'docs/handoffs/merge-harvest-all-worktrees-20261114.md',
-    'one-off evidence for this worktree harvest; the docs/handoffs/ directory row covers ' +
-      'task-specific records, so this audit does not need a permanent index row.',
-  ],
-  [
-    'docs/handoffs/overnight-salvage-20261115.md',
-    'one-off evidence for this overnight salvage and landing; the docs/handoffs/ directory row ' +
-      'covers task-specific records, so this audit does not need a permanent index row.',
-  ],
-  [
-    'docs/handoffs/linux-snapshot-ci-20261024-salvage-review.md',
-    'one-off evidence for this historical branch review; the docs/handoffs/ directory row ' +
-      'covers task-specific records, so this review does not need a permanent index row.',
-  ],
-  [
-    'docs/handoffs/loose-ends-final-20261121-review-and-merge.md',
-    'one-off evidence for a completed review-and-merge; the docs/handoffs/ directory row ' +
-      'covers this record without making it a standing project contract.',
-  ],
-  [
-    'docs/handoffs/audit-free-subagent-hardening-review.md',
-    'covered by the docs/handoffs/ directory row, which states the ' +
-      '<branch>-<topic>.md naming convention. One row per merged branch would make the ' +
-      'index unbounded, and the set grows by exactly one line in HANDOFF.md at a time.',
-  ],
-  [
     '.kilo/plans/nemotron-ci-evidence-implementation.md',
     'PEWORK-145 task-specific H0 contract and staged implementation plan; the maintained ' +
       'CI evidence tooling lives in scripts/ and this review plan has no standing index entry.',
@@ -190,6 +152,10 @@ const mentions = (index, repoRelativePath) => {
     ? repoRelativePath.slice('docs/'.length)
     : `../${repoRelativePath}`;
   if ([repoRelativePath, fromDocsDir].some((spelling) => index.includes(spelling))) return true;
+  // The `handoffs/` directory row IS the index entry for the records under it: one per branch
+  // review, named by convention, growing without bound. Requiring a row or an allow-list entry per
+  // file made every landed handoff fail the publish gate for a reason no reader benefits from.
+  if (repoRelativePath.startsWith('docs/handoffs/') && index.includes('](handoffs/)')) return true;
 
   const table = index.slice(index.indexOf('## Not maintained here'));
   return table.length > 0 && table.includes(basename);

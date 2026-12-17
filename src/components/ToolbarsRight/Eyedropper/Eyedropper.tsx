@@ -16,7 +16,7 @@ const Eyedropper: React.FC<{}> = () => {
   };
 
   return (
-    <div className="flex h-full flex-row items-center gap-5 overflow-x-auto">
+    <div className="flex h-full flex-row items-center gap-5">
       <label className={`${FIELD_CLASS} min-w-36`} htmlFor="eyedropper-sample-size">
         Sample Size
         <select

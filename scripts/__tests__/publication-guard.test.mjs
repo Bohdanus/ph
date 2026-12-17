@@ -10,7 +10,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { classifyDelivery, createPublicationGuard, exitCodeFor, OUTCOME } from '../lib/publication-guard.mjs';
+import {
+  classifyDelivery,
+  createPublicationGuard,
+  DELIVERY_WAIT,
+  deliveryWaitBudget,
+  exitCodeFor,
+  OUTCOME,
+} from '../lib/publication-guard.mjs';
 import { publishMain } from '../publish-main.mjs';
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -118,6 +125,27 @@ describe('classifyDelivery / exitCodeFor', () => {
     expect(exitCodeFor(OUTCOME.BUSY)).toBe(75);
     expect(exitCodeFor(OUTCOME.DEFERRED)).toBe(75);
     expect(exitCodeFor(OUTCOME.RECONCILE)).toBe(1);
+  });
+});
+
+describe('deliveryWaitBudget', () => {
+  it('expands a whole-second budget into a clock budget and a hard poll cap', () => {
+    expect(deliveryWaitBudget()).toEqual({ waitSec: 1800, budgetMs: 1_800_000, pollMs: 60_000, maxPolls: 30 });
+    expect(deliveryWaitBudget(1)).toMatchObject({ budgetMs: 1000, maxPolls: 1 });
+    expect(deliveryWaitBudget(60)).toMatchObject({ maxPolls: 1 });
+    expect(deliveryWaitBudget(61)).toMatchObject({ maxPolls: 2 });
+    expect(deliveryWaitBudget(DELIVERY_WAIT.maxSec)).toMatchObject({ budgetMs: 7_200_000, maxPolls: 120 });
+  });
+
+  it('refuses anything that is not a whole number of seconds from 1 to the maximum', () => {
+    for (const bad of [0, -1, 1.5, DELIVERY_WAIT.maxSec + 1, Number.NaN, Infinity, '60', null]) {
+      expect(() => deliveryWaitBudget(bad), String(bad)).toThrow(/--wait-sec/);
+    }
+  });
+
+  it('adds no exit code: a wait that ends BUSY is the ordinary 75', () => {
+    expect(exitCodeFor(OUTCOME.BUSY)).toBe(75);
+    expect(exitCodeFor(OUTCOME.ALREADY_DELIVERED)).toBe(0);
   });
 });
 
@@ -295,5 +323,136 @@ describe('publishMain through real git remotes', () => {
     const result = await publishMain(candidate, { cwd: work, dependencies: { guard, gate } });
     expect(result.outcome).toBe(OUTCOME.BUSY);
     expect([pushCount('origin'), pushCount('mirror'), state.reads]).toEqual([0, 0, 0]);
+  });
+});
+
+describe('publishMain --until-delivered through real git remotes and the real lease', () => {
+  const POLL = DELIVERY_WAIT.pollMs;
+
+  /** A fake clock and a recording sleep; `onSleep(n)` runs after the n-th pause, so another writer can act between polls. */
+  function waiting(onSleep = async () => {}) {
+    const time = { t: 0 };
+    const sleeps = [];
+    return {
+      sleeps,
+      now: () => time.t,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        if (sleeps.length > 300) throw new Error('unbounded wait');
+        time.t += ms;
+        await onSleep(sleeps.length);
+      },
+    };
+  }
+
+  /** The real lease of this clone, held by this (live) process on behalf of another request. */
+  async function holdLease() {
+    const held = await createPublicationGuard({ gitCommonDir: path.join(work, '.git') }).lease(candidate);
+    expect(held.ok).toBe(true);
+    return held;
+  }
+
+  /** A gate that counts: the wait must never reach it unless the lease is won. */
+  function countedGate() {
+    const calls = [];
+    return { calls, gate: async (sha) => (calls.push(sha), { status: 0 }) };
+  }
+
+  it('the lease holder delivers the landing commit while we wait: ALREADY-DELIVERED, zero gate, zero push of ours, zero CI reads', async () => {
+    const held = await holdLease();
+    const own = commit('own merge candidate'); // the loser's own commit, a child of the landing commit
+    const { guard, state } = guardWith([IDLE]);
+    const counted = countedGate();
+    const clock = waiting(async (n) => {
+      if (n === 2) {
+        // The winner publishes the landing commit (and everything under it) to both remotes.
+        git(work, 'push', '-q', 'origin', `${candidate}:main`);
+        git(work, 'push', '-q', 'mirror', `${candidate}:main`);
+      }
+    });
+
+    const result = await publishMain(own, {
+      cwd: work,
+      untilDelivered: { sha: candidate, waitSec: 600 },
+      dependencies: { guard, gate: counted.gate, ...clock },
+    });
+    await held.release();
+
+    expect(result).toMatchObject({ outcome: OUTCOME.ALREADY_DELIVERED, sha: own, pushes: { origin: 0, mirror: 0 } });
+    expect(exitCodeFor(result.outcome)).toBe(0);
+    expect(clock.sleeps).toEqual([POLL, POLL]);
+    expect(counted.calls).toEqual([]);
+    expect(state.reads).toBe(0);
+    // The only pushes the remotes saw are the winner's two; our own commit was never published.
+    expect([pushCount('origin'), pushCount('mirror')]).toEqual([1, 1]);
+    expect([remoteMain('origin'), remoteMain('mirror')]).toEqual([candidate, candidate]);
+  });
+
+  it('the landing commit reaching only origin during the wait is MIRROR-PENDING (75) with nothing pushed by us', async () => {
+    const held = await holdLease();
+    const { guard, state } = guardWith([IDLE]);
+    const counted = countedGate();
+    const clock = waiting(async (n) => {
+      if (n === 1) git(work, 'push', '-q', 'origin', `${candidate}:main`);
+    });
+
+    const result = await publishMain(candidate, {
+      cwd: work,
+      untilDelivered: { sha: candidate, waitSec: 600 },
+      dependencies: { guard, gate: counted.gate, ...clock },
+    });
+    await held.release();
+
+    expect(result).toMatchObject({ outcome: OUTCOME.MIRROR_PENDING, pushes: { origin: 0, mirror: 0 } });
+    expect(exitCodeFor(result.outcome)).toBe(75);
+    expect(clock.sleeps).toEqual([POLL]);
+    expect(counted.calls).toEqual([]);
+    expect([pushCount('origin'), pushCount('mirror'), state.reads]).toEqual([1, 0, 0]);
+  });
+
+  it('the lease freeing up without the landing commit delivered runs the normal publication: one gate, one batch, two quiet CI snapshots', async () => {
+    const held = await holdLease();
+    const { guard, state } = guardWith([IDLE]);
+    const counted = countedGate();
+    const clock = waiting(async (n) => {
+      if (n === 2) await held.release();
+    });
+
+    const result = await publishMain(candidate, {
+      cwd: work,
+      untilDelivered: { sha: candidate, waitSec: 600 },
+      dependencies: { guard, gate: counted.gate, ...clock },
+    });
+
+    expect(result).toMatchObject({ outcome: OUTCOME.PUBLISHED, pushes: { origin: 1, mirror: 1 } });
+    expect(clock.sleeps).toEqual([POLL, POLL]);
+    expect(counted.calls).toEqual([candidate]);
+    expect([pushCount('origin'), pushCount('mirror')]).toEqual([1, 1]);
+    expect(state.reads).toBeGreaterThanOrEqual(2);
+    expect([remoteMain('origin'), remoteMain('mirror')]).toEqual([candidate, candidate]);
+  });
+
+  it('a live holder that keeps the lease past the budget: BUSY (75), nothing published, the holder is never displaced', async () => {
+    const held = await holdLease();
+    const { guard, state } = guardWith([IDLE]);
+    const counted = countedGate();
+    const clock = waiting();
+
+    const result = await publishMain(candidate, {
+      cwd: work,
+      untilDelivered: { sha: candidate, waitSec: 120 },
+      dependencies: { guard, gate: counted.gate, ...clock },
+    });
+
+    expect(result).toMatchObject({ outcome: OUTCOME.BUSY, pushes: { origin: 0, mirror: 0 } });
+    expect(exitCodeFor(result.outcome)).toBe(75);
+    expect(result.reason).toContain('wait budget of 120 s ended');
+    expect(clock.sleeps).toEqual([POLL, POLL]);
+    expect(counted.calls).toEqual([]);
+    expect([pushCount('origin'), pushCount('mirror'), state.reads]).toEqual([0, 0, 0]);
+    expect([remoteMain('origin'), remoteMain('mirror')]).toEqual([base, base]);
+    // Still held: the wait only ever retried acquisition.
+    expect((await createPublicationGuard({ gitCommonDir: path.join(work, '.git') }).lease(candidate)).ok).toBe(false);
+    await held.release();
   });
 });

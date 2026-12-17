@@ -157,7 +157,7 @@ const Sponge: React.FC<{}> = () => {
   };
 
   return (
-    <div className="flex h-full flex-row items-center gap-5 overflow-x-auto">
+    <div className="flex h-full flex-row items-center gap-5">
       <div className={FIELD_CLASS}>
         <div className={CAPTION_CLASS}>
           <label htmlFor="sponge-mode">Mode</label>

@@ -16,6 +16,10 @@ unregistered or unreadable destroys the evidence the previous publication was wa
 | `RECONCILE`         | The mirror has the candidate and origin does not                                      | 1    |
 | `TMP-SPACE-LOW`     | `os.tmpdir()` or `/tmp` has under 1 GiB free: refused before the lease and any gate   | 73   |
 
+With the opt-in `--until-delivered` (see "Waiting for a delivery") `ALREADY-DELIVERED`, `MIRROR-PENDING`,
+`RECONCILE` and `BUSY` speak about the caller's **landing commit**, not the candidate: the candidate is never
+published by that wait, and a `BUSY` that ends the wait says "wait budget ... ended" in its reason.
+
 Exit 75 (`EX_TEMPFAIL`) means "not delivered, new evidence is needed": do **not** retry in a loop and never
 bypass. A wait that ends is never permission; only two quiet snapshots in which the prior mirror `main` push
 run is **registered** and no `push`/`repository_dispatch` run is active release a publication.
@@ -59,6 +63,30 @@ cannot replace an unresolved proof by switching to other URLs.
 Each attempted push is recorded as unknown before Git starts. Only an explicit per-ref rejection in Git's
 porcelain output permits retry at the old tip. A transport failure can follow an accepted update and reset, so
 an old tip alone cannot establish rejection. An unresolved proof also blocks replacement by a different candidate.
+
+## Waiting for a delivery (opt-in, never publishes)
+
+Several agents race for the one lease, and the winner publishes everything on local `main`, so a loser's own commit is
+often delivered by the winner. A loser that would rather wait than rebuild a merge candidate on a moving `main` asks for it:
+
+```sh
+node scripts/publish-main.mjs --sha <candidate> --until-delivered <landing-sha> [--wait-sec N]
+```
+
+- `<landing-sha>` is the full SHA of the `main` commit whose delivery you care about; `--sha` stays the candidate you
+  would publish. `--wait-sec` is whole seconds from 1 to 7200 (default 1800), is refused without `--until-delivered`,
+  and the poll interval is 60 s. Without these flags nothing changes.
+- Before the first lease attempt, and so again after every `BUSY`, both live push-endpoint tips are read fresh and their
+  objects fetched (the same path the publication uses). Landing contained in **both**: `ALREADY-DELIVERED` (exit 0)
+  with no lease, gate, push or CI read, and the candidate is not published. Only in origin: `MIRROR-PENDING` (75); only in
+  the mirror: `RECONCILE` (1). Both return at once, without waiting for the other leg (the mirror leg is the normal
+  publication). In neither: try the lease. Free: the normal publication of `--sha` runs exactly as above, including its own ancestry
+  refusal. `BUSY`: pause and repeat until the budget ends, then `BUSY` (75).
+- A tip that cannot be read, or a delivery its push endpoint does not confirm, is never read as delivered and never as
+  permission: that round takes no lease, and if it persists to the end of the budget the result is `DEFERRED` (75).
+- The wait sits outside the lease and only retries acquisition. It never gates, pushes or polls CI by itself, so the
+  lease, the full gate, the CI guard, the ancestry rules, the pre-push proof and every exit code are unchanged. It is
+  bounded by the clock and by a pause count derived from the budget (at most 120), so it cannot run forever.
 
 ## Preparing a candidate (what repeatedly costs a 20-minute gate run)
 
@@ -224,7 +252,8 @@ observed to hold and when, and for each required name the strongest result with 
   mirror repos whose `pre-receive` hooks count pushes. Covers one batch, already-delivered (zero CI reads, zero
   pushes), origin-only (no origin replay), busy / unregistered / unreadable / malformed CI (zero pushes, refs
   untouched), release after CI goes idle, duplicate concurrent requests (≤1 batch, ≤1 CI validation), origin
-  moving during the wait, unrelated candidate.
+  moving during the wait, unrelated candidate, and the opt-in `--until-delivered` wait against the real lease
+  (delivered by the holder meanwhile, lease freed, budget ended: zero gate and zero push of ours unless the lease is won).
 - `scripts/__tests__/ph-heavy-protection.test.mjs`: the real `ph-heavy.mjs` and real lock with a counting
   command: zero starts when the lock is unavailable or the slot stays busy, or when process-group registration is
   refused or its identity is missing (a module hook forces `registerGroup` to fail in the real lock); controls prove

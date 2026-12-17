@@ -9,7 +9,7 @@ import {
 import type { EyedropperSampleSize } from '../../../tools/eyedropper.ts';
 import { clearColorSamplers, useColorSamplers } from '../../../tools/color-sampler-store.ts';
 
-const BAR_CLASS = 'flex h-full flex-row items-center gap-4 overflow-x-auto';
+const BAR_CLASS = 'flex h-full flex-row items-center gap-4';
 const FIELD_CLASS = 'flex min-w-32 flex-col text-[10px] font-medium text-gray-700 dark:text-gray-300';
 const SELECT_CLASS = 'h-7 rounded border border-gray-300 bg-white px-2 text-xs dark:border-gray-600 dark:bg-gray-800';
 const READOUT_CLASS = 'flex flex-row items-baseline gap-2 text-[10px] font-medium text-gray-700 dark:text-gray-300';
