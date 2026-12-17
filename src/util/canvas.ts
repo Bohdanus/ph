@@ -14,38 +14,31 @@ export function resizeCanvas(canvas: HTMLCanvasElement, width: number, height: n
     if (canvas.height !== targetHeight) canvas.height = targetHeight;
   }
 
-  // Always ensure the correct transform is applied when ratio differs from 1.
-  // If the canvas was already at the right size but the transform was lost
-  // (e.g., external code called setTransform), we need to reapply it.
-  if (ratio !== 1) {
-    const ctx = canvas.getContext('2d');
-    if (ctx && typeof ctx.getTransform === 'function') {
-      // Check if the current transform matches the expected scale
-      const transform = ctx.getTransform();
-      if (
-        transform.a !== ratio ||
-        transform.b !== 0 ||
-        transform.c !== 0 ||
-        transform.d !== ratio ||
-        transform.e !== 0 ||
-        transform.f !== 0
-      ) {
-        ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-      }
+  // Always ensure the exact expected transform, at every ratio. Writing width/height resets it, but a
+  // resize that leaves the backing store the same size (0.8 -> 1 on a tiny canvas, or 2x -> 1x with a
+  // doubled logical size) writes nothing, so a scale from the previous ratio would survive into 1:1
+  // painting and disagree with the absent ratio attribute that readback treats as 1x. The check is a
+  // read, and only a mismatch writes the transform: the backing pixels are never touched.
+  const ctx = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+  if (ctx && typeof ctx.getTransform === 'function') {
+    const transform = ctx.getTransform();
+    if (
+      transform.a !== ratio ||
+      transform.b !== 0 ||
+      transform.c !== 0 ||
+      transform.d !== ratio ||
+      transform.e !== 0 ||
+      transform.f !== 0
+    ) {
+      ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     }
-    try {
-      canvas.setAttribute?.(RATIO_ATTR, String(ratio));
-    } catch {
-      // Ignore in test environments
-    }
-  } else {
-    // Ratio is 1: the width/height assignment above already reset the transform
-    // to identity. Just remove the HiDPI attribute.
-    try {
-      canvas.removeAttribute?.(RATIO_ATTR);
-    } catch {
-      // Ignore in test environments
-    }
+  }
+
+  try {
+    if (ratio !== 1) canvas.setAttribute?.(RATIO_ATTR, String(ratio));
+    else canvas.removeAttribute?.(RATIO_ATTR);
+  } catch {
+    // Ignore in test environments
   }
 }
 
