@@ -434,6 +434,57 @@ describe('PolygonClickToolArea', () => {
     });
   });
 
+  describe('a double-click that straddles a removed anchor (PEWORK-602)', () => {
+    const anchors = [
+      [10, 10],
+      [100, 10],
+      [100, 100],
+      [10, 100],
+    ];
+    const placeAnchors = (toolArea: HTMLElement) => {
+      for (const [x, y] of anchors) fireEvent.pointerDown(toolArea, { button: 0, clientX: x, clientY: y });
+    };
+
+    it('control: a second click on the last anchor right after placing it closes the polygon', () => {
+      const toolArea = renderArea({ current: createMockContext() }).ctx;
+
+      placeAnchors(toolArea);
+      fireEvent.pointerDown(toolArea, { button: 0, clientX: 12, clientY: 101 });
+
+      expect(selectionEdits()).toHaveLength(1);
+    });
+
+    for (const key of ['Backspace', 'Delete']) {
+      it(`${key} of the last anchor is not the first half of a double-click on its replacement`, () => {
+        const toolArea = renderArea({ current: createMockContext() }).ctx;
+
+        placeAnchors(toolArea);
+        shortcutHandlers.get(key)?.();
+        // A replacement for the removed anchor, immediately and right next to it. The user removed the anchor;
+        // this is a new single click, not the second click of a double-click.
+        fireEvent.pointerDown(toolArea, { button: 0, clientX: 12, clientY: 101 });
+
+        expect(selectionEdits()).toHaveLength(0);
+
+        // The draft is still open and closes normally, with the replacement as its fourth anchor.
+        shortcutHandlers.get('Enter')?.();
+        expect(selectionEdits()).toHaveLength(1);
+        expect(committedSelection().points[0]).toHaveLength(4);
+      });
+    }
+
+    it('a genuine double-click after the replacement still closes once', () => {
+      const toolArea = renderArea({ current: createMockContext() }).ctx;
+
+      placeAnchors(toolArea);
+      shortcutHandlers.get('Backspace')?.();
+      fireEvent.pointerDown(toolArea, { button: 0, clientX: 12, clientY: 101 });
+      fireEvent.pointerDown(toolArea, { button: 0, clientX: 13, clientY: 102 });
+
+      expect(selectionEdits()).toHaveLength(1);
+    });
+  });
+
   describe('close hint near the first vertex', () => {
     it('shows a pointer cursor and the green closing marker inside the snap radius', () => {
       const ctx = createMockContext();
