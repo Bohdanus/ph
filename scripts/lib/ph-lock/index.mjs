@@ -17,6 +17,7 @@ import { randomUUID } from 'node:crypto';
 import { processStartToken } from '../process-identity.mjs';
 import { faultPoint } from '../fault-injection.mjs';
 import { isProcessGroupIdentity, processTitleMatchesGroupIdentity } from './group-identity.mjs';
+import { createTicket, parseTicketStaleMs, queuePosition, removeTicket, touchTicket, waitForTurn } from './queue.mjs';
 
 const KEEPER = path.join(import.meta.dirname, 'keeper.pl');
 const PREFIX = '[ph-lock]';
@@ -643,7 +644,35 @@ function parseHold(env, log) {
   return value;
 }
 
+/**
+ * One acquisition in one root, behind a FIFO ticket (see queue.mjs). The ticket is removed as soon as the acquisition returns (slot held), and in every
+ * other exit (unavailable, max-wait, a throw, process exit); a killed owner's ticket is skipped by the next waiter's liveness proof.
+ */
 async function acquireAt(className, options, rootOverride) {
+  const queue = { ref: { ticket: null }, root: null, exitHook: null };
+  queue.drop = () => {
+    if (queue.exitHook) process.removeListener('exit', queue.exitHook);
+    queue.exitHook = null;
+    clearInterval(queue.heartbeat);
+    queue.heartbeat = null;
+    removeTicket(queue.ref.ticket, { owner: true });
+    queue.ref.ticket = null;
+  };
+  queue.info = () =>
+    queue.ref.ticket
+      ? queuePosition(queue.root, queue.className, queue.ref.ticket, {
+          staleMs: queue.staleMs,
+          observed: queue.observed,
+        })
+      : null;
+  try {
+    return await acquireAtQueued(className, options, rootOverride, queue);
+  } finally {
+    queue.drop();
+  }
+}
+
+async function acquireAtQueued(className, options, rootOverride, queue) {
   const env = options.env ?? process.env;
   const cwd = options.cwd ?? process.cwd();
   const perlPath = options.perlPath ?? 'perl';
@@ -668,6 +697,45 @@ async function acquireAt(className, options, rootOverride) {
     if (perl.error || perl.status !== 0) throw new Error('Perl Fcntl is unavailable');
   } catch (error) {
     return unavailableHandle(error instanceof Error ? error.message : String(error), { log });
+  }
+
+  // Take a ticket on arrival and wait for the head of the line before touching the slot (fail open when no ticket can be made).
+  queue.root = root;
+  queue.className = className;
+  const command = options.command ?? process.argv.join(' ');
+  const ticketStartToken = processStartToken(process.pid);
+  queue.staleMs = options.ticketStaleMs ?? parseTicketStaleMs(env);
+  queue.observed = new Map();
+  queue.ref.ticket = createTicket(root, className, { cmd: command, startToken: ticketStartToken });
+  if (queue.ref.ticket) {
+    queue.exitHook = () => queue.drop();
+    process.once('exit', queue.exitHook);
+    // The heartbeat runs from now until the ticket is dropped: also while this waiter's keeper is queued on the slot.
+    queue.heartbeat = setInterval(
+      () => touchTicket(queue.ref.ticket),
+      options.ticketHeartbeatMs ?? Math.min(15_000, Math.max(1_000, Math.floor(queue.staleMs / 4)))
+    );
+    queue.heartbeat.unref?.();
+    const turn = await waitForTurn(root, className, queue.ref, {
+      deadline: waitDeadline,
+      pollMs: options.queuePollMs ?? 250,
+      tickMs: options.queueTickMs ?? 30_000,
+      cmd: command,
+      startToken: ticketStartToken,
+      staleMs: queue.staleMs,
+      observed: queue.observed,
+      log: (line) => log(`${PREFIX} ${line}`),
+      onRecreate: options.onTicketRecreate,
+      onTick: ({ position, queueLength }) =>
+        onWait({
+          className,
+          waitedMs: Date.now() - startedAt,
+          holders: readHolderFiles(root, className),
+          position,
+          queueLength,
+        }),
+    });
+    if (turn === 'max-wait') return unavailableHandle('max-wait', { log });
   }
 
   try {
@@ -836,7 +904,12 @@ async function acquireAt(className, options, rootOverride) {
           keeperReady = true;
           clearTimeout(startupTimer);
         } else if (line === 'QUEUED') {
-          onWait({ className, waitedMs: Date.now() - startedAt, holders: readHolderFiles(root, className) });
+          onWait({
+            className,
+            waitedMs: Date.now() - startedAt,
+            holders: readHolderFiles(root, className),
+            ...queue.info(),
+          });
         } else if (line.startsWith('UNAVAILABLE:')) {
           notifyLost(line.slice('UNAVAILABLE:'.length).trim());
           finish(unavailableHandle(line.slice('UNAVAILABLE:'.length).trim(), { log }));
@@ -865,7 +938,7 @@ async function acquireAt(className, options, rootOverride) {
     startupTimer.unref?.();
     heartbeat = setInterval(() => {
       const holders = readHolderFiles(root, className);
-      onWait({ className, waitedMs: Date.now() - startedAt, holders });
+      onWait({ className, waitedMs: Date.now() - startedAt, holders, ...queue.info() });
     }, 30_000);
     heartbeat.unref?.();
     if (waitDeadline !== null) {

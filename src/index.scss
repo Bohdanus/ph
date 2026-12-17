@@ -345,22 +345,27 @@ body {
     position: relative;
     box-sizing: border-box;
     display: flex;
-    align-items: center;
+    flex-direction: column;
     flex-shrink: 1;
     height: 28px;
+    min-width: 6rem;
     max-width: 20rem;
     overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
 
+    // Every line stays in the DOM and rendered (tests and screen readers read all of it); the lines below
+    // the first are only clipped by the 28px box and shown by the hover popover.
     > :first-child {
+      flex: none;
+      height: 28px;
+      line-height: 28px;
+      margin: 0;
       overflow: hidden;
       text-overflow: ellipsis;
-      margin: 0;
+      white-space: nowrap;
     }
 
-    > :not(:first-child) {
-      display: none;
+    > * {
+      margin-top: 0;
     }
   }
 
@@ -405,6 +410,10 @@ body {
     [data-bar-help]:hover {
       overflow: visible;
       z-index: 60;
+    }
+
+    [data-bar-help]:hover > :not(:first-child) {
+      visibility: hidden;
     }
 
     [data-bar-help]:hover::after {

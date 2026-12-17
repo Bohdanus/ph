@@ -1,11 +1,97 @@
+import { gaussianWeights } from '../filters/gaussian.ts';
+import { UNSHARP_MIN_AMOUNT, unsharpMask } from '../filters/unsharp-mask.ts';
+import { clampBrushTipSettings } from '../util/brush-engine.ts';
+import { FOCUS_SPACING, blendThroughCoverage, focusStrokeCoverage } from '../util/focus-stroke.ts';
 import { clampChannel, pixelIndex } from '../util/pixels.ts';
+import type { Point, Size } from '../contexts/general-types.ts';
 import type { RasterRowTarget } from '../util/homography-resample.ts';
+import type { SelectionProcessorSnapshot } from '../util/selection.ts';
 import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
 
+/**
+ * The Sharpen tool's args. It has two forms, told apart by the args alone so a replay of a saved
+ * history entry always takes the form it was recorded in:
+ *
+ * - WHOLE-LAYER: `amount` and `radius`, no `points`. A box unsharp mask over the entire raster.
+ *   Every entry recorded before the brush form existed has this shape, and it replays byte for byte
+ *   as it always did.
+ * - STROKE: `points` (the brush path, in this raster's own pixels) together with `strength`. The
+ *   brush footprint comes from `size` and `hardness`, and `selection` is the committed selection the
+ *   stroke started under. The deterministic Gaussian unsharp mask runs with a radius and amount
+ *   derived from `strength` (see `sharpenStrokeParams`), and is blended in through the footprint.
+ *   `amount` and `radius` are not read in this form.
+ *
+ * The stroke form needs both a non-empty `points` and a numeric `strength`. Either one missing is
+ * the whole-layer form, which is what an entry with `points` but no `strength` (the shape of the
+ * removed first focus-stroke build) has always replayed as.
+ *
+ * Photoshop's tool also has a blend `Mode`. It is not carried here: no earlier build of this tool
+ * had the field, so there is nothing recorded to stay compatible with, and a mode belongs to the
+ * options-bar slice that can honour it.
+ */
 export type SharpenToolArgs = {
   amount: number;
   radius: number;
   toolName: 'sharpen';
+  points?: Point[];
+  /** Brush tip diameter in px (stroke form). */
+  size?: number;
+  /** Brush tip hardness, 0-100 (stroke form). */
+  hardness?: number;
+  /** Photoshop's Strength, 0-100 (stroke form). Also what selects the stroke form. */
+  strength?: number;
+  /** The selection the stroke started under, in this raster's local space (stroke form). */
+  selection?: SelectionProcessorSnapshot;
+};
+
+type SharpenStrokeArgs = SharpenToolArgs & { points: Point[]; strength: number };
+
+/** Whether `args` ask for the brush stroke form (see `SharpenToolArgs`). */
+const isSharpenStrokeArgs = (args: SharpenToolArgs): args is SharpenStrokeArgs =>
+  Array.isArray(args.points) && args.points.length > 0 && typeof args.strength === 'number';
+
+/**
+ * The brush stroke's radius ramp, in tenths of a pixel: `0.5` px as the strength approaches 0 up to
+ * `2.0` px at strength 100. A brush sharpens local detail, so the kernel stays small; the ramp only
+ * widens it enough that a harder stroke also reaches slightly coarser detail.
+ */
+const STROKE_RADIUS_FLOOR_TENTHS = 5;
+const STROKE_RADIUS_SPAN_TENTHS = 15;
+
+/** The brush stroke's amount ramp: percent of unsharp mask per point of strength (300% at 100). */
+const STROKE_AMOUNT_PER_STRENGTH = 3;
+
+/**
+ * The unsharp mask a Strength value runs, or `null` when that Strength does nothing (0, negative or
+ * not finite, the same reading `blendThroughCoverage` gives it).
+ *
+ * THIS MAPPING IS APP-DEFINED, NOT PHOTOSHOP'S. Photoshop publishes no formula for the Sharpen
+ * tool's Strength, and the tool has no radius, so one has to come from somewhere. It is pinned by
+ * test because a saved document replays through it: changing either ramp changes every stored
+ * stroke, so a retune must be a new args shape and not an edit here.
+ *
+ *   s       = Strength clamped to 0-100
+ *   radius  = (5 + round(15 * s / 100)) / 10          0.5 px (s near 0) to 2.0 px (s = 100), 0.1 steps
+ *   amount  = max(1, round(3 * s))                    percent, 3% (s = 1) to 300% (s = 100)
+ *
+ * Strength is applied TWICE on purpose: here it sets how hard and how wide the unsharp mask is, and
+ * then `blendThroughCoverage` lerps the result toward the source by the same Strength. So the bottom of
+ * the slider is both a gentle mask and a faint blend, and the response rises faster than linearly.
+ * The amount's floor of 1 is the unsharp mask's own minimum (it rejects 0); a Strength that small
+ * is invisible after the blend rather than rejected.
+ *
+ * `Math.round` is half-up on these positives, and every term is an exact IEEE-754 operation on
+ * small numbers, so every engine gets the same ramp.
+ */
+export const sharpenStrokeParams = (strength: number): { radius: number; amount: number } | null => {
+  const clamped = Number.isFinite(strength) ? Math.min(100, strength) : 0;
+  if (!(clamped > 0)) return null;
+
+  const tenths = STROKE_RADIUS_FLOOR_TENTHS + Math.round((STROKE_RADIUS_SPAN_TENTHS * clamped) / 100);
+  return {
+    radius: tenths / 10,
+    amount: Math.max(UNSHARP_MIN_AMOUNT, Math.round(STROKE_AMOUNT_PER_STRENGTH * clamped)),
+  };
 };
 
 /**
@@ -197,6 +283,109 @@ const sharpenRow = (
 };
 
 /**
+ * The smallest rectangle holding every pixel the stroke covers, grown by `reach` on each side and
+ * clamped to the frame, or `null` when it covers none.
+ */
+const paddedCoverageBounds = (
+  coverage: Float32Array,
+  size: Size,
+  reach: number
+): { left: number; top: number; width: number; height: number } | null => {
+  let left = size.width;
+  let right = -1;
+  let top = size.height;
+  let bottom = -1;
+
+  for (let y = 0; y < size.height; y++) {
+    const rowStart = y * size.width;
+    for (let x = 0; x < size.width; x++) {
+      if (!(coverage[rowStart + x] > 0)) continue;
+      if (x < left) left = x;
+      if (x > right) right = x;
+      if (y < top) top = y;
+      if (y > bottom) bottom = y;
+    }
+  }
+  if (right < 0) return null;
+
+  const paddedLeft = Math.max(0, left - reach);
+  const paddedTop = Math.max(0, top - reach);
+  return {
+    left: paddedLeft,
+    top: paddedTop,
+    width: Math.min(size.width, right + reach + 1) - paddedLeft,
+    height: Math.min(size.height, bottom + reach + 1) - paddedTop,
+  };
+};
+
+/**
+ * The brush stroke form: the deterministic unsharp mask, blended in through the brush footprint.
+ *
+ * Everything here is integer or IEEE-exact arithmetic on the frame's own bytes: no `ctx.filter`, no
+ * scratch canvas, no `Math.random`. That is what lets `requiresRaster` replay restore, on any engine
+ * and after any number of undo/redo cycles, the pixels the user saw while dragging. The one canvas
+ * the caller allocated is only read from and written back to.
+ *
+ * THE FILTERED REGION IS BOUNDED, AND STILL BYTE-IDENTICAL TO FILTERING THE WHOLE FRAME. The blur
+ * clamps to the edge of whatever image it is given, so a pixel's result depends only on the pixels
+ * within the kernel's reach of it (the horizontal pass reads `reach` columns either side, the
+ * vertical pass reads `reach` rows of horizontal results either side, and each column of the
+ * vertical pass is independent). Cropping to the stroke's bounds grown by `reach` therefore gives
+ * the same bytes at every covered pixel as the whole frame, with one exception that is not one: where
+ * the crop's edge is the frame's edge, the clamp is the frame's own. Pixels outside the stroke's
+ * bounds have zero coverage, so the blend returns them unchanged. A stroke on a 12-megapixel layer
+ * costs the size of the brush, not the size of the layer. (The coverage field itself is still one
+ * float per frame pixel, because `buildStrokeCoverage` returns a whole-frame field.)
+ */
+const sharpenStroke = (ctx: OffscreenCanvasRenderingContext2D, extent: Size, args: SharpenStrokeArgs): void => {
+  const params = sharpenStrokeParams(args.strength);
+  if (!params) return;
+
+  // The same clamp Dodge and Burn put in front of the engine: a persisted `NaN` size must fall back to
+  // the default tip rather than make every bound `NaN`.
+  const tip = clampBrushTipSettings({
+    size: args.size,
+    hardness: args.hardness,
+    opacity: 1,
+    spacing: FOCUS_SPACING,
+  });
+  const coverage = focusStrokeCoverage(extent, args.points, { size: tip.size, hardness: tip.hardness }, args.selection);
+  if (!coverage) return;
+
+  const frame = ctx.getImageData(0, 0, extent.width, extent.height);
+  const data = frame.data;
+  // A reduced canvas that answers with the wrong amount of data has nothing safe to convolve.
+  if (!data || data.length !== extent.width * extent.height * 4) return;
+
+  const reach = (gaussianWeights(params.radius).length - 1) >> 1;
+  const region = paddedCoverageBounds(coverage, extent, reach);
+  if (!region) return;
+
+  const rowBytes = region.width * 4;
+  const source = new Uint8ClampedArray(rowBytes * region.height);
+  const regionCoverage = new Float32Array(region.width * region.height);
+  for (let row = 0; row < region.height; row++) {
+    const frameIndex = (region.top + row) * extent.width + region.left;
+    source.set(data.subarray(frameIndex * 4, frameIndex * 4 + rowBytes), row * rowBytes);
+    regionCoverage.set(coverage.subarray(frameIndex, frameIndex + region.width), row * region.width);
+  }
+
+  const filtered = unsharpMask(
+    { width: region.width, height: region.height, data: source },
+    params.amount,
+    params.radius,
+    0
+  ).data;
+  const blended = blendThroughCoverage(source, filtered, regionCoverage, args.strength);
+
+  for (let row = 0; row < region.height; row++) {
+    const frameIndex = (region.top + row) * extent.width + region.left;
+    data.set(blended.subarray(row * rowBytes, (row + 1) * rowBytes), frameIndex * 4);
+  }
+  ctx.putImageData(frame, 0, 0);
+};
+
+/**
  * Photoshop's Sharpen Tool: a real unsharp mask over the raster.
  *
  * `out = source + amount * (source - boxBlur(source, radius))`, with the blur split into
@@ -226,7 +415,8 @@ const sharpenRow = (
  */
 export const sharpen =
   ({ bitmap, size }: ProcessorToolParams) =>
-  ({ amount, radius }: SharpenToolArgs): ToolResult => {
+  (args: SharpenToolArgs): ToolResult => {
+    const { amount, radius } = args;
     const canvas = new OffscreenCanvas(size.width, size.height);
     const ctx = canvas.getContext('2d')!;
 
@@ -239,6 +429,11 @@ export const sharpen =
     // (`src/tools/gradient.ts:126`): with no read-back there is no buffer to convolve, and
     // the source already drawn above is the honest answer rather than a throw.
     if (typeof ctx.getImageData !== 'function' || typeof ctx.putImageData !== 'function') return [canvas];
+
+    if (isSharpenStrokeArgs(args)) {
+      sharpenStroke(ctx, { width, height }, args);
+      return [canvas];
+    }
 
     const factor = clampSetting(amount, SHARPEN_AMOUNT_MIN, SHARPEN_AMOUNT_MAX) / SHARPEN_AMOUNT_SCALE;
     // A fractional box radius has no meaning — the kernel is `2 * radius + 1` WHOLE texels
