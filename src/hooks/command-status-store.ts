@@ -45,7 +45,19 @@ const emit = () => {
   for (const listener of listeners) listener();
 };
 
+/**
+ * The scope the footer has committed, when it is mounted. A refusal reported for any other scope is already stale:
+ * the command awaited its commit while the user moved on, so storing it would only show it later, when the scope
+ * comes back, for a command that did not just run (PEWORK-606). Null (no footer yet) keeps every report.
+ */
+let committedScope: string | null = null;
+
+export const setCommittedCommandScope = (scope: string | null): void => {
+  committedScope = scope;
+};
+
 export const reportCommandRefusal = (refusal: RasterCommandRefusal, scope: string): void => {
+  if (committedScope !== null && scope !== committedScope) return;
   current = Object.freeze({ refusal, scope });
   emit();
 };
@@ -84,7 +96,11 @@ export const useCommandStatus = (): CommandStatus | null => useSyncExternalStore
  */
 export const useScopedCommandFailure = (scope: string) => {
   const [failure, setFailure] = useState<CommandStatus | null>(null);
+  // The committed scope, kept in a ref so a late `record` (the command awaited its commit while the user moved on)
+  // can tell it was reported for a scope that has since been left, and ignore it instead of storing it for later.
+  const committedScopeRef = useRef(scope);
   const record = useCallback((result: RasterCommandResult, atScope: string) => {
+    if (!result.ok && atScope !== committedScopeRef.current) return;
     setFailure(result.ok ? null : Object.freeze({ refusal: result.refusal, scope: atScope }));
   }, []);
   // Leaving the scope a reason was reported in retires it, so returning to that scope (select B then A again, or
@@ -94,6 +110,7 @@ export const useScopedCommandFailure = (scope: string) => {
   useEffect(() => {
     const left = previousScope.current;
     previousScope.current = scope;
+    committedScopeRef.current = scope;
     if (left !== scope) setFailure((held) => (held && held.scope === left ? null : held));
   }, [scope]);
   return { failure: failure && failure.scope === scope ? failure.refusal : null, record };

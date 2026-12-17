@@ -101,10 +101,25 @@ describe('Footer', () => {
       const { rerender } = render(<Footer />);
 
       store.state = { ...store.state, ...elsewhere };
-      act(() => reportCommandRefusal(rasterCommandFailure('invert', 'commit-refused'), scopeOf(elsewhere)));
       rerender(<Footer />);
+      act(() => reportCommandRefusal(rasterCommandFailure('invert', 'commit-refused'), scopeOf(elsewhere)));
 
       expect(screen.getByTestId('footer-command-status')).toBeInTheDocument();
+    });
+
+    it('refuses a reason that arrives for a scope already left, so it cannot show when the scope returns', () => {
+      const first = { ...defaultState };
+      const elsewhere = { ...defaultState, activeLayerId: 'layer-2' };
+      const { rerender } = render(<Footer />);
+
+      // The command ran on layer 1, the user moved to layer 2 while its commit was awaited, then it was refused.
+      store.state = { ...store.state, ...elsewhere };
+      rerender(<Footer />);
+      act(() => reportCommandRefusal(refusal, scopeOf(first)));
+      store.state = { ...store.state, ...first };
+      rerender(<Footer />);
+
+      expect(screen.queryByTestId('footer-command-status')).toBeNull();
     });
 
     it('clears the reason when told to', () => {
