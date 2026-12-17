@@ -50,6 +50,33 @@ export function classifyDelivery({ originContains, mirrorContains }) {
   return null; // neither has it: a normal publication, still subject to the preflight and the CI guard
 }
 
+/**
+ * The opt-in delivery wait of `publish-main --until-delivered` (PEWORK-953): a caller that lost the race for the
+ * lease polls, outside the lease, until the commit it cares about is delivered or the lease is free. The wait never
+ * publishes, never relaxes the lease, the gate or the CI guard, and is always bounded.
+ */
+export const DELIVERY_WAIT = Object.freeze({
+  /** One pause between attempts. */
+  pollMs: 60_000,
+  /** The budget when `--wait-sec` is not given. */
+  defaultSec: 1800,
+  /** The largest budget a caller may ask for. */
+  maxSec: 7200,
+});
+
+/**
+ * Validates a wait budget in whole seconds and expands it. `maxPolls` is a hard cap on the number of pauses taken
+ * from the budget alone, so the wait ends even if the clock misbehaves.
+ * @param {number} [waitSec]
+ */
+export function deliveryWaitBudget(waitSec = DELIVERY_WAIT.defaultSec) {
+  if (!Number.isInteger(waitSec) || waitSec < 1 || waitSec > DELIVERY_WAIT.maxSec) {
+    throw new RangeError(`the --wait-sec budget must be a whole number of seconds from 1 to ${DELIVERY_WAIT.maxSec}`);
+  }
+  const budgetMs = waitSec * 1000;
+  return { waitSec, budgetMs, pollMs: DELIVERY_WAIT.pollMs, maxPolls: Math.ceil(budgetMs / DELIVERY_WAIT.pollMs) };
+}
+
 /** The CI workflow that validates main on the mirror, and the budget for one wait. */
 export const CI_WORKFLOW = 'ci.yml';
 const DEFAULTS = Object.freeze({

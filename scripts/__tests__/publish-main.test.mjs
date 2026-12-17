@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { describeError, describeOutcome, describeTransport, parseArgs, publishMain } from '../publish-main.mjs';
-import { OUTCOME } from '../lib/publication-guard.mjs';
+import { DELIVERY_WAIT, exitCodeFor, OUTCOME } from '../lib/publication-guard.mjs';
 
 /** A guard that never touches the network or the lease: the existing cases are about the push protocol. */
 const readyGuard = {
@@ -14,6 +14,9 @@ const REVIEWED = 'c'.repeat(40);
 const PUSH_URL = 'ssh://push.example.invalid/origin.git';
 const MIRROR_PUSH_URL = 'ssh://push.example.invalid/mirror.git';
 const ADVANCED = 'd'.repeat(40);
+// The delivery wait: a main commit the caller wants delivered, and a live tip that contains it.
+const LANDING = 'e'.repeat(40);
+const DELIVERED = '1'.repeat(40);
 
 function createHarness({
   origin = ORIGIN,
@@ -153,6 +156,67 @@ describe('parseArgs', () => {
     expect(parseArgs(['--sha', REVIEWED.toUpperCase()])).toEqual({ sha: REVIEWED });
     expect(() => parseArgs(['--sha', 'abc123'])).toThrow(/usage:/);
     expect(() => parseArgs(['--sha', REVIEWED, '--force'])).toThrow(/usage:/);
+  });
+
+  it('without the wait flags returns exactly what it always did', () => {
+    expect(parseArgs(['--sha', REVIEWED])).toStrictEqual({ sha: REVIEWED });
+    expect(() => parseArgs([])).toThrow(/usage:/);
+    expect(() => parseArgs(['--sha'])).toThrow(/usage:/);
+    expect(() => parseArgs([REVIEWED])).toThrow(/usage:/);
+  });
+
+  describe('--until-delivered and --wait-sec', () => {
+    it('accepts a landing SHA with the default budget, in any flag order, normalised to lower case', () => {
+      expect(parseArgs(['--sha', REVIEWED, '--until-delivered', LANDING])).toStrictEqual({
+        sha: REVIEWED,
+        untilDelivered: LANDING,
+        waitSec: DELIVERY_WAIT.defaultSec,
+      });
+      expect(
+        parseArgs(['--until-delivered', LANDING.toUpperCase(), '--sha', REVIEWED.toUpperCase(), '--wait-sec', '90'])
+      ).toStrictEqual({ sha: REVIEWED, untilDelivered: LANDING, waitSec: 90 });
+    });
+
+    it('accepts the whole budget range and nothing past it', () => {
+      const withWait = (value) => parseArgs(['--sha', REVIEWED, '--until-delivered', LANDING, '--wait-sec', value]);
+      expect(withWait('1').waitSec).toBe(1);
+      expect(withWait(String(DELIVERY_WAIT.maxSec)).waitSec).toBe(DELIVERY_WAIT.maxSec);
+      expect(DELIVERY_WAIT).toMatchObject({ pollMs: 60_000, defaultSec: 1800, maxSec: 7200 });
+      for (const bad of [
+        '0',
+        'abc',
+        '',
+        '-5',
+        '1.5',
+        '1e3',
+        '0x10',
+        '010',
+        ' 5',
+        '5 ',
+        String(DELIVERY_WAIT.maxSec + 1),
+      ]) {
+        expect(() => withWait(bad), `--wait-sec ${JSON.stringify(bad)}`).toThrow(/usage:.*whole number of seconds/);
+      }
+    });
+
+    it.each([
+      ['a missing landing SHA', ['--sha', REVIEWED, '--until-delivered']],
+      ['a landing SHA that is not 40 hex digits', ['--sha', REVIEWED, '--until-delivered', 'abc123']],
+      ['a landing value that is another flag', ['--sha', REVIEWED, '--until-delivered', '--wait-sec', '5']],
+      ['a missing --wait-sec value', ['--sha', REVIEWED, '--until-delivered', LANDING, '--wait-sec']],
+      ['--wait-sec without --until-delivered', ['--sha', REVIEWED, '--wait-sec', '60']],
+      ['--until-delivered without --sha', ['--until-delivered', LANDING]],
+      ['a repeated --sha', ['--sha', REVIEWED, '--sha', REVIEWED, '--until-delivered', LANDING]],
+      ['a repeated --until-delivered', ['--sha', REVIEWED, '--until-delivered', LANDING, '--until-delivered', LANDING]],
+      [
+        'a repeated --wait-sec',
+        ['--sha', REVIEWED, '--until-delivered', LANDING, '--wait-sec', '5', '--wait-sec', '6'],
+      ],
+      ['an unknown flag beside the new ones', ['--sha', REVIEWED, '--until-delivered', LANDING, '--force']],
+      ['a stray positional', ['--sha', REVIEWED, '--until-delivered', LANDING, LANDING]],
+    ])('rejects %s', (_label, argv) => {
+      expect(() => parseArgs(argv)).toThrow(/usage:/);
+    });
   });
 });
 
@@ -646,5 +710,321 @@ describe('the SSH keepalive hand-off (PEWORK-268)', () => {
         },
       })
     ).toBe('ssh keepalive, origin: push applied (ServerAliveInterval=15, ServerAliveCountMax=6; on core.sshCommand)');
+  });
+});
+
+describe('publishMain --until-delivered: waiting is opt-in and never publishes by itself', () => {
+  const HOLDER = { ok: false, reason: 'another publication request (pid 4242, candidate ccccccccc) holds the lease' };
+  const free = { ok: true };
+
+  /**
+   * The unit harness plus scripted lease answers (`lease(n)` answers the n-th acquisition), a fake clock and a
+   * recording sleep. `onSleep(n, harness)` moves the remotes between polls. `clock` is 'follows-sleep' (each pause
+   * takes as long as asked), 'frozen' (time never moves) or a number of ms each pause really takes. The sleep stub
+   * refuses to run unboundedly, so a missing cap fails fast instead of hanging the suite.
+   */
+  function waitRig({ lease = () => HOLDER, onSleep, clock = 'follows-sleep', wrapGit, ...options } = {}) {
+    const {
+      ancestry = [
+        [ORIGIN, REVIEWED],
+        [ORIGIN, ORIGIN],
+      ],
+      ...rest
+    } = options;
+    const harness = createHarness({ ancestry: [...ancestry, [LANDING, DELIVERED]], ...rest });
+    const leases = { calls: 0, releases: 0, candidates: [] };
+    const ci = { waits: 0 };
+    const guard = {
+      lease: async (candidate) => {
+        leases.calls += 1;
+        leases.candidates.push(candidate);
+        const answer = lease(leases.calls);
+        return answer.ok ? { ok: true, release: async () => void (leases.releases += 1) } : answer;
+      },
+      waitForCi: async () => (ci.waits++, { outcome: 'READY' }),
+    };
+    const time = { t: 1_000_000 };
+    const sleeps = [];
+    const sleep = async (ms) => {
+      sleeps.push(ms);
+      if (sleeps.length > 300) throw new Error('unbounded wait: the poll cap was not applied');
+      if (clock === 'follows-sleep') time.t += ms;
+      else if (typeof clock === 'number') time.t += clock;
+      onSleep?.(sleeps.length, harness);
+    };
+    const git = wrapGit ? wrapGit(harness.git) : harness.git;
+    const dependencies = { ...harness, git, guard, sleep, now: () => time.t };
+    const run = ({ waitSec = DELIVERY_WAIT.defaultSec, sha = REVIEWED, landing = LANDING } = {}) =>
+      publishMain(sha, { cwd: '/repo', untilDelivered: { sha: landing, waitSec }, dependencies });
+    const fetches = () => harness.calls.filter(({ args }) => args[0] === 'fetch').length;
+    return { harness, dependencies, leases, ci, sleeps, run, fetches };
+  }
+
+  /** Nothing of the publication ran: no lease won, gate, push or CI wait. */
+  const expectNoPublication = (rig) => {
+    expect(rig.harness.gateRuns).toEqual([]);
+    expect(rig.harness.pushes).toEqual([]);
+    expect(rig.ci.waits).toBe(0);
+    expect(rig.leases.releases).toBe(0);
+  };
+
+  it('is ALREADY-DELIVERED (0) on the first read when both live tips contain the landing commit: no lease, gate, push, CI poll or sleep', async () => {
+    const rig = waitRig({ origin: DELIVERED, mirror: DELIVERED });
+
+    const result = await rig.run();
+
+    expect(result).toMatchObject({
+      outcome: OUTCOME.ALREADY_DELIVERED,
+      sha: REVIEWED,
+      origin: DELIVERED,
+      mirror: DELIVERED,
+      pushes: { origin: 0, mirror: 0 },
+    });
+    expect(exitCodeFor(result.outcome)).toBe(0);
+    expect(result.reason).toContain(LANDING);
+    expect(result.reason).toContain(REVIEWED);
+    expect(rig.leases.calls).toBe(0);
+    expect(rig.sleeps).toEqual([]);
+    expectNoPublication(rig);
+    // The ancestry test needs the objects: both tips were fetched from their push destinations.
+    expect(rig.fetches()).toBe(2);
+  });
+
+  it('counts a tip that is the landing commit itself, or a later one, as containing it', async () => {
+    const rig = waitRig({ origin: LANDING, mirror: DELIVERED });
+    await expect(rig.run()).resolves.toMatchObject({ outcome: OUTCOME.ALREADY_DELIVERED });
+    expect(rig.leases.calls).toBe(0);
+  });
+
+  it.each([
+    ['origin only', OUTCOME.MIRROR_PENDING, 75, { origin: DELIVERED, mirror: ORIGIN }],
+    ['the mirror only', OUTCOME.RECONCILE, 1, { origin: ORIGIN, mirror: DELIVERED }],
+  ])(
+    'the landing commit on %s is %s (exit %i) at once: no wait, lease, gate or push',
+    async (_label, outcome, exit, tips) => {
+      const rig = waitRig({ ...tips, lease: () => free });
+
+      const result = await rig.run();
+
+      expect(result).toMatchObject({ outcome, sha: REVIEWED, pushes: { origin: 0, mirror: 0 } });
+      expect(exitCodeFor(result.outcome)).toBe(exit);
+      expect(result.reason).toContain(LANDING);
+      expect(rig.leases.calls).toBe(0);
+      expect(rig.sleeps).toEqual([]);
+      expectNoPublication(rig);
+    }
+  );
+
+  it('BUSY twice, then a free lease: the one normal publication runs, after a fresh read of both tips before every attempt', async () => {
+    const rig = waitRig({ lease: (n) => (n <= 2 ? HOLDER : free) });
+
+    const result = await rig.run();
+
+    expect(result).toMatchObject({ outcome: OUTCOME.PUBLISHED, sha: REVIEWED, pushes: { origin: 1, mirror: 1 } });
+    expect(rig.sleeps).toEqual([DELIVERY_WAIT.pollMs, DELIVERY_WAIT.pollMs]);
+    expect(rig.leases).toMatchObject({ calls: 3, releases: 1, candidates: [REVIEWED, REVIEWED, REVIEWED] });
+    expect(rig.harness.gateRuns).toEqual([REVIEWED]);
+    expect(rig.harness.pushes.map(({ remote }) => remote)).toEqual(['origin', 'mirror']);
+    expect(rig.ci.waits).toBe(1);
+    // Three attempts each read both tips fresh (2 fetches each); the publication then reads its own pair.
+    expect(rig.fetches()).toBe(3 * 2 + 2);
+  });
+
+  it('BUSY until the budget ends: BUSY (75) that says the wait budget ended, no publication, a bounded number of sleeps', async () => {
+    const rig = waitRig();
+
+    const result = await rig.run({ waitSec: 150 });
+
+    expect(result).toMatchObject({ outcome: OUTCOME.BUSY, sha: REVIEWED, pushes: { origin: 0, mirror: 0 } });
+    expect(exitCodeFor(result.outcome)).toBe(75);
+    expect(result.reason).toContain('wait budget of 150 s ended');
+    expect(result.reason).toContain(HOLDER.reason);
+    expect(result.reason).toContain(LANDING);
+    // The last pause is only what is left of the budget, and one more attempt follows it.
+    expect(rig.sleeps).toEqual([60_000, 60_000, 30_000]);
+    expect(rig.leases.calls).toBe(4);
+    expectNoPublication(rig);
+  });
+
+  it('caps the number of polls from the budget even when the clock never moves', async () => {
+    const rig = waitRig({ clock: 'frozen' });
+
+    const result = await rig.run({ waitSec: 180 });
+
+    expect(result.outcome).toBe(OUTCOME.BUSY);
+    expect(rig.sleeps).toEqual([60_000, 60_000, 60_000]);
+    expect(rig.leases.calls).toBe(4);
+  });
+
+  it('keeps the largest budget to 120 polls however the clock behaves', async () => {
+    const rig = waitRig({ clock: 'frozen' });
+
+    const result = await rig.run({ waitSec: DELIVERY_WAIT.maxSec });
+
+    expect(result.outcome).toBe(OUTCOME.BUSY);
+    expect(rig.sleeps).toHaveLength(Math.ceil((DELIVERY_WAIT.maxSec * 1000) / DELIVERY_WAIT.pollMs));
+    expect(rig.sleeps).toHaveLength(120);
+  });
+
+  it('ends the wait on the clock when a pause took far longer than asked, before the poll cap', async () => {
+    const rig = waitRig({ clock: 1_000_000 });
+
+    const result = await rig.run({ waitSec: 180 });
+
+    expect(result.outcome).toBe(OUTCOME.BUSY);
+    expect(rig.sleeps).toEqual([60_000]);
+    expect(rig.leases.calls).toBe(2);
+  });
+
+  it('the landing commit delivered while waiting ends the wait with ALREADY-DELIVERED: both tips are re-read fresh after every BUSY', async () => {
+    const rig = waitRig({
+      onSleep: (n, harness) => {
+        if (n === 2) Object.assign(harness.remoteTips, { origin: DELIVERED, mirror: DELIVERED });
+      },
+    });
+
+    const result = await rig.run();
+
+    expect(result).toMatchObject({
+      outcome: OUTCOME.ALREADY_DELIVERED,
+      origin: DELIVERED,
+      mirror: DELIVERED,
+      pushes: { origin: 0, mirror: 0 },
+    });
+    expect(rig.sleeps).toHaveLength(2);
+    // No lease attempt once the third read showed the delivery.
+    expect(rig.leases.calls).toBe(2);
+    expect(rig.fetches()).toBe(3 * 2);
+    expectNoPublication(rig);
+  });
+
+  it('origin getting the landing commit during the wait ends it with MIRROR-PENDING: the mirror leg is not waited for', async () => {
+    const rig = waitRig({
+      onSleep: (n, harness) => {
+        if (n === 1) harness.remoteTips.origin = DELIVERED;
+      },
+    });
+
+    const result = await rig.run();
+
+    expect(result).toMatchObject({ outcome: OUTCOME.MIRROR_PENDING, disposition: 'PARTIAL' });
+    expect(exitCodeFor(result.outcome)).toBe(75);
+    expect(rig.sleeps).toHaveLength(1);
+    expectNoPublication(rig);
+  });
+
+  it('a tip that cannot be read is neither delivery nor permission: no lease attempt that round, retried at the next poll', async () => {
+    const pushEndpoints = { [PUSH_URL]: new Error('Connection reset by peer') };
+    const rig = waitRig({
+      pushEndpoints,
+      lease: () => free,
+      onSleep: () => void delete pushEndpoints[PUSH_URL],
+    });
+
+    const result = await rig.run();
+
+    expect(result).toMatchObject({ outcome: OUTCOME.PUBLISHED, pushes: { origin: 1, mirror: 1 } });
+    expect(rig.sleeps).toEqual([60_000]);
+    expect(rig.leases.calls).toBe(1);
+    expect(rig.harness.gateRuns).toEqual([REVIEWED]);
+  });
+
+  it('tips that stay unreadable until the budget ends are DEFERRED (75) with the failure sanitised, and the lease is never taken', async () => {
+    const rig = waitRig({
+      pushEndpoints: { [PUSH_URL]: new Error('Connection reset by peer https://user:secret@example.invalid/r') },
+      lease: () => free,
+    });
+
+    const result = await rig.run({ waitSec: 120 });
+
+    expect(result).toMatchObject({ outcome: OUTCOME.DEFERRED, pushes: { origin: 0, mirror: 0 } });
+    expect(exitCodeFor(result.outcome)).toBe(75);
+    expect(result.reason).toContain('wait budget of 120 s ended');
+    expect(result.reason).toContain('Connection reset by peer');
+    expect(result.reason).not.toContain('secret');
+    expect(rig.sleeps).toEqual([60_000, 60_000]);
+    expect(rig.leases.calls).toBe(0);
+    expectNoPublication(rig);
+  });
+
+  it('a delivery its push endpoint does not confirm is never claimed', async () => {
+    let reads = 0;
+    const rig = waitRig({
+      origin: DELIVERED,
+      mirror: DELIVERED,
+      lease: () => free,
+      // Every second read of the origin push URL (the confirming read-back) answers with a different tip.
+      wrapGit: (inner) => (args, options) =>
+        args[0] === 'ls-remote' && args[2] === PUSH_URL && ++reads % 2 === 0
+          ? `${ADVANCED}\trefs/heads/main`
+          : inner(args, options),
+    });
+
+    const result = await rig.run({ waitSec: 120 });
+
+    expect(result).toMatchObject({ outcome: OUTCOME.DEFERRED, pushes: { origin: 0, mirror: 0 } });
+    expect(result.reason).toContain('could not confirm');
+    expect(rig.leases.calls).toBe(0);
+    expectNoPublication(rig);
+  });
+
+  it('after the wait the normal publication still refuses a candidate that does not contain origin, and releases the lease', async () => {
+    const rig = waitRig({ lease: (n) => (n === 1 ? HOLDER : free), ancestry: [[ORIGIN, ORIGIN]] });
+
+    await expect(rig.run()).rejects.toThrow(/origin\/main is not an ancestor/);
+
+    expect(rig.sleeps).toHaveLength(1);
+    expect(rig.leases).toMatchObject({ calls: 2, releases: 1 });
+    expect(rig.harness.gateRuns).toEqual([]);
+    expect(rig.harness.pushes).toEqual([]);
+  });
+
+  it.each([
+    ['a landing SHA that is not 40 hex digits', { sha: 'abc' }],
+    ['a zero budget', { sha: LANDING, waitSec: 0 }],
+    ['a fractional budget', { sha: LANDING, waitSec: 1.5 }],
+    ['a budget over the maximum', { sha: LANDING, waitSec: DELIVERY_WAIT.maxSec + 1 }],
+    ['a budget that is text', { sha: LANDING, waitSec: '60' }],
+  ])('refuses %s before any git call', async (_label, untilDelivered) => {
+    const rig = waitRig();
+
+    await expect(publishMain(REVIEWED, { dependencies: rig.dependencies, untilDelivered })).rejects.toThrow(
+      /--until-delivered|--wait-sec/
+    );
+
+    expect(rig.harness.calls).toEqual([]);
+    expect(rig.leases.calls).toBe(0);
+  });
+
+  it('refuses a landing SHA this repository does not have before it reads a remote or takes the lease', async () => {
+    const rig = waitRig({
+      lease: () => free,
+      wrapGit: (inner) => (args, options) => {
+        if (args[0] === 'rev-parse' && args[2] === `${LANDING}^{commit}`) throw new Error('fatal: bad object');
+        return inner(args, options);
+      },
+    });
+
+    await expect(rig.run()).rejects.toThrow(/bad object/);
+
+    expect(rig.fetches()).toBe(0);
+    expect(rig.leases.calls).toBe(0);
+    expectNoPublication(rig);
+  });
+
+  it('without the flag a BUSY lease is returned at once: no tip read, no sleep, the reason untouched', async () => {
+    const rig = waitRig();
+
+    const result = await publishMain(REVIEWED, { cwd: '/repo', dependencies: rig.dependencies });
+
+    expect(result).toStrictEqual({
+      outcome: OUTCOME.BUSY,
+      sha: REVIEWED,
+      reason: HOLDER.reason,
+      pushes: { origin: 0, mirror: 0 },
+    });
+    expect(rig.sleeps).toEqual([]);
+    expect(rig.leases.calls).toBe(1);
+    expect(rig.harness.calls).toEqual([]);
   });
 });
