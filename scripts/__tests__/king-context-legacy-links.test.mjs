@@ -501,4 +501,31 @@ describe('exact work item lookup with the legacy PEWORK-R7 code', () => {
     expect(oldestBroadcast.sql).toContain('message.from_agent_id <> $1::uuid');
     expect(exactWorkItems.sql).not.toMatch(/\b(INSERT|UPDATE|DELETE|UPSERT)\b/i);
   });
+
+  it('documents the approved SQL MCP attribution boundary', () => {
+    expect(KING_QUERY_PACK.actorRule).toContain('locally verified registered agent UUID');
+    expect(KING_QUERY_PACK.actorRule).toContain('app.actor');
+    expect(KING_QUERY_PACK.actorRule).toContain('does not authenticate this UUID');
+    expect(KING_QUERY_PACK.actorRule).toContain('caller-asserted audit label');
+    expect(KING_QUERY_PACK.actorRule).toContain('not authentication or per-agent authorization');
+    expect(KING_QUERY_PACK.executionPrecondition).toContain('do not authenticate or authorize the caller');
+    expect(KING_QUERY_PACK.queries.recentDirect.params[0]).toContain('registered agent UUID');
+    expect(KING_QUERY_PACK.queries.oldestDirect.params[0]).toContain('registered agent UUID');
+    expect(KING_QUERY_PACK.queries.oldestBroadcast.params[0]).toContain('registered agent UUID');
+    expect(KING_QUERY_PACK.executionPrecondition).toContain('approved raw SQL MCP path');
+    expect(KING_QUERY_PACK.executionPrecondition).toContain('parse and regenerate each parameter');
+    expect(KING_QUERY_PACK.executionPrecondition).toContain('in the same transaction as audited writes');
+    expect(KING_QUERY_PACK.executionPrecondition).toContain('encode UTF-8 as lowercase hex');
+    expect(KING_QUERY_PACK.executionPrecondition).toContain('audited writes');
+    expect(KING_QUERY_PACK.executionPrecondition).toContain('BYPASSRLS');
+    expect(KING_QUERY_PACK.executionPrecondition).toContain('accepts arbitrary raw SQL');
+    expect(KING_QUERY_PACK.executionPrecondition).toContain('shared privileged path for trusted callers only');
+    expect(KING_QUERY_PACK.executionPrecondition).toContain('pg_catalog.set_config');
+    expect(KING_QUERY_PACK.executionPrecondition).toContain('one atomic UPDATE');
+    expect(KING_QUERY_PACK.executionPrecondition).toContain('via RETURNING');
+    expect(KING_QUERY_PACK.executionPrecondition).toContain('immutable receipt/event');
+    expect(KING_QUERY_PACK.executionPrecondition).toContain('reject duplicate JSON keys');
+    expect(KING_QUERY_PACK.executionPrecondition).toContain('not per-agent authorization');
+    expect(KING_QUERY_PACK.executionPrecondition).not.toContain('Do not execute through');
+  });
 });
