@@ -275,7 +275,17 @@ export function useCanvasTouchNavigation() {
       if (!first) return;
       cancelToolPointer(first);
       if (!capturePointers(root, gesture.points.values())) {
-        gestureRef.current = { ...IDLE_GESTURE, points: new Map() };
+        // Both contacts are still physically down, and the first one's tool stream was just cancelled
+        // while the second's press was suppressed. Forgetting them (idle) would let their later
+        // move/up reach the tool and admit a third touch as a fresh single-tool contact. Keep the exact
+        // live ids in the blocked phase instead: the same drain a lost root capture uses consumes their
+        // moves and terminal events (also outside the canvas), and navigation resumes only once every
+        // one of them has lifted. `capturePointers` has already released whatever it did capture.
+        gesture.phase = 'blocked';
+        gesture.pinchIds = null;
+        gesture.pinch = null;
+        gesture.pan = null;
+        captureRootRef.current = root;
         return;
       }
       captureRootRef.current = root;
