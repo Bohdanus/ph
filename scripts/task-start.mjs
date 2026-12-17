@@ -770,8 +770,10 @@ export async function main(argv = process.argv.slice(2), { provision = provision
     return 0;
   } catch (error) {
     const message = describeFailure(error);
+    let worktreePath = null;
     try {
       const partial = error instanceof TaskProvisionError ? error : null;
+      worktreePath = partial?.receipt?.worktreePath ?? null;
       if (options.json) {
         const failureInfoOut = partial?.failure?.command ? { failure: partial.failure } : {};
         const report = {
@@ -794,7 +796,7 @@ export async function main(argv = process.argv.slice(2), { provision = provision
     } catch {
       // Describing the failure must not replace it; the message below and the exit code still report it.
     }
-    process.stderr.write('task:start: ' + message + '\n');
+    process.stderr.write('task:start: ' + sanitizeFailureText(message, { worktreePath }) + '\n');
     return 1;
   }
 }

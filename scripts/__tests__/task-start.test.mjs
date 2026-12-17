@@ -1376,6 +1376,50 @@ describe('failure report hardening', () => {
         stderr.mockRestore();
       }
     }
+
+    it('sanitises and bounds the stderr line in --json and text mode alike', async () => {
+      const leak = 'hunter2xyzQ';
+      const thrown = new Error('clone failed password: ' + leak + ' at /Users/someone/x ' + 'w '.repeat(2000));
+      for (const argv of [
+        ['slug', '--chat', chat, '--json'],
+        ['slug', '--chat', chat],
+      ]) {
+        const result = await runThrowing(thrown, argv);
+        expect(result.code).toBe(1);
+        expect(result.stderr).not.toContain(leak);
+        expect(result.stderr).not.toContain('/Users/someone');
+        expect(result.stderr.startsWith('task:start: clone failed password: <redacted> at <path> ')).toBe(true);
+        expect(result.stderr.length).toBeLessThanOrEqual('task:start: '.length + 500 + '...[truncated]'.length + 1);
+      }
+    });
+
+    it('keeps the preserved worktree path in the stderr line', async () => {
+      const receipt = { worktreePath: '/work/.kilo/worktrees/keep-me', branch: 'b', nextAction: 'preserve' };
+      const thrown = new TaskProvisionError(
+        new Error('hook failed in /work/.kilo/worktrees/keep-me/a.txt'),
+        'hooks',
+        receipt
+      );
+      for (const argv of [
+        ['slug', '--chat', chat, '--json'],
+        ['slug', '--chat', chat],
+      ]) {
+        const result = await runThrowing(thrown, argv);
+        expect(result.stderr).toContain('task:start: hook failed in /work/.kilo/worktrees/keep-me/a.txt\n');
+      }
+    });
+
+    it('leaves a plain non-secret Error message on stderr byte-for-byte', async () => {
+      const plain = 'git worktree add failed: branch already exists';
+      for (const argv of [
+        ['slug', '--chat', chat, '--json'],
+        ['slug', '--chat', chat],
+      ]) {
+        const result = await runThrowing(new Error(plain), argv);
+        expect(result.code).toBe(1);
+        expect(result.stderr).toBe('task:start: ' + plain + '\n');
+      }
+    });
   });
 
   describe('sanitised failure text', () => {
