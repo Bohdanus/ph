@@ -26,7 +26,14 @@ export const RedEyeToolArea = ({ className }: RedEyeToolAreaProps) => {
   const args = toolArgs as RedEyeToolArgs;
   const activeLayer = activeLayerId ? layers[activeLayerId] : undefined;
   const rasterBounds = activeLayer ? processorPresentationBounds(activeLayer) : null;
-  const { isPointerDownValid, getLocalCoords } = usePointerPosition({ ref: containerRef, imageSize: totalSize });
+  // A click is a whole press: `isPointerDownValid` claims and captures the pointer, so every way the press ends
+  // must hand it back (`isPointerUpValid` on release; the hook itself drops a cancelled or lost pointer),
+  // or the next click is refused until the tool area remounts.
+  const { isPointerDownValid, isPointerUpValid, getLocalCoords } = usePointerPosition({
+    ref: containerRef,
+    imageSize: totalSize,
+    onPointerLost: () => {},
+  });
 
   const toLayerPoint = (point: Point): Point => {
     const documentPoint = canvasToDocumentPoint(point, documentFrame);
@@ -73,5 +80,11 @@ export const RedEyeToolArea = ({ className }: RedEyeToolAreaProps) => {
     updateLayerByTool({ toolArgs: { ...args, point, algorithm: RED_EYE_DARKEN_ALGORITHM } });
   };
 
-  return <div className={`${className} cursor-crosshair`} onPointerDown={handlePointerDown} />;
+  const handlePointerUp = (event: PointerEvent<HTMLDivElement>) => {
+    isPointerUpValid(event);
+  };
+
+  return (
+    <div className={`${className} cursor-crosshair`} onPointerDown={handlePointerDown} onPointerUp={handlePointerUp} />
+  );
 };
