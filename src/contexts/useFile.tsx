@@ -418,11 +418,15 @@ export const FileProvider = ({ children }: FileProviderProps) => {
       input.value = '';
     }
 
+    // No request is waiting (it was superseded, cancelled or the provider is going away): nothing can publish this
+    // file, so it is not decoded either.
+    if (!resolver) return;
+
     try {
-      resolver?.(await loadDocumentFile(file));
+      resolver(await loadDocumentFile(file));
     } catch (error) {
       console.error('Failed to load image:', error);
-      resolver?.(null);
+      resolver(null);
     }
   };
 
@@ -437,11 +441,17 @@ export const FileProvider = ({ children }: FileProviderProps) => {
     return new Promise<ImageUploadResponse | null>((resolve) => {
       // A request still waiting for a picker that reported neither a choice nor a cancel is superseded by this one
       // and settles with null; it is never overwritten and left hanging.
+      const input = fileInputRef.current;
+      if (!input) {
+        // No picker exists (the provider is unmounted): settle now rather than leave the request hanging.
+        resolve(null);
+        return;
+      }
       const superseded = takeWaitingUpload();
       uploadResolverRef.current = resolve;
       superseded?.(null);
       // trigger file picker
-      fileInputRef.current?.click();
+      input.click();
     });
   }, [takeWaitingUpload]);
 

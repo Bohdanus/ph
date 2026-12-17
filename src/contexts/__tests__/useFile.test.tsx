@@ -1097,6 +1097,21 @@ describe('FileProvider overlapping Open requests (PEWORK-571)', () => {
     expect(second).toHaveBeenCalledTimes(1);
   });
 
+  it('does not decode a chosen file when no request is waiting for it', () => {
+    deferredDecodes();
+    const { input } = mount();
+    fireEvent.change(input, { target: { files: [new File(['a'], 'a.png')] } });
+    expect(loadDocumentFile).not.toHaveBeenCalled();
+  });
+
+  it('settles an Open started after unmount with null at once instead of hanging', async () => {
+    deferredDecodes();
+    const { unmount } = mount();
+    const openAfterUnmount = filesRef.current!.openLoadImageDialog;
+    unmount();
+    await expect(openAfterUnmount()).resolves.toBeNull();
+  });
+
   it('settles the waiting request with null, exactly once, when the provider unmounts', async () => {
     deferredDecodes();
     const { unmount } = mount();
