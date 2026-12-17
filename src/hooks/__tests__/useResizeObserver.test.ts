@@ -361,7 +361,7 @@ describe('useResizeObserverRAF', () => {
     expect(onResize).toHaveBeenCalledExactlyOnceWith({ x: 3, y: 4, width: 80, height: 60 });
   });
 
-  it.fails('guards against NaN values in the border box size', () => {
+  it('uses the measured rect for a non-finite border box size instead of reporting NaN', () => {
     const el = makeElement({ left: 0, top: 0 });
     const ref = { current: el } as RefObject<HTMLElement | null>;
     const onResize = vi.fn();
@@ -377,10 +377,10 @@ describe('useResizeObserverRAF', () => {
 
     vi.advanceTimersByTime(16);
 
-    expect(onResize).not.toHaveBeenCalledWith({ x: 0, y: 0, width: NaN, height: NaN });
+    expect(onResize).toHaveBeenCalledExactlyOnceWith({ x: 0, y: 0, width: 100, height: 100 });
   });
 
-  it.fails('does not throw when entry.borderBoxSize is undefined', () => {
+  it('does not throw when entry.borderBoxSize is undefined, and reports the measured rect', () => {
     const el = makeElement();
     const ref = { current: el } as RefObject<HTMLElement | null>;
     const onResize = vi.fn();
@@ -398,6 +398,105 @@ describe('useResizeObserverRAF', () => {
       vi.advanceTimersByTime(16);
     }).not.toThrow();
 
-    expect(onResize).toHaveBeenCalled();
+    expect(onResize).toHaveBeenCalledExactlyOnceWith({ x: 0, y: 0, width: 100, height: 100 });
+  });
+
+  describe('border-box contract (PEWORK-570)', () => {
+    const fire = (entries: ResizeObserverEntry[]) => {
+      const instance = getInstance()!;
+      instance.callback(entries, instance as unknown as ResizeObserver);
+      vi.advanceTimersByTime(16);
+    };
+    const mount = (rect: Partial<DOMRect> = {}) => {
+      const ref = { current: makeElement(rect) } as RefObject<HTMLElement | null>;
+      const onResize = vi.fn();
+      const view = renderHook(() => useResizeObserverRAF(ref, onResize));
+      return { onResize, ...view };
+    };
+
+    it('observes the BORDER box, so a border-only or padding-only change notifies', () => {
+      mount();
+
+      expect(getInstance()!.observe).toHaveBeenCalledExactlyOnceWith(expect.anything(), { box: 'border-box' });
+    });
+
+    it('reports the latest entry when several arrive in one callback', () => {
+      const { onResize } = mount({ left: 2, top: 3 });
+
+      fire([makeEntry(10, 10), makeEntry(30, 40)]);
+
+      expect(onResize).toHaveBeenCalledExactlyOnceWith({ x: 2, y: 3, width: 30, height: 40 });
+    });
+
+    it('reports the border box size, not the smaller content box, with a nonzero viewport origin', () => {
+      const { onResize } = mount({ left: 12, top: 7 });
+
+      fire([makeEntry(120, 80, 100, 60)]);
+
+      expect(onResize).toHaveBeenCalledExactlyOnceWith({ x: 12, y: 7, width: 120, height: 80 });
+    });
+
+    it('falls back to the measured rect for an empty borderBoxSize list', () => {
+      const { onResize } = mount({ left: 1, top: 1, width: 70, height: 50 });
+
+      fire([{ ...makeEntry(5, 5), borderBoxSize: [] }]);
+
+      expect(onResize).toHaveBeenCalledExactlyOnceWith({ x: 1, y: 1, width: 70, height: 50 });
+    });
+
+    it('falls back per size: a good inline size with a negative block size takes the rect for the block only', () => {
+      const { onResize } = mount({ left: 0, top: 0, width: 90, height: 55 });
+
+      fire([{ ...makeEntry(5, 5), borderBoxSize: [{ inlineSize: 30, blockSize: -4 }] }]);
+
+      expect(onResize).toHaveBeenCalledExactlyOnceWith({ x: 0, y: 0, width: 30, height: 55 });
+    });
+
+    it('skips the callback, rather than fabricating a size, when the measured rect is not finite either', () => {
+      const { onResize } = mount({ left: 0, top: 0, width: NaN, height: NaN });
+
+      fire([{ ...makeEntry(5, 5), borderBoxSize: [{ inlineSize: NaN, blockSize: NaN }] }]);
+
+      expect(onResize).not.toHaveBeenCalled();
+    });
+
+    it('skips the callback when the viewport origin is not finite', () => {
+      const { onResize } = mount({ left: NaN, top: 0 });
+
+      fire([makeEntry(10, 10)]);
+
+      expect(onResize).not.toHaveBeenCalled();
+    });
+
+    it('still reports a legitimate collapse to zero in both sizes', () => {
+      const { onResize } = mount({ left: 4, top: 4, width: 0, height: 0 });
+
+      fire([makeEntry(0, 0)]);
+
+      expect(onResize).toHaveBeenCalledExactlyOnceWith({ x: 4, y: 4, width: 0, height: 0 });
+    });
+
+    it('reports only the last geometry of two rapid changes inside one frame', () => {
+      const { onResize } = mount();
+
+      const instance = getInstance()!;
+      instance.callback([makeEntry(10, 10)], instance as unknown as ResizeObserver);
+      instance.callback([makeEntry(20, 20)], instance as unknown as ResizeObserver);
+      vi.advanceTimersByTime(16);
+
+      expect(onResize).toHaveBeenCalledExactlyOnceWith({ x: 0, y: 0, width: 20, height: 20 });
+    });
+
+    it('does not call back for a frame that was pending at unmount, and disconnects once', () => {
+      const { onResize, unmount } = mount();
+
+      const instance = getInstance()!;
+      instance.callback([makeEntry(10, 10)], instance as unknown as ResizeObserver);
+      unmount();
+      vi.advanceTimersByTime(16);
+
+      expect(onResize).not.toHaveBeenCalled();
+      expect(instance.disconnect).toHaveBeenCalledTimes(1);
+    });
   });
 });
