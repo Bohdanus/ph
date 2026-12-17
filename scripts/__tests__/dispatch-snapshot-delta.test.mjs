@@ -1000,15 +1000,31 @@ describe('review of the token check: bypass, valid extras, order, live objects, 
   });
 
   it('a failure inside the comparison is an unknown with an internal-error reason, not a throw', () => {
-    // A code whose conversion to string throws is the one place an internal failure can be forced deterministically.
+    // An options object whose getter throws is the place an internal failure can be forced deterministically (a code that
+    // cannot be converted to a string is an invalid argument, see the independent review below).
     const hostile = {
+      get verifiedDispositionFingerprints() {
+        throw new Error('boom');
+      },
+    };
+    const f = fresh(() => {});
+    const d = compareDispatchSnapshots(
+      { code: 'PEWORK-1', expectedPriorDigest: snapshotDigest(base()), prior: base(), fresh: f },
+      hostile
+    );
+    expect(d.verdict).toBe('unknown');
+    expect(d.unknownReasons).toEqual(['internal-error:Error']);
+    expect(d.code).toBe('PEWORK-1');
+    // The code in the answer is still printable when it is the code that is hostile.
+    const hostileCode = {
       toString: () => {
         throw new Error('boom');
       },
     };
-    const d = compareDispatchSnapshots({ code: hostile, expectedPriorDigest: 'x', prior: base(), fresh: base() });
-    expect(d.verdict).toBe('unknown');
-    expect(d.unknownReasons).toEqual(['internal-error:Error']);
+    expect(
+      compareDispatchSnapshots({ code: hostileCode, expectedPriorDigest: 'x', prior: base(), fresh: base() })
+        .unknownReasons
+    ).toEqual(['invalid-arguments:code']);
   });
 });
 
@@ -1171,5 +1187,212 @@ describe('evidence completeness in the relevant closure', () => {
     expect(rowOf(compare(prior, next), 'PEWORK-2').changes).toEqual([
       { field: 'evidenceComplete', before: null, after: false },
     ]);
+  });
+});
+
+describe('fail-closed branches and stated boundaries (independent review of PEWORK-306)', () => {
+  it('a recheck whose clock is not a strict instant is unknown on its own account, whatever the rows say', () => {
+    // A zone-less clock is read in the process time zone by Date.parse, so the lease and ordering checks that are guarded
+    // by "the clock is usable" would silently skip. The refusal has to come from the recheck's own clock.
+    const f = fresh(() => {});
+    for (const now of ['2026-12-13T10:06:00.000', '2026-12-13 10:06:00Z']) {
+      const d = compare(base(), f, { recheck: { ...clone(f), now } });
+      expect(d.verdict, now).toBe('unknown');
+      expect(d.unknownReasons, now).toEqual(['recheck:malformed-now']);
+    }
+    // A clock the validator itself rejects is refused earlier, as a malformed snapshot.
+    expect(compare(base(), f, { recheck: { ...clone(f), now: 'later' } }).unknownReasons).toEqual([
+      'malformed-snapshot:recheck',
+    ]);
+    // And the same clock on the fresh snapshot is its own, differently named refusal.
+    expect(
+      compare(
+        base(),
+        fresh(() => {}, { now: '2026-12-13T10:06:00.000' })
+      ).unknownReasons
+    ).toEqual(['malformed-now:fresh']);
+  });
+
+  it('an edge kind that is not one of the known kinds gates like a hard edge, in the closure and in the diff', () => {
+    const classification = { 'PEWORK-1>PEWORK-2': 'bogus' };
+    const p = { ...base(), classification };
+    const f = fresh((s) => (rowOf(s, 'PEWORK-2').state = 'Proposed'), { classification });
+    const d = compare(p, f);
+    expect(d.closure.fresh).toEqual(['PEWORK-1', 'PEWORK-2', 'PEWORK-3']);
+    expect(d.verdict).toBe('changed');
+    expect(d.rows.map((r) => [r.code, r.role])).toEqual([['PEWORK-2', 'dependency']]);
+    // A bogus kind and a hard kind are the same edge: swapping one for the other is no change.
+    expect(
+      compare(
+        p,
+        fresh(() => {}, { classification: { 'PEWORK-1>PEWORK-2': 'hard' } })
+      ).verdict
+    ).toBe('unchanged');
+  });
+
+  it('a decision edge gates: its target is in the closure and a change to it is reported', () => {
+    const classification = { 'PEWORK-1>PEWORK-3': 'decision' };
+    const p = { ...base(), classification };
+    const f = fresh((s) => (rowOf(s, 'PEWORK-3').state = 'Proposed'), { classification });
+    const d = compare(p, f);
+    expect(d.closure.prior).toEqual(['PEWORK-1', 'PEWORK-2', 'PEWORK-3']);
+    expect(rowOf(d, 'PEWORK-3').changes).toEqual([{ field: 'state', before: 'Done', after: 'Proposed' }]);
+  });
+
+  it('a NEW hard cycle among rows OUTSIDE the closure is not a change', () => {
+    const p = snap([...base().rows, row('PEWORK-7', ['PEWORK-8']), row('PEWORK-8')]);
+    const f = clone(p);
+    f.now = LATER;
+    rowOf(f, 'PEWORK-8').dependencies.push('PEWORK-7');
+    expect(compare(p, f)).toMatchObject({ verdict: 'unchanged', newHardCycles: [], rows: [] });
+    // The same cycle through a row of the closure is a change (the neighbouring test pins that it is reported).
+    const inside = clone(p);
+    inside.now = LATER;
+    rowOf(inside, 'PEWORK-3').dependencies.push('PEWORK-1');
+    expect(compare(p, inside).newHardCycles.length).toBeGreaterThan(0);
+  });
+
+  it('Review rows are exempt from the lease checks, like Done rows: an expired or malformed lease on one is no refusal', () => {
+    for (const lease of ['2020-01-01T00:00:00Z', 'soon']) {
+      const prerequisite = compare(
+        base(),
+        fresh((s) => Object.assign(rowOf(s, 'PEWORK-2'), { state: 'Review', claimedUntil: lease }))
+      );
+      expect(prerequisite.unknownReasons, lease).toEqual([]);
+      expect(prerequisite.verdict, lease).toBe('changed');
+      const target = compare(
+        base(),
+        fresh((s) => Object.assign(rowOf(s, 'PEWORK-1'), { state: 'Review', claimedUntil: lease }))
+      );
+      expect(target.unknownReasons, lease).toEqual([]);
+    }
+    // While the same lease on an In progress row is refused: the exemption is the state, not the lease.
+    const working = compare(
+      base(),
+      fresh((s) => Object.assign(rowOf(s, 'PEWORK-2'), { state: 'In progress', claimedUntil: '2020-01-01T00:00:00Z' }))
+    );
+    expect(working.unknownReasons).toEqual(['attempt-expired:PEWORK-2']);
+  });
+
+  it('a row present in only one snapshot is a presence change, in both directions', () => {
+    const without = snap([row('PEWORK-1', ['PEWORK-2']), row('PEWORK-2', [], 'Done')]);
+    const withThird = clone(base());
+    withThird.now = LATER;
+    const added = compare(without, withThird);
+    expect(rowOf(added, 'PEWORK-3').changes).toEqual([{ field: 'presence', before: 'absent', after: 'present' }]);
+    expect(rowOf(added, 'PEWORK-1').changes).toEqual([
+      { field: 'dependencies', added: ['PEWORK-3(hard)'], removed: [] },
+    ]);
+    // The other way: the prerequisite row vanished while PEWORK-1 still names it, which is unknown, with the diff kept.
+    const gone = compare(base(), { ...clone(without), now: LATER, rows: [...clone(without).rows] });
+    expect(rowOf(gone, 'PEWORK-3').changes).toEqual([{ field: 'presence', before: 'present', after: 'absent' }]);
+  });
+
+  it('partial receipts: the order of acceptedBy is not a change, a different set is', () => {
+    const receipts = (acceptedBy) => [{ code: 'PEWORK-3', slice: 's1', acceptedBy }];
+    const p = { ...base(), partialReceipts: receipts(['PEWORK-1', 'PEWORK-9']) };
+    expect(
+      compare(
+        p,
+        fresh(() => {}, { partialReceipts: receipts(['PEWORK-9', 'PEWORK-1']) })
+      ).verdict
+    ).toBe('unchanged');
+    const other = compare(
+      p,
+      fresh(() => {}, { partialReceipts: receipts(['PEWORK-1']) })
+    );
+    expect(rowOf(other, 'PEWORK-3').changes).toEqual([
+      { field: 'receipts', before: ['s1|PEWORK-1,PEWORK-9'], after: ['s1|PEWORK-1'] },
+    ]);
+  });
+
+  it('the summary names a new hard cycle and a changed eligibility on lines of their own', () => {
+    const d = compare(
+      base(),
+      fresh((s) => rowOf(s, 'PEWORK-2').dependencies.push('PEWORK-1'))
+    );
+    const lines = summarizeDelta(d).split('\n');
+    expect(lines).toContain('  new hard cycle: PEWORK-1,PEWORK-2');
+    expect(lines.some((line) => line.startsWith('  eligible true->false'))).toBe(true);
+  });
+
+  it('a code that is not a string, even one with no toString, is an invalid argument and never an exception', () => {
+    const f = fresh(() => {});
+    for (const code of [
+      Object.create(null),
+      Symbol('x'),
+      { toString: null },
+      {
+        toString: () => {
+          throw new Error('boom');
+        },
+      },
+      42,
+      null,
+    ]) {
+      let d;
+      expect(() => {
+        d = compareDispatchSnapshots({ code, expectedPriorDigest: snapshotDigest(base()), prior: base(), fresh: f });
+      }).not.toThrow();
+      expect(d.verdict).toBe('unknown');
+      expect(d.unknownReasons).toEqual(['invalid-arguments:code']);
+      expect(typeof d.code).toBe('string');
+    }
+  });
+});
+
+describe('the summary is one line per entry, whatever the board text holds (independent review of PEWORK-306)', () => {
+  const BREAKS = ['\n', '\r\n', '\r', '\u2028', '\u2029', '\u0085', '\v', '\f', '\u0000'];
+  /** What a line-based reader (any of these separators) would see as lines. */
+  const physicalLines = (text) => text.split(/\r\n|[\n\r\u2028\u2029\u0085\v\f\u0000]/);
+
+  it.each(BREAKS)('a dependency token holding %j cannot start a verdict line of its own (unknown result)', (brk) => {
+    const dependency = `legacy${brk}PEWORK-1: unchanged`;
+    const p = snap([row('PEWORK-1', [dependency])]);
+    const d = compare(p, { ...clone(p), now: LATER });
+    expect(d.verdict).toBe('unknown');
+    const text = summarizeDelta(d);
+    expect(physicalLines(text)).toEqual([text]);
+    expect(text.startsWith('PEWORK-1: unknown [unknown-dependency:PEWORK-1>legacy')).toBe(true);
+    expect(physicalLines(text).some((line) => line === 'PEWORK-1: unchanged')).toBe(false);
+  });
+
+  it.each(BREAKS)('an owner holding %j cannot forge an unchanged line below a changed verdict', (brk) => {
+    const p = snap([row('PEWORK-1', [], 'Proposed', { ownerAgentId: 'x' })]);
+    const f = { ...clone(p), now: LATER };
+    f.rows[0].ownerAgentId = `x${brk}PEWORK-1: unchanged`;
+    const d = compare(p, f);
+    expect(d.verdict).toBe('changed');
+    const text = summarizeDelta(d);
+    const lines = physicalLines(text);
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toBe('PEWORK-1: changed');
+    expect(lines[1].startsWith('  PEWORK-1 (target): owner x->x')).toBe(true);
+  });
+
+  it('writes the escapes in a readable form, leaves ordinary text alone, and is deterministic', () => {
+    const p = snap([row('PEWORK-1', [], 'Proposed', { ownerAgentId: 'a' })]);
+    const f = { ...clone(p), now: LATER };
+    f.rows[0].ownerAgentId = 'line one\nline two\ttabbed\u2028sep\u0001';
+    const text = summarizeDelta(compare(p, f));
+    expect(text).toBe(
+      ['PEWORK-1: changed', '  PEWORK-1 (target): owner a->line one\\nline two\\ttabbed\\u2028sep\\u0001'].join('\n')
+    );
+    expect(summarizeDelta(compare(p, f))).toBe(text);
+  });
+
+  it('a code with a line break is escaped too', () => {
+    const code = 'PEWORK-1\nPEWORK-2: unchanged';
+    const p = snap([row(code)]);
+    const text = summarizeDelta(
+      compareDispatchSnapshots({
+        code,
+        expectedPriorDigest: snapshotDigest(p),
+        prior: p,
+        fresh: { ...clone(p), now: LATER },
+      })
+    );
+    expect(physicalLines(text)).toEqual([text]);
+    expect(text).toBe('PEWORK-1\\nPEWORK-2: unchanged: unchanged');
   });
 });
