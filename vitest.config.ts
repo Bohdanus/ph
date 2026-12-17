@@ -72,6 +72,14 @@ export default defineConfig({
       },
     },
   },
+  // Agent worktrees share the designated checkout's dependencies through parent
+  // resolution. Keep Vitest's Vite server aligned with vite.config.ts so imports
+  // such as package WASM assets are readable from that shared node_modules tree.
+  server: {
+    fs: {
+      allow: [path.resolve(import.meta.dirname), path.resolve(import.meta.dirname, '..', '..', '..', 'node_modules')],
+    },
+  },
   resolve: {
     alias: {
       '@': path.resolve(import.meta.dirname, './src'),
