@@ -1,0 +1,1638 @@
+{
+  "commit": "acb2f0e124fb18f19599e32fa4470809c49cb8f3",
+  "parent": "71707323e9c0909020ecd493946ab07fd8474ff5",
+  "changedPaths": 334,
+  "unassessed": 0,
+  "findings": [
+    {
+      "path": "scripts/__tests__/repo-state-gate.test.mjs",
+      "removedLines": 1059,
+      "removedPath": 1
+    },
+    {
+      "path": "scripts/__tests__/worktree-inventory.test.mjs",
+      "removedLines": 845,
+      "removedPath": 0
+    },
+    {
+      "path": "HANDOFF.md",
+      "removedLines": 809,
+      "removedPath": 0
+    },
+    {
+      "path": "scripts/lib/git-operation-state.mjs",
+      "removedLines": 775,
+      "removedPath": 1
+    },
+    {
+      "path": "scripts/__tests__/gates-wiring.test.mjs",
+      "removedLines": 560,
+      "removedPath": 1
+    },
+    {
+      "path": "src/components/DesktopHeader/DesktopHeader.tsx",
+      "removedLines": 551,
+      "removedPath": 0
+    },
+    {
+      "path": "e2e/focus-tools-gesture.spec.ts",
+      "removedLines": 493,
+      "removedPath": 1
+    },
+    {
+      "path": "src/contexts/__tests__/history-replay.action-census.test.ts",
+      "removedLines": 491,
+      "removedPath": 1
+    },
+    {
+      "path": "src/components/Main/__tests__/FocusToolArea.test.tsx",
+      "removedLines": 466,
+      "removedPath": 1
+    },
+    {
+      "path": "e2e/paste-visible-centre.spec.ts",
+      "removedLines": 445,
+      "removedPath": 1
+    },
+    {
+      "path": "scripts/merge-takeover-guard.mjs",
+      "removedLines": 425,
+      "removedPath": 0
+    },
+    {
+      "path": "e2e/toolbar-contrast.spec.ts",
+      "removedLines": 419,
+      "removedPath": 1
+    },
+    {
+      "path": "scripts/__tests__/merge-takeover-guard.test.mjs",
+      "removedLines": 414,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/Main/RulerToolArea.tsx",
+      "removedLines": 386,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/history-adapter.safety.test.ts",
+      "removedLines": 385,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/history-append.create.test.ts",
+      "removedLines": 363,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/presentation-evaluator.ts",
+      "removedLines": 350,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/presentation-evaluator.parity.test.ts",
+      "removedLines": 342,
+      "removedPath": 0
+    },
+    {
+      "path": "scripts/worktree-inventory-live.mjs",
+      "removedLines": 338,
+      "removedPath": 1
+    },
+    {
+      "path": "src/contexts/__tests__/history-model.clone.test.ts",
+      "removedLines": 337,
+      "removedPath": 0
+    },
+    {
+      "path": "e2e/helpers/__tests__/global-setup.unit.test.ts",
+      "removedLines": 331,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/Main/__tests__/RulerToolArea.test.tsx",
+      "removedLines": 330,
+      "removedPath": 0
+    },
+    {
+      "path": "src/util/__tests__/rect.test.ts",
+      "removedLines": 314,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/tiff-utils.test.ts",
+      "removedLines": 306,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/history-append.merge.test.ts",
+      "removedLines": 293,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/StoreContext.boundary-gates.test.ts",
+      "removedLines": 293,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/DesktopHeader/__tests__/DesktopHeader.test.tsx",
+      "removedLines": 282,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/useLayer.text.test.tsx",
+      "removedLines": 276,
+      "removedPath": 0
+    },
+    {
+      "path": "e2e/helpers/__tests__/contrast.unit.test.ts",
+      "removedLines": 269,
+      "removedPath": 1
+    },
+    {
+      "path": "e2e/ruler.spec.ts",
+      "removedLines": 269,
+      "removedPath": 0
+    },
+    {
+      "path": "scripts/__tests__/dispose-worktree.test.mjs",
+      "removedLines": 263,
+      "removedPath": 0
+    },
+    {
+      "path": "src/tools/__tests__/elliptical-selection.test.ts",
+      "removedLines": 251,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/history-tool-action-invariant.test.ts",
+      "removedLines": 246,
+      "removedPath": 0
+    },
+    {
+      "path": "scripts/repo-state-gate.mjs",
+      "removedLines": 243,
+      "removedPath": 1
+    },
+    {
+      "path": "e2e/helpers/contrast.ts",
+      "removedLines": 240,
+      "removedPath": 1
+    },
+    {
+      "path": "src/components/Main/__tests__/TextEditOverlay.test.tsx",
+      "removedLines": 235,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/materialization.ordering.test.ts",
+      "removedLines": 235,
+      "removedPath": 0
+    },
+    {
+      "path": "src/util/__tests__/draw.test.ts",
+      "removedLines": 232,
+      "removedPath": 0
+    },
+    {
+      "path": "e2e/helpers/__tests__/image-comparison.unit.test.ts",
+      "removedLines": 212,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/Main/__tests__/SelectionMarchingAnts.test.tsx",
+      "removedLines": 209,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/presentation-evaluator.bounds.test.ts",
+      "removedLines": 207,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/history-adapter.ts",
+      "removedLines": 201,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/history-adapter.branches.test.ts",
+      "removedLines": 199,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/history-append.test.ts",
+      "removedLines": 199,
+      "removedPath": 0
+    },
+    {
+      "path": "e2e/ruler-visual.spec.ts",
+      "removedLines": 197,
+      "removedPath": 1
+    },
+    {
+      "path": "scripts/dispose-worktree.mjs",
+      "removedLines": 187,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/text-layer-edit.test.ts",
+      "removedLines": 187,
+      "removedPath": 1
+    },
+    {
+      "path": "src/util/__tests__/homography.test.ts",
+      "removedLines": 185,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/materialization.ts",
+      "removedLines": 176,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/useLayer.ts",
+      "removedLines": 169,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/durable-compositor.refusal.test.ts",
+      "removedLines": 164,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/StoreContext.presentation.test.tsx",
+      "removedLines": 163,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/tiff-utils.ts",
+      "removedLines": 159,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/history-append.reorder.test.ts",
+      "removedLines": 158,
+      "removedPath": 0
+    },
+    {
+      "path": "src/tools/ellipticalSelection.ts",
+      "removedLines": 158,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/useLayer.lifecycle.test.tsx",
+      "removedLines": 157,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/ToolbarsRight/Transform/__tests__/Transform.test.tsx",
+      "removedLines": 156,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/Main/__tests__/Main.toolAreas.test.tsx",
+      "removedLines": 152,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/history-adapter.tool-conversion.test.ts",
+      "removedLines": 151,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/history-append.tool.test.ts",
+      "removedLines": 145,
+      "removedPath": 0
+    },
+    {
+      "path": "src/util/__tests__/clipboard.test.ts",
+      "removedLines": 144,
+      "removedPath": 0
+    },
+    {
+      "path": "src/tools/__tests__/ruler-measurement-store.test.ts",
+      "removedLines": 135,
+      "removedPath": 1
+    },
+    {
+      "path": "TEST-FLAKES.md",
+      "removedLines": 131,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/history-writer-census.test.ts",
+      "removedLines": 130,
+      "removedPath": 0
+    },
+    {
+      "path": "src/util/__tests__/typeGuards.test.ts",
+      "removedLines": 128,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/useLayer.commit.test.tsx",
+      "removedLines": 127,
+      "removedPath": 0
+    },
+    {
+      "path": "scripts/lib/worktree-inventory/git.mjs",
+      "removedLines": 126,
+      "removedPath": 0
+    },
+    {
+      "path": "e2e/OPEN_PROBLEMS.md",
+      "removedLines": 125,
+      "removedPath": 0
+    },
+    {
+      "path": "src/util/__tests__/brush-stabilizer.test.ts",
+      "removedLines": 125,
+      "removedPath": 0
+    },
+    {
+      "path": "scripts/lib/agent-board/handoff-import.mjs",
+      "removedLines": 122,
+      "removedPath": 0
+    },
+    {
+      "path": "scripts/handoff-id.mjs",
+      "removedLines": 121,
+      "removedPath": 1
+    },
+    {
+      "path": "src/util/__tests__/raster-bounds.test.ts",
+      "removedLines": 121,
+      "removedPath": 1
+    },
+    {
+      "path": "src/components/Main/TextEditOverlay.tsx",
+      "removedLines": 118,
+      "removedPath": 0
+    },
+    {
+      "path": "e2e/helpers/__tests__/timeouts.unit.test.ts",
+      "removedLines": 117,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/durable-replay.layer-operations.test.ts",
+      "removedLines": 117,
+      "removedPath": 0
+    },
+    {
+      "path": "docs/TESTING.md",
+      "removedLines": 114,
+      "removedPath": 0
+    },
+    {
+      "path": "scripts/__tests__/handoff-import.test.mjs",
+      "removedLines": 113,
+      "removedPath": 0
+    },
+    {
+      "path": "src/hooks/__tests__/dragCursorLock.test.ts",
+      "removedLines": 110,
+      "removedPath": 1
+    },
+    {
+      "path": "src/hooks/__tests__/useApp.document-reset.test.tsx",
+      "removedLines": 109,
+      "removedPath": 0
+    },
+    {
+      "path": "src/tools/ruler.ts",
+      "removedLines": 104,
+      "removedPath": 0
+    },
+    {
+      "path": "docs/ORCHESTRATION.md",
+      "removedLines": 102,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/unhandled-rejections.test.ts",
+      "removedLines": 101,
+      "removedPath": 0
+    },
+    {
+      "path": "scripts/__tests__/handoff-id.test.mjs",
+      "removedLines": 94,
+      "removedPath": 1
+    },
+    {
+      "path": "src/contexts/__tests__/StoreContext.durable-append.test.tsx",
+      "removedLines": 89,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/DesktopHeader/__tests__/DesktopHeader.window-menu.test.tsx",
+      "removedLines": 88,
+      "removedPath": 0
+    },
+    {
+      "path": "docs/FEATURES.md",
+      "removedLines": 84,
+      "removedPath": 0
+    },
+    {
+      "path": "src/util/__tests__/color.test.ts",
+      "removedLines": 84,
+      "removedPath": 0
+    },
+    {
+      "path": "src/util/__tests__/pixels.test.ts",
+      "removedLines": 83,
+      "removedPath": 0
+    },
+    {
+      "path": "MERGE-INTEGRITY-AUDIT.md",
+      "removedLines": 82,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/layer-renderer.test.ts",
+      "removedLines": 82,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/durable-replay.ts",
+      "removedLines": 81,
+      "removedPath": 0
+    },
+    {
+      "path": "src/tools/__tests__/ruler.test.ts",
+      "removedLines": 81,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/Main/FocusToolArea.tsx",
+      "removedLines": 79,
+      "removedPath": 1
+    },
+    {
+      "path": "src/components/Main/__tests__/SmudgeToolArea.test.tsx",
+      "removedLines": 76,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/selection-baseline.ts",
+      "removedLines": 74,
+      "removedPath": 0
+    },
+    {
+      "path": "src/tools/ruler-measurement-store.ts",
+      "removedLines": 72,
+      "removedPath": 0
+    },
+    {
+      "path": "src/util/__tests__/contain-fit.test.ts",
+      "removedLines": 72,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/bmp-utils.test.ts",
+      "removedLines": 71,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/history-adapter.diagnostics.test.ts",
+      "removedLines": 71,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/history-model.test.ts",
+      "removedLines": 71,
+      "removedPath": 0
+    },
+    {
+      "path": "e2e/adjustments.spec.ts",
+      "removedLines": 69,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/StoreContext.durable-boundary.test.tsx",
+      "removedLines": 69,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/StoreContext.tsx",
+      "removedLines": 69,
+      "removedPath": 0
+    },
+    {
+      "path": "src/util/__tests__/string.test.ts",
+      "removedLines": 69,
+      "removedPath": 0
+    },
+    {
+      "path": "src/tools/__tests__/transform.test.ts",
+      "removedLines": 68,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/StoreContext.reducer.test.tsx",
+      "removedLines": 67,
+      "removedPath": 0
+    },
+    {
+      "path": "e2e/helpers/__tests__/canvas-redraw.unit.test.ts",
+      "removedLines": 66,
+      "removedPath": 0
+    },
+    {
+      "path": "src/hooks/__tests__/useDoubleClick.test.ts",
+      "removedLines": 66,
+      "removedPath": 0
+    },
+    {
+      "path": "src/tools/__tests__/smudge.test.ts",
+      "removedLines": 64,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/history-replay.branches.test.ts",
+      "removedLines": 63,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/ico-utils.test.ts",
+      "removedLines": 63,
+      "removedPath": 0
+    },
+    {
+      "path": "src/tools/__tests__/image-processors.test.ts",
+      "removedLines": 63,
+      "removedPath": 0
+    },
+    {
+      "path": "docs/ARCHITECTURE.md",
+      "removedLines": 61,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/materialization.assets.test.ts",
+      "removedLines": 61,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/Main/__tests__/DodgeToolArea.test.tsx",
+      "removedLines": 59,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/Main/__tests__/BurnToolArea.test.tsx",
+      "removedLines": 58,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/ToolbarsRight/Colors/__tests__/Color.test.tsx",
+      "removedLines": 58,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/Main/__tests__/EllipticalSelectionToolArea.test.tsx",
+      "removedLines": 57,
+      "removedPath": 0
+    },
+    {
+      "path": "src/util/__tests__/layer-space.test.ts",
+      "removedLines": 56,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/text-layer-edit.ts",
+      "removedLines": 55,
+      "removedPath": 0
+    },
+    {
+      "path": "src/util/__tests__/canvas-filter.test.ts",
+      "removedLines": 55,
+      "removedPath": 0
+    },
+    {
+      "path": "src/hooks/__tests__/useDockDrag.test.ts",
+      "removedLines": 54,
+      "removedPath": 0
+    },
+    {
+      "path": "src/tools/__tests__/canvas-filter-refusal.test.ts",
+      "removedLines": 54,
+      "removedPath": 0
+    },
+    {
+      "path": "src/util/focus-stroke-mask.ts",
+      "removedLines": 54,
+      "removedPath": 1
+    },
+    {
+      "path": "src/hooks/__tests__/useDrag.test.ts",
+      "removedLines": 53,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/history-append.ts",
+      "removedLines": 52,
+      "removedPath": 0
+    },
+    {
+      "path": "src/tools/descriptions/__tests__/toolDescriptions.test.ts",
+      "removedLines": 52,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/Main/Main.tsx",
+      "removedLines": 51,
+      "removedPath": 0
+    },
+    {
+      "path": "src/util/__tests__/featheredSelection.test.ts",
+      "removedLines": 51,
+      "removedPath": 0
+    },
+    {
+      "path": "docs/TOOLS.md",
+      "removedLines": 50,
+      "removedPath": 0
+    },
+    {
+      "path": "src/util/raster-bounds.ts",
+      "removedLines": 50,
+      "removedPath": 1
+    },
+    {
+      "path": "src/components/ToolbarsRight/Lasso/__tests__/FeatherMagneticLasso.test.tsx",
+      "removedLines": 48,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/history-replay.ts",
+      "removedLines": 48,
+      "removedPath": 0
+    },
+    {
+      "path": "src/util/__tests__/brush-airbrush.test.ts",
+      "removedLines": 48,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/history-replay.scenarios.ts",
+      "removedLines": 47,
+      "removedPath": 0
+    },
+    {
+      "path": "src/util/typeGuards.ts",
+      "removedLines": 47,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/ToolbarsRight/Lasso/FeatherMagneticLasso.tsx",
+      "removedLines": 46,
+      "removedPath": 0
+    },
+    {
+      "path": "scripts/__tests__/suite-budgets.test.mjs",
+      "removedLines": 45,
+      "removedPath": 0
+    },
+    {
+      "path": "scripts/worktree-inventory.mjs",
+      "removedLines": 45,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/Common/__tests__/ErrorBoundary.test.tsx",
+      "removedLines": 45,
+      "removedPath": 0
+    },
+    {
+      "path": "src/hooks/__tests__/usePolylineAnts.test.tsx",
+      "removedLines": 45,
+      "removedPath": 0
+    },
+    {
+      "path": "src/hooks/useApp.ts",
+      "removedLines": 44,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/ToolbarsRight/Ruler/Ruler.tsx",
+      "removedLines": 43,
+      "removedPath": 0
+    },
+    {
+      "path": "src/hooks/__tests__/useRect.test.ts",
+      "removedLines": 43,
+      "removedPath": 0
+    },
+    {
+      "path": "src/tools/smudge.ts",
+      "removedLines": 43,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/history-model.ts",
+      "removedLines": 42,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/layer-renderer.ts",
+      "removedLines": 41,
+      "removedPath": 0
+    },
+    {
+      "path": "src/hooks/__tests__/useApp.image-upload.test.ts",
+      "removedLines": 41,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/SidebarLeft/SidebarLeft.scss",
+      "removedLines": 40,
+      "removedPath": 0
+    },
+    {
+      "path": "src/tools/__tests__/sharpen.test.ts",
+      "removedLines": 40,
+      "removedPath": 0
+    },
+    {
+      "path": "src/tools/toolProcessors.ts",
+      "removedLines": 40,
+      "removedPath": 0
+    },
+    {
+      "path": "src/hooks/__tests__/useResizeObserver.test.ts",
+      "removedLines": 39,
+      "removedPath": 0
+    },
+    {
+      "path": "e2e/text-edit.spec.ts",
+      "removedLines": 38,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/file-types.ts",
+      "removedLines": 38,
+      "removedPath": 1
+    },
+    {
+      "path": "src/tools/__tests__/tool-processors.test.ts",
+      "removedLines": 38,
+      "removedPath": 0
+    },
+    {
+      "path": "src/util/__tests__/homography-resample.test.ts",
+      "removedLines": 38,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/psd-utils.test.ts",
+      "removedLines": 37,
+      "removedPath": 0
+    },
+    {
+      "path": "AGENTS.md",
+      "removedLines": 35,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/SidebarLeft/SidebarLeft.tsx",
+      "removedLines": 35,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/ToolbarsRight/Text/__tests__/FontSelect.test.tsx",
+      "removedLines": 35,
+      "removedPath": 0
+    },
+    {
+      "path": "src/hooks/__tests__/useAnts.test.tsx",
+      "removedLines": 34,
+      "removedPath": 0
+    },
+    {
+      "path": "src/hooks/useHistoryCommands.ts",
+      "removedLines": 34,
+      "removedPath": 1
+    },
+    {
+      "path": "src/components/Mobile/__tests__/MobileBottomBar.test.tsx",
+      "removedLines": 33,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/Mobile/mobile-tools.ts",
+      "removedLines": 33,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/SidebarLeft/__tests__/SidebarLeft.context-menu.test.tsx",
+      "removedLines": 30,
+      "removedPath": 0
+    },
+    {
+      "path": "src/util/__tests__/stroke-coverage.test.ts",
+      "removedLines": 30,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/Main/__tests__/ShapeToolArea.test.tsx",
+      "removedLines": 29,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/Main/__tests__/TextToolArea.test.tsx",
+      "removedLines": 29,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/ToolbarsRight/__tests__/buttonStyles.test.ts",
+      "removedLines": 29,
+      "removedPath": 0
+    },
+    {
+      "path": "e2e/helpers/image-comparison.ts",
+      "removedLines": 28,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/Main/SmudgeToolArea.tsx",
+      "removedLines": 28,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/history-utils.test.ts",
+      "removedLines": 28,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/Common/__tests__/AppKeyboardShortcuts.test.tsx",
+      "removedLines": 27,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/Main/__tests__/DummyToolArea.test.tsx",
+      "removedLines": 27,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/Mobile/__tests__/MobileShell.test.tsx",
+      "removedLines": 27,
+      "removedPath": 0
+    },
+    {
+      "path": "src/tools/descriptions/shape.notes.md",
+      "removedLines": 27,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/Common/AppKeyboardShortcuts.tsx",
+      "removedLines": 26,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/Main/__tests__/GradientToolArea.test.tsx",
+      "removedLines": 26,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/history-append.remove.test.ts",
+      "removedLines": 26,
+      "removedPath": 0
+    },
+    {
+      "path": "docs/TOOLS-TOO-HARD.md",
+      "removedLines": 25,
+      "removedPath": 0
+    },
+    {
+      "path": "e2e/helpers/document-sampling.ts",
+      "removedLines": 25,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/SidebarRight/__tests__/PanelGroup.test.tsx",
+      "removedLines": 25,
+      "removedPath": 0
+    },
+    {
+      "path": "docs/E2E-HARDENING-PLAN.md",
+      "removedLines": 24,
+      "removedPath": 0
+    },
+    {
+      "path": "e2e/helpers/__tests__/canvas-pixel-analysis.unit.test.ts",
+      "removedLines": 24,
+      "removedPath": 0
+    },
+    {
+      "path": "src/App.test.tsx",
+      "removedLines": 24,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/history-model.refreeze.test.ts",
+      "removedLines": 24,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/useLayer.history.test.tsx",
+      "removedLines": 24,
+      "removedPath": 0
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "removedLines": 23,
+      "removedPath": 0
+    },
+    {
+      "path": "e2e/responsive-shell.spec.ts",
+      "removedLines": 22,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/ToolbarsRight/__tests__/previewResolution.test.tsx",
+      "removedLines": 22,
+      "removedPath": 0
+    },
+    {
+      "path": "src/tools/blur.ts",
+      "removedLines": 22,
+      "removedPath": 0
+    },
+    {
+      "path": "scripts/lib/worktree-inventory/curated.mjs",
+      "removedLines": 21,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/Mobile/MobileBottomBar.tsx",
+      "removedLines": 21,
+      "removedPath": 0
+    },
+    {
+      "path": ".husky/pre-push",
+      "removedLines": 20,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/SidebarLeft/__tests__/SidebarLeft.overflow.test.tsx",
+      "removedLines": 20,
+      "removedPath": 0
+    },
+    {
+      "path": "src/tools/descriptions/eyedropper-draw.ts",
+      "removedLines": 20,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/SidebarRight/__tests__/LayersTab.test.tsx",
+      "removedLines": 19,
+      "removedPath": 0
+    },
+    {
+      "path": "src/tools/sharpen.ts",
+      "removedLines": 19,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/ToolbarsRight/Text/__tests__/Text.test.tsx",
+      "removedLines": 18,
+      "removedPath": 0
+    },
+    {
+      "path": "src/tools/descriptions/transform.notes.md",
+      "removedLines": 18,
+      "removedPath": 0
+    },
+    {
+      "path": "docs/DOCUMENTATION.md",
+      "removedLines": 17,
+      "removedPath": 0
+    },
+    {
+      "path": "e2e/helpers/canvas-helpers.ts",
+      "removedLines": 17,
+      "removedPath": 0
+    },
+    {
+      "path": "README.md",
+      "removedLines": 17,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/ToolbarsRight/Paint/__tests__/Paint.test.tsx",
+      "removedLines": 17,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/HistoryControls/HistoryControls.tsx",
+      "removedLines": 16,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/SidebarRight/__tests__/SidebarRight.test.tsx",
+      "removedLines": 16,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/affine-transform.test.ts",
+      "removedLines": 16,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/SidebarRight/PanelGroup.tsx",
+      "removedLines": 15,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/ToolbarsRight/Text/FontSelect.tsx",
+      "removedLines": 15,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/gif-utils.test.ts",
+      "removedLines": 15,
+      "removedPath": 0
+    },
+    {
+      "path": "src/hooks/__tests__/usePolylineAnts.animation.test.tsx",
+      "removedLines": 15,
+      "removedPath": 0
+    },
+    {
+      "path": "src/hooks/__tests__/useSelectionAnts.test.tsx",
+      "removedLines": 15,
+      "removedPath": 0
+    },
+    {
+      "path": "e2e/crop-history.spec.ts",
+      "removedLines": 14,
+      "removedPath": 0
+    },
+    {
+      "path": "e2e/export/visual-regression.spec.ts",
+      "removedLines": 14,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/Mobile/MobileToolSheet.tsx",
+      "removedLines": 14,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/ToolbarsRight/RectangularSelection/__tests__/RectangularSelection.test.tsx",
+      "removedLines": 14,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/StoreContext.durable-failure.test.tsx",
+      "removedLines": 14,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/useLayer.bitmap-adoption.test.tsx",
+      "removedLines": 14,
+      "removedPath": 0
+    },
+    {
+      "path": "e2e/freehand-lasso.spec.ts",
+      "removedLines": 13,
+      "removedPath": 0
+    },
+    {
+      "path": "e2e/layers-panel.spec.ts",
+      "removedLines": 13,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/Mobile/__tests__/MobileHeader.test.tsx",
+      "removedLines": 13,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/ToolbarsRight/SingleRowColumnMarquee/__tests__/SingleRowColumnMarquee.test.tsx",
+      "removedLines": 13,
+      "removedPath": 0
+    },
+    {
+      "path": "src/hooks/useRect.ts",
+      "removedLines": 13,
+      "removedPath": 0
+    },
+    {
+      "path": "src/tools/descriptions/selection.notes.md",
+      "removedLines": 13,
+      "removedPath": 0
+    },
+    {
+      "path": "src/util/__tests__/selection.test.ts",
+      "removedLines": 13,
+      "removedPath": 0
+    },
+    {
+      "path": "scripts/merge-release.mjs",
+      "removedLines": 12,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/Mobile/__tests__/MobileLayersDrawer.test.tsx",
+      "removedLines": 12,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/durable-compositor.ts",
+      "removedLines": 12,
+      "removedPath": 0
+    },
+    {
+      "path": "docs/PHOTOSHOP-UX.md",
+      "removedLines": 11,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/Main/CloneStampToolArea.tsx",
+      "removedLines": 11,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/SidebarRight/__tests__/LayersTab.store.test.tsx",
+      "removedLines": 11,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/ToolbarsRight/MagicWand/__tests__/MagicWand.test.tsx",
+      "removedLines": 11,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/ToolbarsRight/Text/TEXT_TOOL_REQUIREMENTS.md",
+      "removedLines": 11,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/gif-utils.ts",
+      "removedLines": 11,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/Common/__tests__/AppKeyboardShortcuts.shape.test.tsx",
+      "removedLines": 10,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/Mobile/__tests__/MobileToolSheet.test.tsx",
+      "removedLines": 10,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/affine-transform.ts",
+      "removedLines": 10,
+      "removedPath": 0
+    },
+    {
+      "path": "src/hooks/__tests__/usePointerPosition.test.ts",
+      "removedLines": 10,
+      "removedPath": 0
+    },
+    {
+      "path": "src/hooks/dragCursorLock.ts",
+      "removedLines": 10,
+      "removedPath": 0
+    },
+    {
+      "path": "src/tools/descriptions/focus.ts",
+      "removedLines": 10,
+      "removedPath": 0
+    },
+    {
+      "path": "docs/LAYERS-PANEL.md",
+      "removedLines": 9,
+      "removedPath": 0
+    },
+    {
+      "path": "e2e/selection-gestures.spec.ts",
+      "removedLines": 9,
+      "removedPath": 0
+    },
+    {
+      "path": "scripts/lib/agent-board/db.mjs",
+      "removedLines": 9,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/Main/EllipticalSelectionToolArea.tsx",
+      "removedLines": 9,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/ToolbarsRight/Levels/__tests__/Levels.test.tsx",
+      "removedLines": 9,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/history-replay.diagnostics.test.ts",
+      "removedLines": 9,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/tool-types.ts",
+      "removedLines": 9,
+      "removedPath": 0
+    },
+    {
+      "path": "e2e/filter-tools.spec.ts",
+      "removedLines": 8,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/Main/BlurToolArea.tsx",
+      "removedLines": 8,
+      "removedPath": 1
+    },
+    {
+      "path": "src/components/Main/MoveToolArea.tsx",
+      "removedLines": 8,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/ToolbarsRight/Lasso/__tests__/FreehandLasso.test.tsx",
+      "removedLines": 8,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/codec-roundtrip.test.ts",
+      "removedLines": 8,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/layer-presentation.test.ts",
+      "removedLines": 8,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/psd-utils.ts",
+      "removedLines": 8,
+      "removedPath": 0
+    },
+    {
+      "path": "src/tools/descriptions/selection.ts",
+      "removedLines": 8,
+      "removedPath": 0
+    },
+    {
+      "path": "src/tools/descriptions/type-crop.ts",
+      "removedLines": 8,
+      "removedPath": 0
+    },
+    {
+      "path": "e2e/panel-workspace.spec.ts",
+      "removedLines": 7,
+      "removedPath": 0
+    },
+    {
+      "path": "scripts/__tests__/agents-citations.test.mjs",
+      "removedLines": 7,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/Mobile/MobileHeader.tsx",
+      "removedLines": 7,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/ToolbarsRight/Draw/__tests__/Draw.test.tsx",
+      "removedLines": 7,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/StoreContext.test.tsx",
+      "removedLines": 7,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/useSelectionHistory.ts",
+      "removedLines": 7,
+      "removedPath": 0
+    },
+    {
+      "path": "src/hooks/__tests__/useAnts.transform.test.tsx",
+      "removedLines": 7,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/Main/__tests__/CropToolArea.test.tsx",
+      "removedLines": 6,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/ToolbarsRight/EllipticalSelection/__tests__/EllipticalSelection.test.tsx",
+      "removedLines": 6,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/history-migration.pixel-parity.test.ts",
+      "removedLines": 6,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/useSelectionClipboard.layerViaCopy.test.tsx",
+      "removedLines": 6,
+      "removedPath": 0
+    },
+    {
+      "path": "src/hooks/__tests__/useKeyboardEvents.test.tsx",
+      "removedLines": 6,
+      "removedPath": 0
+    },
+    {
+      "path": "docs/next-target-useLayer.md",
+      "removedLines": 5,
+      "removedPath": 0
+    },
+    {
+      "path": "e2e/levels.spec.ts",
+      "removedLines": 5,
+      "removedPath": 0
+    },
+    {
+      "path": "src/__tests__/harness-integrity.test.ts",
+      "removedLines": 5,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/Main/__tests__/Main.test.tsx",
+      "removedLines": 5,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/Main/SharpenToolArea.tsx",
+      "removedLines": 5,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/SidebarLeft/__tests__/SidebarLeft.tablet.test.tsx",
+      "removedLines": 5,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/SidebarLeft/__tests__/toolbar-mapping.test.ts",
+      "removedLines": 5,
+      "removedPath": 0
+    },
+    {
+      "path": "src/tools/descriptions/pen.notes.md",
+      "removedLines": 5,
+      "removedPath": 0
+    },
+    {
+      "path": "docs/HISTORY-MIGRATION.md",
+      "removedLines": 4,
+      "removedPath": 0
+    },
+    {
+      "path": "e2e/document-dialogs.spec.ts",
+      "removedLines": 4,
+      "removedPath": 0
+    },
+    {
+      "path": "e2e/transform.spec.ts",
+      "removedLines": 4,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/ToolbarsRight/__tests__/SingleRowColumnMarquee.test.tsx",
+      "removedLines": 4,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/ToolbarsRight/QuickSelection/__tests__/QuickSelection.test.tsx",
+      "removedLines": 4,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/history-adapter.source-edit.test.ts",
+      "removedLines": 4,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/history-replay.frame-invariance.test.ts",
+      "removedLines": 4,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/StoreContext.retirement.test.tsx",
+      "removedLines": 4,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/ico-utils.ts",
+      "removedLines": 4,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/useHistory.ts",
+      "removedLines": 4,
+      "removedPath": 0
+    },
+    {
+      "path": "e2e/file-roundtrip.spec.ts",
+      "removedLines": 3,
+      "removedPath": 0
+    },
+    {
+      "path": "e2e/helpers/selection-ants.ts",
+      "removedLines": 3,
+      "removedPath": 0
+    },
+    {
+      "path": "package.json",
+      "removedLines": 3,
+      "removedPath": 0
+    },
+    {
+      "path": "scripts/install-git-hooks.js",
+      "removedLines": 3,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/SidebarRight/LayersTab.tsx",
+      "removedLines": 3,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/ToolbarsRight/Lasso/FreehandLasso.tsx",
+      "removedLines": 3,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/ToolbarsRight/MagicWand/MagicWand.tsx",
+      "removedLines": 3,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/ToolbarsRight/RectangularSelection/RectangularSelection.tsx",
+      "removedLines": 3,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/ToolbarsRight/SingleRowColumnMarquee/SingleRowColumnMarquee.tsx",
+      "removedLines": 3,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/useSelectionClipboard.test.tsx",
+      "removedLines": 3,
+      "removedPath": 0
+    },
+    {
+      "path": "docs/TOOLS-INVENTORY.md",
+      "removedLines": 2,
+      "removedPath": 0
+    },
+    {
+      "path": "e2e/helpers/__tests__/history-helpers.unit.test.ts",
+      "removedLines": 2,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/ToolbarsRight/EllipticalSelection/EllipticalSelection.tsx",
+      "removedLines": 2,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/history-append.source-edit.test.ts",
+      "removedLines": 2,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/materialization.canvasFilter.test.ts",
+      "removedLines": 2,
+      "removedPath": 0
+    },
+    {
+      "path": "src/hooks/__tests__/useApp.failure-paths.test.ts",
+      "removedLines": 2,
+      "removedPath": 0
+    },
+    {
+      "path": "src/hooks/__tests__/useRect.drag.test.ts",
+      "removedLines": 2,
+      "removedPath": 0
+    },
+    {
+      "path": "src/util/__tests__/constants.test.ts",
+      "removedLines": 2,
+      "removedPath": 0
+    },
+    {
+      "path": "src/util/constants.ts",
+      "removedLines": 2,
+      "removedPath": 0
+    },
+    {
+      "path": "e2e/erase-fill-eyedropper.spec.ts",
+      "removedLines": 1,
+      "removedPath": 0
+    },
+    {
+      "path": "e2e/export/helpers.ts",
+      "removedLines": 1,
+      "removedPath": 0
+    },
+    {
+      "path": "e2e/paint-tools.spec.ts",
+      "removedLines": 1,
+      "removedPath": 0
+    },
+    {
+      "path": "e2e/selection-tools.spec.ts",
+      "removedLines": 1,
+      "removedPath": 0
+    },
+    {
+      "path": "scripts/__tests__/e2e-run.test.mjs",
+      "removedLines": 1,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/Main/TextToolArea.tsx",
+      "removedLines": 1,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/SaveDialog/SaveDialog.tsx",
+      "removedLines": 1,
+      "removedPath": 0
+    },
+    {
+      "path": "src/components/ToolbarsRight/QuickSelection/QuickSelection.tsx",
+      "removedLines": 1,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/durable-replay.invariants.test.ts",
+      "removedLines": 1,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/durable-replay.publication.test.ts",
+      "removedLines": 1,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/durable-replay.source-edit.test.ts",
+      "removedLines": 1,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/history-model.reachability.test.ts",
+      "removedLines": 1,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/__tests__/layer-renderer.drawLayersToCanvas.test.ts",
+      "removedLines": 1,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/export-canvas.ts",
+      "removedLines": 1,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/image-load-save-utils.ts",
+      "removedLines": 1,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/PanelLayout.tsx",
+      "removedLines": 1,
+      "removedPath": 0
+    },
+    {
+      "path": "src/contexts/useFile.tsx",
+      "removedLines": 1,
+      "removedPath": 0
+    },
+    {
+      "path": "src/tools/descriptions/eyedropper-draw.notes.md",
+      "removedLines": 1,
+      "removedPath": 0
+    },
+    {
+      "path": "src/tools/descriptions/focus.notes.md",
+      "removedLines": 1,
+      "removedPath": 0
+    },
+    {
+      "path": "src/tools/descriptions/transform.ts",
+      "removedLines": 1,
+      "removedPath": 0
+    },
+    {
+      "path": "src/tools/fill.ts",
+      "removedLines": 1,
+      "removedPath": 0
+    }
+  ]
+}
