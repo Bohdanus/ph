@@ -6,6 +6,9 @@ import { pushGateEnvironment } from './lib/vitest-worker-policy.mjs';
 import { runQuiet } from './quiet-command.mjs';
 
 export const PUSH_GATE_COMMANDS = [
+  // Fail fast: the registration and census guards take seconds and caused most publish failures, so they run
+  // before the 20-minute suite. They run again inside it; nothing is removed from the gate.
+  ['npm', ['run', '--silent', 'test:meta']],
   ['npm', ['run', '--silent', 'test', '--', '--silent']],
   ['npm', ['run', '--silent', 'test:performance']],
 ];

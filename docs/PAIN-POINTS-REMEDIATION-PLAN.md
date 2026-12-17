@@ -4,14 +4,31 @@ Status: proposal only, no code changed. Companion to `PUSH-GATE-SLIMMING-PLAN.md
 
 Method: pain points taken from one long publishing session (six publish attempts, four gate failures, two CI runs). Research was done by 14 free-model jobs (three Kilo free routes, cost 0 on every call) on synthetic, source-free packets, then filtered against what this repo actually does. Free-model advice is a starting point, not evidence: each item carries the repo fact that supports or limits it. Decisions already taken by the owner (more shards instead of longer budgets, no loosening of the 200 ms run-phase limit, backups and throwaway rehearsal before production) are not reopened.
 
-## Do first (cheap, no runner or shard changes)
+## Existing board cards this plan builds on (do not duplicate)
 
-| #   | Change                                                                                                                                                                               | Why                                                                                                       | Cost                                   |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- | -------------------------------------- |
-| 1   | Gate prints every failing test file on its last lines                                                                                                                                | Each publish cycle surfaced one failure; the wrapper ends with "exit 1" and the names sit deep in the log | One reporter flag and a grep summary   |
-| 2   | Lander checklist: before landing, run the touched tests plus the meta-tests (`test-write-boundaries`, `suite-budgets`, `e2e-timeout-contract`, `docs-index`, tool-description tests) | 3 of 4 gate failures were registration or census drift from other agents' landings                        | A section in AGENTS.md; later a script |
-| 3   | Stop hand-maintained counts and registries (see P3)                                                                                                                                  | Same three failures                                                                                       | Per item                               |
-| 4   | Rerun policy for capacity-cancelled macOS shards, written down                                                                                                                       | Cancelled shards were rerun by hand twice                                                                 | A paragraph, then one workflow step    |
+| Card       | What it already covers                                                                                          | How this plan relates                                                                                     |
+| ---------- | --------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| PEWORK-947 | Gate uses a bounded parallel worker share (up to 65 percent of the machine) instead of 2 workers on small hosts | Owns "make the same gate faster". This plan only changes WHAT runs and the ORDER, never the worker policy |
+| PEWORK-949 | First-come-first-served heavy-slot queue, narrow runs not waiting behind a gate                                 | Owns P7. Observed again on 17 Dec: a publish waited behind another agent's gate for its whole length      |
+| PEWORK-945 | Preflight for a full temp disk before the gate                                                                  | Same family as P1: refuse before the expensive step                                                       |
+| PEWORK-410 | One local gate for mandatory origin and mirror delivery                                                         | The publish pipeline this plan assumes                                                                    |
+
+## Done on 17 Dec (landed, small, no runner changes)
+
+| Change                                                                                                                                                                            | Effect                                                                                                                        |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Tool-description citations are file paths, never lines                                                                                                                            | Removed the failure class that broke publish 1                                                                                |
+| `quiet-command` lists the failing test files as the last lines of a failed run, collected over the whole stream, so a failure in the dropped middle of long output is still named | The publish log ends with the file list, not only "exit 1"                                                                    |
+| `npm run test:meta` (9 files, about 7 seconds): registration, census, docs-index, tool-description and citation guards                                                            | A lander can check drift before landing. On first use it found an unindexed handoff doc already on main                       |
+| The gate runs `test:meta` as its FIRST command                                                                                                                                    | A drift failure now costs seconds, not a 20-minute cycle. Nothing was removed: the same tests still run inside the full suite |
+
+## Do next (cheap)
+
+| #   | Change                                                                                                                                                          | Why                                                                             | Cost                                |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | ----------------------------------- |
+| 1   | AGENTS.md lander checklist: run `npm run test:meta` and `npx vitest related <changed files> --run` before landing                                               | 3 of 4 gate failures were drift from other agents' landings                     | A short section                     |
+| 2   | Promote the publish-candidate recipe to a script (fetch, merge origin/main into local main in the clean push-runner tree, run `test:meta` there, print the SHA) | It was done by hand six times; the merge and the check are the error-prone part | One small script and test           |
+| 3   | Rerun policy for capacity-cancelled macOS shards, written down                                                                                                  | Reran by hand twice                                                             | A paragraph, then one workflow step |
 
 ## Pain points
 
@@ -119,9 +136,19 @@ Add one invariant checker that runs before and after publish: local main, origin
 - Replacing real git in tooling tests with an in-process library: changes what the tests prove. Prefer copy-on-write template repositories (`cp -c`), fake clocks and shorter waits, with a small real-time subset kept.
 - Rewriting vitest pools, workers or the heavy-slot lock: belongs to the parallelism work.
 
+## Lessons from babysitting the publishes (17 Dec)
+
+1. Test the candidate before gating it. The first thing to run on a publish candidate is the seconds-long meta set; the 20-minute gate should only ever be the first time something slow-and-real fails. A candidate that failed `test:meta` (an unindexed doc from another agent) would have burned a full gate.
+2. A publish candidate goes stale in minutes. Another agent published while this one was queued, so the candidate lacked origin/main and had to be rebuilt. Build the candidate immediately before publishing, and re-check `origin/main` is an ancestor.
+3. Stopping a background task does not stop what it started. Stopping a publish wrapper can leave the gate and its test workers running, and they keep the heavy slot. Before killing, identify processes by working directory; never kill another agent's gate (several look identical in `pgrep`).
+4. The heavy slot is the real queue. Any agent's `gate:commit`, bench or gate holds it, so a publish can wait behind others for a long time with no output. Print queue position and the holder (PEWORK-949) and keep fast checks off the slot (which is why `test:meta` runs plain vitest).
+5. Shell traps cost cycles: zsh does not word-split an unquoted variable (use an array), `process.exit` in a test child cut piped output so a truncation test passed for the wrong reason, and a loop that ends in a pipe to `cut` reports success for a failed landing (check the success line, not the exit status).
+6. Verify delivery by remote heads, not by exit code: fetch origin and mirror and compare both to the published SHA.
+7. Free-model research is cheap but concurrent jobs share a local quarantine lock file: run them serially or two at a time, and check the cost field of every result.
+
 ## Suggested order
 
-1. Items 1, 2 and 4 of "Do first" (hours, no runner changes).
+1. "Do next" items 1 to 3 (hours, no runner changes).
 2. P3 registries one at a time.
 3. P4 attribution job, then P12 invariant checker.
 4. After the parallelism work lands: P2 critical-set gate, P7, P5 shard sizing.
