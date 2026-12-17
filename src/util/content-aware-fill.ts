@@ -150,7 +150,11 @@ export interface CafLevelStats {
   searchEnergy: number;
   /** Mean patch distance over the hole after the last vote. */
   finalEnergy: number;
-  /** Patch-distance evaluations (admissible candidates only) over all sweeps of this level. */
+  /**
+   * Patch-distance evaluations (admissible candidates only) made by the search sweeps of this
+   * level. The energy passes (level entry, inside every vote, level exit) are diagnostics and are
+   * not counted.
+   */
   distanceEvaluations: number;
   /** distanceEvaluations / (holePixels * iterations). */
   evaluationsPerPixelPerIteration: number;
@@ -653,9 +657,14 @@ class Solver {
     return sum / this.tWsum;
   }
 
-  /** Mean over the hole of the distance of the current NNF against the current colours. */
+  /**
+   * Mean over the hole of the distance of the current NNF against the current colours. A pure
+   * diagnostic: its evaluations are not search cost, so `evals` (which reports the sweeps only)
+   * is restored afterwards.
+   */
   energy(): number {
     const w = this.L.w;
+    const evalsBefore = this.evals;
     let total = 0;
     for (let t = 0; t < this.holeList.length; t++) {
       const i = this.holeList[t] as number;
@@ -672,6 +681,7 @@ class Solver {
       this.dist[i] = d;
       total += d;
     }
+    this.evals = evalsBefore;
     return this.holeList.length > 0 ? total / this.holeList.length : 0;
   }
 

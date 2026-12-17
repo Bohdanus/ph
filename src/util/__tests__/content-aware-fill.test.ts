@@ -7,6 +7,7 @@ import {
   estimateCafMemory,
   fillContentAware,
   type CafImage,
+  type CafLevelStats,
   type CafResult,
 } from '../content-aware-fill.ts';
 
@@ -76,6 +77,53 @@ function centresAllowed(res: CafResult, hole: Uint8Array, allowed: (i: number) =
     if (!allowed(cy * w + cx)) return false;
   }
   return true;
+}
+
+/**
+ * Re-derive the finest-level voting taps from the returned NNF (the same geometry the vote uses:
+ * source position c + s * R(theta) * (mirror ? -dx : dx, dy) for every patch offset that lands on a
+ * hole pixel) and count the bilinear taps with positive weight that read a pixel `allowed` rejects
+ * or that lies outside the image. The documented guarantee is that this count is always 0.
+ */
+function leakedVotingTaps(res: CafResult, hole: Uint8Array, allowed: (i: number) => boolean): number {
+  const { width: w, height: h } = res.nnf;
+  const r = res.patchRadius;
+  let leaked = 0;
+  for (let i = 0; i < hole.length; i++) {
+    if (!hole[i]) continue;
+    const px = i % w;
+    const py = (i - px) / w;
+    const cx = res.nnf.x[i] as number;
+    const cy = res.nnf.y[i] as number;
+    const cs = (res.nnf.scale[i] as number) * Math.cos(res.nnf.theta[i] as number);
+    const sn = (res.nnf.scale[i] as number) * Math.sin(res.nnf.theta[i] as number);
+    const mirror = res.nnf.mirror[i] === 1;
+    for (let dy = -r; dy <= r; dy++) {
+      for (let dx = -r; dx <= r; dx++) {
+        const qx = px + dx;
+        const qy = py + dy;
+        if (qx < 0 || qy < 0 || qx >= w || qy >= h || !hole[qy * w + qx]) continue; // not voted
+        const ox = mirror ? -dx : dx;
+        const X = cx + cs * ox - sn * dy;
+        const Y = cy + sn * ox + cs * dy;
+        const x0 = Math.floor(X);
+        const y0 = Math.floor(Y);
+        const fx = X - x0;
+        const fy = Y - y0;
+        const taps: [number, number, number][] = [
+          [x0, y0, (1 - fx) * (1 - fy)],
+          [x0 + 1, y0, fx * (1 - fy)],
+          [x0, y0 + 1, (1 - fx) * fy],
+          [x0 + 1, y0 + 1, fx * fy],
+        ];
+        for (const [tx, ty, weight] of taps) {
+          if (!(weight > 0)) continue;
+          if (tx < 0 || ty < 0 || tx >= w || ty >= h || !allowed(ty * w + tx)) leaked++;
+        }
+      }
+    }
+  }
+  return leaked;
 }
 
 // --- tests ------------------------------------------------------------------------------------
@@ -151,11 +199,31 @@ describe('fillContentAware: output contract', () => {
     expect(meanAbsErr(img, single.image, hole)).toBeLessThan(2);
   });
 
-  it('still reconstructs it when rotation, scale and mirror search are on (translation stays reachable)', () => {
+  it('still reconstructs it when rotation, scale and mirror search are on (one hole size and seed)', () => {
     const img = periodicImage(64, 64, 8, 11);
     const hole = rectMask(64, 64, 26, 24, 38, 38);
     const res = fillContentAware(img, hole, { seed: 4, allowRotation: true, allowScale: true, allowMirror: true });
     expect(meanAbsErr(img, res.image, hole)).toBeLessThan(5);
+  });
+
+  it('translation-only is exact on a larger hole where the transform search only gets close (partial remedy)', () => {
+    // docs/CONTENT-AWARE-FILL.md Decision 5: keeping translations in the transform search is a
+    // partial remedy. On a 16x16 hole the plain translation search is exact for every seed, while
+    // with transforms on some seeds end 11 to 15 grey levels off. Pin both sides of that statement.
+    const img = periodicImage(64, 64, 8, 11);
+    const hole = rectMask(64, 64, 24, 24, 40, 40);
+    for (const seed of [1, 3, 8, 11]) {
+      const plain = fillContentAware(img, hole, { seed });
+      expect(meanAbsErr(img, plain.image, hole)).toBeLessThan(1);
+      const transformed = fillContentAware(img, hole, {
+        seed,
+        allowRotation: true,
+        allowScale: true,
+        allowMirror: true,
+      });
+      // Not exact, but nowhere near the 44-67 grey levels of a search that lost translations.
+      expect(meanAbsErr(img, transformed.image, hole)).toBeLessThan(25);
+    }
   });
 });
 
@@ -209,6 +277,36 @@ describe('fillContentAware: sampling area', () => {
         expect(res.image.data[i * 4] as number).toBeLessThan(60);
       }
     }
+  });
+
+  it('never reads an excluded or hole pixel with positive bilinear weight (footprint margin)', () => {
+    // Thin excluded stripes next to the sampling area: a transformed patch whose footprint ignores
+    // the extra bilinear tap would bleed an excluded pixel into the vote. The red-channel check
+    // above cannot see a tap that low; re-deriving the taps from the NNF can.
+    const tw = 40;
+    const th = 40;
+    const holeT = rectMask(tw, th, 16, 16, 24, 24);
+    const excludeT = new Uint8Array(tw * th);
+    for (let y = 0; y < th; y++) for (let x = 0; x < tw; x++) if (x % 7 === 3 || y % 9 === 4) excludeT[y * tw + x] = 1;
+    const allowed = (i: number): boolean => !holeT[i] && !excludeT[i];
+    let transformed = 0;
+    for (let seed = 1; seed <= 6; seed++) {
+      const res = fillContentAware(noiseImage(tw, th, 100 + seed), holeT, {
+        seed,
+        exclude: excludeT,
+        patchRadius: 2,
+        iterations: 3,
+        allowRotation: true,
+        allowScale: true,
+        allowMirror: true,
+      });
+      expect(leakedVotingTaps(res, holeT, allowed)).toBe(0);
+      for (let i = 0; i < holeT.length; i++) {
+        if (holeT[i] && (res.nnf.theta[i] !== 0 || res.nnf.scale[i] !== 1)) transformed++;
+      }
+    }
+    // The check is only meaningful if the search really used fractional positions.
+    expect(transformed).toBeGreaterThan(100);
   });
 
   it('without the exclusion the red region does get sourced (the mask is what prevents it)', () => {
@@ -271,6 +369,85 @@ describe('fillContentAware: sampling area', () => {
     expect(() => fillContentAware(img2, holeA, { include: holeA })).toThrow(CafError);
     // the whole image is the hole
     expect(() => fillContentAware(img2, new Uint8Array(256).fill(1))).toThrow(CafError);
+  });
+});
+
+describe('fillContentAware: the object being removed is never read', () => {
+  // Two copies of one noise image that differ only under the hole. The reference must not look at
+  // the pixels it is asked to replace, so both fills must be byte-identical.
+  const w = 72;
+  const h = 72;
+  const base = noiseImage(w, h, 7);
+  const hole = rectMask(w, h, 24, 24, 48, 48);
+  const withHole = (rgba: [number, number, number, number]): CafImage => {
+    const data = new Uint8ClampedArray(base.data);
+    for (let i = 0; i < w * h; i++) if (hole[i]) data.set(rgba, i * 4);
+    return { data, width: w, height: h };
+  };
+  const magenta = withHole([255, 0, 255, 255]);
+  const green = withHole([0, 255, 0, 255]);
+
+  it.each([
+    ['pyramid', { seed: 3 }],
+    ['single scale with a non-zero holeWeight', { seed: 3, levels: 1, holeWeight: 0.5 }],
+    ['all transforms', { seed: 3, allowRotation: true, allowScale: true, allowMirror: true }],
+  ])('gives byte-identical output whatever lies under the hole (%s)', (_name, opts) => {
+    const a = fillContentAware(magenta, hole, opts);
+    const b = fillContentAware(green, hole, opts);
+    expect(sameBytes(a.image.data, b.image.data)).toBe(true);
+    expect(sameBytes(a.image.data, magenta.data as Uint8ClampedArray)).toBe(false); // it did fill
+  });
+});
+
+describe('fillContentAware: patch distance terms', () => {
+  it('compares alpha: a hole in a half-transparent area is filled from half-transparent pixels', () => {
+    // One colour everywhere, so only the alpha term can tell the two halves apart. The sampling
+    // area has room for 7x7 source patches on both sides of the hole in the alpha-60 half.
+    const w = 64;
+    const h = 32;
+    const img = makeImage(w, h, (x) => [200, 30, 90, x < 24 ? 255 : 60]);
+    const hole = rectMask(w, h, 38, 8, 50, 22);
+    for (let seed = 1; seed <= 5; seed++) {
+      const res = fillContentAware(img, hole, { seed });
+      let sum = 0;
+      for (let i = 0; i < w * h; i++) if (hole[i]) sum += res.image.data[i * 4 + 3] as number;
+      // The search may leave a few boundary patches in the opaque half (mean up to about 71);
+      // ignoring alpha leaves roughly half of the sources there (mean 173 and above).
+      expect(sum / hole.reduce((a, b) => a + b, 0)).toBeLessThan(100);
+    }
+  });
+
+  it('holeWeight changes the distance (0, 0.5 and 1 give three different fills and energies)', () => {
+    const img = noiseImage(48, 48, 12);
+    const hole = rectMask(48, 48, 16, 16, 30, 30);
+    const run = (holeWeight: number) => fillContentAware(img, hole, { seed: 4, levels: 1, iterations: 2, holeWeight });
+    const r0 = run(0);
+    const r5 = run(0.5);
+    const r1 = run(1);
+    expect(sameBytes(r0.image.data, r5.image.data)).toBe(false);
+    expect(sameBytes(r5.image.data, r1.image.data)).toBe(false);
+    expect(sameBytes(r0.image.data, r1.image.data)).toBe(false);
+    const energies = [r0, r5, r1].map((r) => (r.levels[0] as { initialEnergy: number }).initialEnergy);
+    expect(new Set(energies).size).toBe(3);
+  });
+});
+
+describe('fillContentAware: search and vote kernel (regression pins)', () => {
+  // Wexler weights exp(-D / (2 sigma^2)) with sigma^2 the 75th percentile of D (floor 1e-6), the
+  // halving random-search radius starting at the image size, and the hole-weight rule are contract
+  // (docs/CONTENT-AWARE-FILL.md). The figures below were recorded from this implementation on one
+  // engine (Node/V8): changing any of those rules moves them. When a change is intended, re-record
+  // the figures and say why in the commit.
+  const img = noiseImage(72, 72, 7);
+  const hole = rectMask(72, 72, 24, 24, 48, 48);
+
+  it.each([
+    ['defaults', { seed: 3 }, { evals: [3451, 17495], finalEnergy: [0.01252691, 0.02772039] }],
+    ['holeWeight 0.5', { seed: 3, holeWeight: 0.5 }, { evals: [3499, 17798], finalEnergy: [0.01080463, 0.02847375] }],
+  ])('reproduces the recorded search effort and final energy (%s)', (_name, opts, pinned) => {
+    const res = fillContentAware(img, hole, opts);
+    expect(res.levels.map((l) => l.distanceEvaluations)).toEqual(pinned.evals);
+    res.levels.forEach((l, k) => expect(l.finalEnergy).toBeCloseTo(pinned.finalEnergy[k] as number, 5));
   });
 });
 
@@ -345,6 +522,24 @@ describe('fillContentAware: PatchMatch energy', () => {
     expect(lv.finalEnergy).toBeLessThan(lv.initialEnergy * 0.5);
     expect(lv.distanceEvaluations).toBeGreaterThan(0);
     expect(lv.evaluationsPerPixelPerIteration).toBeGreaterThan(0);
+    expect(lv.evaluationsPerPixelPerIteration).toBe(lv.distanceEvaluations / (lv.holePixels * 4));
+  });
+
+  it('counts the search sweeps only, not the energy diagnostics', () => {
+    // One hole pixel in a 3x3 image, one iteration, one level (maxR = 3, so the random search
+    // takes two steps R = 3, 1). A sweep evaluates the current state plus at most two random
+    // candidates and there is no hole neighbour to propagate from: at most 3 evaluations. The
+    // energy passes (level entry, inside the vote, level exit) would add at least 3 more.
+    const img = makeImage(3, 3, (x, y) => [x * 80, y * 80, 40, 255]);
+    const hole = new Uint8Array(9);
+    hole[4] = 1;
+    for (let seed = 1; seed <= 8; seed++) {
+      const lv = fillContentAware(img, hole, { seed, iterations: 1 }).levels[0] as CafLevelStats;
+      expect(lv.holePixels).toBe(1);
+      expect(lv.distanceEvaluations).toBeGreaterThanOrEqual(1);
+      expect(lv.distanceEvaluations).toBeLessThanOrEqual(3);
+      expect(lv.evaluationsPerPixelPerIteration).toBe(lv.distanceEvaluations);
+    }
   });
 
   it('runs a coarse-to-fine pyramid and reports coarsest level first', () => {
@@ -376,6 +571,7 @@ describe('fillContentAware: edge cases', () => {
     expect(() => fillContentAware(img, new Uint8Array(64), { include: new Uint8Array(2) })).toThrow(CafError);
     expect(() => fillContentAware(img, new Uint8Array(64), { patchRadius: -1 })).toThrow(CafError);
     expect(() => fillContentAware(img, new Uint8Array(64), { minScale: 2 })).toThrow(CafError);
+    expect(() => fillContentAware(img, new Uint8Array(64), { maxScale: 0.9 })).toThrow(CafError);
     let err: unknown;
     try {
       fillContentAware(img, rectMask(8, 8, 1, 1, 2, 2), { maxPixels: 10 });
@@ -384,6 +580,53 @@ describe('fillContentAware: edge cases', () => {
     }
     expect((err as CafError).code).toBe('too-large');
     expect(CAF_MAX_PIXELS).toBeGreaterThan(0);
+  });
+
+  it('refuses out-of-range options with invalid-input and accepts the documented limits', () => {
+    const img = noiseImage(8, 8, 1);
+    const none = new Uint8Array(64); // nothing to fill: only the option checks run
+    const code = (opts: Parameters<typeof fillContentAware>[2]): string | undefined => {
+      try {
+        fillContentAware(img, none, opts);
+      } catch (e) {
+        return (e as CafError).code;
+      }
+      return undefined;
+    };
+    for (const bad of [
+      { holeWeight: -0.1 },
+      { holeWeight: 1.1 },
+      { holeWeight: Number.NaN },
+      { maxRotation: -0.1 },
+      { maxRotation: Math.PI + 0.1 },
+      { maxRotation: Number.NaN },
+      { samplingMargin: 1.5 },
+      { samplingMargin: -1 },
+      { patchRadius: 33 },
+      { patchRadius: 1.5 },
+      { iterations: 257 },
+      { iterations: 0 },
+      { iterations: 2.5 },
+      { levels: 0 },
+      { levels: 1.5 },
+      { minScale: 0 },
+    ]) {
+      expect(code(bad), JSON.stringify(bad)).toBe('invalid-input');
+    }
+    for (const ok of [
+      { holeWeight: 0 },
+      { holeWeight: 1 },
+      { maxRotation: 0 },
+      { maxRotation: Math.PI },
+      { samplingMargin: 0 },
+      { patchRadius: 0 },
+      { patchRadius: 32 },
+      { iterations: 1 },
+      { iterations: 256 },
+      { levels: 1 },
+    ]) {
+      expect(code(ok), JSON.stringify(ok)).toBeUndefined();
+    }
   });
 
   it('1x1 image: nothing to fill with, or nothing to fill', () => {
