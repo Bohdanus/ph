@@ -37,7 +37,9 @@ and "Use Selection in Source" equivalents.
 ## Guarantees
 
 - Output depends on `seed`: sampling and the sliced-OT random rotations come from it, so different seeds give
-  slightly different bytes (identical seed, inputs and options give identical bytes).
+  slightly different bytes (identical seed, inputs and options give identical bytes). The seed is any finite
+  number, floored and taken modulo 2^32 (so `2 ** 32 + n` is the stream of `n` and `-1` is `2 ** 32 - 1`); a
+  non-finite seed uses the default. Seeds are wrapped, not clamped: two large seeds do not collapse into one.
 - Fade and mask blends are done in encoded sRGB bytes, not in Oklab or linear light.
 - Deterministic: a mulberry32 stream seeded by `seed` drives sampling and rotations; no `Math.random`.
 - Alpha is never modified. Alpha-0 pixels are neither sampled nor changed. Pixels with target mask 0 keep their
@@ -45,6 +47,15 @@ and "Use Selection in Source" equivalents.
 - Matching an image to itself is a byte-exact identity (identical images yield identical samples, so every
   quantile map is the identity).
 - Memory is O(`maxSamples` + knots) plus one output copy of the target; no per-pixel eligibility list is built.
+- Option ranges (tested): `luminance` and `colorIntensity` clamp to 0-200, `fade` to 0-100 (negative is no fade),
+  `iterations` is floored and clamped to 1-64, `maxSamples` to 64-262144, a mask value above 255 counts as 255;
+  non-finite numbers use the default.
+- Also tested against a mutant of each rule: the identity first and last iterations (the L, a and b
+  distributions of the output match the reference's to about 0.006 in Oklab, and 2 iterations equal 1); the
+  stratified subsample (a reference whose halves differ in lightness is sampled from both halves); the exact
+  rank-to-rank map up to 512 knots; a tie group mapping to the mean of the reference over the tied ranks;
+  the gamut bisection reaching the sRGB boundary to within 2e-4; `+Infinity` lightness giving black, not
+  white; the population covariance (divide by N).
 
 ## API
 

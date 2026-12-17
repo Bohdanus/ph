@@ -84,9 +84,13 @@ the crop. A pixel is selected when coverage >= `threshold` (default 0.5). An emp
 because the format cannot hold an empty selection. The coverage window must already be clipped to the
 document.
 
-All anti-aliasing and feathering is lost, irreversibly: only 0 or 1 survives. Each partially covered
-pixel lands up to half a pixel off, so the selected area can differ from the true area by at most half
-the number of partially covered pixels (usually much less, since errors cancel). Keep the path or the
+All anti-aliasing and feathering is lost, irreversibly: only 0 or 1 survives. A partially covered
+pixel with coverage c is `1 - c` off when selected and `c` off when not, so the selected area can
+differ from the true area by at most `max(threshold, 1 - threshold)` times the number of partially
+covered pixels: half of that number at the default threshold 0.5 (usually much less, since errors
+cancel), but up to almost all of it for a threshold near 0 or 1 (a 19.8 x 19.8 square at offset 0.1
+has 76 partially covered pixels and loses 68 square pixels of its 392 at threshold 0.95, above
+half of 76). Keep the path or the
 coverage as the source of truth and re-derive the selection after edits. Soft selections need the
 fractional soft-mask asset (PH-19).
 

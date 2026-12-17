@@ -10,8 +10,10 @@ import {
   MAX_EXACT_ROW_EDGES,
   MAX_FEATHER_RADIUS,
   MAX_FEATHER_WORK,
+  MAX_SEGMENTS_PER_CURVE,
   MAX_VECTOR_COORDINATE,
   MAX_VECTOR_PATH_ANCHORS,
+  MAX_VECTOR_PATH_SUBPATHS,
   coverageArea,
   coverageToSelectionMask,
   coverageToUint8,
@@ -180,6 +182,23 @@ describe('path model and serialization', () => {
     expect(parseVectorPath(huge)).toBeNull();
   });
 
+  it('enforces the subpath count limit and requires a boolean closed flag', () => {
+    const empty = { closed: true, anchors: [] };
+    const base = { version: 1, fillRule: 'nonzero' };
+    expect(
+      parseVectorPath({ ...base, subpaths: Array.from({ length: MAX_VECTOR_PATH_SUBPATHS }, () => empty) })
+    ).not.toBe(null);
+    expect(
+      parseVectorPath({ ...base, subpaths: Array.from({ length: MAX_VECTOR_PATH_SUBPATHS + 1 }, () => empty) })
+    ).toBeNull();
+    const anchors = [cornerAnchor(0, 0), cornerAnchor(4, 0), cornerAnchor(4, 4)];
+    expect(parseVectorPath({ ...base, subpaths: [{ closed: false, anchors }] })).not.toBe(null);
+    for (const closed of ['true', 1, 0, null, undefined]) {
+      expect(parseVectorPath({ ...base, subpaths: [{ closed, anchors }] })).toBeNull();
+    }
+    expect(parseVectorPath({ ...base, subpaths: [{ anchors }] })).toBeNull();
+  });
+
   it('drops unknown keys when parsing', () => {
     const noisy = { ...sample, extra: 1 } as unknown;
     expect(parseVectorPath(noisy)).toEqual(sample);
@@ -213,6 +232,25 @@ describe('cubic Bezier flattening', () => {
         { x: 120, y: 80 },
         { x: -40, y: 80 },
         { x: 80, y: 0 },
+      ],
+    ],
+    [
+      // D0 = P0 - 2 P1 + P2 is zero and only D1 bends the curve: 31 segments are needed at 0.05.
+      'straight start, late bend (D0 = 0)',
+      [
+        { x: 0, y: 0 },
+        { x: 20, y: 0 },
+        { x: 40, y: 0 },
+        { x: 40, y: 60 },
+      ],
+    ],
+    [
+      'early bend, straight end (D1 = 0)',
+      [
+        { x: 40, y: 60 },
+        { x: 40, y: 0 },
+        { x: 20, y: 0 },
+        { x: 0, y: 0 },
       ],
     ],
     [
@@ -269,6 +307,57 @@ describe('cubic Bezier flattening', () => {
         expect(Math.hypot(vertex.x - q.x, vertex.y - q.y)).toBeLessThan(1e-9);
       });
     }
+  });
+
+  it('sizes the segment count from the larger of the two second differences, on both sides', () => {
+    // |D0| = 0 and |D1| = 63.25 (and the mirror image): n = ceil(sqrt(3 * 63.25 / (4 * 0.05))) = 31.
+    // Ignoring either difference would give 1 for one of the two curves, a single chord across a 60 px bend.
+    const late = [
+      { x: 0, y: 0 },
+      { x: 20, y: 0 },
+      { x: 40, y: 0 },
+      { x: 40, y: 60 },
+    ] as const;
+    const early = [late[3], late[2], late[1], late[0]] as const;
+    expect(cubicSegmentCount(late[0], late[1], late[2], late[3], 0.05)).toBe(31);
+    expect(cubicSegmentCount(early[0], early[1], early[2], early[3], 0.05)).toBe(31);
+  });
+
+  it('caps the segments of one cubic at MAX_SEGMENTS_PER_CURVE', () => {
+    const far = [
+      { x: 0, y: 0 },
+      { x: 1e6, y: 0 },
+      { x: -1e6, y: 1e6 },
+      { x: 5, y: 5 },
+    ] as const;
+    expect(cubicSegmentCount(far[0], far[1], far[2], far[3], 1e-6)).toBe(MAX_SEGMENTS_PER_CURVE);
+    const path = createVectorPath([
+      {
+        closed: false,
+        anchors: [
+          curveAnchor(0, 0, { x: 0, y: 0 }, { x: 1e6, y: 0 }),
+          curveAnchor(5, 5, { x: -1e6 - 5, y: 1e6 - 5 }, { x: 0, y: 0 }),
+        ],
+      },
+    ]);
+    expect(flattenVectorPath(path, 1e-6)[0]!.points).toHaveLength(MAX_SEGMENTS_PER_CURVE + 1);
+  });
+
+  it('treats a segment as straight only when both facing handles are zero', () => {
+    // One handle alone bends the segment: each of the two must be honoured.
+    for (const anchors of [
+      [curveAnchor(0, 0, { x: 0, y: 0 }, { x: 0, y: 40 }), cornerAnchor(40, 0)], // handleOut only
+      [cornerAnchor(0, 0), curveAnchor(40, 0, { x: 0, y: 40 }, { x: 0, y: 0 })], // handleIn only
+    ]) {
+      const [flat] = flattenVectorPath(createVectorPath([{ closed: false, anchors }]), 0.05);
+      expect(flat!.points.length).toBeGreaterThan(2);
+      expect(Math.max(...flat!.points.map((point) => point.y))).toBeGreaterThan(15);
+    }
+    const line = createVectorPath([{ closed: false, anchors: [cornerAnchor(0, 0), cornerAnchor(40, 0)] }]);
+    expect(flattenVectorPath(line)[0]!.points).toEqual([
+      { x: 0, y: 0 },
+      { x: 40, y: 0 },
+    ]);
   });
 
   it('uses more segments for tighter tolerance and exactly one for a straight cubic', () => {
@@ -528,6 +617,25 @@ describe('fill rules', () => {
   });
 });
 
+describe('accumulation method with the evenodd rule', () => {
+  it('folds the winding integral with a triangle wave: 1.5 maps to 0.5, 2 maps to 0', () => {
+    // A [0, 3] wide rectangle with a second same-direction rectangle ending at 1.5 inside pixel 1.
+    // Pixel 0 has winding 2 everywhere (integral 2), pixel 1 has winding 2 on half and 1 on half
+    // (integral 1.5), pixel 2 has winding 1. True evenodd coverage: 0, 0.5, 1.
+    const wide = rectPoints(0, 0, 3, 2);
+    const narrow = rectPoints(0, 0, 1.5, 2);
+    for (const method of ['exact', 'accumulation'] as const) {
+      const mask = rasterizePolygons([wide, narrow], 'evenodd', WINDOW, method);
+      expect([at(mask, 0, 0), at(mask, 1, 0), at(mask, 2, 0)], method).toEqual([0, 0.5, 1]);
+    }
+    // Integral 2.25 folds back to 0.25 (triangle wave period 2), not to a clamped value.
+    const third = rectPoints(0, 0, 1.25, 2);
+    const mask = rasterizePolygons([wide, narrow, third], 'evenodd', WINDOW, 'accumulation');
+    expect(at(mask, 1, 0)).toBeCloseTo(0.25, 6); // 1 + 0.5 + 0.25 = 1.75 folds to 0.25
+    expect(at(mask, 0, 0)).toBe(1); // 3 folds to 1
+  });
+});
+
 describe('clipping, windows and tiles', () => {
   const blob: VectorPath = createVectorPath([
     {
@@ -584,6 +692,29 @@ describe('clipping, windows and tiles', () => {
     });
     expect(tiles).toBe(Math.ceil(130 / 32) * Math.ceil(95 / 32));
     for (let i = 0; i < whole.data.length; i += 1) expect(stitched[i]!).toBeCloseTo(whole.data[i]!, 6);
+  });
+
+  it('forEachCoverageTile passes the rasterization method on to every tile', () => {
+    // Two identical rectangles ending inside a pixel: exact coverage 0.5, accumulation 1.0.
+    const edge = rectPoints(0, 0, 2.5, 2);
+    const doubled = createVectorPath([polygonSubpath(edge), polygonSubpath(edge)]);
+    const area: PixelRect = { x: 0, y: 0, width: 8, height: 4 };
+    const firstTile = (options?: { method?: 'exact' | 'accumulation' }): CoverageMask => {
+      let first: CoverageMask | undefined;
+      forEachCoverageTile(
+        doubled,
+        area,
+        4,
+        (tile) => {
+          first ??= tile;
+        },
+        options
+      );
+      return first!;
+    };
+    expect(at(firstTile(), 2, 0)).toBe(0.5); // the default stays exact
+    expect(at(firstTile({ method: 'exact' }), 2, 0)).toBe(0.5);
+    expect(at(firstTile({ method: 'accumulation' }), 2, 0)).toBe(1);
   });
 
   it('rejects windows that are not integer or exceed the per-window pixel budget', () => {
@@ -736,6 +867,22 @@ describe('vector-mask feather', () => {
     expect(at(feathered, column, radius)).toBeCloseTo(0.018, 2);
   });
 
+  it('radius 0 with a clip window is the crop of the mask, and the clamp keeps output in [0, 1]', () => {
+    const clip: PixelRect = { x: 12, y: 8, width: 20, height: 25 };
+    const cropped = featherCoverage(square, 0, { clip });
+    expect(cropped).toMatchObject(clip);
+    const expected = cropCoverage(square, clip);
+    expect(Array.from(cropped.data)).toEqual(Array.from(expected.data));
+    expect(cropped.data).not.toBe(expected.data);
+    // A mask that carries values above 1 is clamped back into the documented coverage range.
+    const hot: CoverageMask = { x: 0, y: 0, width: 9, height: 9, data: new Float32Array(81).fill(1.5) };
+    for (const value of featherCoverage(hot, 2).data) {
+      expect(value).toBeGreaterThanOrEqual(0);
+      expect(value).toBeLessThanOrEqual(1);
+    }
+    expect(at(featherCoverage(hot, 2), 4, 4)).toBe(1);
+  });
+
   it('radius 0 is the identity, and invalid radii are rejected', () => {
     const same = featherCoverage(square, 0);
     expect(same).toMatchObject({ x: square.x, y: square.y, width: square.width, height: square.height });
@@ -803,6 +950,43 @@ describe('path to selection conversion', () => {
       expect(Math.abs(selected - coverageArea(coverage))).toBeLessThanOrEqual(0.5 * partial);
       expect(Math.abs(selected - coverageArea(coverage))).toBeLessThan(0.05 * coverageArea(coverage));
     }
+  });
+
+  it('bounds the area error by max(threshold, 1 - threshold) per partially covered pixel, not by one half', () => {
+    // A 19.8 x 19.8 square at offset 0.1: 76 partially covered edge pixels and true area 392.04.
+    const coverage = rasterizePolygons([rectPoints(10.1, 10.1, 29.9, 29.9)], 'nonzero', {
+      x: 0,
+      y: 0,
+      width: 41,
+      height: 41,
+    });
+    let partial = 0;
+    for (const value of coverage.data) if (value > 0 && value < 1) partial += 1;
+    expect(partial).toBe(76);
+    const trueArea = coverageArea(coverage);
+    const errorAt = (threshold: number): number =>
+      Math.abs(coverageArea(selectionMaskToCoverage(coverageToSelectionMask(coverage, threshold)!)!) - trueArea);
+    for (const threshold of [0.1, 0.5, 0.95, 1]) {
+      expect(errorAt(threshold)).toBeLessThanOrEqual(Math.max(threshold, 1 - threshold) * partial);
+    }
+    expect(errorAt(0.5)).toBeLessThanOrEqual(0.5 * partial);
+    // The half-the-partial-pixels bound is specific to the default threshold.
+    expect(errorAt(0.95)).toBeGreaterThan(0.5 * partial);
+    expect(errorAt(1)).toBeGreaterThan(0.5 * partial);
+  });
+
+  it('selectionMaskToCoverage returns null for bad sizes, malformed Base64 and a payload of the wrong length', () => {
+    const coverage = rasterizePolygons([rectPoints(4, 5, 10, 9)], 'nonzero', WINDOW);
+    const selection = coverageToSelectionMask(coverage)!; // 6 x 4 = 24 bits = 3 bytes
+    expect(selectionMaskToCoverage(selection)).not.toBeNull();
+    const withData = (data: string) => ({ ...selection, mask: { ...selection.mask, data } });
+    expect(selectionMaskToCoverage(withData('!!!not base64!!!'))).toBeNull();
+    expect(selectionMaskToCoverage(withData(btoa('\u00ff\u00ff')))).toBeNull(); // 2 bytes, 3 expected
+    expect(selectionMaskToCoverage(withData(btoa('\u00ff\u00ff\u00ff\u00ff')))).toBeNull(); // 4 bytes
+    expect(selectionMaskToCoverage(withData(''))).toBeNull();
+    expect(selectionMaskToCoverage({ ...selection, mask: { ...selection.mask, width: 0 } })).toBeNull();
+    expect(selectionMaskToCoverage({ ...selection, mask: { ...selection.mask, height: 1.5 } })).toBeNull();
+    expect(selectionMaskToCoverage({ ...selection, mask: { ...selection.mask, width: 1e9, height: 1e9 } })).toBeNull();
   });
 
   it('returns null for an empty selection and rejects bad thresholds', () => {

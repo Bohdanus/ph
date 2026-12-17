@@ -44,8 +44,10 @@
  * n = min(base, base - (base - neutralFloor) * DARKEN_RANGE * darkenAmount / 100). So:
  *   - `darkenAmount` only controls darkness. At 0 the pupil is merely desaturated to `base`.
  *     This is a deliberate choice: Adobe documents the option only as "Darken Amount: sets the
- *     darkness of the pupil area", not what 0 does. The existing tool treats 0 as a no-op; this
- *     module does not, because a red pupil with no darkening is still a red pupil.
+ *     darkness of the pupil area", not what 0 does. The existing tool does not treat 0 as a no-op
+ *     either (`correctRedEyePixels` in `src/tools/redEye.ts` sets red to max(G, B) and leaves G and
+ *     B alone); this module likewise neutralises the red at 0, because a red pupil with no
+ *     darkening is still a red pupil, but it moves all three channels to the one level `base`.
  *   - n never rises above base, so darkening can never brighten an already dark pixel.
  *   - at the maximum darkenAmount a fraction of the base structure survives, so pupil texture
  *     is never flattened to one flat color.
@@ -131,6 +133,11 @@ export interface RedEyeOptions {
   glareFraction?: number;
 }
 
+/**
+ * `'unchanged'` is a defensive status for a pupil that was found but whose correction rewrote no
+ * byte. It cannot occur with this segmentation: every seed pixel has weight 1 and a chromatic
+ * score, so its channels always move to the one neutral level. It is therefore not tested.
+ */
 export type RedEyeStatus = 'changed' | 'unchanged' | 'no-pupil' | 'empty-region' | 'region-too-large';
 
 export interface RedEyeSegmentation {

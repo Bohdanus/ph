@@ -52,7 +52,7 @@ export type MatchColorOptions = Readonly<{
   iterations?: number;
   /** Maximum samples drawn from each image. Default 16384, clamped to 64-262144. */
   maxSamples?: number;
-  /** PRNG seed (any finite number, truncated to uint32). Default 0x5eed1e55. */
+  /** PRNG seed: any finite number, floored and taken modulo 2^32 (so 2^32 + n is the stream of n); a non-finite value uses the default. Default 0x5eed1e55. */
   seed?: number;
   /** Only target pixels with coverage > 0 are changed, in proportion to coverage. Pixels with coverage 0 keep their exact bytes. */
   targetMask?: MatchColorMask | null;
@@ -612,7 +612,12 @@ export const matchColor = (
   const maxSamples = Math.floor(
     clampNumber(options.maxSamples, MATCH_COLOR_DEFAULTS.maxSamples, MIN_SAMPLES, MAX_SAMPLES)
   );
-  const seed = Math.floor(clampNumber(options.seed, MATCH_COLOR_DEFAULTS.seed, -4294967296, 4294967295)) >>> 0;
+  // `>>> 0` wraps modulo 2^32 exactly, for any finite double. (Clamping first would send every seed past
+  // 2^32 to the same stream.)
+  const seed =
+    (typeof options.seed === 'number' && Number.isFinite(options.seed)
+      ? Math.floor(options.seed)
+      : MATCH_COLOR_DEFAULTS.seed) >>> 0;
   const targetMask = options.targetMask ?? null;
   const referenceMask = options.referenceMask ?? null;
 

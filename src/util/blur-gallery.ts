@@ -27,7 +27,8 @@
  *  - Alpha: colour is averaged weighted by alpha (so transparent pixels never tint opaque ones) and
  *    alpha is the plain mean over taps. A neighbourhood with no opaque tap keeps the source RGB.
  *  - Highlight boost: each tap's weight is multiplied by a gain g(L) = 1 + amount * smoothstep(
- *    threshold, 1, L) of its linear luminance L. The gain-weighted mean blur(c*g)/blur(g) is the
+ *    threshold, 1, L) of its luminance L in the working space (scene-linear for 'linear', the
+ *    encoded values for 'srgb'). The gain-weighted mean blur(c*g)/blur(g) is the
  *    "boost before blur, restore after" step in one pass: bright pixels dominate their
  *    neighbourhood (bokeh discs), the result stays inside the range of the inputs, and nothing is
  *    clipped. g is monotonic in L and bounded to [1, 1 + amount]. An already clipped pixel
@@ -42,8 +43,11 @@
  *
  * COST AND MEMORY. The gather is O(pixels * R^2). Radii are clamped to MAX_BLUR_RADIUS (64);
  * line and arc kernels take at most 2 * MAX_BLUR_RADIUS + 1 taps. Images over MAX_BLUR_PIXELS
- * throw. Besides the output image the only allocation is one Float32Array of the (sanitised)
- * radius field, 4 bytes per pixel; no per-tap or per-row buffers.
+ * throw. Besides the output image, Spin and Path allocate nothing per pixel. The gather
+ * (`blurWithRadiusField`) copies the radius field into a sanitised Float32Array (4 bytes per
+ * pixel), and Field, Iris and Tilt-Shift also hold the generated field while it runs, so they
+ * peak at 8 bytes per pixel besides the output (256 MB at the 32 Mpx cap). No per-tap or per-row
+ * buffers.
  *
  * DETERMINISM. Fixed iteration order and no randomness: identical inputs give identical bytes.
  * Pixel centres are at integer coordinates.
@@ -67,7 +71,7 @@ export type BlurColorSpace = 'linear' | 'srgb';
 export interface HighlightBoost {
   /** Extra weight of a fully bright pixel: gain = 1 + amount at luminance 1. 0..MAX_HIGHLIGHT_AMOUNT. */
   readonly amount: number;
-  /** Linear luminance (0..1) where the boost starts. Default 0.5. */
+  /** Luminance (0..1) in the working space ('linear' or 'srgb' encoded values) where the boost starts. Default 0.5. */
   readonly threshold?: number;
 }
 
@@ -99,7 +103,7 @@ export interface IrisBlurParams {
   /** Semi-axes of the in-focus ellipse, px, > 0. */
   readonly rx: number;
   readonly ry: number;
-  /** Rotation of the ellipse in degrees. Default 0. */
+  /** Rotation of the ellipse in degrees; the first semi-axis `rx` points along (cos a, sin a), so a positive angle turns it towards +y (clockwise on screen). Default 0. */
   readonly angleDeg?: number;
   /** Blur radius reached outside the transition, px. */
   readonly radius: number;
@@ -110,7 +114,7 @@ export interface IrisBlurParams {
 export interface TiltShiftParams {
   readonly cx: number;
   readonly cy: number;
-  /** Direction of the focus band in degrees (0 = horizontal band). Default 0. */
+  /** Direction of the focus band in degrees (0 = horizontal band); the band runs along (cos a, sin a), a positive angle turning it towards +y (clockwise on screen). Default 0. */
   readonly angleDeg?: number;
   /** Half-width of the sharp band, px. */
   readonly focusHalfWidth: number;
@@ -122,7 +126,7 @@ export interface TiltShiftParams {
 export interface SpinBlurParams {
   readonly cx: number;
   readonly cy: number;
-  /** Total arc angle swept through each pixel, degrees, 0..360. */
+  /** Total arc angle swept through each pixel, degrees, clamped to 0..360 (360 is a full circle with every location weighted equally). */
   readonly angleDeg: number;
 }
 
@@ -520,14 +524,18 @@ function copyPixel(src: Uint8ClampedArray | Uint8Array, dst: Uint8ClampedArray, 
  * Spin Blur: each pixel is averaged along the circular arc through it around (cx, cy), spanning
  * `angleDeg` in total (centred on the pixel). The arc half-length is rho * angle / 2 px; pixels
  * whose arc is shorter than 1 px (including the centre) are copied bit-exactly. At most
- * 2 * MAX_BLUR_RADIUS + 1 taps are used, so very long arcs are undersampled.
+ * 2 * MAX_BLUR_RADIUS + 1 taps are used, so very long arcs are undersampled. A full circle
+ * (360 degrees) reaches its antipodal point at both ends of the sweep, so it uses 2m distinct
+ * taps instead of 2m + 1 and every location on the circle has the same weight.
  */
 export function spinBlur(image: BlurImage, params: SpinBlurParams, options?: BlurOptions): BlurImage {
   checkImage(image);
   const { width, height, data: src } = image;
   const cx = finite('cx', params.cx);
   const cy = finite('cy', params.cy);
-  const angle = (Math.max(0, Math.min(360, finite('angleDeg', params.angleDeg))) * Math.PI) / 180;
+  const degrees = Math.max(0, Math.min(360, finite('angleDeg', params.angleDeg)));
+  const angle = (degrees * Math.PI) / 180;
+  const fullCircle = degrees >= 360;
   const acc = new Accumulator(src, width, height, resolveSpace(options));
   const dst = new Uint8ClampedArray(src.length);
   for (let py = 0; py < height; py++) {
@@ -544,7 +552,7 @@ export function spinBlur(image: BlurImage, params: SpinBlurParams, options?: Blu
       const phi = Math.atan2(dy, dx);
       const step = angle / 2 / m;
       acc.reset();
-      for (let i = -m; i <= m; i++) {
+      for (let i = -m; i <= (fullCircle ? m - 1 : m); i++) {
         // The centre tap is the pixel itself (no trig round-off), so every pixel has >= 1 tap.
         if (i === 0) acc.tap(px, py);
         else {
