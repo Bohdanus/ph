@@ -28,7 +28,7 @@ export type Quad = readonly [Point, Point, Point, Point];
 
 /** Corners that coincide within this distance (pixels) are one shared vertex. Snapping copies coordinates exactly. */
 export const WELD_TOLERANCE = 1e-6;
-/** Default width in pixels of the cross-fade over a shared edge, and the anti-aliasing width of every other edge. */
+/** Default width in pixels of the cross-fade over a shared edge. Every other edge anti-aliases over exactly 1 pixel. */
 export const DEFAULT_BLEND_WIDTH = 2;
 export const DEFAULT_MAX_CONDITION_NUMBER = 1e8;
 
@@ -548,7 +548,7 @@ export function findSharedEdges(
 // ---------------------------------------------------------------------------------------------------
 
 export type PerspectiveWarpRenderOptions = Readonly<{
-  /** Cross-fade width in pixels over shared edges; also the anti-aliasing width of free edges. Minimum 1. */
+  /** Cross-fade width in pixels over shared edges (values below 1 are raised to 1). Free edges always use 1. */
   blendWidth?: number;
   /** What shows outside every plane: nothing, or the untouched source image. Default `transparent`. */
   outside?: 'transparent' | 'source';

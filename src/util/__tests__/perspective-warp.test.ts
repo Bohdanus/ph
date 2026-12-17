@@ -267,6 +267,37 @@ describe('estimateHomographyDLT', () => {
   });
 });
 
+describe('estimateHomographyDLT conditioning limit', () => {
+  /** A 10 x `height` rectangle mapped to itself: the exact answer is the identity, the conditioning about 25 / height. */
+  const thin = (height: number): Quad => quadFromRect(0, 0, 10, height);
+
+  it('accepts a badly scaled but solvable configuration under the default limit of 1e8', () => {
+    for (const height of [1e-1, 1e-3, 1e-6]) {
+      const result = estimateHomographyDLT(thin(height), thin(height));
+      if (!result.ok) throw new Error(`height ${height}: ${result.reason}`);
+      expect(result.conditionNumber).toBeGreaterThan(100);
+      expect(result.conditionNumber).toBeLessThan(1e8);
+    }
+  });
+
+  it('refuses one past 1e8 as ill-conditioned, and the limit is an option', () => {
+    const result = estimateHomographyDLT(thin(1.5e-7), thin(1.5e-7));
+    expect(result).toMatchObject({ ok: false, reason: 'ill-conditioned' });
+    if (result.ok || result.reason !== 'ill-conditioned') throw new Error('expected ill-conditioned');
+    expect(result.conditionNumber).toBeGreaterThan(1e8);
+    expect(result.conditionNumber).toBeLessThan(1e9);
+    // Raising the limit lets it past that gate (the next one, `singular`, then refuses a matrix this close to rank 3).
+    expect(estimateHomographyDLT(thin(1.5e-7), thin(1.5e-7), { maxConditionNumber: 1e10 })).not.toMatchObject({
+      reason: 'ill-conditioned',
+    });
+    expect(estimateHomographyDLT(thin(1e-3), thin(1e-3), { maxConditionNumber: 1e5 }).ok).toBe(true);
+    expect(estimateHomographyDLT(thin(1e-3), thin(1e-3), { maxConditionNumber: 1e3 })).toMatchObject({
+      ok: false,
+      reason: 'ill-conditioned',
+    });
+  });
+});
+
 describe('layout and warp mode semantics', () => {
   const left = quadFromRect(0, 0, 32, 48);
   const right = quadFromRect(32, 0, 32, 48);
@@ -321,6 +352,17 @@ describe('layout and warp mode semantics', () => {
     // dragging corner 0 of A across to make a bow-tie is refused and leaves the model unchanged
     expect(moveLayoutCorner(model, 'A', 0, { x: 40, y: 60 })).toMatchObject({ ok: false });
     expect(moveLayoutCorner(model, 'A', 7, { x: 1, y: 1 })).toMatchObject({ ok: false, reason: 'bad-corner-index' });
+  });
+
+  it('refuses a layout corner dragged out of the image, on every side, leaving the model unchanged', () => {
+    const model = twoPlanes();
+    expect(moveLayoutCorner(model, 'A', 0, { x: -3, y: 4 })).toMatchObject({ ok: false, reason: 'out-of-bounds' });
+    expect(moveLayoutCorner(model, 'A', 0, { x: 4, y: -0.5 })).toMatchObject({ ok: false, reason: 'out-of-bounds' });
+    expect(moveLayoutCorner(model, 'B', 2, { x: 64.5, y: 40 })).toMatchObject({ ok: false, reason: 'out-of-bounds' });
+    expect(moveLayoutCorner(model, 'B', 2, { x: 60, y: 49 })).toMatchObject({ ok: false, reason: 'out-of-bounds' });
+    // The image border itself is inside.
+    expect(moveLayoutCorner(model, 'B', 2, { x: 64, y: 48 }).ok).toBe(true);
+    expect(model.planes[0].source).toEqual(left);
   });
 
   it('snaps layout corners to a neighbouring plane and welds them', () => {
@@ -517,6 +559,107 @@ describe('renderPerspectiveWarp', () => {
       };
       expect(findSharedEdges(torn.planes)).toEqual([]);
       expect(findSharedEdges(torn.planes, undefined, false)).toHaveLength(1);
+    });
+  });
+
+  describe('blend width and edge treatment', () => {
+    function warpedGrid(): PerspectiveWarpModel {
+      let model = gridModel();
+      model = expectOk(moveWarpCorner(model, 'A', 1, { x: 37, y: 6 }));
+      model = expectOk(moveWarpCorner(model, 'A', 2, { x: 29, y: 43 }));
+      model = expectOk(moveWarpCorner(model, 'A', 0, { x: 2, y: 3 }));
+      return expectOk(moveWarpCorner(model, 'B', 2, { x: 61, y: 46 }));
+    }
+    const alphaAt = (out: ImageData, x: number, y: number) => out.data[(y * W + x) * 4 + 3];
+    const maxDifference = (a: ImageData, b: ImageData) => {
+      let worst = 0;
+      for (let i = 0; i < a.data.length; i++) worst = Math.max(worst, Math.abs(a.data[i] - b.data[i]));
+      return worst;
+    };
+
+    it('renders a pulled-apart edge as two free edges: a one pixel anti-aliased border, not a feathered seam', () => {
+      const model = warpedGrid();
+      const torn: PerspectiveWarpModel = {
+        ...model,
+        planes: [
+          model.planes[0],
+          {
+            ...model.planes[1],
+            destination: [
+              { x: 41, y: 6 },
+              model.planes[1].destination[1],
+              model.planes[1].destination[2],
+              { x: 41, y: 43 },
+            ],
+          },
+        ],
+      };
+      expect(findSharedEdges(torn.planes)).toEqual([]);
+      const solid = image(W, H, () => [200, 120, 40, 255]);
+      const out = renderPerspectiveWarp(solid, torn, { blendWidth: 4 });
+      // Row 24: plane A's right edge is at x = 33 (about 1.47 px of perpendicular distance from pixel 31), plane
+      // B's left edge at x = 41 (1.5 px from pixel 42). A free edge is fully covered 0.5 px inside; a feathered
+      // seam of width 4 would still be at 0.87 coverage there.
+      expect(alphaAt(out, 31, 24)).toBe(255);
+      expect(alphaAt(out, 42, 24)).toBe(255);
+      // Halfway through the one pixel ramp the coverage is a half.
+      expect(alphaAt(out, 33, 24)).toBeLessThan(200);
+      // The torn gap shows nothing.
+      expect(alphaAt(out, 37, 24)).toBe(0);
+    });
+
+    it('normalises overlapping plane masks to a total of one instead of adding their opacity', () => {
+      let model = createPerspectiveWarpModel(W, H);
+      model = expectOk(addPlane(model, 'A', quadFromRect(0, 0, 40, H)));
+      model = expectOk(addPlane(model, 'B', quadFromRect(24, 0, 40, H)));
+      model = expectOk(enterWarpMode(model));
+      const half = image(W, H, () => [90, 160, 30, 128]);
+      const out = renderPerspectiveWarp(half, model);
+      // A only, both planes, B only: every one is the source's own half opacity.
+      for (const x of [10, 30, 50]) {
+        expect(alphaAt(out, x, 24)).toBe(128);
+        expect(Array.from(out.data.slice((24 * W + x) * 4, (24 * W + x) * 4 + 3))).toEqual([90, 160, 30]);
+      }
+    });
+
+    it('masks a counter-clockwise plane exactly like a clockwise one', () => {
+      const reversed = (q: Quad): Quad => [q[0], q[3], q[2], q[1]];
+      expect(validateQuad(reversed(quadFromRect(0, 0, W, H)))).toMatchObject({ ok: true, orientation: -1 });
+      let model = createPerspectiveWarpModel(W, H);
+      model = expectOk(addPlane(model, 'full', reversed(quadFromRect(0, 0, W, H))));
+      model = expectOk(enterWarpMode(model));
+      // Without `outside: 'source'` a plane whose mask came out empty would leave the image transparent.
+      expect(Array.from(renderPerspectiveWarp(textured, model).data)).toEqual(Array.from(textured.data));
+
+      const make = (flip: (q: Quad) => Quad) => {
+        let m = createPerspectiveWarpModel(W, H);
+        m = expectOk(addPlane(m, 'P', flip(quadFromRect(8, 6, 44, 34))));
+        m = expectOk(enterWarpMode(m));
+        // Corner 2 is the bottom right in both windings (the flip keeps corners 0 and 2 in place).
+        return expectOk(moveWarpCorner(m, 'P', 2, { x: 56, y: 44 }));
+      };
+      const clockwise = renderPerspectiveWarp(
+        textured,
+        make((q) => q)
+      );
+      const counter = renderPerspectiveWarp(textured, make(reversed));
+      expect(clockwise.data.some((v, i) => i % 4 === 3 && v > 200)).toBe(true);
+      expect(maxDifference(clockwise, counter)).toBeLessThanOrEqual(1);
+    });
+
+    it('uses a cross-fade width of 2 by default and never less than 1', () => {
+      const model = warpedGrid();
+      const byDefault = renderPerspectiveWarp(textured, model);
+      const two = renderPerspectiveWarp(textured, model, { blendWidth: 2 });
+      expect(maxDifference(byDefault, two)).toBe(0);
+      // The width is observable on this model, so the pins above cannot hold by accident.
+      expect(maxDifference(two, renderPerspectiveWarp(textured, model, { blendWidth: 3 }))).toBeGreaterThan(0);
+      expect(maxDifference(two, renderPerspectiveWarp(textured, model, { blendWidth: 1 }))).toBeGreaterThan(0);
+      // Below 1 is raised to 1 (a narrower ramp than one pixel would alias).
+      const one = renderPerspectiveWarp(textured, model, { blendWidth: 1 });
+      for (const tooNarrow of [0.2, 0, -5]) {
+        expect(maxDifference(one, renderPerspectiveWarp(textured, model, { blendWidth: tooNarrow }))).toBe(0);
+      }
     });
   });
 
