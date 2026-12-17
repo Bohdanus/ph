@@ -356,6 +356,8 @@ describe('FileProvider openNewImageDialog', () => {
       expect(third).not.toHaveBeenCalled();
     });
 
+    // End to end with the real dialog, whose own unmount close also settles the request; the provider's teardown
+    // effect alone is pinned in useFile.unmount.test.tsx, which stubs that dialog out.
     it('settles a waiting request with null when the provider unmounts', async () => {
       const { unmount } = mountNew();
       const first = openNew('A');
