@@ -335,3 +335,244 @@ describe('store workspace: the registry and the live photo move together', () =>
     expect(record.data.layers.target).toBeUndefined();
   });
 });
+
+describe('closing one photo (PEWORK-579)', () => {
+  const discard = async () => 'discard' as const;
+  const cancel = async () => 'cancel' as const;
+
+  function threePhotos() {
+    const env = twoPhotos();
+    let c = '';
+    act(() => {
+      const outcome = env.binding.addPhoto({ label: 'photo.jpg', payload: replacePayload('photo-c', 'C') });
+      if (outcome.ok) c = outcome.sessionId;
+    });
+    return { ...env, c };
+  }
+
+  it('closing a PARKED photo releases only it: the live photo and the other parked photo are the very same objects', async () => {
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const { result, binding, a, b, c } = threePhotos();
+    const liveBefore = live(result);
+    const recordB = binding.workspace.getSnapshot().sessions.find((s) => s.id === b)!;
+
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await binding.closePhoto(a, discard);
+    });
+
+    expect(outcome).toEqual({ ok: true, closedId: a, activeId: c });
+    expect(dispose.mock.calls.filter(([id]) => id === 'photo-a')).toHaveLength(1);
+    expect(dispose).not.toHaveBeenCalledWith('photo-b');
+    expect(live(result)).toBe(liveBefore);
+    expect(binding.workspace.getSnapshot().sessions.find((s) => s.id === b)).toBe(recordB);
+    expect(binding.workspace.getSnapshot().sessions.map((s) => s.id)).toEqual([b, c]);
+  });
+
+  it('Cancel changes nothing at all', async () => {
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const { result, binding, a } = twoPhotos();
+    const registryBefore = binding.workspace.getSnapshot();
+    const liveBefore = live(result);
+
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await binding.closePhoto(a, cancel);
+    });
+
+    expect(outcome).toEqual({ ok: false, reason: 'cancelled' });
+    expect(binding.workspace.getSnapshot()).toBe(registryBefore);
+    expect(live(result)).toBe(liveBefore);
+    expect(dispose).not.toHaveBeenCalledWith('photo-a');
+  });
+
+  it('the dialog is asked about the requested photo, and a photo closed while the user decided is not closed again', async () => {
+    const { binding, a } = twoPhotos();
+    const asked: string[] = [];
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await binding.closePhoto(a, async (record) => {
+        asked.push(record.id);
+        // Someone else closes the same photo while the dialog is open.
+        binding.close(a);
+        return 'discard';
+      });
+    });
+
+    expect(asked).toEqual([a]);
+    expect(outcome).toEqual({ ok: false, reason: 'closed' });
+  });
+
+  it('a photo edited while the user was deciding is stale-target and stays open (active and parked)', async () => {
+    const env = twoPhotos();
+    const { result, binding, a, b } = env;
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await binding.closePhoto(b, async () => {
+        result.current.layers.removeLayer('target');
+        return 'discard';
+      });
+    });
+    expect(outcome).toEqual({ ok: false, reason: 'stale-target' });
+    expect(live(result).documentId).toBe('photo-b');
+    expect(binding.workspace.getSnapshot().sessions.map((s) => s.id)).toEqual([a, b]);
+
+    await act(async () => {
+      outcome = await binding.closePhoto(a, async () => {
+        binding.workspace.update(a, { data: { ...binding.workspace.getSnapshot().sessions[0]!.data } });
+        return 'discard';
+      });
+    });
+    expect(outcome).toEqual({ ok: false, reason: 'stale-target' });
+    expect(binding.workspace.getSnapshot().sessions.map((s) => s.id)).toEqual([a, b]);
+  });
+
+  it('closing the ACTIVE photo makes its neighbour live with its own edits and history, then releases it; Undo works', async () => {
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const { result, binding, a, b } = twoPhotos();
+    await act(async () => {
+      await binding.workspace.switchTo(a);
+    });
+    act(() => {
+      result.current.layers.removeLayer('target');
+    });
+    await act(async () => {
+      await binding.workspace.switchTo(b);
+    });
+
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await binding.closePhoto(b, discard);
+    });
+
+    expect(outcome).toEqual({ ok: true, closedId: b, activeId: a });
+    expect(live(result).documentId).toBe('photo-a');
+    expect(live(result).layers.target).toBeUndefined();
+    // The registry tombstones disposed ids, so the render effect's own cleanup may repeat the call harmlessly.
+    expect(dispose).toHaveBeenCalledWith('photo-b');
+    expect(binding.workspace.getSnapshot().sessions.map((s) => s.id)).toEqual([a]);
+
+    act(() => {
+      result.current.history.undo();
+    });
+    expect(live(result).layers.target?.name).toBe('A-target');
+  });
+
+  it('closing the active photo prefers the NEXT photo, and the previous one when it is last', async () => {
+    const { result, binding, a, b, c } = threePhotos();
+    await act(async () => {
+      await binding.workspace.switchTo(b);
+    });
+    await act(async () => {
+      await binding.closePhoto(b, discard);
+    });
+    expect(live(result).documentId).toBe('photo-c');
+
+    await act(async () => {
+      await binding.closePhoto(c, discard);
+    });
+    expect(live(result).documentId).toBe('photo-a');
+    expect(binding.workspace.getSnapshot().sessions.map((s) => s.id)).toEqual([a]);
+  });
+
+  it('a failed neighbour preparation keeps the closing photo open, live and active', async () => {
+    const env = setup((host) => ({
+      ...host,
+      dispatch: (action) => {
+        if (action.type !== 'SWITCH_DOCUMENT') host.dispatch(action);
+      },
+    }));
+    act(() => {
+      env.result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: replacePayload('photo-a', 'A') });
+    });
+    const a = env.binding.adoptLive('photo.jpg')!;
+    let b = '';
+    act(() => {
+      const added = env.binding.addPhoto({ label: 'photo.jpg', payload: replacePayload('photo-b', 'B') });
+      if (added.ok) b = added.sessionId;
+    });
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const registryBefore = env.binding.workspace.getSnapshot();
+
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await env.binding.closePhoto(b, discard);
+    });
+
+    expect(outcome).toEqual({ ok: false, reason: 'neighbor-failed' });
+    expect(env.binding.workspace.getSnapshot()).toBe(registryBefore);
+    expect(live(env.result).documentId).toBe('photo-b');
+    expect(dispose).not.toHaveBeenCalledWith('photo-b');
+    void a;
+  });
+
+  it('closing the LAST photo empties the workspace and disposes the document', async () => {
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const { result, binding } = setup();
+    act(() => {
+      result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: replacePayload('photo-a', 'A') });
+    });
+    const a = binding.adoptLive('photo.jpg')!;
+    const revisionBefore = live(result).documentRevision;
+
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await binding.closePhoto(a, discard);
+    });
+
+    expect(outcome).toEqual({ ok: true, closedId: a, activeId: null });
+    expect(live(result).documentId).toBe('uninitialized');
+    expect(live(result).hasImage).toBe(false);
+    expect(live(result).layers).toEqual({});
+    expect(live(result).documentRevision).toBeGreaterThan(revisionBefore);
+    expect(dispose).toHaveBeenCalledWith('photo-a');
+    expect(binding.workspace.getSnapshot().sessions).toEqual([]);
+    expect(binding.workspace.getSnapshot().activeId).toBeNull();
+  });
+
+  it('refuses to close the active photo when something replaced the live photo behind the registry, and never asks', async () => {
+    const { result, binding, b } = twoPhotos();
+    act(() => {
+      result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: replacePayload('photo-rogue', 'R') });
+    });
+    const ask = vi.fn(async () => 'discard' as const);
+
+    await expect(binding.closePhoto(b, ask)).resolves.toEqual({ ok: false, reason: 'live-mismatch' });
+    expect(ask).not.toHaveBeenCalled();
+    expect(live(result).documentId).toBe('photo-rogue');
+  });
+
+  it('unknown, malformed and already closed targets are refused without asking', async () => {
+    const { binding, a, b } = twoPhotos();
+    const ask = vi.fn(async () => 'discard' as const);
+
+    await expect(binding.closePhoto('session-99', ask)).resolves.toEqual({ ok: false, reason: 'missing-target' });
+    await expect(binding.closePhoto(undefined, ask)).resolves.toEqual({ ok: false, reason: 'missing-target' });
+    await act(async () => {
+      await binding.closePhoto(a, async () => 'discard');
+    });
+    await expect(binding.closePhoto(a, ask)).resolves.toEqual({ ok: false, reason: 'closed' });
+    expect(ask).not.toHaveBeenCalled();
+    void b;
+  });
+
+  it('a late discard for a closed photo cannot resurrect or close its neighbour (identical file names)', async () => {
+    const { result, binding, a, b } = twoPhotos();
+    let release: (value: 'discard') => void = () => undefined;
+    const first = binding.closePhoto(
+      a,
+      () =>
+        new Promise<'discard'>((resolve) => {
+          release = resolve;
+        })
+    );
+    await act(async () => {
+      binding.close(a);
+    });
+    release('discard');
+    await expect(first).resolves.toEqual({ ok: false, reason: 'closed' });
+
+    expect(binding.workspace.getSnapshot().sessions.map((s) => s.id)).toEqual([b]);
+    expect(live(result).documentId).toBe('photo-b');
+  });
+});
