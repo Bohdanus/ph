@@ -90,6 +90,116 @@ describe('readLayerFilterRasterInBands', () => {
     expect(Math.ceil(3000 / rows)).toBe(12);
   });
 
+  it.each([1, 2])('stops reading after abort at yield %i', async (boundary) => {
+    const controller = new AbortController();
+    const reason = new Error('cancelled');
+    let release!: () => void;
+    let yields = 0;
+    const pending = readLayerFilterRasterInBands(
+      layer,
+      () => {
+        yields += 1;
+        if (yields !== boundary) return Promise.resolve();
+        return new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      },
+      WIDTH * 4,
+      controller.signal
+    );
+    // Let earlier resolved yields settle without an unbounded polling loop.
+    for (let step = 0; step < boundary; step++) await Promise.resolve();
+    expect(release).toBeTypeOf('function');
+    expect(reads).toHaveLength(boundary);
+    controller.abort(reason);
+    release();
+    await expect(pending).rejects.toBe(reason);
+    expect(reads).toHaveLength(boundary);
+    expect(yields).toBe(boundary);
+  });
+
+  it('reports cancellation when the scheduler rejects during abort', async () => {
+    const controller = new AbortController();
+    const pending = readLayerFilterRasterInBands(
+      layer,
+      () => {
+        controller.abort();
+        return Promise.reject(new Error('scheduler stopped'));
+      },
+      WIDTH * 4,
+      controller.signal
+    );
+    await expect(pending).rejects.toBe(controller.signal.reason);
+    expect(reads).toHaveLength(1);
+  });
+
+  it('does not yield after a non-final read aborts', async () => {
+    const controller = new AbortController();
+    const original = FakeContext.prototype.getImageData;
+    const spy = vi.spyOn(FakeContext.prototype, 'getImageData').mockImplementation(function (
+      this: FakeContext,
+      ...args
+    ) {
+      const result = original.apply(this, args);
+      controller.abort();
+      return result;
+    });
+    const yieldBetween = vi.fn(() => Promise.resolve());
+    try {
+      await expect(readLayerFilterRasterInBands(layer, yieldBetween, WIDTH * 4, controller.signal)).rejects.toBe(
+        controller.signal.reason
+      );
+      expect(reads).toHaveLength(1);
+      expect(yieldBetween).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('does not return a raster if the final read aborts', async () => {
+    const controller = new AbortController();
+    const original = FakeContext.prototype.getImageData;
+    const spy = vi.spyOn(FakeContext.prototype, 'getImageData').mockImplementation(function (
+      this: FakeContext,
+      ...args
+    ) {
+      const result = original.apply(this, args);
+      controller.abort();
+      return result;
+    });
+    try {
+      await expect(
+        readLayerFilterRasterInBands(layer, () => Promise.resolve(), WIDTH * HEIGHT, controller.signal)
+      ).rejects.toBe(controller.signal.reason);
+      expect(reads).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('rejects before staging an already aborted run', async () => {
+    const controller = new AbortController();
+    const reason = new Error('already cancelled');
+    controller.abort(reason);
+    const empty = { id: 'b' } as unknown as Layer;
+    const yieldBetween = vi.fn(() => Promise.resolve());
+    await expect(readLayerFilterRasterInBands(empty, yieldBetween, WIDTH * 4, controller.signal)).rejects.toBe(reason);
+    expect(reads).toEqual([]);
+    expect(yieldBetween).not.toHaveBeenCalled();
+  });
+
+  it('preserves successful reads and propagates unrelated yield failures', async () => {
+    const controller = new AbortController();
+    const result = await readLayerFilterRasterInBands(layer, () => Promise.resolve(), WIDTH * 4, controller.signal);
+    expect(result.data).toEqual(SOURCE);
+    reads.length = 0;
+    const failure = new Error('scheduler failed');
+    await expect(
+      readLayerFilterRasterInBands(layer, () => Promise.reject(failure), WIDTH * 4, controller.signal)
+    ).rejects.toBe(failure);
+    expect(reads).toHaveLength(1);
+  });
+
   it('a read that throws stops the run without a second yield', async () => {
     const yieldBetween = vi.fn(() => Promise.resolve());
     const empty = { id: 'b' } as unknown as Layer;
