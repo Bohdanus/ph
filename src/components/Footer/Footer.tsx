@@ -1,5 +1,6 @@
+import { useEffect, useRef } from 'react';
 import { useStore } from '../../contexts/StoreContext.tsx';
-import { commandStatusScope, useCommandStatus } from '../../hooks/command-status-store.ts';
+import { commandStatusScope, retireCommandStatusFor, useCommandStatus } from '../../hooks/command-status-store.ts';
 import DevStatusStrip from '../DevStatusStrip/DevStatusStrip.tsx';
 
 /**
@@ -10,8 +11,18 @@ import DevStatusStrip from '../DevStatusStrip/DevStatusStrip.tsx';
 const CommandStatus = () => {
   const [{ documentId, documentRevision, branchRevision, historyIndex, activeLayerId }] = useStore();
   const status = useCommandStatus();
-  if (!status) return null;
   const scope = commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId });
+  // Leaving the scope a reason was reported in retires it (PEWORK-606). Without this the reason only hides, and
+  // comes back when the scope does: select layer B then A again, or undo then redo, with no command run.
+  // Committed scope only (an effect), and only the scope just left, so a reason already reported for the new
+  // scope is kept.
+  const previousScope = useRef(scope);
+  useEffect(() => {
+    const left = previousScope.current;
+    previousScope.current = scope;
+    if (left !== scope) retireCommandStatusFor(left);
+  }, [scope]);
+  if (!status) return null;
   if (status.scope !== scope) return null;
   // `leading-[18px]` plus the 1px border is the 20px line of the text beside it, so the footer, and
   // with it the workspace above, keeps its height when a reason appears.

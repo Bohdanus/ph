@@ -67,6 +67,46 @@ describe('Footer', () => {
       expect(screen.queryByTestId('footer-command-status')).toBeNull();
     });
 
+    it('does not bring a reason back when the scope returns to the one it was reported in (PEWORK-606)', () => {
+      const first = { ...defaultState };
+      const elsewhere = { ...defaultState, activeLayerId: 'layer-2' };
+      act(() => reportCommandRefusal(refusal, scopeOf(first)));
+      const { rerender } = render(<Footer />);
+      expect(screen.getByTestId('footer-command-status')).toBeInTheDocument();
+
+      // Select another layer, then the first again: no command ran in between, so the old reason must not return.
+      store.state = { ...store.state, ...elsewhere };
+      rerender(<Footer />);
+      expect(screen.queryByTestId('footer-command-status')).toBeNull();
+      store.state = { ...store.state, ...first };
+      rerender(<Footer />);
+      expect(screen.queryByTestId('footer-command-status')).toBeNull();
+    });
+
+    it('retires a reason on undo then redo returning to its history position', () => {
+      act(() => reportCommandRefusal(refusal, scopeOf(defaultState)));
+      const { rerender } = render(<Footer />);
+
+      store.state = { ...store.state, historyIndex: 1 };
+      rerender(<Footer />);
+      store.state = { ...store.state, historyIndex: 2 };
+      rerender(<Footer />);
+
+      expect(screen.queryByTestId('footer-command-status')).toBeNull();
+    });
+
+    it('keeps a reason reported for the new scope after leaving the old one', () => {
+      const elsewhere = { ...defaultState, activeLayerId: 'layer-2' };
+      act(() => reportCommandRefusal(refusal, scopeOf(defaultState)));
+      const { rerender } = render(<Footer />);
+
+      store.state = { ...store.state, ...elsewhere };
+      act(() => reportCommandRefusal(rasterCommandFailure('invert', 'commit-refused'), scopeOf(elsewhere)));
+      rerender(<Footer />);
+
+      expect(screen.getByTestId('footer-command-status')).toBeInTheDocument();
+    });
+
     it('clears the reason when told to', () => {
       act(() => reportCommandRefusal(refusal, scopeOf(defaultState)));
       render(<Footer />);
