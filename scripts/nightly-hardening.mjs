@@ -72,7 +72,20 @@ export async function main(argv, io = { log: console.log, error: console.error }
   const cwd = env.cwd ?? process.cwd();
   const receiptRoot = path.resolve(cwd, args.receipts ?? '.kilo/nightly');
   const sha = args.sha ?? git(cwd, 'rev-parse', 'HEAD');
-  const findings = args.findings ? JSON.parse(await readFile(path.resolve(cwd, args.findings), 'utf8')) : [];
+  let findings = [];
+  if (args.findings) {
+    // A findings file that is missing, is not JSON, or is not a list is a bad argument (exit 2), not a failed night.
+    try {
+      findings = JSON.parse(await readFile(path.resolve(cwd, args.findings), 'utf8'));
+    } catch (error) {
+      io.error(`cannot read --findings ${args.findings}: ${String(error.message)}`);
+      return 2;
+    }
+    if (!Array.isArray(findings)) {
+      io.error(`--findings ${args.findings} must be a JSON array of findings`);
+      return 2;
+    }
+  }
   const history = await collect(receiptRoot);
 
   if (args.command === 'status') {
