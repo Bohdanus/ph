@@ -44,6 +44,28 @@ changed by this documentation.
 3. Use the repository's free-model pool for independent code review when available. Pin both provider and exact free model, for example `--provider kilo --model upstage/solar-mini-4-5-free`. Do not allow paid fallback. Treat model output as untrusted findings and verify each against source, project constraints, and current Git state.
 4. Keep runtime authorization and coordination deterministic. A free model may review a patch; it does not choose work, set ownership, ACK messages, or authorize a landing.
 
+## Picking eligible work
+
+The `state` column alone does not say whether a card may be picked. An unowned `Proposed` card can carry a HOLD, "not eligible" or "withdrawn" note in its body or evidence, and the auto-generated prescreen cards (lanes starting `Kilo prescreen`) are triage candidates, not implementation tickets. Use one shared predicate so nobody hand-writes a different filter:
+
+```sql
+select code, title
+from work_items
+where state = 'Proposed'
+  and owner_agent_id is null
+  and coalesce(lane, '') not ilike 'Kilo prescreen%'
+  and title not like '[CANDIDATE%'
+  and body !~* '(\mHOLD\M|not eligible|ineligible|withdrawn)'
+  and coalesce(evidence, '') !~* '(\mHOLD\M|not eligible|ineligible|withdrawn)'
+  and not exists (
+    select 1 from unnest(dependencies) d
+    join work_items x on x.code = d
+    where x.state <> 'Done')
+order by created_at;
+```
+
+A card that passes still needs an overlap check (`git log` on its files, other agents' open branches) before the claim. `docs/handoffs/prescreen-triage-20261217.md` records the verdicts for the prescreen cards so they need no second triage. A shared view with the same predicate needs an owner-rehearsed schema change and is not part of this note.
+
 ## Implementation and publication
 
 - Work in a task worktree. Bring current canonical `origin/main` into the candidate, review the combined tree, and use the repository's pinned `main:landing` procedure.
