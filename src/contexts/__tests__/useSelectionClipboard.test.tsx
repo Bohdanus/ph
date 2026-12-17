@@ -5,6 +5,7 @@ import { stubPixelOffscreenCanvas } from '@/__tests__/fixtures/pixelCanvas.ts';
 import type { Selection, SelectionClipboard } from '../general-types.ts';
 import type { DocumentFrame } from '../document-frame.ts';
 import { useSelectionClipboard } from '../useSelectionClipboard.ts';
+import { deriveLayerNameAndOrder } from '../layer-utils.ts';
 
 const dispatchMock = vi.hoisted(() => vi.fn());
 const createLayerFromBitmapMock = vi.hoisted(() => vi.fn());
@@ -803,6 +804,55 @@ describe('pasteSelectionClipboard', () => {
       await expect(lastPaste).resolves.toBe(true);
 
       expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'Layer 6' }));
+    });
+
+    describe('the persisted label, through the real name derivation', () => {
+      // `createLayerFromBitmap` hands the pasted name to the factory as an image SOURCE name, and
+      // `deriveLayerNameAndOrder` then appends " <order>" (and bumps it until the label is unused). So the
+      // helper's "Layer N" is a base, not the final label. These tests capture what a layer is actually
+      // called, and that no final label repeats an existing one (PEWORK-565 review, PEMSG-2571).
+      const finalLabelAfterPaste = async (layers: Array<{ name: string; order: number }>) => {
+        storeState.layers = Object.fromEntries(layers.map((layer, index) => [`id${index}`, layer]));
+        storeState.selectionClipboard = createClipboard();
+        render(<ClipboardProbe />);
+        await expect(paste()).resolves.toBe(true);
+        const { name } = createLayerFromBitmapMock.mock.calls[0]![0] as { name: string };
+        const source = { kind: 'image', name } as unknown as Parameters<typeof deriveLayerNameAndOrder>[1];
+        return {
+          sourceName: name,
+          finalName: deriveLayerNameAndOrder(Object.fromEntries(layers.map((l, i) => [`id${i}`, l])), source).name,
+        };
+      };
+
+      it('names an ordinary third paste "Layer 4 3": the helper number, then the order', async () => {
+        const result = await finalLabelAfterPaste([
+          { name: 'Layer 1', order: 0 },
+          { name: 'Layer 2', order: 1 },
+          { name: 'Layer 3', order: 2 },
+        ]);
+        expect(result).toEqual({ sourceName: 'Layer 4', finalName: 'Layer 4 3' });
+      });
+
+      it('appends the order even when the source name already equals an existing label', async () => {
+        const result = await finalLabelAfterPaste([
+          { name: 'Layer 1', order: 0 },
+          { name: 'Layer 2', order: 1 },
+          { name: 'Layer 3', order: 2 },
+          { name: 'Layer 4', order: 3 },
+        ]);
+        expect(result).toEqual({ sourceName: 'Layer 5', finalName: 'Layer 5 4' });
+      });
+
+      it('never produces a final label that an existing layer already holds, after an extreme rename', async () => {
+        const layers = [
+          { name: 'Layer 2', order: 0 },
+          { name: 'Layer 9007199254740992', order: 1 },
+          { name: 'Layer 3 2', order: 2 },
+        ];
+        const { finalName } = await finalLabelAfterPaste(layers);
+        expect(layers.map((layer) => layer.name)).not.toContain(finalName);
+        expect(finalName).toBe('Layer 3 3');
+      });
     });
 
     it('leaves the layer record untouched when the layer creation is refused', async () => {
