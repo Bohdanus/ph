@@ -930,6 +930,198 @@ describe('FileProvider openLoadImageDialog edge cases', () => {
   });
 });
 
+describe('FileProvider overlapping Open requests (PEWORK-571)', () => {
+  type Imported = Awaited<ReturnType<typeof loadDocumentFile>>;
+  const importedFor = (name: string) => ({ fileName: name, image: new Image() }) as unknown as Imported;
+
+  /** One decode the test settles by hand, keyed by the file the picker handed over. */
+  function deferredDecodes() {
+    const pending = new Map<File, { resolve: (value: Imported) => void; reject: (reason: unknown) => void }>();
+    vi.mocked(loadDocumentFile).mockImplementation(
+      (file: File) =>
+        new Promise<Imported>((resolve, reject) => {
+          pending.set(file, { resolve, reject });
+        })
+    );
+    return pending;
+  }
+
+  function mount() {
+    const { container, unmount } = render(
+      <FileProvider>
+        <Consumer />
+      </FileProvider>
+    );
+    const input = container.querySelector('input[type=file]') as HTMLInputElement;
+    return { input, unmount };
+  }
+
+  /** Starts an Open request and records every settlement, so "exactly once" is a count, not an assumption. */
+  function open() {
+    const settled = vi.fn();
+    act(() => {
+      void filesRef.current!.openLoadImageDialog().then(settled);
+    });
+    return settled;
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('settles each request with its own file when the first decode finishes first', async () => {
+    const pending = deferredDecodes();
+    const { input } = mount();
+    const fileA = new File(['a'], 'a.png');
+    const fileB = new File(['b'], 'b.png');
+    const importedA = importedFor('a.png');
+    const importedB = importedFor('b.png');
+
+    const first = open();
+    fireEvent.change(input, { target: { files: [fileA] } });
+    // Open #2 starts while A is still decoding: it must not take over A's request.
+    const second = open();
+    fireEvent.change(input, { target: { files: [fileB] } });
+
+    pending.get(fileA)!.resolve(importedA);
+    await waitFor(() => expect(first).toHaveBeenCalledWith(importedA));
+    expect(second).not.toHaveBeenCalled();
+    pending.get(fileB)!.resolve(importedB);
+    await waitFor(() => expect(second).toHaveBeenCalledWith(importedB));
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  it('settles each request with its own file when the second decode finishes first', async () => {
+    const pending = deferredDecodes();
+    const { input } = mount();
+    const fileA = new File(['a'], 'a.png');
+    const fileB = new File(['b'], 'b.png');
+    const importedA = importedFor('a.png');
+    const importedB = importedFor('b.png');
+
+    const first = open();
+    fireEvent.change(input, { target: { files: [fileA] } });
+    const second = open();
+    fireEvent.change(input, { target: { files: [fileB] } });
+
+    pending.get(fileB)!.resolve(importedB);
+    await waitFor(() => expect(second).toHaveBeenCalledWith(importedB));
+    expect(first).not.toHaveBeenCalled();
+    pending.get(fileA)!.resolve(importedA);
+    await waitFor(() => expect(first).toHaveBeenCalledWith(importedA));
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  it('settles only the failing request with null when the first decode rejects', async () => {
+    const pending = deferredDecodes();
+    const { input } = mount();
+    const fileA = new File(['a'], 'a.png');
+    const fileB = new File(['b'], 'b.png');
+    const importedB = importedFor('b.png');
+
+    const first = open();
+    fireEvent.change(input, { target: { files: [fileA] } });
+    const second = open();
+    fireEvent.change(input, { target: { files: [fileB] } });
+
+    pending.get(fileA)!.reject(new Error('unsupported'));
+    await waitFor(() => expect(first).toHaveBeenCalledWith(null));
+    expect(second).not.toHaveBeenCalled();
+    pending.get(fileB)!.resolve(importedB);
+    await waitFor(() => expect(second).toHaveBeenCalledWith(importedB));
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets a cancelled second picker settle only the second request while the first still decodes', async () => {
+    const pending = deferredDecodes();
+    const { input } = mount();
+    const fileA = new File(['a'], 'a.png');
+    const importedA = importedFor('a.png');
+
+    const first = open();
+    fireEvent.change(input, { target: { files: [fileA] } });
+    const second = open();
+    fireEvent.change(input, { target: { files: [] } });
+
+    await waitFor(() => expect(second).toHaveBeenCalledWith(null));
+    expect(first).not.toHaveBeenCalled();
+    pending.get(fileA)!.resolve(importedA);
+    await waitFor(() => expect(first).toHaveBeenCalledWith(importedA));
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  it('settles an abandoned picker request with null when a new Open supersedes it, and serves the new one', async () => {
+    const pending = deferredDecodes();
+    const { input } = mount();
+    const fileB = new File(['b'], 'b.png');
+    const importedB = importedFor('b.png');
+
+    const abandoned = open();
+    const second = open();
+    await waitFor(() => expect(abandoned).toHaveBeenCalledWith(null));
+    expect(second).not.toHaveBeenCalled();
+
+    fireEvent.change(input, { target: { files: [fileB] } });
+    pending.get(fileB)!.resolve(importedB);
+    await waitFor(() => expect(second).toHaveBeenCalledWith(importedB));
+    expect(abandoned).toHaveBeenCalledTimes(1);
+    expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  it('settles the waiting request with null on the input cancel event, and leaves a later request untouched', async () => {
+    const pending = deferredDecodes();
+    const { input } = mount();
+    const fileB = new File(['b'], 'b.png');
+    const importedB = importedFor('b.png');
+
+    const first = open();
+    fireEvent(input, new Event('cancel'));
+    await waitFor(() => expect(first).toHaveBeenCalledWith(null));
+
+    // A second cancel with nothing waiting settles nothing, and the next request is served normally.
+    fireEvent(input, new Event('cancel'));
+    const second = open();
+    fireEvent.change(input, { target: { files: [fileB] } });
+    pending.get(fileB)!.resolve(importedB);
+    await waitFor(() => expect(second).toHaveBeenCalledWith(importedB));
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not decode a chosen file when no request is waiting for it', () => {
+    deferredDecodes();
+    const { input } = mount();
+    fireEvent.change(input, { target: { files: [new File(['a'], 'a.png')] } });
+    expect(loadDocumentFile).not.toHaveBeenCalled();
+  });
+
+  it('settles an Open started after unmount with null at once instead of hanging', async () => {
+    deferredDecodes();
+    const { unmount } = mount();
+    const openAfterUnmount = filesRef.current!.openLoadImageDialog;
+    unmount();
+    await expect(openAfterUnmount()).resolves.toBeNull();
+  });
+
+  it('settles the waiting request with null, exactly once, when the provider unmounts', async () => {
+    deferredDecodes();
+    const { unmount } = mount();
+    const waiting = open();
+    unmount();
+    await waitFor(() => expect(waiting).toHaveBeenCalledWith(null));
+    expect(waiting).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('useFile outside its provider', () => {
   it('throws a named error when the hook is used without a FileProvider', () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
