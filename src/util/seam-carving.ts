@@ -94,10 +94,22 @@ export interface SeamResultImage {
   height: number;
 }
 
-/** Per-pixel protect weight in 0..1 (clamped). Called once per source pixel, in row-major order. */
+/**
+ * Per-pixel protect weight in 0..1: finite values are clamped into that range, non-finite ones (NaN, +-Infinity) are
+ * ignored (no protection). Called once per source pixel, in row-major order.
+ */
 export type SeamProtectWeightHook = (r: number, g: number, b: number, a: number, x: number, y: number) => number;
 
-export interface SeamOptions {
+/**
+ * The refusal limit, shared by every function that takes an image. A source that `carveSeams` was allowed to carve
+ * under a raised `maxPixels` can only be replayed, thresholded or enlarged if the same limit is passed again.
+ */
+export interface SeamLimitOptions {
+  /** Refusal limit on source width*height; must be finite and positive (use `Number.MAX_SAFE_INTEGER` to disable). Defaults to `SEAM_CARVE_MAX_PIXELS`. */
+  maxPixels?: number;
+}
+
+export interface SeamOptions extends SeamLimitOptions {
   /** `vertical` (default) removes columns; `horizontal` removes rows. */
   axis?: SeamAxis;
   /** `forward` (default) or `backward` (gradient magnitude, for comparison). */
@@ -108,8 +120,6 @@ export interface SeamOptions {
   remove?: Uint8Array;
   /** Merged into `protect` with max(). */
   protectWeight?: SeamProtectWeightHook;
-  /** Refusal limit on source width*height; must be finite and positive (use `Number.MAX_SAFE_INTEGER` to disable). Defaults to `SEAM_CARVE_MAX_PIXELS`. */
-  maxPixels?: number;
 }
 
 export interface SeamCarveOptions extends SeamOptions {
@@ -370,7 +380,9 @@ function makeScratch(stride: number, height: number): Scratch {
 function findSeamInPlane(plane: Plane, energy: SeamEnergy, scratch: Scratch, out: Uint32Array): void {
   const { rgba, protect, remove, stride, cw, height } = plane;
   if (cw < 2) fail('too-narrow', 'cannot find a seam in an image one pixel wide');
-  // Any seam that touches no mask pixel costs at most MAX_STEP_COST * height < biasUnit.
+  // Any seam that touches no mask pixel costs less than MAX_STEP_COST * height (row 0 has no diagonal term, so it falls
+  // short by one cu). The worst case is a seam forced into a staircase of maximum-cost diagonal steps by pinned
+  // pixels, which is why the bound prices every row at a full MAX_STEP_COST; a test builds exactly that case.
   const biasUnit = MAX_STEP_COST * height + 1;
   const { dir } = scratch;
   let prev = scratch.rowA;
@@ -571,10 +583,16 @@ export function carveSeams(image: SeamImage, count: number, opts: SeamCarveOptio
 /**
  * Re-apply the first `count` recorded seams (default: all) to `image`, with no energy
  * computation. Applying a record to the image it was recorded on reproduces `carveSeams`'s result
- * byte for byte. Throws `bad-record` for a record that does not fit the image.
+ * byte for byte. Throws `bad-record` for a record that does not fit the image. A record made on a
+ * source above `SEAM_CARVE_MAX_PIXELS` (under a raised `maxPixels`) needs the same `maxPixels` here.
  */
-export function applySeamRecord(image: SeamImage, record: SeamRecord, count: number = record.count): SeamResultImage {
-  checkImage(image, {});
+export function applySeamRecord(
+  image: SeamImage,
+  record: SeamRecord,
+  count: number = record.count,
+  limits: SeamLimitOptions = {}
+): SeamResultImage {
+  checkImage(image, limits);
   if (image.width !== record.width || image.height !== record.height) {
     fail('bad-record', `record is for ${record.width}x${record.height}, image is ${image.width}x${image.height}`);
   }
@@ -603,15 +621,18 @@ function laneGeometry(width: number, height: number, axis: SeamAxis) {
 /**
  * Resize to `removeCount` fewer columns (vertical) or rows (horizontal) by thresholding an order
  * map from `carveSeams(..., {recordOrder: true})`: keep the pixels whose rank is >= removeCount.
- * Equals carving `removeCount` seams iteratively, by construction, and is O(width * height).
+ * Equals carving `removeCount` seams iteratively, by construction, and is O(width * height). An order
+ * map made on a source above `SEAM_CARVE_MAX_PIXELS` (under a raised `maxPixels`) needs the same
+ * `maxPixels` here.
  */
 export function resizeFromOrder(
   image: SeamImage,
   order: Uint32Array,
   axis: SeamAxis,
-  removeCount: number
+  removeCount: number,
+  limits: SeamLimitOptions = {}
 ): SeamResultImage {
-  checkImage(image, {});
+  checkImage(image, limits);
   const { width, height, data } = image;
   if (order.length !== width * height) fail('invalid-input', 'order map size does not match the image');
   if (!Number.isInteger(removeCount) || removeCount < 0) fail('invalid-input', `bad removeCount ${removeCount}`);
@@ -659,10 +680,17 @@ function blendInto(out: Uint8ClampedArray, o: number, d: Uint8ClampedArray | Uin
  * neighbours across the seam direction; at a border the missing neighbour is clamped to the pixel
  * itself, so the new pixel is the mean of the border pixel and its one neighbour. Output is `count` wider
  * (vertical) or taller (horizontal). The seams come from the REMOVAL pass, so they are 8-connected
- * in the source and unique per lane. Insertion quality is not validated here (see the brief).
+ * in the source and unique per lane. Insertion quality is not validated here (see the brief). Takes
+ * the same `maxPixels` as the `carveSeams` call that made `order`.
  */
-export function insertSeams(image: SeamImage, order: Uint32Array, axis: SeamAxis, count: number): SeamResultImage {
-  checkImage(image, {});
+export function insertSeams(
+  image: SeamImage,
+  order: Uint32Array,
+  axis: SeamAxis,
+  count: number,
+  limits: SeamLimitOptions = {}
+): SeamResultImage {
+  checkImage(image, limits);
   const { width, height, data } = image;
   if (order.length !== width * height) fail('invalid-input', 'order map size does not match the image');
   if (!Number.isInteger(count) || count < 0) fail('invalid-input', `bad insert count ${count}`);
@@ -702,5 +730,5 @@ export function insertSeams(image: SeamImage, order: Uint32Array, axis: SeamAxis
 export function enlargeSeams(image: SeamImage, count: number, opts: SeamOptions = {}): SeamResultImage {
   const axis = opts.axis ?? 'vertical';
   const { order } = carveSeams(image, count, { ...opts, recordOrder: true });
-  return insertSeams(image, order as Uint32Array, axis, count);
+  return insertSeams(image, order as Uint32Array, axis, count, { maxPixels: opts.maxPixels });
 }

@@ -446,6 +446,11 @@ export type AlphaMaskInput = Readonly<{
   threshold: number;
 }>;
 
+/**
+ * Checks the alpha raster. Unlike the other `validate*` functions it returns at most one issue, the
+ * first problem it meets: size or threshold, then the length, then the first value outside 0..255
+ * (a bad mask can have millions of them), then `empty-alpha-mask`.
+ */
 export function validateAlphaMask(mask: AlphaMaskInput): PuppetWarpIssue[] {
   const issues: PuppetWarpIssue[] = [];
   const dimsOk = Number.isInteger(mask.width) && Number.isInteger(mask.height) && mask.width > 0 && mask.height > 0;
@@ -540,7 +545,8 @@ const segmentsIntersect = (a: Point2, b: Point2, c: Point2, d: Point2): boolean 
 /**
  * Checks the contours that a constrained triangulation would consume. Naive O(n^2) segment tests:
  * this is an oracle-scale check. Not checked: an island region lying inside another region's solid
- * area (outer rings of different regions are only required not to touch or cross).
+ * area (outer rings of different regions are only required not to touch or cross), and a hole nested
+ * inside another hole of the same region (holes are only required to lie inside the outer ring).
  */
 export function validateSilhouette(input: SilhouetteInput): PuppetWarpIssue[] {
   const issues: PuppetWarpIssue[] = [];

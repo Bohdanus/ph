@@ -129,13 +129,20 @@ method: it fits two global parameters and has no mesh, no content-preserving ter
 `LineConstraint { kind: 'straight' | 'horizontal' | 'vertical', points, weight? }` with points in source pixels.
 Outputs: `WideAngleParams { k1, blend }` plus `rmsBefore`, `rmsAfter`, iteration count, `converged`,
 `jacobianCondition`, and a rectilinear correction (`correctPoint`, `sourcePointForOutput`, `renderWideAngleCorrected`).
+The principal point and focal length are passed to the render as its third argument, `{ principal, focal }`, and must be the
+ones the fit was made with; without it the render uses the image centre and a focal length of 1.
 
 - `k1`: first-order radial distortion through the existing `distortNormalized` / `undistortNormalized` of
   `lens-geometry.ts`; nothing re-implemented.
 - `blend` in [0, 1]: how stereographic the lens projection is. A scene ray at `rho = tan(theta)` lands at radius
   `fn * ((1 - blend) * rho + blend * 2 * tan(theta / 2))`; 0 is rectilinear, 1 is stereographic.
-- **Residuals** in output pixels: `straight` is distance from the orthogonal-regression line through the corrected
-  points, `horizontal` is the spread of y, `vertical` is the spread of x. A weight scales a constraint.
+- **Residuals** in output pixels: `straight` is the signed distance from the orthogonal-regression line through the
+  corrected points, `horizontal` is the spread of y, `vertical` is the spread of x. The sign of a `straight` residual
+  follows the direction of travel from the first to the last point (an earlier version took it from the principal axis
+  angle, which flips between +90 and -90 degrees on a near-vertical line and corrupted the finite-difference Jacobian:
+  four near-vertical `straight` lines returned `blend = 1`, converged, 1 px short). A weight multiplies the squared
+  residuals, so a weight of 4 counts like four identical constraints; it must be a finite number >= 0, otherwise the
+  solver throws `RangeError` (it used to answer `uncorrectable`).
 - **Solve:** Levenberg-Marquardt over `(k1, blend)` with finite-difference Jacobian and a tiny ridge (1e-6), started
   from the best point of a fixed 45-point grid whose first entry is the identity. Bounds: `k1` in [-0.6, 0.6]. No
   randomness; parameters under 1e-9 snap to zero.

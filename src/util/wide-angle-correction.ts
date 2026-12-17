@@ -35,7 +35,10 @@ export type LineConstraint = Readonly<{
   kind: LineConstraintKind;
   /** Points in SOURCE image pixels along the line the user marked, at least two. */
   points: readonly Point[];
-  /** Relative weight, default 1. */
+  /**
+   * Relative weight, default 1: it scales the squared residuals, so a weight of 4 counts like four identical
+   * constraints. A finite number >= 0; `solveWideAngleCorrection` throws `RangeError` for anything else.
+   */
   weight?: number;
 }>;
 
@@ -172,6 +175,12 @@ function sourceWithFrame(params: WideAngleParams, frame: Frame, point: Point): P
  * Residuals in output pixels for one constraint, from points already corrected. `straight`: signed distance
  * of each point from the orthogonal-regression line through them. `horizontal`: deviation of y from the
  * mean. `vertical`: deviation of x from the mean.
+ *
+ * The sign of a `straight` residual follows the direction of travel from the first to the last point: it is
+ * positive on the side that `(-dy, dx)` points to, `d` being that direction. The principal axis alone only
+ * fixes the line up to sign, and `atan2` jumps by pi where `sxy` changes sign near a vertical line; taking the
+ * normal from it would flip every residual between two nearby evaluations, and the solver's finite-difference
+ * Jacobian would subtract residuals of opposite sign.
  */
 export function constraintResiduals(kind: LineConstraintKind, corrected: readonly Point[]): number[] {
   const n = corrected.length;
@@ -194,8 +203,16 @@ export function constraintResiduals(kind: LineConstraintKind, corrected: readonl
     syy += (p.y - my) ** 2;
   }
   const angle = 0.5 * Math.atan2(2 * sxy, sxx - syy);
-  const nx = -Math.sin(angle);
-  const ny = Math.cos(angle);
+  let ax = Math.cos(angle);
+  let ay = Math.sin(angle);
+  const first = corrected[0];
+  const last = corrected[n - 1];
+  if (ax * (last.x - first.x) + ay * (last.y - first.y) < 0) {
+    ax = -ax;
+    ay = -ay;
+  }
+  const nx = -ay;
+  const ny = ax;
   return corrected.map((p) => nx * (p.x - mx) + ny * (p.y - my));
 }
 
@@ -293,6 +310,12 @@ export function solveWideAngleCorrection(
     (c) => c.points.length >= 2 && c.points.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y))
   );
   if (usable.length === 0) return { ok: false, reason: 'no-constraints' };
+  for (const constraint of usable) {
+    const weight = constraint.weight;
+    if (weight !== undefined && !(Number.isFinite(weight) && weight >= 0)) {
+      throw new RangeError(`Wide angle constraint weight ${weight} must be a finite number >= 0`);
+    }
+  }
   const ridge = options.ridge ?? 1e-6;
   const maxIterations = options.maxIterations ?? 60;
 
@@ -413,11 +436,17 @@ function makeImageData(width: number, height: number): ImageData {
  * Single-pass correction: walk the output grid, map each pixel centre to the source through the forward
  * lens model and take one alpha-weighted bilinear sample (texel-centre clamped, the same convention as
  * `homography-resample.ts`). Samples outside the source are transparent. With identity parameters the
- * source is copied byte for byte.
+ * source is copied byte for byte. `geometry` must be the principal point and focal length the fit was made
+ * with (the defaults are the image centre and 1, like the other functions here); the image size is the
+ * source's.
  */
-export function renderWideAngleCorrected(source: ImageData, params: WideAngleParams): ImageData {
+export function renderWideAngleCorrected(
+  source: ImageData,
+  params: WideAngleParams,
+  geometry: Pick<WideAngleGeometry, 'principal' | 'focal'> = {}
+): ImageData {
   const { width, height } = source;
-  const frame = frameOf({ width, height });
+  const frame = frameOf({ width, height, ...geometry });
   const output = makeImageData(width, height);
   if (params.k1 === 0 && params.blend === 0) {
     output.data.set(source.data);

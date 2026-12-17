@@ -42,8 +42,12 @@ A dependency-free CPU implementation on RGBA 8-bit buffers:
    carve eats the image edge first (see open question 1).
 4. **Masks are bias, scaled by a provable bound.** The bias unit exceeds the largest possible
    cost of a seam that touches no mask pixel, so `protect = 255` pixels are never taken while a
-   seam that avoids every protected pixel exists. Soft values (below 255) are a proportional
-   penalty and carry no such guarantee. Overlapping protect and remove sum.
+   seam that avoids every protected pixel exists. The bound is a little loose (it prices every row,
+   including the first, at the most expensive diagonal step), and it is needed in full: a free seam
+   can be forced into a staircase of maximum-cost steps by pinned pixels, and a test builds that case.
+   Soft values (below 255) are a proportional penalty and carry no such guarantee. Overlapping protect
+   and remove sum. A `protectWeight` hook value is clamped into 0..1; NaN and the infinities are
+   ignored.
 5. **No full cost map.** Forward energy depends only on pixels, so the DP keeps two Float64 rows
    plus a 1-byte backpointer per pixel.
 6. **Order map semantics** match the ticket: one Uint32 per source pixel holding the rank of the
@@ -57,6 +61,10 @@ A dependency-free CPU implementation on RGBA 8-bit buffers:
    implemented and size-tested; the ticket excludes any quality claim until removal is verified.
 9. **Refusal rule.** Sources above `SEAM_CARVE_MAX_PIXELS` (25,000,000) throw `too-large`
    unless the caller raises `maxPixels` (it must be finite and positive; `Number.MAX_SAFE_INTEGER` disables the guard). The number is a placeholder (see "Measured").
+   Every function that takes the source image honours the option: `findSeam`, `carveSeams`, `enlargeSeams`,
+   and the consumers of a carve, `applySeamRecord(image, record, count, { maxPixels })`,
+   `resizeFromOrder(image, order, axis, k, { maxPixels })` and `insertSeams(image, order, axis, k, { maxPixels })`.
+   A record or order map made under a raised limit can only be replayed, thresholded or inserted under the same limit.
 
 ## Memory and time
 
@@ -129,13 +137,14 @@ numeric study before it is admitted.
 
 ## Validation run
 
-Unit tests only: connected seams, minimality against brute force, forward versus backward known
-case, protect and remove masks, hook equivalence, removal-then-insertion size, determinism,
-replay, order-map threshold equivalence, input validation and refusal. No browser, no visual
+Unit tests only: connected seams, minimality against brute force, the tie-breaks against an
+independent reference search on tie-heavy random images (pinned columns included, both energies),
+the alpha term of the pixel metric, forward versus backward known case, protect and remove masks
+(including the worst case for the bias bound), hook equivalence and clamping, removal-then-insertion
+size and the inserted pixel for non-opaque neighbours, determinism, replay, order-map threshold
+equivalence, input validation, and refusal (the pixel limit passed through to replay, threshold
+resize, insertion and enlargement, on a source above the default limit). No browser, no visual
 review of output quality.
 
-## Housekeeping for whoever lands this
-
-`docs/README.md` must list this file: `scripts/__tests__/docs-index.test.mjs` fails for any
-tracked markdown document the index does not name. This brief was written as a new file only, so
-the index row is not added here.
+`docs/README.md` lists this file, and `scripts/__tests__/docs-index.test.mjs` fails for any tracked
+markdown document the index does not name.

@@ -188,6 +188,69 @@ describe('sceneRadius domain (PEWORK-372)', () => {
   });
 });
 
+describe('straight-line residuals', () => {
+  /** A near-vertical polyline at x = 100 with a fixed wobble and a tilt of either sign. */
+  const wobbly = (tilt: number, reversed = false): Point[] => {
+    // Symmetric about the middle point, so the wobble is uncorrelated with y and the tilt alone sets the sign of sxy.
+    const wobble = [0.3, -0.2, 0.4, -0.1, 0.5, -0.1, 0.4, -0.2, 0.3];
+    const points = wobble.map((w, i) => ({ x: 100 + w + tilt * (i - 4), y: 20 + 10 * i }));
+    return reversed ? points.reverse() : points;
+  };
+
+  it('keeps the sign of the residuals across the near-vertical branch cut of the principal axis', () => {
+    // A tilt of +1e-9 and of -1e-9 flips the sign of sxy, so atan2 jumps between +pi/2 and -pi/2.
+    const plus = constraintResiduals('straight', wobbly(1e-9));
+    const minus = constraintResiduals('straight', wobbly(-1e-9));
+    expect(Math.max(...plus.map(Math.abs))).toBeGreaterThan(0.2);
+    plus.forEach((r, i) => expect(r).toBeCloseTo(minus[i]!, 6));
+    // The same holds a pixel-scale tilt either side, where the axis is not on the cut at all.
+    constraintResiduals('straight', wobbly(0.02)).forEach((r, i) =>
+      expect(r).toBeCloseTo(constraintResiduals('straight', wobbly(-0.02))[i]!, 1)
+    );
+  });
+
+  it('fixes the sign by the direction of travel: the same line drawn the other way has opposite residuals', () => {
+    for (const tilt of [1e-9, -1e-9, 0.3]) {
+      const forward = constraintResiduals('straight', wobbly(tilt));
+      const backward = constraintResiduals('straight', wobbly(tilt, true));
+      forward.forEach((r, i) => expect(backward[forward.length - 1 - i]).toBeCloseTo(-r, 9));
+    }
+    // Positive on the side that (-dy, dx) points to: drawn downwards (+y) that is -x; drawn rightwards, +y.
+    const down = constraintResiduals('straight', [
+      { x: 0, y: 0 },
+      { x: 1, y: 5 },
+      { x: 0, y: 10 },
+    ]);
+    expect(down[1]).toBeLessThan(0);
+    const right = constraintResiduals('straight', [
+      { x: 0, y: 0 },
+      { x: 5, y: 1 },
+      { x: 10, y: 0 },
+    ]);
+    expect(right[1]).toBeGreaterThan(0);
+  });
+});
+
+describe('frame validation', () => {
+  it('refuses a focal length that is not a positive finite number, and a non-positive image size', () => {
+    const p = { x: 10, y: 10 };
+    const params = { k1: 0.1, blend: 0 };
+    for (const focal of [0, -1, Number.NaN, Infinity]) {
+      expect(() => correctPoint(params, { width: 40, height: 30, focal }, p)).toThrow(RangeError);
+      expect(() => sourcePointForOutput(params, { width: 40, height: 30, focal }, p)).toThrow(RangeError);
+    }
+    expect(correctPoint(params, { width: 40, height: 30, focal: 0.5 }, p)).not.toBeNull();
+    for (const [width, height] of [
+      [0, 30],
+      [40, -1],
+      [Number.NaN, 30],
+      [Infinity, 30],
+    ]) {
+      expect(() => correctPoint(params, { width, height }, p)).toThrow(RangeError);
+    }
+  });
+});
+
 describe('solveWideAngleCorrection', () => {
   it('makes distorted straight, horizontal and vertical lines straight', () => {
     const lines = throughLens(sceneLines(), TRUTH);
@@ -293,7 +356,158 @@ describe('solveWideAngleCorrection', () => {
   });
 });
 
+describe('solveWideAngleCorrection: straight constraints on near-vertical lines', () => {
+  /** Four verticals and two horizontals of the scene, all marked `straight`. */
+  const allStraight = (): LineConstraint[] => [
+    ...[-0.7, -0.35, 0.35, 0.7].map((x) => ({ kind: 'straight' as const, points: lineThrough([x, -0.55], [x, 0.55]) })),
+    ...[-0.4, 0.4].map((y) => ({ kind: 'straight' as const, points: lineThrough([-0.75, y], [0.75, y]) })),
+  ];
+
+  it.each([
+    { k1: -0.35, blend: 0.3 },
+    { k1: -0.2, blend: 0.6 },
+  ])('recovers %j from noise-free data, as it does with vertical and horizontal kinds', (truth) => {
+    const straight = solveWideAngleCorrection(geometry, throughLens(allStraight(), truth));
+    const typed = solveWideAngleCorrection(
+      geometry,
+      throughLens(
+        allStraight().map((line, i) => ({ ...line, kind: i < 4 ? ('vertical' as const) : ('horizontal' as const) })),
+        truth
+      )
+    );
+    if (!straight.ok || !typed.ok) throw new Error('solve failed');
+    expect(straight.converged).toBe(true);
+    expect(straight.rmsAfter).toBeLessThan(0.01);
+    expect(straight.params.k1).toBeCloseTo(truth.k1, 2);
+    expect(straight.params.blend).toBeCloseTo(truth.blend, 2);
+    // Same lines, same answer: the kind only changes how the residual is measured, not what it measures.
+    expect(straight.params.k1).toBeCloseTo(typed.params.k1, 4);
+    expect(straight.params.blend).toBeCloseTo(typed.params.blend, 3);
+    expect(straight.jacobianCondition).toBeGreaterThan(10);
+  });
+
+  it('fits the documented scene with its five verticals relabelled straight', () => {
+    const lines = throughLens(sceneLines(), TRUTH).map((line) =>
+      line.kind === 'vertical' ? { ...line, kind: 'straight' as const } : line
+    );
+    const solution = solveWideAngleCorrection(geometry, lines);
+    if (!solution.ok) throw new Error(solution.reason);
+    expect(solution.params.k1).toBeCloseTo(-0.2, 2);
+    expect(solution.params.blend).toBeCloseTo(0.6, 1);
+    expect(solution.rmsAfter).toBeLessThan(0.01);
+    expect(solution.jacobianCondition).toBeGreaterThan(30);
+  });
+});
+
+describe('solveWideAngleCorrection: start grid and weights', () => {
+  it('reaches a strong pincushion fit that Levenberg-Marquardt from the identity alone does not', () => {
+    // Started at the identity this one stalls (60 iterations, not converged, 0.13 px left); the coarse start grid
+    // puts it in the right basin, where it converges in a handful of iterations.
+    const truth: WideAngleParams = { k1: 0.3, blend: 0.75 };
+    const solution = solveWideAngleCorrection(geometry, throughLens(sceneLines(), truth));
+    if (!solution.ok) throw new Error(solution.reason);
+    expect(solution.converged).toBe(true);
+    expect(solution.iterations).toBeLessThan(20);
+    expect(solution.rmsAfter).toBeLessThan(0.01);
+    expect(solution.params.k1).toBeCloseTo(0.3, 2);
+    expect(solution.params.blend).toBeCloseTo(0.75, 2);
+  });
+
+  it('counts a weight like repeated constraints: weight 4 equals four identical lines', () => {
+    const lines = throughLens(sceneLines(), TRUTH);
+    const bent: LineConstraint = { kind: 'horizontal', points: lineThrough([-0.75, 0.2], [0.75, 0.215]) };
+    const weighted = solveWideAngleCorrection(geometry, [...lines, { ...bent, weight: 4 }]);
+    const repeated = solveWideAngleCorrection(geometry, [...lines, bent, bent, bent, bent]);
+    const unweighted = solveWideAngleCorrection(geometry, [...lines, bent]);
+    if (!weighted.ok || !repeated.ok || !unweighted.ok) throw new Error('solve failed');
+    expect(weighted.params.k1).toBeCloseTo(repeated.params.k1, 5);
+    expect(weighted.params.blend).toBeCloseTo(repeated.params.blend, 5);
+    // The weight does something: at weight 4 the nearly-horizontal bent line pulls blend from 0.98 down to 0.28.
+    expect(Math.abs(weighted.params.blend - unweighted.params.blend)).toBeGreaterThan(1e-3);
+  });
+
+  it('ignores a zero weight and refuses a negative or non-finite one by name, not as "uncorrectable"', () => {
+    const lines = throughLens(sceneLines(), TRUTH);
+    const bent: LineConstraint = { kind: 'horizontal', points: lineThrough([-0.75, 0.2], [0.75, 0.215]) };
+    const base = solveWideAngleCorrection(geometry, lines);
+    const zero = solveWideAngleCorrection(geometry, [...lines, { ...bent, weight: 0 }]);
+    if (!base.ok || !zero.ok) throw new Error('solve failed');
+    expect(zero.params.k1).toBeCloseTo(base.params.k1, 6);
+    expect(zero.params.blend).toBeCloseTo(base.params.blend, 6);
+    for (const weight of [-1, Number.NaN, Infinity, -Infinity]) {
+      expect(() => solveWideAngleCorrection(geometry, [...lines, { ...bent, weight }])).toThrow(
+        /weight .* must be a finite number >= 0/
+      );
+    }
+  });
+});
+
 describe('renderWideAngleCorrected', () => {
+  /** R = x, G = y, opaque: linear in position, so a bilinear sample of it reads back the position exactly. */
+  const ramp = (width: number, height: number): ImageData => {
+    const data = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) data.set([x, y, 0, 255], (y * width + x) * 4);
+    }
+    return { data, width, height, colorSpace: 'srgb' } as ImageData;
+  };
+
+  it('samples through the principal point and focal length the fit was made with', () => {
+    const width = 256;
+    const height = 192;
+    const source = ramp(width, height);
+    const params: WideAngleParams = { k1: -0.12, blend: 0.4 };
+    const fit = { width, height, principal: { x: 150, y: 100 }, focal: 0.6 };
+    const out = renderWideAngleCorrected(source, params, { principal: fit.principal, focal: fit.focal });
+    const centred = renderWideAngleCorrected(source, params);
+    let checked = 0;
+    let moved = 0;
+    for (let y = 8; y < height; y += 11) {
+      for (let x = 8; x < width; x += 13) {
+        const p = sourcePointForOutput(params, fit, { x: x + 0.5, y: y + 0.5 });
+        if (!(p.x >= 0.5 && p.x <= width - 0.5 && p.y >= 0.5 && p.y <= height - 0.5)) continue;
+        const o = (y * width + x) * 4;
+        expect(Math.abs(out.data[o]! - (p.x - 0.5))).toBeLessThanOrEqual(0.51);
+        expect(Math.abs(out.data[o + 1]! - (p.y - 0.5))).toBeLessThanOrEqual(0.51);
+        expect(out.data[o + 3]).toBe(255);
+        checked++;
+        // The geometry-less render reads somewhere else here, so this cannot pass by accident.
+        if (Math.abs(centred.data[o]! - out.data[o]!) > 3) moved++;
+      }
+    }
+    expect(checked).toBeGreaterThan(40);
+    expect(moved).toBeGreaterThan(40);
+  });
+
+  it('refuses a bad focal length like the other entry points', () => {
+    expect(() => renderWideAngleCorrected(ramp(8, 8), { k1: 0.1, blend: 0 }, { focal: 0 })).toThrow(RangeError);
+  });
+
+  it('leaves pixels transparent where the forward model samples outside the source, with no edge smear', () => {
+    const width = 80;
+    const height = 60;
+    const source = ramp(width, height);
+    const params: WideAngleParams = { k1: 0.3, blend: 0 };
+    const out = renderWideAngleCorrected(source, params);
+    let outside = 0;
+    let inside = 0;
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const p = sourcePointForOutput(params, { width, height }, { x: x + 0.5, y: y + 0.5 });
+        const alpha = out.data[(y * width + x) * 4 + 3]!;
+        if (p.x >= 0 && p.x <= width && p.y >= 0 && p.y <= height) {
+          expect(alpha).toBe(255);
+          inside++;
+        } else {
+          expect(alpha).toBe(0);
+          outside++;
+        }
+      }
+    }
+    expect(outside).toBeGreaterThan(100);
+    expect(inside).toBeGreaterThan(1000);
+  });
+
   it('turns a curved image of a straight line into a straight one', () => {
     const width = 400;
     const height = 300;
