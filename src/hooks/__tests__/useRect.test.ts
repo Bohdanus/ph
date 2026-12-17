@@ -1225,6 +1225,38 @@ describe('useRect', () => {
       expect(onRotationChange).toHaveBeenLastCalledWith(15);
     });
 
+    it.each([
+      { rotation: 7, drag: 22, expected: 30 },
+      { rotation: -7, drag: -22, expected: -30 },
+      { rotation: 37, drag: 10, expected: 45 },
+    ])('snaps an existing $rotation-degree rotation to the absolute grid', ({ rotation, drag, expected }) => {
+      const onRotationChange = vi.fn();
+      const { result } = renderUseRect({
+        initialRect: { x1: 100, y1: 100, x2: 300, y2: 250 },
+        rotationEnabled: true,
+        rotation,
+        onRotationChange,
+      });
+      const target = createMockTarget();
+      const pointAt = (degrees: number) => {
+        const radians = (degrees * Math.PI) / 180;
+        return { x: 200 + 150 * Math.cos(radians), y: 175 + 150 * Math.sin(radians) };
+      };
+      const start = pointAt(-90);
+      const next = pointAt(-90 + drag);
+      act(() => {
+        result.current.pointerHandlers.onPointerDown(
+          createPointerEvent({ button: 0, clientX: start.x, clientY: start.y, shiftKey: true, target })
+        );
+        usePointerPositionMock.mockData.isMouseDown.current = true;
+        result.current.pointerHandlers.onPointerMove(
+          createPointerEvent({ clientX: next.x, clientY: next.y, shiftKey: true, target })
+        );
+        vi.advanceTimersByTime(20);
+      });
+      expect(onRotationChange).toHaveBeenLastCalledWith(expected);
+    });
+
     it('accumulates short pointer deltas across the -180/180 boundary and a full turn', () => {
       const onRotationChange = vi.fn();
       const { result } = renderUseRect({
