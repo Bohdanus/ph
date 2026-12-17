@@ -63,13 +63,13 @@ forgotten it. Two rows have weaker coverage than the table implies:
   the prompt is possible — and the `global-setup.ts` argv guard throws anyway, so
   the run still does not start headed. Layered, not open.
 - `test.use({ headless: false })` inside a spec is below the scope visible to
-  `global-setup.ts`. `e2e/helpers/__tests__/global-setup.unit.test.ts` derives the
-  Playwright spec tree and rejects direct headed overrides in CI. This is a
-  source-level regression guard, not a runtime sandbox. It recognizes common
-  direct named, default, and namespace imports plus literal dot and bracket calls;
-  dynamically constructed options, indirect aliases, and alternate test APIs can
-  evade it, while a shadowed local name can produce a false positive. Keep headed
-  browser options out of specs and use only the operator-owned headed command.
+  `global-setup.ts`. The standalone `scripts/lib/e2e-spec-headless-policy.mjs`
+  scanner checks the E2E source corpus, with regression and corpus controls in
+  `scripts/__tests__/e2e-spec-headless-policy.test.mjs`. It follows supported
+  same-file bindings and reports unresolved cases as well as violations. Its
+  documented limits include unrecognized module wrappers and computed launches.
+  Keep headed browser options out of specs and use only the operator-owned
+  headed command.
 
 ## Commands
 
