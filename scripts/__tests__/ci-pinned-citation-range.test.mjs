@@ -58,6 +58,20 @@ function batch(addition) {
   return { ...repo, A, B, C };
 }
 
+/**
+ * A has a citation in a.ts that is already history. The base D is a sibling of the batch commit B: it branched from A and
+ * deleted that citation, so D is neither an ancestor nor a descendant of B. The pinned checkout is B.
+ */
+function diverged(batchFiles) {
+  const repo = repository();
+  const A = repo.commit('A', { 'a.ts': `export {};\n${PROHIBITED}` });
+  repo.git('checkout', '-q', '-b', 'other');
+  const D = repo.commit('D', { 'a.ts': 'export {};\n' });
+  repo.git('checkout', '-q', '--detach', A);
+  const B = repo.commit('B', batchFiles);
+  return { ...repo, A, B, D };
+}
+
 const setOriginMain = (repo, sha) => repo.git('update-ref', 'refs/remotes/origin/main', sha);
 
 function run(repo, base, extra = []) {
@@ -145,6 +159,26 @@ describe('the baseline of a pinned checkout', () => {
   });
 });
 
+describe('a base that has diverged from HEAD', () => {
+  // The range is the merge-base diff (`base...HEAD`): only what the HEAD side added since the common ancestor. A
+  // two-dot diff would also show what the base side deleted as if the batch had added it.
+  it('does not blame the batch for a citation the base side deleted, and still passes --strict-range', () => {
+    const repo = diverged({ 'c.ts': `export {};\n${ALLOWED}` });
+    const result = run(repo, repo.D, ['--strict-range']);
+    expect(result.status).toBe(0);
+    expect(result.out).toBe('');
+  });
+
+  it('reports only what the HEAD side added since the merge base', () => {
+    const repo = diverged({ 'c.ts': `export {};\n${PROHIBITED}` });
+    const result = run(repo, repo.D, ['--strict-range']);
+    expect(result.status).toBe(1);
+    expect(result.out).toContain('c.ts:2 adds src/other.ts:42');
+    expect(result.out).not.toContain('a.ts');
+    expect(result.out).not.toMatch(/UNVERIFIED/);
+  });
+});
+
 describe('classifyCitationRange', () => {
   const git = (repo) => (args) => execFileSync('git', ['-C', repo.root, ...args], { env: repo.env, encoding: 'utf8' });
 
@@ -154,6 +188,24 @@ describe('classifyCitationRange', () => {
     expect(classifyCitationRange(git(repo), repo.B, 'HEAD')).toMatchObject({ status: 'unverified' });
     expect(classifyCitationRange(git(repo), repo.C, 'HEAD')).toMatchObject({ status: 'unverified' });
     expect(classifyCitationRange(git(repo), 'nope', 'HEAD')).toMatchObject({ status: 'unverified' });
+  });
+
+  it('verifies a base that has diverged from HEAD, with the common ancestor as the merge base', () => {
+    const repo = diverged({ 'c.ts': `export {};\n${ALLOWED}` });
+    expect(classifyCitationRange(git(repo), repo.D, 'HEAD')).toEqual({
+      status: 'verified',
+      baseSha: repo.D,
+      headSha: repo.B,
+      mergeBase: repo.A,
+    });
+  });
+
+  it('is unverified, naming the head and not the base, when the head is not a commit', () => {
+    const repo = batch(PROHIBITED);
+    expect(classifyCitationRange(git(repo), repo.A, 'no-such-head')).toEqual({
+      status: 'unverified',
+      reason: 'no-such-head is not a commit in this checkout',
+    });
   });
 
   it('names the reason, so the label says what to supply', () => {
