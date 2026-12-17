@@ -71,6 +71,7 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`adr/0007-clipping-and-pass-through.md`](adr/0007-clipping-and-pass-through.md)                                           | Proposed clipping runs and pass-through groups (PEWORK-116): topology 1.1, formulas, refusals, PSD table         |
 | [`adr/0008-ai-model-download-consent.md`](adr/0008-ai-model-download-consent.md)                                           | Proposed AI model download consent (PEWORK-1025): set manifest, 500,000-byte rule, consent key, session, handoff |
 | [`adr/0009-face-selection-poc.md`](adr/0009-face-selection-poc.md)                                                         | Proposed Face Selection PoC (PEWORK-1026): face-oval preview, detector contract, undoable apply, not wired       |
+| [`adr/0010-select-background-poc.md`](adr/0010-select-background-poc.md)                                                   | Proposed Select Background POC (PEWORK-158): 255 - foreground, pinned U2-Netp I/O, eval harness                  |
 | [`adr/0001-opus-review-prompt.md`](adr/0001-opus-review-prompt.md)                                                         | The bounded prompt for an independent review of the proposed architecture decision                               |
 
 ## Working practice
