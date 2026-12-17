@@ -151,6 +151,24 @@ describe('validateMesh', () => {
     expect(issues).toEqual([expect.objectContaining({ code: 'inverted-triangle', index: 0 })]);
   });
 
+  it('refuses slivers at the default relative area 1e-9 (scale free), and the option overrides it', () => {
+    // |cross| / longest_edge^2 equals h for this triangle at any scale.
+    const sliver = (h: number, scale: number): TriangleMesh => ({
+      vertices: [
+        { x: 0, y: 0 },
+        { x: scale, y: 0 },
+        { x: scale / 2, y: h * scale },
+      ],
+      triangles: [[0, 1, 2]],
+    });
+    for (const scale of [1, 1000]) {
+      expect(validateMesh(sliver(2e-9, scale))).toEqual([]);
+      expect(codes(validateMesh(sliver(5e-10, scale)))).toEqual(['degenerate-triangle']);
+    }
+    expect(validateMesh(sliver(5e-10, 1), { minRelativeArea: 1e-10 })).toEqual([]);
+    expect(codes(validateMesh(sliver(2e-9, 1), { minRelativeArea: 1e-8 }))).toEqual(['degenerate-triangle']);
+  });
+
   it('reports duplicate triangles, non-manifold edges and unreferenced vertices', () => {
     const base = gridMesh(1, 1);
     expect(codes(validateMesh({ ...base, triangles: [...base.triangles, base.triangles[0]] }))).toContain(
@@ -203,6 +221,46 @@ describe('pins', () => {
     const { pins, issues } = resolvePinRequests(mesh, [{ at: { x: 1.9, y: 0.1 }, to: { x: 2.9, y: 1.1 } }]);
     expect(issues).toEqual([]);
     expect(pins).toEqual([{ vertex: vertexAt(mesh, 2, 0), target: { x: 3, y: 1 } }]);
+  });
+
+  it('picks the lowest containing triangle when a point lies on a shared edge', () => {
+    // Two triangles share the edge (0,0)-(10,0); the point (5,0) is on it and nearer to each apex than to either end.
+    const vertices: Point2[] = [
+      { x: 0, y: 0 },
+      { x: 10, y: 0 },
+      { x: 5, y: 1 },
+      { x: 5, y: -4 },
+    ];
+    const above: Triangle = [0, 1, 2];
+    const below: Triangle = [1, 0, 3];
+    expect(validateMesh({ vertices, triangles: [above, below] })).toEqual([]);
+    const request = [{ at: { x: 5, y: 0 }, to: { x: 6, y: 2 } }];
+    const first = resolvePinRequests({ vertices, triangles: [above, below] }, request);
+    expect(first.issues).toEqual([]);
+    expect(first.pins).toEqual([{ vertex: 2, target: { x: 6, y: 3 } }]);
+    // The same mesh with the triangle list reversed: now the other apex wins, so it is the index, not the geometry.
+    const second = resolvePinRequests({ vertices, triangles: [below, above] }, request);
+    expect(second.pins).toEqual([{ vertex: 3, target: { x: 6, y: -2 } }]);
+  });
+
+  it('breaks an equal-distance tie between corners by the lowest vertex index, whatever the triangle order', () => {
+    const vertices: Point2[] = [
+      { x: 0, y: 0 },
+      { x: 2, y: 3 },
+      { x: 4, y: 0 },
+    ];
+    // (2,0) is the midpoint of the edge between vertices 0 and 2. Counter-clockwise, listed starting from 2.
+    for (const triangle of [
+      [2, 1, 0],
+      [0, 2, 1],
+      [1, 0, 2],
+    ] as Triangle[]) {
+      const { pins, issues } = resolvePinRequests({ vertices, triangles: [triangle] }, [
+        { at: { x: 2, y: 0 }, to: { x: 2, y: 0 } },
+      ]);
+      expect(issues).toEqual([]);
+      expect(pins).toEqual([{ vertex: 0, target: { x: 0, y: 0 } }]);
+    }
   });
 
   it('reports requests outside the mesh, inside a hole, duplicates and non-finite input', () => {
@@ -335,6 +393,30 @@ describe('silhouette and alpha mask inputs', () => {
     expect(codes(validateAlphaMask({ ...ok, width: 0 }))).toEqual(['invalid-alpha-mask']);
     expect(codes(validateAlphaMask({ ...ok, threshold: 300 }))).toEqual(['invalid-alpha-mask']);
     expect(codes(validateAlphaMask({ ...ok, alpha: [0, 300, 0, 0] }))).toEqual(['invalid-alpha-mask']);
+  });
+
+  it('reports at most one alpha mask issue: the first problem it meets (the brief says so)', () => {
+    const ok = { width: 2, height: 2, alpha: [0, 255, 0, 0], threshold: 0 };
+    // Many bad values: one issue, naming the first.
+    const many = validateAlphaMask({ ...ok, alpha: [300, -1, 500, Number.NaN] });
+    expect(many).toHaveLength(1);
+    expect(many[0]).toMatchObject({ code: 'invalid-alpha-mask', index: 0 });
+    // Bad size, bad threshold and bad values together: still one issue (the size/threshold one).
+    const everything = validateAlphaMask({ width: 0, height: 2.5, alpha: [300], threshold: 999 });
+    expect(everything).toHaveLength(1);
+    expect(everything[0].message).toMatch(/width and height/);
+    // A wrong length hides the value check; the values are only looked at once the length is right.
+    expect(validateAlphaMask({ ...ok, alpha: [300, 0, 0] })[0].message).toMatch(/expected 4/);
+  });
+
+  it('does not detect a hole nested inside another hole of the same region (documented gap)', () => {
+    // An island inside a void is not a hole of the solid. The checks only require every hole to lie inside
+    // the outer ring and no two rings to touch or cross, so this input is currently accepted.
+    expect(
+      validateSilhouette({
+        regions: [{ outer: outer(0, 0, 20), holes: [hole(2, 2, 10), hole(4, 4, 4)] }],
+      })
+    ).toEqual([]);
   });
 });
 
@@ -706,6 +788,56 @@ describe('solveArap', () => {
     // Order of pins does not change the result.
     const reversed = solveArap(mesh, [...pins].reverse());
     expect(reversed.positions).toEqual(first.positions);
+  });
+
+  it('uses initialPositions for free vertices (the warm start), and overwrites pinned vertices', () => {
+    const initialPositions = mesh.vertices.map((v, i) => ({ x: v.x + 3 * Math.sin(i), y: v.y + 3 * Math.cos(i) }));
+    const pins: PuppetPin[] = [
+      { vertex: vertexAt(mesh, 0, 0), target: { x: 1, y: 2 } },
+      { vertex: vertexAt(mesh, 40, 30), target: { x: 38, y: 33 } },
+    ];
+    // Zero iterations: the answer is the warm start, with the pins forced onto their targets.
+    const warm = solveArap(mesh, pins, { initialPositions, maxIterations: 0 });
+    const pinned = new Set(pins.map((pin) => pin.vertex));
+    mesh.vertices.forEach((_, i) => {
+      const expected = pinned.has(i) ? pins.find((pin) => pin.vertex === i)!.target : initialPositions[i];
+      expect(warm.positions[i]).toEqual(expected);
+    });
+    expect(warm.energyHistory[0]).toBe(arapEnergy(mesh, warm.positions));
+    // The cold start is a different (rigid) guess, so the two differ.
+    const cold = solveArap(mesh, pins, { maxIterations: 0 });
+    expect(maxDistance(cold.positions, warm.positions)).toBeGreaterThan(1);
+  });
+
+  it('keeps held (pin-less component) vertices at rest even when initialPositions moves them', () => {
+    const islands = gridMesh(5, 1, { cell: 10, skip: (c) => c === 2 });
+    const comps = meshComponents(islands);
+    const pin: PuppetPin = { vertex: vertexAt(islands, 0, 0), target: { x: 5, y: 5 } };
+    const initialPositions = islands.vertices.map((v) => ({ x: v.x + 7, y: v.y - 9 }));
+    const result = solveArap(islands, [pin], { initialPositions });
+    const held = islands.vertices
+      .map((_, i) => i)
+      .filter((i) => comps.componentOfVertex[i] !== comps.componentOfVertex[pin.vertex]);
+    expect(held.length).toBeGreaterThan(0);
+    expect(result.heldVertices).toEqual(held);
+    for (const i of held) expect(result.positions[i]).toEqual(islands.vertices[i]);
+  });
+
+  it('converges under the documented default maxIterations and tolerance', () => {
+    // 10 x 10 cells (121 vertices), a 2-pin diagonal drag: the brief's measured case (about 22 iterations).
+    const grid = gridMesh(10, 10, { cell: 10 });
+    const pins: PuppetPin[] = [
+      { vertex: 0, target: { x: 0, y: 0 } },
+      { vertex: grid.vertices.length - 1, target: { x: 60, y: 100 } },
+    ];
+    const byDefault = solveArap(grid, pins);
+    // Neither the default 100-iteration cap nor a loose tolerance (1e-3 stops after about 6 iterations).
+    expect(byDefault.converged).toBe(true);
+    expect(byDefault.iterations).toBeGreaterThan(10);
+    expect(byDefault.iterations).toBeLessThan(100);
+    // And the default stopping rule leaves the energy at the limit: the 1e-3 rule would stop 2e-4 above it.
+    const limit = solveArap(grid, pins, { tolerance: 0, maxIterations: 3000 }).energy;
+    expect((byDefault.energy - limit) / limit).toBeLessThan(1e-8);
   });
 
   it('honours maxIterations and reports non-convergence', () => {
