@@ -28,6 +28,10 @@ function shortestAngleDelta(fromDegrees: number, toDegrees: number): number {
 
 type ViewGesture = {
   pointerId: number;
+  /** The mode this gesture began in. Its geometry means nothing under another mode. */
+  mode: ViewToolMode;
+  /** The element that holds this gesture's pointer capture, released from exactly there. */
+  captureTarget: HTMLElement | null;
   startX: number;
   startY: number;
   startState: ViewState;
@@ -120,16 +124,43 @@ export function ViewToolArea({ className, mode }: { className?: string; mode: Vi
   const angleAboutCenter = (clientX: number, clientY: number, rect: DOMRect) =>
     (Math.atan2(clientY - (rect.y + rect.height / 2), clientX - (rect.x + rect.width / 2)) * 180) / Math.PI;
 
-  const finish = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (gestureRef.current?.pointerId !== event.pointerId) return;
+  /**
+   * End the held gesture without committing anything: release its own capture, forget it and drop the
+   * marquee. Shared by every terminal path so the release happens exactly once, from the element that
+   * took the capture.
+   */
+  const terminateGesture = () => {
+    const gesture = gestureRef.current;
+    if (!gesture) return;
+    gestureRef.current = null;
     try {
-      event.currentTarget.releasePointerCapture?.(event.pointerId);
+      gesture.captureTarget?.releasePointerCapture?.(gesture.pointerId);
     } catch {
       // Pointer capture may already have been released by cancellation.
     }
-    gestureRef.current = null;
     setDragging(false);
     setZoomMarquee(null);
+  };
+  const terminateGestureRef = useRef(terminateGesture);
+  useEffect(() => {
+    terminateGestureRef.current = terminateGesture;
+  });
+
+  // A gesture belongs to the mode it started in. Leaving that mode (zoom -> hand, temporary Hand, a tool
+  // switch) or unmounting ends it here, before any new input can read its start geometry as another
+  // mode's: the cleanup of the previous mode's effect is that point. Continuous pan or rotation already
+  // applied stays applied.
+  useEffect(() => () => terminateGestureRef.current(), [mode]);
+
+  const finish = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (gestureRef.current?.pointerId !== event.pointerId) return;
+    terminateGesture();
+  };
+
+  const onLostPointerCapture = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (gestureRef.current?.pointerId !== event.pointerId) return;
+    // Capture taken away or lost without a pointer-up: there is no release point to commit.
+    terminateGesture();
   };
 
   const marqueeForGesture = (gesture: ViewGesture, surface: HTMLDivElement) => {
@@ -192,8 +223,11 @@ export function ViewToolArea({ className, mode }: { className?: string; mode: Vi
     if (event.button !== 0 || gestureRef.current) return;
     const startState = { ...viewStateRef.current };
     const rect = event.currentTarget.getBoundingClientRect();
+    const surface = event.currentTarget;
     gestureRef.current = {
       pointerId: event.pointerId,
+      mode,
+      captureTarget: surface,
       startX: event.clientX,
       startY: event.clientY,
       startState,
@@ -209,13 +243,24 @@ export function ViewToolArea({ className, mode }: { className?: string; mode: Vi
       currentY: event.clientY,
       marqueeSpacePressed: false,
     };
-    event.currentTarget.setPointerCapture(event.pointerId);
+    try {
+      surface.setPointerCapture(event.pointerId);
+    } catch {
+      // No capture means no reliable terminal event: do not hold a gesture that nothing can end, or
+      // the next press would be refused for ever.
+      gestureRef.current = null;
+      return;
+    }
     setDragging(true);
   };
 
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const gesture = gestureRef.current;
     if (!gesture || gesture.pointerId !== event.pointerId) return;
+    if (gesture.mode !== mode) {
+      terminateGesture();
+      return;
+    }
     const dx = event.clientX - gesture.startX;
     const dy = event.clientY - gesture.startY;
     if (mode === 'hand') {
@@ -271,6 +316,10 @@ export function ViewToolArea({ className, mode }: { className?: string; mode: Vi
   const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
     const gesture = gestureRef.current;
     if (!gesture || gesture.pointerId !== event.pointerId) return;
+    if (gesture.mode !== mode) {
+      terminateGesture();
+      return;
+    }
     if (mode === 'zoom' && !gesture.scrubbyZoomEnabled) {
       updateMarqueePointer(event, gesture, event.currentTarget);
     }
@@ -396,6 +445,7 @@ export function ViewToolArea({ className, mode }: { className?: string; mode: Vi
       className={`${className ?? ''} ${dragging ? 'cursor-grabbing' : mode === 'zoom' ? 'cursor-zoom-in' : 'cursor-grab'}`}
       onDoubleClick={mode === 'hand' || mode === 'rotate-view' ? reset : undefined}
       onPointerCancel={finish}
+      onLostPointerCapture={onLostPointerCapture}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}

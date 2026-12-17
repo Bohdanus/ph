@@ -357,6 +357,8 @@ export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: Feath
     anchorsRef.current.pop();
     syncDraftAnchorGate();
     previewRef.current = null;
+    // The click that placed the removed anchor can no longer be the first half of a double-click.
+    lastClickRef.current = null;
     rebuildPointsFromSegments();
     redrawOverlay();
   }

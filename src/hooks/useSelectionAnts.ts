@@ -36,6 +36,15 @@ export type SelectionMarchingAntsProps = {
    * reads it inside a 60fps loop.
    */
   scaleRef?: RefObject<number>;
+  /**
+   * The CSS scale `Main` puts on this canvas (`effectiveViewZoom`), as a ref for the same reason as `scaleRef`.
+   *
+   * The canvas is magnified by this on top of the contain fit, so a vector stroke divided by the fit alone is
+   * `zoom` times too heavy on screen and a dash `zoom` times too long (PEWORK-599). Only the VECTOR path
+   * uses it: the raster-mask pattern keeps its fit-only transform. Omitted, or not a positive finite number,
+   * it is 1, which draws what this hook drew before.
+   */
+  viewZoomRef?: RefObject<number>;
 };
 
 export type SelectionRasterOutline = {
@@ -317,9 +326,13 @@ export function useSelectionMarchingAnts({
   documentFrame,
   enabled = true,
   scaleRef,
+  viewZoomRef,
 }: SelectionMarchingAntsProps) {
   const animationIdRef = useRef<number | null>(null);
   const dashOffsetRef = useRef(0);
+  // The vector path's own phase: its dash cycle differs from the raster pattern's once the view is zoomed, and one
+  // shared offset wrapped by either cycle would jump the other.
+  const vectorOffsetRef = useRef(0);
   const shapesRef = useRef<AntsShape[]>([]);
   const documentFrameRef = useRef(documentFrame);
   const rasterPatternRef = useRef<{ canvas: HTMLCanvasElement; pattern: CanvasPattern | null } | null>(null);
@@ -387,10 +400,15 @@ export function useSelectionMarchingAnts({
       const offset = dashOffsetRef.current;
       const dragged = drag?.kind === 'follow' ? drag.selection : null;
       const scale = scaleRef?.current ?? 1;
-      const lineWidth = LINE_WIDTH / scale;
-      const dashLength = DASH_LENGTH / scale;
-      const gapLength = GAP_LENGTH / scale;
-      const dashCycle = dashLength + gapLength;
+      const viewZoom = viewZoomRef?.current;
+      const vectorScale =
+        scale * (typeof viewZoom === 'number' && Number.isFinite(viewZoom) && viewZoom > 0 ? viewZoom : 1);
+      const vectorOffset = vectorOffsetRef.current;
+      const lineWidth = LINE_WIDTH / vectorScale;
+      const dashLength = DASH_LENGTH / vectorScale;
+      const gapLength = GAP_LENGTH / vectorScale;
+      const vectorCycle = dashLength + gapLength;
+      const dashCycle = (DASH_LENGTH + GAP_LENGTH) / scale;
 
       ctx.save();
       try {
@@ -440,10 +458,10 @@ export function useSelectionMarchingAnts({
           if (!shape.path) continue;
           const path = shape.path;
           ctx.strokeStyle = ANT_STROKE_COLOR;
-          ctx.lineDashOffset = offset;
+          ctx.lineDashOffset = vectorOffset;
           ctx.stroke(path);
           ctx.strokeStyle = ANT_GAP_COLOR;
-          ctx.lineDashOffset = offset + dashLength;
+          ctx.lineDashOffset = vectorOffset + dashLength;
           ctx.stroke(path);
         }
 
@@ -463,10 +481,10 @@ export function useSelectionMarchingAnts({
             const path = shapePath(dragged, documentFrameRef.current);
             if (path) {
               ctx.strokeStyle = ANT_STROKE_COLOR;
-              ctx.lineDashOffset = offset;
+              ctx.lineDashOffset = vectorOffset;
               ctx.stroke(path);
               ctx.strokeStyle = ANT_GAP_COLOR;
-              ctx.lineDashOffset = offset + dashLength;
+              ctx.lineDashOffset = vectorOffset + dashLength;
               ctx.stroke(path);
             }
           }
@@ -483,9 +501,12 @@ export function useSelectionMarchingAnts({
       // those frames — a border that stopped crawling but stopped showing would be worse than
       // one that crawls — so the hold is here and not in a cancelled frame: a stopped loop
       // would need a re-render to restart, and the drag itself produces none.
-      if (!dragged) dashOffsetRef.current = (offset - SPEED / scale) % dashCycle;
+      if (!dragged) {
+        dashOffsetRef.current = (offset - SPEED / scale) % dashCycle;
+        vectorOffsetRef.current = (vectorOffset - SPEED / vectorScale) % vectorCycle;
+      }
     },
-    [clearCanvas, overlayRef, scaleRef]
+    [clearCanvas, overlayRef, scaleRef, viewZoomRef]
   );
 
   // Every render, no dependency list: `shapes` is a fresh array whenever the store

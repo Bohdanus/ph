@@ -226,6 +226,118 @@ describe('Color toolbar', () => {
     });
   });
 
+  describe('Merge all with an input still waiting for its frame (PEWORK-595)', () => {
+    /** A RAF whose cancel really cancels, so a callback that survives a flush is a real stale frame. */
+    const stubCancellableRaf = () => {
+      const live = new Map<number, FrameRequestCallback>();
+      let next = 0;
+      vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+        live.set(++next, callback);
+        return next;
+      });
+      vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+        live.delete(id);
+      });
+      return {
+        pending: () => live.size,
+        run: () =>
+          act(() => {
+            const queued = [...live.values()];
+            live.clear();
+            queued.forEach((callback) => callback(0));
+          }),
+      };
+    };
+
+    it('publishes the queued adjustment before the merge starts', () => {
+      const raf = stubCancellableRaf();
+      const order: string[] = [];
+      mockTempUpdateLayer.mockImplementation(() => order.push('preview'));
+      mockSetToolArgs.mockImplementation(() => order.push('args'));
+      mockMergeAllLayers.mockImplementation(() => {
+        order.push('merge');
+        return Promise.resolve();
+      });
+      render(<Color />);
+
+      changeSlider(/Grayscale/, '10');
+      changeSlider(/Sepia/, '20');
+      expect(raf.pending()).toBe(1);
+      fireEvent.click(screen.getByRole('button', { name: 'Merge all' }));
+
+      const merged = { grayscale: 10, sepia: 20, saturation: 100, toolName: 'color' as const };
+      expect(order).toEqual(['preview', 'args', 'merge']);
+      expect(mockTempUpdateLayer).toHaveBeenCalledExactlyOnceWith({ toolArgs: merged });
+      expect(mockSetToolArgs).toHaveBeenCalledExactlyOnceWith(merged);
+      mockTempUpdateLayer.mockReset();
+      mockSetToolArgs.mockReset();
+      mockMergeAllLayers.mockReset();
+    });
+
+    it('leaves no stale frame behind to publish after the merge', () => {
+      const raf = stubCancellableRaf();
+      mockMergeAllLayers.mockResolvedValue(undefined);
+      render(<Color />);
+
+      changeSlider(/Saturation/, '30');
+      fireEvent.click(screen.getByRole('button', { name: 'Merge all' }));
+      expect(raf.pending()).toBe(0);
+      raf.run();
+
+      expect(mockTempUpdateLayer).toHaveBeenCalledTimes(1);
+      expect(mockSetToolArgs).toHaveBeenCalledTimes(1);
+    });
+
+    it('merges without any extra write when nothing is queued', () => {
+      stubCancellableRaf();
+      mockMergeAllLayers.mockResolvedValue(undefined);
+      render(<Color />);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Merge all' }));
+
+      expect(mockMergeAllLayers).toHaveBeenCalledTimes(1);
+      expect(mockTempUpdateLayer).not.toHaveBeenCalled();
+      expect(mockSetToolArgs).not.toHaveBeenCalled();
+    });
+
+    it('a second click while the merge is pending merges nothing more, and slider input waits for the merge', () => {
+      const raf = stubCancellableRaf();
+      mockMergeAllLayers.mockReturnValue(new Promise(() => {}));
+      render(<Color />);
+
+      changeSlider(/Grayscale/, '10');
+      fireEvent.click(screen.getByRole('button', { name: 'Merge all' }));
+      // Input during the merge's async capture is ignored: a frame publishing a preview then would make the merge
+      // refuse as dirty state, or land on the merged layer.
+      changeSlider(/Grayscale/, '40');
+      expect(raf.pending()).toBe(0);
+      fireEvent.click(screen.getByRole('button', { name: 'Merge all' }));
+
+      expect(mockMergeAllLayers).toHaveBeenCalledTimes(1);
+      expect(mockTempUpdateLayer).toHaveBeenCalledTimes(1);
+      expect(mockSetToolArgs).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not publish the args or merge when the preview is refused, and a later click can merge', () => {
+      stubCancellableRaf();
+      mockTempUpdateLayer.mockReturnValueOnce(false);
+      mockMergeAllLayers.mockResolvedValue(undefined);
+      render(<Color />);
+
+      changeSlider(/Grayscale/, '10');
+      fireEvent.click(screen.getByRole('button', { name: 'Merge all' }));
+
+      expect(mockTempUpdateLayer).toHaveBeenCalledTimes(1);
+      expect(mockSetToolArgs).not.toHaveBeenCalled();
+      expect(mockMergeAllLayers).not.toHaveBeenCalled();
+
+      // The refusal left nothing pending and no merge in flight.
+      fireEvent.click(screen.getByRole('button', { name: 'Merge all' }));
+      expect(mockMergeAllLayers).toHaveBeenCalledTimes(1);
+      expect(mockTempUpdateLayer).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('accepts the range boundaries for every slider', () => {
     render(<Color />);
 

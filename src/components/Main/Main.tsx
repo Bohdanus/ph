@@ -316,12 +316,13 @@ const Main = () => {
         // while the prompt is open or the file decodes (New, another open, a recovery) overtakes this drop, and
         // `setImageFromUpload` then opens nothing instead of replacing the newer document (PEWORK-600, PEWORK-601).
         const startedAtRevision = documentImportRevision();
-        // Latest drop wins: a drop that began later supersedes this one wherever it is (prompt or decode), instead
-        // of whichever finishes decoding first taking the document.
-        const dropId = ++latestDropRef.current;
         if (!(await confirmDiscard('open-document'))) return;
         // Overtaken while the prompt was open: do not spend a decode on a drop that can no longer open.
-        if (documentImportRevision() !== startedAtRevision || dropId !== latestDropRef.current) return;
+        if (documentImportRevision() !== startedAtRevision) return;
+        // Latest APPROVED drop wins: the sequence is taken only once this drop has passed its prompt, so a later
+        // drop whose prompt is declined or refused (a prompt is already open) never cancels an approved one, and
+        // of two approved drops the later supersedes the earlier whichever finishes decoding first.
+        const dropId = ++latestDropRef.current;
         const decoded = await loadDocumentFile(file);
         if (dropId !== latestDropRef.current) return;
         await setImageFromUpload(decoded, { startedAtRevision });
@@ -526,7 +527,13 @@ const Main = () => {
         />
         <SelectionMarchingAnts overlayRef={selectionAntsOverlayRef} enabled={showSelectionAnts} />
         {(['hand', 'zoom', 'rotate-view'] as string[]).includes(interactionMode) ? (
-          <ViewToolArea className="absolute inset-0 h-full w-full" mode={interactionMode as ViewToolMode} />
+          <ViewToolArea
+            // Same replacement identity as the tool surface below: a held view gesture must not survive
+            // into the replacement document.
+            key={`${documentId}:${documentRevision}`}
+            className="absolute inset-0 h-full w-full"
+            mode={interactionMode as ViewToolMode}
+          />
         ) : (
           // Keep browser touch-action suppression on this selected tool surface. The in-place
           // text editor is a sibling, so it does not inherit the canvas gesture policy.

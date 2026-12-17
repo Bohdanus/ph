@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render } from '@testing-library/react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import type { Selection } from '../../../contexts/general-types.ts';
@@ -445,10 +445,21 @@ describe('PolygonClickToolArea', () => {
       for (const [x, y] of anchors) fireEvent.pointerDown(toolArea, { button: 0, clientX: x, clientY: y });
     };
 
+    // A fixed clock: the double-click window is 300 ms, and real time would make "within the window" depend on
+    // machine load (a slow run would also let the removal tests pass on the old code).
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(1_000);
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
     it('control: a second click on the last anchor right after placing it closes the polygon', () => {
       const toolArea = renderArea({ current: createMockContext() }).ctx;
 
       placeAnchors(toolArea);
+      vi.setSystemTime(1_050);
       fireEvent.pointerDown(toolArea, { button: 0, clientX: 12, clientY: 101 });
 
       expect(selectionEdits()).toHaveLength(1);
@@ -462,6 +473,7 @@ describe('PolygonClickToolArea', () => {
         shortcutHandlers.get(key)?.();
         // A replacement for the removed anchor, immediately and right next to it. The user removed the anchor;
         // this is a new single click, not the second click of a double-click.
+        vi.setSystemTime(1_050);
         fireEvent.pointerDown(toolArea, { button: 0, clientX: 12, clientY: 101 });
 
         expect(selectionEdits()).toHaveLength(0);
@@ -478,7 +490,9 @@ describe('PolygonClickToolArea', () => {
 
       placeAnchors(toolArea);
       shortcutHandlers.get('Backspace')?.();
+      vi.setSystemTime(1_050);
       fireEvent.pointerDown(toolArea, { button: 0, clientX: 12, clientY: 101 });
+      vi.setSystemTime(1_100);
       fireEvent.pointerDown(toolArea, { button: 0, clientX: 13, clientY: 102 });
 
       expect(selectionEdits()).toHaveLength(1);
