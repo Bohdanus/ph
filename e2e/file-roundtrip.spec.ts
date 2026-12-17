@@ -892,6 +892,7 @@ test('dirty File Open preserves the document on cancel and opens the selected fi
   await expect(canvas).toBeVisible();
   const box = await canvas.boundingBox();
   if (!box) throw new Error('Canvas not found');
+  const cleanBefore = await readWorkspaceDocumentRaster(page, await page.evaluate(() => window.devicePixelRatio));
   await clickToolButton(page, 'draw');
   await setForegroundColor(page, STROKE_HEX, true);
   await drawLineFromDocument(page, box, 150, 150, 350, 150);
@@ -900,6 +901,9 @@ test('dirty File Open preserves the document on cancel and opens the selected fi
   const photoTabs = page.getByRole('tablist', { name: 'Open photos' }).getByRole('tab');
   expect(await photoTabs.count()).toBeLessThanOrEqual(1);
   await expect(getUndoButton(page)).toBeEnabled();
+  await expect(getRedoButton(page)).toBeDisabled();
+  const dirtyHistoryCursor = await canvas.getAttribute('data-presentation-paint-cursor');
+  if (dirtyHistoryCursor === null) throw new Error('the dirty document has no published paint-history cursor');
   const before = await readWorkspaceDocumentRaster(page, await page.evaluate(() => window.devicePixelRatio));
 
   let choosers = 0;
@@ -914,10 +918,41 @@ test('dirty File Open preserves the document on cancel and opens the selected fi
   expect(choosers).toBe(0);
   expect(await photoTabs.count()).toBeLessThanOrEqual(1);
   await expect(getUndoButton(page)).toBeEnabled();
+  await expect(canvas).toHaveAttribute('data-presentation-paint-cursor', dirtyHistoryCursor);
   const after = await readWorkspaceDocumentRaster(page, await page.evaluate(() => window.devicePixelRatio));
   expect(after.width).toBe(before.width);
   expect(after.height).toBe(before.height);
   expect(Buffer.from(after.data)).toEqual(Buffer.from(before.data));
+
+  // Exercise the preserved history entry, rather than only checking that Undo remains enabled.
+  // Undo must remove this exact stroke, and Redo must restore the exact dirty raster.
+  await getUndoButton(page).click();
+  await expect(getUndoButton(page)).toBeDisabled();
+  await expect(getRedoButton(page)).toBeEnabled();
+  await expect
+    .poll(async () => {
+      const undone = await readWorkspaceDocumentRaster(page, await page.evaluate(() => window.devicePixelRatio));
+      return (
+        undone.width === cleanBefore.width &&
+        undone.height === cleanBefore.height &&
+        Buffer.from(undone.data).equals(Buffer.from(cleanBefore.data))
+      );
+    })
+    .toBe(true);
+  await getRedoButton(page).click();
+  await expect(getUndoButton(page)).toBeEnabled();
+  await expect(getRedoButton(page)).toBeDisabled();
+  await expect(canvas).toHaveAttribute('data-presentation-paint-cursor', dirtyHistoryCursor);
+  await expect
+    .poll(async () => {
+      const redone = await readWorkspaceDocumentRaster(page, await page.evaluate(() => window.devicePixelRatio));
+      return (
+        redone.width === before.width &&
+        redone.height === before.height &&
+        Buffer.from(redone.data).equals(Buffer.from(before.data))
+      );
+    })
+    .toBe(true);
 
   const chooser = page.waitForEvent('filechooser');
   await page.getByTestId('header-file-menu-button').click();
