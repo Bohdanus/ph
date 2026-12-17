@@ -38,6 +38,25 @@ vi.mock('../../contexts/layer-renderer.ts', async (importOriginal) => {
   return { ...actual, drawLayersToCanvas: vi.fn(() => true) };
 });
 
+/** When set, every `getCurrentState()` reports this document id and is otherwise the live store: a second document with the same revision, layer and history. */
+const documentOverride = vi.hoisted(() => ({ id: null as string | null }));
+
+vi.mock('../../contexts/StoreContext.tsx', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../contexts/StoreContext.tsx')>();
+  return {
+    ...actual,
+    useStore: () => {
+      const [store, dispatch] = actual.useStore();
+      if (documentOverride.id === null) return [store, dispatch] as ReturnType<typeof actual.useStore>;
+      const overridden = {
+        ...store,
+        getCurrentState: () => ({ ...store.getCurrentState(), documentId: documentOverride.id! }),
+      };
+      return [overridden, dispatch] as ReturnType<typeof actual.useStore>;
+    },
+  };
+});
+
 const SIZE = { width: 64, height: 48 };
 const lift: CurvesAdjustment = {
   ...IDENTITY_CURVES,
@@ -108,6 +127,7 @@ beforeEach(() => {
   produced.length = 0;
   runs.length = 0;
   frames = [];
+  documentOverride.id = null;
   onClose.mockClear();
   forgetFilterDialogParamsForTests();
   processorSpies = (['filter', 'curves'] as const).map((name) =>
@@ -169,7 +189,7 @@ function openDialog(options: { lockA?: boolean; activeBackground?: boolean; laye
     );
   act(() => rerender(true));
   const close = () => act(() => rerender(false));
-  return { result, a, background, close, unmount: view.unmount };
+  return { result, a, background, close, rerender, unmount: view.unmount };
 }
 
 /** The open dialog. */
@@ -578,6 +598,44 @@ describe('the session owns only the preview it installed', () => {
     expect(slot(result, a)).toBeUndefined();
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(actions(result)).toEqual(history);
+  });
+});
+
+describe('another document with the same revision, layer and history', () => {
+  it('ends the session once, leaves the other document’s slot alone and records nothing; returning to the first document does not revive it', async () => {
+    const { result, a, rerender } = openDialog();
+    flushFrame();
+    const installed = slot(result, a);
+    expect(installed).toBeDefined();
+    const history = actions(result);
+    const stale = dialog(result);
+    const openDocumentId = result.current.store.getCurrentState().documentId;
+
+    // Document B: only the id differs; the revisions, the layer, its base object and the history position are A's.
+    const before = result.current.store.getCurrentState();
+    documentOverride.id = `${openDocumentId}-b`;
+    act(() => rerender(true));
+    const after = result.current.store.getCurrentState();
+    expect(after.documentId).not.toBe(before.documentId);
+    expect(after.documentRevision).toBe(before.documentRevision);
+    expect(after.layers[a]).toBe(before.layers[a]);
+    expect(after.historyIndex).toBe(before.historyIndex);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    // Releasing is by ownership: the session does not own a slot in another document, so it removes nothing there.
+    expect(slot(result, a), 'the dialog does not touch the other document’s slot').toBe(installed);
+    expect(actions(result)).toEqual(history);
+
+    documentOverride.id = null;
+    act(() => rerender(true));
+    expect(onClose, 'back on the first document: still closed, not closed again').toHaveBeenCalledTimes(1);
+    expect(slot(result, a)).toBe(installed);
+    let returned!: RasterCommandResult;
+    await act(async () => {
+      returned = await stale.ok();
+    });
+    expect(codeOf(returned)).toBe('nothing-to-apply');
+    expect(actions(result)).toEqual(history);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
 
