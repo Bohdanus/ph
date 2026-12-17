@@ -290,52 +290,66 @@ describe('UnsavedChangesProvider: teardown with a prompt pending (PEWORK-616)', 
     expect(proceeded).not.toHaveBeenCalled();
   });
 
-  it('does not touch React state during teardown', async () => {
+  /** Lets `.then` continuations of a promise the teardown settled run, without waiting for a timeout. */
+  const flush = () => act(async () => {});
+
+  it('settles the pending request during teardown without a React error', async () => {
     const { api, unmount } = mountDirty();
+    const settled: boolean[] = [];
     act(() => {
-      void api.confirmDiscard('new-document');
+      void api.confirmDiscard('new-document').then((answer) => settled.push(answer));
     });
     await screen.findByTestId('confirm-dialog');
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
 
     unmount();
-    await Promise.resolve();
+    await flush();
 
+    expect(settled).toEqual([false]);
     expect(errors).not.toHaveBeenCalled();
   });
 
-  it('keeps an explicit approve or cancel result after the prompt closed, then a later unmount adds nothing', async () => {
+  // A non-regression guard rather than a pin of the teardown effect: explicit answers null the
+  // resolver themselves, so the effect has nothing left to settle when the provider later unmounts.
+  it('keeps explicit approve and cancel results, each delivered once, across a later unmount', async () => {
     const { api, unmount } = mountDirty();
-    const first = api.confirmDiscard('new-document');
+    const settled: boolean[] = [];
+    const first = api.confirmDiscard('new-document').then((answer) => settled.push(answer));
     await screen.findByTestId('confirm-dialog');
     fireEvent.click(screen.getByTestId('confirm-dialog-confirm-button'));
-    await expect(first).resolves.toBe(true);
+    await first;
 
-    const second = api.confirmDiscard('new-document');
+    const second = api.confirmDiscard('new-document').then((answer) => settled.push(answer));
     await screen.findByTestId('confirm-dialog');
     fireEvent.click(screen.getByTestId('confirm-dialog-cancel-button'));
-    await expect(second).resolves.toBe(false);
+    await second;
 
     unmount();
+    await flush();
+    expect(settled).toEqual([true, false]);
   });
 
-  it('handles a fresh request on a remounted provider', async () => {
+  it('declines the request of an unmounted provider and handles a fresh one on its replacement', async () => {
     const first = mountDirty();
-    void first.api.confirmDiscard('new-document');
+    const settled: boolean[] = [];
+    void first.api.confirmDiscard('new-document').then((answer) => settled.push(answer));
     await screen.findByTestId('confirm-dialog');
     first.unmount();
+    await flush();
+    expect(settled).toEqual([false]);
 
     const second = mountDirty();
     const answer = second.api.confirmDiscard('new-document');
     await screen.findByTestId('confirm-dialog');
     fireEvent.click(screen.getByTestId('confirm-dialog-confirm-button'));
     await expect(answer).resolves.toBe(true);
+    expect(settled).toEqual([false]);
   });
 
-  it('under StrictMode, an ordinary later prompt is not refused and still answers', async () => {
+  it('under StrictMode, the dev remount leaves ordinary prompts working and a real unmount still declines', async () => {
     reset(dirty);
     let api!: Api;
-    render(
+    const { unmount } = render(
       createElement(
         StrictMode,
         null,
@@ -343,10 +357,17 @@ describe('UnsavedChangesProvider: teardown with a prompt pending (PEWORK-616)', 
       )
     );
 
+    // The dev-only effect remount ran the cleanup with no question open: nothing was refused.
     const answer = api.confirmDiscard('new-document');
     await screen.findByTestId('confirm-dialog');
     fireEvent.click(screen.getByTestId('confirm-dialog-confirm-button'));
-
     await expect(answer).resolves.toBe(true);
+
+    const settled: boolean[] = [];
+    void api.confirmDiscard('open-document').then((value) => settled.push(value));
+    await screen.findByTestId('confirm-dialog');
+    unmount();
+    await flush();
+    expect(settled).toEqual([false]);
   });
 });
