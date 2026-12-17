@@ -503,6 +503,40 @@ describe('FeatherMagneticLassoToolArea', () => {
       h.shortcutHandlers.get('Enter')?.();
       expect(selectionEdits()).toHaveLength(1);
     });
+
+    it('Delete invalidates the removed click exactly as Backspace does', () => {
+      const toolArea = setup();
+      h.shortcutHandlers.get('Delete')?.();
+      vi.setSystemTime(1_050);
+      fireEvent.pointerDown(toolArea, { button: 0, clientX: 12, clientY: 101 });
+
+      expect(selectionEdits()).toHaveLength(0);
+    });
+
+    it('after the replacement, a genuine double-click on it closes the draft exactly once', () => {
+      const toolArea = setup();
+      h.shortcutHandlers.get('Backspace')?.();
+      vi.setSystemTime(1_050);
+      fireEvent.pointerDown(toolArea, { button: 0, clientX: 12, clientY: 101 });
+      expect(selectionEdits()).toHaveLength(0);
+
+      vi.setSystemTime(1_100);
+      fireEvent.pointerDown(toolArea, { button: 0, clientX: 12, clientY: 101 });
+
+      expect(selectionEdits()).toHaveLength(1);
+    });
+
+    it('a slow second click on the replacement is not a double-click', () => {
+      const toolArea = setup();
+      h.shortcutHandlers.get('Backspace')?.();
+      vi.setSystemTime(1_050);
+      fireEvent.pointerDown(toolArea, { button: 0, clientX: 12, clientY: 101 });
+
+      vi.setSystemTime(1_050 + 400);
+      fireEvent.pointerDown(toolArea, { button: 0, clientX: 12, clientY: 101 });
+
+      expect(selectionEdits()).toHaveLength(0);
+    });
   });
 
   it('cancels the current draft with Escape', () => {
