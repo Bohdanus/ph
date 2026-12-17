@@ -22,7 +22,9 @@ Options: `mode` (`'red'` default, `'pet'`), `pupilSize`, `darkenAmount`, `feathe
 `petHueRange` (degrees, may wrap through 0), `neutralFloor` (default 10), `maxPupils` (default 1),
 `glareFraction`. Out-of-range values clamp (+Infinity to the upper bound, -Infinity to the lower bound, for
 every numeric option; a hue bound of +/-Infinity becomes 360/0); NaN falls back to the default. A
-`petHueRange` spanning 360 degrees or more (for example 0 to 360) admits every hue.
+`petHueRange` spanning 360 degrees or more (for example 0 to 360) admits every hue; `min` equal to `max`
+admits one hue, plus the 15 degree soft edge on each side. `correctRedEye` returns `unchanged` only
+defensively: a seeded pupil pixel always moves, so it does not occur with this segmentation.
 
 ## Algorithm
 
@@ -48,6 +50,16 @@ no-op; catchlight pixels are bit-exact for every parameter combination tested; t
 deterministic; weights are pointwise non-decreasing in `pupilSize` (red mode, and pet mode without the
 glare rule changing); output channels are non-increasing in `darkenAmount`.
 
+Also pinned by tests, each against a mutant of the stated rule: the feather ring is scaled by the ring
+pixel's own score (neutral surroundings stay at weight 0); the neutral level never exceeds the pixel's own
+base, so an already dark pixel is never brightened; `darkenAmount` 100 covers 90 percent of the distance
+to `neutralFloor`, so texture survives (centre of the test eye 13, not 10); `neutralFloor` moves that
+target; regions over 4,000,000 pixels and images with short data are refused, 4,000,000 exactly is
+processed; dilation never exceeds 3 px for a large pupil; pet mode uses Rec. 601 luma; the catchlight rim
+ramps smoothly in luma and in saturation; fully transparent pixels do not take part in seeding (a larger
+transparent red blob cannot win `maxPupils` 1); equal-mass pupils are ranked by the earliest pixel in
+row-major order.
+
 ## Known limits and open items
 
 - Thresholds are hand-set on synthetic eyes. The ticket's pupil-IoU gate, its frozen fixture set and its
@@ -64,5 +76,3 @@ glare rule changing); output channels are non-increasing in `darkenAmount`.
 - White glare is recognised only when enclosed by the chromatic pupil. The glare rule can make
   `pupilSize` non-monotone for the pixels of a hole that stops qualifying as glare.
 - Regions over 4,000,000 pixels are refused (`region-too-large`) to bound scratch memory.
-- This file needs a row in [`README.md`](README.md) (the docs index test requires one for every tracked
-  Markdown file); that edit was outside this task's new-files-only boundary.
