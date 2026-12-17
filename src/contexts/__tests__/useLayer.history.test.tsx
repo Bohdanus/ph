@@ -774,8 +774,10 @@ describe('useLayers removeLayer', () => {
     expect(store.history).toHaveLength(3);
     expect(store.history[2]).toMatchObject({ actionName: REMOVE_ACTION, layerId: 'target' });
     expect(store.layers.target).toBeUndefined();
-    expect(appendedLayerId).toBeTruthy();
-    expect(store.layers[appendedLayerId!]).toBeDefined();
+    expect(typeof appendedLayerId).toBe('string');
+    if (typeof appendedLayerId !== 'string') throw new Error('Expected appended layer ID to be a string');
+    expect(appendedLayerId.length).toBeGreaterThan(0);
+    expect(store.layers[appendedLayerId]).toBeDefined();
 
     const legacyReplay = replayHistory(
       store.history,
@@ -825,7 +827,9 @@ describe('useLayers removeLayer', () => {
       { actionName: REMOVE_ACTION, layerId: 'b' },
       { actionName: NEW_LAYER_ACTION, insertAfterLayerId: 'a' },
     ]);
-    expect(createdId).toBeTruthy();
+    expect(typeof createdId).toBe('string');
+    if (typeof createdId !== 'string') throw new Error('Expected created layer ID to be a string');
+    expect(createdId.length).toBeGreaterThan(0);
     expect(store.layers.b).toBeUndefined();
     expect(
       Object.values(store.layers)
@@ -1052,8 +1056,10 @@ describe('useLayers layer-property writers', () => {
       args: { opacity: 0.42 },
     });
     expect(store.layers.target?.opacity).toBe(0.42);
-    expect(appendedLayerId).toBeTruthy();
-    expect(store.layers[appendedLayerId!]).toBeDefined();
+    expect(typeof appendedLayerId).toBe('string');
+    if (typeof appendedLayerId !== 'string') throw new Error('Expected appended layer ID to be a string');
+    expect(appendedLayerId.length).toBeGreaterThan(0);
+    expect(store.layers[appendedLayerId]).toBeDefined();
 
     const legacyReplay = replayHistory(
       store.history,

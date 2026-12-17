@@ -40,10 +40,10 @@ describe('Curves panel', () => {
   it('offers the four channels, starting on RGB with its two end knots', () => {
     render(<Curves />);
 
-    for (const name of ['RGB', 'Red', 'Green', 'Blue']) expect(screen.getByRole('radio', { name })).toBeTruthy();
+    for (const name of ['RGB', 'Red', 'Green', 'Blue']) expect(screen.getByRole('radio', { name })).toBeInTheDocument();
     expect(screen.getByRole('radio', { name: 'RGB' }).getAttribute('aria-checked')).toBe('true');
     expect(screen.getAllByTestId('curve-knot')).toHaveLength(2);
-    expect(screen.getByRole('group', { name: 'RGB curve' })).toBeTruthy();
+    expect(screen.getByRole('group', { name: 'RGB curve' })).toBeInTheDocument();
   });
 
   it('disables Apply and Reset while the curves are unchanged', () => {
@@ -60,7 +60,7 @@ describe('Curves panel', () => {
 
     fireEvent.click(screen.getByRole('radio', { name: 'Red' }));
 
-    expect(screen.getByRole('group', { name: 'Red curve' })).toBeTruthy();
+    expect(screen.getByRole('group', { name: 'Red curve' })).toBeInTheDocument();
     expect(screen.getAllByTestId('curve-knot')).toHaveLength(2);
   });
 

@@ -1,15 +1,16 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { store } = vi.hoisted(() => ({
+const { store, dispatch } = vi.hoisted(() => ({
   store: {
     containerRef: { current: null as HTMLElement | null },
     totalSize: { width: 200, height: 100 },
   },
+  dispatch: vi.fn(),
 }));
 
 vi.mock('../../contexts/StoreContext.tsx', () => ({
-  useStore: () => [store],
+  useStore: () => [store, dispatch],
 }));
 
 import { useWorkspaceFitScale } from '../useWorkspaceFitScale.ts';
