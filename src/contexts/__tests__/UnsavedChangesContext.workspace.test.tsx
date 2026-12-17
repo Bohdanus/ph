@@ -7,6 +7,7 @@ import {
   type UnsavedChangesWorkspaceSource,
 } from '../UnsavedChangesContext.tsx';
 import { createWorkspaceStore } from '../../engine/workspace/workspace-store.ts';
+import { closeSession } from '../../engine/workspace/session-registry.ts';
 import type { ToolArgs } from '../tool-types.ts';
 import type { TextToolArgs } from '../../tools/text.ts';
 
@@ -124,14 +125,21 @@ describe('UnsavedChangesProvider unload guard with a workspace (PEWORK-622)', ()
   it('still prompts for a dirty parked photo in the empty-active shell after the active photo closed', async () => {
     const { ws, a, b } = twoPhotos('A', true);
     await ws.switchTo(b);
-    // The active photo B closes with no neighbour made active: nothing is live.
-    ws.close(b);
+    // The workspace store refuses to close the active photo while another is open (PEWORK-578 review), so the
+    // "nothing active, a parked photo left" registry is built with the pure reducer the guard may still be handed.
+    expect(ws.close(b)).toBe(false);
+    const emptied = closeSession(ws.getSnapshot(), b);
+    if (!emptied.ok) throw new Error('close refused');
+    let snapshot = emptied.registry;
+    const source = { getSnapshot: () => snapshot };
     storeState.hasImage = false;
     storeState.hasUnsavedChanges = false;
-    expect(ws.getSnapshot().activeId).toBeNull();
-    render(el(ws));
+    expect(snapshot.activeId).toBeNull();
+    render(el(source));
     expect(fireBeforeUnload().defaultPrevented).toBe(true);
-    ws.close(a);
+    const closedA = closeSession(snapshot, a);
+    if (!closedA.ok) throw new Error('close refused');
+    snapshot = closedA.registry;
     expect(fireBeforeUnload().defaultPrevented).toBe(false);
   });
 

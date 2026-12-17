@@ -25,12 +25,20 @@ import {
   observeSession,
   type SessionRecord,
 } from '../engine/workspace/session-registry.ts';
-import { captureStoreDataToken, observeStoreSession } from '../engine/workspace/store-session.ts';
+import {
+  captureStoreDataToken,
+  captureStorePresentationToken,
+  checkStoreDataToken,
+  observeStoreSession,
+} from '../engine/workspace/store-session.ts';
+import type { PresentationToken, SessionObservation } from '../engine/workspace/session-identity.ts';
 import { createWorkspaceStore } from '../engine/workspace/workspace-store.ts';
 
 export type StoreWorkspaceHost = Readonly<{
   getCurrentState: () => StoreData;
   dispatch: (action: Action) => void;
+  /** Receives errors thrown by workspace listeners (see `createWorkspaceStore`). */
+  onListenerError?: (error: unknown) => void;
 }>;
 
 export type AddPhotoRequest = Readonly<{
@@ -62,6 +70,7 @@ export type ClosePhotoOutcome =
 
 export function createStoreWorkspace(host: StoreWorkspaceHost) {
   const workspace = createWorkspaceStore<DocumentSlice, DocumentSlice>({
+    onListenerError: host.onListenerError,
     prepare: async (target) => target.data,
     publish: (incoming, target, outgoing) => {
       const live = host.getCurrentState();
@@ -87,17 +96,19 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     // What the user is about to decide about: the registry's lifetime for a parked photo, the live document for the active one.
     const live = host.getCurrentState();
     if (wasActive && live.documentId !== record.data.documentId) return { ok: false, reason: 'live-mismatch' };
-    const targetToken = wasActive ? captureStoreDataToken(live) : dataTokenFor(start, record.id);
+    // The active photo's content token includes its history cursor, so an Undo or Redo while the user decides is a change.
+    const liveToken = wasActive ? captureStoreDataToken(live) : null;
+    const parkedToken = wasActive ? null : dataTokenFor(start, record.id);
     const answer = await decide(record);
     if (answer !== 'discard') return { ok: false, reason: 'cancelled' };
 
     const now = workspace.getSnapshot();
     if (!getSession(now, record.id)) return { ok: false, reason: 'closed' };
-    const stillSame =
-      targetToken !== null &&
-      (wasActive
-        ? now.activeId === record.id && checkDataToken(targetToken, observeStoreSession(host.getCurrentState())).ok
-        : now.activeId !== record.id && checkDataToken(targetToken, observeSession(now, record.id)).ok);
+    const stillSame = wasActive
+      ? liveToken !== null && now.activeId === record.id && checkStoreDataToken(liveToken, host.getCurrentState()).ok
+      : parkedToken !== null &&
+        now.activeId !== record.id &&
+        checkDataToken(parkedToken, observeSession(now, record.id)).ok;
     if (!stillSame) return { ok: false, reason: 'stale-target' };
 
     if (!wasActive) {
@@ -125,8 +136,27 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     return { ok: true, closedId: record.id, activeId: workspace.getSnapshot().activeId };
   }
 
+  /**
+   * The live photo as a session observation at the REGISTRY's activation epoch. `active` holds only while the registry's active
+   * session is the live document, so a presentation token taken before A to B to A (same id, revisions and cursor after
+   * SWITCH_DOCUMENT) is refused as `activation-changed`.
+   */
+  function observeLive(): SessionObservation | null {
+    const snapshot = workspace.getSnapshot();
+    const live = host.getCurrentState();
+    const observation = observeStoreSession(live, snapshot.activationEpoch);
+    if (!observation) return null;
+    const active = snapshot.sessions.find((session) => session.id === snapshot.activeId);
+    return Object.freeze({ ...observation, active: active?.data.documentId === live.documentId });
+  }
+
   return {
     workspace,
+    observeLive,
+    /** A presentation token for the live photo at the registry's current activation epoch; check it with `observeLive()`. */
+    captureLivePresentationToken(): PresentationToken | null {
+      return captureStorePresentationToken(host.getCurrentState(), workspace.getSnapshot().activationEpoch);
+    },
     /**
      * Closes ONLY the requested photo (PEWORK-579). The photo's lifetime is captured at the request; `decide` is asked about THAT
      * photo; after the wait the target is judged against a fresh reading, so a photo edited, closed or replaced while the user was

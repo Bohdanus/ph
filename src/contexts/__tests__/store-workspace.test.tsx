@@ -10,6 +10,7 @@ import { useLayers } from '../useLayer.ts';
 import { useHistory } from '../useHistory.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
+import { checkPresentationToken } from '../../engine/workspace/session-identity.ts';
 
 vi.mock('../layer-renderer.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../layer-renderer.ts')>();
@@ -265,23 +266,65 @@ describe('store workspace: the registry and the live photo move together', () =>
     expect(binding.workspace.getSnapshot().sessions).toEqual([]);
   });
 
-  it('a registry listener that throws while the switch activates B rolls the registry back and leaves A live', async () => {
-    const { result, binding, a, b } = twoPhotos();
-    const before = binding.workspace.getSnapshot();
-    const off = binding.workspace.subscribe(() => {
-      throw new Error('listener failed');
+  it('a registry listener that throws after a switch neither undoes it nor splits registry and live photo; it is reported', async () => {
+    const errors: unknown[] = [];
+    const env = setup((host) => ({ ...host, onListenerError: (error) => errors.push(error) }));
+    act(() => {
+      env.result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: replacePayload('photo-a', 'A') });
     });
+    const a = env.binding.adoptLive('photo.jpg')!;
+    act(() => {
+      env.binding.addPhoto({ label: 'photo.jpg', payload: replacePayload('photo-b', 'B') });
+    });
+    const boom = new Error('listener failed');
+    const later = vi.fn();
+    const off = env.binding.workspace.subscribe(() => {
+      throw boom;
+    });
+    env.binding.workspace.subscribe(later);
 
     let outcome: unknown;
     await act(async () => {
-      outcome = await binding.workspace.switchTo(a);
+      outcome = await env.binding.workspace.switchTo(a);
     });
     off();
 
+    expect(outcome).toEqual({ ok: true });
+    expect(env.binding.workspace.getSnapshot().activeId).toBe(a);
+    expect(live(env.result).documentId).toBe('photo-a');
+    // One transaction, one notification, every listener ran.
+    expect(later).toHaveBeenCalledTimes(1);
+    expect(errors).toEqual([boom]);
+  });
+
+  it('a switch whose publish throws after saving the outgoing photo restores the registry silently', async () => {
+    const env = setup((host) => ({
+      ...host,
+      dispatch: (action) => {
+        if (action.type !== 'SWITCH_DOCUMENT') host.dispatch(action);
+      },
+    }));
+    act(() => {
+      env.result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: replacePayload('photo-a', 'A') });
+    });
+    const a = env.binding.adoptLive('photo.jpg')!;
+    act(() => {
+      env.binding.addPhoto({ label: 'photo.jpg', payload: replacePayload('photo-b', 'B') });
+    });
+    const before = env.binding.workspace.getSnapshot();
+    const listener = vi.fn();
+    env.binding.workspace.subscribe(listener);
+
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await env.binding.workspace.switchTo(a);
+    });
+
     expect(outcome).toMatchObject({ ok: false, reason: 'publish-failed' });
-    expect(binding.workspace.getSnapshot().activeId).toBe(b);
-    expect(binding.workspace.getSnapshot()).toBe(before);
-    expect(live(result).documentId).toBe('photo-b');
+    // The outgoing save publish made reentrantly is part of the failed step: undone with it, and nobody was told.
+    expect(env.binding.workspace.getSnapshot()).toBe(before);
+    expect(listener).not.toHaveBeenCalled();
+    expect(live(env.result).documentId).toBe('photo-b');
   });
 
   it('addPhoto changes the registry in ONE step: no listener sees the new photo live but the old one active', () => {
@@ -333,6 +376,48 @@ describe('store workspace: the registry and the live photo move together', () =>
 
     const record = binding.workspace.getSnapshot().sessions.find((s) => s.id === b)!;
     expect(record.data.layers.target).toBeUndefined();
+  });
+});
+
+describe('presentation tokens at the registry activation epoch (PEWORK-574 review)', () => {
+  it('a token taken on A is refused after A to B to A, though SWITCH_DOCUMENT restored every store field of A', async () => {
+    const { result, binding, a, b } = twoPhotos();
+    await act(async () => {
+      await binding.workspace.switchTo(a);
+    });
+    const onA = live(result);
+    const token = binding.captureLivePresentationToken()!;
+    expect(binding.observeLive()).toMatchObject({ sessionId: 'photo-a', active: true });
+
+    await act(async () => {
+      await binding.workspace.switchTo(b);
+    });
+    expect(binding.observeLive()).toMatchObject({ sessionId: 'photo-b' });
+    await act(async () => {
+      await binding.workspace.switchTo(a);
+    });
+
+    const back = live(result);
+    expect([back.documentId, back.documentRevision, back.branchRevision, back.historyIndex]).toEqual([
+      onA.documentId,
+      onA.documentRevision,
+      onA.branchRevision,
+      onA.historyIndex,
+    ]);
+    expect(checkPresentationToken(token, binding.observeLive())).toEqual({ ok: false, reason: 'activation-changed' });
+    // A token taken now is good.
+    expect(checkPresentationToken(binding.captureLivePresentationToken()!, binding.observeLive())).toEqual({
+      ok: true,
+    });
+  });
+
+  it('the live photo is not active when the registry disagrees with it', () => {
+    const { result, binding } = twoPhotos();
+    act(() => {
+      result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: replacePayload('photo-rogue', 'R') });
+    });
+
+    expect(binding.observeLive()).toMatchObject({ sessionId: 'photo-rogue', active: false });
   });
 });
 
@@ -425,6 +510,33 @@ describe('closing one photo (PEWORK-579)', () => {
     });
     expect(outcome).toEqual({ ok: false, reason: 'stale-target' });
     expect(binding.workspace.getSnapshot().sessions.map((s) => s.id)).toEqual([a, b]);
+  });
+
+  it('an Undo on the ACTIVE photo while the user was deciding is stale-target: the answer was about other content', async () => {
+    const { result, binding, a, b } = twoPhotos();
+    act(() => {
+      result.current.layers.removeLayer('target');
+    });
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const before = live(result);
+
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await binding.closePhoto(b, async () => {
+        result.current.history.undo();
+        return 'discard';
+      });
+    });
+
+    const after = live(result);
+    // Undo moved only the cursor: the document and branch revisions are what they were when the question was asked.
+    expect(after.historyIndex).toBe(before.historyIndex - 1);
+    expect(after.documentRevision).toBe(before.documentRevision);
+    expect(after.branchRevision).toBe(before.branchRevision);
+    expect(outcome).toEqual({ ok: false, reason: 'stale-target' });
+    expect(after.documentId).toBe('photo-b');
+    expect(binding.workspace.getSnapshot().sessions.map((s) => s.id)).toEqual([a, b]);
+    expect(dispose).not.toHaveBeenCalledWith('photo-b');
   });
 
   it('closing the ACTIVE photo makes its neighbour live with its own edits and history, then releases it; Undo works', async () => {

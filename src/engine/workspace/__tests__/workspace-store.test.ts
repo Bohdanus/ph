@@ -79,9 +79,151 @@ describe('workspace store: the single owner of the session registry', () => {
 
     expect(store.update(a, { data: { name: 'a2' } })).toBe(true);
     expect(store.getSnapshot().sessions.find((s) => s.id === b)).toBe(bBefore);
+    const aAfter = store.getSnapshot().sessions.find((s) => s.id === a);
 
-    expect(store.close(a)).toBe(true);
-    expect(store.getSnapshot().sessions.map((s) => s.id)).toEqual([b]);
+    expect(store.close(b)).toBe(true);
+    expect(store.getSnapshot().sessions.map((s) => s.id)).toEqual([a]);
+    expect(store.getSnapshot().sessions[0]).toBe(aAfter);
+  });
+
+  it('refuses to close the ACTIVE session while another is open, so a survivor can always be switched to', async () => {
+    const h = make();
+    const a = h.store.open({ label: 'a', data: { name: 'a' } });
+    const b = h.store.open({ label: 'b', data: { name: 'b' } });
+    const listener = vi.fn();
+    h.store.subscribe(listener);
+    const before = h.store.getSnapshot();
+
+    expect(h.store.close(a)).toBe(false);
+    expect(h.store.getSnapshot()).toBe(before);
+    expect(listener).not.toHaveBeenCalled();
+
+    // The survivor is still reachable: switch first, then the old active one is a parked session and may close.
+    const pending = h.store.switchTo(b);
+    h.release('canvas');
+    await expect(pending).resolves.toEqual({ ok: true });
+    expect(h.store.close(a)).toBe(true);
+    expect(h.store.getSnapshot().activeId).toBe(b);
+
+    // The last session, active or not, may close: the workspace is empty.
+    expect(h.store.close(b)).toBe(true);
+    expect(h.store.getSnapshot()).toMatchObject({ sessions: [], activeId: null });
+  });
+
+  it('a publish that writes back into the store notifies ONCE, after both writes, and keeps its write', async () => {
+    const seen: (string | null)[] = [];
+    let a = '';
+    const store = createWorkspaceStore<Doc, string>({
+      prepare: async () => 'canvas',
+      publish: (_prepared, _target, outgoing) => {
+        // Reentrant: the outgoing photo saves its latest state while the switch is being committed.
+        store.update(outgoing.id, { data: { name: 'a-saved' } });
+      },
+    });
+    a = store.open({ label: 'a', data: { name: 'a' } });
+    const b = store.open({ label: 'b', data: { name: 'b' } });
+    store.subscribe(() => {
+      const snapshot = store.getSnapshot();
+      seen.push(`${snapshot.activeId}:${snapshot.sessions.find((s) => s.id === a)?.data.name}`);
+    });
+
+    await expect(store.switchTo(b)).resolves.toEqual({ ok: true });
+
+    expect(seen).toEqual([`${b}:a-saved`]);
+    expect(store.getSnapshot().activeId).toBe(b);
+  });
+
+  it('a throwing publish restores the registry silently: no listener sees the half-made switch', async () => {
+    const store = createWorkspaceStore<Doc, string>({
+      prepare: async () => 'canvas',
+      publish: (_prepared, _target, outgoing) => {
+        store.update(outgoing.id, { data: { name: 'a-saved' } });
+        throw new Error('render rejected');
+      },
+    });
+    store.open({ label: 'a', data: { name: 'a' } });
+    const b = store.open({ label: 'b', data: { name: 'b' } });
+    const listener = vi.fn();
+    store.subscribe(listener);
+    const before = store.getSnapshot();
+
+    await expect(store.switchTo(b)).resolves.toMatchObject({ ok: false, reason: 'publish-failed' });
+
+    expect(store.getSnapshot()).toBe(before);
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it('a throwing listener does not stop later listeners nor fail the write; its error is reported', async () => {
+    const errors: unknown[] = [];
+    const store = createWorkspaceStore<Doc, string>({
+      prepare: async () => 'canvas',
+      publish: () => {},
+      onListenerError: (error) => errors.push(error),
+    });
+    const boom = new Error('listener failed');
+    store.subscribe(() => {
+      throw boom;
+    });
+    const later = vi.fn();
+    store.subscribe(later);
+
+    const a = store.open({ label: 'a', data: { name: 'a' } });
+    const b = store.open({ label: 'b', data: { name: 'b' } });
+    await expect(store.switchTo(b)).resolves.toEqual({ ok: true });
+
+    expect(store.getSnapshot().sessions.map((s) => s.id)).toEqual([a, b]);
+    expect(store.getSnapshot().activeId).toBe(b);
+    expect(later).toHaveBeenCalledTimes(3);
+    expect(errors).toEqual([boom, boom, boom]);
+  });
+
+  it('by default a listener error is rethrown asynchronously, after every listener ran', async () => {
+    const store = createWorkspaceStore<Doc, string>({ prepare: async () => 'canvas', publish: () => {} });
+    const boom = new Error('listener failed');
+    store.subscribe(() => {
+      throw boom;
+    });
+    const later = vi.fn();
+    store.subscribe(later);
+    const queued: (() => void)[] = [];
+    const spy = vi.spyOn(globalThis, 'queueMicrotask').mockImplementation((task) => {
+      queued.push(task);
+    });
+    try {
+      expect(() => store.open({ label: 'a', data: { name: 'a' } })).not.toThrow();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(later).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot().sessions).toHaveLength(1);
+    expect(queued).toHaveLength(1);
+    expect(() => queued[0]!()).toThrow(boom);
+  });
+
+  it('passes discard through: a superseded preparation is released', async () => {
+    const discard = vi.fn();
+    const gates: ((value: string) => void)[] = [];
+    const store = createWorkspaceStore<Doc, string>({
+      prepare: () =>
+        new Promise<string>((resolve) => {
+          gates.push(resolve);
+        }),
+      publish: () => {},
+      discard,
+    });
+    store.open({ label: 'a', data: { name: 'a' } });
+    const b = store.open({ label: 'b', data: { name: 'b' } });
+    const c = store.open({ label: 'c', data: { name: 'c' } });
+
+    const first = store.switchTo(b);
+    const second = store.switchTo(c);
+    gates[0]!('B');
+    gates[1]!('C');
+
+    await expect(first).resolves.toEqual({ ok: false, reason: 'superseded' });
+    await expect(second).resolves.toEqual({ ok: true });
+    expect(discard).toHaveBeenCalledTimes(1);
+    expect(discard).toHaveBeenCalledWith('B', expect.objectContaining({ id: b }));
   });
 
   it('switchTo goes through the switcher: the snapshot changes only at publication, with one notification', async () => {
@@ -106,14 +248,21 @@ describe('workspace store: the single owner of the session registry', () => {
     expect(h.published).toEqual([`${target}:canvas`]);
   });
 
-  it('switchTo with nothing active is refused and never prepares or publishes', async () => {
+  it('switchTo a closed session of an emptied workspace is refused as closed and never publishes', async () => {
     const h = make();
     const only = h.store.open({ label: 'a', data: { name: 'a' } });
     h.store.close(only);
     const other = h.store.open({ label: 'b', data: { name: 'b' } });
     h.store.close(other);
 
-    await expect(h.store.switchTo(other)).resolves.toMatchObject({ ok: false });
+    await expect(h.store.switchTo(other)).resolves.toEqual({ ok: false, reason: 'closed' });
+    expect(h.publish).not.toHaveBeenCalled();
+  });
+
+  it('switchTo in an empty workspace is refused as missing-target (no session, hence nothing to be active)', async () => {
+    const h = make();
+
+    await expect(h.store.switchTo('session-1')).resolves.toEqual({ ok: false, reason: 'missing-target' });
     expect(h.publish).not.toHaveBeenCalled();
   });
 });
