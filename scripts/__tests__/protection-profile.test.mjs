@@ -155,6 +155,18 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     expect(f.run('npm', ['run', 'nohuman']).status).not.toBe(0);
     expect(readFileSync(config, 'utf8')).toContain('keep');
     writeFileSync(config, original);
+
+    const gitDir = realpathSync(join(f.repo, '.git'));
+    const includeKey = `includeIf.gitdir:${gitDir}.path`;
+    const includeScope = JSON.parse(readFileSync(join(gitDir, 'ph-protection-profile.json'), 'utf8')).includeScope;
+    const originalInclude = f.ok('git', ['config', includeScope, '--get', includeKey]);
+    f.ok('git', ['config', includeScope, '--add', includeKey, join(f.root, 'unowned-human-config')]);
+    const changedInclude = f.run('npm', ['run', 'nohuman']);
+    expect(changedInclude.status).not.toBe(0);
+    expect(changedInclude.stdout + changedInclude.stderr).toContain('human clone configuration changed');
+    f.ok('git', ['config', includeScope, '--unset-all', includeKey]);
+    f.ok('git', ['config', includeScope, '--add', includeKey, originalInclude]);
+
     f.ok('npm', ['run', 'nohuman']);
     expect(f.ok('git', ['config', '--get', 'core.hooksPath'])).not.toBe(hooks);
     expect(f.run('git', ['commit', '--allow-empty', '-m', 'missing chat']).status).not.toBe(0);
