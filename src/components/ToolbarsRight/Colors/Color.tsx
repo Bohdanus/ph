@@ -37,6 +37,9 @@ const Color: React.FC<{}> = () => {
    * nothing else.
    */
   const throttledOnChange = (newArgs: ColorsToolArgs) => {
+    // A merge in flight captures the canvas asynchronously: a frame publishing a new preview during that capture
+    // would make the merge refuse as dirty state, or land on the merged layer. Input waits for the merge to end.
+    if (mergePendingRef.current) return;
     pendingUpdateRef.current = newArgs;
 
     if (rafIdRef.current === null) {
@@ -57,16 +60,20 @@ const Color: React.FC<{}> = () => {
    * the merge's async capture is running and refused as dirty state (PEWORK-595). Idempotent: with nothing
    * queued it only clears an already-empty frame handle.
    */
-  const flushPendingUpdate = () => {
+  const flushPendingUpdate = (): boolean => {
     if (rafIdRef.current !== null) {
       cancelAnimationFrame(rafIdRef.current);
       rafIdRef.current = null;
     }
     if (pendingUpdateRef.current !== null) {
-      tempUpdateLayer({ toolArgs: pendingUpdateRef.current });
-      setToolArgs(pendingUpdateRef.current);
+      const queued = pendingUpdateRef.current;
       pendingUpdateRef.current = null;
+      // A refused preview (locked layer, stale document, filter refusal) stages nothing, so publishing the args
+      // would show values that were never applied and the merge would bake an older preview or none.
+      if (tempUpdateLayer({ toolArgs: queued }) === false) return false;
+      setToolArgs(queued);
     }
+    return true;
   };
 
   const handleGrayscaleChange = (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -95,8 +102,8 @@ const Color: React.FC<{}> = () => {
    */
   const handleMergeAll = () => {
     if (mergePendingRef.current) return;
+    if (!flushPendingUpdate()) return;
     mergePendingRef.current = true;
-    flushPendingUpdate();
 
     void Promise.resolve(mergeAllLayers())
       .catch((error: unknown) => {
