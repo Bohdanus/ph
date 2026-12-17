@@ -5,6 +5,8 @@ description: Safely inspect Claude Desktop skills, settings, MCP configuration, 
 
 # Claude Desktop
 
+Use the UI procedure only when the current host has an authorized computer-control connection to the local Claude Desktop app. Local file inspection remains read-only and follows the documented path and privacy boundaries.
+
 Use this procedure for the Claude Desktop app. Do not confuse it with Claude Code, which has separate local project skill directories and filesystem behavior.
 
 ## Safety

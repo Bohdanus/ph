@@ -270,7 +270,7 @@ repository.
   `pre-commit` (a conflicted merge being committed) and `pre-merge-commit` (a clean merge
   that commits itself), and **refuses** the merge. `docs/ORCHESTRATION.md` is the one home for
   the mechanism, both loss shapes, and the limits — a fast-forward fires no **blocking** hook
-  (`post-merge` runs, and cannot block), and a committer can skip the hook. The old `comm -13`
+  (`post-merge` runs, and cannot block), and `git commit --no-verify` can skip the hook. The old `comm -13`
   recipe is retired: it fired hundreds of false positives when run before the merge and missed the
   very incident it was written for.
 
@@ -837,6 +837,11 @@ bug and not a prompting bug: no brief fix makes a read-only agent's output durab
 
 **The doc-set shape that resulted**, in `/Users/bkalynovskyi/ph/.kilo/plans/ps-research/`:
 
+These are local, ignored research notes, not files in this repository or in the skill bundle.
+They may be absent from another checkout or workstation. Treat them as optional historical
+context: recheck every claim against the current source, and use the tracked architecture,
+handoff, and subsystem guides when these files are unavailable.
+
 | File                                   | Lines | What it is FOR                                                                                                             |
 | -------------------------------------- | ----- | -------------------------------------------------------------------------------------------------------------------------- |
 | `RESEARCH-BRIEF.md`                    | 189   | The contract every research brief runs against. Read this first, before anything else.                                     |
@@ -859,12 +864,12 @@ able to reach it from the number alone.
 interface — it is what lets a later session find the right file without reading all of them:
 
 ```markdown
-| File                                                                       | What it is                                                                                                 | Read it when                       |
-| -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ---------------------------------- |
-| **[00-tool-inventory.md](./00-tool-inventory.md)**                         | Every registered tool vs. Photoshop, with honest status and the five highest-impact findings               | First, for orientation             |
-| **[01-photoshop-reference.md](./01-photoshop-reference.md)**               | Behavior spec across 7 tool families, every claim cited; §10 lists disproved premises and unverified items | Implementing or reviewing any tool |
-| **[02-implementation-plan.md](./02-implementation-plan.md)**               | 10 phases, sequenced, with `file:line` anchors and constraint compliance                                   | Deciding what to build next        |
-| **[07-test-harness-and-migration.md](./07-test-harness-and-migration.md)** | Canvas mock capability report, which tests assert bugs, the rewrite order                                  | Before writing any code            |
+| File                                                           | What it is                                                                                                 | Read it when                       |
+| -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ---------------------------------- |
+| **`.kilo/plans/ps-research/00-tool-inventory.md`**             | Every registered tool vs. Photoshop, with honest status and the five highest-impact findings               | First, for orientation             |
+| **`.kilo/plans/ps-research/01-photoshop-reference.md`**        | Behavior spec across 7 tool families, every claim cited; §10 lists disproved premises and unverified items | Implementing or reviewing any tool |
+| **`.kilo/plans/ps-research/02-implementation-plan.md`**        | 10 phases, sequenced, with `file:line` anchors and constraint compliance                                   | Deciding what to build next        |
+| **`.kilo/plans/ps-research/07-test-harness-and-migration.md`** | Canvas mock capability report, which tests assert bugs, the rewrite order                                  | Before writing any code            |
 ```
 
 Two more habits from that `README.md` that make a doc set worth maintaining:
@@ -3725,8 +3730,8 @@ doc or a hook comment in this repo has gone stale. Decide from what each gate an
 The commit gate runs **no app unit test and no e2e helper test**, and the absence of the second is
 new: `test:e2e:unit` was moved to CI, where the separate blocking `e2e-unit` job already ran it.
 The pre-push hook does not repeat `gate:commit` either: a push can follow a
-commit made without the hook, a rebase, or a cherry-pick, and re-running deterministic checks at
-push is how a gate gets skipped along with everything else.
+`git commit --no-verify`, a rebase, or a cherry-pick, and re-running deterministic checks at
+push is how a gate gets bypassed along with everything else.
 
 `core.hooksPath` points at a generated dispatcher in the common git dir;
 `scripts/install-git-hooks.js` installs it from the `prepare` script. If a hook is not firing,

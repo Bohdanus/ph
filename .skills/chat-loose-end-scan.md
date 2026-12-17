@@ -5,6 +5,10 @@ description: Find loose ends in recent top-level Kilo chats — chats that died 
 
 # Chat loose-end scan
 
+This procedure scans local Kilo session data. Use it from any host only when that host has
+authorized filesystem access to the relevant Kilo database; if it does not, use that host's
+history procedure instead and report the unavailable source.
+
 A loose end is a thread that named something concrete and then stopped without a
 closing move. It shows up in this repo in three shapes:
 
@@ -27,20 +31,47 @@ and reporting it as an open defect sends someone to redo finished work.
 
 ## Read-only contract
 
-This scan **changes nothing**. Not the repository, not the database, not a
-worktree, not a branch.
+By default, the scan changes no files, chat stores, Git refs or worktrees,
+branches, agent sessions, or task records. The scanner can write output files
+only when the user explicitly authorizes the output type and destination and no
+no-write boundary applies. An output flag or path never grants authorization.
+
+An explicit no-write boundary for the active task — for example, "read-only",
+"no writes", or "do not edit files" — takes precedence over any file-output
+authorization in the request that sets it and remains active for follow-up
+messages that continue that task. Only a later direct user instruction that
+clearly amends the boundary and names the permitted outputs can lift or narrow
+it. An assistant plan, child response, or vague request such as "save it" does
+not lift the boundary. Until then, do not create or change any files, including
+temporary files and ignored files under `.kilo/`; keep findings in memory and
+return them in the chat.
+
+The coordinator follows this boundary too: do not call a filesystem-writing or
+patch tool, a Git mutation, or a chat-store or task-record write tool while it
+is active. Tool availability and an assistant's own plan do not grant
+permission. Continue with read-only queries; if a needed step requires a write,
+stop and report the blocker in chat.
+
+Apply the same no-write boundary to every child analyst. A read-only sentence
+in a child prompt is not a permission control: before launching a child, verify
+that the host's effective permissions exclude every write-capable tool for
+that child. The host must show an applied no-write profile or a complete empty
+write set. If it cannot, do not launch the child; the coordinator may continue
+with read-only queries and no file-output options.
 
 - Open the session database `mode=ro` and set `PRAGMA query_only=ON`.
 - No `INSERT`/`UPDATE`/`DELETE`/`VACUUM`/migrate/repair. Not even to fix a row.
 - Read-only git only: `git log`, `git show`, `git grep`, `git ls-files`,
   `git rev-parse`. Never checkout, reset, stash, branch, merge, or commit.
 - Never resume, prompt, or message a session — including the ones you are
-  reporting on. `kilo --session` and `agent_manager` **action:prompt** are out.
-- The only files you may create are the scan's own working files and the findings
-  doc. Put scratch outside the repo (the temp dir); put the doc in `.kilo/plans`.
+  reporting on. Do not use any session-manager action to prompt it.
+- Create scratch files or a saved report only when the user explicitly requests
+  or authorizes those outputs and no no-write boundary applies. Keep authorized
+  scratch outside the repo and put an authorized findings doc in `.kilo/plans`.
 
-`.kilo/` is gitignored, so writing the findings doc there needs no worktree and
-no commit. Anything you write to a tracked path does.
+Git ignore status affects tracking only. It does not make a write read-only or
+authorized. A saved report in `.kilo/plans` is still a file change even though
+it needs no commit or worktree.
 
 ## The window
 
@@ -61,9 +92,19 @@ wrapper prefers `py -3` and then tries `python`. For a manual Windows scan, use
 
 Useful flags: `--start 2026-10-05T08:00:00Z` overrides `--hours`; `--batches 6
 --batch-dir /tmp/x` writes char-balanced batch files for subagent fan-out;
-`--emit-markdown .kilo/plans/<ts>-chat-loose-ends.md` writes the doc skeleton;
-`--out /tmp/x/bundle.json` keeps the whole bundle. `--now-grace` (default 180s)
-is how long a chat counts as still running. `--start` requires an explicit UTC
+`--emit-markdown PATH` writes the doc skeleton; `--out PATH` writes the whole
+bundle. These options create files and require authorization for those outputs;
+they are prohibited while a no-write boundary applies. `--emit-markdown -`
+prints the skeleton to stdout and is permitted under a no-write boundary.
+`--batch-dir` alone writes nothing; batch files are created only when both
+`--batches` and `--batch-dir` are supplied.
+These flags describe possible scanner outputs; supplying a path does not itself
+authorize it or override the no-write contract.
+The scanner cannot inspect the conversation's authorization and will carry out
+file-output flags when supplied; the coordinator must omit them whenever a
+no-write boundary applies.
+`--now-grace` (default 180s) is how long a chat counts as still running.
+`--start` requires an explicit UTC
 designator (`Z` or a zero UTC offset); local timestamps and nonzero offsets are
 rejected.
 
@@ -126,17 +167,17 @@ continuation is a later chat that names the earlier one:
 - **by branch or worktree name** — worth grepping by hand; the script does not
   do it, and a branch name is how most continuations actually happen here.
 
-`scan.py` computes id and exact-title edges and puts them in `referenced_by`.
+`scan.py` computes id and usable exact-title edges and puts them in `referenced_by`.
 It only counts matching text parts created after the candidate's last transcript
 part (falling back to that candidate chat's own session update time when no part exists) in top-level
 chats, matches session IDs and usable titles as literal text, and emits each
 referencing chat once. This timestamp separates later follow-ups from references
 made while the candidate chat was still active; it can miss a follow-up when the
 stored part timestamps are missing or out of order.
-Titles shorter than 8 characters are skipped as too collision-prone to be
-evidence — and a great many are `New session - <timestamp>`, which match each
-other's shape without meaning anything. When a chat has forward references, read
-the referencing chat's tail. Usually the issue was handled there and the verdict
+Titles shorter than 8 characters and exact generated titles of the form
+`New session - YYYY-MM-DDTHH:MM:SS[.fraction](Z|±HH:MM)` are skipped as too
+collision-prone to be evidence. When a chat has forward references, read the
+referencing chat's tail. Usually the issue was handled there and the verdict
 becomes CLOSED-BY-LATER-CHAT.
 
 A candidate with no forward reference is **not** thereby open. It is merely
@@ -145,7 +186,9 @@ uncontinued. Pass C decides it.
 ## Pass C — infer from current main
 
 Never conclude from the transcript. `main` moves while you work, and a six-hour-old
-chat recommending a fix is a fix someone may have shipped in the meantime.
+chat recommending a fix is a fix someone may have shipped in the meantime. The
+bundle's `head` is only a scan-time snapshot; re-read the current `main` before
+deciding whether an issue is open.
 
 For each surviving candidate, against current `main` — re-read
 `git rev-parse HEAD` at the start, because it will move under you:
@@ -172,24 +215,43 @@ Verdict, one of: `OPEN`, `CLOSED-BY-MAIN`, `CLOSED-BY-LATER-CHAT`, `UNVERIFIED`.
 One analyst reading 30 tails will skim. Chunk by **characters**, not by chat
 count — chat tails range from 200 to 9000 chars.
 
+When the user has forbidden writes, run the scanner without file-output options
+and keep the returned bundle in memory. Pass each batch in the task context; do
+not write batch or report files. Launch children only when the host can show the
+effective no-write profile or complete empty write set described above;
+otherwise, continue in the coordinator using read-only queries and no
+file-output options.
+
+For a task that explicitly authorizes file output, one analyst may handle each
+batch, at most 6 at a time. Each analyst is read-only unless the user has also
+authorized a specific report file for it. Give each one the read-only contract,
+the three passes above, and an instruction to record **rejections with reasons**.
+The rejections are how you audit the sweep — a scan that reports 30 findings and
+zero rejections has been credulous.
+
+Artifact-enabled fan-out example (use only when the user authorized the batch
+directory and bundle path below, and no no-write boundary is active):
+
 ```bash
 python3 .skills/chat-loose-end-scan/scan.py --hours 4 --root "$PWD" \
   --batches 6 --batch-dir /tmp/loose/b --out /tmp/loose/bundle.json
 ```
 
-Then one `task` per batch, at most 6 at a time, each analyst read-only in the repo
-and writing only its own report file. Give each one: the batch path, the
-read-only contract, the three passes, and an instruction to record **rejections
-with reasons**. The rejections are how you audit the sweep — a scan that reports
-30 findings and zero rejections has been credulous.
+Before integrating, refresh ownership and issue status through the active
+repository's documented coordination workflow; another session may have landed
+a fix while the analysts ran. In this repository, follow `AGENTS.md` and the
+Supabase workflow, and use the repository's approved read path rather than a
+session-only board view.
 
-Check `board_read` before you integrate; other sessions may have landed a fix
-while the analysts ran.
+## Saved findings document
 
-## The findings doc
-
-Write it to `.kilo/plans/<epoch-ms>-chat-loose-ends-<slug>.md`. Read
-`.kilo/plans/` first and match the naming already there.
+Only save a findings document when the user's current instructions authorize
+that output type and destination and no no-write boundary remains active. A
+later direct user message must clearly lift or narrow the boundary and name the
+permitted output. In that case, write it to
+`.kilo/plans/<epoch-ms>-chat-loose-ends-<slug>.md`. Read `.kilo/plans/` first
+and match the naming already there. If the task is read-only, skip this section
+and return the findings in the chat.
 
 **Keep it loose.** It is read once by a machine and once by a human in a hurry,
 so do not build a taxonomy, a table of eleven columns, or a scoring rubric. One

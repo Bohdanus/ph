@@ -538,8 +538,14 @@ const REVIEWED = {
     patterns: '',
   },
   'skills-mirrors.test.mjs': {
-    scope: 'Read-only skill file comparisons; no filesystem mutations, subprocesses, or database access.',
-    patterns: '',
+    scope:
+      'Read-only skill bundle comparisons; one git check-ignore child reads the repository policy without mutation.',
+    patterns: `subprocess:spawnSync=1`,
+  },
+  'sync-agent-skills.test.mjs': {
+    scope:
+      'Each case creates a disposable project and home under a unique OS temporary directory, copies the sync entrypoint and its lock helper into that fixture, writes canonical skills and generated mirrors only there, probes symlink and drift refusal, and removes the entire fixture after each test; the child Node process uses the fixture home and never reaches the real checkout or network.',
+    patterns: `filesystem-write:mkdirSync=12 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=3 filesystem-write:symlinkSync=5 filesystem-write:writeFileSync=22 subprocess:spawnSync=1`,
   },
   'test-write-boundaries.test.mjs': {
     scope: 'Self-test of the boundary scanner; test fixtures are inline strings, no external side effects.',

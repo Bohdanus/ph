@@ -1,8 +1,6 @@
 ---
 name: pipeline-health
-  Triage and minimally fix failing GitHub Actions pipeline gates in the ph photo
-  editor using verified-free research where the active host supports it. Preserve
-  every gate and record evidence-backed handoffs for platform-specific or unproven failures.
+description: Triage and minimally fix failing GitHub Actions pipeline gates using verified-free research while preserving every gate and recording evidence-backed handoffs for platform-specific or unproven failures.
 ---
 
 # Pipeline Health Skill

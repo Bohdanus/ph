@@ -1,4 +1,7 @@
-# Skill: merge-preparation-research
+---
+name: merge-preparation-research
+description: Perform a read-only audit of a candidate worktree before merge, including current ownership, parent sessions, commits, tree delta, requirements, and unresolved review risks.
+---
 
 # Merge Preparation Research
 

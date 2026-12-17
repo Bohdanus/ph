@@ -5,6 +5,8 @@ description: Locate and read Claude Code transcripts from the CLI and the deskto
 
 # Claude Code chat history
 
+Any local agent host may use this procedure only when it has authorized filesystem access to the relevant Claude Code data store. Keep the helper and its tests in the same skill bundle; an inaccessible store is an unknown source, not evidence that no session exists.
+
 Use this skill to find and read past Claude Code conversations, the subagents they launched, and the reports those subagents returned. Typical questions: which chat handled a ticket, whether a subagent's advice reached the orchestrator, what a subagent actually reported.
 
 ## Scope

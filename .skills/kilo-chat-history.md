@@ -6,6 +6,7 @@ description: Locate and query Kilo chat sessions from local SQLite database and 
 # Kilo Chat History
 
 Use this skill to find, search, summarize, resume, or export historical Kilo conversations. Do not authenticate to cloud services or access remote hosts unless explicitly authorized.
+Another local agent host may use it only when it has authorized filesystem access to the Kilo store; an inaccessible store is an unknown source, not evidence that no session exists.
 
 ## Safety
 

@@ -387,8 +387,7 @@ overlay, and preview `npm run swarm -- doctor --dry-run`.
   unexpectedly; the next scheduled tick resumes when the session is available. Missed ticks are
   not replayed. Re-read the plan and findings and rederive repository state from the task
   worktree before resuming. See `docs/ORCHESTRATION.md` § "Unexpected agent recovery".
-- **Subagent result is missing or unusable**: follow the shared
-  [Subagent result handling](../docs/ORCHESTRATION.md#subagent-result-handling) procedure.
+- **Subagent result is missing or unusable**: follow the “Subagent result handling” procedure in repository-root `docs/ORCHESTRATION.md`.
   Record the status and evidence actually returned; do not assume an unchanged retry will recover it.
 - **Main drift during a fix**: between Solve and Land, `main` may advance. Sync current `main`
   into the candidate branch in its own worktree, resolve there, and rerun gates/review. Final
