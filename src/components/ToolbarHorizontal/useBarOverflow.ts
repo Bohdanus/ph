@@ -45,6 +45,9 @@ export function useBarOverflow(wrapperRef: RefObject<HTMLElement | null>, toolKe
     const row = rowOf(wrapper);
     if (!row) return;
     const children = Array.from(row.children).filter((child): child is HTMLElement => child instanceof HTMLElement);
+    // Help text is flexible (it shrinks to an ellipsis) and is never moved into More: it must stay visible.
+    const isHelp = (child: HTMLElement) =>
+      child.hasAttribute('data-bar-help') || !!child.querySelector('[data-bar-help]');
     for (const child of children) child.removeAttribute('data-bar-overflow');
     row.removeAttribute('data-bar-row');
     tagHelp(row);
@@ -60,7 +63,7 @@ export function useBarOverflow(wrapperRef: RefObject<HTMLElement | null>, toolKe
     let firstOverflow = -1;
     children.forEach((child, index) => {
       const width = child.offsetWidth;
-      if (width === 0) return;
+      if (width === 0 || isHelp(child)) return;
       used += width + (index === 0 ? 0 : gap);
       if (firstOverflow === -1 && used > available) firstOverflow = index;
     });
@@ -73,7 +76,7 @@ export function useBarOverflow(wrapperRef: RefObject<HTMLElement | null>, toolKe
     let cut = children.length;
     for (let index = 0; index < children.length; index++) {
       const width = children[index].offsetWidth;
-      if (width === 0) continue;
+      if (width === 0 || isHelp(children[index])) continue;
       const next = visibleWidth + width + (visibleWidth === 0 ? 0 : gap);
       if (next > available - MORE_BUTTON_RESERVE) {
         cut = index;
@@ -81,7 +84,9 @@ export function useBarOverflow(wrapperRef: RefObject<HTMLElement | null>, toolKe
       }
       visibleWidth = next;
     }
-    for (let index = cut; index < children.length; index++) children[index].setAttribute('data-bar-overflow', '');
+    for (let index = cut; index < children.length; index++) {
+      if (!isHelp(children[index])) children[index].setAttribute('data-bar-overflow', '');
+    }
     setOverflowing(true);
   }, [wrapperRef]);
 
