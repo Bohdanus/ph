@@ -153,7 +153,7 @@ export const createPaintToolbar = (toolName: PaintBarToolName): ToolbarRightComp
     };
 
     return (
-      <div className="flex h-full flex-row items-center gap-5 overflow-x-auto">
+      <div className="flex h-full flex-row items-center gap-5">
         <label htmlFor={`${toolName}-preset`} className={FIELD_CLASS}>
           Brush Preset
           <select

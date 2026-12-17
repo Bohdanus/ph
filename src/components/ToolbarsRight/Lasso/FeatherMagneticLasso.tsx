@@ -228,7 +228,7 @@ const FeatherMagneticLasso: React.FC<{}> = () => {
             onMouseLeave={hideInfoTooltipSoon}
           >
             <div className="mb-2 font-bold text-gray-900 dark:text-white">Feather Magnetic Lasso settings</div>
-            <div className="mb-2 text-[10px] text-gray-500 dark:text-gray-400">
+            <div className="mb-2 text-[10px] text-gray-600 dark:text-gray-300">
               The magnetic path samples the final merged canvas and snaps to gradient edges; copy output uses a
               feathered alpha mask.
             </div>
@@ -247,7 +247,7 @@ const FeatherMagneticLasso: React.FC<{}> = () => {
 
   return (
     <>
-      <div className="flex h-full flex-row items-center gap-4 overflow-x-auto">
+      <div className="flex h-full flex-row items-center gap-4">
         <div className="flex min-w-56 items-start gap-2 rounded border border-blue-200 bg-blue-50 px-2 py-1 text-[10px] text-blue-800 dark:border-blue-800 dark:bg-blue-900/20 dark:text-blue-300">
           <div>
             <div>Click to start → Move along edge → Click anchors → double-click closes</div>

@@ -331,7 +331,7 @@ const Text: React.FC<{}> = () => {
   };
 
   return (
-    <div className="flex flex-row items-center gap-3 h-full w-full min-w-0 overflow-x-auto [&>*]:shrink-0">
+    <div className="flex flex-row items-center gap-3 h-full w-full min-w-0 [&>*]:shrink-0">
       {/*
        * Adobe's ONE visible tell for edit mode, and the reason there is no text field here any more.
        *

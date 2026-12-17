@@ -60,7 +60,7 @@ const Eraser: React.FC<{}> = () => {
   };
 
   return (
-    <div className="flex h-full flex-row items-center gap-5 overflow-x-auto">
+    <div className="flex h-full flex-row items-center gap-5">
       <label htmlFor="eraser-mode" className={`${FIELD_CLASS} min-w-24`}>
         Mode
         <select className={SELECT_CLASS} id="eraser-mode" value={mode} onChange={handleModeChange}>

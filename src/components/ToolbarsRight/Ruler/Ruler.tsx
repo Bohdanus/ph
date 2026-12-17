@@ -4,7 +4,7 @@ import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { formatRulerAngle, formatRulerDistance, measureRuler } from '../../../tools/ruler.ts';
 import { clearRulerMeasurement, useRulerMeasurement } from '../../../tools/ruler-measurement-store.ts';
 
-const BAR_CLASS = 'flex h-full flex-row items-center gap-5 overflow-x-auto';
+const BAR_CLASS = 'flex h-full flex-row items-center gap-5';
 const READOUT_CLASS = 'flex min-w-14 flex-col text-[10px] font-medium text-gray-700 dark:text-gray-300';
 const VALUE_CLASS =
   'h-7 rounded border border-gray-300 bg-white px-2 text-xs tabular-nums dark:border-gray-600 dark:bg-gray-800';
