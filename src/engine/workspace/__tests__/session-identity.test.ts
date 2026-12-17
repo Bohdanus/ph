@@ -246,6 +246,8 @@ describe('capture validation and immutability', () => {
       { ...good, sessionId: '' },
       { ...good, branchRevision: -1 },
       { ...good, kind: 'other' },
+      // Fields inherited from a prototype are not own fields of an issued token.
+      Object.create({ ...good }),
     ];
     for (const token of forgedTokens) {
       const result = checkDataToken(token as DataToken, obs);

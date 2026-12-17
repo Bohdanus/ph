@@ -296,6 +296,22 @@ describe('filterDialogGpuRefusal', () => {
     ).toBe('needs-gpu');
   });
 
+  // PEWORK-245 follow-up: a caller that gives only one side must get a refusal, not a TypeError from a non-null assertion.
+  it('refuses with only one side given instead of throwing', () => {
+    const onlyHeight = filterDialogGpuRefusal(
+      { pixels: 20_000 * 100, gpuAvailable: true, height: 20_000, gpuMaxSide: 16_384 },
+      label
+    );
+    expect(onlyHeight?.code).toBe('needs-gpu');
+    expect(onlyHeight?.message).toContain('20,000');
+    const onlyWidth = filterDialogGpuRefusal(
+      { pixels: 20_000 * 100, gpuAvailable: true, width: 20_000, gpuMaxSide: 16_384 },
+      label
+    );
+    expect(onlyWidth?.code).toBe('needs-gpu');
+    expect(onlyWidth?.message).toContain('20,000');
+  });
+
   it('allows a raster whose sides fit the GPU texture limit, at the limit inclusive, and a small raster either way', () => {
     expect(
       filterDialogGpuRefusal(

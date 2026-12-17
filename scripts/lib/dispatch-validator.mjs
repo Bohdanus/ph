@@ -62,6 +62,8 @@ export const EDGE_KINDS = Object.freeze(['hard', 'related', 'decision', 'verific
 export const LANES = Object.freeze(['dispatch', 'blocked', 'reconciliation', 'claimed', 'review', 'done', 'other']);
 
 const SHA = /\b[0-9a-f]{9,40}\b/gi;
+// Whole UUIDs (chat ids) are removed before commit-like words are read: their 12-hex tail would match SHA.
+const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 
 /**
  * PEWORK-405: the evidence of a card that was only PLANNED against a source file names that file by an immutable link,
@@ -581,7 +583,9 @@ export function validateDispatch(snapshot, { verifiedDispositionFingerprints } =
       const sourceOnly = isSourceOnlyRecord(evidence);
       const trusted = sourceOnly && completeness === 'complete';
       // Hex words are compared in lower case: git prints them so, and a receipt typed in capitals is still a receipt.
-      const receiptsFound = trusted ? [] : [...evidence.matchAll(SHA)].map((m) => m[0].toLowerCase());
+      const receiptsFound = trusted
+        ? []
+        : [...evidence.replace(UUID, ' ').matchAll(SHA)].map((m) => m[0].toLowerCase());
       if (receiptsFound.length > 0) {
         lane = 'reconciliation';
         reasons.push('proposed-with-landed-evidence');

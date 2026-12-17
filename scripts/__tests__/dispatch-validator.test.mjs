@@ -343,6 +343,13 @@ describe('identity, claims and evidence', () => {
     expect(at('2026-12-12T11:59:59.999Z')).toMatchObject({ lane: 'claimed', reasons: ['claim-expired-do-not-steal'] });
   });
 
+  it('a chat UUID in evidence is not read as a commit sha (its 12-hex tail would match)', () => {
+    const rows = [
+      row(P(1), [], 'Proposed', { evidence: 'ANNOUNCE from Chat a54aabc2-ebd6-4955-9cef-f826958dcaf5, no commit' }),
+    ];
+    expect(byCode(validateDispatch(snap(rows)))[P(1)]).toMatchObject({ lane: 'dispatch', eligible: true });
+  });
+
   it('a Proposed row with landed evidence is the reconciliation lane, not dispatched; with knownShas a missing receipt is flagged stale', () => {
     const rows = [
       row(P(1), [], 'Proposed', { evidence: 'merged at 2c44eb8bc6e3b3523d128995979dcf73b81f2f7f, tests green' }),
