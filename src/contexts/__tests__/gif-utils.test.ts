@@ -402,6 +402,66 @@ describe('GIF transparent palette slot', () => {
     expect(gif.globalColorTable[indices[3]]).toEqual([0, 0, 0]);
   });
 
+  it('keeps a semi-opaque black pixel off the reserved transparent slot, because the slot is its nearest colour', async () => {
+    // The reserved entry is transparent black, so for black at alpha 128 it is a closer RGBA match
+    // than any of the opaque colours. Alpha 127 is the last value that belongs on the slot.
+    const width = 6;
+    const height = 1;
+    const data = new Uint8ClampedArray([
+      0, 0, 0, 0, 0, 0, 0, 127, 0, 0, 0, 128, 0, 0, 0, 129, 255, 255, 255, 255, 200, 40, 40, 255,
+    ]);
+
+    const gif = await encode(width, height, data);
+    const control = graphicControl(gif);
+    const indices = decodeIndices(imageBlock(gif));
+
+    expect(indices).toHaveLength(width * height);
+    expect(control.packed & 0x01).toBe(0x01);
+    expect(control.transparentIndex).toBe(0);
+    expect(indices[0]).toBe(0);
+    expect(indices[1]).toBe(0);
+    expect(indices[2]).not.toBe(0);
+    expect(indices[3]).not.toBe(0);
+    // Quantised RGB is not asserted exactly; what matters is that the pixel stays visible.
+    expect(indices[4]).not.toBe(0);
+    expect(indices[5]).not.toBe(0);
+    expect(indices.filter((entry) => entry === 0)).toHaveLength(2);
+  });
+
+  it('writes no transparent-slot index for any pixel above the threshold in a frame full of soft blacks', async () => {
+    const width = 16;
+    const height = 16;
+    const data = gradient(width, height);
+    for (let pixel = 0; pixel < width * height; pixel += 1) {
+      const offset = pixel * 4;
+      if (pixel % 4 === 0) {
+        data[offset] = 0;
+        data[offset + 1] = 0;
+        data[offset + 2] = 0;
+        data[offset + 3] = 128 + (pixel % 120);
+      }
+    }
+    data[3] = 0;
+    data[4 * 5 + 3] = 0;
+
+    const gif = await encode(width, height, data);
+    const indices = decodeIndices(imageBlock(gif));
+
+    expect(graphicControl(gif).transparentIndex).toBe(0);
+    for (let pixel = 0; pixel < width * height; pixel += 1) {
+      expect(indices[pixel] === 0).toBe(data[pixel * 4 + 3] <= 127);
+    }
+  });
+
+  it('keeps a fully opaque frame and an all-transparent frame unchanged', async () => {
+    const opaque = await encode(4, 4, gradient(4, 4));
+    expect(graphicControl(opaque).packed & 0x01).toBe(0);
+
+    const clear = await encode(2, 2, new Uint8ClampedArray(2 * 2 * 4));
+    expect(graphicControl(clear).packed & 0x01).toBe(0x01);
+    expect(decodeIndices(imageBlock(clear))).toEqual([0, 0, 0, 0]);
+  });
+
   it('spends no palette slot on a frame whose softest pixel is above the threshold', async () => {
     // Nothing here binarises transparent, so the frame stays unflagged and keeps the full
     // colour budget rather than reserving a slot that no pixel points at. The four levels
