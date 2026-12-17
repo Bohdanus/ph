@@ -89,6 +89,7 @@ import {
 import { getAssetRegistry, type DocumentAssetTransaction } from './asset-registry.ts';
 import { containFit } from '../util/contain-fit.ts';
 import { useResizeObserverRAF } from '../hooks/useResizeObserver.ts';
+import { captureDocumentSlice, applyDocumentSlice, isDocumentSlice, type DocumentSlice } from './document-slice.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 import { hydrateToolSettingsFromStorage } from '../util/tool-settings-storage.ts';
 import {
@@ -422,6 +423,11 @@ type ReplaceDocumentIntentPayload = {
   updates: StoreUpdates;
   history: HistoryItem[];
   historyIndex?: number;
+  /**
+   * Keep the outgoing document alive as a parked, switchable document instead of disposing it (PEWORK-578). Only meaningful
+   * when the id changes; the caller captures the outgoing slice with `captureDocumentSlice(getCurrentState())` first.
+   */
+  retainOutgoing?: boolean;
   durableDiagnostics?: readonly MigrationDiagnostic[];
   durableDocument?: never;
   durableStatus?: never;
@@ -463,6 +469,13 @@ export type Action =
       type: 'REPLACE_DOCUMENT';
       payload: ReplaceDocumentIntentPayload | ReplaceDocumentCommittedPayload;
     }
+  /**
+   * Make a PARKED document the live one, reinstating its own id, revision and history (not minting a new one), and park the
+   * document that was live. Refused with no state change unless `incoming` is a parked document.
+   */
+  | { type: 'SWITCH_DOCUMENT'; payload: { incoming: DocumentSlice } }
+  /** End a parked document's lifetime: its assets and presentation caches are released. Refused for a live or unknown id. */
+  | { type: 'RELEASE_PARKED_DOCUMENT'; payload: { documentId: string } }
   | {
       type: 'SET_DURABLE_STATUS';
       payload: { status: DurableDocumentStatus; diagnostics: readonly MigrationDiagnostic[] };
@@ -534,6 +547,8 @@ export const INTERCEPTED_STORE_ACTION_TYPES = [
   'COMMIT_DOCUMENT_EDIT',
   'APPLY_HISTORY_REPLAY',
   'REPLACE_DOCUMENT',
+  'SWITCH_DOCUMENT',
+  'RELEASE_PARKED_DOCUMENT',
 ] as const satisfies readonly StoreAction['type'][];
 
 const INTERCEPTED_STORE_ACTIONS: ReadonlySet<StoreAction['type']> = new Set(INTERCEPTED_STORE_ACTION_TYPES);
@@ -1150,6 +1165,12 @@ function reducer(state: StoreData, action: StoreAction): StoreData {
         diagnostics: committedPayload.durableDiagnostics,
       });
     }
+    // The dispatcher decides whether a switch is admitted; by the time it reaches the reducer the slice is a parked document.
+    case 'SWITCH_DOCUMENT':
+      return applyDocumentSlice(state, action.payload.incoming);
+    // A release only touches the asset registry and the presentation scope, which the dispatcher owns.
+    case 'RELEASE_PARKED_DOCUMENT':
+      return state;
     case 'SET_COLOR':
       return { ...state, color: action.payload };
     case 'SET_BACKGROUND_COLOR':
@@ -1414,6 +1435,11 @@ function retireDepartedPresentationBitmaps(
 }
 
 /** Ids whose candidate record is not the stored record, added or removed ids included. */
+/** A document can be parked only if it has a real identity: the pre-document placeholder cannot. */
+function canPark(state: StoreData): boolean {
+  return isDocumentSlice(captureDocumentSlice(state));
+}
+
 function divergentLayerIds(current: LayersRecord, next: LayersRecord): string[] {
   return [...new Set([...Object.keys(current), ...Object.keys(next)])]
     .filter((id) => !Object.is(current[id], next[id]))
@@ -1567,6 +1593,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // actions rebase on the logical state. A concurrent render can represent an
   // older lane snapshot; syncing from it in an effect would rewind accepted work.
   const latestStateRef = useRef(storeState);
+  // Documents that are open but not live (PEWORK-578). Their assets and presentation caches must outlive the id change that
+  // would normally release them; only a switch back or an explicit release ends them.
+  const parkedDocumentIdsRef = useRef<Set<string>>(new Set());
   const isStoreMountedRef = useRef(true);
   const replayAnchor = useRef<ReplayAnchor | null>(null);
   const historyReplayAttemptRef = useRef(0);
@@ -1596,8 +1625,22 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   useEffect(() => () => presentationScope.dispose(), [presentationScope]);
   useEffect(() => {
     const releasedDocumentId = storeState.documentId;
-    return () => presentationScope.releaseDocument(releasedDocumentId);
+    return () => {
+      if (parkedDocumentIdsRef.current.has(releasedDocumentId)) return;
+      presentationScope.releaseDocument(releasedDocumentId);
+    };
   }, [presentationScope, storeState.documentId]);
+  // Provider teardown ends every parked document too: nothing else holds them.
+  useEffect(() => {
+    const parked = parkedDocumentIdsRef.current;
+    return () => {
+      for (const documentId of parked) {
+        getAssetRegistry().disposeDocument(documentId);
+        presentationScope.releaseDocument(documentId);
+      }
+      parked.clear();
+    };
+  }, [presentationScope]);
 
   const publishDurablePresentation = async (
     state: StoreData,
@@ -2329,8 +2372,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         ),
         action.payload.durableDiagnostics ?? []
       );
+      const parked = parkedDocumentIdsRef.current;
+      // A replacement may not take the id of a parked document: two live records of one id would share a lifetime.
+      if (parked.has(action.payload.documentId)) return;
       if (currentState.documentId !== action.payload.documentId) {
-        getAssetRegistry().disposeDocument(currentState.documentId);
+        if (action.payload.retainOutgoing && canPark(currentState)) {
+          parked.add(currentState.documentId);
+        } else {
+          getAssetRegistry().disposeDocument(currentState.documentId);
+        }
       }
       const nextState = projectReplacedDocument(currentState, action.payload, converted);
       latestStateRef.current = nextState;
@@ -2356,6 +2406,33 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       // Clear unbounded text raster cache on document replacement (ADR-0003: bounded cache)
       clearTextRasterCache();
+      return;
+    }
+    if (action.type === 'SWITCH_DOCUMENT') {
+      const { incoming } = action.payload;
+      const parked = parkedDocumentIdsRef.current;
+      if (!isDocumentSlice(incoming) || !parked.has(incoming.documentId)) return;
+      // The live document is never in the parked set, so a switch to it is refused by the check above.
+      if (!canPark(currentState)) return;
+      // A replay that has not published yet belongs to the departing document; leaving would strand it.
+      if (hasPendingHistoryReplayPresentation(currentState.documentId, currentState.documentRevision)) return;
+      parked.add(currentState.documentId);
+      parked.delete(incoming.documentId);
+      latestStateRef.current = reducer(currentState, action);
+      // Transient drafts and the replay anchor belong to the document that left; the caller settles gestures before switching.
+      previewLayersRef.current = {};
+      replayAnchor.current = null;
+      rawDispatch(action);
+      return;
+    }
+    if (action.type === 'RELEASE_PARKED_DOCUMENT') {
+      const { documentId } = action.payload;
+      const parked = parkedDocumentIdsRef.current;
+      // The live document is never in the parked set, so releasing it is refused here too.
+      if (!parked.has(documentId)) return;
+      parked.delete(documentId);
+      getAssetRegistry().disposeDocument(documentId);
+      presentationScope.releaseDocument(documentId);
       return;
     }
     // Unreachable at runtime: the chain above returns for every intercepted
@@ -2450,6 +2527,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     () => () => {
       // The registry tombstones disposed document IDs, so this cleanup safely
       // backs up synchronous dispatch disposal and React development probes.
+      if (parkedDocumentIdsRef.current.has(storeState.documentId)) return;
       getAssetRegistry().disposeDocument(storeState.documentId);
     },
     [storeState.documentId]

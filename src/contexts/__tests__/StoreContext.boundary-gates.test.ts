@@ -253,6 +253,8 @@ const ALL_PUBLIC_ACTIONS: Record<PublicAction['type'], true> = {
   COMMIT_DOCUMENT_EDIT: true,
   APPLY_HISTORY_REPLAY: true,
   REPLACE_DOCUMENT: true,
+  SWITCH_DOCUMENT: true,
+  RELEASE_PARKED_DOCUMENT: true,
   SET_DURABLE_STATUS: true,
   SET_COLOR: true,
   SET_BACKGROUND_COLOR: true,
@@ -276,7 +278,7 @@ type Equal<Left, Right> =
 
 /**
  * The two `InternalAction` types. They are not exported, so the record above
- * cannot reach them, and a census that stopped at the public 31 would pass over
+ * cannot reach them, and a census that stopped at the public 33 would pass over
  * exactly the arms nothing in production dispatches.
  */
 const INTERNAL_ACTION_TYPES = [
@@ -426,7 +428,7 @@ describe('StoreContext boundary gates', () => {
 
   it('keeps the public action union exhaustive and rejects internal actions', () => {
     const actionTypes = Object.keys(ALL_PUBLIC_ACTIONS) as PublicAction['type'][];
-    expect(actionTypes).toHaveLength(31);
+    expect(actionTypes).toHaveLength(33);
     expect(new Set(actionTypes).size).toBe(actionTypes.length);
     expect(ALL_PUBLIC_ACTIONS as Record<Action['type'], true>).toEqual(ALL_PUBLIC_ACTIONS);
 

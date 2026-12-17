@@ -51,7 +51,7 @@ export type SessionSwitcherDeps<T, P> = Readonly<{
   /** Builds the target's presentation without touching the active photo. May be slow; may reject. */
   prepare: (target: SessionRecord<T>) => Promise<P>;
   /** The synchronous commit of the prepared presentation (canvas, active id, panels). Must not return a promise. */
-  publish: (prepared: P, target: SessionRecord<T>) => void;
+  publish: (prepared: P, target: SessionRecord<T>, outgoing: SessionRecord<T>) => void;
 }>;
 
 const refused = (reason: SwitchRefusal, error?: unknown): SwitchOutcome =>
@@ -96,9 +96,10 @@ export function createSessionSwitcher<T, P>(deps: SessionSwitcherDeps<T, P>) {
       published = publishIfCurrent(outgoingToken, observeSession(now, outgoingToken.sessionId), () => {
         const activated = activateSession(now, record.id);
         if (!activated.ok) throw new Error(`activation refused: ${activated.reason}`);
-        deps.setRegistry(activated.registry);
+        // Everything that can throw, including a listener reacting to the new registry, is inside the rollback.
         try {
-          deps.publish(prepared, current);
+          deps.setRegistry(activated.registry);
+          deps.publish(prepared, current, getSession(now, outgoingToken.sessionId)!);
         } catch (error) {
           deps.setRegistry(before);
           throw error;

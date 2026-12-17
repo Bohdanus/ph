@@ -88,6 +88,11 @@ describe('session switch: prepare, then publish synchronously', () => {
     expect(h.registry().activeId).toBe(b);
     expect(h.published).toEqual([{ id: b, prepared: 'B-canvas' }]);
     expect(getSession(h.registry(), a)).toBe(getSession(before, a));
+    expect(h.publish).toHaveBeenCalledWith(
+      'B-canvas',
+      expect.objectContaining({ id: b }),
+      expect.objectContaining({ id: a })
+    );
   });
 
   it('the outgoing photo is closed while A prepares: the late A result is stale-active and never paints', async () => {
