@@ -375,15 +375,24 @@ export const FileProvider = ({ children }: FileProviderProps) => {
   // from the file name alone otherwise) and cannot inherit the old request's `saving` or error state.
   const [saveDialogGeneration, setSaveDialogGeneration] = useState(0);
 
+  // Takes the Open request that is waiting for the picker out of the ref, so it can be settled exactly once and no
+  // later request can reach it (PEWORK-571). Returns the request's own resolver, or null when none is waiting.
+  const takeWaitingUpload = useCallback(() => {
+    const resolver = uploadResolverRef.current;
+    uploadResolverRef.current = null;
+    return resolver;
+  }, []);
+
   useEffect(() => {
     const input = fileInputRef.current;
-    const cancel = () => {
-      uploadResolverRef.current?.(null);
-      uploadResolverRef.current = null;
-    };
+    const cancel = () => takeWaitingUpload()?.(null);
     input?.addEventListener('cancel', cancel);
-    return () => input?.removeEventListener('cancel', cancel);
-  }, []);
+    return () => {
+      input?.removeEventListener('cancel', cancel);
+      // A request still waiting for the picker when the provider goes away is settled, never left hanging.
+      takeWaitingUpload()?.(null);
+    };
+  }, [takeWaitingUpload]);
 
   // Pre-warm AVIF encoder WASM to eliminate first-encode fetch latency (~3.5MB)
   useEffect(() => {
@@ -391,29 +400,29 @@ export const FileProvider = ({ children }: FileProviderProps) => {
   }, []);
 
   const handleFileInputChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
+    const input = event.target;
+    const file = input.files?.[0];
+    // The picker that fired this event belongs to the request waiting RIGHT NOW. It is taken before the decode
+    // starts, because a later Open can replace the ref while this file is still decoding, and that request must
+    // never receive this file (PEWORK-571). Every taken resolver is settled exactly once, below.
+    const resolver = takeWaitingUpload();
 
     if (!file) {
-      // If there's a resolver waiting, resolve with null (canceled)
-      uploadResolverRef.current?.(null);
-      uploadResolverRef.current = null;
+      // Cancelled picker: the request waiting for it settles with null.
+      resolver?.(null);
       return;
     }
 
-    try {
-      const data = await loadDocumentFile(file);
-      // Resolve any waiting promise
-      uploadResolverRef.current?.(data);
-      uploadResolverRef.current = null;
-    } catch (error) {
-      console.error('Failed to load image:', error);
-      uploadResolverRef.current?.(null);
-      uploadResolverRef.current = null;
+    // Reset the input at once so the same file can be chosen again by the next picker. The File object stays valid.
+    if (input) {
+      input.value = '';
     }
 
-    // Reset input so the same file can be selected again if needed
-    if (event.target) {
-      event.target.value = '';
+    try {
+      resolver?.(await loadDocumentFile(file));
+    } catch (error) {
+      console.error('Failed to load image:', error);
+      resolver?.(null);
     }
   };
 
@@ -426,11 +435,15 @@ export const FileProvider = ({ children }: FileProviderProps) => {
 
   const openLoadImageDialog = useCallback(() => {
     return new Promise<ImageUploadResponse | null>((resolve) => {
+      // A request still waiting for a picker that reported neither a choice nor a cancel is superseded by this one
+      // and settles with null; it is never overwritten and left hanging.
+      const superseded = takeWaitingUpload();
       uploadResolverRef.current = resolve;
+      superseded?.(null);
       // trigger file picker
       fileInputRef.current?.click();
     });
-  }, []);
+  }, [takeWaitingUpload]);
 
   const openSaveImageDialog = useCallback(
     (input: ImageSaveInput) => {
