@@ -241,6 +241,7 @@ describe('pre-push stale branch detection', () => {
     expect(scripts['gate:push']).toContain('node scripts/ph-heavy.mjs gate:push -- npm run --silent gate:push:inner');
     expect(scripts['gate:push:inner']).toBe('node scripts/gate-push.mjs');
     expect(PUSH_GATE_COMMANDS).toEqual([
+      ['npm', ['run', '--silent', 'test:meta']],
       ['npm', ['run', '--silent', 'test', '--', '--silent']],
       ['npm', ['run', '--silent', 'test:performance']],
     ]);

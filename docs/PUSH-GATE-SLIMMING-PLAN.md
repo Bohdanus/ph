@@ -21,9 +21,15 @@ Of the top 16, twelve are process or git tooling tests that spawn real processes
 
 The push gate is a smoke screen for the pushed tree, not the proof. The full suite already runs in hosted CI, sharded, on the published SHA. One gate per machine stays as it is. What changes is what that one gate runs.
 
+## What is already done and what other cards own
+
+- Done 17 Dec: `test:meta` is the gate's first command (seconds) and failing test files are listed at the end of a failed run.
+- PEWORK-947 owns the worker share for the same gate (up to 65 percent of the machine; measured wall time 35 to 40 minutes on a 12-core 7.8 GB host versus about 19 on this Mac). PEWORK-949 owns the heavy-slot queue. This plan must not duplicate them: it changes only WHICH tests the gate runs and WHEN, so the gains multiply.
+- Safety argument for every item below: a test dropped from the push gate must run in hosted CI on the published SHA, and a test moved to a faster position keeps running. A skip is a decision with a CI owner.
+
 ## Proposal, in order of cost and risk
 
-1. **Gate = typecheck + build + critical set** (cheap, one line in `PUSH_GATE_COMMANDS`).
+1. **Gate = typecheck + build + critical set** (cheap, one line in `PUSH_GATE_COMMANDS`). The first step, `test:meta`, is already in.
    Critical set: every `src/**` test file except a named slow list, plus the meta-tests that fail on registration drift (`test-write-boundaries`, `suite-budgets`, `e2e-timeout-contract`, `docs-index`, `tool-descriptions`, the census tests). Those meta-tests are fast and caused most of the publish failures seen on 17 Dec.
 2. **Process-tooling tests run only when they can have changed**: select `scripts/__tests__/*` files by a dependency map from `scripts/**` paths touched since the last published SHA (vitest `--changed <sha>` is the cheap start). A change under `scripts/lib/publication*` runs the publication tests; an editor-only change runs none of them. Full set stays in CI.
 3. **Move the long-tail property and fuzz tests to a `slow` project** that CI runs and the gate skips: tv-rl-deconvolution, chart-seam-torture, smudgePickupFuzz, smudge-engine.property, architecture-smudge-union-allocation. They guard numerics, so CI must keep them; a local publish need not wait 4 minutes for them.
