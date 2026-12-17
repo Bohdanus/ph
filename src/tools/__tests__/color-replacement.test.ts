@@ -592,6 +592,36 @@ describe('samplePixelAt', () => {
     expect(samplePixelAt(imageData, { x: 9, y: 2 })).toBeNull();
     expect(samplePixelAt(imageData, { x: 1, y: -1 })).toBeNull();
   });
+
+  // PEWORK-604: a point that is not a coordinate must read as "no pixel", never as a colour with undefined channels.
+  it.each([
+    ['NaN x', { x: Number.NaN, y: 1 }],
+    ['NaN y', { x: 1, y: Number.NaN }],
+    ['NaN x and y', { x: Number.NaN, y: Number.NaN }],
+    ['+Infinity x', { x: Number.POSITIVE_INFINITY, y: 1 }],
+    ['-Infinity y', { x: 1, y: Number.NEGATIVE_INFINITY }],
+    ['-0.5 x', { x: -0.5, y: 1 }],
+    ['x at the width', { x: 4, y: 1 }],
+    ['y at the height', { x: 1, y: 4 }],
+  ])('returns null for %s', (_label, point) => {
+    expect(samplePixelAt(imageDataFrom(4, 4, [[1, 2, 10, 20, 30]]), point)).toBeNull();
+  });
+
+  it('still floors a fractional in-image point to its pixel and reads the last row and column', () => {
+    const imageData = imageDataFrom(4, 4, [
+      [1, 2, 10, 20, 30],
+      [3, 3, 7, 8, 9],
+    ]);
+
+    expect(samplePixelAt(imageData, { x: 1.9, y: 2.5 })).toEqual({ r: 10, g: 20, b: 30, a: 255 });
+    expect(samplePixelAt(imageData, { x: 3.999, y: 3.999 })).toEqual({ r: 7, g: 8, b: 9, a: 255 });
+    expect(samplePixelAt(imageData, { x: -0, y: 0 })).toEqual({ r: 255, g: 0, b: 255, a: 255 }); // the fixture's untouched background
+  });
+
+  it('refuses an empty image for any point', () => {
+    expect(samplePixelAt(imageDataFrom(0, 4, []), { x: 0, y: 0 })).toBeNull();
+    expect(samplePixelAt(imageDataFrom(4, 0, []), { x: 0, y: 0 })).toBeNull();
+  });
 });
 
 describe('the registered processor', () => {
