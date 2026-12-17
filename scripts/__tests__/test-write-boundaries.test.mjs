@@ -108,8 +108,8 @@ const REVIEWED = {
   },
   'reconcile-report.test.mjs': {
     scope:
-      'Pure functions and an in-memory command-line harness over an in-memory model of read-only git (an injected runner records every command); the only filesystem access is reading its own two source files to assert they import no database, network or write API.',
-    patterns: ``,
+      'Pure functions and an in-memory command-line harness over an in-memory model of read-only git (an injected runner records every command), plus a real-git describe: each test makes one throwaway repository in a unique OS temporary directory, writes a few small files there, runs real git processes (init, add, commit, merge, checkout, revert, rev-parse with a fixed test identity and signing off, and the report itself, which only reads) with GIT_* variables removed from the child environment, and removes the directory afterward; nothing outside it, no network and no real repository is touched. The module under test also reads its own two source files to assert they import no database, network or write API.',
+    patterns: `filesystem-write:rmSync=1 filesystem-write:mkdtempSync=1 subprocess:spawnSync=2 filesystem-write:writeFileSync=1`,
   },
   'nightly-hardening-drain.test.mjs': {
     scope:

@@ -134,6 +134,7 @@ const BUDGETED = [
   'publication-guard.test.mjs',
   'publish-main-ssh.test.mjs',
   'quiet-command.test.mjs',
+  'reconcile-report.test.mjs',
   'recover-stale-auto-merge.test.mjs',
   'reference-transaction.test.mjs',
   'repo-state-gate.test.mjs',
