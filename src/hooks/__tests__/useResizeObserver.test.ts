@@ -417,7 +417,16 @@ describe('useResizeObserverRAF', () => {
     it('observes the BORDER box, so a border-only or padding-only change notifies', () => {
       mount();
 
-      expect(getInstance()!.observe).toHaveBeenCalledExactlyOnceWith(expect.anything(), { box: 'border-box' });
+      expect(getInstance()!.observe).toHaveBeenCalledWith(expect.anything(), { box: 'border-box' });
+    });
+
+    it('also observes the CONTENT box, so a border added to a fixed-size element still notifies', () => {
+      mount();
+
+      // A border or padding added inside a fixed border box shrinks the client area without changing the border
+      // box, so only a content-box observation reports it, and the fit scale is measured from the client area.
+      expect(getInstance()!.observe).toHaveBeenCalledWith(expect.anything(), { box: 'content-box' });
+      expect(getInstance()!.observe).toHaveBeenCalledTimes(2);
     });
 
     it('reports the latest entry when several arrive in one callback', () => {

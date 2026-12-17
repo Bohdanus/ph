@@ -51,9 +51,12 @@ export function useResizeObserverRAF(ref: RefObject<HTMLElement | null>, onResiz
       });
     });
 
-    // Explicitly the border box: the default is the content box, which does not notify when only the border or
-    // padding changes, while the size reported below is the border box (PEWORK-570).
+    // Both boxes. The size reported below is the border box, and the default content box does not notify when
+    // only the border or padding changes (PEWORK-570). The border box alone is not enough either: a border or
+    // padding added to a fixed-size element leaves its border box unchanged while the client area that the fit
+    // scale is measured from shrinks, so a content-box observation is what notifies that case (the zoom e2e).
     observer.observe(el, { box: 'border-box' });
+    observer.observe(el, { box: 'content-box' });
 
     return () => {
       observer.disconnect();
