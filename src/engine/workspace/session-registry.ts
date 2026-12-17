@@ -14,6 +14,8 @@
  *    to "the active session": falling back is exactly the failure the identity tokens exist to prevent.
  *  - A closed id is never minted again (ordinals only increase) and reports `closed`, so a late callback holding a
  *    token from before the close is refused as closed, not mistaken for a different, newer session.
+ *  - Ids are unique ACROSS registries too: each registry mints under its own random instance nonce, so a token kept from
+ *    an older registry (a remounted workspace, say) names an id the new one never minted and reads `missing-target`.
  *  - Closing the active session leaves NO session active. Activating a survivor is a separate, explicit step the
  *    caller takes only after its own admission succeeds (the low-memory close path never needs a second presentation).
  *  - Opening a session never changes which one is active, except into an empty workspace; switching is explicit.
@@ -49,6 +51,8 @@ export type SessionRegistry<T> = Readonly<{
   activationEpoch: number;
   /** Next ordinal to mint; only ever increases. */
   nextOrdinal: number;
+  /** Random per-registry nonce, part of every minted id, so two registries never mint the same id. */
+  instanceId: string;
 }>;
 
 export type RegistryRefusal = 'missing-target' | 'closed' | 'malformed-target';
@@ -61,6 +65,14 @@ export type OpenResult<T> = Readonly<{ registry: SessionRegistry<T>; id: Session
 
 const ID_PREFIX = 'session-';
 
+/** A random nonce for one registry. `crypto.randomUUID` where available; the fallback only has to differ between instances. */
+function mintInstanceId(): string {
+  const cryptoApi = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
+  if (typeof cryptoApi?.randomUUID === 'function') return cryptoApi.randomUUID();
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${(fallbackCounter++).toString(36)}`;
+}
+let fallbackCounter = 0;
+
 export function createSessionRegistry<T>(): SessionRegistry<T> {
   return Object.freeze({
     sessions: Object.freeze([]),
@@ -68,6 +80,7 @@ export function createSessionRegistry<T>(): SessionRegistry<T> {
     activeId: null,
     activationEpoch: 0,
     nextOrdinal: 1,
+    instanceId: mintInstanceId(),
   });
 }
 
@@ -97,7 +110,7 @@ function locate<T>(registry: SessionRegistry<T>, target: unknown): { reason: Reg
  * any later one is added inactive and the active session, its epoch and its data are untouched.
  */
 export function openSession<T>(registry: SessionRegistry<T>, input: { label: string; data: T }): OpenResult<T> {
-  const id = `${ID_PREFIX}${registry.nextOrdinal}`;
+  const id = `${ID_PREFIX}${registry.instanceId}-${registry.nextOrdinal}`;
   const record: SessionRecord<T> = Object.freeze({
     id,
     label: input.label,

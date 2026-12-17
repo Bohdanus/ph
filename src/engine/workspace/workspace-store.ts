@@ -10,6 +10,18 @@
  * another one is active, and how that state is snapshotted and restored (REPLACE_DOCUMENT mints a fresh document id and drops
  * selection/view, so it cannot be the restore path as it is) is a design decision recorded on the card, not something to guess here.
  * Until then nothing constructs this store outside tests, so default behavior cannot change.
+ *
+ * Rules this store keeps (PEWORK-578 review):
+ *  - The active session cannot be closed while another session is open: there is no `activate` writer here, so closing it would
+ *    leave `activeId` null with survivors that `switchTo` can never reach. Callers switch to a neighbour first (closePhoto does);
+ *    closing the active session when it is the ONLY one empties the workspace.
+ *  - A switch is one transaction: activation and publication (including any write publish makes back into this store) happen
+ *    with listeners silent and are undone if anything throws. Listeners are notified ONCE at the end of the outermost step,
+ *    whenever the step wrote anything: after a success they see the new registry; after a rollback they see the restored one,
+ *    so a reader that peeked at an intermediate snapshot during the step is told to read again.
+ *  - Every listener is notified even when one throws. A write that happened stays; listener errors are reported afterwards
+ *    through `onListenerError` (default: rethrown asynchronously, like an event listener's error), never thrown into the writer.
+ *    A handler that itself throws is reported the same asynchronous way, so notifying can never throw.
  */
 import {
   activateSession,
@@ -24,19 +36,80 @@ import {
 import { createSessionSwitcher, type SwitchOutcome } from './session-switch.ts';
 
 export type WorkspaceStoreOptions<T, P> = Readonly<{
-  prepare: (target: SessionRecord<T>) => Promise<P>;
+  prepare: (target: SessionRecord<T>, signal: AbortSignal) => Promise<P>;
   publish: (prepared: P, target: SessionRecord<T>, outgoing: SessionRecord<T>) => void;
+  /** Releases a preparation the switcher will not publish (superseded, stale, or publish failed). */
+  discard?: (prepared: P, target: SessionRecord<T>) => void;
+  /** Receives each error a listener throws. Default: rethrown on a microtask, so it surfaces but never breaks the write. */
+  onListenerError?: (error: unknown) => void;
 }>;
+
+const reportAsync = (error: unknown) => {
+  queueMicrotask(() => {
+    throw error;
+  });
+};
 
 export function createWorkspaceStore<T, P>(options: WorkspaceStoreOptions<T, P>) {
   let registry: SessionRegistry<T> = createSessionRegistry<T>();
   const listeners = new Set<() => void>();
+  /** Depth of the running `commit`; while above zero, writes are silent. */
+  let transaction = 0;
+  const onListenerError = options.onListenerError ?? reportAsync;
+
+  /** Never throws: a listener error goes to the handler, and a handler error is rethrown on a microtask. */
+  const notify = () => {
+    // Snapshot the set: a listener may unsubscribe while being notified. Every listener runs even if an earlier one threw.
+    for (const listener of [...listeners]) {
+      try {
+        listener();
+      } catch (error) {
+        try {
+          onListenerError(error);
+        } catch (handlerError) {
+          reportAsync(handlerError);
+        }
+      }
+    }
+  };
+
+  /** Counts every accepted write, silent ones included, so a step knows whether it changed anything. */
+  let writes = 0;
 
   const setRegistry = (next: SessionRegistry<T>) => {
     if (next === registry) return;
     registry = next;
-    // Snapshot the set: a listener may unsubscribe while being notified.
-    for (const listener of [...listeners]) listener();
+    writes++;
+    if (transaction === 0) notify();
+  };
+
+  /**
+   * One atomic step: silent writes, a restore on a throw, and one notification at the outermost level whenever the step wrote
+   * anything (success or rollback). Notifying cannot throw, so the step's own outcome is all the caller ever sees.
+   */
+  const commit = (step: () => void) => {
+    const before = registry;
+    const writesBefore = writes;
+    let failed = false;
+    let failure: unknown;
+    transaction++;
+    try {
+      const result: unknown = step();
+      // A step must be synchronous: anything it would do after an await would escape the transaction.
+      if (result !== null && (typeof result === 'object' || typeof result === 'function')) {
+        if (typeof (result as { then?: unknown }).then === 'function') {
+          throw new TypeError('workspace commit: the step returned a promise; a step must be synchronous');
+        }
+      }
+    } catch (error) {
+      failed = true;
+      failure = error;
+      registry = before;
+    } finally {
+      transaction--;
+    }
+    if (transaction === 0 && writes !== writesBefore) notify();
+    if (failed) throw failure;
   };
 
   const switcher = createSessionSwitcher<T, P>({
@@ -44,6 +117,8 @@ export function createWorkspaceStore<T, P>(options: WorkspaceStoreOptions<T, P>)
     setRegistry,
     prepare: options.prepare,
     publish: options.publish,
+    discard: options.discard,
+    commit,
   });
 
   const apply = (result: RegistryResult<T>): boolean => {
@@ -81,10 +156,20 @@ export function createWorkspaceStore<T, P>(options: WorkspaceStoreOptions<T, P>)
       setRegistry(activated.ok ? activated.registry : opened.registry);
       return opened.id;
     },
-    close: (target: unknown) => apply(closeSession(registry, target)),
+    /** Ends a session. The ACTIVE session is refused while any other session is open: switch away from it first. */
+    close: (target: unknown): boolean => {
+      if (typeof target === 'string' && target === registry.activeId && registry.sessions.length > 1) return false;
+      return apply(closeSession(registry, target));
+    },
     update: (target: unknown, patch: Parameters<typeof updateSessionData<T>>[2]) =>
       apply(updateSessionData(registry, target, patch)),
     switchTo: (target: unknown): Promise<SwitchOutcome> => switcher.switchTo(target),
+    /**
+     * Groups writes made through this store's own writers into one atomic step: all stand or, if `step` throws, none do, and
+     * listeners hear once at the end. Steps may nest; only the outermost one notifies. `step` must be synchronous: a step that
+     * returns a promise or other thenable is rolled back and a TypeError is thrown.
+     */
+    commit,
   };
 }
 
