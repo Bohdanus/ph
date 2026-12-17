@@ -63,7 +63,9 @@ const requestPageFullscreen = (): Promise<void> => {
 };
 
 const exitPageFullscreen = () => {
-  if (!document.fullscreenElement || typeof document.exitFullscreen !== 'function') return;
+  // Only the page's own fullscreen is ours to leave: another element (a video the user expanded) that
+  // happens to be fullscreen at the moment of a screen-mode change is not something this provider put there.
+  if (document.fullscreenElement !== document.documentElement || typeof document.exitFullscreen !== 'function') return;
   // A rejection here means the page already left fullscreen, which is the state being asked for.
   document.exitFullscreen().catch(() => undefined);
 };
@@ -77,23 +79,52 @@ export const ScreenModeProvider = ({ children }: { children: React.ReactNode }) 
   const ownsFullscreenRef = useRef(false);
   // The grant is asynchronous, so the mode can have moved on by the time it lands.
   const requestedModeRef = useRef<ScreenMode>('standard');
+  // Every accepted mode change takes a new sequence number, so a settlement can tell whether it still
+  // belongs to the latest intent. `pendingSeqRef` is the in-flight fullscreen request of that intent.
+  const requestSeqRef = useRef(0);
+  const pendingSeqRef = useRef<number | null>(null);
+  const disposedRef = useRef(false);
 
   const applyScreenMode = useCallback((mode: ScreenMode) => {
     requestedModeRef.current = mode;
     setScreenMode(mode);
+    const seq = ++requestSeqRef.current;
 
     if (mode === 'full') {
+      pendingSeqRef.current = seq;
       requestPageFullscreen()
         .then(() => {
-          if (requestedModeRef.current === 'full') ownsFullscreenRef.current = true;
-          else exitPageFullscreen();
+          if (disposedRef.current) {
+            // The provider is gone: nothing may be claimed or changed, but the page was put into
+            // fullscreen on its behalf, so leave it.
+            exitPageFullscreen();
+            return;
+          }
+          if (requestSeqRef.current === seq) {
+            pendingSeqRef.current = null;
+            ownsFullscreenRef.current = true;
+          } else if (requestedModeRef.current !== 'full') {
+            // The latest intent is some other mode: this grant arrived after the user moved on.
+            exitPageFullscreen();
+          }
+          // Otherwise a newer full request exists and settles on its own; an older grant must not
+          // claim ownership for it.
         })
         .catch(() => {
           // No permission, no user activation, or no API: the in-window hide still applies.
+          if (requestSeqRef.current !== seq) return;
+          pendingSeqRef.current = null;
+          // An earlier request of this same intent may already have put the page into fullscreen
+          // (its grant was left unclaimed for this one to settle). If this one is refused, that
+          // fullscreen is still ours, or Esc would leave the shell stuck in `full` with its chrome hidden.
+          if (!disposedRef.current && document.fullscreenElement === document.documentElement) {
+            ownsFullscreenRef.current = true;
+          }
         });
       return;
     }
 
+    pendingSeqRef.current = null;
     ownsFullscreenRef.current = false;
     exitPageFullscreen();
   }, []);
@@ -111,14 +142,25 @@ export const ScreenModeProvider = ({ children }: { children: React.ReactNode }) 
     // The browser consumes `Esc` in fullscreen before any page `keydown`, so this is how that
     // exit reaches the shell; Photoshop's `Esc` returns to Standard Screen Mode the same way.
     const handleFullscreenChange = () => {
+      // While a request is in flight any notification may belong to an earlier transition, so only a
+      // settled, owned fullscreen can be read as the user leaving it.
+      if (pendingSeqRef.current !== null) return;
       if (document.fullscreenElement || !ownsFullscreenRef.current) return;
       ownsFullscreenRef.current = false;
       requestedModeRef.current = 'standard';
       setScreenMode('standard');
     };
 
+    disposedRef.current = false;
     document.addEventListener('fullscreenchange', handleFullscreenChange);
-    return () => document.removeEventListener('fullscreenchange', handleFullscreenChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
+      disposedRef.current = true;
+      // Leave only a fullscreen this provider owns or has asked for.
+      if (ownsFullscreenRef.current || pendingSeqRef.current !== null) exitPageFullscreen();
+      ownsFullscreenRef.current = false;
+      pendingSeqRef.current = null;
+    };
   }, []);
 
   const value = useMemo(
