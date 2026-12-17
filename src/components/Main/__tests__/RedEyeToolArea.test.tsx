@@ -38,6 +38,7 @@ vi.mock('../../../contexts/useCurrentTool.tsx', () => ({
 vi.mock('../../../hooks/usePointerPosition.ts', () => ({
   usePointerPosition: () => ({
     isPointerDownValid: () => true,
+    isPointerUpValid: () => true,
     getLocalCoords: (event: PointerEvent) => ({ x: event.clientX, y: event.clientY }),
   }),
 }));
