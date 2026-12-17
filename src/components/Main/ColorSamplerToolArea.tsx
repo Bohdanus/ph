@@ -12,7 +12,8 @@ import {
   colorSamplerAt,
   moveColorSampler,
   removeColorSampler,
-  syncColorSamplerFrameSize,
+  syncColorSamplerFrame,
+  colorSamplerEpoch,
   useColorSamplers,
 } from '../../tools/color-sampler-store.ts';
 
@@ -122,7 +123,8 @@ const isInsideFrame = (point: Point, frame: Size): boolean =>
  * <https://helpx.adobe.com/photoshop/using/viewing-histograms-pixel-values.html>
  */
 export const ColorSamplerToolArea = ({ className, overlayCtxRef }: ColorSamplerToolAreaProps) => {
-  const [{ canvasRef, containerRef, totalSize, renderSelector }] = useStore();
+  const [{ canvasRef, containerRef, totalSize, documentId, documentFrame, renderSelector }] = useStore();
+  const frame = documentFrame;
   const { toolArgs } = useCurrentTool();
   const samplers = useColorSamplers();
 
@@ -130,13 +132,13 @@ export const ColorSamplerToolArea = ({ className, overlayCtxRef }: ColorSamplerT
     usePointerPosition({ ref: containerRef, imageSize: totalSize });
 
   /** The sampler a drag is carrying, or `null`. A ref, because a move changes it on every frame. */
-  const draggingRef = useRef<ColorSampler | null>(null);
+  const draggingRef = useRef<{ sampler: ColorSampler; epoch: number } | null>(null);
 
   // A size change is the signal that the document under these samplers is a different one. See the
   // store's own doc.
   useEffect(() => {
-    syncColorSamplerFrameSize(totalSize);
-  }, [totalSize]);
+    syncColorSamplerFrame({ documentId, x: frame.x, y: frame.y, width: frame.width, height: frame.height });
+  }, [documentId, frame.x, frame.y, frame.width, frame.height]);
 
   useEffect(() => {
     const ctx = overlayCtxRef?.current;
@@ -178,7 +180,7 @@ export const ColorSamplerToolArea = ({ className, overlayCtxRef }: ColorSamplerT
     // A press inside a marker moves it. Adobe does not publish a tolerance, so
     // `COLOR_SAMPLER_HIT_RADIUS` is this app's number and is declared as one in `colorSampler.ts`.
     if (hit) {
-      draggingRef.current = hit;
+      draggingRef.current = { sampler: hit, epoch: colorSamplerEpoch() };
       return;
     }
 
@@ -204,7 +206,13 @@ export const ColorSamplerToolArea = ({ className, overlayCtxRef }: ColorSamplerT
     if (!isPointerMoveValid(event)) return;
     const dragging = draggingRef.current;
     if (!dragging) return;
-    moveColorSampler(dragging.id, getLocalCoords(event));
+    // The samplers were dropped for another frame since this marker was picked up: its number may now
+    // belong to a different marker, so this drag has nothing left to move.
+    if (dragging.epoch !== colorSamplerEpoch()) {
+      draggingRef.current = null;
+      return;
+    }
+    moveColorSampler(dragging.sampler.id, getLocalCoords(event));
   };
 
   const handlePointerUp = (event: PointerEvent<HTMLDivElement>) => {
@@ -212,14 +220,15 @@ export const ColorSamplerToolArea = ({ className, overlayCtxRef }: ColorSamplerT
     const dragging = draggingRef.current;
     draggingRef.current = null;
     if (!dragging) return;
+    if (dragging.epoch !== colorSamplerEpoch()) return;
     const pointer = getLocalCoords(event);
     // Adobe's first removal, tested on RELEASE rather than during the move for the Ruler's reason: a
     // drag out and back is one ordinary gesture and only the end of it is a decision.
     if (!isInsideFrame(pointer, totalSize)) {
-      removeColorSampler(dragging.id);
+      removeColorSampler(dragging.sampler.id);
       return;
     }
-    moveColorSampler(dragging.id, pointer);
+    moveColorSampler(dragging.sampler.id, pointer);
   };
 
   return (

@@ -492,4 +492,119 @@ describe('useCanvasTouchNavigation', () => {
       value: originalSetPointerCapture,
     });
   });
+
+  describe('a failed second-touch takeover (PEWORK-605)', () => {
+    /** Makes the Nth `setPointerCapture` on the touch ROOT throw; the tool surface's own calls are not counted. */
+    const failRootCapture = (nth: number) => {
+      const working = HTMLElement.prototype.setPointerCapture;
+      let rootCalls = 0;
+      Object.defineProperty(HTMLElement.prototype, 'setPointerCapture', {
+        configurable: true,
+        value(this: HTMLElement, pointerId: number) {
+          if (this.getAttribute('data-testid') === 'touch-surface' && ++rootCalls === nth) {
+            throw new Error('Capture failed');
+          }
+          return working.call(this, pointerId);
+        },
+      });
+      return () =>
+        Object.defineProperty(HTMLElement.prototype, 'setPointerCapture', { configurable: true, value: working });
+    };
+
+    it.each([1, 2])('keeps both live contacts out of the tool when root capture %i fails', (nth) => {
+      const { tool } = renderHarness();
+      failRootCapture(nth);
+
+      touchDown(tool, 4, 100, 100);
+      touchDown(tool, 9, 200, 100);
+      expect(toolEvents.cancels).toEqual([4]);
+
+      touchMove(tool, 4, 110, 100);
+      touchMove(tool, 9, 210, 100);
+      touchUp(tool, 4, 110, 100);
+      touchUp(tool, 9, 210, 100);
+
+      expect(toolEvents.downs).toEqual([4]);
+      expect(toolEvents.moves).toEqual([]);
+      expect(toolEvents.ups).toEqual([]);
+      expect(toolEvents.cancels).toEqual([4]);
+      expect(state.setViewState).not.toHaveBeenCalled();
+    });
+
+    it('does not admit a third contact as a tool touch or a pinch before the originals lift', () => {
+      const { tool } = renderHarness();
+      failRootCapture(1);
+      touchDown(tool, 4, 100, 100);
+      touchDown(tool, 9, 200, 100);
+
+      touchDown(tool, 11, 300, 100);
+      touchMove(tool, 11, 310, 100);
+      touchUp(tool, 11, 310, 100);
+
+      expect(toolEvents.downs).toEqual([4]);
+      expect(toolEvents.moves).toEqual([]);
+      expect(toolEvents.ups).toEqual([]);
+      expect(state.setViewState).not.toHaveBeenCalled();
+
+      // The originals are still down: a further contact is still refused.
+      touchDown(tool, 12, 400, 100);
+      expect(toolEvents.downs).toEqual([4]);
+    });
+
+    it('admits a fresh single touch and a fresh pinch only after every contact has drained', () => {
+      const { tool, surface } = renderHarness();
+      const restore = failRootCapture(1);
+      touchDown(tool, 4, 100, 100);
+      touchDown(tool, 9, 200, 100);
+      touchUp(tool, 4, 100, 100);
+      // One contact is still down: still not a clean slate.
+      touchDown(tool, 13, 50, 50);
+      expect(toolEvents.downs).toEqual([4]);
+      touchUp(surface, 13, 50, 50);
+      touchUp(surface, 9, 200, 100);
+      restore();
+
+      touchDown(tool, 20, 100, 100);
+      touchMove(tool, 20, 120, 100);
+      touchUp(tool, 20, 120, 100);
+      expect(toolEvents.downs).toEqual([4, 20]);
+      expect(toolEvents.ups).toEqual([20]);
+
+      touchDown(tool, 21, 100, 100);
+      touchDown(tool, 22, 200, 100);
+      touchMove(tool, 21, 80, 100);
+      touchMove(tool, 22, 220, 100);
+      expect(state.setViewState).toHaveBeenCalled();
+    });
+
+    it('drains terminal events that land outside the canvas, then recovers', () => {
+      const { tool } = renderHarness();
+      const restore = failRootCapture(2);
+      touchDown(tool, 4, 100, 100);
+      touchDown(tool, 9, 200, 100);
+
+      fireEvent.pointerMove(document.body, { pointerId: 4, pointerType: 'touch', clientX: 900, clientY: 900 });
+      fireEvent.pointerUp(document.body, { pointerId: 4, pointerType: 'touch', clientX: 900, clientY: 900 });
+      fireEvent.pointerCancel(document.body, { pointerId: 9, pointerType: 'touch' });
+      restore();
+
+      touchDown(tool, 30, 100, 100);
+      touchUp(tool, 30, 100, 100);
+      expect(toolEvents.downs).toEqual([4, 30]);
+      expect(toolEvents.ups).toEqual([30]);
+    });
+
+    it('releases only captures it owns', () => {
+      const { tool } = renderHarness();
+      failRootCapture(2);
+      const release = vi.spyOn(HTMLElement.prototype, 'releasePointerCapture');
+      touchDown(tool, 4, 100, 100);
+      touchDown(tool, 9, 200, 100);
+      touchUp(tool, 4, 100, 100);
+      touchUp(tool, 9, 200, 100);
+
+      const released = release.mock.calls.map(([id]) => id);
+      expect(released.every((id) => id === 4 || id === 9)).toBe(true);
+    });
+  });
 });

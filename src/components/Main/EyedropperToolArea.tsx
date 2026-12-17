@@ -4,7 +4,12 @@ import { useStore } from '../../contexts/StoreContext.tsx';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import type { EyedropperToolArgs } from '../../tools/eyedropper.ts';
 import { readColorSampler } from '../../tools/color-sampler-readback.ts';
-import { addColorSampler, colorSamplerAt, removeColorSampler } from '../../tools/color-sampler-store.ts';
+import {
+  addColorSampler,
+  colorSamplerAt,
+  removeColorSampler,
+  syncColorSamplerFrame,
+} from '../../tools/color-sampler-store.ts';
 import { documentFrameSize } from '../../contexts/document-frame.ts';
 
 type EyedropperToolAreaProps = {
@@ -65,7 +70,7 @@ const shiftClickPlacesSampler = (event: PointerEvent<HTMLDivElement>): boolean =
  * the rounded backing bitmap.
  */
 export const EyedropperToolArea = ({ className }: EyedropperToolAreaProps) => {
-  const [{ canvasRef, containerRef, totalSize, documentFrame, renderSelector }, dispatch] = useStore();
+  const [{ canvasRef, containerRef, totalSize, documentId, documentFrame, renderSelector }, dispatch] = useStore();
   const { toolArgs } = useCurrentTool();
   const dragRef = useRef<{ pointerId: number; allowShiftGesture: boolean } | null>(null);
 
@@ -99,6 +104,18 @@ export const EyedropperToolArea = ({ className }: EyedropperToolAreaProps) => {
     const centerY = Math.floor(canvasSeed.y);
     const frameSize = documentFrameSize(documentFrame);
     const shiftClick = allowShiftGesture && shiftClickPlacesSampler(event);
+    // Before ANY marker is hit, removed or placed: this tool can reach the sampler list before the Color
+    // Sampler was ever mounted, so the list may still hold the previous same-size document's markers.
+    // Explicit fields in the Color Sampler's order, so both tools produce one identity for one document.
+    if (shiftClick) {
+      syncColorSamplerFrame({
+        documentId,
+        x: documentFrame.x,
+        y: documentFrame.y,
+        width: documentFrame.width,
+        height: documentFrame.height,
+      });
+    }
     const hit = shiftClick ? colorSamplerAt(canvasSeed) : null;
     if (hit && event.altKey) {
       // Marker deletion does not read pixels, so it remains available while the previous canvas
