@@ -110,7 +110,8 @@ class ControllableResizeObserver implements ResizeObserver {
   }
 
   observe(el: Element) {
-    this.observed.push(el);
+    // Observing one element under two boxes (border and content) is still one observed element.
+    if (!this.observed.includes(el)) this.observed.push(el);
   }
 
   unobserve(target: Element) {
