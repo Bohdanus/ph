@@ -121,9 +121,9 @@ describe('Smudge toolbar', () => {
     ]);
     // Document order is the bar's visual order.
     for (let index = 1; index < controls.length; index++) {
-      expect(
-        controls[index - 1]!.compareDocumentPosition(controls[index]!) & Node.DOCUMENT_POSITION_FOLLOWING
-      ).toBeTruthy();
+      expect(controls[index - 1]!.compareDocumentPosition(controls[index]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+        Node.DOCUMENT_POSITION_FOLLOWING
+      );
     }
   });
 

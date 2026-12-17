@@ -37,7 +37,9 @@ describe('filter stack', () => {
     const unavailable = FILTER_CATALOG.filter((entry) => !entry.available);
     expect(unavailable.length).toBeGreaterThan(0);
     for (const entry of unavailable) {
-      expect(entry.unavailableReason).toBeTruthy();
+      const reason = entry.unavailableReason;
+      expect(typeof reason).toBe('string');
+      expect(reason).not.toBe('');
       expect(addFilter(EMPTY_FILTER_STACK, entry.type as never, 'x')).toBe(EMPTY_FILTER_STACK);
     }
   });

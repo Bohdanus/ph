@@ -424,7 +424,9 @@ describe('PanelGroup', () => {
       // are separate assertions, and none of the three implies another. The `row.contains(action)`
       // this replaces could not fail: `action.parentElement` being the row already decides it.
       expect(control.contains(action)).toBe(false);
-      expect(control.compareDocumentPosition(action) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(control.compareDocumentPosition(action) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+        Node.DOCUMENT_POSITION_FOLLOWING
+      );
       // A real button nested inside `role="button"` is invalid ARIA and was not only invalid: the
       // control's own key handler saw the inner button's Enter and rolled the panel up instead.
       expect(action.parentElement).toBe(row);
