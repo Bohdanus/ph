@@ -116,7 +116,13 @@ const PERMISSION_CODES = new Set(['EACCES', 'EPERM']);
 
 /** `{ reason, code }` for a thrown filesystem error (or any other thrown value). */
 function classifyError(error) {
-  const code = typeof error?.code === 'string' ? error.code : null;
+  let code = null;
+  try {
+    code = typeof error?.code === 'string' ? error.code : null;
+  } catch {
+    // A thrown value whose `code` getter throws has no readable code: it is an `io` failure with no code.
+    code = null;
+  }
   return { reason: code !== null && PERMISSION_CODES.has(code) ? 'permission' : 'io', code };
 }
 
@@ -152,11 +158,11 @@ function confirmGitDir(gitDir, fs) {
     const { reason, code } = classifyError(error);
     return { status: unknownOutcome(code === 'ENOENT' ? 'missing' : reason, code), probeMarkers: false };
   }
-  if (stat === null || typeof stat !== 'object' || typeof stat.isDirectory !== 'function') {
-    return { status: unknownOutcome('inconsistent'), probeMarkers: false };
-  }
   let isDirectory;
   try {
+    if (stat === null || typeof stat !== 'object' || typeof stat.isDirectory !== 'function') {
+      return { status: unknownOutcome('inconsistent'), probeMarkers: false };
+    }
     isDirectory = stat.isDirectory();
   } catch (error) {
     return { status: unknownOutcome('io', classifyError(error).code), probeMarkers: false };

@@ -238,7 +238,18 @@ describe('mosaic exact bytes on small rasters', () => {
     expect(run([255, 0])).toEqual([128, 128, 128, 255, 255, 255, 255, 255]);
   });
 
-  it('rounds the coverage blend half up (floor with +127)', () => {
+  it('rounds the coverage blend to nearest at the exact +127 boundary', () => {
+    // cell average of 0 and 255 is 128. At m = 1: pixel 0 is floor((0*254 + 128 + 127) / 255) = floor(255/255) = 1
+    // (a +126 offset gives 0) and pixel 1 is floor((255*254 + 128 + 127) / 255) = 255 (+126 gives 254).
+    const up = Array.from(mosaic(image(2, 1, [0, 0, 0, 255, 255, 255, 255, 255]), 2, new Uint8Array([1, 1])).data);
+    expect(up).toEqual([1, 1, 1, 255, 255, 255, 255, 255]);
+    // cell average of 0 and 254 is 127. At m = 1: pixel 0 is floor((0*254 + 127 + 127) / 255) = 0 (+128 gives 1)
+    // and pixel 1 is floor((254*254 + 127 + 127) / 255) = 254.
+    const down = Array.from(mosaic(image(2, 1, [0, 0, 0, 255, 254, 254, 254, 255]), 2, new Uint8Array([1, 1])).data);
+    expect(down).toEqual([0, 0, 0, 255, 254, 254, 254, 255]);
+  });
+
+  it('keeps the coverage blend on the floor-with-+127 value for a mid coverage', () => {
     // cell average of 0 and 4 is 2 (alpha 255 stays exact); pixel 0 at m = 192 gives floor((0*63 + 2*192 + 127) / 255) = 2
     const src = image(2, 1, [0, 0, 0, 255, 4, 4, 4, 255]);
     const out = Array.from(mosaic(src, 2, new Uint8Array([192, 192])).data);

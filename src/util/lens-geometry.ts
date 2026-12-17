@@ -521,7 +521,7 @@ function checkedLensSum(a: number, b: number, what: string): number {
  * must be safe integers (a negative origin is legal: the output may pad past the sensor and read virtual
  * samples), the far corner must be a safe integer, and the pixel, RGB sample and byte totals of the output,
  * the coverage plane and, for `difference-spec`, the two sensor-sized difference planes must each be exact
- * safe integers. There is no caller policy for a smaller envelope, so no cap beyond exact arithmetic is set.
+ * safe integers; for `difference-spec` the sensor size must be positive safe integers. There is no caller policy for a smaller envelope, so no cap beyond exact arithmetic is set.
  */
 export function admitLensWarpRegion(
   region: CropRect,
@@ -553,6 +553,14 @@ export function admitLensWarpRegion(
     'byte total'
   );
   if (method === 'difference-spec') {
+    if (
+      !Number.isSafeInteger(sensor.width) ||
+      !Number.isSafeInteger(sensor.height) ||
+      sensor.width < 1 ||
+      sensor.height < 1
+    ) {
+      throw new RangeError('The sensor size must be positive safe integers');
+    }
     const planes = checkedLensProduct(
       checkedLensProduct(sensor.width, sensor.height, 'difference plane'),
       2 * Float32Array.BYTES_PER_ELEMENT,

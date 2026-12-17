@@ -281,6 +281,46 @@ describe('probeOperationMarkers with an injected filesystem', () => {
       expect(result.unknown[0]).toMatchObject({ marker: 'MERGE_HEAD', reason: 'io', code: 'EIO' });
     });
 
+    it('turns a thrown error whose code getter throws into unknown (io, no code) instead of escaping', () => {
+      const hostile = () =>
+        Object.defineProperty(new Error('hostile'), 'code', {
+          get() {
+            throw new Error('code getter');
+          },
+        });
+      const fs = fakeFs({ markers: { MERGE_HEAD: 'file' } });
+      const stat = fs.statSync;
+      fs.statSync = (path) => {
+        if (String(path).replaceAll('\\', '/').endsWith('/MERGE_HEAD')) throw hostile();
+        return stat(path);
+      };
+      const result = probeOperationMarkers(GIT_DIR, { fs });
+      expect(result.operations).toEqual([]);
+      expect(result.unknown[0]).toMatchObject({ marker: 'MERGE_HEAD', reason: 'io', code: null });
+      const gitDirFs = {
+        ...fakeFs(),
+        statSync: () => {
+          throw hostile();
+        },
+      };
+      expect(probeOperationMarkers(GIT_DIR, { fs: gitDirFs }).gitDirStatus).toEqual({
+        state: 'unknown',
+        reason: 'io',
+        code: null,
+      });
+    });
+
+    it('turns a git dir stat whose isDirectory property getter throws into unknown (io)', () => {
+      const stat = {};
+      Object.defineProperty(stat, 'isDirectory', {
+        get() {
+          throw fsError('EIO');
+        },
+      });
+      const probed = probeOperationMarkers(GIT_DIR, { fs: { ...fakeFs(), statSync: () => stat } });
+      expect(probed.gitDirStatus).toEqual({ state: 'unknown', reason: 'io', code: 'EIO' });
+    });
+
     it('turns a statSync that returns undefined for a marker into unknown (inconsistent)', () => {
       const fs = fakeFs({ markers: { MERGE_HEAD: 'file' } });
       const stat = fs.statSync;

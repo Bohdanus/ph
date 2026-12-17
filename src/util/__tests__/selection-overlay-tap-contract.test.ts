@@ -175,6 +175,36 @@ describe('PEWORK-381 rejected before sampling', () => {
     expect(reads()).toBe(0);
   });
 
+  it('reports a Symbol input as a RangeError, not a TypeError from the message', () => {
+    const sym = Symbol('bad') as unknown as number;
+    const { mask, reads } = countingMask();
+    expect(() => sampleScreenPixel(mask, view(sym), 0, 0)).toThrow(RangeError);
+    expect(() => sampleScreenPixel(mask, view(1, sym), 0, 0)).toThrow(RangeError);
+    expect(() => sampleScreenPixel(mask, view(1), 0, 0, sym)).toThrow(RangeError);
+    expect(() => sampleScreenPixel(mask, view(1), sym, 0)).toThrow(RangeError);
+    expect(() => antsLineEstimate(mask, view(sym), 3, 2)).toThrow(RangeError);
+    expect(() => antsLineEstimate(mask, view(1), sym, 2)).toThrow(RangeError);
+    expect(reads()).toBe(0);
+  });
+
+  it('reports a null-prototype or throwing-toString input as a RangeError', () => {
+    const nullProto = Object.create(null) as unknown as number;
+    const throwing = {
+      toString() {
+        throw new Error('toString');
+      },
+    } as unknown as number;
+    const { mask, reads } = countingMask();
+    for (const bad of [nullProto, throwing]) {
+      expect(() => sampleScreenPixel(mask, view(bad), 0, 0)).toThrow(RangeError);
+      expect(() => sampleScreenPixel(mask, view(1, bad), 0, 0)).toThrow(RangeError);
+      expect(() => sampleScreenPixel(mask, view(1), 0, 0, bad)).toThrow(RangeError);
+      expect(() => sampleScreenPixel(mask, view(1), bad, 0)).toThrow(RangeError);
+      expect(() => antsLineEstimate(mask, view(1), bad, 2)).toThrow(RangeError);
+    }
+    expect(reads()).toBe(0);
+  });
+
   it('names the failing argument in the message', () => {
     expect(() => sampleScreenPixel(SOFT, view(0), 0, 0)).toThrow(/zoom/);
     expect(() => sampleScreenPixel(SOFT, view(1), 0, 0, 0)).toThrow(/maxTaps/);

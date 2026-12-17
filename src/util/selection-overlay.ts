@@ -78,6 +78,15 @@ export const MAX_TAPS_PER_AXIS = Math.floor(Math.sqrt(Number.MAX_SAFE_INTEGER));
 
 const DEFAULT_MAX_TAPS = 64;
 
+/** A message-safe rendering of any value: `String` throws for a Symbol-free but hostile value (null prototype, throwing toString). */
+function show(value: unknown): string {
+  try {
+    return String(value);
+  } catch {
+    return typeof value;
+  }
+}
+
 /**
  * Reject, before any loop or allocation, the view and tap count that cannot be sampled: `zoom` finite and positive
  * (and `2 / zoom` finite, so the tap count and the per-pixel gradient scale stay finite), finite origins, and
@@ -87,13 +96,13 @@ const DEFAULT_MAX_TAPS = 64;
 function assertTapContract(who: string, view: View, maxTaps: number): void {
   const { zoom, originX, originY } = view;
   if (!(Number.isFinite(zoom) && zoom > 0 && Number.isFinite(2 / zoom))) {
-    throw new RangeError(`${who}: view.zoom must be a finite number > 0 with a finite 2 / zoom, got ${zoom}`);
+    throw new RangeError(`${who}: view.zoom must be a finite number > 0 with a finite 2 / zoom, got ${show(zoom)}`);
   }
   if (!Number.isFinite(originX) || !Number.isFinite(originY)) {
-    throw new RangeError(`${who}: view origin must be finite, got (${originX}, ${originY})`);
+    throw new RangeError(`${who}: view origin must be finite, got (${show(originX)}, ${show(originY)})`);
   }
   if (!Number.isInteger(maxTaps) || maxTaps < 1 || maxTaps > MAX_TAPS_PER_AXIS) {
-    throw new RangeError(`${who}: maxTaps must be an integer in 1..${MAX_TAPS_PER_AXIS}, got ${maxTaps}`);
+    throw new RangeError(`${who}: maxTaps must be an integer in 1..${MAX_TAPS_PER_AXIS}, got ${show(maxTaps)}`);
   }
 }
 
@@ -113,7 +122,7 @@ function assertScreenDomain(who: string, view: View, minSx: number, maxSx: numbe
     Number.isFinite(origin + (hi + 1.5) / zoom);
   if (!finite(originX, minSx, maxSx) || !finite(originY, minSy, maxSy)) {
     throw new RangeError(
-      `${who}: screen pixel (${minSx}..${maxSx}, ${minSy}..${maxSy}) maps outside the finite document range at zoom ${zoom}`
+      `${who}: screen pixel (${show(minSx)}..${show(maxSx)}, ${show(minSy)}..${show(maxSy)}) maps outside the finite document range at zoom ${show(zoom)}`
     );
   }
 }
@@ -186,11 +195,13 @@ export function antsLineEstimate(
     screenHeight < 0
   ) {
     throw new RangeError(
-      `antsLineEstimate: screen extents must be non-negative safe integers, got ${screenWidth} x ${screenHeight}`
+      `antsLineEstimate: screen extents must be non-negative safe integers, got ${show(screenWidth)} x ${show(screenHeight)}`
     );
   }
   if (!Number.isSafeInteger(screenWidth * screenHeight)) {
-    throw new RangeError(`antsLineEstimate: screen area ${screenWidth} x ${screenHeight} is not a safe integer`);
+    throw new RangeError(
+      `antsLineEstimate: screen area ${show(screenWidth)} x ${show(screenHeight)} is not a safe integer`
+    );
   }
   if (screenWidth > 0 && screenHeight > 0) {
     assertScreenDomain('antsLineEstimate', view, 0, screenWidth - 1, 0, screenHeight - 1);

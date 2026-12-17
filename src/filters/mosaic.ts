@@ -35,6 +35,7 @@ const typedArrayTag = Object.getOwnPropertyDescriptor(
   Symbol.toStringTag
 )?.get as ((this: unknown) => string | undefined) | undefined;
 
+// box-blur.ts checks masks with instanceof and so refuses a byte mask from another realm; this check accepts one.
 const isByteMask = (mask: unknown): mask is Uint8Array | Uint8ClampedArray => {
   const tag = typedArrayTag?.call(mask);
   return tag === 'Uint8Array' || tag === 'Uint8ClampedArray';
