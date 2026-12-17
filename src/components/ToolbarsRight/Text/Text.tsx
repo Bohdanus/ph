@@ -454,7 +454,7 @@ const Text: React.FC<{}> = () => {
             aria-label={`Set line height to ${AUTO_LEADING} (${Math.round(AUTO_LEADING * 100)}%)`}
             title={`Set line height to ${AUTO_LEADING} (${Math.round(AUTO_LEADING * 100)}% of type size)`}
             onClick={handleLineHeightPreset}
-            className="text-xs px-1.5 py-0.5 rounded hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-300 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
+            className="text-xs px-1.5 h-7 rounded hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-300 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
           >
             {Math.round(AUTO_LEADING * 100)}%
           </button>
@@ -504,7 +504,13 @@ const Text: React.FC<{}> = () => {
         >
           Color
         </label>
-        <input id="text-color" type="color" value={color} onChange={handleColorChange} className={ICON_BUTTON} />
+        <input
+          id="text-color"
+          type="color"
+          value={color}
+          onChange={handleColorChange}
+          className={`${ICON_BUTTON} h-7 w-12 p-0.5`}
+        />
       </div>
 
       <div className="flex flex-col">
