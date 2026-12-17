@@ -1380,6 +1380,12 @@ describe('parseArgs', () => {
     expect(parseArgs(['-h']).help).toBe(true);
   });
 
+  it('explains that the OpenRouter quota check is automatic', async () => {
+    const stdout = { write: vi.fn() };
+    expect(await main(['--help'], { stdout })).toBe(0);
+    expect(stdout.write).toHaveBeenCalledWith(expect.stringContaining('OpenRouter quota is checked automatically'));
+  });
+
   it('errors when neither --prompt nor --prompt-file is given', () => {
     expect(parseArgs([]).error).toContain('must be specified');
   });

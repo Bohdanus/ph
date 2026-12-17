@@ -186,7 +186,7 @@ function usage() {
     ', max ' +
     MAX_CONTENT_CHARS +
     ')\n' +
-    '  --probe-openrouter-quota Check OpenRouter daily free counter before routing\n' +
+    '  --probe-openrouter-quota Compatibility flag; OpenRouter quota is checked automatically before inference\n' +
     '  --json                   Emit machine-readable JSON to stdout\n' +
     '  -h, --help               Show this help\n' +
     '\n' +

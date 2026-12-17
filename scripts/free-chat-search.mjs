@@ -39,7 +39,7 @@ import { isEntryPoint } from './lib/entrypoint.mjs';
  * @property {boolean} verbose - Include diagnostic fields
  * @property {boolean} noSummarize - Skip model inference
  * @property {boolean} localOnly - Alias for noSummarize
- * @property {boolean} probeOpenRouterQuota - Check OpenRouter quota
+ * @property {boolean} probeOpenRouterQuota - Accepted compatibility flag
  * @property {boolean} help - Show help
  * @property {boolean} version - Show version
  * @property {string} [error] - Parse error message
@@ -51,7 +51,7 @@ import { isEntryPoint } from './lib/entrypoint.mjs';
  * @property {string} [openRouterKey] - OpenRouter API key
  * @property {string} [groqApiKey] - Groq API key
  * @property {boolean} [groqFreePlan] - Use Groq free plan
- * @property {boolean} [checkOpenRouterQuota] - Check OpenRouter quota
+ * @property {boolean} [checkOpenRouterQuota] - Compatibility option passed to injected completion clients
  * @property {Function} [onCatalogError] - Catalog error callback
  */
 
@@ -1039,7 +1039,7 @@ function usage() {
     '  --verbose, -v            Include a diagnostic header and the directory, source, and snippet_full fields\n' +
     '  --no-summarize           Skip model inference; return raw JSON results\n' +
     '  --local-only             Alias for --no-summarize\n' +
-    '  --probe-openrouter-quota Check OpenRouter daily free counter before routing\n' +
+    '  --probe-openrouter-quota Compatibility flag; OpenRouter quota is checked automatically before inference\n' +
     '  --version                Show version and exit\n' +
     '\n' +
     'Discovers the Kilo SQLite DB (kilo db path or ~/.local/share/kilo/kilo.db),\n' +

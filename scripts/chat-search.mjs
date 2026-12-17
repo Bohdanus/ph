@@ -14,7 +14,7 @@
  *   --max-sessions   Max evidence excerpts to synthesize (default: 10)
  *   --max-tokens     Completion token budget (default: 800, max: 65536)
  *   --output-file    Write result to this file instead of stdout
- *   --probe-openrouter-quota  Check OpenRouter free quota before routing
+ *   --probe-openrouter-quota  Compatibility flag; OpenRouter quota is checked automatically before inference
  *   --groq-free-plan          Enable Groq free plan routing
  *   --opencode-command CMD    Override OpenCode CLI command
  *
@@ -40,7 +40,7 @@ const USAGE = `Usage: node scripts/chat-search.mjs --query "question" [options]
   --max-sessions N          Max evidence excerpts to synthesize (default: 10)
   --max-tokens N            Completion tokens (default: 800, max: 65536)
   --output-file PATH        Write result to file
-  --probe-openrouter-quota  Check OpenRouter free quota before routing
+  --probe-openrouter-quota  Compatibility flag; OpenRouter quota is checked automatically before inference
   --groq-free-plan          Enable Groq free plan routing
   --opencode-command CMD    Override OpenCode CLI command
   --quiet, -q               Suppress progress output (errors still shown)

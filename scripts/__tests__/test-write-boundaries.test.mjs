@@ -279,7 +279,8 @@ const REVIEWED = {
     patterns: `filesystem-write:mkdtemp=12 filesystem-write:rm=12 filesystem-write:writeFile=1`,
   },
   'free-model-pool.test.mjs': {
-    scope: 'Model/provider fixtures use unique OS temporary directories.',
+    scope:
+      'Model/provider fixtures use unique OS temporary directories. OpenCode environment overrides and Windows PATH changes are restored in finally blocks. Subprocesses cover the local CLI and Windows taskkill of a test-owned child.',
     patterns: `filesystem-write:link=4 filesystem-write:mkdir=21 filesystem-write:mkdtemp=49 filesystem-write:rm=49 filesystem-write:symlinkSync=13 filesystem-write:writeFile=20 process-env-write:assignment:<computed>=2 process-env-write:assignment:PATH=2 process-env-write:delete:<computed>=1 process-env-write:delete:PATH=1 subprocess:spawnSync=2`,
   },
   'free-model-quarantine.test.mjs': {

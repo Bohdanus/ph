@@ -988,7 +988,7 @@ Answer:`;
  * @param {string} [options.opencodeCommand] Override OpenCode CLI command.
  * @param {object} [options.stderr]     Writable stream for stderr (default process.stderr).
  * @param {object} [options.stdout]     Writable stream for stdout (default process.stdout).
- * @param {boolean} [options.probeOpenRouterQuota] Check OpenRouter quota before routing.
+ * @param {boolean} [options.probeOpenRouterQuota] Compatibility option for injected completion clients.
  * @param {boolean} [options.quiet]     Suppress progress output.
  * @param {boolean} [options.verbose]   Enable verbose debug output.
  * @param {function} [options.openReadOnlyDb] Override DB opener (for testing).
