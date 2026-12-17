@@ -931,6 +931,9 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
     pointsRef.current.pop();
     syncDraftAnchorGate();
     previewRef.current = null;
+    // The click that placed the removed anchor is no longer a click the user can double: without this, a
+    // replacement placed right beside it reads as the second half of a double-click and closes the draft.
+    resetDoubleClick();
 
     if (pointsRef.current.length === 0) {
       resetInteractionState();
