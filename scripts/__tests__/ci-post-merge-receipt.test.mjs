@@ -436,6 +436,15 @@ describe('planReceipt: fail-closed hardening', () => {
     expect(plan({ rules: bad }).current.reasons).toContain('invalid-rule:x');
   });
 
+  it('a non-boolean isReverted answer is unknown, not "not reverted" (PEWORK-285 close item 1)', () => {
+    for (const answer of [undefined, null, 'no', 0]) {
+      const r = plan({ isReverted: () => answer });
+      expect(r.current.verdict).toBe('incomplete');
+      expect(r.current.reasons).toContain('revert-status-unknown');
+    }
+    expect(plan({ isReverted: () => false }).current.reasons).not.toContain('revert-status-unknown');
+  });
+
   it('review findings: throwing injected helpers and a non-array observation list fail closed (PEWORK-285)', () => {
     const boom = () => {
       throw new Error('git unavailable');
