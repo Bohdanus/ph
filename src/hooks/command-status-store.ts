@@ -1,4 +1,4 @@
-import { useCallback, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 import type { RasterCommandRefusal, RasterCommandResult } from './raster-command-refusal.ts';
 
@@ -56,6 +56,16 @@ export const clearCommandStatus = (): void => {
   emit();
 };
 
+/**
+ * Retires the stored reason if it was reported in `scope`, the scope the app has just left. A scope that is merely
+ * different is not enough to drop it: a reason reported for the scope being entered, or a later one, is kept.
+ */
+export const retireCommandStatusFor = (scope: string): void => {
+  if (current === null || current.scope !== scope) return;
+  current = null;
+  emit();
+};
+
 const subscribe = (listener: () => void) => {
   listeners = [...listeners, listener];
   return () => {
@@ -77,5 +87,14 @@ export const useScopedCommandFailure = (scope: string) => {
   const record = useCallback((result: RasterCommandResult, atScope: string) => {
     setFailure(result.ok ? null : Object.freeze({ refusal: result.refusal, scope: atScope }));
   }, []);
+  // Leaving the scope a reason was reported in retires it, so returning to that scope (select B then A again, or
+  // undo then redo) does not show a reason about a command that did not just run. Committed scope only: an effect,
+  // never a render-time read.
+  const previousScope = useRef(scope);
+  useEffect(() => {
+    const left = previousScope.current;
+    previousScope.current = scope;
+    if (left !== scope) setFailure((held) => (held && held.scope === left ? null : held));
+  }, [scope]);
   return { failure: failure && failure.scope === scope ? failure.refusal : null, record };
 };
