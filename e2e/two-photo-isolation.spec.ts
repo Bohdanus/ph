@@ -1,7 +1,7 @@
 import { expect, test, type Page, type TestInfo } from './fixtures/extended-test';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { writePsdBuffer } from 'ag-psd';
+import { initializeCanvas, readPsd, writePsdBuffer } from 'ag-psd';
 import {
   drawLineFromDocument,
   getWorkspaceCanvas,
@@ -9,7 +9,7 @@ import {
   type ImageDataResult,
 } from './helpers/canvas-helpers';
 import { setForegroundColor } from './helpers/color-helpers';
-import { acceptDiscardPromptIfPresent, expectNoDiscardPrompt } from './helpers/discard-prompt';
+import { acceptDiscardPrompt, acceptDiscardPromptIfPresent, expectNoDiscardPrompt } from './helpers/discard-prompt';
 import { getUndoButton } from './helpers/history-helpers';
 import { INTEGRATION_TEST_TIMEOUT_MS } from './export/helpers';
 import { clickToolButton } from './helpers/toolbar-helpers';
@@ -19,7 +19,7 @@ import { clickToolButton } from './helpers/toolbar-helpers';
  *
  * WHAT IT IS. A test-only companion to `file-roundtrip.spec.ts`. It builds two synthetic photos that a
  * session-mixing bug cannot tell apart by their NAME or SIZE, only by their content: both files are called
- * `photo.psd`, both are 64x64, both carry two layers, and every layer name and every RGBA byte differs. Each
+ * `photo.psd`, both are 64x64, both carry two layers, and every layer name and every RGB value differs (alpha is opaque in both). Each
  * photo then gets its own distinct known edit. The expected pixels and layer names are computed here from the
  * construction parameters, never read back from the app, so the oracle cannot agree with a wrong app by
  * construction.
@@ -118,10 +118,17 @@ function expectedPixels(photo: Photo): ImageDataResult {
   return { width: DOCUMENT_SIZE, height: DOCUMENT_SIZE, data };
 }
 
-/** Index of the first differing byte, or -1 when the two rasters are byte-identical. */
+/** Any size, length or channel mismatch other than a byte difference returns this, so it can never equal -1. */
+const SHAPE_MISMATCH = -2;
+/** The brush's reach, in document pixels, around the stroke segment: nothing farther away may change. */
+const STROKE_REACH = 6;
+/** One timeout for every canvas and panel wait. */
+const SETTLE_TIMEOUT_MS = 15_000;
+
+/** Index of the first differing byte, -1 when byte-identical, SHAPE_MISMATCH when the rasters are not comparable. */
 function firstDifference(actual: ImageDataResult, expected: ImageDataResult): number {
-  if (actual.width !== expected.width || actual.height !== expected.height) return 0;
-  if (actual.data.length !== expected.data.length) return 0;
+  if (actual.width !== expected.width || actual.height !== expected.height) return SHAPE_MISMATCH;
+  if (actual.data.length !== expected.data.length) return SHAPE_MISMATCH;
   for (let index = 0; index < expected.data.length; index += 1) {
     if (actual.data[index] !== expected.data[index]) return index;
   }
@@ -129,23 +136,22 @@ function firstDifference(actual: ImageDataResult, expected: ImageDataResult): nu
 }
 
 function describeDifference(index: number, expected: ImageDataResult): string {
-  if (index < 0) return 'identical';
+  if (index === -1) return 'identical';
+  if (index === SHAPE_MISMATCH) return 'size or length mismatch';
   const pixel = Math.floor(index / 4);
   return `first difference at (${pixel % expected.width}, ${Math.floor(pixel / expected.width)}) channel ${index % 4}`;
 }
 
-/** Downsamples the canvas backing store to one RGBA value per document pixel. */
-async function readDocument(page: Page): Promise<ImageDataResult> {
-  const dpr = await page.evaluate(() => window.devicePixelRatio);
+/** Downsamples the canvas backing store to one RGBA value per document pixel; a wrong-sized canvas is returned as is. */
+async function readDocument(page: Page, dpr: number): Promise<ImageDataResult> {
   const dataUrl = await getWorkspaceCanvas(page).evaluate((canvas) =>
     (canvas as HTMLCanvasElement).toDataURL('image/png')
   );
   const match = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
   if (!match) throw new Error('The workspace canvas did not return a base64 PNG');
   const backing = await loadImageData(Buffer.from(match[1], 'base64'));
-  if (!Number.isInteger(dpr) || dpr < 1) throw new Error(`Expected an integer device pixel ratio, received ${dpr}`);
   if (backing.width !== DOCUMENT_SIZE * dpr || backing.height !== DOCUMENT_SIZE * dpr) {
-    // Not the document yet (a previous frame or a different size): report it as not equal, never as a pixel match.
+    // Not the document yet (a previous frame or another size): the caller sees a shape mismatch, never a match.
     return { width: backing.width, height: backing.height, data: backing.data };
   }
   const data = new Uint8ClampedArray(DOCUMENT_SIZE * DOCUMENT_SIZE * 4);
@@ -159,50 +165,92 @@ async function readDocument(page: Page): Promise<ImageDataResult> {
   return { width: DOCUMENT_SIZE, height: DOCUMENT_SIZE, data };
 }
 
-async function openViaFileMenu(page: Page, filePath: string, mode: 'clean' | 'dirty-ok'): Promise<void> {
+/** The device pixel ratio must be a positive integer; a configuration error fails at once, not after a poll. */
+async function integerDpr(page: Page): Promise<number> {
+  const dpr = await page.evaluate(() => window.devicePixelRatio);
+  if (!Number.isInteger(dpr) || dpr < 1) throw new Error(`Expected an integer device pixel ratio, received ${dpr}`);
+  return dpr;
+}
+
+async function openViaFileMenu(page: Page, filePath: string, prompt: 'none' | 'required' | 'either'): Promise<void> {
   const chooser = page.waitForEvent('filechooser');
   await page.getByTestId('header-file-menu-button').click();
   await page.getByTestId('header-file-open-button').click();
-  if (mode === 'clean') await expectNoDiscardPrompt(page);
+  if (prompt === 'none') await expectNoDiscardPrompt(page);
+  else if (prompt === 'required') await acceptDiscardPrompt(page);
   else await acceptDiscardPromptIfPresent(page);
   const fileChooser = await chooser;
   await fileChooser.setFiles(filePath);
 }
 
+/** The layers panel's names in the panel's own order (top first). */
 async function layerNames(page: Page): Promise<string[]> {
-  const names = await page.getByTestId('layer-name').allTextContents();
-  return names.map((name) => name.trim()).sort();
+  return (await page.getByTestId('layer-name').allTextContents()).map((name) => name.trim());
 }
 
-/** Waits until the canvas shows exactly `expected`, and reports the first difference if it never does. */
+/** Waits until the canvas shows exactly `expected`; on failure the message names the first difference and any error. */
 async function expectDocument(page: Page, expected: ImageDataResult, label: string): Promise<void> {
-  let last = -2;
+  const dpr = await integerDpr(page);
+  let last = SHAPE_MISMATCH;
+  let lastError = '';
   await expect
     .poll(
       async () => {
         try {
-          last = firstDifference(await readDocument(page), expected);
-        } catch {
-          last = 0;
+          last = firstDifference(await readDocument(page, dpr), expected);
+          lastError = '';
+        } catch (error) {
+          last = SHAPE_MISMATCH;
+          lastError = error instanceof Error ? error.message : String(error);
         }
         return last;
       },
-      { message: `${label}: the canvas should show exactly the expected document pixels`, timeout: 15_000 }
+      { message: `${label}: the canvas should show exactly the expected pixels`, timeout: SETTLE_TIMEOUT_MS }
     )
-    .toBe(-1);
-  expect(describeDifference(last, expected), label).toBe('identical');
+    .toBe(-1)
+    .catch((failure: unknown) => {
+      throw new Error(
+        `${label}: ${describeDifference(last, expected)}${lastError ? `; last error: ${lastError}` : ''}`,
+        {
+          cause: failure,
+        }
+      );
+    });
 }
 
+/**
+ * The panel lists a PSD's layers top first, and ag-psd writes `children` bottom first, so the right-half layer
+ * (written second) is on top. The order is part of the oracle: a swapped or stale panel fails here.
+ */
 async function expectLayerNames(page: Page, photo: Photo): Promise<void> {
   await expect
-    .poll(() => layerNames(page), { message: `photo ${photo.label}: the layers panel names its own layers` })
-    .toEqual([photo.leftLayerName, photo.rightLayerName].sort());
+    .poll(() => layerNames(page), {
+      message: `photo ${photo.label}: the layers panel names its own layers, top first`,
+      timeout: SETTLE_TIMEOUT_MS,
+    })
+    .toEqual([photo.rightLayerName, photo.leftLayerName]);
 }
 
-/** Applies the photo's own stroke and returns the raster it produced. */
+/** A raster is "settled" once two consecutive reads are byte-identical and comparable. */
+async function settledRaster(page: Page, dpr: number): Promise<ImageDataResult> {
+  let previous = await readDocument(page, dpr);
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    await page.waitForTimeout(100);
+    const next = await readDocument(page, dpr);
+    if (firstDifference(next, previous) === -1 && next.width === DOCUMENT_SIZE) return next;
+    previous = next;
+  }
+  throw new Error('The canvas never settled to two identical reads');
+}
+
+/**
+ * Applies the photo's own stroke and returns the settled raster it produced. Checks, from the construction
+ * parameters: the stroke's core colour on every pixel of the run's middle, and every pixel farther than the
+ * brush's reach from the segment byte-identical to the raster before.
+ */
 async function applyEdit(page: Page, photo: Photo, before: ImageDataResult): Promise<ImageDataResult> {
-  const canvas = getWorkspaceCanvas(page);
-  const box = await canvas.boundingBox();
+  const dpr = await integerDpr(page);
+  const box = await getWorkspaceCanvas(page).boundingBox();
   if (!box) throw new Error('The canvas has no bounding box before the edit');
   await clickToolButton(page, 'draw');
   await setForegroundColor(page, photo.edit.strokeHex, true);
@@ -216,41 +264,35 @@ async function applyEdit(page: Page, photo: Photo, before: ImageDataResult): Pro
     { steps: 12 },
     { width: DOCUMENT_SIZE, height: DOCUMENT_SIZE }
   );
-  await expect
-    .poll(async () => firstDifference(await readDocument(page), before), {
-      message: `photo ${photo.label}: the stroke should change the document`,
-      timeout: 15_000,
-    })
-    .not.toBe(-1);
-  const edited = await readDocument(page);
+  await expect(getUndoButton(page), `photo ${photo.label}: the stroke should be a history entry`).toBeEnabled();
+  const edited = await settledRaster(page, dpr);
+  expect(
+    firstDifference(edited, before),
+    `photo ${photo.label}: the stroke should change the document`
+  ).toBeGreaterThanOrEqual(0);
 
-  // Every changed pixel lies in the stroke's own neighbourhood, and the stroke colour is present exactly.
-  let strokePixels = 0;
+  const { fromX, toX, y, stroke } = photo.edit;
   for (let pixel = 0; pixel < DOCUMENT_SIZE * DOCUMENT_SIZE; pixel += 1) {
     const at = pixel * 4;
-    const changed =
-      edited.data[at] !== before.data[at] ||
-      edited.data[at + 1] !== before.data[at + 1] ||
-      edited.data[at + 2] !== before.data[at + 2] ||
-      edited.data[at + 3] !== before.data[at + 3];
-    if (!changed) continue;
-    const x = pixel % DOCUMENT_SIZE;
-    const y = Math.floor(pixel / DOCUMENT_SIZE);
-    expect(
-      Math.abs(y - photo.edit.y) <= 6 && x >= photo.edit.fromX - 6 && x <= photo.edit.toX + 6,
-      `photo ${photo.label}: pixel (${x}, ${y}) changed outside the stroke's neighbourhood`
-    ).toBe(true);
-    // The brush antialiases its edge, so the stroke is recognised by its core pixels being within a small distance
-    // of the stroke colour in every channel, not by one exact value. The file's own halves are far from both strokes.
-    if (
-      Math.abs(edited.data[at] - photo.edit.stroke.red) <= STROKE_CORE_DISTANCE &&
-      Math.abs(edited.data[at + 1] - photo.edit.stroke.green) <= STROKE_CORE_DISTANCE &&
-      Math.abs(edited.data[at + 2] - photo.edit.stroke.blue) <= STROKE_CORE_DISTANCE
-    ) {
-      strokePixels += 1;
+    const px = pixel % DOCUMENT_SIZE;
+    const py = Math.floor(pixel / DOCUMENT_SIZE);
+    const nearSegment = Math.abs(py - y) <= STROKE_REACH && px >= fromX - STROKE_REACH && px <= toX + STROKE_REACH;
+    if (!nearSegment) {
+      expect(
+        [edited.data[at], edited.data[at + 1], edited.data[at + 2], edited.data[at + 3]],
+        `photo ${photo.label}: pixel (${px}, ${py}) must be untouched by the stroke`
+      ).toEqual([before.data[at], before.data[at + 1], before.data[at + 2], before.data[at + 3]]);
     }
   }
-  expect(strokePixels, `photo ${photo.label}: the stroke's core colour should be on the canvas`).toBeGreaterThan(0);
+  for (let px = fromX + 3; px <= toX - 3; px += 1) {
+    const at = (y * DOCUMENT_SIZE + px) * 4;
+    for (const [channel, value] of [stroke.red, stroke.green, stroke.blue].entries()) {
+      expect(
+        Math.abs(edited.data[at + channel] - value),
+        `photo ${photo.label}: the stroke's core at (${px}, ${y}) channel ${channel}`
+      ).toBeLessThanOrEqual(STROKE_CORE_DISTANCE);
+    }
+  }
   return edited;
 }
 
@@ -262,60 +304,100 @@ test.describe('Two photos, content-only oracle', () => {
     await expect(getWorkspaceCanvas(page)).toBeVisible();
   });
 
-  test('the fixture photos share a basename and size and differ in every byte and layer name', async ({
+  test('the written fixture files are what the oracle says: shared basename and size, different layers and RGB', async ({
     browserName: _browser,
   }, testInfo) => {
     const pathA = await writePhoto(testInfo, 'a', PHOTO_A);
     const pathB = await writePhoto(testInfo, 'b', PHOTO_B);
     expect(path.basename(pathA)).toBe(path.basename(pathB));
     expect(pathA).not.toBe(pathB);
+    const names = new Set<string>();
+    for (const [filePath, photo] of [
+      [pathA, PHOTO_A],
+      [pathB, PHOTO_B],
+    ] as const) {
+      // Node has no canvas: ag-psd is told to hand back plain pixel buffers, and a canvas request is a failure.
+      initializeCanvas(
+        () => {
+          throw new Error('A canvas was requested; the PSD should be read as plain pixel data');
+        },
+        (width: number, height: number) =>
+          ({ width, height, data: new Uint8ClampedArray(width * height * 4) }) as ImageData
+      );
+      // Read the written bytes back with ag-psd: the file, not the constants, is what the editor will open.
+      const psd = readPsd(await readFile(filePath), {
+        useImageData: true,
+        skipCompositeImageData: true,
+        skipThumbnail: true,
+      });
+      expect([psd.width, psd.height]).toEqual([DOCUMENT_SIZE, DOCUMENT_SIZE]);
+      expect((psd.children ?? []).map((layer) => layer.name)).toEqual([photo.leftLayerName, photo.rightLayerName]);
+      for (const [layerIndex, color] of [photo.left, photo.right].entries()) {
+        const layer = psd.children?.[layerIndex];
+        const data = layer?.imageData?.data;
+        if (!data) throw new Error(`photo ${photo.label}: layer ${layerIndex} has no pixel data`);
+        const bad = Array.from({ length: data.length / 4 }, (_, pixel) => pixel).filter(
+          (pixel) =>
+            data[pixel * 4] !== color.red ||
+            data[pixel * 4 + 1] !== color.green ||
+            data[pixel * 4 + 2] !== color.blue ||
+            data[pixel * 4 + 3] !== 255
+        ).length;
+        expect(bad, `photo ${photo.label}: layer ${layerIndex} pixels that are not its colour`).toBe(0);
+      }
+      for (const layer of psd.children ?? []) names.add(layer.name ?? '');
+    }
+    expect(names.size, 'four distinct layer names across the two photos').toBe(4);
     const a = expectedPixels(PHOTO_A);
     const b = expectedPixels(PHOTO_B);
-    expect([a.width, a.height]).toEqual([b.width, b.height]);
-    expect(a.data.length).toBe(b.data.length);
-    for (let index = 0; index < a.data.length; index += 4) {
-      // Every pixel differs in at least one colour channel, so a wrong session can never be hidden by a match.
-      expect(
-        a.data[index] !== b.data[index] ||
-          a.data[index + 1] !== b.data[index + 1] ||
-          a.data[index + 2] !== b.data[index + 2]
-      ).toBe(true);
-    }
-    expect(
-      new Set([PHOTO_A.leftLayerName, PHOTO_A.rightLayerName, PHOTO_B.leftLayerName, PHOTO_B.rightLayerName]).size
-    ).toBe(4);
+    const sameRgb = Array.from({ length: a.data.length / 4 }, (_, pixel) => pixel).filter(
+      (pixel) =>
+        a.data[pixel * 4] === b.data[pixel * 4] &&
+        a.data[pixel * 4 + 1] === b.data[pixel * 4 + 1] &&
+        a.data[pixel * 4 + 2] === b.data[pixel * 4 + 2]
+    ).length;
+    expect(sameRgb, 'pixels with the same RGB in both photos').toBe(0);
   });
 
-  test('sequential open: A, its edit and undo change A only, then B replaces A with nothing of A left', async ({
-    page,
-  }, testInfo) => {
+  test('sequential open: A, its edit and undo change A only, then B replaces A', async ({ page }, testInfo) => {
     const pathA = await writePhoto(testInfo, 'a', PHOTO_A);
     const pathB = await writePhoto(testInfo, 'b', PHOTO_B);
     const expectedA = expectedPixels(PHOTO_A);
     const expectedB = expectedPixels(PHOTO_B);
 
-    await openViaFileMenu(page, pathA, 'clean');
+    await openViaFileMenu(page, pathA, 'none');
     await expectDocument(page, expectedA, 'A freshly opened');
     await expectLayerNames(page, PHOTO_A);
     await expect(getUndoButton(page), 'a freshly opened photo has nothing to undo').toBeDisabled();
 
-    const editedA = await applyEdit(page, PHOTO_A, expectedA);
-    await expect(getUndoButton(page)).toBeEnabled();
+    await applyEdit(page, PHOTO_A, expectedA);
     await getUndoButton(page).click();
     // Undo changes the expected document only: A is byte-identical to A freshly opened, and still A's layers.
     await expectDocument(page, expectedA, 'A after undoing its own edit');
     await expectLayerNames(page, PHOTO_A);
-    expect(firstDifference(editedA, expectedA), 'the edit really differed from A before it was undone').not.toBe(-1);
 
-    // B replaces A. The document is dirty (the undone edit is still a history entry), so the discard is accepted.
-    await openViaFileMenu(page, pathB, 'dirty-ok');
+    // Whether the undone document still asks to discard is the app's behaviour; either is accepted here, and the
+    // test below requires the prompt for a document that is certainly dirty.
+    await openViaFileMenu(page, pathB, 'either');
     await expectDocument(page, expectedB, 'B opened over A');
     await expectLayerNames(page, PHOTO_B);
     await expect(getUndoButton(page), "B starts with its own empty history, not A's").toBeDisabled();
-    expect(await layerNames(page), 'no layer of A survives the open of B').not.toContain(PHOTO_A.leftLayerName);
   });
 
-  test('sequential open: B and its own edit leave nothing of A, and undo on B returns exactly B', async ({
+  test('B and its own edit, undone, return exactly B', async ({ page }, testInfo) => {
+    const pathB = await writePhoto(testInfo, 'b', PHOTO_B);
+    const expectedB = expectedPixels(PHOTO_B);
+
+    await openViaFileMenu(page, pathB, 'none');
+    await expectDocument(page, expectedB, 'B freshly opened');
+    await expectLayerNames(page, PHOTO_B);
+    await applyEdit(page, PHOTO_B, expectedB);
+    await getUndoButton(page).click();
+    await expectDocument(page, expectedB, 'B after undoing its own edit');
+    await expectLayerNames(page, PHOTO_B);
+  });
+
+  test('an edited B is replaced by A: the discard prompt is required, and nothing of B or its history remains', async ({
     page,
   }, testInfo) => {
     const pathA = await writePhoto(testInfo, 'a', PHOTO_A);
@@ -323,23 +405,18 @@ test.describe('Two photos, content-only oracle', () => {
     const expectedA = expectedPixels(PHOTO_A);
     const expectedB = expectedPixels(PHOTO_B);
 
-    await openViaFileMenu(page, pathB, 'clean');
+    await openViaFileMenu(page, pathB, 'none');
     await expectDocument(page, expectedB, 'B freshly opened');
-    const editedB = await applyEdit(page, PHOTO_B, expectedB);
-    await expect(getUndoButton(page)).toBeEnabled();
+    await applyEdit(page, PHOTO_B, expectedB);
 
-    await openViaFileMenu(page, pathA, 'dirty-ok');
+    // B has an uncommitted-to-disk edit, so the app must ask before replacing it.
+    await openViaFileMenu(page, pathA, 'required');
     await expectDocument(page, expectedA, 'A opened over an edited B');
     await expectLayerNames(page, PHOTO_A);
     await expect(getUndoButton(page), "A does not inherit B's edit as undoable history").toBeDisabled();
-    expect(
-      firstDifference(await readDocument(page), editedB),
-      "none of B's edited pixels remain after A is opened"
-    ).not.toBe(-1);
 
-    // The edit of A applies to A, and undoing it returns exactly A, never B.
-    const editedA = await applyEdit(page, PHOTO_A, expectedA);
-    expect(firstDifference(editedA, expectedA)).not.toBe(-1);
+    // A's own edit applies to A, and undoing it returns exactly A, never B.
+    await applyEdit(page, PHOTO_A, expectedA);
     await getUndoButton(page).click();
     await expectDocument(page, expectedA, 'A after undoing its own edit');
     await expectLayerNames(page, PHOTO_A);
