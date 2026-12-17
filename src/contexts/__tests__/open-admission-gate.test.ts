@@ -109,6 +109,19 @@ describe('reserveFileOpen', () => {
     expect((await opened).ok).toBe(true);
   });
 
+  it('propagates a rejected header read as a rejection, not a refusal, and reserves nothing', async () => {
+    const ledger = new WorkspaceMemoryLedger(IMAGE);
+    const before = ledger.snapshot();
+    const file = pngFile();
+    const failure = new Error('read failed');
+    vi.spyOn(file, 'slice').mockReturnValue({ arrayBuffer: () => Promise.reject(failure) } as unknown as Blob);
+
+    await expect(reserveFileOpen(file, ledger)).rejects.toBe(failure);
+
+    expect(ledger.snapshot()).toEqual(before);
+    expect(ledger.snapshot().openReservations).toBe(0);
+  });
+
   it('refuses a non-PNG file without reserving', async () => {
     const ledger = new WorkspaceMemoryLedger(IMAGE);
     const file = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0])], 'a.jpg');

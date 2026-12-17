@@ -56,23 +56,23 @@ function resetToolArgs(overrides: Partial<typeof toolArgs> = {}) {
 const previewArgs = () => mockTempUpdateLayer.mock.lastCall?.[0] as { toolArgs: Record<string, unknown> };
 
 function rotateLeftButton() {
-  return screen.getByRole('button', { name: '-90°' });
+  return screen.getByRole('button', { name: 'Rotate 90° Left' });
 }
 
 function rotate180Button() {
-  return screen.getByRole('button', { name: '180°' });
+  return screen.getByRole('button', { name: 'Rotate 180°' });
 }
 
 function rotateRightButton() {
-  return screen.getByRole('button', { name: '+90°' });
+  return screen.getByRole('button', { name: 'Rotate 90° Right' });
 }
 
 function mirrorHButton() {
-  return screen.getByRole('button', { name: '↔' });
+  return screen.getByRole('button', { name: 'Mirror Horizontal' });
 }
 
 function mirrorVButton() {
-  return screen.getByRole('button', { name: '↕' });
+  return screen.getByRole('button', { name: 'Mirror Vertical' });
 }
 
 describe('Transform toolbar', () => {
@@ -120,9 +120,7 @@ describe('Transform toolbar', () => {
       'Mirror Horizontal',
       'Mirror Vertical',
     ]);
-    expect(screen.queryByText('Cancel')).not.toBeInTheDocument();
-    expect(screen.queryByText('Apply')).not.toBeInTheDocument();
-    expect(screen.queryByText('Reset All')).not.toBeInTheDocument();
+    expect(screen.getAllByRole('button')).toHaveLength(5);
   });
 
   it('names the rotation slider for assistive technology', () => {
@@ -143,35 +141,75 @@ describe('Transform toolbar', () => {
   // without adding any.
 
   describe('accessible names of the icon buttons', () => {
-    it('falls back to the icon glyph as the accessible name, with the tooltip only as title', () => {
+    const named = [
+      ['-90°', 'Rotate 90° Left', rotateLeftButton],
+      ['180°', 'Rotate 180°', rotate180Button],
+      ['+90°', 'Rotate 90° Right', rotateRightButton],
+      ['↔', 'Mirror Horizontal', mirrorHButton],
+      ['↕', 'Mirror Vertical', mirrorVButton],
+    ] as const;
+
+    it.each(named)('names the %s button after its action and keeps glyph and tooltip', (glyph, name, find) => {
       render(<Transform />);
 
-      const rotateLeft = rotateLeftButton();
-      // The buttons carry a `title` but no `aria-label`, so a screen reader announces the glyph
-      // ("-90°") rather than the intent ("Rotate 90° Left"). Documented rather than fixed here
-      // because Transform.tsx is production code.
-      expect(rotateLeft).toHaveAccessibleName('-90°');
-      expect(rotateLeft).toHaveAttribute('title', 'Rotate 90° Left');
-      expect(rotateLeft).not.toHaveAttribute('aria-label');
-
-      expect(rotate180Button()).toHaveAccessibleName('180°');
-      expect(rotate180Button()).toHaveAttribute('title', 'Rotate 180°');
-
-      expect(rotateRightButton()).toHaveAccessibleName('+90°');
-      expect(rotateRightButton()).toHaveAttribute('title', 'Rotate 90° Right');
-
-      expect(mirrorHButton()).toHaveAccessibleName('↔');
-      expect(mirrorHButton()).toHaveAttribute('title', 'Mirror Horizontal');
-
-      expect(mirrorVButton()).toHaveAccessibleName('↕');
-      expect(mirrorVButton()).toHaveAttribute('title', 'Mirror Vertical');
+      const button = find();
+      expect(button).toHaveAccessibleName(name);
+      expect(button).toHaveAttribute('aria-label', name);
+      expect(button).toHaveAttribute('title', name);
+      expect(button).toHaveTextContent(glyph);
     });
 
-    it.fails('names the rotate and mirror icon buttons after their action (Transform.tsx:155-175, 277-294)', () => {
+    it('exposes the complete set of buttons by accessible name', () => {
       render(<Transform />);
 
-      expect(screen.getByRole('button', { name: 'Rotate 90° Left' })).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: 'Mirror Horizontal' })).toBeInTheDocument();
+      expect(screen.getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(
+        named.map(([, name]) => name)
+      );
+    });
+  });
+
+  describe('mirror pressed state', () => {
+    it('reports both mirrors as not pressed by default', () => {
+      render(<Transform />);
+
+      expect(mirrorHButton()).toHaveAttribute('aria-pressed', 'false');
+      expect(mirrorVButton()).toHaveAttribute('aria-pressed', 'false');
+    });
+
+    it('follows the horizontal arg without moving the vertical state', () => {
+      const { rerender } = render(<Transform />);
+
+      resetToolArgs({ mirrorH: true });
+      rerender(<Transform />);
+      expect(mirrorHButton()).toHaveAttribute('aria-pressed', 'true');
+      expect(mirrorVButton()).toHaveAttribute('aria-pressed', 'false');
+
+      resetToolArgs({ mirrorH: false });
+      rerender(<Transform />);
+      expect(mirrorHButton()).toHaveAttribute('aria-pressed', 'false');
+      expect(mirrorVButton()).toHaveAttribute('aria-pressed', 'false');
+    });
+
+    it('follows the vertical arg without moving the horizontal state', () => {
+      const { rerender } = render(<Transform />);
+
+      resetToolArgs({ mirrorV: true });
+      rerender(<Transform />);
+      expect(mirrorVButton()).toHaveAttribute('aria-pressed', 'true');
+      expect(mirrorHButton()).toHaveAttribute('aria-pressed', 'false');
+
+      resetToolArgs({ mirrorH: true, mirrorV: true });
+      rerender(<Transform />);
+      expect(mirrorHButton()).toHaveAttribute('aria-pressed', 'true');
+      expect(mirrorVButton()).toHaveAttribute('aria-pressed', 'true');
+    });
+
+    it('keeps a stable boolean value when the args omit the mirror fields', () => {
+      for (const key of Object.keys(toolArgs)) delete (toolArgs as Record<string, unknown>)[key];
+      render(<Transform />);
+
+      expect(mirrorHButton()).toHaveAttribute('aria-pressed', 'false');
+      expect(mirrorVButton()).toHaveAttribute('aria-pressed', 'false');
     });
   });
 
@@ -725,6 +763,29 @@ describe('Transform toolbar', () => {
       expect(previewArgs().toolArgs.mirrorV).toBe(true);
 
       expect(mockTempUpdateLayer).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      ['Rotate 90° Left', rotateLeftButton, '{Enter}'],
+      ['Rotate 90° Left', rotateLeftButton, ' '],
+      ['Rotate 180°', rotate180Button, '{Enter}'],
+      ['Rotate 180°', rotate180Button, ' '],
+      ['Rotate 90° Right', rotateRightButton, '{Enter}'],
+      ['Rotate 90° Right', rotateRightButton, ' '],
+      ['Mirror Horizontal', mirrorHButton, '{Enter}'],
+      ['Mirror Horizontal', mirrorHButton, ' '],
+      ['Mirror Vertical', mirrorVButton, '{Enter}'],
+      ['Mirror Vertical', mirrorVButton, ' '],
+    ])('%s makes exactly one change and one commit per keyboard gesture', async (_name, find, key) => {
+      const user = userEvent.setup();
+      render(<Transform />);
+
+      find().focus();
+      await user.keyboard(key);
+
+      expect(mockTempUpdateLayer).toHaveBeenCalledTimes(1);
+      expect(mockSetToolArgs).toHaveBeenCalledTimes(1);
+      expect(mockCommitDirtyTool).toHaveBeenCalledTimes(1);
     });
 
     it('escape key triggers the discard, with nothing focused to begin with', async () => {

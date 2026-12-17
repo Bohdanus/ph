@@ -1413,6 +1413,59 @@ describe('SingleRowColumnMarqueeToolArea', () => {
     });
   });
 
+  describe('the drag preview is published only while a document gesture claim is open', () => {
+    /** One observation per step of a drag: the preview slot and the claim, read together. */
+    const observe = (seen: { preview: boolean; claim: boolean }[]) => {
+      seen.push({ preview: readSelectionDragPreview() !== null, claim: isDocumentGestureOpen() });
+    };
+
+    it.each(['pointerUp', 'pointerCancel'] as const)('a move drag ended by %s', (ending) => {
+      storeState.selections = [bandSelection(60)];
+      storeState.activeSelectionId = 'selection-1';
+      const toolArea = renderArea();
+      const seen: { preview: boolean; claim: boolean }[] = [];
+
+      observe(seen);
+      fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, ...canvas(100, 60) });
+      observe(seen);
+      for (const y of [70, 90, 110]) {
+        fireEvent.pointerMove(toolArea, { button: 0, pointerId: 1, ...canvas(100, y) });
+        observe(seen);
+      }
+      fireEvent[ending](toolArea, { button: 0, pointerId: 1, ...canvas(100, 110) });
+      observe(seen);
+
+      expect(
+        seen.filter((point) => point.preview && !point.claim),
+        'a preview was visible without a claim'
+      ).toEqual([]);
+      expect(
+        seen.some((point) => point.preview),
+        'the drag did publish'
+      ).toBe(true);
+      expect(readSelectionDragPreview()).toBeNull();
+      expect(isDocumentGestureOpen()).toBe(false);
+    });
+
+    it('a create drag publishes nothing and never shows a preview without the claim', () => {
+      const toolArea = renderArea();
+      const seen: { preview: boolean; claim: boolean }[] = [];
+
+      fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, ...canvas(5, 20) });
+      observe(seen);
+      for (const y of [40, 60]) {
+        fireEvent.pointerMove(toolArea, { button: 0, pointerId: 1, ...canvas(5, y) });
+        observe(seen);
+      }
+      fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1, ...canvas(5, 60) });
+      observe(seen);
+
+      expect(seen.filter((point) => point.preview && !point.claim)).toEqual([]);
+      expect(readSelectionDragPreview()).toBeNull();
+      expect(isDocumentGestureOpen()).toBe(false);
+    });
+  });
+
   describe('the shared tool-name surface', () => {
     it('answers to exactly the two names its geometry module declares', () => {
       // The store mock answers with `storeState.toolName`, so a name the module does not declare

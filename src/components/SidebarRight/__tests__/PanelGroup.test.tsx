@@ -626,6 +626,15 @@ describe('PanelGroup', () => {
       expect(onToggleRolledUp).toHaveBeenCalledTimes(2);
     });
 
+    it('a repeated Space keydown alone never arms the toggle', () => {
+      const { control, onToggleRolledUp } = setup();
+
+      press(control, 'keydown', { key: ' ', repeat: true });
+      press(control, 'keyup', { key: ' ' });
+
+      expect(onToggleRolledUp).not.toHaveBeenCalled();
+    });
+
     it('a key on the sibling header action does not toggle the panel', () => {
       const action = vi.fn();
       const { control, onToggleRolledUp, getByTestId } = setup({

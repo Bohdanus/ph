@@ -429,6 +429,36 @@ describe('RectangularSelectionToolArea', () => {
       expect(isDocumentGestureOpen()).toBe(false);
     });
 
+    // `useRect` is mocked and the area wires no `onChange`, and the area itself only ever clears the drag
+    // channel: it never publishes one. So the invariant holds vacuously here; what is pinned is that no step of a
+    // press, a drag and either ending shows a preview, and that the claim is open for the drag and gone after.
+    it.each(['commit', 'pointerCancel'] as const)('shows no preview at any step of a drag ended by %s', (ending) => {
+      const { container } = render(<RectangularSelectionToolArea className="test-rectangular-selection-area" />);
+      const toolArea = container.firstElementChild as HTMLDivElement;
+      const seen: { preview: boolean; claim: boolean }[] = [];
+      const observe = () => seen.push({ preview: readSelectionDragPreview() !== null, claim: isDocumentGestureOpen() });
+
+      observe();
+      fireEvent.pointerDown(toolArea, { button: 0, pointerId: 4, clientX: 20, clientY: 10 });
+      observe();
+      fireEvent.pointerMove(toolArea, { pointerId: 4, clientX: 60, clientY: 40 });
+      observe();
+      expect(seen[1]!.claim).toBe(true);
+      if (ending === 'commit') {
+        act(() => {
+          useRectProps.current!.onChangeEnd({ x1: 20, y1: 10, x2: 100, y2: 60 });
+        });
+      } else {
+        fireEvent.pointerCancel(toolArea, { pointerId: 4, clientX: 60, clientY: 40 });
+      }
+      observe();
+
+      expect(seen.filter((point) => point.preview && !point.claim)).toEqual([]);
+      expect(seen.some((point) => point.preview)).toBe(false);
+      expect(readSelectionDragPreview()).toBeNull();
+      expect(isDocumentGestureOpen()).toBe(false);
+    });
+
     it('starts no drag and publishes no preview when another gesture already holds the claim', () => {
       expect(claimDocumentGesture('paint-stroke', 1)).toBe(true);
       const { container } = render(<RectangularSelectionToolArea className="test-rectangular-selection-area" />);

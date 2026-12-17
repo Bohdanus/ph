@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render } from '@testing-library/react';
+import { cleanup, fireEvent, render } from '@testing-library/react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import type { Selection } from '../../../contexts/general-types.ts';
 import { SELECTION_ACTION } from '../../../util/constants.ts';
@@ -10,7 +10,7 @@ import {
   readDocumentGesture,
   resetDocumentGestures,
 } from '../../../hooks/document-gesture.ts';
-import { readSelectionDragPreview } from '../../../hooks/selection-drag-preview.ts';
+import { clearSelectionDragPreview, readSelectionDragPreview } from '../../../hooks/selection-drag-preview.ts';
 import { PolygonClickToolArea } from '../PolygonClickToolArea.tsx';
 
 const dispatchMock = vi.hoisted(() => vi.fn());
@@ -1393,6 +1393,48 @@ describe('PolygonClickToolArea', () => {
       expect(toolArea).toHaveClass('test-polygon-click-area');
       expect(toolArea).toHaveClass('cursor-crosshair');
       expect(toolArea).toHaveStyle({ userSelect: 'none' });
+    });
+  });
+
+  describe('the drag preview is published only while a document gesture claim is open', () => {
+    /** One observation per step of a drag: the preview slot and the claim, read together. */
+    const observe = (seen: { preview: boolean; claim: boolean }[]) => {
+      seen.push({ preview: readSelectionDragPreview() !== null, claim: isDocumentGestureOpen() });
+    };
+
+    it.each([
+      ['a body drag', 80, 40],
+      ['an anchor drag', 10, 10],
+    ] as const)('%s, ended by pointerUp or pointerCancel', (_name, startX, startY) => {
+      for (const ending of ['pointerUp', 'pointerCancel'] as const) {
+        resetDocumentGestures();
+        clearSelectionDragPreview();
+        storeState.selections = [committedTriangle()];
+        const toolArea = renderArea({ current: createMockContext() }).ctx;
+        const seen: { preview: boolean; claim: boolean }[] = [];
+
+        observe(seen);
+        fireEvent.pointerDown(toolArea, { button: 0, pointerId: 7, clientX: startX, clientY: startY });
+        observe(seen);
+        for (const step of [5, 10, 20]) {
+          fireEvent.pointerMove(toolArea, { pointerId: 7, clientX: startX + step, clientY: startY + step });
+          observe(seen);
+        }
+        fireEvent[ending](toolArea, { pointerId: 7, clientX: startX + 20, clientY: startY + 20 });
+        observe(seen);
+
+        expect(
+          seen.filter((point) => point.preview && !point.claim),
+          `${ending}: a preview was visible without a claim`
+        ).toEqual([]);
+        expect(
+          seen.some((point) => point.preview),
+          `${ending}: the drag did publish`
+        ).toBe(true);
+        expect(readSelectionDragPreview()).toBeNull();
+        expect(isDocumentGestureOpen()).toBe(false);
+        cleanup();
+      }
     });
   });
 });
