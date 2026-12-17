@@ -1,3 +1,5 @@
+import { runInNewContext } from 'node:vm';
+
 import { describe, expect, it } from 'vitest';
 
 import { checkCode, reportToCsv, snapshotDigest, validateDispatch } from '../lib/dispatch-validator.mjs';
@@ -209,6 +211,113 @@ describe('the digest tells a malformed snapshot from a well-formed one', () => {
       }).not.toThrow();
       expect(byCode(report)['PEWORK-2'].eligible).toBe(false);
     }
+  });
+
+  // Review of PEWORK-335: the claim is "two different malformed tokens give two different digests", so each way a token can
+  // differ is pinned with a pair that differs only in that way.
+  const digestOf = (token) => snapshotDigest(base([token]));
+
+  it('tells apart objects that keep their value outside their own keys: a Date, Map, Set, boxed primitive, RegExp or Error', () => {
+    const different = [
+      [new Date(0), new Date(1)],
+      [new Date(Number.NaN), new Date(0)],
+      [new Map([[1, 2]]), new Map()],
+      [new Map([[1, 2]]), new Map([[1, 3]])],
+      [new Map([[1, 2]]), new Map([[2, 2]])],
+      [new Set([1]), new Set([2])],
+      [new Set([1]), new Set()],
+      [new Number(1), new Number(2)],
+      [new Boolean(true), new Boolean(false)],
+      [new String('a'), new String('b')],
+      [/a/, /b/],
+      [/a/g, /a/i],
+      [new Error('x'), new Error('y')],
+      [new TypeError('x'), new RangeError('x')],
+    ];
+    for (const [a, b] of different) {
+      expect(digestOf(a), `${String(a)} / ${String(b)}`).not.toBe(digestOf(b));
+    }
+    // And no one of them is the empty plain object, the empty array, or another kind of builtin.
+    const kinds = [
+      {},
+      [],
+      new Date(0),
+      new Map(),
+      new Set(),
+      new Number(0),
+      new Boolean(false),
+      new String(''),
+      /(?:)/,
+      new Error(''),
+      new (class Point {})(),
+      new (class Vector {})(),
+    ];
+    expect(new Set(kinds.map(digestOf)).size).toBe(kinds.length);
+  });
+
+  it('the same state gives the same digest, and a Map or Set does not depend on insertion order', () => {
+    expect(digestOf(new Date(5))).toBe(digestOf(new Date(5)));
+    expect(
+      digestOf(
+        new Map([
+          [1, 'a'],
+          [2, 'b'],
+        ])
+      )
+    ).toBe(
+      digestOf(
+        new Map([
+          [2, 'b'],
+          [1, 'a'],
+        ])
+      )
+    );
+    expect(digestOf(new Set([3, 1, 2]))).toBe(digestOf(new Set([1, 2, 3])));
+    expect(digestOf(/a+/gi)).toBe(digestOf(/a+/gi));
+    expect(digestOf([new Map([[{ k: 1 }, new Set([1])]])])).toBe(digestOf([new Map([[{ k: 1 }, new Set([1])]])]));
+  });
+
+  it('a plain object and an array still print as they always did, so no recorded digest moves', () => {
+    expect(snapshotDigest(base([{ a: 1 }]))).toBe(snapshotDigest(base([Object.assign(Object.create(null), { a: 1 })])));
+    // Plain is the same in every realm: a structuredClone or another vm context makes objects whose prototype is not
+    // this realm's Object.prototype, and their digest must not move.
+    expect(digestOf(structuredClone({ a: [1, { b: 2 }] }))).toBe(digestOf({ a: [1, { b: 2 }] }));
+    expect(digestOf(runInNewContext('({ a: [1, { b: 2 }] })'))).toBe(digestOf({ a: [1, { b: 2 }] }));
+    expect(digestOf({ a: 1 })).not.toBe(
+      digestOf(
+        new (class Boxed {
+          a = 1;
+        })()
+      )
+    );
+  });
+
+  it('keeps the text of nested values unambiguous: quoting, bigint versus number, a hole versus undefined', () => {
+    // Unquoted, ['a,b'] and ['a', 'b'] would both read [a,b].
+    expect(digestOf(['a,b'])).not.toBe(digestOf(['a', 'b']));
+    expect(digestOf(['1'])).not.toBe(digestOf([1]));
+    expect(digestOf(['"x"'])).not.toBe(digestOf(['x']));
+    // Printed as a plain number, 10n would read as 10.
+    expect(digestOf(10n)).not.toBe(digestOf(10));
+    expect(digestOf([10n])).not.toBe(digestOf([10]));
+    // A hole is not undefined, at any depth.
+    expect(digestOf([[, 1]])).not.toBe(digestOf([[undefined, 1]]));
+    expect(digestOf([undefined])).not.toBe(digestOf([null]));
+    // A function is told by its name; a symbol by its description.
+    expect(digestOf(function first() {})).not.toBe(digestOf(function second() {}));
+    expect(digestOf([function first() {}])).not.toBe(digestOf([function second() {}]));
+    expect(digestOf(Symbol('a'))).not.toBe(digestOf(Symbol()));
+  });
+
+  it('a shared, non-cyclic reference reads like an equal copy; only a real cycle is a cycle', () => {
+    const shared = { a: 1 };
+    // Marked as a cycle once seen, the second use of `shared` would differ from a fresh copy.
+    expect(digestOf([shared, shared])).toBe(digestOf([{ a: 1 }, { a: 1 }]));
+    expect(digestOf({ x: shared, y: shared })).toBe(digestOf({ x: { a: 1 }, y: { a: 1 } }));
+    const cycle = { self: null };
+    cycle.self = cycle;
+    expect(digestOf(cycle)).not.toBe(digestOf({ self: { self: null } }));
+    expect(digestOf(cycle)).not.toBe(digestOf({ self: {} }));
   });
 
   it('does not depend on the order of the malformed tokens', () => {

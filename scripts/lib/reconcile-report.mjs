@@ -163,16 +163,31 @@ export function classifyCandidate(token, git, refs = DEFAULT_REFS, { shallow = f
       // The first-parent line of the landing ref is the history of main itself. The earliest commit on it that
       // contains `commit` is the merge that brought it in, unless that commit's FIRST parent is `commit`: then
       // `commit` is on the line already and landed as itself (the next commit on the line is unrelated to it).
-      const path = call(git, [
+      //
+      // `log --first-parent --ancestry-path commit..ref` cannot answer this: git applies the first-parent walk before
+      // the ancestry-path cut, so it returns nothing unless `commit` is the tip of the merged branch. So list the line
+      // after `commit` (oldest first) and bisect it: "contains `commit`" never goes from true back to false along it,
+      // and the tip of the landing ref contains `commit` by definition (it is an ancestor of it).
+      const line = call(git, [
         'log',
         '--first-parent',
-        '--ancestry-path',
         '--reverse',
         '--format=%H%x09%P%x09%s',
         `${commit}..${landedOn[0]}`,
       ]);
-      if (path.status !== 0) return inconclusive(word, `log --first-parent failed (${path.status})`);
-      const earliest = lines(path.stdout)[0];
+      if (line.status !== 0) return inconclusive(word, `log --first-parent failed (${line.status})`);
+      const entries = lines(line.stdout);
+      let low = 0;
+      let high = entries.length - 1;
+      while (low < high) {
+        const middle = Math.floor((low + high) / 2);
+        const middleSha = entries[middle].split('\t')[0];
+        const contains = call(git, ['merge-base', '--is-ancestor', commit, middleSha]);
+        if (contains.status === 0) high = middle;
+        else if (contains.status === 1) low = middle + 1;
+        else return inconclusive(word, `merge-base against ${middleSha} failed (${contains.status})`);
+      }
+      const earliest = entries[low];
       if (earliest) {
         const [sha, parents = '', ...subjectParts] = earliest.split('\t');
         if (parents.split(' ')[0] !== commit) introducedBy = { sha, subject: subjectParts.join('\t') };
@@ -324,6 +339,8 @@ function cardCommitsOf(code, git, ref) {
     commits: kept,
     mentions: mentions.slice(0, MAX_CARD_COMMITS),
     truncated: records.length >= SEARCH_LIMIT,
+    // More hits than are listed: only the newest MAX_CARD_COMMITS of each kind are kept, so say so.
+    capped: commits.length > MAX_CARD_COMMITS || mentions.length > MAX_CARD_COMMITS,
   };
 }
 
@@ -454,6 +471,7 @@ export function reconcileRows(input, git, options = {}) {
           cardCommits = found.commits;
           mentions = found.mentions;
           if (found.truncated) reasons.push('card-search-truncated');
+          if (found.capped) reasons.push('card-hits-capped');
         }
       } catch (error) {
         reasons.push(`git-error:${error instanceof Error ? error.message : String(error)}`);

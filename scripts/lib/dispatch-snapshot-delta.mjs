@@ -210,6 +210,15 @@ function rowsDelta(priorSnap, priorIdx, freshSnap, freshIdx, codes, target) {
   return rows;
 }
 
+/** `String(value)` for a message, without ever throwing: a null-prototype object or a throwing toString has none. */
+const printable = (value) => {
+  try {
+    return String(value);
+  } catch {
+    return Object.prototype.toString.call(value);
+  }
+};
+
 const unknown = (code, reasons, extra = {}) => ({
   code,
   verdict: 'unknown',
@@ -349,7 +358,7 @@ export function compareDispatchSnapshots(input, options) {
   } catch (error) {
     let code = 'undefined';
     try {
-      code = String(input?.code);
+      code = printable(input?.code);
     } catch {
       /* keep the placeholder */
     }
@@ -359,7 +368,7 @@ export function compareDispatchSnapshots(input, options) {
 
 function compareChecked(input, options) {
   const code = input?.code;
-  if (!isString(code)) return unknown(String(code), ['invalid-arguments:code']);
+  if (!isString(code)) return unknown(printable(code), ['invalid-arguments:code']);
   const { expectedPriorDigest } = input;
   if (!isString(expectedPriorDigest)) return unknown(code, ['invalid-arguments:expectedPriorDigest']);
 
@@ -471,7 +480,21 @@ const show = (v) =>
       : JSON.stringify(v)
     : String(v);
 
-/** One compact line per changed row, for a log or a King note. Deterministic. */
+const LINE_BREAKING = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
+const NAMED_ESCAPES = { '\n': '\\n', '\r': '\\r', '\t': '\\t' };
+
+/**
+ * Row text (a dependency token, an owner, a reason) is data from the board and can hold a line break, so a line of the
+ * summary could be made to look like another verdict line to a reader or a line-based parser. Every control character,
+ * and the Unicode line and paragraph separators, is written as an escape instead, so each summary line stays one line.
+ */
+export const escapeControl = (text) =>
+  String(text).replace(
+    LINE_BREAKING,
+    (ch) => NAMED_ESCAPES[ch] ?? `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`
+  );
+
+/** One compact line per changed row, for a log or a King note. Deterministic; one physical line per entry. */
 export function summarizeDelta(delta) {
   const lines = [
     `${delta.code}: ${delta.verdict}${delta.unknownReasons.length ? ` [${delta.unknownReasons.join('; ')}]` : ''}`,
@@ -489,5 +512,5 @@ export function summarizeDelta(delta) {
     const { prior, fresh } = delta.eligibility;
     lines.push(`  eligible ${prior.eligible}->${fresh.eligible} [${fresh.reasons.join(', ') || 'none'}]`);
   }
-  return lines.join('\n');
+  return lines.map(escapeControl).join('\n');
 }
