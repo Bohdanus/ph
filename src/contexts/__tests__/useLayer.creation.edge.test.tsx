@@ -8,6 +8,7 @@ import type { Layer, LayersRecord } from '../layer-types.ts';
 import type { BlankImageParams, ToolArgs } from '../tool-types.ts';
 import { toolProcessors, type ToolResult } from '../../tools/toolProcessors.ts';
 import { NEW_LAYER_ACTION } from '../../util/constants.ts';
+import { claimDocumentGesture, resetDocumentGestures } from '../../hooks/document-gesture.ts';
 
 type DrawLayersToCanvas = (canvas: HTMLCanvasElement, layers: readonly Layer[], frame: DocumentFrame) => boolean;
 
@@ -96,6 +97,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetDocumentGestures();
   drawLayersToCanvas.mockReset();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -264,5 +266,64 @@ describe('useLayers createBlankLayer append', () => {
     expect(store.history[0]).toMatchObject({ actionName: NEW_LAYER_ACTION, layerId: created.id });
     expect(store.documentId).toBe('uninitialized');
     expect(store.hasUnsavedChanges).toBe(true);
+  });
+});
+
+// The component repairs (PEWORK-617) rely on these real refusals: `createLayerFromTool` answers null and leaves the
+// document exactly as it was, so a tool area that sees null has nothing to roll back.
+describe('useLayers createLayerFromTool refusals leave the document untouched', () => {
+  const existing = () => makeLayer('existing', 0);
+
+  it('answers null while another document gesture is open, with no layer, history entry or processor call', () => {
+    const processor = vi.spyOn(toolProcessors.shape, 'imageProcessor');
+    const layer = existing();
+    const { result } = setup({ layers: { existing: layer }, activeLayerId: 'existing' });
+
+    let created: Layer | null = layer;
+    act(() => {
+      expect(claimDocumentGesture('patch-tool', 41)).toBe(true);
+      created = result.current.layers.createLayerFromTool({
+        args: shapeArgs(),
+        pos: { x: 0, y: 0, width: 20, height: 10 },
+      });
+    });
+
+    expect(created).toBeNull();
+    expect(result.current.store.layers).toEqual({ existing: layer });
+    expect(result.current.store.activeLayerId).toBe('existing');
+    expect(result.current.store.history).toEqual([]);
+    expect(processor).not.toHaveBeenCalled();
+  });
+
+  it('answers null for a writer that outlived its document, so a stroke cannot land in the replacement', async () => {
+    const processor = vi.spyOn(toolProcessors.shape, 'imageProcessor');
+    const { result } = setup({ layers: { existing: existing() }, activeLayerId: 'existing' });
+    const stale = result.current.layers;
+    const previousDocumentId = result.current.store.documentId;
+
+    await act(async () => {
+      await result.current.layers.createLayerFromBitmap(
+        {
+          bitmap: { width: 24, height: 12, close: vi.fn() } as unknown as ImageBitmap,
+          name: 'Opened.png',
+          isBedrock: true,
+          size: { width: 24, height: 12 },
+        },
+        true
+      );
+    });
+    expect(result.current.store.documentId).not.toBe(previousDocumentId);
+    const replacementLayers = result.current.store.layers;
+    const replacementHistory = result.current.store.history;
+
+    let created: Layer | null = existing();
+    act(() => {
+      created = stale.createLayerFromTool({ args: shapeArgs(), pos: { x: 0, y: 0, width: 20, height: 10 } });
+    });
+
+    expect(created).toBeNull();
+    expect(result.current.store.layers).toBe(replacementLayers);
+    expect(result.current.store.history).toBe(replacementHistory);
+    expect(processor).not.toHaveBeenCalled();
   });
 });
