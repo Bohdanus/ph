@@ -136,12 +136,14 @@ function readToken(value: unknown): ReadToken | undefined {
   try {
     if (typeof value !== 'object' || value === null) return undefined;
     const r = value as Record<string, unknown>;
+    // Own fields only: a token whose fields are inherited from a prototype is not one this module issued.
+    const own = (key: string): unknown => (Object.hasOwn(r, key) ? r[key] : undefined);
     return {
-      kind: r.kind,
-      sessionId: r.sessionId,
-      revision: r.revision,
-      branchRevision: r.branchRevision,
-      activationEpoch: r.activationEpoch,
+      kind: own('kind'),
+      sessionId: own('sessionId'),
+      revision: own('revision'),
+      branchRevision: own('branchRevision'),
+      activationEpoch: own('activationEpoch'),
     };
   } catch {
     return undefined;
