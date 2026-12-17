@@ -336,8 +336,14 @@ describe('reason lifetime', () => {
     rerender();
     expect(result.current.status).toBeNull();
 
+    // Back at the position it was reported in (undo then redo): leaving the scope retired the reason, so it does not
+    // return for a command that did not just run (PEWORK-606). A new refusal in this scope shows again.
     storeState.historyIndex = 3;
     rerender();
+    expect(result.current.status).toBeNull();
+    await act(async () => {
+      await result.current.applyCurves(lift);
+    });
     expect(result.current.status?.code).toBe('commit-refused');
     updateLayerByTool.mockResolvedValue(true);
     await act(async () => {
