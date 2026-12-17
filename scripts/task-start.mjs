@@ -39,6 +39,165 @@ function git(cwd, ...args) {
   return result.stdout.trim();
 }
 
+/**
+ * An Error for a child process that exited nonzero. It carries the command label and exit status (never the
+ * arguments) so a report can say what failed without printing the child's output.
+ */
+export function commandFailure(command, result, fallbackMessage) {
+  const error = new Error((result.stderr || result.stdout || fallbackMessage).trim());
+  error.command = command;
+  error.exitStatus = result.status;
+  return error;
+}
+
+export const MAX_FAILURE_ERROR_CHARS = 500;
+export const MAX_FAILURE_REPORT_BYTES = 4096;
+/** Failure text past this many characters is ignored before any pattern runs, so the sanitiser's cost is bounded. */
+export const MAX_SANITIZE_INPUT_CHARS = 8192;
+const SENSITIVE_ENV_NAME = /token|secret|passw|credential|auth|cookie|private|session|key/i;
+const SECRET_NAME = /token|secret|passw|credential|auth|cookie|key/i;
+const TRUNCATION_MARKER = '...[truncated]';
+// Private-use markers that shield text from the redactions below; stripped from the input first.
+const KEEP = '';
+const SCHEME = '';
+
+/**
+ * Failure text that is safe to put in a machine-readable report: one line, no escape sequences, no credentials
+ * or environment assignments, no filesystem paths except the preserved worktree, and bounded. Input past
+ * MAX_SANITIZE_INPUT_CHARS is ignored and every pattern is anchored at word starts with bounded repeats, so the
+ * cost stays linear.
+ */
+export function sanitizeFailureText(
+  text,
+  { worktreePath = null, env = process.env, maxChars = MAX_FAILURE_ERROR_CHARS } = {}
+) {
+  let out = String(text ?? '')
+    .slice(0, MAX_SANITIZE_INPUT_CHARS)
+    .replace(/[]/g, '')
+    .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ');
+  for (const [name, value] of Object.entries(env ?? {})) {
+    if (SENSITIVE_ENV_NAME.test(name) && typeof value === 'string' && value.length >= 6) {
+      out = out.split(value).join('<redacted>');
+    }
+  }
+  // The preserved worktree is the one path the report may name; shield it from the redactions below.
+  if (worktreePath) out = out.split(worktreePath).join(KEEP);
+  const secretNamed = (name) => /^[A-Z][A-Z0-9_]{2,}$/.test(name) || SECRET_NAME.test(name);
+  out = out
+    .replace(/-----BEGIN [A-Z ]{1,40}-----.{0,6000}?(?:-----END [A-Z ]{1,40}-----|$)/g, '<redacted>')
+    .replace(/\b(Bearer|Basic|Digest)\s+\S+/gi, '$1 <redacted>')
+    .replace(
+      /\b((?:Proxy-)?Authorization)(\s{0,8}:\s{0,8})\S+(?:\s+\S+)?(?:[,\s]+\w{1,32}=(?:"[^"]*"|[^\s,]+))*/gi,
+      '$1$2<redacted>'
+    )
+    // NAME=value and NAME = value: upper-case names (environment dumps) and any secret-looking name.
+    .replace(/\b(\w+)(\s{0,8}=\s{0,8})("[^"]*"|'[^']*'|\S+)/g, (match, name, separator) =>
+      secretNamed(name) ? name + separator + '<redacted>' : match
+    )
+    // --flag value for secret-looking flags (--password x).
+    .replace(/(--[\w-]{1,64})(\s{1,8})(?!-)("[^"]*"|'[^']*'|\S+)/g, (match, name, separator) =>
+      SECRET_NAME.test(name) ? name + separator + '<redacted>' : match
+    )
+    // "name": "value" JSON members.
+    .replace(/"(\w{1,64})"(\s{0,8}:\s{0,8})("(?:[^"\\]|\\.)*"|[^\s,}\]]+)/g, (match, name, separator) =>
+      SECRET_NAME.test(name) ? '"' + name + '"' + separator + '"<redacted>"' : match
+    )
+    // name: value for secret-looking names (password: x, api_key: "x y").
+    .replace(/\b(\w+)(\s{0,8}:\s{0,8})("[^"]*"|'[^']*'|\S+)/g, (match, name, separator) =>
+      SECRET_NAME.test(name) ? name + separator + '<redacted>' : match
+    )
+    .replace(/\b(?!file:)([a-z][a-z0-9+.-]{0,31}):\/\//gi, '$1' + SCHEME)
+    .replace(new RegExp(SCHEME + '[^\\s/@]+@', 'g'), SCHEME + '<redacted>@')
+    .replace(/\bhooks\.slack\.com\/services\/\S+/g, 'hooks.slack.com/services/<redacted>')
+    .replace(/\b(?:gh[pousr]_|github_pat_|sk-|npm_|xox[baprs]-|glpat-|AKIA|ASIA)[A-Za-z0-9_-]{8,}/g, '<redacted>')
+    .replace(/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}(?:\.[A-Za-z0-9_-]*)?/g, '<redacted>')
+    .replace(/\bses_[A-Za-z0-9]{26}\b/g, '<redacted>')
+    .replace(/(?<![\w.~\uE000-])(?:[A-Za-z]:[\\/]|\/)[^\s'"`<>|;,()]+/g, '<path>')
+    .replace(/\b[A-Za-z0-9_-]{32,}\b/g, '<redacted>')
+    .split(SCHEME)
+    .join('://')
+    .split(KEEP)
+    .join(worktreePath ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (out.length > maxChars) out = out.slice(0, maxChars).trimEnd() + TRUNCATION_MARKER;
+  return out;
+}
+
+/** The text of whatever was thrown, without ever throwing: a getter or toString that throws is reported, not raised. */
+function describeFailure(error) {
+  try {
+    if (error instanceof Error) return String(error.message);
+    return 'non-Error value thrown: ' + String(error);
+  } catch {
+    return 'unprintable failure';
+  }
+}
+
+/** The failing command label and exit status when the thrown error carries a plausible pair, else nulls. */
+function failureInfo(error) {
+  try {
+    const command =
+      typeof error?.command === 'string' && /^[A-Za-z][A-Za-z0-9 .-]{0,39}$/.test(error.command) ? error.command : null;
+    const exitStatus =
+      Number.isInteger(error?.exitStatus) && error.exitStatus >= 0 && error.exitStatus <= 255 ? error.exitStatus : null;
+    return { command, exitStatus };
+  } catch {
+    return { command: null, exitStatus: null };
+  }
+}
+
+/** `text` cut to at most `maxBytes` of JSON-escaped UTF-8, ending in the truncation marker when it was cut. */
+function clipEscaped(text, maxBytes) {
+  const escapedBytes = (value) => Buffer.byteLength(JSON.stringify(value)) - 2;
+  if (escapedBytes(text) <= maxBytes) return text;
+  const room = maxBytes - escapedBytes(TRUNCATION_MARKER);
+  let used = 0;
+  let out = '';
+  for (const character of text) {
+    used += escapedBytes(character);
+    if (used > room) break;
+    out += character;
+  }
+  return out + TRUNCATION_MARKER;
+}
+
+/**
+ * The --json failure report as stdout text, within MAX_FAILURE_REPORT_BYTES: the error text shrinks first, then
+ * the optional fields, and finally a minimal report with a clipped path and branch, so the bound holds
+ * whatever the fields hold.
+ */
+export function serializeFailureReport(report) {
+  const encode = (value) => JSON.stringify(value, null, 2) + '\n';
+  const fits = (text) => Buffer.byteLength(text) <= MAX_FAILURE_REPORT_BYTES;
+  const { releaseError, failure, ...core } = report;
+  const attempts = [
+    report,
+    { ...report, error: String(report.error).slice(0, 120) + TRUNCATION_MARKER },
+    { ...core, error: '[omitted: report size bound]' },
+  ];
+  for (const attempt of attempts) {
+    const text = encode(attempt);
+    if (fits(text)) return text;
+  }
+  const receipt = report.receipt;
+  const minimal = encode({
+    ok: false,
+    error: '[omitted: report size bound]',
+    stage: typeof report.stage === 'string' ? clipEscaped(report.stage, 64) : null,
+    truncated: true,
+    receipt: receipt
+      ? {
+          worktreePath: clipEscaped(String(receipt.worktreePath), 1000),
+          branch: receipt.branch == null ? null : clipEscaped(String(receipt.branch), 250),
+          nextAction: typeof receipt.nextAction === 'string' ? clipEscaped(receipt.nextAction, 64) : null,
+        }
+      : null,
+  });
+  return fits(minimal) ? minimal : '{"ok":false,"truncated":true}\n';
+}
+
 export function parseWorktrees(output) {
   const records = [];
   let record = null;
@@ -166,7 +325,7 @@ function resolveBaseSha(cwd, base, mainSha) {
 function installHooks(worktreePath) {
   const script = join(import.meta.dirname, 'install-git-hooks.js');
   const result = run(process.execPath, [script], { cwd: worktreePath });
-  if (result.status !== 0) throw new Error((result.stderr || result.stdout || 'hook installation failed').trim());
+  if (result.status !== 0) throw commandFailure('install-git-hooks', result, 'hook installation failed');
   return result.stdout.trim();
 }
 
@@ -177,7 +336,7 @@ function installDependencies(worktreePath, mode) {
     cwd: worktreePath,
     timeout: 30 * 60_000,
   });
-  if (result.status !== 0) throw new Error((result.stderr || result.stdout || 'npm ci failed').trim());
+  if (result.status !== 0) throw commandFailure('npm ci', result, 'npm ci failed');
 }
 
 /** What identifies the designated main checkout: the clone, the checkout and its private identity marker. */
@@ -247,12 +406,36 @@ function partialReceipt(repoRoot, progress, host, nativeChatId) {
     if (!stat.isDirectory() || stat.isSymbolicLink()) return null;
     const path = realpathSync(worktreePath);
     const record = currentWorktrees(repoRoot).find(
-      (entry) =>
-        !entry.prunable && !entry.bare && entry.branch === 'refs/heads/' + branch && sameExistingPath(entry.path, path)
+      (entry) => !entry.prunable && !entry.bare && sameExistingPath(entry.path, path)
     );
-    if (!record || currentBranch(path) !== branch) return null;
+    if (!record) return null;
+    let actualBranch = null;
+    try {
+      actualBranch = currentBranch(path);
+    } catch {
+      // A detached or unreadable HEAD is reported as drift below.
+    }
     const headSha = git(path, 'rev-parse', '--verify', 'HEAD^{commit}');
     if (record.head !== headSha) return null;
+    if (record.branch !== 'refs/heads/' + branch || actualBranch !== branch) {
+      // Only a path this run accepted as its worktree may be reported; a registered stranger at the slug path is not.
+      if (!progress.accepted) return null;
+      // The checkout moved off the branch this run provisioned. Say where the preserved worktree is, but claim
+      // nothing about ownership: the owner record is bound to the original branch.
+      return {
+        worktreePath: path,
+        branch: actualBranch,
+        expectedBranch: branch,
+        branchDrift: true,
+        baseSha: null,
+        requestedBaseSha: progress.baseSha,
+        headSha,
+        ownerStatus: 'unknown',
+        owner: null,
+        completedStages: [...progress.completed],
+        nextAction: 'preserve-for-actual-owner',
+      };
+    }
     let owner = null;
     let ownerStatus = 'unknown';
     try {
@@ -287,12 +470,19 @@ function partialReceipt(repoRoot, progress, host, nativeChatId) {
 
 export class TaskProvisionError extends Error {
   constructor(error, stage, receipt) {
-    super(error instanceof Error ? error.message : String(error), { cause: error });
+    // Reporting a failure must never replace it: a message getter, toString or code getter that throws is
+    // described, not raised, and the original value stays reachable as the cause.
+    super(describeFailure(error), { cause: error });
     this.name = 'TaskProvisionError';
-    if (error && typeof error === 'object' && 'code' in error) this.code = error.code;
+    try {
+      if (error && typeof error === 'object' && 'code' in error) this.code = error.code;
+    } catch {
+      // An unreadable code is dropped.
+    }
     this.stage = stage;
     this.receipt = receipt;
     this.releaseError = null;
+    this.failure = failureInfo(error);
   }
 }
 
@@ -338,6 +528,7 @@ export async function provisionTask({
     branch: null,
     baseSha: null,
     created: false,
+    accepted: false,
     completed: [],
   };
   try {
@@ -386,7 +577,7 @@ export async function provisionTask({
       if (!record.branch || record.branch === 'refs/heads/main')
         throw new Error('--adopt requires a non-main branch worktree');
       branch = record.branch.slice('refs/heads/'.length);
-      Object.assign(progress, { stage: 'worktree', worktreePath, branch });
+      Object.assign(progress, { stage: 'worktree', worktreePath, branch, accepted: true });
     } else {
       const date = now.toISOString().slice(0, 10).replace(/-/g, '');
       branch = 'task/' + slug + '-' + date;
@@ -409,14 +600,16 @@ export async function provisionTask({
         }
         branch = record.branch.slice('refs/heads/'.length);
         progress.branch = branch;
+        progress.accepted = true;
       } else {
         const createdWorktree = run('git', ['worktree', 'add', '-b', branch, worktreePath, baseSha], {
           cwd: repoRoot,
         });
         if (createdWorktree.status !== 0)
-          throw new Error((createdWorktree.stderr || createdWorktree.stdout || 'git worktree add failed').trim());
+          throw commandFailure('git worktree add', createdWorktree, 'git worktree add failed');
         created = true;
         progress.created = true;
+        progress.accepted = true;
       }
     }
 
@@ -447,7 +640,7 @@ export async function provisionTask({
       throw new Error('owner record does not match the requested chat');
     progress.completed.push('owner');
     progress.stage = 'hooks';
-    const hookOutput = install(canonicalWorktree);
+    const hookOutput = await install(canonicalWorktree);
     progress.completed.push('hooks');
     result = {
       ok: true,
@@ -479,7 +672,9 @@ export async function provisionTask({
         new TaskProvisionError(error, 'lock-release', partialReceipt(repoRoot, progress, host, nativeChatId));
       if (failure.receipt) failure.receipt.nextAction = 'preserve-until-land-lock-is-verified';
       if (primaryFailure) {
-        failure.releaseError = (error instanceof Error ? error.message : String(error)).slice(0, 500);
+        failure.releaseError = sanitizeFailureText(describeFailure(error), {
+          worktreePath: failure.receipt?.worktreePath,
+        });
       } else {
         throw failure;
       }
@@ -489,7 +684,7 @@ export async function provisionTask({
   progress.stage = 'dependencies';
   // npm ci can take a long time; keep it outside the landing lane.
   try {
-    installDeps(result.worktreePath, deps);
+    await installDeps(result.worktreePath, deps);
   } catch (error) {
     throw new TaskProvisionError(error, progress.stage, partialReceipt(repoRoot, progress, host, nativeChatId));
   }
@@ -540,7 +735,7 @@ export async function main(argv = process.argv.slice(2), { provision = provision
   try {
     options = parseArgs(argv);
   } catch (error) {
-    process.stderr.write('task:start: ' + (error instanceof Error ? error.message : String(error)) + '\n' + USAGE);
+    process.stderr.write('task:start: ' + describeFailure(error) + '\n' + USAGE);
     return 2;
   }
   try {
@@ -559,23 +754,30 @@ export async function main(argv = process.argv.slice(2), { provision = provision
     }
     return 0;
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (options.json) {
-      const failure = {
-        ok: false,
-        error: message.slice(0, 500),
-        stage: error instanceof TaskProvisionError ? error.stage : null,
-        receipt: error instanceof TaskProvisionError ? error.receipt : null,
-        ...(error instanceof TaskProvisionError && error.releaseError ? { releaseError: error.releaseError } : {}),
-      };
-      process.stdout.write(JSON.stringify(failure, null, 2) + '\n');
-    } else if (error instanceof TaskProvisionError && error.receipt) {
-      process.stderr.write(
-        'task:start: preserved worktree ' + error.receipt.worktreePath + ' (' + error.receipt.nextAction + ')\n'
-      );
-    }
-    if (!options.json && error instanceof TaskProvisionError && error.releaseError) {
-      process.stderr.write('task:start: land lock release: ' + error.releaseError + '\n');
+    const message = describeFailure(error);
+    try {
+      const partial = error instanceof TaskProvisionError ? error : null;
+      if (options.json) {
+        const failureInfoOut = partial?.failure?.command ? { failure: partial.failure } : {};
+        const report = {
+          ok: false,
+          error: sanitizeFailureText(message, { worktreePath: partial?.receipt?.worktreePath ?? null }),
+          stage: partial ? partial.stage : null,
+          receipt: partial ? partial.receipt : null,
+          ...(partial?.releaseError ? { releaseError: partial.releaseError } : {}),
+          ...failureInfoOut,
+        };
+        process.stdout.write(serializeFailureReport(report));
+      } else if (partial?.receipt) {
+        process.stderr.write(
+          'task:start: preserved worktree ' + partial.receipt.worktreePath + ' (' + partial.receipt.nextAction + ')\n'
+        );
+      }
+      if (!options.json && partial?.releaseError) {
+        process.stderr.write('task:start: land lock release: ' + partial.releaseError + '\n');
+      }
+    } catch {
+      // Describing the failure must not replace it; the message below and the exit code still report it.
     }
     process.stderr.write('task:start: ' + message + '\n');
     return 1;
