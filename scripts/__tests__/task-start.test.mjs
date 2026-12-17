@@ -1357,6 +1357,111 @@ describe('failure report hardening', () => {
     expect(serializeFailureReport(small)).toBe(JSON.stringify(small, null, 2) + '\n');
   });
 
+  describe('main() failure output', () => {
+    /** Runs main() with a provision stub that throws `thrown` and captures stdout, stderr and the exit code. */
+    async function runThrowing(thrown, argv = ['slug', '--chat', chat]) {
+      const out = [];
+      const err = [];
+      const stdout = vi.spyOn(process.stdout, 'write').mockImplementation((text) => (out.push(String(text)), true));
+      const stderr = vi.spyOn(process.stderr, 'write').mockImplementation((text) => (err.push(String(text)), true));
+      try {
+        const code = await taskMain(argv, {
+          provision: async () => {
+            throw thrown;
+          },
+        });
+        return { code, stdout: out.join(''), stderr: err.join('') };
+      } finally {
+        stdout.mockRestore();
+        stderr.mockRestore();
+      }
+    }
+
+    it('sanitises and bounds the stderr line in --json mode', async () => {
+      const leak = 'hunter2xyzQ';
+      const thrown = new Error('clone failed password: ' + leak + ' at /Users/someone/x ' + 'w '.repeat(2000));
+      const result = await runThrowing(thrown, ['slug', '--chat', chat, '--json']);
+      expect(result.code).toBe(1);
+      expect(result.stderr).not.toContain(leak);
+      expect(result.stderr).not.toContain('/Users/someone');
+      expect(result.stderr.startsWith('task:start: clone failed password: <redacted> at <path> ')).toBe(true);
+      expect(result.stderr.length).toBeLessThanOrEqual('task:start: '.length + 500 + '...[truncated]'.length + 1);
+    });
+
+    it('keeps the text-mode stderr line byte-identical to the raw message', async () => {
+      const sha = '0123456789abcdef0123456789abcdef01234567';
+      const message = [
+        "fatal: '/work/.kilo/worktrees/x' is a missing but locked worktree;",
+        'lock file /repo/.git/ph/main.lock held by ' + sha,
+        '\tat designated main /repo',
+      ].join('\n');
+      const result = await runThrowing(new Error(message), ['slug', '--chat', chat]);
+      expect(result.code).toBe(1);
+      expect(result.stdout).toBe('');
+      expect(result.stderr).toBe('task:start: ' + message + '\n');
+    });
+
+    it('keeps the preserved worktree path in the stderr line', async () => {
+      const receipt = { worktreePath: '/work/.kilo/worktrees/keep-me', branch: 'b', nextAction: 'preserve' };
+      const thrown = new TaskProvisionError(
+        new Error('hook failed in /work/.kilo/worktrees/keep-me/a.txt'),
+        'hooks',
+        receipt
+      );
+      for (const argv of [
+        ['slug', '--chat', chat, '--json'],
+        ['slug', '--chat', chat],
+      ]) {
+        const result = await runThrowing(thrown, argv);
+        expect(result.stderr).toContain('task:start: hook failed in /work/.kilo/worktrees/keep-me/a.txt\n');
+      }
+    });
+
+    it('leaves a plain non-secret Error message on stderr byte-for-byte', async () => {
+      const plain = 'git worktree add failed: branch already exists';
+      for (const argv of [
+        ['slug', '--chat', chat, '--json'],
+        ['slug', '--chat', chat],
+      ]) {
+        const result = await runThrowing(new Error(plain), argv);
+        expect(result.code).toBe(1);
+        expect(result.stderr).toBe('task:start: ' + plain + '\n');
+      }
+    });
+
+    it('still prints one fallback JSON line and exits 1 when describing the throw fails', async () => {
+      const hostile = new Proxy(
+        {},
+        {
+          getPrototypeOf() {
+            throw new Error('trap');
+          },
+        }
+      );
+      const circular = { worktreePath: '/w', branch: 'b', nextAction: 'n' };
+      circular.self = circular;
+      const bigint = { worktreePath: '/w', branch: 'b', nextAction: 'n', size: 10n };
+      for (const thrown of [
+        hostile,
+        new TaskProvisionError(new Error('x'), 'hooks', circular),
+        new TaskProvisionError(new Error('x'), 'hooks', bigint),
+      ]) {
+        const json = await runThrowing(thrown, ['slug', '--chat', chat, '--json']);
+        expect(json.code).toBe(1);
+        expect(json.stdout).toBe('{"ok":false,"truncated":true}\n');
+        expect(json.stderr.split('\n').filter(Boolean)).toHaveLength(1);
+        expect(json.stderr.length).toBeLessThan(600);
+        const text = await runThrowing(thrown, ['slug', '--chat', chat]);
+        expect(text.code).toBe(1);
+        expect(text.stdout).toBe('');
+        expect(text.stderr.startsWith('task:start: ')).toBe(true);
+        // A receipt that cannot be serialised is still printable as the preserved-worktree line plus the message.
+        expect(text.stderr.split('\n').filter(Boolean).length).toBeLessThanOrEqual(2);
+        expect(text.stderr.length).toBeLessThan(1200);
+      }
+    });
+  });
+
   describe('sanitised failure text', () => {
     const noEnv = { env: {} };
     it.each([
@@ -1397,6 +1502,74 @@ describe('failure report hardening', () => {
         expect(out).not.toContain(secret);
       }
       expect(out).toContain('<redacted>');
+    });
+
+    it.each([
+      ['pwd assignment', 'login pwd=hunter2xyzQ done', 'hunter2xyzQ'],
+      ['--pass flag', 'tool --pass hunter2xyzQ --verbose', 'hunter2xyzQ'],
+      ['sshpass -p', 'sshpass -p hunter2xyzQ ssh host', 'hunter2xyzQ'],
+      ['sshpass -p with other flags', 'sshpass -v -p hunter2xyzQ ssh host', 'hunter2xyzQ'],
+      ['curl -u', 'curl -u admin:hunter2xyzQ https://example.com/api', 'hunter2xyzQ'],
+      ['bare -u user:pass', 'tool -u admin:hunter2xyzQ --x', 'hunter2xyzQ'],
+      ['bare user:pass@host', 'connect admin:hunter2xyzQ@db.example.com failed', 'hunter2xyzQ'],
+      ['glued -u user:pass', 'curl -uadmin:hunter2xyzQ https://example.com', 'hunter2xyzQ'],
+      ['-u with empty user', 'curl -u:hunter2xyzQ https://example.com', 'hunter2xyzQ'],
+      ['--passphrase flag', 'gpg --passphrase hunter2xyzQ --batch', 'hunter2xyzQ'],
+      ['passphrase assignment', 'passphrase=hunter2xyzQ', 'hunter2xyzQ'],
+      ['Bearer with colon', 'sent Bearer: hunter2xyzQ here', 'hunter2xyzQ'],
+      ['Cookie later pairs', 'Cookie: a=one; b=hunter2xyzQ; c=other', 'hunter2xyzQ'],
+      ['Cookie last pair', 'Cookie: a=one; b=two; c=hunter2xyzQ', 'hunter2xyzQ'],
+      ['Set-Cookie later pairs', 'Set-Cookie: sid=one; Path=/; theme=hunter2xyzQ; HttpOnly', 'hunter2xyzQ'],
+    ])('also redacts %s', (_label, text, secret) => {
+      const out = sanitizeFailureText(text, noEnv);
+      expect(out).not.toContain(secret);
+      expect(out).toContain('<redacted>');
+    });
+
+    it('keeps text near the new redactions readable', () => {
+      expect(sanitizeFailureText('Cookie: a=1; b=2 then failed to parse', noEnv)).toBe(
+        'Cookie: <redacted> then failed to parse'
+      );
+      expect(sanitizeFailureText('git push -u origin feature/x && git branch --passthrough', noEnv)).toBe(
+        'git push -u origin feature/x && git branch --passthrough'
+      );
+      expect(sanitizeFailureText('at 12:30 on host a@b.example', noEnv)).toBe('at 12:30 on host a@b.example');
+    });
+
+    it('keeps branch names, worktree paths and SHAs in nextAction untouched', () => {
+      const worktree = '/work/.kilo/worktrees/pw-940';
+      const text = 'preserve: ' + worktree + ' branch task/pework-940-x-20261217 at 1eeb56bb6a1c -u origin/main';
+      expect(sanitizeFailureText(text, { env: {}, worktreePath: worktree })).toBe(text);
+    });
+
+    it('keeps file:/// URLs readable while still redacting the path', () => {
+      expect(sanitizeFailureText('open file:///Users/someone/secret.txt failed', noEnv)).toBe(
+        'open file://<path> failed'
+      );
+      expect(sanitizeFailureText('see /Users/someone/secret.txt', noEnv)).toBe('see <path>');
+    });
+
+    it('stays linear on 500 KB repeats of the new shapes', () => {
+      const started = performance.now();
+      for (const unit of [
+        'pwd=',
+        '--pass ',
+        'sshpass -p ',
+        'sshpass -v -v -v ',
+        'curl -u ',
+        '-u a:',
+        'a:b@',
+        'a:',
+        'Bearer: ',
+        'Cookie: a=1;',
+        'Set-Cookie: ',
+        'a=1; ',
+        'file:///',
+      ]) {
+        const out = sanitizeFailureText(unit.repeat(Math.ceil(500_000 / unit.length)), noEnv);
+        expect(out.length).toBeLessThanOrEqual(500 + '...[truncated]'.length);
+      }
+      expect(performance.now() - started).toBeLessThan(3000);
     });
 
     it('keeps the preserved worktree path, masks other paths and the live value of sensitive variables', () => {
