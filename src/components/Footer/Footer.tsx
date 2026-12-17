@@ -1,6 +1,11 @@
 import { useEffect, useRef } from 'react';
 import { useStore } from '../../contexts/StoreContext.tsx';
-import { commandStatusScope, retireCommandStatusFor, useCommandStatus } from '../../hooks/command-status-store.ts';
+import {
+  commandStatusScope,
+  retireCommandStatusFor,
+  setCommittedCommandScope,
+  useCommandStatus,
+} from '../../hooks/command-status-store.ts';
 import DevStatusStrip from '../DevStatusStrip/DevStatusStrip.tsx';
 
 /**
@@ -21,7 +26,10 @@ const CommandStatus = () => {
     const left = previousScope.current;
     previousScope.current = scope;
     if (left !== scope) retireCommandStatusFor(left);
+    // Published after retiring, so a late report for a scope already left is refused instead of stored.
+    setCommittedCommandScope(scope);
   }, [scope]);
+  useEffect(() => () => setCommittedCommandScope(null), []);
   if (!status) return null;
   if (status.scope !== scope) return null;
   // `leading-[18px]` plus the 1px border is the 20px line of the text beside it, so the footer, and

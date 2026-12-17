@@ -352,6 +352,30 @@ describe('reason lifetime', () => {
     expect(result.current.status).toBeNull();
   });
 
+  it('ignores a panel refusal that arrives after the scope moved on, so it cannot show on return (PEWORK-606)', async () => {
+    let settle!: (committed: boolean) => void;
+    updateLayerByTool.mockReturnValueOnce(
+      new Promise<boolean>((resolve) => {
+        settle = resolve;
+      })
+    );
+    const { result, rerender } = renderHook(() => useApplyCurves());
+    const pending = result.current.applyCurves(lift);
+
+    // The user moves on while the commit is awaited, then the commit is refused.
+    storeState.historyIndex = 4;
+    rerender();
+    await act(async () => {
+      settle(false);
+      await pending;
+    });
+    expect(result.current.status).toBeNull();
+
+    storeState.historyIndex = 3;
+    rerender();
+    expect(result.current.status).toBeNull();
+  });
+
   it('clears the footer reason when Invert next succeeds', async () => {
     updateLayerByTool.mockResolvedValue(false);
     const { result } = renderHook(() => ({ invert: useInvertLayer(), footer: useCommandStatus() }));
