@@ -15,21 +15,21 @@ export const viewDescriptions: Record<ViewToolName, ToolDescription> = {
         detail:
           'Restores the default centered view so the whole image fits the workspace (contain-fit). Implemented as a button that resets pan, zoom and rotation to `DEFAULT_VIEW_STATE` while keeping the Scrubby Zoom and Pixel Grid preferences.',
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/View/View.tsx:32',
+        appRef: 'src/components/ToolbarsRight/View/View.tsx',
       },
       {
         control: '100%',
         detail:
           'Returns the view to a centered 100% scale without rotating the document. At 100%, one image pixel maps to one monitor pixel (accounting for device pixel ratio). Implemented as a button that sets zoom to the 1:1 magnification.',
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/View/View.tsx:38',
+        appRef: 'src/components/ToolbarsRight/View/View.tsx',
       },
       {
         control: 'Zoom level display',
         detail:
           'The app adds a live percentage readout and +/- step buttons to the Hand bar; Photoshop places its zoom controls on the Zoom tool bar rather than this Hand-bar control.',
         status: 'partial',
-        appRef: 'src/components/ToolbarsRight/View/View.tsx:77',
+        appRef: 'src/components/ToolbarsRight/View/View.tsx',
       },
     ],
     modifiers: [
@@ -46,10 +46,10 @@ export const viewDescriptions: Record<ViewToolName, ToolDescription> = {
     ],
     implementation: 'implemented',
     implementationRefs: [
-      'src/components/Main/ViewToolArea.tsx:95',
-      'src/contexts/view-state.ts:29',
-      'src/components/Main/Main.tsx:453',
-      'src/components/ToolbarsRight/View/View.tsx:55',
+      'src/components/Main/ViewToolArea.tsx',
+      'src/contexts/view-state.ts',
+      'src/components/Main/Main.tsx',
+      'src/components/ToolbarsRight/View/View.tsx',
     ],
     appNotes:
       "Panning is transient and is not sent through the processor or history paths. The view state (`panX`, `panY`, `zoom`, `rotation`, `fitScaleCompensation`, `minimumZoomOverride`) lives in `StoreContext` and is updated directly by the tool area and options bar. Flick momentum, Pan All Windows, and the Overscroll preference are not implemented. The Hand bar includes zoom step buttons (+/-) and a live zoom readout that Photoshop's Hand bar does not have (Photoshop puts zoom controls on the Zoom tool's bar). The 100% button on the Hand bar centers at 1:1 magnification; the Fit On Screen button restores the contain-fit. Both Hand-bar zoom buttons cap magnification at 3200%. The lower bound follows document size so the shorter edge reaches one physical display pixel — an aspect-ratio interpretation of Adobe's documented one-pixel minimum. Animated zoom and wheel preferences are not implemented.",
@@ -70,41 +70,41 @@ export const viewDescriptions: Record<ViewToolName, ToolDescription> = {
         detail:
           'Photoshop documents a 1-pixel minimum through 3200% (32x). Its Zoom options include a similar slider and a text field for entering an exact percentage.',
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/View/View.tsx:174',
+        appRef: 'src/components/ToolbarsRight/View/View.tsx',
       },
       {
         control: 'Fit On Screen',
         detail: 'Resets the view to the centered contain-fit scale. Implemented as a button.',
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/View/View.tsx:32',
+        appRef: 'src/components/ToolbarsRight/View/View.tsx',
       },
       {
         control: '100%',
         detail:
           'Centers the image at one image pixel per physical display pixel, accounting for display density. Implemented as a button.',
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/View/View.tsx:38',
+        appRef: 'src/components/ToolbarsRight/View/View.tsx',
       },
       {
         control: 'Zoom preset',
         detail:
           'Selects a common percentage from 6.25% through 3200%. A Custom entry identifies scales between the presets.',
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/View/View.tsx:209',
+        appRef: 'src/components/ToolbarsRight/View/View.tsx',
       },
       {
         control: 'Scrubby Zoom',
         detail:
           'When enabled, horizontal dragging continuously zooms. When disabled, dragging a rectangular marquee fits that region to the workspace.',
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/View/View.tsx:228',
+        appRef: 'src/components/ToolbarsRight/View/View.tsx',
       },
       {
         control: 'Pixel Grid',
         detail:
           'Toggles document-pixel boundaries above 500% physical magnification. The grid remains view chrome and does not change image pixels.',
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/View/View.tsx:238',
+        appRef: 'src/components/ToolbarsRight/View/View.tsx',
       },
     ],
     modifiers: [
@@ -129,9 +129,9 @@ export const viewDescriptions: Record<ViewToolName, ToolDescription> = {
     ],
     implementation: 'implemented',
     implementationRefs: [
-      'src/components/Main/ViewToolArea.tsx:108',
-      'src/components/ToolbarsRight/View/View.tsx:89',
-      'src/hooks/usePointerPosition.ts:354',
+      'src/components/Main/ViewToolArea.tsx',
+      'src/components/ToolbarsRight/View/View.tsx',
+      'src/hooks/usePointerPosition.ts',
     ],
     appNotes:
       "The view percentage stays stable when the workspace is resized or moved between displays with different pixel density; pan and zoom remain outside document history. This app's zoom slider uses a non-linear mapping to magnification (`VIEW_ZOOM_SLIDER_STEPS` = 1000 steps) via `viewZoomToSliderPosition` and `sliderPositionToViewZoom`; its dynamic minimum ensures the shorter document edge reaches at least one physical display pixel. Adobe documents a one-pixel minimum but does not specify this aspect-ratio formula, so the shorter-edge rule is an app interpretation. The slider interaction freezes the minimum zoom floor (`interactionMinimumZoom`) during drag/keyboard interaction so the slider doesn't jump when the floor changes. The minimum zoom floor is derived from `minimumSliderZoomForCurrentView` which accounts for document frame size, current magnification, and any `minimumZoomOverride` from prior crops. Marquee zoom is available when Scrubby Zoom is off, and Space moves the active marquee without switching tools. The Pixel Grid appears above 500% physical magnification when enabled. Scrubby Zoom and Pixel Grid preferences persist when switching between the Zoom and Hand tools. Double-click on the Zoom surface does not reset (only Hand and Rotate View do).",
@@ -154,14 +154,14 @@ export const viewDescriptions: Record<ViewToolName, ToolDescription> = {
         detail:
           'Sets the displayed angle from -180 to 180 degrees. A numeric input with `step="any"`. The value is normalized to (-180, 180] with -180 mapped to 180. Implemented in `RotateView` component.',
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/View/View.tsx:185',
+        appRef: 'src/components/ToolbarsRight/View/View.tsx',
       },
       {
         control: 'Reset View',
         detail:
           'Returns the displayed rotation to zero without changing pixels. Implemented as a button that sets `rotation: 0`.',
         status: 'present',
-        appRef: 'src/components/ToolbarsRight/View/View.tsx:195',
+        appRef: 'src/components/ToolbarsRight/View/View.tsx',
       },
     ],
     modifiers: [
@@ -186,9 +186,9 @@ export const viewDescriptions: Record<ViewToolName, ToolDescription> = {
     ],
     implementation: 'implemented',
     implementationRefs: [
-      'src/components/Main/ViewToolArea.tsx:99',
-      'src/components/ToolbarsRight/View/View.tsx:174',
-      'src/components/Common/AppKeyboardShortcuts.tsx:502',
+      'src/components/Main/ViewToolArea.tsx',
+      'src/components/ToolbarsRight/View/View.tsx',
+      'src/components/Common/AppKeyboardShortcuts.tsx',
     ],
     appNotes:
       'Rotation is a CSS presentation transform (`transform: rotate(${rotation}deg)`) applied to the workspace canvas and remains outside document history. The rotation is measured from the viewport center, not the document center. The angle is normalized to the range (-180, 180] with -180 mapped to 180. Graphics-processor capability checks, a compass overlay, and Rotate All Windows are not implemented. The Shift constraint (15° increments) applies during the drag gesture, not to the numeric input. The tool surface cursor is `cursor-grab` when idle, `cursor-grabbing` when dragging.',
