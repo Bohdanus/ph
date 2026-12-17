@@ -445,7 +445,14 @@ describe('forced tiny budgets', () => {
     expect(h.loads).toHaveLength(0);
     expect(JSON.stringify([h.table.tiles(), h.budget.snapshot().usedBytes])).toBe(JSON.stringify([[], 0]));
     expect(h.scheduler.diagnostics().counters.refused).toBe(2);
-    expect(before).toBeTruthy();
+    // The refused submissions must not mutate scheduler state (tiles, budget, queue);
+    // only the refusal counter increments. Compare the immutable parts of the snapshot.
+    const after = picture(h);
+    const [beforeTiles, beforeBudget, beforeQueued, beforeCounters] = JSON.parse(before);
+    const [afterTiles, afterBudget, afterQueued, afterCounters] = JSON.parse(after);
+    expect([afterTiles, afterBudget, afterQueued]).toEqual([beforeTiles, beforeBudget, beforeQueued]);
+    // Verify only refused counter changed and that no counter disappeared or appeared.
+    expect(afterCounters).toEqual({ ...beforeCounters, refused: beforeCounters.refused + 2 });
   });
 
   it('never evicts a dirty unacknowledged tile: it blocks, reports a stall, and proceeds once the backing owner acknowledges', async () => {
