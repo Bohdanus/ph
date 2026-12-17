@@ -56,6 +56,27 @@ function randomImage(w: number, h: number, rnd: () => number, levels = 256): Sea
   return { data, width: w, height: h };
 }
 
+/** RGBA image from [r, g, b, a] pixels in row-major order. */
+function rgbaImage(
+  width: number,
+  height: number,
+  pixels: ReadonlyArray<readonly [number, number, number, number]>
+): SeamImage {
+  const data = new Uint8ClampedArray(width * height * 4);
+  pixels.forEach((p, i) => data.set(p, i * 4));
+  return { data, width, height };
+}
+
+/** A mask of width x height with the first and last column set to 255. */
+function pinBorderColumns(width: number, height: number): Uint8Array {
+  const m = new Uint8Array(width * height);
+  for (let y = 0; y < height; y++) {
+    m[y * width] = 255;
+    m[y * width + width - 1] = 255;
+  }
+  return m;
+}
+
 function transpose(img: SeamImage): SeamImage {
   const { width: w, height: h } = img;
   const out = new Uint8ClampedArray(w * h * 4);
@@ -119,6 +140,68 @@ function insertedEdgeEnergy(img: SeamImage, seam: ArrayLike<number>): number {
   return cost;
 }
 
+/**
+ * Reference seam search written from the module header alone: the pixel metric (L1 of alpha-premultiplied RGBA, alpha
+ * on the same scale), a full cost table, and the tie-breaks spelled out (parents j-1, j, j+1 in that order; the
+ * smallest x on the last row). A pinned pixel costs HARD_PIN, far more than any seam without one, so seams are compared
+ * first by how many pinned pixels they cross and then by energy, which is the order the module's bias produces.
+ */
+function referenceSeam(img: SeamImage, energy: 'forward' | 'backward', pinned: Uint8Array | null = null): number[] {
+  const HARD_PIN = 1e12;
+  const { width: w, height: h, data } = img;
+  const diff = (y1: number, x1: number, y2: number, x2: number) => {
+    const a = (y1 * w + x1) * 4;
+    const b = (y2 * w + x2) * 4;
+    const aa = data[a + 3] as number;
+    const ab = data[b + 3] as number;
+    let s = 255 * Math.abs(aa - ab);
+    for (let k = 0; k < 3; k++) s += Math.abs((data[a + k] as number) * aa - (data[b + k] as number) * ab);
+    return s;
+  };
+  const cost: number[][] = [];
+  const parent: number[][] = [];
+  for (let i = 0; i < h; i++) {
+    cost.push([]);
+    parent.push([]);
+    for (let j = 0; j < w; j++) {
+      const pin = pinned && pinned[i * w + j] === 255 ? HARD_PIN : 0;
+      const options: Array<{ from: number; cost: number }> = [];
+      let own: number;
+      if (energy === 'forward') {
+        own = j > 0 && j < w - 1 ? diff(i, j - 1, i, j + 1) : 0;
+        if (i > 0) {
+          if (j > 0) options.push({ from: j - 1, cost: (cost[i - 1] as number[])[j - 1]! + diff(i - 1, j, i, j - 1) });
+          options.push({ from: j, cost: (cost[i - 1] as number[])[j]! });
+          if (j < w - 1)
+            options.push({ from: j + 1, cost: (cost[i - 1] as number[])[j + 1]! + diff(i - 1, j, i, j + 1) });
+        }
+      } else {
+        own =
+          diff(i, Math.max(j - 1, 0), i, Math.min(j + 1, w - 1)) +
+          diff(Math.max(i - 1, 0), j, Math.min(i + 1, h - 1), j);
+        if (i > 0) {
+          if (j > 0) options.push({ from: j - 1, cost: (cost[i - 1] as number[])[j - 1]! });
+          options.push({ from: j, cost: (cost[i - 1] as number[])[j]! });
+          if (j < w - 1) options.push({ from: j + 1, cost: (cost[i - 1] as number[])[j + 1]! });
+        }
+      }
+      let best = options[0];
+      for (const option of options) if (option.cost < (best as { cost: number }).cost) best = option;
+      (cost[i] as number[])[j] = own + pin + (best ? best.cost : 0);
+      (parent[i] as number[])[j] = best ? best.from : j;
+    }
+  }
+  const last = cost[h - 1] as number[];
+  let x = 0;
+  for (let j = 1; j < w; j++) if ((last[j] as number) < (last[x] as number)) x = j;
+  const seam = new Array<number>(h);
+  for (let i = h - 1; i >= 0; i--) {
+    seam[i] = x;
+    x = (parent[i] as number[])[x] as number;
+  }
+  return seam;
+}
+
 function assertSeamIsConnected(seam: ArrayLike<number>, w: number) {
   for (let i = 0; i < seam.length; i++) {
     expect(seam[i]).toBeGreaterThanOrEqual(0);
@@ -157,6 +240,24 @@ describe('constant images', () => {
     const img = randomImage(6, 4, rnd);
     for (let i = 0; i < 6 * 4; i++) img.data[i * 4 + 3] = 0;
     expect(Array.from(findSeam(img))).toEqual([0, 0, 0, 0]);
+  });
+});
+
+describe('pixel metric', () => {
+  it('prices an alpha difference at 255 per level, on the same scale as a colour difference', () => {
+    // 4x1 with the border pinned. Removing x = 1 joins x 0 and x 2: black at alpha 255 and 245, premultiplied colour 0
+    // in both, so only alpha differs: 255 * 10 = 2550. Removing x = 2 joins x 1 and x 3: black and (1,1,1), both
+    // opaque: three channels of 255 * 1 = 765. The colour edge is the cheaper one, so x = 2 goes. An alpha term that
+    // counted 1 per level (10) or nothing would send the seam through x = 1.
+    const img = rgbaImage(4, 1, [
+      [0, 0, 0, 255],
+      [0, 0, 0, 255],
+      [0, 0, 0, 245],
+      [1, 1, 1, 255],
+    ]);
+    for (const energy of ['forward', 'backward'] as const) {
+      expect(Array.from(findSeam(img, { energy, protect: pinBorderColumns(4, 1) }))).toEqual([2]);
+    }
   });
 });
 
@@ -199,6 +300,70 @@ describe('seam minimality against brute force', () => {
     for (let s = 0; s < record.count; s++) {
       assertSeamIsConnected(record.seams.subarray(s * record.seamLength, (s + 1) * record.seamLength), 12 - s);
     }
+  });
+});
+
+describe('documented tie-breaks', () => {
+  it('prefers the parent at j-1 over the parent at j when both cost the same (forward energy)', () => {
+    // One bright dot at (x 2, row 1) in an otherwise flat 4x2 image, border columns pinned. Removing the dot joins two
+    // equal pixels, so it is free, and row 0 can reach it from x = 1 or x = 2 at no cost: the left parent wins.
+    const img = grayImage([
+      [0, 0, 0, 0],
+      [0, 0, 100, 0],
+    ]);
+    expect(Array.from(findSeam(img, { protect: pinBorderColumns(4, 2) }))).toEqual([1, 2]);
+  });
+
+  it('prefers the parent at j-1 over the parent at j when both cost the same (backward energy)', () => {
+    // On the last row the cell at x = 1 can come from x = 0 or x = 1 (both 120): the left one is taken.
+    const img = grayImage([
+      [0, 60],
+      [120, 120],
+      [0, 60],
+    ]);
+    expect(Array.from(findSeam(img, { energy: 'backward' }))).toEqual([1, 0, 1]);
+  });
+
+  it('prefers the smallest x among equal cells of the last row, and j over j+1 among equal parents', () => {
+    const img = grayImage([
+      [0, 0, 0, 0, 0],
+      [0, 0, 0, 0, 0],
+    ]);
+    for (const energy of ['forward', 'backward'] as const) {
+      // interior only, all ties: x = 1 on the last row, reached straight from x = 1 (j before j+1)
+      expect(Array.from(findSeam(img, { energy, protect: pinBorderColumns(5, 2) }))).toEqual([1, 1]);
+    }
+  });
+
+  it('agrees with an independent reference search on tie-heavy random images, pinned columns included', () => {
+    const rnd = mulberry32(606);
+    let compared = 0;
+    let pinnedForward = 0;
+    for (let trial = 0; trial < 400; trial++) {
+      const w = 3 + Math.floor(rnd() * 5);
+      const h = 2 + Math.floor(rnd() * 5);
+      // two levels per channel, three alpha values: equal costs are everywhere
+      const pixels: Array<[number, number, number, number]> = [];
+      for (let i = 0; i < w * h; i++) {
+        pixels.push([
+          rnd() < 0.5 ? 0 : 255,
+          rnd() < 0.5 ? 0 : 255,
+          rnd() < 0.5 ? 0 : 255,
+          [0, 128, 255][Math.floor(rnd() * 3)] as number,
+        ]);
+      }
+      const img = rgbaImage(w, h, pixels);
+      const pinned = trial % 2 === 0 ? pinBorderColumns(w, h) : null;
+      for (const energy of ['forward', 'backward'] as const) {
+        const expected = referenceSeam(img, energy, pinned);
+        const actual = Array.from(findSeam(img, { energy, ...(pinned ? { protect: pinned } : {}) }));
+        expect(actual, `${energy} ${w}x${h} trial ${trial}`).toEqual(expected);
+        compared++;
+        if (energy === 'forward' && pinned) pinnedForward++;
+      }
+    }
+    expect(compared).toBe(800);
+    expect(pinnedForward).toBe(200);
   });
 });
 
@@ -279,6 +444,28 @@ describe('protect and remove masks', () => {
     }
   });
 
+  it('keeps a protected pixel out of the seam even when the only free seam is as expensive as a seam can be', () => {
+    // 13x6, opaque black and white. Everything is pinned except (a) a staircase running down and to the right, drawn
+    // between a black diagonal on its left and a white one on its right, so every step of it costs the most a
+    // forward-energy step can (left and right neighbours differ by the full 3 x 255 x 255, and so do the pixel above
+    // and the one to the left): 195075 + 5 * 390150 = 2145825; and (b) a flat column at x = 1 with one pinned pixel in
+    // it, a seam through which costs the bias once and nothing else. The pin must still cost more than the staircase.
+    const W2 = 13;
+    const H2 = 6;
+    const data = new Uint8ClampedArray(W2 * H2 * 4);
+    const protect = new Uint8Array(W2 * H2).fill(255);
+    for (let y = 0; y < H2; y++) {
+      for (let x = 0; x < W2; x++) {
+        const white = x - y === 6;
+        data.set(white ? [255, 255, 255, 255] : [0, 0, 0, 255], (y * W2 + x) * 4);
+      }
+      protect[y * W2 + 5 + y] = 0;
+      if (y !== 3) protect[y * W2 + 1] = 0;
+    }
+    const img: SeamImage = { data, width: W2, height: H2 };
+    expect(Array.from(findSeam(img, { protect }))).toEqual([5, 6, 7, 8, 9, 10]);
+  });
+
   it('keeps holding for a soft-edged protect mask whose core is 255 and for a diagonal protected stripe', () => {
     const rnd = mulberry32(77);
     const img = randomImage(14, 12, rnd);
@@ -321,6 +508,39 @@ describe('protect and remove masks', () => {
     });
     const b = carveSeams(img, 5, { protect: bandMask(4, 7) });
     expect(Array.from(a.record.seams)).toEqual(Array.from(b.record.seams));
+  });
+
+  describe('protectWeight clamping', () => {
+    // A flat image with a remove column at x = 5: every seam costs the same, so the remove column is what pulls the
+    // seam. A hook weight that reaches full protect (255) cancels the remove mask exactly and the seam falls back to the
+    // tie-break (x = 0). Anything short of it, even 254, leaves a pull of about biasUnit / 255, enough to decide.
+    const cols = 9;
+    const rows = 4;
+    const flat = rgbaImage(
+      cols,
+      rows,
+      Array.from({ length: cols * rows }, () => [90, 90, 90, 255] as const)
+    );
+    const remove = new Uint8Array(cols * rows);
+    for (let y = 0; y < rows; y++) remove[y * cols + 5] = 255;
+    const seamFor = (weight: number) =>
+      Array.from(findSeam(flat, { remove, protectWeight: (_r, _g, _b, _a, x) => (x === 5 ? weight : 0) }));
+    const pulled = [5, 5, 5, 5];
+    const fallback = [0, 0, 0, 0];
+
+    it('treats a weight of 1 and anything above it as full protect (clamped, not wrapped into the Uint8Array)', () => {
+      expect(seamFor(1)).toEqual(fallback);
+      // 2 * 255 = 510 and 1.5 * 255 = 383 would wrap to 254 and 127 without the clamp
+      expect(seamFor(2)).toEqual(fallback);
+      expect(seamFor(1.5)).toEqual(fallback);
+      expect(seamFor(1000)).toEqual(fallback);
+    });
+
+    it('treats a weight of 0, a negative one and every non-finite one as no protection at all', () => {
+      for (const weight of [0, -0.5, -3, NaN, Infinity, -Infinity]) expect(seamFor(weight)).toEqual(pulled);
+      // a partial weight is only a proportional penalty: not enough to cancel the remove pull
+      expect(seamFor(0.5)).toEqual(pulled);
+    });
   });
 
   it('skinProtectWeight flags a skin-like tone and not blue sky or transparent pixels (heuristic only)', () => {
@@ -367,6 +587,32 @@ describe('removal then insertion', () => {
     // border seam pixel: the neighbour on the missing side is the pixel itself
     const edge = insertSeams(img, Uint32Array.from([0, 1, 1]), 'vertical', 1);
     expect(Array.from({ length: 4 }, (_, i) => edge.data[i * 4])).toEqual([0, 50, 100, 200]);
+  });
+
+  it('inserts the alpha-weighted colour and the mean alpha between non-opaque neighbours', () => {
+    const img = rgbaImage(3, 1, [
+      [200, 0, 0, 100],
+      [0, 0, 0, 255],
+      [0, 200, 0, 50],
+    ]);
+    // the seam pixel is x = 1: the new pixel goes after it, between x = 0 and x = 2
+    const out = insertSeams(img, Uint32Array.from([1, 0, 1]), 'vertical', 1);
+    expect(out.width).toBe(4);
+    // colour (200 * 100) / 150 = 133.3 and (200 * 50) / 150 = 66.7; alpha (100 + 50) / 2
+    expect(Array.from(out.data.subarray(8, 12))).toEqual([133, 67, 0, 75]);
+    // the neighbours themselves are copied untouched
+    expect(Array.from(out.data.subarray(0, 8))).toEqual([200, 0, 0, 100, 0, 0, 0, 255]);
+    expect(Array.from(out.data.subarray(12, 16))).toEqual([0, 200, 0, 50]);
+  });
+
+  it('inserts between two fully transparent neighbours without dividing by zero, keeping the first one colour', () => {
+    const img = rgbaImage(3, 1, [
+      [200, 100, 50, 0],
+      [7, 7, 7, 255],
+      [10, 20, 30, 0],
+    ]);
+    const out = insertSeams(img, Uint32Array.from([1, 0, 1]), 'vertical', 1);
+    expect(Array.from(out.data.subarray(8, 12))).toEqual([200, 100, 50, 0]);
   });
 
   it('insertion on a constant image stays constant and rejects an order map with the wrong seam count', () => {
@@ -529,6 +775,109 @@ describe('input validation, refusal and memory bound', () => {
     expect(code).toBe('too-large');
     expect(carveSeams(img, 1, { maxPixels: 6 }).image.width).toBe(2);
     expect(SEAM_CARVE_MAX_PIXELS).toBe(25_000_000);
+  });
+
+  describe('maxPixels reaches every function that takes an image', () => {
+    const small = grayImage([
+      [1, 2, 3],
+      [4, 5, 6],
+    ]);
+    const carved = carveSeams(small, 1, { recordOrder: true });
+    const order = carved.order as Uint32Array;
+    const failureOf = (fn: () => unknown): string => {
+      try {
+        fn();
+      } catch (e) {
+        return `${(e as SeamCarveError).code}: ${(e as Error).message}`;
+      }
+      return 'no error';
+    };
+
+    it('applies a lowered limit to replay, threshold resize, insertion and enlargement like carveSeams does', () => {
+      const tooLarge = /^too-large: /;
+      expect(failureOf(() => applySeamRecord(small, carved.record, 1, { maxPixels: 5 }))).toMatch(tooLarge);
+      expect(failureOf(() => resizeFromOrder(small, order, 'vertical', 1, { maxPixels: 5 }))).toMatch(tooLarge);
+      expect(failureOf(() => insertSeams(small, order, 'vertical', 1, { maxPixels: 5 }))).toMatch(tooLarge);
+      expect(failureOf(() => enlargeSeams(small, 1, { maxPixels: 5 }))).toMatch(tooLarge);
+      // at exactly the size of the image they run, and agree with the default-limit result
+      expect(sameImage(applySeamRecord(small, carved.record, 1, { maxPixels: 6 }), carved.image)).toBe(true);
+      expect(sameImage(resizeFromOrder(small, order, 'vertical', 1, { maxPixels: 6 }), carved.image)).toBe(true);
+      expect(
+        sameImage(insertSeams(small, order, 'vertical', 1, { maxPixels: 6 }), insertSeams(small, order, 'vertical', 1))
+      ).toBe(true);
+      expect(sameImage(enlargeSeams(small, 1, { maxPixels: 6 }), enlargeSeams(small, 1))).toBe(true);
+    });
+
+    it('rejects a non-finite or non-positive limit in those functions instead of disabling the guard', () => {
+      for (const maxPixels of [NaN, -1, 0, Infinity]) {
+        const limits = { maxPixels };
+        expect(failureOf(() => applySeamRecord(small, carved.record, 1, limits))).toMatch(/^invalid-input: maxPixels/);
+        expect(failureOf(() => resizeFromOrder(small, order, 'vertical', 1, limits))).toMatch(
+          /^invalid-input: maxPixels/
+        );
+        expect(failureOf(() => insertSeams(small, order, 'vertical', 1, limits))).toMatch(/^invalid-input: maxPixels/);
+      }
+    });
+
+    describe('above the default limit', () => {
+      // 25,010,001 px, just over SEAM_CARVE_MAX_PIXELS. The zeroed buffer is not touched by the refusals below.
+      const bigW = 5001;
+      const bigH = 5001;
+      const raised = { maxPixels: 30_000_000 };
+      const makeBig = (): SeamImage => ({
+        width: bigW,
+        height: bigH,
+        data: new Uint8ClampedArray(bigW * bigH * 4),
+      });
+
+      it('refuses by default and gets past the limit check when the same raised limit is passed', () => {
+        const big = makeBig();
+        expect(bigW * bigH).toBeGreaterThan(SEAM_CARVE_MAX_PIXELS);
+        // Each call below is given a deliberately wrong record or order map, so it stops at its own next check:
+        // reaching that check proves the size limit was passed.
+        const wrongRecord: SeamRecord = {
+          axis: 'vertical',
+          energy: 'forward',
+          width: 10,
+          height: 10,
+          count: 0,
+          seamLength: 10,
+          seams: new Uint32Array(0),
+        };
+        const wrongOrder = new Uint32Array(10);
+        expect(failureOf(() => applySeamRecord(big, wrongRecord))).toMatch(/^too-large: /);
+        expect(failureOf(() => applySeamRecord(big, wrongRecord, 0, raised))).toMatch(/^bad-record: record is for/);
+        expect(failureOf(() => resizeFromOrder(big, wrongOrder, 'vertical', 1))).toMatch(/^too-large: /);
+        expect(failureOf(() => resizeFromOrder(big, wrongOrder, 'vertical', 1, raised))).toMatch(
+          /^invalid-input: order map size/
+        );
+        expect(failureOf(() => insertSeams(big, wrongOrder, 'vertical', 1))).toMatch(/^too-large: /);
+        expect(failureOf(() => insertSeams(big, wrongOrder, 'vertical', 1, raised))).toMatch(
+          /^invalid-input: order map size/
+        );
+        expect(failureOf(() => enlargeSeams(big, 1))).toMatch(/^too-large: /);
+      });
+
+      it('replays a record and enlarges end to end on such a source when the limit is raised', () => {
+        const big = makeBig();
+        const record: SeamRecord = {
+          axis: 'vertical',
+          energy: 'forward',
+          width: bigW,
+          height: bigH,
+          count: 1,
+          seamLength: bigH,
+          seams: new Uint32Array(bigH),
+        };
+        const replayed = applySeamRecord(big, record, 1, raised);
+        expect(replayed.width).toBe(bigW - 1);
+        expect(replayed.height).toBe(bigH);
+        // enlargeSeams carves with the limit and then inserts under it: both halves must accept it
+        const enlarged = enlargeSeams(big, 1, raised);
+        expect(enlarged.width).toBe(bigW + 1);
+        expect(enlarged.height).toBe(bigH);
+      });
+    });
   });
 
   it('memory model matches the documented per-pixel byte counts', () => {
