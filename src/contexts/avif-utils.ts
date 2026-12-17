@@ -71,6 +71,10 @@ export async function encodeAvif(canvas: HTMLCanvasElement): Promise<Blob> {
   assertPixelBudget(canvas.width, canvas.height, 'save');
 
   await ensureAvifEncoderReady();
+  // Codec start-up is asynchronous and the canvas is mutable, so the geometry that was checked
+  // above may no longer be the geometry `getCanvasImageData` is about to read. Apply the same
+  // rule again to the current size, still before any pixel is copied out.
+  assertPixelBudget(canvas.width, canvas.height, 'save');
   const buffer = await encode(getCanvasImageData(canvas), { quality: 80 });
   return new Blob([buffer], { type: 'image/avif' });
 }
