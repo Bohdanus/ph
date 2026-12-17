@@ -98,7 +98,7 @@ const FilterGallery: React.FC<{}> = () => {
       </div>
 
       {stack.filters.length === 0 && (
-        <p className="m-0 text-[11px] text-gray-500 dark:text-gray-400" data-testid="filter-gallery-empty">
+        <p className="m-0 text-[11px] text-gray-600 dark:text-gray-300" data-testid="filter-gallery-empty">
           No filters yet
         </p>
       )}

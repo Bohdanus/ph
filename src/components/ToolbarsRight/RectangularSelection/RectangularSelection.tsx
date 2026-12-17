@@ -66,7 +66,7 @@ const RectangularSelection: React.FC<{}> = () => {
         : 'Drag to draw a rectangle. Hold Shift for a square, Alt to draw from the centre.';
 
   return (
-    <div className="flex h-full flex-row items-center gap-5 overflow-x-auto">
+    <div className="flex h-full flex-row items-center gap-5">
       <label htmlFor="rectangular-selection-style" className={FIELD_CLASS}>
         Style
         <select id="rectangular-selection-style" className={SELECT_CLASS} value={style} onChange={handleStyleChange}>

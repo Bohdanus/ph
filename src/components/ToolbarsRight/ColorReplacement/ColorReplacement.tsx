@@ -85,7 +85,7 @@ const ColorReplacement: ToolbarRightComponent = () => {
     : 'click the canvas to choose';
 
   return (
-    <div className="flex h-full flex-row items-center gap-5 overflow-x-auto">
+    <div className="flex h-full flex-row items-center gap-5">
       <label className={`${FIELD_CLASS} min-w-32 ${DISABLED_CLASS}`} htmlFor="color-replacement-sampling">
         Sampling
         {/* Uncontrolled and disabled on purpose: no read path can change it, so a controlled

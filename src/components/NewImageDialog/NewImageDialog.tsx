@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import AspectPreview from './AspectPreview';
 import { PRESETS, computePixelsFromPreset } from '../../constants/imagePresets';
 import type { NewDocumentBlankParams } from '../../contexts/tool-types.ts';
 import { PRIMARY_BUTTON, DIALOG_SECONDARY_BUTTON } from '../ToolbarsRight/buttonStyles.ts';
@@ -225,6 +226,9 @@ const NewImageDialog = ({ onClose, onCreate }: NewImageDialogProps) => {
                   required
                   data-testid="new-image-height-input"
                 />
+              </div>
+              <div className="mb-2 flex justify-center">
+                <AspectPreview height={height} width={width} />
               </div>
             </div>
             <div className="flex items-center justify-end rounded-b border-t border-solid border-gray-200 p-4 dark:border-gray-700">

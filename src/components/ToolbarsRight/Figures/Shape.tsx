@@ -283,7 +283,7 @@ const Shape: React.FC = () => {
       </label>
       <div className="flex items-center gap-2" aria-label="Current shape">
         <span className="text-sm font-medium text-gray-700 dark:text-gray-300">{figureLabel(figure)}</span>
-        <span className="text-[10px] text-gray-500 dark:text-gray-400">Choose a shape from the left toolbar</span>
+        <span className="text-[10px] text-gray-600 dark:text-gray-300">Choose a shape from the left toolbar</span>
       </div>
 
       <div className="flex flex-col">

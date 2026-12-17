@@ -103,7 +103,7 @@ const QuickSelection: React.FC<{}> = () => {
       : 'Drag over an object to grow the selection along the stroke. Hold Alt/Option to subtract.';
 
   return (
-    <div className="flex h-full flex-row items-center gap-5 overflow-x-auto">
+    <div className="flex h-full flex-row items-center gap-5">
       <div className="flex min-w-32 flex-col">
         <div className={`flex justify-between ${LABEL_CLASS}`}>
           <label htmlFor="quick-selection-size">Size</label>
