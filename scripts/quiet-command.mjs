@@ -20,6 +20,45 @@ const MAX_CAPTURE_BYTES = 1024 * 1024;
 const HEAD_BYTES = 64 * 1024;
 const TAIL_BYTES = MAX_CAPTURE_BYTES - HEAD_BYTES - 512;
 
+const MAX_FAILED_FILES = 200;
+// Vitest's default reporter prints ` FAIL  path/to/file.test.ts > suite > name` per failing test.
+const FAIL_LINE = /^\s*FAIL\s+(\S+\.(?:test|spec)\.\S+?)(?:\s+>|\s*$)/;
+const ANSI = /\u001b\[[0-9;]*m/g;
+
+/**
+ * Collects the distinct test files named on `FAIL` lines across the WHOLE stream, line by line, so a
+ * failure that falls in the part BoundedCapture drops is still listed at the end of a failing run.
+ */
+export class FailedFileCollector {
+  constructor() {
+    this.files = new Set();
+    this.carry = '';
+  }
+
+  append(chunk) {
+    const text = this.carry + chunk.toString('utf8');
+    const lines = text.split('\n');
+    this.carry = lines.pop() ?? '';
+    if (this.carry.length > 4096) this.carry = '';
+    for (const line of lines) this.#scan(line);
+  }
+
+  #scan(line) {
+    if (this.files.size >= MAX_FAILED_FILES) return;
+    const match = FAIL_LINE.exec(line.replace(ANSI, ''));
+    if (match) this.files.add(match[1]);
+  }
+
+  /** The summary block for a failing run, or an empty string when no failing file was named. */
+  summary() {
+    if (this.carry !== '') this.#scan(this.carry);
+    this.carry = '';
+    if (this.files.size === 0) return '';
+    const more = this.files.size >= MAX_FAILED_FILES ? ' (list capped)' : '';
+    return `\nquiet-command: failing test files (${this.files.size})${more}:\n${[...this.files].map((f) => `  ${f}`).join('\n')}\n`;
+  }
+}
+
 /** Bounded capture: the first HEAD_BYTES, then a ring holding the most recent TAIL_BYTES. */
 export class BoundedCapture {
   constructor() {
@@ -106,9 +145,13 @@ export function runQuiet(command, args, { cwd = process.cwd(), env = process.env
       ...invocation.spawnOptions,
     });
     const output = new BoundedCapture();
+    const failed = new FailedFileCollector();
     let finished = false;
 
-    const capture = (chunk) => output.append(chunk);
+    const capture = (chunk) => {
+      output.append(chunk);
+      failed.append(chunk);
+    };
     child.stdout.on('data', capture);
     child.stderr.on('data', capture);
 
@@ -117,7 +160,10 @@ export function runQuiet(command, args, { cwd = process.cwd(), env = process.env
       finished = true;
       const status = code ?? (signal ? 1 : 0);
       if (error) capture(Buffer.from(`${error.message}\n`));
-      if (status !== 0) process.stderr.write(output.toBuffer());
+      if (status !== 0) {
+        process.stderr.write(output.toBuffer());
+        process.stderr.write(failed.summary());
+      }
       resolve(status);
     };
 

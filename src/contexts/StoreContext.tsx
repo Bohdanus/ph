@@ -2388,6 +2388,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const parked = parkedDocumentIdsRef.current;
       // A replacement may not take the id of a parked document: two live records of one id would share a lifetime.
       if (parked.has(action.payload.documentId)) return;
+      // Project first: a projection that throws must leave the parked set and the outgoing document's assets untouched.
+      const nextState = projectReplacedDocument(currentState, action.payload, converted);
       if (currentState.documentId !== action.payload.documentId) {
         if (action.payload.retainOutgoing && canPark(currentState)) {
           parked.add(currentState.documentId);
@@ -2395,7 +2397,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           getAssetRegistry().disposeDocument(currentState.documentId);
         }
       }
-      const nextState = projectReplacedDocument(currentState, action.payload, converted);
       latestStateRef.current = nextState;
       const committedPayload: ReplaceDocumentCommittedPayload = {
         documentId: action.payload.documentId,
@@ -2429,9 +2430,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (!canPark(currentState)) return;
       // A replay that has not published yet belongs to the departing document; leaving would strand it.
       if (hasPendingHistoryReplayPresentation(currentState.documentId, currentState.documentRevision)) return;
+      // Compute first: a reducer that throws must leave the parked set and the live state exactly as they were.
+      const next = reducer(currentState, action);
       parked.add(currentState.documentId);
       parked.delete(incoming.documentId);
-      latestStateRef.current = reducer(currentState, action);
+      latestStateRef.current = next;
       // Transient drafts and the replay anchor belong to the document that left; the caller settles gestures before switching.
       previewLayersRef.current = {};
       replayAnchor.current = null;
@@ -2444,8 +2447,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (parkedDocumentIdsRef.current.size > 0) return;
       if (hasPendingHistoryReplayPresentation(currentState.documentId, currentState.documentRevision)) return;
       // The same departure as a replacement that does not retain: the document's assets and presentation caches end with it.
+      // Compute first: a reducer that throws must leave the live document's assets undisposed.
+      const next = reducer(currentState, action);
       getAssetRegistry().disposeDocument(currentState.documentId);
-      latestStateRef.current = reducer(currentState, action);
+      latestStateRef.current = next;
       previewLayersRef.current = {};
       replayAnchor.current = null;
       viewStateRef.current = resetViewTransformPreservingPreferences(viewStateRef.current);
@@ -2458,9 +2463,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const parked = parkedDocumentIdsRef.current;
       // The live document is never in the parked set, so releasing it is refused here too.
       if (!parked.has(documentId)) return;
-      parked.delete(documentId);
+      // Dispose and release first, forget the id last: a throw leaves it parked so a later release retries.
+      // The registry marks a document disposed before it releases anything, so a retry never frees twice;
+      // presentation release removes its record before closing, so it is idempotent as well.
       getAssetRegistry().disposeDocument(documentId);
       presentationScope.releaseDocument(documentId);
+      parked.delete(documentId);
       return;
     }
     // Unreachable at runtime: the chain above returns for every intercepted

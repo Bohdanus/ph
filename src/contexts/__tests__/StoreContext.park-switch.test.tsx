@@ -78,7 +78,24 @@ vi.mock('../layer-renderer.ts', async (importOriginal) => {
   return { ...actual, drawLayersToCanvas: vi.fn(() => true) };
 });
 
-afterEach(() => vi.restoreAllMocks());
+// A seam for the one reducer that cannot throw from its payload (CLOSE_LIVE_DOCUMENT has none): the slice capture it reads can be made to throw.
+const captureControl = vi.hoisted(() => ({ failWith: null as Error | null }));
+vi.mock('../document-slice.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../document-slice.ts')>();
+  return {
+    ...actual,
+    captureDocumentSlice: ((...args: Parameters<typeof actual.captureDocumentSlice>) => {
+      // Only the close reducer captures the pristine workspace; admission checks and the harness capture live documents.
+      if (captureControl.failWith && args[0].documentId === 'uninitialized') throw captureControl.failWith;
+      return actual.captureDocumentSlice(...args);
+    }) as typeof actual.captureDocumentSlice,
+  };
+});
+
+afterEach(() => {
+  captureControl.failWith = null;
+  vi.restoreAllMocks();
+});
 
 describe('parking and switching documents in the store', () => {
   it('replacing with retainOutgoing keeps the outgoing document alive; without it the outgoing is disposed as before', () => {
@@ -436,5 +453,270 @@ describe('closing the live document', () => {
       result.current.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' });
     });
     expect(live(result).color).toBe('#123456');
+  });
+});
+
+/**
+ * PEWORK-946: a dispatch that throws leaves the parked set and the live document as they were. The throw comes from the payload
+ * itself (a getter that throws on a field the reducer reads after the dispatcher's admission checks), so no production hook is involved.
+ * The parked set is observed through its effects: a parked id can be released or switched to, any other id cannot.
+ */
+const BOOM = new Error('boom');
+
+function throwingSlice(slice: DocumentSlice): DocumentSlice {
+  return Object.defineProperty({ ...slice }, 'layers', {
+    enumerable: true,
+    get() {
+      throw BOOM;
+    },
+  });
+}
+
+describe('a throwing dispatch is atomic with respect to the parked set', () => {
+  it('SWITCH_DOCUMENT whose reducer throws propagates, keeps A live as it was, keeps B parked and A not parked', () => {
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    openPhoto(result, 'photo-b', 'B', true);
+    const bSlice = leave(result);
+    openPhoto(result, 'photo-c', 'C', true);
+    const before = live(result);
+
+    expect(() => {
+      act(() => {
+        result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: throwingSlice(bSlice) } });
+      });
+    }).toThrow(BOOM);
+    expect(live(result)).toBe(before);
+    expect(live(result).documentId).toBe('photo-c');
+
+    // C is still live, so releasing it is refused; B is still parked, so releasing it disposes it.
+    act(() => {
+      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-c' } });
+    });
+    expect(dispose).not.toHaveBeenCalledWith('photo-c');
+    act(() => {
+      result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: bSlice } });
+    });
+    expect(live(result).documentId).toBe('photo-b');
+    // And C, which the failed switch must not have un-parked or parked wrongly, parks only with the successful one.
+    act(() => {
+      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-c' } });
+    });
+    expect(dispose).toHaveBeenCalledWith('photo-c');
+  });
+
+  it('after a failed switch the outgoing photo is not parked: a release of it is refused and a later valid switch works', () => {
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    const a = leave(result);
+    openPhoto(result, 'photo-b', 'B', true);
+
+    expect(() => {
+      act(() => {
+        result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: throwingSlice(a) } });
+      });
+    }).toThrow(BOOM);
+
+    act(() => {
+      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-b' } });
+    });
+    expect(dispose).not.toHaveBeenCalledWith('photo-b');
+    expect(live(result).documentId).toBe('photo-b');
+
+    act(() => {
+      result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: a } });
+    });
+    expect(live(result).documentId).toBe('photo-a');
+  });
+
+  it('a failed switch leaves drafts and the replay anchor alone', () => {
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    const a = leave(result);
+    openPhoto(result, 'photo-b', 'B', true);
+    const draft = { target: {} as never };
+    result.current.store.previewLayers.current = draft;
+
+    expect(() => {
+      act(() => {
+        result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: throwingSlice(a) } });
+      });
+    }).toThrow(BOOM);
+
+    expect(result.current.store.previewLayers.current).toBe(draft);
+  });
+
+  it('REPLACE_DOCUMENT whose projection throws neither parks nor disposes the outgoing photo', () => {
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    const before = live(result);
+    const layers = photoLayers('B');
+    const updates = { layers, totalSize: size, documentFrame: frame, hasImage: true };
+    Object.defineProperty(updates, 'fileName', {
+      enumerable: true,
+      get() {
+        throw BOOM;
+      },
+    });
+
+    for (const retainOutgoing of [true, false]) {
+      expect(() => {
+        act(() => {
+          result.current.dispatch({
+            type: 'REPLACE_DOCUMENT',
+            payload: {
+              documentId: 'photo-b',
+              retainOutgoing,
+              history: [
+                {
+                  id: 'baseline-photo-b',
+                  actionName: OPEN_DOCUMENT_ACTION,
+                  layerId: 'base',
+                  documentSource: { layers, size, frame },
+                },
+              ],
+              historyIndex: 0,
+              updates: updates as never,
+            },
+          });
+        });
+      }).toThrow(BOOM);
+    }
+
+    expect(live(result)).toBe(before);
+    expect(dispose).not.toHaveBeenCalledWith('photo-a');
+    // A is live and was never parked by the failed attempts, so a release of it is refused.
+    act(() => {
+      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-a' } });
+    });
+    expect(dispose).not.toHaveBeenCalledWith('photo-a');
+    // And it is not a parked id either: a switch away to a real parked photo is not confused by it.
+    openPhoto(result, 'photo-c', 'C', true);
+    act(() => {
+      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-a' } });
+    });
+    expect(dispose).toHaveBeenCalledWith('photo-a');
+  });
+});
+
+/**
+ * PEWORK-951: dispose and release run BEFORE the bookkeeping that forgets a document, so a throw leaves the document retryable
+ * (released ids stay parked) or intact (a close whose reducer throws disposes nothing). Throws are injected at the existing seams:
+ * the asset registry and presentation scope methods, and the capture of the pristine workspace that the close reducer reads.
+ */
+describe('dispose ordering for release and close', () => {
+  it('RELEASE_PARKED_DOCUMENT whose dispose throws leaves the id parked, and a second release succeeds', () => {
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const releaseScope = vi.spyOn(DocumentPresentationScope.prototype, 'releaseDocument');
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    const a = leave(result);
+    openPhoto(result, 'photo-b', 'B', true);
+    dispose.mockImplementationOnce(() => {
+      throw BOOM;
+    });
+
+    expect(() => {
+      act(() => {
+        result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-a' } });
+      });
+    }).toThrow(BOOM);
+    expect(releaseScope).not.toHaveBeenCalledWith('photo-a');
+
+    // Still parked: a switch to it is allowed (it would be refused had the id been forgotten), so check release first.
+    act(() => {
+      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-a' } });
+    });
+    expect(dispose.mock.calls.filter(([id]) => id === 'photo-a')).toHaveLength(2);
+    expect(releaseScope).toHaveBeenCalledWith('photo-a');
+
+    // Now it is gone for good: a third release is refused and a switch to it is refused.
+    const before = live(result);
+    act(() => {
+      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-a' } });
+      result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: a } });
+    });
+    expect(dispose.mock.calls.filter(([id]) => id === 'photo-a')).toHaveLength(2);
+    expect(live(result)).toBe(before);
+  });
+
+  it('RELEASE_PARKED_DOCUMENT whose presentation release throws leaves the id parked and a retry completes it', () => {
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const releaseScope = vi.spyOn(DocumentPresentationScope.prototype, 'releaseDocument');
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    const a = leave(result);
+    openPhoto(result, 'photo-b', 'B', true);
+    releaseScope.mockImplementationOnce(() => {
+      throw BOOM;
+    });
+
+    expect(() => {
+      act(() => {
+        result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-a' } });
+      });
+    }).toThrow(BOOM);
+
+    // The registry already marked the document disposed, so the retry never frees twice; the presentation release runs again.
+    act(() => {
+      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-a' } });
+    });
+    expect(releaseScope.mock.calls.filter(([id]) => id === 'photo-a')).toHaveLength(2);
+
+    const before = live(result);
+    act(() => {
+      result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: a } });
+    });
+    expect(live(result)).toBe(before);
+    expect(dispose).toHaveBeenCalledWith('photo-a');
+  });
+
+  it('CLOSE_LIVE_DOCUMENT whose reducer throws keeps the document live and disposes nothing; a later close succeeds', () => {
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    const before = live(result);
+
+    captureControl.failWith = BOOM;
+    expect(() => {
+      act(() => {
+        result.current.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' });
+      });
+    }).toThrow(BOOM);
+    captureControl.failWith = null;
+
+    expect(live(result)).toBe(before);
+    expect(live(result).documentId).toBe('photo-a');
+    expect(dispose).not.toHaveBeenCalledWith('photo-a');
+
+    act(() => {
+      result.current.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' });
+    });
+    expect(live(result).documentId).toBe('uninitialized');
+    expect(dispose).toHaveBeenCalledWith('photo-a');
+  });
+
+  it('CLOSE_LIVE_DOCUMENT whose dispose throws keeps the document live and the workspace state unchanged', () => {
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    const before = live(result);
+    const draft = { target: {} as never };
+    result.current.store.previewLayers.current = draft;
+    dispose.mockImplementationOnce(() => {
+      throw BOOM;
+    });
+
+    expect(() => {
+      act(() => {
+        result.current.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' });
+      });
+    }).toThrow(BOOM);
+
+    expect(live(result)).toBe(before);
+    expect(result.current.store.previewLayers.current).toBe(draft);
   });
 });
