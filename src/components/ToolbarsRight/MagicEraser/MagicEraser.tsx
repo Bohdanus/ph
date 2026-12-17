@@ -46,7 +46,7 @@ export const createFillToolbar =
     };
 
     return (
-      <div className="flex h-full flex-row items-center gap-5 overflow-x-auto">
+      <div className="flex h-full flex-row items-center gap-5">
         <label htmlFor={`${toolName}-tolerance`} className={FIELD_CLASS}>
           Tolerance <span className={VALUE_CLASS}>{tolerance}</span>
           {/* `max` is FILL_TOLERANCE_MAX (255), Adobe's scale for both of these tools, and NOT the

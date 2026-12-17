@@ -42,7 +42,7 @@ const SpotHealing: React.FC<{}> = () => {
     publishSlider({ opacity: Number(event.target.value) / 100 });
 
   return (
-    <div className="flex h-full flex-row items-center gap-5 overflow-x-auto">
+    <div className="flex h-full flex-row items-center gap-5">
       <div className={FIELD_CLASS}>
         <div className={CAPTION_CLASS}>
           <label htmlFor="spot-healing-size">Size</label>

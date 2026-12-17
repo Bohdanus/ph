@@ -166,7 +166,7 @@ const Smudge: React.FC<{}> = () => {
   const mode: SmudgeMode = args.mode && isSmudgeMode(args.mode) ? args.mode : 'normal';
 
   return (
-    <div className="flex h-full flex-row items-center gap-5 overflow-x-auto">
+    <div className="flex h-full flex-row items-center gap-5">
       <label htmlFor="smudge-size" className={FIELD_CLASS}>
         Size <span className={VALUE_CLASS}>{tip.size}px</span>
         <TouchSlider

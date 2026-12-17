@@ -56,7 +56,7 @@ const MagicWand: React.FC<{}> = () => {
   };
 
   return (
-    <div className="flex h-full flex-row items-center gap-5 overflow-x-auto">
+    <div className="flex h-full flex-row items-center gap-5">
       <label
         htmlFor="magic-wand-tolerance"
         className="flex min-w-32 flex-col text-[10px] font-medium text-gray-700 dark:text-gray-300"
