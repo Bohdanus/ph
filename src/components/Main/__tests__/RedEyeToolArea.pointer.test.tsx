@@ -127,6 +127,16 @@ describe('red-eye pointer lifecycle with the real hook (PEWORK-564)', () => {
     expect(updates).toHaveLength(1);
   });
 
+  it('accepts a different pointer once the first one is released', () => {
+    // A re-press of the SAME pointer id is recovered by the hook on its own, so only a different id proves the
+    // release itself reached the hook.
+    const el = render(<RedEyeToolArea className="area" />).container.firstElementChild as HTMLElement;
+    press(el, 1, 1, 1);
+    fireEvent.pointerUp(el, { button: 0, pointerId: 1, pointerType: 'touch' });
+    press(el, 4, 4, 2);
+    expect(updates).toHaveLength(1);
+  });
+
   it('still refuses a second finger while the first is down', () => {
     const el = render(<RedEyeToolArea className="area" />).container.firstElementChild as HTMLElement;
     press(el, 1, 1, 1);
