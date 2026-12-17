@@ -438,3 +438,149 @@ describe('closing the live document', () => {
     expect(live(result).color).toBe('#123456');
   });
 });
+
+/**
+ * PEWORK-946: a dispatch that throws leaves the parked set and the live document as they were. The throw comes from the payload
+ * itself (a getter that throws on a field the reducer reads after the dispatcher's admission checks), so no production hook is involved.
+ * The parked set is observed through its effects: a parked id can be released or switched to, any other id cannot.
+ */
+const BOOM = new Error('boom');
+
+function throwingSlice(slice: DocumentSlice): DocumentSlice {
+  return Object.defineProperty({ ...slice }, 'layers', {
+    enumerable: true,
+    get() {
+      throw BOOM;
+    },
+  });
+}
+
+describe('a throwing dispatch is atomic with respect to the parked set', () => {
+  it('SWITCH_DOCUMENT whose reducer throws propagates, keeps A live as it was, keeps B parked and A not parked', () => {
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    openPhoto(result, 'photo-b', 'B', true);
+    const bSlice = leave(result);
+    openPhoto(result, 'photo-c', 'C', true);
+    const before = live(result);
+
+    expect(() => {
+      act(() => {
+        result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: throwingSlice(bSlice) } });
+      });
+    }).toThrow(BOOM);
+    expect(live(result)).toBe(before);
+    expect(live(result).documentId).toBe('photo-c');
+
+    // C is still live, so releasing it is refused; B is still parked, so releasing it disposes it.
+    act(() => {
+      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-c' } });
+    });
+    expect(dispose).not.toHaveBeenCalledWith('photo-c');
+    act(() => {
+      result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: bSlice } });
+    });
+    expect(live(result).documentId).toBe('photo-b');
+    // And C, which the failed switch must not have un-parked or parked wrongly, parks only with the successful one.
+    act(() => {
+      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-c' } });
+    });
+    expect(dispose).toHaveBeenCalledWith('photo-c');
+  });
+
+  it('after a failed switch the outgoing photo is not parked: a release of it is refused and a later valid switch works', () => {
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    const a = leave(result);
+    openPhoto(result, 'photo-b', 'B', true);
+
+    expect(() => {
+      act(() => {
+        result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: throwingSlice(a) } });
+      });
+    }).toThrow(BOOM);
+
+    act(() => {
+      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-b' } });
+    });
+    expect(dispose).not.toHaveBeenCalledWith('photo-b');
+    expect(live(result).documentId).toBe('photo-b');
+
+    act(() => {
+      result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: a } });
+    });
+    expect(live(result).documentId).toBe('photo-a');
+  });
+
+  it('a failed switch leaves drafts and the replay anchor alone', () => {
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    const a = leave(result);
+    openPhoto(result, 'photo-b', 'B', true);
+    const draft = { target: {} as never };
+    result.current.store.previewLayers.current = draft;
+
+    expect(() => {
+      act(() => {
+        result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: throwingSlice(a) } });
+      });
+    }).toThrow(BOOM);
+
+    expect(result.current.store.previewLayers.current).toBe(draft);
+  });
+
+  it('REPLACE_DOCUMENT whose projection throws neither parks nor disposes the outgoing photo', () => {
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    const before = live(result);
+    const layers = photoLayers('B');
+    const updates = { layers, totalSize: size, documentFrame: frame, hasImage: true };
+    Object.defineProperty(updates, 'fileName', {
+      enumerable: true,
+      get() {
+        throw BOOM;
+      },
+    });
+
+    for (const retainOutgoing of [true, false]) {
+      expect(() => {
+        act(() => {
+          result.current.dispatch({
+            type: 'REPLACE_DOCUMENT',
+            payload: {
+              documentId: 'photo-b',
+              retainOutgoing,
+              history: [
+                {
+                  id: 'baseline-photo-b',
+                  actionName: OPEN_DOCUMENT_ACTION,
+                  layerId: 'base',
+                  documentSource: { layers, size, frame },
+                },
+              ],
+              historyIndex: 0,
+              updates: updates as never,
+            },
+          });
+        });
+      }).toThrow(BOOM);
+    }
+
+    expect(live(result)).toBe(before);
+    expect(dispose).not.toHaveBeenCalledWith('photo-a');
+    // A is live and was never parked by the failed attempts, so a release of it is refused.
+    act(() => {
+      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-a' } });
+    });
+    expect(dispose).not.toHaveBeenCalledWith('photo-a');
+    // And it is not a parked id either: a switch away to a real parked photo is not confused by it.
+    openPhoto(result, 'photo-c', 'C', true);
+    act(() => {
+      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-a' } });
+    });
+    expect(dispose).toHaveBeenCalledWith('photo-a');
+  });
+});

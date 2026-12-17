@@ -2388,6 +2388,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const parked = parkedDocumentIdsRef.current;
       // A replacement may not take the id of a parked document: two live records of one id would share a lifetime.
       if (parked.has(action.payload.documentId)) return;
+      // Project first: a projection that throws must leave the parked set and the outgoing document's assets untouched.
+      const nextState = projectReplacedDocument(currentState, action.payload, converted);
       if (currentState.documentId !== action.payload.documentId) {
         if (action.payload.retainOutgoing && canPark(currentState)) {
           parked.add(currentState.documentId);
@@ -2395,7 +2397,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           getAssetRegistry().disposeDocument(currentState.documentId);
         }
       }
-      const nextState = projectReplacedDocument(currentState, action.payload, converted);
       latestStateRef.current = nextState;
       const committedPayload: ReplaceDocumentCommittedPayload = {
         documentId: action.payload.documentId,
@@ -2429,9 +2430,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (!canPark(currentState)) return;
       // A replay that has not published yet belongs to the departing document; leaving would strand it.
       if (hasPendingHistoryReplayPresentation(currentState.documentId, currentState.documentRevision)) return;
+      // Compute first: a reducer that throws must leave the parked set and the live state exactly as they were.
+      const next = reducer(currentState, action);
       parked.add(currentState.documentId);
       parked.delete(incoming.documentId);
-      latestStateRef.current = reducer(currentState, action);
+      latestStateRef.current = next;
       // Transient drafts and the replay anchor belong to the document that left; the caller settles gestures before switching.
       previewLayersRef.current = {};
       replayAnchor.current = null;
