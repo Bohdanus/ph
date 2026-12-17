@@ -1120,6 +1120,30 @@ describe('FileProvider overlapping Open requests (PEWORK-571)', () => {
     await waitFor(() => expect(waiting).toHaveBeenCalledWith(null));
     expect(waiting).toHaveBeenCalledTimes(1);
   });
+  it('clears the input as soon as a file is chosen, so the same file can be chosen again', async () => {
+    // A browser raises no change event when the picker returns the file it already holds, so the reset is what
+    // lets a second Open of the same file work at all. It must also happen before the decode settles, because
+    // a slow decode would otherwise keep the old value while the next picker opens.
+    const pending = deferredDecodes();
+    const { input } = mount();
+    const writes: string[] = [];
+    Object.defineProperty(input, 'value', {
+      configurable: true,
+      get: () => '',
+      set: (value: string) => {
+        writes.push(value);
+      },
+    });
+    const file = new File(['a'], 'a.png');
+    const settled = open();
+
+    fireEvent.change(input, { target: { files: [file] } });
+
+    expect(writes).toEqual(['']);
+    expect(settled).not.toHaveBeenCalled();
+    pending.get(file)!.resolve(importedFor('a.png'));
+    await waitFor(() => expect(settled).toHaveBeenCalledTimes(1));
+  });
 });
 
 describe('useFile outside its provider', () => {
