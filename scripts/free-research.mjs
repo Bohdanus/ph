@@ -86,7 +86,7 @@ const USAGE = `Usage: node scripts/free-research.mjs --prompt-file PATH --url-li
   --fetch-timeout MS        Per-URL timeout (default ${FETCH_TIMEOUT_MS}, max ${MAX_ALLOWED_TIMEOUT_MS})
   --max-concurrency N       Parallel fetches (default ${MAX_CONCURRENCY}, max ${MAX_ALLOWED_CONCURRENCY})
   --max-content CHARS       Per-URL text cap (default ${MAX_CONTENT_CHARS}, max ${MAX_CONTENT_CHARS})
-  --probe-openrouter-quota  Check the OpenRouter free-model daily counter before routing and skip OpenRouter when exhausted
+  --probe-openrouter-quota  Compatibility flag; OpenRouter quota is checked automatically before inference
   --json                    Emit machine-readable JSON to stdout instead of writing human-readable output
 
   The runner fetches at most ${MAX_URLS} URLs, caps response and prompt size, then writes only

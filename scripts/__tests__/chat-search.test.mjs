@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, symlinkSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { parseArgs, integerOption } from '../chat-search.mjs';
+import { main as chatSearchMain, parseArgs, integerOption } from '../chat-search.mjs';
 import {
   escapeLike,
   searchTermsFromQuery,
@@ -448,6 +448,11 @@ describe('searchCopilotSessions', () => {
 /* ---------- parseArgs ---------- */
 
 describe('parseArgs', () => {
+  it('explains that the OpenRouter quota check is automatic', async () => {
+    const stdout = { write: vi.fn() };
+    expect(await chatSearchMain(['--help'], { stdout })).toBe(0);
+    expect(stdout.write).toHaveBeenCalledWith(expect.stringContaining('OpenRouter quota is checked automatically'));
+  });
   it('parses a value flag and its argument', () => {
     const parsed = parseArgs(['--query', 'hello world']);
     expect(parsed.values.get('--query')).toBe('hello world');
