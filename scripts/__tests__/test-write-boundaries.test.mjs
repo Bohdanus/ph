@@ -12,6 +12,11 @@ function scriptTests() {
 }
 
 const REVIEWED = {
+  'audit-merge-loss.test.mjs': {
+    scope:
+      'Creates and removes disposable OS temporary Git repositories for merge history fixtures. Git and the audit CLI run against those repositories; no project refs or files are written.',
+    patterns: `filesystem-write:rmSync=1 filesystem-write:mkdtempSync=1 subprocess:execFileSync=1 filesystem-write:writeFileSync=1 subprocess:spawnSync=1`,
+  },
   'protection-profile.test.mjs': {
     scope:
       'Disposable repositories and a local bare remote in unique OS temporary directories. Tests copy scripts and hooks, provision through a PTY, and write fixture changes, custom hooks and symlinks. No production repository or network is accessed.',
