@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom';
 
 import { useTheme } from '../../contexts/ThemeContext.tsx';
 import { useStore } from '../../contexts/StoreContext.tsx';
-import { useApp } from '../../hooks/useApp.ts';
+import { documentImportRevision, useApp } from '../../hooks/useApp.ts';
 import { useFile } from '../../contexts/useFile.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useUnsavedChanges } from '../../contexts/UnsavedChangesContext.tsx';
@@ -59,9 +59,11 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
   const handleOpen = async () => {
     try {
       onClose();
+      // The revision this Open began under, taken before the prompt, the picker and the decode (see `DesktopHeader`).
+      const startedAtRevision = documentImportRevision();
       if (!(await confirmDiscard('open-document'))) return;
       const data = await openLoadImageDialog();
-      if (data) await setImageFromUpload(data);
+      if (data) await setImageFromUpload(data, { startedAtRevision });
     } catch (error) {
       console.error('Failed to open file:', error);
     }

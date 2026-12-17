@@ -673,8 +673,12 @@ const Main = () => {
                 data-testid="main-open-file-button"
                 onClick={async () => {
                   try {
+                    // The revision this Open began under, taken before the picker and the decode. A replacement that
+                    // begins while the file decodes (another Open, a drop, a New, a recovery) overtakes this Open, and
+                    // `setImageFromUpload` then opens nothing instead of replacing the newer document.
+                    const startedAtRevision = documentImportRevision();
                     const data = await openLoadImageDialog();
-                    if (data) await setImageFromUpload(data);
+                    if (data) await setImageFromUpload(data, { startedAtRevision });
                   } catch (error) {
                     console.error('Failed to open file:', error);
                   }

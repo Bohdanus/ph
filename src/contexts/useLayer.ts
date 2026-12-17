@@ -38,6 +38,7 @@ import { assertWithinDocumentPixelBudget } from './raster-utils.ts';
 import type { BlankImageParams, FileImageParams, FullArgs, ToolArgs, ToolName } from './tool-types.ts';
 import {
   type CreatorToolParams,
+  commitKindForArgs,
   findToolProcessor,
   type ProcessorToolParams,
   type ToolResult,
@@ -223,9 +224,15 @@ async function immutableRaster(bitmap: ImageLayerSource['bitmap']): Promise<Imag
  * The refusal as a value, so a caller decides what to do with it rather than unwinding through
  * `requireCanvasFilter` itself: `tempUpdateLayer` runs on every pointer move, where a throw would
  * escape into a React event handler.
+ *
+ * With `args` the refusal is judged on THIS edit: a Blur brush stroke runs the deterministic
+ * kernel and never assigns `ctx.filter`, so it is not refused on an engine without it. Without
+ * `args` (a retained operation, which is a filter by construction) it is judged on the tool name.
  */
-function canvasFilterRefusal(candidateToolName: ToolName): Error | null {
-  if (!findToolProcessor(candidateToolName)?.requiresCanvasFilter) return null;
+function canvasFilterRefusal(candidateToolName: ToolName, args?: unknown): Error | null {
+  const processor = findToolProcessor(candidateToolName);
+  if (!processor?.requiresCanvasFilter) return null;
+  if (args !== undefined && commitKindForArgs(processor, args) !== 'layer-operation') return null;
   try {
     requireCanvasFilter(candidateToolName);
     return null;
@@ -853,7 +860,7 @@ export const useLayers = () => {
     // Same reason as the lock above, and checked here for the same reason: `updateLayerByTool` is
     // the function that appends the `TOOL_ACTION` history entry, so a tool refused only at the
     // pixel write would still get a history state with no pixel change behind it.
-    const refusal = canvasFilterRefusal(toolArgsToolName);
+    const refusal = canvasFilterRefusal(toolArgsToolName, toolArgs);
     if (refusal) {
       console.error(refusal);
       return refuse();
@@ -926,11 +933,11 @@ export const useLayers = () => {
     if (!committedLayer || !latestLayer) return refuse();
     // Retained geometry/layer operations invalidate presentation bounds but keep
     // the source raster. If the render closure carried an older promoted bitmap,
-    // keep the current cache while publishing the new logical operation.
+    // keep the current cache while publishing the new logical operation. A Blur
+    // brush stroke is a raster commit and keeps none of that, whatever the registry says.
+    const commit = commitKindForArgs(processor, toolArgs);
     const keepsSourceRaster =
-      processor.commit === 'layer-operation' ||
-      processor.commit === 'geometry' ||
-      (isTransformArgs(toolArgs) && toolArgs.trapezoid === 0);
+      commit === 'layer-operation' || commit === 'geometry' || (isTransformArgs(toolArgs) && toolArgs.trapezoid === 0);
     const committedLayerWithCurrentCache = keepsSourceRaster
       ? { ...committedLayer, bitmap: latestLayer.bitmap }
       : committedLayer;
@@ -1346,7 +1353,7 @@ export const useLayers = () => {
       // `updateLayerByTool`, so this is where a preview that no longer renders stops becoming a
       // published layer and a history state.
       const previewToolName = (preview.toolArgs as ToolArgs | undefined)?.toolName;
-      const previewRefusal = previewToolName ? canvasFilterRefusal(previewToolName) : null;
+      const previewRefusal = previewToolName ? canvasFilterRefusal(previewToolName, preview.toolArgs) : null;
       if (previewRefusal) {
         console.error(previewRefusal);
         continue;
@@ -1368,9 +1375,10 @@ export const useLayers = () => {
       }
       const previewToolArgs = preview.toolArgs as ToolArgs | undefined;
       const previewProcessor = previewToolName ? findToolProcessor(previewToolName) : null;
+      const previewCommit = previewProcessor ? commitKindForArgs(previewProcessor, previewToolArgs) : null;
       const retainsSourceRaster =
-        previewProcessor?.commit === 'layer-operation' ||
-        previewProcessor?.commit === 'geometry' ||
+        previewCommit === 'layer-operation' ||
+        previewCommit === 'geometry' ||
         (previewToolArgs !== undefined && isTransformArgs(previewToolArgs) && previewToolArgs.trapezoid === 0);
       const layer = {
         ...preview.layer,
@@ -1816,6 +1824,8 @@ export const useLayers = () => {
     const { toolName: toolArgsToolName } = toolArgs;
     const processor = findToolProcessor(toolArgsToolName);
     if (!processor) return false;
+    // The commit kind of THIS edit: a Blur brush stroke is a raster commit, a whole-layer Blur a retained filter.
+    const commit = commitKindForArgs(processor, toolArgs);
     const preview = previewLayersRef.current[id];
     const previewBaseLayer = preview?.baseLayer ?? layer;
 
@@ -1824,7 +1834,7 @@ export const useLayers = () => {
     // the `commit` branches because the flag belongs to the tool, not to how it commits, and the
     // live-slider bars (Blur, Colors, Levels) reach the preview through this function alone.
     if (processor.requiresCanvasFilter) {
-      const refusal = canvasFilterRefusal(toolArgsToolName);
+      const refusal = canvasFilterRefusal(toolArgsToolName, toolArgs);
       if (refusal) {
         console.error(refusal);
         return false;
@@ -1859,7 +1869,7 @@ export const useLayers = () => {
       }
     }
 
-    if (processor.commit === 'layer-operation') {
+    if (commit === 'layer-operation') {
       const previewLayer = {
         ...layer,
         operations: [...layer.operations, createLayerOperation(toolArgs as LayerOperationArgs)],
@@ -1895,7 +1905,7 @@ export const useLayers = () => {
     // and write-back; no cap or throttle is chosen, see docs/implementation/ph-tonal-preview-cost.md
     // (PEWORK-397) for the measurements and the open decision.
     const bitmap = layer.tmpCanvas ?? layer.bitmap;
-    if (!bitmap && (processor.commit === 'raster' || !processor.creator)) {
+    if (!bitmap && (commit === 'raster' || !processor.creator)) {
       console.error('No active layer or bitmap to update preview');
       return false;
     }
@@ -1938,16 +1948,14 @@ export const useLayers = () => {
     // shared processor registry labels them `affine-operation` for ordinary transforms. Replay
     // already routes this branch through `applyRasterTool`; the live preview must publish the
     // same baked bounds and drop the retained operations or undo/redo will diverge.
-    const rasterBoundary = processor.commit === 'raster' || (isTransformArgs(toolArgs) && toolArgs.trapezoid !== 0);
+    const rasterBoundary = commit === 'raster' || (isTransformArgs(toolArgs) && toolArgs.trapezoid !== 0);
     const bakedPresentation = rasterBoundary && input !== null && input.presentationIsBaked;
     const publishedPosition = bakedPresentation && input ? input.bounds : layer.pos;
     const previewLayer = {
       ...layer,
       pos: positionPatch ? { ...publishedPosition, ...positionPatch } : { ...publishedPosition },
       ...(bakedPresentation ? { operations: operationsRetainedAfterBake(layer) } : {}),
-      ...(processor.commit === 'raster' || (isTransformArgs(toolArgs) && toolArgs.trapezoid !== 0)
-        ? { source: undefined }
-        : {}),
+      ...(commit === 'raster' || (isTransformArgs(toolArgs) && toolArgs.trapezoid !== 0) ? { source: undefined } : {}),
       tmpCanvas: canvas,
       presentationBounds: null,
     };

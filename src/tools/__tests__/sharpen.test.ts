@@ -740,6 +740,23 @@ describe('sharpen legacy whole-layer form is byte-identical to before the stroke
     );
   });
 
+  it.each([
+    ['NaN', Number.NaN],
+    ['Infinity', Number.POSITIVE_INFINITY],
+    ['-Infinity', Number.NEGATIVE_INFINITY],
+    ['null', null],
+  ])(
+    'keeps a stroke with a %s strength on the whole-layer path, as its JSON round trip replays',
+    (_label, strength) => {
+      // JSON writes NaN and Infinity as null, and a recorded null strength has always replayed
+      // whole-layer, so a stroke that carried one must classify the same way when it is made.
+      const args = { amount: 120, radius: 2, points: [{ x: 4, y: 4 }], size: 6, hardness: 50, strength };
+      expect(fingerprint(sharpenWith(field, args as unknown as Partial<SharpenToolArgs>, size).pixels)).toBe(
+        GOLDEN_AMOUNT_120_RADIUS_2
+      );
+    }
+  );
+
   it('reads and writes the whole frame exactly once, as before', () => {
     const canvas = sharpenWith(field, { amount: 120, radius: 2 }, size);
     expect(RecordingOffscreenCanvas.instances).toHaveLength(1);
@@ -1031,8 +1048,8 @@ describe('sharpen stroke form', () => {
     expect(Array.from(out.subarray(centre, centre + 4))).toEqual(Array.from(whole.subarray(centre, centre + 4)));
   });
 
-  it('is the identity at strength 0, below it and when it is not a number, and does no filtering', () => {
-    for (const strength of [0, -20, Number.NaN]) {
+  it('is the identity at strength 0 and below it, and does no filtering', () => {
+    for (const strength of [0, -20]) {
       expect(Array.from(stroke({ strength }).pixels), `strength ${strength}`).toEqual(Array.from(field));
     }
     expect(vi.mocked(unsharpMask)).not.toHaveBeenCalled();

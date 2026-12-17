@@ -132,7 +132,7 @@ export function filterDialogGpuRefusal(
     if (!sideOver) return null;
     return refusal(
       'needs-gpu',
-      `${label} cannot run on this GPU for a layer ${width!.toLocaleString()} x ${height!.toLocaleString()} pixels: a side is over its texture limit of ${gpuMaxSide!.toLocaleString()} pixels, and layers over ${cpuMaxPixels.toLocaleString()} pixels are too large for the CPU reference. Nothing was changed.`
+      `${label} cannot run on this GPU for a layer ${[width, height].map((side) => (side === undefined ? '?' : side.toLocaleString())).join(' x ')} pixels: a side is over its texture limit of ${gpuMaxSide!.toLocaleString()} pixels, and layers over ${cpuMaxPixels.toLocaleString()} pixels are too large for the CPU reference. Nothing was changed.`
     );
   }
   return refusal(
