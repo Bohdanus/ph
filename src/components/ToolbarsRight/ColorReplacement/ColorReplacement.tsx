@@ -171,7 +171,7 @@ const ColorReplacement: ToolbarRightComponent = () => {
         />
       </label>
 
-      <div className={`${FIELD_CLASS} min-w-40 ${DISABLED_CLASS}`}>
+      <div className={`${FIELD_CLASS} min-w-40 ${DISABLED_CLASS}`} data-bar-pin>
         {/* A readout, not a control: `rgb(...)` is the sampled colour and the hex is the live
             foreground, the two things the user is choosing between. */}
         <span className={VALUE_CLASS}>Sampled {sampleLabel}</span>
