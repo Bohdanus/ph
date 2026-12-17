@@ -196,7 +196,6 @@ export function decodeBmp(buffer: ArrayBuffer): RgbaImageData {
   metadataEnd += paletteCount * 4;
   if (metadataEnd > pixelOffset) throw new Error('Invalid BMP pixel data offset');
   ensureRange(view, pixelOffset, rowStride * height);
-  const output = new Uint8ClampedArray(width * height * 4);
 
   let redMask = 0x00ff0000;
   let greenMask = 0x0000ff00;
@@ -211,6 +210,9 @@ export function decodeBmp(buffer: ArrayBuffer): RgbaImageData {
     if (bitsPerPixel === 32 && dibSize >= 56) alphaMask = view.getUint32(maskOffset + 12, true);
     assertValidBitfieldMasks([redMask, greenMask, blueMask, alphaMask], bitsPerPixel);
   }
+
+  // Every metadata check above has passed; only now is the output buffer allocated.
+  const output = new Uint8ClampedArray(width * height * 4);
 
   const palette: number[][] = [];
   if (bitsPerPixel <= 8) {

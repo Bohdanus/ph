@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { decodeBmp } from '../bmp-utils.ts';
 
 /** A 1x1 BMP laid out by hand, so each test can lie about one field and leave the rest valid. */
@@ -74,6 +74,29 @@ describe('decodeBmp refuses pixel data that starts inside the metadata', () => {
 describe('decodeBmp refuses malformed bitfield masks', () => {
   const spec = { bitsPerPixel: 32, compression: 3, pixel: [30, 20, 10, 0] };
 
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('refuses a bad mask before the output buffer is allocated', () => {
+    let allocations = 0;
+    const Original = Uint8ClampedArray;
+    vi.stubGlobal(
+      'Uint8ClampedArray',
+      class extends Original {
+        constructor(...args: ConstructorParameters<typeof Original>) {
+          super(...args);
+          allocations += 1;
+        }
+      }
+    );
+    expect(() => decodeBmp(bmp({ ...spec, masks: [0x00ff0000, 0x00ff0000, 0x000000ff] }))).toThrow(
+      'Invalid BMP bitfield mask'
+    );
+    expect(allocations).toBe(0);
+    // Control: a valid file does allocate through the same stub, so the count above can be nonzero.
+    decodeBmp(bmp({ ...spec, masks: [0x00ff0000, 0x0000ff00, 0x000000ff] }));
+    expect(allocations).toBeGreaterThan(0);
+  });
+
   it('refuses overlapping masks', () => {
     expect(() => decodeBmp(bmp({ ...spec, masks: [0x00ff0000, 0x00ff0000, 0x000000ff] }))).toThrow(
       'Invalid BMP bitfield mask'
@@ -112,6 +135,22 @@ describe('decodeBmp still accepts well-formed layouts', () => {
       pixel: [30, 20, 10, 128],
     });
     expect(Array.from(decodeBmp(buffer).data)).toEqual([10, 20, 30, 128]);
+  });
+
+  it('16bpp 565 with three masks after a 40-byte header', () => {
+    const buffer = bmp({ bitsPerPixel: 16, compression: 3, masks: [0xf800, 0x07e0, 0x001f], pixel: [0x00, 0xf8] });
+    expect(Array.from(decodeBmp(buffer).data)).toEqual([255, 0, 0, 255]);
+  });
+
+  it('32bpp with the masks inside a 124-byte V5 header', () => {
+    const buffer = bmp({ bitsPerPixel: 32, compression: 3, dibSize: 124, masks: rgbMasks, pixel: [30, 20, 10, 0] });
+    expect(Array.from(decodeBmp(buffer).data)).toEqual([10, 20, 30, 255]);
+  });
+
+  it('an 8bpp file with colorsUsed 0 takes a full 256-entry palette', () => {
+    const palette = Array.from({ length: 256 }, (_, index) => (index === 3 ? [1, 2, 3, 0] : [0, 0, 0, 0]));
+    const buffer = bmp({ bitsPerPixel: 8, palette, colorsUsed: 0, pixel: [3] });
+    expect(Array.from(decodeBmp(buffer).data)).toEqual([3, 2, 1, 255]);
   });
 
   it('an 8bpp palette that ends exactly where the pixels begin', () => {
