@@ -150,19 +150,21 @@ const CHUNK_FLOATS = 16384;
  * numbers (min then max), read once by index, so the header hashes exactly what was checked.
  */
 function assertDomainTuples(domainMin: unknown, domainMax: unknown): number[] {
-  const isTuple = (tuple: unknown): tuple is readonly number[] => {
-    if (tuple === null || typeof tuple !== 'object' || (tuple as { length?: unknown }).length !== 3) return false;
+  const copy = (tuple: unknown): number[] | null => {
+    if (tuple === null || typeof tuple !== 'object' || (tuple as { length?: unknown }).length !== 3) return null;
     // Indexed, not iterated: a hole in a sparse array is a missing number, not an undefined one to skip.
-    for (let i = 0; i < 3; i++) {
-      // Number.isFinite does not coerce, so a string, null or hole is refused with NaN and Infinity.
-      if (!Number.isFinite((tuple as ArrayLike<unknown>)[i])) return false;
-    }
-    return true;
+    // Each index is read exactly once, into the copy that is then validated and hashed.
+    const out: unknown[] = [];
+    for (let i = 0; i < 3; i++) out.push((tuple as ArrayLike<unknown>)[i]);
+    // Number.isFinite does not coerce, so a string, null or hole is refused with NaN and Infinity.
+    return out.every((value) => Number.isFinite(value)) ? (out as number[]) : null;
   };
-  if (!isTuple(domainMin) || !isTuple(domainMax)) {
+  const min = copy(domainMin);
+  const max = copy(domainMax);
+  if (min === null || max === null) {
     throw new RangeError('LUT domain must be two tuples of exactly three finite numbers');
   }
-  const values = [domainMin[0]!, domainMin[1]!, domainMin[2]!, domainMax[0]!, domainMax[1]!, domainMax[2]!];
+  const values = [...min, ...max];
   for (let axis = 0; axis < 3; axis++) {
     if (!(values[3 + axis]! > values[axis]!)) {
       throw new RangeError('LUT domain max must be greater than min on every channel');

@@ -95,6 +95,25 @@ describe('lutContentId: a domain tuple is three numbers, validated before it is 
     expect(lutContentId(tiny(tuple([0, 0, 0]), tuple([1, 1, 1])))).toBe(TINY_ID);
   });
 
+  it('reads each domain index once, so a getter that flips after the check cannot be hashed', () => {
+    const flipping = (first: number, later: number) => {
+      let reads = 0;
+      return {
+        length: 3,
+        get 0() {
+          reads += 1;
+          return reads === 1 ? first : later;
+        },
+        1: 0,
+        2: 0,
+      };
+    };
+    const max = [1, 1, 1];
+    expect(() => lutContentId(tiny(flipping(0, Infinity), max))).not.toThrow();
+    expect(lutContentId(tiny(flipping(0, Infinity), max))).toBe(TINY_ID);
+    expect(lutContentId(tiny(flipping(0, Number.NaN), max))).toBe(TINY_ID);
+  });
+
   it('refuses a LUT with no domain at all', () => {
     expect(() => lutContentId({ ...tiny(), domainMin: undefined } as unknown as Lut3D)).toThrow(RangeError);
     expect(() => lutContentId({ ...tiny(), domainMax: undefined } as unknown as Lut3D)).toThrow(RangeError);
