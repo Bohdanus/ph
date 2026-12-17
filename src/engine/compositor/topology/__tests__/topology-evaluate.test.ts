@@ -1,0 +1,525 @@
+import { describe, expect, it } from 'vitest';
+import {
+  MAX_FRAME_PIXELS,
+  SURFACE_BYTES_PER_PIXEL,
+  evaluateTopology,
+  pinTopologySnapshot,
+  type ContentRaster,
+  type EvaluationFrame,
+  type MaskRaster,
+  type TopologyEvaluation,
+  type TopologySnapshot,
+} from '../evaluate.ts';
+import type { TopologyRefusalCode, TopologyResult } from '../types.ts';
+import { doc, group, leaf, maskOf, noise, pixelAt, premul, prng, solid, type RawNode } from './fixtures.ts';
+
+const RED = [1, 0, 0, 1] as const;
+const BLUE = [0, 0, 1, 1] as const;
+const BIG_BUDGET = 1 << 30;
+
+type Inputs = {
+  nodes: readonly RawNode[];
+  contents?: Record<string, ContentRaster>;
+  masks?: Record<string, MaskRaster>;
+  frame?: EvaluationFrame;
+};
+
+const snapshotOf = ({ nodes, contents = {}, masks = {}, frame = { x: 0, y: 0, width: 4, height: 1 } }: Inputs) =>
+  pinTopologySnapshot({ document: doc(nodes), frame, contents, masks });
+
+const run = (inputs: Inputs, budget = BIG_BUDGET): TopologyResult<TopologyEvaluation> =>
+  evaluateTopology(snapshotOf(inputs), { scratchBudgetBytes: budget });
+
+const mustOk = (result: TopologyResult<TopologyEvaluation>): TopologyEvaluation => {
+  if (!result.ok) throw new Error(`expected ok, got ${JSON.stringify(result.refusals)}`);
+  return result.value;
+};
+
+const refusedWith = (result: TopologyResult<TopologyEvaluation>): TopologyRefusalCode[] => {
+  expect(result.ok).toBe(false);
+  expect('value' in result).toBe(false);
+  return result.ok ? [] : result.refusals.map((entry) => entry.code);
+};
+
+const pixels = (result: TopologyResult<TopologyEvaluation>, width = 4) => {
+  const value = mustOk(result);
+  return (x: number, y = 0) => pixelAt(value.pixels, width, x, y);
+};
+
+const frameBytes = (width: number, height: number) => width * height * SURFACE_BYTES_PER_PIXEL;
+
+describe('isolated groups: the frozen order of operations', () => {
+  it('composes children in isolation before applying group opacity', () => {
+    const contents = { red: solid(1, 1, RED), blue: solid(1, 1, BLUE) };
+    const grouped = run({
+      nodes: [group('g', { opacity: 0.5 }), leaf('red', { parentId: 'g' }), leaf('blue', { parentId: 'g', order: 1 })],
+      contents,
+    });
+    // Blue fully covers red inside the group; only then is the result halved.
+    expect(pixels(grouped)(0)).toEqual([0, 0, 0.5, 0.5]);
+
+    const flat = run({ nodes: [leaf('red', { opacity: 0.5 }), leaf('blue', { order: 1, opacity: 0.5 })], contents });
+    // The same opacities on flat layers let red show through.
+    expect(pixels(flat)(0)).toEqual([0.25, 0, 0.5, 0.75]);
+  });
+
+  it('multiplies leaf opacity and Fill into one factor', () => {
+    const result = run({ nodes: [leaf('red', { opacity: 0.5, fill: 0.5 })], contents: { red: solid(1, 1, RED) } });
+    expect(pixels(result)(0)).toEqual([0.25, 0, 0, 0.25]);
+  });
+
+  it('multiplies group opacity and Fill into one factor', () => {
+    const result = run({
+      nodes: [group('g', { opacity: 0.5, fill: 0.5 }), leaf('red', { parentId: 'g' })],
+      contents: { red: solid(1, 1, RED) },
+    });
+    expect(pixels(result)(0)).toEqual([0.25, 0, 0, 0.25]);
+  });
+
+  it('applies mask coverage, then opacity, then blends into the parent', () => {
+    const result = run({
+      nodes: [
+        leaf('blue'),
+        leaf('red', {
+          order: 1,
+          opacity: 0.5,
+          mask: { assetId: 'm', revision: 1, frame: 'node', origin: { x: 0, y: 0 }, outside: 0 },
+        }),
+      ],
+      contents: { blue: solid(2, 1, BLUE), red: solid(2, 1, RED) },
+      masks: { m: maskOf([[0.5, 0]]) },
+    });
+    const at = pixels(result);
+    // k = 0.5 coverage * 0.5 opacity = 0.25 of red over opaque blue.
+    expect(at(0)).toEqual([0.25, 0, 0.75, 1]);
+    expect(at(1)).toEqual([0, 0, 1, 1]);
+  });
+
+  it('uses the mask outside value beyond the mask rectangle', () => {
+    const nodes = (outside: 0 | 1) => [
+      leaf('red', { mask: { assetId: 'm', revision: 1, frame: 'node', origin: { x: 0, y: 0 }, outside } }),
+    ];
+    const contents = { red: solid(3, 1, RED) };
+    const masks = { m: maskOf([[0.5]]) };
+    const hidden = pixels(run({ nodes: nodes(0), contents, masks }));
+    const revealed = pixels(run({ nodes: nodes(1), contents, masks }));
+    expect([hidden(0), hidden(1), hidden(2)]).toEqual([premul(RED, 0.5), [0, 0, 0, 0], [0, 0, 0, 0]]);
+    expect([revealed(0), revealed(1), revealed(2)]).toEqual([premul(RED, 0.5), premul(RED), premul(RED)]);
+  });
+
+  it('masks a group result as a whole, not each child', () => {
+    const result = run({
+      nodes: [
+        group('g', { mask: { assetId: 'gm', revision: 1, frame: 'node', origin: { x: 0, y: 0 }, outside: 0 } }),
+        leaf('red', { parentId: 'g' }),
+        leaf('blue', { parentId: 'g', order: 1, offset: { x: 1, y: 0 } }),
+      ],
+      contents: { red: solid(2, 1, RED), blue: solid(2, 1, BLUE) },
+      masks: { gm: maskOf([[1, 0.5, 0]]) },
+    });
+    const at = pixels(result);
+    expect(at(0)).toEqual(premul(RED));
+    expect(at(1)).toEqual(premul(BLUE, 0.5));
+    expect(at(2)).toEqual([0, 0, 0, 0]);
+  });
+});
+
+describe('isolated groups: offsets and mask frames', () => {
+  it('accumulates group and leaf offsets through nesting', () => {
+    const result = run({
+      nodes: [
+        group('outer', { offset: { x: 1, y: 0 } }),
+        group('inner', { parentId: 'outer', offset: { x: 1, y: 0 } }),
+        leaf('red', { parentId: 'inner', offset: { x: 1, y: 0 } }),
+      ],
+      contents: { red: solid(1, 1, RED) },
+    });
+    const at = pixels(result);
+    expect([at(0), at(1), at(2), at(3)]).toEqual([[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], premul(RED)]);
+  });
+
+  it('moves a node-frame mask with its node and leaves a parent-frame mask in place', () => {
+    const maskFor = (frame: 'node' | 'parent', x: number) => ({
+      assetId: 'm',
+      revision: 1,
+      frame,
+      origin: { x, y: 0 },
+      outside: 0,
+    });
+    const contents = { red: solid(2, 1, RED) };
+    const masks = { m: maskOf([[1]]) };
+    const node = pixels(
+      run({ nodes: [leaf('red', { offset: { x: 2, y: 0 }, mask: maskFor('node', 0) })], contents, masks })
+    );
+    expect([node(2), node(3)]).toEqual([premul(RED), [0, 0, 0, 0]]);
+
+    const parentAtZero = pixels(
+      run({ nodes: [leaf('red', { offset: { x: 2, y: 0 }, mask: maskFor('parent', 0) })], contents, masks })
+    );
+    expect([parentAtZero(2), parentAtZero(3)]).toEqual([
+      [0, 0, 0, 0],
+      [0, 0, 0, 0],
+    ]);
+
+    const parentAtThree = pixels(
+      run({ nodes: [leaf('red', { offset: { x: 2, y: 0 }, mask: maskFor('parent', 3) })], contents, masks })
+    );
+    expect([parentAtThree(2), parentAtThree(3)]).toEqual([[0, 0, 0, 0], premul(RED)]);
+  });
+
+  it('places a group mask in the group children space (node) or the space the group is in (parent)', () => {
+    const nodes = (frame: 'node' | 'parent') => [
+      group('g', {
+        offset: { x: 2, y: 0 },
+        mask: { assetId: 'm', revision: 1, frame, origin: { x: 0, y: 0 }, outside: 0 },
+      }),
+      leaf('red', { parentId: 'g' }),
+    ];
+    const contents = { red: solid(2, 1, RED) };
+    const masks = { m: maskOf([[1]]) };
+    const linked = pixels(run({ nodes: nodes('node'), contents, masks }));
+    expect([linked(2), linked(3)]).toEqual([premul(RED), [0, 0, 0, 0]]);
+    const unlinked = pixels(run({ nodes: nodes('parent'), contents, masks }));
+    expect([unlinked(2), unlinked(3)]).toEqual([
+      [0, 0, 0, 0],
+      [0, 0, 0, 0],
+    ]);
+  });
+
+  it('clips content to a frame that does not start at the document origin', () => {
+    const contents = { noise: noise(6, 5, prng(9)) };
+    const frame = { x: 2, y: 1, width: 3, height: 2 };
+    const result = mustOk(run({ nodes: [leaf('noise', { offset: { x: 1, y: 0 } })], contents, frame }));
+    // Document (2, 1) is raster (1, 1).
+    expect(pixelAt(result.pixels, 3, 0, 0)).toEqual(pixelAt(contents.noise.pixels, 6, 1, 1));
+    expect(pixelAt(result.pixels, 3, 2, 1)).toEqual(pixelAt(contents.noise.pixels, 6, 3, 2));
+  });
+});
+
+describe('isolated groups: nested, empty and hidden', () => {
+  it('multiplies nested group opacities and uses one scratch surface per level', () => {
+    const result = mustOk(
+      run({
+        nodes: [
+          group('outer', { opacity: 0.5 }),
+          group('inner', { parentId: 'outer', opacity: 0.5 }),
+          leaf('red', { parentId: 'inner' }),
+        ],
+        contents: { red: solid(1, 1, RED) },
+      })
+    );
+    expect(pixelAt(result.pixels, 4, 0, 0)).toEqual(premul(RED, 0.25));
+    expect(result.scratch).toEqual({ surfacesAllocated: 2, peakBytes: 2 * frameBytes(4, 1), budgetBytes: BIG_BUDGET });
+  });
+
+  it('reuses one scratch surface for sibling groups', () => {
+    const result = mustOk(
+      run({
+        nodes: [
+          group('a', { opacity: 0.5 }),
+          group('b', { order: 1 }),
+          leaf('red', { parentId: 'a' }),
+          leaf('blue', { parentId: 'b', offset: { x: 1, y: 0 } }),
+        ],
+        contents: { red: solid(1, 1, RED), blue: solid(1, 1, BLUE) },
+      })
+    );
+    const at = (x: number) => pixelAt(result.pixels, 4, x, 0);
+    // The second group starts from a cleared surface: the unfaded red of the first does not leak into it.
+    expect([at(0), at(1)]).toEqual([premul(RED, 0.5), premul(BLUE)]);
+    expect(result.scratch.surfacesAllocated).toBe(1);
+  });
+
+  it('treats empty groups, groups of hidden leaves and groups of empty groups as no-ops needing no scratch', () => {
+    const contents = { red: solid(1, 1, RED), ghost: solid(1, 1, BLUE) };
+    const base = mustOk(run({ nodes: [leaf('red')], contents: { red: contents.red } }, 0));
+    const withEmpty = mustOk(
+      run(
+        {
+          nodes: [
+            leaf('red'),
+            group('empty', { order: 1, opacity: 0.5, mask: null }),
+            group('ghosts', { order: 2 }),
+            leaf('ghost', { parentId: 'ghosts', visible: false }),
+            group('outer', { order: 3 }),
+            group('inner', { parentId: 'outer' }),
+          ],
+          contents,
+        },
+        0
+      )
+    );
+    expect(Array.from(withEmpty.pixels)).toEqual(Array.from(base.pixels));
+    expect(withEmpty.scratch.surfacesAllocated).toBe(0);
+  });
+
+  it('skips a hidden group whole: no pixels, no scratch, no blend-mode capability check', () => {
+    const result = mustOk(
+      run(
+        {
+          nodes: [
+            group('hidden', { visible: false, blendMode: 'screen' }),
+            leaf('red', { parentId: 'hidden', blendMode: 'multiply' }),
+          ],
+          contents: { red: solid(1, 1, RED) },
+        },
+        0
+      )
+    );
+    expect(Array.from(result.pixels).every((value) => value === 0)).toBe(true);
+    expect(result.scratch.surfacesAllocated).toBe(0);
+  });
+
+  it('skips a hidden leaf', () => {
+    const result = run({
+      nodes: [leaf('red'), leaf('blue', { order: 1, visible: false })],
+      contents: { red: solid(1, 1, RED), blue: solid(1, 1, BLUE) },
+    });
+    expect(pixels(result)(0)).toEqual(premul(RED));
+  });
+
+  it('still requires hidden content to be pinned', () => {
+    const result = run({ nodes: [leaf('red', { visible: false })], contents: {} });
+    expect(refusedWith(result)).toEqual(['missing-content']);
+  });
+});
+
+describe('scratch budget', () => {
+  const nested = {
+    nodes: [group('outer'), group('inner', { parentId: 'outer' }), leaf('red', { parentId: 'inner' })],
+    contents: { red: solid(1, 1, RED) },
+  };
+
+  it('accepts a budget of exactly the nesting requirement', () => {
+    expect(mustOk(run(nested, 2 * frameBytes(4, 1))).scratch.peakBytes).toBe(2 * frameBytes(4, 1));
+  });
+
+  it('refuses one byte less, before drawing anything', () => {
+    expect(refusedWith(run(nested, 2 * frameBytes(4, 1) - 1))).toEqual(['scratch-budget-exceeded']);
+  });
+
+  it('refuses a malformed budget', () => {
+    expect(refusedWith(run(nested, -1))).toEqual(['malformed']);
+    expect(refusedWith(run(nested, Number.NaN))).toEqual(['malformed']);
+    expect(refusedWith(run(nested, 1.5))).toEqual(['malformed']);
+  });
+});
+
+describe('snapshot pinning refusals', () => {
+  const base = (): Inputs => ({
+    nodes: [leaf('red', { mask: { assetId: 'm', revision: 2, frame: 'node', origin: { x: 0, y: 0 }, outside: 0 } })],
+    contents: { red: solid(1, 1, RED) },
+    masks: { m: maskOf([[1]], 2) },
+  });
+
+  it('accepts the consistent base snapshot', () => {
+    expect(run(base()).ok).toBe(true);
+  });
+
+  it('refuses a snapshot or table that is not frozen', () => {
+    const pinned = snapshotOf(base());
+    const options = { scratchBudgetBytes: BIG_BUDGET };
+    expect(refusedWith(evaluateTopology({ ...pinned }, options))).toEqual(['snapshot-not-frozen']);
+    expect(
+      refusedWith(evaluateTopology(Object.freeze({ ...pinned, contents: { ...pinned.contents } }), options))
+    ).toEqual(['snapshot-not-frozen']);
+    expect(refusedWith(evaluateTopology(Object.freeze({ ...pinned, masks: { ...pinned.masks } }), options))).toEqual([
+      'snapshot-not-frozen',
+    ]);
+    expect(refusedWith(evaluateTopology(null as unknown as TopologySnapshot, options))).toEqual([
+      'snapshot-not-frozen',
+    ]);
+  });
+
+  it('refuses a content or mask record that is not frozen', () => {
+    const pinned = snapshotOf(base());
+    const thawedContent = Object.freeze({ ...pinned, contents: Object.freeze({ red: { ...pinned.contents.red } }) });
+    expect(refusedWith(evaluateTopology(thawedContent, { scratchBudgetBytes: 0 }))).toEqual(['malformed-content']);
+    const thawedMask = Object.freeze({ ...pinned, masks: Object.freeze({ m: { ...pinned.masks.m } }) });
+    expect(refusedWith(evaluateTopology(thawedMask, { scratchBudgetBytes: 0 }))).toEqual(['malformed-mask']);
+  });
+
+  it.each([
+    ['a fractional origin', { x: 0.5, y: 0, width: 4, height: 1 }],
+    ['a zero width', { x: 0, y: 0, width: 0, height: 1 }],
+    ['too many pixels', { x: 0, y: 0, width: MAX_FRAME_PIXELS + 1, height: 1 }],
+  ])('refuses a frame with %s', (_label, frame) => {
+    expect(refusedWith(run({ ...base(), frame }))).toEqual(['malformed-frame']);
+  });
+
+  it('refuses missing and stale content', () => {
+    expect(refusedWith(run({ ...base(), contents: {} }))).toEqual(['missing-content']);
+    expect(refusedWith(run({ ...base(), contents: { red: solid(1, 1, RED, 7) } }))).toEqual(['stale-content']);
+  });
+
+  it('does not resolve content through the prototype chain', () => {
+    const nodes = [leaf('a', { content: { contentId: 'toString', revision: 1 } })];
+    expect(refusedWith(run({ nodes, contents: {} }))).toEqual(['missing-content']);
+    // A hand-built snapshot whose tables keep Object.prototype must not find `toString` either.
+    const handBuilt: TopologySnapshot = Object.freeze({
+      document: doc(nodes),
+      frame: Object.freeze({ x: 0, y: 0, width: 1, height: 1 }),
+      contents: Object.freeze({}),
+      masks: Object.freeze({}),
+    });
+    expect(refusedWith(evaluateTopology(handBuilt, { scratchBudgetBytes: 0 }))).toEqual(['missing-content']);
+    const maskNodes = [
+      leaf('b', { mask: { assetId: 'valueOf', revision: 1, frame: 'node', origin: { x: 0, y: 0 }, outside: 0 } }),
+    ];
+    const handBuiltMask: TopologySnapshot = Object.freeze({
+      ...handBuilt,
+      document: doc(maskNodes),
+      contents: Object.freeze({ b: solid(1, 1, RED) }),
+    });
+    expect(refusedWith(evaluateTopology(handBuiltMask, { scratchBudgetBytes: 0 }))).toEqual(['dangling-mask']);
+  });
+
+  it.each([
+    ['the wrong pixel count', () => Object.freeze({ revision: 1, width: 2, height: 1, pixels: new Float32Array(4) })],
+    ['a zero size', () => Object.freeze({ revision: 1, width: 0, height: 1, pixels: new Float32Array(0) })],
+    [
+      'non-premultiplied colour',
+      () => Object.freeze({ revision: 1, width: 1, height: 1, pixels: Float32Array.of(1, 0, 0, 0.5) }),
+    ],
+    ['alpha above 1', () => Object.freeze({ revision: 1, width: 1, height: 1, pixels: Float32Array.of(0, 0, 0, 2) })],
+    ['NaN', () => Object.freeze({ revision: 1, width: 1, height: 1, pixels: Float32Array.of(Number.NaN, 0, 0, 1) })],
+    ['a Uint8 array', () => Object.freeze({ revision: 1, width: 1, height: 1, pixels: Uint8Array.of(0, 0, 0, 1) })],
+    [
+      'a shared buffer',
+      () => Object.freeze({ revision: 1, width: 1, height: 1, pixels: new Float32Array(new SharedArrayBuffer(16)) }),
+    ],
+  ])('refuses content with %s', (_label, make) => {
+    const contents = { red: make() as unknown as ContentRaster };
+    expect(refusedWith(run({ ...base(), contents }))).toEqual(['malformed-content']);
+  });
+
+  it('refuses dangling, stale and malformed masks', () => {
+    expect(refusedWith(run({ ...base(), masks: {} }))).toEqual(['dangling-mask']);
+    expect(refusedWith(run({ ...base(), masks: { m: maskOf([[1]], 1) } }))).toEqual(['stale-mask']);
+    expect(refusedWith(run({ ...base(), masks: { m: maskOf([[1.5]], 2) } }))).toEqual(['malformed-mask']);
+    const short = Object.freeze({ revision: 2, width: 2, height: 1, coverage: new Float32Array(1) });
+    expect(refusedWith(run({ ...base(), masks: { m: short } }))).toEqual(['malformed-mask']);
+  });
+
+  it('reports every pinning problem at once', () => {
+    const result = run({
+      nodes: [
+        leaf('a', { mask: { assetId: 'ma', revision: 1, frame: 'node', origin: { x: 0, y: 0 }, outside: 0 } }),
+        leaf('b', { order: 1 }),
+      ],
+      contents: { b: solid(1, 1, RED, 3) },
+      masks: {},
+    });
+    expect(refusedWith(result)).toEqual(['missing-content', 'dangling-mask', 'stale-content']);
+  });
+
+  it('passes document refusals through before reading any content', () => {
+    const result = run({
+      nodes: [group('g', { parentId: 'g' }), leaf('x', { parentId: 'g', order: 1 })],
+      contents: {},
+    });
+    expect(refusedWith(result)).toEqual(['cycle']);
+  });
+});
+
+describe('capability refusals', () => {
+  it('refuses a recorded but unevaluated blend mode on a drawn leaf or group', () => {
+    const contents = { red: solid(1, 1, RED) };
+    expect(refusedWith(run({ nodes: [leaf('red', { blendMode: 'multiply' })], contents }))).toEqual([
+      'unsupported-blend-mode',
+    ]);
+    expect(
+      refusedWith(run({ nodes: [group('g', { blendMode: 'screen' }), leaf('red', { parentId: 'g' })], contents }))
+    ).toEqual(['unsupported-blend-mode']);
+  });
+
+  it('does not check a hidden leaf or an empty group', () => {
+    const result = run({
+      nodes: [
+        leaf('red', { visible: false, blendMode: 'multiply' }),
+        group('empty', { order: 1, blendMode: 'overlay' }),
+      ],
+      contents: { red: solid(1, 1, RED) },
+    });
+    expect(result.ok).toBe(true);
+  });
+});
+
+describe('determinism and inputs', () => {
+  const scene = () => {
+    const random = prng(42);
+    const contents: Record<string, ContentRaster> = {};
+    for (const id of ['a', 'b', 'c', 'd']) contents[id] = noise(5, 4, random);
+    const masks = {
+      m: maskOf([
+        [0.25, 0.5, 0.75],
+        [1, 0, 0.5],
+      ]),
+    };
+    const nodes = [
+      leaf('a', { order: 0, opacity: 0.75 }),
+      group('g', {
+        order: 1,
+        offset: { x: 1, y: 1 },
+        opacity: 0.6,
+        fill: 0.9,
+        mask: { assetId: 'm', revision: 1, frame: 'node', origin: { x: 1, y: 0 }, outside: 1 },
+      }),
+      leaf('b', { parentId: 'g', order: 0, offset: { x: -1, y: 0 } }),
+      group('h', { parentId: 'g', order: 1, opacity: 0.5 }),
+      leaf('c', { parentId: 'h', order: 0, fill: 0.5, offset: { x: 2, y: -1 } }),
+      leaf('d', { order: 2, visible: false }),
+    ];
+    return { nodes, contents, masks, frame: { x: 0, y: 0, width: 7, height: 6 } };
+  };
+
+  it('produces identical bytes on repeated runs and for any node input order', () => {
+    const first = mustOk(run(scene()));
+    const second = mustOk(run(scene()));
+    const shuffled = scene();
+    const reordered = mustOk(run({ ...shuffled, nodes: [...shuffled.nodes].reverse() }));
+    expect(Array.from(second.pixels)).toEqual(Array.from(first.pixels));
+    expect(Array.from(reordered.pixels)).toEqual(Array.from(first.pixels));
+    expect(first.pixels.some((value) => value !== 0)).toBe(true);
+  });
+
+  it('does not mutate the document, the contents or the masks', () => {
+    const inputs = scene();
+    const document = doc(inputs.nodes);
+    const documentBefore = structuredClone(document);
+    const contentBefore = Object.fromEntries(
+      Object.entries(inputs.contents).map(([id, r]) => [id, Array.from(r.pixels)])
+    );
+    const maskBefore = Array.from(inputs.masks.m.coverage);
+    const snapshot = pinTopologySnapshot({
+      document,
+      frame: inputs.frame,
+      contents: inputs.contents,
+      masks: inputs.masks,
+    });
+    mustOk(evaluateTopology(snapshot, { scratchBudgetBytes: BIG_BUDGET }));
+    expect(document).toEqual(documentBefore);
+    for (const [id, raster] of Object.entries(inputs.contents))
+      expect(Array.from(raster.pixels)).toEqual(contentBefore[id]);
+    expect(Array.from(inputs.masks.m.coverage)).toEqual(maskBefore);
+  });
+
+  it('returns a fresh output surface each time', () => {
+    const first = mustOk(run(scene()));
+    const second = mustOk(run(scene()));
+    expect(first.pixels).not.toBe(second.pixels);
+    expect(Object.isFrozen(first)).toBe(true);
+  });
+
+  it('pins its tables: later changes to the caller records do not reach the snapshot', () => {
+    const contents: Record<string, ContentRaster> = { red: solid(1, 1, RED) };
+    const snapshot = pinTopologySnapshot({
+      document: doc([leaf('red')]),
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      contents,
+      masks: {},
+    });
+    contents.red = solid(1, 1, BLUE, 9);
+    expect(evaluateTopology(snapshot, { scratchBudgetBytes: 0 }).ok).toBe(true);
+  });
+});

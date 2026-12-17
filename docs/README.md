@@ -67,6 +67,7 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`adr/0003-entry-mid-scope.md`](adr/0003-entry-mid-scope.md)                                                               | Accepted entry- and mid-level migration scope, with pro features explicitly deferred                         |
 | [`adr/0004-filter-system-hardening.md`](adr/0004-filter-system-hardening.md)                                               | Proposed filter-system hardening, with the PEWORK-153 audit of its claims                                    |
 | [`adr/0005-filter-execution-model.md`](adr/0005-filter-execution-model.md)                                                 | Proposed filter execution model (PEWORK-242): measured preview, apply and undo cost, WebGL2 plus checkpoints |
+| [`adr/0006-layer-topology-and-isolated-groups.md`](adr/0006-layer-topology-and-isolated-groups.md)                         | Proposed layer topology (PEWORK-114): node identity, isolated groups, masks, refusals, integration handoff   |
 | [`adr/0001-opus-review-prompt.md`](adr/0001-opus-review-prompt.md)                                                         | The bounded prompt for an independent review of the proposed architecture decision                           |
 
 ## Working practice

@@ -1,0 +1,145 @@
+/**
+ * PEWORK-114 (PH-30-S01): the versioned layer topology document, as plain immutable data.
+ *
+ * WHY. Today's document is a flat record of layers ordered by a numeric `order`. Groups and masks need a persistent
+ * tree: stable node identities, a parent and an order per node, and per-node render attributes. This module only
+ * defines the data and its refusal vocabulary. It holds no React, store, DOM, history or canvas; validation lives in
+ * `validate.ts`, the flat-record migration in `migrate.ts` and the CPU reference evaluator in `evaluate.ts`.
+ *
+ * The contract is frozen in docs/adr/0006-layer-topology-and-isolated-groups.md; read it before changing anything here.
+ */
+
+/** The only topology schema version this build reads. Any other value is refused as `unsupported-version`. */
+export const TOPOLOGY_VERSION = 1;
+
+/**
+ * The deepest group nesting accepted (top-level nodes are depth 1). It bounds recursion and scratch use; a deeper
+ * document is refused as `depth-exceeded`, never truncated.
+ */
+export const MAX_TOPOLOGY_DEPTH = 32;
+
+/**
+ * Blend modes a node may record. The values mirror `LAYER_BLEND_MODES` in `src/contexts/layer-types.ts` without
+ * importing it (a test pins the two lists together). Recording a mode is not evaluating it: the S01 evaluator draws
+ * `source-over` only and refuses any other mode on a node that would be drawn (`unsupported-blend-mode`).
+ */
+export const TOPOLOGY_BLEND_MODES = [
+  'source-over',
+  'darken',
+  'multiply',
+  'color-burn',
+  'lighten',
+  'screen',
+  'color-dodge',
+  'overlay',
+  'soft-light',
+  'hard-light',
+  'difference',
+  'exclusion',
+  'hue',
+  'saturation',
+  'color',
+  'luminosity',
+] as const;
+
+export type TopologyBlendMode = (typeof TOPOLOGY_BLEND_MODES)[number];
+
+export type TopologyNodeId = string;
+
+/** An integer translation. The only transform S01 evaluates; anything richer is materialized into content first. */
+export type TopologyOffset = Readonly<{ x: number; y: number }>;
+
+/**
+ * Where a mask's `origin` is measured from.
+ *  - `node`: the node's own local space (a leaf's raster top-left; a group's children space). The mask moves with the
+ *    node's offset, like a Photoshop mask linked to its layer.
+ *  - `parent`: the space the node itself is placed in. The mask stays put when the node's offset changes (unlinked).
+ */
+export type MaskFrame = 'node' | 'parent';
+
+/**
+ * A reference to a soft-mask asset at an exact revision. The mask's pixels are coverage in [0, 1]; outside its
+ * rectangle the coverage is `outside` (0 hides, 1 reveals: Photoshop's mask background colour).
+ */
+export type TopologyMaskRef = Readonly<{
+  assetId: string;
+  revision: number;
+  frame: MaskFrame;
+  origin: TopologyOffset;
+  outside: 0 | 1;
+}>;
+
+/** A reference to a leaf's materialized raster content at an exact revision. */
+export type TopologyContentRef = Readonly<{ contentId: string; revision: number }>;
+
+type NodeCommon = Readonly<{
+  id: TopologyNodeId;
+  /** `null` places the node at the document root. */
+  parentId: TopologyNodeId | null;
+  /** Integer rank among siblings; lower is further back. Two siblings may not share one. */
+  order: number;
+  visible: boolean;
+  /** [0, 1]. */
+  opacity: number;
+  /** [0, 1]. Multiplied with `opacity` as one factor (see the ADR for why the order is frozen). */
+  fill: number;
+  blendMode: TopologyBlendMode;
+  offset: TopologyOffset;
+  mask: TopologyMaskRef | null;
+}>;
+
+export type TopologyLeafNode = NodeCommon & Readonly<{ kind: 'leaf'; content: TopologyContentRef }>;
+
+/**
+ * An isolated group: its children are composed onto a transparent scratch surface, and only the result is masked,
+ * faded and blended into the parent. `isolation` is a literal so that pass-through (PH-30-S02) needs a new value, not
+ * a reinterpretation of an old document.
+ */
+export type TopologyGroupNode = NodeCommon & Readonly<{ kind: 'group'; isolation: 'isolated' }>;
+
+export type TopologyNode = TopologyLeafNode | TopologyGroupNode;
+
+export type TopologyDocument = Readonly<{
+  version: typeof TOPOLOGY_VERSION;
+  nodes: readonly TopologyNode[];
+}>;
+
+/**
+ * Every reason a document, a migration or an evaluation is refused. A refusal is returned, never thrown, and a refused
+ * evaluation writes no pixels anywhere.
+ */
+export type TopologyRefusalCode =
+  // document shape
+  | 'malformed'
+  | 'unsupported-version'
+  | 'unsupported-structure'
+  | 'duplicate-id'
+  | 'duplicate-order'
+  | 'dangling-parent'
+  | 'leaf-parent'
+  | 'cycle'
+  | 'depth-exceeded'
+  | 'ambiguous-ownership'
+  // snapshot pinning
+  | 'snapshot-not-frozen'
+  | 'malformed-frame'
+  | 'missing-content'
+  | 'stale-content'
+  | 'malformed-content'
+  | 'dangling-mask'
+  | 'stale-mask'
+  | 'malformed-mask'
+  // evaluation capability
+  | 'unsupported-blend-mode'
+  | 'scratch-budget-exceeded';
+
+export type TopologyRefusal = Readonly<{
+  code: TopologyRefusalCode;
+  /** The node the refusal is about, when there is one. */
+  nodeId: TopologyNodeId | null;
+  /** Human-readable detail for logs. Never parsed. */
+  detail: string;
+}>;
+
+export type TopologyResult<T> =
+  Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; refusals: readonly TopologyRefusal[] }>;
