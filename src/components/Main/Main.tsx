@@ -526,7 +526,13 @@ const Main = () => {
         />
         <SelectionMarchingAnts overlayRef={selectionAntsOverlayRef} enabled={showSelectionAnts} />
         {(['hand', 'zoom', 'rotate-view'] as string[]).includes(interactionMode) ? (
-          <ViewToolArea className="absolute inset-0 h-full w-full" mode={interactionMode as ViewToolMode} />
+          <ViewToolArea
+            // Same replacement identity as the tool surface below: a held view gesture must not survive
+            // into the replacement document.
+            key={`${documentId}:${documentRevision}`}
+            className="absolute inset-0 h-full w-full"
+            mode={interactionMode as ViewToolMode}
+          />
         ) : (
           // Keep browser touch-action suppression on this selected tool surface. The in-place
           // text editor is a sibling, so it does not inherit the canvas gesture policy.
