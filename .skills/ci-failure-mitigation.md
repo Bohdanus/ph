@@ -34,7 +34,7 @@ waived without that evidence (see classification below).
 
 ### Known e2e environment-bound issues:
 
-- Visual baselines: capture Linux on the mirror's `ubuntu-latest` runner with `npm run test:e2e:mirror -- --linux-baselines --chat-id <native-id>`. Use the live EC2 host only for targeted ARM64 checks; see [`FREE-REMOTE-COMPUTE.md`](../docs/FREE-REMOTE-COMPUTE.md).
+- Visual baselines: capture Linux on the mirror's `ubuntu-latest` runner with `npm run test:e2e:mirror -- --linux-baselines --chat-id <native-id>`. Use the live EC2 host only for targeted ARM64 checks; see repository-root `docs/FREE-REMOTE-COMPUTE.md`.
 - Canvas rendering differences between headless Chrome on Linux/Windows and macOS
 - The suite runs headless in CI on a cross-platform matrix (Linux, Windows, macOS)
 

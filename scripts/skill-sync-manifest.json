@@ -1,0 +1,168 @@
+{
+  "version": 1,
+  "groups": {
+    "shared": {
+      "project": [".agents/skills"],
+      "user": [".agents/skills"]
+    },
+    "copilotNative": {
+      "project": [".github/skills"],
+      "user": [".copilot/skills"]
+    },
+    "kiloOnly": {
+      "project": [".kilo/skills"],
+      "user": [".kilo/skills"]
+    },
+    "codexOnly": {
+      "project": [],
+      "user": [".codex/skills"]
+    },
+    "codexKiloNative": {
+      "project": [".kilo/skills"],
+      "user": [".codex/skills", ".kilo/skills"]
+    },
+    "retired": {
+      "project": [],
+      "user": []
+    }
+  },
+  "skills": [
+    {
+      "name": "agent-chat-archaeology",
+      "group": "shared",
+      "rationale": "Read-only cross-host chat archaeology that delegates provider-specific history access to each host's history skill."
+    },
+    {
+      "name": "adr-tracking",
+      "group": "shared",
+      "rationale": "Repository ADR workflow uses source evidence and decision records, not host-specific APIs."
+    },
+    {
+      "name": "broad-test-improvement",
+      "group": "shared",
+      "rationale": "Repository test-review workflow is host-neutral and keeps edits with the coordinator."
+    },
+    {
+      "name": "chat-history-query",
+      "group": "shared",
+      "rationale": "Cross-host session search that dispatches to the appropriate local history store."
+    },
+    {
+      "name": "copilot-chat-history",
+      "group": "shared",
+      "rationale": "Any local host may need to inspect Copilot's local history when its store is available."
+    },
+    {
+      "name": "chat-loose-end-scan",
+      "group": "shared",
+      "rationale": "The bundled scanner reads local Kilo history and can be run by any host with authorized filesystem access to that store.",
+      "assets": ["scan.py", "test_scan.py"]
+    },
+    {
+      "name": "ci-failure-mitigation",
+      "group": "shared",
+      "rationale": "Repository CI failure triage is host-neutral; each host must use only its available approved tools."
+    },
+    {
+      "name": "claude-code-chat-history",
+      "group": "shared",
+      "rationale": "Any local host may inspect Claude Code's local transcripts when authorized filesystem access and the matching helpers are available.",
+      "assets": ["claude_transcripts.py", "test_claude_transcripts.py"]
+    },
+    {
+      "name": "claude-desktop",
+      "group": "shared",
+      "rationale": "Desktop inspection is shared only for hosts with an authorized computer-control connection to the local app."
+    },
+    {
+      "name": "codex-chat-history",
+      "group": "shared",
+      "rationale": "Any local host may need to inspect Codex's local history when its store is available."
+    },
+    {
+      "name": "copilot-subagent-launch",
+      "group": "copilotNative",
+      "rationale": "Its workflow launches Copilot-specific subagents and belongs only in Copilot discovery roots."
+    },
+    {
+      "name": "e2e-hardening-cron",
+      "group": "kiloOnly",
+      "rationale": "It depends on Kilo's persistent cron scheduler and Kilo session lifecycle."
+    },
+    {
+      "name": "e2e-hardening-overnight",
+      "group": "shared",
+      "rationale": "It is a host-neutral repository E2E triage workflow and does not require scheduled Kilo tasks."
+    },
+    {
+      "name": "free-model-agent-rotation",
+      "group": "shared",
+      "rationale": "The route policy and local runner are usable across hosts; Kilo-specific provider instructions are explicitly scoped in the skill."
+    },
+    {
+      "name": "free-model-chat-sweep",
+      "group": "kiloOnly",
+      "rationale": "It depends on Kilo chat history, Kilo's recurring-task API, and Kilo-specific quarantine state."
+    },
+    {
+      "name": "hard-merge",
+      "group": "shared",
+      "rationale": "It is a repository merge procedure governed by shared Git and landing rules."
+    },
+    {
+      "name": "kilo-chat-history",
+      "group": "shared",
+      "rationale": "Any local host may need to inspect Kilo's local session store when authorized filesystem access is available."
+    },
+    {
+      "name": "main-branch-sync",
+      "group": "shared",
+      "rationale": "It documents repository Git authority and guarded synchronization, independent of agent host."
+    },
+    {
+      "name": "merge-preparation-research",
+      "group": "shared",
+      "rationale": "It is a read-only repository investigation method; delegation tools vary by host and remain optional."
+    },
+    {
+      "name": "notion-pool-work",
+      "group": "retired",
+      "rationale": "The retired Notion work-pool procedure is superseded by current repository coordination policy."
+    },
+    {
+      "name": "overnight-sweep",
+      "group": "kiloOnly",
+      "rationale": "It depends on Kilo's persistent scheduler and Kilo task/session procedures."
+    },
+    {
+      "name": "parallel-test-hardening",
+      "group": "kiloOnly",
+      "rationale": "Its current delegation and durable wave-recording procedure depends on Kilo roles and Kilo plan paths."
+    },
+    {
+      "name": "photoshop-tool-creation",
+      "group": "codexKiloNative",
+      "rationale": "This workflow depends on Kilo-specific task, session, and history procedures; keep one canonical source in the native Kilo project root and install it for Codex and Kilo users, not Copilot or the cross-host root."
+    },
+    {
+      "name": "pipeline-health",
+      "group": "kiloOnly",
+      "rationale": "It requires Kilo free delegates, Kilo worktree conventions, and Kilo-specific coordinator restrictions."
+    },
+    {
+      "name": "root-checkout-cleanup",
+      "group": "shared",
+      "rationale": "It describes repository-local cleanup safeguards that any host may follow without changing the landing authority."
+    },
+    {
+      "name": "stale-worktree-reclaim",
+      "group": "shared",
+      "rationale": "It combines host-specific history checks but applies the same repository-wide liveness and preservation rules to every host."
+    },
+    {
+      "name": "worktree-merge-harvest",
+      "group": "shared",
+      "rationale": "It is a repository-wide review and landing procedure, independent of agent-host APIs."
+    }
+  ]
+}

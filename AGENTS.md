@@ -32,6 +32,8 @@ Photo Editor is a Photoshop clone; toolbar fidelity is required.
 - Follow the documented [identity](docs/CHAT-ID.md), [review](docs/CODE-REVIEW.md),
   and [model](MODELS.md) procedures. Keep reviewers read-only and verify their
   findings against source.
+- Keep runtime skill copies generated from `.skills/`; update host routing and supporting-file
+  inventories through `docs/SHARED-SKILLS.md` and `scripts/skill-sync-manifest.json`.
 
 - Run mutating reviews only through `runInFixture` when isolation is verified. See the [review controller](docs/REVIEW-CONTROLLER.md#mutation-isolation).
 

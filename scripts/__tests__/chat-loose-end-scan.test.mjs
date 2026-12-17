@@ -116,15 +116,15 @@ describe('chat loose-end scanner SQL', () => {
     expect(calls.map(({ command }) => command)).toEqual(['py', 'py']);
   });
 
-  it('keeps the canonical and Kilo copies of shared chat skills byte-identical', () => {
+  it('keeps the canonical and generated runtime copies byte-identical', () => {
     const copies = [
-      ['.skills/chat-loose-end-scan.md', '.kilo/skills/chat-loose-end-scan/SKILL.md'],
-      ['.skills/chat-loose-end-scan/scan.py', '.kilo/skills/chat-loose-end-scan/scan.py'],
-      ['.skills/copilot-chat-history.md', '.kilo/skills/copilot-chat-history/SKILL.md'],
+      ['.skills/chat-loose-end-scan.md', '.agents/skills/chat-loose-end-scan/SKILL.md'],
+      ['.skills/chat-loose-end-scan/scan.py', '.agents/skills/chat-loose-end-scan/scan.py'],
+      ['.skills/copilot-chat-history.md', '.agents/skills/copilot-chat-history/SKILL.md'],
     ];
 
-    for (const [canonicalPath, kiloPath] of copies) {
-      expect(readFileSync(resolve(REPO_ROOT, kiloPath))).toEqual(readFileSync(resolve(REPO_ROOT, canonicalPath)));
+    for (const [canonicalPath, runtimePath] of copies) {
+      expect(readFileSync(resolve(REPO_ROOT, runtimePath))).toEqual(readFileSync(resolve(REPO_ROOT, canonicalPath)));
     }
   });
 

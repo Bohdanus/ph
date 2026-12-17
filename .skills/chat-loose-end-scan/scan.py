@@ -2,10 +2,11 @@
 """
 scan.py — collect loose-end candidates from recent top-level Kilo chats.
 
-READ-ONLY. Opens the session database with mode=ro and PRAGMA query_only. It never
-writes to the repository and never mutates the database. The only files it creates
-are the ones you name with --out / --batches, which should live outside the repo
-unless you deliberately want a findings doc in .kilo/plans.
+The session database is opened with mode=ro and PRAGMA query_only; the script
+never mutates it. It writes files only when you pass --out, --batches together
+with --batch-dir, or a file path to --emit-markdown; --emit-markdown - prints
+the skeleton to stdout. Output paths can name tracked, ignored, or external
+files, so the caller must enforce the skill's authorization and no-write rules.
 
 Pass A material (tail text + dead-chat signals) and Pass B edges (forward
 references) come from here. Pass C — is the issue closed on current main — is
@@ -48,7 +49,30 @@ MARKERS = [
 ]
 
 TERMINAL = tuple(".!?:`)]}\"'’”")
+GENERATED_SESSION_TITLE = re.compile(
+    r"New session - (?P<timestamp>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}"
+    r"(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))",
+)
 UTC_EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
+
+
+def usable_title(title):
+    """Whether a title is distinctive enough to use as a continuation needle."""
+    if not title or len(title) < 8:
+        return False
+    match = GENERATED_SESSION_TITLE.fullmatch(title)
+    if not match:
+        return True
+    timestamp = match.group("timestamp")
+    if timestamp[-1:].lower() == "z":
+        timestamp = timestamp[:-1] + "+00:00"
+    try:
+        dt.datetime.fromisoformat(timestamp)
+    except ValueError:
+        # A user-created title that only resembles a generated timestamp is
+        # still eligible; exclude only syntactically valid generated titles.
+        return True
+    return False
 
 
 def epoch_ms(iso_utc):
@@ -170,7 +194,7 @@ def forward_refs(con, ids, index, last_activity_by_id=None):
         if after_ms is None:
             after_ms = meta["time_updated"]
         needles = [(nid, "session-id")]
-        if ntitle and len(ntitle) >= 8:
+        if usable_title(ntitle):
             needles.append((ntitle, "exact-title"))
         for needle, kind in needles:
             # Iterate the cursor instead of fetchall() so we do not retain all full
