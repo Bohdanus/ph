@@ -185,4 +185,41 @@ describe('quiet-command failure output past the capture limit', () => {
     expect(result.status).toBe(3);
     expect(result.stderr.toString('utf8')).toBe('abc');
   });
+
+  it('lists each failing test file once, after the replayed output of a failing run', () => {
+    const script = [
+      "console.log(' FAIL  src/a/one.test.ts > suite > first');",
+      "console.log('\\u001b[31m FAIL \\u001b[39m src/a/one.test.ts > suite > second');",
+      "console.log(' FAIL  scripts/__tests__/two.test.mjs');",
+      "console.log('not a failure line: FAIL  src/x.test.ts mentioned mid-line');",
+      'process.exit(1)',
+    ].join(';');
+    const result = run(process.execPath, '-e', script);
+    const text = result.stderr.toString();
+
+    expect(result.status).toBe(1);
+    expect(text).toContain('quiet-command: failing test files (2):');
+    const summary = text.slice(text.indexOf('quiet-command: failing test files'));
+    expect(summary).toBe(
+      'quiet-command: failing test files (2):\n  src/a/one.test.ts\n  scripts/__tests__/two.test.mjs\n'
+    );
+  });
+
+  it('prints no failing-files block for a failure that names no test file', () => {
+    const result = run(process.execPath, '-e', "console.log('boom'); process.exit(3)");
+
+    expect(result.status).toBe(3);
+    expect(result.stderr.toString()).not.toContain('failing test files');
+  });
+
+  it('still lists a failure that the bounded capture dropped from the middle of a long run', () => {
+    const script =
+      "const line = 'y'.repeat(1000); for (let i = 0; i < 200; i++) console.log(line); console.log(' FAIL  src/middle.test.ts > x'); for (let i = 0; i < 4000; i++) console.log(line); process.exitCode = 1";
+    const result = run(process.execPath, '-e', script);
+    const text = result.stderr.toString();
+
+    expect(text).toContain('bytes omitted here');
+    expect(text).not.toContain(' FAIL  src/middle.test.ts');
+    expect(text.endsWith('  src/middle.test.ts\n')).toBe(true);
+  });
 });
