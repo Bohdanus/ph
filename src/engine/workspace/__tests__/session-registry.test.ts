@@ -39,6 +39,19 @@ describe('session registry: identity and partition', () => {
     expect(getSession(registry, b)?.data.pixels).toBe('B');
   });
 
+  it('never mints the same id in two registries, so a token kept from an older registry is a stranger to a new one', () => {
+    const first = openSession(createSessionRegistry<Doc>(), { label: 'photo.jpg', data: doc('A') });
+    const second = openSession(createSessionRegistry<Doc>(), { label: 'photo.jpg', data: doc('A') });
+    const token = dataTokenFor(first.registry, first.id)!;
+
+    expect(second.id).not.toBe(first.id);
+    expect(observeSession(second.registry, first.id)).toBeNull();
+    expect(checkDataToken(token, observeSession(second.registry, first.id))).toEqual({
+      ok: false,
+      reason: 'missing-target',
+    });
+  });
+
   it('updates one session without touching the other, which stays the same object', () => {
     const { registry, a, b } = twoPhotos();
     const before = getSession(registry, b);

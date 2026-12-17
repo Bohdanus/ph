@@ -25,12 +25,25 @@ import {
   observeSession,
   type SessionRecord,
 } from '../engine/workspace/session-registry.ts';
-import { captureStoreDataToken, observeStoreSession } from '../engine/workspace/store-session.ts';
+import {
+  captureStoreDataToken,
+  captureStorePresentationToken,
+  checkStoreDataToken,
+  observeStoreSession,
+} from '../engine/workspace/store-session.ts';
+import type { PresentationToken, SessionObservation } from '../engine/workspace/session-identity.ts';
 import { createWorkspaceStore } from '../engine/workspace/workspace-store.ts';
 
 export type StoreWorkspaceHost = Readonly<{
   getCurrentState: () => StoreData;
   dispatch: (action: Action) => void;
+  /** Receives errors thrown by workspace listeners (see `createWorkspaceStore`). */
+  onListenerError?: (error: unknown) => void;
+  /**
+   * Prepares the photo a switch is going to (decoding, say) and resolves with the slice to make live. Default: the saved slice
+   * as it is. The live photo may still be edited while this runs.
+   */
+  prepare?: (target: SessionRecord<DocumentSlice>, signal: AbortSignal) => Promise<DocumentSlice>;
 }>;
 
 export type AddPhotoRequest = Readonly<{
@@ -54,6 +67,11 @@ export type ClosePhotoOutcome =
         | 'closed'
         | 'cancelled'
         | 'stale-target'
+        /**
+         * The photo was edited while its neighbour was preparing. Unlike every other refusal the workspace HAS moved: the
+         * neighbour is now active and live, and the photo is still open, parked, with the edit. Nothing was discarded.
+         */
+        | 'edited-while-switching'
         | 'live-mismatch'
         | 'neighbor-failed'
         | 'superseded'
@@ -62,7 +80,8 @@ export type ClosePhotoOutcome =
 
 export function createStoreWorkspace(host: StoreWorkspaceHost) {
   const workspace = createWorkspaceStore<DocumentSlice, DocumentSlice>({
-    prepare: async (target) => target.data,
+    onListenerError: host.onListenerError,
+    prepare: host.prepare ?? (async (target) => target.data),
     publish: (incoming, target, outgoing) => {
       const live = host.getCurrentState();
       if (live.documentId !== outgoing.data.documentId) throw new Error('the live photo is not the active session');
@@ -87,17 +106,19 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     // What the user is about to decide about: the registry's lifetime for a parked photo, the live document for the active one.
     const live = host.getCurrentState();
     if (wasActive && live.documentId !== record.data.documentId) return { ok: false, reason: 'live-mismatch' };
-    const targetToken = wasActive ? captureStoreDataToken(live) : dataTokenFor(start, record.id);
+    // The active photo's content token includes its history cursor, so an Undo or Redo while the user decides is a change.
+    const liveToken = wasActive ? captureStoreDataToken(live) : null;
+    const parkedToken = wasActive ? null : dataTokenFor(start, record.id);
     const answer = await decide(record);
     if (answer !== 'discard') return { ok: false, reason: 'cancelled' };
 
     const now = workspace.getSnapshot();
     if (!getSession(now, record.id)) return { ok: false, reason: 'closed' };
-    const stillSame =
-      targetToken !== null &&
-      (wasActive
-        ? now.activeId === record.id && checkDataToken(targetToken, observeStoreSession(host.getCurrentState())).ok
-        : now.activeId !== record.id && checkDataToken(targetToken, observeSession(now, record.id)).ok);
+    const stillSame = wasActive
+      ? liveToken !== null && now.activeId === record.id && checkStoreDataToken(liveToken, host.getCurrentState()).ok
+      : parkedToken !== null &&
+        now.activeId !== record.id &&
+        checkDataToken(parkedToken, observeSession(now, record.id)).ok;
     if (!stillSame) return { ok: false, reason: 'stale-target' };
 
     if (!wasActive) {
@@ -120,13 +141,36 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     const after = workspace.getSnapshot();
     // The user may have moved again while the neighbour was preparing; only close this photo if it is still a parked one.
     if (after.activeId === record.id || !getSession(after, record.id)) return { ok: false, reason: 'superseded' };
+    // The switch saved the slice this photo left with. An edit made while the neighbour was preparing is in that slice, not in
+    // what the user decided about: keep the photo, now parked, with the edit, rather than discard it.
+    const parked = getSession(after, record.id)!;
+    if (!checkStoreDataToken(liveToken, parked.data).ok) return { ok: false, reason: 'edited-while-switching' };
     workspace.close(record.id);
     host.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: record.data.documentId } });
     return { ok: true, closedId: record.id, activeId: workspace.getSnapshot().activeId };
   }
 
+  /**
+   * The live photo as a session observation at the REGISTRY's activation epoch. `active` holds only while the registry's active
+   * session is the live document, so a presentation token taken before A to B to A (same id, revisions and cursor after
+   * SWITCH_DOCUMENT) is refused as `activation-changed`.
+   */
+  function observeLive(): SessionObservation | null {
+    const snapshot = workspace.getSnapshot();
+    const live = host.getCurrentState();
+    const observation = observeStoreSession(live, snapshot.activationEpoch);
+    if (!observation) return null;
+    const active = snapshot.sessions.find((session) => session.id === snapshot.activeId);
+    return Object.freeze({ ...observation, active: active?.data.documentId === live.documentId });
+  }
+
   return {
     workspace,
+    observeLive,
+    /** A presentation token for the live photo at the registry's current activation epoch; check it with `observeLive()`. */
+    captureLivePresentationToken(): PresentationToken | null {
+      return captureStorePresentationToken(host.getCurrentState(), workspace.getSnapshot().activationEpoch);
+    },
     /**
      * Closes ONLY the requested photo (PEWORK-579). The photo's lifetime is captured at the request; `decide` is asked about THAT
      * photo; after the wait the target is judged against a fresh reading, so a photo edited, closed or replaced while the user was

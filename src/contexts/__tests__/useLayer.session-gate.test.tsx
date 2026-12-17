@@ -160,6 +160,13 @@ describe('layer writers and the session gate (PEWORK-576)', () => {
       retained('target', { visible: true }, SHOW_LAYER_ACTION);
     });
 
-    expect(result.current.store.history.length).toBeGreaterThanOrEqual(2);
+    // Baseline, the hide and the retained show: the retained writer was admitted, not dropped.
+    expect(result.current.store.history.map((row) => row.actionName)).toEqual([
+      OPEN_DOCUMENT_ACTION,
+      HIDE_LAYER_ACTION,
+      SHOW_LAYER_ACTION,
+    ]);
+    expect(result.current.store.historyIndex).toBe(2);
+    expect(result.current.store.layers.target?.visible).toBe(true);
   });
 });

@@ -1,17 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { checkDataToken, checkPresentationToken } from '../session-identity.ts';
+import { checkPresentationToken } from '../session-identity.ts';
 import {
   captureStoreDataToken,
   captureStorePresentationToken,
+  checkStoreDataToken,
   observeStoreSession,
   SINGLE_SESSION_ACTIVATION_EPOCH,
   UNINITIALIZED_DOCUMENT_ID,
+  type StoreDataToken,
 } from '../store-session.ts';
 
-const doc = (documentId: string, documentRevision = 1, branchRevision = 0) => ({
+const doc = (documentId: string, documentRevision = 1, branchRevision = 0, historyIndex = 0) => ({
   documentId,
   documentRevision,
   branchRevision,
+  historyIndex,
 });
 
 describe('store session view', () => {
@@ -19,29 +22,64 @@ describe('store session view', () => {
     'treats %s as no session at all',
     (documentId) => {
       const state = doc(documentId);
-      expect(observeStoreSession(state)).toBeNull();
+      expect(observeStoreSession(state, SINGLE_SESSION_ACTIVATION_EPOCH)).toBeNull();
       expect(captureStoreDataToken(state)).toBeNull();
-      expect(captureStorePresentationToken(state)).toBeNull();
+      expect(captureStorePresentationToken(state, SINGLE_SESSION_ACTIVATION_EPOCH)).toBeNull();
     }
   );
 
   it('round trips a data and a presentation token for an unchanged document', () => {
-    const state = doc('doc-a', 3, 2);
-    const observation = observeStoreSession(state);
+    const state = doc('doc-a', 3, 2, 4);
+    const observation = observeStoreSession(state, 7);
 
-    expect(checkDataToken(captureStoreDataToken(state)!, observation)).toEqual({ ok: true });
-    expect(checkPresentationToken(captureStorePresentationToken(state)!, observation)).toEqual({ ok: true });
-    expect(observation?.activationEpoch).toBe(SINGLE_SESSION_ACTIVATION_EPOCH);
+    expect(checkStoreDataToken(captureStoreDataToken(state), state)).toEqual({ ok: true });
+    expect(checkPresentationToken(captureStorePresentationToken(state, 7)!, observation)).toEqual({ ok: true });
+    expect(observation?.activationEpoch).toBe(7);
   });
 
   it.each([
-    ['revision', doc('doc-a', 4, 2), 'revision-changed'],
-    ['branch', doc('doc-a', 3, 3), 'branch-changed'],
-    ['document', doc('doc-b', 3, 2), 'other-session'],
-  ])('refuses a token after the %s moved', (_name, later, reason) => {
-    const token = captureStoreDataToken(doc('doc-a', 3, 2))!;
+    ['revision', doc('doc-a', 4, 2, 4), 'revision-changed'],
+    ['branch', doc('doc-a', 3, 3, 4), 'branch-changed'],
+    ['document', doc('doc-b', 3, 2, 4), 'other-session'],
+    // Undo and redo move only the cursor: the content changed, so the token is refused.
+    ['history cursor (undo)', doc('doc-a', 3, 2, 3), 'revision-changed'],
+    ['history cursor (redo)', doc('doc-a', 3, 2, 5), 'revision-changed'],
+  ])('refuses a data token after the %s moved', (_name, later, reason) => {
+    const token = captureStoreDataToken(doc('doc-a', 3, 2, 4));
 
-    expect(checkDataToken(token, observeStoreSession(later))).toEqual({ ok: false, reason });
+    expect(checkStoreDataToken(token, later)).toEqual({ ok: false, reason });
+  });
+
+  it('refuses a presentation token taken at another activation epoch, though every store field is the same (A to B to A)', () => {
+    const state = doc('doc-a', 3, 2, 4);
+    const token = captureStorePresentationToken(state, 1)!;
+
+    expect(checkPresentationToken(token, observeStoreSession(state, 3))).toEqual({
+      ok: false,
+      reason: 'activation-changed',
+    });
+  });
+
+  it.each([
+    ['null', null],
+    ['a plain data token', { kind: 'data', sessionId: 'doc-a', revision: 3, branchRevision: 2 }],
+    [
+      'a missing cursor',
+      { kind: 'store-data', data: { kind: 'data', sessionId: 'doc-a', revision: 3, branchRevision: 2 } },
+    ],
+    [
+      'a throwing getter',
+      Object.defineProperty({ kind: 'store-data' }, 'data', {
+        get() {
+          throw new Error('boom');
+        },
+      }),
+    ],
+  ])('fails closed on %s', (_name, token) => {
+    expect(checkStoreDataToken(token as unknown as StoreDataToken, doc('doc-a', 3, 2, 4))).toEqual({
+      ok: false,
+      reason: 'malformed',
+    });
   });
 
   it('a token captured with no document is null, never a token for the placeholder', () => {

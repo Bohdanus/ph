@@ -1,17 +1,28 @@
 import { act, render } from '@testing-library/react';
 import { useEffect } from 'react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { StoreProvider, useStore, type StoreData, type StoreDispatch } from '../StoreContext.tsx';
 import type { HistoryItem } from '../history-types.ts';
 import type { Layer } from '../layer-types.ts';
 import { OPEN_DOCUMENT_ACTION, TOOL_ACTION } from '../../util/constants.ts';
-import { checkDataToken, checkPresentationToken } from '../../engine/workspace/session-identity.ts';
+import { useHistory } from '../useHistory.ts';
+import { checkPresentationToken } from '../../engine/workspace/session-identity.ts';
 import {
   captureStoreDataToken,
   captureStorePresentationToken,
+  checkStoreDataToken,
   observeStoreSession,
+  SINGLE_SESSION_ACTIVATION_EPOCH,
 } from '../../engine/workspace/store-session.ts';
+
+vi.mock('../layer-renderer.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../layer-renderer.ts')>();
+  return { ...actual, drawLayersToCanvas: vi.fn(() => true) };
+});
+
+/** No workspace binding exists in these tests, so the single-document epoch is the valid one. */
+const EPOCH = SINGLE_SESSION_ACTIVATION_EPOCH;
 
 const layerId = 'layer-1';
 const size = { width: 400, height: 300 };
@@ -45,12 +56,15 @@ const baseline = (): HistoryItem => ({
 const edit = (id: string): HistoryItem => ({ id, actionName: TOOL_ACTION, layerId, args: { toolName: 'blur' } });
 
 function mount() {
-  const ref: { current: { store: StoreData; dispatch: StoreDispatch } | null } = { current: null };
+  const ref: {
+    current: { store: StoreData; dispatch: StoreDispatch; history: ReturnType<typeof useHistory> } | null;
+  } = { current: null };
   const Probe = () => {
     const [store, dispatch] = useStore();
+    const history = useHistory();
     useEffect(() => {
-      ref.current = { store, dispatch };
-    }, [store, dispatch]);
+      ref.current = { store, dispatch, history };
+    }, [store, dispatch, history]);
     return null;
   };
   render(
@@ -64,12 +78,20 @@ function mount() {
       act(() => {
         ref.current!.dispatch({
           type: 'REPLACE_DOCUMENT',
-          payload: { documentId, history: [baseline()], updates: { totalSize: size } },
+          payload: {
+            documentId,
+            history: [baseline()],
+            updates: { totalSize: size, layers: { [layerId]: makeLayer() } },
+          },
         });
       }),
     edit: (id: string) =>
       act(() => {
         ref.current!.dispatch({ type: 'COMMIT_DOCUMENT_EDIT', payload: { historyItem: edit(id) } });
+      }),
+    undo: () =>
+      act(() => {
+        ref.current!.history.undo();
       }),
   };
 }
@@ -78,16 +100,16 @@ describe('the real store read as one workspace session (PEWORK-574 slice 2)', ()
   it('has no session before any document, so there is no target to hand out', () => {
     const app = mount();
 
-    expect(observeStoreSession(app.store())).toBeNull();
+    expect(observeStoreSession(app.store(), EPOCH)).toBeNull();
     expect(captureStoreDataToken(app.store())).toBeNull();
-    expect(captureStorePresentationToken(app.store())).toBeNull();
+    expect(captureStorePresentationToken(app.store(), EPOCH)).toBeNull();
   });
 
   it('observes the opened document by its generated id, revision and branch revision', () => {
     const app = mount();
     app.open('doc-a');
 
-    expect(observeStoreSession(app.store())).toMatchObject({
+    expect(observeStoreSession(app.store(), EPOCH)).toMatchObject({
       sessionId: 'doc-a',
       revision: app.store().documentRevision,
       branchRevision: app.store().branchRevision,
@@ -100,14 +122,20 @@ describe('the real store read as one workspace session (PEWORK-574 slice 2)', ()
     const app = mount();
     app.open('doc-a');
     const data = captureStoreDataToken(app.store())!;
-    const presentation = captureStorePresentationToken(app.store())!;
-    expect(checkDataToken(data, observeStoreSession(app.store()))).toEqual({ ok: true });
+    const presentation = captureStorePresentationToken(app.store(), EPOCH)!;
+    expect(checkStoreDataToken(data, app.store())).toEqual({ ok: true });
+    const aLayerIds = Object.keys(app.store().layers);
+    const aRowIds = app.store().history.map((row) => row.id);
 
     app.open('doc-b');
 
-    expect(app.store().layers).toBeDefined();
-    expect(checkDataToken(data, observeStoreSession(app.store()))).toEqual({ ok: false, reason: 'other-session' });
-    expect(checkPresentationToken(presentation, observeStoreSession(app.store()))).toEqual({
+    // The two documents really do collide on every name a layer- or row-keyed check would use.
+    expect(Object.keys(app.store().layers)).toEqual(aLayerIds);
+    expect(aLayerIds).toEqual([layerId]);
+    expect(app.store().history.map((row) => row.id)).toEqual(aRowIds);
+    expect(aRowIds).toEqual(['baseline']);
+    expect(checkStoreDataToken(data, app.store())).toEqual({ ok: false, reason: 'other-session' });
+    expect(checkPresentationToken(presentation, observeStoreSession(app.store(), EPOCH))).toEqual({
       ok: false,
       reason: 'other-session',
     });
@@ -120,7 +148,7 @@ describe('the real store read as one workspace session (PEWORK-574 slice 2)', ()
 
     app.edit('blur-1');
 
-    const verdict = checkDataToken(data, observeStoreSession(app.store()));
+    const verdict = checkStoreDataToken(data, app.store());
     expect(verdict.ok).toBe(false);
     // The edit moves one of the two counters; either way the old token is refused for that reason, not as a stranger.
     expect(['revision-changed', 'branch-changed']).toContain(!verdict.ok && verdict.reason);
@@ -133,6 +161,22 @@ describe('the real store read as one workspace session (PEWORK-574 slice 2)', ()
     const second = captureStoreDataToken(app.store())!;
 
     expect(second).toEqual(first);
-    expect(checkDataToken(second, observeStoreSession(app.store()))).toEqual({ ok: true });
+    expect(checkStoreDataToken(second, app.store())).toEqual({ ok: true });
+  });
+
+  it('refuses a token captured before an Undo, which moves neither the document nor the branch revision', () => {
+    const app = mount();
+    app.open('doc-a');
+    app.edit('blur-1');
+    const before = app.store();
+    const data = captureStoreDataToken(before)!;
+
+    app.undo();
+
+    const after = app.store();
+    expect(after.historyIndex).toBe(before.historyIndex - 1);
+    expect(after.documentRevision).toBe(before.documentRevision);
+    expect(after.branchRevision).toBe(before.branchRevision);
+    expect(checkStoreDataToken(data, after)).toEqual({ ok: false, reason: 'revision-changed' });
   });
 });
