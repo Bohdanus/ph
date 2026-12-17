@@ -448,6 +448,15 @@ export const createColorReplacementPlan = (
         }
       }
     }
+    // Every brush pixel was visited above, so each one that is not part of a matching region is now
+    // marked 2. Its brush coverage is not that region's: left in, it feeds the Smoothness blur and
+    // makes the same connected island change differently depending on how much non-matching surface
+    // the brush happened to cover. The final strength mask already zeroes it; the blur input has to too.
+    if (hasSeed) {
+      for (let index = 0; index < coverage.length; index++) {
+        if (eligible[index] !== 1) coverage[index] = 0;
+      }
+    }
   }
   if (!hasSeed) return null;
 

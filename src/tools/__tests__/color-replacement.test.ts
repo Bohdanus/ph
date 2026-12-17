@@ -824,3 +824,96 @@ describe('the durable/replay boundary', () => {
     expect(diagnostics).toEqual([]);
   });
 });
+
+describe('createColorReplacementPlan — Contiguous feather ignores pixels that are not part of the region', () => {
+  // black | grey (the sampled colour) | black, one row. Only the middle pixel is eligible; the brush
+  // either sits on it alone (size 1) or also covers both black neighbours (size 4).
+  const STRIP: readonly (readonly [number, number, number, number, number])[] = [
+    [0, 0, 0, 0, 0],
+    [1, 0, 120, 120, 120],
+    [2, 0, 0, 0, 0],
+  ];
+  const strip = () => imageDataFrom(3, 1, STRIP);
+  const args = (lineWidth: number, smoothness: number, limits: 'contiguous' | 'discontinuous' = 'contiguous') => ({
+    color: '#ff0000',
+    sampleColor: { r: 120, g: 120, b: 120, a: 255 },
+    lineWidth,
+    tolerance: 0,
+    smoothness,
+    alpha: 1,
+    limits,
+    points: [{ x: 1.5, y: 0.5 }],
+  });
+  const run = (lineWidth: number, smoothness: number, limits: 'contiguous' | 'discontinuous' = 'contiguous') => {
+    const image = strip();
+    const before = new Uint8ClampedArray(image.data);
+    const result = runPlan(image, args(lineWidth, smoothness, limits));
+    return { result, before, data: image.data };
+  };
+
+  it('gives the same connected island the same strength whether the brush also covers non-matching pixels', () => {
+    const narrow = run(1, 4);
+    const wide = run(4, 4);
+
+    expect(narrow.result).not.toBeNull();
+    expect(wide.result).not.toBeNull();
+    // Before the fix the wide brush fed the black neighbours' brush coverage into the blur and the
+    // middle pixel came out stronger (1 against 1/3), although only that pixel is eligible.
+    expect(Array.from(wide.data.slice(4, 8))).toEqual(Array.from(narrow.data.slice(4, 8)));
+    expect(wide.result!.plan.changedPixelCount).toBe(narrow.result!.plan.changedPixelCount);
+  });
+
+  it('leaves the non-matching pixels byte-exact, alpha included, at both brush sizes', () => {
+    for (const size of [1, 4]) {
+      const { before, data } = run(size, 4);
+      expect(Array.from(data.slice(0, 4))).toEqual(Array.from(before.slice(0, 4)));
+      expect(Array.from(data.slice(8, 12))).toEqual(Array.from(before.slice(8, 12)));
+      expect(data[7]).toBe(before[7]);
+    }
+  });
+
+  it('gives the same result at both brush sizes with no smoothness at all (control)', () => {
+    expect(Array.from(run(4, 0).data)).toEqual(Array.from(run(1, 0).data));
+  });
+
+  it('feathers the matched middle pixel by exactly the island itself, at both brush sizes', () => {
+    // Window of 3 with only the middle pixel carrying coverage: strength 1/3 of the replacement.
+    for (const size of [1, 4]) {
+      expect(Array.from(run(size, 4).data.slice(4, 8))).toEqual([165, 102, 102, 255]);
+    }
+  });
+
+  it('treats a multi-pixel island that extends outside the brush the same at both brush sizes', () => {
+    // black | grey grey grey | black: the brush sits on the middle grey, so the outer greys are
+    // reached by the flood alone (coverage 1 without any brush), while the blacks are brush-only.
+    const wideStrip = () =>
+      imageDataFrom(5, 1, [
+        [0, 0, 0, 0, 0],
+        [1, 0, 120, 120, 120],
+        [2, 0, 120, 120, 120],
+        [3, 0, 120, 120, 120],
+        [4, 0, 0, 0, 0],
+      ]);
+    const go = (lineWidth: number) => {
+      const image = wideStrip();
+      const before = new Uint8ClampedArray(image.data);
+      const result = runPlan(image, { ...args(lineWidth, 4), points: [{ x: 2.5, y: 0.5 }] });
+      return { data: image.data, before, result };
+    };
+    const narrow = go(1);
+    const wide = go(8);
+    expect(Array.from(wide.data)).toEqual(Array.from(narrow.data));
+    expect(wide.result!.plan.changedPixelCount).toBe(3);
+    // The island itself did change, and the blacks did not.
+    expect(Array.from(wide.data.slice(8, 12))).not.toEqual(Array.from(wide.before.slice(8, 12)));
+    expect(Array.from(wide.data.slice(0, 4))).toEqual(Array.from(wide.before.slice(0, 4)));
+    expect(Array.from(wide.data.slice(16, 20))).toEqual(Array.from(wide.before.slice(16, 20)));
+  });
+
+  it('keeps Discontinuous untouched on its non-matching pixels (control)', () => {
+    const { before, data, result } = run(4, 4, 'discontinuous');
+    expect(result).not.toBeNull();
+    expect(Array.from(data.slice(0, 4))).toEqual(Array.from(before.slice(0, 4)));
+    expect(Array.from(data.slice(8, 12))).toEqual(Array.from(before.slice(8, 12)));
+  });
+});
