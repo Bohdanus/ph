@@ -1593,11 +1593,11 @@ describe('Text toolbar', () => {
       expect(mockSetToolArgs).not.toHaveBeenCalled();
       expect(fontSizeField.value).toBe('64');
 
-      // The label is still `Font Size` and it is still a real `<label for>`, so clicking the
+      // The label reads `Size` (its accessible name still contains "Font Size") and it is still a real `<label for>`, so clicking the
       // label focuses the field. Its readout is the FIELD's range, not the current size: with a
       // 1296-wide span, a per-value readout beside the label is the one number that says nothing
       // about what the control accepts.
-      const fontSizeLabel = screen.getByText('Font Size');
+      const fontSizeLabel = screen.getByText('Size');
       expect(fontSizeLabel.tagName).toBe('LABEL');
       expect(fontSizeLabel).toHaveAttribute('for', 'font-size-input');
       expect(fontSizeLabel).toHaveTextContent('0.01–1296');

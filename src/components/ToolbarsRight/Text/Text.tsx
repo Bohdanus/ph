@@ -331,7 +331,7 @@ const Text: React.FC<{}> = () => {
   };
 
   return (
-    <div className="flex flex-row items-center gap-4 h-full w-full min-w-0 overflow-x-auto [&>*]:shrink-0">
+    <div className="flex flex-row items-center gap-3 h-full w-full min-w-0 overflow-x-auto [&>*]:shrink-0">
       {/*
        * Adobe's ONE visible tell for edit mode, and the reason there is no text field here any more.
        *
@@ -349,7 +349,9 @@ const Text: React.FC<{}> = () => {
        */}
       {editing && (
         <div className="flex flex-col">
-          <span className="text-[10px] font-medium text-gray-700 dark:text-gray-300">Editing type layer</span>
+          <span className="text-[11px] font-medium text-gray-700 dark:text-gray-200 whitespace-nowrap">
+            Editing type layer
+          </span>
         </div>
       )}
 
@@ -357,7 +359,7 @@ const Text: React.FC<{}> = () => {
         <div className="flex items-center gap-2">
           <label
             htmlFor="font-family-select"
-            className="text-[10px] mr-[-3px] font-medium text-gray-700 dark:text-gray-300"
+            className="text-[11px] font-medium text-gray-700 dark:text-gray-200 whitespace-nowrap"
           >
             Font
           </label>
@@ -384,14 +386,15 @@ const Text: React.FC<{}> = () => {
        * hundredth of a pixel of track, so the field is the control that can actually reach the
        * range's top end.
        */}
-      <div className="flex flex-col">
+      <div className="flex items-center gap-1.5">
         <label
           htmlFor="font-size-input"
-          className="flex mb-1 justify-between text-[10px] leading-none font-medium text-gray-700 dark:text-gray-300"
+          className="text-[11px] font-medium text-gray-700 dark:text-gray-200 whitespace-nowrap"
         >
-          Font Size
-          <span className="text-gray-500 dark:text-gray-400">
-            {FONT_SIZE_MIN}–{FONT_SIZE_MAX}
+          Size
+          <span className="sr-only">
+            {' '}
+            Font Size {FONT_SIZE_MIN}–{FONT_SIZE_MAX}
           </span>
         </label>
         <input
@@ -414,17 +417,20 @@ const Text: React.FC<{}> = () => {
           onChange={handleFontSizeChange}
           onBlur={handleFontSizeCommit}
           onKeyDown={handleFontSizeKeyDown}
-          className="w-24 h-8 rounded border border-gray-300 bg-white px-1 text-sm text-gray-900 focus:border-blue-500 focus:outline-none dark:border-gray-600 dark:bg-gray-700 dark:text-white"
+          className="w-16 h-7 rounded border border-gray-300 bg-white px-1 text-sm text-gray-900 focus:border-blue-500 focus:outline-none dark:border-gray-600 dark:bg-gray-700 dark:text-white"
         />
       </div>
 
-      <div className="h-6 w-px bg-gray-300 dark:bg-gray-600 mx-2" aria-hidden="true" />
+      <div className="h-6 w-px bg-gray-300 dark:bg-gray-600 mx-1" aria-hidden="true" />
 
-      <div className="flex flex-col">
-        <label htmlFor="line-height-slider" className="text-[10px] font-medium text-gray-700 dark:text-gray-300 mb-2">
+      <div className="flex items-center gap-1.5">
+        <label
+          htmlFor="line-height-slider"
+          className="text-[11px] font-medium text-gray-700 dark:text-gray-200 whitespace-nowrap"
+        >
           Line Height
         </label>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           <input
             id="line-height-slider"
             data-testid="line-height-slider"
@@ -434,12 +440,12 @@ const Text: React.FC<{}> = () => {
             step="0.05"
             value={style.lineHeight}
             onChange={handleLineHeightChange}
-            className="h-1.5 w-40 cursor-pointer appearance-none rounded-lg bg-gray-200 dark:bg-gray-700"
+            className="h-1.5 w-24 cursor-pointer appearance-none rounded-lg bg-gray-200 dark:bg-gray-700"
           />
           <span
             data-testid="line-height-readout"
             aria-hidden="true"
-            className="text-xs font-mono font-bold text-gray-900 dark:text-gray-200 min-w-[2.5rem] text-right"
+            className="text-[11px] font-mono text-gray-900 dark:text-gray-100 min-w-[1.75rem] text-right"
           >
             {style.lineHeight.toFixed(1)}
           </span>
@@ -448,7 +454,7 @@ const Text: React.FC<{}> = () => {
             aria-label={`Set line height to ${AUTO_LEADING} (${Math.round(AUTO_LEADING * 100)}%)`}
             title={`Set line height to ${AUTO_LEADING} (${Math.round(AUTO_LEADING * 100)}% of type size)`}
             onClick={handleLineHeightPreset}
-            className="text-xs px-1.5 py-0.5 rounded hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-300 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
+            className="text-xs px-1.5 h-7 rounded hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-300 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
           >
             {Math.round(AUTO_LEADING * 100)}%
           </button>
@@ -460,11 +466,14 @@ const Text: React.FC<{}> = () => {
        * the readout is in the unit Adobe uses and the bar's own value is not scaled on the way
        * out — `trackingPx` in `src/tools/text.ts` is the one place that converts it to px.
        */}
-      <div className="flex flex-col">
-        <label htmlFor="tracking-slider" className="text-[10px] font-medium text-gray-700 dark:text-gray-300 mb-2">
+      <div className="flex items-center gap-1.5">
+        <label
+          htmlFor="tracking-slider"
+          className="text-[11px] font-medium text-gray-700 dark:text-gray-200 whitespace-nowrap"
+        >
           Tracking
         </label>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           <input
             id="tracking-slider"
             data-testid="tracking-slider"
@@ -474,32 +483,41 @@ const Text: React.FC<{}> = () => {
             step={1}
             value={style.tracking}
             onChange={handleTrackingChange}
-            className="h-1.5 w-40 cursor-pointer appearance-none rounded-lg bg-gray-200 dark:bg-gray-700"
+            className="h-1.5 w-24 cursor-pointer appearance-none rounded-lg bg-gray-200 dark:bg-gray-700"
           />
           <span
             data-testid="tracking-readout"
             aria-hidden="true"
-            className="text-xs font-mono font-bold text-gray-900 dark:text-gray-200 min-w-[3rem] text-right"
+            className="text-[11px] font-mono text-gray-900 dark:text-gray-100 min-w-[2rem] text-right"
           >
             {style.tracking}
           </span>
         </div>
       </div>
 
-      <div className="h-6 w-px bg-gray-300 dark:bg-gray-600 mx-2" aria-hidden="true" />
+      <div className="h-6 w-px bg-gray-300 dark:bg-gray-600 mx-1" aria-hidden="true" />
 
-      <div className="flex flex-col">
-        <label htmlFor="text-color" className="mb-2 text-[10px] font-medium text-gray-700 dark:text-gray-300">
+      <div className="flex items-center gap-1.5">
+        <label
+          htmlFor="text-color"
+          className="text-[11px] font-medium text-gray-700 dark:text-gray-200 whitespace-nowrap"
+        >
           Color
         </label>
-        <input id="text-color" type="color" value={color} onChange={handleColorChange} className={ICON_BUTTON} />
+        <input
+          id="text-color"
+          type="color"
+          value={color}
+          onChange={handleColorChange}
+          className={`${ICON_BUTTON} h-7 w-12 p-0.5`}
+        />
       </div>
 
       <div className="flex flex-col">
         <div className="flex items-center gap-2">
           <label
             htmlFor="align-select"
-            className="text-[10px] ml-2 mr-[-3px] font-medium text-gray-700 dark:text-gray-300"
+            className="text-[11px] font-medium text-gray-700 dark:text-gray-200 whitespace-nowrap"
           >
             Align
           </label>
@@ -509,7 +527,7 @@ const Text: React.FC<{}> = () => {
             onChange={handleAlignChange}
             disabled={!alignmentEnabled}
             aria-describedby={!alignmentEnabled ? 'align-help' : undefined}
-            className="rounded border border-gray-300 bg-white px-1 h-9 text-sm focus:border-blue-500 focus:outline-none dark:border-gray-600 dark:bg-gray-700 dark:text-white"
+            className="rounded border border-gray-300 bg-white px-1 h-7 text-xs focus:border-blue-500 focus:outline-none dark:border-gray-600 dark:bg-gray-700 dark:text-white"
           >
             <option value="left">Left</option>
             <option value="center">Center</option>
@@ -523,7 +541,7 @@ const Text: React.FC<{}> = () => {
         )}
       </div>
 
-      <div className="h-6 w-px bg-gray-300 dark:bg-gray-600 mx-2" aria-hidden="true" />
+      <div className="h-6 w-px bg-gray-300 dark:bg-gray-600 mx-1" aria-hidden="true" />
 
       {/*
        * `aria-label` rather than the glyph, because a control whose accessible name is "B" tells a
@@ -536,7 +554,7 @@ const Text: React.FC<{}> = () => {
           id="text-bold"
           aria-label="Bold"
           aria-pressed={style.bold}
-          className={`w-9 h-9 flex items-center justify-center rounded border text-[20px] transition-colors focus:outline-none ${
+          className={`w-7 h-7 flex items-center justify-center rounded border text-[20px] transition-colors focus:outline-none ${
             style.bold ? TOGGLE_BUTTON_ACTIVE : TOGGLE_BUTTON_INACTIVE
           }`}
           onClick={() => publishStyle({ bold: !style.bold })}
@@ -547,7 +565,7 @@ const Text: React.FC<{}> = () => {
           id="text-italic"
           aria-label="Italic"
           aria-pressed={style.italic}
-          className={`w-9 h-9 flex items-center justify-center rounded border text-[20px] transition-colors focus:outline-none ${
+          className={`w-7 h-7 flex items-center justify-center rounded border text-[20px] transition-colors focus:outline-none ${
             style.italic ? TOGGLE_BUTTON_ACTIVE : TOGGLE_BUTTON_INACTIVE
           }`}
           onClick={() => publishStyle({ italic: !style.italic })}
@@ -564,7 +582,7 @@ const Text: React.FC<{}> = () => {
           id="text-all-caps"
           aria-label="All Caps"
           aria-pressed={style.allCaps}
-          className={`w-9 h-9 flex items-center justify-center rounded border text-[14px] transition-colors focus:outline-none ${
+          className={`w-7 h-7 flex items-center justify-center rounded border text-[14px] transition-colors focus:outline-none ${
             style.allCaps ? TOGGLE_BUTTON_ACTIVE : TOGGLE_BUTTON_INACTIVE
           }`}
           onClick={() => publishStyle({ allCaps: !style.allCaps })}
@@ -575,7 +593,7 @@ const Text: React.FC<{}> = () => {
           id="text-small-caps"
           aria-label="Small Caps"
           aria-pressed={style.smallCaps}
-          className={`w-9 h-9 flex items-center justify-center rounded border text-[14px] transition-colors focus:outline-none ${
+          className={`w-7 h-7 flex items-center justify-center rounded border text-[14px] transition-colors focus:outline-none ${
             style.smallCaps ? TOGGLE_BUTTON_ACTIVE : TOGGLE_BUTTON_INACTIVE
           }`}
           onClick={() => publishStyle({ smallCaps: !style.smallCaps })}
@@ -586,7 +604,7 @@ const Text: React.FC<{}> = () => {
           id="text-underline"
           aria-label="Underline"
           aria-pressed={style.underline}
-          className={`w-9 h-9 flex items-center justify-center rounded border text-[20px] transition-colors focus:outline-none ${
+          className={`w-7 h-7 flex items-center justify-center rounded border text-[20px] transition-colors focus:outline-none ${
             style.underline ? TOGGLE_BUTTON_ACTIVE : TOGGLE_BUTTON_INACTIVE
           }`}
           onClick={handleUnderlineToggle}
@@ -597,7 +615,7 @@ const Text: React.FC<{}> = () => {
           id="text-strikethrough"
           aria-label="Strikethrough"
           aria-pressed={style.strikethrough}
-          className={`w-9 h-9 flex items-center justify-center rounded border text-[20px] transition-colors focus:outline-none ${
+          className={`w-7 h-7 flex items-center justify-center rounded border text-[20px] transition-colors focus:outline-none ${
             style.strikethrough ? TOGGLE_BUTTON_ACTIVE : TOGGLE_BUTTON_INACTIVE
           }`}
           onClick={handleStrikethroughToggle}
@@ -606,7 +624,7 @@ const Text: React.FC<{}> = () => {
         </button>
       </div>
 
-      <div className="h-6 w-px bg-gray-300 dark:bg-gray-600 mx-2" aria-hidden="true" />
+      <div className="h-6 w-px bg-gray-300 dark:bg-gray-600 mx-1" aria-hidden="true" />
 
       {editing && (
         <div className="flex gap-2 ml-2">

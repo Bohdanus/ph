@@ -2,6 +2,7 @@ import React, { useEffect, useRef, type ChangeEvent } from 'react';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { BRUSH_HARDNESS_MAX, BRUSH_HARDNESS_MIN, BRUSH_SIZE_MAX, BRUSH_SIZE_MIN } from '../../../util/brush-engine.ts';
 import type { ToolPatch } from '../../../contexts/tool-types.ts';
+import { SECONDARY_BUTTON } from '../buttonStyles.ts';
 import type { HealingBrushToolArgs } from '../../../tools/healingBrush.ts';
 
 const FIELD_CLASS = 'flex min-w-28 flex-col text-[10px] font-medium text-gray-700 dark:text-gray-300';
@@ -85,7 +86,12 @@ const HealingBrush: React.FC<{}> = () => {
           onChange={opacity}
         />
       </div>
-      <button type="button" onClick={() => patchToolArgs('healing-brush', { aligned: !args.aligned })}>
+      <button
+        type="button"
+        className={SECONDARY_BUTTON}
+        aria-pressed={args.aligned}
+        onClick={() => patchToolArgs('healing-brush', { aligned: !args.aligned })}
+      >
         {args.aligned ? 'Aligned' : 'Non-Aligned'}
       </button>
     </div>

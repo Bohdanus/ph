@@ -208,7 +208,7 @@ const FontSelect: React.FC<FontSelectProps> = ({ value, onChange, onCommit }) =>
         aria-haspopup="true"
         aria-expanded={isOpen}
         aria-controls={listIsMounted ? LIST_ID : undefined}
-        className="flex w-full items-center justify-between rounded border border-gray-300 bg-white px-2 h-9 text-sm text-gray-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-700 dark:text-white"
+        className="flex w-full items-center justify-between rounded border border-gray-300 bg-white px-2 h-7 text-xs text-gray-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-700 dark:text-white"
         style={{ fontFamily: value }}
       >
         <span>{value}</span>
