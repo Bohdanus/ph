@@ -12,6 +12,21 @@ const TRANSPARENT_ALPHA_THRESHOLD = 127;
  */
 const MAX_AXIS = 65535;
 
+/** Index of the palette entry closest to the colour, never entry 0 (the reserved transparent slot). */
+function nearestOpaqueIndex(palette: number[][], r: number, g: number, b: number, a: number): number {
+  let best = 1;
+  let bestDistance = Infinity;
+  for (let candidate = 1; candidate < palette.length; candidate += 1) {
+    const [pr, pg, pb, pa] = palette[candidate];
+    const distance = (pr - r) ** 2 + (pg - g) ** 2 + (pb - b) ** 2 + (pa - a) ** 2;
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      best = candidate;
+    }
+  }
+  return best;
+}
+
 export async function encodeGif(canvas: HTMLCanvasElement): Promise<Blob> {
   // The geometry is read off the canvas itself, not out of `getCanvasImageData`, because that
   // call allocates `width * height * 4` before it returns: a 70000×100000 canvas would cost
@@ -57,8 +72,34 @@ export async function encodeGif(canvas: HTMLCanvasElement): Promise<Blob> {
     const opaquePalette = quantize(data, 255, { format: paletteFormat, oneBitAlpha: true });
     palette = [[0, 0, 0, 0], ...opaquePalette];
     index = applyPalette(data, palette, paletteFormat);
+    // The matcher measures distance over RGBA, so a dark pixel just above the cutoff can be nearer
+    // to transparent black than to any opaque entry, and would then be written as transparent.
+    // Slot 0 belongs to the pixels at or below the cutoff only: anything above it is moved to its
+    // nearest opaque entry. The lookup is cached per 4-bit RGBA bin and the first pixel to reach a
+    // bin decides it, which is the same approximation gifenc's applyPalette makes (it keys its own
+    // cache by rgba4444 and matches the first pixel of each bin); the table is 128 KB, not a raster.
+    const reassigned = new Int16Array(65536).fill(-1);
     for (let pixel = 0, pixels = data.length >> 2; pixel < pixels; pixel += 1) {
-      if (data[pixel * 4 + 3] <= TRANSPARENT_ALPHA_THRESHOLD) index[pixel] = 0;
+      const offset = pixel * 4;
+      if (data[offset + 3] <= TRANSPARENT_ALPHA_THRESHOLD) {
+        index[pixel] = 0;
+      } else if (index[pixel] === 0 && palette.length > 1) {
+        const key =
+          ((data[offset] >> 4) << 12) |
+          ((data[offset + 1] >> 4) << 8) |
+          ((data[offset + 2] >> 4) << 4) |
+          (data[offset + 3] >> 4);
+        if (reassigned[key] < 0) {
+          reassigned[key] = nearestOpaqueIndex(
+            palette,
+            data[offset],
+            data[offset + 1],
+            data[offset + 2],
+            data[offset + 3]
+          );
+        }
+        index[pixel] = reassigned[key];
+      }
     }
   } else {
     palette = quantize(data, 256, { format: paletteFormat, oneBitAlpha: hasTransparency });

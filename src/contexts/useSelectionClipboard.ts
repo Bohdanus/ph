@@ -66,18 +66,31 @@ async function decodePreflightedClipboardImage(blob: Blob, mimeType: string): Pr
   return createBitmap(decoded.image);
 }
 
+/**
+ * The next automatic "Layer N" label. Ordinary names number after the highest existing "Layer N".
+ * A user can rename a layer to any digit string, so numbers beyond the safe-integer range (where
+ * `max + 1` rounds back to an existing label, or becomes `Infinity`) are ignored when taking the
+ * maximum and never produced. If the next number would be unsafe or is already a label, the
+ * smallest unused positive number is used instead; with n layers that is found within n + 1 steps.
+ * Existing labels are never changed.
+ */
 const getNextLayerName = (layers: Array<{ name: string }> | undefined) => {
   const items = layers ?? [];
-  const usedNumbers = items
-    .map((layer) => layer.name)
-    .map((name) => {
-      const match = /^Layer (\d+)$/.exec(name);
-      return match ? Number(match[1]) : null;
-    })
-    .filter((value): value is number => value !== null);
+  const names = new Set(items.map((layer) => layer.name));
+  let highest = 0;
+  for (const { name } of items) {
+    const match = /^Layer (\d+)$/.exec(name);
+    if (!match) continue;
+    const value = Number(match[1]);
+    if (Number.isSafeInteger(value) && value > highest) highest = value;
+  }
 
-  const nextNumber = usedNumbers.length ? Math.max(...usedNumbers) + 1 : 1;
-  return `Layer ${nextNumber}`;
+  const next = highest + 1;
+  if (Number.isSafeInteger(next) && !names.has(`Layer ${next}`)) return `Layer ${next}`;
+
+  let candidate = 1;
+  while (names.has(`Layer ${candidate}`)) candidate += 1;
+  return `Layer ${candidate}`;
 };
 
 export const useSelectionClipboard = () => {
