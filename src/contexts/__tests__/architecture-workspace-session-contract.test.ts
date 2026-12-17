@@ -992,7 +992,6 @@ const MODULE_STATE: Readonly<Record<string, readonly [ModuleStateVerdict, string
   'src/contexts/render-telemetry.ts nextWriteIndex': ['app-global', 'telemetry'],
   'src/contexts/render-telemetry.ts pendingNotification': ['app-global', 'telemetry'],
   'src/contexts/render-telemetry.ts recordCount': ['app-global', 'telemetry'],
-  'src/contexts/useFile.tsx exportMarkerSeq': ['app-global', 'a monotonic marker counter'],
   'src/hooks/command-status-store.ts current': ['app-global', "the status line shows the active session's command"],
   'src/hooks/command-status-store.ts committedScope': [
     'app-global',
@@ -1136,7 +1135,8 @@ describe('census: the store actions, fields and module state, classified', () =>
     const lets = moduleLevelLets();
     expect(lets.filter((l) => !Object.hasOwn(MODULE_STATE, l))).toEqual([]);
     expect(Object.keys(MODULE_STATE).filter((l) => !lets.includes(l))).toEqual([]);
-    expect(lets.length).toBe(23);
+    expect(lets.length).toBe(22);
+    expect(read('src/contexts/useFile.tsx')).not.toMatch(/lastExportMarker|getLastExportMarker|exportMarkerSeq/);
   });
 
   it('exactly one module-level counter must become per-session, and two are gated by the open gesture', () => {

@@ -314,32 +314,6 @@ function fingerprintsMatch(a: ExportFingerprint | null, b: ExportFingerprint | n
   );
 }
 
-/**
- * Export marker for diagnostics per durable-export-cursor-freshness-review (ADR-0002).
- * Records which path served the export for mutation testing.
- */
-interface ExportMarker {
-  seq: number;
-  format: string;
-  caller: 'user' | 'autosave';
-  path: 'durable' | 'legacy' | 'failed';
-  reason: DurablePresentationReason | null;
-  cursor: number | null;
-  selector: 'pending' | 'durable' | 'legacy';
-  fingerprintsMatch: boolean;
-}
-
-let exportMarkerSeq = 0;
-const lastExportMarker: { current: ExportMarker | null } = { current: null };
-
-export function getLastExportMarker(): ExportMarker | null {
-  return lastExportMarker.current;
-}
-
-export function clearExportMarker(): void {
-  lastExportMarker.current = null;
-}
-
 const FileContext = createContext<FileContextType | undefined>(undefined);
 
 type FileProviderProps = PropsWithChildren;
@@ -707,20 +681,6 @@ export const FileProvider = ({ children }: FileProviderProps) => {
         }
         await saveImageToDisk(renderExportCanvas(exportLayers, exportSize, exportFrame), fileName, format, quality);
       }
-      // Record export marker for diagnostics (per ADR-0002)
-      exportMarkerSeq++;
-      const fingerprintsMatchResult = fingerprintsMatch(fingerprintBefore, fingerprintAfter);
-      lastExportMarker.current = {
-        seq: exportMarkerSeq,
-        format,
-        caller: 'user',
-        path: durableExportSelected ? 'durable' : 'legacy',
-        reason: current?.durablePresentation?.reason ?? null,
-        cursor: durableCursor,
-        selector: current?.renderSelector?.source ?? 'legacy',
-        fingerprintsMatch: fingerprintsMatchResult,
-      };
-
       if (isCurrentRequest()) {
         saveResolverRef.current?.(quality === undefined ? { fileName, format } : { fileName, format, quality });
         saveResolverRef.current = null;
