@@ -120,7 +120,7 @@ export function sanitizeFailureText(
     .replace(/\b(\w+)(\s{0,8}:\s{0,8})("[^"]*"|'[^']*'|\S+)/g, (match, name, separator) =>
       SECRET_NAME.test(name) ? name + separator + '<redacted>' : match
     )
-    .replace(/\b(?!file:)([a-z][a-z0-9+.-]{0,31}):\/\//gi, '$1' + SCHEME)
+    .replace(/\b([a-z][a-z0-9+.-]{0,31}):\/\//gi, '$1' + SCHEME)
     .replace(new RegExp(SCHEME + '[^\\s/@]+@', 'g'), SCHEME + '<redacted>@')
     // user:pass@host without a scheme.
     .replace(/(?<![\w.~:/@-])[^\s/@:'"]{1,64}:[^\s/@'"]{1,128}@(?=[\w.-])/g, '<redacted>@')

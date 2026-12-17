@@ -1454,6 +1454,13 @@ describe('failure report hardening', () => {
       expect(sanitizeFailureText(text, { env: {}, worktreePath: worktree })).toBe(text);
     });
 
+    it('keeps file:/// URLs readable while still redacting the path', () => {
+      expect(sanitizeFailureText('open file:///Users/someone/secret.txt failed', noEnv)).toBe(
+        'open file://<path> failed'
+      );
+      expect(sanitizeFailureText('see /Users/someone/secret.txt', noEnv)).toBe('see <path>');
+    });
+
     it('stays linear on 500 KB repeats of the new shapes', () => {
       const started = performance.now();
       for (const unit of [
