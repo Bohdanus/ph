@@ -86,7 +86,7 @@ export function scrubbedGitEnvironment(environment = process.env, { home } = {})
   }
   Object.assign(scrubbed, {
     GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: devNull,
+    GIT_CONFIG_GLOBAL: process.platform === 'win32' ? '' : devNull,
     GIT_TERMINAL_PROMPT: '0',
     GIT_OPTIONAL_LOCKS: '0',
   });
