@@ -1,19 +1,33 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { acquire } from '../lib/ph-lock/index.mjs';
+import { processStartToken } from '../lib/process-identity.mjs';
 import {
   createTicket,
   formatQueuePlace,
   liveTickets,
+  parseTicketStaleMs,
   queuePosition,
   removeTicket,
   ticketDirectory,
   ticketOwnerLive,
+  touchTicket,
   waitForTurn,
 } from '../lib/ph-lock/queue.mjs';
 
@@ -169,20 +183,30 @@ describe('ph-lock: FIFO ticket order (PEWORK-949)', () => {
     expect(ticketOwnerLive(null)).toBeNull();
   });
 
-  it('hands the slot over without a gap when the holder releases', async () => {
+  it('hands the slot over without a gap: the next keeper is already queued before the holder releases', async () => {
     const { lockDir, env } = fixture();
     const holder = waiter('holder', env);
     await until(() => acquired(holder), 'holder');
-    const next = waiter('next', env);
+    const queuedOptions = `{ onWait: () => console.log('QUEUED') }`;
+    const next = waiter('next', env, { options: queuedOptions });
     await until(() => ticketFiles(lockDir).length === 1, 'next ticket');
-    // The head's keeper is already queued on the slot: it must be the one that wakes, not a keeper started after the release.
-    await until(() => /ACQ|QUEUED/.test(next.out) || ticketFiles(lockDir).length === 1, 'head queued');
-    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    const behind = waiter('behind', env, { options: queuedOptions });
+    await until(() => ticketFiles(lockDir).length === 2, 'behind ticket');
+    // Ordering marker: the head reports QUEUED when its keeper is waiting on the slot. That happens BEFORE the release, and the
+    // waiter behind it has no keeper yet.
+    await until(() => next.out.includes('QUEUED'), 'the head keeper to be queued on the slot');
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(behind.out).not.toContain('QUEUED');
+    expect(acquired(next)).toBe(false);
     const releasedAt = Date.now();
     release(holder);
     await until(() => acquired(next), 'next to take the slot');
+    expect(stamp(next, 'ACQ \\S+ true \\S*')).toBeGreaterThanOrEqual(releasedAt);
     expect(stamp(next, 'ACQ \\S+ true \\S*') - releasedAt).toBeLessThan(3_000);
+    expect(acquired(behind)).toBe(false);
     release(next);
+    await until(() => acquired(behind), 'behind to follow');
+    release(behind);
   });
 
   it('creates unique, increasing ticket numbers under a creation race', async () => {
@@ -355,5 +379,216 @@ describe('ph-lock: FIFO ticket order (PEWORK-949)', () => {
     expect(queuePosition(lockDir, CLASS, two)).toEqual({ position: 1, queueLength: 1 });
     expect(queuePosition(lockDir, CLASS, one)).toBeNull();
     expect(queuePosition(lockDir, CLASS, null)).toBeNull();
+  });
+});
+
+describe('ph-lock: ticket queue robustness (PEWORK-949 review)', () => {
+  it('keeps its place when its own ticket is unreadable, instead of re-queuing behind the unreadable original', async () => {
+    const { lockDir } = fixture();
+    const holder = createTicket(lockDir, CLASS, { cmd: 'holder' });
+    const mine = createTicket(lockDir, CLASS, { cmd: 'me' });
+    const last = createTicket(lockDir, CLASS, { cmd: 'last' });
+    const ref = { ticket: mine };
+    const turn = waitForTurn(lockDir, CLASS, ref, { pollMs: 20 });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    chmodSync(mine.path, 0o000);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    // No replacement may have been created: the unreadable file still stands for this waiter.
+    expect(ticketFiles(lockDir)).toEqual([holder, mine, last].map((ticket) => path.basename(ticket.path)));
+    expect(ref.ticket.seq).toBe(mine.seq);
+    chmodSync(mine.path, 0o600);
+    removeTicket(holder);
+    expect(await turn).toBe('head');
+    expect(ref.ticket.seq).toBe(mine.seq);
+    // The waiter behind is not wedged once it is done.
+    removeTicket(ref.ticket);
+    expect(await waitForTurn(lockDir, CLASS, { ticket: last }, { pollMs: 20 })).toBe('head');
+  });
+
+  it('gives up re-creating after a bounded number of tries when its replacements are never seen', async () => {
+    const { lockDir } = fixture();
+    createTicket(lockDir, CLASS, { cmd: 'ahead' });
+    const mine = createTicket(lockDir, CLASS, { cmd: 'me' });
+    rmSync(mine.path);
+    // A start token that does not match this live pid makes every replacement look like a reused pid, hence dead.
+    expect(
+      await waitForTurn(lockDir, CLASS, { ticket: mine }, { pollMs: 20, cmd: 'me', startToken: 'not-my-token' })
+    ).toBe('head');
+  });
+
+  it('is not held back by its own unreadable ticket when nothing is ahead', async () => {
+    const { lockDir } = fixture();
+    const mine = createTicket(lockDir, CLASS, { cmd: 'me' });
+    chmodSync(mine.path, 0o000);
+    expect(await waitForTurn(lockDir, CLASS, { ticket: mine }, { pollMs: 20 })).toBe('head');
+    chmodSync(mine.path, 0o600);
+  });
+
+  it('re-creates a vanished ticket at the back and keeps the recorded start token', async () => {
+    const { lockDir } = fixture();
+    const ownToken = processStartToken(process.pid);
+    const ahead = createTicket(lockDir, CLASS, { cmd: 'ahead' });
+    const mine = createTicket(lockDir, CLASS, { cmd: 'me', startToken: ownToken });
+    rmSync(mine.path);
+    const ref = { ticket: mine };
+    expect(
+      await waitForTurn(lockDir, CLASS, ref, {
+        deadline: Date.now() + 300,
+        pollMs: 20,
+        cmd: 'me',
+        startToken: ownToken,
+      })
+    ).toBe('max-wait');
+    expect(ref.ticket.id).not.toBe(mine.id);
+    expect(ref.ticket.seq).toBeGreaterThan(ahead.seq);
+    expect(JSON.parse(readFileSync(ref.ticket.path, 'utf8')).startToken).toBe(ownToken);
+    removeTicket(ahead);
+    removeTicket(ref.ticket);
+  });
+
+  it('skips a live head whose heartbeat is stale, without deleting it, and honours it again after it resumes', async () => {
+    const { lockDir } = fixture();
+    const stopped = createTicket(lockDir, CLASS, { cmd: 'stopped but alive' });
+    const mine = createTicket(lockDir, CLASS, { cmd: 'me' });
+    const later = () => Date.now() + 120_000;
+    // Fresh heartbeat: it holds the line.
+    expect(
+      await waitForTurn(lockDir, CLASS, { ticket: mine }, { deadline: Date.now() + 300, pollMs: 20, staleMs: 60_000 })
+    ).toBe('max-wait');
+    // Two minutes without a heartbeat: skipped, not removed.
+    expect(await waitForTurn(lockDir, CLASS, { ticket: mine }, { pollMs: 20, staleMs: 60_000, now: later })).toBe(
+      'head'
+    );
+    expect(existsSync(stopped.path)).toBe(true);
+    expect(queuePosition(lockDir, CLASS, mine, { staleMs: 60_000, now: later })).toEqual({
+      position: 1,
+      queueLength: 1,
+    });
+    // The owner resumes and beats again: it holds its original place.
+    expect(touchTicket(stopped, later)).toBe(true);
+    expect(queuePosition(lockDir, CLASS, mine, { staleMs: 60_000, now: later })).toEqual({
+      position: 2,
+      queueLength: 2,
+    });
+    expect(
+      await waitForTurn(
+        lockDir,
+        CLASS,
+        { ticket: mine },
+        { deadline: Date.now() + 300, pollMs: 20, staleMs: 60_000, now: later }
+      )
+    ).toBe('max-wait');
+  });
+
+  it('does not let a stopped waiter starve the line, and never runs it concurrently with the one that passed it', async () => {
+    const { lockDir, env } = fixture();
+    const fast = '{ ticketStaleMs: 1500, ticketHeartbeatMs: 150, queuePollMs: 50 }';
+    const gate = createTicket(lockDir, CLASS, { cmd: 'gate' });
+    const keepFresh = setInterval(() => touchTicket(gate), 150);
+    const w2 = waiter('w2', env, { options: fast });
+    await until(() => ticketFiles(lockDir).length === 2, 'w2 ticket');
+    const w3 = waiter('w3', env, { options: fast });
+    await until(() => ticketFiles(lockDir).length === 3, 'w3 ticket');
+    process.kill(w2.pid, 'SIGSTOP');
+    try {
+      clearInterval(keepFresh);
+      removeTicket(gate);
+      // w2 is now the head but frozen; the slot is free. w3 must get it once w2's heartbeat is stale.
+      await until(() => acquired(w3), 'w3 to pass the frozen head', 30_000);
+      expect(acquired(w2)).toBe(false);
+    } finally {
+      clearInterval(keepFresh);
+    }
+    release(w3);
+    await until(() => w3.out.includes('REL'), 'w3 to release');
+    process.kill(w2.pid, 'SIGCONT');
+    await until(() => acquired(w2), 'w2 to take its original place after resuming', 30_000);
+    expect(stamp(w2, 'ACQ \\S+ true \\S*')).toBeGreaterThanOrEqual(stamp(w3, 'REL'));
+    release(w2);
+  });
+
+  it('removes a dead owner’s ticket only while the file still holds that owner’s id', () => {
+    const { lockDir } = fixture();
+    const directory = ticketDirectory(lockDir, CLASS);
+    mkdirSync(directory, { recursive: true });
+    const target = path.join(directory, '000000000001.ticket');
+    const dead = { seq: 1, id: 'dead-id', pid: 2 ** 22 + 4242, startToken: null, cmd: 'dead' };
+    writeFileSync(target, JSON.stringify(dead));
+    const reborn = { seq: 1, id: 'reborn-id', pid: process.pid, startToken: null, cmd: 'reborn' };
+    // The reaper has judged the file dead; before it deletes, a live waiter re-creates a ticket under the same number.
+    const view = liveTickets(lockDir, CLASS, { beforeReap: () => writeFileSync(target, JSON.stringify(reborn)) });
+    expect(view.live).toEqual([]);
+    expect(JSON.parse(readFileSync(target, 'utf8')).id).toBe('reborn-id');
+    // Without the race a dead ticket is removed.
+    writeFileSync(target, JSON.stringify(dead));
+    liveTickets(lockDir, CLASS);
+    expect(existsSync(target)).toBe(false);
+  });
+
+  it('sweeps temp files of dead creators and leaves those of live ones', () => {
+    const { lockDir } = fixture();
+    const directory = ticketDirectory(lockDir, CLASS);
+    mkdirSync(directory, { recursive: true });
+    const deadTemp = path.join(directory, `.tmp-${2 ** 22 + 777}-abc`);
+    const liveTemp = path.join(directory, `.tmp-${process.pid}-abc`);
+    writeFileSync(deadTemp, '{}');
+    writeFileSync(liveTemp, '{}');
+    liveTickets(lockDir, CLASS);
+    expect(existsSync(deadTemp)).toBe(false);
+    expect(existsSync(liveTemp)).toBe(true);
+  });
+
+  it('treats a pid it may not signal (EPERM) as alive, and any other signalling failure as alive too', () => {
+    const record = { id: 'p', pid: 4242, startToken: null };
+    const kill = vi.spyOn(process, 'kill');
+    try {
+      kill.mockImplementation(() => {
+        throw Object.assign(new Error('not permitted'), { code: 'EPERM' });
+      });
+      expect(ticketOwnerLive(record)).toBe(true);
+      kill.mockImplementation(() => {
+        throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+      });
+      expect(ticketOwnerLive(record)).toBe(false);
+    } finally {
+      kill.mockRestore();
+    }
+  });
+
+  it('parses and clamps PH_LOCK_TICKET_STALE_MS', () => {
+    expect(parseTicketStaleMs({})).toBe(60_000);
+    expect(parseTicketStaleMs({ PH_LOCK_TICKET_STALE_MS: '90000' })).toBe(90_000);
+    expect(parseTicketStaleMs({ PH_LOCK_TICKET_STALE_MS: '1' })).toBe(5_000);
+    expect(parseTicketStaleMs({ PH_LOCK_TICKET_STALE_MS: '99999999999' })).toBe(6 * 3_600_000);
+    expect(parseTicketStaleMs({ PH_LOCK_TICKET_STALE_MS: 'soon' })).toBe(60_000);
+  });
+
+  it('writes the owner’s start token into its ticket and keeps the heartbeat running while it waits', async () => {
+    const { lockDir, env } = fixture();
+    const ahead = createTicket(lockDir, CLASS, { cmd: 'ahead' });
+    const pending = acquire(CLASS, {
+      env,
+      cwd: REPO_ROOT,
+      command: 'token check',
+      log: quiet,
+      queuePollMs: 20,
+      ticketStaleMs: 60_000,
+      ticketHeartbeatMs: 40,
+    });
+    await until(() => ticketFiles(lockDir).length === 2, 'the waiter ticket');
+    const mine = path.join(ticketDirectory(lockDir, CLASS), '000000000002.ticket');
+    const record = JSON.parse(readFileSync(mine, 'utf8'));
+    expect(record.cmd).toBe('token check');
+    expect(record.pid).toBe(process.pid);
+    expect(record.startToken).toBeTruthy();
+    expect(record.startToken).toBe(processStartToken(process.pid));
+    // Back-date it: only a running heartbeat brings the mtime forward again.
+    const longAgo = new Date(Date.now() - 3_600_000);
+    utimesSync(mine, longAgo, longAgo);
+    await until(() => Date.now() - statSync(mine).mtimeMs < 5_000, 'a heartbeat to refresh the ticket');
+    removeTicket(ahead);
+    const lock = await pending;
+    expect(lock.protected).toBe(true);
+    await lock.release();
   });
 });

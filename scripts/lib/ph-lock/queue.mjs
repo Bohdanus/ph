@@ -1,4 +1,15 @@
-import { closeSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, unlinkSync, writeSync } from 'node:fs';
+import {
+  closeSync,
+  linkSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  unlinkSync,
+  utimesSync,
+  writeSync,
+} from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { processStartToken } from '../process-identity.mjs';
@@ -18,7 +29,14 @@ import { processStartToken } from '../process-identity.mjs';
  *
  * Liveness is the process identity the holder records already use: the owner pid must exist and, when both tokens are readable, its
  * process start token must equal the one recorded in the ticket (a reused pid is a dead owner). A dead owner's ticket is skipped and
- * removed. A ticket is NEVER skipped for its age, so a long-queued waiter keeps its place.
+ * removed (compare-and-delete: the file is re-read and its id checked first, so a ticket re-created under the same number by a live
+ * owner is never removed). A ticket is NEVER skipped for the age of its creation, so a long-queued waiter keeps its place.
+ *
+ * Second, weaker rule: heartbeat. A live but STOPPED owner (SIGSTOP, Ctrl-Z, a frozen VM) would otherwise hold the head forever
+ * while the slot is free. Every waiter refreshes the mtime of its own ticket on a timer; a ticket whose last heartbeat is older than
+ * `PH_LOCK_TICKET_STALE_MS` (default 60 s) is SKIPPED for turn-taking by the others. It is not deleted (its owner is alive), and when
+ * the owner resumes its next heartbeat makes it eligible again, keeping its original number if the file is still there. Safety never
+ * depends on this: if two keepers end up queued on the slot, the kernel flock still lets exactly one hold it.
  *
  * Unprovable tickets (the file cannot be read or parsed, or carries no usable pid) cannot be written by this code (creation is atomic),
  * so they mean damage or tampering. They are IGNORED, not waited for: the queue fails open to the old kernel behaviour for that one
@@ -30,6 +48,7 @@ import { processStartToken } from '../process-identity.mjs';
 
 const TICKET_NAME = /^(\d{12})\.ticket$/;
 const MAX_CREATE_ATTEMPTS = 500;
+const MAX_RECREATIONS = 10;
 
 export function ticketDirectory(root, className) {
   return path.join(root, 'tickets', className);
@@ -93,12 +112,60 @@ export function createTicket(root, className, { cmd = '', pid = process.pid, sta
   }
 }
 
-export function removeTicket(ticket) {
+const DEFAULT_STALE_MS = 60_000;
+const MIN_STALE_MS = 5_000;
+const MAX_STALE_MS = 6 * 3_600_000;
+
+/** `PH_LOCK_TICKET_STALE_MS`, clamped to a sane range; the default when unset or not a number. */
+export function parseTicketStaleMs(env = process.env) {
+  const raw = env.PH_LOCK_TICKET_STALE_MS;
+  if (raw === undefined || raw === '' || !Number.isFinite(Number(raw))) return DEFAULT_STALE_MS;
+  return Math.min(MAX_STALE_MS, Math.max(MIN_STALE_MS, Math.round(Number(raw))));
+}
+
+/** 'gone' (no file, or another ticket's file), 'present', or 'unreadable' (the file exists but cannot be read or parsed). */
+function readTicket(filePath) {
+  let text;
+  try {
+    text = readFileSync(filePath, 'utf8');
+  } catch (error) {
+    return error?.code === 'ENOENT' ? { state: 'gone', record: null } : { state: 'unreadable', record: null };
+  }
+  try {
+    return { state: 'present', record: JSON.parse(text) };
+  } catch {
+    return { state: 'unreadable', record: null };
+  }
+}
+
+/**
+ * Compare-and-delete. Removes the file only while it still holds the ticket's id: a reaper that judged a dead owner must not delete a
+ * ticket another process re-created under the same number meanwhile. A file that cannot be read is removed only by its `owner`.
+ * `beforeUnlink` is a test seam that runs between the re-read and the unlink.
+ */
+export function removeTicket(ticket, { owner = false, beforeUnlink = null } = {}) {
   if (!ticket) return;
+  const current = readTicket(ticket.path);
+  if (current.state === 'gone') return;
+  if (current.state === 'present' && current.record?.id !== ticket.id) return;
+  if (current.state === 'unreadable' && !owner) return;
+  beforeUnlink?.(ticket);
   try {
     unlinkSync(ticket.path);
   } catch {
-    // Already removed, or never created.
+    // Already removed.
+  }
+}
+
+/** Heartbeat: refreshes the mtime of the caller's own ticket. Never creates a file (a removed ticket stays removed). */
+export function touchTicket(ticket, now = Date.now) {
+  if (!ticket) return false;
+  try {
+    const when = new Date(now());
+    utimesSync(ticket.path, when, when);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -120,75 +187,128 @@ export function ticketOwnerLive(record, { tokenOf = processStartToken, cache = n
   return live;
 }
 
+/** Removes temp files (`.tmp-<pid>-...`) left by a creator that died between writing and linking. */
+function sweepTemps(directory) {
+  let names;
+  try {
+    names = readdirSync(directory);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const match = /^\.tmp-(\d+)-/.exec(name);
+    if (!match) continue;
+    try {
+      process.kill(Number(match[1]), 0);
+    } catch (error) {
+      if (error?.code !== 'ESRCH') continue;
+      try {
+        unlinkSync(path.join(directory, name));
+      } catch {
+        // Another scanner removed it.
+      }
+    }
+  }
+}
+
 /**
  * The live tickets of one class in order, after removing the dead ones. `ignored` counts unprovable entries (see the header).
- * Each entry is `{ seq, path, record }`.
+ * Each entry is `{ seq, path, record, stale }`; `stale` is true when the owner's heartbeat is older than `staleMs` (such an entry is
+ * kept but does not hold anyone back). `now` and `beforeReap` are test seams.
  */
 export function liveTickets(root, className, options = {}) {
+  const { now = Date.now, staleMs = DEFAULT_STALE_MS, beforeReap = null } = options;
   const directory = ticketDirectory(root, className);
+  sweepTemps(directory);
   const entries = scanSequences(directory)
     .sort((a, b) => a - b)
     .map((seq) => ({ seq, path: path.join(directory, ticketName(seq)) }));
   const live = [];
   let ignored = 0;
   for (const entry of entries) {
-    let record = null;
-    try {
-      record = JSON.parse(readFileSync(entry.path, 'utf8'));
-    } catch (error) {
-      if (error?.code === 'ENOENT') continue; // removed between the scan and the read
-    }
+    const { state, record } = readTicket(entry.path);
+    if (state === 'gone') continue; // removed between the scan and the read
     const verdict = ticketOwnerLive(record, options);
     if (verdict === false) {
-      removeTicket(entry);
+      beforeReap?.(entry);
+      removeTicket({ ...entry, id: record.id });
       continue;
     }
     if (verdict === null) {
       ignored += 1;
       continue;
     }
-    live.push({ ...entry, record });
+    let stale = false;
+    try {
+      stale = staleMs > 0 && now() - statSync(entry.path).mtimeMs > staleMs;
+    } catch {
+      // Removed meanwhile: treat as fresh, the next scan drops it.
+    }
+    live.push({ ...entry, record, stale });
   }
   return { live, ignored };
+}
+
+/** The place of `ticket` among live tickets: only fresh tickets with a lower number are ahead of it. */
+function placeIn(live, ticket) {
+  const own = live.some((entry) => entry.seq === ticket.seq && entry.record.id === ticket.id);
+  const ahead = live.filter((entry) => entry.seq < ticket.seq && !entry.stale).length;
+  const queueLength = live.filter((entry) => !entry.stale || entry.record.id === ticket.id).length;
+  return { own, ahead, position: ahead + 1, queueLength: Math.max(queueLength, ahead + 1) };
 }
 
 /** 1-based position of a ticket among the live ones and the number of live tickets, or null when it is not queued. */
 export function queuePosition(root, className, ticket, options = {}) {
   if (!ticket) return null;
-  const { live } = liveTickets(root, className, options);
-  const index = live.findIndex((entry) => entry.seq === ticket.seq && entry.record.id === ticket.id);
-  return index < 0 ? null : { position: index + 1, queueLength: live.length };
+  const place = placeIn(liveTickets(root, className, options).live, ticket);
+  return place.own ? { position: place.position, queueLength: place.queueLength } : null;
 }
 
 /**
- * Waits until no live ticket is ahead of `ticket`. Resolves 'head', or 'max-wait' when `deadline` (epoch ms) passes first.
- * `onTick({ position, queueLength })` runs at most every `tickMs` while waiting. A ticket that disappeared (it is ours alone to
- * remove) is re-created at the back of the queue instead of letting the waiter starve.
+ * Waits until no fresh live ticket is ahead of `ticket`. Resolves 'head', or 'max-wait' when `deadline` (epoch ms) passes first.
+ * `onTick({ position, queueLength })` runs at most every `tickMs` while waiting. The ticket is re-created at the back of the queue
+ * ONLY when its file is gone (or now holds another ticket); a file that exists but cannot be read keeps its place, because a
+ * replacement would leave the unreadable original ahead of it and wedge the line.
  */
 export async function waitForTurn(
   root,
   className,
   ticketRef,
-  { deadline = null, pollMs = 250, tickMs = 30_000, onTick = () => {}, cmd = '' } = {}
+  {
+    deadline = null,
+    pollMs = 250,
+    tickMs = 30_000,
+    onTick = () => {},
+    cmd = '',
+    startToken = null,
+    ...liveOptions
+  } = {}
 ) {
   const cache = new Map();
   let lastTick = Date.now();
+  let recreated = 0;
   while (true) {
-    const { live } = liveTickets(root, className, { cache });
-    let index = live.findIndex(
-      (entry) => entry.seq === ticketRef.ticket.seq && entry.record.id === ticketRef.ticket.id
-    );
-    if (index < 0) {
-      const replacement = createTicket(root, className, { cmd });
-      if (!replacement) return 'head'; // cannot queue any more: fail open
-      ticketRef.ticket = replacement;
-      continue;
+    const ticket = ticketRef.ticket;
+    const { live } = liveTickets(root, className, { cache, ...liveOptions });
+    const place = placeIn(live, ticket);
+    if (!place.own) {
+      const current = readTicket(ticket.path);
+      const gone = current.state === 'gone' || (current.state === 'present' && current.record?.id !== ticket.id);
+      if (gone) {
+        removeTicket(ticket, { owner: true });
+        // Bounded: a replacement that is itself never seen (a hostile or broken directory) must not spin forever.
+        recreated += 1;
+        const replacement = recreated > MAX_RECREATIONS ? null : createTicket(root, className, { cmd, startToken });
+        if (!replacement) return 'head'; // cannot queue any more: fail open
+        ticketRef.ticket = replacement;
+        continue;
+      }
     }
-    if (index === 0) return 'head';
+    if (place.ahead === 0) return 'head';
     if (deadline !== null && Date.now() >= deadline) return 'max-wait';
     if (Date.now() - lastTick >= tickMs) {
       lastTick = Date.now();
-      onTick({ position: index + 1, queueLength: live.length });
+      onTick({ position: place.position, queueLength: place.queueLength });
     }
     const remaining = deadline === null ? pollMs : Math.max(1, Math.min(pollMs, deadline - Date.now()));
     await new Promise((resolve) => setTimeout(resolve, remaining + Math.floor(Math.random() * 25)));

@@ -630,11 +630,11 @@ describe('ph-lock: kernel-owned queue', () => {
       // its arrival is the second ticket (PEWORK-949).
       const ticketDirectory = path.join(fixture.env.PH_LOCK_DIR, 'tickets', 'heavy');
       const deadline = Date.now() + 10_000;
-      while (Date.now() < deadline) {
-        const tickets = existsSync(ticketDirectory) ? readdirSync(ticketDirectory) : [];
-        if (tickets.filter((name) => name.endsWith('.ticket')).length >= 2) break;
-        await new Promise((resolve) => setTimeout(resolve, 25));
-      }
+      const ticketCount = () =>
+        (existsSync(ticketDirectory) ? readdirSync(ticketDirectory) : []).filter((name) => name.endsWith('.ticket'))
+          .length;
+      while (Date.now() < deadline && ticketCount() < 2) await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(ticketCount()).toBeGreaterThanOrEqual(2);
       const firstGrant = waitForLine(first, 'ACQUIRED first', 5_000).then(() => 'first');
       const secondGrant = waitForLine(second, 'ACQUIRED second', 5_000).then(() => 'second');
 

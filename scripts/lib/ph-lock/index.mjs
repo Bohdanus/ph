@@ -17,7 +17,7 @@ import { randomUUID } from 'node:crypto';
 import { processStartToken } from '../process-identity.mjs';
 import { faultPoint } from '../fault-injection.mjs';
 import { isProcessGroupIdentity, processTitleMatchesGroupIdentity } from './group-identity.mjs';
-import { createTicket, queuePosition, removeTicket, waitForTurn } from './queue.mjs';
+import { createTicket, parseTicketStaleMs, queuePosition, removeTicket, touchTicket, waitForTurn } from './queue.mjs';
 
 const KEEPER = path.join(import.meta.dirname, 'keeper.pl');
 const PREFIX = '[ph-lock]';
@@ -653,10 +653,13 @@ async function acquireAt(className, options, rootOverride) {
   queue.drop = () => {
     if (queue.exitHook) process.removeListener('exit', queue.exitHook);
     queue.exitHook = null;
-    removeTicket(queue.ref.ticket);
+    clearInterval(queue.heartbeat);
+    queue.heartbeat = null;
+    removeTicket(queue.ref.ticket, { owner: true });
     queue.ref.ticket = null;
   };
-  queue.info = () => (queue.ref.ticket ? queuePosition(queue.root, queue.className, queue.ref.ticket) : null);
+  queue.info = () =>
+    queue.ref.ticket ? queuePosition(queue.root, queue.className, queue.ref.ticket, { staleMs: queue.staleMs }) : null;
   try {
     return await acquireAtQueued(className, options, rootOverride, queue);
   } finally {
@@ -695,18 +698,25 @@ async function acquireAtQueued(className, options, rootOverride, queue) {
   queue.root = root;
   queue.className = className;
   const command = options.command ?? process.argv.join(' ');
-  queue.ref.ticket = createTicket(root, className, {
-    cmd: command,
-    startToken: processStartToken(process.pid),
-  });
+  const ticketStartToken = processStartToken(process.pid);
+  queue.staleMs = options.ticketStaleMs ?? parseTicketStaleMs(env);
+  queue.ref.ticket = createTicket(root, className, { cmd: command, startToken: ticketStartToken });
   if (queue.ref.ticket) {
     queue.exitHook = () => queue.drop();
     process.once('exit', queue.exitHook);
+    // The heartbeat runs from now until the ticket is dropped: also while this waiter's keeper is queued on the slot.
+    queue.heartbeat = setInterval(
+      () => touchTicket(queue.ref.ticket),
+      options.ticketHeartbeatMs ?? Math.min(15_000, Math.max(1_000, Math.floor(queue.staleMs / 4)))
+    );
+    queue.heartbeat.unref?.();
     const turn = await waitForTurn(root, className, queue.ref, {
       deadline: waitDeadline,
       pollMs: options.queuePollMs ?? 250,
       tickMs: options.queueTickMs ?? 30_000,
       cmd: command,
+      startToken: ticketStartToken,
+      staleMs: queue.staleMs,
       onTick: ({ position, queueLength }) =>
         onWait({
           className,

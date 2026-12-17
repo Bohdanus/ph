@@ -445,8 +445,8 @@ const REVIEWED = {
   },
   'ph-lock-fairness.test.mjs': {
     scope:
-      'FIFO ticket-queue tests run entirely inside unique OS temporary directories (PH_LOCK_DIR, never a real clone or machine lock directory), removed after each test; the helper processes they spawn only take, hold or queue for locks and create tickets under those directories, and are killed by handle in afterEach.',
-    patterns: `filesystem-write:chmodSync=1 filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:utimesSync=1 filesystem-write:writeFileSync=6 subprocess:spawn=1`,
+      'FIFO ticket-queue tests run entirely inside unique OS temporary directories (PH_LOCK_DIR, never a real clone or machine lock directory), removed after each test; the helper processes they spawn only take, hold or queue for locks and create tickets under those directories, and are killed by handle in afterEach (a SIGSTOPped helper is resumed or killed by its recorded pid). Tests also damage, back-date and re-create ticket files inside those directories to exercise unreadable, stale and racing tickets.',
+    patterns: `filesystem-write:chmodSync=5 filesystem-write:mkdirSync=4 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=3 filesystem-write:utimesSync=2 filesystem-write:writeFileSync=11 subprocess:spawn=1`,
   },
   'ph-lock-machine-scope.test.mjs': {
     scope:
