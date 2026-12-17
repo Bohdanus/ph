@@ -475,7 +475,7 @@ describe('closing one photo (PEWORK-579)', () => {
     expect(binding.workspace.getSnapshot().sessions.map((s) => s.id)).toEqual([a]);
   });
 
-  it('a failed neighbour preparation keeps the closing photo open, live and active', async () => {
+  it('a neighbour switch the store refuses keeps the closing photo open, live and active', async () => {
     const env = setup((host) => ({
       ...host,
       dispatch: (action) => {
@@ -540,6 +540,50 @@ describe('closing one photo (PEWORK-579)', () => {
     await expect(binding.closePhoto(b, ask)).resolves.toEqual({ ok: false, reason: 'live-mismatch' });
     expect(ask).not.toHaveBeenCalled();
     expect(live(result).documentId).toBe('photo-rogue');
+  });
+
+  it('a user switch while the neighbour is preparing supersedes the close: the closing photo stays open and parked', async () => {
+    const { result, binding, a, b, c } = threePhotos();
+    await act(async () => {
+      await binding.workspace.switchTo(b);
+    });
+    let outcome: unknown;
+    await act(async () => {
+      const closing = binding.closePhoto(b, discard);
+      // closePhoto is waiting on the decision; the user switches to C first.
+      await Promise.resolve();
+      const userSwitch = binding.workspace.switchTo(c);
+      outcome = await closing;
+      await userSwitch;
+    });
+
+    expect(outcome).toMatchObject({ ok: false });
+    expect(binding.workspace.getSnapshot().sessions.map((s) => s.id)).toEqual([a, b, c]);
+    void result;
+  });
+
+  it('Cancel on the ACTIVE photo changes nothing, and a DIRTY parked photo is untouched by closing another', async () => {
+    const { result, binding, a, b, c } = threePhotos();
+    act(() => {
+      result.current.layers.removeLayer('target');
+    });
+    await act(async () => {
+      await binding.workspace.switchTo(a);
+    });
+    const dirtyC = binding.workspace.getSnapshot().sessions.find((s) => s.id === c)!;
+    expect(dirtyC.data.layers.target).toBeUndefined();
+    const liveBefore = live(result);
+
+    await act(async () => {
+      await expect(binding.closePhoto(a, cancel)).resolves.toEqual({ ok: false, reason: 'cancelled' });
+    });
+    expect(live(result)).toBe(liveBefore);
+
+    await act(async () => {
+      await binding.closePhoto(b, discard);
+    });
+    expect(binding.workspace.getSnapshot().sessions.find((s) => s.id === c)).toBe(dirtyC);
+    expect(live(result)).toBe(liveBefore);
   });
 
   it('unknown, malformed and already closed targets are refused without asking', async () => {

@@ -413,6 +413,19 @@ describe('closing the live document', () => {
     expect(live(result)).toBe(state);
   });
 
+  it('is refused while another photo is parked (it would strand it)', () => {
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    openPhoto(result, 'photo-b', 'B', true);
+    const state = live(result);
+
+    act(() => {
+      result.current.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' });
+    });
+
+    expect(live(result)).toBe(state);
+  });
+
   it('does not touch shared state: colours and tool stay', () => {
     const result = setup();
     openPhoto(result, 'photo-a', 'A', false);

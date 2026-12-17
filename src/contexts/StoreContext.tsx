@@ -2440,13 +2440,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
     if (action.type === 'CLOSE_LIVE_DOCUMENT') {
       if (!canPark(currentState)) return;
+      // Closing the live document while others are parked would strand them (nothing could be switched to again).
+      if (parkedDocumentIdsRef.current.size > 0) return;
       if (hasPendingHistoryReplayPresentation(currentState.documentId, currentState.documentRevision)) return;
       // The same departure as a replacement that does not retain: the document's assets and presentation caches end with it.
       getAssetRegistry().disposeDocument(currentState.documentId);
       latestStateRef.current = reducer(currentState, action);
       previewLayersRef.current = {};
       replayAnchor.current = null;
+      viewStateRef.current = resetViewTransformPreservingPreferences(viewStateRef.current);
       rawDispatch(action);
+      clearTextRasterCache();
       return;
     }
     if (action.type === 'RELEASE_PARKED_DOCUMENT') {

@@ -116,7 +116,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       return { ok: true, closedId: record.id, activeId: null };
     }
     const switched = await workspace.switchTo(neighbor);
-    if (!switched.ok) return { ok: false, reason: 'neighbor-failed' };
+    if (!switched.ok) return { ok: false, reason: switched.reason === 'superseded' ? 'superseded' : 'neighbor-failed' };
     const after = workspace.getSnapshot();
     // The user may have moved again while the neighbour was preparing; only close this photo if it is still a parked one.
     if (after.activeId === record.id || !getSession(after, record.id)) return { ok: false, reason: 'superseded' };
