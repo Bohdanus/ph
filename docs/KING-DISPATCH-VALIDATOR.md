@@ -149,6 +149,6 @@ Per row, strongest first: `landed` (a cited word landed on `origin/main` and is 
 
 What `landed` does not say: that the card's scope still exists on main, that it is wired into production, that it was reviewed, or that CI passed. Those are separate questions this read-only report does not answer. The report is evidence for a human; it never moves a card.
 
-Exit status: 0 complete; 2 usage or an unreadable snapshot (nothing printed); 3 the report was printed but is incomplete (a shallow clone, or a row `inconclusive`): do not read missing evidence as absent. The message search is capped at 50 commits per row; a row that reaches it says `card-search-truncated`.
+Exit status: 0 complete; 2 usage or an unreadable snapshot (nothing printed); 3 the report was printed but is incomplete (a shallow clone, or a row `inconclusive`): do not read missing evidence as absent. The message search is capped at 50 commits per row; a row that reaches it says `card-search-truncated`. Of the hits it finds, only the newest five commits (and the newest five body mentions) are listed; a row with more says `card-hits-capped`.
 
 Run it where `origin/main` and `mirror/main` exist and the history is complete; in a shallow clone every answer git could give is `inconclusive`.

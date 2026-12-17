@@ -162,10 +162,35 @@ function malformedKind(token) {
 const CANONICAL_DEPTH = 32;
 
 /**
+ * The text of an object that keeps its state outside its own enumerable keys, or null for any other object. A Date, a
+ * Map, a Set, a boxed primitive, a RegExp and an Error all have NO own enumerable keys, so a reading that stopped at
+ * the keys would print each of them as `{}` and give two different ones the same text. Map entries and Set members
+ * are sorted by their own text, so insertion order is not part of the value.
+ */
+function canonicalBuiltin(value, depth, seen) {
+  const text = (v) => canonicalText(v, depth + 1, seen);
+  if (value instanceof Date) return `#date(${text(value.getTime())})`;
+  if (value instanceof Map)
+    return `#map(${[...value]
+      .map(([k, v]) => `${text(k)}=>${text(v)}`)
+      .sort()
+      .join(',')})`;
+  if (value instanceof Set) return `#set(${[...value].map(text).sort().join(',')})`;
+  if (value instanceof Number) return `#number-object(${text(value.valueOf())})`;
+  if (value instanceof Boolean) return `#boolean-object(${text(value.valueOf())})`;
+  if (value instanceof String) return `#string-object(${text(value.valueOf())})`;
+  if (value instanceof RegExp) return `#regexp(${JSON.stringify(value.source)},${JSON.stringify(value.flags)})`;
+  if (value instanceof Error) return `#error(${JSON.stringify(value.name)},${JSON.stringify(value.message)})`;
+  return null;
+}
+
+/**
  * A canonical, total text for any value, so two different malformed tokens give two different digests and the same
  * token always gives the same one. Object keys are sorted, numbers keep their sign of zero and their NaN/Infinity,
- * and every value JSON cannot show is tagged with its kind. It never throws: a getter, a Proxy trap or a cycle ends
- * in a marker instead.
+ * and every value JSON cannot show is tagged with its kind: a Date, Map, Set, boxed primitive, RegExp or Error by its
+ * own state, any other non-plain object by its constructor name. A plain object or array prints exactly as it always
+ * did, so no digest recorded for plain JSON moves. It never throws: a getter, a Proxy trap or a cycle ends in a marker
+ * instead.
  */
 function canonicalText(value, depth = 0, seen = new Set()) {
   try {
@@ -198,8 +223,15 @@ function canonicalText(value, depth = 0, seen = new Set()) {
           parts.push(i in value ? canonicalText(value[i], depth + 1, seen) : '#hole');
         return `[${parts.join(',')}]`;
       }
+      const builtin = canonicalBuiltin(value, depth, seen);
+      if (builtin !== null) return builtin;
       const keys = Object.keys(value).sort();
-      return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalText(value[k], depth + 1, seen)}`).join(',')}}`;
+      const body = `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalText(value[k], depth + 1, seen)}`).join(',')}}`;
+      // Plain means the prototype is null or a root object (`Object.prototype` of ANY realm: a structuredClone or a
+      // vm context makes objects whose prototype is not this realm's), so a plain object never changes its text.
+      const prototype = Object.getPrototypeOf(value);
+      if (prototype === null || Object.getPrototypeOf(prototype) === null) return body;
+      return `#${JSON.stringify(typeof prototype.constructor === 'function' ? prototype.constructor.name : null)}${body}`;
     } finally {
       seen.delete(value);
     }

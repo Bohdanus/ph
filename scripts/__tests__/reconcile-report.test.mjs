@@ -1,4 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   ALLOWED_GIT_COMMANDS,
@@ -13,6 +18,10 @@ import {
   urlBaseWords,
 } from '../lib/reconcile-report.mjs';
 import { INCOMPLETE_EXIT_CODE, realGit, run } from '../king-reconcile-report.mjs';
+
+// The real-git describe at the end makes throwaway repositories and spawns a few git processes per test, so this file is
+// bounded by spawn cost, not computation (see suite-budgets.test.mjs).
+vi.setConfig({ testTimeout: 30_000 });
 
 /**
  * An in-memory model of the few read-only git commands the tool may issue. Commits are created in order, so
@@ -57,17 +66,22 @@ function fakeRepo() {
     }
     if (cmd === 'merge-base' && rest[0] === '--is-ancestor') {
       const [a, ref] = [rest[1], rest[2]];
-      if (!refs[ref] || !commits.has(a)) return { status: 128, stdout: '' };
-      return { status: ancestors(refs[ref]).has(a) ? 0 : 1, stdout: '' };
+      const tip = refs[ref] ?? (commits.has(ref) ? ref : undefined); // a ref name or a commit
+      if (!tip || !commits.has(a)) return { status: 128, stdout: '' };
+      return { status: ancestors(tip).has(a) ? 0 : 1, stdout: '' };
     }
     if (cmd === 'log' && rest.includes('--first-parent')) {
+      // Real git applies the first-parent walk before an ancestry-path cut and then returns almost nothing, so the
+      // fake does not pretend to model that combination: the real-git tests below are the ones that know it.
+      if (rest.includes('--ancestry-path')) return { status: 129, stdout: '', stderr: 'fake git: unsupported' };
       const [sha, ref] = rest[rest.length - 1].split('..');
       const chain = [];
       for (let c = refs[ref]; c; c = commits.get(c).parents[0]) chain.push(c);
-      const onPath = chain.filter((c) => c !== sha && ancestors(c).has(sha)).reverse(); // oldest first
+      const excluded = ancestors(sha);
+      const line = chain.filter((c) => !excluded.has(c)).reverse(); // `sha..ref` along the first parents, oldest first
       return {
         status: 0,
-        stdout: onPath.map((c) => `${c}\t${commits.get(c).parents.join(' ')}\t${commits.get(c).subject}\n`).join(''),
+        stdout: line.map((c) => `${c}\t${commits.get(c).parents.join(' ')}\t${commits.get(c).subject}\n`).join(''),
       };
     }
     if (cmd === 'log' && rest.includes('-1')) {
@@ -234,6 +248,36 @@ describe('classifyCandidate', () => {
     const r = world();
     const out = classifyCandidate(M, r.git, REFS);
     expect(out).toMatchObject({ classification: 'landed', introducedBy: null });
+  });
+
+  it('credits the first merge that contains the commit, wherever it sits on a first-parent line of 1 to 12 commits', () => {
+    const sha = (n) => n.toString(16).padStart(40, '0');
+    for (let length = 1; length <= 12; length++) {
+      for (let at = 0; at < length; at++) {
+        // root <- line[0] <- line[1] <- ... ; the side commit hangs off the root and is merged in at line[at].
+        const r = fakeRepo();
+        const root = sha(1);
+        const side = sha(2);
+        r.commit(root, [], 'root');
+        r.commit(side, [root], 'side work');
+        let previous = root;
+        let merge = null;
+        for (let i = 0; i < length; i++) {
+          const id = sha(100 + i);
+          if (i === at) {
+            r.commit(id, [previous, side], `Merge side at ${i}`);
+            merge = id;
+          } else r.commit(id, [previous], `line ${i}`);
+          previous = id;
+        }
+        r.ref('origin/main', previous);
+        r.ref('mirror/main', previous);
+        expect(classifyCandidate(side, r.git, REFS), `length ${length}, merged at ${at}`).toMatchObject({
+          classification: 'landed',
+          introducedBy: { sha: merge },
+        });
+      }
+    }
   });
 
   it('a hex word that names no object is not-found; one that names a tree is not-a-commit', () => {
@@ -667,6 +711,37 @@ describe('ancestry is not attribution', () => {
     expect(verdictOf(r, 'PEWORK-53', P2).verdict).toBe('landed-unattributed');
   });
 
+  it('says why: a mirror-only verdict carries the mirror-only reason, and an unattributed one does not', () => {
+    const r = base();
+    r.commit(P1, [A], 'feat: mirror only (PEWORK-52)');
+    r.ref('origin/main', A);
+    r.ref('mirror/main', P1);
+    expect(verdictOf(r, 'PEWORK-52', P1).reasons).toEqual(['mirror-only']);
+    expect(verdictOf(r, 'PEWORK-53', P1).reasons).toEqual(['unattributed:other-card']);
+  });
+
+  it('a row whose only evidence is an ambiguous abbreviation is inconclusive, never not-landed, and says why', () => {
+    const r = base();
+    r.commit('a1b2c3d4eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', [A], 'twin one');
+    r.commit('a1b2c3d4ffffffffffffffffffffffffffffffff', [A], 'twin two');
+    on(r, A);
+    const row = verdictOf(r, 'PEWORK-57', 'done in a1b2c3d4e');
+    expect(row.candidates.map((c) => c.classification)).toEqual(['ambiguous']);
+    expect(row.verdict).toBe('inconclusive');
+    expect(row.reasons).toEqual(['ambiguous-candidate']);
+  });
+
+  it('an ambiguous word beside a subject hit still names the ambiguity while the row stays possibly-landed', () => {
+    const r = base();
+    r.commit('a1b2c3d4eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', [A], 'twin one');
+    r.commit('a1b2c3d4ffffffffffffffffffffffffffffffff', [A], 'twin two');
+    r.commit(P1, [A], 'feat: rebased delivery (PEWORK-58)');
+    on(r, P1);
+    const row = verdictOf(r, 'PEWORK-58', 'was a1b2c3d4e');
+    expect(row.verdict).toBe('possibly-landed');
+    expect(row.reasons).toEqual(['ambiguous-candidate']);
+  });
+
   it('a 32-hex Notion id that no object has is not-a-sha, so a row that cites only ids and run ids is no-candidates', () => {
     const r = base();
     on(r, A);
@@ -928,6 +1003,237 @@ describe('the shallow probe fails closed', () => {
       expect(report.shallow).toBe(true);
       expect(report.rows[0].verdict).toBe('inconclusive');
     }
+  });
+});
+
+/**
+ * Everything above talks to an in-memory model of git, and a model only knows what its author believed about git. The
+ * review of PEWORK-293 found two commands whose real output disagreed with the model (a first-parent ancestry-path log
+ * and a message search), so these tests run the same library against a throwaway repository and real git processes.
+ */
+describe('against a real git repository (review of PEWORK-293)', () => {
+  const directories = [];
+  afterEach(() => {
+    for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
+  });
+
+  /** A throwaway repository on branch `main`; every call is a real git process with a fixed identity and no signing. */
+  function scratchRepo() {
+    const dir = mkdtempSync(join(tmpdir(), 'reconcile-real-'));
+    directories.push(dir);
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')));
+    const config = [
+      '-c',
+      'user.name=Test',
+      '-c',
+      'user.email=test@example.com',
+      '-c',
+      'commit.gpgsign=false',
+      '-c',
+      'core.autocrlf=false',
+    ];
+    const sh = (...args) => {
+      const result = spawnSync('git', [...config, ...args], { cwd: dir, encoding: 'utf8', env });
+      if (result.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${result.stderr}`);
+      return result.stdout.trim();
+    };
+    // The runner the library sees: the same shape as `realGit`, but pointed at the scratch repository.
+    const git = (args) => {
+      const result = spawnSync('git', args, { cwd: dir, encoding: 'utf8', env });
+      return { status: result.status ?? 128, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
+    };
+    sh('init', '-q', '-b', 'main');
+    let files = 0;
+    const commit = (subject, body = '') => {
+      files += 1;
+      writeFileSync(join(dir, `file-${files}.txt`), `${files}\n`);
+      sh('add', '-A');
+      sh('commit', '-q', '-m', body ? `${subject}\n\n${body}` : subject);
+      return sh('rev-parse', 'HEAD');
+    };
+    const head = () => sh('rev-parse', 'HEAD');
+    return { dir, sh, git, commit, head };
+  }
+
+  const REF = ['main'];
+  const classify = (r, sha) => classifyCandidate(sha, r.git, REF);
+  const rowOf = (r, code, evidence = 'no commit word here') =>
+    reconcileRows({ rows: [{ code, state: 'Proposed', evidence }] }, r.git, { refs: REF }).rows[0];
+
+  it('credits EVERY commit of a merged branch to the merge into main, and a commit already on the main line to nothing', () => {
+    const r = scratchRepo();
+    const root = r.commit('root');
+    r.sh('checkout', '-q', '-b', 'feat');
+    const branch = [r.commit('feat one (PEWORK-7)'), r.commit('feat two'), r.commit('feat three')];
+    r.sh('checkout', '-q', 'main');
+    const moved = r.commit('main moves');
+    r.sh('merge', '-q', '--no-ff', '-m', 'Merge task/pework-7 into main', 'feat');
+    const merge = r.head();
+    // `git log --first-parent --ancestry-path` returns nothing for the first and second of these: only the tip is found.
+    for (const sha of branch) {
+      expect(classify(r, sha), sha).toMatchObject({
+        classification: 'landed',
+        introducedBy: { sha: merge, subject: 'Merge task/pework-7 into main' },
+      });
+    }
+    // On the first-parent line already: landed as itself, not credited to the merge that follows it.
+    for (const sha of [root, moved, merge]) {
+      expect(classify(r, sha), sha).toMatchObject({ classification: 'landed', introducedBy: null });
+    }
+  });
+
+  it('credits a commit to the merge INTO main when its branch had merged main in first (a sync merge)', () => {
+    const r = scratchRepo();
+    r.commit('root');
+    r.sh('checkout', '-q', '-b', 'side');
+    const work = r.commit('feature work (PEWORK-30)');
+    r.sh('checkout', '-q', 'main');
+    r.commit('main moves again');
+    r.sh('checkout', '-q', 'side');
+    r.sh('merge', '-q', '--no-ff', '-m', 'Merge main into the feature branch', 'main');
+    const sync = r.head();
+    r.sh('checkout', '-q', 'main');
+    r.sh('merge', '-q', '--no-ff', '-m', 'Merge task/pework-30-feature into main', 'side');
+    const merge = r.head();
+    expect(classify(r, work)).toMatchObject({ classification: 'landed', introducedBy: { sha: merge } });
+    expect(classify(r, sync)).toMatchObject({ classification: 'landed', introducedBy: { sha: merge } });
+  });
+
+  it('finds the right merge among several later ones, over a long first-parent line', () => {
+    const r = scratchRepo();
+    r.commit('root');
+    const merged = [];
+    for (const name of ['first', 'second', 'third']) {
+      r.sh('checkout', '-q', '-b', name);
+      const commits = [r.commit(`${name} one`), r.commit(`${name} two`)];
+      r.sh('checkout', '-q', 'main');
+      for (let n = 0; n < 5; n++) r.commit(`filler after ${name} ${n}`);
+      r.sh('merge', '-q', '--no-ff', '-m', `Merge ${name} into main`, name);
+      merged.push({ name, commits, merge: r.head() });
+      for (let n = 0; n < 4; n++) r.commit(`filler after merging ${name} ${n}`);
+    }
+    for (const { name, commits, merge } of merged) {
+      for (const sha of commits) {
+        expect(classify(r, sha), `${name} ${sha}`).toMatchObject({
+          introducedBy: { sha: merge, subject: `Merge ${name} into main` },
+        });
+      }
+    }
+  });
+
+  it('a cited commit that is only on a side branch is on-branch-only and has no merge', () => {
+    const r = scratchRepo();
+    r.commit('root');
+    r.sh('checkout', '-q', '-b', 'wip');
+    const wip = r.commit('wip (PEWORK-9)');
+    r.sh('checkout', '-q', 'main');
+    r.commit('main moves');
+    expect(classify(r, wip)).toMatchObject({ classification: 'on-branch-only', landedOn: [] });
+    expect(classify(r, wip).introducedBy).toBeNull();
+  });
+
+  describe('the card-code message search', () => {
+    it('a body that only mentions the code never makes the row possibly-landed; a subject hit does', () => {
+      const r = scratchRepo();
+      r.commit('feat: x', 'Follow-up of PEWORK-9, which is unrelated to this change.');
+      const mentioned = rowOf(r, 'PEWORK-9');
+      expect(mentioned.verdict).toBe('no-candidates');
+      expect(mentioned.cardCommits).toEqual([]);
+      expect(mentioned.mentions.map((m) => m.subject)).toEqual(['feat: x']);
+      r.commit('fix: the thing (PEWORK-9)');
+      const delivered = rowOf(r, 'PEWORK-9');
+      expect(delivered.verdict).toBe('possibly-landed');
+      expect(delivered.cardCommits.map((c) => [c.subject, c.via])).toEqual([['fix: the thing (PEWORK-9)', 'subject']]);
+    });
+
+    it('matches the code case-insensitively, at the end of the subject, and not as the prefix of another code', () => {
+      const r = scratchRepo();
+      r.commit('work on pework-12 is done');
+      r.commit('finish PEWORK-13');
+      r.commit('feat: other (PEWORK-140)');
+      r.commit('feat: another (PEWORK-1400) and (PEWORK-14000)');
+      expect(rowOf(r, 'PEWORK-12').cardCommits.map((c) => c.subject)).toEqual(['work on pework-12 is done']);
+      expect(rowOf(r, 'PEWORK-13').cardCommits.map((c) => c.subject)).toEqual(['finish PEWORK-13']);
+      expect(rowOf(r, 'PEWORK-14').cardCommits).toEqual([]);
+      expect(rowOf(r, 'PEWORK-14').verdict).toBe('no-candidates');
+      expect(rowOf(r, 'PEWORK-140').cardCommits.map((c) => c.subject)).toEqual(['feat: other (PEWORK-140)']);
+    });
+
+    it('lists the newest five commits and says when there were more', () => {
+      const r = scratchRepo();
+      for (let n = 1; n <= 5; n++) r.commit(`chore: step ${n} (PEWORK-15)`);
+      const five = rowOf(r, 'PEWORK-15');
+      expect(five.cardCommits).toHaveLength(5);
+      expect(five.reasons).toEqual([]);
+      r.commit('chore: step 6 (PEWORK-15)');
+      r.commit('chore: step 7 (PEWORK-15)');
+      const seven = rowOf(r, 'PEWORK-15');
+      expect(seven.cardCommits.map((c) => c.subject)).toEqual([
+        'chore: step 7 (PEWORK-15)',
+        'chore: step 6 (PEWORK-15)',
+        'chore: step 5 (PEWORK-15)',
+        'chore: step 4 (PEWORK-15)',
+        'chore: step 3 (PEWORK-15)',
+      ]);
+      expect(seven.reasons).toEqual(['card-hits-capped']);
+    });
+
+    it('says so when there are more than five body mentions, too', () => {
+      const r = scratchRepo();
+      for (let n = 1; n <= 6; n++) r.commit(`chore: step ${n}`, 'Related to PEWORK-16');
+      const row = rowOf(r, 'PEWORK-16');
+      expect(row.mentions).toHaveLength(5);
+      expect(row.reasons).toEqual(['card-hits-capped']);
+      expect(row.verdict).toBe('no-candidates');
+    });
+
+    it('a reverted delivery is reverted: git writes the "This reverts commit" line the search relies on', () => {
+      const r = scratchRepo();
+      r.commit('root');
+      r.commit('feat: the thing (PEWORK-17)');
+      r.sh('revert', '--no-edit', 'HEAD');
+      const row = rowOf(r, 'PEWORK-17');
+      expect(row.verdict).toBe('reverted');
+      expect(row.reasons).toEqual(['card-commit-reverted']);
+      const cited = r.sh('rev-parse', 'HEAD~1');
+      const viaCitation = rowOf(r, 'PEWORK-17', `done in ${cited}`);
+      expect(viaCitation.verdict).toBe('reverted');
+      expect(viaCitation.candidates[0].attribution).toMatchObject({ kind: 'subject', attributed: true });
+      expect(viaCitation.candidates[0].attribution.revertedBy.subject).toBe('Revert "feat: the thing (PEWORK-17)"');
+    });
+  });
+
+  describe('what a cited commit proves, with real commit messages', () => {
+    it('a base the row branched from is landed-unattributed, a commit that names it is landed, a trailer counts too', () => {
+      const r = scratchRepo();
+      const root = r.commit('root');
+      const delivery = r.commit('feat: the thing (PEWORK-20)');
+      const trailer = r.commit('serialize the stale-lock break', 'Body text.\n\nTicket: PEWORK-21\nChat: x');
+      const other = r.commit('feat: another card (PEWORK-22)');
+      // A row with no commit of its own (no subject names PEWORK-24), only a base it started from.
+      const base = rowOf(r, 'PEWORK-24', `Branched from ${root}, nothing implemented yet`);
+      expect(base.verdict).toBe('landed-unattributed');
+      expect(base.reasons).toEqual(['unattributed:none']);
+      expect(rowOf(r, 'PEWORK-20', `done in ${delivery}`).verdict).toBe('landed');
+      expect(rowOf(r, 'PEWORK-21', `done in ${trailer}`).candidates[0].attribution.kind).toBe('trailer');
+      expect(rowOf(r, 'PEWORK-21', `done in ${trailer}`).verdict).toBe('landed');
+      const wrongCard = rowOf(r, 'PEWORK-25', `see ${other}`);
+      expect(wrongCard.verdict).toBe('landed-unattributed');
+      expect(wrongCard.candidates[0].attribution).toMatchObject({ kind: 'other-card', codes: ['PEWORK-22'] });
+    });
+
+    it('a commit that landed through a merge named after the card is attributed by the merge subject', () => {
+      const r = scratchRepo();
+      r.commit('root');
+      r.sh('checkout', '-q', '-b', 'task');
+      const work = r.commit('serialize the stale-lock break');
+      r.sh('checkout', '-q', 'main');
+      r.commit('main moves');
+      r.sh('merge', '-q', '--no-ff', '-m', 'Merge task/pework-23-locks (PEWORK-23) into main', 'task');
+      const row = rowOf(r, 'PEWORK-23', `done in ${work}`);
+      expect(row.verdict).toBe('landed');
+      expect(row.candidates[0].attribution).toMatchObject({ kind: 'merge-subject', attributed: true });
+    });
   });
 });
 
