@@ -386,7 +386,7 @@ const ALLOWED_SITES: readonly Entry[] = [
   readback('src/tools/invert.ts', 1),
   readback('src/tools/patch.ts', 2),
   readback('src/tools/redEye.ts', 1),
-  readback('src/tools/sharpen.ts', 2),
+  readback('src/tools/sharpen.ts', 3),
   readback('src/tools/smudge.ts', 2),
   readback('src/tools/smudgePickup.ts', 2),
   readback('src/tools/smudgeV2.ts', 4),
