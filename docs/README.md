@@ -58,19 +58,20 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 
 ## Architecture decisions and proposals
 
-| Document                                                                                                                   | Its one job                                                                                                  |
-| -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| [`adr/0001-multi-document-and-rendering-refactor-sequence.md`](adr/0001-multi-document-and-rendering-refactor-sequence.md) | Proposed sequencing for multi-document support and future rendering work during the history migration        |
-| [`MULTI-DOCUMENT-SESSION.md`](MULTI-DOCUMENT-SESSION.md)                                                                   | Proposed `DocumentSession` lifecycle, state split and slice order for opening several images at once         |
-| [`DOCUMENT-OPEN-ROUTES.md`](DOCUMENT-OPEN-ROUTES.md)                                                                       | Census of every route that opens or replaces the document, with the open-race findings                       |
-| [`adr/0002-everyday-parity-bar.md`](adr/0002-everyday-parity-bar.md)                                                       | Accepted pixel-difference budget for legacy-vs-durable navigation and export parity                          |
-| [`adr/0003-entry-mid-scope.md`](adr/0003-entry-mid-scope.md)                                                               | Accepted entry- and mid-level migration scope, with pro features explicitly deferred                         |
-| [`adr/0004-filter-system-hardening.md`](adr/0004-filter-system-hardening.md)                                               | Proposed filter-system hardening, with the PEWORK-153 audit of its claims                                    |
-| [`adr/0005-filter-execution-model.md`](adr/0005-filter-execution-model.md)                                                 | Proposed filter execution model (PEWORK-242): measured preview, apply and undo cost, WebGL2 plus checkpoints |
-| [`adr/0006-layer-topology-and-isolated-groups.md`](adr/0006-layer-topology-and-isolated-groups.md)                         | Proposed layer topology (PEWORK-114): node identity, isolated groups, masks, refusals, integration handoff   |
-| [`adr/0007-clipping-and-pass-through.md`](adr/0007-clipping-and-pass-through.md)                                           | Proposed clipping runs and pass-through groups (PEWORK-116): topology 1.1, formulas, refusals, PSD table     |
-| [`adr/0009-face-selection-poc.md`](adr/0009-face-selection-poc.md)                                                         | Proposed Face Selection PoC (PEWORK-1026): face-oval preview, detector contract, undoable apply, not wired   |
-| [`adr/0001-opus-review-prompt.md`](adr/0001-opus-review-prompt.md)                                                         | The bounded prompt for an independent review of the proposed architecture decision                           |
+| Document                                                                                                                   | Its one job                                                                                                      |
+| -------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| [`adr/0001-multi-document-and-rendering-refactor-sequence.md`](adr/0001-multi-document-and-rendering-refactor-sequence.md) | Proposed sequencing for multi-document support and future rendering work during the history migration            |
+| [`MULTI-DOCUMENT-SESSION.md`](MULTI-DOCUMENT-SESSION.md)                                                                   | Proposed `DocumentSession` lifecycle, state split and slice order for opening several images at once             |
+| [`DOCUMENT-OPEN-ROUTES.md`](DOCUMENT-OPEN-ROUTES.md)                                                                       | Census of every route that opens or replaces the document, with the open-race findings                           |
+| [`adr/0002-everyday-parity-bar.md`](adr/0002-everyday-parity-bar.md)                                                       | Accepted pixel-difference budget for legacy-vs-durable navigation and export parity                              |
+| [`adr/0003-entry-mid-scope.md`](adr/0003-entry-mid-scope.md)                                                               | Accepted entry- and mid-level migration scope, with pro features explicitly deferred                             |
+| [`adr/0004-filter-system-hardening.md`](adr/0004-filter-system-hardening.md)                                               | Proposed filter-system hardening, with the PEWORK-153 audit of its claims                                        |
+| [`adr/0005-filter-execution-model.md`](adr/0005-filter-execution-model.md)                                                 | Proposed filter execution model (PEWORK-242): measured preview, apply and undo cost, WebGL2 plus checkpoints     |
+| [`adr/0006-layer-topology-and-isolated-groups.md`](adr/0006-layer-topology-and-isolated-groups.md)                         | Proposed layer topology (PEWORK-114): node identity, isolated groups, masks, refusals, integration handoff       |
+| [`adr/0007-clipping-and-pass-through.md`](adr/0007-clipping-and-pass-through.md)                                           | Proposed clipping runs and pass-through groups (PEWORK-116): topology 1.1, formulas, refusals, PSD table         |
+| [`adr/0008-ai-model-download-consent.md`](adr/0008-ai-model-download-consent.md)                                           | Proposed AI model download consent (PEWORK-1025): set manifest, 500,000-byte rule, consent key, session, handoff |
+| [`adr/0009-face-selection-poc.md`](adr/0009-face-selection-poc.md)                                                         | Proposed Face Selection PoC (PEWORK-1026): face-oval preview, detector contract, undoable apply, not wired       |
+| [`adr/0001-opus-review-prompt.md`](adr/0001-opus-review-prompt.md)                                                         | The bounded prompt for an independent review of the proposed architecture decision                               |
 
 ## Working practice
 

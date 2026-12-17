@@ -54,6 +54,9 @@ const app = vi.hoisted(() => ({
   handleImageSave: vi.fn(),
 }));
 
+// The import revision `documentImportRevision()` reports; a test moves it to model a replacement that began meanwhile.
+const importRevision = vi.hoisted(() => ({ current: 0 }));
+
 const file = vi.hoisted(() => ({
   openNewImageDialog: vi.fn(),
   openLoadImageDialog: vi.fn(),
@@ -82,7 +85,10 @@ vi.mock('../../../tools/tool-visibility.ts', async (importOriginal) => {
 });
 vi.mock('../../../contexts/useCurrentTool.tsx', () => ({ useCurrentTool: () => ({ patchToolArgs: vi.fn() }) }));
 vi.mock('../../../contexts/StoreContext.tsx', () => ({ useStore: () => [storeState, dispatch] }));
-vi.mock('../../../hooks/useApp.ts', () => ({ useApp: () => app }));
+vi.mock('../../../hooks/useApp.ts', () => ({
+  useApp: () => app,
+  documentImportRevision: () => importRevision.current,
+}));
 vi.mock('../../../contexts/useFile.tsx', () => ({ useFile: () => file }));
 vi.mock('../../../contexts/useHistory.ts', () => ({ useHistory: () => history }));
 vi.mock('../../../contexts/useLayer.ts', () => ({ useLayers: () => layers }));
@@ -213,6 +219,7 @@ async function declineDiscard() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  importRevision.current = 0;
   invert.refusal = null;
   storeState.canvasRef = { current: null };
   storeState.currentArgs = { current: { toolName: 'draw' } as ToolArgs };
@@ -1109,8 +1116,83 @@ describe('DesktopHeader File > Open', () => {
     await clickFileMenuItem('header-file-open-button');
 
     await waitFor(() => expect(file.openLoadImageDialog).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(app.setImageFromUpload).toHaveBeenCalledExactlyOnceWith(upload));
+    await waitFor(() =>
+      expect(app.setImageFromUpload).toHaveBeenCalledExactlyOnceWith(upload, { startedAtRevision: 0 })
+    );
     expect(screen.queryByTestId('header-file-open-button')).toBeNull();
+  });
+
+  describe('against a document replacement that begins while the picked file is still decoding', () => {
+    /** A picker promise the test settles by hand, so the moment the decode finishes is the test's choice. */
+    const deferredUpload = () => {
+      let resolve!: (value: { fileName: string; image: HTMLImageElement } | null) => void;
+      const promise = new Promise<{ fileName: string; image: HTMLImageElement } | null>((res) => {
+        resolve = res;
+      });
+      return { promise, resolve };
+    };
+
+    it('hands the import the revision observed when Open was clicked, not the one at the decode', async () => {
+      const upload = { fileName: 'slow.png', image: {} as HTMLImageElement };
+      const decode = deferredUpload();
+      file.openLoadImageDialog.mockReturnValueOnce(decode.promise);
+      importRevision.current = 7;
+      renderHeader();
+
+      await clickFileMenuItem('header-file-open-button');
+      await waitFor(() => expect(file.openLoadImageDialog).toHaveBeenCalledTimes(1));
+      // Another Open, a New or a recovery committed while this file decodes.
+      importRevision.current = 8;
+      await act(async () => {
+        decode.resolve(upload);
+      });
+
+      // `setImageFromUpload` compares the token with its live counter and opens nothing, so the newer document stays.
+      await waitFor(() => expect(app.setImageFromUpload).toHaveBeenCalledTimes(1));
+      expect(app.setImageFromUpload).toHaveBeenCalledWith(upload, { startedAtRevision: 7 });
+    });
+
+    it('gives each of two overlapping Open requests the revision of its own click', async () => {
+      const first = deferredUpload();
+      const second = deferredUpload();
+      file.openLoadImageDialog.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+      const slow = { fileName: 'slow.png', image: {} as HTMLImageElement };
+      const fast = { fileName: 'fast.png', image: {} as HTMLImageElement };
+      importRevision.current = 3;
+      renderHeader();
+
+      await clickFileMenuItem('header-file-open-button');
+      await waitFor(() => expect(file.openLoadImageDialog).toHaveBeenCalledTimes(1));
+      await clickFileMenuItem('header-file-open-button');
+      await waitFor(() => expect(file.openLoadImageDialog).toHaveBeenCalledTimes(2));
+      await act(async () => {
+        second.resolve(fast);
+      });
+      // The fast request opened its document, which is a replacement that began after the slow click.
+      importRevision.current = 4;
+      await act(async () => {
+        first.resolve(slow);
+      });
+
+      await waitFor(() => expect(app.setImageFromUpload).toHaveBeenCalledTimes(2));
+      expect(app.setImageFromUpload).toHaveBeenNthCalledWith(1, fast, { startedAtRevision: 3 });
+      expect(app.setImageFromUpload).toHaveBeenNthCalledWith(2, slow, { startedAtRevision: 3 });
+    });
+
+    it('takes the revision before the discard prompt, so a replacement during it overtakes the Open', async () => {
+      storeState.hasUnsavedChanges = true;
+      const upload = { fileName: 'picked.png', image: {} as HTMLImageElement };
+      file.openLoadImageDialog.mockResolvedValue(upload);
+      importRevision.current = 5;
+      renderHeader();
+
+      await openDiscardPrompt('header-file-open-button');
+      importRevision.current = 6;
+      await acceptDiscard();
+
+      await waitFor(() => expect(app.setImageFromUpload).toHaveBeenCalledTimes(1));
+      expect(app.setImageFromUpload).toHaveBeenCalledWith(upload, { startedAtRevision: 5 });
+    });
   });
 
   it('does not ask for confirmation when neither unsaved changes nor pending text exist', async () => {

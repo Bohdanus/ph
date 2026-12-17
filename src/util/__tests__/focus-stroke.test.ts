@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { FOCUS_SPACING, blendThroughCoverage, focusStrokeCoverage } from '../focus-stroke.ts';
+import {
+  FOCUS_SPACING,
+  blendThroughCoverage,
+  blendThroughCoveragePremultiplied,
+  focusStrokeCoverage,
+  paddedCoverageBounds,
+} from '../focus-stroke.ts';
 import { BRUSH_SPACING_DEFAULT, tipAlphaAt } from '../brush-engine.ts';
 import type { SelectionProcessorSnapshot } from '../selection.ts';
 
@@ -145,5 +151,165 @@ describe('focusStrokeCoverage', () => {
     const inside = focusStrokeCoverage(size, points, brush, rect(0, 0, 8, 32))!;
     expect(inside[16 * size.width + 6]).toBe(1);
     expect(inside[16 * size.width + 10]).toBe(0);
+  });
+});
+
+describe('blendThroughCoveragePremultiplied', () => {
+  const blend = (source: number[], filtered: number[], coverage: number, strength = 100) =>
+    Array.from(blendThroughCoveragePremultiplied(rgba(...source), rgba(...filtered), full(1, coverage), strength));
+  const straight = (source: number[], filtered: number[], coverage: number, strength = 100) =>
+    Array.from(blendThroughCoverage(rgba(...source), rgba(...filtered), full(1, coverage), strength));
+
+  it('blends colour in premultiplied space and alpha straight: opaque red toward translucent blue at half weight', () => {
+    // alpha 255 + (64 - 255) * .5 = 159.5 -> 160. Premultiplied (x255): red 65025 * .5 = 32512.5,
+    // blue 255 * 64 * .5 = 8160. Un-premultiplied by the EXACT 159.5: red 203.84 -> 204,
+    // blue 51.16 -> 51. The straight lerp reads (128, 0, 128), a purple that neither pixel contains.
+    expect(blend([255, 0, 0, 255], [0, 0, 255, 64], 1, 50)).toEqual([204, 0, 51, 160]);
+    expect(straight([255, 0, 0, 255], [0, 0, 255, 64], 1, 50)).toEqual([128, 0, 128, 160]);
+  });
+
+  it('does not darken an opaque edge that fades out: the halo case', () => {
+    // Opaque red toward transparent BLACK: the colour stays red and only alpha falls. A straight lerp
+    // drags the colour toward the transparent pixel's black and leaves a dark fringe.
+    expect(blend([255, 0, 0, 255], [0, 0, 0, 0], 1, 50)).toEqual([255, 0, 0, 128]);
+    expect(straight([255, 0, 0, 255], [0, 0, 0, 0], 1, 50)).toEqual([128, 0, 0, 128]);
+  });
+
+  it('spills the neighbour colour, not a dimmed copy, into a transparent pixel', () => {
+    expect(blend([0, 0, 0, 0], [255, 0, 0, 64], 1, 50)).toEqual([255, 0, 0, 32]);
+    expect(straight([0, 0, 0, 0], [255, 0, 0, 64], 1, 50)).toEqual([128, 0, 0, 32]);
+  });
+
+  it('lets a transparent source contribute no colour, however much hidden colour it stores', () => {
+    expect(blend([10, 20, 30, 0], [200, 100, 50, 100], 1, 50)).toEqual([200, 100, 50, 50]);
+    expect(blend([250, 0, 250, 0], [200, 100, 50, 100], 1, 50)).toEqual([200, 100, 50, 50]);
+  });
+
+  it('writes rgb 0 wherever the result alpha rounds to 0, dropping hidden colour', () => {
+    expect(blend([10, 20, 30, 0], [40, 50, 60, 0], 1, 100)).toEqual([0, 0, 0, 0]);
+    // alpha .25 rounds to 0, so the pixel is transparent and carries no colour.
+    expect(blend([200, 0, 0, 0], [200, 0, 0, 1], 1, 25)).toEqual([0, 0, 0, 0]);
+    // alpha .5 rounds half up to 1, so it keeps its (exactly un-premultiplied) colour.
+    expect(blend([200, 0, 0, 0], [200, 0, 0, 1], 1, 50)).toEqual([200, 0, 0, 1]);
+  });
+
+  it('strength 100 with coverage 1 equals the filtered pixel, apart from hidden colour at alpha 0', () => {
+    expect(blend([10, 20, 30, 255], [21, 40, 31, 255], 1)).toEqual([21, 40, 31, 255]);
+    expect(blend([200, 100, 0, 128], [100, 200, 255, 64], 1)).toEqual([100, 200, 255, 64]);
+    expect(blend([200, 100, 0, 128], [100, 200, 255, 0], 1)).toEqual([0, 0, 0, 0]);
+  });
+
+  it('reduces to the straight lerp, byte for byte, between two opaque pixels', () => {
+    // Weights that are multiples of a quarter keep every term exactly representable, so this pins
+    // that the premultiplied form is not a different rounding of the same opaque blend.
+    const values = [0, 1, 2, 5, 10, 11, 127, 128, 200, 254, 255];
+    for (const strength of [25, 50, 75, 100]) {
+      for (const from of values) {
+        for (const to of values) {
+          expect(
+            blend([from, to, from, 255], [to, from, to, 255], 1, strength),
+            `${from}->${to} at ${strength}`
+          ).toEqual(straight([from, to, from, 255], [to, from, to, 255], 1, strength));
+        }
+      }
+    }
+  });
+
+  it('strength 0 and coverage 0 are the identity, hidden colour included', () => {
+    const source = rgba(10, 20, 30, 0, 200, 100, 0, 128);
+    const filtered = rgba(21, 40, 31, 255, 100, 200, 255, 0);
+    expect(blendThroughCoveragePremultiplied(source, filtered, full(2, 1), 0)).toEqual(source);
+    expect(blendThroughCoveragePremultiplied(source, filtered, full(2, 0), 100)).toEqual(source);
+    expect(blendThroughCoveragePremultiplied(source, filtered, new Float32Array([0, 1]), 100)[0]).toBe(10);
+  });
+
+  it('weights by coverage times strength / 100 and rounds half up', () => {
+    // Opaque 10 -> 11: weight .5 * .5 = .25 gives 10.25 -> 10; weight .5 at strength 100 gives 10.5 -> 11.
+    expect(blend([10, 0, 0, 255], [11, 0, 0, 255], 0.5, 50)[0]).toBe(10);
+    expect(blend([10, 0, 0, 255], [11, 0, 0, 255], 0.5, 100)[0]).toBe(11);
+  });
+
+  it('clamps strength to 0..100', () => {
+    const source = rgba(10, 20, 30, 255);
+    const filtered = rgba(21, 40, 31, 200);
+    expect(blendThroughCoveragePremultiplied(source, filtered, full(1, 1), 250)).toEqual(
+      blendThroughCoveragePremultiplied(source, filtered, full(1, 1), 100)
+    );
+    expect(blendThroughCoveragePremultiplied(source, filtered, full(1, 1), -40)).toEqual(source);
+    expect(blendThroughCoveragePremultiplied(source, filtered, full(1, 1), Number.NaN)).toEqual(source);
+  });
+
+  it('is idempotent from the same source, and returns a new array without mutating an input', () => {
+    const source = rgba(255, 0, 0, 255, 0, 0, 0, 0);
+    const filtered = rgba(0, 0, 255, 64, 255, 0, 0, 64);
+    const coverage = new Float32Array([0.3, 0.7]);
+    const s = new Uint8ClampedArray(source);
+    const f = new Uint8ClampedArray(filtered);
+    const c = new Float32Array(coverage);
+
+    const first = blendThroughCoveragePremultiplied(s, f, c, 60);
+    expect(blendThroughCoveragePremultiplied(s, f, c, 60)).toEqual(first);
+    expect(first).not.toBe(s);
+    expect(s).toEqual(source);
+    expect(f).toEqual(filtered);
+    expect(c).toEqual(coverage);
+    const identity = blendThroughCoveragePremultiplied(s, f, c, 0);
+    expect(identity).not.toBe(s);
+    identity[0] = 99;
+    expect(s).toEqual(source);
+  });
+
+  it('throws RangeError on a length mismatch', () => {
+    const source = rgba(10, 20, 30, 255, 200, 100, 0, 128);
+    expect(() => blendThroughCoveragePremultiplied(source, rgba(1, 2, 3, 4), full(2, 1), 100)).toThrow(RangeError);
+    expect(() => blendThroughCoveragePremultiplied(source, source, full(3, 1), 100)).toThrow(RangeError);
+  });
+});
+
+describe('paddedCoverageBounds', () => {
+  const size = { width: 20, height: 10 };
+  const coverageWith = (...pixels: Array<[number, number, number]>) => {
+    const coverage = new Float32Array(size.width * size.height);
+    for (const [x, y, value] of pixels) coverage[y * size.width + x] = value;
+    return coverage;
+  };
+
+  it('is the box of the covered pixels grown by the reach on every side', () => {
+    expect(paddedCoverageBounds(coverageWith([8, 4, 1], [10, 5, 0.25]), size, 2)).toEqual({
+      left: 6,
+      top: 2,
+      width: 7,
+      height: 6,
+    });
+  });
+
+  it('with no reach is exactly the covered box', () => {
+    expect(paddedCoverageBounds(coverageWith([8, 4, 1], [10, 5, 0.25]), size, 0)).toEqual({
+      left: 8,
+      top: 4,
+      width: 3,
+      height: 2,
+    });
+  });
+
+  it('clamps to the frame on every side', () => {
+    expect(paddedCoverageBounds(coverageWith([0, 0, 1], [19, 9, 1]), size, 5)).toEqual({
+      left: 0,
+      top: 0,
+      width: 20,
+      height: 10,
+    });
+    expect(paddedCoverageBounds(coverageWith([1, 8, 1]), size, 3)).toEqual({ left: 0, top: 5, width: 5, height: 5 });
+  });
+
+  it('ignores zero, negative and non-number coverage, and answers null when nothing is covered', () => {
+    expect(paddedCoverageBounds(coverageWith(), size, 4)).toBeNull();
+    expect(paddedCoverageBounds(coverageWith([3, 3, 0], [5, 5, -1], [6, 6, Number.NaN]), size, 4)).toBeNull();
+    expect(paddedCoverageBounds(coverageWith([3, 3, 0], [9, 7, 0.5]), size, 1)).toEqual({
+      left: 8,
+      top: 6,
+      width: 3,
+      height: 3,
+    });
   });
 });

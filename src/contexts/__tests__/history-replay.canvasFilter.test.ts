@@ -82,6 +82,24 @@ describe('replayHistory does not re-append a filter the engine cannot apply', ()
     expect(result.layers[layerId].operations[0].enabled).toBe(true);
   });
 
+  it('replays a Blur brush stroke through the raster tool even when ctx.filter is unavailable', () => {
+    // The stroke runs the deterministic kernel and never touches `ctx.filter`, so a browser without it
+    // still shows the stroke and an undo past it restores the same pixels.
+    overrideCanvasFilterSupport(false);
+    const dependencies = createDependencies();
+    const stroke = { toolName: 'blur', radius: 3, points: [{ x: 4, y: 4 }], size: 10, hardness: 50, strength: 60 };
+    const history = [
+      ...historyFor('blur'),
+      { id: 'tool-blur-stroke', actionName: TOOL_ACTION, layerId, args: stroke } as unknown as HistoryItem,
+    ];
+
+    const result = replayHistory(history, 2, initialSize, dependencies);
+
+    expect(result.layers[layerId].operations).toHaveLength(0);
+    expect(dependencies.applyRasterTool).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(dependencies.applyRasterTool).mock.calls[0]![1]).toBe(stroke);
+  });
+
   it('still replays the layer creation when only the filter is refused', () => {
     overrideCanvasFilterSupport(false);
     const dependencies = createDependencies();
