@@ -161,13 +161,15 @@ export const useApp = (): UseAppType => {
         const baseline = Object.fromEntries(
           Object.values(immutableLayers).map((layer) => [layer.id, { ...layer, pos: { ...layer.pos } }])
         );
-        setRefValue(currentArgsRef, {} as typeof currentArgsRef.current);
-        clearPreviewLayers?.();
         for (const ref of [canvasRef, toolOverlayRef, rectOverlayRef]) {
           if (ref.current) {
             resizeCanvas(ref.current, size.width, size.height);
           }
         }
+        // Keep the outgoing tool state until every resize succeeds. A failed
+        // resize leaves the old document active.
+        setRefValue(currentArgsRef, {} as typeof currentArgsRef.current);
+        clearPreviewLayers?.();
         dispatch({
           type: 'REPLACE_DOCUMENT',
           payload: {
