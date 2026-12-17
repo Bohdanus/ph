@@ -14,10 +14,18 @@ unregistered or unreadable destroys the evidence the previous publication was wa
 | `BUSY`              | Another request holds the publication lease (a duplicate, any candidate)              | 75   |
 | `DEFERRED`          | CI not proven idle, gate deferred, unusable proof, moved remote, or origin unreadable | 75   |
 | `RECONCILE`         | The mirror has the candidate and origin does not                                      | 1    |
+| `TMP-SPACE-LOW`     | `os.tmpdir()` or `/tmp` has under 1 GiB free: refused before the lease and any gate   | 73   |
 
 Exit 75 (`EX_TEMPFAIL`) means "not delivered, new evidence is needed": do **not** retry in a loop and never
 bypass. A wait that ends is never permission; only two quiet snapshots in which the prior mirror `main` push
 run is **registered** and no `push`/`repository_dispatch` run is active release a publication.
+
+Exit 73 (`EX_CANTCREAT`) is the temp-space preflight (`scripts/lib/tmp-space-preflight.mjs`): `publish-main` checks free
+space on `os.tmpdir()` and `/tmp` first and refuses with a one-line reason when either is under the 1 GiB floor
+(`TMP_SPACE_FLOOR_BYTES`). Free space or point `TMPDIR` at a real disk and rerun; only `PH_PUBLISH_TMP_FLOOR_BYTES`
+(bytes) lowers the floor, for a host that knowingly runs with a small temp area. Put big copies (the Kilo or Codex history
+database) under `/var/tmp`, not `/tmp`, and keep `TMPDIR` on a real disk when `/tmp` is small. `gate-push` is not covered by
+this preflight; it runs inside a publication that already passed it.
 
 ## Publishing: one command, one gate, two remotes
 
@@ -51,6 +59,27 @@ cannot replace an unresolved proof by switching to other URLs.
 Each attempted push is recorded as unknown before Git starts. Only an explicit per-ref rejection in Git's
 porcelain output permits retry at the old tip. A transport failure can follow an accepted update and reset, so
 an old tip alone cannot establish rejection. An unresolved proof also blocks replacement by a different candidate.
+
+## Preparing a candidate (what repeatedly costs a 20-minute gate run)
+
+The publisher refuses before the gate when `origin/main` is not an ancestor of the candidate ("origin/main is not an ancestor of
+the reviewed commit"): another agent published since your local `main` last merged. Cheap recipe, in a clean task worktree
+created from local `main` (`npm run task:start -- publish-<date> --deps ci --chat <chat> --json`; `--deps ci` gives a real
+`node_modules`, a symlinked one is fine for specs but not for the full gate):
+
+```sh
+git fetch origin main && git merge --no-ff --no-commit origin/main   # resolve conflicts, then commit "Merge origin/main into local main for publication"
+npx tsc -b && node scripts/publish-main.mjs --sha "$(git rev-parse HEAD)"
+```
+
+The commit gate only runs tests for the files you changed; the full gate also runs suites that read your change from the
+outside. Run these two before publishing, they have failed the full gate after otherwise green commits:
+
+- `npm run docs:tools` when a tool description or note changed (`docs/TOOLS.md` is generated and compared byte for byte);
+- `npx vitest --run scripts/__tests__/test-write-boundaries.test.mjs` when a script test was added or gained subprocess/filesystem
+  calls (every script test must be classified there).
+
+After `PUBLISHED`, land the same task branch onto local `main` so the next landing starts from the published tip.
 
 ## Entrypoints and what each does
 

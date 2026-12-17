@@ -1,4 +1,5 @@
 import { type ChangeEvent, type PointerEvent as ReactPointerEvent, useRef, useState } from 'react';
+import { SECONDARY_BUTTON } from '../buttonStyles.ts';
 import { useStore } from '../../../contexts/StoreContext.tsx';
 import {
   absoluteViewZoom,
@@ -34,7 +35,7 @@ function ViewButtons({
         data-testid={testIdPrefix ? `${testIdPrefix}-fit-on-screen` : undefined}
         type="button"
         onClick={() => setViewState(resetViewTransformPreservingPreferences(viewState ?? DEFAULT_VIEW_STATE))}
-        className="text-sm font-medium text-gray-700 dark:text-gray-200 hover:text-gray-900 dark:hover:text-white"
+        className={SECONDARY_BUTTON}
       >
         Fit On Screen
       </button>
@@ -50,7 +51,7 @@ function ViewButtons({
             minimumZoomOverride: undefined,
           })
         }
-        className="text-sm font-medium text-gray-700 dark:text-gray-200 hover:text-gray-900 dark:hover:text-white"
+        className={SECONDARY_BUTTON}
       >
         100%
       </button>
@@ -83,20 +84,10 @@ export function Hand() {
       <span data-testid="hand-zoom-level" className="font-mono font-bold text-gray-900 dark:text-gray-200">
         {formatViewZoomPercent(magnification)}
       </span>
-      <button
-        data-testid="hand-zoom-out"
-        type="button"
-        onClick={() => step(0.8)}
-        className="text-gray-700 dark:text-gray-200 hover:text-gray-900 dark:hover:text-white"
-      >
+      <button data-testid="hand-zoom-out" type="button" onClick={() => step(0.8)} className={SECONDARY_BUTTON}>
         −
       </button>
-      <button
-        data-testid="hand-zoom-in"
-        type="button"
-        onClick={() => step(1.25)}
-        className="text-gray-700 dark:text-gray-200 hover:text-gray-900 dark:hover:text-white"
-      >
+      <button data-testid="hand-zoom-in" type="button" onClick={() => step(1.25)} className={SECONDARY_BUTTON}>
         +
       </button>
       <ViewButtons devicePixelRatio={devicePixelRatio} fitScale={fitScale} testIdPrefix="hand" />
@@ -207,6 +198,7 @@ export function Zoom() {
         Preset
         <select
           aria-label="Zoom preset"
+          className="h-7 rounded border border-gray-300 bg-white px-2 text-xs dark:border-gray-600 dark:bg-gray-800"
           data-testid="zoom-preset"
           id="view-zoom-preset"
           onChange={selectPreset}
@@ -276,7 +268,7 @@ export function RotateView() {
         data-testid="rotate-view-reset"
         type="button"
         onClick={() => setViewState({ rotation: 0 })}
-        className="text-sm font-medium text-gray-700 dark:text-gray-200 hover:text-gray-900 dark:hover:text-white"
+        className={SECONDARY_BUTTON}
       >
         Reset View
       </button>

@@ -14,6 +14,13 @@ const constrainedWorkerHost =
 export default defineConfig({
   // Vitest keeps its results cache under this, in `vitest/`.
   cacheDir: toolCache.vite,
+  // Task worktrees share dependencies through the main checkout's `node_modules` symlink. Allow Vite's package WASM imports
+  // from that shared tree, as in vite.config.ts.
+  server: {
+    fs: {
+      allow: [path.resolve(import.meta.dirname), path.resolve(import.meta.dirname, '..', '..', '..', 'node_modules')],
+    },
+  },
   test: {
     fsModuleCachePath: toolCache.vitestModules,
     environment: 'jsdom',
@@ -70,14 +77,6 @@ export default defineConfig({
         branches: 80,
         statements: 85,
       },
-    },
-  },
-  // Agent worktrees share the designated checkout's dependencies through parent
-  // resolution. Keep Vitest's Vite server aligned with vite.config.ts so imports
-  // such as package WASM assets are readable from that shared node_modules tree.
-  server: {
-    fs: {
-      allow: [path.resolve(import.meta.dirname), path.resolve(import.meta.dirname, '..', '..', '..', 'node_modules')],
     },
   },
   resolve: {

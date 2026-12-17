@@ -1,11 +1,18 @@
+import { useRef } from 'react';
 import { toolsMap } from '../../tools/toolsMap.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
+import { useBarOverflow } from './useBarOverflow.ts';
 
 const TOOLBAR_BASE_CLASS =
   'toolbar-horizontal bg-gray-100 dark:bg-gray-800 border-b border-gray-300 dark:border-gray-700 h-[50px] [grid-area:toolbar] max-md:hidden';
 
 const ToolbarHorizontal = () => {
   const [{ hasImage, toolName }] = useStore();
+  const wrapperRef = useRef<HTMLDivElement>(null);
+  const { overflowing, open, setOpen } = useBarOverflow(
+    wrapperRef,
+    `${hasImage ? 'image' : 'empty'}:${toolName ?? ''}`
+  );
 
   if (!toolName || !hasImage) {
     return <div data-chrome="options" className={TOOLBAR_BASE_CLASS}></div>;
@@ -51,9 +58,24 @@ const ToolbarHorizontal = () => {
       data-chrome="options"
       className={`${TOOLBAR_BASE_CLASS} flex items-center px-4 overflow-visible max-lg:overflow-x-auto`}
     >
-      <div className={`flex-1 flex items-center ${toolName === 'text' ? 'min-w-0' : 'min-w-fit'} max-lg:min-w-max`}>
+      <div
+        ref={wrapperRef}
+        data-more-open={open ? '' : undefined}
+        className={`flex-1 flex items-center ${toolName === 'text' ? 'min-w-0' : 'min-w-fit'} max-lg:min-w-max`}
+      >
         <ToolComponent key={toolName} />
       </div>
+      {overflowing && (
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-label="More options"
+          onClick={() => setOpen(!open)}
+          className="relative z-40 ml-2 shrink-0 rounded border border-gray-300 bg-white px-2 text-xs font-medium text-gray-700 hover:bg-gray-200 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-900"
+        >
+          More ▾
+        </button>
+      )}
     </div>
   );
 };

@@ -18,6 +18,7 @@ import {
   runCandidateGate,
 } from './lib/publication-batch.mjs';
 import { classifyDelivery, createPublicationGuard, exitCodeFor, OUTCOME } from './lib/publication-guard.mjs';
+import { checkTmpSpace } from './lib/tmp-space-preflight.mjs';
 import { stampEnvironment } from './lib/push-gate-stamp.mjs';
 import { resolveKeepalive, sanitizeFailure } from './lib/ssh-origin-keepalive.mjs';
 
@@ -308,6 +309,10 @@ export async function publishMain(
   const guard = dependencies.guard ?? defaultGuard(cwd, deps);
   deps.proof =
     dependencies.proof ?? fileProofStore(path.resolve(cwd, deps.git(['rev-parse', '--git-common-dir'], { cwd })));
+
+  // Cheapest check first: before the lease, the heavy slot or any gate.
+  const space = (dependencies.tmpSpace ?? (() => checkTmpSpace({ env })))();
+  if (!space.ok) return outcomeResult(OUTCOME.TMP_SPACE_LOW, normalizedSha, space.reason);
 
   const lease = await guard.lease(normalizedSha);
   if (!lease.ok) return outcomeResult(OUTCOME.BUSY, normalizedSha, lease.reason);

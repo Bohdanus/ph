@@ -191,6 +191,279 @@ body {
   }
 }
 
+// Options bar contract (UI-POLISH epic, PEWORK-950). One rule set for every tool's panel so that
+// a panel cannot drift: labels sit to the LEFT of their control on one baseline (Photoshop's options
+// bar), every text-like input, select and button is 28px tall, and label text is one size.
+// Unlayered on purpose: it must win over the per-panel Tailwind utilities it normalises.
+.toolbar-horizontal {
+  label {
+    font-size: 11px;
+    line-height: 1.1;
+    white-space: nowrap;
+    margin: 0;
+  }
+
+  // A label that wraps its own control (the common slider and select shape) lays out as one row.
+  label:has(> input:not([type='checkbox']):not([type='radio'])),
+  label:has(> select),
+  label:has(> output) {
+    flex-direction: row;
+    align-items: center;
+    gap: 0.375rem;
+    min-width: 0;
+    width: auto;
+    flex-shrink: 0;
+  }
+
+  label:has(> input:not([type='range']):not([type='checkbox']):not([type='radio'])) > span,
+  label:has(> input[type='range']) > span {
+    margin-left: 0.25rem;
+  }
+
+  // Checkbox and radio: the box comes first, its label to the right (Photoshop), whatever the DOM order.
+  label:has(> input[type='checkbox']),
+  label:has(> input[type='radio']) {
+    display: inline-flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 0.375rem;
+    width: auto;
+    min-width: 0;
+    flex-shrink: 0;
+
+    > input {
+      order: -1;
+    }
+  }
+
+  // Value readouts inside a label sit next to its text; a `justify-between` label does not spread them apart.
+  label > span {
+    margin-left: 0.25rem;
+  }
+
+  label.justify-between,
+  label > span.justify-between {
+    justify-content: flex-start;
+  }
+
+  label output {
+    margin-left: 0.25rem;
+    font-weight: 700;
+  }
+
+  // A checkbox that is a sibling of its label (not wrapped by it): box first, label after.
+  div:has(> label + input[type='checkbox']) {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 0.375rem;
+    flex-shrink: 0;
+
+    > input {
+      order: -1;
+    }
+  }
+
+  // The bar is one row; a wrapping panel would spill out of its 50px height.
+  .flex-wrap {
+    flex-wrap: nowrap;
+  }
+
+  // One slider track length everywhere, so a row of sliders reads as one rhythm.
+  input[type='range'] {
+    width: 6rem;
+    flex-shrink: 0;
+  }
+
+  // A stacked label-over-control group becomes label-left-of-control.
+  .flex-col:has(> label:first-child),
+  .flex-col:has(> div > label:first-child),
+  .flex-col:has(> div:first-child > label) {
+    flex-direction: row;
+    align-items: center;
+    gap: 0.375rem;
+    min-width: 0;
+  }
+
+  // A label and its value in a header div sit side by side.
+  div.justify-between:has(> label) {
+    justify-content: flex-start;
+    gap: 0.25rem;
+  }
+
+  input:not([type='range']):not([type='checkbox']):not([type='radio']):not([type='color']),
+  select,
+  button {
+    height: 28px;
+    min-height: 28px;
+    box-sizing: border-box;
+  }
+
+  input:not([type='range']):not([type='checkbox']):not([type='radio']):not([type='color']),
+  select {
+    font-size: 12px;
+  }
+
+  // A bare checkbox is invisible on the dark bar without an edge.
+  input[type='checkbox'] {
+    outline: 1px solid var(--color-gray-400);
+    outline-offset: -1px;
+  }
+
+  label:has(> output) > output {
+    min-width: 3.5rem;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  [aria-label='Current shape'] > span:first-child {
+    white-space: nowrap;
+  }
+
+  input[type='color'] {
+    height: 28px;
+    width: 3rem;
+  }
+}
+
+// A touch device (primary pointer is coarse, whatever the width: an iPad Pro is touch, a touch laptop
+// driven by its trackpad is not) scrolls a wide bar sideways; the mouse policy above uses a More panel.
+@media (pointer: coarse) {
+  .toolbar-horizontal {
+    overflow-x: auto;
+
+    > div {
+      min-width: max-content;
+    }
+  }
+}
+
+.toolbar-horizontal {
+  // Help text never scrolls: one line in the bar, the rest on hover (mouse) or not at all (touch).
+  [data-bar-help] {
+    position: relative;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    flex-shrink: 1;
+    height: 28px;
+    max-width: 20rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+
+    > :first-child {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin: 0;
+    }
+
+    > :not(:first-child) {
+      display: none;
+    }
+  }
+
+  // One look for every dropdown and text field.
+  select,
+  input:not([type='range']):not([type='checkbox']):not([type='radio']):not([type='color']) {
+    border: 1px solid var(--color-gray-300);
+    background-color: var(--color-white);
+    color: var(--color-gray-900);
+  }
+
+  select:disabled {
+    opacity: 0.6;
+  }
+}
+
+.dark .toolbar-horizontal {
+  select,
+  input:not([type='range']):not([type='checkbox']):not([type='radio']):not([type='color']) {
+    border-color: var(--color-gray-600);
+    background-color: var(--color-gray-700);
+    color: var(--color-gray-100);
+  }
+}
+
+// Primary pointer is a mouse or trackpad (at any width; a small laptop and a touch laptop both count): a tool whose controls do not fit moves its trailing controls into a "More"
+// panel (see useBarOverflow). Touch and the tablet band keep their horizontal scroll.
+@media (pointer: fine) and (hover: hover) {
+  .toolbar-horizontal {
+    position: relative;
+    overflow-x: visible;
+
+    > div {
+      min-width: 0;
+    }
+
+    [data-bar-row] {
+      overflow: visible;
+    }
+
+    // Help text: first line only, the full text drops down on hover.
+    [data-bar-help]:hover {
+      overflow: visible;
+      z-index: 60;
+    }
+
+    [data-bar-help]:hover::after {
+      content: attr(data-help);
+      position: absolute;
+      top: calc(100% + 4px);
+      left: 0;
+      width: max-content;
+      max-width: 22rem;
+      white-space: pre-line;
+      padding: 0.375rem 0.5rem;
+      border: 1px solid var(--color-blue-200);
+      border-radius: 0.25rem;
+      background: var(--color-blue-50);
+      color: var(--color-blue-800);
+      font-size: 11px;
+      box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.15);
+    }
+
+    [data-more-open='']:not(:has(*)) {
+      display: none;
+    }
+
+    > div:not([data-more-open]) [data-bar-overflow] {
+      display: none;
+    }
+
+    > div[data-more-open] [data-bar-row] {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 6rem;
+      z-index: 30;
+      height: auto;
+      min-height: 50px;
+      flex-wrap: wrap;
+      align-content: flex-start;
+      row-gap: 0.5rem;
+      padding: 11px 0 0.5rem 1rem;
+      border-bottom: 1px solid var(--color-gray-300);
+      background: var(--color-gray-100);
+      box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.15);
+
+      // The reserved More button column stays visible and clickable beside the panel.
+    }
+  }
+
+  .dark .toolbar-horizontal [data-bar-help]:hover::after {
+    border-color: var(--color-blue-800);
+    background: var(--color-blue-950);
+    color: var(--color-blue-300);
+  }
+
+  .dark .toolbar-horizontal > div[data-more-open] [data-bar-row] {
+    border-bottom-color: var(--color-gray-700);
+    background: var(--color-gray-800);
+  }
+}
+
 // An options panel taller than the 50px bar (Curves, with its plot). Centred in a fixed 50px bar it
 // spills up over the menu bar, hiding the menus and taking the header's Undo and Redo clicks
 // (PEWORK-260), so on a fine-pointer desktop it hangs from the bar's top edge and drops down over

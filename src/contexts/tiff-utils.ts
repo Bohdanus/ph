@@ -1154,21 +1154,81 @@ function tiffPageToRgba(page: TiffPage, width: number, height: number): Uint8Arr
   return rgb16 ?? normalizeTiffRgba(page as unknown as IfdTags, UTIF.toRGBA8(page));
 }
 
-function copyTiffRgbaToCanvas(context: CanvasRenderingContext2D, data: Uint8Array, width: number, height: number) {
-  const imageData = context.createImageData(width, height);
-  imageData.data.set(data);
+/**
+ * Orientation (TIFF 6.0 tag 274) is optional metadata. Absent, malformed (not exactly one value) or outside 1..8 all
+ * read as 1, the stored orientation, so a file that opens today keeps opening exactly as it does.
+ */
+function readIfdOrientation(page: IfdTags): number {
+  const values = tagValues(page, 't274');
+  const value = values?.length === 1 ? tagValue(page, 't274') : undefined;
+  return value !== undefined && Number.isInteger(value) && value >= 1 && value <= 8 ? value : 1;
+}
+
+/** Orientations 5 to 8 turn the image a quarter turn, so the visual width is the stored height. */
+const swapsAxes = (orientation: number) => orientation >= 5;
+
+/**
+ * Write the stored pixels into the destination raster in their visual position. Each stored pixel (x, y) lands at
+ * `start + x * xStep + y * yStep` (in pixels) of a row-major raster as wide as the visual width.
+ * TIFF 6.0 names where the stored row 0 and column 0 sit: 2 mirrors columns, 3 turns 180 degrees, 4 mirrors rows,
+ * 5 transposes, 6 turns 90 degrees clockwise, 7 transverses, 8 turns 90 degrees counter-clockwise.
+ */
+function copyOrientedRgba(
+  target: Uint8ClampedArray,
+  data: Uint8Array,
+  width: number,
+  height: number,
+  orientation: number
+) {
+  const visualWidth = swapsAxes(orientation) ? height : width;
+  const steps: Record<number, [start: number, xStep: number, yStep: number]> = {
+    2: [width - 1, -1, visualWidth],
+    3: [(height - 1) * visualWidth + width - 1, -1, -visualWidth],
+    4: [(height - 1) * visualWidth, 1, -visualWidth],
+    5: [0, visualWidth, 1],
+    6: [height - 1, visualWidth, -1],
+    7: [(width - 1) * visualWidth + height - 1, -visualWidth, -1],
+    8: [(width - 1) * visualWidth, -visualWidth, 1],
+  };
+  const [start, xStep, yStep] = steps[orientation];
+  let source = 0;
+  for (let y = 0; y < height; y += 1) {
+    let destination = start + y * yStep;
+    for (let x = 0; x < width; x += 1) {
+      const offset = destination * 4;
+      target[offset] = data[source];
+      target[offset + 1] = data[source + 1];
+      target[offset + 2] = data[source + 2];
+      target[offset + 3] = data[source + 3];
+      source += 4;
+      destination += xStep;
+    }
+  }
+}
+
+function copyTiffRgbaToCanvas(
+  context: CanvasRenderingContext2D,
+  data: Uint8Array,
+  width: number,
+  height: number,
+  orientation: number
+) {
+  const swapped = swapsAxes(orientation);
+  const imageData = context.createImageData(swapped ? height : width, swapped ? width : height);
+  if (orientation === 1) imageData.data.set(data);
+  else copyOrientedRgba(imageData.data, data, width, height, orientation);
   context.putImageData(imageData, 0, 0);
 }
 
-function tiffRgbaToCanvas(data: Uint8Array, width: number, height: number): HTMLCanvasElement {
+function tiffRgbaToCanvas(data: Uint8Array, width: number, height: number, orientation: number): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
+  canvas.width = swapsAxes(orientation) ? height : width;
+  canvas.height = swapsAxes(orientation) ? width : height;
   const context = canvas.getContext('2d');
   if (!context) {
     throw new Error('Unable to create a canvas for TIFF decoding');
   }
-  copyTiffRgbaToCanvas(context, data, width, height);
+  copyTiffRgbaToCanvas(context, data, width, height, orientation);
   return canvas;
 }
 
@@ -1249,6 +1309,7 @@ export async function loadTiffFile(file: Blob): Promise<HTMLImageElement> {
   // Validate source dimensions before UTIF copies them onto the page or allocates its raster.
   const [width, height] = readIfdDimensions(page);
   assertIfdWithinBudget(page, width, height, buffer.byteLength);
+  const orientation = readIfdOrientation(page);
 
   decodeImageWithBoundedCompression(buffer, page);
   if (page.width !== width || page.height !== height) {
@@ -1262,7 +1323,7 @@ export async function loadTiffFile(file: Blob): Promise<HTMLImageElement> {
   delete (page as IfdTags).data;
   page = undefined;
   pages.length = 0;
-  const canvas = tiffRgbaToCanvas(rgba, width, height);
+  const canvas = tiffRgbaToCanvas(rgba, width, height, orientation);
   rgba = null;
   return tiffCanvasToImage(canvas);
 }

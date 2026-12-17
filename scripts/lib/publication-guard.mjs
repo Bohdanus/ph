@@ -10,6 +10,7 @@
  *   DEFERRED           CI is running, unregistered or unreadable, or the wait expired: zero push; the
  *                      caller does NOT retry on its own, it waits for new evidence
  *   RECONCILE          lineage is unknown or diverged: a human or the publisher decides
+ *   TMP-SPACE-LOW      the temp directories are below the free-space floor: refused before any lease or gate
  *
  * A wait ending is never permission: only two quiet, registered CI snapshots release a publication.
  */
@@ -17,6 +18,7 @@ import path from 'node:path';
 
 import { CiWaitBlocked, createCiReader, httpsTransport, waitForCiIdle } from './ci-push-guard.mjs';
 import { acquireOwnedLock } from './owned-lock.mjs';
+import { TMP_SPACE_EXIT_CODE } from './tmp-space-preflight.mjs';
 
 export const OUTCOME = Object.freeze({
   PUBLISHED: 'PUBLISHED',
@@ -25,12 +27,14 @@ export const OUTCOME = Object.freeze({
   BUSY: 'BUSY',
   DEFERRED: 'DEFERRED',
   RECONCILE: 'RECONCILE',
+  TMP_SPACE_LOW: 'TMP-SPACE-LOW',
 });
 
-/** Exit codes: 0 delivered or already delivered, 75 (EX_TEMPFAIL) BUSY/DEFERRED, 1 anything else. */
+/** Exit codes: 0 delivered or already delivered, 75 (EX_TEMPFAIL) BUSY/DEFERRED, 73 TMP-SPACE-LOW, 1 anything else. */
 export function exitCodeFor(outcome) {
   if (outcome === OUTCOME.PUBLISHED || outcome === OUTCOME.ALREADY_DELIVERED) return 0;
   if (outcome === OUTCOME.BUSY || outcome === OUTCOME.DEFERRED || outcome === OUTCOME.MIRROR_PENDING) return 75;
+  if (outcome === OUTCOME.TMP_SPACE_LOW) return TMP_SPACE_EXIT_CODE;
   return 1;
 }
 

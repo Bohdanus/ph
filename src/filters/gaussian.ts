@@ -97,11 +97,14 @@ export function gaussianWeights(radius: number): Int32Array {
   const g = new Float64Array(len);
   const twoRR = 2 * radius * radius;
 
-  // Compute unnormalized Gaussian values g_i = exp(-i^2 / (2r^2))
+  // Compute unnormalized Gaussian values g_i = exp(-i^2 / (2r^2)). The centre tap is exactly e^0 = 1 by
+  // definition, not by dividing 0 by 2r^2: that quotient is 0/0 once 2r^2 underflows to 0 (a radius below
+  // about 1e-162), which poisoned every weight and erased the image. For every other radius expApprox(-0)
+  // is 1 already, so no table changes; the neighbours of an underflowed radius are exp(-Infinity) = 0.
   let sumG = 0;
   for (let i = -h; i <= h; i++) {
     const idx = i + h;
-    const val = expApprox(-(i * i) / twoRR);
+    const val = i === 0 ? 1 : expApprox(-(i * i) / twoRR);
     g[idx] = val;
     sumG += val;
   }
