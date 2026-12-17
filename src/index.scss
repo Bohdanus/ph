@@ -276,7 +276,8 @@ body {
     column-gap: 0.875rem;
   }
 
-  input[type='range'] {
+  // The View zoom slider is deliberately long (`w-80`, a long drag target) and keeps its width.
+  input[type='range']:not(.w-80) {
     width: 5rem;
     flex-shrink: 0;
   }
