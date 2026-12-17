@@ -196,7 +196,85 @@ describe('.husky/pre-push marks only main publications as protection-required', 
   });
 });
 
-describe('protection failure policy (registration failure cannot be induced deterministically through the real lock)', () => {
+describe('process-group registration failure (the lock is real, only registerGroup is forced to fail)', () => {
+  // The real lock cannot be made to refuse a registration on demand, so a module hook rewrites the real
+  // `registerGroup` of scripts/lib/ph-lock/index.mjs in the child: PH_TEST_REGISTER_FAULT=refused returns false (the
+  // keeper never confirmed) and =identity throws the Darwin identity error. The hook throws if its anchor is gone, so
+  // a refactor of the lock cannot leave these tests passing without a fault.
+  const FAULT_HOOK = `
+import { registerHooks } from 'node:module';
+const ANCHOR = 'registerGroup: async (pgid, groupIdentityToken = null) => {';
+const FAULT = "if (process.env.PH_TEST_REGISTER_FAULT === 'refused') return false; " +
+  "if (process.env.PH_TEST_REGISTER_FAULT === 'identity') throw darwinGroupIdentityRequiredError('forced identity failure');";
+registerHooks({
+  load(url, context, nextLoad) {
+    const result = nextLoad(url, context);
+    if (!url.endsWith('/scripts/lib/ph-lock/index.mjs')) return result;
+    const source = typeof result.source === 'string' ? result.source : Buffer.from(result.source).toString('utf8');
+    if (!source.includes(ANCHOR)) throw new Error('registration fault anchor not found in ph-lock');
+    return { ...result, source: source.replace(ANCHOR, ANCHOR + FAULT) };
+  },
+});
+`;
+  const withFault = (fault, extra = {}) => ({
+    NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(FAULT_HOOK)}`,
+    PH_TEST_REGISTER_FAULT: fault,
+    ...extra,
+  });
+
+  it.skipIf(!HAS_SLOT_FACILITY)(
+    'control: the fault hook changes nothing while no fault is requested (the slot is held and the command runs)',
+    () => {
+      const result = runHeavy(withFault('', { PH_HEAVY_REQUIRE_PROTECTION: '1' }));
+      expect(result.status).toBe(0);
+      expect(starts()).toBe(1);
+      expect(result.stdout).toMatch(/heavy slot held/);
+    }
+  );
+
+  it.skipIf(!HAS_SLOT_FACILITY)(
+    'a main publication whose registration is refused: DEFERRED, exit 75, START is never sent',
+    () => {
+      const result = runHeavy(withFault('refused', { PH_HEAVY_REQUIRE_PROTECTION: '1' }));
+      expect(result.stderr).toMatch(/DEFERRED: process group registration failed; nothing was started/);
+      expect(result.status).toBe(75);
+      expect(starts()).toBe(0);
+    }
+  );
+
+  it.skipIf(!HAS_SLOT_FACILITY)(
+    'control: the same refused registration WITHOUT the requirement runs unprotected and warns',
+    () => {
+      const result = runHeavy(withFault('refused'), 'tsc');
+      expect(result.stderr).toMatch(/UNPROTECTED: process group registration failed/);
+      expect(result.status).toBe(0);
+      expect(starts()).toBe(1);
+    }
+  );
+
+  it.skipIf(!HAS_SLOT_FACILITY)(
+    'a main publication whose process group identity is required but missing: DEFERRED, exit 75, zero starts',
+    () => {
+      const result = runHeavy(withFault('identity', { PH_HEAVY_REQUIRE_PROTECTION: '1' }));
+      expect(result.stderr).toMatch(/DEFERRED: process group identity could not be registered; nothing was started/);
+      expect(result.status).toBe(75);
+      expect(starts()).toBe(0);
+    }
+  );
+
+  it.skipIf(!HAS_SLOT_FACILITY)(
+    'control: the same identity failure WITHOUT the requirement fails (exit 1) and still starts nothing',
+    () => {
+      const result = runHeavy(withFault('identity'), 'tsc');
+      expect(result.stderr).toMatch(/forced identity failure/);
+      expect(result.stderr).not.toMatch(/DEFERRED/);
+      expect(result.status).toBe(1);
+      expect(starts()).toBe(0);
+    }
+  );
+});
+
+describe('protection failure policy', () => {
   it('a main publication defers; any other run keeps the unprotected fallback', () => {
     expect(protectionFailureAction({ requireProtection: true })).toBe('defer');
     expect(protectionFailureAction({ requireProtection: false })).toBe('unprotected');

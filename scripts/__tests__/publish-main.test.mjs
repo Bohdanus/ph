@@ -286,6 +286,43 @@ describe('publishMain', () => {
     expect(harness.pushes.map(({ remote }) => remote)).toEqual(['origin']);
     expect(harness.remoteTips).toEqual({ origin: REVIEWED, mirror: ADVANCED });
   });
+
+  // The re-read after the bounded CI wait is what stops a stale push. Each remote needs its own case: the
+  // check compares both live tips, and a comparison that drops one leaves the other half green.
+  it.each(['origin', 'mirror'])(
+    'the %s tip moving during the CI wait defers before any push, and the one gate is not repeated',
+    async (moving) => {
+      // The tip moves from ORIGIN to ADVANCED, a fast-forward that is still an ancestor of the candidate, so a
+      // fresh preflight alone would accept it. Only the re-read after the wait notices that the judged tips are stale.
+      const harness = createHarness({
+        ancestry: [
+          [ORIGIN, REVIEWED],
+          [ORIGIN, ORIGIN],
+          [ORIGIN, ADVANCED],
+          [ADVANCED, REVIEWED],
+        ],
+      });
+      const guard = {
+        ...readyGuard,
+        waitForCi: async () => {
+          harness.remoteTips[moving] = ADVANCED;
+          return { outcome: 'READY' };
+        },
+      };
+
+      const result = await publishMain(REVIEWED, { cwd: '/repo', dependencies: { ...harness, guard } });
+
+      expect(result).toMatchObject({
+        outcome: OUTCOME.DEFERRED,
+        disposition: 'UNKNOWN',
+        phase: 'gate',
+        pushes: { origin: 0, mirror: 0 },
+      });
+      expect(result.reason).toContain(`${moving}/main moved`);
+      expect(harness.pushes).toEqual([]);
+      expect(harness.gateRuns).toEqual([REVIEWED]);
+    }
+  );
 });
 
 describe('the SSH keepalive hand-off (PEWORK-268)', () => {

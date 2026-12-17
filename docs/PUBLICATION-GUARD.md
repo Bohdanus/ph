@@ -197,8 +197,9 @@ observed to hold and when, and for each required name the strongest result with 
   untouched), release after CI goes idle, duplicate concurrent requests (≤1 batch, ≤1 CI validation), origin
   moving during the wait, unrelated candidate.
 - `scripts/__tests__/ph-heavy-protection.test.mjs`: the real `ph-heavy.mjs` and real lock with a counting
-  command: zero starts when the lock is unavailable or the slot stays busy; controls prove non-publishing runs
-  are unchanged; the hook marks only `main` pushes.
+  command: zero starts when the lock is unavailable or the slot stays busy, or when process-group registration is
+  refused or its identity is missing (a module hook forces `registerGroup` to fail in the real lock); controls prove
+  non-publishing runs are unchanged; the hook marks only `main` pushes.
 - `scripts/__tests__/publish-main-ssh.test.mjs`: the real `publishMain` and real Git against disposable bare repos
   reached through scp-style SSH URLs and a stub `ssh` on PATH that logs its argv and can drop the connection before or
   after the ref update or fail reads (POSIX only). Covers the argv of every origin and mirror call, a configured
@@ -208,7 +209,8 @@ observed to hold and when, and for each required name the strongest result with 
 - `scripts/__tests__/publication-batch.test.mjs`: one gate for the pair, with the real hook, real lease, two bare
   remotes and a counted `gate:push`: failing gate, concurrent request, direct push refused, refused and
   lost-reply mirror leg, resume, expired proof, changed destination, moved remote, merged histories.
-- `scripts/__tests__/mirror-ff.test.mjs`, `publish-main.test.mjs`, `ci-push-guard.test.mjs`.
+- `scripts/__tests__/mirror-ff.test.mjs`, `publish-main.test.mjs` (the unit harness; it moves each of origin and mirror
+  in turn during the CI wait to pin the re-read of both tips), `ci-push-guard.test.mjs`.
 
 ## Known limits (recorded by the independent review, not hidden)
 
