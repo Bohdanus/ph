@@ -443,6 +443,11 @@ const REVIEWED = {
       'Runs the real ph-heavy entrypoint against a lock directory inside one unique OS temporary directory (PH_LOCK_DIR) removed after each test, with a counter file as the guarded command; the slot holder child is killed in afterEach, and the hook cases run .husky/pre-push with stub node and npm binaries placed in that directory.',
     patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=4 subprocess:spawn=1 subprocess:spawnSync=2`,
   },
+  'ph-lock-fairness.test.mjs': {
+    scope:
+      'FIFO ticket-queue tests run entirely inside unique OS temporary directories (PH_LOCK_DIR, never a real clone or machine lock directory), removed after each test; the helper processes they spawn only take, hold or queue for locks and create tickets under those directories, and are killed by handle in afterEach.',
+    patterns: `filesystem-write:chmodSync=1 filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:utimesSync=1 filesystem-write:writeFileSync=6 subprocess:spawn=1`,
+  },
   'ph-lock-machine-scope.test.mjs': {
     scope:
       'Exercises the machine-wide lock root resolution and the clone scope against directories made inside unique OS temporary directories (PH_MACHINE_LOCK_DIR, never the real machine lock root), each removed after the test; git init is run only inside those temporary directories, symlinks and permission changes are made only on paths inside them, and the child processes it spawns hold or wait for locks under those directories.',

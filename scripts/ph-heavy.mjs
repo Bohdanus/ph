@@ -3,6 +3,7 @@ import { constants } from 'node:os';
 import path from 'node:path';
 
 import { acquire, acquireMany, DARWIN_GROUP_IDENTITY_REQUIRED } from './lib/ph-lock/index.mjs';
+import { formatQueuePlace } from './lib/ph-lock/queue.mjs';
 import { SUITE_LABELS, suiteExclusionRequired, suiteHeldByAncestor } from './lib/ph-lock/suite-exclusion.mjs';
 import { createProcessGroupIdentity, processGroupIdentityArgument } from './lib/ph-lock/group-identity.mjs';
 import { signalProcessTree } from './e2e-run/process-tree.mjs';
@@ -57,9 +58,12 @@ if (separator < 1 || separator === args.length - 1) {
         cwd: process.cwd(),
         command: label,
         log: console.log,
-        onWait: ({ waitedMs, holders }) => {
+        onWait: ({ waitedMs, holders, position, queueLength }) => {
           const owner = holders.map((holder) => holder.cmd ?? holder.id).join(', ') || 'another process';
-          console.log(PREFIX + ' waiting ' + Math.round(waitedMs / 1000) + 's for heavy slot (held by ' + owner + ')');
+          const place = formatQueuePlace({ position, queueLength });
+          console.log(
+            PREFIX + ' waiting ' + Math.round(waitedMs / 1000) + 's for heavy slot (held by ' + owner + place + ')'
+          );
         },
       });
       if (lock.protected) console.log(PREFIX + ' ' + label + ': heavy slot held');

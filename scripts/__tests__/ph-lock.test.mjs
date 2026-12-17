@@ -626,7 +626,15 @@ describe('ph-lock: kernel-owned queue', () => {
       expect(await waitForLine(first, 'QUEUED first')).toBe('QUEUED first');
       second = makeWaiter('second', 0);
       const secondResult = collect(second);
-      expect(await waitForLine(second, 'QUEUED second')).toBe('QUEUED second');
+      // Only the head of the ticket line starts its keeper, so the second waiter never reports QUEUED while the first is queued:
+      // its arrival is the second ticket (PEWORK-949).
+      const ticketDirectory = path.join(fixture.env.PH_LOCK_DIR, 'tickets', 'heavy');
+      const deadline = Date.now() + 10_000;
+      while (Date.now() < deadline) {
+        const tickets = existsSync(ticketDirectory) ? readdirSync(ticketDirectory) : [];
+        if (tickets.filter((name) => name.endsWith('.ticket')).length >= 2) break;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
       const firstGrant = waitForLine(first, 'ACQUIRED first', 5_000).then(() => 'first');
       const secondGrant = waitForLine(second, 'ACQUIRED second', 5_000).then(() => 'second');
 
