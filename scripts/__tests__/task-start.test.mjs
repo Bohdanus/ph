@@ -1357,6 +1357,27 @@ describe('failure report hardening', () => {
     expect(serializeFailureReport(small)).toBe(JSON.stringify(small, null, 2) + '\n');
   });
 
+  describe('main() failure output', () => {
+    /** Runs main() with a provision stub that throws `thrown` and captures stdout, stderr and the exit code. */
+    async function runThrowing(thrown, argv = ['slug', '--chat', chat]) {
+      const out = [];
+      const err = [];
+      const stdout = vi.spyOn(process.stdout, 'write').mockImplementation((text) => (out.push(String(text)), true));
+      const stderr = vi.spyOn(process.stderr, 'write').mockImplementation((text) => (err.push(String(text)), true));
+      try {
+        const code = await taskMain(argv, {
+          provision: async () => {
+            throw thrown;
+          },
+        });
+        return { code, stdout: out.join(''), stderr: err.join('') };
+      } finally {
+        stdout.mockRestore();
+        stderr.mockRestore();
+      }
+    }
+  });
+
   describe('sanitised failure text', () => {
     const noEnv = { env: {} };
     it.each([
@@ -1397,6 +1418,63 @@ describe('failure report hardening', () => {
         expect(out).not.toContain(secret);
       }
       expect(out).toContain('<redacted>');
+    });
+
+    it.each([
+      ['pwd assignment', 'login pwd=hunter2xyzQ done', 'hunter2xyzQ'],
+      ['--pass flag', 'tool --pass hunter2xyzQ --verbose', 'hunter2xyzQ'],
+      ['sshpass -p', 'sshpass -p hunter2xyzQ ssh host', 'hunter2xyzQ'],
+      ['sshpass -p with other flags', 'sshpass -v -p hunter2xyzQ ssh host', 'hunter2xyzQ'],
+      ['curl -u', 'curl -u admin:hunter2xyzQ https://example.com/api', 'hunter2xyzQ'],
+      ['bare -u user:pass', 'tool -u admin:hunter2xyzQ --x', 'hunter2xyzQ'],
+      ['bare user:pass@host', 'connect admin:hunter2xyzQ@db.example.com failed', 'hunter2xyzQ'],
+      ['Bearer with colon', 'sent Bearer: hunter2xyzQ here', 'hunter2xyzQ'],
+      ['Cookie later pairs', 'Cookie: a=one; b=hunter2xyzQ; c=other', 'hunter2xyzQ'],
+      ['Cookie last pair', 'Cookie: a=one; b=two; c=hunter2xyzQ', 'hunter2xyzQ'],
+      ['Set-Cookie later pairs', 'Set-Cookie: sid=one; Path=/; theme=hunter2xyzQ; HttpOnly', 'hunter2xyzQ'],
+    ])('also redacts %s', (_label, text, secret) => {
+      const out = sanitizeFailureText(text, noEnv);
+      expect(out).not.toContain(secret);
+      expect(out).toContain('<redacted>');
+    });
+
+    it('keeps text near the new redactions readable', () => {
+      expect(sanitizeFailureText('Cookie: a=1; b=2 then failed to parse', noEnv)).toBe(
+        'Cookie: <redacted> then failed to parse'
+      );
+      expect(sanitizeFailureText('git push -u origin feature/x && git branch --passthrough', noEnv)).toBe(
+        'git push -u origin feature/x && git branch --passthrough'
+      );
+      expect(sanitizeFailureText('at 12:30 on host a@b.example', noEnv)).toBe('at 12:30 on host a@b.example');
+    });
+
+    it('keeps branch names, worktree paths and SHAs in nextAction untouched', () => {
+      const worktree = '/work/.kilo/worktrees/pw-940';
+      const text = 'preserve: ' + worktree + ' branch task/pework-940-x-20261217 at 1eeb56bb6a1c -u origin/main';
+      expect(sanitizeFailureText(text, { env: {}, worktreePath: worktree })).toBe(text);
+    });
+
+    it('stays linear on 500 KB repeats of the new shapes', () => {
+      const started = performance.now();
+      for (const unit of [
+        'pwd=',
+        '--pass ',
+        'sshpass -p ',
+        'sshpass -v -v -v ',
+        'curl -u ',
+        '-u a:',
+        'a:b@',
+        'a:',
+        'Bearer: ',
+        'Cookie: a=1;',
+        'Set-Cookie: ',
+        'a=1; ',
+        'file:///',
+      ]) {
+        const out = sanitizeFailureText(unit.repeat(Math.ceil(500_000 / unit.length)), noEnv);
+        expect(out.length).toBeLessThanOrEqual(500 + '...[truncated]'.length);
+      }
+      expect(performance.now() - started).toBeLessThan(3000);
     });
 
     it('keeps the preserved worktree path, masks other paths and the live value of sensitive variables', () => {

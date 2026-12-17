@@ -55,7 +55,8 @@ export const MAX_FAILURE_REPORT_BYTES = 4096;
 /** Failure text past this many characters is ignored before any pattern runs, so the sanitiser's cost is bounded. */
 export const MAX_SANITIZE_INPUT_CHARS = 8192;
 const SENSITIVE_ENV_NAME = /token|secret|passw|credential|auth|cookie|private|session|key/i;
-const SECRET_NAME = /token|secret|passw|credential|auth|cookie|key/i;
+const SECRET_NAME = /token|secret|passw|pwd|credential|auth|cookie|key/i;
+const SECRET_SHORT_NAME = /^(?:pass|pw)$/i;
 const TRUNCATION_MARKER = '...[truncated]';
 // Private-use markers that shield text from the redactions below; stripped from the input first.
 const KEEP = '';
@@ -83,10 +84,22 @@ export function sanitizeFailureText(
   }
   // The preserved worktree is the one path the report may name; shield it from the redactions below.
   if (worktreePath) out = out.split(worktreePath).join(KEEP);
-  const secretNamed = (name) => /^[A-Z][A-Z0-9_]{2,}$/.test(name) || SECRET_NAME.test(name);
+  const secretNamed = (name) =>
+    /^[A-Z][A-Z0-9_]{2,}$/.test(name) || SECRET_NAME.test(name) || SECRET_SHORT_NAME.test(name);
   out = out
     .replace(/-----BEGIN [A-Z ]{1,40}-----.{0,6000}?(?:-----END [A-Z ]{1,40}-----|$)/g, '<redacted>')
-    .replace(/\b(Bearer|Basic|Digest)\s+\S+/gi, '$1 <redacted>')
+    .replace(/\b(Bearer|Basic|Digest)(\s{0,8}:\s{0,8}|\s{1,8})\S+/gi, '$1$2<redacted>')
+    // Every pair of a Cookie or Set-Cookie header, not just the first.
+    .replace(/\b((?:Set-)?Cookie)(\s{0,8}:\s{0,8})[^\s;]{1,512}(?:;\s{0,2}[^\s;]{1,512}){0,50}/gi, '$1$2<redacted>')
+    // sshpass -p x, curl -u user:pass and -u user:pass.
+    .replace(
+      /(\bsshpass(?:\s{1,8}-[A-Za-z]{1,8}){0,4}\s{1,8}-p)(\s{1,8}|(?=[^\s-]))("[^"]*"|'[^']*'|\S+)/g,
+      '$1$2<redacted>'
+    )
+    .replace(
+      /(?<![\w-])(-u|--user)(\s{1,8}|=)("[^"]{0,256}:[^"]*"|'[^']{0,256}:[^']*'|[^\s:/\\'"]{1,128}:\S+)/g,
+      '$1$2<redacted>'
+    )
     .replace(
       /\b((?:Proxy-)?Authorization)(\s{0,8}:\s{0,8})\S+(?:\s+\S+)?(?:[,\s]+\w{1,32}=(?:"[^"]*"|[^\s,]+))*/gi,
       '$1$2<redacted>'
@@ -97,7 +110,7 @@ export function sanitizeFailureText(
     )
     // --flag value for secret-looking flags (--password x).
     .replace(/(--[\w-]{1,64})(\s{1,8})(?!-)("[^"]*"|'[^']*'|\S+)/g, (match, name, separator) =>
-      SECRET_NAME.test(name) ? name + separator + '<redacted>' : match
+      SECRET_NAME.test(name) || /^--(?:pass|pw)$/i.test(name) ? name + separator + '<redacted>' : match
     )
     // "name": "value" JSON members.
     .replace(/"(\w{1,64})"(\s{0,8}:\s{0,8})("(?:[^"\\]|\\.)*"|[^\s,}\]]+)/g, (match, name, separator) =>
@@ -109,6 +122,8 @@ export function sanitizeFailureText(
     )
     .replace(/\b(?!file:)([a-z][a-z0-9+.-]{0,31}):\/\//gi, '$1' + SCHEME)
     .replace(new RegExp(SCHEME + '[^\\s/@]+@', 'g'), SCHEME + '<redacted>@')
+    // user:pass@host without a scheme.
+    .replace(/(?<![\w.~:/@-])[^\s/@:'"]{1,64}:[^\s/@'"]{1,128}@(?=[\w.-])/g, '<redacted>@')
     .replace(/\bhooks\.slack\.com\/services\/\S+/g, 'hooks.slack.com/services/<redacted>')
     .replace(/\b(?:gh[pousr]_|github_pat_|sk-|npm_|xox[baprs]-|glpat-|AKIA|ASIA)[A-Za-z0-9_-]{8,}/g, '<redacted>')
     .replace(/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}(?:\.[A-Za-z0-9_-]*)?/g, '<redacted>')
