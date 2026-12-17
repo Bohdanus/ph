@@ -1,17 +1,23 @@
 /**
- * PEWORK-574 (R1B-STORE, slice 2): today's single document, seen as the one session of the workspace.
+ * PEWORK-574 (R1B-STORE, slice 2): the store's live document, seen as a workspace session.
  *
  * `StoreData` already mints a fresh `documentId` (a uuid, never reused, independent of the file name) for every
- * REPLACE_DOCUMENT and carries `documentRevision` and `branchRevision`. In single-photo mode that triple IS a session
- * identity, so this module reads it as one without changing the store: it builds the `SessionObservation` and the
- * data/presentation tokens that `session-identity.ts` compares, from a structural view of the store, with no React and
- * no write path.
+ * REPLACE_DOCUMENT and carries `documentRevision`, `branchRevision` and `historyIndex`. This module reads them as a session
+ * identity without changing the store: it builds the `SessionObservation` and the tokens that `session-identity.ts` compares,
+ * from a structural view of the store, with no React and no write path.
  *
- * Why the activation epoch is the constant 1. A presentation token is refused for a changed activation, and in single
- * photo mode the active session can only change by replacing the document, which changes the id: a token captured on
- * the old document is refused as `other-session` before the epoch is looked at. A round trip A to B to A cannot
- * happen with one document (ids are not reused). The multi-photo registry (`session-registry.ts`) owns a real epoch
- * once a second photo exists; until then a counter here would carry no information.
+ * CONTENT, NOT JUST DOCUMENT. `documentRevision` only moves when the document is replaced or closed, and `branchRevision` only
+ * when an append rewrites the timeline. Undo and redo move neither: they move `historyIndex`. So the store data token, which says
+ * "the same content" (a close decision, a save acknowledgement), adds `historyIndex` to the data identity and is checked with
+ * `checkStoreDataToken`. (Non-history writers such as SET_LAYERS have no production dispatcher; every production content change
+ * reaches the store as a history entry or a cursor move.)
+ *
+ * THE ACTIVATION EPOCH IS THE CALLER'S. A presentation token is refused for a changed activation, and the store cannot tell an
+ * activation apart by itself: SWITCH_DOCUMENT reinstates a parked document with the SAME id, revision, branch and cursor, so A to
+ * B to A restores every field this module reads. The epoch therefore comes from whoever changes the live document: with a
+ * workspace binding that is the registry's `activationEpoch` (`store-workspace.ts` passes it). `SINGLE_SESSION_ACTIVATION_EPOCH`
+ * is only valid with NO workspace binding, when nothing dispatches SWITCH_DOCUMENT and the live document can only change by being
+ * replaced under a new id.
  *
  * `documentId === 'uninitialized'` (the store before any document) has no session: observation and tokens are null, so a
  * caller must handle "no target" and cannot be handed the placeholder as if it were one.
@@ -19,26 +25,36 @@
 import {
   captureDataToken,
   capturePresentationToken,
+  checkDataToken,
   type DataToken,
   type PresentationToken,
   type SessionObservation,
+  type TokenCheck,
 } from './session-identity.ts';
 
-/** The three fields of the store that make up its identity. A structural view, so this file imports no store module. */
+/** The fields of the store that make up its identity. A structural view, so this file imports no store module. */
 export type StoreSessionView = Readonly<{
   documentId: string;
   documentRevision: number;
   branchRevision: number;
+  historyIndex: number;
 }>;
 
+/** The live document's content identity: the session data token plus the history cursor. */
+export type StoreDataToken = Readonly<{ kind: 'store-data'; data: DataToken; historyIndex: number }>;
+
+/** The epoch for a store with NO workspace binding (see the module comment). Never pass it when a workspace owns activation. */
 export const SINGLE_SESSION_ACTIVATION_EPOCH = 1;
 export const UNINITIALIZED_DOCUMENT_ID = 'uninitialized';
 
 const hasSession = (state: StoreSessionView): boolean =>
   typeof state.documentId === 'string' && state.documentId.length > 0 && state.documentId !== UNINITIALIZED_DOCUMENT_ID;
 
-/** The current observation of the store's one session, or null before any document exists. */
-export function observeStoreSession(state: StoreSessionView): SessionObservation | null {
+const isCursor = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value);
+const refuseMalformed = (): TokenCheck => Object.freeze({ ok: false, reason: 'malformed' });
+
+/** The current observation of the store's live session at `activationEpoch`, or null before any document exists. */
+export function observeStoreSession(state: StoreSessionView, activationEpoch: number): SessionObservation | null {
   if (!hasSession(state)) return null;
   return Object.freeze({
     sessionId: state.documentId,
@@ -46,27 +62,59 @@ export function observeStoreSession(state: StoreSessionView): SessionObservation
     branchRevision: state.branchRevision,
     closed: false,
     active: true,
-    activationEpoch: SINGLE_SESSION_ACTIVATION_EPOCH,
+    activationEpoch,
   });
 }
 
-/** A data token for the store's current document content, or null before any document exists. */
-export function captureStoreDataToken(state: StoreSessionView): DataToken | null {
+/** A content token for the store's live document (identity plus history cursor), or null before any document exists. */
+export function captureStoreDataToken(state: StoreSessionView): StoreDataToken | null {
   if (!hasSession(state)) return null;
-  return captureDataToken({
-    sessionId: state.documentId,
-    revision: state.documentRevision,
-    branchRevision: state.branchRevision,
+  if (!isCursor(state.historyIndex))
+    throw new RangeError(`historyIndex must be a safe integer, got ${state.historyIndex}`);
+  return Object.freeze({
+    kind: 'store-data',
+    data: captureDataToken({
+      sessionId: state.documentId,
+      revision: state.documentRevision,
+      branchRevision: state.branchRevision,
+    }),
+    historyIndex: state.historyIndex,
   });
 }
 
-/** A presentation token for the store's current document, or null before any document exists. */
-export function captureStorePresentationToken(state: StoreSessionView): PresentationToken | null {
+/**
+ * Is the store's live document still the content the token was taken on? The session check first (a different document is
+ * `other-session`, a replaced one `revision-changed`, a rewritten timeline `branch-changed`), then the cursor: an undo or redo
+ * since the capture is `revision-changed`. Fails closed (`malformed`) on anything that is not a store data token.
+ */
+export function checkStoreDataToken(token: StoreDataToken | null | undefined, state: StoreSessionView): TokenCheck {
+  let data: unknown;
+  let cursor: unknown;
+  try {
+    if (typeof token !== 'object' || token === null || token.kind !== 'store-data') return refuseMalformed();
+    data = token.data;
+    cursor = token.historyIndex;
+  } catch {
+    return refuseMalformed();
+  }
+  if (!isCursor(cursor)) return refuseMalformed();
+  // A data token is judged regardless of activation, so the epoch of this observation is irrelevant.
+  const check = checkDataToken(data as DataToken, observeStoreSession(state, SINGLE_SESSION_ACTIVATION_EPOCH));
+  if (!check.ok) return check;
+  if (state.historyIndex !== cursor) return Object.freeze({ ok: false, reason: 'revision-changed' });
+  return check;
+}
+
+/** A presentation token for the store's live document at `activationEpoch`, or null before any document exists. */
+export function captureStorePresentationToken(
+  state: StoreSessionView,
+  activationEpoch: number
+): PresentationToken | null {
   if (!hasSession(state)) return null;
   return capturePresentationToken({
     sessionId: state.documentId,
     revision: state.documentRevision,
     branchRevision: state.branchRevision,
-    activationEpoch: SINGLE_SESSION_ACTIVATION_EPOCH,
+    activationEpoch,
   });
 }

@@ -118,6 +118,27 @@ describe('unchanged', () => {
 });
 
 describe('changed', () => {
+  it.each([
+    ['PEWORK-1', 'target'],
+    ['PEWORK-2', 'dependency'],
+  ])('preserves the type of the %s row identity', (code, role) => {
+    const p = base();
+    rowOf(p, code).id = 1;
+    const f = clone(p);
+    rowOf(f, code).id = '1';
+    expect(snapshotDigest(f)).not.toBe(snapshotDigest(p));
+    expect(compare(p, f)).toMatchObject({
+      verdict: 'changed',
+      rows: [{ code, role, changes: [{ field: 'id', before: 1, after: '1' }] }],
+    });
+    expect(compare(p, clone(p)).verdict).toBe('unchanged');
+  });
+
+  it('refuses non-scalar row identities', () => {
+    const f = fresh((s) => (rowOf(s, 'PEWORK-2').id = ['id-PEWORK-2']));
+    expect(compare(base(), f).unknownReasons).toContain('malformed-row:PEWORK-2');
+  });
+
   it('stale Proposed -> Review: the target row is reported and eligibility flips', () => {
     const d = compare(
       base(),
@@ -465,6 +486,18 @@ describe('unknown: fail closed', () => {
     rowOf(re, 'PEWORK-3').state = 'Done';
     rowOf(re, 'PEWORK-9').state = 'Done';
     expect(compare(base(), f, { recheck: re }).verdict).toBe('unchanged');
+  });
+
+  it('refuses a typed identity change during recheck', () => {
+    const p = base();
+    rowOf(p, 'PEWORK-2').id = 1;
+    const recheck = clone(p);
+    rowOf(recheck, 'PEWORK-2').id = '1';
+    expect(compare(p, p, { recheck })).toMatchObject({
+      verdict: 'unknown',
+      unknownReasons: ['changed-during-preflight:PEWORK-2'],
+    });
+    expect(compare(p, p, { recheck: clone(p) }).verdict).toBe('unchanged');
   });
 
   it('a phase that differs between prior and fresh is unknown, never changed-and-eligible', () => {

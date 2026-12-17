@@ -38,14 +38,15 @@ const descriptions = Object.assign({}, ...entries.map(([, record]) => record));
 // selectable ToolName.
 const registeredDescriptions = Object.fromEntries(Object.entries(descriptions).filter(([name]) => name !== 'star'));
 
-/** `file:line`, the only citation form `implementationRefs` and `appRef` accept. *
+/** A repo-relative file path, the only citation form `implementationRefs` and `appRef` accept. Line numbers are
+ * deliberately not part of it: they rot on every edit and cost real publish cycles. *
  *
  * The check is deliberately on the PATH, not the line. A path that does not exist is a
  * fabricated citation and is worth failing a build over; a line that is off by three is a
  * review finding, not a mechanical one, and a test that fails on it would be a nuisance that
  * trains people to regenerate refs instead of re-deriving them.
  */
-const REF_PATTERN = /^(?<path>[^\s:]+):(?<line>\d+)$/;
+const REF_PATTERN = /^(?<path>[^\s:]+)$/;
 
 /**
  * The two checks that need a filesystem, kept out of `src/`.
@@ -74,42 +75,14 @@ describe('tool description citations', () => {
       for (const ref of refs) {
         const match = REF_PATTERN.exec(ref);
         if (match === null) {
-          broken.push(`${name}: "${ref}" is not in file:line form`);
+          broken.push(`${name}: "${ref}" is not a plain file path (no line numbers)`);
           continue;
         }
-        const { path, line } = match.groups;
-        const lines = readRepoFile(path).split('\n');
-        if (Number(line) > lines.length) broken.push(`${name}: "${ref}" points past the end of ${path}`);
+        readRepoFile(match.groups.path);
       }
     }
 
     expect(broken).toEqual([]);
-  });
-
-  it('keeps the text toolbar citations attached to the controls they describe', () => {
-    const expected = new Map([
-      ['Font family', /FontSelect/],
-      ['Size', /data-testid="font-size-input"/],
-      ['Text color', /id="text-color"/],
-      ['Align Text Left / Center Text / Align Text Right', /id="align-select"/],
-      ['Commit / Cancel', /Commit/],
-    ]);
-    const text = descriptions.text;
-    const mismatches = [];
-
-    for (const option of text.options) {
-      const pattern = expected.get(option.control);
-      if (!pattern || option.appRef === undefined) continue;
-      const match = /^(?<path>[^:]+):(?<line>\d+)$/.exec(option.appRef);
-      if (!match) {
-        mismatches.push(`${option.control}: malformed appRef ${option.appRef}`);
-        continue;
-      }
-      const source = readRepoFile(match.groups.path).split('\n')[Number(match.groups.line) - 1] ?? '';
-      if (!pattern.test(source)) mismatches.push(`${option.control}: ${option.appRef} does not contain ${pattern}`);
-    }
-
-    expect(mismatches).toEqual([]);
   });
 
   // A duplicated key is invisible to `index.ts`: the later spread silently wins, and the losing

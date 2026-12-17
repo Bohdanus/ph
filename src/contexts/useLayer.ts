@@ -1559,9 +1559,13 @@ export const useLayers = () => {
   // for. The identity of that document (its generated id and document revision) is captured
   // once per render as a data token and judged against the live store by the session-identity check
   // (PEWORK-576), not by hand-written field comparisons: a replaced document, even one with the same
-  // file name, layer ids and size, is another session, and a moved revision or branch is refused with
-  // a typed reason. There is no fallback to "whatever is active": a missing or malformed identity
-  // refuses the write. The raw ids are used (not `store-session.ts`, which reads the pre-document
+  // file name, layer ids and size, is another session, and a moved document revision is refused with
+  // a typed reason. The branch revision is pinned to 0 on both sides (see below), so it never refuses.
+  // There is no fallback to "whatever is active": a missing or malformed identity refuses the write.
+  // KNOWN LIMIT: SWITCH_DOCUMENT (the multi-photo workspace) reinstates a parked document with the SAME
+  // id and document revision, so after A -> B -> A a writer retained from A's earlier render is
+  // admitted again against A. That is the same document, and the writers rebase onto live state, but
+  // it is not "the same activation"; a gate that must refuse it needs the registry's activation epoch. The raw ids are used (not `store-session.ts`, which reads the pre-document
   // placeholder as no session) so that the legacy single-document behavior is unchanged: a store that
   // never opened a document is its own constant identity here, as it was before.
   const liveSessionObservation = (current: StoreData) =>

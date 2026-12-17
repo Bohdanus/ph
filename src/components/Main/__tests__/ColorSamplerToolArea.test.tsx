@@ -106,7 +106,14 @@ const storeState = {
   documentId: 'doc-A',
   documentFrame: { x: 0, y: 0, width: 800, height: 600 } as { x: number; y: number; width: number; height: number },
   renderSelector: { source: 'legacy' as 'legacy' | 'pending' | 'durable' },
+  viewState: { zoom: 1, fitScaleCompensation: 1, rotation: 0, panX: 0, panY: 0, fitToScreen: true },
 };
+
+/** The reactive contain fit and display density the marker is sized by (PEWORK-612's Ruler rule). */
+const displayState = { fit: 1, dpr: 1 };
+
+vi.mock('../../../hooks/useWorkspaceFitScale.ts', () => ({ useWorkspaceFitScale: () => displayState.fit }));
+vi.mock('../../../hooks/useDevicePixelRatio.ts', () => ({ useDevicePixelRatio: () => displayState.dpr }));
 
 vi.mock('../../../contexts/StoreContext.tsx', () => ({
   useStore: () => [storeState, h.dispatch],
@@ -226,6 +233,9 @@ describe('ColorSamplerToolArea document identity (PEWORK-587)', () => {
     h.isPointerDownValid.mockReturnValue(true);
     h.trackedPointerId.current = null;
     h.dimensions.current.scale = 1;
+    displayState.fit = 1;
+    displayState.dpr = 1;
+    storeState.viewState = { zoom: 1, fitScaleCompensation: 1, rotation: 0, panX: 0, panY: 0, fitToScreen: true };
     storeState.renderSelector.source = 'legacy';
     storeState.documentId = 'doc-A';
     storeState.documentFrame = { x: 0, y: 0, width: 800, height: 600 };
@@ -286,10 +296,16 @@ describe('ColorSamplerToolArea document identity (PEWORK-587)', () => {
     expect(samplersAt(second.container)).toHaveLength(4);
   });
 
-  it('drops markers when the frame origin shifts or the frame resizes', () => {
+  it.each([
+    ['the frame origin shifts in x', { x: 5, y: 0, width: 800, height: 600 }],
+    ['the frame origin shifts in y', { x: 0, y: 5, width: 800, height: 600 }],
+    ['the frame width changes', { x: 0, y: 0, width: 640, height: 600 }],
+    ['the frame height changes', { x: 0, y: 0, width: 800, height: 480 }],
+  ])('drops markers when %s', (_change, frame) => {
     const view = renderArea();
     click(view.container, { x: 100, y: 100 });
-    storeState.documentFrame = { x: 5, y: 0, width: 800, height: 600 };
+    expect(samplersAt(view.container)).toHaveLength(1);
+    storeState.documentFrame = frame;
     view.rerender(
       <>
         <ColorSamplerToolArea
@@ -404,6 +420,9 @@ describe('ColorSamplerToolArea', () => {
     h.isPointerDownValid.mockReturnValue(true);
     h.trackedPointerId.current = null;
     h.dimensions.current.scale = 1;
+    displayState.fit = 1;
+    displayState.dpr = 1;
+    storeState.viewState = { zoom: 1, fitScaleCompensation: 1, rotation: 0, panX: 0, panY: 0, fitToScreen: true };
     storeState.renderSelector.source = 'legacy';
   });
 
@@ -651,12 +670,12 @@ describe('ColorSamplerToolArea', () => {
     expect(faces.slice(-2).map(({ at }) => at)).toEqual(outlines.slice(-2).map(({ at }) => at));
   });
 
-  it('divides the marker arm and line widths by the contain fit, so it stays seven CSS pixels at any zoom', () => {
+  it('divides the marker arm and line widths by the screen scale, so it stays seven CSS pixels at any fit', () => {
     // The overlay canvas is 1:1 with the document and `object-contain` does the fitting, so the marker
     // is drawn in DOCUMENT pixels and has to be divided by the fit: at `lineWidth: 1` it would be a
     // hairline at 100% and a slab at 400%. The fit is read at paint time, so it is set before the
     // render rather than after it.
-    h.dimensions.current.scale = 2;
+    displayState.fit = 2;
     const { container: el } = renderArea();
 
     click(el, { x: 200, y: 300 });
@@ -674,11 +693,109 @@ describe('ColorSamplerToolArea', () => {
       [200, 303.5],
     ]);
 
-    // The division is selective and the distinction is the reason: the label's OFFSET moves with the
-    // marker, but its text size does not, because a shrunken number is unreadable at 25%.
+    // The label is screen-sized too: its offset AND its text size are divided, so the number stays
+    // 12 screen pixels tall rather than shrinking at 25% or swelling at 800%.
     expect(outlines.slice(-1).map(({ at }) => at)).toEqual([[205, 300]]);
-    expect(outlines.slice(-1).map(({ font }) => font)).toEqual(['12px sans-serif']);
+    expect(outlines.slice(-1).map(({ font }) => font)).toEqual(['6px sans-serif']);
     expect(outlines.slice(-1).map(({ baseline }) => baseline)).toEqual(['middle']);
+  });
+
+  describe('screen-sized markers under live view changes (PEWORK-612 rule)', () => {
+    const stableOverlayRef = { current: ctx as unknown as CanvasRenderingContext2D };
+    const rerenderStable = (view: ReturnType<typeof renderArea>) =>
+      view.rerender(
+        <>
+          <ColorSamplerToolArea className="test" overlayCtxRef={stableOverlayRef} />
+          <Probe />
+        </>
+      );
+    /** Each marker strokes its dark edge, then its light face. */
+    const lastFace = () => strokes[strokes.length - 1].width;
+    const lastEdge = () => strokes[strokes.length - 2].width;
+
+    const placedMarker = () => {
+      const view = render(
+        <>
+          <ColorSamplerToolArea className="test" overlayCtxRef={stableOverlayRef} />
+          <Probe />
+        </>
+      );
+      click(view.container, { x: 200, y: 300 });
+      return view;
+    };
+
+    it.each([
+      [0.25, 1, 4, 12],
+      [0.5, 4, 0.5, 1.5],
+      [1, 0.25, 4, 12],
+      [0.4, 2.5, 1, 3],
+    ])('at fit %f and view zoom %f a stationary marker repaints at 1 and 3 screen pixels', (fit, zoom, face, edge) => {
+      displayState.fit = 0.5;
+      const view = placedMarker();
+      expect(lastFace()).toBe(2);
+      const before = strokes.length;
+
+      displayState.fit = fit;
+      storeState.viewState = { ...storeState.viewState, zoom };
+      rerenderStable(view);
+
+      // Every row changes the screen scale away from the 0.5 baseline, so each one must repaint.
+      expect(strokes.length).toBeGreaterThan(before);
+
+      expect(lastFace()).toBeCloseTo(face, 10);
+      expect(lastEdge()).toBeCloseTo(edge, 10);
+      // The arm is seven screen pixels too.
+      const [left, right] = strokes[strokes.length - 1].segments;
+      expect((right[0] - left[0]) / 2).toBeCloseTo(7 * face, 10);
+      // And the label is twelve screen pixels tall.
+      expect(Number.parseFloat(outlines[outlines.length - 1].font)).toBeCloseTo(12 * face, 10);
+      expect(h.dispatch).not.toHaveBeenCalled();
+    });
+
+    it('includes the fit compensation in the effective zoom', () => {
+      const view = placedMarker();
+      storeState.viewState = { ...storeState.viewState, zoom: 2, fitScaleCompensation: 0.5 };
+      rerenderStable(view);
+      expect(lastFace()).toBe(1);
+
+      storeState.viewState = { ...storeState.viewState, zoom: 2, fitScaleCompensation: 2 };
+      rerenderStable(view);
+      expect(lastFace()).toBe(0.25);
+    });
+
+    it('repaints when only the display density changes, at the logical scale, and keeps the samplers', () => {
+      const view = placedMarker();
+      const published = probeOf(view.container);
+      ctx.clearRect.mockClear();
+      const before = strokes.length;
+
+      displayState.dpr = 2;
+      rerenderStable(view);
+
+      expect(strokes.length).toBeGreaterThan(before);
+      expect(ctx.clearRect).toHaveBeenCalled();
+      expect(probeOf(view.container)).toBe(published);
+      // Logical scale, not device scale: the density is already in the canvas transform.
+      expect(lastFace()).toBe(1);
+    });
+
+    it('does not repaint when nothing the marker depends on changed', () => {
+      const view = placedMarker();
+      const before = strokes.length;
+
+      rerenderStable(view);
+
+      expect(strokes.length).toBe(before);
+    });
+
+    it('places a new marker at screen size after a zoom', () => {
+      const view = placedMarker();
+      storeState.viewState = { ...storeState.viewState, zoom: 4 };
+      rerenderStable(view);
+      click(view.container, { x: 500, y: 100 });
+
+      expect(lastFace()).toBe(0.25);
+    });
   });
 
   it('clears the overlay canvas when it unmounts, because the canvas is shared', () => {

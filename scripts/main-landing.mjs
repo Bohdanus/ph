@@ -1196,6 +1196,7 @@ async function selfHealMainMirror(paths) {
 }
 async function showStatus(paths, json = false) {
   const mode = landingMode();
+  await superviseWatcher(paths).catch(() => {});
   const owner = readOwner(paths);
   if (owner) {
     notifyIfDue(paths, owner);
@@ -1654,12 +1655,17 @@ function runChild(command, args, { cwd, env, onPid }) {
   });
 }
 
-function heartbeat(paths, owner, step = owner.step, childPid = owner.owner.childPid) {
+export function heartbeat(paths, owner, step = owner.step, childPid = owner.owner.childPid) {
   const controlLock = acquireRecoveryControl(paths, owner);
   try {
     const current = readOwner(paths);
     if (!current || current.leaseId !== owner.leaseId)
       throw new Error('main landing lease was replaced; stopping before another Git command');
+    // Supervision (another process) rewrites these; this process's copy must not erase them.
+    for (const key of ['watcher', 'watcherRestarts', 'watcherGaveUpNoted']) {
+      if (current[key] === undefined) delete owner[key];
+      else owner[key] = current[key];
+    }
     owner.heartbeatAt = new Date().toISOString();
     owner.step = step;
     owner.owner.childPid = childPid ?? null;
@@ -1863,6 +1869,161 @@ export async function createReplacementMainWorktree(paths, owner, { run = runChi
   return replacement;
 }
 
+const WATCHER_MAX_RESTARTS = 5;
+
+function pickWatcherFields(record) {
+  return { watcher: record.watcher, watcherRestarts: record.watcherRestarts };
+}
+
+/**
+ * The detached watcher is the only thing that posts the 15-minute / 4-hour alerts and runs the orphan AUTO_MERGE failover, and it
+ * is started once with no supervisor: if it crashes, the lane blocks silently. This is the supervisor. It reads the lease, checks the
+ * watcher the lease recorded (pid plus process start token, so a reused pid does not look alive), and restarts a dead one, bounded,
+ * leaving a board note either way. Called on every landing attempt and on `status`, i.e. exactly when somebody looks at the lane.
+ * It never throws: supervision must not break a landing or a status read.
+ */
+export async function superviseWatcher(
+  paths,
+  {
+    watcherStarter = startWatcher,
+    readOwnerImpl = readOwner,
+    aliveImpl = recordedProcessIsAlive,
+    tokenOf = processStartToken,
+    postNote = boardNote,
+    now = Date.now,
+    killImpl = (pid) => process.kill(pid, 'SIGTERM'),
+    selfProcessStartTokenImpl = processStartToken,
+    runtimeOverride = {},
+  } = {}
+) {
+  let owner;
+  try {
+    owner = readOwnerImpl(paths);
+  } catch {
+    return { state: 'unreadable' };
+  }
+  if (!owner || owner.mode !== 'landing' || !owner.leaseId) return { state: 'none' };
+  const recorded = owner.watcher;
+  if (!recorded || !Number.isSafeInteger(recorded.pid)) return { state: 'unrecorded' };
+  // A watcher recorded by another host or PID namespace cannot be judged from here: never restart it.
+  if (!sameRuntime(recorded, runtimeOverride)) return { state: 'unknown' };
+  const alive = aliveImpl(recorded.pid, recorded.startToken ?? null);
+  if (alive === true) return { state: 'alive' };
+  if (alive === null) return { state: 'unknown' };
+  const restarts = Number.isSafeInteger(owner.watcherRestarts) ? owner.watcherRestarts : 0;
+  const lease = String(owner.leaseId).slice(0, 8);
+  if (restarts >= WATCHER_MAX_RESTARTS) {
+    if (!owner.watcherGaveUpNoted) {
+      try {
+        const posted = postNote(
+          paths,
+          'The landing watcher for lease ' +
+            lease +
+            ' died ' +
+            (restarts + 1) +
+            ' times; supervision stopped restarting it. No alerts or AUTO_MERGE failover run for this lease: inspect main:landing status.'
+        );
+        if (posted !== false) {
+          updateOwnedRecord(paths, owner.leaseId, (current) => ({ ...current, watcherGaveUpNoted: true }), {
+            selfProcessStartTokenImpl,
+          });
+        }
+      } catch {
+        // The note is best effort.
+      }
+    }
+    return { state: 'gave-up' };
+  }
+  let newPid;
+  try {
+    newPid = await watcherStarter(paths, owner.leaseId);
+  } catch (error) {
+    let leaseStillOurs = true;
+    try {
+      leaseStillOurs = readOwnerImpl(paths)?.leaseId === owner.leaseId;
+    } catch {
+      // Unknown: keep the note.
+    }
+    if (!leaseStillOurs) return { state: 'none' };
+    try {
+      postNote(
+        paths,
+        'The landing watcher for lease ' +
+          lease +
+          ' is dead (pid ' +
+          recorded.pid +
+          ') and could not be restarted: ' +
+          safeText(error?.message ?? String(error), 300)
+      );
+    } catch {
+      // Best effort.
+    }
+    return { state: 'failed' };
+  }
+  if (!Number.isSafeInteger(newPid)) return { state: 'failed' };
+  try {
+    let lostRace = false;
+    updateOwnedRecord(
+      paths,
+      owner.leaseId,
+      (current) => {
+        // Another supervisor may have restarted it first: keep theirs, stop ours.
+        if (current.watcher?.pid !== recorded.pid) {
+          lostRace = true;
+          return current;
+        }
+        return {
+          ...current,
+          watcher: {
+            pid: newPid,
+            startToken: tokenOf(newPid) ?? null,
+            startedAt: new Date(now()).toISOString(),
+            host: hostname(),
+            platform: process.platform,
+            runtimeScopeToken: processRuntimeScopeToken(),
+          },
+          watcherRestarts: restarts + 1,
+        };
+      },
+      { selfProcessStartTokenImpl }
+    );
+    if (lostRace) {
+      try {
+        killImpl(newPid);
+      } catch {
+        // It may already have exited.
+      }
+      return { state: 'raced' };
+    }
+  } catch {
+    try {
+      killImpl(newPid);
+    } catch {
+      // It may already have exited.
+    }
+    return { state: 'failed' };
+  }
+  try {
+    postNote(
+      paths,
+      'The landing watcher for lease ' +
+        lease +
+        ' had died (pid ' +
+        recorded.pid +
+        '); supervision restarted it as pid ' +
+        newPid +
+        ' (restart ' +
+        (restarts + 1) +
+        '/' +
+        WATCHER_MAX_RESTARTS +
+        '). Alerts and the AUTO_MERGE failover are running again.'
+    );
+  } catch {
+    // Best effort.
+  }
+  return { state: 'restarted', pid: newPid };
+}
+
 export async function land(paths, options, cwd, { watcherStarter = startWatcher, acquireLock = acquirePhLock } = {}) {
   const mode = process.env.PH_LANDING_MODE ?? 'legacy';
   if (!['legacy', 'cas'].includes(mode)) throw new Error('PH_LANDING_MODE must be legacy or cas');
@@ -1877,6 +2038,7 @@ export async function land(paths, options, cwd, { watcherStarter = startWatcher,
   } else if (process.env.PH_LANDING_REQUIRE_FENCE === '1') {
     throw new Error('this runtime requires --ticket and an approved landing authority');
   }
+  await superviseWatcher(paths, { watcherStarter }).catch(() => {});
   if (hasLandLock) return landWithPhLock(paths, pins, cwd, { watcherStarter, mode });
   const landLock = await acquireLock('land', {
     cwd: paths.mainPath,
@@ -1992,7 +2154,37 @@ async function landWithPhLock(paths, pins, cwd, { watcherStarter, mode }) {
   acquire(paths, owner);
   const timer = beginHeartbeat(paths, owner);
   try {
-    await watcherStarter(paths, owner.leaseId);
+    const watcherPid = await watcherStarter(paths, owner.leaseId);
+    if (Number.isSafeInteger(watcherPid)) {
+      // Recorded so a later landing attempt or `status` can tell a dead watcher from a live one and restart it.
+      // Mutate the SAME object: the heartbeat timer holds a reference to it.
+      // Best effort: supervision must never fail a landing.
+      try {
+        Object.assign(
+          owner,
+          pickWatcherFields(
+            updateOwnedRecord(paths, owner.leaseId, (current) => ({
+              ...current,
+              watcher: {
+                pid: watcherPid,
+                startToken: processStartToken(watcherPid) ?? null,
+                startedAt: new Date().toISOString(),
+                host: hostname(),
+                platform: process.platform,
+                runtimeScopeToken: processRuntimeScopeToken(),
+              },
+              watcherRestarts: 0,
+            }))
+          )
+        );
+      } catch (error) {
+        process.stderr.write(
+          'main-landing: could not record the watcher for supervision: ' +
+            safeText(error?.message ?? String(error), 200) +
+            '\n'
+        );
+      }
+    }
     if (waitingForAutoMerge) {
       process.stdout.write(
         'landing pending (exit 75): orphan AUTO_MERGE blocks main; the detached watcher will preserve this checkout and retry the pinned landing from a replacement after 30 continuous minutes.\n'

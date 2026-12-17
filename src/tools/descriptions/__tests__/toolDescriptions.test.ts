@@ -12,7 +12,7 @@ const toolNames = Object.keys(toolDescriptions) as ToolName[];
 /**
  * The data half of the contract, with no filesystem behind it.
  *
- * Everything that reads a file — resolving every `file:line` citation against the tree, and
+ * Everything that reads a file — resolving every file citation against the tree, and
  * proving `docs/TOOLS.md` matches what the generator produces — lives in
  * `scripts/__tests__/tool-descriptions.test.mjs`. `src/` is the browser program: it has no
  * `node:fs`, so a test that needs one does not belong here, and splitting at that line is the
@@ -312,12 +312,12 @@ describe('toolDescriptions', () => {
       }
     });
 
-    it('requires implementationRefs to use file:line format', () => {
+    it('requires implementationRefs to be plain file paths', () => {
       for (const name of toolNames) {
         const { implementationRefs } = toolDescriptions[name];
         for (const ref of implementationRefs) {
-          // Format: path/to/file.ts:123 or path/to/file.tsx:45
-          expect(ref, `${name}: "${ref}" does not match file:line pattern`).toMatch(/^[^:]+:+\d+$/);
+          // Format: path/to/file.ts, no line number (they rot and broke publishes).
+          expect(ref, `${name}: "${ref}" must be a plain file path`).toMatch(/^[^:\s]+$/);
         }
       }
     });
@@ -535,12 +535,9 @@ describe('toolDescriptions', () => {
           if (option.status !== 'missing') {
             expect(option.appRef, `${name}: control "${option.control}" needs appRef`).toBeDefined();
             if (option.appRef) {
-              // Format: path/to/file.ts:123 or path/to/file.tsx:45
-              expect(option.appRef, `${name}: "${option.appRef}" does not match file:line pattern`).toMatch(
-                /^[^:]+:+\d+$/
-              );
-              const [filePath] = option.appRef.split(':');
-              expect(filePath).toMatch(/\.(ts|tsx)$/);
+              // Format: path/to/file.ts or path/to/file.tsx, no line number (they rot).
+              expect(option.appRef, `${name}: "${option.appRef}" must be a plain file path`).toMatch(/^[^:]+$/);
+              expect(option.appRef).toMatch(/\.(ts|tsx)$/);
             }
           }
         }

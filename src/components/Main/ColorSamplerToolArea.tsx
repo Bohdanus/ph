@@ -3,6 +3,9 @@ import { useEffect, useRef, type PointerEvent, type RefObject } from 'react';
 import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
+import { useWorkspaceFitScale } from '../../hooks/useWorkspaceFitScale.ts';
+import { useDevicePixelRatio } from '../../hooks/useDevicePixelRatio.ts';
+import { DEFAULT_VIEW_STATE, effectiveViewZoom } from '../../contexts/view-state.ts';
 import { clearCanvasBackingStore, resetOverlayAlpha } from '../../util/canvas.ts';
 import type { Point, Size } from '../../contexts/general-types.ts';
 import { COLOR_SAMPLER_HIT_RADIUS, type ColorSampler, type ColorSamplerToolArgs } from '../../tools/colorSampler.ts';
@@ -22,11 +25,14 @@ type ColorSamplerToolAreaProps = {
   overlayCtxRef?: RefObject<CanvasRenderingContext2D | null>;
 };
 
-/** The marker's arm half-width in CSS px, before the fit division. */
+/** The marker's arm half-width in screen (CSS) px, before the division by the screen scale. */
 const MARKER_ARM_CSS = 7;
 
-/** The label beside the marker in CSS px. */
+/** The label's offset beside the marker, in screen (CSS) px. */
 const LABEL_OFFSET_CSS = 10;
+
+/** The label's text size, in screen (CSS) px. */
+const LABEL_FONT_CSS = 12;
 
 /** The marker's outline, drawn two-tone for the Ruler's reason: readable over any photograph. */
 const MARKER_DARK = '#1a1a1a';
@@ -44,14 +50,18 @@ const MARKER_LIGHT = '#ffffff';
  *
  * **Drawn twice, dark then light**, so it survives a white document and a dark photograph alike —
  * `RulerToolArea`'s rule and its reason, reused rather than reinvented.
+ *
+ * `screenScale` is how many screen (CSS) pixels one document pixel occupies: the contain fit times the
+ * effective view zoom. Every size here, the label's text included, is a screen size divided by it, so
+ * the whole marker keeps its on-screen size at any fit or zoom.
  */
 export const drawColorSamplerMarker = (
   ctx: CanvasRenderingContext2D,
   sampler: ColorSampler,
-  fitScale: number
+  screenScale: number
 ): void => {
-  // A 0 fit is the unmeasured case, and dividing by it would put `Infinity` into every line width.
-  const scale = fitScale || 1;
+  // A 0 scale is the unmeasured case, and dividing by it would put `Infinity` into every line width.
+  const scale = screenScale || 1;
   const arm = MARKER_ARM_CSS / scale;
   const lineWidth = 1 / scale;
   const { x, y } = sampler.point;
@@ -73,9 +83,10 @@ export const drawColorSamplerMarker = (
     }
 
     // The number, which is the half of the marker Adobe's own sources agree on: they describe an
-    // index label "#1", "#2", … beside the glyph. `12px` is a text size and so is NOT divided by the
-    // fit, which is what keeps the label legible at 25% instead of shrinking to a smudge.
-    ctx.font = '12px sans-serif';
+    // index label "#1", "#2", … beside the glyph. The text size is divided by the screen scale like
+    // everything else, so the label stays 12 screen pixels tall: a fixed document-pixel size would
+    // shrink to an unreadable smudge at 25% and grow to a slab at 800%.
+    ctx.font = `${LABEL_FONT_CSS / scale}px sans-serif`;
     ctx.textBaseline = 'middle';
     const at = { x: x + LABEL_OFFSET_CSS / scale, y };
     ctx.lineWidth = 3 / scale;
@@ -123,19 +134,29 @@ const isInsideFrame = (point: Point, frame: Size): boolean =>
  * <https://helpx.adobe.com/photoshop/using/viewing-histograms-pixel-values.html>
  */
 export const ColorSamplerToolArea = ({ className, overlayCtxRef }: ColorSamplerToolAreaProps) => {
-  const [{ canvasRef, containerRef, totalSize, documentId, documentFrame, renderSelector }] = useStore();
+  const [{ canvasRef, containerRef, totalSize, documentId, documentFrame, renderSelector, viewState }] = useStore();
   const frame = documentFrame;
   const { toolArgs } = useCurrentTool();
   const samplers = useColorSamplers();
 
-  const { getLocalCoords, dimensionsRef, isPointerDownValid, isPointerMoveValid, isPointerUpValid } =
-    usePointerPosition({ ref: containerRef, imageSize: totalSize });
+  const { getLocalCoords, isPointerDownValid, isPointerMoveValid, isPointerUpValid } = usePointerPosition({
+    ref: containerRef,
+    imageSize: totalSize,
+  });
+
+  // The overlay is drawn in document pixels and shown through the contain fit AND the view zoom, so a
+  // marker that is a fixed number of screen pixels divides by both (logical scale, not DPR: the
+  // backing-store ratio is already in the canvas transform). Both are reactive, so a keyboard zoom, a
+  // workspace resize or a display-density change repaints the markers, as `RulerToolArea` does.
+  const fitScale = useWorkspaceFitScale();
+  const devicePixelRatio = useDevicePixelRatio();
+  const screenScale = fitScale * effectiveViewZoom(viewState ?? DEFAULT_VIEW_STATE);
 
   /** The sampler a drag is carrying, or `null`. A ref, because a move changes it on every frame. */
   const draggingRef = useRef<{ sampler: ColorSampler; epoch: number } | null>(null);
 
-  // A size change is the signal that the document under these samplers is a different one. See the
-  // store's own doc.
+  // A change of document id, frame origin or frame size means the samplers no longer belong to the frame
+  // on screen, and the store drops them. See the store's own doc.
   useEffect(() => {
     syncColorSamplerFrame({ documentId, x: frame.x, y: frame.y, width: frame.width, height: frame.height });
   }, [documentId, frame.x, frame.y, frame.width, frame.height]);
@@ -147,8 +168,10 @@ export const ColorSamplerToolArea = ({ className, overlayCtxRef }: ColorSamplerT
     // session, so a previous tool's `globalAlpha` leaks into this one's stroke.
     resetOverlayAlpha(ctx);
     clearCanvasBackingStore(ctx);
-    for (const sampler of samplers) drawColorSamplerMarker(ctx, sampler, dimensionsRef.current.scale);
-  }, [samplers, dimensionsRef, overlayCtxRef]);
+    for (const sampler of samplers) drawColorSamplerMarker(ctx, sampler, screenScale);
+    // `devicePixelRatio` is a dependency without being read: a DPR change makes Main reset the overlay's
+    // backing store (which wipes the pixels), and this repaint runs after that layout effect.
+  }, [samplers, screenScale, devicePixelRatio, overlayCtxRef]);
 
   // The overlay canvas is shared, so this area owns clearing what it drew. The size is read off the
   // canvas at call time rather than off `totalSize`, which is what keeps a resize from under-clearing.
