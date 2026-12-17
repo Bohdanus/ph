@@ -385,6 +385,25 @@ nothing covers it, so nothing can fail), and the pipeline must stay NUL-safe,
 `git diff --cached --name-only --diff-filter=ACMR -z | xargs -0`, because an
 unquoted `$(...)` word-splits and globs into a silent pass.
 
+### `test:meta` is the fast drift guard, run before landing and first in the push gate
+
+`npm run test:meta` runs nine test files in about seven seconds: the two script-test
+registries (`test-write-boundaries`, `suite-budgets`), `e2e-timeout-contract`, the
+docs index, the AGENTS.md citations, the tool-description tests (script and data
+halves) and the two document-session census tests. These are the guards that fail
+when one change leaves a registry, an index row, a generated doc or a census count out
+of step, which is the failure other agents' landings most often hand to whoever
+publishes next. A change to any of those nine files' subjects (a new test under
+`scripts/__tests__`, a new markdown file, a new document action or history writer, a
+tool description) should run it before landing.
+
+It runs without the heavy slot on purpose: it is seconds of work and must not queue
+behind a gate. It is the first command of the push gate, so drift fails in seconds
+instead of after the full suite; the same files run again inside `npm test`, so
+nothing was removed from the gate. Pair it with `npm run test:staged` (or
+`vitest related <files> --run`) for the tests that import what you changed. Neither
+replaces the whole-tree run.
+
 ### CI
 
 The checked-in default-branch CI workflow in `.github/workflows/ci.yml` is
