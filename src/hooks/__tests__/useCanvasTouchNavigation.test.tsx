@@ -614,12 +614,56 @@ describe('useCanvasTouchNavigation', () => {
       expect(release).toHaveBeenCalledTimes(4);
     });
 
-    it('drops a stale contact whose release never reached the canvas instead of draining it forever', () => {
-      const { tool, surface } = renderHarness();
-      // Pointer 4 starts a tool stroke, then lifts outside the canvas (e.g. its tool surface
-      // unmounted mid-stroke): the root never sees the terminal event, so 4 stays in the gesture.
+    it('observes a single tool touch lifting outside the canvas, so the next single stroke is not lost', () => {
+      const { tool } = renderHarness();
+      // Pointer 4 starts a tool stroke, then lifts outside the canvas (e.g. its tool surface unmounted
+      // mid-stroke): the root's own handlers never see that release, the document listener does.
       touchDown(tool, 4, 100, 100);
-      fireEvent.pointerUp(document.body, { button: 0, pointerId: 4, pointerType: 'touch', clientX: 900, clientY: 900 });
+      const outsideUp = fireEvent.pointerUp(document.body, {
+        button: 0,
+        pointerId: 4,
+        pointerType: 'touch',
+        clientX: 900,
+        clientY: 900,
+      });
+      // Observed, not consumed: the release still belongs to whoever it landed on.
+      expect(outsideUp).toBe(true);
+
+      touchDown(tool, 9, 200, 100);
+      touchMove(tool, 9, 210, 100);
+      touchUp(tool, 9, 210, 100);
+
+      expect(toolEvents.downs).toEqual([4, 9]);
+      expect(toolEvents.moves).toEqual([9]);
+      expect(toolEvents.ups).toEqual([9]);
+      expect(toolEvents.cancels).toEqual([]);
+      expect(state.setViewState).not.toHaveBeenCalled();
+    });
+
+    it('keeps tracking a single tool touch that moved, so a second finger still takes over', () => {
+      const { tool } = renderHarness();
+      touchDown(tool, 4, 100, 100);
+      touchMove(tool, 4, 110, 100);
+      fireEvent.pointerMove(document.body, { pointerId: 4, pointerType: 'touch', clientX: 900, clientY: 900 });
+      touchDown(tool, 9, 200, 100);
+
+      expect(toolEvents.moves).toEqual([4]);
+      expect(toolEvents.cancels).toEqual([4]);
+      expect(toolEvents.downs).toEqual([4]);
+    });
+
+    it('does not consume a single tool touch release that lands on the canvas', () => {
+      const { tool } = renderHarness();
+      touchDown(tool, 4, 100, 100);
+      touchUp(tool, 4, 100, 100);
+      expect(toolEvents.ups).toEqual([4]);
+    });
+
+    it('drops a stale contact whose release never arrived at all instead of draining it forever', () => {
+      const { tool, surface } = renderHarness();
+      // Pointer 4 starts a tool stroke and no terminal event for it is ever delivered anywhere, so 4
+      // stays in the gesture; only the browser's capture refusal reveals that it is gone.
+      touchDown(tool, 4, 100, 100);
 
       const working = HTMLElement.prototype.setPointerCapture;
       Object.defineProperty(HTMLElement.prototype, 'setPointerCapture', {
@@ -659,7 +703,6 @@ describe('useCanvasTouchNavigation', () => {
     it('goes idle when every contact in a failed takeover is stale', () => {
       const { tool } = renderHarness();
       touchDown(tool, 4, 100, 100);
-      fireEvent.pointerUp(document.body, { button: 0, pointerId: 4, pointerType: 'touch', clientX: 900, clientY: 900 });
       const working = HTMLElement.prototype.setPointerCapture;
       Object.defineProperty(HTMLElement.prototype, 'setPointerCapture', {
         configurable: true,
@@ -675,5 +718,34 @@ describe('useCanvasTouchNavigation', () => {
       touchDown(tool, 30, 100, 100);
       expect(toolEvents.downs).toEqual([4, 30]);
     });
+  });
+
+  it('refreshes a tracked entry when the browser reuses its pointer id, so a takeover cancels the live contact', () => {
+    const { tool, surface } = renderHarness();
+    // An earlier contact 4 pressed the bare canvas and its release was never delivered.
+    touchDown(surface, 4, 500, 500);
+    // The id is reused for a press on the tool surface.
+    touchDown(tool, 4, 100, 100);
+    expect(toolEvents.downs).toEqual([4]);
+
+    touchDown(tool, 9, 200, 100);
+
+    // The takeover cancels the stream on the surface the live contact pressed, not the stale target.
+    expect(toolEvents.cancels).toEqual([4]);
+    expect(pointerCaptures.get(4)).toBe(surface);
+    expect(pointerCaptures.get(9)).toBe(surface);
+
+    // And it anchors on the live position: a symmetric spread about (150, 100) changes zoom only.
+    const startView = { ...state.viewStateRef.current };
+    touchMove(tool, 4, 50, 100);
+    touchMove(tool, 9, 250, 100);
+    const anchored = zoomAroundViewportPoint(
+      startView,
+      state.viewStateRef.current.zoom,
+      { x: 140, y: 80 },
+      { x: 400, y: 300 }
+    );
+    expect(state.viewStateRef.current.panX).toBeCloseTo(anchored.panX, 8);
+    expect(state.viewStateRef.current.panY).toBeCloseTo(anchored.panY, 8);
   });
 });

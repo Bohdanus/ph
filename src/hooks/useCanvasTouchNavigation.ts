@@ -267,7 +267,16 @@ export function useCanvasTouchNavigation() {
 
     const gesture = gestureRef.current;
     if (gesture.phase === 'idle') gesture.phase = 'pending';
-    if (gesture.points.has(event.pointerId)) return;
+    const tracked = gesture.points.get(event.pointerId);
+    if (tracked) {
+      // A press for an id that is already tracked means its previous release was never observed and
+      // the browser has reused the id: the entry describes a pointer that no longer exists. Refresh it
+      // from this press so a takeover cancels and anchors on the live contact, not the stale one.
+      tracked.clientX = event.clientX;
+      tracked.clientY = event.clientY;
+      tracked.target = event.target;
+      return;
+    }
 
     const point: TouchPoint = {
       pointerId: event.pointerId,
@@ -420,9 +429,25 @@ export function useCanvasTouchNavigation() {
   };
 
   useEffect(() => {
-    const handleBlockedPointer = (event: globalThis.PointerEvent) => {
+    const handleDocumentPointer = (event: globalThis.PointerEvent) => {
       const gesture = gestureRef.current;
-      if (gesture.phase !== 'blocked' || !gesture.points.has(event.pointerId)) return;
+      if (!gesture.points.has(event.pointerId)) return;
+      // The takeover's own synthetic cancel of the first contact's tool stream is not that contact
+      // lifting: it is still down and about to be captured by the root.
+      if (terminatingPointerIdRef.current === event.pointerId) return;
+
+      if (gesture.phase === 'pending') {
+        // A single contact still belongs to the tool, so its events are only observed here, never
+        // consumed. Observing its release at document level is what keeps a lift outside the canvas
+        // (for instance after the tool surface unmounted mid-stroke) from leaving a stale id behind
+        // that would turn the next single touch into a two-finger takeover. The root's own React
+        // handlers run after this and already no-op on an id that is gone.
+        if (event.type === 'pointermove') return;
+        gesture.points.delete(event.pointerId);
+        if (gesture.points.size === 0) gestureRef.current = { ...IDLE_GESTURE, points: new Map() };
+        return;
+      }
+      if (gesture.phase !== 'blocked') return;
 
       event.preventDefault();
       event.stopPropagation();
@@ -446,15 +471,16 @@ export function useCanvasTouchNavigation() {
 
     // Pointer capture can be lost when the browser takes over a touch stream. Once the gesture
     // is blocked, document capture still observes its terminal events even if hit-testing moved
-    // the pointer outside the canvas surface.
-    document.addEventListener('pointermove', handleBlockedPointer, true);
-    document.addEventListener('pointerup', handleBlockedPointer, true);
-    document.addEventListener('pointercancel', handleBlockedPointer, true);
+    // the pointer outside the canvas surface. While pending, it observes (without consuming) the
+    // release of the tool's single contact wherever that lands.
+    document.addEventListener('pointermove', handleDocumentPointer, true);
+    document.addEventListener('pointerup', handleDocumentPointer, true);
+    document.addEventListener('pointercancel', handleDocumentPointer, true);
     window.addEventListener('blur', clearOnBlur);
     return () => {
-      document.removeEventListener('pointermove', handleBlockedPointer, true);
-      document.removeEventListener('pointerup', handleBlockedPointer, true);
-      document.removeEventListener('pointercancel', handleBlockedPointer, true);
+      document.removeEventListener('pointermove', handleDocumentPointer, true);
+      document.removeEventListener('pointerup', handleDocumentPointer, true);
+      document.removeEventListener('pointercancel', handleDocumentPointer, true);
       window.removeEventListener('blur', clearOnBlur);
       clearOnBlur();
     };

@@ -693,10 +693,10 @@ describe('ColorSamplerToolArea', () => {
       [200, 303.5],
     ]);
 
-    // The division is selective and the distinction is the reason: the label's OFFSET moves with the
-    // marker, but its text size does not, because a shrunken number is unreadable at 25%.
+    // The label is screen-sized too: its offset AND its text size are divided, so the number stays
+    // 12 screen pixels tall rather than shrinking at 25% or swelling at 800%.
     expect(outlines.slice(-1).map(({ at }) => at)).toEqual([[205, 300]]);
-    expect(outlines.slice(-1).map(({ font }) => font)).toEqual(['12px sans-serif']);
+    expect(outlines.slice(-1).map(({ font }) => font)).toEqual(['6px sans-serif']);
     expect(outlines.slice(-1).map(({ baseline }) => baseline)).toEqual(['middle']);
   });
 
@@ -725,24 +725,30 @@ describe('ColorSamplerToolArea', () => {
     };
 
     it.each([
-      [0.5, 1, 2, 6],
+      [0.25, 1, 4, 12],
       [0.5, 4, 0.5, 1.5],
-      [1, 0.5, 2, 6],
+      [1, 0.25, 4, 12],
       [0.4, 2.5, 1, 3],
     ])('at fit %f and view zoom %f a stationary marker repaints at 1 and 3 screen pixels', (fit, zoom, face, edge) => {
       displayState.fit = 0.5;
       const view = placedMarker();
       expect(lastFace()).toBe(2);
+      const before = strokes.length;
 
       displayState.fit = fit;
       storeState.viewState = { ...storeState.viewState, zoom };
       rerenderStable(view);
+
+      // Every row changes the screen scale away from the 0.5 baseline, so each one must repaint.
+      expect(strokes.length).toBeGreaterThan(before);
 
       expect(lastFace()).toBeCloseTo(face, 10);
       expect(lastEdge()).toBeCloseTo(edge, 10);
       // The arm is seven screen pixels too.
       const [left, right] = strokes[strokes.length - 1].segments;
       expect((right[0] - left[0]) / 2).toBeCloseTo(7 * face, 10);
+      // And the label is twelve screen pixels tall.
+      expect(Number.parseFloat(outlines[outlines.length - 1].font)).toBeCloseTo(12 * face, 10);
       expect(h.dispatch).not.toHaveBeenCalled();
     });
 

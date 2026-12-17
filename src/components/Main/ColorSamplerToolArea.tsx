@@ -25,11 +25,14 @@ type ColorSamplerToolAreaProps = {
   overlayCtxRef?: RefObject<CanvasRenderingContext2D | null>;
 };
 
-/** The marker's arm half-width in CSS px, before the fit division. */
+/** The marker's arm half-width in screen (CSS) px, before the division by the screen scale. */
 const MARKER_ARM_CSS = 7;
 
-/** The label beside the marker in CSS px. */
+/** The label's offset beside the marker, in screen (CSS) px. */
 const LABEL_OFFSET_CSS = 10;
+
+/** The label's text size, in screen (CSS) px. */
+const LABEL_FONT_CSS = 12;
 
 /** The marker's outline, drawn two-tone for the Ruler's reason: readable over any photograph. */
 const MARKER_DARK = '#1a1a1a';
@@ -47,14 +50,18 @@ const MARKER_LIGHT = '#ffffff';
  *
  * **Drawn twice, dark then light**, so it survives a white document and a dark photograph alike —
  * `RulerToolArea`'s rule and its reason, reused rather than reinvented.
+ *
+ * `screenScale` is how many screen (CSS) pixels one document pixel occupies: the contain fit times the
+ * effective view zoom. Every size here, the label's text included, is a screen size divided by it, so
+ * the whole marker keeps its on-screen size at any fit or zoom.
  */
 export const drawColorSamplerMarker = (
   ctx: CanvasRenderingContext2D,
   sampler: ColorSampler,
-  fitScale: number
+  screenScale: number
 ): void => {
-  // A 0 fit is the unmeasured case, and dividing by it would put `Infinity` into every line width.
-  const scale = fitScale || 1;
+  // A 0 scale is the unmeasured case, and dividing by it would put `Infinity` into every line width.
+  const scale = screenScale || 1;
   const arm = MARKER_ARM_CSS / scale;
   const lineWidth = 1 / scale;
   const { x, y } = sampler.point;
@@ -76,9 +83,10 @@ export const drawColorSamplerMarker = (
     }
 
     // The number, which is the half of the marker Adobe's own sources agree on: they describe an
-    // index label "#1", "#2", … beside the glyph. `12px` is a text size and so is NOT divided by the
-    // fit, which is what keeps the label legible at 25% instead of shrinking to a smudge.
-    ctx.font = '12px sans-serif';
+    // index label "#1", "#2", … beside the glyph. The text size is divided by the screen scale like
+    // everything else, so the label stays 12 screen pixels tall: a fixed document-pixel size would
+    // shrink to an unreadable smudge at 25% and grow to a slab at 800%.
+    ctx.font = `${LABEL_FONT_CSS / scale}px sans-serif`;
     ctx.textBaseline = 'middle';
     const at = { x: x + LABEL_OFFSET_CSS / scale, y };
     ctx.lineWidth = 3 / scale;
