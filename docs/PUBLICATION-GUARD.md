@@ -52,6 +52,27 @@ Each attempted push is recorded as unknown before Git starts. Only an explicit p
 porcelain output permits retry at the old tip. A transport failure can follow an accepted update and reset, so
 an old tip alone cannot establish rejection. An unresolved proof also blocks replacement by a different candidate.
 
+## Preparing a candidate (what repeatedly costs a 20-minute gate run)
+
+The publisher refuses before the gate when `origin/main` is not an ancestor of the candidate ("origin/main is not an ancestor of
+the reviewed commit"): another agent published since your local `main` last merged. Cheap recipe, in a clean task worktree
+created from local `main` (`npm run task:start -- publish-<date> --deps ci --chat <chat> --json`; `--deps ci` gives a real
+`node_modules`, a symlinked one is fine for specs but not for the full gate):
+
+```sh
+git fetch origin main && git merge --no-ff --no-commit origin/main   # resolve conflicts, then commit "Merge origin/main into local main for publication"
+npx tsc -b && node scripts/publish-main.mjs --sha "$(git rev-parse HEAD)"
+```
+
+The commit gate only runs tests for the files you changed; the full gate also runs suites that read your change from the
+outside. Run these two before publishing, they have failed the full gate after otherwise green commits:
+
+- `npm run docs:tools` when a tool description or note changed (`docs/TOOLS.md` is generated and compared byte for byte);
+- `npx vitest --run scripts/__tests__/test-write-boundaries.test.mjs` when a script test was added or gained subprocess/filesystem
+  calls (every script test must be classified there).
+
+After `PUBLISHED`, land the same task branch onto local `main` so the next landing starts from the published tip.
+
 ## Entrypoints and what each does
 
 - `scripts/publish-main.mjs`: the only way to publish `main`.
