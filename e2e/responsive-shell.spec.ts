@@ -487,6 +487,10 @@ test.describe('Tablet band', () => {
   ]) {
     test(`makes the ${label} option panel horizontally scrollable rather than unreachable`, async ({ page }) => {
       test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
+      // Touch is the PRIMARY pointer being coarse (not width): a touch tablet scrolls the option bar, a mouse
+      // gets the More panel instead (see useBarOverflow). Playwright's default context is a fine pointer.
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
       await open(page, TABLET);
 
       await clickToolButton(page, name);
