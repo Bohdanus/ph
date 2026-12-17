@@ -62,12 +62,16 @@ const createConsoleErrorSpy = () => vi.spyOn(console, 'error').mockImplementatio
 let contextRequests: HTMLCanvasElement[] = [];
 let contextOverrides = new Map<HTMLCanvasElement, CanvasRenderingContext2D | null>();
 let nullContextCallIndex: number | null = null;
+/** Every context request on a canvas that has no pre-registered recording context (the staging canvas) answers null. */
+let nullContextForUnregisteredCanvases = false;
 let contextFactory: (() => DrawContextMock) | null = null;
 let consoleError = createConsoleErrorSpy();
 
 const getContextImplementation = function (this: HTMLCanvasElement) {
   contextRequests.push(this);
-  const shouldReturnNull = nullContextCallIndex === contextRequests.length;
+  const shouldReturnNull =
+    nullContextCallIndex === contextRequests.length ||
+    (nullContextForUnregisteredCanvases && !contextOverrides.has(this));
   if (shouldReturnNull) return null;
   if (contextOverrides.has(this)) return contextOverrides.get(this) as CanvasRenderingContext2D;
   const created = contextFactory ? contextFactory() : createDrawContext(this);
@@ -230,6 +234,7 @@ describe('drawLayersToCanvas', () => {
     contextRequests = [];
     contextOverrides = new Map();
     nullContextCallIndex = null;
+    nullContextForUnregisteredCanvases = false;
     contextFactory = null;
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(getContextImplementation);
     consoleError = createConsoleErrorSpy();
@@ -498,7 +503,9 @@ describe('drawLayersToCanvas', () => {
 
   it('fails closed without touching the visible canvas when the staging context is unavailable', () => {
     const target = createTargetCanvas();
-    nullContextCallIndex = 1;
+    // Which request is the staging canvas's no longer matters: resizeCanvas also reads the context (to keep the
+    // transform exact at every ratio), so the staging canvas is asked more than once. All of its requests answer null.
+    nullContextForUnregisteredCanvases = true;
 
     expect(
       drawLayersToCanvas(
@@ -511,9 +518,9 @@ describe('drawLayersToCanvas', () => {
     expect(consoleError).not.toHaveBeenCalled();
     expect(target.canvas.width).toBe(300);
     expect(target.canvas.height).toBe(150);
-    // Staging canvas context is requested first and returns null; target is never touched
-    expect(contextRequests).toHaveLength(1);
-    expect(contextRequests[0]).not.toBe(target.canvas);
+    // Only the staging canvas is ever asked for a context (and it answers null); the target is never touched
+    expect(contextRequests.length).toBeGreaterThan(0);
+    expect(contextRequests.every((canvas) => canvas !== target.canvas)).toBe(true);
     expectNoContextCalls(target.context);
   });
 
