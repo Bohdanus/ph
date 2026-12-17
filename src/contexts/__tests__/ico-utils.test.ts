@@ -488,6 +488,42 @@ describe('ICO decoding of explicit alpha in a 40-byte BI_BITFIELDS header', () =
     expect(Array.from((await decodeIco(icon(dib, 2, 1))).data)).toEqual([0, 0, 0, 255, 10, 20, 30, 255]);
   });
 
+  it('stays opaque when the 16-byte block declares an empty alpha mask', async () => {
+    installImageHarness();
+    const image = await decodeIco(
+      alphaIcon([{ rgba: [10, 20, 30, 64, 40, 50, 60, 192] }], 2, [0x00ff0000, 0x0000ff00, 0x000000ff, 0])
+    );
+    expect(Array.from(image.data)).toEqual([10, 20, 30, 255, 40, 50, 60, 255]);
+  });
+
+  it('stays opaque for a 32-bit BI_RGB entry, which has no alpha channel to preserve', async () => {
+    installImageHarness();
+    const dib = buildDib({
+      width: 2,
+      height: 1,
+      bitsPerPixel: 32,
+      compression: 0,
+      rows: [{ rgba: [10, 20, 30, 64, 40, 50, 60, 192] }],
+    });
+    expect(Array.from((await decodeIco(icon(dib, 2, 1))).data)).toEqual([10, 20, 30, 255, 40, 50, 60, 255]);
+  });
+
+  it('keeps explicit alpha on every row of a multi-row icon, flipped like the colour channels', async () => {
+    installImageHarness();
+    const dib = buildDib({
+      width: 2,
+      height: 2,
+      bitsPerPixel: 32,
+      compression: 3,
+      maskBytes: 16,
+      trailingBytes: 8,
+      rows: [{ rgba: [1, 2, 3, 10, 4, 5, 6, 20] }, { rgba: [7, 8, 9, 30, 10, 11, 12, 40], transparent: [false, true] }],
+    });
+    expect(Array.from((await decodeIco(icon(dib, 2, 2))).data)).toEqual([
+      1, 2, 3, 10, 4, 5, 6, 20, 7, 8, 9, 30, 10, 11, 12, 0,
+    ]);
+  });
+
   it('honours an alpha mask that is not the top byte', async () => {
     installImageHarness();
     // Channel order is still B, G, R, A in memory, so a mask of 0x000000ff on the alpha DWORD reads the
