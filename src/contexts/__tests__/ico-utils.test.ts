@@ -526,10 +526,11 @@ describe('ICO decoding of explicit alpha in a 40-byte BI_BITFIELDS header', () =
 
   it('honours an alpha mask that is not the top byte', async () => {
     installImageHarness();
-    // Channel order is still B, G, R, A in memory, so a mask of 0x000000ff on the alpha DWORD reads the
-    // first byte (blue) as alpha: this pins that the mask value, not a fixed byte, selects the channel.
+    // Alpha takes the DWORD's first byte (0x000000ff) and blue moves to the last (0xff000000), so the masks are
+    // disjoint, as the decoder now requires (overlapping masks are refused, PEWORK-384). The pixel's first byte,
+    // 30, therefore reads as alpha: this pins that the mask value, not a fixed byte, selects the channel.
     const image = await decodeIco(
-      alphaIcon([{ rgba: [10, 20, 30, 64] }], 1, [0x00ff0000, 0x0000ff00, 0x000000ff, 0x000000ff])
+      alphaIcon([{ rgba: [10, 20, 30, 64] }], 1, [0x00ff0000, 0x0000ff00, 0xff000000, 0x000000ff])
     );
     expect(image.data[3]).toBe(30);
   });

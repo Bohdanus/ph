@@ -16,7 +16,7 @@ import {
   hasSameSelectionGeometry,
   isPointInSelection,
 } from '../../util/selection.ts';
-import { canvasToDocumentPoint, documentFrameFromSize, documentToCanvasPoint } from '../../contexts/document-frame.ts';
+import { canvasToDocumentPoint, documentFrameFromSize } from '../../contexts/document-frame.ts';
 import { clearCanvasBackingStore, resetOverlayAlpha } from '../../util/canvas.ts';
 import {
   SINGLE_COLUMN_MARQUEE_SOURCE_TOOL,
@@ -112,21 +112,53 @@ export const SingleRowColumnMarqueeToolArea = ({ className, overlayCtxRef }: Sin
     });
 
   /**
-   * The band this tool would commit from a document-space axis value.
+   * The band this tool would commit from a FRAME-LOCAL axis value, in frame-local pixels.
    *
    * One function rather than two call sites, so the row and the column cannot drift into
    * two different rules about flooring and clamping. `axis` is the pointer's Y for a row
-   * and its X for a column, in DOCUMENT coordinates.
+   * and its X for a column, as `getLocalCoords` reports it: relative to the visible frame.
+   *
+   * `totalSize` is the size of the VISIBLE frame, so the clamp and the span are only right in
+   * frame-local pixels: the band is built against `totalSize`, and `bandSelectionFromLocalRect`
+   * translates it into document space exactly once, the same order `RectangularSelectionToolArea`
+   * uses. Clamping a document coordinate to `totalSize` instead pins every press on a cropped
+   * document to the wrong row and starts the cross axis at 0.
+   *
+   * The axis is deliberately never converted to document space and back. For a fractional frame origin
+   * `(local + origin) - origin` is not always `local` in floating point (0.1 turns a local 4 into
+   * 3.9999999999999996, which floors one row early), so the local value is used as it arrives.
    */
-  function rectForAxis(axis: number) {
+  function localRectForAxis(axis: number) {
     return isColumn ? singleColumnMarqueeRect(axis, totalSize) : singleRowMarqueeRect(axis, totalSize);
+  }
+
+  /**
+   * A committed band selection from a frame-local rect, positioned in document space.
+   *
+   * The ONE place the frame origin is added. Everything before it (axis, clamp, orientation) is
+   * frame-local, and everything after it (the store, the ants, the hit test) is document space.
+   */
+  function bandSelectionFromLocalRect(args: {
+    id: string;
+    rect: { x1: number; y1: number; x2: number; y2: number };
+    metadata?: Selection['metadata'];
+  }): Selection | null {
+    const local = createCommittedRectangleSelection({
+      id: args.id,
+      rect: args.rect,
+      imageSize: totalSize,
+      metadata: args.metadata,
+    });
+    if (!local) return null;
+
+    return { ...local, pos: { ...local.pos, x: local.pos.x + documentFrame.x, y: local.pos.y + documentFrame.y } };
   }
 
   /**
    * The band a MOVE gesture commits, which is not `moveSelectionByDelta` of a free delta.
    *
-   * A band is only a band while it keeps the contract `rectForAxis` builds it to: one document
-   * pixel on its thin axis, spanning the whole document on the other, starting at the origin. A
+   * A band is only a band while it keeps the contract `localRectForAxis` builds it to: one pixel
+   * on its thin axis, spanning the whole visible frame on the other, starting at the frame's origin. A
    * free 2-D delta breaks all three — dragging a row band sideways leaves `y1: 0` and a width of
    * one, so `isSingleRowOrColumnMarqueeRect` rejects it forever after and the band can never be
    * grabbed again; dragging off the canvas leaves a selection entirely outside the document; and a
@@ -134,13 +166,13 @@ export const SingleRowColumnMarqueeToolArea = ({ className, overlayCtxRef }: Sin
    * half of each of two rows instead of one row.
    *
    * So the move is re-derived from the axis rather than translated: the thin coordinate comes from
-   * `rectForAxis`, which floors and clamps it, and the pointer's movement along the band's OWN
+   * `singleRowMarqueeRect`/`singleColumnMarqueeRect`, which floor and clamp it in frame-local pixels, and the pointer's movement along the band's OWN
    * axis is discarded. A row band can only move vertically and a column band only horizontally,
    * which is also the only movement Photoshop gives them — its selection-move machinery
    * ("Move a selection or selection border") moves the whole border, and for a strip one pixel
    * thick the thin axis is where the whole border is.
    */
-  function movedBand(baseline: Selection, pointer: Point): Selection | null {
+  function movedBand(baseline: Selection, localPointer: Point): Selection | null {
     // The BAND's own orientation, not the active tool's. The hit test is deliberately
     // orientation-agnostic, so the column tool can be handed a row band to move; rebuilding that
     // band from `isColumn` would silently TRANSPOSE it into a column, which is not a move at all
@@ -157,15 +189,14 @@ export const SingleRowColumnMarqueeToolArea = ({ className, overlayCtxRef }: Sin
     // the press on the same call — but a fallback to `isColumn` would re-introduce exactly the
     // transposition the paragraph above rules out, silently, the day that gate ever drifts.
     // Returning null makes the drift a dropped drag instead.
-    const orientation = bandOrientation(getRectOf(baseline), totalSize);
+    const orientation = bandOrientation(getLocalRectOf(baseline), totalSize);
     if (!orientation) return null;
 
-    const axis = orientation === 'column' ? pointer.x : pointer.y;
+    const axis = orientation === 'column' ? localPointer.x : localPointer.y;
 
-    const rebuilt = createCommittedRectangleSelection({
+    const rebuilt = bandSelectionFromLocalRect({
       id: baseline.id,
       rect: orientation === 'column' ? singleColumnMarqueeRect(axis, totalSize) : singleRowMarqueeRect(axis, totalSize),
-      imageSize: totalSize,
     });
 
     // Carried over rather than rebuilt: `isActive` is how the store decides which selection a
@@ -232,15 +263,24 @@ export const SingleRowColumnMarqueeToolArea = ({ className, overlayCtxRef }: Sin
    */
   function isPressOnActiveBand(point: Point, selection: Selection | null): boolean {
     if (!selection || selection.geometry !== 'rectangle') return false;
-    if (!isSingleRowOrColumnMarqueeRect(getRectOf(selection), totalSize)) return false;
+    if (!isSingleRowOrColumnMarqueeRect(getLocalRectOf(selection), totalSize)) return false;
 
     return isPointInSelection(point, selection);
   }
 
-  function getRectOf(selection: Selection) {
+  /**
+   * A stored selection's rect in FRAME-LOCAL pixels. A stored `pos` is document space, while the band
+   * predicates compare against `totalSize` (the visible frame), so the frame origin comes off first.
+   */
+  function getLocalRectOf(selection: Selection) {
     const { x, y, width, height } = selection.pos;
 
-    return { x1: x, y1: y, x2: x + width, y2: y + height };
+    return {
+      x1: x - documentFrame.x,
+      y1: y - documentFrame.y,
+      x2: x + width - documentFrame.x,
+      y2: y + height - documentFrame.y,
+    };
   }
 
   /**
@@ -299,7 +339,7 @@ export const SingleRowColumnMarqueeToolArea = ({ className, overlayCtxRef }: Sin
       return;
     }
 
-    dragRef.current = { mode: 'create', pointerId, axis: isColumn ? documentStart.x : documentStart.y };
+    dragRef.current = { mode: 'create', pointerId, axis: isColumn ? local.x : local.y };
     dispatch({
       type: 'START_SELECTION_DRAFT',
       payload: {
@@ -313,19 +353,15 @@ export const SingleRowColumnMarqueeToolArea = ({ className, overlayCtxRef }: Sin
     if (!drag || drag.pointerId !== (typeof event.pointerId === 'number' ? event.pointerId : null)) return;
     if (!isPointerMoveValid(event)) return;
 
-    const documentPoint = canvasToDocumentPoint(getLocalCoords(event), documentFrame);
+    const localPoint = getLocalCoords(event);
 
     if (drag.mode === 'create') {
-      drag.axis = isColumn ? documentPoint.x : documentPoint.y;
-      // The preview painter draws straight into the overlay context, which is CANVAS space. A
-      // committed selection's stored points are DOCUMENT space, and every painter of them maps
-      // them back with `documentToCanvasPoint` before stroking — `useSelectionAnts.ts:40` for
-      // the ants canvas this tool's border now lives on — so this preview converts the same way.
-      // Feeding it `rectForAxis`'s document-space corners directly would draw the band a frame
-      // origin off from where the same gesture commits.
-      redrawOverlay({
-        previewPoints: rectCorners(rectForAxis(drag.axis)).map((point) => documentToCanvasPoint(point, documentFrame)),
-      });
+      drag.axis = isColumn ? localPoint.x : localPoint.y;
+      // The preview painter draws straight into the overlay context, which is CANVAS space, and a
+      // frame-local rect IS canvas space: its origin is the frame's origin. Committed selections are
+      // stored in document space and mapped back by the ants painter, so the preview and the commit
+      // are the same band expressed once in each space.
+      redrawOverlay({ previewPoints: rectCorners(localRectForAxis(drag.axis)) });
       return;
     }
 
@@ -341,7 +377,7 @@ export const SingleRowColumnMarqueeToolArea = ({ className, overlayCtxRef }: Sin
     // `drag.preview` is passed only so the BAND'S ORIENTATION survives the gesture: the hit test
     // is orientation-agnostic, so the column tool can be handed a row band, and re-deriving from
     // the previous frame's band is what keeps a row band a row band under the column tool.
-    const preview = movedBand(drag.preview, documentPoint);
+    const preview = movedBand(drag.preview, localPoint);
     if (!preview) return;
     drag.preview = preview;
     // The ants canvas is what follows the band, not this overlay. It owns the committed border
@@ -387,11 +423,7 @@ export const SingleRowColumnMarqueeToolArea = ({ className, overlayCtxRef }: Sin
     // location" is Adobe's own wording for the same gesture
     // (`helpx.adobe.com/photoshop/using/selecting-marquee-tools.html`).
     const axis = drag.axis;
-    const selection = createCommittedRectangleSelection({
-      id: uuidv4(),
-      rect: rectForAxis(axis),
-      imageSize: totalSize,
-    });
+    const selection = bandSelectionFromLocalRect({ id: uuidv4(), rect: localRectForAxis(axis) });
 
     if (!selection) {
       dispatch({ type: 'CANCEL_SELECTION_DRAFT' });
@@ -399,17 +431,9 @@ export const SingleRowColumnMarqueeToolArea = ({ className, overlayCtxRef }: Sin
       return;
     }
 
-    // `rectForAxis` was handed a DOCUMENT-space axis (`canvasToDocumentPoint` already added
-    // the frame), so the rect it built is already in document space and `pos` — which
-    // `normalizeRectangleSelectionRect` derives from it — needs no conversion.
-    //
-    // It is tempting to mirror `RectangularSelectionToolArea.tsx:105`-`:112`, which does add
-    // the frame, but that tool starts from a CANVAS-space rect out of `useRect`, and
-    // canvas + frame is document. Adding the frame to a rect that is already document space
-    // applies the same offset twice, which on a cropped document commits the band one whole
-    // frame origin below the row that was pressed. `EllipticalSelectionToolArea.tsx:255` is
-    // the same rule stated the other way round: it maps canvas points to document
-    // (`canvasToDocumentPoint`) and then commits, with nothing added afterwards.
+    // The band was built frame-local and `bandSelectionFromLocalRect` added the frame origin once, the
+    // same order `RectangularSelectionToolArea` uses: a stored `pos` is document space, so a row on a
+    // cropped document starts at the frame's left edge, not at document x = 0.
     commitSelection(selection, 'create');
     redrawOverlay();
   };
