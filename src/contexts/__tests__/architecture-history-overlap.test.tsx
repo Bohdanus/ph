@@ -34,8 +34,14 @@
  *   - Real pixels. `drawLayersToCanvas` is mocked, so no canvas bytes, exported pixels or Info value are observed.
  *     The kit's earlier Chromium run (browser-before.log, base 0d7d215a) recorded cursor 2, opacity 0.8 and visible
  *     alpha 179 (0.7); a browser spec with a pinned pixel fixture is the place for that and is not part of this file.
- *   - The durable composition path itself (`publishDurableNavigationPresentation` is replaced by a gate or left on its
- *     legacy fallback). A held publish is the hook's `await`, not the compositor.
+ *   - The legacy fallback. Every navigation in this file runs through the provider's REAL
+ *     `publishDurableNavigationPresentation` (a held publish only parks the hook's `await` and then calls it), and it
+ *     resolves `durable` (the draw is made from the layers it composed) or, for an attempt that was superseded,
+ *     `stale`. No case here reaches `legacy-fallback`, so the hook's `drawReplay` branch is not run: a fix to the
+ *     rollback has to be checked on that path separately. The control "runs on the durable presentation gate" pins
+ *     which path this file is on.
+ *   - The durable compositor's own output. Its layers are drawn by the mocked `drawLayersToCanvas`, so it is only
+ *     observed through the status the gate resolves with and the draws that follow, never through pixels.
  *   - A normal edit after the failure, and the downstream consumers (autosave: PEWORK-281 checkpoint 4).
  */
 import { act, render } from '@testing-library/react';
@@ -212,6 +218,21 @@ describe('control: schedules that must keep working', () => {
   });
 });
 
+describe('which presentation path this file is on', () => {
+  it('runs on the durable presentation gate: a navigation resolves durable, a superseded one stale, none legacy-fallback', async () => {
+    const statuses = observePublishStatuses();
+    const p = mount();
+    draw('ok');
+    await act(async () => {
+      await p().a.undo();
+    });
+    expect(statuses).toEqual(['durable']);
+    statuses.length = 0;
+    await overlappingUndos(p, 'ok'); // Undo #1 is superseded before it paints, #2 paints
+    expect([...statuses].sort()).toEqual(['durable', 'stale']);
+  });
+});
+
 describe('overlapping Undo with a refused draw: CONTRACT (was it.fails under PEWORK-277)', () => {
   it.each(['false', 'throw'] as const)('draw %s: rolls back to C, the last accepted state', async (mode) => {
     const p = mount();
@@ -317,6 +338,27 @@ function observeFinalize(overrides: Record<string, unknown> = {}) {
     ];
   });
   return finalizations;
+}
+
+/** Records the status each navigation's publish step resolves with; the provider's real publish still runs. */
+function observePublishStatuses() {
+  const realUseStore = storeModule.useStore;
+  const statuses: string[] = [];
+  vi.spyOn(storeModule, 'useStore').mockImplementation(() => {
+    const [state, dispatch] = realUseStore();
+    return [
+      {
+        ...state,
+        publishDurableNavigationPresentation: async (attemptId?: number) => {
+          const outcome = await state.publishDurableNavigationPresentation(attemptId);
+          statuses.push(outcome.status);
+          return outcome;
+        },
+      },
+      dispatch,
+    ];
+  });
+  return statuses;
 }
 
 const anchorOf = (p: Probe) => p().store.replayAnchor?.current ?? null;
