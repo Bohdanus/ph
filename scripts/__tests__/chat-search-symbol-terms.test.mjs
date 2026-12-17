@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import {
@@ -112,9 +112,9 @@ function rolloutText(message) {
 let codexHome;
 
 beforeAll(() => {
-  // The rollout reader only opens files under the working directory, HOME or /tmp.
+  // The rollout reader only opens files under the working directory, HOME, /tmp or the OS temp directory.
   codexHome = mkdtempSync(
-    join(process.platform === 'win32' ? process.env.HOME || homedir() : '/tmp', 'chat-search-symbols-')
+    join(process.platform === 'win32' ? process.env.HOME || homedir() : tmpdir(), 'chat-search-symbols-')
   );
   const sessions = join(codexHome, 'sessions');
   mkdirSync(sessions);

@@ -4,7 +4,13 @@ import { dirname, join } from 'node:path';
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { ZSTD_MAX_OUTPUT_BYTES, defaultSpawnZstd, parseRanking, readRolloutFile } from '../lib/chat-search.mjs';
+import {
+  ZSTD_MAX_OUTPUT_BYTES,
+  defaultSpawnZstd,
+  parseRanking,
+  readRolloutFile,
+  validatePath,
+} from '../lib/chat-search.mjs';
 
 // PEWORK-343 items 10/11. The zstd reader collected execFile's string chunks with Buffer.concat, which throws inside
 // the child's `close` listener (an uncaught exception), and execFile capped the output at 1 MiB. These tests run a REAL
@@ -176,11 +182,11 @@ describe.skipIf(process.platform === 'win32')('defaultSpawnZstd with its default
   });
 });
 
-// The reader only opens paths under the working directory, HOME or /tmp, so these use /tmp (POSIX only).
+// The reader only opens paths under the working directory, HOME, /tmp or the OS temp directory, so these use the latter (POSIX only).
 describe.skipIf(process.platform === 'win32')('readRolloutFile with a compressed rollout', () => {
   let rollout = '';
   beforeAll(() => {
-    rollout = join(mkdtempSync(join('/tmp', 'rollout-zst-')), 'rollout-1.jsonl.zst');
+    rollout = join(mkdtempSync(join(tmpdir(), 'rollout-zst-')), 'rollout-1.jsonl.zst');
     writeFileSync(rollout, 'compressed-placeholder');
   });
   afterAll(() => {
@@ -292,5 +298,15 @@ describe('parseRanking only trusts entries that name an excerpt that exists', ()
 
   it('count 0 with entries falls back to an empty list', () => {
     expect(parseRanking(JSON.stringify([{ index: 0, relevance: 9 }]), 0)).toEqual([]);
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('the default prompt-file allowlist and the OS temp directory', () => {
+  it('accepts a file under os.tmpdir()', () => {
+    expect(validatePath(join(tmpdir(), 'rollout-1.jsonl'))).toBe(true);
+  });
+
+  it('still refuses a path outside every allowed root', () => {
+    expect(validatePath('/etc/hosts')).toBe(false);
   });
 });

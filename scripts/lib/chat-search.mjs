@@ -18,7 +18,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
-import { homedir, platform } from 'node:os';
+import { homedir, platform, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { sanitizeErrorMessage } from '../lib/secrets.mjs';
 
@@ -37,7 +37,18 @@ const CODEX_BACKFILL_QUERY = 'SELECT status FROM backfill_state WHERE id = 1';
 const ALLOWED_OPENCODE_COMMANDS = ['opencode', 'opencode.exe'];
 const TERM_ALLOWLIST = /^[\p{L}\p{M}\p{N}_\s.-]+$/u;
 
-const PROMPT_FILE_ALLOWLIST = [process.cwd(), process.env.HOME || homedir(), '/tmp'].filter(Boolean);
+/** The OS temp directory as given and as resolved (macOS reports a symlinked one); both are empty when it is missing. */
+function tmpdirRoots() {
+  try {
+    return [tmpdir(), realpathSync(tmpdir())];
+  } catch {
+    return [];
+  }
+}
+
+const PROMPT_FILE_ALLOWLIST = [
+  ...new Set([process.cwd(), process.env.HOME || homedir(), '/tmp', ...tmpdirRoots()].filter(Boolean)),
+];
 
 function isWithinPath(root, candidate) {
   const pathFromRoot = relative(resolve(root), resolve(candidate));
