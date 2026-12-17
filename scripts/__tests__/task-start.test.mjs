@@ -1420,6 +1420,38 @@ describe('failure report hardening', () => {
         expect(result.stderr).toBe('task:start: ' + plain + '\n');
       }
     });
+
+    it('still prints one fallback JSON line and exits 1 when describing the throw fails', async () => {
+      const hostile = new Proxy(
+        {},
+        {
+          getPrototypeOf() {
+            throw new Error('trap');
+          },
+        }
+      );
+      const circular = { worktreePath: '/w', branch: 'b', nextAction: 'n' };
+      circular.self = circular;
+      const bigint = { worktreePath: '/w', branch: 'b', nextAction: 'n', size: 10n };
+      for (const thrown of [
+        hostile,
+        new TaskProvisionError(new Error('x'), 'hooks', circular),
+        new TaskProvisionError(new Error('x'), 'hooks', bigint),
+      ]) {
+        const json = await runThrowing(thrown, ['slug', '--chat', chat, '--json']);
+        expect(json.code).toBe(1);
+        expect(json.stdout).toBe('{"ok":false,"truncated":true}\n');
+        expect(json.stderr.split('\n').filter(Boolean)).toHaveLength(1);
+        expect(json.stderr.length).toBeLessThan(600);
+        const text = await runThrowing(thrown, ['slug', '--chat', chat]);
+        expect(text.code).toBe(1);
+        expect(text.stdout).toBe('');
+        expect(text.stderr.startsWith('task:start: ')).toBe(true);
+        // A receipt that cannot be serialised is still printable as the preserved-worktree line plus the message.
+        expect(text.stderr.split('\n').filter(Boolean).length).toBeLessThanOrEqual(2);
+        expect(text.stderr.length).toBeLessThan(1200);
+      }
+    });
   });
 
   describe('sanitised failure text', () => {

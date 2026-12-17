@@ -769,34 +769,52 @@ export async function main(argv = process.argv.slice(2), { provision = provision
     }
     return 0;
   } catch (error) {
-    const message = describeFailure(error);
-    let worktreePath = null;
+    let stderrLine;
     try {
+      const message = describeFailure(error);
       const partial = error instanceof TaskProvisionError ? error : null;
-      worktreePath = partial?.receipt?.worktreePath ?? null;
+      const worktreePath = partial?.receipt?.worktreePath ?? null;
+      const lines = [];
+      let stdoutText = null;
       if (options.json) {
         const failureInfoOut = partial?.failure?.command ? { failure: partial.failure } : {};
         const report = {
           ok: false,
-          error: sanitizeFailureText(message, { worktreePath: partial?.receipt?.worktreePath ?? null }),
+          error: sanitizeFailureText(message, { worktreePath }),
           stage: partial ? partial.stage : null,
           receipt: partial ? partial.receipt : null,
           ...(partial?.releaseError ? { releaseError: partial.releaseError } : {}),
           ...failureInfoOut,
         };
-        process.stdout.write(serializeFailureReport(report));
-      } else if (partial?.receipt) {
-        process.stderr.write(
-          'task:start: preserved worktree ' + partial.receipt.worktreePath + ' (' + partial.receipt.nextAction + ')\n'
-        );
+        stdoutText = serializeFailureReport(report);
+      } else {
+        if (partial?.receipt) {
+          lines.push(
+            'task:start: preserved worktree ' + partial.receipt.worktreePath + ' (' + partial.receipt.nextAction + ')\n'
+          );
+        }
+        if (partial?.releaseError) lines.push('task:start: land lock release: ' + partial.releaseError + '\n');
       }
-      if (!options.json && partial?.releaseError) {
-        process.stderr.write('task:start: land lock release: ' + partial.releaseError + '\n');
-      }
+      lines.push('task:start: ' + sanitizeFailureText(message, { worktreePath }) + '\n');
+      // Everything is built before anything is written, so a failure above cannot leave a half-written report.
+      if (stdoutText !== null) process.stdout.write(stdoutText);
+      stderrLine = lines.join('');
     } catch {
-      // Describing the failure must not replace it; the message below and the exit code still report it.
+      // Describing the failure must not replace it: report a minimal, fixed-shape failure instead.
+      if (options.json) {
+        try {
+          process.stdout.write('{"ok":false,"truncated":true}\n');
+        } catch {
+          // Nothing more can be reported on stdout.
+        }
+      }
+      stderrLine = 'task:start: failed (details unavailable)\n';
     }
-    process.stderr.write('task:start: ' + sanitizeFailureText(message, { worktreePath }) + '\n');
+    try {
+      process.stderr.write(stderrLine);
+    } catch {
+      // The exit code still reports the failure.
+    }
     return 1;
   }
 }
