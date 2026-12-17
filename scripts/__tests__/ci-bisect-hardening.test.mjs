@@ -13,6 +13,7 @@ import {
   buildBisectScript,
   makeContext,
   normalizeRepeat,
+  parseOnlySkippedLeft,
   verifyEndpoints,
 } from '../ci-bisect.mjs';
 import { git, isBisecting, makeRepo, makeTempDir, removeDir } from './fixtures/ci-temp-repo.mjs';
@@ -38,6 +39,22 @@ afterEach(() => {
 const head = (dir) => git(dir, ['rev-parse', 'HEAD']).stdout;
 const branch = (dir) => git(dir, ['rev-parse', '--abbrev-ref', 'HEAD']).stdout;
 const readConfig = (ctx) => JSON.parse(readFileSync(ctx.configPath, 'utf8'));
+const thrownBy = (fn) => {
+  try {
+    fn();
+  } catch (error) {
+    return error;
+  }
+  return undefined;
+};
+/** How many test steps the auto-run printed so far. */
+const autoRunSteps = () =>
+  (
+    console.log.mock.calls
+      .flat()
+      .join('\n')
+      .match(/\[Auto-run \d+\]/g) ?? []
+  ).length;
 
 /**
  * main: m1 - m2 - m3 ---- merge - m4. A side branch off m2 (s1, s2, s3) is merged at `merge`.
@@ -191,6 +208,46 @@ describe('verifyEndpoints', () => {
   });
 });
 
+describe('parseOnlySkippedLeft', () => {
+  const sha1 = 'a'.repeat(40);
+  const sha2 = 'b'.repeat(40);
+  const sha256a = 'c'.repeat(64);
+  const sha256b = 'd'.repeat(64);
+
+  it('reads what git prints when every commit left was skipped, and lists the candidates', () => {
+    const step = `There are only 'skip'ped commits left to test.\nThe first bad commit could be any of:\n${sha1}\n${sha2}\nWe cannot bisect more!`;
+    expect(parseOnlySkippedLeft(step)).toEqual({ candidates: [sha1, sha2] });
+    // Git 2.56 single-quotes the term, SHA-256 repositories print 64 hex digits, and Windows git may use CRLF.
+    const quoted = step.replace('first bad', "first 'bad'").replaceAll('\n', '\r\n');
+    expect(parseOnlySkippedLeft(quoted)).toEqual({ candidates: [sha1, sha2] });
+    const long = `There are only 'skip'ped commits left to test.\nThe first bad commit could be any of:\n${sha256a}\n${sha256b}\nWe cannot bisect more!`;
+    expect(parseOnlySkippedLeft(long)).toEqual({ candidates: [sha256a, sha256b] });
+  });
+
+  it('reads the line `git bisect log` records, with no candidates', () => {
+    expect(
+      parseOnlySkippedLeft(
+        `git bisect skip ${sha1}\n# only skipped commits left to test\n# possible first bad commit: [${sha2}] x`
+      )
+    ).toEqual({
+      candidates: [],
+    });
+  });
+
+  it('says nothing for a bisect that can still go on, a finished one, or a subject that merely mentions the phrase', () => {
+    expect(parseOnlySkippedLeft('')).toBeNull();
+    expect(parseOnlySkippedLeft(undefined)).toBeNull();
+    expect(
+      parseOnlySkippedLeft(`Bisecting: 3 revisions left to test after this (roughly 2 steps)\n[${sha1}] commit 4`)
+    ).toBeNull();
+    expect(parseOnlySkippedLeft(`${sha1} is the first bad commit`)).toBeNull();
+    expect(
+      parseOnlySkippedLeft(`# first bad commit: [${sha1}] fix: there are only 'skip'ped commits left to test.`)
+    ).toBeNull();
+    expect(parseOnlySkippedLeft('# skip: [abc] note: # only skipped commits left to test')).toBeNull();
+  });
+});
+
 describe('flaky tests', () => {
   it('a single run can blame the wrong commit; repeating refuses to guess', () => {
     // c1 good, c2 flaky (fails on its first run), c3 bad. The true first bad commit is c3.
@@ -284,23 +341,68 @@ describe('auto-run', () => {
     bisectReset(ctx);
   });
 
-  it('reports mixed repeat results as flaky and skips the commit', () => {
+  it('reports mixed repeat results as flaky, skips the commit, and stops at once when only skipped commits are left', () => {
+    // c1 good, c2 flaky, c3 bad: with c2 skipped git cannot name a first bad commit, and keeps handing c2 back.
     const repo = makeRepo({ commits: 3, badFrom: 3 });
     track(repo.dir);
     const counter = join(track(makeTempDir('ph-ci-counter-')), 'n');
     const ctx = makeContext(repo.dir);
     const script = `[ -f broken ] && exit 1; if [ "$(cat step.txt)" = "2" ]; then ${flakyScript(counter, true)}; fi; exit 0`;
-    try {
-      bisectStart({ good: repo.shas[0], bad: repo.shas[2], testScript: script, autoRun: true, repeat: 2 }, ctx);
-    } catch {
-      /* every candidate is skipped: git cannot name a commit */
-    }
-    expect(console.log.mock.calls.flat().join('\n')).toMatch(/mixed results \(1 pass, 1 fail\)/);
+    const error = thrownBy(() =>
+      bisectStart({ good: repo.shas[0], bad: repo.shas[2], testScript: script, autoRun: true, repeat: 2 }, ctx)
+    );
+    expect(error?.message).toMatch(/only skipped commits are left/);
+    expect(error.message).not.toMatch(/exceeded maximum iterations/);
+    expect(error.message).toContain(`${repo.shas[1]} (mixed results (1 pass, 1 fail)`); // the flaky commit, by name
+    const listed = /could be any of: ([0-9a-f]{40}), ([0-9a-f]{40})\./.exec(error.message);
+    expect(listed?.slice(1).sort()).toEqual([repo.shas[1], repo.shas[2]].sort()); // the candidates git lists
+    const printed = console.log.mock.calls.flat().join('\n');
+    expect(printed).toMatch(/mixed results \(1 pass, 1 fail\)/);
+    expect(autoRunSteps()).toBe(1); // one test step, not the 100-iteration cap
     expect(readConfig(ctx)?.firstBadCommit).toBeUndefined();
+    expect(isBisecting(repo.dir)).toBe(true); // left in place for inspection, like the other auto-run stops
     bisectReset(ctx);
-    // 90s per test: this one replays real git bisect steps through bash with --repeat 2, which took over the 30s file
-    // budget on the hosted Windows runner (CI run 49132709192, Windows platform tests) while passing everywhere else.
-  }, 90_000);
+  });
+
+  it('stops the same way when the test itself skips the only commit that could be tested', () => {
+    const repo = makeRepo({ commits: 3, badFrom: 3 });
+    track(repo.dir);
+    const ctx = makeContext(repo.dir);
+    const error = thrownBy(() =>
+      bisectStart(
+        {
+          good: repo.shas[0],
+          bad: repo.shas[2],
+          testScript: 'if [ "$(cat step.txt)" = "2" ]; then exit 125; fi; test ! -f broken',
+          autoRun: true,
+        },
+        ctx
+      )
+    );
+    expect(error?.message).toMatch(/only skipped commits are left/);
+    expect(error.message).toContain(`${repo.shas[1]} (the test asked to skip it)`);
+    expect(autoRunSteps()).toBe(1);
+    bisectReset(ctx);
+  });
+
+  it('an isolated skip does not stop the run: the first bad commit is still found around it', () => {
+    const repo = makeRepo({ commits: 8, badFrom: 7 });
+    track(repo.dir);
+    const ctx = makeContext(repo.dir);
+    bisectStart(
+      {
+        good: repo.shas[0],
+        bad: repo.shas[7],
+        testScript: 'if [ "$(cat step.txt)" = "4" ]; then exit 125; fi; test ! -f broken',
+        autoRun: true,
+      },
+      ctx
+    );
+    const skips = JSON.parse(readFileSync(ctx.logPath, 'utf8')).filter((entry) => entry.result === 'skip');
+    expect(skips.map((entry) => entry.commit)).toEqual([repo.shas[3]]); // the skip really happened
+    expect(readConfig(ctx).firstBadCommit).toBe(repo.shas[6]);
+    bisectReset(ctx);
+  });
 });
 
 describe('auto-run repeat', () => {

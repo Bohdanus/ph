@@ -123,6 +123,25 @@ export function parseFirstBadCommit(text) {
   return found ? found.sha : null;
 }
 
+// When every commit left to test was skipped, `git bisect skip` says so on its own lines and checks the same commit out
+// again; `git bisect log` records "# only skipped commits left to test". Both are matched on a whole line, so a commit
+// subject that merely mentions the phrase is not taken for the state.
+const ONLY_SKIPPED_STEP_FORMAT = /^There are only 'skip'ped commits left to test\./im;
+const ONLY_SKIPPED_LOG_FORMAT = /^#\s*only skipped commits left to test\s*$/im;
+const ONLY_SKIPPED_CANDIDATES_FORMAT = new RegExp(`could be any of:\\s*((?:\\b${SHA}\\b\\s*)+)`, 'i');
+
+/**
+ * Has git run out of commits it is allowed to test? Returns null when the text does not say so, else
+ * `{ candidates }`: the commits git lists as "could be any of" (empty when only the log line was seen).
+ * From that point git cannot name a first bad commit, and it keeps handing back the same skipped commit.
+ */
+export function parseOnlySkippedLeft(text) {
+  const source = String(text ?? '');
+  if (!ONLY_SKIPPED_STEP_FORMAT.test(source) && !ONLY_SKIPPED_LOG_FORMAT.test(source)) return null;
+  const listed = ONLY_SKIPPED_CANDIDATES_FORMAT.exec(source);
+  return { candidates: listed ? listed[1].split(/\s+/).filter(Boolean) : [] };
+}
+
 /**
  * The wrapper `git bisect run` executes around a test script. It adds `set -e` and nothing
  * else: the test script's own exit status reaches git unchanged, so 0 is good, 125 skips the
@@ -514,6 +533,7 @@ export function bisectAutoRun(ctx = DEFAULT_CONTEXT) {
 
   let iteration = 0;
   const maxIterations = 100;
+  const skipped = [];
 
   while (iteration < maxIterations) {
     iteration++;
@@ -535,6 +555,8 @@ export function bisectAutoRun(ctx = DEFAULT_CONTEXT) {
     }
     const step = runCommand('git', ['bisect', result], { cwd: ctx.root });
     appendLog({ action: 'continue', result, exitCode: testResult.status, commit: currentCommit }, ctx);
+    if (result === 'skip')
+      skipped.push({ commit: currentCommit, why: testResult.error || 'the test asked to skip it' });
 
     const statusResult = runCommand('git', ['bisect', 'log'], { cwd: ctx.root });
     const firstBadCommit = parseFirstBadCommit(`${step.stdout}\n${statusResult.stdout}`);
@@ -543,6 +565,19 @@ export function bisectAutoRun(ctx = DEFAULT_CONTEXT) {
       console.log(`Commit details:`);
       console.log(runCommand('git', ['show', '--stat', firstBadCommit], { cwd: ctx.root }).stdout);
       return;
+    }
+    // Every commit left was skipped (flaky, or the test gave no verdict). Git keeps checking the same commit out, so
+    // testing on would only repeat it until the iteration cap, and the skip marks stay in git: no later verdict at one
+    // of these commits can finish the bisect either. Stop now and name them.
+    const onlySkipped = parseOnlySkippedLeft(`${step.stdout}\n${statusResult.stdout}`);
+    if (onlySkipped) {
+      const candidates = onlySkipped.candidates.length ? onlySkipped.candidates : skipped.map((entry) => entry.commit);
+      throw new Error(
+        `Auto-run stopped after ${iteration} test step(s): only skipped commits are left, so git cannot name a first bad commit. ` +
+          `It could be any of: ${candidates.join(', ')}. ` +
+          `Skipped as flaky or without a verdict: ${skipped.map((entry) => `${entry.commit} (${entry.why})`).join('; ')}. ` +
+          'Make the test deterministic at those commits or raise --repeat, then start again. The bisect is left in place for inspection or explicit reset.'
+      );
     }
   }
 
