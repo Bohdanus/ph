@@ -361,7 +361,9 @@ export function planReceipt(input) {
   let reverted = false;
   if (typeof input.isReverted === 'function') {
     try {
-      reverted = Boolean(input.isReverted(batch.acceptedSha));
+      const answer = input.isReverted(batch.acceptedSha);
+      if (typeof answer === 'boolean') reverted = answer;
+      else blockers.push('revert-status-unknown'); // undefined/null/other is not a 'not reverted' answer
     } catch {
       blockers.push('revert-status-unknown');
     }
