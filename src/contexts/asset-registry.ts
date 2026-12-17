@@ -63,13 +63,18 @@ type MaterializationResult<Metadata> = Readonly<{
   metadata: Metadata;
 }>;
 
+export type DocumentReleaseFailure = Readonly<{ documentId: string; error: unknown }>;
+
 export type AssetRegistryOptions = Readonly<{
+  /** Called for every document release callback that threw. A throw from this callback is swallowed. */
+  onReleaseError?: (failure: DocumentReleaseFailure) => void;
   maxCacheBytes?: number;
   maxCacheEntries?: number;
 }>;
 
 const DEFAULT_MAX_CACHE_BYTES = 64 * 1024 * 1024;
 const DEFAULT_MAX_CACHE_ENTRIES = 64;
+const MAX_RELEASE_FAILURES = 32;
 
 function bitmapDimension(bitmap: BitmapSource, dimension: 'width' | 'height'): number {
   const value = bitmap[dimension];
@@ -122,6 +127,9 @@ export class AssetRegistry {
   private readonly documentGenerations = new Map<string, number>();
   private readonly documentInvalidationEpochs = new Map<string, number>();
   private readonly disposedDocuments = new Set<string>();
+  private readonly documentReleases = new Map<string, Array<() => void>>();
+  private readonly failedReleases: DocumentReleaseFailure[] = [];
+  private readonly onReleaseError: ((failure: DocumentReleaseFailure) => void) | undefined;
   private readonly cache = new Map<string, CacheEntry>();
   private readonly pendingMaterializations = new Map<string, Promise<CacheEntry>>();
   private shutdownComplete = false;
@@ -133,6 +141,7 @@ export class AssetRegistry {
   constructor(options: AssetRegistryOptions = {}) {
     this.maxCacheBytes = options.maxCacheBytes ?? DEFAULT_MAX_CACHE_BYTES;
     this.maxCacheEntries = options.maxCacheEntries ?? DEFAULT_MAX_CACHE_ENTRIES;
+    this.onReleaseError = options.onReleaseError;
   }
 
   private nextGeneration(documentId: string): number {
@@ -449,6 +458,52 @@ export class AssetRegistry {
     return lease;
   }
 
+  /** The most recent document release callbacks that threw (bounded, oldest dropped). Never cleared by dispose. */
+  get releaseFailures(): readonly DocumentReleaseFailure[] {
+    return [...this.failedReleases];
+  }
+
+  /**
+   * Runs `release` exactly once when the document is disposed or the registry shuts down. It runs immediately when the
+   * registry already shut down, the id is disposed, or `expectedGeneration` is given and no longer equals
+   * `getDocumentGeneration(documentId)` (the document was disposed and may have been reopened since the caller looked).
+   * Never throws: a throwing release is recorded in `releaseFailures` and reported to `onReleaseError`.
+   */
+  attachDocumentRelease(documentId: string, release: () => void, expectedGeneration?: number): void {
+    const stale = expectedGeneration !== undefined && expectedGeneration !== this.getDocumentGeneration(documentId);
+    if (this.shutdownComplete || this.disposedDocuments.has(documentId) || stale) {
+      this.runRelease(documentId, release);
+      return;
+    }
+    const list = this.documentReleases.get(documentId);
+    if (list) list.push(release);
+    else this.documentReleases.set(documentId, [release]);
+  }
+
+  private runRelease(documentId: string, release: () => void): void {
+    try {
+      release();
+    } catch (error) {
+      const failure: DocumentReleaseFailure = { documentId, error };
+      this.failedReleases.push(failure);
+      if (this.failedReleases.length > MAX_RELEASE_FAILURES) this.failedReleases.shift();
+      try {
+        this.onReleaseError?.(failure);
+      } catch {
+        // The sink must never throw into dispose or shutdown.
+      }
+    }
+  }
+
+  /** Runs and forgets the releases attached to a document. Every release runs; none can throw out. */
+  private runDocumentReleases(documentId: string): void {
+    const list = this.documentReleases.get(documentId);
+    if (!list) return;
+    // Removed BEFORE any call, so a re-entrant dispose cannot run the same release twice.
+    this.documentReleases.delete(documentId);
+    for (const release of list) this.runRelease(documentId, release);
+  }
+
   disposeDocument(documentId: string): void {
     this.documentInvalidationEpochs.set(documentId, (this.documentInvalidationEpochs.get(documentId) ?? 0) + 1);
     if (this.disposedDocuments.has(documentId)) return;
@@ -466,6 +521,7 @@ export class AssetRegistry {
       }
     }
     this.nextGeneration(documentId);
+    this.runDocumentReleases(documentId);
   }
 
   /**
@@ -489,11 +545,12 @@ export class AssetRegistry {
   shutdown(): void {
     if (this.shutdownComplete) return;
     this.shutdownComplete = true;
-    for (const documentId of this.documentGenerations.keys()) this.disposeDocument(documentId);
+    for (const documentId of [...this.documentGenerations.keys()]) this.disposeDocument(documentId);
     for (const entry of this.cache.values()) {
       if (entry.retainCount > 0) entry.invalidated = true;
     }
     this.clearMaterializations();
+    for (const documentId of [...this.documentReleases.keys()]) this.runDocumentReleases(documentId);
   }
 
   clearMaterializations(): void {
