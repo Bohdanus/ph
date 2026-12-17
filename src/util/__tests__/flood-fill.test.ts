@@ -312,6 +312,7 @@ describe('getMagicWandColorDistance', () => {
 
 describe('visitContiguousMaskPixels seed contract (PEWORK-592)', () => {
   const WHITE = { r: 255, g: 255, b: 255, a: 255 };
+  const byIndex = (a: number, b: number) => a - b;
 
   /** A workspace with recognisable contents, so an untouched workspace can be proven byte for byte. */
   function markedWorkspace(pixelCount: number, generation: number) {
@@ -372,7 +373,7 @@ describe('visitContiguousMaskPixels seed contract (PEWORK-592)', () => {
 
     const valid = visitAll(imageData, 0, 0, workspace);
     expect(valid.count).toBe(2);
-    expect([...valid.visits].sort()).toEqual([0, 1]);
+    expect([...valid.visits].sort(byIndex)).toEqual([0, 1]);
     expect(workspace.generation).toBe(1);
   });
 
@@ -385,15 +386,26 @@ describe('visitContiguousMaskPixels seed contract (PEWORK-592)', () => {
     ]) {
       const { count, visits } = visitAll(imageData, seedX, seedY);
       expect(count).toBe(6);
-      expect([...visits].sort()).toEqual([0, 1, 2, 3, 4, 5]);
+      expect([...visits].sort(byIndex)).toEqual([0, 1, 2, 3, 4, 5]);
     }
+  });
+
+  it('keeps 4-connectivity: a pixel touching the region only diagonally is not visited', () => {
+    // W B      Seeded at (0,0) the white at (1,1) touches (0,0) only at a corner, and both of its
+    // B W      4-neighbours are black, so it must stay outside the region.
+    const imageData = createImageData(2, 2, [0, 0, 0, 255]);
+    setPixel(imageData, 0, 0, [255, 255, 255, 255]);
+    setPixel(imageData, 1, 1, [255, 255, 255, 255]);
+
+    expect(visitAll(imageData, 0, 0).visits).toEqual([0]);
+    expect(visitAll(imageData, 1, 1).visits).toEqual([3]);
   });
 
   it('keeps the disjoint control: a black wall separates two white regions', () => {
     const imageData = createImageData(5, 1, [255, 255, 255, 255]);
     setPixel(imageData, 2, 0, [0, 0, 0, 255]);
 
-    expect([...visitAll(imageData, 0, 0).visits].sort()).toEqual([0, 1]);
-    expect([...visitAll(imageData, 4, 0).visits].sort()).toEqual([3, 4]);
+    expect([...visitAll(imageData, 0, 0).visits].sort(byIndex)).toEqual([0, 1]);
+    expect([...visitAll(imageData, 4, 0).visits].sort(byIndex)).toEqual([3, 4]);
   });
 });
