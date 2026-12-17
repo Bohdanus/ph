@@ -603,6 +603,13 @@ describe('Cancel', () => {
     });
 
     it('Cancel while the layer is being read ends the run as cancelled and records nothing', async () => {
+      banded.read.mockImplementation(
+        async (_layer: unknown, yieldBetween: () => Promise<void>, _budget: unknown, signal: AbortSignal) => {
+          await yieldBetween();
+          signal.throwIfAborted();
+          return raster();
+        }
+      );
       dialogOptions = { readRaster: undefined, slicedRun: slicedRun(gatedYield) };
       const { result } = openDialog();
       setSurface(result);
@@ -613,6 +620,125 @@ describe('Cancel', () => {
       expect(onClose, 'it cancels the run, it does not close the dialog').not.toHaveBeenCalled();
       while (started.outcome() === undefined) await started.release();
       expect(codeOf(started.outcome())).toBe('cancelled');
+      expect(actions(result)).toEqual(history);
+      expect(runs).toEqual([]);
+      expect(hasPrecomputedFilterResult()).toBe(false);
+      const retry = await startOk(result);
+      while (retry.outcome() === undefined) await retry.release();
+      expect(codeOf(retry.outcome())).toBe('ok');
+      expect(actions(result)).toHaveLength(history.length + 1);
+      expect(runs).toHaveLength(1);
+    });
+
+    it('closing while reading discards the run without publishing', async () => {
+      banded.read.mockImplementation(
+        async (_layer: unknown, yieldBetween: () => Promise<void>, _budget: unknown, signal: AbortSignal) => {
+          await yieldBetween();
+          signal.throwIfAborted();
+          return raster();
+        }
+      );
+      dialogOptions = { readRaster: undefined, slicedRun: slicedRun(gatedYield) };
+      const { result, close } = openDialog();
+      setSurface(result);
+      const history = actions(result);
+      const started = await startOk(result);
+      close();
+      await started.release();
+      expect(codeOf(started.outcome())).toBe('nothing-to-apply');
+      expect(actions(result)).toEqual(history);
+      expect(runs).toEqual([]);
+      expect(hasPrecomputedFilterResult()).toBe(false);
+    });
+
+    it('stops the real band reader when the dialog is cancelled and allows a retry', async () => {
+      const actual = await vi.importActual<typeof import('../filter-layer-raster.ts')>('../filter-layer-raster.ts');
+      class ReadbackCanvas {
+        getContext() {
+          return {
+            drawImage() {},
+            getImageData(_x: number, _y: number, width: number, height: number) {
+              return { data: new Uint8ClampedArray(width * height * 4) };
+            },
+          };
+        }
+      }
+      dialogOptions = { readRaster: undefined, slicedRun: slicedRun(gatedYield) };
+      const { result } = openDialog();
+      setSurface(result);
+      vi.stubGlobal('OffscreenCanvas', ReadbackCanvas);
+      try {
+        banded.read.mockImplementation((layer, yieldBetween, _budget, signal) =>
+          actual.readLayerFilterRasterInBands(layer, yieldBetween, SIZE.width * 4, signal)
+        );
+        const history = actions(result);
+        const started = await startOk(result);
+        expect(started.gates()).toBe(1);
+        act(() => dialog(result).cancel());
+        await started.release();
+        expect(codeOf(started.outcome())).toBe('cancelled');
+        expect(actions(result)).toEqual(history);
+        expect(runs).toEqual([]);
+        expect(hasPrecomputedFilterResult()).toBe(false);
+        const retry = await startOk(result);
+        for (let step = 0; step < 100 && retry.outcome() === undefined; step++) await retry.release();
+        expect(codeOf(retry.outcome())).toBe('ok');
+        expect(actions(result)).toHaveLength(history.length + 1);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('reports cancellation if the next scheduler task rejects with a different error', async () => {
+      banded.read.mockImplementation(async () => raster());
+      let rejectYield!: (error: Error) => void;
+      const yieldTask = () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectYield = reject;
+        });
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        dialogOptions = { readRaster: undefined, slicedRun: slicedRun(yieldTask) };
+        const { result } = openDialog();
+        setSurface(result);
+        const history = actions(result);
+        const started = await startOk(result);
+        expect(rejectYield).toBeTypeOf('function');
+        act(() => dialog(result).cancel());
+        await act(async () => rejectYield(new Error('scheduler stopped')));
+        await settle();
+        expect(codeOf(started.outcome())).toBe('cancelled');
+        expect(actions(result)).toEqual(history);
+        expect(runs).toEqual([]);
+        expect(log).not.toHaveBeenCalled();
+        expect(onClose).not.toHaveBeenCalled();
+      } finally {
+        log.mockRestore();
+      }
+    });
+
+    it('a session moved past during a cancelled read ends as stale before the next render', async () => {
+      banded.read.mockImplementation(
+        async (_layer: unknown, yieldBetween: () => Promise<void>, _budget: unknown, signal: AbortSignal) => {
+          await yieldBetween();
+          signal.throwIfAborted();
+          return raster();
+        }
+      );
+      dialogOptions = { readRaster: undefined, slicedRun: slicedRun(gatedYield) };
+      const { result } = openDialog();
+      setSurface(result);
+      const history = actions(result);
+      const started = await startOk(result);
+      await act(async () => {
+        dialog(result).cancel();
+        await result.current.history.undo();
+        gates.shift()!();
+        for (let tick = 0; tick < 30; tick++) await Promise.resolve();
+      });
+      await settle();
+      expect(codeOf(started.outcome())).toBe('nothing-to-apply');
+      expect(onClose).toHaveBeenCalledTimes(1);
       expect(actions(result)).toEqual(history);
       expect(runs).toEqual([]);
       expect(hasPrecomputedFilterResult()).toBe(false);
