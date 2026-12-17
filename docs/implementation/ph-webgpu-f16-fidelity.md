@@ -12,8 +12,9 @@ It refines finding 9 of King document 32.
 
 `src/engine/backends/webgpu/f16-fidelity-probe.ts` pushes all 65,536 binary16 bit patterns through
 each GPU path, in each of four channels, which is 262,144 values per path. It counts the values that
-come back changed, by IEEE class: zero, subnormal, normal, infinity and NaN. For each class it keeps
-up to two examples.
+come back changed, by IEEE class: zero, subnormal, normal, infinity and NaN. For each class except NaN it keeps
+up to two examples. NaN changes are counted but never sampled, so the report shows how many NaN
+patterns changed and not what they changed to.
 
 | Path                    | What moves the data                                                                                          |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------ |
@@ -34,9 +35,13 @@ ran completely and named the adapter kind. **The counts are data, not a pass or 
 
 `summarizeAdapter` classes an adapter as `software` in two cases:
 
-- it reports `isFallbackAdapter`;
-- its vendor, architecture, device or description names a known CPU rasterizer: SwiftShader,
-  llvmpipe, lavapipe, softpipe, WARP or Microsoft Basic Render.
+- it reports `isFallbackAdapter` (the field of the adapter info wins over the legacy `isFallbackAdapter`
+  argument whenever it is present);
+- its vendor, architecture, device and description, joined with spaces, contain a known CPU rasterizer
+  name, matched case-insensitively as a substring: SwiftShader, llvmpipe, lavapipe, softpipe, WARP,
+  Microsoft Basic Render, or the bare word `software`. The substring match is deliberately wide: an
+  unrelated hardware name that contains `warp` or `software` would be classed software, which only
+  makes the test rule below stricter.
 
 ## Measured, 2026-12-11
 
@@ -56,9 +61,15 @@ Each cell gives changed values, and in brackets how many of those were not NaN.
 
 What this means:
 
-1. **Metal changes only NaN payloads.** Every finite value and both infinities survive every
-   path. Its compute paths alter the payload of 8,180 of the 8,184 NaN inputs (2,046 per channel);
-   the sign and the NaN-ness are kept.
+1. **Metal changes only NaNs.** Every finite value and both infinities survive every path. Its
+   compute paths change 8,180 of the 8,184 NaN inputs (2,046 per channel). An independent
+   raw-bit check on the same adapter class found that the changed NaNs are canonicalised, not
+   merely re-payloaded: every one comes back as the single quiet NaN, `0x7e00` through
+   `textureStore` and `0x7fc00000` through `textureLoad`, and all 4,092 negative NaN inputs lose
+   their sign. That leaves unchanged exactly the four inputs that already were the quiet NaN, one
+   per channel, which matches the count. The probe itself cannot show this, because it keeps no
+   examples of NaN changes (see "The probe"); the count of 8,180 is its measurement, the canonical
+   form is the review's.
 2. **SwiftShader's `textureStore` turns ±infinity into NaN** (`0x7c00` becomes `0x7fff`), whatever
    the other lanes hold.
 3. **SwiftShader changes finite values only when they share a store with a non-finite lane.**
@@ -77,12 +88,17 @@ only for upload and `textureLoad`, so the store issue does not touch them.
 
 ### Rule for tests
 
-Any test that compares GPU-written half data with a CPU reference bit for bit, NaN payloads
-included, must meet at least one of these:
+Any test that compares GPU-written half data with a CPU reference bit for bit must meet at
+least one of these:
 
-- it runs on an adapter that `summarizeAdapter` classes as `hardware`;
+- it runs on an adapter that `summarizeAdapter` classes as `hardware`, and no lane it compares holds a
+  NaN (Apple `metal-3` is the only hardware adapter measured; it keeps every finite value and both
+  infinities);
 - it stores only finite values in every lane;
 - it compares with an ulp bound.
+
+None of the three allows a bit comparison of NaNs: SwiftShader and Metal both change them, so a
+test must not expect a NaN payload or sign to survive a compute write.
 
 No existing spec breaks this rule:
 
@@ -92,7 +108,8 @@ No existing spec breaks this rule:
 | `webgpu-composite*`        | outputs are rgba32float, or compared within a stated tolerance |
 | `webgpu-f16-fidelity`      | asserts no counts                                              |
 
-NaN payloads are not preserved through compute on Metal either. No test should compare them.
+NaN payloads and signs are not preserved through compute on Metal either (see item 1 above). No test
+should compare them.
 
 ## Where each text_11 gate can run
 

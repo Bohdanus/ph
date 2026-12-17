@@ -117,4 +117,46 @@ describe('f16 fidelity probe: the pure parts (PEWORK-258)', () => {
     expect(summarizeAdapter({ vendor: 'x' }, true)).toMatchObject({ kind: 'software', isFallbackAdapter: true });
     expect(summarizeAdapter({ vendor: 'nvidia' }).isFallbackAdapter).toBeNull();
   });
+
+  // The doc promises each of these is classed software; each name is also the only match in its adapter.
+  it.each([
+    ['SwiftShader', 'Google SwiftShader Device (Subzero)'],
+    ['llvmpipe', 'llvmpipe (LLVM 17.0.6, 256 bits)'],
+    ['lavapipe', 'Mesa lavapipe'],
+    ['softpipe', 'softpipe'],
+    ['WARP', 'WARP'],
+    ['Microsoft Basic Render', 'Microsoft Basic Render Driver'],
+    ['the bare word software', 'Some Software Rasterizer'],
+  ])('classes a %s adapter as software, whichever field names it', (_name, text) => {
+    for (const field of ['vendor', 'architecture', 'device', 'description'] as const) {
+      const summary = summarizeAdapter({ [field]: text });
+      expect(summary.kind, field).toBe('software');
+      expect(summary.isFallbackAdapter).toBeNull();
+    }
+  });
+
+  it('classes real hardware names as hardware', () => {
+    for (const info of [
+      { vendor: 'apple', architecture: 'metal-3', device: '', description: '' },
+      { vendor: 'nvidia', architecture: 'ampere', device: '', description: 'NVIDIA GeForce RTX 3080' },
+      { vendor: 'amd', architecture: 'rdna-3', device: '', description: 'AMD Radeon RX 7900 XTX' },
+      { vendor: 'intel', architecture: 'xe-lpg', device: '', description: 'Intel(R) Arc(TM) Graphics' },
+    ]) {
+      expect(summarizeAdapter(info).kind, info.vendor).toBe('hardware');
+    }
+  });
+
+  it('lets the adapter info own isFallbackAdapter and uses the legacy argument only when the info has none', () => {
+    expect(summarizeAdapter({ vendor: 'x', isFallbackAdapter: true }, false)).toMatchObject({
+      kind: 'software',
+      isFallbackAdapter: true,
+    });
+    expect(summarizeAdapter({ vendor: 'x', isFallbackAdapter: false }, true)).toMatchObject({
+      kind: 'hardware',
+      isFallbackAdapter: false,
+    });
+    expect(summarizeAdapter({ vendor: 'x' }, false)).toMatchObject({ kind: 'hardware', isFallbackAdapter: false });
+    // A reported non-fallback adapter that still names a rasterizer is software: the name wins over `false`.
+    expect(summarizeAdapter({ architecture: 'swiftshader', isFallbackAdapter: false }).kind).toBe('software');
+  });
 });

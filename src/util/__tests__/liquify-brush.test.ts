@@ -1,6 +1,6 @@
 // Imported from Drive candidate PEWORK-52 v6 (Drive id 1mXXlXzfrOL0SW5lSls7ZD3pd4UvAtWFr). v6 differs from v5 only by this file's
 // added image-level semantics tests; sources are identical to v5. Lattice vs pixel-centre convention differs from liquify-field.ts.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { Point } from '../../contexts/general-types.ts';
 import {
@@ -834,6 +834,36 @@ describe('push work budget', () => {
       substeps: 3,
       workPixels: 2700,
     });
+  });
+
+  it('charges a window side that is never smaller than the one runDab really reads, and is reached for every radius', () => {
+    // The bound is `ceil(cx + r) - floor(cx - r) <= ceil(2r) + 1` plus the margin: it depends on `ceil(2r)`, so only
+    // radii whose 2r is not an integer tell `ceil` from `floor` (radius 0.3 at x = 10.9 reads an 11 px window).
+    for (const radius of [0.3, 0.5, 1.25, 7.7, 10, 33.3, 100.25]) {
+      const step = stepFor(0.5, radius);
+      let widest = 0;
+      let tallest = 0;
+      let side = 0;
+      for (let k = 0; k < 128; k++) {
+        const field = new SparseDisplacementField();
+        const read = vi.spyOn(field, 'readWindow');
+        const center = { x: 20 + k / 128, y: 20 + ((k * 37) % 128) / 128 };
+        const dab = pushDab({ x: center.x - step, y: center.y }, step, radius);
+        const plan = planLiquifyPush(dab);
+        expect(plan.substeps).toBe(1);
+        side = Math.sqrt(plan.workPixels);
+        applyLiquifyDab(field, dab);
+        expect(read).toHaveBeenCalledTimes(1);
+        const [, , width, height] = read.mock.calls[0]!;
+        widest = Math.max(widest, width);
+        tallest = Math.max(tallest, height);
+        expect(width).toBeLessThanOrEqual(side);
+        expect(height).toBeLessThanOrEqual(side);
+      }
+      // Tight: some center in the sweep reads a window exactly as wide as the plan charges, so the plan is no looser.
+      expect(widest).toBe(side);
+      expect(tallest).toBe(side);
+    }
   });
 
   it('runs a push at exactly LIQUIFY_MAX_PUSH_SUBSTEPS substeps, byte-identical to the pre-budget output', () => {

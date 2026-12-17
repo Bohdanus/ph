@@ -109,8 +109,10 @@ export function solveWeighted(domain: WeightedDomain, options: SolveOptions): So
   // The unknown count is only known after analyzeAnchoring, which allocates per raster pixel, so a raster-size limit
   // has to come first or one unknown on a huge raster is not bounded by anything (PEWORK-325, review of PEWORK-99).
   const maxPixels = finiteOr(options.maxPixels, DEFAULT_MAX_PIXELS);
-  // Validate both dimensions and their product before allocating or walking the raster. A positive
-  // product alone can hide negative or fractional dimensions, and a large product can lose precision.
+  // Validate both dimensions and their product before allocating or walking the raster. A NaN dimension makes
+  // `total > maxPixels` false, two negative dimensions multiply to a positive count, a fractional one is no raster at all,
+  // and a large product can lose precision, so only safe-integer dimensions with a safe-integer product pass (an Infinity
+  // dimension is not an integer) (paid and independent reviews of PEWORK-99).
   const admissibleDimensions =
     Number.isSafeInteger(width) &&
     Number.isSafeInteger(height) &&

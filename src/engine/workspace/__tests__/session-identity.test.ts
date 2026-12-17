@@ -251,6 +251,20 @@ describe('capture validation and immutability', () => {
       const result = checkDataToken(token as DataToken, obs);
       expect(result.ok, JSON.stringify(token)).toBe(false);
     }
+    // A token that is not a data token at all is `malformed`, not a revision or session mismatch, and a kind-less
+    // token with every other field right must not be accepted.
+    for (const token of [
+      ...forgedTokens,
+      { sessionId: 'A', revision: 1, branchRevision: 1 },
+      { ...good, revision: '1' },
+      { ...good, branchRevision: '1' },
+      { ...good, sessionId: 5 },
+    ]) {
+      expect(checkDataToken(token as DataToken, obs), JSON.stringify(token)).toEqual({
+        ok: false,
+        reason: 'malformed',
+      });
+    }
     const forgedObservations: unknown[] = [
       {},
       'A',
@@ -260,6 +274,11 @@ describe('capture validation and immutability', () => {
       { ...obs, closed: 'no' },
       { ...obs, active: undefined },
       { ...obs, activationEpoch: -1 },
+      { ...obs, branchRevision: NaN },
+      { ...obs, branchRevision: -1 },
+      { ...obs, branchRevision: 1.5 },
+      { ...obs, branchRevision: '1' },
+      { ...obs, sessionId: '' },
     ];
     for (const observation of forgedObservations) {
       expect(checkDataToken(good, observation as SessionObservation), JSON.stringify(observation)).toEqual({
@@ -269,6 +288,102 @@ describe('capture validation and immutability', () => {
     }
     // NaN equals nothing, itself included: a corrupt pair must not match through ===.
     expect(checkDataToken({ ...good, revision: NaN }, { ...obs, revision: NaN }).ok).toBe(false);
+  });
+
+  it('fails closed on forged presentation tokens too: always `malformed`, never a throw, never a match', () => {
+    const good = capturePresentationToken({ sessionId: 'A', revision: 1, branchRevision: 1, activationEpoch: 3 });
+    const obs: SessionObservation = {
+      sessionId: 'A',
+      revision: 1,
+      branchRevision: 1,
+      closed: false,
+      active: true,
+      activationEpoch: 3,
+    };
+    expect(checkPresentationToken(good, obs)).toEqual({ ok: true });
+    const forgedTokens: unknown[] = [
+      null,
+      undefined,
+      5,
+      'presentation',
+      [],
+      {},
+      { kind: 'presentation' },
+      // Every other field is right, only the kind is missing or unknown: it must not be accepted.
+      { sessionId: 'A', revision: 1, branchRevision: 1, activationEpoch: 3 },
+      { ...good, kind: 'other' },
+      { ...good, kind: undefined },
+      { ...good, kind: 5 },
+      { ...good, revision: NaN },
+      { ...good, revision: '1' },
+      { ...good, revision: 1.5 },
+      { ...good, sessionId: '' },
+      { ...good, sessionId: 5 },
+      { ...good, branchRevision: -1 },
+      { ...good, branchRevision: '1' },
+      { ...good, activationEpoch: -1 },
+      { ...good, activationEpoch: '3' },
+      { ...good, activationEpoch: undefined },
+    ];
+    for (const token of forgedTokens) {
+      expect(checkPresentationToken(token as PresentationToken, obs), JSON.stringify(token)).toEqual({
+        ok: false,
+        reason: 'malformed',
+      });
+      let published = 0;
+      expect(publishIfCurrent(token as PresentationToken, obs, () => (published += 1))).toEqual({
+        ok: false,
+        reason: 'malformed',
+      });
+      expect(published).toBe(0);
+    }
+    // The same forged inputs against a missing or corrupt observation are still refusals.
+    for (const observation of [null, undefined, {}, { ...obs, branchRevision: NaN }]) {
+      for (const token of forgedTokens) {
+        expect(checkPresentationToken(token as PresentationToken, observation as SessionObservation).ok).toBe(false);
+      }
+    }
+    // A DATA token fed to the presentation check is the one `wrong-kind`, and only a real data token is.
+    expect(checkPresentationToken(captureDataToken(obs) as unknown as PresentationToken, obs)).toEqual({
+      ok: false,
+      reason: 'wrong-kind',
+    });
+  });
+});
+
+describe('a refusal names the first thing that is wrong', () => {
+  const token = capturePresentationToken({ sessionId: 'A', revision: 1, branchRevision: 1, activationEpoch: 3 });
+  const current: SessionObservation = {
+    sessionId: 'A',
+    revision: 1,
+    branchRevision: 1,
+    closed: false,
+    active: true,
+    activationEpoch: 3,
+  };
+
+  it.each([
+    [
+      'a closed observation of ANOTHER session is closed, not other-session',
+      { closed: true, sessionId: 'B' },
+      'closed',
+    ],
+    ['closed beats a moved revision', { closed: true, revision: 2 }, 'closed'],
+    ['another session beats a moved revision', { sessionId: 'B', revision: 2 }, 'other-session'],
+    ['another session beats a moved branch', { sessionId: 'B', branchRevision: 2 }, 'other-session'],
+    ['a moved revision beats a moved branch', { revision: 2, branchRevision: 2 }, 'revision-changed'],
+    ['a stale revision beats not-active', { revision: 2, active: false }, 'revision-changed'],
+    ['a moved branch beats not-active', { branchRevision: 2, active: false }, 'branch-changed'],
+    ['a closed session beats not-active', { closed: true, active: false }, 'closed'],
+    ['not-active beats a changed activation epoch', { active: false, activationEpoch: 4 }, 'not-active'],
+    ['a changed activation epoch alone', { activationEpoch: 4 }, 'activation-changed'],
+  ] as const)('%s', (_name, change, reason) => {
+    const observation = { ...current, ...change };
+    expect(checkPresentationToken(token, observation)).toEqual({ ok: false, reason });
+    // The data check knows the same order for the fields it reads, and ignores activation altogether.
+    const data = captureDataToken(token);
+    const dataReason = reason === 'not-active' || reason === 'activation-changed' ? undefined : reason;
+    expect(checkDataToken(data, observation)).toEqual(dataReason ? { ok: false, reason: dataReason } : { ok: true });
   });
 });
 
@@ -428,7 +543,7 @@ describe('exhaustive small domain against an independent oracle', () => {
   const oraclePresentation = (t: PresentationToken, o: SessionObservation | undefined): boolean =>
     oracleData(t as unknown as DataToken, o) && o!.active && o!.activationEpoch === t.activationEpoch;
 
-  it('agrees on every combination of ids, revisions, branches, epochs, active and closed (about 100k pairs)', () => {
+  it('agrees on every combination of ids, revisions, branches, epochs, active and closed (6,960 pairs)', () => {
     const ids = ['A', 'B'];
     const n3 = [0, 1, 2];
     const n2 = [0, 1];
@@ -459,7 +574,11 @@ describe('exhaustive small domain against an independent oracle', () => {
             }
           }
         }
-    expect(checked).toBeGreaterThan(5000);
+    // 2 ids x 3 revisions x 2 branches = 12 data tokens and 36 presentation tokens, against 144 observations and
+    // `undefined`: the count moves if the domain shrinks, and so does the title.
+    expect(observations).toHaveLength(145);
+    expect(checked).toBe((12 + 36) * 145);
+    expect(checked).toBe(6960);
   });
 });
 
