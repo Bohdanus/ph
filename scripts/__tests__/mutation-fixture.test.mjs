@@ -290,7 +290,7 @@ describe.skipIf(!sandboxAvailable)('mutation fixture isolation (PEWORK-355)', ()
         'GIT_OPTIONAL_LOCKS',
         'GIT_TERMINAL_PROMPT',
       ]);
-      expect(fixture.env.GIT_CONFIG_GLOBAL).toBe(devNull);
+      expect(fixture.env.GIT_CONFIG_GLOBAL).toBe(process.platform === 'win32' ? '' : devNull);
       expect(gitIn(fixture.repo, 'config', '--local', '--get', 'core.hooksPath')).toBe(fixture.hooksDirectory);
       expect(readdirSync(fixture.hooksDirectory)).toEqual([]);
     });

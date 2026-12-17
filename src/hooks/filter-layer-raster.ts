@@ -55,15 +55,28 @@ export function readLayerFilterRaster(layer: Layer): FilterRaster {
 export async function readLayerFilterRasterInBands(
   layer: Layer,
   yieldBetween: () => Promise<void>,
-  bandPixels: number = READ_BAND_PIXELS
+  bandPixels: number = READ_BAND_PIXELS,
+  signal?: AbortSignal
 ): Promise<FilterRaster> {
+  signal?.throwIfAborted();
   const { context, width, height } = drawLayerForFilter(layer);
   const data = new Uint8ClampedArray(width * height * 4);
   const rows = Math.max(1, Math.floor(bandPixels / Math.max(1, width)));
   for (let y = 0; y < height; y += rows) {
     const bandHeight = Math.min(rows, height - y);
+    signal?.throwIfAborted();
     data.set(readRows(context, width, y, bandHeight), y * width * 4);
-    if (y + bandHeight < height) await yieldBetween();
+    signal?.throwIfAborted();
+    if (y + bandHeight < height) {
+      try {
+        await yieldBetween();
+      } catch (error) {
+        // A cancelled run takes precedence over a scheduler rejection.
+        signal?.throwIfAborted();
+        throw error;
+      }
+    }
   }
+  signal?.throwIfAborted();
   return { width, height, data };
 }

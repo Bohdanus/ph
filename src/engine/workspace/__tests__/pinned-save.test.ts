@@ -44,8 +44,8 @@ const okEncode = async (): Promise<EncodeResult<string>> => ({ status: 'success'
 
 describe('beginPinnedSave: capture', () => {
   it('hands the encoder A bytes even when the active tab switched to B before encode began', async () => {
-    const { registry, a } = twoPhotos();
-    const switched = must(activateSession(registry, 'session-2'));
+    const { registry, a, b } = twoPhotos();
+    const switched = must(activateSession(registry, b));
     let seen: number[] = [];
     const r = begin(switched, a, async (d) => {
       seen = [...d.bytes];
@@ -402,13 +402,11 @@ describe('snapshot, lineage and refusal style', () => {
     expect(seen).not.toBe(registry.sessions[0].data.bytes);
   });
 
-  it('pins current behaviour: ids are ordinals, so a DIFFERENT registry lineage can acknowledge (caller obligation)', async () => {
-    // Not a safety claim: settle must be given the same lineage as begin. Another lineage with an equal id and
-    // equal revisions is indistinguishable here, because the registry exposes no lineage token.
+  it('refuses to acknowledge against a DIFFERENT registry lineage (ids carry a per-registry nonce)', async () => {
     const { registry, a } = twoPhotos();
     const r = begin(registry, a, okEncode);
     const other = twoPhotos().registry;
-    expect(settlePinnedSave(other, r.pinned, await r.outcome).acknowledge).toBe(true);
+    expect(settlePinnedSave(other, r.pinned, await r.outcome).acknowledge).toBe(false);
   });
 
   it('an unrelated, differently named session opened after A closed leaves the refusal as closed', async () => {
