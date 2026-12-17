@@ -193,9 +193,9 @@ describe('RedEyeToolArea', () => {
 
     expect(drawImage).toHaveBeenCalledWith(cachedRaster, 0, 0, 9, 8);
     expect(readbacks).toHaveLength(1);
-    expect([...readbacks[0]!.slice((4 * 9 + 4) * 4, (4 * 9 + 4) * 4 + 4)]).toEqual([24, 12, 9, 255]);
+    expect([...readbacks[0]!.slice((4 * 9 + 4) * 4, (4 * 9 + 4) * 4 + 4)]).toEqual([12, 12, 9, 255]);
     expect(updates).toEqual([
-      { toolArgs: { toolName: 'red-eye', pupilSize: 50, darkenAmount: 50, point: { x: 4, y: 4 } } },
+      { toolArgs: { toolName: 'red-eye', pupilSize: 50, darkenAmount: 50, point: { x: 4, y: 4 }, algorithm: 2 } },
     ]);
   });
 });
