@@ -175,7 +175,8 @@ the topology path in (handoff item 3).
 
 ## Deferred to later slices
 
-- **S02:** clipping masks and pass-through groups (a new `isolation` value; refused today).
+- **S02:** clipping masks and pass-through groups (a new `isolation` value; refused today). Delivered as topology 1.1 in
+  [ADR 0007](0007-clipping-and-pass-through.md); a 1.0 document keeps exactly this ADR's behaviour.
 - **S03:** adjustment layers (a new node kind; refused today).
 - **S04-S06:** the epic's later slices: layer styles and their place between steps 2 and 3, Blend If, non-Normal blend
   evaluation in the reference, vector masks, Smart Objects, unlinked-mask editing tools, density/feather on masks, and
