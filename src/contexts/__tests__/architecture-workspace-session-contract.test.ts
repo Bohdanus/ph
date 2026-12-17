@@ -1025,8 +1025,8 @@ const MODULE_STATE: Readonly<Record<string, readonly [ModuleStateVerdict, string
 
 /**
  * Every module-level mutable container (an empty `new Map`, `new Set`, `new WeakMap`, `new WeakSet`, `new Array`,
- * `[]`, or a `{ current: ... }` box) in src/contexts, src/hooks, src/filters and src/tools, plus the `let` state of the
- * three singleton stores the let census does not reach. The verdict vocabulary is the let census's: there is no
+ * `[]`, or a `{ current: ... }` box) in src/contexts, src/hooks, src/filters and src/tools, every column-0 `let` in
+ * src/filters and src/tools (the let census covers only src/contexts and src/hooks), and the known mutable tables. The verdict vocabulary is the let census's: there is no
  * separate "content-addressed" or "weak by identity" verdict, so those are `app-global` and say so in the reason.
  * A populated literal table (`new Set([...])`) is a read-only lookup and is not a container here.
  */
@@ -1037,7 +1037,7 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
   ],
   'src/contexts/layer-renderer.ts rasterPreviewCanvases': [
     'app-global',
-    'a WeakSet keyed by canvas identity (weak, content-addressed by object), not by session',
+    'a WeakSet keyed by canvas object identity, not by session',
   ],
   'src/contexts/layer-renderer.ts sourceOnlyShapeBitmapCache': [
     'app-global',
@@ -1066,8 +1066,24 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'a registry filled once at module load from the blend-mode registry, read-only afterwards',
   ],
   'src/filters/precomputed-filter-result.ts pending': [
-    'session-gated',
-    'one handed-over filter result, cleared by the dialog commit; it holds a raster of one document, so it must not survive a session change (needs owner decision)',
+    'app-global',
+    'content-addressed: a hit needs byte-identical input',
+  ],
+  'src/filters/sliced-runner.ts channel': [
+    'app-global',
+    'a lazily created MessageChannel used only to yield to the event loop; it carries no document data',
+  ],
+  'src/filters/sliced-runner.ts waiting': [
+    'app-global',
+    'resolvers of callers waiting for the next macrotask; they carry no document data and are flushed together',
+  ],
+  'src/filters/webgl2-filter-runner.ts runner': [
+    'app-global',
+    'the shared WebGL2 runner, created on first use and recreated when its context is lost; a device resource, not session data',
+  ],
+  'src/filters/webgl2-filter-runner.ts unavailable': [
+    'app-global',
+    'a sticky capability flag: WebGL2 could not be created in this app run',
   ],
   'src/hooks/document-gesture.ts documentGestureListeners': [
     'app-global',
@@ -1103,6 +1119,14 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'the frame identity the sampler list belongs to; follows the sampler list (needs owner decision)',
   ],
   'src/tools/color-sampler-store.ts listeners': ['app-global', 'subscribers to the sampler store'],
+  'src/tools/filter.ts lastBackend': [
+    'app-global',
+    'telemetry: which backend ran the last filter, exposed for tests and diagnostics, never read to decide document content',
+  ],
+  'src/tools/processorVersions.ts testRegistry': [
+    'app-global',
+    'a test-only override of the processor table, installed and restored around a callback; empty in the app',
+  ],
   'src/tools/ruler-measurement-store.ts current': [
     'session-scoped-required',
     'one measuring line for the displayed document, dropped when the document id or frame changes rather than kept per session (needs owner decision)',
@@ -1112,6 +1136,18 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'the document and frame identity the line belongs to; follows the line (needs owner decision)',
   ],
   'src/tools/ruler-measurement-store.ts listeners': ['app-global', 'subscribers to the ruler store'],
+  'src/tools/settings.ts savedArgsPerFigure': [
+    'app-global',
+    'per-figure tool presets for the life of the app: written by the shape panel and by the settings storage load/reset, never document data',
+  ],
+  'src/tools/settings.ts lastSavedSettings': [
+    'app-global',
+    'the last saved tool settings for the life of the app: Object.assign-ed by the settings storage load/reset, never document data',
+  ],
+  'src/tools/settings.ts savedDrawPerPen': [
+    'app-global',
+    'per-pen tool presets for the life of the app: Object.assign-ed by the settings storage load/reset and read when the tool changes, never document data',
+  ],
   'src/tools/text.ts canvasCapsMode': ['app-global', 'a WeakMap keyed by canvas context identity, not by session'],
   'src/tools/text.ts nativeSmallCapsCache': [
     'app-global',
@@ -1123,12 +1159,15 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
   ],
 };
 
-/** `let` state in singleton stores the container scanner would otherwise miss, classified with the containers. */
-const CONTAINER_LET_FILES = [
-  'src/filters/precomputed-filter-result.ts',
-  'src/tools/color-sampler-store.ts',
-  'src/tools/ruler-measurement-store.ts',
-] as const;
+/**
+ * Filled tables the container scanner cannot see (a populated object literal is also a read-only lookup elsewhere),
+ * mutated at runtime. Each key is `file name`; the test asserts the declaration still exists in source.
+ */
+const KNOWN_MUTABLE_TABLES: readonly (readonly [string, string])[] = [
+  ['src/tools/settings.ts', 'savedDrawPerPen'],
+  ['src/tools/settings.ts', 'savedArgsPerFigure'],
+  ['src/tools/settings.ts', 'lastSavedSettings'],
+];
 
 const repositoryRoot = resolve(import.meta.dirname, '../../..');
 const read = (relative: string): string => readFileSync(join(repositoryRoot, relative), 'utf8');
@@ -1171,7 +1210,7 @@ const CONTAINER_DIRECTORIES = ['src/contexts', 'src/hooks', 'src/filters', 'src/
  * or a `{ current: ... }` box. Indented declarations are function locals and never match.
  */
 const CONTAINER_DECLARATION =
-  /^(?:export )?const ([A-Za-z0-9_]+)(?:\s*:\s*[^=\n]+)?\s*=\s*(?:new (?:Map|Set|WeakMap|WeakSet)(?:<.*>)?\(\)|new Array\(|\[\]|\{\s*current\s*:)/gm;
+  /^(?:export )?const ([A-Za-z0-9_]+)(?:\s*:\s*(?:[^=\n]|=>)+?)?\s*=\s*(?:new (?:Map|Set|WeakMap|WeakSet)(?:<.*>)?\(\)|new Array\(|\[\]|\{\s*current\s*:)/gm;
 
 const containerNames = (source: string): string[] => [...source.matchAll(CONTAINER_DECLARATION)].map((m) => m[1]!);
 
@@ -1189,9 +1228,12 @@ const moduleLevelContainers = (): string[] => {
       for (const name of containerNames(read(path))) found.push(`${path} ${name}`);
     }
   }
-  for (const path of CONTAINER_LET_FILES) {
-    for (const name of letNames(read(path))) found.push(`${path} ${name}`);
+  for (const directory of ['src/filters', 'src/tools']) {
+    for (const path of sourceFiles(directory)) {
+      for (const name of letNames(read(path))) found.push(`${path} ${name}`);
+    }
   }
+  for (const [path, name] of KNOWN_MUTABLE_TABLES) found.push(`${path} ${name}`);
   return found.sort();
 };
 
@@ -1289,15 +1331,22 @@ describe('census: the store actions, fields and module state, classified', () =>
       'function f() {',
       '  const inner = new Set();',
       '}',
+      'const l: Set<() => void> = new Set();',
     ].join('\n');
-    expect(containerNames(sample)).toEqual(['cache', 'ref', 'box', 'weak', 'items']);
+    expect(containerNames(sample)).toEqual(['cache', 'ref', 'box', 'weak', 'items', 'l']);
   });
 
   it('every module-level container in src/contexts, src/hooks, src/filters and src/tools has a verdict, and none is stale', () => {
     const containers = moduleLevelContainers();
     expect(containers.filter((c) => !Object.hasOwn(MODULE_CONTAINERS, c))).toEqual([]);
     expect(Object.keys(MODULE_CONTAINERS).filter((c) => !containers.includes(c))).toEqual([]);
-    expect(containers.length).toBe(27);
+    expect(containers.length).toBe(36);
+  });
+
+  it('the known mutable tables are still declared in source', () => {
+    for (const [path, name] of KNOWN_MUTABLE_TABLES) {
+      expect(read(path), `${path} ${name}`).toMatch(new RegExp(`^export const ${name}\\b`, 'm'));
+    }
   });
 
   it('the named containers are in the container census', () => {
