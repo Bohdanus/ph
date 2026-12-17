@@ -17,7 +17,14 @@ import {
   PUBLICATION_REMOTES,
   runCandidateGate,
 } from './lib/publication-batch.mjs';
-import { classifyDelivery, createPublicationGuard, exitCodeFor, OUTCOME } from './lib/publication-guard.mjs';
+import {
+  classifyDelivery,
+  createPublicationGuard,
+  DELIVERY_WAIT,
+  deliveryWaitBudget,
+  exitCodeFor,
+  OUTCOME,
+} from './lib/publication-guard.mjs';
 import { checkTmpSpace } from './lib/tmp-space-preflight.mjs';
 import { stampEnvironment } from './lib/push-gate-stamp.mjs';
 import { resolveKeepalive, sanitizeFailure } from './lib/ssh-origin-keepalive.mjs';
@@ -252,6 +259,129 @@ function outcomeResult(outcome, normalizedSha, reason, extra = {}) {
 }
 
 /**
+ * One fresh observation of both live tips for the delivery wait, through the same pinned push destinations and object
+ * fetches the publication itself uses, so the ancestry test is valid. A configuration refusal (an ambiguous or
+ * multiple push URL) throws exactly as the publication would. A read that fails is returned, not thrown: the wait
+ * treats it as "not established this round", never as delivery and never as permission.
+ */
+function observeLanding(landingSha, cwd, deps) {
+  deps.urls = publicationUrls(deps);
+  try {
+    const originTip = readRemoteMain('origin', cwd, deps);
+    const mirrorTip = readRemoteMain('mirror', cwd, deps);
+    const origin = fetchRemoteMain('origin', originTip, cwd, deps);
+    const mirror = fetchRemoteMain('mirror', mirrorTip, cwd, deps);
+    // Only a clean "is an ancestor" (or the tip itself) is containment; a git failure is not "no".
+    const contains = (tip) => {
+      if (tip === landingSha) return true;
+      const { status } = deps.gitResult(['merge-base', '--is-ancestor', landingSha, tip], { cwd });
+      if (status === 0) return true;
+      if (status === 1) return false;
+      throw new Error(`could not verify whether ${landingSha} is an ancestor of ${tip}`);
+    };
+    return { origin, mirror, originContains: contains(origin), mirrorContains: contains(mirror) };
+  } catch (error) {
+    return { error };
+  }
+}
+
+/** Both push endpoints must still answer with the tips a delivery was judged on. Returns the reason it does not, or null. */
+function unconfirmedDelivery({ origin, mirror }, cwd, deps) {
+  for (const [remote, tip] of [
+    ['origin', origin],
+    ['mirror', mirror],
+  ]) {
+    const receipt = tryReadPushEndpointsMain(remote, cwd, deps);
+    if (receipt.error || receipt.sha !== tip) {
+      const why = receipt.error ? sanitizeFailure(receipt.error) : `it is at ${receipt.sha}, not ${tip}`;
+      return `${remote}/main looks delivered, but its push endpoint could not confirm it (${why})`;
+    }
+  }
+  return null;
+}
+
+/**
+ * `--until-delivered`: take the publication lease, unless the commit the caller cares about is delivered first.
+ * It sits OUTSIDE the lease and only retries acquisition; it never gates, pushes or polls CI. Before every attempt,
+ * and so after every BUSY, both live tips are read fresh:
+ *   both contain the landing commit  -> ALREADY-DELIVERED (the wait is over; nothing is published)
+ *   only origin / only the mirror    -> MIRROR-PENDING / RECONCILE as classifyDelivery says (no waiting for it)
+ *   neither                          -> try the lease; free: the normal publication runs, BUSY: pause and go again
+ * The budget ends the wait with BUSY (or DEFERRED when the tips stayed unreadable). It is bounded twice: by the
+ * clock and by a poll count derived from the budget, so a stuck clock cannot make it unbounded.
+ * @returns {Promise<{ lease: { ok: true; release: () => Promise<void> } } | { result: object }>}
+ */
+async function acquireLeaseOrDelivery({ sha, landingSha, waitSec }, cwd, deps, guard, dependencies) {
+  const { budgetMs, maxPolls, pollMs } = deliveryWaitBudget(waitSec);
+  const sleep = dependencies.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const now = dependencies.now ?? Date.now;
+  const resolved = deps.git(['rev-parse', '--verify', `${landingSha}^{commit}`], { cwd }).toLowerCase();
+  if (resolved !== landingSha) throw new Error('the --until-delivered SHA does not resolve to that exact commit');
+
+  let polls = 0;
+  const finish = (outcome, reason, extra = {}) => ({
+    result: {
+      ...outcomeResult(outcome, sha, reason, { landing: landingSha, polls, ...extra }),
+      gateRuns: deps.gateRuns,
+      transport: transportReport(deps),
+    },
+  });
+  const started = now();
+  for (;;) {
+    const seen = observeLanding(landingSha, cwd, deps);
+    // Why this round neither ended the wait nor won the lease.
+    let blocked;
+    if (seen.error) {
+      blocked = {
+        outcome: OUTCOME.DEFERRED,
+        why: `the live origin/mirror tips could not be established (${sanitizeFailure(seen.error)})`,
+      };
+    } else {
+      const delivery = classifyDelivery(seen);
+      const tips = { origin: seen.origin, mirror: seen.mirror };
+      if (delivery === OUTCOME.ALREADY_DELIVERED) {
+        const unconfirmed = unconfirmedDelivery(seen, cwd, deps);
+        if (unconfirmed === null) {
+          return finish(
+            OUTCOME.ALREADY_DELIVERED,
+            `landing commit ${landingSha} is contained in both origin/main and mirror/main; candidate ${sha} was not published and nothing was gated, pushed or polled`,
+            tips
+          );
+        }
+        blocked = { outcome: OUTCOME.DEFERRED, why: unconfirmed };
+      } else if (delivery === OUTCOME.MIRROR_PENDING) {
+        return finish(
+          OUTCOME.MIRROR_PENDING,
+          `origin/main contains landing commit ${landingSha} but mirror/main does not; not waiting for the mirror leg, which is the normal publication (rerun without --until-delivered). Nothing was published by this wait`,
+          { ...tips, disposition: 'PARTIAL' }
+        );
+      } else if (delivery === OUTCOME.RECONCILE) {
+        return finish(
+          OUTCOME.RECONCILE,
+          `mirror/main contains landing commit ${landingSha} but origin/main does not; audit mirror-only history before publishing. Nothing was published by this wait`,
+          tips
+        );
+      } else {
+        const lease = await guard.lease(sha);
+        if (lease.ok) return { lease };
+        blocked = { outcome: OUTCOME.BUSY, why: lease.reason, tips };
+      }
+    }
+
+    const remainingMs = budgetMs - (now() - started);
+    if (polls >= maxPolls || remainingMs <= 0) {
+      return finish(
+        blocked.outcome,
+        `the wait budget of ${waitSec} s ended after ${polls} pause${polls === 1 ? '' : 's'} (${blocked.why}); landing commit ${landingSha} is not confirmed in both origin/main and mirror/main; nothing was published`,
+        blocked.tips
+      );
+    }
+    polls += 1;
+    await sleep(Math.min(pollMs, remainingMs));
+  }
+}
+
+/**
  * The single protected publication entrypoint (PEDEC-21 publisher only). Every path goes through the same
  * decision before any CI poll or ref write:
  *   lease (a duplicate request is BUSY) -> fresh live refs -> ALREADY-DELIVERED (zero CI poll, zero push)
@@ -260,10 +390,19 @@ function outcomeResult(outcome, normalizedSha, reason, extra = {}) {
  */
 export async function publishMain(
   sha,
-  { cwd = process.cwd(), env = process.env, dependencies = {}, requireOrigin = false } = {}
+  { cwd = process.cwd(), env = process.env, dependencies = {}, requireOrigin = false, untilDelivered = null } = {}
 ) {
   if (!FULL_SHA.test(sha ?? '')) throw new Error('provide the full 40-character reviewed commit SHA');
   const normalizedSha = sha.toLowerCase();
+  // Opt-in delivery wait (--until-delivered): validated before anything else is touched.
+  let waitPlan = null;
+  if (untilDelivered) {
+    if (!FULL_SHA.test(untilDelivered.sha ?? '')) {
+      throw new Error('the --until-delivered SHA must be a full 40-character commit SHA');
+    }
+    const { waitSec } = deliveryWaitBudget(untilDelivered.waitSec);
+    waitPlan = { sha: normalizedSha, landingSha: untilDelivered.sha.toLowerCase(), waitSec };
+  }
   const deps = {
     env,
     cwd,
@@ -314,8 +453,15 @@ export async function publishMain(
   const space = (dependencies.tmpSpace ?? (() => checkTmpSpace({ env })))();
   if (!space.ok) return outcomeResult(OUTCOME.TMP_SPACE_LOW, normalizedSha, space.reason);
 
-  const lease = await guard.lease(normalizedSha);
-  if (!lease.ok) return outcomeResult(OUTCOME.BUSY, normalizedSha, lease.reason);
+  let lease;
+  if (waitPlan) {
+    const waited = await acquireLeaseOrDelivery(waitPlan, cwd, deps, guard, dependencies);
+    if (waited.result) return waited.result;
+    lease = waited.lease;
+  } else {
+    lease = await guard.lease(normalizedSha);
+    if (!lease.ok) return outcomeResult(OUTCOME.BUSY, normalizedSha, lease.reason);
+  }
   try {
     for (let attempt = 1; attempt <= MAX_FRESH_PREFLIGHTS; attempt += 1) {
       const outcome = await publishOnce(normalizedSha, cwd, deps, guard);
@@ -776,17 +922,50 @@ export function describeTransport(transport) {
   return parts.length === 0 ? null : `ssh keepalive, origin: ${parts.join('; ')}`;
 }
 
+const USAGE = `usage: node scripts/publish-main.mjs --sha <full-reviewed-commit-sha> [--until-delivered <full-landing-commit-sha> [--wait-sec <1-${DELIVERY_WAIT.maxSec}>]]`;
+
+/**
+ * Without the wait flags this is the old exact `--sha <40hex>` and returns `{ sha }`. `--until-delivered <landing>` opts
+ * into the delivery wait (publishMain's `untilDelivered`); `--wait-sec N` (whole seconds, 1 to the maximum, default
+ * 30 minutes) only sizes it and is refused without it. Unknown flags, repeated flags and missing or bad values are
+ * refused.
+ */
 export function parseArgs(argv) {
-  if (argv.length !== 2 || argv[0] !== '--sha' || !FULL_SHA.test(argv[1] ?? '')) {
-    throw new Error('usage: node scripts/publish-main.mjs --sha <full-reviewed-commit-sha>');
+  const refuse = (detail) => new Error(detail ? `${USAGE} (${detail})` : USAGE);
+  const seen = {};
+  for (let index = 0; index < argv.length; index += 2) {
+    const flag = argv[index];
+    if (!['--sha', '--until-delivered', '--wait-sec'].includes(flag)) throw refuse();
+    if (flag in seen) throw refuse(`${flag} given twice`);
+    const value = argv[index + 1];
+    if (typeof value !== 'string') throw refuse(`${flag} needs a value`);
+    seen[flag] = value;
   }
-  return { sha: argv[1].toLowerCase() };
+  if (!FULL_SHA.test(seen['--sha'] ?? '')) throw refuse();
+  if (!('--until-delivered' in seen)) {
+    if ('--wait-sec' in seen) throw refuse('--wait-sec only applies with --until-delivered');
+    return { sha: seen['--sha'].toLowerCase() };
+  }
+  if (!FULL_SHA.test(seen['--until-delivered'])) {
+    throw refuse('--until-delivered needs a full 40-character commit SHA');
+  }
+  let waitSec = DELIVERY_WAIT.defaultSec;
+  if ('--wait-sec' in seen) {
+    const raw = seen['--wait-sec'];
+    waitSec = /^[1-9]\d*$/.test(raw) ? Number(raw) : Number.NaN;
+    if (!(waitSec >= 1 && waitSec <= DELIVERY_WAIT.maxSec)) {
+      throw refuse(`--wait-sec must be a whole number of seconds from 1 to ${DELIVERY_WAIT.maxSec}`);
+    }
+  }
+  return { sha: seen['--sha'].toLowerCase(), untilDelivered: seen['--until-delivered'].toLowerCase(), waitSec };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    const { sha } = parseArgs(process.argv.slice(2));
-    const result = await publishMain(sha);
+    const { sha, untilDelivered, waitSec } = parseArgs(process.argv.slice(2));
+    const result = await (untilDelivered
+      ? publishMain(sha, { untilDelivered: { sha: untilDelivered, waitSec } })
+      : publishMain(sha));
     process.stdout.write(`${describeOutcome(result)}\n`);
     if (result.gateRuns > 0) process.stdout.write(`full gate runs in this invocation: ${result.gateRuns}\n`);
     const transport = describeTransport(result.transport);
