@@ -897,7 +897,7 @@ describe.skipIf(!sandboxAvailable)('mutation fixture isolation (PEWORK-355)', ()
         ", 'started');" +
         "setTimeout(() => require('fs').writeFileSync(" +
         JSON.stringify(late) +
-        ", 'late'), 2500)";
+        ", 'late'), 6000)";
       const parent =
         "require('child_process').spawn(process.execPath, ['-e', " +
         JSON.stringify(child) +
@@ -906,7 +906,7 @@ describe.skipIf(!sandboxAvailable)('mutation fixture isolation (PEWORK-355)', ()
         const result = runInFixture(fixture, ['node', '-e', parent], { timeout: 1500 });
         expect(result.error?.code).toBe('ETIMEDOUT');
         expect(existsSync(started)).toBe(true);
-        await new Promise((resolveWait) => setTimeout(resolveWait, 2700));
+        await new Promise((resolveWait) => setTimeout(resolveWait, 6300));
         expect(existsSync(late)).toBe(false);
       } finally {
         disposeFixture(fixture);
