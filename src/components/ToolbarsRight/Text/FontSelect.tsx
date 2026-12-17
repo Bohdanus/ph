@@ -49,6 +49,16 @@ const FontSelect: React.FC<FontSelectProps> = ({ value, onChange, onCommit }) =>
   const searchInputRef = useRef<HTMLInputElement>(null);
   const hasPreviewRef = useRef(false);
 
+  /**
+   * The popup is about to unmount. If keyboard focus is inside it (the search field or an option),
+   * unmounting would drop focus to `<body>`, so hand it back to the trigger first. A popup that does
+   * not hold focus (an outside click moved it to the control the user clicked) is left alone.
+   */
+  const returnFocusToTriggerIfHeld = () => {
+    const active = document.activeElement;
+    if (active && listRef.current?.contains(active)) triggerRef.current?.focus();
+  };
+
   const filteredFonts = !searchQuery
     ? FONT_FAMILIES
     : FONT_FAMILIES.filter((font) => font.toLowerCase().includes(searchQuery.toLowerCase()));
@@ -73,6 +83,7 @@ const FontSelect: React.FC<FontSelectProps> = ({ value, onChange, onCommit }) =>
     onKeyDown: () => {
       if (hasPreviewRef.current) onChange(initialValue, { preview: false });
       hasPreviewRef.current = false;
+      returnFocusToTriggerIfHeld();
       setIsOpen(false);
       setSearchQuery('');
     },
@@ -157,12 +168,16 @@ const FontSelect: React.FC<FontSelectProps> = ({ value, onChange, onCommit }) =>
     if (!isOpen) {
       hasPreviewRef.current = false;
       setInitialValue(value);
+      // Every open starts from the full list, whatever closed the last one.
+      setSearchQuery('');
     } else {
       // Hovering previews a font. Closing through the trigger is a dismissal just
       // like Escape or an outside click, so keep the preview from becoming an
       // unsaved selection.
       if (hasPreviewRef.current) onChange(initialValue, { preview: false });
       hasPreviewRef.current = false;
+      // Browsers that do not focus a button on click (Safari) leave focus in the search field.
+      returnFocusToTriggerIfHeld();
       setSearchQuery('');
     }
     setIsOpen(!isOpen);
@@ -173,7 +188,9 @@ const FontSelect: React.FC<FontSelectProps> = ({ value, onChange, onCommit }) =>
     onChange(font, { preview: false });
     hasPreviewRef.current = false;
     onCommit?.(font);
+    returnFocusToTriggerIfHeld();
     setIsOpen(false);
+    setSearchQuery('');
   };
 
   const handleHover = (font: string) => {
