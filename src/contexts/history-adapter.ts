@@ -37,6 +37,7 @@ import {
 } from './layer-types.ts';
 import { setLayerMapEntryAfter } from './layer-utils.ts';
 import { ProcessorVersionError, resolveItemToolProcessor } from '../tools/processorVersions.ts';
+import { commitKindForArgs } from '../tools/toolProcessors.ts';
 import type { BitmapSource, Size } from './general-types.ts';
 import type { NewBedrockSize, ToolArgs, VectorToolName } from './tool-types.ts';
 import { deriveSelectionBaseline, isValidLegacySelectionSnapshot, selectionSnapshot } from './selection-baseline.ts';
@@ -1095,7 +1096,9 @@ export function operationForTool(
     });
   }
 
-  if (processor.commit === 'layer-operation') {
+  // The commit kind of THIS edit: a Blur brush stroke is a raster commit, a whole-layer Blur the filter.
+  const commit = commitKindForArgs(processor, args);
+  if (commit === 'layer-operation') {
     const filterArgs = plainObject(args, `history:${item.id}.args`, compaction);
     if (!['blur', 'color', 'levels'].includes(args.toolName)) {
       throw new UnsupportedHistoryFeatureError(`Unsupported filter ${args.toolName}`, item.id);
@@ -1107,7 +1110,7 @@ export function operationForTool(
     });
     return Object.freeze({ kind: 'apply-filter', layerId: item.layerId, filter });
   }
-  if (processor.commit === 'geometry') {
+  if (commit === 'geometry') {
     const geometry = args as ToolArgs & {
       move?: { x: number; y: number };
       resize?: { x: number; y: number; width: number; height: number };
@@ -1120,7 +1123,7 @@ export function operationForTool(
       ...(geometry.resize ? { resize: Object.freeze({ ...geometry.resize }) } : {}),
     });
   }
-  if (processor.commit === 'raster') {
+  if (commit === 'raster') {
     if (processor.validateStoredArgs) {
       try {
         processor.validateStoredArgs(args);
@@ -1136,7 +1139,7 @@ export function operationForTool(
       args: plainObject(args, `history:${item.id}.args`, compaction),
     });
   }
-  if (processor.commit === 'document-operation' || processor.commit === 'selection') return null;
+  if (commit === 'document-operation' || commit === 'selection') return null;
   throw new UnsupportedHistoryFeatureError(`Tool ${args.toolName} cannot be replayed durably`, item.id);
 }
 

@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
+import { operationForTool } from '../history-adapter.ts';
 import { decideDurableAppend, planHistoryAppend, type AppendBoundaryResult } from '../history-append.ts';
 import type { DocumentFrame } from '../document-frame.ts';
-import type { DurableDocument, DurableHistoryEntry } from '../history-model.ts';
+import type { DurableDocument, DurableHistoryEntry, DurableLayerSnapshot } from '../history-model.ts';
 import type { HistoryItem } from '../history-types.ts';
 import type { Layer } from '../layer-types.ts';
 import { transformToolArgsToAffine } from '../affine-transform.ts';
@@ -671,5 +672,157 @@ describe('decideDurableAppend: a wrong retained tool operation is still refused'
     const planned = rewriteOperation({ toolName: 'blur', radius: 4 }, (operation) => operation);
 
     expect(reasonFor({ radius: 4 }, planned)).toBe('a tool action carries no readable tool arguments');
+  });
+});
+
+/**
+ * A Blur BRUSH STROKE is a raster edit and a whole-layer Blur is a retained filter, and the two are
+ * told apart by the args alone (`commitKindForArgs`). Two independent implementations have to agree
+ * on that for every shape: the adapter, which makes the durable operation, and the append boundary,
+ * which re-derives the kind it must have made from the legacy entry and refuses a plan that differs.
+ */
+describe('a Blur brush stroke is a raster processor and a whole-layer Blur stays a filter', () => {
+  const stroke = {
+    toolName: 'blur',
+    radius: 4,
+    points: [
+      { x: 4, y: 4 },
+      { x: 12, y: 4 },
+    ],
+    size: 10,
+    hardness: 50,
+    strength: 60,
+  };
+  const strokeUnderSelection = {
+    ...stroke,
+    selection: {
+      points: [
+        [
+          { x: 1, y: 1 },
+          { x: 30, y: 1 },
+          { x: 30, y: 30 },
+        ],
+      ],
+      featherRadius: 0,
+      antiAlias: true,
+    },
+  };
+  // Every shape that has always replayed as the whole-layer filter, and so must keep doing so.
+  const WHOLE_LAYER: ReadonlyArray<readonly [string, object]> = [
+    ['a plain whole-layer blur', { toolName: 'blur', radius: 4 }],
+    [
+      'the removed first build (points and a frame, no strength)',
+      {
+        toolName: 'blur',
+        radius: 4,
+        points: [{ x: 4, y: 4 }],
+        rasterBounds: { x: -16, y: -16, width: 64, height: 64 },
+      },
+    ],
+    ['points with a size but no strength', { toolName: 'blur', radius: 4, points: [{ x: 4, y: 4 }], size: 10 }],
+    ['a strength but no points', { toolName: 'blur', radius: 4, strength: 60, size: 10, hardness: 50 }],
+    ['empty points with a strength', { toolName: 'blur', radius: 4, points: [], strength: 60 }],
+  ];
+  const durableLayer: DurableLayerSnapshot = Object.freeze({
+    id: 'layer-1',
+    name: 'Layer 1',
+    isBedrock: false,
+    visible: true,
+    opacity: 1,
+    fillOpacity: 1,
+    locked: false,
+    blendMode: 'source-over' as GlobalCompositeOperation,
+    order: 0,
+    pos: { x: 0, y: 0, width: 100, height: 80 },
+    source: Object.freeze({
+      kind: 'blank' as const,
+      color: '#ffffff',
+      opacity: 1,
+      size: { width: 100, height: 80 },
+      isBedrock: false,
+    }),
+  });
+  const adapterOperation = (args: object) =>
+    operationForTool({ id: 'tool', actionName: TOOL_ACTION, layerId: 'layer-1', args }, durableLayer);
+
+  /** A raster-processor plan for Blur, borrowed from a retainable append and given Blur's own args. */
+  const processorPlanFor = (args: object): DurableHistoryEntry =>
+    rewriteNarrow<ProcessorOperation>({ toolName: 'transform', trapezoid: 20 }, () => ({
+      kind: 'apply-raster-processor',
+      layerId: 'layer-1',
+      processorId: 'blur',
+      version: 1,
+      args: args as ProcessorOperation['args'],
+    }));
+
+  it.each([
+    ['a stroke', stroke],
+    ['a stroke under a selection', strokeUnderSelection],
+  ])('retains %s as a raster processor with its own args and no bitmap', (_label, args) => {
+    const result = plan(args);
+
+    expect(result.diagnostics).toEqual([]);
+    expect(result.durableEntry?.operation).toEqual({
+      kind: 'apply-raster-processor',
+      layerId: 'layer-1',
+      processorId: 'blur',
+      version: 1,
+      args,
+    });
+  });
+
+  it.each(WHOLE_LAYER)('keeps %s as the retained apply-filter', (_label, args) => {
+    const result = plan(args);
+
+    expect(result.diagnostics).toEqual([]);
+    expect(result.durableEntry?.operation).toEqual({
+      kind: 'apply-filter',
+      layerId: 'layer-1',
+      filter: { toolName: 'blur', version: 1, args },
+    });
+  });
+
+  it.each([
+    ['a stroke', stroke] as const,
+    ['a stroke under a selection', strokeUnderSelection] as const,
+    ...WHOLE_LAYER,
+  ])('has the adapter and the append boundary agree on %s', (_label, args) => {
+    const planned = plan(args).durableEntry!.operation;
+
+    expect(adapterOperation(args)).toEqual(planned);
+    // And the boundary publishes it: the kind it re-derives from the legacy args is the kind planned.
+    expect(decide(args).outcome).toBe('published');
+  });
+
+  it.each([
+    ['a stroke', stroke],
+    ['a stroke under a selection', strokeUnderSelection],
+  ])('refuses %s planned as a whole-layer filter', (_label, args) => {
+    const wrongKind = rewriteNarrow<FilterOperation>({ toolName: 'blur', radius: 4 }, (operation) => ({
+      ...operation,
+      filter: { ...operation.filter, args: args as FilterOperation['filter']['args'] },
+    }));
+
+    expect(reasonFor(args, wrongKind)).toBe('a tool action produced a "apply-filter" operation');
+  });
+
+  it.each(WHOLE_LAYER)('refuses %s planned as a raster processor', (_label, args) => {
+    expect(reasonFor(args, processorPlanFor(args))).toBe('a tool action produced a "apply-raster-processor" operation');
+  });
+
+  it('publishes a stroke planned as the raster processor it is', () => {
+    const planned = { ...processorPlanFor(stroke), provenance: { actionName: TOOL_ACTION, toolName: 'blur' } as const };
+
+    expect(decide(stroke, { planned }).outcome).toBe('published');
+  });
+
+  it('keeps every other filter on apply-filter even when its args look like a stroke', () => {
+    for (const args of [
+      { toolName: 'color', grayscale: 0.5, points: [{ x: 1, y: 1 }], strength: 60 },
+      { toolName: 'levels', brightness: 0.2, contrast: 0.8, points: [{ x: 1, y: 1 }], strength: 60 },
+    ]) {
+      expect(plan(args).durableEntry?.operation.kind, args.toolName).toBe('apply-filter');
+      expect(adapterOperation(args)?.kind, args.toolName).toBe('apply-filter');
+    }
   });
 });

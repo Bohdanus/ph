@@ -1,7 +1,7 @@
 import type { BitmapSource, Pos, Size } from '../contexts/general-types.ts';
 import type { ToolArgs, ToolArgsByName, ToolName } from '../contexts/tool-types.ts';
 import type { DocumentSample } from './documentSample.ts';
-import { blur } from './blur.ts';
+import { blur, isBlurStrokeArgs } from './blur.ts';
 import { cloneStamp } from './cloneStamp.ts';
 import { redEye } from './redEye.ts';
 import { spotHealing } from './spotHealing.ts';
@@ -153,6 +153,27 @@ export type PixelToolName = Exclude<ToolName, (typeof PIXEL_FREE_TOOLS)[number]>
  */
 export const findToolProcessor = (toolName: ToolName): ToolProcessorDefinition | undefined =>
   (toolProcessors as Partial<Record<ToolName, ToolProcessorDefinition>>)[toolName];
+
+/**
+ * The commit kind of ONE edit: the processor's registered `commit`, except that a Blur BRUSH STROKE
+ * is a `raster` commit.
+ *
+ * Blur is registered as the `layer-operation` filter, and that is right for every entry recorded
+ * before the brush form existed: those replay as a retained `apply-filter` operation forever. A stroke
+ * (`isBlurStrokeArgs`: non-empty `points` and a numeric `strength`) bakes its pixels into the layer
+ * and replays through the processor, which is what a `raster` commit means. The registry cannot say
+ * both, and a processor version bump cannot say it either: `history-append` grades a plan against the
+ * CURRENT entry while the adapter reads the version-resolved one, and they would disagree about every
+ * recorded v1 Blur. So the one tool whose commit depends on its args answers here, from the args
+ * alone, and every site that branches on a processor's commit asks this and not `processor.commit`.
+ *
+ * It is a pure function of `processor.commit` and `args`, so the durable converter, the append
+ * boundary, the legacy replay and the live layer writers cannot reach different answers for the same
+ * recorded entry. Only a `layer-operation` processor is ever reclassified, and only for Blur's own
+ * stroke shape; `null`, `undefined` and any other args answer the registered commit.
+ */
+export const commitKindForArgs = (processor: Pick<ToolProcessorDefinition, 'commit'>, args: unknown): ToolCommitKind =>
+  processor.commit === 'layer-operation' && isBlurStrokeArgs(args) ? 'raster' : processor.commit;
 
 const buildDrawArgs = (args: ToolArgs, penType: 'pen' | 'spray', lineWidth?: number): DrawToolArgs =>
   ({

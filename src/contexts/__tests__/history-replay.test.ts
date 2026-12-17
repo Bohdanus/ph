@@ -7,6 +7,7 @@ import type { Selection } from '../general-types.ts';
 import type { HistoryItem } from '../history-types.ts';
 import type { Layer, LayerSource } from '../layer-types.ts';
 import { defaultSettings } from '../../tools/settings.ts';
+import { toolProcessors } from '../../tools/toolProcessors.ts';
 import {
   HIDE_LAYER_ACTION,
   LOCK_LAYER_ACTION,
@@ -88,6 +89,49 @@ describe('replayHistory', () => {
       { id: 'levels-action', args: { toolName: 'levels', brightness: 10, contrast: -5 }, enabled: true },
     ]);
     expect(dependencies.applyRasterTool).not.toHaveBeenCalled();
+  });
+
+  it('replays a Blur brush stroke through the raster tool and every other Blur shape as a retained filter', () => {
+    const dependencies = createDependencies();
+    const stroke = {
+      toolName: 'blur',
+      radius: 3,
+      points: [{ x: 4, y: 4 }],
+      size: 10,
+      hardness: 50,
+      strength: 60,
+    } as const;
+    const wholeLayerShapes = [
+      { toolName: 'blur', radius: 3 },
+      // The shape the removed first focus-stroke build recorded: points and a frame, no strength.
+      { toolName: 'blur', radius: 5, points: [{ x: 4, y: 4 }], rasterBounds: { x: 0, y: 0, width: 9, height: 9 } },
+      { toolName: 'blur', radius: 6, points: [], strength: 60 },
+    ] as const;
+    const history: HistoryItem[] = [
+      newLayerHistoryItem(),
+      ...[wholeLayerShapes[0], stroke, wholeLayerShapes[1], wholeLayerShapes[2]].map((args, index): HistoryItem => ({
+        id: `blur-${index}`,
+        actionName: TOOL_ACTION,
+        layerId,
+        args,
+      })),
+    ];
+
+    const result = replayHistory(history, history.length - 1, initialSize, dependencies);
+
+    // The three whole-layer shapes are retained filter operations, in order, with their args untouched.
+    expect(result.layers[layerId].operations).toEqual([
+      { id: 'blur-0', args: wholeLayerShapes[0], enabled: true },
+      { id: 'blur-2', args: wholeLayerShapes[1], enabled: true },
+      { id: 'blur-3', args: wholeLayerShapes[2], enabled: true },
+    ]);
+    // The stroke is a raster edit: handed to the raster tool with the processor it was recorded with.
+    expect(dependencies.applyRasterTool).toHaveBeenCalledTimes(1);
+    const [, args, context] = dependencies.applyRasterTool.mock.calls[0]! as unknown as Parameters<
+      HistoryReplayDependencies['applyRasterTool']
+    >;
+    expect(args).toBe(stroke);
+    expect(context.processor).toBe(toolProcessors.blur);
   });
 
   it('applies reposition resize only to the layer logical position without rasterizing', () => {
