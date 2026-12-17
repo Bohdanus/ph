@@ -167,6 +167,10 @@ describe('admitLensWarpRegion', () => {
       { width: 0, height: 4 },
       { width: Number.NaN, height: 4 },
       { width: 2 ** 53, height: 4 },
+      { width: 4, height: 2.5 },
+      { width: 4, height: Number.NaN },
+      { width: 4, height: 2 ** 53 },
+      { width: 4, height: -1 },
     ]) {
       expect(() => admitLensWarpRegion(region, bad, 'difference-spec')).toThrow(RangeError);
       expect(() => admitLensWarpRegion(region, bad, 'difference-spec')).toThrow(/sensor size/);
