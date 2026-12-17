@@ -185,15 +185,13 @@ only lint, typecheck, and build. This is the correct local gate.
   `['**/__tests__/**', '**/*.unit.spec.ts', '**/*.unit.test.ts']` — three
   patterns, not two. A Playwright spec in jsdom, or an e2e helper test in a
   browser, fails in a way that looks like a product bug.
-- **Playwright disabled-state matchers target the labelled select, not an
-  `<option>`.** The pinned 1.64.1 implementation routes enabled/disabled checks
-  through `retarget(..., 'follow-label')`. Because `<option>` is not treated as a
-  form control, a label-wrapped option resolves to the label's associated
-  `<select>`. If that select is enabled, `toBeEnabled()` or
-  `not.toBeDisabled()` can pass for a disabled option; `toBeDisabled()` can fail
-  for one. Assert the option's own `disabled` property or attribute instead.
-  `e2e/erase-fill-eyedropper.spec.ts` demonstrates this. See the [pinned
-  implementation](https://github.com/microsoft/playwright/blob/v1.64.1/packages/injected/src/injectedScript.ts).
+- **Playwright checks the option's disabled state on the option.** In the pinned
+  1.65.0 implementation, `retarget(..., 'follow-label')` retains `<option>` and
+  `<optgroup>` elements. Native disabled checks include options and their
+  disabled groups or fieldsets. `e2e/erase-fill-eyedropper.spec.ts` also checks
+  the option's own attribute and the set of selectable values directly. See the
+  [pinned retargeting implementation](https://github.com/microsoft/playwright/blob/v1.65.0/packages/injected/src/injectedScript.ts#L3301-L3342)
+  and [native disabled checks](https://github.com/microsoft/playwright/blob/v1.65.0/packages/injected/src/roleUtils.ts).
 - **`toBeVisible()` does not test clipping, and jsdom cannot test layout at all.**
   The left rail is `overflow-y-auto`, which makes CSS compute `overflow-x: auto`
   too, so the rail clips on BOTH axes and paints nothing of what a child positions
@@ -540,8 +538,11 @@ parity assertion. See [`adr/0002-everyday-parity-bar.md`](adr/0002-everyday-pari
   `test-results/` and `playwright-report/`, and keeps `test-results/results.json`,
   so a run's machine-readable result survives it. A run through the wrapper writes
   under `test-results/runs/<run-id>/` and prints that path before the suite starts.
-- **The latest recorded full headless run passed; its machine-specific result is
-  in `e2e/OPEN_PROBLEMS.md`.** The Photopea round-trip is the only unconditional `test.skip` because
+- **The latest recorded local full headless run (2026-11-18) reported 695 passed
+  and 9 failed.** See the machine-specific observations in
+  [e2e/OPEN_PROBLEMS.md](../e2e/OPEN_PROBLEMS.md), and run `npm run test:e2e`
+  for current results. Later focused checks do not establish a full-suite result.
+  The Photopea round-trip is the only unconditional `test.skip` because
   it needs an external service. The other `test.skip(...)` calls are conditional on a
   runtime capability (for example WebGPU), platform or device pixel ratio, and one that
   skips on a CI runner must be a reviewed entry in `e2e/skip-baseline.json`. The three-viewport viewport-drawing pixel assertion is active

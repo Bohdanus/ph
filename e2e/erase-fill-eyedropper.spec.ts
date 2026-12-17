@@ -583,12 +583,8 @@ test.describe('Eraser, fill tools and eyedropper', () => {
 
     const brushOption = mode.locator('option[value="brush"]');
     await expect(brushOption).toHaveText('Brush');
-    // `toBeDisabled()` is deliberately NOT used on the option. This repo wraps every control in
-    // its own `<label>`, and Playwright's `disabled` state retargets an element that is not a
-    // form control up to `label.control` — so an `<option>` inside a label-wrapped `<select>` is
-    // reported against the SELECT, which is enabled, no matter what the option carries. The
-    // attribute plus the enabled set is the same fact read through a channel that is not
-    // retargeted, and it is what a user can actually do. See docs/TESTING.md.
+    // Check the option's own attribute and the full set of selectable values.
+    // Playwright 1.65.0 also retains options for disabled-state checks. See docs/TESTING.md.
     await expect(brushOption).not.toHaveAttribute('disabled', '');
     const selectable = await mode
       .locator('option')

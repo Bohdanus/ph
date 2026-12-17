@@ -71,6 +71,23 @@ describe('STROKE_ANALYSIS constants', () => {
 });
 
 describe('getStrokeAnalysis', () => {
+  it('treats an explicit null mask as an empty capture', async () => {
+    const image = createImageData(4, 4);
+    fillAll(image, black);
+    const region = { width: 4, height: 4 };
+
+    expect(await getStrokeAnalysis(image, { ...region, mask: null })).toBeNull();
+    expect(await getStrokeAnalysis(image, region)).toEqual({
+      type: 'solid',
+      segments: 1,
+      verticalSpread: 4,
+      pixelCount: 16,
+    });
+    expect(await getStrokeAnalysis(image, { ...region, mask: WHOLE_CAPTURE })).toEqual(
+      await getStrokeAnalysis(image, region)
+    );
+  });
+
   it('returns null for a fully transparent image', async () => {
     const image = createImageData(10, 10);
 
