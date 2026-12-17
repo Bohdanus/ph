@@ -664,4 +664,15 @@ describe('seeded comparison against an independent BigInt reference', () => {
       expect(BigInt(plan.peakExtraBytes)).toBe(ref.peak - ref.final);
     }
   });
+
+  it('refuses, never throws, when the profile has a throwing accessor (PEWORK-299)', () => {
+    const hostile = profile();
+    Object.defineProperty(hostile, 'phases', {
+      get() {
+        throw new Error('hostile getter');
+      },
+    });
+    const outcome = planDecodePeak(request(), hostile);
+    expect(outcome.kind).toBe('invalid-profile');
+  });
 });
