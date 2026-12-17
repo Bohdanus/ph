@@ -230,6 +230,7 @@ Three homes for an open defect, split by what broke. A defect goes in one of the
 | [`handoffs/nemotron-disablement-unproven-20261111.md`](handoffs/nemotron-disablement-unproven-20261111.md)                                         | Review record for the Nemotron quarantine and its remaining landing steps                                                              |
 | [`handoffs/docs-orchestration-review-gotchas-20261102.md`](handoffs/docs-orchestration-review-gotchas-20261102.md)                                 | Review record for orchestration and code-review guidance                                                                               |
 | [`handoffs/task-test-unit-hardening-salvage-20261107-review-and-merge.md`](handoffs/task-test-unit-hardening-salvage-20261107-review-and-merge.md) | Review record and verified landing result for the salvaged unit-test hardening branch                                                  |
+| [`handoffs/pework-615-gif-palette-quality-20261217.md`](handoffs/pework-615-gif-palette-quality-20261217.md)                                       | Browser-backed GIF palette quality experiment and limits                                                                               |
 | [`handoffs/pework-355-review-controller-key-points-20261213.md`](handoffs/pework-355-review-controller-key-points-20261213.md)                     | Key points of the PEWORK-355 review-controller decision memo, and what has changed since                                               |
 
 ## Not maintained here
