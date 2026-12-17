@@ -595,16 +595,85 @@ describe('useCanvasTouchNavigation', () => {
     });
 
     it('releases only captures it owns', () => {
-      const { tool } = renderHarness();
+      const { tool, surface } = renderHarness();
       failRootCapture(2);
       const release = vi.spyOn(HTMLElement.prototype, 'releasePointerCapture');
       touchDown(tool, 4, 100, 100);
       touchDown(tool, 9, 200, 100);
+      // The takeover captured 4, failed on 9, and rolled back only the capture it took.
+      expect(release.mock.calls.filter((_, index) => release.mock.contexts[index] === surface)).toEqual([[4]]);
       touchUp(tool, 4, 100, 100);
       touchUp(tool, 9, 200, 100);
 
-      const released = release.mock.calls.map(([id]) => id);
-      expect(released.every((id) => id === 4 || id === 9)).toBe(true);
+      const releasesBy = (element: Element) =>
+        release.mock.calls.filter((_, index) => release.mock.contexts[index] === element).map(([id]) => id);
+      // The tool releases its own capture when its stream is cancelled; the root rolls back 4 and
+      // then releases each drained contact once.
+      expect(releasesBy(tool)).toEqual([4]);
+      expect(releasesBy(surface)).toEqual([4, 4, 9]);
+      expect(release).toHaveBeenCalledTimes(4);
+    });
+
+    it('drops a stale contact whose release never reached the canvas instead of draining it forever', () => {
+      const { tool, surface } = renderHarness();
+      // Pointer 4 starts a tool stroke, then lifts outside the canvas (e.g. its tool surface
+      // unmounted mid-stroke): the root never sees the terminal event, so 4 stays in the gesture.
+      touchDown(tool, 4, 100, 100);
+      fireEvent.pointerUp(document.body, { button: 0, pointerId: 4, pointerType: 'touch', clientX: 900, clientY: 900 });
+
+      const working = HTMLElement.prototype.setPointerCapture;
+      Object.defineProperty(HTMLElement.prototype, 'setPointerCapture', {
+        configurable: true,
+        value(this: HTMLElement, pointerId: number) {
+          // The browser no longer has an active pointer 4.
+          if (pointerId === 4) throw new DOMException('No active pointer with the given id', 'NotFoundError');
+          return working.call(this, pointerId);
+        },
+      });
+
+      // The next touch tries the takeover; capturing the stale id fails.
+      touchDown(tool, 9, 200, 100);
+      expect(pointerCaptures.has(9)).toBe(false);
+      // Pointer 9 is live and its press was suppressed, so it is still drained, not handed to the tool.
+      touchMove(tool, 9, 210, 100);
+      touchUp(surface, 9, 210, 100);
+      expect(toolEvents.moves).toEqual([]);
+      expect(toolEvents.ups).toEqual([]);
+
+      // No blur needed: once 9 lifts, a fresh touch reaches the tool again ...
+      touchDown(tool, 30, 100, 100);
+      touchMove(tool, 30, 120, 100);
+      touchUp(tool, 30, 120, 100);
+      expect(toolEvents.downs).toEqual([4, 30]);
+      expect(toolEvents.moves).toEqual([30]);
+      expect(toolEvents.ups).toEqual([30]);
+
+      // ... and a fresh pair pinches.
+      touchDown(tool, 31, 100, 100);
+      touchDown(tool, 32, 200, 100);
+      touchMove(tool, 31, 80, 100);
+      touchMove(tool, 32, 220, 100);
+      expect(state.setViewState).toHaveBeenCalled();
+    });
+
+    it('goes idle when every contact in a failed takeover is stale', () => {
+      const { tool } = renderHarness();
+      touchDown(tool, 4, 100, 100);
+      fireEvent.pointerUp(document.body, { button: 0, pointerId: 4, pointerType: 'touch', clientX: 900, clientY: 900 });
+      const working = HTMLElement.prototype.setPointerCapture;
+      Object.defineProperty(HTMLElement.prototype, 'setPointerCapture', {
+        configurable: true,
+        value(this: HTMLElement, pointerId: number) {
+          if (this.getAttribute('data-testid') === 'touch-surface') {
+            throw new DOMException('No active pointer with the given id', 'NotFoundError');
+          }
+          return working.call(this, pointerId);
+        },
+      });
+      touchDown(tool, 9, 200, 100);
+      // Neither contact is tracked any more, so a lone touch is the tool's again without a blur.
+      touchDown(tool, 30, 100, 100);
+      expect(toolEvents.downs).toEqual([4, 30]);
     });
   });
 });

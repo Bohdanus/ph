@@ -124,21 +124,34 @@ export function useCanvasTouchNavigation() {
     }
   };
 
-  const capturePointers = (root: HTMLDivElement, points: Iterable<TouchPoint>): boolean => {
+  /**
+   * Captures every contact on the root, or none of them. Each id is attempted even after an earlier
+   * one fails so the result can name every contact the browser no longer considers active
+   * (`NotFoundError`): such an id is stale bookkeeping whose terminal event never reached the root
+   * and never will. Any other failure (an `InvalidStateError`, or capture silently not taking) leaves
+   * the id treated as a live contact.
+   */
+  const capturePointers = (
+    root: HTMLDivElement,
+    points: Iterable<TouchPoint>
+  ): { ok: true } | { ok: false; inactiveIds: number[] } => {
     const captured: number[] = [];
-    try {
-      for (const point of points) {
+    const inactiveIds: number[] = [];
+    let failed = false;
+    for (const point of points) {
+      try {
         root.setPointerCapture(point.pointerId);
-        captured.push(point.pointerId);
-        if (root.hasPointerCapture && !root.hasPointerCapture(point.pointerId)) {
-          throw new Error(`Pointer capture was not set for ${point.pointerId}`);
-        }
+      } catch (error) {
+        failed = true;
+        if ((error as { name?: unknown } | null)?.name === 'NotFoundError') inactiveIds.push(point.pointerId);
+        continue;
       }
-      return true;
-    } catch {
-      releaseCaptures(root, captured);
-      return false;
+      captured.push(point.pointerId);
+      if (root.hasPointerCapture && !root.hasPointerCapture(point.pointerId)) failed = true;
     }
+    if (!failed) return { ok: true };
+    releaseCaptures(root, captured);
+    return { ok: false, inactiveIds };
   };
 
   const pointInViewport = (point: { x: number; y: number }) => {
@@ -274,13 +287,24 @@ export function useCanvasTouchNavigation() {
       const root = event.currentTarget;
       if (!first) return;
       cancelToolPointer(first);
-      if (!capturePointers(root, gesture.points.values())) {
-        // Both contacts are still physically down, and the first one's tool stream was just cancelled
-        // while the second's press was suppressed. Forgetting them (idle) would let their later
+      const capture = capturePointers(root, gesture.points.values());
+      if (!capture.ok) {
+        // Both contacts are normally still physically down, and the first one's tool stream was just
+        // cancelled while the second's press was suppressed. Forgetting them (idle) would let their later
         // move/up reach the tool and admit a third touch as a fresh single-tool contact. Keep the exact
         // live ids in the blocked phase instead: the same drain a lost root capture uses consumes their
         // moves and terminal events (also outside the canvas), and navigation resumes only once every
         // one of them has lifted. `capturePointers` has already released whatever it did capture.
+        // An id the browser reports as no longer active is stale (its release never reached the root,
+        // e.g. it lifted outside the canvas after its tool surface unmounted): it will never send a
+        // terminal event, so draining it would swallow every later touch. Drop it first.
+        const liveCount = gesture.points.size - capture.inactiveIds.length;
+        for (const pointerId of capture.inactiveIds) gesture.points.delete(pointerId);
+        if (liveCount === 0) {
+          gestureRef.current = { ...IDLE_GESTURE, points: new Map() };
+          captureRootRef.current = null;
+          return;
+        }
         gesture.phase = 'blocked';
         gesture.pinchIds = null;
         gesture.pinch = null;
