@@ -1,0 +1,377 @@
+import { act, renderHook } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { StoreProvider, useStore } from '../StoreContext.tsx';
+import { DocumentPresentationScope } from '../layer-presentation.ts';
+import { getAssetRegistry } from '../asset-registry.ts';
+import { captureDocumentSlice, type DocumentSlice } from '../document-slice.ts';
+import type { Layer, LayersRecord } from '../layer-types.ts';
+import { documentFrameFromSize } from '../document-frame.ts';
+import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
+import { useLayers } from '../useLayer.ts';
+import { useHistory } from '../useHistory.ts';
+import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
+
+/**
+ * PEWORK-578: a photo can be parked while another is live, and a switch REINSTATES the parked photo's own document
+ * (same id, revision, history, layers) instead of replacing it. Everything runs through the real provider and reducer, and the
+ * two photos share a file name, layer ids and size, so nothing keyed on those can pass by accident.
+ */
+const size = { width: 800, height: 600 };
+const frame = documentFrameFromSize(size);
+
+function photoLayers(tag: string): LayersRecord {
+  const make = (id: string, order: number, isBedrock: boolean): Layer =>
+    ({
+      ...createMockLayer({ id, name: `${tag}-${id}`, order, isBedrock, pos: { x: 0, y: 0, width: 800, height: 600 } }),
+      source: {
+        kind: 'blank',
+        color: '#ffffff',
+        opacity: 1,
+        isBedrock,
+        ...(isBedrock ? { size: { width: 800, height: 600 } } : { pos: { x: 0, y: 0, width: 800, height: 600 } }),
+      },
+    }) as Layer;
+  return { base: make('base', 0, true), target: make('target', 1, false) };
+}
+
+function useHarness() {
+  const [store, dispatch] = useStore();
+  return { store, dispatch, layers: useLayers(), history: useHistory() };
+}
+
+type Harness = { current: ReturnType<typeof useHarness> };
+
+function openPhoto(result: Harness, documentId: string, tag: string, retainOutgoing: boolean) {
+  const layers = photoLayers(tag);
+  act(() => {
+    result.current.dispatch({
+      type: 'REPLACE_DOCUMENT',
+      payload: {
+        documentId,
+        retainOutgoing,
+        history: [
+          {
+            id: `baseline-${documentId}`,
+            actionName: OPEN_DOCUMENT_ACTION,
+            layerId: 'base',
+            documentSource: { layers, size, frame },
+          },
+        ],
+        historyIndex: 0,
+        updates: { layers, totalSize: size, documentFrame: frame, hasImage: true, fileName: 'photo.jpg' },
+      },
+    });
+  });
+}
+
+const live = (result: Harness) => result.current.store.getCurrentState();
+const leave = (result: Harness): DocumentSlice => captureDocumentSlice(live(result));
+
+function setup() {
+  const { result } = renderHook(useHarness, { wrapper: StoreProvider });
+  return result;
+}
+
+vi.mock('../layer-renderer.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../layer-renderer.ts')>();
+  return { ...actual, drawLayersToCanvas: vi.fn(() => true) };
+});
+
+afterEach(() => vi.restoreAllMocks());
+
+describe('parking and switching documents in the store', () => {
+  it('replacing with retainOutgoing keeps the outgoing document alive; without it the outgoing is disposed as before', () => {
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+
+    openPhoto(result, 'photo-b', 'B', true);
+    expect(live(result).documentId).toBe('photo-b');
+    expect(dispose).not.toHaveBeenCalledWith('photo-a');
+
+    openPhoto(result, 'photo-c', 'C', false);
+    expect(dispose).toHaveBeenCalledWith('photo-b');
+  });
+
+  it('a switch reinstates the parked photo as the SAME document: id, revision, history and layers', () => {
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    const a = leave(result);
+    openPhoto(result, 'photo-b', 'B', true);
+    const b = leave(result);
+    expect(live(result).layers.target?.name).toBe('B-target');
+
+    act(() => {
+      result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: a } });
+    });
+
+    const state = live(result);
+    expect(state.documentId).toBe('photo-a');
+    expect(state.documentRevision).toBe(a.documentRevision);
+    expect(state.branchRevision).toBe(a.branchRevision);
+    expect(state.history).toBe(a.history);
+    expect(state.layers).toBe(a.layers);
+    expect(state.layers.target?.name).toBe('A-target');
+
+    // And B can come back the same way: the switch parked it.
+    act(() => {
+      result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: b } });
+    });
+    expect(live(result).documentId).toBe('photo-b');
+    expect(live(result).layers).toBe(b.layers);
+  });
+
+  it('an edit made to A survives leaving and returning, and Undo on the returned A works', async () => {
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    act(() => {
+      result.current.layers.removeLayer('target');
+    });
+    expect(live(result).layers.target).toBeUndefined();
+    const a = leave(result);
+    openPhoto(result, 'photo-b', 'B', true);
+
+    act(() => {
+      result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: a } });
+    });
+    expect(live(result).documentId).toBe('photo-a');
+    expect(live(result).layers.target).toBeUndefined();
+
+    await act(async () => {
+      result.current.history.undo();
+    });
+    expect(live(result).layers.target).toBeDefined();
+    expect(live(result).documentId).toBe('photo-a');
+  });
+
+  it('refuses a switch while the live photo has an unpublished history replay, and allows it once that attempt is cancelled', () => {
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    const a = leave(result);
+    openPhoto(result, 'photo-b', 'B', true);
+    const state = live(result);
+    const attempt = result.current.store.beginHistoryReplayPresentation(state.documentId, state.documentRevision);
+
+    act(() => {
+      result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: a } });
+    });
+    expect(live(result)).toBe(state);
+
+    act(() => {
+      result.current.store.cancelHistoryReplayPresentation(attempt);
+    });
+    act(() => {
+      result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: a } });
+    });
+    expect(live(result).documentId).toBe('photo-a');
+  });
+
+  it("a switch clears the departing photo's drafts and replay anchor", () => {
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    const a = leave(result);
+    openPhoto(result, 'photo-b', 'B', true);
+    result.current.store.previewLayers.current = { target: {} as never };
+    result.current.store.replayAnchor!.current = { attempt: 1 } as never;
+
+    act(() => {
+      result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: a } });
+    });
+
+    expect(result.current.store.previewLayers.current).toEqual({});
+    expect(result.current.store.replayAnchor!.current).toBeNull();
+  });
+
+  it('a presentation promotion that began for A cannot reach B after A to B (same layer ids, different canvases)', () => {
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    const a = leave(result);
+    openPhoto(result, 'photo-b', 'B', true);
+    const bLayers = live(result).layers;
+    const staleBitmap = { close: vi.fn() } as unknown as ImageBitmap;
+    const aCanvas = a.layers.target!.tmpCanvas ?? document.createElement('canvas');
+
+    act(() => {
+      result.current.dispatch({
+        type: 'PROMOTE_LAYER_PRESENTATIONS',
+        payload: { promotions: [{ layerId: 'target', canvas: aCanvas, bitmap: staleBitmap }] },
+      });
+    });
+
+    expect(live(result).layers).toBe(bLayers);
+    expect(live(result).documentId).toBe('photo-b');
+  });
+
+  it('a switch changes only the document-owned fields: colours, tool and view are the same values', () => {
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    const a = leave(result);
+    openPhoto(result, 'photo-b', 'B', true);
+    act(() => {
+      result.current.dispatch({ type: 'SET_COLOR', payload: '#123456' });
+      result.current.dispatch({ type: 'SET_TOOL_NAME', payload: 'brush' as never });
+    });
+    const before = live(result);
+
+    act(() => {
+      result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: a } });
+    });
+
+    const after = live(result);
+    expect(after.color).toBe('#123456');
+    expect(after.toolName).toBe(before.toolName);
+    expect(after.canvasRef).toBe(before.canvasRef);
+    expect(after.selectionClipboard).toBe(before.selectionClipboard);
+  });
+
+  it('a switch does not dispose either photo, and the render effects do not either', () => {
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const releaseScope = vi.spyOn(DocumentPresentationScope.prototype, 'releaseDocument');
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    const a = leave(result);
+    openPhoto(result, 'photo-b', 'B', true);
+    const b = leave(result);
+
+    act(() => {
+      result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: a } });
+    });
+    act(() => {
+      result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: b } });
+    });
+
+    expect(dispose).not.toHaveBeenCalledWith('photo-a');
+    expect(dispose).not.toHaveBeenCalledWith('photo-b');
+    expect(releaseScope).not.toHaveBeenCalledWith('photo-a');
+    expect(releaseScope).not.toHaveBeenCalledWith('photo-b');
+  });
+
+  it('after a switch the live photo is not parked: releasing it is refused, and it can be parked again later', () => {
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    const a = leave(result);
+    openPhoto(result, 'photo-b', 'B', true);
+    act(() => {
+      result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: a } });
+    });
+
+    act(() => {
+      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-a' } });
+    });
+
+    expect(dispose).not.toHaveBeenCalledWith('photo-a');
+    expect(live(result).documentId).toBe('photo-a');
+  });
+
+  it.each([
+    ['an unknown document', () => photoSlice('never-opened')],
+    ['the live document', null],
+    ['a malformed slice', () => ({ documentId: 'photo-a' }) as unknown as DocumentSlice],
+  ])('refuses to switch to %s and changes nothing', (_name, build) => {
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    const a = leave(result);
+    openPhoto(result, 'photo-b', 'B', true);
+    const before = live(result);
+    const incoming = build ? build() : leave(result);
+    void a;
+
+    act(() => {
+      result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming } });
+    });
+
+    expect(live(result)).toBe(before);
+  });
+
+  it('refuses to switch to a photo that was replaced without retention (it was disposed, not parked)', () => {
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    const a = leave(result);
+    openPhoto(result, 'photo-b', 'B', false);
+    const before = live(result);
+
+    act(() => {
+      result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: a } });
+    });
+
+    expect(live(result)).toBe(before);
+  });
+
+  it('a replacement may not take the id of a parked document', () => {
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    openPhoto(result, 'photo-b', 'B', true);
+    const before = live(result);
+
+    openPhoto(result, 'photo-a', 'A2', false);
+
+    expect(live(result)).toBe(before);
+  });
+
+  it('releasing a parked document disposes it once and ends its lifetime; a live or unknown id is refused', () => {
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    const a = leave(result);
+    openPhoto(result, 'photo-b', 'B', true);
+
+    act(() => {
+      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-b' } });
+      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'nope' } });
+    });
+    expect(dispose).not.toHaveBeenCalledWith('photo-b');
+    expect(dispose).not.toHaveBeenCalledWith('nope');
+
+    act(() => {
+      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-a' } });
+      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-a' } });
+    });
+    expect(dispose.mock.calls.filter(([id]) => id === 'photo-a')).toHaveLength(1);
+
+    const before = live(result);
+    act(() => {
+      result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: a } });
+    });
+    expect(live(result)).toBe(before);
+  });
+
+  it('unmounting the provider disposes every parked document', () => {
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const releaseScope = vi.spyOn(DocumentPresentationScope.prototype, 'releaseDocument');
+    const { result, unmount } = renderHook(useHarness, { wrapper: StoreProvider });
+    openPhoto(result, 'photo-a', 'A', false);
+    openPhoto(result, 'photo-b', 'B', true);
+
+    unmount();
+
+    expect(dispose).toHaveBeenCalledWith('photo-a');
+    expect(dispose).toHaveBeenCalledWith('photo-b');
+    expect(releaseScope).toHaveBeenCalledWith('photo-a');
+  });
+
+  it('the pre-document placeholder is never parked, even when the first photo asks to retain its outgoing', () => {
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const result = setup();
+    const placeholder = { ...leave(result), documentId: 'uninitialized' } as DocumentSlice;
+    const first = result.current.store.getCurrentState().documentId;
+
+    openPhoto(result, 'photo-a', 'A', true);
+
+    expect(dispose).toHaveBeenCalledWith(first);
+    const before = live(result);
+    act(() => {
+      result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: placeholder } });
+    });
+    expect(live(result)).toBe(before);
+  });
+});
+
+function photoSlice(documentId: string): DocumentSlice {
+  const { result, unmount } = renderHook(useHarness, { wrapper: StoreProvider });
+  openPhoto(result, documentId, 'X', false);
+  const slice = leave(result);
+  unmount();
+  return slice;
+}

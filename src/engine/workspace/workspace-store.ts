@@ -12,6 +12,7 @@
  * Until then nothing constructs this store outside tests, so default behavior cannot change.
  */
 import {
+  activateSession,
   closeSession,
   createSessionRegistry,
   openSession,
@@ -24,7 +25,7 @@ import { createSessionSwitcher, type SwitchOutcome } from './session-switch.ts';
 
 export type WorkspaceStoreOptions<T, P> = Readonly<{
   prepare: (target: SessionRecord<T>) => Promise<P>;
-  publish: (prepared: P, target: SessionRecord<T>) => void;
+  publish: (prepared: P, target: SessionRecord<T>, outgoing: SessionRecord<T>) => void;
 }>;
 
 export function createWorkspaceStore<T, P>(options: WorkspaceStoreOptions<T, P>) {
@@ -62,6 +63,22 @@ export function createWorkspaceStore<T, P>(options: WorkspaceStoreOptions<T, P>)
     open(input: { label: string; data: T }): string {
       const opened = openSession(registry, input);
       setRegistry(opened.registry);
+      return opened.id;
+    },
+    /**
+     * Opens a session that is ALREADY the live photo (the caller has just made it live) and makes it the active one, in ONE
+     * registry step, so no listener ever sees the registry and the live photo disagree. `saveActive` replaces the data of the
+     * session that was active (the photo that has just been parked) in that same step. Returns the new session's id.
+     */
+    openActive(input: { label: string; data: T }, saveActive?: { id: string; data: T }): string {
+      let base = registry;
+      if (saveActive) {
+        const saved = updateSessionData(base, saveActive.id, { data: saveActive.data });
+        if (saved.ok) base = saved.registry;
+      }
+      const opened = openSession(base, input);
+      const activated = activateSession(opened.registry, opened.id);
+      setRegistry(activated.ok ? activated.registry : opened.registry);
       return opened.id;
     },
     close: (target: unknown) => apply(closeSession(registry, target)),
