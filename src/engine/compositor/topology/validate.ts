@@ -234,7 +234,9 @@ function parseNode(value: unknown, index: number, issues: Issues, clipping: bool
   // Version 1.1: pass-through is a group-only structure. A leaf that asks for it (either spelling) gets its own code.
   const leafPassThrough = clipping && kind === 'leaf' && (blendMode === 'pass-through' || isolation === 'pass-through');
   if (leafPassThrough) issues.push(refusal('pass-through-on-leaf', id, 'only a group can be pass-through'));
-  const extra = extraKeys(fields, allowed).filter((key) => !(leafPassThrough && key === 'isolation'));
+  const extra = extraKeys(fields, allowed).filter(
+    (key) => !(leafPassThrough && key === 'isolation' && isolation === 'pass-through')
+  );
   if (extra.length > 0) {
     issues.push(refusal('unsupported-structure', id, `${kind} has unsupported keys: ${extra.join(', ')}`));
   }

@@ -206,10 +206,65 @@ export const CORPUS: readonly CorpusFixture[] = [
     surfaces: 0,
   },
   {
+    name: 'CLIP_LEAF_BASE_ALL_FACTORS',
+    rule: 'mask, Fill, opacity and base alpha all at 1/2 on a leaf base, over an opaque backdrop',
+    // r = blue at alpha 1/2 = (0, 0, 1/2, 1/2); m = 1/2; f = 1/2; o = 1/2; member red at opacity 1/2: t = (1/2,0,0,1/2)
+    // a = 1/2 * 1/2 = 1/4; kb = 1/2 * 1/2 = 1/4; keep = 1/2
+    // u = (1/8, 0, 0, 1/8) + (0, 0, 1/2, 1/2) * 1/4 * 1/2 = (1/8, 0, 1/16, 3/16)
+    // u*o = (1/16, 0, 1/32, 3/32); over green: (1/16, 1 - 3/32, 1/32, 1) = (0.0625, 0.90625, 0.03125, 1)
+    nodes: [
+      leaf11('back'),
+      leaf11('base', {
+        order: 1,
+        fill: 0.5,
+        opacity: 0.5,
+        mask: { assetId: 'm', revision: 1, frame: 'node', origin: { x: 0, y: 0 }, outside: 0 },
+      }),
+      leaf11('red', { order: 2, clipped: true, opacity: 0.5 }),
+    ],
+    contents: { back: solid(1, 1, GREEN), base: row([[0, 0, 0.5, 0.5]]), red: solid(1, 1, RED) },
+    masks: { m: maskOf([[0.5]]) },
+    width: 1,
+    expected: [[0.0625, 0.90625, 0.03125, 1]],
+    surfaces: 1,
+  },
+  {
+    name: 'CLIP_GROUP_BASE_NESTED_UNIT',
+    rule: 'a masked, faded group base whose clipped member is a group holding its own clip unit',
+    // gb (mask 1/2, opacity 1/2) holds blue at alpha 1/2: r = (0, 0, 1/2, 1/2)
+    // member cg (clipped, opacity 1/2) holds inner base green + clipped red: cg result = red; t = (1/2, 0, 0, 1/2)
+    // a = 1/2 * 1/2 = 1/4; kb = 1/2 * 1 = 1/2; keep = 1/2
+    // u = (1/8, 0, 0, 1/8) + (0, 0, 1/2, 1/2) * 1/2 * 1/2 = (1/8, 0, 1/8, 1/4)
+    // u*o = (1/16, 0, 1/16, 1/8); over green: (0.0625, 0.875, 0.0625, 1)
+    // surfaces: gb result (0), stack t (1), cg result (2), cg's inner stack (3) = 4
+    nodes: [
+      leaf11('back'),
+      group11('gb', {
+        order: 1,
+        opacity: 0.5,
+        mask: { assetId: 'm', revision: 1, frame: 'node', origin: { x: 0, y: 0 }, outside: 0 },
+      }),
+      leaf11('blue', { parentId: 'gb' }),
+      group11('cg', { order: 2, clipped: true, opacity: 0.5 }),
+      leaf11('inner', { parentId: 'cg' }),
+      leaf11('red', { parentId: 'cg', order: 1, clipped: true }),
+    ],
+    contents: {
+      back: solid(1, 1, GREEN),
+      blue: row([[0, 0, 0.5, 0.5]]),
+      inner: solid(1, 1, GREEN),
+      red: solid(1, 1, RED),
+    },
+    masks: { m: maskOf([[0.5]]) },
+    width: 1,
+    expected: [[0.0625, 0.875, 0.0625, 1]],
+    surfaces: 4,
+  },
+  {
     name: 'PASS_THROUGH_HALF',
     rule: 'pass-through opacity cross-fades the backdrop before and after the children',
     // D0 = blue; child red at opacity 1/2: D1 = (1/2,0,0,1/2) + blue*(1/2) = (1/2, 0, 1/2, 1)
-    // k = 1/2: D0 + (D1 - D0)*k = (1/4, 0, 3/4, 1)
+    // k = 1/2: D0*(1 - k) + D1*k = (0, 0, 1/2, 1/2) + (1/4, 0, 1/4, 1/2) = (1/4, 0, 3/4, 1)
     nodes: [
       leaf11('back'),
       group11('p', { order: 1, isolation: 'pass-through', opacity: 0.5 }),
@@ -249,7 +304,7 @@ export const CORPUS: readonly CorpusFixture[] = [
   {
     name: 'PASS_THROUGH_MASK',
     rule: 'a pass-through mask scales the cross-fade per pixel',
-    // D0 = blue, D1 = red (opaque child). mask [1, 1/2]: px0 -> red; px1 -> blue + (red - blue)/2 = (1/2, 0, 1/2, 1)
+    // D0 = blue, D1 = red (opaque child). mask [1, 1/2]: px0 -> red; px1 -> blue/2 + red/2 = (1/2, 0, 1/2, 1)
     nodes: [
       sized('back', 2),
       group11('p', {

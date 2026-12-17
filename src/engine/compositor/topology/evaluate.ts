@@ -401,7 +401,8 @@ function traverse(
   };
 
   /**
-   * Pass-through cross-fade (ADR 0007): `target = before + (target - before) * k` per channel, with
+   * Pass-through cross-fade (ADR 0007): `target = before * (1 - k) + target * k` per channel (exact at k = 0 and
+   * k = 1, so the no-snapshot path at k = 1 is bit-identical to this one), with
    * `k = coverage * (opacity * fill)`, or exactly `opacity * fill` without a mask. `before` is the backdrop snapshot
    * taken before the children were drawn straight into `target`.
    */
@@ -419,7 +420,7 @@ function traverse(
         const index = (row * frame.width + column) * 4;
         const k = mask ? coverageAt(mask.ref, mask.raster, mask.at, frame.x + column, frame.y + row) * alpha : alpha;
         for (let channel = 0; channel < 4; channel += 1) {
-          target[index + channel] = before[index + channel] + (target[index + channel] - before[index + channel]) * k;
+          target[index + channel] = before[index + channel] * (1 - k) + target[index + channel] * k;
         }
       }
     }

@@ -101,9 +101,9 @@ export function clipOracle(
     }
     if (node.isolation === 'pass-through') {
       const after = compose(childrenOf(node.id), dst, local, x, y);
-      if (node.mask === null && node.opacity * node.fill === 1) return after;
+      // No shortcut at k = 1: the formula itself is exact there, which is what lets the evaluator skip the snapshot.
       const k = factor(node, local, space, x, y);
-      return f32([0, 1, 2, 3].map((c) => dst[c] + (after[c] - dst[c]) * k));
+      return f32([0, 1, 2, 3].map((c) => dst[c] * (1 - k) + after[c] * k));
     }
     return over(compose(childrenOf(node.id), CLEAR, local, x, y), factor(node, local, space, x, y), dst);
   };

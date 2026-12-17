@@ -66,6 +66,16 @@ describe('pass-through shape refusals', () => {
     ]);
   });
 
+  it('still reports other problems on a pass-through leaf, including a non-pass-through isolation key', () => {
+    expect(
+      codes(validateTopology(doc11([leaf11('a', { blendMode: 'pass-through', isolation: 'isolated', opacity: 2 })])))
+    ).toEqual([
+      ['pass-through-on-leaf', 'a'],
+      ['unsupported-structure', 'a'],
+      ['malformed', 'a'],
+    ]);
+  });
+
   it('refuses pass-through spelled as a group blend mode, and a pass-through group with its own blend mode', () => {
     expect(codes(validateTopology(doc11([group11('g', { blendMode: 'pass-through' })])))).toEqual([
       ['unsupported-structure', 'g'],

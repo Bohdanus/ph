@@ -1,6 +1,6 @@
 # ADR 0007: Clipping chains and pass-through groups
 
-- Status: **Proposed.**
+- Status: **Proposed.** Revised after the independent review (see [Decisions taken in review](#decisions-taken-in-review)).
 - Date: 2026-12-17
 - Card: PEWORK-116 (PH-30-S02), the second slice of the PH-30 layer-topology epic (PEWORK-119)
 - Baseline: `main` at `a02fcef55` (the S01 core of ADR 0006)
@@ -32,7 +32,11 @@ TopologyDocument 1.1 = { version: 1, minor: 1, nodes }    every node carries `cl
   and they stay unedited. A 1.1 document is still refused by an S01 build (there, `minor` is an unknown top-level key:
   `unsupported-structure`), so no build can read a 1.1 document and silently drop its clipping. The cost is that an S01
   build names the refusal less precisely.
-- `minor` other than 1 is `unsupported-version`; a non-numeric `minor` is `malformed`.
+- **`minor` is a monotone feature level** (decided in review). Each level includes every feature of the levels
+  below it: `minor >= 1` implies clipping and pass-through, and a later slice adds level 2 and so on. A build reads
+  the levels up to the highest it knows; this build knows 1, so `minor: 2` and above are `unsupported-version`.
+  `minor: 0` is refused too (`unsupported-version`): 1.0 is spelled by leaving `minor` out, so every document has
+  exactly one spelling. A non-numeric `minor` is `malformed`.
 - In 1.1, `clipped` is required on every node and must be a boolean (`malformed` otherwise). It is never defaulted: a
   missing flag is a malformed document, not an unclipped node.
 - A 1.0 document validates, pins and evaluates exactly as in S01. Its validated copy has no `minor` and no `clipped`
@@ -90,10 +94,11 @@ Rules this freezes, with the Photoshop behaviour each one reproduces:
 - **The base mask applies once to the shape and once to the base paint**, never to the members' own pixels a second
   time. (`CLIP_BASE_MASK`.)
 - **The run composes as a unit (Blend Clipped Layers as Group = on).** Members compose with each other in `t`, and only
-  the finished stack is clipped. With every mode `source-over` this choice is invisible except in rounding; it matters
-  once non-Normal modes are evaluated (S04+), where members must see the base as backdrop: then `t` must be composed
-  onto the base paint, and that slice must amend the formula. Documents whose PSD has the flag off are refused (PSD
-  table below).
+  the finished stack is clipped. The flag-off behaviour (each member blending into the parent on its own) is **not
+  modelled** in this slice: it is a different formula, and a PSD with the flag off is refused (PSD table below), never
+  evaluated with this one. Within the modelled (flag-on) case, the grouping of `t` only matters once non-Normal modes
+  are evaluated (S04+), where members must see the base as backdrop: then `t` must be composed onto the base paint,
+  and that slice must amend the formula.
 - **Hidden base:** the whole run is not drawn, as in Photoshop (`CLIP_HIDDEN_BASE`). A base group that draws nothing
   has an empty shape, so its run draws nothing either (`CLIP_EMPTY_GROUP_BASE`).
 - **Hidden members** are skipped inside `t`. A run with no drawn member leaves the base drawn by the plain ADR 0006
@@ -116,7 +121,7 @@ Rules this freezes, with the Photoshop behaviour each one reproduces:
 - **`clipped-pass-through`**: a pass-through group cannot be clipped. **`pass-through-clip-base`**: a pass-through
   group cannot be a base (named once, on the base). Photoshop accepts both, but what the unit's `r` (the base's
   "result") or a member's contribution to `t` means for a group that has no result of its own is not specified
-  precisely enough to reproduce, so both are refused rather than guessed (open question 2).
+  precisely enough to reproduce, so both are refused rather than guessed (decided in review; see Decisions).
 - A group's Fill stays 1 (ADR 0006), pass-through included.
 
 ### Evaluation (frozen)
@@ -126,17 +131,23 @@ With `D0` the parent surface before the group and `D1` the same surface after th
 
 ```
 k   = m * (opacity * fill)    (exactly opacity * fill without a mask)
-out = D0 + (D1 - D0) * k      per channel, alpha included
+out = D0 * (1 - k) + D1 * k    per channel, alpha included
 ```
 
-- `k = 1` exactly with no mask: `out = D1`; no snapshot is taken and no scratch is used (`PASS_THROUGH_ONE`).
+The form is frozen (decided in review): it is exact at both ends, `k = 0` gives `D0` and `k = 1` gives `D1` bit for
+bit, whereas a difference form `D0 + (D1 - D0) * k` can lose `D1` at `k = 1` (`1e-30 - 1` rounds to `-1`). A test
+draws a pass-through group over opaque white with a child of red `1e-30`, once without a mask (no snapshot) and once
+with an all-ones mask (snapshot and cross-fade), and requires identical bits.
+
+- `k = 1` exactly with no mask: `out = D1`; no snapshot is taken and no scratch is used (`PASS_THROUGH_ONE`). By the
+  exactness above this shortcut is bit-identical to running the cross-fade.
 - `k = 0`: `out = D0` exactly (`PASS_THROUGH_ZERO`); the snapshot is still taken (the plan does not special-case it).
 - The mask applies to the mix, per pixel (`PASS_THROUGH_MASK`).
 - An empty pass-through group (nothing drawn below it) is a no-op with no scratch (`PASS_THROUGH_EMPTY`).
 - Clip units inside a pass-through group draw straight into the backdrop (`PASS_THROUGH_HOLDS_CLIP_UNIT`).
 
 **When pass-through equals isolated.** With only `source-over` evaluated, source-over is associative, so
-`D1 = G over D0` where `G` is the isolated result, and `D0 + (G over D0 - D0) * k = G * k over D0`: the two are
+`D1 = G over D0` where `G` is the isolated result, and `D0 * (1 - k) + (G over D0) * k = G * k over D0`: the two are
 mathematically equal on any backdrop. They are **byte-identical when the backdrop is transparent** (`D0 = 0`, so both
 reduce to `G * k` by the same operations; tested at opacity 0, 1/2, 1 and random values with masks absent). On a
 non-transparent backdrop they can differ in the last `Float32` place, because `D1` is rounded once more (tested: under
@@ -214,9 +225,13 @@ changed (`null` = unclipped), in `after`'s input order, so a history entry can c
 | move / reparent a member                 | it binds to whatever is below it at its new place, or is refused at the bottom                        |
 | make a base or member pass-through       | refused (`pass-through-clip-base`, `clipped-pass-through`)                                            |
 
-Recommendation for the integration owner (open question 3): deleting a base deletes or explicitly unclips its run in
-the same titled entry; moving a base moves its run; any other edit for which `clipBindingChanges` is non-empty must
-name the change in its history title.
+Rules for the integration owner (decided in review):
+
+- **Deleting a base releases its run**: the same history entry sets `clipped: false` on every surviving member (or
+  deletes them, when the user deleted them too), and its title names the binding change. A run is never left to rebind
+  silently to the next base down.
+- Moving a base moves its run with it, as one block.
+- Any other edit for which `clipBindingChanges` is non-empty must name the change in its history title.
 
 ## PSD support and refusal (integration item 6 of ADR 0006)
 
@@ -245,34 +260,43 @@ flatten silently (ADR 0006).
 
 1. Document schema (`StoreContext`, registry): store the minor revision; a document that never used clipping or
    pass-through may stay 1.0, and a 1.0 document is never rewritten to 1.1 except by an edit that needs it.
-2. History (PH-11): edits that change bindings carry `clipBindingChanges` in their entry (see the table above); the
-   "move base with run" and "delete base" commands are editor commands, not topology rules.
+2. History (PH-11): edits that change bindings carry `clipBindingChanges` in their entry and name the change in the
+   entry's title (see the rules above); the "move base with run" and "delete base releases the run" commands are
+   editor commands, not topology rules. **`clipBindingChanges` takes two `ValidatedTopology` values, not raw
+   documents**: the history owner must run `validateTopology` on the proposed after-state first, and map its refusals
+   (for example `clip-without-base` when a base at the bottom is deleted without releasing its run) to a refused edit.
+   An edit whose after-state does not validate is never applied, and `clipBindingChanges` is never called on it.
 3. Layers panel and `layer-types.ts`: the clip flag and pass-through value live on the topology node, not on
    `LayersRecord`. The legacy flat migration (`migrateFlatLayers`) still produces 1.0 documents: the flat record has
    no clipping, and nothing in this slice changes it.
 4. Production renderer (PH-13): must match this reference's pixels for 1.1 documents, including the unit formula and
    the pass-through cross-fade; it may bound scratch to group or base bounds.
-5. PSD (`psd-utils.ts`): implement the table above.
+5. PSD (`psd-utils.ts`): implement the table above. **Gate:** before the importer claims support for a base with
+   partial Fill, a measured Photoshop fixture (a PSD with its Photoshop-rendered composite) must match the formula
+   within the parity bar of ADR 0002; until then such a base is imported only behind that test, or refused.
 
 ## Deferred
 
 - Non-Normal blend modes for bases, members and pass-through children, and the "composed onto the base paint" form of
   `t` they need (S04+). Blend If, knockout, "Blend Clipped Layers as Group" off.
-- Clipped pass-through groups and pass-through bases (open question 2).
+- Clipped pass-through groups and pass-through bases (refused; revisit only with measured Photoshop fixtures).
 - Bounds-clipped scratch for units and snapshots (lower budget, same pixels).
 
-## Open questions (with the recommended answer)
+## Decisions taken in review
 
-1. **Additive 1.1 (`minor: 1`) instead of `version: 2`.** Recommended: keep 1.1. It keeps the S01 tests unedited and
-   still makes every older build refuse a 1.1 document. If the integration owner prefers a single integer version,
-   moving to `version: 2` is a mechanical change plus one edited S01 assertion.
-2. **Pass-through groups as bases or clipped members.** Recommended: keep refusing until someone measures Photoshop
-   on fixtures for both (the base's `r` would most likely be the group's children composed in isolation, which would
-   make a pass-through base behave as isolated for clipping).
-3. **Deleting a base.** Photoshop's behaviour here was not verified for this ADR. Recommended: the editor deletes or
-   unclips the run in the same entry, never lets it rebind silently; `clipBindingChanges` makes any rebinding visible.
-4. **Fill on a base.** The formula follows the Photoshop "Fill 0 base still clips" behaviour; the exact Photoshop
-   arithmetic at partial Fill (`CLIP_BASE_FILL_HALF`) was derived, not measured. Recommended: accept the formula as the
-   reference and add a measured PSD fixture when the PSD importer lands.
-5. **Required `clipped` on every 1.1 node.** Recommended: keep it required (refuse, never default), at the cost of a
-   slightly larger document.
+The independent review of the first commit approved the slice and settled the questions this ADR left open:
+
+1. **Additive 1.1, not `version: 2`.** Kept. `minor` is a monotone feature level (see Versioning).
+2. **Pass-through groups as bases or clipped members.** Kept refused (`pass-through-clip-base`,
+   `clipped-pass-through`) until measured Photoshop fixtures exist for both.
+3. **Deleting a base.** Releases (unclips) the run in the same history entry, with the binding change named in the
+   entry's title (see Reorder and delete consequences).
+4. **Partial base Fill.** The formula is the reference; a measured Photoshop fixture is a gate before the PSD importer
+   claims support (integration item 5).
+5. **`clipped` required on every 1.1 node.** Kept: refused when missing, never defaulted.
+6. **Pass-through cross-fade form.** Frozen as `D0 * (1 - k) + D1 * k` (exact at `k = 0` and `k = 1`).
+7. **"Blend Clipped Layers as Group" off.** Not modelled; refused at import.
+
+## Open questions
+
+None outstanding from this slice.

@@ -16,7 +16,7 @@ import {
   type TopologyEvaluation,
 } from '../evaluate.ts';
 import type { TopologyResult } from '../types.ts';
-import { BLUE, CORPUS, GREEN, RED, doc11, group11, leaf11 } from './clip-corpus.ts';
+import { BLUE, CORPUS, GREEN, RED, doc11, group11, leaf11, row } from './clip-corpus.ts';
 import { clipOracle } from './clip-oracle.ts';
 import { doc, group, leaf, maskOf, noise, prng, solid, type RawNode } from './fixtures.ts';
 
@@ -200,6 +200,31 @@ describe('pass-through against isolated', () => {
         expect(Array.from(through.pixels)).toEqual(Array.from(isolated.pixels));
       }
     }
+  });
+
+  it('freezes the cross-fade so k = 1 is exact: the no-snapshot path and an all-ones mask give identical bits', () => {
+    // D0 = opaque white; the child is opaque with red 1e-30, so D1.red = 1e-30. A difference form
+    // D0 + (D1 - D0) * k would round 1e-30 - 1 to -1 and give 0; D0 * (1 - k) + D1 * k gives 1e-30 exactly.
+    const tiny = Math.fround(1e-30);
+    const contents = { back: solid(1, 1, [1, 1, 1, 1]), c: row([[tiny, 0, 0, 1]]) };
+    const nodes = (mask: RawNode['mask']) => [
+      leaf11('back'),
+      group11('p', { order: 1, isolation: 'pass-through', mask }),
+      leaf11('c', { parentId: 'p' }),
+    ];
+    const plain = mustOk(run({ document: doc11(nodes(null)), contents, frame: row1(1) }));
+    const masked = mustOk(
+      run({
+        document: doc11(nodes({ assetId: 'm', revision: 1, frame: 'node', origin: { x: 0, y: 0 }, outside: 1 })),
+        contents,
+        masks: { m: maskOf([[1]]) },
+        frame: row1(1),
+      })
+    );
+    expect(plain.scratch.surfacesAllocated).toBe(0);
+    expect(masked.scratch.surfacesAllocated).toBe(1);
+    expect(Array.from(plain.pixels)).toEqual([tiny, 0, 0, 1]);
+    expect(Array.from(masked.pixels)).toEqual(Array.from(plain.pixels));
   });
 
   it('equals an isolated group within Float32 rounding on an opaque backdrop (source-over is associative)', () => {
