@@ -10,7 +10,7 @@ import {
 } from 'react';
 import ConfirmDialog from '../components/ConfirmDialog/ConfirmDialog.tsx';
 import { useStore } from './StoreContext.tsx';
-import { hasDiscardableWork } from '../util/document-dirty.ts';
+import { workspaceHasDiscardableWork, type WorkspaceDirtinessSnapshot } from '../util/document-dirty.ts';
 
 /**
  * Which replacement the user is about to perform. The prompt's copy is the message the
@@ -66,7 +66,19 @@ const UnsavedChangesContext = createContext<UnsavedChangesContextType | undefine
  * to be extended in five places the next time an editor gains a way to hold work — and,
  * having been missed once already, a way it still does: a live tool transaction.
  */
-export const UnsavedChangesProvider = ({ children }: PropsWithChildren) => {
+/**
+ * Optional source of the multi-photo workspace (PEWORK-622). Absent, which is every production
+ * mount today, the provider behaves exactly as a single-document app. Read at call time, so a
+ * photo parked or closed without a render is still seen by the one unload listener.
+ */
+export interface UnsavedChangesWorkspaceSource {
+  getSnapshot: () => WorkspaceDirtinessSnapshot;
+}
+
+export const UnsavedChangesProvider = ({
+  children,
+  workspace,
+}: PropsWithChildren<{ workspace?: UnsavedChangesWorkspaceSource }>) => {
   const [{ currentArgs, hasImage, hasUnsavedChanges, previewLayers }] = useStore();
   const [prompt, setPrompt] = useState<DiscardReason | null>(null);
   const resolverRef = useRef<((answer: boolean) => void) | null>(null);
@@ -78,13 +90,16 @@ export const UnsavedChangesProvider = ({ children }: PropsWithChildren) => {
   // store cannot change without re-rendering its own consumer.
   const isDocumentDirty = useCallback(
     () =>
-      hasDiscardableWork({
-        hasImage,
-        hasUnsavedChanges,
-        currentArgs: currentArgs.current,
-        pendingPreviewCount: Object.keys(previewLayers.current).length,
+      workspaceHasDiscardableWork({
+        live: {
+          hasImage,
+          hasUnsavedChanges,
+          currentArgs: currentArgs.current,
+          pendingPreviewCount: Object.keys(previewLayers.current).length,
+        },
+        workspace: workspace?.getSnapshot() ?? null,
       }),
-    [currentArgs, hasImage, hasUnsavedChanges, previewLayers]
+    [currentArgs, hasImage, hasUnsavedChanges, previewLayers, workspace]
   );
 
   // Tab close, reload, back/forward, and following a link away. The browser supplies the
