@@ -1,16 +1,19 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import {
-  acquire,
-  ambiguousRecordExpired,
-  ambiguousRecordMaxAgeMs,
-  listHolders,
-  machineLockRoot,
-} from '../lib/ph-lock/index.mjs';
+import { acquire, groupReuseProven, heavySlotCount, listHolders, machineLockRoot } from '../lib/ph-lock/index.mjs';
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -165,6 +168,179 @@ describe('ph-lock: machine-wide scope for machine resources', () => {
     }
   });
 
+  it('an actor limited to the clone slot and a machine-scoped actor of the SAME clone still exclude each other', async () => {
+    const parent = temp('ph-lock-scope-');
+    const machine = path.join(parent, 'machine');
+    const cloneA = clone(parent, 'a');
+
+    // A worktree on older code, or a sandbox that cannot write the machine directory, only takes the clone slot.
+    const legacy = await acquire('e2e', { env: envFor(machine, { PH_LOCK_SCOPE: 'clone' }), cwd: cloneA, log: quiet });
+    try {
+      const modern = await acquire('e2e', {
+        env: envFor(machine, { PH_LOCK_MAX_WAIT: '700ms' }),
+        cwd: cloneA,
+        log: quiet,
+      });
+      expect(modern.protected).toBe(false);
+      expect(modern.reason).toBe('max-wait');
+    } finally {
+      await legacy.release();
+    }
+
+    const modern = await acquire('suite', { env: envFor(machine), cwd: cloneA, log: quiet });
+    try {
+      const blocked = await acquire('suite', {
+        env: envFor(machine, { PH_LOCK_SCOPE: 'clone', PH_LOCK_MAX_WAIT: '700ms' }),
+        cwd: cloneA,
+        log: quiet,
+      });
+      expect(blocked.protected).toBe(false);
+    } finally {
+      await modern.release();
+    }
+  });
+
+  it('waits on the clone slot BEFORE taking the machine slot', async () => {
+    const parent = temp('ph-lock-scope-');
+    const machine = path.join(parent, 'machine');
+    const cloneA = clone(parent, 'a');
+    const cloneB = clone(parent, 'b');
+
+    const otherClone = await acquire('e2e', { env: envFor(machine), cwd: cloneB, log: quiet });
+    const legacy = await acquire('e2e', { env: envFor(machine, { PH_LOCK_SCOPE: 'clone' }), cwd: cloneA, log: quiet });
+    let waiter;
+    try {
+      const waiting = acquire('e2e', { env: envFor(machine), cwd: cloneA, log: quiet });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await otherClone.release();
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      // The machine slot is free now, but this clone's older actor still holds the clone slot the waiter queues on FIRST:
+      // taking the machine slot early would hide it from every other clone while this one is still waiting.
+      expect(recordNames(machine, 'e2e')).toHaveLength(0);
+      await legacy.release();
+      waiter = await waiting;
+      expect(waiter.protected).toBe(true);
+      expect(recordNames(machine, 'e2e')).toHaveLength(1);
+    } finally {
+      await waiter?.release();
+    }
+  });
+
+  it('spends one wait budget on both slots', async () => {
+    const parent = temp('ph-lock-scope-');
+    const machine = path.join(parent, 'machine');
+    const cloneA = clone(parent, 'a');
+    const cloneB = clone(parent, 'b');
+
+    const otherClone = await acquire('e2e', { env: envFor(machine), cwd: cloneB, log: quiet });
+    const legacy = await acquire('e2e', { env: envFor(machine, { PH_LOCK_SCOPE: 'clone' }), cwd: cloneA, log: quiet });
+    try {
+      const startedAt = Date.now();
+      const waiting = acquire('e2e', { env: envFor(machine, { PH_LOCK_MAX_WAIT: '1800ms' }), cwd: cloneA, log: quiet });
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      await legacy.release();
+      const result = await waiting;
+      expect(result.protected).toBe(false);
+      expect(Date.now() - startedAt, 'one budget for both slots').toBeLessThan(2400);
+    } finally {
+      await otherClone.release();
+    }
+  });
+
+  it('takes a clone-fallback actor and a machine-root actor of one clone through the same slot', async () => {
+    const parent = temp('ph-lock-scope-');
+    const blocker = path.join(parent, 'not-a-directory');
+    writeFileSync(blocker, 'x');
+    const machine = path.join(parent, 'machine');
+    const cloneA = clone(parent, 'a');
+
+    const sandboxed = await acquire('e2e', { env: envFor(path.join(blocker, 'machine')), cwd: cloneA, log: quiet });
+    try {
+      const open = await acquire('e2e', {
+        env: envFor(machine, { PH_LOCK_MAX_WAIT: '700ms' }),
+        cwd: cloneA,
+        log: quiet,
+      });
+      expect(open.protected).toBe(false);
+    } finally {
+      await sandboxed.release();
+    }
+  });
+
+  it('logs the fallback and recovers when the machine directory becomes usable (no cached failure)', async () => {
+    const parent = temp('ph-lock-scope-');
+    const blocker = path.join(parent, 'gate');
+    writeFileSync(blocker, 'x');
+    const machine = path.join(blocker, 'machine');
+    const cloneA = clone(parent, 'a');
+    const lines = [];
+
+    const first = await acquire('e2e', { env: envFor(machine), cwd: cloneA, log: (line) => lines.push(line) });
+    await first.release();
+    expect(lines.join('\n')).toContain('machine lock directory');
+    expect(lines.join('\n')).toContain('own clone only');
+
+    rmSync(blocker);
+    const second = await acquire('e2e', { env: envFor(machine), cwd: cloneA, log: quiet });
+    try {
+      expect(recordNames(machine, 'e2e')).toHaveLength(1);
+    } finally {
+      await second.release();
+    }
+  });
+
+  it('refuses a machine directory that is a symlink or writable by others', async () => {
+    const parent = temp('ph-lock-scope-');
+    const real = path.join(parent, 'real');
+    mkdirSync(real, { mode: 0o700 });
+    const link = path.join(parent, 'link');
+    symlinkSync(real, link);
+    const open = path.join(parent, 'open');
+    mkdirSync(open);
+    chmodSync(open, 0o777);
+    const cloneA = clone(parent, 'a');
+
+    for (const machine of [link, open]) {
+      const held = await acquire('e2e', { env: envFor(machine), cwd: cloneA, log: quiet });
+      try {
+        expect(held.protected).toBe(true);
+        expect(recordNames(machine, 'e2e'), machine).toHaveLength(0);
+        expect(recordNames(path.join(cloneA, '.git', 'ph-locks'), 'e2e')).toHaveLength(1);
+      } finally {
+        await held.release();
+      }
+    }
+  });
+
+  it('does not let one actor widen the shared heavy pool with PH_HEAVY_SLOTS', async () => {
+    const parent = temp('ph-lock-scope-');
+    const machine = path.join(parent, 'machine');
+    const cloneA = clone(parent, 'a');
+    const derived = heavySlotCount({});
+    const env = envFor(machine, { PH_HEAVY_SLOTS: '32' });
+    const held = [];
+    try {
+      for (let index = 0; index < derived; index += 1) {
+        const handle = await acquire('heavy', { env, cwd: cloneA, log: quiet });
+        expect(handle.protected).toBe(true);
+        held.push(handle);
+      }
+      // A 32-slot pool answers slowly, so the wait is long enough that only the cap can be what blocks it.
+      const extra = await acquire('heavy', { env: { ...env, PH_LOCK_MAX_WAIT: '3s' }, cwd: cloneA, log: quiet });
+      expect(extra.protected).toBe(false);
+    } finally {
+      for (const handle of held) await handle.release();
+    }
+  });
+
+  it('listHolders is read-only: it creates nothing in the machine directory', () => {
+    const parent = temp('ph-lock-scope-');
+    const machine = path.join(parent, 'never-created');
+    const cloneA = clone(parent, 'a');
+    expect(listHolders({ className: 'e2e', cwd: cloneA, env: envFor(machine) })).toEqual([]);
+    expect(existsSync(machine)).toBe(false);
+  });
+
   it('defaults the machine directory to a per-user path outside any clone', () => {
     const env = { ...process.env };
     delete env.PH_MACHINE_LOCK_DIR;
@@ -173,32 +349,50 @@ describe('ph-lock: machine-wide scope for machine resources', () => {
   });
 });
 
-describe('ph-lock: bounded abandonment of unprovable stale holders', () => {
-  it('computes expiry from the record start time and the max-hold window', () => {
-    const now = Date.parse('2026-12-17T12:00:00Z');
-    const env = {};
-    expect(ambiguousRecordMaxAgeMs(env)).toBe(70 * 60_000);
-    expect(ambiguousRecordExpired({ startedAt: '2026-12-17T10:59:00Z' }, now, env)).toBe(false);
-    expect(ambiguousRecordExpired({ startedAt: '2026-12-17T10:50:00Z' }, now, env)).toBe(true);
-    // No parseable start time: never expires, so it keeps refusing rather than guessing.
-    expect(ambiguousRecordExpired({}, now, env)).toBe(false);
-    expect(ambiguousRecordExpired({ startedAt: 'garbage' }, now, env)).toBe(false);
-    expect(ambiguousRecordMaxAgeMs({ PH_LOCK_AMBIGUOUS_MAX_AGE: '5m' })).toBe(5 * 60_000);
-    expect(ambiguousRecordMaxAgeMs({ PH_LOCK_AMBIGUOUS_MAX_AGE: 'nonsense' })).toBe(70 * 60_000);
+describe('ph-lock: stale holders of an unprovable group', () => {
+  it('proves reuse only from a live leader that started long after the slot was acquired', () => {
+    const acquired = Date.parse('2026-12-17T10:00:00Z');
+    const pgid = 500;
+    const leader = (startedAt) => ({ pid: 500, pgid, startedMs: Date.parse(startedAt) });
+    const member = { pid: 501, pgid, startedMs: Date.parse('2026-12-17T12:00:00Z') };
+    expect(groupReuseProven({ members: [leader('2026-12-17T11:00:00Z'), member], pgid, acquiredAtMs: acquired })).toBe(
+      true
+    );
+    // Started within the startup grace of the acquisition: it can be the recorded leader.
+    expect(groupReuseProven({ members: [leader('2026-12-17T10:00:30Z')], pgid, acquiredAtMs: acquired })).toBe(false);
+    // No live leader: original members are still alive, so the group id cannot have been reused.
+    expect(groupReuseProven({ members: [member], pgid, acquiredAtMs: acquired })).toBe(false);
+    expect(groupReuseProven({ members: [], pgid, acquiredAtMs: acquired })).toBe(false);
+    expect(groupReuseProven({ members: null, pgid, acquiredAtMs: acquired })).toBe(false);
+    expect(groupReuseProven({ members: [leader('2026-12-17T11:00:00Z')], pgid, acquiredAtMs: Number.NaN })).toBe(false);
+    expect(
+      groupReuseProven({ members: [{ pid: 500, pgid, startedMs: Number.NaN }], pgid, acquiredAtMs: acquired })
+    ).toBe(false);
   });
 
   const darwin = process.platform === 'darwin' ? it : it.skip;
 
-  async function scenario(startedAt) {
+  async function scenario({ acquiredAtSecondsAgo, leaderless = false }) {
     const parent = temp('ph-lock-ambig-');
     const lockDir = path.join(parent, 'locks');
     const holders = path.join(lockDir, 'holders', 'e2e');
     mkdirSync(holders, { recursive: true, mode: 0o700 });
-    const orphan = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+    const orphan = leaderless
+      ? spawn('sh', ['-c', 'sleep 300 & exit 0'], { detached: true, stdio: 'ignore' })
+      : spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+    const pgid = orphan.pid;
+    await new Promise((resolve) => setTimeout(resolve, 400));
     const recordPath = path.join(holders, 'stale.json');
     writeFileSync(
       recordPath,
-      JSON.stringify({ id: 'stale-e2e', class: 'e2e', pid: -1, startToken: null, pgid: orphan.pid, startedAt })
+      JSON.stringify({
+        id: 'stale-e2e',
+        class: 'e2e',
+        pid: -1,
+        startToken: null,
+        pgid,
+        acquiredAt: Math.floor(Date.now() / 1000) - acquiredAtSecondsAgo,
+      })
     );
     const env = { ...process.env, PH_LOCK_DIR: lockDir };
     const cwd = clone(parent, 'a');
@@ -209,35 +403,44 @@ describe('ph-lock: bounded abandonment of unprovable stale holders', () => {
         outcome = { acquired: true, protected: handle.protected };
         await handle.release();
       } catch (error) {
-        outcome = { acquired: false, code: error?.code };
+        outcome = { acquired: false, code: error?.code, message: error?.message };
       }
       let alive = true;
       try {
-        process.kill(-orphan.pid, 0);
+        process.kill(-pgid, 0);
       } catch {
         alive = false;
       }
       return { outcome, alive, recordKept: existsSync(recordPath) };
     } finally {
       try {
-        process.kill(-orphan.pid, 'SIGKILL');
+        process.kill(-pgid, 'SIGKILL');
       } catch {}
     }
   }
 
-  darwin('drops an expired unprovable record without signalling the live group', async () => {
-    const old = new Date(Date.now() - 3 * 3_600_000).toISOString();
-    const result = await scenario(old);
+  darwin('drops the record of a REUSED group id without signalling it', async () => {
+    // The leader started now; the slot was "acquired" three hours ago, so this leader cannot be the recorded one.
+    const result = await scenario({ acquiredAtSecondsAgo: 3 * 3600 });
     expect(result.outcome).toEqual({ acquired: true, protected: true });
     expect(result.recordKept).toBe(false);
-    expect(result.alive, 'the unprovable group was never signalled').toBe(true);
+    expect(result.alive, 'the unrelated group was never signalled').toBe(true);
   });
 
-  darwin('still refuses while the unprovable record is young', async () => {
-    const result = await scenario(new Date().toISOString());
+  darwin('keeps refusing while the group could be the recorded one, and names the blocking record', async () => {
+    const result = await scenario({ acquiredAtSecondsAgo: 5 });
+    expect(result.outcome.acquired).toBe(false);
+    expect(result.outcome.code).toBe('PH_LOCK_AMBIGUOUS_PROCESS_GROUP');
+    expect(result.outcome.message).toContain('stale.json');
+    expect(result.outcome.message).toContain('Live members');
+    expect(result.recordKept).toBe(true);
+    expect(result.alive).toBe(true);
+  });
+
+  darwin('never drops the record of a surviving orphan whose leader is gone, however old', async () => {
+    const result = await scenario({ acquiredAtSecondsAgo: 3 * 3600, leaderless: true });
     expect(result.outcome.acquired).toBe(false);
     expect(result.outcome.code).toBe('PH_LOCK_AMBIGUOUS_PROCESS_GROUP');
     expect(result.recordKept).toBe(true);
-    expect(result.alive).toBe(true);
   });
 });

@@ -455,7 +455,7 @@ const HELP = [
   '  another checkout. PLAYWRIGHT_BASE_URL and PLAYWRIGHT_REUSE_EXISTING_SERVER are refused.',
   '',
   '  THE QUEUE: the run takes kernel-released suite, e2e and heavy slots from the clone’s shared',
-  '  ph-locks directory. The suite slot is what keeps a full unit-test run and an e2e run from',
+  '  ph-locks directory and the machine-wide ~/.ph-locks one. The suite slot is what keeps a full unit-test run and an e2e run from',
   '  overlapping on this machine, so on a local run it cannot be skipped or timed out of: a run',
   '  that cannot hold it is refused, not started. CI owns its machine and takes no queue.',
   '',
