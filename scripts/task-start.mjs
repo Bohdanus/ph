@@ -55,7 +55,7 @@ export const MAX_FAILURE_REPORT_BYTES = 4096;
 /** Failure text past this many characters is ignored before any pattern runs, so the sanitiser's cost is bounded. */
 export const MAX_SANITIZE_INPUT_CHARS = 8192;
 const SENSITIVE_ENV_NAME = /token|secret|passw|credential|auth|cookie|private|session|key/i;
-const SECRET_NAME = /token|secret|passw|pwd|credential|auth|cookie|key/i;
+const SECRET_NAME = /token|secret|passw|passphrase|pwd|credential|auth|cookie|key/i;
 const SECRET_SHORT_NAME = /^(?:pass|pw)$/i;
 const TRUNCATION_MARKER = '...[truncated]';
 // Private-use markers that shield text from the redactions below; stripped from the input first.
@@ -97,8 +97,8 @@ export function sanitizeFailureText(
       '$1$2<redacted>'
     )
     .replace(
-      /(?<![\w-])(-u|--user)(\s{1,8}|=)("[^"]{0,256}:[^"]*"|'[^']{0,256}:[^']*'|[^\s:/\\'"]{1,128}:\S+)/g,
-      '$1$2<redacted>'
+      /(?<![\w-])(-u(?:\s{1,8}|=)?|--user(?:\s{1,8}|=))("[^"]{0,256}:[^"]*"|'[^']{0,256}:[^']*'|[^\s:/\\'"]{0,128}:\S+)/g,
+      '$1<redacted>'
     )
     .replace(
       /\b((?:Proxy-)?Authorization)(\s{0,8}:\s{0,8})\S+(?:\s+\S+)?(?:[,\s]+\w{1,32}=(?:"[^"]*"|[^\s,]+))*/gi,
@@ -795,7 +795,8 @@ export async function main(argv = process.argv.slice(2), { provision = provision
         }
         if (partial?.releaseError) lines.push('task:start: land lock release: ' + partial.releaseError + '\n');
       }
-      lines.push('task:start: ' + sanitizeFailureText(message, { worktreePath }) + '\n');
+      // Text mode keeps the raw message (paths, multi-line git output) for the operator; only --json is sanitised.
+      lines.push('task:start: ' + (options.json ? sanitizeFailureText(message, { worktreePath }) : message) + '\n');
       // Everything is built before anything is written, so a failure above cannot leave a half-written report.
       if (stdoutText !== null) process.stdout.write(stdoutText);
       stderrLine = lines.join('');

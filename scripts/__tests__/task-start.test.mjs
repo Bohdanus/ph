@@ -1377,20 +1377,28 @@ describe('failure report hardening', () => {
       }
     }
 
-    it('sanitises and bounds the stderr line in --json and text mode alike', async () => {
+    it('sanitises and bounds the stderr line in --json mode', async () => {
       const leak = 'hunter2xyzQ';
       const thrown = new Error('clone failed password: ' + leak + ' at /Users/someone/x ' + 'w '.repeat(2000));
-      for (const argv of [
-        ['slug', '--chat', chat, '--json'],
-        ['slug', '--chat', chat],
-      ]) {
-        const result = await runThrowing(thrown, argv);
-        expect(result.code).toBe(1);
-        expect(result.stderr).not.toContain(leak);
-        expect(result.stderr).not.toContain('/Users/someone');
-        expect(result.stderr.startsWith('task:start: clone failed password: <redacted> at <path> ')).toBe(true);
-        expect(result.stderr.length).toBeLessThanOrEqual('task:start: '.length + 500 + '...[truncated]'.length + 1);
-      }
+      const result = await runThrowing(thrown, ['slug', '--chat', chat, '--json']);
+      expect(result.code).toBe(1);
+      expect(result.stderr).not.toContain(leak);
+      expect(result.stderr).not.toContain('/Users/someone');
+      expect(result.stderr.startsWith('task:start: clone failed password: <redacted> at <path> ')).toBe(true);
+      expect(result.stderr.length).toBeLessThanOrEqual('task:start: '.length + 500 + '...[truncated]'.length + 1);
+    });
+
+    it('keeps the text-mode stderr line byte-identical to the raw message', async () => {
+      const sha = '0123456789abcdef0123456789abcdef01234567';
+      const message = [
+        "fatal: '/work/.kilo/worktrees/x' is a missing but locked worktree;",
+        'lock file /repo/.git/ph/main.lock held by ' + sha,
+        '\tat designated main /repo',
+      ].join('\n');
+      const result = await runThrowing(new Error(message), ['slug', '--chat', chat]);
+      expect(result.code).toBe(1);
+      expect(result.stdout).toBe('');
+      expect(result.stderr).toBe('task:start: ' + message + '\n');
     });
 
     it('keeps the preserved worktree path in the stderr line', async () => {
@@ -1504,6 +1512,10 @@ describe('failure report hardening', () => {
       ['curl -u', 'curl -u admin:hunter2xyzQ https://example.com/api', 'hunter2xyzQ'],
       ['bare -u user:pass', 'tool -u admin:hunter2xyzQ --x', 'hunter2xyzQ'],
       ['bare user:pass@host', 'connect admin:hunter2xyzQ@db.example.com failed', 'hunter2xyzQ'],
+      ['glued -u user:pass', 'curl -uadmin:hunter2xyzQ https://example.com', 'hunter2xyzQ'],
+      ['-u with empty user', 'curl -u:hunter2xyzQ https://example.com', 'hunter2xyzQ'],
+      ['--passphrase flag', 'gpg --passphrase hunter2xyzQ --batch', 'hunter2xyzQ'],
+      ['passphrase assignment', 'passphrase=hunter2xyzQ', 'hunter2xyzQ'],
       ['Bearer with colon', 'sent Bearer: hunter2xyzQ here', 'hunter2xyzQ'],
       ['Cookie later pairs', 'Cookie: a=one; b=hunter2xyzQ; c=other', 'hunter2xyzQ'],
       ['Cookie last pair', 'Cookie: a=one; b=two; c=hunter2xyzQ', 'hunter2xyzQ'],
