@@ -438,6 +438,17 @@ describe('Main tool-area routing', () => {
     expect(screen.getByTestId('tool-area-lasso')).not.toBe(outgoingSurface);
   });
 
+  it('remounts the view surface when the document is replaced with the same id, discarding its held gesture', () => {
+    storeState.toolName = 'hand';
+    const { rerender } = render(<GuardedMain />);
+    const outgoingSurface = screen.getByTestId('tool-area-view');
+
+    storeState.documentRevision = 1;
+    rerender(<GuardedMain />);
+
+    expect(screen.getByTestId('tool-area-view')).not.toBe(outgoingSurface);
+  });
+
   it('mounts exactly one tool area for every tool that has one', () => {
     // The routing table above checks the expected marker is present, which would still pass
     // if `Main` rendered a SECOND area alongside it. Every tool-area branch is an `else if`

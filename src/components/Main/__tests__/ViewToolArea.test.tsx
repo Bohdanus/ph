@@ -722,7 +722,7 @@ describe('ViewToolArea', () => {
       expect(state.setViewState).not.toHaveBeenCalled();
     });
 
-    it.fails('does not error if pointer capture already released', () => {
+    it('releases capture exactly once and does not error when the browser already released it, even across cancel then up', () => {
       const { surface } = renderArea('hand');
       let callCount = 0;
       surface.releasePointerCapture = vi.fn(() => {
@@ -734,7 +734,8 @@ describe('ViewToolArea', () => {
       fireEvent.pointerCancel(surface, { pointerId: 1 });
       fireEvent.pointerUp(surface, { button: 0, pointerId: 1, clientX: 100, clientY: 100 });
 
-      expect(callCount).toBe(2);
+      // The first terminal event owns the release; the second finds no gesture and does nothing.
+      expect(callCount).toBe(1);
     });
   });
 
@@ -802,5 +803,155 @@ describe('ViewToolArea', () => {
 
       expect(state.setViewState).toHaveBeenCalled();
     });
+  });
+});
+
+describe('ViewToolArea gesture ownership (PEWORK-593)', () => {
+  beforeEach(() => {
+    state.viewState = { zoom: 1, fitScaleCompensation: 1, rotation: 0, panX: 0, panY: 0, fitToScreen: true };
+    state.viewStateRef.current = { ...state.viewState };
+    fitScaleHarness.value = 0.5;
+    state.setViewState.mockClear();
+    resetDocumentGestures();
+  });
+
+  const press = (surface: HTMLElement, pointerId = 1, x = 100, y = 100) =>
+    fireEvent.pointerDown(surface, { button: 0, pointerId, clientX: x, clientY: y });
+
+  it('does not keep a gesture when pointer capture cannot be acquired, and the next press works', () => {
+    const { surface } = renderArea('hand');
+    surface.setPointerCapture = vi.fn(() => {
+      throw new Error('InvalidStateError');
+    });
+
+    expect(() => press(surface)).not.toThrow();
+    fireEvent.pointerMove(surface, { pointerId: 1, clientX: 140, clientY: 120 });
+    expect(state.setViewState).not.toHaveBeenCalled();
+    expect(surface).not.toHaveClass('cursor-grabbing');
+
+    surface.setPointerCapture = vi.fn();
+    press(surface);
+    fireEvent.pointerMove(surface, { pointerId: 1, clientX: 140, clientY: 120 });
+    expect(state.setViewState).toHaveBeenCalledWith({ panX: 40, panY: 20 });
+  });
+
+  it('terminates on lost pointer capture without committing a zoom', () => {
+    state.viewState = { ...state.viewState!, scrubbyZoomEnabled: false };
+    const { surface, queryByTestId } = renderArea('zoom');
+    setSurfaceBounds(surface);
+
+    press(surface, 1, 100, 100);
+    fireEvent.pointerMove(surface, { pointerId: 1, clientX: 300, clientY: 260 });
+    expect(queryByTestId('zoom-marquee')).not.toBeNull();
+
+    fireEvent.lostPointerCapture(surface, { pointerId: 1 });
+
+    expect(queryByTestId('zoom-marquee')).toBeNull();
+    expect(state.setViewState).not.toHaveBeenCalled();
+    fireEvent.pointerUp(surface, { button: 0, pointerId: 1, clientX: 300, clientY: 260 });
+    expect(state.setViewState).not.toHaveBeenCalled();
+    expect(surface).not.toHaveClass('cursor-grabbing');
+  });
+
+  it('ignores lost capture of a different pointer', () => {
+    const { surface } = renderArea('hand');
+    press(surface, 1);
+
+    fireEvent.lostPointerCapture(surface, { pointerId: 2 });
+    fireEvent.pointerMove(surface, { pointerId: 1, clientX: 130, clientY: 100 });
+
+    expect(state.setViewState).toHaveBeenCalledWith({ panX: 30, panY: 0 });
+  });
+
+  it('lets the browser release after pointer up without terminating twice or throwing', () => {
+    const { surface } = renderArea('hand');
+    press(surface);
+    fireEvent.pointerUp(surface, { button: 0, pointerId: 1, clientX: 120, clientY: 100 });
+
+    expect(() => fireEvent.lostPointerCapture(surface, { pointerId: 1 })).not.toThrow();
+    expect(surface.releasePointerCapture).toHaveBeenCalledTimes(1);
+  });
+
+  it('discards the gesture and its marquee when the mode changes mid-drag, and does not reinterpret it', () => {
+    state.viewState = { ...state.viewState!, scrubbyZoomEnabled: false };
+    const view = renderArea('zoom');
+    const { surface, queryByTestId } = view;
+    setSurfaceBounds(surface);
+    press(surface, 1, 100, 100);
+    fireEvent.pointerMove(surface, { pointerId: 1, clientX: 300, clientY: 260 });
+    expect(queryByTestId('zoom-marquee')).not.toBeNull();
+
+    view.rerender(<ViewToolArea className="test-view" mode="hand" />);
+
+    expect(queryByTestId('zoom-marquee')).toBeNull();
+    expect(surface.releasePointerCapture).toHaveBeenCalledWith(1);
+    fireEvent.pointerMove(surface, { pointerId: 1, clientX: 400, clientY: 300 });
+    fireEvent.pointerUp(surface, { button: 0, pointerId: 1, clientX: 400, clientY: 300 });
+    expect(state.setViewState).not.toHaveBeenCalled();
+
+    // Back in zoom there is no marquee left over, and a fresh press starts cleanly.
+    view.rerender(<ViewToolArea className="test-view" mode="zoom" />);
+    expect(queryByTestId('zoom-marquee')).toBeNull();
+    press(surface, 2, 50, 50);
+    fireEvent.pointerMove(surface, { pointerId: 2, clientX: 200, clientY: 160 });
+    expect(queryByTestId('zoom-marquee')).not.toBeNull();
+  });
+
+  it('does not apply a pan gesture as zoom or rotation after a switch to another mode', () => {
+    const view = renderArea('hand');
+    press(view.surface, 1, 100, 100);
+    fireEvent.pointerMove(view.surface, { pointerId: 1, clientX: 140, clientY: 100 });
+    state.setViewState.mockClear();
+
+    view.rerender(<ViewToolArea className="test-view" mode="rotate-view" />);
+    fireEvent.pointerMove(view.surface, { pointerId: 1, clientX: 300, clientY: 200 });
+
+    expect(state.setViewState).not.toHaveBeenCalled();
+  });
+
+  it('ignores a second terminal event for the same gesture', () => {
+    const { surface } = renderArea('hand');
+    press(surface);
+    fireEvent.pointerUp(surface, { button: 0, pointerId: 1, clientX: 100, clientY: 100 });
+    fireEvent.pointerCancel(surface, { pointerId: 1 });
+
+    expect(surface.releasePointerCapture).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a foreign pointer id on terminal events and keeps the active gesture', () => {
+    const { surface } = renderArea('hand');
+    press(surface, 1);
+
+    fireEvent.pointerUp(surface, { button: 0, pointerId: 9, clientX: 100, clientY: 100 });
+    fireEvent.pointerCancel(surface, { pointerId: 9 });
+    fireEvent.pointerMove(surface, { pointerId: 1, clientX: 150, clientY: 100 });
+
+    expect(state.setViewState).toHaveBeenCalledWith({ panX: 50, panY: 0 });
+  });
+
+  it('keeps ordinary gestures working: a click zoom, a scrubby drag, a rotation and a marquee still apply', () => {
+    const zoomView = renderArea('zoom');
+    setSurfaceBounds(zoomView.surface);
+    press(zoomView.surface, 1, 100, 100);
+    fireEvent.pointerUp(zoomView.surface, { button: 0, pointerId: 1, clientX: 100, clientY: 100 });
+    expect(state.setViewState).toHaveBeenCalledTimes(1);
+    zoomView.unmount();
+    state.setViewState.mockClear();
+
+    state.viewState = { ...state.viewState!, scrubbyZoomEnabled: false };
+    const marquee = renderArea('zoom');
+    setSurfaceBounds(marquee.surface);
+    press(marquee.surface, 1, 100, 100);
+    fireEvent.pointerMove(marquee.surface, { pointerId: 1, clientX: 300, clientY: 260 });
+    fireEvent.pointerUp(marquee.surface, { button: 0, pointerId: 1, clientX: 300, clientY: 260 });
+    expect(state.setViewState).toHaveBeenCalledTimes(1);
+    marquee.unmount();
+    state.setViewState.mockClear();
+
+    const rotate = renderArea('rotate-view');
+    setSurfaceBounds(rotate.surface);
+    press(rotate.surface, 1, 700, 300);
+    fireEvent.pointerMove(rotate.surface, { pointerId: 1, clientX: 400, clientY: 500 });
+    expect(state.setViewState).toHaveBeenCalled();
   });
 });
