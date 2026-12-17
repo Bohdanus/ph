@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { samePath } from '../lib/path-identity.mjs';
 
@@ -371,9 +371,13 @@ describe('the guard tells a main worktree from a linked one on a real repository
         branch: 'feature-lane',
         chat: 'ses_0123456789ABCDEF0123456789',
       };
-      expect(await land(paths, landingOptions, originalMainPath, { watcherStarter: async () => {} })).toBe(75);
+      const watcherPid = spawnSync(process.execPath, ['-e', '']).pid;
+      expect(await land(paths, landingOptions, originalMainPath, { watcherStarter: async () => watcherPid })).toBe(75);
       const owner = JSON.parse(readFileSync(join(paths.lockDir, 'owner.json'), 'utf8'));
       expect(owner).toMatchObject({ autoMergeRecoveryReady: true, step: 'waiting for persistent orphan AUTO_MERGE' });
+      // PEWORK-941: the landing records its watcher (and where it runs) so a later attempt can supervise it.
+      expect(owner.watcher).toMatchObject({ pid: watcherPid, host: hostname(), platform: process.platform });
+      expect(owner.watcherRestarts).toBe(0);
       const replacement = await createReplacementMainWorktree(paths, owner, {
         run: async (command, args, options) => {
           if (command !== 'git') {
