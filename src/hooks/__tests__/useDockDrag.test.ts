@@ -399,3 +399,158 @@ describe('useDockDrag', () => {
     });
   });
 });
+
+describe('useDockDrag pointer capture release', () => {
+  type CaptureTarget = {
+    setPointerCapture: ReturnType<typeof vi.fn>;
+    releasePointerCapture: ReturnType<typeof vi.fn>;
+    hasPointerCapture: ReturnType<typeof vi.fn>;
+  };
+
+  /** A handle whose capture is a ledger: set adds the id, release removes it, hasPointerCapture reads it. */
+  function ledgerEvent(pointerId = 1) {
+    const held = new Set<number>();
+    const target: CaptureTarget = {
+      setPointerCapture: vi.fn((id: number) => held.add(id)),
+      releasePointerCapture: vi.fn((id: number) => held.delete(id)),
+      hasPointerCapture: vi.fn((id: number) => held.has(id)),
+    };
+    const event = {
+      ...pointerEvent({ pointerId }),
+      currentTarget: target,
+    } as unknown as React.PointerEvent<HTMLElement>;
+    return { event, target, held };
+  }
+
+  const press = (options: Parameters<typeof setup>[0] = { onMove: () => {} }, pointerId = 1) => {
+    const hook = setup(options);
+    const captured = ledgerEvent(pointerId);
+    act(() => hook.result.current.handleProps.onPointerDown(captured.event));
+    return { ...hook, ...captured };
+  };
+
+  it('releases the capture it took when Escape ends the drag while the pointer is still held', () => {
+    const { target, held } = press();
+    expect(held.has(1)).toBe(true);
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(target.releasePointerCapture).toHaveBeenCalledExactlyOnceWith(1);
+    expect(held.size).toBe(0);
+  });
+
+  it('releases the capture when cancelSignal ends the drag', () => {
+    let cancel = false;
+    const hook = renderHook(() => useDockDrag({ onMove: () => {}, cancelSignal: cancel }));
+    const { event, target, held } = ledgerEvent();
+    act(() => hook.result.current.handleProps.onPointerDown(event));
+    cancel = true;
+    hook.rerender();
+    expect(target.releasePointerCapture).toHaveBeenCalledExactlyOnceWith(1);
+    expect(held.size).toBe(0);
+  });
+
+  it('releases the capture when the window blurs mid-drag', () => {
+    const { target, held } = press();
+    act(() => {
+      window.dispatchEvent(new Event('blur'));
+    });
+    expect(target.releasePointerCapture).toHaveBeenCalledExactlyOnceWith(1);
+    expect(held.size).toBe(0);
+  });
+
+  it('releases the capture when the owner unmounts mid-drag', () => {
+    const { target, held, unmount } = press();
+    unmount();
+    expect(target.releasePointerCapture).toHaveBeenCalledExactlyOnceWith(1);
+    expect(held.size).toBe(0);
+  });
+
+  it('releases once on a normal pointerup and not again afterwards', () => {
+    const { target, held } = press();
+    dispatch('pointerup', { pointerId: 1 });
+    expect(held.size).toBe(0);
+    dispatch('pointerup', { pointerId: 1 });
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(target.releasePointerCapture.mock.calls.length).toBeLessThanOrEqual(1);
+  });
+
+  it('does not release a capture the browser already dropped, and does not throw', () => {
+    const { target, held } = press();
+    held.clear();
+    dispatch('pointercancel', { pointerId: 1 });
+    expect(target.releasePointerCapture).not.toHaveBeenCalled();
+  });
+
+  it('tolerates a release that throws because the handle was detached', () => {
+    const { target } = press();
+    target.releasePointerCapture.mockImplementation(() => {
+      throw new DOMException('gone', 'NotFoundError');
+    });
+    expect(() =>
+      act(() => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      })
+    ).not.toThrow();
+  });
+
+  it('has ended the gesture before it gives the capture back, so a re-entrant release ends it once', () => {
+    const ends3: boolean[] = [];
+    const hook = setup({ onMove: () => {}, onEnd: (cancelled) => ends3.push(cancelled) });
+    const { event, target } = ledgerEvent();
+    act(() => hook.result.current.handleProps.onPointerDown(event));
+    target.releasePointerCapture.mockImplementation(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(ends3).toEqual([true]);
+    expect(target.releasePointerCapture).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases only its own pointer id and leaves a foreign capture on the same handle alone', () => {
+    const { target, held } = press({ onMove: () => {} }, 7);
+    held.add(9);
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(target.releasePointerCapture).toHaveBeenCalledExactlyOnceWith(7);
+    expect(held.has(9)).toBe(true);
+  });
+
+  it('does not release or unlock anything for a drag it never accepted', () => {
+    const hook = setup();
+    const { event, target } = ledgerEvent();
+    act(() =>
+      hook.result.current.handleProps.onPointerDown({
+        ...event,
+        button: 2,
+      } as unknown as React.PointerEvent<HTMLElement>)
+    );
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(target.setPointerCapture).not.toHaveBeenCalled();
+    expect(target.releasePointerCapture).not.toHaveBeenCalled();
+  });
+
+  it('does not try to release when the capture attempt itself failed, and still ends the gesture', () => {
+    const ends2: boolean[] = [];
+    const hook = setup({ onMove: () => {}, onEnd: (cancelled) => ends2.push(cancelled) });
+    const { event, target } = ledgerEvent();
+    target.setPointerCapture.mockImplementation(() => {
+      throw new DOMException('detached', 'InvalidStateError');
+    });
+    // Even if the browser claimed to hold it, a gesture that never captured has nothing to give back.
+    target.hasPointerCapture.mockReturnValue(true);
+    act(() => hook.result.current.handleProps.onPointerDown(event));
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(target.releasePointerCapture).not.toHaveBeenCalled();
+    expect(ends2).toEqual([true]);
+  });
+});

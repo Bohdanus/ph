@@ -70,9 +70,31 @@ export interface DockDrag {
   isDragging: boolean;
 }
 
+/**
+ * Gives back the capture this gesture took, on the exact element and pointer id it took it on.
+ * A pointerup or pointercancel releases capture implicitly, but an Escape, a `cancelSignal`, a blur
+ * or an unmount does not, and a handle that keeps the capture keeps routing that pointer's events to
+ * itself after the drag is over. `hasPointerCapture` is asked where the browser has it so a capture
+ * that is already gone, or that now belongs to someone else, is left alone; a handle that was
+ * detached meanwhile can throw, and there is nothing left to give back then.
+ */
+function releaseOwnCapture(element: HTMLElement | null, pointerId: number) {
+  if (element === null) return;
+  try {
+    if (typeof element.hasPointerCapture === 'function' && !element.hasPointerCapture(pointerId)) return;
+    element.releasePointerCapture(pointerId);
+  } catch {
+    // Already lost or detached: the browser has released it for us.
+  }
+}
+
+type DockGesture = { pointerId: number; x: number; y: number; captured: HTMLElement | null };
+
 export function useDockDrag({ onStart, onMove, onEnd, cancelSignal = false }: DockDragOptions): DockDrag {
   const [isDragging, setIsDragging] = useState(false);
-  const gestureRef = useRef<{ pointerId: number; x: number; y: number } | null>(null);
+  // `captured` is the element that accepted `setPointerCapture`, or null when the capture failed or
+  // was never attempted: it is what the gesture has to give back, and nothing else's.
+  const gestureRef = useRef<DockGesture | null>(null);
 
   // The latest callbacks, in a ref the document listeners below read through.
   //
@@ -92,10 +114,14 @@ export function useDockDrag({ onStart, onMove, onEnd, cancelSignal = false }: Do
   });
 
   const finish = useCallback((cancelled: boolean) => {
-    if (gestureRef.current === null) return;
+    const gesture = gestureRef.current;
+    if (gesture === null) return;
+    // The state is cleared before the capture is given back, so a release that throws or re-enters
+    // cannot leave a gesture half-ended.
     gestureRef.current = null;
     setIsDragging(false);
     unlockDragCursor();
+    releaseOwnCapture(gesture.captured, gesture.pointerId);
     latest.current.onEnd?.(cancelled);
   }, []);
 
@@ -133,11 +159,18 @@ export function useDockDrag({ onStart, onMove, onEnd, cancelSignal = false }: Do
     if (event.button !== 0 || (event.buttons & 1) === 0) return;
     if (gestureRef.current !== null) return;
 
-    gestureRef.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY };
+    const gesture: DockGesture = {
+      pointerId: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      captured: null,
+    };
+    gestureRef.current = gesture;
     setIsDragging(true);
     lockDragCursor();
     try {
       event.currentTarget.setPointerCapture(event.pointerId);
+      gesture.captured = event.currentTarget;
     } catch {
       // A handle that is not connected cannot be captured. The document listeners below
       // still deliver the gesture, so this is a degraded path, not a broken one.
