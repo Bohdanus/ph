@@ -110,9 +110,43 @@ function classCapacity(className, env) {
   throw new Error(`unknown lock class ${JSON.stringify(className)}`);
 }
 
-function lockRoot(cwd, env) {
-  if (env.PH_LOCK_DIR) return path.resolve(env.PH_LOCK_DIR);
+function cloneLockRoot(cwd, env) {
   return path.join(gitCommonDir(cwd, env), 'ph-locks');
+}
+
+/** Per-user directory shared by every clone on this machine. Not derived from TMPDIR, which sandboxes change. */
+export function machineLockRoot(env = process.env) {
+  if (env.PH_MACHINE_LOCK_DIR) return path.resolve(env.PH_MACHINE_LOCK_DIR);
+  return path.join(os.homedir(), '.ph-locks');
+}
+
+// Classes whose limit protects a MACHINE resource (CPU, RAM, ports, the browser). `land` guards one repository's `main`, so it
+// stays with the clone: a landing in another repository must not queue behind this one.
+const MACHINE_SCOPED_CLASSES = new Set(['suite', 'e2e', 'heavy']);
+const machineRootVerdicts = new Map();
+
+function machineRootUsable(root) {
+  if (machineRootVerdicts.has(root)) return machineRootVerdicts.get(root);
+  let verdict = false;
+  try {
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+    writeProbe(root);
+    verdict = true;
+  } catch {
+    verdict = false;
+  }
+  machineRootVerdicts.set(root, verdict);
+  return verdict;
+}
+
+function lockRoot(cwd, env, className) {
+  if (env.PH_LOCK_DIR) return path.resolve(env.PH_LOCK_DIR);
+  if (MACHINE_SCOPED_CLASSES.has(className) && env.PH_LOCK_SCOPE !== 'clone') {
+    const root = machineLockRoot(env);
+    // A sandbox may forbid writing outside the clone. Falling back keeps the lock working (per clone) rather than running unprotected.
+    if (machineRootUsable(root)) return root;
+  }
+  return cloneLockRoot(cwd, env);
 }
 
 function writeProbe(root) {
@@ -218,6 +252,36 @@ function darwinGroupIdentityRequiredError(
   const error = new Error(message);
   error.code = DARWIN_GROUP_IDENTITY_REQUIRED;
   return error;
+}
+
+/**
+ * A stale holder whose process group still exists (or cannot be inspected) but whose identity cannot be proven is never signalled,
+ * and used to refuse every later acquire forever. The keeper's max-hold watchdog kills the group at 60 minutes, so a record older
+ * than that plus a grace period belongs to a group that is either gone or to a REUSED pid. Past that age the record alone is
+ * dropped: still no signal to a process we cannot prove is ours. Younger records keep refusing.
+ */
+export function ambiguousRecordMaxAgeMs(env = process.env) {
+  const parsed = env.PH_LOCK_AMBIGUOUS_MAX_AGE ? parseLockDuration(env.PH_LOCK_AMBIGUOUS_MAX_AGE) : null;
+  if (parsed !== null && parsed >= 0) return parsed;
+  return DEFAULT_MAX_HOLD_MS + 10 * 60_000;
+}
+
+export function ambiguousRecordExpired(record, now = Date.now(), env = process.env) {
+  const started = Date.parse(record?.startedAt ?? '');
+  if (!Number.isFinite(started)) return false;
+  return now - started >= ambiguousRecordMaxAgeMs(env);
+}
+
+async function abandonExpiredAmbiguous(record, recordPath, probe, probeClosed, pgid) {
+  probe.stdin.end();
+  await probeClosed;
+  if (!ambiguousRecordExpired(record)) throw ambiguousDarwinProcessGroupError(pgid);
+  try {
+    unlinkSync(recordPath);
+  } catch {}
+  console.error(
+    `${PREFIX} dropped stale holder record ${path.basename(recordPath)}: process group ${pgid} could not be proven ours and is past the max-hold window; it was not signalled`
+  );
 }
 
 function ambiguousDarwinProcessGroupError(pgid) {
@@ -332,7 +396,8 @@ async function reapStaleUnlocked(root, className, perlPath = 'perl') {
           } catch {}
           continue;
         }
-        throw ambiguousDarwinProcessGroupError(record.pgid ?? 'unknown');
+        await abandonExpiredAmbiguous(record, recordPath, probe, probeClosed, record.pgid ?? 'unknown');
+        continue;
       }
     }
 
@@ -361,9 +426,8 @@ async function reapStaleUnlocked(root, className, perlPath = 'perl') {
             } catch {}
             continue;
           }
-          probe.stdin.end();
-          await probeClosed;
-          throw ambiguousDarwinProcessGroupError(pgid);
+          await abandonExpiredAmbiguous(record, recordPath, probe, probeClosed, pgid);
+          continue;
         }
       }
       if (!(await waitForProcessGroupExit(pgid, 5_000))) {
@@ -549,7 +613,7 @@ export async function acquire(className, options = {}) {
   let capacity;
   try {
     capacity = classCapacity(className, env);
-    root = lockRoot(cwd, env);
+    root = lockRoot(cwd, env, className);
     mkdirSync(path.join(root, 'holders', className), { recursive: true, mode: 0o700 });
     writeProbe(root);
     inspectLockFilesystem(root);
@@ -871,7 +935,6 @@ export async function acquireMany(classes, options = {}) {
 }
 
 export function listHolders({ className, cwd = process.cwd(), env = process.env } = {}) {
-  const root = lockRoot(cwd, env);
-  if (className) return readHolderFiles(root, className);
-  return ['e2e', 'heavy', 'land', 'suite'].flatMap((name) => readHolderFiles(root, name));
+  if (className) return readHolderFiles(lockRoot(cwd, env, className), className);
+  return ['e2e', 'heavy', 'land', 'suite'].flatMap((name) => readHolderFiles(lockRoot(cwd, env, name), name));
 }

@@ -148,7 +148,9 @@ New components: `scripts/lib/ph-lock/` (WP3), `scripts/task-start.mjs`, `scripts
 
 **Primitive.** `flock(2)` held by a tiny perl "keeper" process. Node has no flock, and perl ships by default on macOS and Ubuntu (UNVERIFIED on the operator's WSL image; spike S6 confirms `perl -MFcntl -e1` works there and inside each host's sandbox). The kernel releases the lock on any death of the keeper.
 
-**Location.** `<git-common-dir>/ph-locks/` (all worktrees of a clone share it, as the board does today). `PH_LOCK_DIR` overrides it, e.g. for a machine-wide directory. The directory MUST be on a local POSIX filesystem: refuse and run unprotected (P4) on `9p`/`v9fs`/`drvfs`/`nfs`/`cifs` (Linux: check the mount type in `/proc/self/mountinfo`; macOS: `mount` shows `local`).
+**Location.** The `suite`, `e2e` and `heavy` classes guard machine resources (CPU, RAM, the browser), so by default they live in a per-user machine directory, `~/.ph-locks` (override `PH_MACHINE_LOCK_DIR`), shared by every clone on the Mac. The `land` class guards one repository's `main` and stays in `<git-common-dir>/ph-locks/`. If the machine directory cannot be created or written (a sandbox), those classes fall back to the clone directory, still protected but only against that clone. `PH_LOCK_SCOPE=clone` forces the clone directory for every class. `PH_LOCK_DIR` overrides everything (all classes, one directory; the tests use it).
+
+**Unprovable stale holders (Darwin).** A stale holder whose process group still exists but cannot be proven to be ours is never signalled, and its record refuses acquisition while it is younger than the max-hold window plus 10 minutes (`PH_LOCK_AMBIGUOUS_MAX_AGE` overrides). Older than that, the group is either gone or a reused pid, so only the record is dropped, with a log line, and no signal is sent. The directory MUST be on a local POSIX filesystem: refuse and run unprotected (P4) on `9p`/`v9fs`/`drvfs`/`nfs`/`cifs` (Linux: check the mount type in `/proc/self/mountinfo`; macOS: `mount` shows `local`).
 
 **Classes.**
 
@@ -294,7 +296,7 @@ Not to be built until WP1 and WP3 have run for at least two weeks and the data j
 | holder hangs                           | `maxHold` (60 min) kills the group and frees the slot                                     | bounded                                             |
 | perl missing / dir unwritable / bad FS | run unprotected, loud line, recorded                                                      | D2: never fail because of the lock                  |
 | `CI=0` or `CI=false`                   | treated as not-CI (strict parse), lock used                                               | fixes the `Boolean(CI)` bug                         |
-| two clones on one machine              | separate lock dirs unless `PH_LOCK_DIR` points to a shared directory                      | documented; operator can opt in                     |
+| two clones on one machine              | `suite`/`e2e`/`heavy` share the machine directory; `land` stays per clone                 | documented; operator can opt in                     |
 
 ---
 
