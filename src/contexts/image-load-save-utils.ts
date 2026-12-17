@@ -2292,6 +2292,19 @@ export async function saveImageToDisk(
     // Create a blob from the canvas and trigger download
     const handleBlob = (blob: Blob | null) => {
       if (blob) {
+        // `toBlob` may answer an unsupported MIME type with a PNG (HTML Standard, canvas.toBlob), and the
+        // blob reports what it really holds. Saving that under the requested extension would hand the user a
+        // mislabelled file and report success, so a blob that names another type is refused. A blob with no
+        // type says nothing either way and is kept.
+        const returnedType = mimeEssence(blob.type);
+        if (returnedType && returnedType !== imageFormat.mimeType) {
+          reject(
+            new Error(
+              `This browser cannot encode ${imageFormat.label} (it returned ${returnedType}). Choose another format.`
+            )
+          );
+          return;
+        }
         try {
           downloadBlob(blob, fileName, imageFormat.extension);
           resolve();
