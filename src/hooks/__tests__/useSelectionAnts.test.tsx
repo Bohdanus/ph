@@ -334,6 +334,80 @@ describe('useSelectionMarchingAnts', () => {
     });
   });
 
+  describe('the view zoom divisor (PEWORK-599)', () => {
+    // `Main` puts CSS `scale(viewZoom)` on this canvas ON TOP of the contain fit, so what reaches the screen is
+    // chrome * fit * zoom. Each number below changes with the zoom; a fit-only divisor fails them at zoom != 1.
+    it('keeps a 1 CSS px stroke and a 6 CSS px dash at 400% view zoom', () => {
+      const { ctx } = setup({ viewZoomRef: { current: 4 } });
+      const { offsets } = recordStrokes(ctx);
+
+      frame();
+
+      expect(ctx.setLineDash).toHaveBeenCalledWith([DASH_LENGTH / 4, GAP_LENGTH / 4]);
+      expect(ctx.lineWidth).toBe(0.25);
+      expect(offsets).toEqual([0, DASH_LENGTH / 4]);
+      frame();
+      // The crawl is a per-frame screen distance too.
+      expect(offsets).toEqual([0, 1.5, -SPEED / 4, DASH_LENGTH / 4 - SPEED / 4]);
+    });
+
+    it('keeps the chrome constant at 25% view zoom', () => {
+      const { ctx } = setup({ viewZoomRef: { current: 0.25 } });
+
+      frame();
+
+      expect(ctx.setLineDash).toHaveBeenCalledWith([DASH_LENGTH * 4, GAP_LENGTH * 4]);
+      expect(ctx.lineWidth).toBe(4);
+    });
+
+    it('multiplies the contain fit and the view zoom', () => {
+      const { ctx } = setup({ scaleRef: { current: 0.5 }, viewZoomRef: { current: 4 } });
+
+      frame();
+
+      // fit 0.5 x zoom 4 = 2 screen px per document px.
+      expect(ctx.setLineDash).toHaveBeenCalledWith([DASH_LENGTH / 2, GAP_LENGTH / 2]);
+      expect(ctx.lineWidth).toBe(0.5);
+    });
+
+    it('reads the zoom every frame, so a zoom change applies without a re-render', () => {
+      const viewZoomRef = { current: 1 };
+      const { ctx } = setup({ viewZoomRef });
+
+      frame();
+      expect(ctx.lineWidth).toBe(1);
+      viewZoomRef.current = 2;
+      frame();
+
+      expect(ctx.lineWidth).toBe(0.5);
+    });
+
+    it.each([0, -2, Number.NaN, Number.POSITIVE_INFINITY])('treats %s as no zoom', (bad) => {
+      const { ctx } = setup({ viewZoomRef: { current: bad } });
+
+      frame();
+
+      expect(ctx.setLineDash).toHaveBeenCalledWith([DASH_LENGTH, GAP_LENGTH]);
+      expect(ctx.lineWidth).toBe(1);
+    });
+
+    it('keeps the vector phase continuous across the dash-cycle wrap at a non-integer zoom', () => {
+      const { ctx } = setup({ viewZoomRef: { current: 2.5 } });
+      const { offsets } = recordStrokes(ctx);
+      const cycle = (DASH_LENGTH + GAP_LENGTH) / 2.5;
+
+      for (let i = 0; i < 40; i += 1) frame();
+
+      // Every painted phase stays inside one cycle, and each step is exactly the screen speed.
+      const phases = offsets.filter((_, index) => index % 2 === 0);
+      for (const phase of phases) expect(Math.abs(phase)).toBeLessThan(cycle);
+      for (let i = 1; i < phases.length; i += 1) {
+        const step = (phases[i - 1]! - phases[i]!) % cycle;
+        expect(Math.abs((((step % cycle) + cycle) % cycle) - SPEED / 2.5)).toBeLessThan(1e-9);
+      }
+    });
+  });
+
   describe('the contain fit divisor', () => {
     // This canvas is sized to the DOCUMENT and displayed with `object-contain`, so a context draws
     // in document px while `LINE_WIDTH`/`DASH_LENGTH`/`GAP_LENGTH`/`SPEED` are CSS px. Every
