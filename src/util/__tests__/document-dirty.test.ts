@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { hasDiscardableWork } from '../document-dirty.ts';
+import { hasDiscardableWork, workspaceHasDiscardableWork } from '../document-dirty.ts';
 import type { ToolArgs } from '../../contexts/tool-types.ts';
 import type { TextToolArgs } from '../../tools/text.ts';
 
@@ -54,5 +54,71 @@ describe('hasDiscardableWork', () => {
   it('ignores empty tool args, which is what every non-text tool carries', () => {
     expect(hasDiscardableWork({ ...clean, currentArgs: {} as ToolArgs })).toBe(false);
     expect(hasDiscardableWork({ ...clean, currentArgs: null as unknown as ToolArgs })).toBe(false);
+  });
+});
+
+describe('workspaceHasDiscardableWork', () => {
+  const photo = (id: string, hasUnsavedChanges: boolean, hasImage = true) => ({
+    id,
+    data: { hasImage, hasUnsavedChanges },
+  });
+
+  it('equals hasDiscardableWork(live) with no workspace', () => {
+    expect(workspaceHasDiscardableWork({ live: clean })).toBe(false);
+    expect(workspaceHasDiscardableWork({ live: clean, workspace: null })).toBe(false);
+    expect(workspaceHasDiscardableWork({ live: { ...clean, hasUnsavedChanges: true } })).toBe(true);
+  });
+
+  it('is clean for an empty workspace and for clean photos', () => {
+    expect(workspaceHasDiscardableWork({ live: clean, workspace: { activeId: null, sessions: [] } })).toBe(false);
+    const sessions = [photo('a', false), photo('b', false)];
+    expect(workspaceHasDiscardableWork({ live: clean, workspace: { activeId: 'b', sessions } })).toBe(false);
+  });
+
+  it('is dirty when the live photo is dirty, whatever is parked', () => {
+    const sessions = [photo('a', false), photo('b', false)];
+    expect(
+      workspaceHasDiscardableWork({
+        live: { ...clean, hasUnsavedChanges: true },
+        workspace: { activeId: 'b', sessions },
+      })
+    ).toBe(true);
+  });
+
+  it('is dirty when only a parked photo is dirty', () => {
+    const sessions = [photo('a', true), photo('b', false)];
+    expect(workspaceHasDiscardableWork({ live: clean, workspace: { activeId: 'b', sessions } })).toBe(true);
+  });
+
+  it('ignores the active session slice, which lags the live store', () => {
+    const sessions = [photo('a', true), photo('b', false)];
+    expect(workspaceHasDiscardableWork({ live: clean, workspace: { activeId: 'a', sessions } })).toBe(false);
+  });
+
+  it('counts a dirty parked photo when no photo is active', () => {
+    const sessions = [photo('a', true)];
+    const live = { ...clean, hasImage: false };
+    expect(workspaceHasDiscardableWork({ live, workspace: { activeId: null, sessions } })).toBe(true);
+  });
+
+  it('does not count a parked slice without an image', () => {
+    const sessions = [photo('a', true, false), photo('b', false)];
+    expect(workspaceHasDiscardableWork({ live: clean, workspace: { activeId: 'b', sessions } })).toBe(false);
+  });
+
+  it('applies the live pending-text and preview terms to the live photo only', () => {
+    const sessions = [photo('a', false), photo('b', false)];
+    const workspace = { activeId: 'b', sessions };
+    expect(workspaceHasDiscardableWork({ live: { ...clean, currentArgs: pendingText }, workspace })).toBe(true);
+    expect(workspaceHasDiscardableWork({ live: { ...clean, pendingPreviewCount: 1 }, workspace })).toBe(true);
+  });
+
+  it('tells same-label photos apart by session id', () => {
+    const sessions = [
+      { id: 'a', label: 'photo.png', data: { hasImage: true, hasUnsavedChanges: true } },
+      { id: 'b', label: 'photo.png', data: { hasImage: true, hasUnsavedChanges: false } },
+    ];
+    expect(workspaceHasDiscardableWork({ live: clean, workspace: { activeId: 'b', sessions } })).toBe(true);
+    expect(workspaceHasDiscardableWork({ live: clean, workspace: { activeId: 'a', sessions } })).toBe(false);
   });
 });

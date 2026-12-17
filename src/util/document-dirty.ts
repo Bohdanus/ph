@@ -41,3 +41,42 @@ export function hasDiscardableWork(dirtiness: DocumentDirtiness): boolean {
   if (!dirtiness.hasImage) return false;
   return dirtiness.hasUnsavedChanges || hasPendingText(dirtiness.currentArgs) || dirtiness.pendingPreviewCount > 0;
 }
+
+/**
+ * The part of a workspace snapshot the unload guard reads. Structural on purpose, so the
+ * registry's `SessionRegistry<DocumentSlice>` satisfies it without this module importing the
+ * engine: sessions are identified by `id` (never by label), and each carries the document
+ * slice it was parked with.
+ */
+export interface WorkspaceDirtinessSnapshot {
+  activeId: string | null;
+  sessions: readonly {
+    id: string;
+    data: { hasImage: boolean; hasUnsavedChanges: boolean };
+  }[];
+}
+
+/**
+ * Unload-time variant of {@link hasDiscardableWork} that also looks at parked photos.
+ *
+ * - The live photo is judged by the full single-document rule (`live`), because only it has
+ *   a tool transaction and a text box in flight: `currentArgs` and the preview layers are
+ *   shared, live-only state. The active session's saved slice is deliberately NOT read, since
+ *   it lags the live store.
+ * - Every other session is judged by its own slice: `hasImage && hasUnsavedChanges`. A parked
+ *   photo cannot hold pending text or a preview, so those terms do not apply to it.
+ * - With no active session (the empty shell after a close) every session is parked, so a
+ *   dirty one still counts.
+ * - With no workspace the result is exactly `hasDiscardableWork(live)`.
+ */
+export function workspaceHasDiscardableWork(input: {
+  live: DocumentDirtiness;
+  workspace?: WorkspaceDirtinessSnapshot | null;
+}): boolean {
+  if (hasDiscardableWork(input.live)) return true;
+  const { workspace } = input;
+  if (!workspace) return false;
+  return workspace.sessions.some(
+    (session) => session.id !== workspace.activeId && session.data.hasImage && session.data.hasUnsavedChanges
+  );
+}
