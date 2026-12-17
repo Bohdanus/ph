@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { floodFill, getMagicWandColorDistance, getToleranceDistance } from '../flood-fill.ts';
+import {
+  createContiguousFloodFillWorkspace,
+  floodFill,
+  getMagicWandColorDistance,
+  getToleranceDistance,
+  visitContiguousMaskPixels,
+} from '../flood-fill.ts';
 
 function createImageData(width: number, height: number, fill: [number, number, number, number]): ImageData {
   const imageData = {
@@ -301,5 +307,93 @@ describe('getMagicWandColorDistance', () => {
 
   it('reaches exactly the maximum channel distance for opaque black against opaque white', () => {
     expect(getMagicWandColorDistance({ r: 0, g: 0, b: 0, a: 0 }, { r: 255, g: 255, b: 255, a: 255 })).toBe(510);
+  });
+});
+
+describe('visitContiguousMaskPixels seed contract (PEWORK-592)', () => {
+  const WHITE = { r: 255, g: 255, b: 255, a: 255 };
+
+  /** A workspace with recognisable contents, so an untouched workspace can be proven byte for byte. */
+  function markedWorkspace(pixelCount: number, generation: number) {
+    const workspace = createContiguousFloodFillWorkspace(pixelCount);
+    workspace.visited.fill(7);
+    workspace.queue.fill(-5);
+    workspace.generation = generation;
+    return workspace;
+  }
+
+  function visitAll(
+    imageData: ImageData,
+    seedX: number,
+    seedY: number,
+    workspace = markedWorkspace(imageData.width * imageData.height, 3)
+  ) {
+    const visits: number[] = [];
+    const count = visitContiguousMaskPixels(imageData, seedX, seedY, WHITE, 0, workspace, (index) =>
+      visits.push(index)
+    );
+    return { count, visits, workspace };
+  }
+
+  it.each([
+    ['0.5 on a one pixel image', 1, 1, 0.5, 0],
+    ['0.5 in x on a uniform 2x1 image', 2, 1, 0.5, 0],
+    ['0.5 in y', 2, 2, 0, 0.5],
+    ['1.5 in both', 3, 3, 1.5, 1.5],
+    ['-0.5', 3, 3, -0.5, 0],
+    ['NaN x', 3, 3, Number.NaN, 0],
+    ['NaN y', 3, 3, 0, Number.NaN],
+    ['+Infinity x', 3, 3, Number.POSITIVE_INFINITY, 0],
+    ['-Infinity y', 3, 3, 0, Number.NEGATIVE_INFINITY],
+    ['x past the last column', 3, 3, 3, 0],
+    ['y past the last row', 3, 3, 0, 3],
+  ])('refuses a seed with %s without touching the workspace', (_label, width, height, seedX, seedY) => {
+    const imageData = createImageData(width, height, [255, 255, 255, 255]);
+    const workspace = markedWorkspace(width * height, 3);
+    const visitedBefore = Array.from(workspace.visited);
+    const queueBefore = Array.from(workspace.queue);
+
+    const { count, visits } = visitAll(imageData, seedX, seedY, workspace);
+
+    expect(count).toBe(0);
+    expect(visits).toEqual([]);
+    expect(workspace.generation).toBe(3);
+    expect(Array.from(workspace.visited)).toEqual(visitedBefore);
+    expect(Array.from(workspace.queue)).toEqual(queueBefore);
+  });
+
+  it('a refused seed at generation 255 neither clears the visited map nor advances the generation; the next valid seed still rolls over', () => {
+    const imageData = createImageData(2, 1, [255, 255, 255, 255]);
+    const workspace = markedWorkspace(2, 255);
+
+    expect(visitAll(imageData, 0.5, 0, workspace).count).toBe(0);
+    expect(workspace.generation).toBe(255);
+    expect(Array.from(workspace.visited)).toEqual([7, 7]);
+
+    const valid = visitAll(imageData, 0, 0, workspace);
+    expect(valid.count).toBe(2);
+    expect([...valid.visits].sort()).toEqual([0, 1]);
+    expect(workspace.generation).toBe(1);
+  });
+
+  it('integer seeds visit each matching pixel exactly once, including -0', () => {
+    const imageData = createImageData(3, 2, [255, 255, 255, 255]);
+    for (const [seedX, seedY] of [
+      [0, 0],
+      [2, 1],
+      [-0, 0],
+    ]) {
+      const { count, visits } = visitAll(imageData, seedX, seedY);
+      expect(count).toBe(6);
+      expect([...visits].sort()).toEqual([0, 1, 2, 3, 4, 5]);
+    }
+  });
+
+  it('keeps the disjoint control: a black wall separates two white regions', () => {
+    const imageData = createImageData(5, 1, [255, 255, 255, 255]);
+    setPixel(imageData, 2, 0, [0, 0, 0, 255]);
+
+    expect([...visitAll(imageData, 0, 0).visits].sort()).toEqual([0, 1]);
+    expect([...visitAll(imageData, 4, 0).visits].sort()).toEqual([3, 4]);
   });
 });

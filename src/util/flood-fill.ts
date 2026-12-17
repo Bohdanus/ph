@@ -247,9 +247,11 @@ export function visitContiguousMaskPixels(
   const pixelCount = width * height;
   if (width <= 0 || height <= 0 || workspace.visited.length < pixelCount || workspace.queue.length < pixelCount)
     return 0;
+  // The queue is an Int32Array but `visited` is a Uint8Array: a fractional index would truncate in the queue and be
+  // silently dropped by `visited`, so the pixel could be enqueued again and overrun the queue. Callers own rounding.
   if (
-    !Number.isFinite(seedX) ||
-    !Number.isFinite(seedY) ||
+    !Number.isInteger(seedX) ||
+    !Number.isInteger(seedY) ||
     seedX < 0 ||
     seedY < 0 ||
     seedX >= width ||
