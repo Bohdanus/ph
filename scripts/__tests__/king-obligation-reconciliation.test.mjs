@@ -294,6 +294,7 @@ describe('shadow obligation reconciliation', () => {
     ['wrong evidence revision', { evidenceRevision: 'old-revision' }],
     ['unverified content', { contentVerified: false }],
     ['self verification by the recipient', { verifiedByAgentId: RECIPIENT }],
+    ['a reply timestamped before its handoff', { createdAt: '2026-12-16T08:00:00.000000000Z' }],
   ])('does not clear a handoff for %s', (_label, overrides) => {
     const target = handoff(1);
     const result = reconcileObligations(snapshot({ dispositions: [disposition(2, target, overrides)] }));
