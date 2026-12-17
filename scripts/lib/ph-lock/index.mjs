@@ -130,6 +130,19 @@ const MACHINE_SCOPED_CLASSES = new Set(['suite', 'e2e', 'heavy']);
 const machineRootUsableVerdicts = new Set();
 
 /** Why the machine directory cannot be trusted, or null. Only a positive verdict is remembered, so a transient failure heals. */
+function inspectMachineRoot(root, created = false) {
+  let info;
+  try {
+    info = lstatSync(root);
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+  if (!info.isDirectory() || info.isSymbolicLink()) return 'not a real directory';
+  if (typeof process.getuid === 'function' && info.uid !== process.getuid() && !created) return 'owned by another user';
+  if ((info.mode & 0o022) !== 0) return 'writable by group or others';
+  return null;
+}
+
 function machineRootProblem(root) {
   if (machineRootUsableVerdicts.has(root)) return null;
   try {
@@ -144,11 +157,8 @@ function machineRootProblem(root) {
         created = true;
       }
     }
-    const info = lstatSync(root);
-    if (!info.isDirectory() || info.isSymbolicLink()) return 'not a real directory';
-    if (typeof process.getuid === 'function' && info.uid !== process.getuid() && !created)
-      return 'owned by another user';
-    if ((info.mode & 0o022) !== 0) return 'writable by group or others';
+    const problem = inspectMachineRoot(root, created);
+    if (problem) return problem;
     writeProbe(root);
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
@@ -283,11 +293,9 @@ function darwinGroupIdentityRequiredError(
   return error;
 }
 
-const REUSE_GRACE_MS = 5 * 60_000;
-
-/** Members of a process group as `ps` shows them, or null when it cannot be inspected. */
-function darwinGroupMembers(pgid) {
-  const result = spawnSync('ps', ['-axo', 'pid=,pgid=,lstart='], {
+/** Pids that are members of a process group, or null when `ps` cannot be read. */
+function darwinGroupMemberPids(pgid) {
+  const result = spawnSync('ps', ['-axo', 'pid=,pgid='], {
     encoding: 'utf8',
     timeout: 5_000,
     windowsHide: true,
@@ -296,39 +304,22 @@ function darwinGroupMembers(pgid) {
   if (result.error || result.status !== 0) return null;
   return result.stdout
     .split(/\r?\n/)
-    .map((line) => line.trim().match(/^(\d+)\s+(\d+)\s+(.+)$/))
+    .map((line) => line.trim().match(/^(\d+)\s+(\d+)$/))
     .filter((match) => match && Number(match[2]) === pgid)
-    .map((match) => ({ pid: Number(match[1]), pgid, startedMs: Date.parse(match[3]) }));
+    .map((match) => Number(match[1]));
 }
 
 /**
- * A stale holder whose group still exists but whose title identity does not match is NOT dropped by age: the keeper (and its
- * max-hold watchdog) is dead, so a surviving orphan can run forever, and its record is the only thing keeping the next e2e off it.
- * The one case that proves the record belongs to nobody is a REUSED group id: the leader pid exists and started later than the
- * gated command could have, long after the slot was acquired. (While original members are alive their pgid cannot be handed out
- * again, so a live leader that started that late cannot be the recorded one.) Anything else keeps refusing.
+ * A stale holder whose group still exists, or cannot be inspected, and whose identity cannot be proven is never dropped and never
+ * signalled: the keeper and its max-hold watchdog are dead, so a surviving orphan can run forever and the record is what keeps the
+ * next e2e off it. A different start token on a live group is refused too (an explicit, tested rule). What this adds is the way out:
+ * the error names the blocking record and the live member pids, so a human or agent can stop the orphan or remove the record.
  */
-export function groupReuseProven({ members, pgid, acquiredAtMs, graceMs = REUSE_GRACE_MS }) {
-  if (!Array.isArray(members) || !Number.isFinite(acquiredAtMs)) return false;
-  const leader = members.find((member) => member.pid === pgid);
-  return Boolean(leader && Number.isFinite(leader.startedMs) && leader.startedMs > acquiredAtMs + graceMs);
-}
-
-async function dropReusedOrThrow(record, recordPath, probe, probeClosed, pgid) {
+async function refuseUnprovableGroup(recordPath, probe, probeClosed, pgid) {
   probe.stdin.end();
   await probeClosed;
-  const members = Number.isSafeInteger(pgid) ? darwinGroupMembers(pgid) : null;
-  const acquiredAtMs = Number(record.acquiredAt) * 1000;
-  if (members && groupReuseProven({ members, pgid, acquiredAtMs })) {
-    try {
-      unlinkSync(recordPath);
-    } catch {}
-    console.error(
-      `${PREFIX} dropped stale holder record ${path.basename(recordPath)}: process group ${pgid} was reused by a process that started after the slot was acquired; it was not signalled`
-    );
-    return;
-  }
-  const detail = members?.length ? ` Live members: ${members.map((member) => member.pid).join(', ')}.` : '';
+  const members = Number.isSafeInteger(pgid) ? darwinGroupMemberPids(pgid) : null;
+  const detail = members?.length ? ` Live members: ${members.join(', ')}.` : '';
   throw ambiguousDarwinProcessGroupError(
     pgid,
     `${path.basename(recordPath)} in ${path.dirname(path.dirname(recordPath))}.${detail}`
@@ -447,8 +438,7 @@ async function reapStaleUnlocked(root, className, perlPath = 'perl') {
           } catch {}
           continue;
         }
-        await dropReusedOrThrow(record, recordPath, probe, probeClosed, pgid);
-        continue;
+        await refuseUnprovableGroup(recordPath, probe, probeClosed, pgid);
       }
     }
 
@@ -629,6 +619,7 @@ function unavailableHandle(reason, options) {
     release: async () => {},
     registerGroup: async () => {},
     onLost: () => {},
+    arm: () => {},
   };
 }
 
@@ -719,6 +710,7 @@ async function acquireAt(className, options, rootOverride) {
       JSON.stringify(metadata),
       String(parseHold(env, log)),
       capacity > 1 ? path.join(root, `${className}.admission.lock`) : '',
+      options.deferArm ? 'defer' : '',
     ],
     {
       cwd,
@@ -809,6 +801,11 @@ async function acquireAt(className, options, rootOverride) {
       return () => callbacks.delete(callback);
     },
     holders: () => readHolderFiles(root, className),
+    arm: () => {
+      try {
+        child.stdin.write('ARM\n');
+      } catch {}
+    },
   };
 
   const ready = new Promise((resolve) => {
@@ -944,12 +941,13 @@ export async function acquire(className, options = {}) {
   // Clone slot first, machine slot second (see lockRoots). One wait budget covers both.
   const startedAt = Date.now();
   const maxWait = parseWait(env, () => {});
-  const first = await acquireAt(className, options, roots[0]);
+  const partOptions = { ...options, deferArm: true };
+  const first = await acquireAt(className, partOptions, roots[0]);
   if (!first.protected) return first;
-  let secondOptions = options;
+  let secondOptions = partOptions;
   if (maxWait !== null) {
     const remaining = Math.max(1, maxWait - (Date.now() - startedAt));
-    secondOptions = { ...options, env: { ...env, PH_LOCK_MAX_WAIT: `${remaining}ms` } };
+    secondOptions = { ...partOptions, env: { ...env, PH_LOCK_MAX_WAIT: `${remaining}ms` } };
   }
   let second;
   try {
@@ -964,7 +962,11 @@ export async function acquire(className, options = {}) {
   }
   const parts = [first, second];
   let released = false;
+  const arm = () => parts.forEach((part) => part.arm?.());
+  // The hold limit counts from the moment BOTH slots are held, never from the first one while queueing for the second.
+  if (!options.deferArm) arm();
   return {
+    arm,
     get protected() {
       return parts.every((part) => part.protected);
     },
@@ -998,10 +1000,21 @@ export async function acquire(className, options = {}) {
 export async function acquireMany(classes, options = {}) {
   const handles = [];
   const acquireLock = options.acquireLock ?? acquire;
+  // Every class is taken with its max-hold watchdog deferred and armed once the LAST one is held, and the wait budget is one budget
+  // for all of them, not one per class.
+  const env = options.env ?? process.env;
+  const startedAt = Date.now();
+  const maxWait = parseWait(env, () => {});
   for (const className of classes) {
     let handle;
     try {
-      handle = await acquireLock(className, options);
+      const remaining = maxWait === null ? null : Math.max(1, maxWait - (Date.now() - startedAt));
+      const classOptions = {
+        ...options,
+        deferArm: true,
+        ...(remaining === null ? {} : { env: { ...env, PH_LOCK_MAX_WAIT: `${remaining}ms` } }),
+      };
+      handle = await acquireLock(className, classOptions);
     } catch (error) {
       if (error?.code === AMBIGUOUS_DARWIN_PROCESS_GROUP || error?.code === DARWIN_GROUP_IDENTITY_REQUIRED) {
         const releaseErrors = [];
@@ -1029,9 +1042,12 @@ export async function acquireMany(classes, options = {}) {
     Object.defineProperty(handle, 'className', { value: className, enumerable: true });
     handles.push(handle);
   }
+  const arm = () => handles.forEach((handle) => handle.arm?.());
+  if (!options.deferArm) arm();
   let released = false;
   return {
     handles,
+    arm,
     get protected() {
       return handles.every((handle) => handle.protected);
     },
@@ -1063,7 +1079,9 @@ export function listHolders({ className, cwd = process.cwd(), env = process.env 
   const found = [];
   for (const name of names) {
     // Read-only: no directory creation and no probe, because the vitest/Playwright guards call this.
-    for (const { root } of lockRoots(cwd, env, name, { probe: false })) {
+    for (const { root, machine } of lockRoots(cwd, env, name, { probe: false })) {
+      // Records from a directory this user does not own exclusively could be forged (suite-exclusion trusts them), so skip it.
+      if (machine && inspectMachineRoot(root)) continue;
       for (const holder of readHolderFiles(root, name)) {
         if (seen.has(holder.id)) continue;
         seen.add(holder.id);

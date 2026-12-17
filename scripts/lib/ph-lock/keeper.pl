@@ -26,7 +26,10 @@ if (($ARGV[0] // '') eq '--reap-mutex') {
   exit 0;
 }
 
-my ($locks_json, $record_path, $metadata_json, $max_hold_ms, $admission_path) = @ARGV;
+my ($locks_json, $record_path, $metadata_json, $max_hold_ms, $admission_path, $defer_arm) = @ARGV;
+# A caller that still has to take more slots sends ARM when its LAST slot is held; until then the max-hold watchdog does not run,
+# because it would otherwise kill the waiting caller for time spent queueing.
+my $armed = (($defer_arm // '') eq 'defer') ? 0 : 1;
 my $locks = decode_json($locks_json);
 my $meta = decode_json($metadata_json);
 my ($lock_fh, $record_fh, $slot, $pgid, $stop, $released, $acquired_at, $hold_expired) = (undef, undef, undef, undef, 0, 0, undef, 0);
@@ -121,7 +124,7 @@ write_record($record_fh, $meta);
 print "ACQUIRED\n";
 
 while (!$stop && !$released) {
-  if ($max_hold_ms > 0 && (time() - $acquired_at) * 1000 >= $max_hold_ms) {
+  if ($armed && $max_hold_ms > 0 && (time() - $acquired_at) * 1000 >= $max_hold_ms) {
     print "EXPIRED\n"; $stop = 1; $hold_expired = 1; last;
   }
   next unless $selector->can_read(0.5);
@@ -133,6 +136,8 @@ while (!$stop && !$released) {
     $meta->{groupStartToken} = $2 if defined $2;
     $meta->{groupIdentityToken} = $3 if defined $3;
     write_record($record_fh, $meta); print "GROUPED\n";
+  } elsif ($line eq 'ARM') {
+    $armed = 1; $acquired_at = time();
   } elsif ($line eq 'RELEASE') {
     $released = 1; print "RELEASED\n";
   }

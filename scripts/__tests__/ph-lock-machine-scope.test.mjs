@@ -12,6 +12,7 @@ import {
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { acquire, groupReuseProven, heavySlotCount, listHolders, machineLockRoot } from '../lib/ph-lock/index.mjs';
 
@@ -350,29 +351,9 @@ describe('ph-lock: machine-wide scope for machine resources', () => {
 });
 
 describe('ph-lock: stale holders of an unprovable group', () => {
-  it('proves reuse only from a live leader that started long after the slot was acquired', () => {
-    const acquired = Date.parse('2026-12-17T10:00:00Z');
-    const pgid = 500;
-    const leader = (startedAt) => ({ pid: 500, pgid, startedMs: Date.parse(startedAt) });
-    const member = { pid: 501, pgid, startedMs: Date.parse('2026-12-17T12:00:00Z') };
-    expect(groupReuseProven({ members: [leader('2026-12-17T11:00:00Z'), member], pgid, acquiredAtMs: acquired })).toBe(
-      true
-    );
-    // Started within the startup grace of the acquisition: it can be the recorded leader.
-    expect(groupReuseProven({ members: [leader('2026-12-17T10:00:30Z')], pgid, acquiredAtMs: acquired })).toBe(false);
-    // No live leader: original members are still alive, so the group id cannot have been reused.
-    expect(groupReuseProven({ members: [member], pgid, acquiredAtMs: acquired })).toBe(false);
-    expect(groupReuseProven({ members: [], pgid, acquiredAtMs: acquired })).toBe(false);
-    expect(groupReuseProven({ members: null, pgid, acquiredAtMs: acquired })).toBe(false);
-    expect(groupReuseProven({ members: [leader('2026-12-17T11:00:00Z')], pgid, acquiredAtMs: Number.NaN })).toBe(false);
-    expect(
-      groupReuseProven({ members: [{ pid: 500, pgid, startedMs: Number.NaN }], pgid, acquiredAtMs: acquired })
-    ).toBe(false);
-  });
-
   const darwin = process.platform === 'darwin' ? it : it.skip;
 
-  async function scenario({ acquiredAtSecondsAgo, leaderless = false }) {
+  async function scenario({ leaderless = false }) {
     const parent = temp('ph-lock-ambig-');
     const lockDir = path.join(parent, 'locks');
     const holders = path.join(lockDir, 'holders', 'e2e');
@@ -385,33 +366,29 @@ describe('ph-lock: stale holders of an unprovable group', () => {
     const recordPath = path.join(holders, 'stale.json');
     writeFileSync(
       recordPath,
-      JSON.stringify({
-        id: 'stale-e2e',
-        class: 'e2e',
-        pid: -1,
-        startToken: null,
-        pgid,
-        acquiredAt: Math.floor(Date.now() / 1000) - acquiredAtSecondsAgo,
-      })
+      JSON.stringify({ id: 'stale-e2e', class: 'e2e', pid: -1, startToken: null, pgid, acquiredAt: 1 })
     );
     const env = { ...process.env, PH_LOCK_DIR: lockDir };
     const cwd = clone(parent, 'a');
     try {
-      let outcome;
       try {
-        const handle = await acquire('e2e', { env, cwd, log: quiet });
-        outcome = { acquired: true, protected: handle.protected };
-        await handle.release();
+        await acquire('e2e', { env, cwd, log: quiet });
+        return { acquired: true };
       } catch (error) {
-        outcome = { acquired: false, code: error?.code, message: error?.message };
+        let alive = true;
+        try {
+          process.kill(-pgid, 0);
+        } catch {
+          alive = false;
+        }
+        return {
+          acquired: false,
+          code: error?.code,
+          message: error?.message,
+          alive,
+          recordKept: existsSync(recordPath),
+        };
       }
-      let alive = true;
-      try {
-        process.kill(-pgid, 0);
-      } catch {
-        alive = false;
-      }
-      return { outcome, alive, recordKept: existsSync(recordPath) };
     } finally {
       try {
         process.kill(-pgid, 'SIGKILL');
@@ -419,28 +396,117 @@ describe('ph-lock: stale holders of an unprovable group', () => {
     }
   }
 
-  darwin('drops the record of a REUSED group id without signalling it', async () => {
-    // The leader started now; the slot was "acquired" three hours ago, so this leader cannot be the recorded one.
-    const result = await scenario({ acquiredAtSecondsAgo: 3 * 3600 });
-    expect(result.outcome).toEqual({ acquired: true, protected: true });
-    expect(result.recordKept).toBe(false);
-    expect(result.alive, 'the unrelated group was never signalled').toBe(true);
+  darwin('keeps refusing however old the record is, and names the blocking record and live members', async () => {
+    const result = await scenario({});
+    expect(result.acquired).toBe(false);
+    expect(result.code).toBe('PH_LOCK_AMBIGUOUS_PROCESS_GROUP');
+    expect(result.message).toContain('stale.json');
+    expect(result.message).toContain('Live members');
+    expect(result.recordKept).toBe(true);
+    expect(result.alive, 'never signalled').toBe(true);
   });
 
-  darwin('keeps refusing while the group could be the recorded one, and names the blocking record', async () => {
-    const result = await scenario({ acquiredAtSecondsAgo: 5 });
-    expect(result.outcome.acquired).toBe(false);
-    expect(result.outcome.code).toBe('PH_LOCK_AMBIGUOUS_PROCESS_GROUP');
-    expect(result.outcome.message).toContain('stale.json');
-    expect(result.outcome.message).toContain('Live members');
+  darwin('lists the surviving members of an orphan whose leader is gone', async () => {
+    const result = await scenario({ leaderless: true });
+    expect(result.code).toBe('PH_LOCK_AMBIGUOUS_PROCESS_GROUP');
+    expect(result.message).toContain('Live members');
     expect(result.recordKept).toBe(true);
-    expect(result.alive).toBe(true);
+  });
+});
+
+describe('ph-lock: max-hold and shared directories', () => {
+  it('does not run the max-hold watchdog while a caller still queues for its machine slot', async () => {
+    const parent = temp('ph-lock-hold-');
+    const machine = path.join(parent, 'machine');
+    const cloneA = clone(parent, 'a');
+    const cloneB = clone(parent, 'b');
+    const other = await acquire('e2e', { env: envFor(machine), cwd: cloneA, log: quiet });
+    const modulePath = pathToFileURL(path.resolve(process.cwd(), 'scripts/lib/ph-lock/index.mjs')).href;
+    const child = spawn(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `import { acquire } from ${JSON.stringify(modulePath)};
+         const lock = await acquire('e2e', { env: process.env, cwd: process.cwd(), log: () => {} });
+         console.log('ACQUIRED ' + lock.protected);
+         await lock.release();`,
+      ],
+      { cwd: cloneB, env: envFor(machine, { PH_LOCK_MAX_HOLD: '1s' }), stdio: ['ignore', 'pipe', 'pipe'] }
+    );
+    let output = '';
+    child.stdout.on('data', (chunk) => (output += chunk));
+    child.stderr.on('data', (chunk) => (output += chunk));
+    const closed = new Promise((resolve) => child.once('close', (code, signal) => resolve({ code, signal })));
+    try {
+      // Longer than the 1s hold limit: the clone-slot keeper must not count this time as holding.
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+      expect(child.exitCode, output).toBeNull();
+      expect(child.signalCode).toBeNull();
+      await other.release();
+      const end = await closed;
+      expect(end).toEqual({ code: 0, signal: null });
+      expect(output).toContain('ACQUIRED true');
+    } finally {
+      child.kill('SIGKILL');
+    }
   });
 
-  darwin('never drops the record of a surviving orphan whose leader is gone, however old', async () => {
-    const result = await scenario({ acquiredAtSecondsAgo: 3 * 3600, leaderless: true });
-    expect(result.outcome.acquired).toBe(false);
-    expect(result.outcome.code).toBe('PH_LOCK_AMBIGUOUS_PROCESS_GROUP');
-    expect(result.recordKept).toBe(true);
+  async function holdForever(envExtra, functionBody) {
+    const parent = temp('ph-lock-hold-');
+    const machine = path.join(parent, 'machine');
+    const cwd = clone(parent, 'a');
+    const modulePath = pathToFileURL(path.resolve(process.cwd(), 'scripts/lib/ph-lock/index.mjs')).href;
+    const child = spawn(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `import { acquire, acquireMany } from ${JSON.stringify(modulePath)};\n${functionBody}\nconsole.log('ACQUIRED');\nsetInterval(() => {}, 1000);`,
+      ],
+      { cwd, env: envFor(machine, envExtra), stdio: ['ignore', 'pipe', 'pipe'] }
+    );
+    const closed = new Promise((resolve) => child.once('close', (code, signal) => resolve({ code, signal })));
+    try {
+      return await Promise.race([closed, new Promise((resolve) => setTimeout(() => resolve('still running'), 8000))]);
+    } finally {
+      child.kill('SIGKILL');
+    }
+  }
+
+  it('still enforces max-hold on a dual-slot hold once acquired', async () => {
+    const end = await holdForever(
+      { PH_LOCK_MAX_HOLD: '1s' },
+      "await acquire('e2e', { env: process.env, cwd: process.cwd(), log: () => {} });"
+    );
+    expect(end).not.toBe('still running');
+    expect(end.signal).toBe('SIGTERM');
+  });
+
+  it('still enforces max-hold on every slot of acquireMany once all are acquired', async () => {
+    const end = await holdForever(
+      { PH_LOCK_MAX_HOLD: '1s' },
+      "await acquireMany(['suite', 'e2e'], { env: process.env, cwd: process.cwd(), log: () => {} });"
+    );
+    expect(end).not.toBe('still running');
+    expect(end.signal).toBe('SIGTERM');
+  });
+
+  it('ignores holder records in a machine directory that this user does not own exclusively', async () => {
+    const parent = temp('ph-lock-trust-');
+    const machine = path.join(parent, 'machine');
+    const cloneA = clone(parent, 'a');
+    const held = await acquire('e2e', { env: envFor(machine), cwd: cloneA, log: quiet });
+    try {
+      // One job is recorded in both roots.
+      expect(listHolders({ className: 'e2e', cwd: cloneA, env: envFor(machine) })).toHaveLength(2);
+      chmodSync(machine, 0o777);
+      expect(listHolders({ className: 'e2e', cwd: cloneA, env: envFor(machine) })).toHaveLength(1);
+      // The clone copy is still listed; the machine copy of the same job is what was skipped.
+      expect(recordNames(path.join(cloneA, '.git', 'ph-locks'), 'e2e')).toHaveLength(1);
+    } finally {
+      chmodSync(machine, 0o700);
+      await held.release();
+    }
   });
 });
