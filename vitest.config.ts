@@ -14,6 +14,14 @@ const constrainedWorkerHost =
 export default defineConfig({
   // Vitest keeps its results cache under this, in `vitest/`.
   cacheDir: toolCache.vite,
+  // A task worktree commonly shares the main checkout's `node_modules` through a symlink. Vite refuses to serve files (the
+  // `?url` wasm imports of the AVIF codec) that resolve outside the worktree root, so every spec importing them failed to
+  // load there. Mirror vite.config.ts: allow this root and the shared checkout's `node_modules` (.kilo/worktrees/<name>/ -> root).
+  server: {
+    fs: {
+      allow: [path.resolve(import.meta.dirname), path.resolve(import.meta.dirname, '..', '..', '..', 'node_modules')],
+    },
+  },
   test: {
     fsModuleCachePath: toolCache.vitestModules,
     environment: 'jsdom',
