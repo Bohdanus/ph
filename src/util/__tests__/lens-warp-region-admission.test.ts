@@ -158,6 +158,22 @@ describe('admitLensWarpRegion', () => {
     );
   });
 
+  it('refuses a non-positive, fractional or unsafe sensor size for difference-spec only', () => {
+    const region = { x: 0, y: 0, width: 3, height: 2 };
+    for (const bad of [
+      { width: -4, height: -4 },
+      { width: 2.5, height: 4 },
+      { width: 4, height: 0 },
+      { width: 0, height: 4 },
+      { width: Number.NaN, height: 4 },
+      { width: 2 ** 53, height: 4 },
+    ]) {
+      expect(() => admitLensWarpRegion(region, bad, 'difference-spec')).toThrow(RangeError);
+      expect(() => admitLensWarpRegion(region, bad, 'difference-spec')).toThrow(/sensor size/);
+      expect(() => admitLensWarpRegion(region, bad, 'per-channel')).not.toThrow();
+    }
+  });
+
   it('admits legal negative origins and refuses a negative origin whose end coordinate is unsafe', () => {
     expect(() =>
       admitLensWarpRegion({ x: -MAX_SAFE, y: -MAX_SAFE, width: 2, height: 2 }, sensor, 'per-channel')
