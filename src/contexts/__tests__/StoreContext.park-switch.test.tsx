@@ -78,7 +78,24 @@ vi.mock('../layer-renderer.ts', async (importOriginal) => {
   return { ...actual, drawLayersToCanvas: vi.fn(() => true) };
 });
 
-afterEach(() => vi.restoreAllMocks());
+// A seam for the one reducer that cannot throw from its payload (CLOSE_LIVE_DOCUMENT has none): the slice capture it reads can be made to throw.
+const captureControl = vi.hoisted(() => ({ failWith: null as Error | null }));
+vi.mock('../document-slice.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../document-slice.ts')>();
+  return {
+    ...actual,
+    captureDocumentSlice: ((...args: Parameters<typeof actual.captureDocumentSlice>) => {
+      // Only the close reducer captures the pristine workspace; admission checks and the harness capture live documents.
+      if (captureControl.failWith && args[0].documentId === 'uninitialized') throw captureControl.failWith;
+      return actual.captureDocumentSlice(...args);
+    }) as typeof actual.captureDocumentSlice,
+  };
+});
+
+afterEach(() => {
+  captureControl.failWith = null;
+  vi.restoreAllMocks();
+});
 
 describe('parking and switching documents in the store', () => {
   it('replacing with retainOutgoing keeps the outgoing document alive; without it the outgoing is disposed as before', () => {
@@ -582,5 +599,124 @@ describe('a throwing dispatch is atomic with respect to the parked set', () => {
       result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-a' } });
     });
     expect(dispose).toHaveBeenCalledWith('photo-a');
+  });
+});
+
+/**
+ * PEWORK-951: dispose and release run BEFORE the bookkeeping that forgets a document, so a throw leaves the document retryable
+ * (released ids stay parked) or intact (a close whose reducer throws disposes nothing). Throws are injected at the existing seams:
+ * the asset registry and presentation scope methods, and the capture of the pristine workspace that the close reducer reads.
+ */
+describe('dispose ordering for release and close', () => {
+  it('RELEASE_PARKED_DOCUMENT whose dispose throws leaves the id parked, and a second release succeeds', () => {
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const releaseScope = vi.spyOn(DocumentPresentationScope.prototype, 'releaseDocument');
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    const a = leave(result);
+    openPhoto(result, 'photo-b', 'B', true);
+    dispose.mockImplementationOnce(() => {
+      throw BOOM;
+    });
+
+    expect(() => {
+      act(() => {
+        result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-a' } });
+      });
+    }).toThrow(BOOM);
+    expect(releaseScope).not.toHaveBeenCalledWith('photo-a');
+
+    // Still parked: a switch to it is allowed (it would be refused had the id been forgotten), so check release first.
+    act(() => {
+      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-a' } });
+    });
+    expect(dispose.mock.calls.filter(([id]) => id === 'photo-a')).toHaveLength(2);
+    expect(releaseScope).toHaveBeenCalledWith('photo-a');
+
+    // Now it is gone for good: a third release is refused and a switch to it is refused.
+    const before = live(result);
+    act(() => {
+      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-a' } });
+      result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: a } });
+    });
+    expect(dispose.mock.calls.filter(([id]) => id === 'photo-a')).toHaveLength(2);
+    expect(live(result)).toBe(before);
+  });
+
+  it('RELEASE_PARKED_DOCUMENT whose presentation release throws leaves the id parked and a retry completes it', () => {
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const releaseScope = vi.spyOn(DocumentPresentationScope.prototype, 'releaseDocument');
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    const a = leave(result);
+    openPhoto(result, 'photo-b', 'B', true);
+    releaseScope.mockImplementationOnce(() => {
+      throw BOOM;
+    });
+
+    expect(() => {
+      act(() => {
+        result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-a' } });
+      });
+    }).toThrow(BOOM);
+
+    // The registry already marked the document disposed, so the retry never frees twice; the presentation release runs again.
+    act(() => {
+      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-a' } });
+    });
+    expect(releaseScope.mock.calls.filter(([id]) => id === 'photo-a')).toHaveLength(2);
+
+    const before = live(result);
+    act(() => {
+      result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: a } });
+    });
+    expect(live(result)).toBe(before);
+    expect(dispose).toHaveBeenCalledWith('photo-a');
+  });
+
+  it('CLOSE_LIVE_DOCUMENT whose reducer throws keeps the document live and disposes nothing; a later close succeeds', () => {
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    const before = live(result);
+
+    captureControl.failWith = BOOM;
+    expect(() => {
+      act(() => {
+        result.current.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' });
+      });
+    }).toThrow(BOOM);
+    captureControl.failWith = null;
+
+    expect(live(result)).toBe(before);
+    expect(live(result).documentId).toBe('photo-a');
+    expect(dispose).not.toHaveBeenCalledWith('photo-a');
+
+    act(() => {
+      result.current.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' });
+    });
+    expect(live(result).documentId).toBe('uninitialized');
+    expect(dispose).toHaveBeenCalledWith('photo-a');
+  });
+
+  it('CLOSE_LIVE_DOCUMENT whose dispose throws keeps the document live and the workspace state unchanged', () => {
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    const before = live(result);
+    const draft = { target: {} as never };
+    result.current.store.previewLayers.current = draft;
+    dispose.mockImplementationOnce(() => {
+      throw BOOM;
+    });
+
+    expect(() => {
+      act(() => {
+        result.current.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' });
+      });
+    }).toThrow(BOOM);
+
+    expect(live(result)).toBe(before);
+    expect(result.current.store.previewLayers.current).toBe(draft);
   });
 });
