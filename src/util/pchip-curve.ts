@@ -154,7 +154,8 @@ export function bakeCurveLut(knots: ReadonlyArray<CurveKnot>, size: number = DEF
 }
 
 /**
- * Linear interpolation into a 1D LUT. t is clamped to [0, 1]; a non-finite t samples the first entry.
+ * Linear interpolation into a 1D LUT. t is clamped to [0, 1]; a non-finite t samples the first entry:
+ * NaN and -Infinity, and also +Infinity, which does not clamp to the last entry.
  * A table with fewer than two entries has no segment to interpolate and is refused with a RangeError
  * (as bakeCurveLut and applyShaperCurve do) rather than reading past its ends and returning NaN.
  */

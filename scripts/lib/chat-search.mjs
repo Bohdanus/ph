@@ -140,8 +140,10 @@ export function escapeLike(phrase) {
  * `c+++` is `c`, `c++17` is `c17`, `#hashtag` is `hashtag` and a lone `+`,
  * `++` or `#` is not a term. Every consumer compares terms as literal text (a
  * bound LIKE pattern whose wildcards are escaped, `instr`, or `includes`), so
- * a kept suffix needs no further quoting; `validateTerm` still vets the part
- * before the suffix and the suffix itself is one of these two literals.
+ * a kept suffix needs no further quoting. The character filter has already
+ * removed everything the allowlist rejects, so `validateTerm` on the part
+ * before the suffix is a defence-in-depth check that today only refuses an
+ * empty base; the suffix is one of these two literals and is not vetted.
  */
 const SYMBOL_SUFFIX = /^(.*[\p{L}\p{N}]\p{M}*)(\+\+|#)$/u;
 

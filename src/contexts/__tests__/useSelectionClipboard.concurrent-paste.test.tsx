@@ -156,7 +156,9 @@ beforeEach(() => {
     'createImageBitmap',
     vi.fn((source: { width: number; height: number; transferToImageBitmap?: () => PixelCarrier }) => {
       // The store's own post-publication materialisation also calls `createImageBitmap`; only the
-      // paste's `immutableRaster` request is the deferred race point. The rest resolve at once.
+      // paste's `immutableRaster` request is the deferred race point. The rest resolve at once. The stack-text
+      // discriminator depends on that function keeping the name `immutableRaster`; renaming it makes every call resolve
+      // at once and the race this file exercises is no longer set up.
       if (!new Error().stack?.includes('immutableRaster')) {
         return Promise.resolve({
           width: source.width,
@@ -207,8 +209,8 @@ describe('overlapping in-app pastes into one document (PEWORK-618)', () => {
     const result = setup(ordinary());
     const a = startPaste(result, RED);
     const b = startPaste(result, BLUE);
-    const sourceNamesAtStart = deferreds.length;
-    expect(sourceNamesAtStart).toBe(2);
+    const deferredRasterRequests = deferreds.length;
+    expect(deferredRasterRequests).toBe(2);
 
     for (const index of order) await settle(index);
     await expect(Promise.all([a, b])).resolves.toEqual([true, true]);
