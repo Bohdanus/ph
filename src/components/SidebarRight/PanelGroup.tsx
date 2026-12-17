@@ -161,7 +161,8 @@ const PanelGroup = ({
               // activating on keydown fires while the key is still down, so a user who changes
               // their mind cannot take it back.
               event.preventDefault();
-              spaceHeldRef.current = true;
+              // Only the first press arms: an auto-repeat keydown (or one that began on another element) must not.
+              if (!event.repeat) spaceHeldRef.current = true;
             }
           }}
           // Focus leaving disarms Space: a keyup that arrives after focus returned belongs to a different focus epoch.
