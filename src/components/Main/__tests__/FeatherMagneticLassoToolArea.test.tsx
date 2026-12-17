@@ -460,6 +460,51 @@ describe('FeatherMagneticLassoToolArea', () => {
     expect(selectionEdits()).toHaveLength(0);
   });
 
+  describe('a double-click that straddles a removed anchor', () => {
+    const anchors = [
+      [10, 10],
+      [100, 10],
+      [100, 100],
+      [10, 100],
+    ];
+    const setup = () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(1_000);
+      const { container } = render(
+        <FeatherMagneticLassoToolArea
+          overlayCtxRef={{ current: createMockContext() }}
+          className="test-feather-lasso-area"
+        />
+      );
+      const toolArea = container.firstElementChild as HTMLDivElement;
+      for (const [x, y] of anchors) fireEvent.pointerDown(toolArea, { button: 0, clientX: x, clientY: y });
+      return toolArea;
+    };
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('control: a second click beside the last anchor within the window closes the draft', () => {
+      const toolArea = setup();
+      vi.setSystemTime(1_050);
+      fireEvent.pointerDown(toolArea, { button: 0, clientX: 12, clientY: 101 });
+
+      expect(selectionEdits()).toHaveLength(1);
+    });
+
+    it('removing the last anchor means a replacement beside it is a new click, not a double-click', () => {
+      const toolArea = setup();
+      h.shortcutHandlers.get('Backspace')?.();
+      vi.setSystemTime(1_050);
+      fireEvent.pointerDown(toolArea, { button: 0, clientX: 12, clientY: 101 });
+
+      expect(selectionEdits()).toHaveLength(0);
+      h.shortcutHandlers.get('Enter')?.();
+      expect(selectionEdits()).toHaveLength(1);
+    });
+  });
+
   it('cancels the current draft with Escape', () => {
     const mockCtx = createMockContext();
     const { container } = render(
