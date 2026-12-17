@@ -780,6 +780,44 @@ describe('pasteSelectionClipboard', () => {
       ).resolves.toBe('Layer 3');
     });
 
+    it('numbers two successive pastes from the updated layer record, never repeating a label', async () => {
+      storeState.layers = { a: { name: 'Layer 9007199254740991' }, b: { name: 'Layer 9007199254740992' } };
+      storeState.selectionClipboard = createClipboard();
+      render(<ClipboardProbe />);
+
+      await expect(paste()).resolves.toBe(true);
+      const first = (createLayerFromBitmapMock.mock.calls[0]![0] as { name: string }).name;
+      storeState.layers = { ...storeState.layers, c: { name: first } };
+      await expect(paste()).resolves.toBe(true);
+      const second = (createLayerFromBitmapMock.mock.calls[1]![0] as { name: string }).name;
+
+      expect([first, second]).toEqual(['Layer 1', 'Layer 2']);
+    });
+
+    it('applies the same numbering to the system clipboard image paste', async () => {
+      storeState.layers = { a: { name: 'Layer 5' }, b: { name: `Layer ${'9'.repeat(309)}` } };
+      readImageFromClipboardMock.mockResolvedValue({ bitmap: createMockImageBitmap(20, 10), mimeType: 'image/png' });
+      render(<ClipboardProbe />);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Paste System Image' }));
+      await expect(lastPaste).resolves.toBe(true);
+
+      expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'Layer 6' }));
+    });
+
+    it('leaves the layer record untouched when the layer creation is refused', async () => {
+      const layers = { a: { name: 'Layer 9007199254740992' } };
+      storeState.layers = layers;
+      storeState.selectionClipboard = createClipboard();
+      createLayerFromBitmapMock.mockResolvedValue(false);
+      render(<ClipboardProbe />);
+
+      await expect(paste()).resolves.toBe(false);
+
+      expect(storeState.layers).toBe(layers);
+      expect(layers).toEqual({ a: { name: 'Layer 9007199254740992' } });
+    });
+
     it('keeps max + 1 for ordinary and zero-padded labels and ignores non-matching names', async () => {
       await expect(pasteWithLayerNames(['Layer 9', 'Layer 007', 'layer 40', 'Layer 3 copy'])).resolves.toBe('Layer 10');
     });

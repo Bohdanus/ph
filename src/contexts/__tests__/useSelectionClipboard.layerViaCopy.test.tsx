@@ -361,6 +361,20 @@ describe('useSelectionClipboard layerViaCopy', () => {
     expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'Layer 4' }));
   });
 
+  it('does not repeat or overflow the copied layer number after an extreme rename', async () => {
+    stubPixelOffscreenCanvas();
+    storeState.layers = {
+      a: { name: 'Layer 3' },
+      b: { name: 'Layer 9007199254740992' },
+      c: { name: `Layer ${'9'.repeat(309)}` },
+    };
+    const api = renderProbe();
+
+    await expect(api.layerViaCopy()).resolves.toBe(true);
+
+    expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'Layer 4' }));
+  });
+
   it('falls back to the first selection flagged active when no id points at one', async () => {
     stubPixelOffscreenCanvas();
     storeState.selections = [polygonSelection({ id: 'first', isActive: false }), polygonSelection({ id: 'second' })];
