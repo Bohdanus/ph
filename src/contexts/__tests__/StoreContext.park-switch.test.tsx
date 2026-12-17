@@ -375,3 +375,66 @@ function photoSlice(documentId: string): DocumentSlice {
   unmount();
   return slice;
 }
+
+describe('closing the live document', () => {
+  it('leaves the empty workspace, disposes the document, and the revision keeps counting', () => {
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    const revision = live(result).documentRevision;
+
+    act(() => {
+      result.current.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' });
+    });
+
+    const state = live(result);
+    expect(state.documentId).toBe('uninitialized');
+    expect(state.hasImage).toBe(false);
+    expect(state.history).toEqual([]);
+    expect(state.documentRevision).toBe(revision + 1);
+    expect(state.renderSelector.documentRevision).toBe(revision + 1);
+    expect(dispose).toHaveBeenCalledWith('photo-a');
+  });
+
+  it('is refused with no document, and while a history replay is unpublished', () => {
+    const result = setup();
+    const empty = live(result);
+    act(() => {
+      result.current.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' });
+    });
+    expect(live(result)).toBe(empty);
+
+    openPhoto(result, 'photo-a', 'A', false);
+    const state = live(result);
+    result.current.store.beginHistoryReplayPresentation(state.documentId, state.documentRevision);
+    act(() => {
+      result.current.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' });
+    });
+    expect(live(result)).toBe(state);
+  });
+
+  it('is refused while another photo is parked (it would strand it)', () => {
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    openPhoto(result, 'photo-b', 'B', true);
+    const state = live(result);
+
+    act(() => {
+      result.current.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' });
+    });
+
+    expect(live(result)).toBe(state);
+  });
+
+  it('does not touch shared state: colours and tool stay', () => {
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    act(() => {
+      result.current.dispatch({ type: 'SET_COLOR', payload: '#123456' });
+    });
+    act(() => {
+      result.current.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' });
+    });
+    expect(live(result).color).toBe('#123456');
+  });
+});

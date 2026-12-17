@@ -17,6 +17,15 @@
  */
 import { captureDocumentSlice, isDocumentSlice, type DocumentSlice } from './document-slice.ts';
 import type { Action, StoreData } from './StoreContext.tsx';
+import { checkDataToken } from '../engine/workspace/session-identity.ts';
+import {
+  closeSession,
+  dataTokenFor,
+  getSession,
+  observeSession,
+  type SessionRecord,
+} from '../engine/workspace/session-registry.ts';
+import { captureStoreDataToken, observeStoreSession } from '../engine/workspace/store-session.ts';
 import { createWorkspaceStore } from '../engine/workspace/workspace-store.ts';
 
 export type StoreWorkspaceHost = Readonly<{
@@ -33,6 +42,24 @@ export type AddPhotoOutcome =
   | Readonly<{ ok: true; sessionId: string }>
   | Readonly<{ ok: false; reason: 'no-active-photo' | 'live-mismatch' | 'duplicate-document' | 'store-refused' }>;
 
+/** The user's answer for ONE photo (the app's Save/Discard/Cancel meaning is the caller's). Anything but 'discard' keeps it. */
+export type CloseDecision = 'discard' | 'cancel';
+
+export type ClosePhotoOutcome =
+  | Readonly<{ ok: true; closedId: string; activeId: string | null }>
+  | Readonly<{
+      ok: false;
+      reason:
+        | 'missing-target'
+        | 'closed'
+        | 'cancelled'
+        | 'stale-target'
+        | 'live-mismatch'
+        | 'neighbor-failed'
+        | 'superseded'
+        | 'store-refused';
+    }>;
+
 export function createStoreWorkspace(host: StoreWorkspaceHost) {
   const workspace = createWorkspaceStore<DocumentSlice, DocumentSlice>({
     prepare: async (target) => target.data,
@@ -46,8 +73,71 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     },
   });
 
+  async function closePhoto(
+    sessionId: unknown,
+    decide: (record: SessionRecord<DocumentSlice>) => Promise<CloseDecision>
+  ): Promise<ClosePhotoOutcome> {
+    const start = workspace.getSnapshot();
+    const record = getSession(start, sessionId);
+    if (!record) {
+      const probe = closeSession(start, sessionId);
+      return { ok: false, reason: !probe.ok && probe.reason === 'closed' ? 'closed' : 'missing-target' };
+    }
+    const wasActive = start.activeId === record.id;
+    // What the user is about to decide about: the registry's lifetime for a parked photo, the live document for the active one.
+    const live = host.getCurrentState();
+    if (wasActive && live.documentId !== record.data.documentId) return { ok: false, reason: 'live-mismatch' };
+    const targetToken = wasActive ? captureStoreDataToken(live) : dataTokenFor(start, record.id);
+    const answer = await decide(record);
+    if (answer !== 'discard') return { ok: false, reason: 'cancelled' };
+
+    const now = workspace.getSnapshot();
+    if (!getSession(now, record.id)) return { ok: false, reason: 'closed' };
+    const stillSame =
+      targetToken !== null &&
+      (wasActive
+        ? now.activeId === record.id && checkDataToken(targetToken, observeStoreSession(host.getCurrentState())).ok
+        : now.activeId !== record.id && checkDataToken(targetToken, observeSession(now, record.id)).ok);
+    if (!stillSame) return { ok: false, reason: 'stale-target' };
+
+    if (!wasActive) {
+      if (!workspace.close(record.id)) return { ok: false, reason: 'closed' };
+      host.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: record.data.documentId } });
+      return { ok: true, closedId: record.id, activeId: now.activeId };
+    }
+
+    const order = now.sessions.map((session) => session.id);
+    const index = order.indexOf(record.id);
+    const neighbor = order[index + 1] ?? order[index - 1] ?? null;
+    if (neighbor === null) {
+      host.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' });
+      if (host.getCurrentState().documentId === record.data.documentId) return { ok: false, reason: 'store-refused' };
+      workspace.close(record.id);
+      return { ok: true, closedId: record.id, activeId: null };
+    }
+    const switched = await workspace.switchTo(neighbor);
+    if (!switched.ok) return { ok: false, reason: switched.reason === 'superseded' ? 'superseded' : 'neighbor-failed' };
+    const after = workspace.getSnapshot();
+    // The user may have moved again while the neighbour was preparing; only close this photo if it is still a parked one.
+    if (after.activeId === record.id || !getSession(after, record.id)) return { ok: false, reason: 'superseded' };
+    workspace.close(record.id);
+    host.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: record.data.documentId } });
+    return { ok: true, closedId: record.id, activeId: workspace.getSnapshot().activeId };
+  }
+
   return {
     workspace,
+    /**
+     * Closes ONLY the requested photo (PEWORK-579). The photo's lifetime is captured at the request; `decide` is asked about THAT
+     * photo; after the wait the target is judged against a fresh reading, so a photo edited, closed or replaced while the user was
+     * deciding is `stale-target`/`closed`, never closed on the strength of an answer about other content.
+     *  - parked photo: its session ends and its assets are released; the active photo is untouched;
+     *  - active photo with a neighbour: the neighbour is made active first through the switcher (a failed preparation keeps this
+     *    photo open and active), then this photo, now parked, is released;
+     *  - the last photo: the live document is closed and the workspace is empty.
+     * Closing never writes another session's slice.
+     */
+    closePhoto,
     /** Registers the photo that is live right now as the active session. */
     adoptLive(label: string): string | null {
       if (!isDocumentSlice(captureDocumentSlice(host.getCurrentState()))) return null;

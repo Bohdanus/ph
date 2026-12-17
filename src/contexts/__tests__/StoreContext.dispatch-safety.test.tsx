@@ -153,6 +153,7 @@ describe('the intercepted action kinds', () => {
       'REPLACE_DOCUMENT',
       'SWITCH_DOCUMENT',
       'RELEASE_PARKED_DOCUMENT',
+      'CLOSE_LIVE_DOCUMENT',
     ]);
     expect(new Set(INTERCEPTED_STORE_ACTION_TYPES).size).toBe(INTERCEPTED_STORE_ACTION_TYPES.length);
   });

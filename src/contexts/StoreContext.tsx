@@ -474,6 +474,12 @@ export type Action =
    * document that was live. Refused with no state change unless `incoming` is a parked document.
    */
   | { type: 'SWITCH_DOCUMENT'; payload: { incoming: DocumentSlice } }
+  /**
+   * End the LIVE document and leave the store with no document (the empty workspace), for closing the last photo. The id is
+   * disposed like any departing document; the revision keeps counting so nothing from the closed document can match it again.
+   * Refused with no state change when there is no real live document or a history replay is unpublished.
+   */
+  | { type: 'CLOSE_LIVE_DOCUMENT' }
   /** End a parked document's lifetime: its assets and presentation caches are released. Refused for a live or unknown id. */
   | { type: 'RELEASE_PARKED_DOCUMENT'; payload: { documentId: string } }
   | {
@@ -549,6 +555,7 @@ export const INTERCEPTED_STORE_ACTION_TYPES = [
   'REPLACE_DOCUMENT',
   'SWITCH_DOCUMENT',
   'RELEASE_PARKED_DOCUMENT',
+  'CLOSE_LIVE_DOCUMENT',
 ] as const satisfies readonly StoreAction['type'][];
 
 const INTERCEPTED_STORE_ACTIONS: ReadonlySet<StoreAction['type']> = new Set(INTERCEPTED_STORE_ACTION_TYPES);
@@ -1171,6 +1178,12 @@ function reducer(state: StoreData, action: StoreAction): StoreData {
     // A release only touches the asset registry and the presentation scope, which the dispatcher owns.
     case 'RELEASE_PARKED_DOCUMENT':
       return state;
+    case 'CLOSE_LIVE_DOCUMENT':
+      return {
+        ...applyDocumentSlice(state, captureDocumentSlice(initialState)),
+        documentRevision: state.documentRevision + 1,
+        renderSelector: { ...initialState.renderSelector, documentRevision: state.documentRevision + 1 },
+      };
     case 'SET_COLOR':
       return { ...state, color: action.payload };
     case 'SET_BACKGROUND_COLOR':
@@ -2423,6 +2436,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       previewLayersRef.current = {};
       replayAnchor.current = null;
       rawDispatch(action);
+      return;
+    }
+    if (action.type === 'CLOSE_LIVE_DOCUMENT') {
+      if (!canPark(currentState)) return;
+      // Closing the live document while others are parked would strand them (nothing could be switched to again).
+      if (parkedDocumentIdsRef.current.size > 0) return;
+      if (hasPendingHistoryReplayPresentation(currentState.documentId, currentState.documentRevision)) return;
+      // The same departure as a replacement that does not retain: the document's assets and presentation caches end with it.
+      getAssetRegistry().disposeDocument(currentState.documentId);
+      latestStateRef.current = reducer(currentState, action);
+      previewLayersRef.current = {};
+      replayAnchor.current = null;
+      viewStateRef.current = resetViewTransformPreservingPreferences(viewStateRef.current);
+      rawDispatch(action);
+      clearTextRasterCache();
       return;
     }
     if (action.type === 'RELEASE_PARKED_DOCUMENT') {
