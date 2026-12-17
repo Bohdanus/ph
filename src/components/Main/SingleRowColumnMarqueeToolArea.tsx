@@ -279,10 +279,14 @@ export const SingleRowColumnMarqueeToolArea = ({ className, overlayCtxRef }: Sin
     // release either way and a shortcut pressed in between would clear or mutate the
     // document the pending commit then truncates.
     const gestureKind: DocumentGestureKind = isColumn ? 'single-column-marquee' : 'single-row-marquee';
-    if (claimDocumentGesture(gestureKind, pointerId)) {
-      claimedKindRef.current = gestureKind;
-      claimedPointerIdRef.current = pointerId;
+    if (!claimDocumentGesture(gestureKind, pointerId)) {
+      // A refused claim starts no drag and publishes no preview. The hook already tracked this
+      // pointer on the way in, so hand it back or every later press is refused.
+      releasePointer();
+      return;
     }
+    claimedKindRef.current = gestureKind;
+    claimedPointerIdRef.current = pointerId;
 
     if (isPressOnActiveBand(documentStart, activeSelection)) {
       dragRef.current = {

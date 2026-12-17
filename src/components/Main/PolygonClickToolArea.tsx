@@ -454,22 +454,25 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
    * of the same shape, differing only in what they release, is easier to keep
    * honest than one pair with a flag.
    */
-  function captureSelectionPointer(event: PointerEvent<HTMLDivElement>) {
+  function captureSelectionPointer(event: PointerEvent<HTMLDivElement>): boolean {
     const pointerId = getPointerId(event);
 
-    // A losing press owns neither the document nor the surface capture. Keep the
-    // ref untouched so its release route cannot release a foreign pointer.
-    if (!claimDocumentGesture('polygon-selection', pointerId)) return;
+    // A losing press owns neither the document nor the surface capture, and the
+    // caller must start no drag for it. Keep the ref untouched so its release
+    // route cannot release a foreign pointer.
+    if (!claimDocumentGesture('polygon-selection', pointerId)) return false;
 
     selectionPointerIdRef.current = pointerId;
 
-    if (pointerId === null) return;
+    if (pointerId === null) return true;
 
     try {
       event.currentTarget.setPointerCapture(pointerId);
     } catch {
       // Pointer capture is not available in some test/browser fallback environments.
     }
+
+    return true;
   }
 
   function clampToImage(point: Point): Point {
@@ -694,6 +697,12 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
     if (activeAnchorSelection) {
       const anchorIndex = findSelectionAnchorAtPoint(activeAnchorSelection, documentCoords, containScale.current);
       if (anchorIndex !== null) {
+        // Captured HERE and not at the top of the handler: the branches below
+        // that add an anchor are the multi-click polygonal workflow, and
+        // capturing a click that is not a drag would keep the surface capturing
+        // across an arbitrarily long run of clicks. The drag exists only once
+        // the claim is won; a refused press starts nothing.
+        if (!captureSelectionPointer(event)) return;
         selectionDragRef.current = {
           type: 'anchor',
           anchorIndex,
@@ -701,16 +710,12 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
           baseline: activeAnchorSelection,
           selection: activeAnchorSelection,
         };
-        // Captured HERE and not at the top of the handler: the branches below
-        // that add an anchor are the multi-click polygonal workflow, and
-        // capturing a click that is not a drag would keep the surface capturing
-        // across an arbitrarily long run of clicks.
-        captureSelectionPointer(event);
         return;
       }
     }
 
     if (activeSelection) {
+      if (!captureSelectionPointer(event)) return;
       selectionDragRef.current = {
         type: 'selection',
         origin: documentCoords,
@@ -718,7 +723,6 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
         baseline: activeSelection,
         selection: activeSelection,
       };
-      captureSelectionPointer(event);
       return;
     }
 

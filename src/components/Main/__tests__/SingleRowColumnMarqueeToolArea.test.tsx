@@ -6,7 +6,12 @@ import {
   SINGLE_COLUMN_MARQUEE_SOURCE_TOOL,
   SINGLE_ROW_MARQUEE_SOURCE_TOOL,
 } from '../../../tools/singleRowColumnMarquee.ts';
-import { isDocumentGestureOpen, readDocumentGesture, resetDocumentGestures } from '../../../hooks/document-gesture.ts';
+import {
+  claimDocumentGesture,
+  isDocumentGestureOpen,
+  readDocumentGesture,
+  resetDocumentGestures,
+} from '../../../hooks/document-gesture.ts';
 import { clearSelectionDragPreview, readSelectionDragPreview } from '../../../hooks/selection-drag-preview.ts';
 import { SELECTION_ACTION } from '../../../util/constants.ts';
 import type { Point, Selection, Size } from '../../../contexts/general-types.ts';
@@ -1106,6 +1111,35 @@ describe('SingleRowColumnMarqueeToolArea', () => {
       });
 
       expect(isDocumentGestureOpen()).toBe(false);
+    });
+
+    it('starts no drag, publishes no preview and commits nothing when another claim is held (create arm)', () => {
+      expect(claimDocumentGesture('paint-stroke', 99)).toBe(true);
+      const toolArea = renderArea();
+
+      gesture(toolArea, [canvas(5, 20), canvas(5, 40), canvas(5, 60)], 4);
+
+      expect(readSelectionDragPreview()).toBeNull();
+      expect(dispatchMock).not.toHaveBeenCalled();
+      expect(pointerState.activePointer).toBeNull();
+      expect(readDocumentGesture()).toEqual({ kind: 'paint-stroke', pointerId: 99 });
+    });
+
+    it('starts no drag, publishes no preview and commits nothing when another claim is held (move arm)', () => {
+      storeState.selections = [bandSelection(60)];
+      storeState.activeSelectionId = 'selection-1';
+      expect(claimDocumentGesture('paint-stroke', 99)).toBe(true);
+      const toolArea = renderArea();
+
+      fireEvent.pointerDown(toolArea, { button: 0, pointerId: 6, ...canvas(100, 60) });
+      fireEvent.pointerMove(toolArea, { button: 0, pointerId: 6, ...canvas(100, 80) });
+      expect(readSelectionDragPreview()).toBeNull();
+      fireEvent.pointerUp(toolArea, { button: 0, pointerId: 6, ...canvas(100, 80) });
+
+      expect(readSelectionDragPreview()).toBeNull();
+      expect(dispatchMock).not.toHaveBeenCalled();
+      expect(pointerState.activePointer).toBeNull();
+      expect(readDocumentGesture()).toEqual({ kind: 'paint-stroke', pointerId: 99 });
     });
 
     it('claims under the COLUMN kind while the column tool is active', () => {
