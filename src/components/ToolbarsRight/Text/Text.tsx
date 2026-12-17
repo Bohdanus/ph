@@ -387,10 +387,10 @@ const Text: React.FC<{}> = () => {
       <div className="flex flex-col">
         <label
           htmlFor="font-size-input"
-          className="flex mb-1 justify-between text-[10px] leading-none font-medium text-gray-700 dark:text-gray-300"
+          className="flex mb-1 justify-between gap-2 text-[10px] leading-none font-medium text-gray-700 dark:text-gray-300"
         >
           Font Size
-          <span className="text-gray-500 dark:text-gray-400">
+          <span className="whitespace-nowrap text-gray-500 dark:text-gray-400">
             {FONT_SIZE_MIN}–{FONT_SIZE_MAX}
           </span>
         </label>
