@@ -1149,6 +1149,40 @@ describe('Main file drop', () => {
       expect(setImageFromUpload).toHaveBeenCalledExactlyOnceWith({ fileName: 'second.png' }, { startedAtRevision: 7 });
     });
 
+    it('still opens an approved drop when a later drop is dropped while its prompt is open', async () => {
+      storeState.hasUnsavedChanges = true;
+      render(<GuardedMain />);
+      const main = screen.getByRole('main');
+
+      dropOnMain(main);
+      expect(await screen.findByTestId('confirm-dialog')).toBeInTheDocument();
+      // A second drop while the first prompt is unanswered is refused by the guard, so it cannot supersede the first.
+      dropOnMain(main);
+      fireEvent.click(screen.getByTestId('confirm-dialog-confirm-button'));
+
+      await waitFor(() => expect(setImageFromUpload).toHaveBeenCalledTimes(1));
+      expect(loadDocumentFile).toHaveBeenCalledTimes(1);
+    });
+
+    it("still opens an approved, decoding drop when a later drop's prompt is cancelled", async () => {
+      storeState.hasUnsavedChanges = true;
+      const first = deferred<{ fileName: string }>();
+      loadDocumentFile.mockReturnValueOnce(first.promise);
+      render(<GuardedMain />);
+      const main = screen.getByRole('main');
+
+      dropOnMain(main);
+      fireEvent.click(await screen.findByTestId('confirm-dialog-confirm-button'));
+      await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(1));
+      dropOnMain(main);
+      fireEvent.click(await screen.findByTestId('confirm-dialog-cancel-button'));
+      await waitFor(() => expect(screen.queryByTestId('confirm-dialog')).not.toBeInTheDocument());
+      first.resolve({ fileName: 'first.png' });
+
+      await waitFor(() => expect(setImageFromUpload).toHaveBeenCalledTimes(1));
+      expect(setImageFromUpload).toHaveBeenCalledWith({ fileName: 'first.png' }, { startedAtRevision: 7 });
+    });
+
     it('does not decode at all when a replacement began while the discard prompt was open', async () => {
       storeState.hasUnsavedChanges = true;
       render(<GuardedMain />);
