@@ -7,6 +7,7 @@ import {
   MAX_LIQUIFY_DAB_DELTA,
   MAX_LIQUIFY_DAB_RADIUS,
   MAX_LIQUIFY_FIELD_PIXELS,
+  MAX_LIQUIFY_HARDNESS,
   MAX_LIQUIFY_STROKE_DABS,
   MAX_LIQUIFY_TWIRL_ANGLE,
   analyzeFoldover,
@@ -31,6 +32,7 @@ import {
   type LiquifyField,
   type RasterLike,
 } from '../liquify-field.ts';
+import { ClonePyramid, sampleCloneSource } from '../clone-resample.ts';
 import { IDENTITY_HOMOGRAPHY, type Homography } from '../homography.ts';
 import { resampleThroughHomography } from '../homography-resample.ts';
 
@@ -160,6 +162,24 @@ describe('field type, memory bound and validation', () => {
     expect(() => warpWithField(noiseImage(8, 8, 1), field)).toThrow(RangeError);
     expect(isIdentityField(field)).toBe(true);
   });
+
+  it('rejects a NaN hardness like a NaN strength, instead of silently doing nothing', () => {
+    const field = createLiquifyField(16, 16);
+    const bad = { hardness: Number.NaN };
+    const inside = { x: 8, y: 8 };
+    expect(() => pushDab(field, { center: inside, radius: 4, delta: { x: 1, y: 0 }, ...bad })).toThrow(RangeError);
+    expect(() => twirlDab(field, { center: inside, radius: 4, angle: 1, ...bad })).toThrow(RangeError);
+    expect(() => bloatDab(field, { center: inside, radius: 4, ...bad })).toThrow(RangeError);
+    expect(() => puckerDab(field, { center: inside, radius: 4, ...bad })).toThrow(RangeError);
+    expect(() => reconstructDab(field, { center: inside, radius: 4, ...bad })).toThrow(RangeError);
+    expect(() => pushStroke(field, { x: 2, y: 8 }, { x: 12, y: 8 }, { radius: 4, ...bad })).toThrow(RangeError);
+    // A dab entirely off the canvas is validated too: the check runs before the footprint is clipped.
+    expect(() => pushDab(field, { center: { x: -100, y: 8 }, radius: 4, delta: { x: 1, y: 0 }, ...bad })).toThrow(
+      RangeError
+    );
+    expect(field.dirty).toBeNull();
+    expect(isIdentityField(field)).toBe(true);
+  });
 });
 
 describe('falloff', () => {
@@ -180,6 +200,14 @@ describe('falloff', () => {
         }
       }
     }
+  });
+
+  it('throws on a NaN hardness instead of returning NaN weights, and clamps other hardness values', () => {
+    expect(() => falloffWeight(0.3, { hardness: Number.NaN })).toThrow(RangeError);
+    expect(() => falloffWeight(1.5, { hardness: Number.NaN })).toThrow(RangeError);
+    expect(falloffWeight(0.3, { hardness: undefined })).toBe(falloffWeight(0.3));
+    expect(falloffWeight(0.3, { hardness: -4 })).toBe(falloffWeight(0.3, { hardness: 0 }));
+    expect(falloffWeight(0.3, { hardness: 7 })).toBe(falloffWeight(0.3, { hardness: MAX_LIQUIFY_HARDNESS }));
   });
 
   it('linear is a cone, hardness keeps the core at full weight', () => {
@@ -269,6 +297,58 @@ describe('push', () => {
     sampleDisplacement(half, 32.5, 32.5, out);
     expect(out[0]).toBe(-2);
     expect(maxAbsDiff(over.data, full.data)).toBe(0);
+  });
+
+  it('covers exactly the pixels whose centres lie in the brush square, down to a sliver at each edge', () => {
+    const field = createLiquifyField(40, 40);
+    // Brush square [9.3, 19.3] x [15.3, 25.3]: the first pixel centre inside is 9.5 (x) and 15.5 (y).
+    pushDab(field, { center: { x: 14.3, y: 20.3 }, radius: 5, delta: { x: 4, y: 4 } });
+    expect(field.dirty).toEqual({ x0: 9, y0: 15, x1: 19, y1: 25 });
+    const touched = { x0: 40, y0: 40, x1: 0, y1: 0 };
+    for (let y = 0; y < 40; y++) {
+      for (let x = 0; x < 40; x++) {
+        if (field.data[(y * 40 + x) * 2] === 0 && field.data[(y * 40 + x) * 2 + 1] === 0) continue;
+        touched.x0 = Math.min(touched.x0, x);
+        touched.y0 = Math.min(touched.y0, y);
+        touched.x1 = Math.max(touched.x1, x + 1);
+        touched.y1 = Math.max(touched.y1, y + 1);
+      }
+    }
+    // The dirty box is not just a cover: it is the bounding box of the written entries.
+    expect(touched).toEqual(field.dirty);
+  });
+
+  it('splits a stroke into ceil(length / (spacing * radius)) equal steps and clamps spacing to 0.01..1', () => {
+    const from = { x: 10.5, y: 32.5 };
+    const stroke = (to: { x: number; y: number }, options: { radius: number; spacing?: number }) => {
+      const field = createLiquifyField(64, 64);
+      pushStroke(field, from, to, options);
+      return field;
+    };
+    // The reference is the documented rule written out: `steps` equal pushes, each centred at its end.
+    const steps = (to: { x: number; y: number }, count: number, radius: number) => {
+      const field = createLiquifyField(64, 64);
+      for (let i = 1; i <= count; i++) {
+        const stepX = (to.x - from.x) / count;
+        const stepY = (to.y - from.y) / count;
+        pushDab(field, {
+          radius,
+          center: { x: from.x + stepX * i, y: from.y + stepY * i },
+          delta: { x: stepX, y: stepY },
+        });
+      }
+      return field;
+    };
+    const to = { x: 21, y: 32.5 }; // length 10.5
+    // 10.5 / (0.25 * 4) = 10.5 rounds UP to 11 steps (a floor would give 10 and break "at most spacing * radius").
+    expect(maxAbsDiff(stroke(to, { radius: 4 }).data, steps(to, 11, 4).data)).toBe(0);
+    expect(maxAbsDiff(stroke(to, { radius: 4 }).data, steps(to, 10, 4).data)).toBeGreaterThan(0);
+    // spacing above 1 is clamped to 1: 10.5 / 4 -> 3 steps (unclamped it would be a single step).
+    expect(maxAbsDiff(stroke(to, { radius: 4, spacing: 5 }).data, steps(to, 3, 4).data)).toBe(0);
+    // spacing below 0.01 (and zero) is clamped to 0.01: 0.5 / 0.04 -> 13 steps.
+    const short = { x: 11, y: 32.5 };
+    expect(maxAbsDiff(stroke(short, { radius: 4, spacing: 0.001 }).data, steps(short, 13, 4).data)).toBe(0);
+    expect(maxAbsDiff(stroke(short, { radius: 4, spacing: 0 }).data, steps(short, 13, 4).data)).toBe(0);
   });
 
   it('a stroke moves a blob along the stroke and keeps the field unfolded', () => {
@@ -395,7 +475,7 @@ describe('pucker and bloat', () => {
     expect(pucker.data[(32 * 64 + 32) * 2 + 1]).toBe(0);
   });
 
-  it('bloat grows and pucker shrinks the content, without folding at strength 1', () => {
+  it('bloat grows and pucker shrinks the content, and neither reverses orientation at strength 1', () => {
     const source = disk();
     const base = alphaCentroid(source).mass;
     const bloat = createLiquifyField(64, 64);
@@ -412,9 +492,35 @@ describe('pucker and bloat', () => {
       const b = createLiquifyField(64, 64);
       bloatDab(a, { center: C, radius: 24, strength: 1, falloff });
       puckerDab(b, { center: C, radius: 24, strength: 1, falloff });
+      // `minDeterminant: 0` only counts orientation reversals; it is not the module's default floor.
       expect(analyzeFoldover(a, { minDeterminant: 0 }).foldedCount).toBe(0);
       expect(analyzeFoldover(b, { minDeterminant: 0 }).foldedCount).toBe(0);
     }
+  });
+
+  it('against the default foldover floor strength 0.6 is clean but strength 1 is flagged (the doc figures)', () => {
+    const field = (kind: 'bloat' | 'pucker', strength: number, falloff: 'smooth' | 'linear') => {
+      const f = createLiquifyField(64, 64);
+      (kind === 'bloat' ? bloatDab : puckerDab)(f, { center: C, radius: 24, strength, falloff });
+      return analyzeFoldover(f);
+    };
+    for (const kind of ['bloat', 'pucker'] as const) {
+      for (const falloff of ['smooth', 'linear'] as const) expect(field(kind, 0.6, falloff).foldedCount).toBe(0);
+    }
+    // At strength 1 the radial derivative is 0 at the centre: cells fall under 0.08 but orientation holds.
+    const bloatSmooth = field('bloat', 1, 'smooth');
+    const bloatLinear = field('bloat', 1, 'linear');
+    const puckerLinear = field('pucker', 1, 'linear');
+    expect(bloatSmooth.foldedCount).toBe(120);
+    expect(bloatLinear.foldedCount).toBe(76);
+    expect(puckerLinear.foldedCount).toBe(40);
+    expect(field('pucker', 1, 'smooth').foldedCount).toBe(0);
+    for (const report of [bloatSmooth, bloatLinear, puckerLinear]) {
+      expect(report.minDeterminant).toBeGreaterThan(0);
+      expect(report.minDeterminant).toBeLessThan(DEFAULT_FOLDOVER_MIN_DETERMINANT);
+    }
+    // Strength 0.9 bloat is already flagged with smooth falloff (the docstring's "from about 0.9 up").
+    expect(field('bloat', 0.9, 'smooth').foldedCount).toBe(80);
   });
 });
 
@@ -604,7 +710,7 @@ describe('inversion', () => {
     expectDirtyCoversNonZero(inverse.field);
   });
 
-  it('inverts a push whose inverse lands outside the original dirty area', () => {
+  it('inverts a push to the analytic position, and the inverse stays inside a conservatively grown dirty box', () => {
     const field = createLiquifyField(96, 96);
     pushDab(field, { center: { x: 48.5, y: 48.5 }, radius: 16, delta: { x: 6, y: 0 } });
     const inverse = invertDisplacement(field);
@@ -623,6 +729,22 @@ describe('inversion', () => {
     sampleDisplacement(inverse.field, 54.5, 48.5, out);
     expect(out[0]).toBeCloseTo(low - 54.5, 1);
     expect(low - 54.5).toBeGreaterThan(2);
+
+    // `M = id + D` is the identity outside the original dirty box and (without a fold) a bijection, so it
+    // maps the box onto itself: the inverse is zero outside the original box, and 54.5 is inside it.
+    const original = field.dirty!;
+    expect(original).toEqual({ x0: 32, y0: 32, x1: 65, y1: 65 });
+    for (let y = 0; y < 96; y++) {
+      for (let x = 0; x < 96; x++) {
+        if (x >= original.x0 && x < original.x1 && y >= original.y0 && y < original.y1) continue;
+        expect(Math.abs(inverse.field.data[(y * 96 + x) * 2]!)).toBe(0);
+        expect(Math.abs(inverse.field.data[(y * 96 + x) * 2 + 1]!)).toBe(0);
+      }
+    }
+    // The returned dirty box is still the input box grown by ceil(max |D|) + 1 (here 6 + 1), clipped to the
+    // canvas: a conservative bound that stays valid if a field's displacement points outside its own box.
+    expect(inverse.field.dirty).toEqual({ x0: 25, y0: 25, x1: 72, y1: 72 });
+    expectDirtyCoversNonZero(inverse.field);
   });
 
   it('inverting the identity is the identity, and a violent field reports it did not converge', () => {
@@ -680,6 +802,23 @@ describe('foldover detection', () => {
     expect(bounds!.y1).toBeLessThanOrEqual(43);
     // The same field passes a floor below its minimum, and the threshold is a parameter.
     expect(analyzeFoldover(field, { minDeterminant: -10 }).foldedCount).toBe(0);
+  });
+
+  it('inspects the cells that straddle the dirty rectangle edge on the left and the top', () => {
+    // One non-zero pixel at (10, 10) with a displacement of -2 along one axis. The determinant of the
+    // cells that have it as their right or bottom corner is 0, and those cells start one cell outside
+    // the dirty rectangle, at column 9 (dx) and row 9 (dy).
+    for (const channel of [0, 1]) {
+      const field = createLiquifyField(24, 24);
+      field.data[(10 * 24 + 10) * 2 + channel] = -2;
+      markFieldDirty(field, { x0: 10, y0: 10, x1: 11, y1: 11 });
+      const report = analyzeFoldover(field);
+      expect(report.foldedCount).toBe(2);
+      expect(report.bounds).toEqual(
+        channel === 0 ? { x0: 9, y0: 9, x1: 10, y1: 11 } : { x0: 9, y0: 9, x1: 11, y1: 10 }
+      );
+      expect(report.minDeterminant).toBe(0);
+    }
   });
 
   it('reports shear that the determinant cannot see: a twirl has determinant near 1 at any angle', () => {
@@ -758,6 +897,63 @@ describe('sampling through the existing resampling helpers', () => {
     twirlDab(mild, { center: C, radius: 24, angle: 0.5 });
     bloatDab(mild, { center: C, radius: 20, strength: 0.3 });
     expect(maxAbsDiff(warpWithField(source, mild, { quality: 'clone' }), warpWithField(source, mild))).toBeLessThan(12);
+  });
+});
+
+describe('the clone-quality local affine', () => {
+  /** M(P) = pivot + A (P - pivot): a linear field, so every central or one-sided difference of it is exact. */
+  function linearField(size: number, pivot: { x: number; y: number }, a: number, b: number, d: number, e: number) {
+    const field = liquifyFieldFromFunction(size, size, (x, y, out) => {
+      out[0] = (a - 1) * (x - pivot.x) + b * (y - pivot.y);
+      out[1] = d * (x - pivot.x) + (e - 1) * (y - pivot.y);
+    });
+    const inverse: Homography = {
+      a,
+      b,
+      c: pivot.x - (a * pivot.x + b * pivot.y),
+      d,
+      e,
+      f: pivot.y - (d * pivot.x + e * pivot.y),
+      g: 0,
+      h: 0,
+      i: 1,
+    };
+    return { field, inverse };
+  }
+
+  it('equals sampling the exact global affine, at the interior and at all four borders', () => {
+    const size = 48;
+    const source = noiseImage(size, size, 31);
+    const pyramid = new ClonePyramid(source as ImageData);
+    // Asymmetric on purpose: b (0.62) differs from d (0.93), and the horizontal scale differs from the vertical.
+    // The coefficients keep every mapped position away from an exact canvas edge (an in-range test flips there).
+    const cases = [
+      { pivot: { x: 0.5, y: 0.5 }, border: 'top and left' },
+      { pivot: { x: size - 0.5, y: size - 0.5 }, border: 'bottom and right' },
+    ];
+    for (const { pivot } of cases) {
+      const { field, inverse } = linearField(size, pivot, 2.15, 0.62, 0.93, 1.73);
+      const warped = warpWithField(source, field, { quality: 'clone' });
+      const rgba = new Float64Array(4);
+      let hits = 0;
+      let worst = 0;
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+          const i = (y * size + x) * 2;
+          // Zero-displacement pixels are copied verbatim, not sampled.
+          if (field.data[i] === 0 && field.data[i + 1] === 0) continue;
+          const hit = sampleCloneSource(pyramid, inverse, x, y, rgba);
+          if (hit) hits++;
+          const expected = Uint8ClampedArray.from(hit ? rgba : [0, 0, 0, 0]);
+          for (let channel = 0; channel < 4; channel++) {
+            worst = Math.max(worst, Math.abs(warped[(y * size + x) * 4 + channel]! - expected[channel]!));
+          }
+        }
+      }
+      expect(hits).toBeGreaterThan(150);
+      // Float32 storage of the field moves the mapping by about 1e-6 px; the 8-bit result may round the other way.
+      expect(worst).toBeLessThanOrEqual(1);
+    }
   });
 });
 

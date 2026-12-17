@@ -31,6 +31,12 @@
  * is proportional to the edited area, not the canvas. Sparse tiles are a recommendation in the doc,
  * not implemented here.
  *
+ * COST. The sampling and arithmetic work of `composeDisplacement`, `invertDisplacement`, `analyzeFoldover`
+ * and `warpWithField` is bound by the dirty area, but time and memory are not: `composeDisplacement`
+ * starts with a full-canvas Float32 copy of `earlier`, `invertDisplacement` allocates a full-canvas
+ * result, and `warpWithField` copies the whole source buffer. Measured for a 17 x 17 dirty area, compose
+ * took about 0.7 ms at 1024 x 1024 and 13 ms at 4096 x 4096 (it grows with the canvas, not the edit).
+ *
  * PRECISION. Dabs are evaluated in float64 and stored once into Float32, so each dab adds at most about
  * `6e-8 * |D|` of rounding per component (a 100 px displacement is stored to about `6e-6` px). Float32
  * has no hidden state, so the same sequence of calls on the same inputs gives the same bytes.
@@ -104,6 +110,10 @@ export type LiquifyDabOptions = LiquifyFalloffOptions & {
    */
   freeze?: Uint8Array;
 };
+
+function assertHardness(hardness: number | undefined): void {
+  if (hardness !== undefined && Number.isNaN(hardness)) throw new RangeError('liquify: dab hardness is NaN');
+}
 
 function assertDimension(name: string, value: number): void {
   if (!Number.isInteger(value) || value < 1)
@@ -247,9 +257,11 @@ export function fieldFromHomography(width: number, height: number, inverse: Homo
 
 /**
  * Brush weight for normalised distance `t = r / radius`: 1 at the centre, 0 at and beyond the edge
- * (and for NaN). Non-increasing in `t`.
+ * (and for NaN `t`). Non-increasing in `t`. A NaN `hardness` throws `RangeError` (it would make every
+ * weight NaN); any other `hardness` is clamped to `0..MAX_LIQUIFY_HARDNESS`.
  */
 export function falloffWeight(t: number, options: LiquifyFalloffOptions = {}): number {
+  assertHardness(options.hardness);
   if (!(t < 1)) return 0;
   const distance = Math.max(0, t);
   const hardness = Math.min(MAX_LIQUIFY_HARDNESS, Math.max(0, options.hardness ?? 0));
@@ -277,6 +289,7 @@ function prepareDab(field: LiquifyField, options: LiquifyDabOptions): PreparedDa
   }
   const requested = options.strength ?? 1;
   if (Number.isNaN(requested)) throw new RangeError('liquify: dab strength is NaN');
+  assertHardness(options.hardness);
   if (options.freeze && options.freeze.length !== field.width * field.height) {
     throw new RangeError(
       `liquify: freeze mask has ${options.freeze.length} bytes, expected ${field.width * field.height}`
@@ -436,7 +449,10 @@ export function twirlDab(field: LiquifyField, options: TwirlDabOptions): void {
 /**
  * Bloat. Content moves away from the centre: backward `M(p) = center + (1 - k) (p - center)` with
  * `k = strength * weight`, a magnification of `1 / (1 - k)` at the centre. `strength < 1` keeps the
- * radial derivative positive for both falloff kinds at hardness 0 (no foldover from a single dab).
+ * radial derivative positive for both falloff kinds at hardness 0, so a single dab never reverses
+ * orientation. At strength 1 the radial derivative is 0 at the centre, and the default foldover floor
+ * (`DEFAULT_FOLDOVER_MIN_DETERMINANT`) already flags cells from about strength 0.9 up (radius 24 on a
+ * 64 x 64 field: strength 0.6 is clean, 0.9 flags 80 cells with smooth falloff, 1 flags 120).
  */
 export function bloatDab(field: LiquifyField, options: LiquifyDabOptions): void {
   const strength = Math.min(1, Math.max(0, options.strength ?? 1));
@@ -488,7 +504,8 @@ export function reconstructDab(field: LiquifyField, options: LiquifyDabOptions):
  * the source equals applying `earlier`, then `later` to that output, except that the intermediate
  * image is never rasterised (the source is sampled once). Where `p + later(p)` leaves the canvas the
  * earlier field reads as zero and the source position is outside the canvas (transparent) either way.
- * Both fields must have the same size. Cost is proportional to the dirty area of `later`.
+ * Both fields must have the same size. The sampling work is proportional to the dirty area of `later`,
+ * but the result starts as a full-canvas copy of `earlier`, so time and memory still grow with the canvas.
  */
 export function composeDisplacement(earlier: LiquifyField, later: LiquifyField): LiquifyField {
   if (earlier.width !== later.width || earlier.height !== later.height) {

@@ -117,14 +117,14 @@ Each dab is a backward displacement `d(p)` folded in by `D'(p) = d(p) + D(p + d(
 `strength` is clamped to 0..1. Falloff `w(t)`, `t = r / radius`: 1 at the centre, 0 at and beyond the edge, smoothstep
 (default) or linear, with `hardness` (0..0.99) the fraction of radius kept at full weight.
 
-| Operation   | Backward map                                                                                   | Property proved by a test                                                                                                                                                                 |
-| ----------- | ---------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Push        | `d = -delta * strength * w`                                                                    | Centre pixel shows the content `delta` behind it, exactly; outside the radius, bytes unchanged                                                                                            |
-| Twirl       | `M = c + Rot(-angle * strength * w) (p - c)`; positive angle is clockwise on screen (y down)   | Radius of every pixel preserved to 1e-4 (Float32 storage); a blob keeps its distance from the centre within 0.3 px and its centroid lands within 0.5 px of the predicted rotated position |
-| Bloat       | `M = c + (1 - k)(p - c)`, `k = strength * w`                                                   | Magnifies (mass x1.5 or more at strength 0.6); no foldover at strength 1                                                                                                                  |
-| Pucker      | `M = c + (1 + k)(p - c)`                                                                       | Minifies; no foldover at strength 1                                                                                                                                                       |
-| Reconstruct | `D' = D * (1 - strength * w)` (revert flavour, no composition)                                 | Core of full weight returns exact zero; half strength halves the displacement                                                                                                             |
-| Freeze      | optional per-pixel mask 0..255; a frozen pixel keeps its previous `D`, partially frozen blends | Fully frozen dabs leave the field the identity; reconstruct respects it                                                                                                                   |
+| Operation   | Backward map                                                                                   | Property proved by a test                                                                                                                                                                                                                            |
+| ----------- | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Push        | `d = -delta * strength * w`                                                                    | Centre pixel shows the content `delta` behind it, exactly; outside the radius, bytes unchanged                                                                                                                                                       |
+| Twirl       | `M = c + Rot(-angle * strength * w) (p - c)`; positive angle is clockwise on screen (y down)   | Radius of every pixel preserved to 1e-4 (Float32 storage); a blob keeps its distance from the centre within 0.3 px and its centroid lands within 0.5 px of the predicted rotated position                                                            |
+| Bloat       | `M = c + (1 - k)(p - c)`, `k = strength * w`                                                   | Magnifies (mass x1.5 or more at strength 0.6); never reverses orientation at strength 1 (`minDeterminant: 0`), but at strength 1 the default 0.08 floor flags cells (120 smooth, 76 linear on a 64 x 64 field, radius 24), and strength 0.6 is clean |
+| Pucker      | `M = c + (1 + k)(p - c)`                                                                       | Minifies; never reverses orientation at strength 1 (`minDeterminant: 0`); the default 0.08 floor flags 40 cells with linear falloff at strength 1 and none with smooth                                                                               |
+| Reconstruct | `D' = D * (1 - strength * w)` (revert flavour, no composition)                                 | Core of full weight returns exact zero; half strength halves the displacement                                                                                                                                                                        |
+| Freeze      | optional per-pixel mask 0..255; a frozen pixel keeps its previous `D`, partially frozen blends | Fully frozen dabs leave the field the identity; reconstruct respects it                                                                                                                                                                              |
 
 Push is the usual small-step approximation (the brush lives in destination space), so long drags are applied as a
 `pushStroke` of equal steps no longer than `spacing * radius`. Smooth is **not** modelled.
@@ -159,8 +159,10 @@ let it fold and accept the mirrored content. The ticket's 0.08 floor is untested
 The dense field costs 8 bytes per pixel (128 MiB at the cap) whether or not it is touched; the dirty rectangle
 bounds work, not storage. Recommendation, **not implemented or measured**: allocate fixed 64 x 64
 tiles on first write (a typical stroke touches a few), treat a missing tile as zero, keep the dirty rectangle per tile.
-`composeDisplacement`, `invertDisplacement` and `warpWithField` already only need the dirty area, so a tile map slots
-under `data` without changing their contracts. Tile size and a hard cap on live tiles are open.
+The sampling work of `composeDisplacement`, `invertDisplacement` and `warpWithField` is already bound by the dirty area, but
+their time and memory are not: compose clones the whole `earlier` field, invert allocates a whole result field and warp copies the
+whole source buffer (a 17 x 17 dirty area composed in about 0.7 ms at 1024 x 1024 and 13 ms at 4096 x 4096 on a developer Mac). A tile
+map under `data` would have to replace those full copies as well to make the cost follow the edit. Tile size and a hard cap on live tiles are open.
 
 ### 2.7 Apply, Cancel and the history record
 
@@ -203,7 +205,8 @@ Constants: `LIQUIFY_FIELD_CHANNELS`, `MAX_LIQUIFY_FIELD_PIXELS`, `LIQUIFY_OUTSID
 - Single-threaded, unoptimised; no timing was taken and none is claimed.
 - No Smooth, Freeze-from-selection, Mesh Warp, Rigid/Stiff/Loose reconstruct, pressure, rate, or density semantics.
 - Input limits (added after review): `MAX_LIQUIFY_DAB_RADIUS` (65536), `MAX_LIQUIFY_DAB_DELTA` (65536 px), `MAX_LIQUIFY_TWIRL_ANGLE` (10000 rad)
-  and `MAX_LIQUIFY_STROKE_DABS` (4096) are enforced with `RangeError`; `pushStroke` rejects a NaN `spacing`.
+  and `MAX_LIQUIFY_STROKE_DABS` (4096) are enforced with `RangeError`; `pushStroke` rejects a NaN `spacing`, and every dab
+  function and `falloffWeight` reject a NaN `hardness` (it used to make every weight NaN and the dab a silent no-op that still grew `dirty`).
 - `analyzeFoldover` reports `nonFiniteCells`; a field is clean only when `foldedCount` and `nonFiniteCells` are both zero.
   `invertDisplacement` throws `RangeError` on a non-finite displacement. Accumulating many maximal dabs through
   `composeDisplacement` can still overflow Float32; no cumulative check exists.
@@ -226,7 +229,7 @@ Constants: `LIQUIFY_FIELD_CHANNELS`, `MAX_LIQUIFY_FIELD_PIXELS`, `LIQUIFY_OUTSID
 
 ## 4. Verification run
 
-- `npx vitest run src/util/__tests__/liquify-field.test.ts`: 45 tests. Zero field is byte-exact identity (also after zero-strength,
+- `npx vitest run src/util/__tests__/liquify-field.test.ts`: 57 tests. Zero field is byte-exact identity (also after zero-strength,
   frozen and off-canvas dabs, in both samplers); push exactness; twirl radius preservation; composition equals single-pass sampling; alpha and bounds edge cases;
   byte-identical results on repeat; render does not mutate its inputs; dirty rectangle covers every non-zero entry and trusting it equals a full scan.
 - `npm run tsc` and `npx eslint` on the two source files: clean.
@@ -251,12 +254,3 @@ Constants: `LIQUIFY_FIELD_CHANNELS`, `MAX_LIQUIFY_FIELD_PIXELS`, `LIQUIFY_OUTSID
 Not a promise. Rough order, M to L, split in three cards: (a) engine integration with worker transport, tile-sparse storage and
 the apply path; (b) tool UI with Apply/Cancel, options bar and the freeze mask; (c) history record and undo. Prerequisites: PH-11 history bridge, PH-32 resampler, the
 Adobe behaviour pass in question 1, and the PEWORK-52 ledger row. GPU rendering is out of scope here and a separate decision.
-
-## Index row for `docs/README.md` (not added: this task adds new files only)
-
-`scripts/__tests__/docs-index.test.mjs` fails for a tracked markdown file the index does not name. When this file is committed, add to
-the Contract table in `docs/README.md`:
-
-```
-| [`LIQUIFY-FIELD.md`](LIQUIFY-FIELD.md) | Liquify displacement-field contract, evidence ledger and open questions (design plus unwired prototype) |
-```
