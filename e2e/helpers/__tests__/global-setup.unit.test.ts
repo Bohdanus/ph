@@ -776,6 +776,20 @@ describe('globalSetup', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  it('refuses a headed later project even when the first project is headless', async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    const mixed = config({
+      projects: [
+        { name: 'Local headless', use: { baseURL: 'http://localhost:5173', headless: true } },
+        { name: 'Headed override', use: { baseURL: 'http://localhost:5173', headless: false } },
+      ],
+    });
+
+    await expect(globalSetup(mixed)).rejects.toThrow(/project "Headed override" resolved to headless: false/);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
   it('refuses an HTML-report environment variable, also before the warm-up', async () => {
     // The hazard is a WINDOW and a process that never exits, so the refusal has to
     // arrive before Playwright's reporter `onEnd` — which is the only place
