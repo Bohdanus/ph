@@ -659,7 +659,12 @@ async function acquireAt(className, options, rootOverride) {
     queue.ref.ticket = null;
   };
   queue.info = () =>
-    queue.ref.ticket ? queuePosition(queue.root, queue.className, queue.ref.ticket, { staleMs: queue.staleMs }) : null;
+    queue.ref.ticket
+      ? queuePosition(queue.root, queue.className, queue.ref.ticket, {
+          staleMs: queue.staleMs,
+          observed: queue.observed,
+        })
+      : null;
   try {
     return await acquireAtQueued(className, options, rootOverride, queue);
   } finally {
@@ -700,6 +705,7 @@ async function acquireAtQueued(className, options, rootOverride, queue) {
   const command = options.command ?? process.argv.join(' ');
   const ticketStartToken = processStartToken(process.pid);
   queue.staleMs = options.ticketStaleMs ?? parseTicketStaleMs(env);
+  queue.observed = new Map();
   queue.ref.ticket = createTicket(root, className, { cmd: command, startToken: ticketStartToken });
   if (queue.ref.ticket) {
     queue.exitHook = () => queue.drop();
@@ -717,6 +723,9 @@ async function acquireAtQueued(className, options, rootOverride, queue) {
       cmd: command,
       startToken: ticketStartToken,
       staleMs: queue.staleMs,
+      observed: queue.observed,
+      log: (line) => log(`${PREFIX} ${line}`),
+      onRecreate: options.onTicketRecreate,
       onTick: ({ position, queueLength }) =>
         onWait({
           className,

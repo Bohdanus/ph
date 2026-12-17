@@ -19,6 +19,7 @@ import { pathToFileURL } from 'node:url';
 import { acquire } from '../lib/ph-lock/index.mjs';
 import { processStartToken } from '../lib/process-identity.mjs';
 import {
+  MAX_RECREATIONS,
   createTicket,
   formatQueuePlace,
   liveTickets,
@@ -405,15 +406,31 @@ describe('ph-lock: ticket queue robustness (PEWORK-949 review)', () => {
     expect(await waitForTurn(lockDir, CLASS, { ticket: last }, { pollMs: 20 })).toBe('head');
   });
 
-  it('gives up re-creating after a bounded number of tries when its replacements are never seen', async () => {
+  it('gives up re-creating after exactly MAX_RECREATIONS tries, says so once, and proceeds', async () => {
     const { lockDir } = fixture();
     createTicket(lockDir, CLASS, { cmd: 'ahead' });
     const mine = createTicket(lockDir, CLASS, { cmd: 'me' });
     rmSync(mine.path);
+    const recreated = [];
+    const lines = [];
     // A start token that does not match this live pid makes every replacement look like a reused pid, hence dead.
-    expect(
-      await waitForTurn(lockDir, CLASS, { ticket: mine }, { pollMs: 20, cmd: 'me', startToken: 'not-my-token' })
-    ).toBe('head');
+    const turn = await waitForTurn(
+      lockDir,
+      CLASS,
+      { ticket: mine },
+      {
+        pollMs: 20,
+        cmd: 'me',
+        startToken: 'not-my-token',
+        onRecreate: (ticket) => recreated.push(ticket),
+        log: (line) => lines.push(line),
+      }
+    );
+    expect(turn).toBe('head');
+    expect(MAX_RECREATIONS).toBe(10);
+    expect(recreated).toHaveLength(MAX_RECREATIONS);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/10 replacement tickets were never seen; continuing without queue ordering/);
   });
 
   it('is not held back by its own unreadable ticket when nothing is ahead', async () => {
@@ -446,38 +463,75 @@ describe('ph-lock: ticket queue robustness (PEWORK-949 review)', () => {
     removeTicket(ref.ticket);
   });
 
-  it('skips a live head whose heartbeat is stale, without deleting it, and honours it again after it resumes', async () => {
+  it('skips a live head only after its mtime stayed unchanged for staleMs of monotonic time, and honours it after it beats', () => {
     const { lockDir } = fixture();
     const stopped = createTicket(lockDir, CLASS, { cmd: 'stopped but alive' });
     const mine = createTicket(lockDir, CLASS, { cmd: 'me' });
-    const later = () => Date.now() + 120_000;
-    // Fresh heartbeat: it holds the line.
-    expect(
-      await waitForTurn(lockDir, CLASS, { ticket: mine }, { deadline: Date.now() + 300, pollMs: 20, staleMs: 60_000 })
-    ).toBe('max-wait');
-    // Two minutes without a heartbeat: skipped, not removed.
-    expect(await waitForTurn(lockDir, CLASS, { ticket: mine }, { pollMs: 20, staleMs: 60_000, now: later })).toBe(
-      'head'
-    );
-    expect(existsSync(stopped.path)).toBe(true);
-    expect(queuePosition(lockDir, CLASS, mine, { staleMs: 60_000, now: later })).toEqual({
-      position: 1,
-      queueLength: 1,
-    });
-    // The owner resumes and beats again: it holds its original place.
-    expect(touchTicket(stopped, later)).toBe(true);
-    expect(queuePosition(lockDir, CLASS, mine, { staleMs: 60_000, now: later })).toEqual({
+    let clock = 1_000;
+    const watch = { staleMs: 60_000, observed: new Map(), monotonic: () => clock };
+    const place = () => queuePosition(lockDir, CLASS, mine, watch);
+    expect(place()).toEqual({ position: 2, queueLength: 2 }); // first sight starts the observation
+    clock += 59_000;
+    expect(place()).toEqual({ position: 2, queueLength: 2 }); // not yet
+    clock += 2_000;
+    expect(place()).toEqual({ position: 1, queueLength: 1 }); // unchanged for 61 s: skipped
+    expect(existsSync(stopped.path)).toBe(true); // never deleted: its owner is alive
+    // The owner resumes and beats: a new mtime restarts the observation and the ticket holds its original place.
+    expect(touchTicket(stopped, () => Date.now() + 5_000)).toBe(true);
+    expect(place()).toEqual({ position: 2, queueLength: 2 });
+    clock += 59_000;
+    expect(place()).toEqual({ position: 2, queueLength: 2 });
+    clock += 2_000;
+    expect(place()).toEqual({ position: 1, queueLength: 1 });
+  });
+
+  it('without an observation history nothing is stale', () => {
+    const { lockDir } = fixture();
+    createTicket(lockDir, CLASS, {});
+    const mine = createTicket(lockDir, CLASS, {});
+    expect(queuePosition(lockDir, CLASS, mine, { staleMs: 1, monotonic: () => 10 ** 9 })).toEqual({
       position: 2,
       queueLength: 2,
     });
-    expect(
-      await waitForTurn(
-        lockDir,
-        CLASS,
-        { ticket: mine },
-        { deadline: Date.now() + 300, pollMs: 20, staleMs: 60_000, now: later }
-      )
-    ).toBe('max-wait');
+  });
+
+  it('a wall-clock step (sleep/wake, NTP) does not make live heads look stale; a really silent head still does', async () => {
+    const { lockDir } = fixture();
+    const head = createTicket(lockDir, CLASS, { cmd: 'head' });
+    const mine = createTicket(lockDir, CLASS, { cmd: 'me' });
+    const watch = { staleMs: 400, observed: new Map() };
+    expect(queuePosition(lockDir, CLASS, mine, watch)).toEqual({ position: 2, queueLength: 2 });
+    const wall = vi.spyOn(Date, 'now');
+    try {
+      const real = Date.now();
+      wall.mockReturnValue(real + 3_600_000); // forward jump of an hour
+      expect(queuePosition(lockDir, CLASS, mine, watch)).toEqual({ position: 2, queueLength: 2 });
+      wall.mockReturnValue(real - 3_600_000); // backward step
+      expect(queuePosition(lockDir, CLASS, mine, watch)).toEqual({ position: 2, queueLength: 2 });
+    } finally {
+      wall.mockRestore();
+    }
+    // Real (monotonic) time passes with no beat from the head: now it is skipped.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(queuePosition(lockDir, CLASS, mine, watch)).toEqual({ position: 1, queueLength: 1 });
+    expect(existsSync(head.path)).toBe(true);
+  });
+
+  it('touches only its own ticket: a same-numbered ticket re-created by another owner keeps its mtime', () => {
+    const { lockDir } = fixture();
+    const mine = createTicket(lockDir, CLASS, { cmd: 'me' });
+    expect(touchTicket(mine)).toBe(true);
+    removeTicket(mine);
+    const other = createTicket(lockDir, CLASS, { cmd: 'other' });
+    expect(other.seq).toBe(mine.seq);
+    const longAgo = new Date('2001-01-01T00:00:00Z');
+    utimesSync(other.path, longAgo, longAgo);
+    expect(touchTicket(mine)).toBe(false);
+    expect(statSync(other.path).mtime.getTime()).toBe(longAgo.getTime());
+    expect(touchTicket(other)).toBe(true);
+    removeTicket(other);
+    expect(touchTicket(other)).toBe(false); // and it never resurrects a removed ticket
+    expect(ticketFiles(lockDir)).toEqual([]);
   });
 
   it('does not let a stopped waiter starve the line, and never runs it concurrently with the one that passed it', async () => {
@@ -590,5 +644,118 @@ describe('ph-lock: ticket queue robustness (PEWORK-949 review)', () => {
     const lock = await pending;
     expect(lock.protected).toBe(true);
     await lock.release();
+  });
+  it('passes a frozen head that resumes after the passer already queued its keeper, with one holder at a time', async () => {
+    const { lockDir, env } = fixture();
+    const queuedMarker = `onWait: () => console.log('QUEUED')`;
+    const fast = `{ ticketStaleMs: 1500, ticketHeartbeatMs: 150, queuePollMs: 50, ${queuedMarker} }`;
+    const holder = waiter('holder', env);
+    await until(() => acquired(holder), 'holder');
+    const gate = createTicket(lockDir, CLASS, { cmd: 'gate' });
+    const keepFresh = setInterval(() => touchTicket(gate), 150);
+    const frozen = waiter('frozen', env, { options: fast });
+    await until(() => ticketFiles(lockDir).length === 2, 'frozen ticket');
+    const passer = waiter('passer', env, { options: fast });
+    await until(() => ticketFiles(lockDir).length === 3, 'passer ticket');
+    process.kill(frozen.pid, 'SIGSTOP');
+    try {
+      clearInterval(keepFresh);
+      removeTicket(gate);
+      // The passer gets its turn once the frozen head is stale, and queues its keeper behind the holder.
+      await until(() => passer.out.includes('QUEUED'), 'the passer keeper to queue behind the holder', 30_000);
+      expect(acquired(frozen)).toBe(false);
+    } finally {
+      clearInterval(keepFresh);
+    }
+    // The frozen head resumes while the passer's keeper is already queued: both keepers now wait on the slot.
+    process.kill(frozen.pid, 'SIGCONT');
+    await until(() => frozen.out.includes('QUEUED'), 'the resumed head to queue its keeper', 30_000);
+    release(holder);
+    await until(() => acquired(frozen) || acquired(passer), 'one of them to take the slot');
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    // Exactly one holder while the other still waits.
+    expect([acquired(frozen), acquired(passer)].filter(Boolean)).toHaveLength(1);
+    const [first, second] = acquired(frozen) ? [frozen, passer] : [passer, frozen];
+    release(first);
+    await until(() => acquired(second), 'the other one to follow');
+    expect(stamp(second, 'ACQ \\S+ true \\S*')).toBeGreaterThanOrEqual(stamp(first, 'REL'));
+    release(second);
+  });
+
+  it('clears the heartbeat timer when the ticket is dropped', async () => {
+    const { lockDir, env } = fixture();
+    const created = [];
+    const cleared = [];
+    const realSet = globalThis.setInterval;
+    const realClear = globalThis.clearInterval;
+    const setSpy = vi.spyOn(globalThis, 'setInterval').mockImplementation((fn, delay, ...rest) => {
+      const handle = realSet(fn, delay, ...rest);
+      if (delay === 777) created.push(handle);
+      return handle;
+    });
+    const clearSpy = vi.spyOn(globalThis, 'clearInterval').mockImplementation((handle) => {
+      cleared.push(handle);
+      return realClear(handle);
+    });
+    try {
+      const lock = await acquire(CLASS, { env, cwd: REPO_ROOT, command: 'timer', log: quiet, ticketHeartbeatMs: 777 });
+      expect(lock.protected).toBe(true);
+      expect(created).toHaveLength(1);
+      expect(cleared).toContain(created[0]);
+      await lock.release();
+    } finally {
+      setSpy.mockRestore();
+      clearSpy.mockRestore();
+    }
+  });
+
+  it('leaves the temp file of a creator it may not signal (EPERM) and removes only provably dead ones', () => {
+    const { lockDir } = fixture();
+    const directory = ticketDirectory(lockDir, CLASS);
+    mkdirSync(directory, { recursive: true });
+    const protectedTemp = path.join(directory, '.tmp-4242-abc');
+    const goneTemp = path.join(directory, '.tmp-4243-abc');
+    writeFileSync(protectedTemp, '{}');
+    writeFileSync(goneTemp, '{}');
+    const kill = vi.spyOn(process, 'kill').mockImplementation((pid) => {
+      throw Object.assign(new Error('x'), { code: pid === 4242 ? 'EPERM' : 'ESRCH' });
+    });
+    try {
+      liveTickets(lockDir, CLASS);
+    } finally {
+      kill.mockRestore();
+    }
+    expect(existsSync(protectedTemp)).toBe(true);
+    expect(existsSync(goneTemp)).toBe(false);
+  });
+
+  it('logs once through the acquisition log when the ticket queue fails open, and still takes the slot', async () => {
+    const { lockDir, env } = fixture();
+    const lines = [];
+    const ahead = createTicket(lockDir, CLASS, { cmd: 'ahead' });
+    let replacements = 0;
+    const pending = acquire(CLASS, {
+      env,
+      cwd: REPO_ROOT,
+      command: 'vanishing tickets',
+      log: (line) => lines.push(line),
+      queuePollMs: 20,
+      // Every replacement is removed again at once, so the waiter never sees its own ticket.
+      onTicketRecreate: (ticket) => {
+        replacements += 1;
+        rmSync(ticket.path, { force: true });
+      },
+    });
+    const own = path.join(ticketDirectory(lockDir, CLASS), '000000000002.ticket');
+    await until(() => existsSync(own), 'the first ticket');
+    rmSync(own);
+    const lock = await pending;
+    expect(lock.protected).toBe(true);
+    expect(replacements).toBe(MAX_RECREATIONS);
+    expect(lines.filter((line) => /ticket queue/.test(line))).toEqual([
+      '[ph-lock] ticket queue: 10 replacement tickets were never seen; continuing without queue ordering',
+    ]);
+    await lock.release();
+    removeTicket(ahead);
   });
 });

@@ -11,6 +11,7 @@ import {
   writeSync,
 } from 'node:fs';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { randomUUID } from 'node:crypto';
 import { processStartToken } from '../process-identity.mjs';
 
@@ -33,10 +34,14 @@ import { processStartToken } from '../process-identity.mjs';
  * owner is never removed). A ticket is NEVER skipped for the age of its creation, so a long-queued waiter keeps its place.
  *
  * Second, weaker rule: heartbeat. A live but STOPPED owner (SIGSTOP, Ctrl-Z, a frozen VM) would otherwise hold the head forever
- * while the slot is free. Every waiter refreshes the mtime of its own ticket on a timer; a ticket whose last heartbeat is older than
- * `PH_LOCK_TICKET_STALE_MS` (default 60 s) is SKIPPED for turn-taking by the others. It is not deleted (its owner is alive), and when
- * the owner resumes its next heartbeat makes it eligible again, keeping its original number if the file is still there. Safety never
- * depends on this: if two keepers end up queued on the slot, the kernel flock still lets exactly one hold it.
+ * while the slot is free. Every waiter refreshes the mtime of its own ticket on a timer (the mtime is only the carrier). Observers
+ * never compare that mtime with the wall clock: they remember, per ticket id, the mtime they last saw and the MONOTONIC time they
+ * first saw it, and judge a ticket stale only when the same mtime has been seen unchanged for `PH_LOCK_TICKET_STALE_MS` (default
+ * 60 s) of monotonic time. A wall-clock step, or a laptop sleep (the monotonic clock does not run while asleep), therefore cannot
+ * make every ticket look stale at once. A stale ticket is skipped for turn-taking by the others, not deleted (its owner is alive);
+ * when its owner resumes and beats again, the next observation sees a new mtime and it is eligible again, keeping its number if the
+ * file is still there. Safety never depends on this: if two keepers end up queued on the slot, the kernel flock still lets exactly
+ * one hold it.
  *
  * Unprovable tickets (the file cannot be read or parsed, or carries no usable pid) cannot be written by this code (creation is atomic),
  * so they mean damage or tampering. They are IGNORED, not waited for: the queue fails open to the old kernel behaviour for that one
@@ -48,7 +53,7 @@ import { processStartToken } from '../process-identity.mjs';
 
 const TICKET_NAME = /^(\d{12})\.ticket$/;
 const MAX_CREATE_ATTEMPTS = 500;
-const MAX_RECREATIONS = 10;
+export const MAX_RECREATIONS = 10;
 
 export function ticketDirectory(root, className) {
   return path.join(root, 'tickets', className);
@@ -157,9 +162,14 @@ export function removeTicket(ticket, { owner = false, beforeUnlink = null } = {}
   }
 }
 
-/** Heartbeat: refreshes the mtime of the caller's own ticket. Never creates a file (a removed ticket stays removed). */
+/**
+ * Heartbeat: refreshes the mtime of the caller's own ticket, only while the file still holds that ticket's id (a ticket another owner
+ * re-created under the same number is never touched). Never creates a file.
+ */
 export function touchTicket(ticket, now = Date.now) {
   if (!ticket) return false;
+  const current = readTicket(ticket.path);
+  if (current.state !== 'present' || current.record?.id !== ticket.id) return false;
   try {
     const when = new Date(now());
     utimesSync(ticket.path, when, when);
@@ -214,10 +224,16 @@ function sweepTemps(directory) {
 /**
  * The live tickets of one class in order, after removing the dead ones. `ignored` counts unprovable entries (see the header).
  * Each entry is `{ seq, path, record, stale }`; `stale` is true when the owner's heartbeat is older than `staleMs` (such an entry is
- * kept but does not hold anyone back). `now` and `beforeReap` are test seams.
+ * kept but does not hold anyone back). `observed` (a Map kept by the caller across scans) is what makes staleness
+ * possible at all: without it nothing is ever stale. `monotonic` and `beforeReap` are test seams.
  */
 export function liveTickets(root, className, options = {}) {
-  const { now = Date.now, staleMs = DEFAULT_STALE_MS, beforeReap = null } = options;
+  const {
+    monotonic = () => performance.now(),
+    staleMs = DEFAULT_STALE_MS,
+    beforeReap = null,
+    observed = null,
+  } = options;
   const directory = ticketDirectory(root, className);
   sweepTemps(directory);
   const entries = scanSequences(directory)
@@ -240,11 +256,19 @@ export function liveTickets(root, className, options = {}) {
     }
     let stale = false;
     try {
-      stale = staleMs > 0 && now() - statSync(entry.path).mtimeMs > staleMs;
+      const mtimeMs = statSync(entry.path).mtimeMs;
+      const at = monotonic();
+      const seen = observed?.get(record.id);
+      if (observed && (!seen || seen.mtimeMs !== mtimeMs)) observed.set(record.id, { mtimeMs, since: at });
+      else if (seen) stale = staleMs > 0 && at - seen.since >= staleMs;
     } catch {
       // Removed meanwhile: treat as fresh, the next scan drops it.
     }
     live.push({ ...entry, record, stale });
+  }
+  if (observed) {
+    const present = new Set(live.map((entry) => entry.record.id));
+    for (const id of observed.keys()) if (!present.has(id)) observed.delete(id);
   }
   return { live, ignored };
 }
@@ -281,6 +305,9 @@ export async function waitForTurn(
     onTick = () => {},
     cmd = '',
     startToken = null,
+    log = null,
+    onRecreate = null,
+    observed = new Map(),
     ...liveOptions
   } = {}
 ) {
@@ -289,7 +316,7 @@ export async function waitForTurn(
   let recreated = 0;
   while (true) {
     const ticket = ticketRef.ticket;
-    const { live } = liveTickets(root, className, { cache, ...liveOptions });
+    const { live } = liveTickets(root, className, { cache, observed, ...liveOptions });
     const place = placeIn(live, ticket);
     if (!place.own) {
       const current = readTicket(ticket.path);
@@ -299,7 +326,16 @@ export async function waitForTurn(
         // Bounded: a replacement that is itself never seen (a hostile or broken directory) must not spin forever.
         recreated += 1;
         const replacement = recreated > MAX_RECREATIONS ? null : createTicket(root, className, { cmd, startToken });
-        if (!replacement) return 'head'; // cannot queue any more: fail open
+        if (!replacement) {
+          // Fail open: the kernel lock alone decides from here. Said once, because the ordering guarantee is gone for this waiter.
+          log?.(
+            recreated > MAX_RECREATIONS
+              ? `ticket queue: ${MAX_RECREATIONS} replacement tickets were never seen; continuing without queue ordering`
+              : 'ticket queue: cannot create a ticket; continuing without queue ordering'
+          );
+          return 'head';
+        }
+        onRecreate?.(replacement);
         ticketRef.ticket = replacement;
         continue;
       }
