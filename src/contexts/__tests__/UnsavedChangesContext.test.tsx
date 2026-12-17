@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createElement, type ReactNode } from 'react';
+import { createElement, StrictMode, type ReactNode } from 'react';
 import { UnsavedChangesProvider, useUnsavedChanges } from '../UnsavedChangesContext.tsx';
 import type { ToolArgs } from '../tool-types.ts';
 import type { TextToolArgs } from '../../tools/text.ts';
@@ -252,5 +252,101 @@ describe('UnsavedChangesProvider: unload guard', () => {
     const { unmount } = render(tree(() => {}));
     unmount();
     expect(fireBeforeUnload().defaultPrevented).toBe(false);
+  });
+});
+
+describe('UnsavedChangesProvider: teardown with a prompt pending (PEWORK-616)', () => {
+  const mountDirty = () => {
+    reset(dirty);
+    let api!: Api;
+    const view = render(tree((value) => (api = value)));
+    return { api, ...view };
+  };
+
+  it('settles a pending confirmDiscard with false exactly once when the provider unmounts', async () => {
+    const { api, unmount } = mountDirty();
+    const settled: boolean[] = [];
+    const pending = api.confirmDiscard('new-document').then((answer) => settled.push(answer));
+    await screen.findByTestId('confirm-dialog');
+
+    unmount();
+    await pending;
+
+    expect(settled).toEqual([false]);
+    expect(screen.queryByTestId('confirm-dialog')).not.toBeInTheDocument();
+  });
+
+  it('never lets the caller reach its positive continuation after teardown', async () => {
+    const { api, unmount } = mountDirty();
+    const proceeded = vi.fn();
+    const pending = api.confirmDiscard('open-document').then((ok) => {
+      if (ok) proceeded();
+    });
+    await screen.findByTestId('confirm-dialog');
+
+    unmount();
+    await pending;
+
+    expect(proceeded).not.toHaveBeenCalled();
+  });
+
+  it('does not touch React state during teardown', async () => {
+    const { api, unmount } = mountDirty();
+    act(() => {
+      void api.confirmDiscard('new-document');
+    });
+    await screen.findByTestId('confirm-dialog');
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    unmount();
+    await Promise.resolve();
+
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it('keeps an explicit approve or cancel result after the prompt closed, then a later unmount adds nothing', async () => {
+    const { api, unmount } = mountDirty();
+    const first = api.confirmDiscard('new-document');
+    await screen.findByTestId('confirm-dialog');
+    fireEvent.click(screen.getByTestId('confirm-dialog-confirm-button'));
+    await expect(first).resolves.toBe(true);
+
+    const second = api.confirmDiscard('new-document');
+    await screen.findByTestId('confirm-dialog');
+    fireEvent.click(screen.getByTestId('confirm-dialog-cancel-button'));
+    await expect(second).resolves.toBe(false);
+
+    unmount();
+  });
+
+  it('handles a fresh request on a remounted provider', async () => {
+    const first = mountDirty();
+    void first.api.confirmDiscard('new-document');
+    await screen.findByTestId('confirm-dialog');
+    first.unmount();
+
+    const second = mountDirty();
+    const answer = second.api.confirmDiscard('new-document');
+    await screen.findByTestId('confirm-dialog');
+    fireEvent.click(screen.getByTestId('confirm-dialog-confirm-button'));
+    await expect(answer).resolves.toBe(true);
+  });
+
+  it('under StrictMode, an ordinary later prompt is not refused and still answers', async () => {
+    reset(dirty);
+    let api!: Api;
+    render(
+      createElement(
+        StrictMode,
+        null,
+        tree((value) => (api = value))
+      )
+    );
+
+    const answer = api.confirmDiscard('new-document');
+    await screen.findByTestId('confirm-dialog');
+    fireEvent.click(screen.getByTestId('confirm-dialog-confirm-button'));
+
+    await expect(answer).resolves.toBe(true);
   });
 });

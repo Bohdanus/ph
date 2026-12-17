@@ -119,6 +119,20 @@ export const UnsavedChangesProvider = ({ children }: PropsWithChildren) => {
     resolve?.(value);
   }, []);
 
+  // A provider that goes away with the question still open declines it, instead of leaving the caller's
+  // promise pending for good. `false` is the safe answer: the caller's positive continuation (replace the
+  // document) must never run because the prompt disappeared. The resolver is nulled first so the answer
+  // is delivered exactly once, and no state is set here (the component is being torn down). A StrictMode
+  // dev remount runs this cleanup with no question open, where it does nothing.
+  useEffect(
+    () => () => {
+      const waiting = resolverRef.current;
+      resolverRef.current = null;
+      waiting?.(false);
+    },
+    []
+  );
+
   const confirmDiscard = useCallback(
     (reason: DiscardReason) => {
       if (!isDocumentDirty()) return Promise.resolve(true);
