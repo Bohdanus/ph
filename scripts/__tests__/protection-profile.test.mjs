@@ -14,7 +14,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { HOOK_NAMES } from '../lib/protection-profile.mjs';
+import { HOOK_NAMES, humanMachineAllowed } from '../lib/protection-profile.mjs';
 
 const source = join(import.meta.dirname, '..', '..');
 const roots = [];
@@ -105,6 +105,26 @@ function fixture() {
   };
   return { root, repo, env, run, ok, provision, independent, marker };
 }
+
+describe('human machine marker validation', () => {
+  it('accepts only the root-owned, non-writable marker file and expected value', () => {
+    const stat = ({ uid = 0, mode = 0o100644, file = true, symlink = false } = {}) => ({
+      uid,
+      mode,
+      isFile: () => file,
+      isSymbolicLink: () => symlink,
+    });
+    const allowed = () => stat();
+    const marker = () => 'ph-human-machine-v1\n';
+
+    expect(humanMachineAllowed('fixture-marker', allowed, marker)).toBe(true);
+    expect(humanMachineAllowed('fixture-marker', () => stat({ uid: 501 }), marker)).toBe(false);
+    expect(humanMachineAllowed('fixture-marker', () => stat({ mode: 0o100666 }), marker)).toBe(false);
+    expect(humanMachineAllowed('fixture-marker', () => stat({ file: false }), marker)).toBe(false);
+    expect(humanMachineAllowed('fixture-marker', () => stat({ symlink: true }), marker)).toBe(false);
+    expect(humanMachineAllowed('fixture-marker', allowed, () => 'wrong marker')).toBe(false);
+  });
+});
 
 describe.skipIf(process.platform === 'win32')('operator protection profiles', () => {
   vi.setConfig({ testTimeout: 60_000 });
