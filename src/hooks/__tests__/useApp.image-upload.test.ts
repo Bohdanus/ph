@@ -229,6 +229,83 @@ describe('useApp setImageFromUpload', () => {
     expect(harness.canvasSize).toEqual({ width: 100, height: 50 });
   });
 
+  describe('two overlapping File > Open requests, each carrying the revision observed when it started', () => {
+    // Every File > Open caller takes `documentImportRevision()` before the picker and the decode, then hands it to
+    // `setImageFromUpload` once its decode settles. These tests drive the real guard with exactly that call shape.
+    const startOpen = () => documentImportRevision();
+    const finishOpen = (
+      app: ReturnType<typeof useApp>,
+      name: string,
+      size: { width: number; height: number },
+      startedAtRevision: number
+    ) => app.setImageFromUpload({ fileName: name, image: createImage(size.width, size.height) }, { startedAtRevision });
+
+    it('drops the slow first Open when a fast second Open already opened its document', async () => {
+      const app = useApp();
+      const firstStartedAt = startOpen();
+      const secondStartedAt = startOpen();
+      // Both started before either decode finished, so they share a revision.
+      expect(secondStartedAt).toBe(firstStartedAt);
+
+      await expect(finishOpen(app, 'f2.png', { width: 40, height: 20 }, secondStartedAt)).resolves.toBe(true);
+      layerMocks.createLayerFromBitmap.mockClear();
+      harness.dispatch.mockClear();
+      harness.events.length = 0;
+
+      // The big file finally decodes: its token is older than the replacement F2 began, so it opens nothing.
+      await expect(finishOpen(app, 'f1.png', { width: 80, height: 40 }, firstStartedAt)).resolves.toBe(false);
+
+      expect(layerMocks.createLayerFromBitmap).not.toHaveBeenCalled();
+      expect(harness.dispatch).not.toHaveBeenCalled();
+      expect(harness.events).toEqual([]);
+      expect(harness.canvasSize).toEqual({ width: 40, height: 20 });
+    });
+
+    it('opens the first Open to finish and drops the other, whichever of them started first', async () => {
+      const app = useApp();
+      const firstStartedAt = startOpen();
+      const secondStartedAt = startOpen();
+
+      // The earlier-started request is the quicker decode here: it opens, and the slower later one is overtaken. The
+      // guard has no notion of start order, only of which replacement began first.
+      await expect(finishOpen(app, 'f1.png', { width: 80, height: 40 }, firstStartedAt)).resolves.toBe(true);
+      layerMocks.createLayerFromBitmap.mockClear();
+      harness.dispatch.mockClear();
+
+      await expect(finishOpen(app, 'f2.png', { width: 40, height: 20 }, secondStartedAt)).resolves.toBe(false);
+
+      expect(layerMocks.createLayerFromBitmap).not.toHaveBeenCalled();
+      expect(harness.dispatch).not.toHaveBeenCalled();
+      expect(harness.canvasSize).toEqual({ width: 80, height: 40 });
+    });
+
+    it('opens a request that started after the previous one finished, so the latest request still opens', async () => {
+      const app = useApp();
+      await expect(finishOpen(app, 'f1.png', { width: 80, height: 40 }, startOpen())).resolves.toBe(true);
+
+      // F1 committed before this request started, so the token it observes is already F1's.
+      const laterStartedAt = startOpen();
+      await expect(finishOpen(app, 'f2.png', { width: 40, height: 20 }, laterStartedAt)).resolves.toBe(true);
+
+      expect(harness.canvasSize).toEqual({ width: 40, height: 20 });
+      expect(layerMocks.createLayerFromBitmap).toHaveBeenCalledTimes(2);
+    });
+
+    it('opens a single Open whose token is still current, and a cancelled one leaves the revision alone', async () => {
+      const app = useApp();
+      const before = startOpen();
+      // A cancelled or empty pick never reaches `setImageFromUpload`; taking the token is a read only.
+      expect(startOpen()).toBe(before);
+      expect(documentImportRevision()).toBe(before);
+
+      await expect(finishOpen(app, 'only.png', { width: 80, height: 40 }, before)).resolves.toBe(true);
+
+      expect(layerMocks.createLayerFromBitmap).toHaveBeenCalledOnce();
+      expect(harness.canvasSize).toEqual({ width: 80, height: 40 });
+      expect(documentImportRevision()).toBe(before + 1);
+    });
+  });
+
   it('renames the rendered document once the image layer exists', async () => {
     renderFileNameProbe();
     expect(screen.getByTestId('document-name')).toHaveTextContent('untitled.png');

@@ -24,7 +24,7 @@ Per session (must be isolated and swapped on activation):
 - selection: `selections`, `activeSelectionId`, `selectionDraft`, `selectionCleared`
 - view: `viewState` (zoom, pan, rotation). Today `viewStateRef` is also a module-level singleton in
   `contexts/view-state.ts`, so a second session would share it.
-- persistence: the autosave record and the last export marker.
+- persistence: the autosave record.
 
 Workspace-wide (shared, not swapped; this is a split to be created, because today these fields live in the same
 reducer as the document and the split is a proposal, not current behaviour): `toolName` and tool settings, `color` and `backgroundColor`, the

@@ -18,7 +18,13 @@ import {
   exitCodeFor,
   OUTCOME,
 } from '../lib/publication-guard.mjs';
-import { publishMain } from '../publish-main.mjs';
+import { publishMain as publishMainOnHostDisk } from '../publish-main.mjs';
+
+// The temp-space preflight reads the free space of the host's disk, which this suite is not about: every publication
+// here gets a healthy answer by default, so the suite passes on a nearly full disk. A test that is about the
+// preflight passes its own `tmpSpace` in `dependencies`, which wins.
+const publishMain = (sha, options = {}) =>
+  publishMainOnHostDisk(sha, { ...options, dependencies: { tmpSpace: () => ({ ok: true }), ...options.dependencies } });
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -408,6 +414,46 @@ describe('publishMain --until-delivered through real git remotes and the real le
     expect(clock.sleeps).toEqual([POLL]);
     expect(counted.calls).toEqual([]);
     expect([pushCount('origin'), pushCount('mirror'), state.reads]).toEqual([1, 0, 0]);
+  });
+
+  it('the landing commit delivered in the very moment the lease is won: ALREADY-DELIVERED, the lease handed back, zero gate, zero push of ours', async () => {
+    const held = await holdLease();
+    const own = commit('own merge candidate');
+    const { guard, state } = guardWith([IDLE]);
+    const counted = countedGate();
+    // The winner delivers right after our lease is granted, so only a read taken under the lease can see it.
+    const racing = {
+      ...guard,
+      lease: async (candidateSha) => {
+        const won = await guard.lease(candidateSha);
+        if (won.ok) {
+          git(work, 'push', '-q', 'origin', `${candidate}:main`);
+          git(work, 'push', '-q', 'mirror', `${candidate}:main`);
+        }
+        return won;
+      },
+    };
+    const clock = waiting(async (n) => {
+      if (n === 1) await held.release();
+    });
+
+    const result = await publishMain(own, {
+      cwd: work,
+      untilDelivered: { sha: candidate, waitSec: 600 },
+      dependencies: { guard: racing, gate: counted.gate, ...clock },
+    });
+
+    expect(result).toMatchObject({ outcome: OUTCOME.ALREADY_DELIVERED, sha: own, pushes: { origin: 0, mirror: 0 } });
+    expect(exitCodeFor(result.outcome)).toBe(0);
+    expect(clock.sleeps).toEqual([POLL]);
+    expect(counted.calls).toEqual([]);
+    expect(state.reads).toBe(0);
+    expect([pushCount('origin'), pushCount('mirror')]).toEqual([1, 1]);
+    expect([remoteMain('origin'), remoteMain('mirror')]).toEqual([candidate, candidate]);
+    // The real lease was given back: another request gets it at once.
+    const again = await createPublicationGuard({ gitCommonDir: path.join(work, '.git') }).lease(candidate);
+    expect(again.ok).toBe(true);
+    await again.release();
   });
 
   it('the lease freeing up without the landing commit delivered runs the normal publication: one gate, one batch, two quiet CI snapshots', async () => {

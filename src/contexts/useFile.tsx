@@ -65,6 +65,11 @@ export type ImageSaveResponse = {
 
 export interface FileContextType {
   openNewImageDialog: () => Promise<NewDocumentBlankParams | null>;
+  /**
+   * Settles with the data decoded from the file THIS request picked, or null. A decode that outlives a newer document
+   * replacement still settles with its own data, so the caller takes `documentImportRevision()` when the request
+   * starts and hands it to `setImageFromUpload` as `startedAtRevision`; that is what drops the late decode.
+   */
   openLoadImageDialog: () => Promise<ImageUploadResponse | null>;
   openSaveImageDialog: (data: ImageSaveInput) => Promise<ImageSaveResponse | null>;
 }

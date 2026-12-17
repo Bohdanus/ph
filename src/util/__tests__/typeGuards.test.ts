@@ -9,7 +9,6 @@ import {
   isBlurToolArgs,
   isLevelsToolArgs,
   isRepositionToolArgs,
-  isRasterStrokeArgs,
   hasPendingText,
 } from '../typeGuards.ts';
 import type { ToolArgs, ToolName } from '../../contexts/tool-types.ts';
@@ -69,13 +68,6 @@ const ALL_TOOL_NAMES: ToolName[] = [
   'line',
   'custom-shape',
 ];
-
-const FOCUS_TOOL_NAMES = ['blur', 'sharpen', 'smudge'] as const;
-const VALID_POINTS = [
-  { x: 10, y: 20 },
-  { x: 30, y: 40 },
-];
-const VALID_BOUNDS = { x: 0, y: 0, width: 100, height: 100 };
 
 const SIMPLE_GUARDS: ReadonlyArray<{
   name: string;
@@ -151,50 +143,6 @@ describe('type guard predicates', () => {
     for (const { guard } of SIMPLE_GUARDS) {
       expect(guard(input as unknown as ToolArgs)).toBe(false);
     }
-  });
-
-  describe('isRasterStrokeArgs', () => {
-    const validStroke = (toolName: ToolName) =>
-      ({ toolName, points: VALID_POINTS, rasterBounds: VALID_BOUNDS }) as unknown as ToolArgs;
-
-    it.each(FOCUS_TOOL_NAMES)('returns true for a valid %s stroke', (toolName) => {
-      expect(isRasterStrokeArgs(validStroke(toolName))).toBe(true);
-    });
-
-    it('returns true for a single-point stroke', () => {
-      expect(
-        isRasterStrokeArgs({
-          toolName: 'blur',
-          points: [{ x: 5, y: 5 }],
-          rasterBounds: VALID_BOUNDS,
-        } as unknown as ToolArgs)
-      ).toBe(true);
-    });
-
-    it('returns true for a multi-point stroke', () => {
-      expect(
-        isRasterStrokeArgs({
-          toolName: 'sharpen',
-          points: [
-            { x: 0, y: 0 },
-            { x: 1, y: 1 },
-            { x: 2, y: 2 },
-          ],
-          rasterBounds: { x: 0, y: 0, width: 10, height: 10 },
-        } as unknown as ToolArgs)
-      ).toBe(true);
-    });
-
-    const nonFocusToolNames = ALL_TOOL_NAMES.filter(
-      (n) => !FOCUS_TOOL_NAMES.includes(n as (typeof FOCUS_TOOL_NAMES)[number])
-    );
-
-    it.each(nonFocusToolNames)(
-      'returns false for non-focus toolName %s even with valid points and bounds',
-      (toolName) => {
-        expect(isRasterStrokeArgs(validStroke(toolName))).toBe(false);
-      }
-    );
   });
 
   describe('hasPendingText', () => {

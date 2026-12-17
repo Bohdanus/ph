@@ -24,7 +24,7 @@ import {
   type LayersRecord,
 } from './layer-types.ts';
 import type { NewBedrockSize, ToolArgs } from './tool-types.ts';
-import type { ToolProcessorDefinition } from '../tools/toolProcessors.ts';
+import { commitKindForArgs, type ToolProcessorDefinition } from '../tools/toolProcessors.ts';
 import { ProcessorVersionError, resolveItemToolProcessor } from '../tools/processorVersions.ts';
 import type { ActionType } from '../util/constants.ts';
 import { requireCanvasFilter } from '../util/canvas-filter.ts';
@@ -429,7 +429,9 @@ export function replayHistory(
       throw new HistoryReplayEntryError(item.id, actionName, error);
     }
 
-    if (processor.commit === 'layer-operation') {
+    // The commit kind of THIS edit: a Blur brush stroke replays as a raster edit, a whole-layer Blur as a filter.
+    const commit = commitKindForArgs(processor, toolArgs);
+    if (commit === 'layer-operation') {
       // A retained filter this browser cannot apply must not be re-appended: the layer would then
       // present unchanged pixels that no replay reproduces, and `layer-renderer` would refuse to
       // draw it at all. Skipping is the same refusal the commit path makes, at replay time.
@@ -459,7 +461,7 @@ export function replayHistory(
       };
       continue;
     }
-    if (processor.commit === 'affine-operation') {
+    if (commit === 'affine-operation') {
       const trapezoid = toolArgs.toolName === 'transform' ? (toolArgs.trapezoid ?? 0) : 0;
       if (toolArgs.toolName === 'transform' && trapezoid !== 0) {
         try {
@@ -501,7 +503,7 @@ export function replayHistory(
       }
       continue;
     }
-    if (processor.commit === 'geometry') {
+    if (commit === 'geometry') {
       const { move, resize } = toolArgs as RepositionToolArgs;
       const patch = resize ?? move;
       if (patch) {
@@ -526,7 +528,7 @@ export function replayHistory(
       }
       continue;
     }
-    if (processor.commit === 'document-operation') continue;
+    if (commit === 'document-operation') continue;
     let replayed: Layer;
     try {
       replayed = dependencies.applyRasterTool(layer, toolArgs, { layers, documentFrame, processor });

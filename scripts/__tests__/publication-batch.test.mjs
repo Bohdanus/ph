@@ -24,7 +24,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BATCH_FILE, BATCH_MAX_AGE_MS } from '../lib/publication-batch.mjs';
 import { pinnedGit } from '../lib/pinned-git-transport.mjs';
 import { createPublicationGuard, OUTCOME } from '../lib/publication-guard.mjs';
-import { publishMain } from '../publish-main.mjs';
+import { publishMain as publishMainOnHostDisk } from '../publish-main.mjs';
 import { runCli as checkPushCli } from '../publication-push-check.mjs';
 import { main as mirrorSync } from '../mirror-ff.mjs';
 
@@ -48,6 +48,12 @@ describe('publication hook transport', () => {
 
 // Real git, npm and hook children: the cost is spawn count, not computation.
 vi.setConfig({ testTimeout: 60_000 });
+
+// The temp-space preflight reads the free space of the host's disk, which this suite is not about: every publication
+// here gets a healthy answer by default, so the suite passes on a nearly full disk. A test that is about the
+// preflight passes its own `tmpSpace` in `dependencies`, which wins.
+const publishMain = (sha, options = {}) =>
+  publishMainOnHostDisk(sha, { ...options, dependencies: { tmpSpace: () => ({ ok: true }), ...options.dependencies } });
 
 const REPOSITORY = path.resolve(import.meta.dirname, '../..');
 const roots = [];

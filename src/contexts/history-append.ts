@@ -61,7 +61,7 @@ import {
   isValidSelectionSnapshot,
 } from './selection-baseline.ts';
 import { isLayerBlendMode, type Layer, type LayerId, type LayerSource, type ToolLayerSource } from './layer-types.ts';
-import { findToolProcessor } from '../tools/toolProcessors.ts';
+import { commitKindForArgs, findToolProcessor } from '../tools/toolProcessors.ts';
 import type { ToolName } from './tool-types.ts';
 
 const EMPTY_SELECTIONS: SelectionSnapshot = Object.freeze({ selections: Object.freeze([]), activeSelectionId: null });
@@ -1372,13 +1372,15 @@ function retainedToolOperationKind(legacyArgs: Record<string, unknown>): Retaine
   }
   const processor = findToolProcessor(toolName as ToolName);
   if (!processor) return null;
-  if (processor.commit === 'layer-operation') {
+  // The commit kind of THIS edit, so a Blur brush stroke is graded as the raster processor it is.
+  const commit = commitKindForArgs(processor, legacyArgs);
+  if (commit === 'layer-operation') {
     return DURABLE_FILTER_TOOLS.includes(toolName) ? 'apply-filter' : null;
   }
-  if (processor.commit === 'geometry') {
+  if (commit === 'geometry') {
     return legacyArgs.move || legacyArgs.resize ? 'reposition-layer' : null;
   }
-  if (processor.commit === 'raster' && processor.compositesOntoInput !== false) return 'apply-raster-processor';
+  if (commit === 'raster' && processor.compositesOntoInput !== false) return 'apply-raster-processor';
   return null;
 }
 

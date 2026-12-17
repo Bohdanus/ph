@@ -1,7 +1,12 @@
 import { gaussianWeights } from '../filters/gaussian.ts';
 import { UNSHARP_MIN_AMOUNT, unsharpMask } from '../filters/unsharp-mask.ts';
 import { clampBrushTipSettings } from '../util/brush-engine.ts';
-import { FOCUS_SPACING, blendThroughCoverage, focusStrokeCoverage } from '../util/focus-stroke.ts';
+import {
+  FOCUS_SPACING,
+  blendThroughCoverage,
+  focusStrokeCoverage,
+  paddedCoverageBounds,
+} from '../util/focus-stroke.ts';
 import { clampChannel, pixelIndex } from '../util/pixels.ts';
 import type { Point, Size } from '../contexts/general-types.ts';
 import type { RasterRowTarget } from '../util/homography-resample.ts';
@@ -21,8 +26,8 @@ import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
  *   derived from `strength` (see `sharpenStrokeParams`), and is blended in through the footprint.
  *   `amount` and `radius` are not read in this form.
  *
- * The stroke form needs both a non-empty `points` and a numeric `strength`. Either one missing is
- * the whole-layer form, which is what an entry with `points` but no `strength` (the shape of the
+ * The stroke form needs both a non-empty `points` and a finite numeric `strength`. Either one
+ * missing, or a `strength` that is `NaN`, infinite or `null`, is the whole-layer form, which is what an entry with `points` but no `strength` (the shape of the
  * removed first focus-stroke build) has always replayed as.
  *
  * Photoshop's tool also has a blend `Mode`. It is not carried here: no earlier build of this tool
@@ -46,9 +51,14 @@ export type SharpenToolArgs = {
 
 type SharpenStrokeArgs = SharpenToolArgs & { points: Point[]; strength: number };
 
-/** Whether `args` ask for the brush stroke form (see `SharpenToolArgs`). */
+/**
+ * Whether `args` ask for the brush stroke form (see `SharpenToolArgs`): a non-empty `points` and a
+ * FINITE numeric `strength`. Finite, not merely a number, because history is persisted as JSON,
+ * which writes `NaN` and `Infinity` as `null`: a stroke that carried one must be classified as the
+ * whole-layer form when it is made, exactly as its saved copy is when it replays.
+ */
 const isSharpenStrokeArgs = (args: SharpenToolArgs): args is SharpenStrokeArgs =>
-  Array.isArray(args.points) && args.points.length > 0 && typeof args.strength === 'number';
+  Array.isArray(args.points) && args.points.length > 0 && Number.isFinite(args.strength);
 
 /**
  * The brush stroke's radius ramp, in tenths of a pixel: `0.5` px as the strength approaches 0 up to
@@ -283,48 +293,17 @@ const sharpenRow = (
 };
 
 /**
- * The smallest rectangle holding every pixel the stroke covers, grown by `reach` on each side and
- * clamped to the frame, or `null` when it covers none.
- */
-const paddedCoverageBounds = (
-  coverage: Float32Array,
-  size: Size,
-  reach: number
-): { left: number; top: number; width: number; height: number } | null => {
-  let left = size.width;
-  let right = -1;
-  let top = size.height;
-  let bottom = -1;
-
-  for (let y = 0; y < size.height; y++) {
-    const rowStart = y * size.width;
-    for (let x = 0; x < size.width; x++) {
-      if (!(coverage[rowStart + x] > 0)) continue;
-      if (x < left) left = x;
-      if (x > right) right = x;
-      if (y < top) top = y;
-      if (y > bottom) bottom = y;
-    }
-  }
-  if (right < 0) return null;
-
-  const paddedLeft = Math.max(0, left - reach);
-  const paddedTop = Math.max(0, top - reach);
-  return {
-    left: paddedLeft,
-    top: paddedTop,
-    width: Math.min(size.width, right + reach + 1) - paddedLeft,
-    height: Math.min(size.height, bottom + reach + 1) - paddedTop,
-  };
-};
-
-/**
  * The brush stroke form: the deterministic unsharp mask, blended in through the brush footprint.
  *
- * Everything here is integer or IEEE-exact arithmetic on the frame's own bytes: no `ctx.filter`, no
- * scratch canvas, no `Math.random`. That is what lets `requiresRaster` replay restore, on any engine
- * and after any number of undo/redo cycles, the pixels the user saw while dragging. The one canvas
- * the caller allocated is only read from and written back to.
+ * Everything after the coverage field is integer or IEEE-exact arithmetic on the frame's own bytes:
+ * no `ctx.filter`, no scratch canvas, no `Math.random`. That is what lets `requiresRaster` replay
+ * restore, on one engine and after any number of undo/redo cycles, the pixels the user saw while
+ * dragging. The one canvas the caller allocated is only read from and written back to.
+ *
+ * WHAT IS NOT GUARANTEED ACROSS ENGINES. The coverage field comes from the shared brush tip
+ * (`tipAlphaAt`), which uses `Math.cos` and `Math.sqrt`; engines may differ in the last bit of those,
+ * which can move a rounded byte at a pixel on the edge of the footprint. Same-engine replay is
+ * exact; cross-engine last-bit equality is not promised, as for Dodge and Burn.
  *
  * THE FILTERED REGION IS BOUNDED, AND STILL BYTE-IDENTICAL TO FILTERING THE WHOLE FRAME. The blur
  * clamps to the edge of whatever image it is given, so a pixel's result depends only on the pixels
@@ -333,9 +312,14 @@ const paddedCoverageBounds = (
  * vertical pass is independent). Cropping to the stroke's bounds grown by `reach` therefore gives
  * the same bytes at every covered pixel as the whole frame, with one exception that is not one: where
  * the crop's edge is the frame's edge, the clamp is the frame's own. Pixels outside the stroke's
- * bounds have zero coverage, so the blend returns them unchanged. A stroke on a 12-megapixel layer
- * costs the size of the brush, not the size of the layer. (The coverage field itself is still one
- * float per frame pixel, because `buildStrokeCoverage` returns a whole-frame field.)
+ * bounds have zero coverage, so the blend returns them unchanged.
+ *
+ * WHAT IT COSTS. The pixels read, filtered and written back are the stroke's bounding box grown by
+ * `reach`, NOT the brush tip: a long or diagonal stroke has a large box, up to the whole frame, and
+ * the filter cost grows with it. On top of that, every call allocates and scans one whole-frame float
+ * coverage field (`buildStrokeCoverage` returns a whole-frame field and `paddedCoverageBounds`
+ * scans all of it), and the live preview re-renders the whole stroke on every pointer move
+ * (PEWORK-397).
  */
 const sharpenStroke = (ctx: OffscreenCanvasRenderingContext2D, extent: Size, args: SharpenStrokeArgs): void => {
   const params = sharpenStrokeParams(args.strength);
