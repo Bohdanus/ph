@@ -134,9 +134,18 @@ export function planNight({ sha, now, receipts = [], findings = [], budgetMinute
   }
   const night = warsawNight(now);
 
-  // Rotation: the theme after the last one a COMPLETED (not cancelled, not unavailable) run used.
+  // Rotation: the theme after the last one a COMPLETED run actually used. A night that was unavailable or cancelled
+  // consumes nothing, and neither does one that left its theme as debt (a P0 finding can crowd it out of the budget):
+  // otherwise the rotation would move on and that theme would never run.
   const completed = receipts
-    .filter((r) => r?.schema === RECEIPT_SCHEMA && r.theme && r.outcome !== 'unavailable' && r.outcome !== 'cancelled')
+    .filter(
+      (r) =>
+        r?.schema === RECEIPT_SCHEMA &&
+        r.theme &&
+        r.outcome !== 'unavailable' &&
+        r.outcome !== 'cancelled' &&
+        !(Array.isArray(r.debt) && r.debt.some((d) => d?.id === r.theme))
+    )
     .sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)));
   const lastTheme = completed.at(-1)?.theme;
   const lastIndex = THEMES.findIndex((t) => t.id === lastTheme);

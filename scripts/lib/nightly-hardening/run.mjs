@@ -516,12 +516,8 @@ export async function executePlan(plan, deps) {
 
   const lock = await acquireRunLock(receiptRoot);
   if (!lock.ok) {
-    return write({
-      ...base,
-      outcome: 'unavailable',
-      reason: lock.reason ?? 'another nightly run holds the lock',
-      results: [],
-    });
+    // The night's planned work is debt, like every other refusal: never absent from the receipt.
+    return refuseAll(lock.reason ?? 'another nightly run holds the lock');
   }
   try {
     // Another run writes the marker while it holds this lock, so a look taken now cannot be stale.
