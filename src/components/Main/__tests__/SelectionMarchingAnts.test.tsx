@@ -2,6 +2,7 @@ import { act, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Selection } from '../../../contexts/general-types.ts';
 import { createMockCanvasContext } from '../../../test/setup.ts';
+import { DEFAULT_VIEW_STATE } from '../../../contexts/view-state.ts';
 import { SelectionMarchingAnts } from '../SelectionMarchingAnts.tsx';
 
 /**
@@ -204,5 +205,19 @@ describe('SelectionMarchingAnts', () => {
     expect(ctx.lineWidth).toBe(2);
 
     storeState.containerRef = { current: null };
+  });
+
+  it('divides the vector chrome by the store view zoom as well as the contain fit (PEWORK-599)', () => {
+    storeState.selections = [polygon()];
+    storeState.viewState = { ...DEFAULT_VIEW_STATE, zoom: 4 };
+
+    const { ctx } = setup();
+    frame();
+
+    // Fit 1 (no measured container), zoom 4: the 6 CSS px dash is 1.5 canvas px, the 1 CSS px stroke 0.25.
+    expect(ctx.setLineDash).toHaveBeenCalledWith([1.5, 1.5]);
+    expect(ctx.lineWidth).toBe(0.25);
+
+    delete storeState.viewState;
   });
 });

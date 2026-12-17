@@ -300,18 +300,40 @@ describe('Color toolbar', () => {
       expect(mockSetToolArgs).not.toHaveBeenCalled();
     });
 
-    it('a second click while the merge is pending publishes and merges nothing more', () => {
-      stubCancellableRaf();
+    it('a second click while the merge is pending merges nothing more, and slider input waits for the merge', () => {
+      const raf = stubCancellableRaf();
       mockMergeAllLayers.mockReturnValue(new Promise(() => {}));
       render(<Color />);
 
       changeSlider(/Grayscale/, '10');
       fireEvent.click(screen.getByRole('button', { name: 'Merge all' }));
+      // Input during the merge's async capture is ignored: a frame publishing a preview then would make the merge
+      // refuse as dirty state, or land on the merged layer.
       changeSlider(/Grayscale/, '40');
+      expect(raf.pending()).toBe(0);
       fireEvent.click(screen.getByRole('button', { name: 'Merge all' }));
 
       expect(mockMergeAllLayers).toHaveBeenCalledTimes(1);
-      // The first click published 10; the later input stays queued for its own frame and is not published by a refused click.
+      expect(mockTempUpdateLayer).toHaveBeenCalledTimes(1);
+      expect(mockSetToolArgs).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not publish the args or merge when the preview is refused, and a later click can merge', () => {
+      stubCancellableRaf();
+      mockTempUpdateLayer.mockReturnValueOnce(false);
+      mockMergeAllLayers.mockResolvedValue(undefined);
+      render(<Color />);
+
+      changeSlider(/Grayscale/, '10');
+      fireEvent.click(screen.getByRole('button', { name: 'Merge all' }));
+
+      expect(mockTempUpdateLayer).toHaveBeenCalledTimes(1);
+      expect(mockSetToolArgs).not.toHaveBeenCalled();
+      expect(mockMergeAllLayers).not.toHaveBeenCalled();
+
+      // The refusal left nothing pending and no merge in flight.
+      fireEvent.click(screen.getByRole('button', { name: 'Merge all' }));
+      expect(mockMergeAllLayers).toHaveBeenCalledTimes(1);
       expect(mockTempUpdateLayer).toHaveBeenCalledTimes(1);
     });
   });

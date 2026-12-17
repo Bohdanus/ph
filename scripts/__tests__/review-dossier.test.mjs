@@ -448,12 +448,29 @@ describe('reading raw and numstat records by position', () => {
     it('refuses a non-octal mode, a score that is not three digits, and a count with a leading zero', () => {
       expect(() => parseRaw(nul(`:100649 100644 ${oidA} ${oidB} M`, 'p'))).toThrow(/unexpected raw record/);
       expect(() => parseRaw(nul(`:100644 999999 ${oidA} ${oidB} M`, 'p'))).toThrow(/unexpected raw record/);
+      // 8 is the first digit past octal: a class that stops one digit late would still read these.
+      expect(() => parseRaw(nul(`:100888 100644 ${oidA} ${oidB} M`, 'p'))).toThrow(/unexpected raw record/);
+      expect(() => parseRaw(nul(`:100644 100888 ${oidA} ${oidB} M`, 'p'))).toThrow(/unexpected raw record/);
+      expect(parseRaw(nul(`:177777 100777 ${oidA} ${oidB} M`, 'p'))).toHaveLength(1);
       for (const score of ['R0', 'R50', 'R0100', 'R00']) {
         expect(() => parseRaw(nul(`:100644 100644 ${oidA} ${oidB} ${score}`, 'a', 'b')), score).toThrow(/score/);
       }
       expect(() => parseNumstat(nul('007\t1\tp'))).toThrow(/not numbers/);
       expect(() => parseNumstat(nul('1\t01\tp'))).toThrow(/not numbers/);
       expect(parseNumstat(nul('0\t0\tp'))).toHaveLength(1);
+    });
+
+    it('reads a raw record only when the whole meta token is one, with nothing before or after it', () => {
+      expect(() => parseRaw(nul(`junk:100644 100644 ${oidA} ${oidB} M`, 'p'))).toThrow(
+        /unexpected raw record at token 0/
+      );
+      expect(() => parseRaw(nul(` :100644 100644 ${oidA} ${oidB} M`, 'p'))).toThrow(/unexpected raw record at token 0/);
+      expect(() => parseRaw(nul(`:100644 100644 ${oidA} ${oidB} M junk`, 'p'))).toThrow(
+        /unexpected raw record at token 0/
+      );
+      expect(() => parseRaw(nul(`:100644 100644 ${oidA} ${oidB} M\n`, 'p'))).toThrow(
+        /unexpected raw record at token 0/
+      );
     });
 
     it('refuses a count that is not a safe integer, and accepts the largest that is', () => {

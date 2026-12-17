@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -483,6 +483,17 @@ describe('parseArgs and main', () => {
     expect(main(['--bad'], { run, write: (text) => lines.push(text), defaultRoot: ROOT })).toBe(EXIT.USAGE);
     expect(run).not.toHaveBeenCalled();
     expect(lines.join('')).toContain('usage:');
+  });
+
+  it('with no --root and no injected default, runs against the repository this script lives in', () => {
+    // The documented normal invocation is `node scripts/check-export-helper-preflight.mjs` with no arguments.
+    const run = vi.fn(() => ({ ok: true, reason: 'proved', detail: 'x', exitCode: EXIT.PROVED }));
+    expect(main([], { run, write: () => {} })).toBe(EXIT.PROVED);
+    const repositoryRoot = dirname(dirname(SCRIPT));
+    expect(run).toHaveBeenCalledWith({ root: repositoryRoot, timeoutMs: DEFAULT_TIMEOUT_MS });
+    // And that really is the repository root: the script sits in scripts/ beside the package it proves.
+    expect(existsSync(join(repositoryRoot, 'package.json'))).toBe(true);
+    expect(existsSync(join(repositoryRoot, ...EXPORT_HELPER_TEST.split('/')))).toBe(true);
   });
 
   it('prints one line and returns the outcome exit code', () => {

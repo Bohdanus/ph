@@ -976,3 +976,188 @@ describe('PEWORK-288 review remediation (PEMSG-1291, PEMSG-1298)', () => {
     });
   });
 });
+
+describe('PEWORK-288 independent review', () => {
+  const receiptOf = (over = {}) => ({
+    schema: RECEIPT_SCHEMA,
+    sha: SHA,
+    night: '2026-12-10',
+    itemKey: 'x',
+    targetKey: 'A1,A2',
+    theme: THEMES[0].id,
+    outcome: 'complete',
+    startedAt: '2026-12-10T01:00:00Z',
+    results: [],
+    debt: [],
+    ...over,
+  });
+  const sink = () => {
+    const out = [];
+    const err = [];
+    return { out, err, log: (m) => out.push(m), error: (m) => err.push(m) };
+  };
+
+  describe('the theme rotation and the duplicate rule', () => {
+    it('a cancelled night does not consume the theme', () => {
+      const cancelled = receiptOf({ theme: THEMES[0].id, outcome: 'cancelled' });
+      expect(planNight({ sha: SHA2, now: NOW, receipts: [cancelled] }).theme).toBe(THEMES[0].id);
+      // control: the same receipt, completed, does move the rotation on
+      expect(planNight({ sha: SHA2, now: NOW, receipts: [{ ...cancelled, outcome: 'complete' }] }).theme).toBe(
+        THEMES[1].id
+      );
+    });
+
+    it('neither a cancelled nor an unavailable night makes its target a duplicate', () => {
+      const target = planNight({ sha: SHA, now: NOW });
+      const earlier = (outcome) => receiptOf({ night: target.night, targetKey: target.targetKey, outcome });
+      expect(planNight({ sha: SHA, now: NOW, receipts: [earlier('complete')] }).duplicate).toBe(true); // control
+      for (const outcome of ['cancelled', 'unavailable']) {
+        expect(planNight({ sha: SHA, now: NOW, receipts: [earlier(outcome)] }).duplicate, outcome).toBe(false);
+      }
+    });
+
+    it('rotates from the NEWEST receipt, whatever order the receipts were read in', () => {
+      // main() reads the receipts one SHA directory after another, so the list is not in time order.
+      const older = receiptOf({ theme: THEMES[0].id, startedAt: '2026-12-10T01:00:00Z' });
+      const newest = receiptOf({ theme: THEMES[2].id, startedAt: '2026-12-12T01:00:00Z' });
+      const middle = receiptOf({ theme: THEMES[1].id, startedAt: '2026-12-11T01:00:00Z' });
+      for (const receipts of [
+        [newest, older, middle],
+        [older, middle, newest],
+        [middle, newest, older],
+      ]) {
+        expect(planNight({ sha: SHA2, now: NOW, receipts }).theme).toBe(THEMES[3].id);
+      }
+    });
+
+    it('a night that left its theme as debt does not consume it: the theme is retried until it runs', async () => {
+      const crowded = { budgetMinutes: 8, findings: [finding('F-a', 'P0', { estimateMinutes: 20 })] };
+      const night = (n) => new Date(`2026-12-${String(10 + n).padStart(2, '0')}T01:30:00Z`);
+      const run = async (n, extra) => {
+        const receipts = await readReceipts(path.join(root, SHA));
+        const plan = planNight({ sha: SHA, now: night(n), receipts, ...extra });
+        await executePlan(plan, deps({ now: () => night(n) }));
+        return plan;
+      };
+      // Three nights in which a P0 finding crowds the theme out of the 8-minute budget.
+      for (const n of [0, 1, 2]) {
+        const plan = await run(n, crowded);
+        expect(plan.theme, `night ${n}`).toBe(THEMES[0].id);
+        expect(plan.items.map((i) => i.id)).toEqual(['A1', 'A2']);
+        expect(plan.debt.map((d) => d.id)).toContain(THEMES[0].id);
+      }
+      // A night with room runs it; only then does the rotation move on.
+      const roomy = await run(3, {});
+      expect(roomy.theme).toBe(THEMES[0].id);
+      expect(roomy.items.map((i) => i.id)).toContain(THEMES[0].id);
+      expect((await run(4, {})).theme).toBe(THEMES[1].id);
+    });
+
+    it('rejects a budget above 240 minutes and one that is not a whole number', () => {
+      for (const budgetMinutes of [241, 1000, 60.5, Number.NaN, Number.POSITIVE_INFINITY, -1, '60']) {
+        expect(() => planNight({ sha: SHA, now: NOW, budgetMinutes }), String(budgetMinutes)).toThrow(TypeError);
+      }
+      expect(planNight({ sha: SHA, now: NOW, budgetMinutes: 240 }).budgetMinutes).toBe(240);
+      expect(planNight({ sha: SHA, now: NOW, budgetMinutes: 6 }).items.map((i) => i.id)).toEqual(['A1', 'A2']);
+    });
+  });
+
+  describe('the lock takeover rule is "older than the cap AND the process is gone"', () => {
+    it('a holder whose process is gone is still held while its lock is younger than the cap', async () => {
+      let t = 1_000;
+      const first = await acquireRunLock(root, { now: () => t, isAlive: () => false });
+      expect(first.ok).toBe(true);
+      t += 60_000;
+      const second = await acquireRunLock(root, { now: () => t, isAlive: () => false });
+      expect(second.ok).toBe(false);
+      expect(second.holder).toMatchObject({ pid: process.pid, at: 1_000 });
+      await first.release();
+    });
+
+    it('the cap is inclusive: one millisecond short is held, exactly the cap may be taken over', async () => {
+      const cap = 60_000;
+      let t = 1_000;
+      const first = await acquireRunLock(root, { now: () => t, maxAgeMs: cap, isAlive: () => false });
+      t = 1_000 + cap - 1;
+      expect((await acquireRunLock(root, { now: () => t, maxAgeMs: cap, isAlive: () => false })).ok).toBe(false);
+      t = 1_000 + cap;
+      const taken = await acquireRunLock(root, { now: () => t, maxAgeMs: cap, isAlive: () => false });
+      expect(taken.ok).toBe(true);
+      await first.release();
+      await taken.release();
+    });
+  });
+
+  describe('a night the run lock refuses', () => {
+    it('keeps every planned item in the receipt as NOT-RUN debt, never as an empty night', async () => {
+      const held = await acquireRunLock(root);
+      expect(held.ok).toBe(true);
+      const plan = planNight({ sha: SHA, now: NOW, findings: [finding('F-a')] });
+      let ran = 0;
+      const receipt = await executePlan(
+        plan,
+        deps({
+          runCommand: async () => {
+            ran++;
+            return { exitCode: 0 };
+          },
+        })
+      );
+      expect(ran).toBe(0);
+      expect(receipt).toMatchObject({ outcome: 'unavailable', reason: 'another nightly run holds the lock' });
+      const ids = plan.items.map((i) => i.id);
+      expect(ids).toEqual(['A1', 'A2', 'F-a', THEMES[0].id]);
+      expect(receipt.results.map((r) => [r.id, r.status])).toEqual(ids.map((id) => [id, 'NOT-RUN']));
+      expect(receipt.debt.map((d) => d.id)).toEqual(ids);
+      const [written] = await readReceipts(path.join(root, SHA));
+      expect(written.debt.map((d) => d.id)).toEqual(ids);
+      // and the target is not consumed by it
+      expect(planNight({ sha: SHA, now: NOW, receipts: [written], findings: [finding('F-a')] }).duplicate).toBe(false);
+      await held.release();
+    });
+  });
+
+  describe('a --findings file that cannot be used is a bad argument (exit 2), not a failed night', () => {
+    const write = async (name, text) => (await import('node:fs/promises')).writeFile(path.join(root, name), text);
+
+    it.each([
+      ['a missing file', undefined, /cannot read --findings/],
+      ['malformed JSON', '{not json', /cannot read --findings/],
+      ['a JSON object instead of a list', '{"id":"F-a"}', /must be a JSON array/],
+      ['JSON null', 'null', /must be a JSON array/],
+    ])('%s, for plan, run and status', async (_name, text, message) => {
+      if (text !== undefined) await write('findings.json', text);
+      for (const command of [['plan'], ['status'], ['run', '--manual']]) {
+        const io = sink();
+        let ran = 0;
+        const code = await main(
+          [...command, '--sha', SHA, '--receipts', path.join(root, 'receipts'), '--findings', 'findings.json'],
+          io,
+          {
+            cwd: root,
+            checkPinned: () => ({ ok: true }),
+            runCommand: async () => {
+              ran++;
+              return { exitCode: 0 };
+            },
+          }
+        );
+        expect(code, command.join(' ')).toBe(2);
+        expect(ran).toBe(0);
+        expect(io.err.join('\n'), command.join(' ')).toMatch(message);
+        expect(io.out).toEqual([]);
+      }
+      expect((await readdir(root)).filter((n) => n === 'receipts')).toEqual([]); // nothing was written
+    });
+
+    it('control: a findings file that is a list is read', async () => {
+      await write('findings.json', JSON.stringify([finding('F-a')]));
+      const io = sink();
+      const code = await main(['plan', '--sha', SHA, '--receipts', root, '--findings', 'findings.json'], io, {
+        cwd: root,
+      });
+      expect(code).toBe(0);
+      expect(JSON.parse(io.out.at(-1)).items.map((i) => i.id)).toContain('F-a');
+    });
+  });
+});
