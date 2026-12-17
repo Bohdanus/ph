@@ -14,7 +14,7 @@ unregistered or unreadable destroys the evidence the previous publication was wa
 | `BUSY`              | Another request holds the publication lease (a duplicate, any candidate)              | 75   |
 | `DEFERRED`          | CI not proven idle, gate deferred, unusable proof, moved remote, or origin unreadable | 75   |
 | `RECONCILE`         | The mirror has the candidate and origin does not                                      | 1    |
-| `TMP-SPACE-LOW`     | `os.tmpdir()` or `/tmp` has under 1 GiB free: refused before the lease and any gate   | 73   |
+| `TMP-SPACE-LOW`     | A checked temp directory has under 1 GiB free: refused before a gate would run        | 73   |
 
 With the opt-in `--until-delivered` (see "Waiting for a delivery") `ALREADY-DELIVERED`, `MIRROR-PENDING`,
 `RECONCILE` and `BUSY` speak about the caller's **landing commit**, not the candidate: the candidate is never
@@ -24,12 +24,21 @@ Exit 75 (`EX_TEMPFAIL`) means "not delivered, new evidence is needed": do **not*
 bypass. A wait that ends is never permission; only two quiet snapshots in which the prior mirror `main` push
 run is **registered** and no `push`/`repository_dispatch` run is active release a publication.
 
-Exit 73 (`EX_CANTCREAT`) is the temp-space preflight (`scripts/lib/tmp-space-preflight.mjs`): `publish-main` checks free
-space on `os.tmpdir()` and `/tmp` first and refuses with a one-line reason when either is under the 1 GiB floor
-(`TMP_SPACE_FLOOR_BYTES`). Free space or point `TMPDIR` at a real disk and rerun; only `PH_PUBLISH_TMP_FLOOR_BYTES`
+Exit 73 (`EX_CANTCREAT`) is the temp-space preflight (`scripts/lib/tmp-space-preflight.mjs`). It checks free space on
+`os.tmpdir()` and on `TMPDIR` when that is set; `/tmp` is checked too only when `TMPDIR` is unset or empty, so pointing
+`TMPDIR` at a real disk is a working remedy. A directory whose `statfs` call fails (missing, permission error, no
+support) never blocks; one that answers without usable block counts fails closed with its own "could not be
+determined" reason. With under 1 GiB free (`TMP_SPACE_FLOOR_BYTES`) `publish-main` refuses with a one-line reason, and
+it asks twice: first before the lease and any wait, then again right before a gate would run (after the lease and
+after any wait, because the disk can fill meanwhile). The refusal protects a gate run and never turns a no-op into a
+failure: a candidate already contained in both remotes (with `--until-delivered`, a landing commit that is) is still
+`ALREADY-DELIVERED` (0), and a candidate with a publication proof recorded for that exact commit may continue; the proof is not re-validated by this early check, so a stale or unusable proof is refused later, at the gate, with the same exit 73.
+The early check settles this with a best-effort look at the live tips (it fetches objects and creates then deletes a local temporary ref) (confirmed at both push endpoints) and the proof;
+any doubt means the refusal. Free space or point `TMPDIR` at a real disk and rerun; only `PH_PUBLISH_TMP_FLOOR_BYTES`
 (bytes) lowers the floor, for a host that knowingly runs with a small temp area. Put big copies (the Kilo or Codex history
 database) under `/var/tmp`, not `/tmp`, and keep `TMPDIR` on a real disk when `/tmp` is small. `gate-push` is not covered by
-this preflight; it runs inside a publication that already passed it.
+this preflight; it runs inside a publication that already passed it. Tests that call `publishMain` inject a healthy
+`tmpSpace` dependency (or set `PH_PUBLISH_TMP_FLOOR_BYTES=0` for a child process), so they do not depend on the host's disk.
 
 ## Publishing: one command, one gate, two remotes
 
@@ -76,14 +85,20 @@ node scripts/publish-main.mjs --sha <candidate> --until-delivered <landing-sha> 
 - `<landing-sha>` is the full SHA of the `main` commit whose delivery you care about; `--sha` stays the candidate you
   would publish. `--wait-sec` is whole seconds from 1 to 7200 (default 1800), is refused without `--until-delivered`,
   and the poll interval is 60 s. Without these flags nothing changes.
+- Both SHAs must exist in this repository, and that is checked first: a typo fails at once, not after the wait.
 - Before the first lease attempt, and so again after every `BUSY`, both live push-endpoint tips are read fresh and their
   objects fetched (the same path the publication uses). Landing contained in **both**: `ALREADY-DELIVERED` (exit 0)
   with no lease, gate, push or CI read, and the candidate is not published. Only in origin: `MIRROR-PENDING` (75); only in
   the mirror: `RECONCILE` (1). Both return at once, without waiting for the other leg (the mirror leg is the normal
-  publication). In neither: try the lease. Free: the normal publication of `--sha` runs exactly as above, including its own ancestry
-  refusal. `BUSY`: pause and repeat until the budget ends, then `BUSY` (75).
+  publication). In neither: try the lease. `BUSY`: pause and repeat until the budget ends, then `BUSY` (75).
+- Winning the lease reads both tips **again**, because a publisher may have delivered the landing commit between the
+  last read and the win (the lease makes the tips stable). The same verdict applies: delivered in both,
+  `ALREADY-DELIVERED`; origin only, `MIRROR-PENDING`; mirror only, `RECONCILE`, each with the lease released and no gate or
+  push. Only when the landing commit is still in neither does the normal publication of `--sha` run exactly as above,
+  including its own ancestry refusal. The lease is released on every return that does not publish.
 - A tip that cannot be read, or a delivery its push endpoint does not confirm, is never read as delivered and never as
-  permission: that round takes no lease, and if it persists to the end of the budget the result is `DEFERRED` (75).
+  permission: that round takes no lease (or, under a won lease, gives it back) and is retried at the next poll; if it
+  persists to the end of the budget the result is `DEFERRED` (75).
 - The wait sits outside the lease and only retries acquisition. It never gates, pushes or polls CI by itself, so the
   lease, the full gate, the CI guard, the ancestry rules, the pre-push proof and every exit code are unchanged. It is
   bounded by the clock and by a pause count derived from the budget (at most 120), so it cannot run forever.
@@ -253,7 +268,7 @@ observed to hold and when, and for each required name the strongest result with 
   pushes), origin-only (no origin replay), busy / unregistered / unreadable / malformed CI (zero pushes, refs
   untouched), release after CI goes idle, duplicate concurrent requests (≤1 batch, ≤1 CI validation), origin
   moving during the wait, unrelated candidate, and the opt-in `--until-delivered` wait against the real lease
-  (delivered by the holder meanwhile, lease freed, budget ended: zero gate and zero push of ours unless the lease is won).
+  (delivered by the holder meanwhile, delivered in the instant the lease is won, lease freed, budget ended: zero gate and zero push of ours unless the lease is won and the landing commit is still undelivered under it).
 - `scripts/__tests__/ph-heavy-protection.test.mjs`: the real `ph-heavy.mjs` and real lock with a counting
   command: zero starts when the lock is unavailable or the slot stays busy, or when process-group registration is
   refused or its identity is missing (a module hook forces `registerGroup` to fail in the real lock); controls prove

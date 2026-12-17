@@ -6,10 +6,16 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { exitCodeFor, OUTCOME } from '../lib/publication-guard.mjs';
-import { describeTransport, publishMain } from '../publish-main.mjs';
+import { describeTransport, publishMain as publishMainOnHostDisk } from '../publish-main.mjs';
 import { commandLineKeepalive, resolveKeepalive } from '../lib/ssh-origin-keepalive.mjs';
 
 vi.setConfig({ testTimeout: 120000 });
+
+// The temp-space preflight reads the free space of the host's disk, which this suite is not about: every publication
+// here gets a healthy answer by default, so the suite passes on a nearly full disk. A test that is about the
+// preflight passes its own `tmpSpace` in `dependencies`, which wins.
+const publishMain = (sha, options = {}) =>
+  publishMainOnHostDisk(sha, { ...options, dependencies: { tmpSpace: () => ({ ok: true }), ...options.dependencies } });
 
 /**
  * PEWORK-268 P0: the protected publisher's origin SSH push carries per-invocation keepalives, through the REAL code path.
@@ -457,9 +463,10 @@ describe.skipIf(process.platform === 'win32')('the real publisher against SSH re
       fixture.git(['push', '--no-verify', '-q', 'origin', `${fixture.candidate}:refs/heads/main`]);
       fixture.git(['push', '--no-verify', '-q', 'mirror', `${fixture.candidate}:refs/heads/main`]);
 
+      // A real child process reads the real disk: a zero floor keeps this about the output, not the host's free space.
       const cli = spawnSync(process.execPath, [path.resolve('scripts/publish-main.mjs'), '--sha', fixture.candidate], {
         cwd: fixture.work,
-        env: fixture.env,
+        env: { ...fixture.env, PH_PUBLISH_TMP_FLOOR_BYTES: '0' },
         encoding: 'utf8',
       });
 
