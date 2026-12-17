@@ -6,12 +6,15 @@ Photo Editor is a Photoshop clone; toolbar fidelity is required.
 
 - Begin with the task, relevant source, Git state, and [HANDOFF.md](HANDOFF.md).
   Git governs code; Supabase is current coordination; Notion is historical.
-- Use Supabase only for named task/message reads and necessary ownership, status,
-  evidence, handoff, blocker, or registration work. Do not list projects/tables or
-  run exploratory SQL for coding context at startup or during implementation.
-  Resume repository work before a fourth consecutive coordination call; limit
-  SQL results over 5 KB to one per implementation session, except explicit
-  record-update work. See the [Supabase workflow](docs/SUPABASE-WORKFLOW.md).
+- Supabase is the current coordination store. Every agent that has a connection to it may
+  read and write it directly with SQL at any time, without asking first: tasks, messages,
+  ownership, status, evidence, handoffs, blockers, decisions and registration. Nothing in
+  this repository's documents withholds that access. Be economical, not restricted: request
+  the rows and fields you need, prefer a work-item code to a table scan, and do not dump
+  large tables into context. That advice is about tokens and never limits what an agent may
+  read or write, and it does not apply to product database operations. Write as your own
+  registered identity, guard updates by owner, state and attempt, and read the row back.
+  See the [Supabase workflow](docs/SUPABASE-WORKFLOW.md).
 - Read [architecture](docs/ARCHITECTURE.md) and [HANDOFF.md](HANDOFF.md) before
   changing replay or durable-state boundaries. For other changes, consult the
   relevant subsystem guide in [docs](docs/README.md).

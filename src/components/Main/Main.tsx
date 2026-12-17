@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import AspectPreview from '../NewImageDialog/AspectPreview';
 import { CropToolArea } from './CropToolArea.tsx';
 import { DrawToolArea } from './DrawToolArea.tsx';
 import { TextToolArea } from './TextToolArea.tsx';
@@ -34,7 +35,7 @@ import { FillToolArea } from './FillToolArea.tsx';
 import { ViewToolArea, type ViewToolMode } from './ViewToolArea.tsx';
 import { useTheme } from '../../contexts/ThemeContext.tsx';
 import { useStore } from '../../contexts/StoreContext.tsx';
-import { PRIMARY_BUTTON_LARGE } from '../ToolbarsRight/buttonStyles.ts';
+import { PRIMARY_BUTTON, SECONDARY_BUTTON } from '../ToolbarsRight/buttonStyles.ts';
 import { documentImportRevision, useApp } from '../../hooks/useApp.ts';
 import { useFile } from '../../contexts/useFile.tsx';
 import { useAutoSave } from '../../contexts/AutoSaveContext.tsx';
@@ -640,11 +641,8 @@ const Main = () => {
                   }
                   type="button"
                 >
-                  <span className="mb-4 flex h-16 w-full items-center justify-center" aria-hidden="true">
-                    <span
-                      className="block rounded-sm border border-blue-300 bg-blue-50 dark:border-blue-600 dark:bg-blue-950"
-                      style={{ aspectRatio: `${width} / ${height}`, maxHeight: '4rem', maxWidth: '8rem', width: '80%' }}
-                    />
+                  <span className="mb-4 block">
+                    <AspectPreview height={height} width={width} />
                   </span>
                   <span className="font-medium text-gray-900 dark:text-gray-100">{label}</span>
                   <span className="mt-1 text-xs text-gray-500 dark:text-gray-400">
@@ -656,7 +654,7 @@ const Main = () => {
 
             <div className="flex flex-wrap items-center gap-3">
               <button
-                className={PRIMARY_BUTTON_LARGE}
+                className={PRIMARY_BUTTON}
                 data-testid="main-blank-image-button"
                 onClick={async () => {
                   try {
@@ -671,7 +669,7 @@ const Main = () => {
                 Custom size…
               </button>
               <button
-                className="rounded-md border border-gray-300 px-5 py-2 text-sm font-medium text-gray-700 hover:bg-gray-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-gray-600 dark:text-gray-200 dark:hover:bg-gray-800"
+                className={SECONDARY_BUTTON}
                 data-testid="main-open-file-button"
                 onClick={async () => {
                   try {
