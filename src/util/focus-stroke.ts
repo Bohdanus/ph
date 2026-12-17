@@ -85,3 +85,112 @@ export const blendThroughCoverage = (
   }
   return out;
 };
+
+/**
+ * `blendThroughCoverage` for a filter that CHANGES ALPHA (Blur): the same weight, `coverage *
+ * strength / 100`, the same strength clamp, the same half-up rounding and the same errors, but
+ * colour is blended in PREMULTIPLIED space and alpha straight.
+ *
+ * WHY A SECOND FUNCTION. Lerping straight colour is right only when `source` and `filtered` carry
+ * the same alpha (Sharpen's unsharp mask keeps alpha, so there it is exact and its bytes are pinned).
+ * Where alpha differs the straight lerp mixes in the colour of pixels that contribute little or
+ * nothing: opaque red fading toward transparent black comes out dark red, and transparent black
+ * spilling red comes out dim. Weighting each colour by its own alpha is what makes the result the
+ * average of the two pixels' light.
+ *
+ * RULE (pinned by test; replay depends on it), per pixel with weight `w > 0`, in this order and with
+ * these IEEE-exact operations only (add, subtract, multiply, one divide, `Math.round`):
+ *
+ *   alpha   = sa + (fa - sa) * w                  exact, NOT rounded yet
+ *   a'      = Math.round(alpha)                   half up, as `blendThroughCoverage` rounds
+ *   a' = 0  -> r' = g' = b' = 0                   a transparent pixel carries no colour
+ *   else    -> c' = Math.round((sc*sa + (fc*fa - sc*sa) * w) / alpha)      for each of r, g, b
+ *
+ * The numerator is the premultiplied lerp scaled by 255, so no `/ 255` and `* 255` pair is needed,
+ * and the divisor is the EXACT blended alpha rather than the rounded byte, which keeps the colour
+ * independent of how the alpha happens to round. `c'` is a weighted mean of `sc` and `fc` (weights
+ * `(1 - w) * sa` and `w * fa`), so it lies between them and needs no clamp. Between two opaque pixels
+ * the rule is the straight lerp (the quarter-weight grid in the tests pins that), and at weight 1 it
+ * returns the filtered pixel, except that a filtered pixel with alpha 0 loses its stored colour.
+ *
+ * Pixels with no weight are returned byte for byte, hidden colour of a transparent pixel included.
+ * Inputs are never mutated; a new array is returned. Length mismatch throws `RangeError`.
+ */
+export const blendThroughCoveragePremultiplied = (
+  source: Uint8ClampedArray,
+  filtered: Uint8ClampedArray,
+  coverage: Float32Array,
+  strength0to100: number
+): Uint8ClampedArray => {
+  if (source.length !== filtered.length || source.length !== coverage.length * 4) {
+    throw new RangeError('blendThroughCoveragePremultiplied requires source, filtered and coverage of matching extent');
+  }
+
+  const strength = Number.isFinite(strength0to100) ? Math.min(100, Math.max(0, strength0to100)) : 0;
+  const amount = strength / 100;
+  const out = new Uint8ClampedArray(source);
+  if (amount === 0) return out;
+
+  for (let pixel = 0; pixel < coverage.length; pixel++) {
+    const weight = coverage[pixel] * amount;
+    if (!(weight > 0)) continue;
+    const base = pixel * 4;
+    const sourceAlpha = source[base + 3];
+    const filteredAlpha = filtered[base + 3];
+    const alpha = sourceAlpha + (filteredAlpha - sourceAlpha) * weight;
+    const alphaByte = Math.round(alpha);
+    out[base + 3] = alphaByte;
+    if (alphaByte === 0) {
+      out[base] = 0;
+      out[base + 1] = 0;
+      out[base + 2] = 0;
+      continue;
+    }
+    for (let channel = 0; channel < 3; channel++) {
+      const from = source[base + channel] * sourceAlpha;
+      const to = filtered[base + channel] * filteredAlpha;
+      out[base + channel] = Math.round((from + (to - from) * weight) / alpha);
+    }
+  }
+  return out;
+};
+
+/** A rectangle of whole frame pixels. */
+export type FocusRegion = { left: number; top: number; width: number; height: number };
+
+/**
+ * The smallest rectangle holding every pixel `coverage` touches (weight above 0), grown by `reach`
+ * on each side and clamped to the frame, or `null` when it touches none. A kernel that reads `reach`
+ * pixels either side of a pixel gives the same bytes at every touched pixel when run on this
+ * rectangle as on the whole frame, so it is the region a focus filter has to read, filter and write.
+ *
+ * The scan walks the WHOLE coverage field: that is one pass over the frame's pixels per call, however
+ * small the stroke.
+ */
+export const paddedCoverageBounds = (coverage: Float32Array, size: Size, reach: number): FocusRegion | null => {
+  let left = size.width;
+  let right = -1;
+  let top = size.height;
+  let bottom = -1;
+
+  for (let y = 0; y < size.height; y++) {
+    const rowStart = y * size.width;
+    for (let x = 0; x < size.width; x++) {
+      if (!(coverage[rowStart + x] > 0)) continue;
+      if (x < left) left = x;
+      if (x > right) right = x;
+      if (y < top) top = y;
+      if (y > bottom) bottom = y;
+    }
+  }
+  if (right < 0) return null;
+
+  const paddedLeft = Math.max(0, left - reach);
+  const paddedTop = Math.max(0, top - reach);
+  return {
+    left: paddedLeft,
+    top: paddedTop,
+    width: Math.min(size.width, right + reach + 1) - paddedLeft,
+    height: Math.min(size.height, bottom + reach + 1) - paddedTop,
+  };
+};

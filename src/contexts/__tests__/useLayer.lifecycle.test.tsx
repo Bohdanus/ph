@@ -613,6 +613,49 @@ describe('useLayers updateLayerByTool', () => {
     expect(store.history.at(-1)).toMatchObject({ actionName: TOOL_ACTION, layerId: 'edited' });
   });
 
+  it('previews and commits a Blur brush stroke as a baked raster edit, not a retained filter', async () => {
+    const stroke = {
+      toolName: 'blur',
+      radius: 3,
+      points: [{ x: 10, y: 10 }],
+      size: 10,
+      hardness: 50,
+      strength: 60,
+    } as ToolArgs;
+    const originalBitmap = { width: 40, height: 20 } as ImageBitmap;
+    const { result } = setup({
+      layers: { edited: makeLayer('edited', 0, { bitmap: originalBitmap }) },
+      activeLayerId: 'edited',
+    });
+
+    act(() => {
+      expect(result.current.layers.tempUpdateLayer({ id: 'edited', toolArgs: stroke })).toBe(true);
+    });
+    const preview = result.current.store.previewLayers.current.edited!.layer;
+    // A retained filter would append an operation and leave the raster to the renderer; a stroke
+    // bakes its pixels into a raster of its own and drops the layer's source.
+    expect(preview.operations).toEqual([]);
+    expect(preview.tmpCanvas).not.toBeNull();
+    expect(preview.source).toBeUndefined();
+
+    await act(async () => {
+      await result.current.layers.updateLayerByTool({ id: 'edited', toolArgs: stroke });
+    });
+
+    const store = result.current.store;
+    expect(store.layers.edited!.operations).toEqual([]);
+    // The stroke's pixels were promoted into the layer's own raster, and the layer no longer has a
+    // source that could re-render the unblurred layer. A retained filter would keep both.
+    expect(store.layers.edited!.bitmap).not.toBe(originalBitmap);
+    expect(store.layers.edited!.source).toBeUndefined();
+    expect(store.previewLayers.current).toEqual({});
+    expect(store.history.at(-1)).toMatchObject({
+      actionName: TOOL_ACTION,
+      layerId: 'edited',
+      args: { toolName: 'blur', points: [{ x: 10, y: 10 }], strength: 60 },
+    });
+  });
+
   it('records no history for a document-scoped tool such as crop', async () => {
     const { result } = setup({ layers: { edited: makeLayer('edited', 0) }, activeLayerId: 'edited' });
 
