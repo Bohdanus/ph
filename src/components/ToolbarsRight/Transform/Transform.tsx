@@ -193,6 +193,7 @@ const Transform: React.FC<{}> = () => {
             className={`flex h-6 w-10 items-center justify-center rounded border transition-colors focus:outline-none ${ICON_BUTTON}`}
             onClick={handleRotateLeft}
             title="Rotate 90° Left"
+            aria-label="Rotate 90° Left"
           >
             -90°
           </button>
@@ -203,6 +204,7 @@ const Transform: React.FC<{}> = () => {
               commitPreview();
             }}
             title="Rotate 180°"
+            aria-label="Rotate 180°"
           >
             180°
           </button>
@@ -210,6 +212,7 @@ const Transform: React.FC<{}> = () => {
             className={`flex h-6 w-10 items-center justify-center rounded border transition-colors focus:outline-none ${ICON_BUTTON}`}
             onClick={handleRotateRight}
             title="Rotate 90° Right"
+            aria-label="Rotate 90° Right"
           >
             +90°
           </button>
@@ -321,6 +324,8 @@ const Transform: React.FC<{}> = () => {
             }`}
             onClick={toggleMirrorH}
             title="Mirror Horizontal"
+            aria-label="Mirror Horizontal"
+            aria-pressed={Boolean(mirrorH)}
           >
             ↔
           </button>
@@ -330,6 +335,8 @@ const Transform: React.FC<{}> = () => {
             }`}
             onClick={toggleMirrorV}
             title="Mirror Vertical"
+            aria-label="Mirror Vertical"
+            aria-pressed={Boolean(mirrorV)}
           >
             ↕
           </button>
