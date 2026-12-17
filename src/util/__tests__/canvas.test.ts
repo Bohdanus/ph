@@ -504,3 +504,95 @@ describe('resetOverlayAlpha', () => {
     expect(ctx.globalAlpha).toBe(0.2);
   });
 });
+
+describe('resizeCanvas at a ratio of 1', () => {
+  it('restores the identity transform when the backing store did not change and a scale was left behind', () => {
+    // 2x2 at ratio 0.8 rounds to a 2x2 backing store, so ratio 1 needs no dimension write and the
+    // browser never resets the transform: the 0.8 scale would otherwise survive into 1:1 painting.
+    const { canvas, widthWrites, heightWrites, mockContext, getTransform } = createSpyCanvas(2, 2);
+    resizeCanvas(canvas, 2, 2, 0.8);
+    expect(getTransform().a).toBe(0.8);
+
+    resizeCanvas(canvas, 2, 2, 1);
+
+    expect(getTransform()).toEqual({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
+    expect(mockContext.setTransform).toHaveBeenLastCalledWith(1, 0, 0, 1, 0, 0);
+    expect(canvas.getAttribute('data-hidpi-ratio')).toBeNull();
+    // The fix must not reset the backing store to repair a transform.
+    expect(widthWrites).toEqual([]);
+    expect(heightWrites).toEqual([]);
+  });
+
+  it('restores identity when the logical size changed but the backing store is the same size (2x -> 1x)', () => {
+    const { canvas, widthWrites, heightWrites, getTransform } = createSpyCanvas(200, 100);
+    resizeCanvas(canvas, 100, 50, 2);
+    expect(getTransform().a).toBe(2);
+
+    resizeCanvas(canvas, 200, 100, 1);
+
+    expect(canvas.width).toBe(200);
+    expect(canvas.height).toBe(100);
+    expect(widthWrites).toEqual([]);
+    expect(heightWrites).toEqual([]);
+    expect(getTransform()).toEqual({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
+    expect(canvas.getAttribute('data-hidpi-ratio')).toBeNull();
+  });
+
+  it('replaces a skewed or translated transform with identity', () => {
+    const { canvas, mockContext, getTransform } = createSpyCanvas(100, 50);
+    getTransform().b = 1;
+    getTransform().e = 7;
+
+    resizeCanvas(canvas, 100, 50, 1);
+
+    expect(mockContext.setTransform).toHaveBeenCalledWith(1, 0, 0, 1, 0, 0);
+    expect(getTransform()).toEqual({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
+  });
+
+  it.each(['a', 'b', 'c', 'd', 'e', 'f'] as const)(
+    'restores identity when only the %s component of the transform is off',
+    (component) => {
+      const { canvas, mockContext, getTransform } = createSpyCanvas(100, 50);
+      getTransform()[component] += 3;
+
+      resizeCanvas(canvas, 100, 50, 1);
+
+      expect(mockContext.setTransform).toHaveBeenCalledWith(1, 0, 0, 1, 0, 0);
+      expect(getTransform()).toEqual({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
+    }
+  );
+
+  it('does not touch an already-identity transform (control)', () => {
+    const { canvas, mockContext, widthWrites } = createSpyCanvas(100, 50);
+
+    resizeCanvas(canvas, 100, 50, 1);
+
+    expect(mockContext.setTransform).not.toHaveBeenCalled();
+    expect(widthWrites).toEqual([]);
+  });
+
+  it('still tolerates a context without getTransform at ratio 1', () => {
+    const { canvas, mockContext } = createSpyCanvas(100, 50);
+    (mockContext as { getTransform?: unknown }).getTransform = undefined;
+
+    expect(() => resizeCanvas(canvas, 120, 50, 1)).not.toThrow();
+    expect(canvas.width).toBe(120);
+  });
+
+  it('tolerates a canvas stand-in with no getContext at ratio 1 (callers that never had one before)', () => {
+    const { canvas } = createSpyCanvas(100, 50);
+    (canvas as unknown as { getContext?: unknown }).getContext = undefined;
+
+    expect(() => resizeCanvas(canvas, 120, 50, 1)).not.toThrow();
+    expect(canvas.width).toBe(120);
+  });
+
+  it('keeps the ratio-above-1 behaviour: scale applied, attribute written (control)', () => {
+    const { canvas, getTransform } = createSpyCanvas(100, 50);
+
+    resizeCanvas(canvas, 50, 25, 2);
+
+    expect(getTransform().a).toBe(2);
+    expect(canvas.getAttribute('data-hidpi-ratio')).toBe('2');
+  });
+});
