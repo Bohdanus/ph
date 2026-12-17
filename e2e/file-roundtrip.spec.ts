@@ -893,6 +893,11 @@ test('dirty File Open preserves the document on cancel and opens the selected fi
   const box = await canvas.boundingBox();
   if (!box) throw new Error('Canvas not found');
   const cleanBefore = await readWorkspaceDocumentRaster(page, await page.evaluate(() => window.devicePixelRatio));
+  expect(await hasRedPixels(cleanBefore)).toBe(false);
+  await expect(getUndoButton(page)).toBeDisabled();
+  await expect(getRedoButton(page)).toBeDisabled();
+  const cleanHistoryCursor = await canvas.getAttribute('data-presentation-paint-cursor');
+  if (cleanHistoryCursor === null) throw new Error('the clean document has no published paint-history cursor');
   await clickToolButton(page, 'draw');
   await setForegroundColor(page, STROKE_HEX, true);
   await drawLineFromDocument(page, box, 150, 150, 350, 150);
@@ -939,6 +944,7 @@ test('dirty File Open preserves the document on cancel and opens the selected fi
       );
     })
     .toBe(true);
+  await expect(canvas).toHaveAttribute('data-presentation-paint-cursor', cleanHistoryCursor);
   await getRedoButton(page).click();
   await expect(getUndoButton(page)).toBeEnabled();
   await expect(getRedoButton(page)).toBeDisabled();
