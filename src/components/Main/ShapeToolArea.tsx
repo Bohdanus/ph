@@ -265,11 +265,13 @@ export const ShapeToolArea = ({ className, overlayCtxRef }: ShapeHandlerProps) =
       activeLayer.source.args.toolName === 'shape' &&
       pos.x === activeLayer.pos.x &&
       pos.y === activeLayer.pos.y;
-    if (editsActiveLayer && activeLayer) {
-      replaceLayerSource(activeLayer.id, { kind: 'tool', args: newArgs, pos });
-    } else {
-      createLayerFromTool(fullArgs);
-    }
+    // A refused write (null) changed nothing, so the preview that still shows the user's shape must stay: clearing
+    // it would erase the only copy of a shape the document does not hold (PEWORK-617).
+    const committed =
+      editsActiveLayer && activeLayer
+        ? replaceLayerSource(activeLayer.id, { kind: 'tool', args: newArgs, pos })
+        : createLayerFromTool(fullArgs);
+    if (committed === null) return;
 
     // The committed layer is now the source of truth; remove the preview so it is not painted twice.
     clearPreview();
