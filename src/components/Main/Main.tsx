@@ -106,6 +106,7 @@ const Main = () => {
   const { theme } = useTheme();
   const { isCheckingAutosave } = useAutoSave();
   const { setBlankImage, setImageFromUpload } = useApp();
+  const latestDropRef = useRef(0);
   const { openLoadImageDialog, openNewImageDialog } = useFile();
   const { confirmDiscard } = useUnsavedChanges();
   const { drawAllLayers } = useLayers();
@@ -315,10 +316,15 @@ const Main = () => {
         // while the prompt is open or the file decodes (New, another open, a recovery) overtakes this drop, and
         // `setImageFromUpload` then opens nothing instead of replacing the newer document (PEWORK-600, PEWORK-601).
         const startedAtRevision = documentImportRevision();
+        // Latest drop wins: a drop that began later supersedes this one wherever it is (prompt or decode), instead
+        // of whichever finishes decoding first taking the document.
+        const dropId = ++latestDropRef.current;
         if (!(await confirmDiscard('open-document'))) return;
         // Overtaken while the prompt was open: do not spend a decode on a drop that can no longer open.
-        if (documentImportRevision() !== startedAtRevision) return;
-        await setImageFromUpload(await loadDocumentFile(file), { startedAtRevision });
+        if (documentImportRevision() !== startedAtRevision || dropId !== latestDropRef.current) return;
+        const decoded = await loadDocumentFile(file);
+        if (dropId !== latestDropRef.current) return;
+        await setImageFromUpload(decoded, { startedAtRevision });
       } catch (error) {
         console.error('Failed to open file:', error);
       }

@@ -1117,6 +1117,27 @@ describe('Main file drop', () => {
       expect(setImageFromUpload).toHaveBeenCalledWith({ fileName: 'a.png' }, { startedAtRevision: 7 });
     });
 
+    it('lets the later of two overlapping drops win even when the earlier one finishes decoding last', async () => {
+      const first = deferred<{ fileName: string }>();
+      const second = deferred<{ fileName: string }>();
+      loadDocumentFile.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+      render(<GuardedMain />);
+      const main = screen.getByRole('main');
+
+      dropOnMain(main);
+      await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(1));
+      dropOnMain(main);
+      await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(2));
+      second.resolve({ fileName: 'second.png' });
+      await waitFor(() => expect(setImageFromUpload).toHaveBeenCalledTimes(1));
+      first.resolve({ fileName: 'first.png' });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(setImageFromUpload).toHaveBeenCalledExactlyOnceWith({ fileName: 'second.png' }, { startedAtRevision: 7 });
+    });
+
     it('does not decode at all when a replacement began while the discard prompt was open', async () => {
       storeState.hasUnsavedChanges = true;
       render(<GuardedMain />);
