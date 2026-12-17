@@ -909,7 +909,10 @@ test('dirty File Open preserves the document on cancel and opens the selected fi
   await expect(getRedoButton(page)).toBeDisabled();
   const dirtyHistoryCursor = await canvas.getAttribute('data-presentation-paint-cursor');
   if (dirtyHistoryCursor === null) throw new Error('the dirty document has no published paint-history cursor');
+  expect(dirtyHistoryCursor).not.toBe(cleanHistoryCursor);
   const before = await readWorkspaceDocumentRaster(page, await page.evaluate(() => window.devicePixelRatio));
+  expect(Buffer.from(before.data).equals(Buffer.from(cleanBefore.data))).toBe(false);
+  expect(await hasRedPixels(before)).toBe(true);
 
   let choosers = 0;
   page.on('filechooser', () => {
