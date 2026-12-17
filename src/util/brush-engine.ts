@@ -168,8 +168,32 @@ function assertPreviousBrushDabStreamWasConsumed(sampler: BrushDabCenterSampler)
 export const createBrushDabCenterSampler = (size: number, spacingPercent: number): BrushDabCenterSampler => {
   const diameter = Number.isFinite(size) && size > 0 ? size : BRUSH_SIZE_DEFAULT;
   const percent = clampSlider(spacingPercent, BRUSH_SPACING_MIN, BRUSH_SPACING_MAX, BRUSH_SPACING_DEFAULT);
-  return { step: (diameter * percent) / 100, carried: 0, lastPoint: null, lastCenter: null };
+  const step = (diameter * percent) / 100;
+  // A finite positive size and spacing can still multiply out of range: a subnormal tip underflows to a
+  // zero step, which makes the walk below advance by nothing and never finish, and the largest finite
+  // tip overflows to an infinite one. Refuse here, before any sampler exists, rather than hand back a
+  // sampler that hangs the first stroke that uses it.
+  assertUsableBrushDabStep(step);
+  return { step, carried: 0, lastPoint: null, lastCenter: null };
 };
+
+/**
+ * What the walk needs from a sampler that a caller could have edited: a usable step, and a carried
+ * distance that is a number (an infinite one makes `travelled` run to -Infinity and the walk never end).
+ */
+function assertUsableBrushDabSampler(sampler: BrushDabCenterSampler): void {
+  assertUsableBrushDabStep(sampler.step);
+  if (!Number.isFinite(sampler.carried)) {
+    throw new RangeError('Brush dab sampler requires finite positive spacing');
+  }
+}
+
+/** A step the walk can make progress with: finite and strictly positive. */
+function assertUsableBrushDabStep(step: number): void {
+  if (!(step > 0) || !Number.isFinite(step)) {
+    throw new RangeError('Brush dab sampler requires finite positive spacing');
+  }
+}
 
 /**
  * Append new polyline points and emit only newly reached dab centres.
@@ -187,6 +211,9 @@ export const appendBrushDabCenters = (
   includeEndpoint = false
 ): Point[] => {
   assertPreviousBrushDabStreamWasConsumed(sampler);
+  // A sampler is a plain mutable object, so its step is checked on every call and before the first write:
+  // a zero, negative or infinite step would otherwise loop for ever or silently emit nothing.
+  assertUsableBrushDabSampler(sampler);
   const centers: Point[] = [];
 
   for (const point of points) {
@@ -246,6 +273,7 @@ export const appendBrushDabCentersStream = (
   includeEndpoint = false
 ): IterableIterator<Point> => {
   assertPreviousBrushDabStreamWasConsumed(sampler);
+  assertUsableBrushDabSampler(sampler);
   const endpoint = { x: point.x, y: point.y };
   if (!sampler.lastPoint) {
     sampler.lastPoint = endpoint;
@@ -274,10 +302,6 @@ export const appendBrushDabCentersStream = (
   let nextCarried = initialCarried;
 
   if (Number.isFinite(length) && length > 0) {
-    if (!(sampler.step > 0) || !Number.isFinite(sampler.step) || !Number.isFinite(initialCarried)) {
-      throw new RangeError('Brush dab sampler requires finite positive spacing');
-    }
-
     let travelled = 0;
     let carried = initialCarried;
     while (carried + (length - travelled) >= sampler.step) {
@@ -363,9 +387,10 @@ export const appendBrushDabCentersStream = (
  *
  * The first point is always emitted, so a click always leaves a dab. The final point is
  * emitted by default; incremental consumers can omit it until pointer-up so appending
- * samples does not move previously emitted dab indices. Degenerate input cannot throw:
+ * samples does not move previously emitted dab indices. Degenerate geometry cannot throw:
  * an empty array yields none, a single point yields that point, and duplicate points
- * carry no arc length.
+ * carry no arc length. A size and spacing whose step is not a finite positive number
+ * (underflow to zero, overflow to infinity) is refused by the sampler constructor instead.
  *
  * `spacingPercent` is clamped into Photoshop's 1-100 range and a non-finite or
  * non-positive `size` falls back to `BRUSH_SIZE_DEFAULT`; without that a zero step

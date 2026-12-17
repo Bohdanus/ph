@@ -982,3 +982,108 @@ describe('non-finite tip geometry', () => {
     }
   );
 });
+
+describe('brush dab sampler spacing boundary', () => {
+  const huge = Number.MAX_VALUE;
+  const tiny = Number.MIN_VALUE;
+  const malformedSamplers = (): [string, ReturnType<typeof createBrushDabCenterSampler>][] => {
+    const base = createBrushDabCenterSampler(16, 25);
+    return [
+      ['zero step', { ...base, step: 0 }],
+      ['negative step', { ...base, step: -4 }],
+      ['NaN step', { ...base, step: Number.NaN }],
+      ['infinite step', { ...base, step: Number.POSITIVE_INFINITY }],
+    ];
+  };
+
+  it.each([
+    ['a subnormal tip at the smallest spacing', tiny, 25],
+    ['the largest finite tip at full spacing', huge, 100],
+    ['the largest finite tip at the largest spacing', huge, BRUSH_SPACING_MAX],
+  ])('refuses %s synchronously instead of building a zero or infinite step', (_name, size, spacing) => {
+    expect(() => createBrushDabCenterSampler(size, spacing)).toThrow(RangeError);
+  });
+
+  it('still builds a sampler with a finite positive step for ordinary and extreme-but-valid sizes', () => {
+    for (const [size, spacing] of [
+      [16, 25],
+      [BRUSH_SIZE_MIN, BRUSH_SPACING_MIN],
+      [BRUSH_SIZE_MAX, BRUSH_SPACING_MAX],
+      [1e-6, 100],
+      [1e6, 100],
+      // Positive and finite, so not refused here; whether such a step is practical is the caller's clamp.
+      [tiny, 100],
+    ] as const) {
+      const step = createBrushDabCenterSampler(size, spacing).step;
+      expect(step > 0 && Number.isFinite(step)).toBe(true);
+    }
+  });
+
+  it.each([0, 1, 2])('refuses a malformed mutable sampler before it mutates, in batch mode (case %i)', (index) => {
+    const [, sampler] = malformedSamplers()[index];
+    const before = structuredClone(sampler);
+    expect(() =>
+      appendBrushDabCenters(sampler, [
+        { x: 0, y: 0 },
+        { x: 100, y: 0 },
+      ])
+    ).toThrow(RangeError);
+    expect(sampler).toEqual(before);
+  });
+
+  it.each([0, 1, 2, 3])('refuses a malformed mutable sampler before it mutates, in stream mode (case %i)', (index) => {
+    const [, sampler] = malformedSamplers()[index];
+    const before = structuredClone(sampler);
+    expect(() => appendBrushDabCentersStream(sampler, { x: 0, y: 0 })).toThrow(RangeError);
+    expect(sampler).toEqual(before);
+  });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+    'refuses a sampler whose carried distance was edited to %s, in both modes, without mutating it',
+    (carried) => {
+      for (const run of [
+        (sampler: ReturnType<typeof createBrushDabCenterSampler>) =>
+          appendBrushDabCenters(sampler, [
+            { x: 0, y: 0 },
+            { x: 100, y: 0 },
+          ]),
+        (sampler: ReturnType<typeof createBrushDabCenterSampler>) =>
+          appendBrushDabCentersStream(sampler, { x: 0, y: 0 }),
+      ]) {
+        const sampler = { ...createBrushDabCenterSampler(16, 25), carried };
+        const before = structuredClone(sampler);
+        expect(() => run(sampler)).toThrow(RangeError);
+        expect(sampler).toEqual(before);
+      }
+    }
+  );
+
+  it('refuses an infinite step in batch mode too, where the walk would otherwise return no centres silently', () => {
+    const [, sampler] = malformedSamplers()[3];
+    const before = structuredClone(sampler);
+    expect(() =>
+      appendBrushDabCenters(sampler, [
+        { x: 0, y: 0 },
+        { x: 100, y: 0 },
+      ])
+    ).toThrow(RangeError);
+    expect(sampler).toEqual(before);
+  });
+
+  it('leaves valid incremental, one-shot and endpoint behaviour as it was', () => {
+    const path: Point[] = [
+      { x: 0, y: 0 },
+      { x: 50, y: 0 },
+      { x: 100, y: 0 },
+    ];
+    const batch = appendBrushDabCenters(createBrushDabCenterSampler(20, 25), path, true);
+    const streamSampler = createBrushDabCenterSampler(20, 25);
+    const streamed = path.flatMap((point, i) => [
+      ...appendBrushDabCentersStream(streamSampler, point, i === path.length - 1),
+    ]);
+    expect(streamed).toEqual(batch);
+    expect(batch).toEqual(brushDabCenters(path, 20, 25));
+    expect(batch[0]).toEqual({ x: 0, y: 0 });
+    expect(batch[batch.length - 1]).toEqual({ x: 100, y: 0 });
+  });
+});
