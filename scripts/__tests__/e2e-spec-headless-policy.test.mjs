@@ -855,6 +855,12 @@ describe('command line exit codes', () => {
     expect(run(() => undefined).code).toBe(3);
   });
 
+  it('exits 1, not 3, for a violation in a support module when no spec file exists', () => {
+    const result = run(scan(`${PW}test.use({ headless: false });\n`, 'support'));
+    expect(result.code).toBe(1);
+    expect(result.text).toMatch(/violation:/);
+  });
+
   it('exits 3 when the scan throws or the directory is missing or is not a directory', () => {
     const thrown = run(() => {
       throw new Error('EACCES: permission denied');

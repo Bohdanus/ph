@@ -126,10 +126,10 @@ import * as ts from 'typescript';
  *
  * EXIT CODES of the command line (`main`)
  *   0  every scanned file is clean
- *   1  at least one violation (a literal headed override)
+ *   1  at least one violation (a literal headed override), even when no spec file was found
  *   2  no violation, at least one unresolved diagnostic
- *   3  the scan did not happen: the directory is missing or unreadable, no spec file was found
- *      under it, or the scan threw. Never read as a pass.
+ *   3  the scan did not happen: the directory is missing or unreadable, no spec file and no violation
+ *      was found under it, or the scan threw. Never read as a pass.
  *
  * Nothing here writes a file, spawns a process or starts a browser.
  */
@@ -1271,8 +1271,14 @@ export function main(argv = process.argv.slice(2), write = (text) => process.std
     write(`e2e-spec-headless-policy: could not scan: ${error instanceof Error ? error.message : String(error)}\n`);
     return 3;
   }
-  if (!run || !(run.specs > 0)) {
-    write(`${run ? formatReport(run) : 'e2e-spec-headless-policy: no result'}\n`);
+  if (!run) {
+    write('e2e-spec-headless-policy: no result\n');
+    write('e2e-spec-headless-policy: no spec file was scanned, which is not a pass\n');
+    return 3;
+  }
+  // A violation found in a support module still fails the run with 1, even when no spec file was found.
+  if (!(run.specs > 0) && !(run.violations.length > 0)) {
+    write(`${formatReport(run)}\n`);
     write('e2e-spec-headless-policy: no spec file was scanned, which is not a pass\n');
     return 3;
   }
