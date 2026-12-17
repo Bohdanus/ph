@@ -140,8 +140,8 @@ const REVIEWED = {
   },
   'chat-search-zstd-ranking.test.mjs': {
     scope:
-      'One per-test-run temporary directory under /tmp holding a placeholder rollout file, removed after the run; the reader tests run this Node as a child process standing in for zstd and write nothing.',
-    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=1 filesystem-write:rmSync=1`,
+      'One per-test-run temporary directory under /tmp holding a placeholder rollout file, removed after the run; the reader tests run this Node as a child process standing in for zstd. Three POSIX-only tests each create a temporary directory under the OS temp directory holding one stand-in executable named zstd (or a non-executable one), put it alone on PATH through vi.stubEnv, and remove it after each test.',
+    patterns: `filesystem-write:chmodSync=1 filesystem-write:mkdtempSync=2 filesystem-write:rmSync=2 filesystem-write:writeFileSync=2`,
   },
   'chat-search-symbol-terms.test.mjs': {
     scope:

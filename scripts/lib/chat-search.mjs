@@ -903,6 +903,8 @@ export function parseRanking(rankingText, count) {
         const index = Number(rawIndex);
         if (!Number.isInteger(index) || index < 0 || index >= count) continue;
         const relevance = Number(entry?.relevance);
+        // A relevance that is missing, not a number, or not finite counts as 0: JSON 1e999 reads as Infinity, and an
+        // unbounded score must not outrank every real one.
         const value = Number.isFinite(relevance) ? relevance : 0;
         if (!best.has(index) || value > best.get(index)) best.set(index, value);
       }

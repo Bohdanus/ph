@@ -1,7 +1,8 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { ZSTD_MAX_OUTPUT_BYTES, defaultSpawnZstd, parseRanking, readRolloutFile } from '../lib/chat-search.mjs';
 
@@ -98,6 +99,31 @@ describe('defaultSpawnZstd reads a real child process', () => {
     await expect(defaultSpawnZstd('/ignored', undefined, options(1001))).rejects.toThrow('exceeded 1000 bytes');
   });
 
+  it('leaves no timer armed once the read has settled, whichever way it settled', async () => {
+    // A timer left armed after a successful read keeps a CLI alive until it fires (15 s for the real reader).
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await defaultSpawnZstd('/ignored', undefined, script("process.stdout.write('ok')"));
+      expect(vi.getTimerCount(), 'after a successful read').toBe(0);
+      await expect(defaultSpawnZstd('/ignored', undefined, script('process.exit(3)'))).rejects.toThrow('code 3');
+      expect(vi.getTimerCount(), 'after a non-zero exit').toBe(0);
+      await defaultSpawnZstd('/ignored', undefined, { command: '/nonexistent/zstd-binary', args: [] });
+      expect(vi.getTimerCount(), 'after a missing binary').toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('drains stderr, so a child that writes a lot there does not block on a full pipe', async () => {
+    const started = Date.now();
+    const result = await defaultSpawnZstd('/ignored', undefined, {
+      ...script("process.stderr.write('e'.repeat(2 * 1024 * 1024)); process.stdout.write('ok')"),
+      timeoutMs: 4000,
+    });
+    expect(result).toEqual({ text: 'ok' });
+    expect(Date.now() - started).toBeLessThan(3500);
+  });
+
   it('refuses a path outside the Codex home before starting any process', async () => {
     await expect(
       defaultSpawnZstd('/etc/passwd.jsonl.zst', '/definitely/not/home', { command: '/nonexistent/never-run', args: [] })
@@ -107,6 +133,46 @@ describe('defaultSpawnZstd reads a real child process', () => {
   it('the output ceiling is a finite, documented number', () => {
     expect(Number.isSafeInteger(ZSTD_MAX_OUTPUT_BYTES)).toBe(true);
     expect(ZSTD_MAX_OUTPUT_BYTES).toBeGreaterThanOrEqual(64 * 1024 * 1024);
+  });
+});
+
+// The production invocation is `zstd -dc -q <file>`, found on PATH. No zstd is needed: a stand-in executable named
+// `zstd` is put first on PATH, so the real default command and arguments run (POSIX only: it is a shell script).
+describe.skipIf(process.platform === 'win32')('defaultSpawnZstd with its default command and arguments', () => {
+  const directories = [];
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    while (directories.length > 0) rmSync(directories.pop(), { recursive: true, force: true });
+  });
+  const pathWith = (name, body, mode = 0o755) => {
+    const dir = mkdtempSync(join(tmpdir(), 'zstd-path-'));
+    directories.push(dir);
+    if (name) {
+      writeFileSync(join(dir, name), body);
+      chmodSync(join(dir, name), mode);
+    }
+    vi.stubEnv('PATH', dir);
+    return dir;
+  };
+
+  it('runs `zstd -dc -q <file>`: decompress to stdout, quiet, the file last', async () => {
+    pathWith('zstd', '#!/bin/sh\nprintf "%s\\n" "$@"\n');
+    await expect(defaultSpawnZstd('/data/rollout 1.jsonl.zst')).resolves.toEqual({
+      text: '-dc\n-q\n/data/rollout 1.jsonl.zst\n',
+    });
+  });
+
+  it('is zstd-not-installed when there is no zstd on PATH', async () => {
+    pathWith(null);
+    await expect(defaultSpawnZstd('/data/rollout.jsonl.zst')).resolves.toEqual({ error: 'zstd-not-installed' });
+  });
+
+  it('only a missing binary is "not installed": any other spawn error is a rejection that keeps its code', async () => {
+    // A file that exists but is not executable fails with EACCES, which is not the same as zstd being absent.
+    const dir = pathWith('zstd', '#!/bin/sh\nexit 0\n', 0o644);
+    await expect(
+      defaultSpawnZstd('/data/rollout.jsonl.zst', undefined, { command: join(dir, 'zstd'), args: [] })
+    ).rejects.toMatchObject({ code: 'EACCES' });
   });
 });
 
@@ -192,6 +258,18 @@ describe('parseRanking only trusts entries that name an excerpt that exists', ()
     expect(ranking([{ index: 1 }, { index: 2, relevance: 'high' }])).toEqual([
       { index: 1, relevance: 0 },
       { index: 2, relevance: 0 },
+    ]);
+  });
+
+  it('a relevance that is not a finite number is 0 and ranks last, never first', () => {
+    // JSON.parse turns 1e999 into Infinity. Before PEWORK-343 that ranked first; an unbounded score is not a ranking.
+    expect(parseRanking('[{"index":0,"relevance":1e999},{"index":1,"relevance":3}]', 3)).toEqual([
+      { index: 1, relevance: 3 },
+      { index: 0, relevance: 0 },
+    ]);
+    expect(parseRanking('[{"index":0,"relevance":-1e999},{"index":1,"relevance":-2}]', 3)).toEqual([
+      { index: 0, relevance: 0 },
+      { index: 1, relevance: -2 },
     ]);
   });
 

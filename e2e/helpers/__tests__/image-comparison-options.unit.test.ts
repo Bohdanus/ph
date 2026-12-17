@@ -12,13 +12,17 @@ const solid = (r: number, g: number, b: number): Promise<Buffer> =>
     .toBuffer();
 
 describe('compareScreenshots refuses an option that would make it unable to fail', () => {
-  it('control: the same two different images are caught at the default and at the extremes of the valid range', async () => {
+  it('control: the same two different images are caught at the default and across the range where they can differ', async () => {
     const black = await solid(0, 0, 0);
     const red = await solid(255, 0, 0);
-    for (const threshold of [undefined, 0, 0.1, 1]) {
+    // Black against red is a real difference only up to a threshold of about 0.54: pixelmatch counts a pixel different
+    // when its YIQ distance exceeds 35215 * threshold squared, and this pair's distance stops exceeding it from 0.55.
+    for (const threshold of [undefined, 0, 0.1, 0.54]) {
       const result = await compareScreenshots(black, red, threshold === undefined ? {} : { threshold });
-      // Black against red is a real difference at every valid threshold below 1; at 1 nothing exceeds the distance.
-      if (threshold !== 1) expect(result.diffPixels).toBe(64);
+      expect(result.diffPixels, String(threshold)).toBe(64);
+    }
+    for (const threshold of [0.55, 1]) {
+      expect((await compareScreenshots(black, red, { threshold })).diffPixels, String(threshold)).toBe(0);
     }
     expect((await compareScreenshots(black, red)).matches).toBe(false);
   });
@@ -29,6 +33,8 @@ describe('compareScreenshots refuses an option that would make it unable to fail
     ['-Infinity', Number.NEGATIVE_INFINITY],
     ['negative', -1],
     ['above 1', 5],
+    ['just above 1', 1.0000001],
+    ['just below 0', -1e-9],
     ['a numeric string', '0.1' as unknown as number],
   ])('threshold %s is refused with a RangeError naming the option, before any decoding', async (_name, threshold) => {
     const black = await solid(0, 0, 0);
@@ -43,8 +49,12 @@ describe('compareScreenshots refuses an option that would make it unable to fail
     ['maxDiffPixels', { maxDiffPixels: Number.POSITIVE_INFINITY }],
     ['maxDiffPixels', { maxDiffPixels: Number.NaN }],
     ['maxDiffPixels', { maxDiffPixels: -1 }],
+    ['maxDiffPixels', { maxDiffPixels: Number.MAX_SAFE_INTEGER + 1 }],
+    ['maxDiffPixels', { maxDiffPixels: 1e300 }],
     ['maxDiffPixelRatio', { maxDiffPixelRatio: Number.POSITIVE_INFINITY }],
     ['maxDiffPixelRatio', { maxDiffPixelRatio: 1.5 }],
+    ['maxDiffPixelRatio', { maxDiffPixelRatio: 1.0000001 }],
+    ['maxDiffPixelRatio', { maxDiffPixelRatio: -1e-9 }],
     ['maxDiffPixelRatio', { maxDiffPixelRatio: Number.NaN }],
   ])('%s out of range is refused', async (name, options) => {
     const black = await solid(0, 0, 0);
