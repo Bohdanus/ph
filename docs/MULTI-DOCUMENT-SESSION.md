@@ -10,7 +10,7 @@ provider that owns session ids, revisions and the activation epoch does not exis
 
 One document at a time. `StoreProvider` holds a single `documentId`, `history`, `historyIndex`, `layers`,
 `selections`, `documentFrame`, `viewState`, colours and tool state in one reducer. Opening a file dispatches
-`REPLACE_DOCUMENT`; when the new `documentId` differs, the reducer disposes the outgoing document's assets
+`REPLACE_DOCUMENT` (from `hooks/useApp.ts`); when the new `documentId` differs, the reducer disposes the outgoing document's assets
 through `getAssetRegistry().disposeDocument(...)`. There is no "other document" to switch back to.
 
 ## State split: per session versus workspace
@@ -23,10 +23,11 @@ Per session (must be isolated and swapped on activation):
 - frame and file: `documentFrame`, `totalSize`, `fileName`, `hasImage`, `hasUnsavedChanges`
 - selection: `selections`, `activeSelectionId`, `selectionDraft`, `selectionCleared`
 - view: `viewState` (zoom, pan, rotation). Today `viewStateRef` is also a module-level singleton in
-  `view-state.ts`, so a second session would share it.
+  `contexts/view-state.ts`, so a second session would share it.
 - persistence: the autosave record and the last export marker.
 
-Workspace-wide (shared, not swapped): `toolName` and tool settings, `color` and `backgroundColor`, the
+Workspace-wide (shared, not swapped; this is a split to be created, because today these fields live in the same
+reducer as the document and the split is a proposal, not current behaviour): `toolName` and tool settings, `color` and `backgroundColor`, the
 selection clipboard (copy in A, paste in B is the expected behaviour), panel layout and theme, the asset
 registry itself (keyed by document id already), and the memory budget.
 
@@ -35,20 +36,25 @@ registry itself (keyed by document id already), and the memory budget.
 These are singletons and need an owner decision each: scope to the active session, scope per session, or
 keep global on purpose.
 
-| State                                                               | Where                                                              | Needed scoping                                                                                               |
-| ------------------------------------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
-| view transform                                                      | `view-state.ts` `viewStateRef`                                     | per session                                                                                                  |
-| colour samplers and ruler measurement                               | `tools/color-sampler-store.ts`, `tools/ruler-measurement-store.ts` | per session; both already key on a frame size and would silently mis-attribute across sessions of equal size |
-| selection drag preview                                              | `hooks/selection-drag-preview.ts`                                  | active session only, cleared on switch                                                                       |
-| pending precomputed filter result                                   | `filters/precomputed-filter-result.ts`                             | per session, refused after a switch (presentation token)                                                     |
-| last export marker                                                  | `contexts/useFile.tsx`                                             | per session                                                                                                  |
-| autosave                                                            | `contexts/autosave-storage.ts`                                     | single fixed key `current`; needs one record per session id                                                  |
-| export memory policy                                                | `contexts/export-memory-gate.ts` `activePolicy`                    | workspace-wide, shared budget                                                                                |
-| render telemetry                                                    | `contexts/render-telemetry.ts`                                     | workspace-wide, tag records with the session id                                                              |
-| decoded selection-mask cache, text raster cache, FFT and LUT caches | `util/`, `tools/text.ts`                                           | keep global; they are content-addressed and hold no document identity                                        |
-| asset registry                                                      | `contexts/asset-registry.ts`                                       | keep one registry; it is keyed by document id, so the session id is the document id                          |
+| State                                                               | Where                                                                        | Needed scoping                                                                                                        |
+| ------------------------------------------------------------------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| view transform                                                      | `contexts/view-state.ts` `viewStateRef`                                      | per session                                                                                                           |
+| colour samplers                                                     | `tools/color-sampler-store.ts`                                               | per session; it keys on the frame size alone (`WxH`), so two open documents of equal size would be mistaken for one   |
+| ruler measurement                                                   | `tools/ruler-measurement-store.ts`                                           | per session; it keys on document id plus frame, so it is correct today, but it has one slot that sessions would share |
+| open gesture                                                        | `hooks/document-gesture.ts`                                                  | active session only; refuse a new open while a gesture is open and clear on switch                                    |
+| open filter dialogs and gallery drafts                              | `hooks/filter-gallery-draft.ts`                                              | close or refuse on switch, like the pending filter result                                                             |
+| remembered filter parameters                                        | `hooks/useFilterDialog.ts`                                                   | workspace-wide on purpose (decision to record)                                                                        |
+| filter backend note, command status, undo timings                   | `tools/filter.ts`, `hooks/command-status-store.ts`, `contexts/useHistory.ts` | telemetry or status; tag with the session id or leave global                                                          |
+| selection drag preview                                              | `hooks/selection-drag-preview.ts`                                            | active session only, cleared on switch                                                                                |
+| pending precomputed filter result                                   | `filters/precomputed-filter-result.ts`                                       | per session, refused after a switch (presentation token)                                                              |
+| last export marker                                                  | `contexts/useFile.tsx`                                                       | per session                                                                                                           |
+| autosave                                                            | `contexts/autosave-storage.ts`                                               | single fixed key `current`; needs one record per session id                                                           |
+| export memory policy                                                | `contexts/export-memory-gate.ts` `activePolicy`                              | workspace-wide, shared budget                                                                                         |
+| render telemetry                                                    | `contexts/render-telemetry.ts`                                               | workspace-wide, tag records with the session id                                                                       |
+| decoded selection-mask cache, text raster cache, FFT and LUT caches | `util/`, `tools/text.ts`                                                     | keep global; they are content-addressed and hold no document identity                                                 |
+| asset registry                                                      | `contexts/asset-registry.ts`                                                 | keep one registry; it is keyed by document id, so the session id is the document id                                   |
 
-Everything not listed is either stateless or already a content-keyed cache.
+The content-keyed caches (`util/selection-mask.ts` decoded masks, the selection outline cache in `hooks/useSelectionAnts.ts`, text raster, FFT and LUT caches) hold no document identity and stay global. The list was built by grepping module-level mutable state and is not proven complete; slice 2 must repeat the search before scoping.
 
 ## Lifecycle
 
@@ -68,7 +74,7 @@ States: `opening` -> `active` or `background` -> `closing` -> `closed`. A sessio
 ## Hazards and the decision each needs
 
 1. **Memory.** Every open raster counts. Opening must reserve through the existing export-style memory
-   admission and refuse or ask before allocating. The ledger in `engine/workspace` (PEWORK-274) is the
+   admission and refuse or ask before allocating. The workspace memory ledger in `src/engine/memory` (PEWORK-274) is the
    intended owner. Open question: how many documents or how many bytes, and what is refused first.
 2. **Undo scope.** History belongs to the session. Undo, redo and the history panel act on the active
    session only. Cross-document operations (copy layer to another document) are a separate command that
@@ -91,7 +97,7 @@ fails without it.
    existing identity tokens. No UI. Single-session behaviour is byte-identical.
 2. **Scope the module singletons** from the table above behind session ids, still with one session.
 3. **Autosave per session id** with migration of the legacy record.
-4. **Memory admission for opens**, using the workspace ledger.
+4. **Memory admission for opens**, using the workspace memory ledger.
 5. **Second session in the store**: store holds a session map; activation swaps. Behind a flag.
 6. **UI**: tab strip (desktop and tablet/touch, no phone layout), close with dirty prompt, switch
    shortcuts. Document-visible changes keep one titled, replayable history entry each.
