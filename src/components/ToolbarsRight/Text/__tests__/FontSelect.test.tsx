@@ -735,3 +735,139 @@ describe('FontSelect viewport fit', () => {
     }
   });
 });
+
+describe('FontSelect reopen and focus (PEWORK-594)', () => {
+  const openAndSearch = (query: string) => {
+    fireEvent.click(trigger());
+    fireEvent.change(searchInput()!, { target: { value: query } });
+  };
+
+  it('starts a reopened popup with an empty search and the full list after a committed selection', () => {
+    renderFontSelect('Arial');
+    openAndSearch('rob');
+    expect(hasOption('Arial')).toBe(false);
+
+    fireEvent.click(option('Roboto'));
+    fireEvent.click(trigger());
+
+    expect(searchInput()!.value).toBe('');
+    expect(hasOption('Arial')).toBe(true);
+    expect(options()).toHaveLength(FONT_FAMILIES.length);
+  });
+
+  it('commits the selected font once and keeps preview and preference behaviour', () => {
+    const { onChange, onCommit } = renderFontSelect('Arial');
+    openAndSearch('rob');
+    fireEvent.mouseEnter(option('Roboto'));
+    fireEvent.click(option('Roboto'));
+
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(onCommit).toHaveBeenCalledWith('Roboto');
+    expect(onChange).toHaveBeenLastCalledWith('Roboto', { preview: false });
+  });
+
+  it('returns focus to the trigger when a selection is made from the popup', () => {
+    renderFontSelect('Arial');
+    openAndSearch('rob');
+    option('Roboto').focus();
+
+    fireEvent.click(option('Roboto'));
+
+    expect(popupList()).toBeNull();
+    expect(document.activeElement).toBe(trigger());
+  });
+
+  it('returns focus to the trigger on Escape from the search input, without committing', () => {
+    const { onCommit } = renderFontSelect('Arial');
+    openAndSearch('rob');
+    expect(document.activeElement).toBe(searchInput());
+
+    press('Escape');
+
+    expect(popupList()).toBeNull();
+    expect(document.activeElement).toBe(trigger());
+    expect(onCommit).not.toHaveBeenCalled();
+  });
+
+  it('returns focus to the trigger on Escape from a focused option, and rolls a hover preview back once', () => {
+    const { onChange, onCommit } = renderFontSelect('Arial');
+    fireEvent.click(trigger());
+    fireEvent.mouseEnter(option('Roboto'));
+    option('Roboto').focus();
+    onChange.mockClear();
+
+    press('Escape');
+
+    expect(document.activeElement).toBe(trigger());
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(onChange.mock.calls.filter(([font]) => font === 'Arial')).toHaveLength(1);
+    expect(triggerText()).toBe('Arial');
+  });
+
+  it('returns focus to the trigger when the popup is closed by the trigger while the search field holds focus', () => {
+    // A click does not move focus onto a button in every browser, so the search field can still hold it.
+    renderFontSelect('Arial');
+    fireEvent.click(trigger());
+    expect(document.activeElement).toBe(searchInput());
+
+    fireEvent.click(trigger());
+
+    expect(popupList()).toBeNull();
+    expect(document.activeElement).toBe(trigger());
+  });
+
+  it('does not steal focus from a control the user clicked outside the popup', () => {
+    renderFontSelect('Arial');
+    const other = document.createElement('button');
+    document.body.appendChild(other);
+    try {
+      fireEvent.click(trigger());
+      fireEvent.change(searchInput()!, { target: { value: 'rob' } });
+
+      other.focus();
+      fireEvent.mouseDown(other);
+
+      expect(popupList()).toBeNull();
+      expect(document.activeElement).toBe(other);
+    } finally {
+      other.remove();
+    }
+  });
+
+  it('does not pull focus back to the trigger when Escape closes a popup that no longer holds focus', () => {
+    renderFontSelect('Arial');
+    const other = document.createElement('button');
+    document.body.appendChild(other);
+    try {
+      fireEvent.click(trigger());
+      other.focus();
+
+      press('Escape');
+
+      expect(document.activeElement).toBe(other);
+    } finally {
+      other.remove();
+    }
+  });
+
+  it('shows the full list after search, no-match, Escape and reopen, repeatedly', () => {
+    renderFontSelect('Arial');
+    for (let round = 0; round < 3; round++) {
+      openAndSearch('zzzz-no-such-font');
+      expect(options()).toHaveLength(0);
+      press('Escape');
+      fireEvent.click(trigger());
+      expect(searchInput()!.value).toBe('');
+      expect(options()).toHaveLength(FONT_FAMILIES.length);
+      press('Escape');
+    }
+  });
+
+  it('closes cleanly and does not throw when unmounted while open', () => {
+    const { view } = renderFontSelect('Arial');
+    openAndSearch('rob');
+
+    expect(() => view.unmount()).not.toThrow();
+    expect(popupList()).toBeNull();
+  });
+});
