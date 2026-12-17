@@ -10,7 +10,11 @@ import {
 } from 'react';
 import ConfirmDialog from '../components/ConfirmDialog/ConfirmDialog.tsx';
 import { useStore } from './StoreContext.tsx';
-import { workspaceHasDiscardableWork, type WorkspaceDirtinessSnapshot } from '../util/document-dirty.ts';
+import {
+  hasDiscardableWork,
+  workspaceHasDiscardableWork,
+  type WorkspaceDirtinessSnapshot,
+} from '../util/document-dirty.ts';
 
 /**
  * Which replacement the user is about to perform. The prompt's copy is the message the
@@ -79,7 +83,7 @@ export const UnsavedChangesProvider = ({
   children,
   workspace,
 }: PropsWithChildren<{ workspace?: UnsavedChangesWorkspaceSource }>) => {
-  const [{ currentArgs, hasImage, hasUnsavedChanges, previewLayers }] = useStore();
+  const [{ currentArgs, documentId, hasImage, hasUnsavedChanges, previewLayers }] = useStore();
   const [prompt, setPrompt] = useState<DiscardReason | null>(null);
   const resolverRef = useRef<((answer: boolean) => void) | null>(null);
 
@@ -88,18 +92,29 @@ export const UnsavedChangesProvider = ({
   // anything: nothing re-renders, so a captured value would still read empty for the whole
   // gesture. The two store booleans have no such ref, so they come from this render — the
   // store cannot change without re-rendering its own consumer.
-  const isDocumentDirty = useCallback(
+  const readLive = useCallback(
+    () => ({
+      hasImage,
+      hasUnsavedChanges,
+      currentArgs: currentArgs.current,
+      pendingPreviewCount: Object.keys(previewLayers.current).length,
+    }),
+    [currentArgs, hasImage, hasUnsavedChanges, previewLayers]
+  );
+
+  // Replacement prompts (File > New / Open) stay about the LIVE photo only, with or without a workspace:
+  // a parked photo survives a replacement, so it is not a reason to ask.
+  const isDocumentDirty = useCallback(() => hasDiscardableWork(readLive()), [readLive]);
+
+  // Leaving the page loses every photo, so only this guard also reads the workspace, at call time.
+  const isUnloadDirty = useCallback(
     () =>
       workspaceHasDiscardableWork({
-        live: {
-          hasImage,
-          hasUnsavedChanges,
-          currentArgs: currentArgs.current,
-          pendingPreviewCount: Object.keys(previewLayers.current).length,
-        },
+        live: readLive(),
+        liveDocumentId: documentId,
         workspace: workspace?.getSnapshot() ?? null,
       }),
-    [currentArgs, hasImage, hasUnsavedChanges, previewLayers, workspace]
+    [readLive, documentId, workspace]
   );
 
   // Tab close, reload, back/forward, and following a link away. The browser supplies the
@@ -114,7 +129,7 @@ export const UnsavedChangesProvider = ({
   // per-frame cost.
   useEffect(() => {
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      if (!isDocumentDirty()) return;
+      if (!isUnloadDirty()) return;
       event.preventDefault();
       // The empty string, not a message: it is a legacy no-op flag that every engine
       // still requires, and any text a browser does show is its own, not this string's.
@@ -122,7 +137,7 @@ export const UnsavedChangesProvider = ({
     };
     window.addEventListener('beforeunload', onBeforeUnload);
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [isDocumentDirty]);
+  }, [isUnloadDirty]);
 
   // Answering in one place, and answering exactly once: the resolver is nulled as it is
   // called, so a backdrop click that also lands on the panel's own teardown cannot

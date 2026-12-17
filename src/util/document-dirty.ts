@@ -52,7 +52,7 @@ export interface WorkspaceDirtinessSnapshot {
   activeId: string | null;
   sessions: readonly {
     id: string;
-    data: { hasImage: boolean; hasUnsavedChanges: boolean };
+    data: { hasImage: boolean; hasUnsavedChanges: boolean; documentId?: string };
   }[];
 }
 
@@ -71,12 +71,23 @@ export interface WorkspaceDirtinessSnapshot {
  */
 export function workspaceHasDiscardableWork(input: {
   live: DocumentDirtiness;
+  /** The document id the live reading was taken from, when known. */
+  liveDocumentId?: string;
   workspace?: WorkspaceDirtinessSnapshot | null;
 }): boolean {
   if (hasDiscardableWork(input.live)) return true;
   const { workspace } = input;
   if (!workspace) return false;
+  // The live reading and the registry are read at different moments (the live flags come from the last
+  // render). When both name a document and they disagree, a switch is in flight and the live reading belongs
+  // to a photo that is no longer the active session, so the active slice is judged too: prompting is the safe error.
+  const active = workspace.sessions.find((session) => session.id === workspace.activeId);
+  const inTransit =
+    input.liveDocumentId !== undefined &&
+    active?.data.documentId !== undefined &&
+    active.data.documentId !== input.liveDocumentId;
   return workspace.sessions.some(
-    (session) => session.id !== workspace.activeId && session.data.hasImage && session.data.hasUnsavedChanges
+    (session) =>
+      (inTransit || session.id !== workspace.activeId) && session.data.hasImage && session.data.hasUnsavedChanges
   );
 }

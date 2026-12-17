@@ -1,7 +1,11 @@
 import { act, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createElement, type ReactNode } from 'react';
-import { UnsavedChangesProvider, type UnsavedChangesWorkspaceSource } from '../UnsavedChangesContext.tsx';
+import {
+  UnsavedChangesProvider,
+  useUnsavedChanges,
+  type UnsavedChangesWorkspaceSource,
+} from '../UnsavedChangesContext.tsx';
 import { createWorkspaceStore } from '../../engine/workspace/workspace-store.ts';
 import type { ToolArgs } from '../tool-types.ts';
 import type { TextToolArgs } from '../../tools/text.ts';
@@ -57,6 +61,14 @@ const reset = () => {
   storeState.currentArgs.current = { toolName: 'draw' } as ToolArgs;
   storeState.previewLayers.current = {};
 };
+
+type Api = ReturnType<typeof useUnsavedChanges>;
+const Probe = ({ onReady }: { onReady: (api: Api) => void }) => {
+  onReady(useUnsavedChanges());
+  return null;
+};
+const elProbe = (onReady: (api: Api) => void, workspace?: UnsavedChangesWorkspaceSource) =>
+  createElement(UnsavedChangesProvider, { workspace }, createElement(Probe, { onReady }) as ReactNode);
 
 const el = (workspace?: UnsavedChangesWorkspaceSource) =>
   createElement(UnsavedChangesProvider, { workspace }, null as ReactNode);
@@ -180,5 +192,43 @@ describe('UnsavedChangesProvider unload guard with a workspace (PEWORK-622)', ()
     unmount();
     expect(count(add)).toBe(count(remove));
     expect(fireBeforeUnload().defaultPrevented).toBe(false);
+  });
+
+  it('keeps replacement prompts single-document: a dirty parked photo does not prompt, unload still does', async () => {
+    const { ws, b } = twoPhotos('A', true);
+    await ws.switchTo(b);
+    let api!: Api;
+    render(elProbe((value) => (api = value), ws));
+    await expect(api.confirmDiscard('new-document')).resolves.toBe(true);
+    expect(api.isDocumentDirty()).toBe(false);
+    expect(fireBeforeUnload().defaultPrevented).toBe(true);
+  });
+
+  it('does not prompt for open-document in the empty shell with a dirty parked photo, while unload does', async () => {
+    const { ws, b } = twoPhotos('A', true);
+    await ws.switchTo(b);
+    ws.close(b);
+    storeState.hasImage = false;
+    storeState.hasUnsavedChanges = false;
+    let api!: Api;
+    render(elProbe((value) => (api = value), ws));
+    await expect(api.confirmDiscard('open-document')).resolves.toBe(true);
+    expect(fireBeforeUnload().defaultPrevented).toBe(true);
+  });
+
+  it('prompts on unload when the registry names a dirty active photo the render closure no longer shows', () => {
+    const { ws, a, b } = twoPhotos('A', true);
+    ws.update(a, { data: { hasImage: true, hasUnsavedChanges: true, documentId: 'doc-a' } as never });
+    ws.update(b, { data: { hasImage: true, hasUnsavedChanges: false, documentId: 'doc-b' } as never });
+    // The registry still says A (dirty) is active, but the last render read a clean B: a switch is in flight.
+    (storeState as Record<string, unknown>).documentId = 'doc-b';
+    storeState.hasUnsavedChanges = false;
+    const { rerender } = render(el(ws));
+    expect(fireBeforeUnload().defaultPrevented).toBe(true);
+    // Agreeing readings: the active slice is stale by contract and is not read.
+    (storeState as Record<string, unknown>).documentId = 'doc-a';
+    rerender(el(ws));
+    expect(fireBeforeUnload().defaultPrevented).toBe(false);
+    delete (storeState as Record<string, unknown>).documentId;
   });
 });

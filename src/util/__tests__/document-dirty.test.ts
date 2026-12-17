@@ -121,4 +121,15 @@ describe('workspaceHasDiscardableWork', () => {
     expect(workspaceHasDiscardableWork({ live: clean, workspace: { activeId: 'b', sessions } })).toBe(true);
     expect(workspaceHasDiscardableWork({ live: clean, workspace: { activeId: 'a', sessions } })).toBe(false);
   });
+
+  it('also judges the active slice when the live reading names another document', () => {
+    const sessions = [
+      { id: 'a', data: { hasImage: true, hasUnsavedChanges: false, documentId: 'doc-a' } },
+      { id: 'b', data: { hasImage: true, hasUnsavedChanges: true, documentId: 'doc-b' } },
+    ];
+    const workspace = { activeId: 'b', sessions };
+    expect(workspaceHasDiscardableWork({ live: clean, liveDocumentId: 'doc-a', workspace })).toBe(true);
+    expect(workspaceHasDiscardableWork({ live: clean, liveDocumentId: 'doc-b', workspace })).toBe(false);
+    expect(workspaceHasDiscardableWork({ live: clean, workspace })).toBe(false);
+  });
 });
