@@ -5579,6 +5579,27 @@ describe('inventory base validation', () => {
     await expect(collectWorktrees('/unused', { base, worktreeRoster: [] })).rejects.toThrow(/resolved, non-empty base/);
     expect(() => collectWorktreesSync('/unused', { base })).toThrow(/resolved, non-empty base/);
   });
+
+  it('rejects an unresolved base before it uses the working directory or runs Git', async () => {
+    // A non-string cwd makes `resolve(cwd)` throw, so the base error can only win when the check comes first.
+    await expect(collectWorktrees(42, { base: null, worktreeRoster: [] })).rejects.toThrow(/resolved, non-empty base/);
+    expect(() => collectWorktreesSync(42, { base: null })).toThrow(/resolved, non-empty base/);
+  });
+
+  it.each(['HEAD', 'refs/heads/main', 'sha'])('still collects against the resolved base %s', async (form) => {
+    const dir = makeRepo();
+    try {
+      const base =
+        form === 'sha' ? execFileSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8' }).trim() : form;
+      const [asyncWorktree] = await collectWorktrees(dir, { base });
+      const [syncWorktree] = collectWorktreesSync(dir, { base });
+
+      expect(asyncWorktree).toMatchObject({ ahead: 0, behind: 0, mergedIntoBase: true });
+      expect(syncWorktree).toMatchObject({ ahead: 0, behind: 0, mergedIntoBase: true });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('resolveBaseRef', () => {
