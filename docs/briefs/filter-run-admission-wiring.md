@@ -97,9 +97,5 @@ the per-run reason, fail-closed install, each review fix, an admission import in
   `hardwareConcurrency`) and where the committed profile and receipts live are owner decisions; the caller then
   passes them to `installFilterBudgetProfile` once. No profile is invented here.
 - **Freeze guard:** stays `'off'`; enforced only with the PEWORK-266 checkpoint integration (`hasCheckpoint`).
-- **Menu:** `Filter ▸ Filter Gallery…` is not disabled in `DesktopHeader` when the GPU is blocked (the panel's Apply
-  is, with the reason). One `filterMenuGpuRefusal` term there would do it; left to the header's owner.
 - **Needs local hardware:** whether the admitted limits hold on a real GPU (the profile from the stress harness,
-  PEWORK-1029); the Gallery's per-run reason on a real context loss. e2e specs were not touched.
-- **e2e TODO (not touched here):** item 2 of `flt-gpu-only.md`'s e2e list (`filter-gallery-invert.spec.ts`, no WebGL2)
-  should now expect `needs-gpu` with the Gallery sentence, refused before the preview runs, not `preview-failed`.
+  PEWORK-1029); the Gallery's per-run reason on a real context loss.

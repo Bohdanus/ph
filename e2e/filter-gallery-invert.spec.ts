@@ -44,6 +44,17 @@ async function readWorkspaceRaster(page: Page) {
   return loadImageData(Buffer.from(match[1]!, 'base64'));
 }
 
+/** An FNV-1a digest of the workspace canvas bytes, read in the page (no PNG round trip). */
+async function workspaceDigest(page: Page): Promise<string> {
+  return getWorkspaceCanvas(page).evaluate((node) => {
+    const canvas = node as HTMLCanvasElement;
+    const { data } = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height);
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < data.length; i++) hash = Math.imul(hash ^ data[i]!, 0x01000193) >>> 0;
+    return hash.toString(16).padStart(8, '0');
+  });
+}
+
 const sameRaster = (
   a: Awaited<ReturnType<typeof readWorkspaceRaster>>,
   b: Awaited<ReturnType<typeof readWorkspaceRaster>>
@@ -361,8 +372,11 @@ test.describe('Filter Gallery: Invert end to end', () => {
     await expectDocumentLevel(page, 255, 'the recovered document holds the original pixels, not the cancelled draft');
   });
 
-  // PEWORK-1027 GPU-only: rewrite as a refusal on local hardware (docs/briefs/flt-gpu-only.md, e2e TODO).
-  test.fixme('without WebGL2 the preview and Apply run on the CPU and give the same pixels', async ({ page }) => {
+  // PEWORK-1035: the Gallery's filters are GPU-only (PEWORK-1027). Opening the Filter menu on a document
+  // with pixels probes the GPU once; with no WebGL2 the lifecycle blocks, and `Filter ▸ Filter Gallery…`
+  // is disabled with its reason (PEWORK-1036) before the Gallery can open. Observed on Chrome with the
+  // same `getContext` stub (docs/briefs/flt-gpu-only.md).
+  test('without WebGL2 the Filter Gallery menu item is disabled with its reason and nothing runs', async ({ page }) => {
     await page.addInitScript(() => {
       const original = OffscreenCanvas.prototype.getContext as (
         this: OffscreenCanvas,
@@ -375,18 +389,116 @@ test.describe('Filter Gallery: Invert end to end', () => {
     });
     await page.goto('/');
     await expect(getWorkspaceCanvas(page)).toBeVisible();
+    const before = await settledHistoryCount(page);
+    const original = await readWorkspaceRaster(page);
+
+    await page.getByTestId('header-filter-menu-button').click();
+    const reason =
+      'Filter Gallery needs the GPU (WebGL2), and it is not available in this browser. This filter does not run without a GPU. Nothing was changed.';
+    const item = page.getByTestId('filter-menu-filter-gallery-button');
+    await expect(item).toHaveText('Filter Gallery…');
+    await expect(item).toBeDisabled();
+    await expect(item).toHaveAttribute('title', reason);
+    await expect(item).toHaveAttribute('aria-describedby', 'filter-menu-filter-gallery-reason');
+    await expect(page.getByTestId('filter-menu-filter-gallery-reason')).toHaveText(reason);
+
+    // The disabled item opens nothing. Escape closes the menu: once it is gone a render after the click
+    // has happened, so the panel's absence below is read after any effect the click could have had.
+    await item.click({ force: true });
+    await page.keyboard.press('Escape');
+    await expect(item).toBeHidden();
+    await expect(page.getByTestId('filter-gallery-panel')).toHaveCount(0);
+    expect(await lastFilterBackend(page), 'the filter processor never ran, on the GPU or the CPU').toBeNull();
+    await expectWorkspaceRaster(page, original, 'the document is byte-identical');
+    await expect(historyRows(page)).toHaveCount(before);
+  });
+
+  // PEWORK-1035: a context lost while the Gallery is open. The preview of Invert is refused with the
+  // lost sentence and nothing is applied or recorded; with no restore, the Gallery asks the GPU again
+  // after the lifecycle's backoff (PEWORK-1036), gets a fresh context and previews by itself. The refused
+  // state is read in one synchronous page-side turn together with the lifecycle's `lost`, so the read is
+  // provably before that re-probe, however slow the machine.
+  test('a GPU lost while the Gallery is open refuses Invert, records nothing, then recovers by itself', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await expect(getWorkspaceCanvas(page)).toBeVisible();
     await page.keyboard.press('m');
     await page.keyboard.press(`${MOD}+a`);
     await waitForCommittedAnts(page, 'Ctrl+A selects the whole 800x600 document');
     await page.keyboard.press(`${MOD}+j`);
     await expect(page.getByTestId('layer-row')).toHaveCount(2);
     await openFilterGallery(page);
+    const before = await settledHistoryCount(page);
+    const original = await workspaceDigest(page);
 
-    await page.getByTestId('filter-gallery-add-adjustment.invert').click();
-    await expectDocumentLevel(page, 0, 'the CPU preview shows the inverted layer');
-    expect(await lastFilterBackend(page), 'the preview ran on the CPU').toBe('cpu');
+    // Lose the context the Filter menu's probe made (no restore), add Invert, wait for the refusal,
+    // then read the notice, the lifecycle and the canvas bytes in the same turn.
+    const refused = await page.evaluate(async () => {
+      const url = '/src/filters/webgl2-filter-runner.ts';
+      const runnerModule = (await import(
+        /* @vite-ignore */ url
+      )) as typeof import('../src/filters/webgl2-filter-runner.ts');
+      const runner = runnerModule.getWebGL2FilterRunner() as unknown as { gl: WebGL2RenderingContext } | null;
+      const extension = runner?.gl.getExtension('WEBGL_lose_context') ?? null;
+      if (!extension) return { lostByTest: false as const };
+      extension.loseContext();
+      document.querySelector<HTMLButtonElement>('[data-testid="filter-gallery-add-adjustment.invert"]')!.click();
+      const find = () => document.querySelector<HTMLElement>('[data-testid="raster-command-notice"]');
+      const notice = await new Promise<HTMLElement | null>((resolve) => {
+        const observer = new MutationObserver(() => {
+          if (!find()) return;
+          observer.disconnect();
+          resolve(find());
+        });
+        observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+        if (find()) {
+          observer.disconnect();
+          resolve(find());
+        }
+        setTimeout(() => {
+          observer.disconnect();
+          resolve(find());
+        }, 10_000);
+      });
+      const canvas = document.querySelector<HTMLCanvasElement>('[data-testid="workspace-canvas"]')!;
+      const { data } = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height);
+      let hash = 0x811c9dc5;
+      for (let i = 0; i < data.length; i++) hash = Math.imul(hash ^ data[i]!, 0x01000193) >>> 0;
+      return {
+        lostByTest: true as const,
+        state: runnerModule.getGpuState().state,
+        text: notice?.textContent ?? null,
+        code: notice?.dataset.code ?? null,
+        digest: hash.toString(16).padStart(8, '0'),
+      };
+    });
+    expect(refused.lostByTest, 'the test lost the context the Gallery opened with').toBe(true);
+    if (!refused.lostByTest) return;
+    expect(refused.state, 'read while the GPU is still lost: before the re-probe').toBe('lost');
+    expect(refused.text).toBe(
+      'Filter Gallery needs the GPU, and the GPU was lost. Try again when it is back. Nothing was changed.'
+    );
+    expect(refused.code).toBe('needs-gpu');
+    expect(refused.digest, 'no preview while the GPU is lost: the canvas bytes are unchanged').toBe(original);
+
+    // No restore comes: after the backoff the Gallery asks again, gets a fresh context and previews.
+    await expect
+      .poll(
+        async () => {
+          const colour = await sampleDocumentPoint(page, SAMPLE_X, SAMPLE_Y);
+          return colour ? [colour.red, colour.green, colour.blue] : null;
+        },
+        { message: 'the preview comes back by itself after the backoff', timeout: 15_000 }
+      )
+      .toEqual([0, 0, 0]);
+    await expect(page.getByTestId('raster-command-notice')).toHaveCount(0);
+    // Neither the refused preview nor the recovered one recorded a state.
+    await expect(historyRows(page)).toHaveCount(before);
+
     await page.getByTestId('filter-gallery-apply').click();
-    await expectDocumentLevel(page, 0, 'Apply commits the same inverted pixels');
-    expect(await lastFilterBackend(page)).toBe('cpu');
+    await expect(historyRows(page), 'Apply then records exactly one state').toHaveCount(before + 1);
+    await expectDocumentLevel(page, 0, 'Apply commits the inverted pixels');
+    expect(await lastFilterBackend(page)).toBe('webgl2');
   });
 });

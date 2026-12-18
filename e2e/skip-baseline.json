@@ -373,36 +373,6 @@
       "file": "tool-new-badges.spec.ts",
       "titlePath": ["new tool badges sync across tabs and stay anchored to flyout rows"],
       "projectName": "Google Chrome"
-    },
-    {
-      "specId": "022371b8cd5bc07eaee5-5913aa36f7347ba92649",
-      "projectId": "Google Chrome",
-      "file": "filter-gaussian-webgl2.spec.ts",
-      "titlePath": [
-        "WebGL2 Gaussian blur (PEWORK-244)",
-        "falls back to the CPU from the original input: no WebGL2, too large, context lost mid-run"
-      ],
-      "projectName": "Google Chrome"
-    },
-    {
-      "specId": "421d67de93d2684b7e18-eaf3c2741fc1e635b836",
-      "projectId": "Google Chrome",
-      "file": "filter-gallery-invert.spec.ts",
-      "titlePath": [
-        "Filter Gallery: Invert end to end",
-        "without WebGL2 the preview and Apply run on the CPU and give the same pixels"
-      ],
-      "projectName": "Google Chrome"
-    },
-    {
-      "specId": "9e0aee80cf14fb467f88-38d761d9e6f83c072bf6",
-      "projectId": "Google Chrome",
-      "file": "filter-gaussian-dialog.spec.ts",
-      "titlePath": [
-        "Filter ▸ Blur ▸ Gaussian Blur… on an opened photograph",
-        "without WebGL2 a photograph is refused with its reason, nothing freezes and nothing is recorded (PEMSG-880)"
-      ],
-      "projectName": "Google Chrome"
     }
   ]
 }

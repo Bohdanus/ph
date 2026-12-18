@@ -51,6 +51,5 @@ This is a local manual check and cannot run in CI.
 
 ## Not done / handoff
 
-- e2e specs are not touched; PEWORK-1035 owns them. A Chrome spec could add a check that a lost context with no restore recovers by itself and that `filter-menu-filter-gallery-reason` shows when blocked.
 - The menu items do not re-probe while `lost`. They stay enabled, and opening the dialog asks.
 - A Gallery whose preview was not refused (one shown before the loss, still on the canvas) sets no timer. Nothing is refused on screen, and its next edit asks the GPU.
