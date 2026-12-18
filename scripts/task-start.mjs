@@ -100,6 +100,8 @@ export function sanitizeFailureText(
       /(?<![\w-])(-u(?:\s{1,8}|=)?|--user(?:\s{1,8}|=))("[^"]{0,256}:[^"]*"|'[^']{0,256}:[^']*'|[^\s:/\\'"]{0,128}:\S+)/g,
       '$1<redacted>'
     )
+    // mysql -psecret: the password is glued to -p (a spaced -p prompts, so the next word is a database).
+    .replace(/(\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n]{0,200}?\s-p)(?=\S)(?!-)(\S+)/g, '$1<redacted>')
     .replace(
       /\b((?:Proxy-)?Authorization)(\s{0,8}:\s{0,8})\S+(?:\s+\S+)?(?:[,\s]+\w{1,32}=(?:"[^"]*"|[^\s,]+))*/gi,
       '$1$2<redacted>'
@@ -129,7 +131,9 @@ export function sanitizeFailureText(
     .replace(/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}(?:\.[A-Za-z0-9_-]*)?/g, '<redacted>')
     .replace(/\bses_[A-Za-z0-9]{26}\b/g, '<redacted>')
     .replace(/(?<![\w.~\uE000-])(?:[A-Za-z]:[\\/]|\/)[^\s'"`<>|;,()]+/g, '<path>')
-    .replace(/\b[A-Za-z0-9_-]{32,}\b/g, '<redacted>')
+    // A bare 40-hex string is a git object id, the most useful thing a failure can name; every
+    // prefixed token shape was already redacted above.
+    .replace(/\b[A-Za-z0-9_-]{32,}\b/g, (token) => (/^[0-9a-f]{40}$/.test(token) ? token : '<redacted>'))
     .split(SCHEME)
     .join('://')
     .split(KEEP)

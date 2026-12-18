@@ -169,6 +169,14 @@ describe('legacy and blank work_item_code links on inbox messages', () => {
     expect(envelope.messages.map((m) => m.work_item_code)).toEqual(['PEWORK-9', null]);
   });
 
+  it('treats an exactly empty reply_to_code as no reply target instead of failing the page (PEWORK-399)', () => {
+    const result = compactInbox(page([message(10, { reply_to_code: '' }), message(11, { reply_to_code: 'PEMSG-7' })]));
+    const parsed = JSON.parse(result.json);
+    expect(result.ok).toBe(true);
+    expect(parsed.messages.map((m) => m.reply_to_code)).toEqual([null, 'PEMSG-7']);
+    expect(() => compactInbox(page([message(12, { reply_to_code: ' ' })]))).toThrow(/reply_to_code/);
+  });
+
   it('still refuses foreign audiences, bad senders, other bad fields and conflicting ids', () => {
     const legacy = { work_item_code: 'PEWORK-R7' };
     expect(() => compactInbox(page([message(10, { ...legacy, to_kind: 'team' })]))).toThrow(/audience kind/);

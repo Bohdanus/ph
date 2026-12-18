@@ -212,7 +212,8 @@ function messageHeader(row, lane) {
       ? { value: null, truncated: false }
       : truncateCodePoints(row.pickup, MAX_HEADER_TEXT_CHARS, `${row.code} pickup`);
   const { code: workItemCode, link: workItemLink } = resolveMessageWorkItemLink(row.work_item_code);
-  const replyToCode = row.reply_to_code ?? null;
+  // An exactly empty reply link is the same legacy blank as an empty work-item link: no reply target.
+  const replyToCode = row.reply_to_code === '' ? null : (row.reply_to_code ?? null);
   if (replyToCode !== null && (typeof replyToCode !== 'string' || !MESSAGE_CODE.test(replyToCode))) {
     throw new TypeError(`${row.code} has an invalid reply_to_code.`);
   }

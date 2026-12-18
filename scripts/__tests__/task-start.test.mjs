@@ -1536,6 +1536,21 @@ describe('failure report hardening', () => {
       expect(sanitizeFailureText('at 12:30 on host a@b.example', noEnv)).toBe('at 12:30 on host a@b.example');
     });
 
+    it('keeps a bare 40-hex git object id readable but still redacts other long tokens (PEWORK-940)', () => {
+      const sha = '07dd275e2069f065cc4ed291199200ae50812550';
+      expect(sanitizeFailureText(`commit ${sha} not found`, noEnv)).toBe(`commit ${sha} not found`);
+      expect(sanitizeFailureText('key ' + 'a1B2'.repeat(10), noEnv)).toBe('key <redacted>');
+      expect(sanitizeFailureText('hex ' + sha + '0', noEnv)).toBe('hex <redacted>');
+    });
+
+    it('redacts a password glued to mysql -p but not an ordinary -p flag (PEWORK-940)', () => {
+      expect(sanitizeFailureText('mysql -u root -ps3cret mydb failed', noEnv)).toBe(
+        'mysql -u root -p<redacted> mydb failed'
+      );
+      expect(sanitizeFailureText('mysql -u root -p mydb failed', noEnv)).toBe('mysql -u root -p mydb failed');
+      expect(sanitizeFailureText('mkdir -p some/dir failed', noEnv)).toBe('mkdir -p some/dir failed');
+    });
+
     it('keeps branch names, worktree paths and SHAs in nextAction untouched', () => {
       const worktree = '/work/.kilo/worktrees/pw-940';
       const text = 'preserve: ' + worktree + ' branch task/pework-940-x-20261217 at 1eeb56bb6a1c -u origin/main';
