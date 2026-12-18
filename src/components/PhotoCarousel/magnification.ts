@@ -56,9 +56,10 @@ export function useMagnification(count: number): Magnification {
   useEffect(() => {
     centerRef.current = center;
   }, [center]);
-  // The cell under the magnification disappearing clears it. This is the documented way to derive state from props:
-  // set it while rendering, not in an effect.
-  if (center !== null && center >= count) setCenter(null);
+  // The cell under the magnification disappearing clears it, and so does the carousel itself disappearing: fewer than
+  // two photos render nothing, so no pointerleave will ever arrive to end a magnification or a wait that was running.
+  // This is the documented way to derive state from props: set it while rendering, not in an effect.
+  if (center !== null && (center >= count || count < 2)) setCenter(null);
   const pending = useRef<number | null>(null);
   const dwellTimer = useRef<Timer | null>(null);
   const graceTimer = useRef<Timer | null>(null);
@@ -108,6 +109,15 @@ export function useMagnification(count: number): Magnification {
     clearGrace();
     graceTimer.current = setTimeout(reset, COLLAPSE_GRACE_MS);
   }, [clearDwell, clearGrace, reset]);
+
+  // Going below two photos also drops a dwell or collapse timer that was still running, and the armed flag, so the
+  // list growing again starts from nothing instead of resuming a magnification nobody is pointing at.
+  useEffect(() => {
+    if (count >= 2) return;
+    clearDwell();
+    clearGrace();
+    centerRef.current = null;
+  }, [count, clearDwell, clearGrace]);
 
   // Timers never outlive the component.
   useEffect(
