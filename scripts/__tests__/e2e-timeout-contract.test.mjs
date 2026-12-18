@@ -286,7 +286,7 @@ describe('E2E timeout contract', () => {
     expect(job).toContain('persist-credentials: false');
     expect(runCommands).toEqual([
       'npm ci',
-      "npm run test -- scripts/__tests__ --exclude '**/e2e-run.test.mjs' --exclude '**/landing-cas.test.mjs' --exclude '**/main-landing-alert.test.mjs' --exclude '**/main-worktree-guard.test.mjs' --exclude '**/merge-takeover-guard.test.mjs' --exclude '**/ownership-orchestration.test.mjs' --exclude '**/ph-lock-fairness.test.mjs' --exclude '**/ph-lock-machine-scope.test.mjs' --exclude '**/ph-lock.test.mjs' --exclude '**/task-start.test.mjs'",
+      "npm run test -- scripts/__tests__ --exclude '**/e2e-run.test.mjs' --exclude '**/landing-cas.test.mjs' --exclude '**/main-landing-alert.test.mjs' --exclude '**/main-worktree-guard.test.mjs' --exclude '**/merge-takeover-guard.test.mjs' --exclude '**/ownership-orchestration.test.mjs' --exclude '**/ph-lock-fairness.test.mjs' --exclude '**/ph-lock-fairness-faults.test.mjs' --exclude '**/ph-lock-fairness-gaps.test.mjs' --exclude '**/ph-lock-fairness-machine.test.mjs' --exclude '**/ph-lock-machine-scope.test.mjs' --exclude '**/ph-lock.test.mjs' --exclude '**/task-start.test.mjs'",
       `npm run test -- scripts/__tests__/e2e-run.test.mjs -t "${processTreeCleanupTestTitle}"`,
       `npm run test -- scripts/__tests__/main-landing-alert.test.mjs -t "${windowsFileIdTestTitle}"`,
       `npm run test -- scripts/__tests__/main-worktree-guard.test.mjs -t "${windowsHookDispatcherTestTitle}"`,

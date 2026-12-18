@@ -129,6 +129,8 @@ const BUDGETED = [
   'pin-playwright-browser-config.test.mjs',
   'ph-heavy-protection.test.mjs',
   'ph-lock-fairness.test.mjs',
+  'ph-lock-fairness-faults.test.mjs',
+  'ph-lock-fairness-machine.test.mjs',
   'ph-lock-machine-scope.test.mjs',
   'protection-profile.test.mjs',
   'suite-exclusion.test.mjs',
