@@ -90,7 +90,7 @@ export type GpuLifecycleSnapshot = Readonly<{
   creations: readonly number[];
   /** Failed creation attempts since the last success. */
   failedCreations: number;
-  /** When the latest creation attempt was made, successful or not; null before the first. */
+  /** When the latest creation attempt was made (successful or not) or the context was lost; the backoff runs from it. Null before either. */
   lastAttemptAt: number | null;
   /** How many runs have failed since the start, for diagnostics; a run learns its own failure from `withGpuRunScope`. */
   runFailures: number;
@@ -136,8 +136,13 @@ export function readGpuLifecyclePolicy(policy: GpuLifecyclePolicy): GpuLifecycle
  * The wait before the next attempt after `failed` consecutive failed attempts: `retryAfterMs` after a
  * loss (0 failures) and after the first failure, then doubled per failure, never over `maxRetryAfterMs`.
  */
-export const gpuRetryDelayMs = (failed: number, policy: GpuLifecyclePolicy = DEFAULT_GPU_LIFECYCLE_POLICY): number =>
-  Math.min(policy.retryAfterMs * 2 ** Math.max(0, failed - 1), policy.maxRetryAfterMs);
+export const gpuRetryDelayMs = (failed: number, policy: GpuLifecyclePolicy = DEFAULT_GPU_LIFECYCLE_POLICY): number => {
+  // Doubled by a loop that stops at the cap, not by a power: no float exponent, and a huge count
+  // cannot overflow to Infinity before the cap applies.
+  let delay = policy.retryAfterMs;
+  for (let doubling = 1; doubling < failed && delay < policy.maxRetryAfterMs; doubling++) delay *= 2;
+  return Math.min(delay, policy.maxRetryAfterMs);
+};
 
 /**
  * The creations still inside the window ending at `now`. A time later than `now` (a clock that went
@@ -189,7 +194,9 @@ const lostOrBlocked = (
   policy: GpuLifecyclePolicy
 ): GpuLifecycleSnapshot => {
   const recoverable = budgetAllows(creations, now, policy);
-  return snapshotOf(previous, { state: recoverable ? 'lost' : 'blocked', reason, creations });
+  // The backoff runs from the loss, not from a creation long before it (review of PEWORK-1027).
+  const at = Number.isFinite(now) ? now : Number.POSITIVE_INFINITY;
+  return snapshotOf(previous, { state: recoverable ? 'lost' : 'blocked', reason, creations, lastAttemptAt: at });
 };
 
 /**

@@ -42,7 +42,7 @@ Each reason maps to the one refusal code `needs-gpu` with a sentence (`filterGpu
 **The lifecycle** (`gpu-runner-lifecycle.ts`): `unknown | available | lost | restoring | blocked`; events `created`, `create-failed(reason)`, `contextlost`, `contextrestored`, `run-failed(reason)`; injected clock; frozen snapshots. Two separate bounds:
 
 - **Budget, successful creations only**: at most 3 contexts (or rebuilds after a restore) in any 60 s. A loss that would need a fourth blocks until reload.
-- **Failed attempts**: they do not spend that budget. While `lost`, the next attempt waits 2 s after a loss and after the first failure, then 4, 8, 16 s, capped at 30 s; the 8th failed attempt in a row blocks (about two minutes of a GPU that does not come back). A success resets the count. A ten-second GPU outage therefore recovers (attempts at 2, 4, 8 s fail, the one at 16 s succeeds).
+- **Failed attempts**: they do not spend that budget. While `lost`, the next attempt waits 2 s after a loss (measured from the loss, not from the creation before it) and after the first failure, then 4, 8, 16 s, capped at 30 s; the 8th failed attempt in a row blocks: from a loss at 0 the attempts fall at 2, 4, 8, 16, 32, 62, 92 and 122 s. A success resets the count. A ten-second GPU outage therefore recovers (attempts at 2, 4, 8 s fail, the one at 16 s succeeds).
 
 Constants: `DEFAULT_GPU_LIFECYCLE_POLICY = { maxCreations: 3, windowMs: 60_000, retryAfterMs: 2_000, maxRetryAfterMs: 30_000, maxFailedCreations: 8 }`. `no-webgl2` on first use blocks at once. A `null` from `getContext` after a context once existed reads as `context-lost`.
 

@@ -72,28 +72,77 @@ const CPU_FIELD_ELSEWHERE: Readonly<Record<string, string>> = {
   'src/engine/memory/workspace-domain-charge.ts': 'a memory charge vector with a cpu and a gpu byte count',
 };
 
+/** The index of the bracket that opens the one enclosing `index`, scanning back; -1 if none. */
+function enclosingOpen(text: string, index: number, open: string, close: string): number {
+  let depth = 0;
+  for (let at = index - 1; at >= 0; at--) {
+    if (text[at] === close) depth++;
+    else if (text[at] === open) {
+      if (depth === 0) return at;
+      depth--;
+    }
+  }
+  return -1;
+}
+
+/** The index of the bracket that closes the one opening at `index`; -1 if none. */
+function matchingClose(text: string, index: number, open: string, close: string): number {
+  let depth = 0;
+  for (let at = index; at < text.length; at++) {
+    if (text[at] === open) depth++;
+    else if (text[at] === close && --depth === 0) return at;
+  }
+  return -1;
+}
+
+/** The last non-space character before `index`. */
+const before = (text: string, index: number) => text.slice(0, index).trimEnd().at(-1) ?? '';
+
+/**
+ * Whether the `cpu` at `index` is bound by a destructuring: an object pattern (nested at any depth,
+ * as in `{ cpu, sliced: { plan } }`) that is assigned (`} =`, not `==` or `=>`) or is a parameter
+ * (`(` … `{ cpu }` … `)` then `=>`, `{` or a return type, whatever parentheses its type holds). A
+ * key in an object literal or a type is neither.
+ */
+function isDestructured(text: string, index: number): boolean {
+  let open = enclosingOpen(text, index, '{', '}');
+  if (open < 0) return false;
+  // Climb out of nested patterns (`sliced: { … }`, `{ { … } }` never occurs, `, { … }` in an array).
+  for (;;) {
+    const outer = enclosingOpen(text, open, '{', '}');
+    if (outer < 0 || !':,{'.includes(before(text, open))) break;
+    open = outer;
+  }
+  const preceding = before(text, open);
+  // `const x: { cpu: number } = …`: a type annotation, not a pattern.
+  if (preceding === ':') return false;
+  const close = matchingClose(text, open, '{', '}');
+  if (close < 0) return false;
+  if (/^\s*=(?![=>])/.test(text.slice(close + 1))) return true;
+  if (preceding !== '(' && preceding !== ',') return false;
+  const paren = enclosingOpen(text, open, '(', ')');
+  const parenClose = paren < 0 ? -1 : matchingClose(text, paren, '(', ')');
+  return parenClose > 0 && /^\s*(?:=>|\{|:)/.test(text.slice(parenClose + 1));
+}
+
 /**
  * Every way production code could reach an algorithm's `cpu` without calling it as `algorithm.cpu(`:
  * a member (`.cpu`, `?.cpu`, which covers `?.(`, `.call`, `.apply` and an alias), a bracket
- * (`['cpu']`), or a destructuring that binds it (`{ cpu } =`, `{ cpu: run } =`, `({ cpu }) =>`,
- * `function f({ cpu })`). A property definition (`cpu: …` in an object or a type) is not a reach.
- * Returns the matching lines, trimmed.
+ * (`['cpu']`), or a destructuring that binds it (`{ cpu } =`, `{ cpu: run } =`, nested patterns,
+ * `({ cpu }: T) =>`, `function f({ cpu })`). A property definition (`cpu: …` in an object or a type)
+ * is not a reach. Returns the matching lines, trimmed.
  */
 function cpuReaches(source: string): string[] {
   const text = code(source);
   const lines = text.split('\n');
   const lineOf = (index: number) => lines[text.slice(0, index).split('\n').length - 1]!.trim();
   const hits = new Set<string>();
-  const patterns = [
-    /(?:\?\.|\.)\s*cpu\b/g,
-    /\[\s*['"`]cpu['"`]\s*\]/g,
-    // A destructuring assignment: `{ … cpu … } =`, not `==` or `=>`.
-    /\{[^{}]*\bcpu\b[^{}]*\}\s*=(?![=>])/g,
-    // A destructured parameter: `({ … cpu … }) =>`, `({ … }: T) =>`, `function f({ … cpu … }) {`.
-    /\(\s*\{[^{}]*\bcpu\b[^{}]*\}\s*(?::[^()]*)?\)\s*(?::[^=;{]*)?(?:=>|\{)/g,
-  ];
-  for (const pattern of patterns) {
+  for (const pattern of [/(?:\?\.|\.)\s*cpu\b/g, /\[\s*['"`]cpu['"`]\s*\]/g]) {
     for (const match of text.matchAll(pattern)) hits.add(lineOf(match.index));
+  }
+  // A `cpu` that is not a member, followed by what follows a name in a pattern: `,` `}` `:` or `=`.
+  for (const match of text.matchAll(/(?<![.\w$])cpu\b(?=\s*[,}:=])/g)) {
+    if (isDestructured(text, match.index)) hits.add(lineOf(match.index));
   }
   return [...hits];
 }
@@ -174,6 +223,13 @@ describe('source scan: the CPU functions are oracles', () => {
     ['a multi-line destructuring', 'const {\n  gpu,\n  cpu,\n} = algorithm;'],
     ['a parameter', 'const go = ({ cpu }: FilterAlgorithm) => cpu(raster, params, edge);'],
     ['a function parameter', 'function go({ cpu, gpu }) {\n  return cpu(raster);\n}'],
+    ['a nested destructuring', 'const { cpu, sliced: { plan } } = algorithm;'],
+    ['a destructuring nested inside', 'const { gpu, inner: { cpu } } = wrapper;'],
+    [
+      'a parameter whose type holds parentheses',
+      'const go = ({ cpu }: Readonly<{ cpu: (r: FilterRaster) => Uint8ClampedArray }>) => cpu(raster);',
+    ],
+    ['a parameter with a return type', 'const go = ({ cpu }: FilterAlgorithm): Uint8ClampedArray => cpu(raster);'],
   ])('the scan finds %s', (_label, source) => {
     expect(cpuReaches(source)).not.toEqual([]);
   });
@@ -185,6 +241,9 @@ describe('source scan: the CPU functions are oracles', () => {
     ['a literal type', "type Backend = 'webgl2' | 'cpu';"],
     ['a comment', '// algorithm.cpu(raster) is the oracle'],
     ['an object literal argument', 'register({ cpu: run, gpu: undefined });'],
+    ['a typed variable', 'const vector: { cpu: number; gpu: number } = totals;'],
+    ['a nested definition', 'const definition = { algorithms: { 1: { cpu: (raster) => raster.data } } };'],
+    ['an object literal returned', 'return { cpu, gpu };'],
   ])('the scan passes %s', (_label, source) => {
     expect(cpuReaches(source)).toEqual([]);
   });

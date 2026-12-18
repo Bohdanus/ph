@@ -320,7 +320,7 @@ describe('creation budget: at most 3 contexts per 60 s', () => {
     expect(snapshot.creations).toEqual([17, 18, 19]);
   });
 
-  it('while lost, a new context waits retryAfterMs after the last attempt; a restore does not wait', () => {
+  it('while lost, a new context waits retryAfterMs after the loss or the last attempt; a restore does not wait', () => {
     const backoff = policyOf({ retryAfterMs: 2_000, maxRetryAfterMs: 30_000 });
     const lostAt = nextGpuLifecycle(
       nextGpuLifecycle(INITIAL_GPU_LIFECYCLE, created, 1_000, backoff),
@@ -329,8 +329,10 @@ describe('creation budget: at most 3 contexts per 60 s', () => {
       backoff
     );
     expect(lostAt.state).toBe('lost');
-    expect(mayCreateGpuContext(lostAt, 2_999, backoff)).toBe(false);
-    expect(mayCreateGpuContext(lostAt, 3_000, backoff)).toBe(true);
+    // From the loss at 1 500, not from the creation at 1 000 before it.
+    expect(lostAt.lastAttemptAt).toBe(1_500);
+    expect(mayCreateGpuContext(lostAt, 3_499, backoff)).toBe(false);
+    expect(mayCreateGpuContext(lostAt, 3_500, backoff)).toBe(true);
     // A clock that went backwards waits.
     expect(mayCreateGpuContext(lostAt, 500, backoff)).toBe(false);
     // The browser's restore is not a retry of ours: the rebuild may run at once.
@@ -360,22 +362,24 @@ describe('creation budget: at most 3 contexts per 60 s', () => {
 
   it('a ten-second GPU outage recovers: the attempts back off 2, 4, 8 s and the fourth succeeds', () => {
     const policy = DEFAULT_GPU_LIFECYCLE_POLICY;
-    let snapshot = nextGpuLifecycle(INITIAL_GPU_LIFECYCLE, created, 0, policy);
-    snapshot = nextGpuLifecycle(snapshot, lost, 1_000, policy);
-    // The GPU is gone from 1 000 to 11 000 ms. Attempts: 2 000 after the creation at 0, then 2 s, 4 s, 8 s.
+    // A context created long before (at -600 000) is lost at 0: the backoff runs from the loss.
+    let snapshot = nextGpuLifecycle(INITIAL_GPU_LIFECYCLE, created, -600_000, policy);
+    snapshot = nextGpuLifecycle(snapshot, lost, 0, policy);
+    // The GPU is gone from 0 to 10 000 ms. Attempts: 2 s after the loss, then 2 s, 4 s, 8 s apart.
     const attempts: number[] = [];
     for (let t = 0; t <= 30_000 && snapshot.state !== 'available'; t += 100) {
       if (!mayCreateGpuContext(snapshot, t, policy)) continue;
       attempts.push(t);
-      snapshot = nextGpuLifecycle(snapshot, t < 11_000 ? createFailed('context-lost') : created, t, policy);
+      snapshot = nextGpuLifecycle(snapshot, t < 10_000 ? createFailed('context-lost') : created, t, policy);
     }
     expect(attempts).toEqual([2_000, 4_000, 8_000, 16_000]);
-    expect(snapshot).toMatchObject({ state: 'available', failedCreations: 0, creations: [0, 16_000] });
+    expect(snapshot).toMatchObject({ state: 'available', failedCreations: 0, creations: [16_000] });
   });
 
   it('a GPU that never comes back blocks at the eighth failed attempt, after the backoff', () => {
     const policy = DEFAULT_GPU_LIFECYCLE_POLICY;
-    let snapshot = nextGpuLifecycle(INITIAL_GPU_LIFECYCLE, created, 0, policy);
+    // Created long before (at -600 000), lost at 0: the schedule below is from the loss.
+    let snapshot = nextGpuLifecycle(INITIAL_GPU_LIFECYCLE, created, -600_000, policy);
     snapshot = nextGpuLifecycle(snapshot, lost, 0, policy);
     const attempts: number[] = [];
     for (let t = 0; t <= 600_000 && snapshot.state !== 'blocked'; t += 500) {

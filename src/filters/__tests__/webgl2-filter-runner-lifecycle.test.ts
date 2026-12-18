@@ -248,7 +248,13 @@ describe('the runner lifecycle wiring (audit A3)', () => {
     const first = getWebGL2FilterRunner();
     expect(first).not.toBeNull();
     (first as unknown as { gl: FakeGl }).gl.options.lost = true;
-    now += 2_000;
+    // Seen lost now; the retry waits 2 s from here.
+    expect(getWebGL2FilterRunner()).toBeNull();
+    expect(attempt).toBe(1);
+    now += 1_999;
+    expect(getWebGL2FilterRunner()).toBeNull();
+    expect(attempt).toBe(1);
+    now += 1;
     expect(getWebGL2FilterRunner()).toBeNull();
     expect(attempt).toBe(2);
     expect(getGpuState()).toMatchObject({ state: 'lost', reason: 'context-lost' });
@@ -287,6 +293,7 @@ describe('the runner lifecycle wiring (audit A3)', () => {
       now += 30_001;
       expect(getWebGL2FilterRunner(), `creation ${loss + 1}`).not.toBeNull();
       contexts.at(-1)!.options.lost = true;
+      expect(getWebGL2FilterRunner(), 'seen lost').toBeNull();
     }
     expect(contexts).toHaveLength(6);
   });
@@ -341,6 +348,8 @@ describe('the runner lifecycle wiring (audit A3)', () => {
     expect(getWebGL2FilterRunner()).not.toBeNull();
     gpuDown = true;
     contexts[0]!.options.lost = true;
+    // Seen lost at 0 (the loss event, or the next request); the backoff runs from here.
+    expect(getWebGL2FilterRunner()).toBeNull();
     // The app keeps asking, every 100 ms, for 30 s; the GPU is back at 10 s.
     const created: number[] = [];
     for (let t = 100; t <= 30_000; t += 100) {
@@ -428,6 +437,7 @@ describe('the runner lifecycle wiring (audit A3)', () => {
     });
     getWebGL2FilterRunner();
     contexts[0]!.options.lost = true;
+    expect(getWebGL2FilterRunner()).toBeNull();
     now += 2_000;
     expect(getWebGL2FilterRunner()).not.toBeNull();
     expect(canvases).toHaveLength(2);
