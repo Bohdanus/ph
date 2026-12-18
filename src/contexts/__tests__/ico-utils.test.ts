@@ -689,6 +689,303 @@ describe('ICO directory selection', () => {
   });
 });
 
+/**
+ * PEWORK-1060. The directory is a promise about where each payload sits; a file cut short (a partial
+ * download, a truncated copy) breaks that promise for the entries at its tail and for nothing else.
+ * Ranking by area first and validating only the winner turned one broken entry into a broken file.
+ */
+describe('ICO directory selection over entries whose payload range is unusable', () => {
+  /** Square 32-bit BI_RGB payload filled with `fill`, with a distinct sentinel in each corner. */
+  function squareDib(edge: number, fill: number[], corners: number[][]) {
+    const rows: IconRow[] = Array.from({ length: edge }, (_, y) => {
+      const rgba: number[] = [];
+      for (let x = 0; x < edge; x++) {
+        const corner =
+          y === 0 && x === 0
+            ? corners[0]
+            : y === 0 && x === edge - 1
+              ? corners[1]
+              : y === edge - 1 && x === 0
+                ? corners[2]
+                : y === edge - 1 && x === edge - 1
+                  ? corners[3]
+                  : fill;
+        rgba.push(...corner);
+      }
+      return { rgba };
+    });
+    return buildDib({ width: edge, height: edge, bitsPerPixel: 32, rows });
+  }
+
+  const intactCorners = [
+    [11, 12, 13, 255],
+    [21, 22, 23, 255],
+    [31, 32, 33, 255],
+    [41, 42, 43, 255],
+  ];
+  const intact16 = () => squareDib(16, [100, 101, 102, 255], intactCorners);
+  const big32 = () =>
+    squareDib(
+      32,
+      [200, 201, 202, 255],
+      [
+        [1, 1, 1, 255],
+        [2, 2, 2, 255],
+        [3, 3, 3, 255],
+        [4, 4, 4, 255],
+      ]
+    );
+
+  function pixel(image: ImageData, x: number, y: number) {
+    const at = (y * image.width + x) * 4;
+    return Array.from(image.data.slice(at, at + 4));
+  }
+
+  function expectIntact16(image: ImageData) {
+    expect([image.width, image.height]).toEqual([16, 16]);
+    expect(pixel(image, 0, 0)).toEqual(intactCorners[0]);
+    expect(pixel(image, 15, 0)).toEqual(intactCorners[1]);
+    expect(pixel(image, 0, 15)).toEqual(intactCorners[2]);
+    expect(pixel(image, 15, 15)).toEqual(intactCorners[3]);
+    expect(pixel(image, 7, 7)).toEqual([100, 101, 102, 255]);
+  }
+
+  const entryAt = (index: number) => ICO_HEADER_SIZE + index * ICO_DIRECTORY_ENTRY_SIZE;
+
+  function setEntry(ico: Uint8Array<ArrayBuffer>, index: number, field: 'size' | 'offset', value: number) {
+    new DataView(ico.buffer).setUint32(entryAt(index) + (field === 'size' ? 8 : 12), value, true);
+  }
+
+  function entryRange(ico: Uint8Array<ArrayBuffer>, index: number) {
+    const view = new DataView(ico.buffer);
+    return { size: view.getUint32(entryAt(index) + 8, true), offset: view.getUint32(entryAt(index) + 12, true) };
+  }
+
+  /** Declares the entry's payload one byte longer than what is left of the file after its offset. */
+  function overrunEntry(ico: Uint8Array<ArrayBuffer>, index: number) {
+    setEntry(ico, index, 'size', ico.length - entryRange(ico, index).offset + 1);
+  }
+
+  /** Swaps two 16-byte directory records, leaving the payloads where they are. */
+  function swapEntries(ico: Uint8Array<ArrayBuffer>, a: number, b: number) {
+    const first = ico.slice(entryAt(a), entryAt(a) + ICO_DIRECTORY_ENTRY_SIZE);
+    ico.copyWithin(entryAt(a), entryAt(b), entryAt(b) + ICO_DIRECTORY_ENTRY_SIZE);
+    ico.set(first, entryAt(b));
+  }
+
+  /** A copy of the first `length` bytes, as a short read or an interrupted download leaves them. */
+  function truncateFile(ico: Uint8Array<ArrayBuffer>, length: number) {
+    return new Uint8Array(ico.buffer.slice(0, length));
+  }
+
+  /** Spies on every way `loadIcoFile` can start a decode: the DIB canvas, the blob URL, an `Image`. */
+  function expectNoDecodeStarted() {
+    expect(imageStub).toBeNull();
+    expect(vi.mocked(URL.createObjectURL)).not.toHaveBeenCalled();
+    expect(vi.mocked(HTMLCanvasElement.prototype.getContext)).not.toHaveBeenCalled();
+    expect(putImageData).not.toHaveBeenCalled();
+  }
+
+  it.each([
+    { order: 'listed first', truncatedFirst: true },
+    { order: 'listed second', truncatedFirst: false },
+  ])(
+    'opens the intact 16x16 frame of a file cut short inside its 32x32 payload ($order)',
+    async ({ truncatedFirst }) => {
+      installImageHarness();
+      // The 32x32 payload is physically last, so cutting the file mid-payload truncates it and only
+      // it; the directory still declares its full size.
+      const whole = buildIco([
+        { width: 16, height: 16, data: intact16() },
+        { width: 32, height: 32, data: big32() },
+      ]);
+      const cutAt = entryRange(whole, 1).offset + 100;
+      const ico = truncateFile(whole, cutAt);
+      if (truncatedFirst) swapEntries(ico, 0, 1);
+
+      expectIntact16(await decodeIco(ico));
+      expect(vi.mocked(URL.createObjectURL)).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    { label: 'an empty payload', corrupt: (ico: Uint8Array<ArrayBuffer>) => setEntry(ico, 0, 'size', 0) },
+    {
+      label: 'an offset past the end of the file',
+      corrupt: (ico: Uint8Array<ArrayBuffer>) => setEntry(ico, 0, 'offset', ico.length + 1),
+    },
+    {
+      label: 'an offset exactly at the end of the file',
+      corrupt: (ico: Uint8Array<ArrayBuffer>) => setEntry(ico, 0, 'offset', ico.length),
+    },
+    { label: 'a range one byte past the end', corrupt: (ico: Uint8Array<ArrayBuffer>) => overrunEntry(ico, 0) },
+  ])('screens out a larger entry with $label before ranking', async ({ corrupt }) => {
+    installImageHarness();
+    const ico = buildIco([
+      { width: 32, height: 32, data: big32() },
+      { width: 16, height: 16, data: intact16() },
+    ]);
+    corrupt(ico);
+
+    expectIntact16(await decodeIco(ico));
+  });
+
+  it('still accepts a payload that ends exactly at the end of the file', async () => {
+    installImageHarness();
+    // The 16x16 is physically last, so its range is [offset, byteLength): the half-open upper bound
+    // is in the file. The larger entry is made unusable so the boundary entry is the only candidate.
+    const ico = buildIco([
+      { width: 32, height: 32, data: big32() },
+      { width: 16, height: 16, data: intact16() },
+    ]);
+    const { offset, size } = entryRange(ico, 1);
+    expect(offset + size).toBe(ico.length);
+    setEntry(ico, 0, 'size', 0);
+
+    expectIntact16(await decodeIco(ico));
+  });
+
+  const orders = [
+    [0, 1, 2],
+    [0, 2, 1],
+    [1, 0, 2],
+    [1, 2, 0],
+    [2, 0, 1],
+    [2, 1, 0],
+  ];
+
+  it.each(orders)(
+    'picks the largest valid entry whatever the directory order (%i %i %i)',
+    async (...order: number[]) => {
+      installImageHarness();
+      // Kind 0 is a 32x32 whose range overruns the file, kind 1 the intact 16x16, kind 2 an intact 2x2.
+      const kinds = [
+        { width: 32, height: 32, data: big32() },
+        { width: 16, height: 16, data: intact16() },
+        {
+          width: 2,
+          height: 2,
+          data: buildDib({
+            width: 2,
+            height: 2,
+            rows: [{ rgba: new Array(8).fill(9) }, { rgba: new Array(8).fill(9) }],
+          }),
+        },
+      ];
+      const ico = buildIco(order.map((kind) => kinds[kind]));
+      overrunEntry(ico, order.indexOf(0));
+
+      expectIntact16(await decodeIco(ico));
+    }
+  );
+
+  it('keeps the first of two valid entries of equal area, also behind an unusable one of that area', async () => {
+    installImageHarness();
+    const solid = (value: number) =>
+      buildDib({ width: 2, height: 2, rows: [{ rgba: new Array(8).fill(value) }, { rgba: new Array(8).fill(value) }] });
+    // Area 4 three times: the first is unusable, the second must win over the third.
+    const ico = buildIco([
+      { width: 2, height: 2, data: solid(50) },
+      { width: 2, height: 2, data: solid(60) },
+      { width: 2, height: 2, data: solid(70) },
+    ]);
+    setEntry(ico, 0, 'size', 0);
+
+    const image = await decodeIco(ico);
+    expect(Array.from(image.data.slice(0, 4))).toEqual([60, 60, 60, 255]);
+  });
+
+  it('keeps the first entry of equal area when every entry is valid', async () => {
+    installImageHarness();
+    const solid = (value: number) =>
+      buildDib({ width: 2, height: 2, rows: [{ rgba: new Array(8).fill(value) }, { rgba: new Array(8).fill(value) }] });
+    const ico = buildIco([
+      { width: 2, height: 2, data: solid(60) },
+      { width: 2, height: 2, data: solid(70) },
+    ]);
+
+    const image = await decodeIco(ico);
+    expect(Array.from(image.data.slice(0, 4))).toEqual([60, 60, 60, 255]);
+  });
+
+  it('hands exactly the intact PNG payload to the browser when a larger PNG entry is truncated', async () => {
+    installImageHarness();
+    const intactPng = pngOf(16, 16);
+    const ico = buildIco([
+      { width: 32, height: 32, data: pngOf(32, 32) },
+      { width: 16, height: 16, data: intactPng },
+    ]);
+    overrunEntry(ico, 0);
+
+    const image = await resolvePngIco(ico, 16, 16);
+    expect(image).toBe(imageStub);
+    expect(vi.mocked(URL.createObjectURL)).toHaveBeenCalledTimes(1);
+    const [source] = vi.mocked(URL.createObjectURL).mock.calls[0] as [Blob];
+    expect(new Uint8Array(await source.arrayBuffer())).toEqual(intactPng);
+  });
+
+  it.each([
+    { label: 'DIB', data: () => big32() },
+    { label: 'PNG', data: () => pngOf(32, 32) },
+  ])('rejects a file whose every $label entry is unusable without starting a decode', async ({ data }) => {
+    installImageHarness();
+    const ico = buildIco([
+      { width: 32, height: 32, data: data() },
+      { width: 16, height: 16, data: data() },
+      { width: 8, height: 8, data: data() },
+    ]);
+    overrunEntry(ico, 0);
+    setEntry(ico, 1, 'size', 0);
+    setEntry(ico, 2, 'offset', ico.length + 7);
+
+    await expect(loadIcoFile(new Blob([ico]))).rejects.toThrow('Invalid ICO file');
+    expectNoDecodeStarted();
+  });
+
+  it.each([1, 2, 3])(
+    'still chooses a larger in-file entry of only %i payload bytes and refuses it, without a decode',
+    async (size) => {
+      installImageHarness();
+      // The screen is "nonempty and in the file", not "plausibly sized": a tiny in-range payload is
+      // still the largest candidate, and judging it by content is the decoder's job, with no fallback.
+      const ico = buildIco([
+        { width: 32, height: 32, data: big32() },
+        { width: 16, height: 16, data: intact16() },
+      ]);
+      setEntry(ico, 0, 'size', size);
+
+      await expect(loadIcoFile(new Blob([ico]))).rejects.toThrow('Invalid ICO file');
+      expectNoDecodeStarted();
+    }
+  );
+
+  it('does not fall back to a smaller entry when the chosen DIB fails its geometry checks', async () => {
+    installImageHarness();
+    // The range screen is about where bytes are, not whether they decode: a larger entry that is in
+    // the file but declares an impossible bitmap is still the one chosen, and still refused.
+    const broken = big32();
+    new DataView(broken.buffer).setInt32(8, 3, true);
+    const ico = buildIco([
+      { width: 16, height: 16, data: intact16() },
+      { width: 32, height: 32, data: broken },
+    ]);
+
+    await expect(loadIcoFile(new Blob([ico]))).rejects.toThrow('Invalid ICO bitmap dimensions');
+    expectNoDecodeStarted();
+  });
+
+  it('does not fall back to a smaller entry when the chosen PNG is over the ceiling', async () => {
+    installImageHarness();
+    const ico = buildIco([
+      { width: 16, height: 16, data: intact16() },
+      { width: 0, height: 0, data: pngOf(4096, 4096) },
+    ]);
+
+    await expect(loadIcoFile(new Blob([ico]))).rejects.toThrow('ICO image is too large to open (4096×4096)');
+    expectNoDecodeStarted();
+  });
+});
+
 describe('ICO PNG-compressed entries', () => {
   it('hands the embedded PNG to the browser through an object URL and revokes it', async () => {
     installImageHarness();
