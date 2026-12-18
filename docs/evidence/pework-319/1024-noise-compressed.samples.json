@@ -1,0 +1,218 @@
+{
+  "measured": [
+    {
+      "page": {
+        "boundaries": [
+          {
+            "marker": "fixture-ready",
+            "heapBytes": 117116686,
+            "epochMs": 1797369372895.7
+          },
+          {
+            "marker": "load-start",
+            "heapBytes": 18096998,
+            "epochMs": 1797369372926.7
+          },
+          {
+            "marker": "read-start",
+            "heapBytes": 18118441,
+            "epochMs": 1797369372928
+          },
+          {
+            "marker": "image-src",
+            "heapBytes": 23724699,
+            "epochMs": 1797369372931.4
+          },
+          {
+            "marker": "image-loaded",
+            "heapBytes": 23725643,
+            "epochMs": 1797369372954.6
+          },
+          {
+            "marker": "release",
+            "heapBytes": 23779683,
+            "epochMs": 1797369373037
+          }
+        ],
+        "elapsedMs": 27.899999976158142,
+        "width": 1024,
+        "height": 1024
+      },
+      "samples": [
+        {
+          "startMs": 1797369372897,
+          "endMs": 1797369372922,
+          "bytes": 723517440
+        },
+        {
+          "startMs": 1797369372922,
+          "endMs": 1797369372945,
+          "bytes": 728104960
+        },
+        {
+          "startMs": 1797369372957,
+          "endMs": 1797369372978,
+          "bytes": 758595584
+        },
+        {
+          "startMs": 1797369372988,
+          "endMs": 1797369373014,
+          "bytes": 759988224
+        },
+        {
+          "startMs": 1797369373014,
+          "endMs": 1797369373035,
+          "bytes": 743047168
+        },
+        {
+          "startMs": 1797369373024,
+          "endMs": 1797369373043,
+          "bytes": 743391232
+        }
+      ]
+    },
+    {
+      "page": {
+        "boundaries": [
+          {
+            "marker": "fixture-ready",
+            "heapBytes": 117116686,
+            "epochMs": 1797369373611.2002
+          },
+          {
+            "marker": "load-start",
+            "heapBytes": 18096986,
+            "epochMs": 1797369373636.1
+          },
+          {
+            "marker": "read-start",
+            "heapBytes": 18118417,
+            "epochMs": 1797369373637.4001
+          },
+          {
+            "marker": "image-src",
+            "heapBytes": 23724687,
+            "epochMs": 1797369373641
+          },
+          {
+            "marker": "image-loaded",
+            "heapBytes": 23725631,
+            "epochMs": 1797369373664.3
+          },
+          {
+            "marker": "release",
+            "heapBytes": 23779671,
+            "epochMs": 1797369373744
+          }
+        ],
+        "elapsedMs": 28.299999952316284,
+        "width": 1024,
+        "height": 1024
+      },
+      "samples": [
+        {
+          "startMs": 1797369373612,
+          "endMs": 1797369373632,
+          "bytes": 813563904
+        },
+        {
+          "startMs": 1797369373632,
+          "endMs": 1797369373653,
+          "bytes": 816267264
+        },
+        {
+          "startMs": 1797369373665,
+          "endMs": 1797369373685,
+          "bytes": 843137024
+        },
+        {
+          "startMs": 1797369373694,
+          "endMs": 1797369373721,
+          "bytes": 846528512
+        },
+        {
+          "startMs": 1797369373721,
+          "endMs": 1797369373742,
+          "bytes": 829030400
+        },
+        {
+          "startMs": 1797369373732,
+          "endMs": 1797369373753,
+          "bytes": 832782336
+        }
+      ]
+    },
+    {
+      "page": {
+        "boundaries": [
+          {
+            "marker": "fixture-ready",
+            "heapBytes": 117116686,
+            "epochMs": 1797369374370.9001
+          },
+          {
+            "marker": "load-start",
+            "heapBytes": 18096998,
+            "epochMs": 1797369374421.6
+          },
+          {
+            "marker": "read-start",
+            "heapBytes": 18118441,
+            "epochMs": 1797369374423.2
+          },
+          {
+            "marker": "image-src",
+            "heapBytes": 23724711,
+            "epochMs": 1797369374428
+          },
+          {
+            "marker": "image-loaded",
+            "heapBytes": 23725655,
+            "epochMs": 1797369374464.4001
+          },
+          {
+            "marker": "release",
+            "heapBytes": 23779695,
+            "epochMs": 1797369374584.5
+          }
+        ],
+        "elapsedMs": 42.799999952316284,
+        "width": 1024,
+        "height": 1024
+      },
+      "samples": [
+        {
+          "startMs": 1797369374379,
+          "endMs": 1797369374415,
+          "bytes": 827392000
+        },
+        {
+          "startMs": 1797369374415,
+          "endMs": 1797369374459,
+          "bytes": 828276736
+        },
+        {
+          "startMs": 1797369374471,
+          "endMs": 1797369374521,
+          "bytes": 858079232
+        },
+        {
+          "startMs": 1797369374533,
+          "endMs": 1797369374567,
+          "bytes": 836468736
+        },
+        {
+          "startMs": 1797369374546,
+          "endMs": 1797369374582,
+          "bytes": 836452352
+        },
+        {
+          "startMs": 1797369374578,
+          "endMs": 1797369374615,
+          "bytes": 833536000
+        }
+      ]
+    }
+  ],
+  "malformedRejected": true
+}
