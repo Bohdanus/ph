@@ -1522,6 +1522,35 @@ describe('runBisectForPush', () => {
     expect(bisect(push(), 'true', { expectedFailure: null })).toMatchObject({ status: 'skipped' });
   });
 
+  it.each([
+    ['unknown', 'unknown'],
+    ['flattened-tip', 'flattened-tip'],
+    ['an accepted status with a suffix', 'verified-push-boundary-unverified'],
+    ['a prefix of an accepted status', 'verified'],
+    ['an accepted status in another case', 'VERIFIED-PUSH-BOUNDARY'],
+    ['missing', undefined],
+  ])('does not bisect a push whose range status is %s, even with valid endpoints', (_label, rangeStatus) => {
+    const { run, calls } = recording();
+    const result = bisect(push({ rangeStatus }), reproduction, { run });
+
+    expect(result).toMatchObject({ status: 'skipped' });
+    expect(result.firstBadCommit).toBeUndefined();
+    expect(calls).toEqual([]);
+  });
+
+  it.each([
+    ['operator-supplied-boundaries', 'baseSha'],
+    ['operator-supplied-boundaries', 'afterSha'],
+    ['verified-push-boundary', 'baseSha'],
+    ['verified-push-boundary', 'afterSha'],
+  ])('skips a %s push that is missing %s instead of resolving a range', (rangeStatus, field) => {
+    const { run, calls } = recording();
+    const result = bisect(push({ rangeStatus, [field]: null }), reproduction, { run });
+
+    expect(result).toMatchObject({ status: 'skipped' });
+    expect(calls).toEqual([]);
+  });
+
   it('rejects a supplied commit list that differs from its verified boundaries', () => {
     const { run, calls } = recording();
     const result = bisect(push({ commitsInPush: [repo.shas[1]] }), reproduction, { run });
