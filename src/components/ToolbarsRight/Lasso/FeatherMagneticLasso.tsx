@@ -255,23 +255,23 @@ const FeatherMagneticLasso: React.FC<{}> = () => {
               Alt disables magnet • Backspace removes anchor • Esc cancels
             </div>
           </div>
-          <div className="relative ml-auto shrink-0">
-            <button
-              ref={infoButtonRef}
-              type="button"
-              aria-label="Feather Magnetic Lasso settings information"
-              aria-describedby={isInfoOpen ? INFO_TOOLTIP_ID : undefined}
-              aria-expanded={isInfoOpen}
-              className="grid h-5 w-5 place-items-center rounded-full border border-blue-300 bg-white text-[11px] font-bold text-blue-700 shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500 dark:border-blue-700 dark:bg-gray-900 dark:text-blue-300"
-              onClick={handleInfoButtonClick}
-              onFocus={showInfoTooltip}
-              onBlur={hideInfoTooltipSoon}
-              onMouseEnter={showInfoTooltip}
-              onMouseLeave={hideInfoTooltipSoon}
-            >
-              i
-            </button>
-          </div>
+        </div>
+        <div className="relative shrink-0" data-bar-pin>
+          <button
+            ref={infoButtonRef}
+            type="button"
+            aria-label="Feather Magnetic Lasso settings information"
+            aria-describedby={isInfoOpen ? INFO_TOOLTIP_ID : undefined}
+            aria-expanded={isInfoOpen}
+            className="grid h-5 w-5 place-items-center rounded-full border border-blue-300 bg-white text-[11px] font-bold text-blue-700 shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500 dark:border-blue-700 dark:bg-gray-900 dark:text-blue-300"
+            onClick={handleInfoButtonClick}
+            onFocus={showInfoTooltip}
+            onBlur={hideInfoTooltipSoon}
+            onMouseEnter={showInfoTooltip}
+            onMouseLeave={hideInfoTooltipSoon}
+          >
+            i
+          </button>
         </div>
 
         <label className="flex min-w-28 flex-col text-[10px] font-medium text-gray-700 dark:text-gray-300">

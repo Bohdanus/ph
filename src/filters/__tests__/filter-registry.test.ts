@@ -9,7 +9,14 @@ import {
   isRegisteredFilterType,
   registeredFilterTypes,
 } from '../filter-registry.ts';
-import { readStoredFilterStack } from '../filter-contract.ts';
+import {
+  applyFilterStackV2Cpu,
+  FilterContractError,
+  isIdentityFilterStack,
+  readStoredFilterStack,
+} from '../filter-contract.ts';
+import { reduceColorFringingInt } from '../defringe-int.ts';
+import { blobRimScene, strokeScene } from '../../util/__tests__/defringe-quality-fixtures.ts';
 import { FILTER_CATALOG } from '../filter-gallery-catalog.ts';
 import { FILTER_STACK_V1_TYPES } from '../filter-stack.ts';
 import { gaussianBlurRgba8, gaussianWeights } from '../gaussian.ts';
@@ -36,13 +43,14 @@ const defaults = (type: keyof typeof FILTER_REGISTRY) =>
   Object.fromEntries(getFilterDefinition(type).params.map((schema) => [schema.key, schema.default]));
 
 describe('filter registry', () => {
-  it('registers Invert, Box Blur, Gaussian Blur, Unsharp Mask, High Pass, Median, Surface Blur and Dust & Scratches, under their stored ids', () => {
+  it('registers Invert, Box Blur, Gaussian Blur, Unsharp Mask, High Pass, Reduce Color Fringing, Median, Surface Blur and Dust & Scratches, under their stored ids', () => {
     expect(registeredFilterTypes()).toEqual([
       'adjustment.invert',
       'blur.box',
       'blur.gaussian',
       'sharpen.unsharp-mask',
       'other.high-pass',
+      'other.fringe-reduction',
       'noise.median',
       'blur.surface',
       'noise.dust-and-scratches',
@@ -54,6 +62,9 @@ describe('filter registry', () => {
     expect(isRegisteredFilterType('blur.gaussian')).toBe(true);
     expect(isRegisteredFilterType('sharpen.unsharp-mask')).toBe(true);
     expect(isRegisteredFilterType('other.high-pass')).toBe(true);
+    expect(isRegisteredFilterType('other.fringe-reduction')).toBe(true);
+    // The stored id is never the label, and "Defringe" is not a name this app uses (ADR 0011 D9).
+    expect(isRegisteredFilterType('other.defringe')).toBe(false);
     expect(isRegisteredFilterType('toString')).toBe(false);
     expect(isRegisteredFilterType('blur.motion')).toBe(false);
   });
@@ -66,6 +77,7 @@ describe('filter registry', () => {
       'noise.dust-and-scratches',
       'sharpen.unsharp-mask',
       'other.high-pass',
+      'other.fringe-reduction',
     ]);
     for (const type of FILTER_MENU) expect(isRegisteredFilterType(type)).toBe(true);
     expect(FILTER_MENU.map((type) => getFilterDefinition(type).menuPath)).toEqual([
@@ -75,6 +87,7 @@ describe('filter registry', () => {
       ['Filter', 'Noise', 'Dust & Scratches…'],
       ['Filter', 'Sharpen', 'Unsharp Mask…'],
       ['Filter', 'Other', 'High Pass…'],
+      ['Filter', 'Other', 'Reduce Color Fringing…'],
     ]);
   });
 
@@ -170,6 +183,24 @@ describe('filter registry', () => {
       if (form && 'run' in form) form.run(runner as never, { width: 1, height: 1, data }, params);
       expect(calls, type).toEqual([[data, 1, 1, 4.7]]);
     }
+    // Reduce Color Fringing calls the DF-3 runner method, once, with the raster and its four stored integers.
+    const fringe = getFilterDefinition('other.fringe-reduction').algorithms[1].gpu;
+    expect(fringe && 'run' in fringe).toBe(true);
+    const fringeCalls: unknown[][] = [];
+    const result = new Uint8ClampedArray(8);
+    const fringeRunner = {
+      defringe: (...args: unknown[]) => (fringeCalls.push(args), result),
+      gaussianBlur: () => {
+        throw new Error('not the Gaussian');
+      },
+    };
+    const two = new Uint8ClampedArray(8);
+    const stored = { purpleAmount: 37, greenAmount: 0, fringeWidth: 3, reach: 2 };
+    if (fringe && 'run' in fringe) {
+      expect(fringe.run(fringeRunner as never, { width: 2, height: 1, data: two }, stored)).toBe(result);
+    }
+    expect(fringeCalls).toEqual([[two, 2, 1, stored]]);
+    expect(fringeCalls[0]![0]).toBe(two);
   });
   // The determinism source scan over every module is `filter-determinism-scan.test.ts` (PEWORK-1030).
 });
@@ -659,6 +690,216 @@ describe('High Pass algo 1', () => {
     const cpu = getFilterDefinition('other.high-pass').algorithms[1].cpu;
     const digests = [0.1, 0.3, 1, 7.3, 64].map((radius) => digest(cpu(image, { radius }, 'clamp')));
     expect(digests).toEqual(HIGH_PASS_DIGESTS);
+  });
+});
+
+describe('Reduce Color Fringing algo 1 (PEWORK-1039, DF-4)', () => {
+  const TYPE = 'other.fringe-reduction';
+  const DEFAULTS = { purpleAmount: 100, greenAmount: 100, fringeWidth: 1, reach: 4 };
+  const stack = (params: unknown, algo: unknown = 1, enabled = true) => ({
+    version: 2,
+    edge: 'clamp',
+    filters: [{ id: 'f', type: TYPE, algo, enabled, params }],
+  });
+  const refusal = (input: unknown): FilterContractError => {
+    try {
+      readStoredFilterStack(input);
+    } catch (error) {
+      if (error instanceof FilterContractError) return error;
+      throw error;
+    }
+    throw new Error('the stack was accepted');
+  };
+
+  it('is "Reduce Color Fringing" under Filter > Other, four integer controls with the contract defaults', () => {
+    const definition = getFilterDefinition(TYPE);
+    expect(definition.label).toBe('Reduce Color Fringing');
+    expect(definition.menuPath).toEqual(['Filter', 'Other', 'Reduce Color Fringing…']);
+    expect(JSON.stringify(definition.menuPath) + definition.label).not.toMatch(/defringe/i);
+    expect(definition.kind).toBe('neighbourhood');
+    expect(definition.execution).toBeUndefined();
+    expect(definition.algo).toBe(1);
+    expect(Object.keys(definition.algorithms)).toEqual(['1']);
+    expect(definition.usesSeed).toBe(false);
+    const integer = { type: 'integer', step: 1, slider: 'linear' };
+    expect(definition.params).toEqual([
+      { ...integer, key: 'purpleAmount', label: 'Purple Amount', min: 0, max: 100, default: 100, unit: 'percent' },
+      { ...integer, key: 'greenAmount', label: 'Green Amount', min: 0, max: 100, default: 100, unit: 'percent' },
+      { ...integer, key: 'fringeWidth', label: 'Fringe Width', min: 0, max: 3, default: 1, unit: 'px' },
+      { ...integer, key: 'reach', label: 'Reach', min: 1, max: 8, default: 4, unit: 'px' },
+    ]);
+  });
+
+  it('reaches reach + max(3, fringeWidth + 1) pixels: 4 to 12, 7 by default', () => {
+    const halo = getFilterDefinition(TYPE).halo;
+    // Hand-computed from the formula, at every width and the reaches that bound it.
+    const cases: [number, number, number][] = [
+      [0, 1, 4],
+      [1, 1, 4],
+      [2, 1, 4],
+      [3, 1, 5],
+      [1, 4, 7],
+      [2, 4, 7],
+      [3, 4, 8],
+      [0, 8, 11],
+      [2, 8, 11],
+      [3, 8, 12],
+    ];
+    for (const [fringeWidth, reach, expected] of cases) {
+      expect(halo({ purpleAmount: 100, greenAmount: 100, fringeWidth, reach }), `w${fringeWidth} r${reach}`).toBe(
+        expected
+      );
+    }
+    // The amounts do not move it, not even at the identity.
+    expect(halo({ purpleAmount: 0, greenAmount: 0, fringeWidth: 1, reach: 4 })).toBe(7);
+  });
+
+  it('is the identity only when both amounts are 0, whatever the width and reach, and then gives the input back', () => {
+    const isIdentity = getFilterDefinition(TYPE).isIdentity!;
+    expect(isIdentity).toBeTypeOf('function');
+    for (const fringeWidth of [0, 1, 3]) {
+      for (const reach of [1, 4, 8]) {
+        expect(isIdentity({ purpleAmount: 0, greenAmount: 0, fringeWidth, reach })).toBe(true);
+      }
+    }
+    for (const [purpleAmount, greenAmount] of [
+      [50, 0],
+      [0, 50],
+      [1, 0],
+      [0, 1],
+      [100, 100],
+    ]) {
+      expect(isIdentity({ ...DEFAULTS, purpleAmount, greenAmount }), `${purpleAmount}/${greenAmount}`).toBe(false);
+    }
+    expect(isIdentityFilterStack(stack({ ...DEFAULTS, purpleAmount: 0, greenAmount: 0 }) as never)).toBe(true);
+    expect(isIdentityFilterStack(stack({ ...DEFAULTS, purpleAmount: 0, greenAmount: 1 }) as never)).toBe(false);
+    // The claim holds on a fringed image: both amounts 0 is its bytes, either amount alone moves pixels.
+    const image = blobRimScene(32, 24, 7);
+    const cpu = getFilterDefinition(TYPE).algorithms[1].cpu;
+    expect([...cpu(image, { ...DEFAULTS, purpleAmount: 0, greenAmount: 0 }, 'clamp')]).toEqual([...image.data]);
+    for (const amounts of [
+      { purpleAmount: 100, greenAmount: 0 },
+      { purpleAmount: 0, greenAmount: 100 },
+    ]) {
+      expect([...cpu(image, { ...DEFAULTS, ...amounts }, 'clamp')]).not.toEqual([...image.data]);
+    }
+  });
+
+  it('cpu is the integer byte oracle, reduceColorFringingInt, with the stored integers', () => {
+    const cpu = getFilterDefinition(TYPE).algorithms[1].cpu;
+    for (const [image, params] of [
+      [blobRimScene(32, 24, 3), DEFAULTS],
+      [strokeScene(40, 20, 5), { purpleAmount: 100, greenAmount: 100, fringeWidth: 3, reach: 8 }],
+      [strokeScene(17, 9, 11), { purpleAmount: 40, greenAmount: 70, fringeWidth: 0, reach: 1 }],
+    ] as const) {
+      const copy = image.data.slice();
+      const out = cpu(image, params, 'clamp');
+      expect(out).toEqual(reduceColorFringingInt(image, params));
+      expect(image.data).toEqual(copy);
+      // The image has fringe for it to remove, and pixels it leaves alone.
+      let changed = 0;
+      for (let i = 0; i < out.length; i++) if (out[i] !== image.data[i]) changed++;
+      expect(changed).toBeGreaterThan(0);
+      expect(changed).toBeLessThan(out.length / 2);
+    }
+    // The oracle's own refusals reach the caller: an edge mode that does not exist, a value out of range.
+    expect(() => cpu(blobRimScene(4, 4, 1), DEFAULTS, 'wrap' as never)).toThrow(RangeError);
+    expect(() => cpu(blobRimScene(4, 4, 1), { ...DEFAULTS, reach: 9 }, 'clamp')).toThrow(RangeError);
+  });
+
+  it('the strict reader takes exactly the oracle’s ranges: both ends of each, the defaults', () => {
+    for (const params of [
+      DEFAULTS,
+      { purpleAmount: 0, greenAmount: 0, fringeWidth: 0, reach: 1 },
+      { purpleAmount: 100, greenAmount: 100, fringeWidth: 3, reach: 8 },
+      { purpleAmount: 1, greenAmount: 99, fringeWidth: 2, reach: 7 },
+    ]) {
+      const read = readStoredFilterStack(stack(params));
+      expect(read.version === 2 && read.filters[0]!.params).toEqual(params);
+      // ... and the oracle accepts every value the reader does.
+      expect(() => reduceColorFringingInt(blobRimScene(4, 4, 1), params)).not.toThrow();
+    }
+  });
+
+  it.each([
+    ['purpleAmount -1', { ...DEFAULTS, purpleAmount: -1 }],
+    ['purpleAmount 101', { ...DEFAULTS, purpleAmount: 101 }],
+    ['purpleAmount 50.5', { ...DEFAULTS, purpleAmount: 50.5 }],
+    ['greenAmount -1', { ...DEFAULTS, greenAmount: -1 }],
+    ['greenAmount 101', { ...DEFAULTS, greenAmount: 101 }],
+    ['greenAmount 0.1', { ...DEFAULTS, greenAmount: 0.1 }],
+    ['fringeWidth -1', { ...DEFAULTS, fringeWidth: -1 }],
+    ['fringeWidth 4', { ...DEFAULTS, fringeWidth: 4 }],
+    ['fringeWidth 1.5', { ...DEFAULTS, fringeWidth: 1.5 }],
+    ['reach 0', { ...DEFAULTS, reach: 0 }],
+    ['reach 9', { ...DEFAULTS, reach: 9 }],
+    ['reach 4.5', { ...DEFAULTS, reach: 4.5 }],
+    ['reach NaN', { ...DEFAULTS, reach: Number.NaN }],
+    ['reach Infinity', { ...DEFAULTS, reach: Number.POSITIVE_INFINITY }],
+    ['reach as a string', { ...DEFAULTS, reach: '4' }],
+    ['reach null', { ...DEFAULTS, reach: null }],
+    ['purpleAmount true', { ...DEFAULTS, purpleAmount: true }],
+    ['no reach', { purpleAmount: 100, greenAmount: 100, fringeWidth: 1 }],
+    ['no greenAmount', { purpleAmount: 100, fringeWidth: 1, reach: 4 }],
+    ['an unknown parameter', { ...DEFAULTS, amount: 100 }],
+    ['High Pass’s radius', { ...DEFAULTS, radius: 1 }],
+    ['the float version’s axialRadius', { ...DEFAULTS, axialRadius: 1 }],
+    ['parameters that are an array', [100, 100, 1, 4]],
+    ['parameters that are null', null],
+    ['no parameters', undefined],
+  ])('the strict reader refuses %s (bad-param), naming the entry', (_label, params) => {
+    const error = refusal(stack(params));
+    expect(error.code).toBe('bad-param');
+    expect(error.entryIndex).toBe(0);
+    expect(error.entryId).toBe('f');
+  });
+
+  it('refuses an algo it does not have (unknown-algo): only algo 1 exists', () => {
+    for (const algo of [0, 2, '1', 1.5, null])
+      expect(refusal(stack(DEFAULTS, algo)).code, `${algo}`).toBe('unknown-algo');
+  });
+
+  it('a stored algo-1 step replays to the oracle’s bytes, on the whole raster and through a selection by coverage', () => {
+    const image = strokeScene(36, 22, 9);
+    const { width, height } = image;
+    const params = { purpleAmount: 80, greenAmount: 100, fringeWidth: 2, reach: 3 };
+    // What history holds: JSON, read back strictly.
+    const stored = readStoredFilterStack(JSON.parse(JSON.stringify(stack(params))));
+    if (stored.version !== 2) throw new Error('not version 2');
+    const filtered = reduceColorFringingInt(image, params);
+    const copy = image.data.slice();
+    expect(applyFilterStackV2Cpu(image.data, width, height, stored, null)).toEqual(filtered);
+    // A mask with every coverage kind: 0 (original), 255 (filtered) and partial values.
+    const mask = new Uint8Array(width * height);
+    for (let i = 0; i < mask.length; i++) mask[i] = [0, 255, 128, 1, 254, 77][(i * 7) % 6]!;
+    // The coverage rule written from the contract's formula, independent of `replaceByCoverage`.
+    const expected = new Uint8ClampedArray(image.data.length);
+    for (let i = 0; i < mask.length; i++) {
+      const k = mask[i]!;
+      const o = i * 4;
+      if (k === 0 || k === 255) {
+        for (let c = 0; c < 4; c++) expected[o + c] = (k === 0 ? image.data : filtered)[o + c]!;
+        continue;
+      }
+      const w0 = image.data[o + 3]! * (255 - k);
+      const w1 = filtered[o + 3]! * k;
+      const total = w0 + w1;
+      expected[o + 3] = Math.floor((total + 127) / 255);
+      for (let c = 0; c < 3; c++) {
+        expected[o + c] =
+          total === 0
+            ? image.data[o + c]!
+            : Math.floor((image.data[o + c]! * w0 + filtered[o + c]! * w1 + Math.floor(total / 2)) / total);
+      }
+    }
+    const masked = applyFilterStackV2Cpu(image.data, width, height, stored, mask);
+    expect(masked).toEqual(expected);
+    expect(masked).not.toEqual(filtered);
+    expect(image.data).toEqual(copy);
+    // A disabled step changes nothing.
+    const disabled = readStoredFilterStack(stack(params, 1, false));
+    if (disabled.version !== 2) throw new Error('not version 2');
+    expect(applyFilterStackV2Cpu(image.data, width, height, disabled, mask)).toEqual(image.data);
   });
 });
 

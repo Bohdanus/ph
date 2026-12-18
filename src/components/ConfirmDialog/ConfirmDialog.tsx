@@ -6,6 +6,8 @@ interface ConfirmDialogProps {
   title: string;
   message: string;
   confirmLabel: string;
+  /** The Cancel button's text. Defaults to `Cancel`; the Close button, Escape and the backdrop still mean Cancel. */
+  cancelLabel?: string;
   onConfirm: () => void;
   onCancel: () => void;
   returnFocusRef?: RefObject<HTMLElement | null>;
@@ -25,7 +27,15 @@ interface ConfirmDialogProps {
  * messages are the ones those calls already used, carried over verbatim so the
  * decision the user is being asked to make has not changed along with the widget.
  */
-const ConfirmDialog = ({ title, message, confirmLabel, onConfirm, onCancel, returnFocusRef }: ConfirmDialogProps) => {
+const ConfirmDialog = ({
+  title,
+  message,
+  confirmLabel,
+  cancelLabel = 'Cancel',
+  onConfirm,
+  onCancel,
+  returnFocusRef,
+}: ConfirmDialogProps) => {
   const { panelRef, handleKeyDown } = useDialogFocusContainment({ onEscape: onCancel, returnFocusRef });
 
   return (
@@ -77,7 +87,7 @@ const ConfirmDialog = ({ title, message, confirmLabel, onConfirm, onCancel, retu
               onClick={onCancel}
               data-testid="confirm-dialog-cancel-button"
             >
-              Cancel
+              {cancelLabel}
             </button>
             <button
               className={`${PRIMARY_BUTTON} px-10 ml-3`}

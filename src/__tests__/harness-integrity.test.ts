@@ -818,12 +818,16 @@ const loadPlaywrightConfig = async () => {
   globals.ReadableStream ??= ReadableStream;
 
   // A developer's shell may have `PH_LEAK_AUDIT=1` for a leak audit run; the pins below describe the default run.
+  // Likewise `PH_REAL_PHOTO_PATH` for the real-photo spec.
   const previousLeakAudit = process.env.PH_LEAK_AUDIT;
+  const previousRealPhoto = process.env.PH_REAL_PHOTO_PATH;
   delete process.env.PH_LEAK_AUDIT;
+  delete process.env.PH_REAL_PHOTO_PATH;
   try {
     return (await import('../../playwright.config.ts')).default;
   } finally {
     if (previousLeakAudit !== undefined) process.env.PH_LEAK_AUDIT = previousLeakAudit;
+    if (previousRealPhoto !== undefined) process.env.PH_REAL_PHOTO_PATH = previousRealPhoto;
   }
 };
 
@@ -1109,12 +1113,19 @@ describe('harness configuration guards (the AGENTS.md test traps)', () => {
   });
 
   it('keeps every e2e helper test out of the browser', () => {
-    // The three rules that hide helper tests, plus the one opt-in spec (the 200-stroke leak audit) that a default
-    // run leaves out until `PH_LEAK_AUDIT=1`; `e2e/helpers/__tests__/opt-in-specs.unit.test.ts` pins that part.
+    // The three rules that hide helper tests, plus the two opt-in specs (the 200-stroke leak audit, until
+    // `PH_LEAK_AUDIT=1`, and the real-photo filter proof, until `PH_REAL_PHOTO_PATH` is set) that a default run
+    // leaves out; `e2e/helpers/__tests__/opt-in-specs.unit.test.ts` pins that part.
     expect(
       playwrightConfig.testIgnore,
       "Playwright's testIgnore changed, so an e2e helper test is collected as a browser-driven spec and fails in a way that looks like a product bug"
-    ).toEqual(['**/__tests__/**', '**/*.unit.spec.ts', '**/*.unit.test.ts', '**/gpu-harness-leak-audit.spec.ts']);
+    ).toEqual([
+      '**/__tests__/**',
+      '**/*.unit.spec.ts',
+      '**/*.unit.test.ts',
+      '**/gpu-harness-leak-audit.spec.ts',
+      '**/filter-real-photo.spec.ts',
+    ]);
 
     // Safe because of the equality assertion immediately above: the only way to
     // get here with anything else is a config this test has already failed on.

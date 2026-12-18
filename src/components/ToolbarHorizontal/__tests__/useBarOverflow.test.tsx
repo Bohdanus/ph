@@ -1,0 +1,155 @@
+import { render } from '@testing-library/react';
+import { useRef } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useBarOverflow } from '../useBarOverflow.ts';
+
+/**
+ * PEWORK-950: the options bar's mouse policy, with the layout supplied by hand. jsdom has no layout, so every
+ * element's `offsetWidth` is its `data-w` and the wrapper's `clientWidth` is its `data-w` too; what is under test
+ * is the decision (which children move into More, in which order, and which never do), not the browser's boxes.
+ */
+
+type Part = { id: string; w: number; kind?: 'slider' | 'help' | 'button' | 'select'; text?: string };
+
+function Bar({ width, parts }: { width: number; parts: Part[] }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const { overflowing } = useBarOverflow(ref, 'tool');
+  return (
+    <div ref={ref} data-w={width} data-testid="wrapper" data-overflowing={String(overflowing)}>
+      <div data-testid="row" style={{ columnGap: '16px' }}>
+        {parts.map((part) => {
+          if (part.kind === 'help') {
+            return (
+              <div key={part.id} data-id={part.id} data-w={part.w} className="bg-blue-50">
+                <div>{part.text ?? 'Click to start'}</div>
+              </div>
+            );
+          }
+          if (part.kind === 'button') {
+            return (
+              <div key={part.id} data-id={part.id} data-w={part.w}>
+                <button type="button">{part.text ?? 'Copy'}</button>
+              </div>
+            );
+          }
+          return (
+            <label key={part.id} data-id={part.id} data-w={part.w}>
+              {part.id}
+              {part.kind === 'slider' ? <input type="range" /> : <select />}
+            </label>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+const moved = (container: HTMLElement) =>
+  Array.from(container.querySelectorAll('[data-bar-overflow]')).map((el) => el.getAttribute('data-id'));
+
+describe('useBarOverflow', () => {
+  beforeEach(() => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn((query: string) => ({
+        matches: query.includes('pointer: fine'),
+        media: query,
+        addEventListener() {},
+        removeEventListener() {},
+      }))
+    );
+    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
+      configurable: true,
+      get() {
+        return Number((this as HTMLElement).getAttribute('data-w') ?? 0);
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+      configurable: true,
+      get() {
+        return Number((this as HTMLElement).getAttribute('data-w') ?? 0);
+      },
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    Reflect.deleteProperty(HTMLElement.prototype, 'offsetWidth');
+    Reflect.deleteProperty(HTMLElement.prototype, 'clientWidth');
+  });
+
+  it('moves nothing when the row fits', () => {
+    const { container } = render(
+      <Bar
+        width={1000}
+        parts={[
+          { id: 'a', w: 200, kind: 'slider' },
+          { id: 'b', w: 200, kind: 'select' },
+        ]}
+      />
+    );
+    expect(moved(container)).toEqual([]);
+    expect(container.querySelector('[data-testid=wrapper]')?.getAttribute('data-overflowing')).toBe('false');
+  });
+
+  it('moves sliders first, from the end, and keeps the rest plus the More button inside the width', () => {
+    // 5 x 150 + 4 x 16 gaps = 814 > 700. Reserve 72 -> the rest must be <= 628: two sliders must go (150*3+32 = 482).
+    const parts: Part[] = [
+      { id: 'sel', w: 150, kind: 'select' },
+      { id: 's1', w: 150, kind: 'slider' },
+      { id: 's2', w: 150, kind: 'slider' },
+      { id: 's3', w: 150, kind: 'slider' },
+      { id: 'sel2', w: 150, kind: 'select' },
+    ];
+    const { container } = render(<Bar width={700} parts={parts} />);
+    expect(moved(container)).toEqual(['s2', 's3']);
+    expect(container.querySelector('[data-testid=wrapper]')?.getAttribute('data-overflowing')).toBe('true');
+    expect(container.querySelector('[data-testid=row]')?.hasAttribute('data-bar-row')).toBe(true);
+  });
+
+  it('counts the help box toward the width, and never moves it', () => {
+    // Without the 320 px help box these four parts (4 x 120 + 3 x 16 = 528) fit in 600; with it they do not.
+    const parts: Part[] = [
+      { id: 'help', w: 320, kind: 'help' },
+      { id: 's1', w: 120, kind: 'slider' },
+      { id: 's2', w: 120, kind: 'slider' },
+      { id: 's3', w: 120, kind: 'slider' },
+      { id: 'sel', w: 120, kind: 'select' },
+    ];
+    const { container } = render(<Bar width={600} parts={parts} />);
+    expect(moved(container)).not.toContain('help');
+    expect(moved(container).length).toBeGreaterThan(0);
+    const row = container.querySelector('[data-testid=row]') as HTMLElement;
+    const kept = Array.from(row.children).filter((el) => !el.hasAttribute('data-bar-overflow'));
+    const total = kept.reduce((sum, el, i) => sum + Number(el.getAttribute('data-w')) + (i === 0 ? 0 : 16), 0);
+    expect(total).toBeLessThanOrEqual(600 - 72);
+  });
+
+  it('never moves a pinned action button, and moves only what can move when the row cannot fit', () => {
+    const parts: Part[] = [
+      { id: 's1', w: 200, kind: 'slider' },
+      { id: 'copy', w: 300, kind: 'button', text: 'Copy' },
+      { id: 'paste', w: 300, kind: 'button', text: 'Paste' },
+    ];
+    const { container } = render(<Bar width={400} parts={parts} />);
+    expect(moved(container)).toEqual(['s1']);
+  });
+
+  it('leaves a coarse pointer alone: it scrolls, nothing moves', () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn((query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }))
+    );
+    const { container } = render(
+      <Bar
+        width={300}
+        parts={[
+          { id: 'a', w: 200, kind: 'slider' },
+          { id: 'b', w: 200, kind: 'slider' },
+        ]}
+      />
+    );
+    expect(moved(container)).toEqual([]);
+    expect(container.querySelector('[data-testid=wrapper]')?.getAttribute('data-overflowing')).toBe('false');
+  });
+});

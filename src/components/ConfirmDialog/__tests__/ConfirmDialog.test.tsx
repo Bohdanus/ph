@@ -41,6 +41,17 @@ describe('ConfirmDialog', () => {
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
 
+  it('labels the Cancel button as asked and keeps every cancel route on onCancel', () => {
+    const { onConfirm, onCancel } = setup({ confirmLabel: 'Wait', cancelLabel: 'Cancel smudge' });
+    expect(screen.getByTestId('confirm-dialog-cancel-button')).toHaveTextContent('Cancel smudge');
+    expect(screen.getByTestId('confirm-dialog-confirm-button')).toHaveTextContent('Wait');
+
+    fireEvent.click(screen.getByTestId('confirm-dialog-cancel-button'));
+    fireEvent.keyDown(screen.getByTestId('confirm-dialog'), { key: 'Escape' });
+    expect(onCancel).toHaveBeenCalledTimes(2);
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
+
   it('treats Escape, the close button and the backdrop as Cancel', () => {
     const { onConfirm, onCancel } = setup();
     const dialog = screen.getByTestId('confirm-dialog');

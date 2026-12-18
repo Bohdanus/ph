@@ -412,6 +412,12 @@ body {
       overflow: visible;
     }
 
+    // Controls keep their natural width: a shrunk label reads as "fits" to the overflow measure while its content
+    // spills over the next control. Only the help text is flexible.
+    [data-bar-row] > :not([data-bar-help]) {
+      flex-shrink: 0;
+    }
+
     // Help text: first line only, the full text drops down on hover.
     [data-bar-help]:hover {
       overflow: visible;
@@ -452,6 +458,9 @@ body {
       top: 0;
       left: 0;
       right: 6rem;
+      // A panel that sets its own `w-full` (Text) would otherwise ignore `right` and run under the More button.
+      width: auto;
+      max-width: calc(100% - 6rem);
       z-index: 30;
       height: auto;
       min-height: 50px;

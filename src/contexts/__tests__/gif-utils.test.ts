@@ -356,6 +356,125 @@ describe('GIF visible-only palette (PEWORK-633)', () => {
     const clear = new Uint8ClampedArray([1, 1, 1, 0, 2, 2, 2, 0]);
     expect(visiblePixelSample(clear)).toBe(clear);
   });
+
+  // Four-bit-distinct opaque colours, so each is its own histogram bin and survives quantisation exactly.
+  const binColor = (index: number) => [(index & 15) * 17, (index >> 4) * 17, 85];
+
+  it.each([
+    { colors: 255, exact: 255 },
+    { colors: 256, exact: 254 },
+  ])('keeps $colors visible colours beside a pixel at the cutoff: $exact of them exact', async ({ colors, exact }) => {
+    const pixels: number[][] = [];
+    for (let index = 0; index < colors; index += 1) pixels.push([...binColor(index), 255]);
+    // Alpha 127 is the last discarded value. It switches the frame onto the visible-only path, and a
+    // sample that counted it as visible would leave one stray all-zero pixel in the quantiser's buffer.
+    pixels.push([255, 255, 255, 127]);
+    const gif = await encode(pixels.length, 1, new Uint8ClampedArray(pixels.flat()));
+    const indices = decodeIndices(imageBlock(gif));
+
+    expect(gif.globalColorTable).toHaveLength(256);
+    expect(indices[colors]).toBe(0);
+    let matching = 0;
+    for (let pixel = 0; pixel < colors; pixel += 1) {
+      expect(indices[pixel]).not.toBe(0);
+      if (gif.globalColorTable[indices[pixel]].join() === pixels[pixel].slice(0, 3).join()) matching += 1;
+    }
+    expect(matching).toBe(exact);
+  });
+
+  it('takes every visible pixel up to 4 Mi of them and an even stride above, never more than 16 MiB', () => {
+    const limit = 4_194_304;
+    // Visible pixel n carries n in its colour channels; the last pixel stays discarded.
+    const frame = (visible: number) => {
+      const data = new Uint8ClampedArray((visible + 1) * 4);
+      for (let pixel = 0; pixel < visible; pixel += 1) {
+        data[pixel * 4] = pixel & 255;
+        data[pixel * 4 + 1] = (pixel >> 8) & 255;
+        data[pixel * 4 + 2] = pixel >> 16;
+        data[pixel * 4 + 3] = 255;
+      }
+      return data;
+    };
+    const visibleIndexAt = (sample: Uint8ClampedArray, position: number) =>
+      sample[position * 4] | (sample[position * 4 + 1] << 8) | (sample[position * 4 + 2] << 16);
+
+    const atLimit = visiblePixelSample(frame(limit));
+    expect(atLimit.length).toBe(limit * 4);
+    expect([visibleIndexAt(atLimit, 1), visibleIndexAt(atLimit, limit - 1)]).toEqual([1, limit - 1]);
+
+    // One visible pixel over: stride 2, starting at the first pixel, every second one after it.
+    const over = visiblePixelSample(frame(limit + 1));
+    expect(over.length).toBe(Math.ceil((limit + 1) / 2) * 4);
+    // gifenc reads the whole backing buffer, not the view, so the buffer must not be longer than the sample.
+    expect(over.buffer.byteLength).toBe(over.length);
+    expect([visibleIndexAt(over, 0), visibleIndexAt(over, 1), visibleIndexAt(over, over.length / 4 - 1)]).toEqual([
+      0,
+      2,
+      limit,
+    ]);
+
+    // 8 Mi visible pixels still fill exactly the 16 MiB bound (stride 2); one more steps to stride 3.
+    expect(visiblePixelSample(frame(2 * limit)).length).toBe(limit * 4);
+    const third = visiblePixelSample(frame(2 * limit + 1));
+    expect(third.length).toBe(Math.ceil((2 * limit + 1) / 3) * 4);
+    expect(third.length).toBeLessThanOrEqual(limit * 4);
+    expect(visibleIndexAt(third, 1)).toBe(3);
+  });
+
+  it('keeps all 256 colours of a frame without discarded pixels', async () => {
+    // rgb565 bins: red steps of 16, green steps of 16, so each of the 256 colours is its own bin.
+    const pixels = Array.from({ length: 256 }, (_, index) => [(index & 15) * 16, (index >> 4) * 16, 64, 255]);
+    const gif = await encode(256, 1, new Uint8ClampedArray(pixels.flat()));
+    const indices = decodeIndices(imageBlock(gif));
+
+    expect(graphicControl(gif).packed & 0x01).toBe(0);
+    expect(gif.globalColorTable).toHaveLength(256);
+    for (let pixel = 0; pixel < 256; pixel += 1) {
+      expect(gif.globalColorTable[indices[pixel]]).toEqual(pixels[pixel].slice(0, 3));
+    }
+  });
+
+  it('keeps a soft-edged frame on the colours nearest in RGB, not on entries that match its alpha', async () => {
+    // GIF alpha is 1 bit, so a palette entry's alpha must not pull a half-transparent pixel towards a different
+    // colour. Mean squared RGB error is 125 here and 333 with oneBitAlpha off.
+    const width = 600;
+    let seed = 7;
+    const next = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32;
+    const data = new Uint8ClampedArray(width * 4);
+    for (let pixel = 0; pixel < width; pixel += 1) {
+      data[pixel * 4] = next() * 256;
+      data[pixel * 4 + 1] = next() * 256;
+      data[pixel * 4 + 2] = next() * 256;
+      data[pixel * 4 + 3] = 128 + Math.floor(next() * 127);
+    }
+    data[3] = 0; // one discarded pixel puts the frame on the visible-only path
+    const gif = await encode(width, 1, data);
+    const indices = decodeIndices(imageBlock(gif));
+
+    let squaredError = 0;
+    for (let pixel = 1; pixel < width; pixel += 1) {
+      const color = gif.globalColorTable[indices[pixel]];
+      for (let channel = 0; channel < 3; channel += 1)
+        squaredError += (color[channel] - data[pixel * 4 + channel]) ** 2;
+    }
+    expect(squaredError / (width - 1)).toBeLessThan(200);
+  });
+
+  it('keeps a visible pixel off the reserved slot when the strided sample of a huge frame never saw its colour', async () => {
+    // 2049 x 2049 leaves 4 198 400 visible pixels, above the 4 Mi bound, so the sample takes every second one.
+    // Visible pixel 1 (document pixel 2) is skipped; the sample is all white, so the palette is white plus slot 0
+    // and the dark half-transparent pixel is nearer to slot 0 than to white until it is moved to an opaque entry.
+    const side = 2049;
+    const data = new Uint8ClampedArray(side * side * 4).fill(255);
+    data.fill(0, 0, 4); // pixel 0 is discarded
+    data.set([0, 0, 0, 128], 2 * 4);
+    const gif = await encode(side, side, data);
+    const indices = decodeIndices(imageBlock(gif));
+
+    expect(indices[0]).toBe(0);
+    expect(indices[2]).not.toBe(0);
+    expect(indices.filter((entry) => entry === 0)).toHaveLength(1);
+  });
 });
 
 describe('GIF encoding error paths', () => {

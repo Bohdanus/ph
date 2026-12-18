@@ -1,0 +1,141 @@
+import { act, renderHook } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
+import { getAssetRegistry } from '../asset-registry.ts';
+import { createStoreWorkspace } from '../store-workspace.ts';
+import type { Layer, LayersRecord } from '../layer-types.ts';
+import { documentFrameFromSize } from '../document-frame.ts';
+import { useLayers } from '../useLayer.ts';
+import { useHistory } from '../useHistory.ts';
+import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
+import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
+
+/**
+ * PEWORK-951 independent review (read-only reviewer, proposed tests): the only production caller of RELEASE_PARKED_DOCUMENT is
+ * store-workspace.ts. It closes the registry session BEFORE it dispatches the release, so the "a later release retries" that
+ * StoreContext promises is not reachable through it once the store throws. `it.fails` tripwires pin that; the plain test pins the
+ * part that is right (the throw propagates).
+ */
+const size = { width: 800, height: 600 };
+const frame = documentFrameFromSize(size);
+const BOOM = new Error('boom');
+
+function photoLayers(tag: string): LayersRecord {
+  const make = (id: string, order: number, isBedrock: boolean): Layer =>
+    ({
+      ...createMockLayer({ id, name: `${tag}-${id}`, order, isBedrock, pos: { x: 0, y: 0, width: 800, height: 600 } }),
+      source: {
+        kind: 'blank',
+        color: '#ffffff',
+        opacity: 1,
+        isBedrock,
+        ...(isBedrock ? { size: { width: 800, height: 600 } } : { pos: { x: 0, y: 0, width: 800, height: 600 } }),
+      },
+    }) as Layer;
+  return { base: make('base', 0, true), target: make('target', 1, false) };
+}
+
+function replacePayload(documentId: string, tag: string): Extract<Action, { type: 'REPLACE_DOCUMENT' }>['payload'] {
+  const layers = photoLayers(tag);
+  return {
+    documentId,
+    history: [
+      {
+        id: `baseline-${documentId}`,
+        actionName: OPEN_DOCUMENT_ACTION,
+        layerId: 'base',
+        documentSource: { layers, size, frame },
+      },
+    ],
+    historyIndex: 0,
+    updates: { layers, totalSize: size, documentFrame: frame, hasImage: true, fileName: 'photo.jpg' },
+  };
+}
+
+function useHarness() {
+  const [store, dispatch] = useStore();
+  return { store, dispatch, layers: useLayers(), history: useHistory() };
+}
+
+vi.mock('../layer-renderer.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../layer-renderer.ts')>();
+  return { ...actual, drawLayersToCanvas: vi.fn(() => true) };
+});
+
+/** A is parked, B is live and active. */
+function twoPhotos(aId: string, bId: string) {
+  const { result } = renderHook(useHarness, { wrapper: StoreProvider });
+  const binding = createStoreWorkspace({
+    getCurrentState: () => result.current.store.getCurrentState(),
+    dispatch: (action: Action) => result.current.dispatch(action),
+  });
+  act(() => {
+    result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: replacePayload(aId, 'A') });
+  });
+  const a = binding.adoptLive('photo.jpg')!;
+  let b = '';
+  act(() => {
+    const outcome = binding.addPhoto({ label: 'photo.jpg', payload: replacePayload(bId, 'B') });
+    if (outcome.ok) b = outcome.sessionId;
+  });
+  return { result, binding, a, b };
+}
+
+afterEach(() => vi.restoreAllMocks());
+
+describe('closing a parked photo when the store throws while releasing it', () => {
+  it('propagates the store failure to the caller instead of reporting a close that did not complete', async () => {
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const { binding, a } = twoPhotos('r951-ws1-a', 'r951-ws1-b');
+    dispose.mockImplementationOnce(() => {
+      throw BOOM;
+    });
+
+    await act(async () => {
+      await expect(binding.closePhoto(a, async () => 'discard')).rejects.toBe(BOOM);
+    });
+  });
+
+  // Plain-run failure: expected { ok: false, reason: 'store-refused' } to match object { ok: true }. The store still holds
+  // photo-a as parked with no session, so CLOSE_LIVE_DOCUMENT is refused (parked set not empty) and the last photo cannot be closed.
+  it.fails(
+    'TRIPWIRE: a parked photo whose release threw does not strand the last photo: it can still be closed',
+    async () => {
+      const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+      const { binding, a, b } = twoPhotos('r951-ws2-a', 'r951-ws2-b');
+      dispose.mockImplementationOnce(() => {
+        throw BOOM;
+      });
+      await act(async () => {
+        await expect(binding.closePhoto(a, async () => 'discard')).rejects.toBe(BOOM);
+      });
+
+      let outcome: unknown;
+      await act(async () => {
+        outcome = await binding.closePhoto(b, async () => 'discard');
+      });
+
+      expect(outcome).toMatchObject({ ok: true });
+    }
+  );
+
+  // Plain-run failure: expected [ [ 'r951-ws3-a' ] ] to have a length of 2 but got 1. The session is closed before the
+  // dispatch, so the workspace API has nothing left to retry with (binding.close returns false for it).
+  it.fails('TRIPWIRE: the workspace API can retry the release of a photo whose release threw', async () => {
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const { binding, a } = twoPhotos('r951-ws3-a', 'r951-ws3-b');
+    dispose.mockImplementationOnce(() => {
+      throw BOOM;
+    });
+    await act(async () => {
+      await expect(binding.closePhoto(a, async () => 'discard')).rejects.toBe(BOOM);
+    });
+
+    act(() => {
+      binding.close(a);
+    });
+
+    expect(dispose.mock.calls.filter(([id]) => id === 'r951-ws3-a')).toHaveLength(2);
+  });
+});

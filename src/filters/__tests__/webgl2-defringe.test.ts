@@ -627,7 +627,10 @@ describe('each pass equals the oracle stage, and the output equals reduceColorFr
         expect(differing(want, image.data)).toBeGreaterThan(0); // the filter did something
       }
     },
-    30_000
+    // Three parameter sets over a 0.2 MP photo-like fixture, each through the shader emulation and the integer oracle.
+    // 9.6 s on a busy development machine, but 38 s on the hosted Linux shard (run 50300853623), which timed out the
+    // previous 30 s budget. A timeout here says nothing about the filter: a wrong byte fails the assertion at once.
+    120_000
   );
 
   it('the rounding-tie images (where a one-unit rounding change moves a byte) give the oracle bytes', () => {

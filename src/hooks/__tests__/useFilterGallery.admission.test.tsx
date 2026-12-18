@@ -464,3 +464,119 @@ describe('the status follows the latest answer', () => {
     expect(tempUpdateLayer).toHaveBeenCalledTimes(2);
   });
 });
+
+// ---------------------------------------------------------------------------------------------------------------------
+// PEWORK-1033 review: gaps the first slice's tests leave open (a gate that is never told about the selection at Apply,
+// a refused Apply that disturbs the preview, a run failure while the lifecycle is blocked, every lifecycle state).
+
+// A well-formed selection: the commit stages it (`getSelectionProcessorSnapshot`), where the file's one-point
+// `selection` is enough only for runs that are refused before staging.
+const validSelection = {
+  id: 'sel-1',
+  isActive: true,
+  pos,
+  points: [
+    [
+      { x: 0, y: 0 },
+      { x: 10, y: 0 },
+      { x: 10, y: 10 },
+    ],
+  ],
+};
+const selectedStack = (): void => {
+  storeState.selections = [validSelection];
+  storeState.activeSelectionId = 'sel-1';
+};
+
+describe('Apply asks the gate about the selection too (review)', () => {
+  // With a selection the planner adds the mask: the v1 Invert stack on 10 x 10 needs 1,700 CPU bytes instead of 1,600.
+  it('a recomputing Apply is admitted as a commit WITH its selection, and the budget bites on the mask', async () => {
+    expect(planFilterStackPeak({ stack: invertStack, width: SIDE, height: SIDE, hasSelection: true })).toMatchObject({
+      ok: true,
+      cpuBytes: STACK_CPU + 100,
+    });
+    install({ maxCpuBytesPerRun: STACK_CPU });
+    const { result } = renderGallery();
+    let previewed!: RasterCommandResult;
+    act(() => {
+      previewed = result.current.previewStack(invertStack);
+    });
+    expect(previewed, 'no selection: the budget is exactly met').toEqual({ ok: true });
+
+    selectedStack();
+    admission.spy!.mockClear();
+    let applied!: RasterCommandResult;
+    await act(async () => {
+      applied = await result.current.applyStack(invertStack);
+    });
+    expect(admissionCalls().at(-1)).toMatchObject({ purpose: 'commit', hasSelection: true });
+    expect(codeOf(applied)).toBe('over-memory-budget');
+    expect(updateLayerByTool).not.toHaveBeenCalled();
+  });
+});
+
+describe('a refused Apply leaves the draft alone (review)', () => {
+  it('keeps the draft preview in place and the next Apply works: nothing released, nothing stuck in flight', async () => {
+    const record = { baseLayer: storeState.layers.a, toolArgs: { toolName: 'filter', stack: invertStack }, layer: {} };
+    tempUpdateLayer.mockImplementation(() => {
+      storeState.previewLayers.current.a = record;
+      return true;
+    });
+    const { result } = renderGallery();
+    act(() => void result.current.previewStack(invertStack));
+    expect(storeState.previewLayers.current.a).toBe(record);
+
+    // The record has no usable raster, so Apply recomputes; the GPU is gone, so the gate refuses it.
+    gpu.available = false;
+    let applied!: RasterCommandResult;
+    await act(async () => {
+      applied = await result.current.applyStack(invertStack);
+    });
+    expect(codeOf(applied)).toBe('needs-gpu');
+    expect(cancelLayerPreview, 'a refusal does not remove the preview the user is looking at').not.toHaveBeenCalled();
+    expect(storeState.previewLayers.current.a).toBe(record);
+    expect(updateLayerByTool).not.toHaveBeenCalled();
+
+    gpu.available = true;
+    await act(async () => {
+      applied = await result.current.applyStack(invertStack);
+    });
+    expect(applied, 'the refused Apply left no in-flight lock behind').toEqual({ ok: true });
+    expect(updateLayerByTool).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a run that fails on the GPU while the lifecycle is blocked says so (review)', () => {
+  it('the blocked wording is used for the run failure, as for the render refusal', () => {
+    const { result } = renderGallery();
+    act(() => setLifecycle('blocked', 'no-webgl2'));
+    tempUpdateLayer.mockImplementation(() => {
+      try {
+        requireGpuForRaster(20000, 1);
+      } catch {
+        return false;
+      }
+      return true;
+    });
+    let previewed!: RasterCommandResult;
+    act(() => {
+      previewed = result.current.previewStack(invertStack);
+    });
+    expect(previewed).toMatchObject({ ok: false, refusal: { code: 'needs-gpu' } });
+    expect((previewed as { refusal: { message: string } }).refusal.message).toMatch(/Reload the page/);
+  });
+});
+
+describe('Apply is disabled ahead of time for exactly one lifecycle state (review)', () => {
+  it.each([
+    ['unknown', false],
+    ['available', false],
+    ['lost', false],
+    ['restoring', false],
+    ['blocked', true],
+  ] as const)('%s -> disabled: %s', (state, disabled) => {
+    const { result } = renderGallery();
+    act(() => setLifecycle(state, state === 'blocked' ? 'context-lost' : null));
+    expect(result.current.refusal?.code ?? null).toBe(disabled ? 'needs-gpu' : null);
+  });
+});

@@ -595,6 +595,22 @@ describe('filter command titles', () => {
       filters: [{ id: 'other.high-pass', type: 'other.high-pass', algo: 1, enabled: true, params: { radius: 2 } }],
     },
   };
+  const fringeArgs = {
+    toolName: 'filter',
+    stack: {
+      version: 2,
+      edge: 'clamp',
+      filters: [
+        {
+          id: 'other.fringe-reduction',
+          type: 'other.fringe-reduction',
+          algo: 1,
+          enabled: true,
+          params: { purpleAmount: 100, greenAmount: 100, fringeWidth: 1, reach: 4 },
+        },
+      ],
+    },
+  };
   const galleryArgs = {
     toolName: 'filter',
     stack: { version: 1, filters: [{ id: 'f1', type: 'adjustment.invert', enabled: true }] },
@@ -615,6 +631,7 @@ describe('filter command titles', () => {
     ['a version 2 stack of one Gaussian Blur', gaussianArgs, 'Gaussian Blur'],
     ['a version 2 stack of one Unsharp Mask', unsharpArgs, 'Unsharp Mask'],
     ['a version 2 stack of one High Pass', highPassArgs, 'High Pass'],
+    ['a version 2 stack of one Reduce Color Fringing', fringeArgs, 'Reduce Color Fringing'],
     ['a Filter Gallery stack (version 1)', galleryArgs, 'filter'],
     ['a version 2 stack of two filters', twoFilterArgs, 'filter'],
     ['a version 2 stack of an unregistered type', unknownTypeArgs, 'filter'],

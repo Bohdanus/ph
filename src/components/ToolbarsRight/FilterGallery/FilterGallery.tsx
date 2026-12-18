@@ -148,7 +148,7 @@ const FilterGallery: React.FC<{}> = () => {
         ))}
       </ol>
 
-      <div className="flex flex-col gap-2">
+      <div className="flex flex-row items-center gap-2">
         <button
           type="button"
           className={PRIMARY_BUTTON}
@@ -162,7 +162,7 @@ const FilterGallery: React.FC<{}> = () => {
         </button>
         <button
           type="button"
-          className={`${SECONDARY_BUTTON} h-9`}
+          className={SECONDARY_BUTTON}
           onClick={handleCancel}
           disabled={stack.filters.length === 0}
           data-testid="filter-gallery-cancel"

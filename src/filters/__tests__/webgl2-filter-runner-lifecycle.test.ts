@@ -28,10 +28,11 @@ const gaussian = getFilterDefinition('blur.gaussian').algorithms[1]!;
 const invert = getFilterDefinition('adjustment.invert').algorithms[1]!;
 const unsharp = getFilterDefinition('sharpen.unsharp-mask').algorithms[1]!;
 const highPass = getFilterDefinition('other.high-pass').algorithms[1]!;
+const fringe = getFilterDefinition('other.fringe-reduction').algorithms[1]!;
 
 /** Runs `run` expecting a `FilterGpuUnavailableError`, with every GPU-form oracle watched. */
 function refusalOf(run: () => unknown): FilterGpuUnavailableError {
-  const oracles = [gaussian, invert, unsharp, highPass].map((algorithm) => vi.spyOn(algorithm, 'cpu'));
+  const oracles = [gaussian, invert, unsharp, highPass, fringe].map((algorithm) => vi.spyOn(algorithm, 'cpu'));
   try {
     run();
   } catch (error) {
@@ -153,13 +154,15 @@ describe('typed refusals from the runner (audit A1)', () => {
 
   it('no WebGL2 is no-webgl2 for every GPU-form filter, the oracle never called', () => {
     installCanvas(() => null);
-    for (const algorithm of [gaussian, invert, unsharp, highPass]) {
+    for (const algorithm of [gaussian, invert, unsharp, highPass, fringe]) {
       expect(
         refusalOf(() =>
           runFilterAlgorithm(
             algorithm,
             { data: image(2, 2), width: 2, height: 2 },
-            { radius: 1, amount: 100, threshold: 0 },
+            algorithm === fringe
+              ? { purpleAmount: 100, greenAmount: 100, fringeWidth: 1, reach: 4 }
+              : { radius: 1, amount: 100, threshold: 0 },
             'clamp'
           )
         ).reason

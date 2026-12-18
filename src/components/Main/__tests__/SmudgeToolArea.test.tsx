@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { SmudgeToolArea } from '../SmudgeToolArea.tsx';
 import type { Layer, LayersRecord } from '../../../contexts/layer-types.ts';
 import type { SmudgeToolArgs } from '../../../tools/smudge.ts';
@@ -796,5 +796,162 @@ describe('SmudgeToolArea', () => {
     // cropped document.
     expect(pointerState.hookOptions?.ref).toBe(storeState.containerRef);
     expect(pointerState.hookOptions?.imageSize).toEqual({ width: 200, height: 120 });
+  });
+
+  describe('a huge stroke', () => {
+    /**
+     * Only the PLAN is computed to decide this, so a genuinely slow stroke costs nothing to make
+     * here: size 500 is the largest tip, one dab per 20 px, about 400 thousand texel visits a dab,
+     * so a drag a few thousand pixels long is well past `SMUDGE_SLOW_STROKE_TEXELS` with no pixels
+     * and no mock of the estimator.
+     */
+    const hugeArgs = (): SmudgeToolArgs => ({ ...smudgeArgs(), size: 500 });
+    const FAR = 4000;
+
+    const press = (toolArea: HTMLDivElement, at: [number, number]) =>
+      fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: at[0], clientY: at[1] });
+    const move = (toolArea: HTMLDivElement, at: [number, number]) =>
+      fireEvent.pointerMove(toolArea, { button: 0, pointerId: 1, clientX: at[0], clientY: at[1] });
+    const release = (toolArea: HTMLDivElement, at: [number, number]) =>
+      fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1, clientX: at[0], clientY: at[1] });
+
+    /** Press, a cheap move, a move that makes the stroke slow, another one, then release. */
+    const hugeStroke = (toolArea: HTMLDivElement) => {
+      press(toolArea, [20, 20]);
+      move(toolArea, [100, 20]);
+      move(toolArea, [FAR, 20]);
+      move(toolArea, [FAR + 100, 20]);
+      release(toolArea, [FAR + 100, 20]);
+    };
+
+    beforeEach(() => {
+      toolState.toolArgs = hugeArgs();
+    });
+
+    it('freezes the preview once the stroke is slow and holds the commit behind a dialog', () => {
+      const { toolArea } = renderArea();
+
+      hugeStroke(toolArea);
+
+      // The cheap move previewed; the two slow ones did not re-run the whole stroke.
+      expect(tempUpdateLayerMock).toHaveBeenCalledTimes(1);
+      expect(previewCalls()[0].toolArgs.points).toEqual([
+        { x: 20, y: 20 },
+        { x: 100, y: 20 },
+      ]);
+      expect(updateLayerByToolMock).not.toHaveBeenCalled();
+      expect(cancelLayerPreviewMock).not.toHaveBeenCalled();
+
+      const dialog = screen.getByRole('dialog');
+      expect(dialog).toHaveAccessibleName('Large smudge');
+      expect(screen.getByTestId('confirm-dialog-message')).toHaveTextContent(/about \d+ seconds/);
+      expect(screen.getByTestId('confirm-dialog-confirm-button')).toHaveTextContent('Wait');
+      expect(screen.getByTestId('confirm-dialog-cancel-button')).toHaveTextContent('Cancel smudge');
+    });
+
+    it('Wait commits the whole stroke exactly once, after the page has had a chance to paint', async () => {
+      const { toolArea } = renderArea();
+      hugeStroke(toolArea);
+
+      fireEvent.click(screen.getByTestId('confirm-dialog-confirm-button'));
+
+      // The dialog is gone straight away and the surface shows the busy cursor, but the commit
+      // has not run synchronously: that is the yield that lets the browser paint first.
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(toolArea.className).toContain('cursor-wait');
+      expect(updateLayerByToolMock).not.toHaveBeenCalled();
+
+      await waitFor(() => expect(updateLayerByToolMock).toHaveBeenCalledTimes(1));
+      expect(commitCalls()[0].id).toBe('base');
+      expect(commitCalls()[0].toolArgs.points).toEqual([
+        { x: 20, y: 20 },
+        { x: 100, y: 20 },
+        { x: FAR, y: 20 },
+        { x: FAR + 100, y: 20 },
+      ]);
+      expect(cancelLayerPreviewMock).not.toHaveBeenCalled();
+      await waitFor(() => expect(toolArea.className).toContain('cursor-crosshair'));
+
+      // A second click on the gone button, or a late repeat, cannot commit again.
+      expect(updateLayerByToolMock).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['the Cancel smudge button', () => fireEvent.click(screen.getByTestId('confirm-dialog-cancel-button'))],
+      ['Escape', () => fireEvent.keyDown(screen.getByTestId('confirm-dialog'), { key: 'Escape' })],
+      ['the close button', () => fireEvent.click(screen.getByTestId('confirm-dialog-close-button'))],
+      ['the backdrop', () => fireEvent.click(screen.getByTestId('confirm-dialog').firstElementChild as Element)],
+    ])('%s drops the preview and writes no history', async (_name, answer) => {
+      const { toolArea } = renderArea();
+      hugeStroke(toolArea);
+
+      answer();
+
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(cancelLayerPreviewMock).toHaveBeenCalledTimes(1);
+      expect(cancelLayerPreviewMock).toHaveBeenCalledWith('base');
+      // Let any (wrongly) scheduled commit run before asserting that none did.
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 20);
+      });
+      expect(updateLayerByToolMock).not.toHaveBeenCalled();
+    });
+
+    it('cancels the preview when the surface unmounts with the dialog open', () => {
+      const { toolArea, view } = renderArea();
+      hugeStroke(toolArea);
+
+      view.unmount();
+
+      expect(cancelLayerPreviewMock).toHaveBeenCalledWith('base');
+      expect(updateLayerByToolMock).not.toHaveBeenCalled();
+    });
+
+    it('starts no second gesture while the dialog is open', () => {
+      const { toolArea } = renderArea();
+      hugeStroke(toolArea);
+      const previews = tempUpdateLayerMock.mock.calls.length;
+
+      press(toolArea, [30, 30]);
+      move(toolArea, [60, 30]);
+
+      expect(tempUpdateLayerMock).toHaveBeenCalledTimes(previews);
+      expect(pointerState.activePointer).toBeNull();
+    });
+
+    it('works again after the dialog is answered', async () => {
+      const { toolArea } = renderArea();
+      hugeStroke(toolArea);
+      fireEvent.click(screen.getByTestId('confirm-dialog-cancel-button'));
+      tempUpdateLayerMock.mockClear();
+
+      press(toolArea, [30, 30]);
+      move(toolArea, [60, 30]);
+
+      expect(tempUpdateLayerMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('asks again when only the release point makes the stroke slow', () => {
+      const { toolArea } = renderArea();
+
+      press(toolArea, [20, 20]);
+      move(toolArea, [100, 20]);
+      release(toolArea, [FAR, 20]);
+
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+      expect(updateLayerByToolMock).not.toHaveBeenCalled();
+    });
+
+    it('never shows the dialog for a normal stroke, and commits it at once as before', () => {
+      toolState.toolArgs = smudgeArgs();
+      const { toolArea } = renderArea();
+
+      stroke(toolArea, [20, 20], [100, 60]);
+
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(tempUpdateLayerMock).toHaveBeenCalledTimes(1);
+      expect(updateLayerByToolMock).toHaveBeenCalledTimes(1);
+      expect(cancelLayerPreviewMock).not.toHaveBeenCalled();
+    });
   });
 });

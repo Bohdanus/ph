@@ -240,6 +240,72 @@ bound), by `e2e/bench/filter-sharpen-processor.bench.ts`:
 - The no-WebGL2 refusal of a raster over 65,536 pixels (above) applies to both, since they go
   through the same dialog session.
 
+### Reduce Color Fringing (PEWORK-1039, DF-6)
+
+`Filter ▸ Other ▸ Reduce Color Fringing…` has a GPU form only (`runner.defringe`, six integer passes, equal byte for
+byte to the integer oracle `src/filters/defringe-int.ts`; see `docs/implementation/ph-defringe-filter.md`). Its
+replay-cost reference in `src/filters/replay-cost.ts` is 0 ms/MP plus 2 ms/MP per halo pixel (halo 7 at the defaults,
+12 at most), a fit to the DF-3 runner timings on a worst-case image where most pixels are gated: 1 MP 13 to 17 ms at
+reach 4 and 22 ms at reach 8, 4 MP 44 to 53 and 85 to 99 ms. With the processor terms (4.3 ms + 4.5 ms/MP) the model
+gives one replayed step at the defaults 23, 78 and 226 ms at 1, 4 and 12 MP (18.5 ms/MP).
+
+Measured on 18 December 2026 on the same Apple M3 Pro, in the Claude Browser pane (Chrome, ANGLE Metal), against the
+Vite dev server, at the pane's device pixel ratio of 2 (an N MP document is four canvases of 4N MP), on a photograph
+tiled from the quality contract's photo-like scene (2 to 5 % of pixels gated), parameters at the defaults (100, 100,
+width 1, reach 4). Two cycles each (open the dialog, OK, undo, redo), n = 2, so these are a record of one machine
+and not a budget. The pane tab was in the background, where Chrome reports no `longtask` entries and runs no
+animation frames, so main-thread blocks were taken with a `MessageChannel` gap probe (a gap over 50 ms between two
+pings; checked against a 200 ms busy loop, which it read as 200 ms) and the app's frame callbacks ran on a 16 ms
+timer. "Processor" is the `filter` processor call alone (the wrapper of `e2e/bench/filter-cost-page.ts`).
+
+| Step, ms (first and second cycle)               | 1 MP (1152 x 864)       | 4 MP (2304 x 1728)             | 12 MP (4000 x 3000)        |
+| ----------------------------------------------- | ----------------------- | ------------------------------ | -------------------------- |
+| Runner alone, photo, reach 4 / 8 (n = 3)        | 9 / 11                  | 25 / 26                        | 80 / 85                    |
+| Preview: processor                              | 36, 22                  | 113, 59                        | 355, 228                   |
+| Preview: main-thread block                      | under 50, 92            | 115, 60                        | 360, 235                   |
+| OK: processor (run again)                       | 41, 21                  | 91, 55                         | 343, 313                   |
+| OK: main-thread blocks until the dialog is gone | 161 + 79, 116 + 81      | 210 + 67 + 149, 183 + 70 + 116 | 478 + 272, 467 + 169       |
+| Redo (replay): processor                        | 35, 26 + 17 (two calls) | 59, 55 + 45 (two calls)        | 217, 116 + 100 (two calls) |
+| Redo: main-thread block                         | 115, 135                | 98, 189                        | 272, 291                   |
+| JS heap at OK, before to peak, MiB              | 58 to 101               | 64 to 253                      | 142 to 725                 |
+
+- **Per megapixel, in the app**: the preview is 15 to 30 ms/MP at 4 and 12 MP (60 / 3.98 to 360 / 12; one block, the
+  processor nearly all of it). The commit blocks for 53 to 63 ms/MP at 12 MP, 93 to 107 ms/MP at 4 MP and 197 to
+  240 ms at 1 MP: roughly 200 ms fixed (not broken down here) plus about 40 ms/MP, a line within 10 % of the three
+  sizes' means (218, 398 and 693 ms). One replayed step (the first cycle's redo) blocks for about 23 ms/MP at 12 MP
+  (272 ms); the second cycle's redo replays two steps.
+- **Against the model's 18.5 ms/MP (23, 78 and 226 ms)**: the processor call is 0.7 to 1.8 times the model: the first
+  cycle's preview and OK calls 1.2 to 1.8 times (1.6 and 1.8 at 1 MP, 1.4 and 1.2 at 4 MP, 1.6 and 1.5 at 12 MP; the
+  first preview includes the shader compile), the second cycle's 0.7 to 1.4 times, and the first cycle's replayed step
+  0.8 to 1.5 times. Only the runner alone is under it: 6 to 11 ms/MP on this photograph whatever the reach, against 11
+  to 25 ms/MP on DF-3's worst case, so the model's halo term is the worst case's. One replayed step blocks for 1.2
+  times the model at 12 MP (272 against 226 ms), 1.3 times at 4 MP and 5 times at 1 MP (the fixed part), and the
+  commit is about 3 times the model at 12 MP (693 against 226 ms) and 5 times at 4 MP. The Gaussian's in-app commit at
+  24 MP was about 27 ms/MP against the model's 7.3 (about 4 times, `docs/GPU-VERIFICATION.md`); the multiple is of the
+  same order. As there: calibrate time admission on the in-app commit, not the processor.
+- **One block of 0.2 to 1.6 s, 1.1 to 1.5 s after each OK** (175 and 227 ms at 1 MP, 305 and 557 at 4 MP, 1,093 and
+  1,573 at 12 MP; not in the table) is most likely the autosave, not the filter: its timing and its growth with the
+  document match the autosave block described in the Median section below, but no profile attributed it.
+- Both budgets of this ADR are met for the preview at 4 MP (60 to 115 ms against 100 ms: the first preview, with
+  the shader compile, is just over) and for the commit at 12 MP (under 1 s); the 16 MP apply was not measured in the
+  app (the processor bench row below covers the processor at 16 MP).
+
+The `filter` processor alone, `e2e/bench/filter-sharpen-processor.bench.ts` on its generated opaque image (not a
+fringe photograph; few pixels gated), median of 3 after a warm-up, the bench's page body replayed in the same pane:
+
+| Call                                         | 4 MP | 16 MP |
+| -------------------------------------------- | ---- | ----- |
+| Gaussian Blur, r = 2.5 (for comparison)      | 26   | 116   |
+| Reduce Color Fringing, 100/100, w 1, reach 4 | 39   | 125   |
+| Reduce Color Fringing, 100/100, w 3, reach 8 | 38   | 145   |
+
+`e2e/bench/filter-cost.bench.ts` also times the runner (`defringe WebGL2 runner`) against the integer oracle, whose
+bytes it compares: on 1152 x 864 of the bench's source, replayed in the pane, the runner took 8 to 9 ms (reach 4) and
+9 ms (width 3, reach 8) after a first call of 14 to 22 ms, 0 mismatching bytes, and the oracle 462 and 549 ms.
+Not measured: the Playwright benches themselves (the agent shell cannot start Chrome's GPU process), a quiet
+machine (other agents were running), a foreground tab with real frames, 16 MP and 24 MP in the app, reach 1 to 3,
+and the production build.
+
 ### Median, Surface Blur and Dust and Scratches (PEWORK-248)
 
 `Filter ▸ Noise ▸ Median…`, `Filter ▸ Noise ▸ Dust & Scratches…` and `Filter ▸ Blur ▸ Surface Blur…`

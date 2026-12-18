@@ -106,6 +106,7 @@ export function profileFor(receipts: unknown[], overrides: Record<string, unknow
         'blur.gaussian': { msPerMp: 1.9, msPerMpPerHaloPx: 0.038 },
         'sharpen.unsharp-mask': { msPerMp: 5.9, msPerMpPerHaloPx: 0.038 },
         'other.high-pass': { msPerMp: 4.9, msPerMpPerHaloPx: 0.038 },
+        'other.fringe-reduction': { msPerMp: 0, msPerMpPerHaloPx: 2 },
       },
     },
     derivation: { rule: 'fraction-of-largest-passing', fraction: 0.7 },
