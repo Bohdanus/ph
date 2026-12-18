@@ -20,7 +20,7 @@ const setToolArgsResult = (fill: boolean) => {
   getToolArgsResult.value = { fill, toolName: 'polygonal-lasso' };
 };
 
-const getModeButton = () => screen.getByRole('button', { name: /^(Fill|Outline)$/ });
+const getModeButton = () => screen.getByRole('button', { name: 'Fill / Outline' });
 
 describe('PolygonalLasso toolbar', () => {
   beforeEach(() => {
@@ -123,28 +123,50 @@ describe('PolygonalLasso Mode toggle accessibility', () => {
     mockPatchToolArgs.mockClear();
   });
 
-  it('signals the Mode toggle only by swapping the label text and the CSS class (PolygonalLasso.tsx:19-29)', () => {
-    render(<PolygonalLasso />);
-
-    const button = getModeButton();
-    expect(button).toHaveTextContent('Outline');
-    expect(button).not.toHaveAttribute('aria-pressed');
-    expect(button.className).not.toContain('bg-blue-500');
-  });
-
-  it('keeps aria-pressed absent in the fill state too (PolygonalLasso.tsx:19-29)', () => {
-    setToolArgsResult(true);
-    render(<PolygonalLasso />);
-
-    const button = getModeButton();
-    expect(button).toHaveTextContent('Fill');
-    expect(button.className).toContain('bg-blue-500');
-    expect(button).not.toHaveAttribute('aria-pressed');
-  });
-
-  it.fails('reports the Mode toggle through aria-pressed (PolygonalLasso.tsx:19-29)', () => {
-    render(<PolygonalLasso />);
-
+  it('exposes a named group and a stable pressed state from the tool arguments', () => {
+    const { rerender, unmount } = render(<PolygonalLasso />);
+    const group = screen.getByRole('group', { name: 'Mode' });
+    expect(group).toContainElement(getModeButton());
+    expect(getModeButton().tagName).toBe('BUTTON');
+    expect(getModeButton()).toHaveAttribute('type', 'button');
     expect(getModeButton()).toHaveAttribute('aria-pressed', 'false');
+    expect(getModeButton()).toHaveTextContent('Outline');
+    expect(getModeButton()).not.toHaveClass('bg-blue-500');
+
+    setToolArgsResult(true);
+    rerender(<PolygonalLasso />);
+    expect(getModeButton()).toHaveAttribute('aria-pressed', 'true');
+    expect(getModeButton()).toHaveTextContent('Fill');
+    expect(getModeButton()).toHaveClass('bg-blue-500');
+
+    unmount();
+    render(<PolygonalLasso />);
+    expect(getModeButton()).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('toggles only the fill argument once per keyboard activation', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<PolygonalLasso />);
+    getModeButton().focus();
+    await user.keyboard(' ');
+    expect(mockPatchToolArgs).toHaveBeenCalledExactlyOnceWith('polygonal-lasso', { fill: true });
+
+    setToolArgsResult(true);
+    rerender(<PolygonalLasso />);
+    await user.keyboard('{Enter}');
+    expect(mockPatchToolArgs).toHaveBeenCalledTimes(2);
+    expect(mockPatchToolArgs).toHaveBeenLastCalledWith('polygonal-lasso', { fill: false });
+  });
+
+  it('sends one partial update per pointer activation', () => {
+    const { rerender } = render(<PolygonalLasso />);
+    fireEvent.click(getModeButton());
+    expect(mockPatchToolArgs).toHaveBeenCalledExactlyOnceWith('polygonal-lasso', { fill: true });
+
+    setToolArgsResult(true);
+    rerender(<PolygonalLasso />);
+    fireEvent.click(getModeButton());
+    expect(mockPatchToolArgs).toHaveBeenCalledTimes(2);
+    expect(mockPatchToolArgs).toHaveBeenLastCalledWith('polygonal-lasso', { fill: false });
   });
 });

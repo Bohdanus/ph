@@ -54,9 +54,12 @@ const FreehandLasso: React.FC<{}> = () => {
 
   return (
     <div className="flex flex-row items-center gap-6 h-full">
-      <div className="flex items-center gap-2">
+      <div role="group" aria-label="Mode" className="flex items-center gap-2">
         <span className="text-sm font-medium text-gray-700 dark:text-gray-300">Mode</span>
         <button
+          type="button"
+          aria-label="Fill / Outline"
+          aria-pressed={isFill}
           onClick={handleFillToggle}
           className={`px-3 py-1 rounded border text-sm transition-colors ${
             isFill
