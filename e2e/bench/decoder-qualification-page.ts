@@ -44,8 +44,11 @@ export function finishFile(): Boundary {
 
 type ImageLoader = (file: File) => Promise<HTMLImageElement>;
 export async function realLoader(): Promise<ImageLoader> {
-  const url = '/src/contexts/image-load-save-utils.ts';
-  const module = (await import(/* @vite-ignore */ url)) as { loadImageFile: ImageLoader };
+  // A string literal, because the e2e headless policy refuses an import() whose specifier it cannot read. The page is served
+  // by Vite from the project root, so this is the same /src module the app loads. tsc cannot resolve an absolute URL path,
+  // which is the point: resolving it would pull the app's own dependencies into the e2e type-check.
+  // @ts-expect-error TS2307: deliberately unresolved by the e2e project, resolved by Vite in the browser
+  const module = (await import('/src/contexts/image-load-save-utils.ts')) as { loadImageFile: ImageLoader };
   return module.loadImageFile;
 }
 
