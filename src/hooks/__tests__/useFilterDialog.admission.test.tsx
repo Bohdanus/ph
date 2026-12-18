@@ -38,6 +38,14 @@ vi.mock('../../filters/filter-admission.ts', async (importOriginal) => {
   return { ...actual, gateFilterDialogRun: spy };
 });
 
+const staging = vi.hoisted(() => ({ spy: null as MockInstance | null }));
+vi.mock('../../contexts/presentation-evaluator.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../contexts/presentation-evaluator.ts')>();
+  const spy = vi.fn(actual.stageProcessorInput);
+  staging.spy = spy as unknown as MockInstance;
+  return { ...actual, stageProcessorInput: spy };
+});
+
 vi.mock('../../contexts/layer-renderer.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../contexts/layer-renderer.ts')>();
   return { ...actual, drawLayersToCanvas: vi.fn(() => true) };
@@ -59,6 +67,7 @@ const readRaster = vi.fn((_layer: unknown): FilterRaster => ({ ...SIZE, data: ne
 
 type Probe = {
   store: ReturnType<typeof useStore>[0];
+  dispatch: ReturnType<typeof useStore>[1];
   layers: ReturnType<typeof useLayers>;
   history: ReturnType<typeof useHistory>;
   dialog: ReturnType<typeof useFilterDialog> | null;
@@ -91,11 +100,12 @@ function Dialog({ probeRef }: { probeRef: { current: Probe } }) {
 }
 
 function Shell({ open, probeRef }: { open: boolean; probeRef: { current: Probe } }) {
-  const [store] = useStore();
+  const [store, dispatch] = useStore();
   const layers = useLayers();
   const history = useHistory();
   useLayoutEffect(() => {
     probeRef.current.store = store;
+    probeRef.current.dispatch = dispatch;
     probeRef.current.layers = layers;
     probeRef.current.history = history;
   });
@@ -118,6 +128,7 @@ beforeEach(() => {
   onClose.mockClear();
   readRaster.mockClear();
   gate.spy!.mockClear();
+  staging.spy!.mockClear();
   forgetFilterDialogParamsForTests();
   processorSpy = vi.spyOn(toolProcessors.filter, 'imageProcessor').mockImplementation(() => (args) => {
     // jsdom has no WebGL2: this throws the typed `no-webgl2` refusal, as the real processor's precheck does.
@@ -497,4 +508,118 @@ describe('replay is never refused', () => {
     expect(runs.length, 'redo replayed the step through the processor').toBeGreaterThan(ran);
     expect(gateCalls(), 'replay never asks the gate').toEqual([]);
   });
+});
+
+const SELECTION = {
+  id: 'sel',
+  isActive: true,
+  pos: { x: 0, y: 0, width: 10, height: 10 },
+  points: [
+    [
+      { x: 0, y: 0 },
+      { x: 10, y: 0 },
+      { x: 10, y: 10 },
+    ],
+  ],
+};
+const select = (result: Harness) =>
+  act(() => {
+    result.current.dispatch({ type: 'SET_SELECTIONS', payload: [SELECTION as never] });
+  });
+
+// With a selection the planner adds the mask: Invert 64 x 48 needs 64,512 CPU bytes instead of 49,152, so a budget
+// equal to the no-selection need admits the run without a selection and refuses it with one. A gate that is never
+// told about the selection under-estimates every selected run.
+describe('the selection is part of what the dialog asks the gate (PEWORK-1033 review)', () => {
+  const plan = (hasSelection: boolean) =>
+    planFilterPeak({ type: 'adjustment.invert', params: {}, ...SIZE, hasSelection, stackLength: 1 });
+
+  it('a run inside a selection is planned and admitted WITH its mask, as a preview and as OK', async () => {
+    const plain = plan(false);
+    const masked = plan(true);
+    if (!plain.ok || !masked.ok) throw new Error('the planner refused the oracle run');
+    expect([plain.cpuBytes, masked.cpuBytes]).toEqual([49_152, 64_512]);
+
+    install({ maxCpuBytesPerRun: plain.cpuBytes });
+    const { result, a } = openDialog();
+    flushFrame();
+    expect(dialog(result).status, 'no selection: the budget is exactly met').toBeNull();
+    expect(slot(result, a)).toBeDefined();
+    expect(gateCalls().at(-1)).toMatchObject({ hasSelection: false, purpose: 'preview' });
+
+    select(result);
+    gate.spy!.mockClear();
+    act(() => dialog(result).setPreview(false));
+    act(() => dialog(result).setPreview(true));
+    flushFrame();
+    expect(gateCalls().at(-1)).toMatchObject({ hasSelection: true, purpose: 'preview' });
+    expect(dialog(result).status?.code).toBe('over-memory-budget');
+    expect(slot(result, a), 'no preview of a run the budget refuses').toBeUndefined();
+
+    const history = actions(result);
+    expect(codeOf(await ok(result))).toBe('over-memory-budget');
+    expect(gateCalls().at(-1)).toMatchObject({ hasSelection: true, purpose: 'commit' });
+    expect(actions(result)).toEqual(history);
+  });
+
+  it('a refused preview stages nothing: the selection is not staged for a run the gate has turned down', () => {
+    install({ maxLiveSide: SIZE.width - 1 });
+    const { result } = openDialog();
+    select(result);
+    flushFrame();
+    expect(dialog(result).status?.code).toBe('over-memory-budget');
+    expect(gateCalls().at(-1)).toMatchObject({ hasSelection: true });
+    expect(staging.spy, 'the gate answered before any staging').not.toHaveBeenCalled();
+    expect(runs).toEqual([]);
+  });
+
+  it('an admitted preview inside a selection does stage it, once (control for the test above)', () => {
+    const { result } = openDialog();
+    select(result);
+    flushFrame();
+    expect(dialog(result).status).toBeNull();
+    expect(staging.spy).toHaveBeenCalledTimes(1);
+    expect(runs).toHaveLength(1);
+  });
+});
+
+describe('a sliced filter asks as a preview before OK and as a commit at OK (PEWORK-1033 review)', () => {
+  it('Surface Blur: the reason shown before OK is a preview ask, OK asks again as a commit', async () => {
+    dialogType = 'blur.surface';
+    install({ maxCpuBytesPerRun: 1 });
+    const { result } = openDialog();
+    flushFrame();
+    expect(gateCalls().map((call) => call.purpose)).toEqual(['preview']);
+    expect(dialog(result).status?.code).toBe('over-memory-budget');
+    gate.spy!.mockClear();
+    expect(codeOf(await ok(result))).toBe('over-memory-budget');
+    expect(gateCalls().map((call) => call.purpose)).toEqual(['commit']);
+  });
+});
+
+describe('valid input is unchanged by admission (regression, PEWORK-1033 review)', () => {
+  it.each([
+    ['no profile installed', false],
+    ['a qualified profile that fits', true],
+  ] as const)(
+    'Gaussian blur on a small layer under %s: previews, then OK records exactly one history row',
+    async (_name, withProfile) => {
+      dialogType = 'blur.gaussian';
+      if (withProfile) install({});
+      const { result, a } = openDialog();
+      flushFrame();
+      expect(dialog(result).status).toBeNull();
+      expect(slot(result, a)).toBeDefined();
+      expect(runs).toHaveLength(1);
+
+      const history = actions(result);
+      expect(await ok(result)).toEqual({ ok: true });
+      expect(actions(result)).toEqual([...history, [TOOL_ACTION, a]]);
+      expect(result.current.store.history.at(-1)?.args).toMatchObject({ toolName: 'filter' });
+      expect(slot(result, a), 'OK leaves no preview behind').toBeUndefined();
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(dialog(result).status).toBeNull();
+      if (withProfile) expect(gateCalls().map((call) => call.purpose)).toContain('commit');
+    }
+  );
 });

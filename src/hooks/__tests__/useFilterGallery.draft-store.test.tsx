@@ -12,6 +12,10 @@ import { useFilterGallery } from '../useFilterGallery.ts';
 import { discardFilterGalleryDrafts, filterGalleryDraftPreviews } from '../filter-gallery-draft.ts';
 import { clearCommandStatus } from '../command-status-store.ts';
 import type { RasterCommandResult } from '../raster-command-refusal.ts';
+import { setFilterBudgetProfile } from '../../filters/filter-admission.ts';
+import { filterBudgetDigest } from '../../filters/filter-budget-profile.ts';
+import { installFilterBudgetProfile } from '../../filters/filter-budget-startup.ts';
+import { FINGERPRINT, RECEIPT, profileFor } from '../../filters/__tests__/filter-budget-fixtures.ts';
 
 /**
  * PEWORK-240 through the real store: a Filter Gallery draft belongs to the layer it was first
@@ -66,6 +70,7 @@ const produced: OffscreenCanvas[] = [];
 let processorSpies: MockInstance[] = [];
 
 beforeEach(() => {
+  setFilterBudgetProfile(null);
   produced.length = 0;
   onDraftDiscarded.mockClear();
   clearCommandStatus();
@@ -81,6 +86,7 @@ beforeEach(() => {
 afterEach(() => {
   for (const spy of processorSpies) spy.mockRestore();
   clearCommandStatus();
+  setFilterBudgetProfile(null);
 });
 
 /** A white New Image with two layers above it, A (black) and then B (red) on top; A is active. */
@@ -657,5 +663,62 @@ describe('export and autosave leave the draft out and keep it previewing', () =>
     expect(filtered(snapshot, a), 'the snapshot holds the Curves preview').toBe(true);
     expect(slot(result, a)).toBe(installed);
     expect(actions(result)).toEqual(history);
+  });
+});
+
+/** Installs the fixture profile (qualified, generous for these sizes) through the one injection point. */
+function installFixtureProfile() {
+  const profile = profileFor([RECEIPT]);
+  const installed = installFilterBudgetProfile({
+    profile,
+    expectedDigest: filterBudgetDigest(profile),
+    receipts: [RECEIPT],
+    observedFingerprint: FINGERPRINT,
+  });
+  if (!installed.installed) throw new Error(`${installed.kind}: ${installed.detail}`);
+}
+
+const twoFilterStack: FilterStack = {
+  version: 1,
+  filters: [
+    { id: 'f1', type: 'adjustment.invert', enabled: true },
+    { id: 'f2', type: 'adjustment.invert', enabled: true },
+  ],
+};
+
+describe('valid input is unchanged by admission (regression, PEWORK-1033 review)', () => {
+  it.each([
+    ['no profile installed', false],
+    ['a qualified profile that fits', true],
+  ] as const)(
+    'a two-filter stack under %s: previews once, Apply publishes that preview as one history row',
+    async (_name, withProfile) => {
+      if (withProfile) installFixtureProfile();
+      const { result, a } = mountTwoLayers();
+      const history = actions(result);
+
+      expect(preview(result, twoFilterStack)).toEqual({ ok: true });
+      expect(slot(result, a)).toBeDefined();
+      expect(produced).toHaveLength(1);
+      expect(actions(result), 'a preview records nothing').toEqual(history);
+
+      expect(await applyWith(result.current.gallery.applyStack, twoFilterStack)).toEqual({ ok: true });
+      expect(produced, 'Apply publishes the preview instead of running again').toHaveLength(1);
+      expect(slot(result, a)).toBeUndefined();
+      expect(actions(result)).toEqual([...history, [TOOL_ACTION, a]]);
+      expect(result.current.store.history.at(-1)?.args).toMatchObject({ toolName: 'filter', stack: twoFilterStack });
+    }
+  );
+
+  it('a recomputing Apply of a two-filter stack under a qualified profile also records exactly one row', async () => {
+    installFixtureProfile();
+    const { result, a } = mountTwoLayers();
+    const history = actions(result);
+    expect(preview(result, twoFilterStack)).toEqual({ ok: true });
+    Object.assign(slot(result, a)!.layer, { tmpCanvas: null });
+
+    expect(await applyWith(result.current.gallery.applyStack, twoFilterStack)).toEqual({ ok: true });
+    expect(produced, 'the lost preview raster is computed once more').toHaveLength(2);
+    expect(actions(result)).toEqual([...history, [TOOL_ACTION, a]]);
   });
 });
