@@ -591,6 +591,70 @@ describe('useLayers stroke previews', () => {
       expect((processorCalls[1]!.params as { bitmap: unknown }).bitmap).toBe(sourceBitmap);
       expect(processorCalls[1]!.params).not.toHaveProperty('previousCanvas');
     });
+
+    it("renders from the layer's rasterised canvas when it has one, not from its older bitmap", () => {
+      const olderBitmap = { width: 40, height: 20 } as ImageBitmap;
+      const rasterised = createMockOffscreenCanvas(40, 20) as unknown as Layer['tmpCanvas'];
+      const processorCalls: Array<{ params: unknown }> = [];
+      vi.spyOn(toolProcessors[toolName], 'imageProcessor').mockImplementation((params) => {
+        return () => {
+          processorCalls.push({ params });
+          return [createMockOffscreenCanvas(40, 20)] as ToolResult;
+        };
+      });
+      const { result } = setup({
+        layers: { edited: makeLayer('edited', 0, { bitmap: olderBitmap, tmpCanvas: rasterised }) },
+        activeLayerId: 'edited',
+      });
+      act(() => {
+        result.current.layers.tempUpdateLayer({
+          id: 'edited',
+          toolArgs: strokeArgs(toolName, [
+            { x: 2, y: 3 },
+            { x: 8, y: 9 },
+          ]),
+        });
+      });
+      expect(processorCalls).toHaveLength(1);
+      expect((processorCalls[0]!.params as { bitmap: unknown }).bitmap).not.toBe(olderBitmap);
+      expect((processorCalls[0]!.params as { bitmap: unknown }).bitmap).toBe(rasterised);
+    });
+
+    it('commits by rendering the FINAL stroke again, not by reusing the last live preview', async () => {
+      const sourceBitmap = { width: 40, height: 20 } as ImageBitmap;
+      const processorCalls: Array<{ args: ToolArgs }> = [];
+      vi.spyOn(toolProcessors[toolName], 'imageProcessor').mockImplementation(() => {
+        return (args) => {
+          processorCalls.push({ args });
+          return [createMockOffscreenCanvas(40, 20)] as ToolResult;
+        };
+      });
+      const { result } = setup({
+        layers: { edited: makeLayer('edited', 0, { bitmap: sourceBitmap }) },
+        activeLayerId: 'edited',
+      });
+      const previewArgs = strokeArgs(toolName, [
+        { x: 2, y: 3 },
+        { x: 8, y: 9 },
+      ]);
+      const finalArgs = strokeArgs(toolName, [
+        { x: 2, y: 3 },
+        { x: 8, y: 9 },
+        { x: 14, y: 15 },
+      ]);
+      act(() => {
+        result.current.layers.tempUpdateLayer({ id: 'edited', toolArgs: previewArgs });
+      });
+      await act(async () => {
+        await result.current.layers.updateLayerByTool({ id: 'edited', toolArgs: finalArgs });
+      });
+
+      // One render for the preview and a second one for the commit, made from the final arguments.
+      expect(processorCalls).toHaveLength(2);
+      expect(processorCalls[1]!.args).toBe(finalArgs);
+      expect(result.current.store.history.at(-1)).toMatchObject({ layerId: 'edited' });
+      expect((result.current.store.history.at(-1)!.args as { points: unknown[] }).points).toHaveLength(3);
+    });
   });
 });
 
