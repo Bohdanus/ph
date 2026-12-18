@@ -1,9 +1,9 @@
 import React, { useId, useRef, useState } from 'react';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { useFilterGallery } from '../../../hooks/useFilterGallery.ts';
+import { FILTER_CATALOG } from '../../../filters/filter-gallery-catalog.ts';
 import {
   EMPTY_FILTER_STACK,
-  FILTER_CATALOG,
   MAX_FILTER_STACK_LENGTH,
   activeFilters,
   addFilter,

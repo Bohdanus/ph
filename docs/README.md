@@ -271,6 +271,7 @@ are **not current** and are not maintained as part of this hierarchy.
 | `briefs/graph-cut.md`                        | Graph-cut brief (PEWORK-127): min-cut oracles, warm repair, cost model, exact contraction, flood-fill baseline                          |
 | `briefs/patchmatch.md`                       | PatchMatch brief (PEWORK-102): integer NNF reference, valid sources, Jacobi passes, vote weights, mutation classes                      |
 | `briefs/review-dossier.md`                   | Review dossier brief (PEWORK-230): offline read-only Git facts, exact paths, holds, semantic digest, 8 KiB summary                      |
+| `briefs/filter-invariants.md`                | Filter invariants brief (PEWORK-1030): per-filter oracles and invariants, determinism scan, Gallery catalog from the registry           |
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
 | `CONTENT-AWARE-FILL.md`                      | Content-Aware Fill generalized PatchMatch reference brief (PEWORK-192): decisions, limits, open questions                               |
