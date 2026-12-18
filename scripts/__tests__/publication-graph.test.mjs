@@ -56,6 +56,11 @@ function fixture() {
   return { cwd, env, git, base, candidate, forged };
 }
 
+it('removes case variants of protected environment keys', () => {
+  const env = publicationGraphEnv({ git_no_replace_objects: '0', Git_Graft_File: '/tmp/grafts', OTHER: 'kept' });
+  expect(env).toEqual({ OTHER: 'kept', GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '' });
+});
+
 it.each(['replace', 'graft'])('rejects forged %s ancestry during delivery classification', async (kind) => {
   const { cwd, env, git, base, candidate, forged } = fixture();
   if (kind === 'replace') git(['replace', base, forged], cwd, true);
