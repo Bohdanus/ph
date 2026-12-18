@@ -133,9 +133,12 @@ Every brief names **Goal, Owner, Worktree, Paths, Dependencies, Proof,** and **H
 receive the contract and diff, not the writer’s rationale; they never edit. Keep a
 user-requested review, audit, or summary in the root when its evidence fits one
 direct read or follows a single continuous trace; do not split it by labels or
-subsystems just to fan out. For implementation reviews, use independent reviewers
-as needed and parallelize only independent scopes. Two independent reviewers are
-required for cross-module, persistence, migration, or high-risk changes.
+subsystems just to fan out. For implementation reviews, the default is one bounded,
+read-only local subagent in the implementing session; scale review depth to the
+change's risk and contract. For A/B changes, adjust review depth to risk; run the
+focused tests required by the change. C-risk changes require a trusted
+independent non-author review plus the affected integration evidence. Parallelize only independent scopes with distinct coverage;
+do not impose two reviewers or a central review queue by default.
 
 ### Autonomous and overnight runs
 

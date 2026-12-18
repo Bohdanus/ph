@@ -78,9 +78,9 @@ runtime copies.
   "Consider extracting this helper" is not a finding.
 - **Fan out only for independent coverage.** Keep one reviewer on a cohesive,
   bounded diff; do not split it by labels or subsystems just to add reviewers.
-  When multiple reviewers are required under [`ORCHESTRATION.md`](ORCHESTRATION.md),
-  assign disjoint file groups or distinct load-bearing claims. Two reviewers
-  given the same scope produce overlapping opinions, not broader coverage.
+  When risk or the review contract requires multiple reviewers, assign disjoint
+  file groups or distinct load-bearing claims. Reviewers given the same scope
+  produce overlapping opinions, not broader coverage.
 - **Read-only.** Free Kilo children must have Bash, edit, write, patch, and all
   file-mutating tools denied. Never pass a write-enabled profile to a free reviewer;
   if the host cannot enforce the boundary, use the tool-free completion runner. A
