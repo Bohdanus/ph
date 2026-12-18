@@ -462,6 +462,42 @@ async function dragDraftRect(page: Page, box: BoundingBox, rect: DraftRect = DRA
   });
 }
 
+/**
+ * The draft overlay's box once it has stopped changing: two reads 100 ms apart that agree to the pixel.
+ *
+ * A point-type draft "grows and shrinks with its content" (`TextToolArea`), so the box measured the instant
+ * after `replaceDraftText` can be the one from before the last keystroke's re-render. The rotation drag takes
+ * its centre from that box, while the app rotates about the centre of its own rect, and the drag angle is the
+ * difference of two pointer angles around the app's centre, so a centre that is a few pixels off turns a
+ * 90 degree sweep into 85 or 95. On the hosted Linux shard of run 50336875947 the rotated-draft test read
+ * 84.80 against its 85 floor on the first attempt and passed on the retry, which `failOnFlakyTests` counts as
+ * a failure. Measuring the box after it settles removes the disagreement rather than widening the tolerance.
+ */
+async function settledDraftOverlayBox(page: Page): Promise<BoundingBox> {
+  const reads: { previous?: BoundingBox; settled?: BoundingBox } = {};
+  await expect
+    .poll(
+      async () => {
+        const box = await draftOverlay(page).boundingBox();
+        const { previous } = reads;
+        const unchanged =
+          box !== null &&
+          previous !== undefined &&
+          box.x === previous.x &&
+          box.y === previous.y &&
+          box.width === previous.width &&
+          box.height === previous.height;
+        reads.previous = box ?? undefined;
+        reads.settled = unchanged ? box : undefined;
+        return unchanged;
+      },
+      { message: 'the point-text draft did not appear, or kept changing size', timeout: 5_000, intervals: [100] }
+    )
+    .toBe(true);
+  if (reads.settled === undefined) throw new Error('the point-text draft overlay never settled');
+  return reads.settled;
+}
+
 async function rotateDraftByNinetyDegrees(page: Page, overlay: BoundingBox): Promise<number> {
   const surface = page.locator('.cursor-text');
   const centerX = overlay.x + overlay.width / 2;
@@ -2957,11 +2993,10 @@ test.describe('Text tool', () => {
     const initialLayerCount = await layerRows.count();
     await page.mouse.click(box.x + CLICK_POINT.x, box.y + CLICK_POINT.y);
     await replaceDraftText(page, 'Rotation source');
-    const overlay = await draftOverlay(page).boundingBox();
-    expect(overlay, 'the point-text draft did not appear').not.toBeNull();
+    const overlay = await settledDraftOverlayBox(page);
 
     const surface = page.locator('.cursor-text');
-    await rotateDraftByNinetyDegrees(page, overlay!);
+    await rotateDraftByNinetyDegrees(page, overlay);
 
     // Match the reported flow: placing elsewhere implicitly commits the first text and starts a
     // second draft. The second point is remote from the rotated source so this must be a placement,
@@ -2983,11 +3018,10 @@ test.describe('Text tool', () => {
     await page.mouse.click(box.x + CLICK_POINT.x, box.y + CLICK_POINT.y);
     await replaceDraftText(page, 'Apply rotation source');
 
-    const overlay = await draftOverlay(page).boundingBox();
-    expect(overlay, 'the point-text draft did not appear').not.toBeNull();
-    const centerX = overlay!.x + overlay!.width / 2;
-    const centerY = overlay!.y + overlay!.height / 2;
-    const rotatedAngleDegrees = await rotateDraftByNinetyDegrees(page, overlay!);
+    const overlay = await settledDraftOverlayBox(page);
+    const centerX = overlay.x + overlay.width / 2;
+    const centerY = overlay.y + overlay.height / 2;
+    const rotatedAngleDegrees = await rotateDraftByNinetyDegrees(page, overlay);
     const rotatedAngle = String(rotatedAngleDegrees);
     const surface = page.locator('.cursor-text');
 
