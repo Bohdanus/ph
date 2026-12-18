@@ -14,13 +14,8 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import {
-  HOOK_NAMES,
-  HUMAN_MACHINE_FILE,
-  humanMachineAllowed,
-  humanMachineEnableCommands,
-} from '../lib/protection-profile.mjs';
-import { requireHumanMachine } from '../protection-profile.mjs';
+import { HOOK_NAMES, agentSessionEnvironment, humanProvisioningAllowed } from '../lib/protection-profile.mjs';
+import { requireHumanProvisioning } from '../protection-profile.mjs';
 
 const source = join(import.meta.dirname, '..', '..');
 const roots = [];
@@ -42,15 +37,6 @@ function fixture() {
   };
   ok('git', ['init', '-b', 'main', repo], root);
   cpSync(join(source, 'scripts'), join(repo, 'scripts'), { recursive: true });
-  const helper = join(repo, 'scripts', 'lib', 'protection-profile.mjs');
-  const marker = join(root, 'human-machine');
-  writeFileSync(
-    helper,
-    readFileSync(helper, 'utf8')
-      .replace("'/etc/ph-human-machine'", JSON.stringify(marker))
-      .replace('info.uid === 0', 'info.uid === process.getuid()')
-  );
-  writeFileSync(marker, 'ph-human-machine-v1\n', { mode: 0o600 });
   cpSync(join(source, '.husky'), join(repo, '.husky'), { recursive: true });
   cpSync(join(source, '.gitattributes'), join(repo, '.gitattributes'));
   const scripts = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8')).scripts;
@@ -109,79 +95,29 @@ function fixture() {
         ok('git', ['config', '--local', '--unset-all', key]);
     }
   };
-  return { root, repo, env, run, ok, provision, independent, marker };
+  return { root, repo, env, run, ok, provision, independent };
 }
 
-describe('human machine marker validation', () => {
-  it('accepts only the root-owned, non-writable marker file and expected value', () => {
-    const stat = ({ uid = 0, mode = 0o100644, file = true, symlink = false } = {}) => ({
-      uid,
-      mode,
-      isFile: () => file,
-      isSymbolicLink: () => symlink,
-    });
-    const allowed = () => stat();
-    const marker = () => 'ph-human-machine-v1\n';
-
-    expect(humanMachineAllowed('fixture-marker', allowed, marker)).toBe(true);
-    expect(humanMachineAllowed('fixture-marker', () => stat({ uid: 501 }), marker)).toBe(false);
-    expect(humanMachineAllowed('fixture-marker', () => stat({ mode: 0o100666 }), marker)).toBe(false);
-    expect(humanMachineAllowed('fixture-marker', () => stat({ file: false }), marker)).toBe(false);
-    expect(humanMachineAllowed('fixture-marker', () => stat({ symlink: true }), marker)).toBe(false);
-    expect(humanMachineAllowed('fixture-marker', allowed, () => 'wrong marker')).toBe(false);
-  });
-});
-
-describe('machine opt-in guidance for npm run human', () => {
-  const commands = humanMachineEnableCommands();
-
-  it('names the exact sudo commands and the marker path', () => {
-    expect(HUMAN_MACHINE_FILE).toBe('/etc/ph-human-machine');
-    expect(commands).toEqual([
-      "printf '%s\\n' ph-human-machine-v1 | sudo tee /etc/ph-human-machine >/dev/null",
-      'sudo chmod 644 /etc/ph-human-machine',
-    ]);
+describe('hook-free human provisioning needs no machine opt-in', () => {
+  it('detects an agent session by its environment variables only', () => {
+    for (const key of ['CODEX_THREAD_ID', 'KILO_SESSION', 'COPILOT_X', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDECODE']) {
+      expect(agentSessionEnvironment({ [key]: '1' }), key).toBe(true);
+      expect(humanProvisioningAllowed({ [key]: '1' }), key).toBe(false);
+    }
+    expect(agentSessionEnvironment({ PATH: '/usr/bin', HOME: '/home/a', CLAUDEX: '1' })).toBe(false);
+    expect(humanProvisioningAllowed({ PATH: '/usr/bin' })).toBe(true);
   });
 
-  it('does nothing when the machine is already enabled', () => {
-    const run = vi.fn();
-    expect(() => requireHumanMachine({ allowed: () => true, operator: () => false, run })).not.toThrow();
-    expect(run).not.toHaveBeenCalled();
+  it('refuses inside an agent session with a message that says where to run it, and allows a person', () => {
+    expect(() => requireHumanProvisioning({ CODEX_THREAD_ID: 'x' })).toThrow(/own terminal, not from an agent session/);
+    expect(() => requireHumanProvisioning({ PATH: '/usr/bin' })).not.toThrow();
   });
 
-  it('outside an operator terminal fails with the commands and never asks or runs anything', () => {
-    const ask = vi.fn();
-    const run = vi.fn();
-    expect(() => requireHumanMachine({ allowed: () => false, operator: () => false, ask, run })).toThrow(
-      /not enabled for hook-free human clones[\s\S]*sudo tee \/etc\/ph-human-machine[\s\S]*sudo chmod 644/
-    );
-    expect(ask).not.toHaveBeenCalled();
-    expect(run).not.toHaveBeenCalled();
-  });
-
-  it('in an operator terminal runs the commands only after a yes, and re-checks the marker', () => {
-    let enabled = false;
-    const ask = vi.fn(() => true);
-    const run = vi.fn(() => {
-      enabled = true;
-    });
-    requireHumanMachine({ allowed: () => enabled, operator: () => true, ask, run });
-    expect(ask).toHaveBeenCalledTimes(1);
-    expect(run).toHaveBeenCalledWith(commands);
-  });
-
-  it('a no answer runs nothing and still refuses with the commands', () => {
-    const run = vi.fn();
-    expect(() => requireHumanMachine({ allowed: () => false, operator: () => true, ask: () => false, run })).toThrow(
-      /sudo tee/
-    );
-    expect(run).not.toHaveBeenCalled();
-  });
-
-  it('refuses when the commands ran but the marker is still not valid', () => {
-    expect(() =>
-      requireHumanMachine({ allowed: () => false, operator: () => true, ask: () => true, run: () => {} })
-    ).toThrow(/still missing or not valid/);
+  it('no longer mentions sudo or an /etc marker anywhere in the profile scripts', () => {
+    for (const file of ['protection-profile.mjs', join('lib', 'protection-profile.mjs')]) {
+      const text = readFileSync(join(source, 'scripts', file), 'utf8');
+      expect(text, file).not.toMatch(/sudo|\/etc\/ph-human-machine/);
+    }
   });
 });
 
@@ -190,10 +126,11 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
 
   it('provisions an opted-in clone before prepare without weakening linked worktrees', () => {
     const f = fixture();
-    rmSync(f.marker);
-    expect(f.run('npm', ['run', 'human']).status).not.toBe(0);
-    writeFileSync(f.marker, 'ph-human-machine-v1\n', { mode: 0o600 });
-    const enabled = f.run('npm', ['run', 'human'], f.repo, undefined, { CODEX_THREAD_ID: 'fixture' });
+    // An agent session is refused; the same command from a person's environment is not, with no marker anywhere.
+    const refused = f.run('npm', ['run', 'human'], f.repo, undefined, { CODEX_THREAD_ID: 'fixture' });
+    expect(refused.status).not.toBe(0);
+    expect(refused.stderr).toMatch(/own terminal, not from an agent session/);
+    const enabled = f.run('npm', ['run', 'human']);
     expect(enabled.status, enabled.stderr).toBe(0);
     const hooks = f.ok('git', ['config', '--get', 'core.hooksPath']);
     expect(readdirSync(hooks)).toEqual([]);
@@ -242,7 +179,7 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     // not the behavior under test.
     f.ok('git', ['-c', 'core.hooksPath=/dev/null', 'push', 'origin', 'refs/heads/main:refs/heads/main']);
 
-    const enabled = f.provision(['human'], f.repo, { CODEX_THREAD_ID: 'fixture' }, true);
+    const enabled = f.provision(['human'], f.repo, {}, true);
     expect(enabled.status, enabled.stdout + enabled.stderr).toBe(0);
     const emptyHooks = f.ok('git', ['config', '--get', 'core.hooksPath']);
     expect(readdirSync(emptyHooks)).toEqual([]);
@@ -670,7 +607,7 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     expect(f.ok('node', ['-e', "console.log(require('fs').readlinkSync('node_modules/.bin/tsc'))"])).toContain(
       'tsc-guard.mjs'
     );
-    expect(f.provision(['human'], f.repo, { CODEX_THREAD_ID: 'fixture' }, true).status).toBe(0);
+    expect(f.provision(['human'], f.repo, {}, true).status).toBe(0);
     f.ok('node', ['scripts/install-tsc-guard.mjs']);
     expect(f.ok('node', ['-e', "console.log(require('fs').readlinkSync('node_modules/.bin/tsc'))"])).toContain(
       'typescript/bin/tsc'
