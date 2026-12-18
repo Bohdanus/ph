@@ -19,9 +19,29 @@ export const LEAK_AUDIT_ENV = 'PH_LEAK_AUDIT';
 export const LEAK_AUDIT_SPEC_GLOB = '**/gpu-harness-leak-audit.spec.ts';
 
 /**
- * The `testIgnore` entries for the specs that are opt-in under `env`. Only the exact value `1` opts in: `0`, `true`,
- * an empty string and an unset variable all leave the audit out.
+ * `e2e/filter-real-photo.spec.ts` (PEWORK-625) is the second: Gaussian Blur, Unsharp Mask and High Pass through
+ * their dialogs on a real 16 megapixel photograph. The photograph (5.9 MB) is not in the repository, so the spec
+ * has nothing to run on until a person points it at their copy:
+ *
+ *   PH_REAL_PHOTO_PATH=/path/to/khwa-ttu.jpg npm run test:e2e -- e2e/filter-real-photo.spec.ts
+ *
+ * It is a collection rule here, and not a `test.skip` in the spec, for the same reason as the leak audit: a skip
+ * on a CI runner has to be a reviewed `e2e/skip-baseline.json` entry on every platform. Any non-empty value opts
+ * in; the spec then checks the file exists and that its sha256 is the recorded one.
+ */
+export const REAL_PHOTO_ENV = 'PH_REAL_PHOTO_PATH';
+
+/** The Playwright glob of the real-photo spec; a `**` prefix and the exact file name. */
+export const REAL_PHOTO_SPEC_GLOB = '**/filter-real-photo.spec.ts';
+
+/**
+ * The `testIgnore` entries for the specs that are opt-in under `env`. The leak audit opts in only on the exact value
+ * `1`: `0`, `true`, an empty string and an unset variable all leave it out. The real-photo spec opts in on any
+ * non-empty path.
  */
 export function optInSpecIgnores(env: Readonly<Record<string, string | undefined>>): string[] {
-  return env[LEAK_AUDIT_ENV] === '1' ? [] : [LEAK_AUDIT_SPEC_GLOB];
+  const ignores: string[] = [];
+  if (env[LEAK_AUDIT_ENV] !== '1') ignores.push(LEAK_AUDIT_SPEC_GLOB);
+  if ((env[REAL_PHOTO_ENV] ?? '') === '') ignores.push(REAL_PHOTO_SPEC_GLOB);
+  return ignores;
 }
