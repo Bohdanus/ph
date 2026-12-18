@@ -63,6 +63,24 @@ const OUTCOMES: readonly ModelAccessOutcome[] = ['ready', 'denied', 'cancelled',
 
 export function createFaceSelectionSession(ports: FaceSessionPorts): FaceSelectionSession {
   let state = initialFaceSessionState();
+  // A synchronous host can notify its own revision change while recording the command.
+  let invokingCommit = false;
+  const settleCommit = (answer: unknown, token: number): void => {
+    let outcome: 'commit-succeeded' | 'commit-failed' | 'commit-uncertain' = 'commit-uncertain';
+    try {
+      if (
+        answer === undefined ||
+        (answer !== null && typeof answer === 'object' && 'kind' in answer && answer.kind === 'committed')
+      ) {
+        outcome = 'commit-succeeded';
+      } else if (answer !== null && typeof answer === 'object' && 'kind' in answer && answer.kind === 'refused') {
+        outcome = 'commit-failed';
+      }
+    } catch {
+      // An unreadable host result cannot establish whether the command was recorded.
+    }
+    dispatch({ type: outcome, token });
+  };
   /** Open consent requests by token; aborted once the session stops waiting for that token. */
   const consent = new Map<number, AbortController>();
 
@@ -163,18 +181,22 @@ export function createFaceSelectionSession(ports: FaceSessionPorts): FaceSelecti
         void detect(effect.token, effect.fingerprint);
         return;
       case 'commit': {
-        const phase = state.phase;
-        const token = phase.status === 'applied' ? phase.token : 0;
+        const { token } = effect;
         try {
-          const result = ports.commit(effect.command);
+          invokingCommit = true;
+          let result: ReturnType<FaceSessionPorts['commit']>;
+          try {
+            result = ports.commit(effect.command);
+          } finally {
+            invokingCommit = false;
+          }
           if (result && 'then' in result) {
-            dispatch({ type: 'commit-pending', token });
             void Promise.resolve(result).then(
-              (answer) => dispatch({ type: answer?.kind === 'refused' ? 'commit-failed' : 'commit-succeeded', token }),
+              (answer) => settleCommit(answer, token),
               () => dispatch({ type: 'commit-uncertain', token })
             );
-          } else if (result?.kind === 'refused') {
-            dispatch({ type: 'commit-failed', token });
+          } else {
+            settleCommit(result, token);
           }
         } catch {
           dispatch({ type: 'commit-uncertain', token });
@@ -193,7 +215,9 @@ export function createFaceSelectionSession(ports: FaceSessionPorts): FaceSelecti
     pick: (index: number) => dispatch({ type: 'pick', index }),
     apply: () => dispatch({ type: 'apply', current: readCurrent() }),
     cancel: () => dispatch({ type: 'cancel' }),
-    documentChanged: () => dispatch({ type: 'document-changed', current: readCurrent() }),
+    documentChanged: () => {
+      if (!invokingCommit) dispatch({ type: 'document-changed', current: readCurrent() });
+    },
     getState: () => state,
   });
 }

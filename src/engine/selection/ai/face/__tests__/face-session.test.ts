@@ -640,12 +640,13 @@ describe('session reducer', () => {
     phase.preview.softMask.coverage.fill(7); // the preview overlay scribbles on its own bytes
     expect([...effect.command.softMask.coverage]).toEqual(before);
     expect(Object.isFrozen(effect.command.softMask)).toBe(true);
-    // commit-failed only applies to the applied request.
+    // Commit outcomes apply only to the matching pending request.
     expect(reduceFaceSession(applied.state, { type: 'commit-failed', token: 99 }).state).toBe(applied.state);
     expect(reduceFaceSession(applied.state, { type: 'commit-failed', token: 1 }).state.phase).toMatchObject({
       status: 'refused',
       reason: 'commit-failed',
     });
+    expect(reduceFaceSession(applied.state, { type: 'commit-succeeded', token: 1 }).state.phase.status).toBe('applied');
   });
 
   it('applies the transparent-area rule to the preview mask', () => {

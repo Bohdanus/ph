@@ -114,7 +114,6 @@ export type FaceSessionEvent =
   | Readonly<{ type: 'apply'; current: DocumentFingerprint | null }>
   | Readonly<{ type: 'cancel' }>
   | Readonly<{ type: 'document-changed'; current: DocumentFingerprint | null }>
-  | Readonly<{ type: 'commit-pending'; token: number }>
   | Readonly<{ type: 'commit-succeeded'; token: number }>
   | Readonly<{ type: 'commit-failed'; token: number }>
   | Readonly<{ type: 'commit-uncertain'; token: number }>;
@@ -122,7 +121,7 @@ export type FaceSessionEvent =
 export type FaceSessionEffect =
   | Readonly<{ kind: 'ensure-model'; token: number }>
   | Readonly<{ kind: 'detect'; token: number; fingerprint: DocumentFingerprint }>
-  | Readonly<{ kind: 'commit'; command: ReplaceSelectionCommand }>;
+  | Readonly<{ kind: 'commit'; token: number; command: ReplaceSelectionCommand }>;
 
 export type FaceSessionStep = Readonly<{ state: FaceSessionState; effects: readonly FaceSessionEffect[] }>;
 
@@ -259,8 +258,8 @@ export function reduceFaceSession(state: FaceSessionState, event: FaceSessionEve
         mask: phase.preview.mask,
         softMask: Object.freeze({ ...softMask, coverage: softMask.coverage.slice() }),
       });
-      return step(state, { status: 'applied', token: phase.token, fingerprint: phase.fingerprint }, [
-        Object.freeze({ kind: 'commit', command }),
+      return step(state, { status: 'committing', token: phase.token, fingerprint: phase.fingerprint }, [
+        Object.freeze({ kind: 'commit', token: phase.token, command }),
       ]);
     }
     case 'cancel':
@@ -276,16 +275,12 @@ export function reduceFaceSession(state: FaceSessionState, event: FaceSessionEve
       }
       return sameDocument(event.current, phase.fingerprint) ? unchanged(state) : step(state, { status: 'stale' });
     }
-    case 'commit-pending':
-      if (phase.status !== 'applied' || phase.token !== event.token) return unchanged(state);
-      return step(state, { ...phase, status: 'committing' });
     case 'commit-succeeded':
       if (phase.status !== 'committing' || phase.token !== event.token) return unchanged(state);
       return step(state, { ...phase, status: 'applied' });
     case 'commit-failed':
     case 'commit-uncertain':
-      if ((phase.status !== 'applied' && phase.status !== 'committing') || phase.token !== event.token)
-        return unchanged(state);
+      if (phase.status !== 'committing' || phase.token !== event.token) return unchanged(state);
       return step(state, refused(event.type));
   }
 }

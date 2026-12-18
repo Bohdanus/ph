@@ -481,4 +481,22 @@ describe('asynchronous face selection commits', () => {
       expect(w.commits).toHaveLength(1);
     }
   });
+
+  it('treats malformed host results as uncertain, including unreadable result properties', async () => {
+    for (const answer of [
+      null,
+      { kind: 'unexpected' },
+      {
+        get kind() {
+          throw new Error('unreadable');
+        },
+      },
+    ]) {
+      const w = world({ commit: () => Promise.resolve(answer as FaceCommitResult) });
+      await detectWith(w, SCENES.single());
+      w.session.apply();
+      await flush();
+      expect(w.session.getState().phase).toMatchObject({ status: 'refused', reason: 'commit-uncertain' });
+    }
+  });
 });
