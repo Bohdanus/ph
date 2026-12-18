@@ -80,7 +80,8 @@ test.describe('options bars on a touch tablet', () => {
     for (const tool of FIRST_TOOLS) {
       try {
         await clickToolButton(page, tool);
-        await expect(page.locator(BAR)).toBeVisible();
+        // The bar always exists; it is this tool's own bar once its region is labelled with the tool.
+        await expect(page.locator(`${BAR}[aria-label="${tool} tool options"]`)).toBeVisible();
         const issues = await auditTouchBar(page);
         if (issues.length) report.push(`${tool}\n    - ${issues.join('\n    - ')}`);
       } catch (error) {

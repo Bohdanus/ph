@@ -4,9 +4,9 @@ import { getWorkspaceCanvas } from './helpers/canvas-helpers';
 import { OPTIONS_BAR_AUDIT_TEST_TIMEOUT_MS } from './helpers/timeouts';
 
 /**
- * PEWORK-950: the app shell with CONTENT in it — the left rail, the Layers and History panels with several rows,
+ * PEWORK-950: the app shell with CONTENT in it — the left rail, the Layers and History panels with several layer rows,
  * the header and the status strip — in both themes at desktop and tablet widths. The blank-document shell is
- * already scanned by accessibility.spec.ts; this covers what only appears once a document has layers and history:
+ * already scanned by accessibility.spec.ts; this covers what only appears once a document has several layers:
  *
  *   - text contrast and labelling pass axe over the whole page (R4);
  *   - no two controls or labels overlap anywhere in the shell (R1).
