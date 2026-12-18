@@ -135,13 +135,23 @@ const isOnGrid = (value: number, schema: FilterParamSchema) => {
 function readFilters(raw: Record<string, unknown>): unknown[] {
   const filters = own(raw, 'filters');
   if (!Array.isArray(filters)) throw new FilterContractError('malformed-stack', 'The filter list is missing.');
-  if (filters.length > MAX_FILTER_STACK_LENGTH) {
+  const length = filters.length;
+  if (length > MAX_FILTER_STACK_LENGTH) {
     throw new FilterContractError(
       'too-many-filters',
-      `A stack holds at most ${MAX_FILTER_STACK_LENGTH} filters; this one holds ${filters.length}.`
+      `A stack holds at most ${MAX_FILTER_STACK_LENGTH} filters; this one holds ${length}.`
     );
   }
-  return filters;
+  // Array#map skips holes and reads inherited numeric properties. A strict history reader must
+  // validate every stored slot explicitly, and snapshot it so later consumers only see dense data.
+  const dense: unknown[] = [];
+  for (let index = 0; index < length; index += 1) {
+    if (!Object.prototype.hasOwnProperty.call(filters, index)) {
+      throw new FilterContractError('malformed-entry', 'The entry is missing.', { index });
+    }
+    dense.push(filters[index]);
+  }
+  return dense;
 }
 
 function readEntryId(
