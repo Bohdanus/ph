@@ -1,5 +1,13 @@
 import { activeFilters, type FilterStack, type FilterType } from './filter-stack.ts';
-import { gaussianBlurRgba8, gaussianWeights } from './gaussian.ts';
+import { gaussianWeights } from './gaussian.ts';
+import {
+  createGpuLifecycle,
+  DEFAULT_GPU_LIFECYCLE_POLICY,
+  type GpuFailureReason,
+  type GpuLifecycle,
+  type GpuLifecyclePolicy,
+  type GpuLifecycleSnapshot,
+} from './gpu-runner-lifecycle.ts';
 
 /**
  * Runs filters on the GPU with WebGL2, synchronously, so it fits the editor's synchronous
@@ -10,8 +18,9 @@ import { gaussianBlurRgba8, gaussianWeights } from './gaussian.ts';
  * `texelFetch` from a `usampler2D` and writes `uvec4` to an integer attachment, and nothing is
  * premultiplied, colour-managed, filtered or normalised on the way. So the GPU result can be — and
  * is tested to be — byte-identical to the CPU reference (`filter-stack.ts` for Invert,
- * `gaussian.ts` for the Gaussian). That identity is what lets durable history replay fall back to
- * the CPU on a device without WebGL2 and still reproduce the committed pixels.
+ * `gaussian.ts` for the Gaussian). The CPU functions are test oracles only: a filter with a GPU form
+ * runs on the GPU or is refused with a `FilterGpuUnavailableError` naming why (PEWORK-1027), and a
+ * device with no usable GPU is not supported for those filters.
  *
  * A filter is one or more passes (PEWORK-244): Invert is one RGBA8UI pass; the Gaussian is a
  * horizontal pass into an RGBA16UI intermediate and a vertical pass back to RGBA8UI. Render targets
@@ -34,8 +43,17 @@ import { gaussianBlurRgba8, gaussianWeights } from './gaussian.ts';
  * - samplers and integer uniforms are set with `uniform1i`, and locations are looked up per program
  *   object and cached on that object, never keyed by a string;
  * - a shader that fails to compile or link throws with its log, instead of passing the input through;
- * - a context lost during a run throws (`FilterShaderError`) instead of returning the zeros a lost
- *   context reads back, so the caller falls back to the CPU from the original input.
+ * - a context lost during a run throws (`FilterGpuUnavailableError`, reason `context-lost`) instead
+ *   of returning the zeros a lost context reads back.
+ *
+ * **Lifecycle** (`gpu-runner-lifecycle.ts`). The shared runner's context listens for
+ * `webglcontextlost` (calling `preventDefault`, so the browser may restore it) and
+ * `webglcontextrestored`; after a restore every GL object is gone, so the runner rebuilds its vertex
+ * array and drops its program cache, and programs compile again on their next use. Successful
+ * creations are budgeted (three a minute by default) and failed attempts back off (2 s up to 30 s,
+ * blocking at the eighth in a row); past either bound, or with no WebGL2 at all, the state is
+ * `blocked` until reload. A context the runner drops is given back with `WEBGL_lose_context`.
+ * `subscribeGpuState` tells dialogs and menus when the state changes.
  */
 
 const VERTEX_SHADER = `#version 300 es
@@ -197,16 +215,31 @@ type RenderTarget = { format: TargetFormat; texture: WebGLTexture; framebuffer: 
 
 export class FilterShaderError extends Error {}
 
+/**
+ * The GPU cannot run this filter, and nothing else will: `reason` says why. A subclass of
+ * `FilterShaderError`, so code that caught that still sees it; no caller may answer it with the CPU
+ * reference (PEWORK-1027).
+ */
+export class FilterGpuUnavailableError extends FilterShaderError {
+  readonly reason: GpuFailureReason;
+
+  constructor(reason: GpuFailureReason, message: string) {
+    super(message);
+    this.name = 'FilterGpuUnavailableError';
+    this.reason = reason;
+  }
+}
+
 const compileShader = (gl: WebGL2RenderingContext, type: number, source: string, label: string): WebGLShader => {
   const shader = gl.createShader(type);
-  if (!shader) throw new FilterShaderError(`Could not create the ${label} shader`);
+  if (!shader) throw new FilterGpuUnavailableError('compile', `Could not create the ${label} shader`);
   let compiled = false;
   try {
     gl.shaderSource(shader, source);
     gl.compileShader(shader);
     if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
       const log = gl.getShaderInfoLog(shader) ?? '';
-      throw new FilterShaderError(`The ${label} shader did not compile: ${log}`);
+      throw new FilterGpuUnavailableError('compile', `The ${label} shader did not compile: ${log}`);
     }
     compiled = true;
     return shader;
@@ -242,7 +275,7 @@ class RunResources {
   ): WebGLTexture {
     const { gl } = this;
     const texture = gl.createTexture();
-    if (!texture) throw new FilterShaderError('Could not create a texture');
+    if (!texture) throw new FilterGpuUnavailableError('gl-error', 'Could not create a texture');
     this.textures.push(texture);
     gl.bindTexture(gl.TEXTURE_2D, texture);
     // Integer textures cannot be filtered; NEAREST is required for completeness.
@@ -266,14 +299,14 @@ class RunResources {
           ? this.texture(gl.RGBA16UI, gl.RGBA_INTEGER, gl.UNSIGNED_SHORT, this.width, this.height, null)
           : this.texture(gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, this.width, this.height, null);
     const framebuffer = gl.createFramebuffer();
-    if (!framebuffer) throw new FilterShaderError('Could not create a framebuffer');
+    if (!framebuffer) throw new FilterGpuUnavailableError('gl-error', 'Could not create a framebuffer');
     const created = { format, texture, framebuffer };
     this.targets.push(created);
     gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
     const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
     if (status !== gl.FRAMEBUFFER_COMPLETE) {
-      throw new FilterShaderError(`Framebuffer incomplete (0x${status.toString(16)})`);
+      throw new FilterGpuUnavailableError('gl-error', `Framebuffer incomplete (0x${status.toString(16)})`);
     }
     return created;
   }
@@ -293,25 +326,89 @@ type PassInputs = {
   ints?: Readonly<Record<string, number>>;
 };
 
+/** The most GL error flags one drain reads: WebGL keeps at most one per error code. */
+const MAX_DRAINED_GL_ERRORS = 8;
+
+/** Why a run failed, from the context as it is now: a lost context first, then OUT_OF_MEMORY. */
+const classifyRunFailure = (gl: WebGL2RenderingContext, fallback: GpuFailureReason): GpuFailureReason => {
+  if (gl.isContextLost()) return 'context-lost';
+  for (let read = 0; read < MAX_DRAINED_GL_ERRORS; read++) {
+    const error = gl.getError();
+    if (error === gl.NO_ERROR) break;
+    if (error === gl.OUT_OF_MEMORY) return 'out-of-memory';
+  }
+  return fallback;
+};
+
+const RUN_FAILURE_MESSAGES: Record<GpuFailureReason, string> = {
+  'no-webgl2': 'WebGL2 is not available',
+  'context-lost': 'The WebGL2 context was lost during the run',
+  'out-of-memory': 'The GPU ran out of memory during the run',
+  'texture-limit': "The raster exceeds this GPU's texture size",
+  compile: 'A filter program did not compile',
+  'gl-error': 'A WebGL error stopped the run',
+};
+
 class WebGL2FilterRunner {
   private readonly programs = new Map<ProgramKey, CompiledProgram>();
-  private readonly vertexArray: WebGLVertexArrayObject;
+  private vertexArray: WebGLVertexArrayObject;
   private readonly gl: WebGL2RenderingContext;
+  private readonly onRunFailed: (reason: GpuFailureReason) => void;
 
-  constructor(gl: WebGL2RenderingContext) {
+  constructor(gl: WebGL2RenderingContext, onRunFailed: (reason: GpuFailureReason) => void = () => {}) {
     this.gl = gl;
+    this.onRunFailed = onRunFailed;
     const vertexArray = gl.createVertexArray();
-    if (!vertexArray) throw new FilterShaderError('Could not create a vertex array');
+    if (!vertexArray) throw new FilterGpuUnavailableError('gl-error', 'Could not create a vertex array');
     this.vertexArray = vertexArray;
   }
 
-  get contextLost(): boolean {
-    return this.gl.isContextLost();
+  /**
+   * After the browser restored the context: every program, shader and vertex array of the lost one is
+   * gone. The cache is dropped without deleting (the handles are dead) and programs compile again on
+   * their next use; the vertex array is created now.
+   */
+  rebuildAfterRestore(): void {
+    this.programs.clear();
+    const vertexArray = this.gl.createVertexArray();
+    if (!vertexArray) throw new FilterGpuUnavailableError('gl-error', 'Could not create a vertex array');
+    this.vertexArray = vertexArray;
   }
 
-  /** The largest width or height this context accepts. */
+  /** Whether the context is lost; a context that cannot answer counts as lost. */
+  get contextLost(): boolean {
+    try {
+      return this.gl.isContextLost() !== false;
+    } catch {
+      return true;
+    }
+  }
+
+  /** The largest width or height this context accepts; a lost context may answer null. */
   get maxTextureSize(): number {
     return this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE) as number;
+  }
+
+  /** Reports `reason` to the lifecycle and throws it. */
+  private refuse(reason: GpuFailureReason, message: string): never {
+    this.onRunFailed(reason);
+    throw new FilterGpuUnavailableError(reason, message);
+  }
+
+  /**
+   * Refuses, and reports, a run this context cannot take before anything is allocated: the context is
+   * lost (also when it gives no texture limit, as a lost one does), or a side of the raster is over
+   * MAX_TEXTURE_SIZE. A caller that stages pixels first asks this before staging.
+   */
+  requireCanRun(width: number, height: number): void {
+    if (this.contextLost) this.refuse('context-lost', 'The WebGL2 context is lost');
+    const maxSize = this.maxTextureSize;
+    if (typeof maxSize !== 'number' || !Number.isFinite(maxSize) || maxSize <= 0) {
+      this.refuse('context-lost', 'The WebGL2 context gave no texture limit: it is lost');
+    }
+    if (width > maxSize || height > maxSize) {
+      this.refuse('texture-limit', `A ${width}×${height} raster exceeds this GPU's texture size (${maxSize})`);
+    }
   }
 
   /** Compiles and links the program for `key` once per context, throwing with the driver log on failure. */
@@ -329,13 +426,13 @@ class WebGL2FilterRunner {
       vertex = compileShader(gl, gl.VERTEX_SHADER, VERTEX_SHADER, 'full-screen vertex');
       fragment = compileShader(gl, gl.FRAGMENT_SHADER, source, `${label} fragment`);
       program = gl.createProgram();
-      if (!program) throw new FilterShaderError(`Could not create the ${label} program`);
+      if (!program) throw new FilterGpuUnavailableError('compile', `Could not create the ${label} program`);
       gl.attachShader(program, vertex);
       gl.attachShader(program, fragment);
       gl.linkProgram(program);
       if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
         const log = gl.getProgramInfoLog(program) ?? '';
-        throw new FilterShaderError(`The ${label} program did not link: ${log}`);
+        throw new FilterGpuUnavailableError('compile', `The ${label} program did not link: ${log}`);
       }
       const compiled = { program, uniforms: new Map<string, WebGLUniformLocation | null>() };
       this.programs.set(key, compiled);
@@ -370,8 +467,10 @@ class WebGL2FilterRunner {
 
   /**
    * Uploads `pixels`, runs `passes` (which returns the RGBA8UI texture holding the result), packs
-   * that into bytes and reads it back. Throws `FilterShaderError` for anything the GPU cannot do,
-   * before or during the run, so the caller can fall back to the CPU from its untouched input.
+   * that into bytes and reads it back. Throws `FilterGpuUnavailableError` for anything the GPU cannot
+   * do, before or during the run, with its reason, and reports the reason to the lifecycle. The input
+   * is never touched. A stale GL error flag left by an earlier failed run is drained first, so it is
+   * not blamed on this one.
    */
   private execute(
     pixels: Uint8ClampedArray,
@@ -386,16 +485,20 @@ class WebGL2FilterRunner {
     if (pixels.length !== width * height * 4) {
       throw new RangeError(`${pixels.length} bytes are not a ${width}×${height} RGBA raster`);
     }
-    if (this.contextLost) throw new FilterShaderError('The WebGL2 context is lost');
-    const maxSize = this.maxTextureSize;
-    if (width > maxSize || height > maxSize) {
-      throw new FilterShaderError(`A ${width}×${height} raster exceeds this GPU's texture size (${maxSize})`);
-    }
+    const { gl } = this;
+    this.requireCanRun(width, height);
+    // A flag an earlier run left (it threw before reading it) belongs to that run, not this one.
+    for (let read = 0; read < MAX_DRAINED_GL_ERRORS && gl.getError() !== gl.NO_ERROR; read++);
 
     // Compile everything first, so a broken program fails before any GPU work.
-    for (const key of [...programs, 'pack' as const]) this.program(key);
+    try {
+      for (const key of [...programs, 'pack' as const]) this.program(key);
+    } catch (error) {
+      if (!(error instanceof FilterShaderError)) throw error;
+      const reason = classifyRunFailure(gl, 'compile');
+      this.refuse(reason, reason === 'compile' ? error.message : RUN_FAILURE_MESSAGES[reason]);
+    }
 
-    const { gl } = this;
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     gl.pixelStorei(gl.PACK_ALIGNMENT, 1);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
@@ -420,15 +523,29 @@ class WebGL2FilterRunner {
       const output = new Uint8ClampedArray(width * height * 4);
       gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, output);
       // A context lost mid-run reads back zeros without throwing; refuse them.
-      if (gl.isContextLost()) throw new FilterShaderError('The WebGL2 context was lost during the run');
+      if (gl.isContextLost()) throw new FilterGpuUnavailableError('context-lost', RUN_FAILURE_MESSAGES['context-lost']);
       const error = gl.getError();
-      if (error !== gl.NO_ERROR) throw new FilterShaderError(`WebGL error 0x${error.toString(16)} while filtering`);
+      if (error !== gl.NO_ERROR) {
+        throw new FilterGpuUnavailableError(
+          error === gl.OUT_OF_MEMORY ? 'out-of-memory' : 'gl-error',
+          `WebGL error 0x${error.toString(16)} while filtering`
+        );
+      }
       return output;
     } catch (error) {
       // A lost context fails later calls in driver-specific ways (an incomplete framebuffer, a
-      // null object); report the cause, so the fallback reason names it.
-      if (gl.isContextLost()) throw new FilterShaderError('The WebGL2 context was lost during the run');
-      throw error;
+      // null object), and an allocation the driver refused shows as OUT_OF_MEMORY on the flag: report
+      // the cause, so the refusal names it. Anything that is not a GPU failure (a RangeError from the
+      // filter itself) passes through untouched.
+      if (!(error instanceof FilterShaderError) && !gl.isContextLost()) throw error;
+      const fallback = error instanceof FilterGpuUnavailableError ? error.reason : 'gl-error';
+      const reason = classifyRunFailure(gl, fallback);
+      this.onRunFailed(reason);
+      if (error instanceof FilterGpuUnavailableError && error.reason === reason) throw error;
+      throw new FilterGpuUnavailableError(
+        reason,
+        error instanceof Error && reason === fallback ? error.message : RUN_FAILURE_MESSAGES[reason]
+      );
     } finally {
       resources.dispose();
     }
@@ -521,53 +638,210 @@ class WebGL2FilterRunner {
   }
 }
 
-let runner: WebGL2FilterRunner | null = null;
-let unavailable = false;
+const CONTEXT_ATTRIBUTES: WebGLContextAttributes = {
+  alpha: true,
+  antialias: false,
+  depth: false,
+  stencil: false,
+  premultipliedAlpha: false,
+  preserveDrawingBuffer: false,
+};
+
+type RunnerInstance = Readonly<{
+  canvas: OffscreenCanvas;
+  gl: WebGL2RenderingContext;
+  runner: WebGL2FilterRunner;
+  detach: () => void;
+}>;
+
+let instance: RunnerInstance | null = null;
+/** A context was created once: a later `getContext` that returns null is a GPU going away, not no WebGL2. */
+let hadContext = false;
+const gpuStateListeners = new Set<(snapshot: GpuLifecycleSnapshot) => void>();
+
+const notifyGpuState = (snapshot: GpuLifecycleSnapshot) => {
+  for (const listener of [...gpuStateListeners]) {
+    try {
+      listener(snapshot);
+    } catch (error) {
+      console.error('A GPU state listener failed', error);
+    }
+  }
+};
+
+const newLifecycle = (now: () => number, policy: GpuLifecyclePolicy): GpuLifecycle => {
+  const created = createGpuLifecycle({ now, policy });
+  created.subscribe(notifyGpuState);
+  return created;
+};
+
+const defaultClock = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+let lifecycle = newLifecycle(defaultClock, DEFAULT_GPU_LIFECYCLE_POLICY);
+
+/** `gl.isContextLost()`, never throwing: an object that cannot answer is not a usable context. */
+const contextIsLost = (gl: WebGL2RenderingContext): boolean => {
+  try {
+    return gl.isContextLost() !== false;
+  } catch {
+    return true;
+  }
+};
 
 /**
- * The shared runner, created on first use; null where WebGL2 (or `OffscreenCanvas`) is missing.
- * A lost context is dropped so the next call creates a fresh one.
+ * Gives a context back to the browser now (review finding 6), instead of when it is collected:
+ * Chrome keeps about 16 live contexts and evicts the oldest, which may be another canvas of the app.
+ * Never throws; a context that is already lost, or has no such extension, is left as it is.
  */
-export const getWebGL2FilterRunner = (): WebGL2FilterRunner | null => {
-  if (runner && !runner.contextLost) return runner;
-  runner = null;
-  if (unavailable || typeof OffscreenCanvas === 'undefined') return null;
-  let gl: WebGL2RenderingContext | null = null;
+const releaseContext = (gl: WebGL2RenderingContext) => {
   try {
-    gl = new OffscreenCanvas(1, 1).getContext('webgl2', {
-      alpha: true,
-      antialias: false,
-      depth: false,
-      stencil: false,
-      premultipliedAlpha: false,
-      preserveDrawingBuffer: false,
-    }) as WebGL2RenderingContext | null;
+    if (contextIsLost(gl)) return;
+    (gl.getExtension('WEBGL_lose_context') as { loseContext: () => void } | null)?.loseContext();
   } catch {
-    // Some engines throw rather than return null; either way there is no WebGL2 here.
+    // Nothing to release.
   }
-  if (!gl) {
-    unavailable = true;
+};
+
+const dropInstance = () => {
+  const dropped = instance;
+  instance = null;
+  if (!dropped) return;
+  // Listeners first: the loss this causes is ours, not news for the lifecycle.
+  dropped.detach();
+  releaseContext(dropped.gl);
+};
+
+/**
+ * Listens on `canvas` for the loss and restore of its context. `preventDefault` on the loss is what
+ * allows the browser to restore it. Only the current instance's canvas moves the lifecycle.
+ */
+const listenForContextEvents = (canvas: OffscreenCanvas): (() => void) => {
+  if (typeof canvas.addEventListener !== 'function') return () => {};
+  const onLost = (event: Event) => {
+    event.preventDefault();
+    if (instance?.canvas === canvas) lifecycle.dispatch({ type: 'contextlost' });
+  };
+  const onRestored = () => {
+    if (instance?.canvas === canvas) lifecycle.dispatch({ type: 'contextrestored' });
+  };
+  canvas.addEventListener('webglcontextlost', onLost);
+  canvas.addEventListener('webglcontextrestored', onRestored);
+  return () => {
+    canvas.removeEventListener('webglcontextlost', onLost);
+    canvas.removeEventListener('webglcontextrestored', onRestored);
+  };
+};
+
+/** A new context and its runner, or null with the reason recorded. Never throws. */
+const createInstance = (): WebGL2FilterRunner | null => {
+  const absent = hadContext ? 'context-lost' : 'no-webgl2';
+  if (typeof OffscreenCanvas === 'undefined') {
+    lifecycle.dispatch({ type: 'create-failed', reason: absent });
     return null;
   }
-  runner = new WebGL2FilterRunner(gl);
-  return runner;
+  let gl: WebGL2RenderingContext | null = null;
+  let detach = () => {};
+  try {
+    const canvas = new OffscreenCanvas(1, 1);
+    gl = canvas.getContext('webgl2', CONTEXT_ATTRIBUTES) as WebGL2RenderingContext | null;
+    if (!gl) {
+      lifecycle.dispatch({ type: 'create-failed', reason: absent });
+      return null;
+    }
+    // A context that is lost from the start (the GPU process is restarting) is no context yet.
+    if (contextIsLost(gl)) {
+      releaseContext(gl);
+      lifecycle.dispatch({ type: 'create-failed', reason: 'context-lost' });
+      return null;
+    }
+    detach = listenForContextEvents(canvas);
+    // Inside the try (audit M1): a context lost at creation makes `createVertexArray` return null,
+    // which the constructor reports; that is a failed creation, not an error for the caller.
+    const runner = new WebGL2FilterRunner(gl, (reason) => lifecycle.dispatch({ type: 'run-failed', reason }));
+    instance = Object.freeze({ canvas, gl, runner, detach });
+    hadContext = true;
+    lifecycle.dispatch({ type: 'created' });
+    return runner;
+  } catch {
+    // Some engines throw from `getContext` rather than return null; a constructor can fail too.
+    detach();
+    const reason = gl ? (contextIsLost(gl) ? 'context-lost' : 'gl-error') : absent;
+    if (gl) releaseContext(gl);
+    lifecycle.dispatch({ type: 'create-failed', reason });
+    return null;
+  }
+};
+
+/**
+ * The shared runner, or null when the GPU cannot run a filter now; `getGpuState()` then says why.
+ * Never throws.
+ *
+ * A context found lost (by its event or by asking it) is replaced by a fresh one within the creation
+ * budget; a context the browser restored keeps its runner, which rebuilds its vertex array and
+ * compiles its programs again on their next use. Once the state is `blocked` this returns null until
+ * reload.
+ */
+export const getWebGL2FilterRunner = (): WebGL2FilterRunner | null => {
+  const current = instance;
+  if (current && contextIsLost(current.gl)) lifecycle.dispatch({ type: 'contextlost' });
+  const { state } = lifecycle.snapshot();
+  if (current && state === 'available' && !contextIsLost(current.gl)) return current.runner;
+  if (state === 'blocked') {
+    dropInstance();
+    return null;
+  }
+  if (!lifecycle.mayCreate()) return null;
+  if (current && state === 'restoring' && !contextIsLost(current.gl)) {
+    try {
+      current.runner.rebuildAfterRestore();
+      lifecycle.dispatch({ type: 'created' });
+      return current.runner;
+    } catch {
+      lifecycle.dispatch({ type: 'create-failed', reason: contextIsLost(current.gl) ? 'context-lost' : 'gl-error' });
+      dropInstance();
+      return null;
+    }
+  }
+  dropInstance();
+  return createInstance();
 };
 
 export type { WebGL2FilterRunner };
 
+/** The GPU lifecycle as it is now. */
+export const getGpuState = (): GpuLifecycleSnapshot => lifecycle.snapshot();
+
+/** Why the GPU cannot run a filter now, for a caller that got no runner: the state's reason, else `no-webgl2`. */
+export const gpuUnavailableReason = (): GpuFailureReason => lifecycle.snapshot().reason ?? 'no-webgl2';
+
+/**
+ * Records a run the GPU refused before it reached the runner (a caller's own check of a context lost
+ * since it was handed out, or of the texture limit), as the runner records its own.
+ */
+export const reportGpuRunFailure = (reason: GpuFailureReason): void => {
+  lifecycle.dispatch({ type: 'run-failed', reason });
+};
+
+/** Calls `listener` after every change of the GPU state; returns the unsubscribe. */
+export const subscribeGpuState = (listener: (snapshot: GpuLifecycleSnapshot) => void): (() => void) => {
+  const own = (snapshot: GpuLifecycleSnapshot) => listener(snapshot);
+  gpuStateListeners.add(own);
+  return () => {
+    gpuStateListeners.delete(own);
+  };
+};
+
 export type GaussianBlurResult = {
   pixels: Uint8ClampedArray;
-  backend: 'webgl2' | 'cpu';
-  /** Why the GPU was not used, or failed and was replaced by the CPU; null when it ran. */
-  fallbackReason: string | null;
+  backend: 'webgl2';
+  /** Always null: there is no fallback (PEWORK-1027); kept so older callers still read the field. */
+  fallbackReason: null;
 };
 
 /**
- * The Gaussian with the GPU where it can run and the CPU reference otherwise: no WebGL2, a raster
- * over the texture-size limit, a program the driver refuses, or a context lost during the run. The
- * CPU always restarts from `src`, which neither path mutates, so the result is the reference bytes
- * in every case. An invalid radius or raster is a `RangeError` from either path and is not caught.
- * The filter processor reaches the same runner method through the registry's `blur.gaussian` entry.
+ * The Gaussian on the GPU, or a `FilterGpuUnavailableError` naming why not: no WebGL2, a raster over
+ * the texture-size limit, a program the driver refuses, a context lost during the run, the GPU out of
+ * memory. There is no CPU fallback (PEWORK-1027): `gaussianBlurRgba8` is the test oracle. An invalid
+ * radius or raster is a `RangeError`, as from the oracle.
  */
 export function gaussianBlurRgba8Accelerated(
   src: Uint8ClampedArray,
@@ -576,20 +850,27 @@ export function gaussianBlurRgba8Accelerated(
   radius: number
 ): GaussianBlurResult {
   const gpu = getWebGL2FilterRunner();
-  let fallbackReason = 'WebGL2 is not available';
-  if (gpu) {
-    try {
-      return { pixels: gpu.gaussianBlur(src, width, height, radius), backend: 'webgl2', fallbackReason: null };
-    } catch (error) {
-      if (!(error instanceof FilterShaderError)) throw error;
-      fallbackReason = error.message;
+  if (!gpu) {
+    // The radius is checked first, so an invalid one is the same RangeError with or without a GPU.
+    gaussianWeights(radius);
+    if (!Number.isInteger(width) || !Number.isInteger(height) || src.length !== width * height * 4) {
+      throw new RangeError(`${src.length} bytes are not a ${width}×${height} RGBA raster`);
     }
+    const reason = gpuUnavailableReason();
+    throw new FilterGpuUnavailableError(reason, RUN_FAILURE_MESSAGES[reason]);
   }
-  return { pixels: gaussianBlurRgba8(src, width, height, radius), backend: 'cpu', fallbackReason };
+  return { pixels: gpu.gaussianBlur(src, width, height, radius), backend: 'webgl2', fallbackReason: null };
 }
 
-/** For tests: forget the cached runner and availability. */
-export const resetWebGL2FilterRunnerForTests = (): void => {
-  runner = null;
-  unavailable = false;
+/**
+ * For tests: forget the runner and start a fresh lifecycle, optionally with an injected clock and
+ * policy. Listeners subscribed with `subscribeGpuState` stay subscribed and hear the reset.
+ */
+export const resetWebGL2FilterRunnerForTests = (
+  options: Readonly<{ now?: () => number; policy?: GpuLifecyclePolicy }> = {}
+): void => {
+  dropInstance();
+  hadContext = false;
+  lifecycle = newLifecycle(options.now ?? defaultClock, options.policy ?? DEFAULT_GPU_LIFECYCLE_POLICY);
+  notifyGpuState(lifecycle.snapshot());
 };

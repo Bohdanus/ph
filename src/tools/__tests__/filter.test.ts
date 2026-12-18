@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { filter, getLastFilterBackend, validateFilterToolArgs, type FilterToolArgs } from '../filter.ts';
-import { getWebGL2FilterRunner, resetWebGL2FilterRunnerForTests } from '../../filters/webgl2-filter-runner.ts';
+import {
+  FilterGpuUnavailableError,
+  INVERT_FRAGMENT_SHADER,
+  getWebGL2FilterRunner,
+  resetWebGL2FilterRunnerForTests,
+} from '../../filters/webgl2-filter-runner.ts';
+import { oracleWebGL2Runner } from '../../__tests__/fixtures/oracle-webgl2-runner.ts';
 import type { FilterStack } from '../../filters/filter-stack.ts';
 import { FilterContractError, type FilterStackV2 } from '../../filters/filter-contract.ts';
 import { createMockImageBitmap } from '../../__tests__/fixtures/canvas.ts';
@@ -14,7 +20,11 @@ import {
 } from '../../filters/precomputed-filter-result.ts';
 import { studioFilterBytes } from '../../filters/studio-bands.ts';
 
-/** Same read-back canvas as `curves.test.ts`; `webgl2` is refused, as on a device without it. */
+/**
+ * Same read-back canvas as `curves.test.ts`. Its `webgl2` context is null unless a test sets one,
+ * and it is reached only by a test that switches to the real runner (`useRealRunner`); every other
+ * test runs on the oracle stand-in, since Invert runs on the GPU only (PEWORK-1027).
+ */
 class PixelOffscreenCanvas {
   static seed = new Uint8ClampedArray();
   static instances: PixelOffscreenCanvas[] = [];
@@ -37,18 +47,48 @@ class PixelOffscreenCanvas {
   }
 
   getContext(kind: string) {
-    if (kind === 'webgl2') return PixelOffscreenCanvas.webgl2;
+    if (kind === 'webgl2') {
+      // The runner's own canvas is not a pixel canvas: `instances` lists only those.
+      PixelOffscreenCanvas.instances.splice(PixelOffscreenCanvas.instances.indexOf(this), 1);
+      return PixelOffscreenCanvas.webgl2;
+    }
     return PixelOffscreenCanvas.instances[0] === this ? this.ctx : null;
   }
 }
 
 /** The selection's coverage, one byte per pixel, as `createSelectionAlphaMask` would build it. */
 const selectionMask = vi.hoisted(() => ({ value: null as Uint8Array | null }));
-// Transparent wrapper: every test gets the real runner, except where one asks for a fake once.
+// A wrapper: each test gets the oracle stand-in (`beforeEach`), the real runner where it asks for it
+// (`useRealRunner`), or a fake once.
+const realRunner = vi.hoisted(() => ({ get: null as null | (() => unknown) }));
 vi.mock('../../filters/webgl2-filter-runner.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../filters/webgl2-filter-runner.ts')>();
+  realRunner.get = actual.getWebGL2FilterRunner;
   return { ...actual, getWebGL2FilterRunner: vi.fn(actual.getWebGL2FilterRunner) };
 });
+const useRealRunner = () => vi.mocked(getWebGL2FilterRunner).mockImplementation(realRunner.get as never);
+const invertOracle = getFilterDefinition('adjustment.invert').algorithms[1]!;
+
+/**
+ * The refusal the processor throws for `args`: typed, no pixels written, the oracle not called. A
+ * refusal known before the run (no GPU, a side over the texture limit) comes before staging: no pixel
+ * canvas is made at all (review finding 11); one found during the run (`staged`) writes nothing.
+ */
+const gpuRefusalOf = (run: () => unknown, { staged = false } = {}): FilterGpuUnavailableError => {
+  const oracle = vi.spyOn(invertOracle, 'cpu');
+  try {
+    run();
+  } catch (error) {
+    expect(error).toBeInstanceOf(FilterGpuUnavailableError);
+    expect(oracle).not.toHaveBeenCalled();
+    expect(PixelOffscreenCanvas.instances).toHaveLength(staged ? 1 : 0);
+    for (const canvas of PixelOffscreenCanvas.instances) expect(canvas.ctx.putImageData).not.toHaveBeenCalled();
+    return error as FilterGpuUnavailableError;
+  } finally {
+    oracle.mockRestore();
+  }
+  throw new Error('expected a FilterGpuUnavailableError, and the processor returned');
+};
 
 vi.mock('../../util/selection.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../util/selection.ts')>()),
@@ -75,6 +115,7 @@ describe('filter processor', () => {
     PixelOffscreenCanvas.webgl2 = null;
     resetWebGL2FilterRunnerForTests();
     vi.stubGlobal('OffscreenCanvas', PixelOffscreenCanvas as unknown as typeof OffscreenCanvas);
+    vi.mocked(getWebGL2FilterRunner).mockImplementation(() => oracleWebGL2Runner({ INVERT_FRAGMENT_SHADER }));
   });
 
   afterEach(() => {
@@ -89,13 +130,27 @@ describe('filter processor', () => {
     expect(result).not.toBeInstanceOf(Promise);
   });
 
-  it('inverts colour and keeps alpha, including fully transparent pixels, on the CPU without WebGL2', () => {
+  it('inverts colour and keeps alpha, including fully transparent pixels, on the GPU', () => {
     const [result] = filter({ size, bitmap })({ toolName: 'filter', stack: invertStack } satisfies FilterToolArgs);
     expect(bufferOf(result)).toEqual([245, 155, 55, 255, 255, 0, 127, 0]);
-    expect(getLastFilterBackend()).toBe('cpu');
+    expect(getLastFilterBackend()).toBe('webgl2');
+  });
+
+  // PEWORK-1027: these ran the CPU reference without WebGL2; now they refuse, typed, and write nothing.
+  it.each([
+    ['version 1', invertStack],
+    ['version 2', invertV2],
+  ])('without WebGL2 %s Invert is refused as no-webgl2, with no pixels written and no CPU run', (_label, stack) => {
+    useRealRunner();
+    const refusal = gpuRefusalOf(() =>
+      filter({ size, bitmap })({ toolName: 'filter', stack } satisfies FilterToolArgs)
+    );
+    expect(refusal.reason).toBe('no-webgl2');
   });
 
   it('leaves pixels alone for an empty or fully hidden stack', () => {
+    // Without a GPU too: a stack that runs nothing needs none (review finding 11, the precheck).
+    useRealRunner();
     const [empty] = filter({ size, bitmap })({ toolName: 'filter', stack: { version: 1, filters: [] } });
     expect(bufferOf(empty)).toEqual([10, 100, 200, 255, 0, 255, 128, 0]);
 
@@ -118,10 +173,10 @@ describe('filter processor', () => {
     expect(run).toThrow('Filter entry 0 ("b"): Version 1 has no filter "blur.gaussian".');
   });
 
-  it('runs version 2 Invert on the CPU with version 1’s bytes when nothing is selected', () => {
+  it('runs version 2 Invert on the GPU with version 1’s bytes when nothing is selected', () => {
     const [result] = filter({ size, bitmap })({ toolName: 'filter', stack: invertV2 } satisfies FilterToolArgs);
     expect(bufferOf(result)).toEqual([245, 155, 55, 255, 255, 0, 127, 0]);
-    expect(getLastFilterBackend()).toBe('cpu');
+    expect(getLastFilterBackend()).toBe('webgl2');
   });
 
   it('applies version 2 through the selection at coverage 0, 128 and 255', () => {
@@ -177,15 +232,22 @@ describe('filter processor', () => {
     }
     expect(thrown).toBeInstanceOf(FilterContractError);
     expect((thrown as FilterContractError).code).toBe(code);
-    expect(PixelOffscreenCanvas.instances[0]?.ctx.drawImage).not.toHaveBeenCalled();
-    expect(PixelOffscreenCanvas.instances[0]?.ctx.putImageData).not.toHaveBeenCalled();
+    // Refused before staging: no pixel canvas at all, so nothing is drawn or written.
+    expect(PixelOffscreenCanvas.instances).toHaveLength(0);
     // The durable converter's check refuses the same args without running them.
     expect(() => validateFilterToolArgs(args)).toThrow(FilterContractError);
   });
 
-  it('takes a layer past the GPU texture side limit on the CPU reference, with no error reported', () => {
+  // PEWORK-1027: a layer past the GPU texture side limit used to go to the CPU reference; now it is
+  // refused as texture-limit, before anything compiles or is allocated.
+  it.each([
+    ['version 1', invertStack],
+    ['version 2', invertV2],
+  ])('refuses a %s layer past the GPU texture side limit, before any GPU work', (_label, stack) => {
+    useRealRunner();
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     const compiled = vi.fn();
+    const createTexture = vi.fn();
     const MAX_TEXTURE_SIZE = 3379;
     // A context that would filter fine, except that its textures are one pixel on a side.
     PixelOffscreenCanvas.webgl2 = new Proxy(
@@ -196,6 +258,7 @@ describe('filter processor', () => {
           compiled();
           return {};
         },
+        createTexture,
         // Only the texture side limit is small; any other parameter asked for would read as roomy, so
         // the test fails if the code consults a different limit.
         getParameter: (parameter: number) => (parameter === MAX_TEXTURE_SIZE ? 1 : 16384),
@@ -212,54 +275,13 @@ describe('filter processor', () => {
       }
     );
 
-    const [result] = filter({ size, bitmap })({ toolName: 'filter', stack: invertStack } satisfies FilterToolArgs);
-    expect(bufferOf(result)).toEqual([245, 155, 55, 255, 255, 0, 127, 0]);
-    expect(getLastFilterBackend()).toBe('cpu');
-    expect(error).not.toHaveBeenCalled();
-    // The GPU path was not entered at all, so nothing was compiled.
-    expect(compiled).not.toHaveBeenCalled();
-  });
-
-  it('takes a version 2 layer past the GPU texture side limit on the CPU reference, with no error reported', () => {
-    const run = () =>
-      bufferOf(filter({ size, bitmap })({ toolName: 'filter', stack: invertV2 } satisfies FilterToolArgs)[0]);
-    const expected = run();
-    expect(getLastFilterBackend()).toBe('cpu');
-
-    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const compiled = vi.fn();
-    const MAX_TEXTURE_SIZE = 3379;
-    // A context that would filter fine, except that its textures are one pixel on a side.
-    PixelOffscreenCanvas.webgl2 = new Proxy(
-      {
-        isContextLost: () => false,
-        createVertexArray: () => ({}),
-        createShader: () => {
-          compiled();
-          return {};
-        },
-        getParameter: (parameter: number) => (parameter === MAX_TEXTURE_SIZE ? 1 : 16384),
-      },
-      {
-        get: (target, key) =>
-          key in target
-            ? target[key as keyof typeof target]
-            : key === 'MAX_TEXTURE_SIZE'
-              ? MAX_TEXTURE_SIZE
-              : typeof key === 'string' && /^[A-Z_0-9]+$/.test(key)
-                ? 2
-                : () => {},
-      }
+    const refusal = gpuRefusalOf(() =>
+      filter({ size, bitmap })({ toolName: 'filter', stack } satisfies FilterToolArgs)
     );
-    resetWebGL2FilterRunnerForTests();
-    // The fake canvas hands its 2D context to the first instance of a run only.
-    PixelOffscreenCanvas.instances = [];
-
-    expect(run()).toEqual(expected);
-    expect(getLastFilterBackend()).toBe('cpu');
+    expect(refusal.reason).toBe('texture-limit');
     expect(error).not.toHaveBeenCalled();
-    // The GPU path was not entered at all, so nothing was compiled.
     expect(compiled).not.toHaveBeenCalled();
+    expect(createTexture).not.toHaveBeenCalled();
   });
 
   describe('a result computed ahead in slices (PEWORK-248)', () => {
@@ -348,13 +370,12 @@ describe('filter processor', () => {
         ({ maxTextureSize: 16384, runFragment: (data: Uint8ClampedArray) => data.slice() }) as never;
 
       // Control: the fake alone reports the GPU, so the next assertion has something to lose.
-      vi.mocked(getWebGL2FilterRunner).mockReturnValueOnce(fakeRunner());
+      vi.mocked(getWebGL2FilterRunner).mockImplementation(fakeRunner);
       run({ ...stack, filters: [stack.filters[0]!] });
       expect(getLastFilterBackend()).toBe('webgl2');
 
       const marker = new Uint8ClampedArray(12).fill(77);
       offer(1, marker);
-      vi.mocked(getWebGL2FilterRunner).mockReturnValueOnce(fakeRunner());
       expect(run(stack)).toEqual(Array(12).fill(77));
       expect(hasPrecomputedFilterResult()).toBe(false);
       expect(getLastFilterBackend()).toBe('cpu');
@@ -371,8 +392,10 @@ describe('filter processor', () => {
     });
   });
 
-  it('falls back to the CPU reference, not the unfiltered input, when the GPU program fails', () => {
-    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  // PEWORK-1027: this fell back to the CPU reference; now a program the driver refuses is a typed
+  // `compile` refusal, and nothing is written.
+  it('refuses with compile, not the unfiltered input and not the CPU, when the GPU program fails', () => {
+    useRealRunner();
     // A context whose shaders never compile.
     PixelOffscreenCanvas.webgl2 = new Proxy(
       {
@@ -382,20 +405,25 @@ describe('filter processor', () => {
         getShaderParameter: () => false,
         getShaderInfoLog: () => 'forced failure',
         getParameter: () => 16384,
+        getError: () => 0,
       },
       {
         get: (target, key) =>
           key in target
             ? target[key as keyof typeof target]
-            : typeof key === 'string' && /^[A-Z_0-9]+$/.test(key)
-              ? 1
-              : () => {},
+            : key === 'NO_ERROR'
+              ? 0
+              : typeof key === 'string' && /^[A-Z_0-9]+$/.test(key)
+                ? 1
+                : () => {},
       }
     );
 
-    const [result] = filter({ size, bitmap })({ toolName: 'filter', stack: invertStack } satisfies FilterToolArgs);
-    expect(bufferOf(result)).toEqual([245, 155, 55, 255, 255, 0, 127, 0]);
-    expect(getLastFilterBackend()).toBe('cpu');
-    expect(String(error.mock.calls[0]?.[1])).toContain('forced failure');
+    const refusal = gpuRefusalOf(
+      () => filter({ size, bitmap })({ toolName: 'filter', stack: invertStack } satisfies FilterToolArgs),
+      { staged: true }
+    );
+    expect(refusal.reason).toBe('compile');
+    expect(refusal.message).toContain('forced failure');
   });
 });

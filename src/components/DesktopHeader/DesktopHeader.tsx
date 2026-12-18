@@ -29,6 +29,8 @@ import { useDevicePixelRatio } from '../../hooks/useDevicePixelRatio.ts';
 import { useWorkspaceFitScale } from '../../hooks/useWorkspaceFitScale.ts';
 import { useIsMobileViewport } from '../../hooks/useMediaQuery.ts';
 import { rasterCommandRefusal } from '../../hooks/raster-command-refusal.ts';
+import { filterMenuGpuRefusal } from '../../hooks/filter-gpu-refusal.ts';
+import { useGpuState } from '../../hooks/useGpuState.ts';
 import { getActiveSelection } from '../../util/selection.ts';
 import { FILTER_MENU, getFilterDefinition, type FilterMenuType } from '../../filters/filter-registry.ts';
 import FilterDialog from '../FilterDialog/FilterDialog.tsx';
@@ -356,6 +358,9 @@ const DesktopHeader = () => {
   // A filter command's reason, known before the click, shown the way an adjustment's is. The checks
   // are `rasterCommandRefusal`'s for `filter`, named for the command; the dialog checks again.
   const activeLayer = activeLayerId ? layers[activeLayerId] : undefined;
+  // A filter with a GPU form is disabled, with the reason, once the GPU is known to be unusable.
+  // The probe creates the shared context: only once there is an image a filter could run on.
+  const gpuState = useGpuState(openMenu === 'filter' && hasImage);
   const filterCommandRefusal = (type: FilterMenuType): string | null =>
     hasImage
       ? (rasterCommandRefusal(
@@ -367,7 +372,11 @@ const DesktopHeader = () => {
             hasSelection: Boolean(getActiveSelection(selections ?? [], activeSelectionId ?? null)),
           },
           getFilterDefinition(type).label
-        )?.message ?? null)
+        )?.message ??
+        (getFilterDefinition(type).execution === 'async-cpu-sliced'
+          ? null
+          : filterMenuGpuRefusal(gpuState, getFilterDefinition(type).label)?.message) ??
+        null)
       : null;
 
   const openFilterDialog = (type: FilterMenuType) => {

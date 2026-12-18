@@ -8,7 +8,7 @@ import { useHistory } from '../useHistory.ts';
 import { HistoryReplayEntryError, replayHistory, type HistoryReplayDependencies } from '../history-replay.ts';
 import { filter, type FilterToolArgs } from '../../tools/filter.ts';
 import { FilterContractError, type FilterStackV2 } from '../../filters/filter-contract.ts';
-import { resetWebGL2FilterRunnerForTests } from '../../filters/webgl2-filter-runner.ts';
+import { FilterGpuUnavailableError, resetWebGL2FilterRunnerForTests } from '../../filters/webgl2-filter-runner.ts';
 import { OPEN_DOCUMENT_ACTION, RENAME_LAYER_ACTION, TOOL_ACTION } from '../../util/constants.ts';
 import { createMockCanvasContext } from '../../__tests__/fixtures/canvas.ts';
 import type { HistoryItem } from '../history-types.ts';
@@ -26,6 +26,16 @@ import type { ToolArgs } from '../tool-types.ts';
 
 /** The selection's coverage, one byte per pixel, as `createSelectionAlphaMask` would build it. */
 const selectionMask = vi.hoisted(() => ({ value: null as Uint8Array | null }));
+/**
+ * jsdom has no GPU, and filters with a GPU form run on the GPU only (PEWORK-1027): the runner here is
+ * the oracle stand-in, or none at all where a test takes the GPU away.
+ */
+const gpu = vi.hoisted(() => ({ available: true }));
+vi.mock('../../filters/webgl2-filter-runner.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../filters/webgl2-filter-runner.ts')>();
+  const { oracleWebGL2Runner } = await import('../../__tests__/fixtures/oracle-webgl2-runner.ts');
+  return { ...actual, getWebGL2FilterRunner: () => (gpu.available ? oracleWebGL2Runner(actual) : null) };
+});
 vi.mock('../../util/selection.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../util/selection.ts')>()),
   createSelectionAlphaMask: () => selectionMask.value,
@@ -140,6 +150,7 @@ const replayDependencies: HistoryReplayDependencies = {
 beforeEach(() => {
   PixelCanvas.seed = new Uint8ClampedArray(ORIGINAL);
   selectionMask.value = null;
+  gpu.available = true;
   resetWebGL2FilterRunnerForTests();
   vi.stubGlobal('OffscreenCanvas', PixelCanvas);
 });
@@ -173,6 +184,33 @@ describe('one exact fixture through preview, Apply, Undo and Redo', () => {
     // Redo: the stored args, run again, give the same bytes.
     const redone = replayHistory(history, 1, SIZE, replayDependencies);
     expect(pixelsOf(redone.layers['layer-1'])).toEqual(expected);
+  });
+});
+
+describe('replay without a usable GPU (PEWORK-1027)', () => {
+  it('fails the navigation closed with the typed needs-GPU error, naming the entry, and keeps the prefix', () => {
+    const history = [
+      baseline(),
+      toolEntry('invert-v1', invertV1),
+      toolEntry('invert-v2', { toolName: 'filter', stack: invertV2 }),
+    ];
+    expect(pixelsOf(replayHistory(history, 1, SIZE, replayDependencies).layers['layer-1'])).toEqual(INVERTED);
+
+    gpu.available = false;
+    for (const target of [1, 2]) {
+      let thrown: unknown;
+      try {
+        replayHistory(history, target, SIZE, replayDependencies);
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown, `target ${target}`).toBeInstanceOf(HistoryReplayEntryError);
+      expect(thrown).toMatchObject({ historyId: 'invert-v1', actionName: TOOL_ACTION });
+      expect((thrown as Error).cause).toBeInstanceOf(FilterGpuUnavailableError);
+      expect(((thrown as Error).cause as FilterGpuUnavailableError).reason).toBe('no-webgl2');
+    }
+    // The baseline needs no GPU and still replays.
+    expect(replayHistory(history, 0, SIZE, replayDependencies).layers['layer-1']?.tmpCanvas).toBeNull();
   });
 });
 
@@ -306,5 +344,64 @@ describe('a loaded document with a valid prefix and one unknown version 2 algo',
     const redone = probe.current!.getCurrentState();
     expect(redone.historyIndex).toBe(1);
     expect(pixelsOf(redone.layers['layer-1'])).toEqual(INVERTED);
+  });
+});
+
+describe('history navigation without a usable GPU (PEWORK-1027)', () => {
+  it('refuses the redo with the typed error and moves nothing; the redo runs once the GPU is back', async () => {
+    vi.spyOn(layerRenderer, 'drawLayersToCanvas').mockReturnValue(true);
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const probe = { current: null as ProbeValue | null };
+    const Probe = createProbe(probe);
+    render(
+      <StoreProvider>
+        <Probe />
+      </StoreProvider>
+    );
+    act(() => {
+      probe.current!.dispatch({
+        type: 'REPLACE_DOCUMENT',
+        payload: {
+          documentId: 'filter-gpu-only',
+          history: [baseline(), toolEntry('invert-v1', invertV1)],
+          historyIndex: 0,
+          updates: {
+            layers: { 'layer-1': imageLayer() },
+            activeLayerId: 'layer-1',
+            totalSize: { ...SIZE },
+            documentFrame: { x: 0, y: 0, ...SIZE },
+            hasImage: true,
+            hasUnsavedChanges: true,
+          },
+        },
+      });
+    });
+    const loaded = probe.current!.getCurrentState();
+
+    gpu.available = false;
+    await act(async () => {
+      await probe.current!.reset(1);
+    });
+    const refused = probe.current!.getCurrentState();
+    expect(refused.historyIndex).toBe(0);
+    expect(refused.history).toBe(loaded.history);
+    expect(refused.layers).toBe(loaded.layers);
+    const reported = consoleError.mock.calls.find(([message]) => message === 'History replay is unavailable')?.[1];
+    expect(reported).toBeInstanceOf(HistoryReplayEntryError);
+    expect((reported as Error).cause).toBeInstanceOf(FilterGpuUnavailableError);
+
+    gpu.available = true;
+    await act(async () => {
+      await probe.current!.reset(1);
+    });
+    const redone = probe.current!.getCurrentState();
+    expect(redone.historyIndex).toBe(1);
+    expect(pixelsOf(redone.layers['layer-1'])).toEqual(INVERTED);
+    // The transient GPU failure marked the durable history unavailable; a successful navigation
+    // after it returns it to current, with no diagnostics left over.
+    expect(loaded.durableStatus).toBe('current');
+    expect(refused.durableStatus).toBe('unavailable');
+    expect(redone.durableStatus).toBe('current');
+    expect(redone.durableDiagnostics).toEqual([]);
   });
 });

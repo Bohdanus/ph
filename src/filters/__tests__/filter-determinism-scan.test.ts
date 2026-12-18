@@ -81,6 +81,13 @@ const ALLOWED: Readonly<Record<string, { counts: Readonly<Record<string, number>
       'event loop. Time decides WHEN a unit runs, never what it computes: the joined result equals `cpu` byte for ' +
       'byte whatever the slice size (`filter-registry.test.ts`, "the sliced form joins to exactly what cpu returns").',
   },
+  'src/filters/webgl2-filter-runner.ts': {
+    counts: { 'performance.now': 1, 'Date.now': 1 },
+    reason:
+      'The runner’s default clock (`performance.now`, else `Date.now`) feeds the GPU lifecycle, which uses it only ' +
+      'to schedule context re-creation: the creation budget window and the retry backoff (PEWORK-1027). The clock ' +
+      'decides WHETHER and WHEN a context is created, never a pixel: a run either succeeds on the GPU or is refused.',
+  },
   'src/util/studio-filters.ts': {
     counts: { 'Math.sqrt': 1, '**': 1 },
     reason:
@@ -216,6 +223,8 @@ describe('the filter determinism scan (every module, derived)', () => {
       'src/filters/filter-registry.ts',
       'src/filters/filter-stack.ts',
       'src/filters/gaussian.ts',
+      'src/filters/gpu-filter-dispatch.ts',
+      'src/filters/gpu-runner-lifecycle.ts',
       'src/filters/min-max.ts',
       'src/filters/mosaic.ts',
       'src/filters/offset.ts',

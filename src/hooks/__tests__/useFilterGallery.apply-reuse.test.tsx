@@ -24,8 +24,8 @@ import type { RasterCommandResult } from '../raster-command-refusal.ts';
  * the processor again, and computes once only when a valid Apply has no record it may reuse.
  *
  * Unlike `useFilterGallery.draft-store.test.tsx`, the REAL `filter` processor runs here, on canvases
- * that keep their pixels (`PixelCanvas`; WebGL2 is refused, as on a device without it, so the CPU
- * reference runs), through the real `StoreProvider`, `useLayers` and `useHistory`. The processor is
+ * that keep their pixels (`PixelCanvas`; jsdom has no GPU, so the runner is the oracle stand-in of
+ * `oracle-webgl2-runner.ts`, since Invert runs on the GPU only, PEWORK-1027), through the real `StoreProvider`, `useLayers` and `useHistory`. The processor is
  * wrapped, not replaced: every call that reaches it is counted, whoever made it (preview, Apply,
  * undo or redo replay), and it returns exactly what the real one returns. So "Apply made 0 processor
  * calls" is a count, and "the committed bytes equal the computed result" compares bytes the real
@@ -35,6 +35,12 @@ import type { RasterCommandResult } from '../raster-command-refusal.ts';
  * leaves behind: its result, the processor count, the preview slots (by identity), the history (by
  * identity) and every layer's bytes. The exact current preview is the control beside it.
  */
+
+vi.mock('../../filters/webgl2-filter-runner.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../filters/webgl2-filter-runner.ts')>();
+  const { oracleWebGL2Runner } = await import('../../__tests__/fixtures/oracle-webgl2-runner.ts');
+  return { ...actual, getWebGL2FilterRunner: () => oracleWebGL2Runner(actual) };
+});
 
 vi.mock('../../contexts/layer-renderer.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../contexts/layer-renderer.ts')>();
