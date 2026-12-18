@@ -897,6 +897,21 @@ describe('ViewToolArea gesture ownership (PEWORK-593)', () => {
     expect(queryByTestId('zoom-marquee')).not.toBeNull();
   });
 
+  it('gives the capture back once when the tool area unmounts mid-drag, so the pointer is not left captured', () => {
+    const view = renderArea('hand');
+    const { surface } = view;
+    setSurfaceBounds(surface);
+    press(surface, 1, 100, 100);
+    expect(surface.setPointerCapture).toHaveBeenCalledWith(1);
+    expect(surface.releasePointerCapture).not.toHaveBeenCalled();
+
+    view.unmount();
+
+    expect(surface.releasePointerCapture).toHaveBeenCalledTimes(1);
+    expect(surface.releasePointerCapture).toHaveBeenCalledWith(1);
+    expect(state.setViewState).not.toHaveBeenCalled();
+  });
+
   it('does not apply a pan gesture as zoom or rotation after a switch to another mode', () => {
     const view = renderArea('hand');
     press(view.surface, 1, 100, 100);
