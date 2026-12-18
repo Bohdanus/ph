@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { encodeGif } from '../gif-utils.ts';
+import { encodeGif, visiblePixelSample } from '../gif-utils.ts';
 
 import { decodeIndices, graphicControl, imageBlock, parseGif, type GifBlock } from './fixtures/gif-reader.ts';
 
@@ -327,6 +327,34 @@ describe('GIF transparent palette slot', () => {
     for (let pixel = 0; pixel < width * height; pixel += 1) {
       expect(gif.globalColorTable[indices[pixel]]).toEqual([data[pixel * 4], data[pixel * 4 + 1], data[pixel * 4 + 2]]);
     }
+  });
+});
+
+describe('GIF visible-only palette (PEWORK-633)', () => {
+  it('does not let discarded pixels take palette entries from the visible colours', async () => {
+    const visibleColors = Array.from({ length: 16 }, (_, index) => [index * 17, (15 - index) * 17, 85]);
+    const pixels: number[][] = [];
+    for (const color of visibleColors) for (let repeat = 0; repeat < 7; repeat += 1) pixels.push([...color, 255]);
+    const visible = pixels.length;
+    // Every 4-bit RGB bin once, fully transparent: 4096 colours that never reach the output.
+    for (let bin = 0; bin < 4096; bin += 1)
+      pixels.push([(bin >> 8) * 16 + 8, ((bin >> 4) & 15) * 16 + 8, (bin & 15) * 16 + 8, 0]);
+    const gif = await encode(pixels.length, 1, new Uint8ClampedArray(pixels.flat()));
+    const indices = decodeIndices(imageBlock(gif));
+
+    for (let pixel = 0; pixel < visible; pixel += 1) {
+      expect(gif.globalColorTable[indices[pixel]]).toEqual(pixels[pixel].slice(0, 3));
+    }
+    for (let pixel = visible; pixel < pixels.length; pixel += 1) expect(indices[pixel]).toBe(0);
+  });
+
+  it('samples visible pixels only, in raster order, and leaves uniform frames untouched', () => {
+    const data = new Uint8ClampedArray([1, 1, 1, 255, 9, 9, 9, 0, 2, 2, 2, 128, 8, 8, 8, 127]);
+    expect(Array.from(visiblePixelSample(data))).toEqual([1, 1, 1, 255, 2, 2, 2, 128]);
+    const opaque = new Uint8ClampedArray([1, 1, 1, 255, 2, 2, 2, 255]);
+    expect(visiblePixelSample(opaque)).toBe(opaque);
+    const clear = new Uint8ClampedArray([1, 1, 1, 0, 2, 2, 2, 0]);
+    expect(visiblePixelSample(clear)).toBe(clear);
   });
 });
 
