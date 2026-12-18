@@ -643,11 +643,31 @@ describe('loadImageFile rejection paths', () => {
 
   it('refuses unrecognized explicit dimensions instead of substituting the default size', async () => {
     const decoders = installBrowserDecoders();
-    const file = new File(['<svg width="100000em" height="100000em"/>'], 'sized.svg', {
+    const file = new File(['<svg width="100000vw" height="100000vw"/>'], 'sized.svg', {
       type: 'image/svg+xml',
     });
 
     await expect(loadDocumentFile(file)).rejects.toThrow('unsupported intrinsic dimension');
+
+    expect(decoders.reader).toBeUndefined();
+  });
+
+  it('imports font-relative SVG lengths against a 16 px em (PEWORK-457)', async () => {
+    const decoders = installBrowserDecoders();
+    const file = new File(['<svg width="10em" height="2rem"/>'], 'em.svg', { type: 'image/svg+xml' });
+
+    await expect(loadDocumentFile(file)).resolves.toMatchObject({ fileName: 'em.svg' });
+
+    expect(decoders.reader).toBeDefined();
+  });
+
+  it('still refuses a font-relative length that resolves past the size limit', async () => {
+    const decoders = installBrowserDecoders();
+    const file = new File(['<svg width="100000em" height="100000em"/>'], 'huge-em.svg', {
+      type: 'image/svg+xml',
+    });
+
+    await expect(loadDocumentFile(file)).rejects.toThrow();
 
     expect(decoders.reader).toBeUndefined();
   });

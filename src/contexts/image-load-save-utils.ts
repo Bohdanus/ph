@@ -700,16 +700,29 @@ function svgLengthInPixels(value: string | null): number | undefined {
   if (!value) return undefined;
   const trimmed = value.trim();
   if (trimmed.toLowerCase() === 'auto' || trimmed.endsWith('%')) return undefined;
-  const match = /^\s*([+]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*(px|in|cm|mm|pt|pc|q)?\s*$/i.exec(value);
+  const match = /^\s*([+]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*(px|in|cm|mm|pt|pc|q|em|rem|ex|ch)?\s*$/i.exec(value);
   if (!match) throw new Error(`SVG image has an unsupported intrinsic dimension: ${value.trim()}`);
 
   const length = Number(match[1]);
   if (!Number.isFinite(length) || length <= 0) {
     throw new Error(`SVG image has invalid intrinsic dimension: ${value.trim()}`);
   }
-  const scale = ({ px: 1, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, pt: 96 / 72, pc: 16, q: 96 / 101.6 } as const)[
-    (match[2] ?? 'px').toLowerCase() as 'px' | 'in' | 'cm' | 'mm' | 'pt' | 'pc' | 'q'
-  ];
+  // Font-relative lengths resolve against the browser default font: 1em = 1rem = 16px, 1ex = 1ch = 8px (PEWORK-457).
+  const scale = (
+    {
+      px: 1,
+      in: 96,
+      cm: 96 / 2.54,
+      mm: 96 / 25.4,
+      pt: 96 / 72,
+      pc: 16,
+      q: 96 / 101.6,
+      em: 16,
+      rem: 16,
+      ex: 8,
+      ch: 8,
+    } as const
+  )[(match[2] ?? 'px').toLowerCase() as 'px' | 'in' | 'cm' | 'mm' | 'pt' | 'pc' | 'q' | 'em' | 'rem' | 'ex' | 'ch'];
   return length * scale;
 }
 
