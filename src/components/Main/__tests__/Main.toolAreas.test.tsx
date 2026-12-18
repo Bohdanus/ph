@@ -1000,6 +1000,9 @@ describe('Main empty-document actions', () => {
     render(<GuardedMain />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Open image' }));
+    // The failure is also shown, so the visitor is not left with a button that silently did nothing. Awaiting the
+    // alert is what lets the state update it causes land inside the test's act scope.
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not open the image. Please try again.');
     // The dialog threw before it could name a file, so the upload must not have been attempted:
     // the console report and the untouched document are the whole of the failure now that the
     // modal is gone, and the second half is what keeps a handler that still called
@@ -1016,6 +1019,9 @@ describe('Main empty-document actions', () => {
     render(<GuardedMain />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Open image' }));
+    // The failure is also shown, so the visitor is not left with a button that silently did nothing. Awaiting the
+    // alert is what lets the state update it causes land inside the test's act scope.
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not open the image. Please try again.');
 
     // This is the whole point of the two-argument form. Stringified, a rejection that is not an
     // `Error` collapses to `[object Object]` and the reason is gone; passed through, the console
@@ -1055,6 +1061,9 @@ describe('Main empty-document actions', () => {
     render(<GuardedMain />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Custom size…' }));
+    // The failure is also shown, so the visitor is not left with a button that silently did nothing. Awaiting the
+    // alert is what lets the state update it causes land inside the test's act scope.
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not create the document. Please try again.');
     // A rejected dialog yields no size, so no blank document may be created from it — the
     // console report and an unchanged document are the whole of the failure.
     await vi.waitFor(() => expect(consoleError).toHaveBeenCalledWith('Failed to create document:', expect.any(Error)));
@@ -1067,6 +1076,9 @@ describe('Main empty-document actions', () => {
     render(<GuardedMain />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Custom size…' }));
+    // The failure is also shown, so the visitor is not left with a button that silently did nothing. Awaiting the
+    // alert is what lets the state update it causes land inside the test's act scope.
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not create the document. Please try again.');
 
     // Stringified, this would arrive as `Failed to create document: plain failure` — the reason
     // survives by accident for a string, but only because `String(x)` on a string is `x`; an

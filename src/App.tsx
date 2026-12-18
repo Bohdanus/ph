@@ -26,6 +26,7 @@ import { edgePlacement } from './util/edge-placement.ts';
 import { useApp } from './hooks/useApp.ts';
 import { E2E_DEFAULT_DOCUMENT_STORAGE_KEY } from './testing/e2e-startup.ts';
 import { LandingPage } from './components/LandingPage/LandingPage.tsx';
+import { FirstRunChooser } from './components/FirstRunChooser/FirstRunChooser.tsx';
 
 const LANDING_PAGE_VIEWED_KEY = 'lightshopy_landing_viewed';
 
@@ -79,10 +80,29 @@ const HIDE_CHROME_CLASS: Readonly<Record<ChromeRegion, string>> = {
   footer: '[&>[data-chrome=footer]]:hidden',
 };
 
-function AppContainer() {
+function AppContainer({ firstRun }: { firstRun: boolean }) {
+  // The first-run chooser is shell state, not landing-page state: it outlives the landing page that opened it, and
+  // it is never persisted. A reload starts a new `App`, so only the click on Start itself can open it.
+  const [firstRunPending, setFirstRunPending] = useState(firstRun);
+  const chooserFocusRef = useRef<HTMLButtonElement>(null);
+  const { isCheckingAutosave, autosaveMetadata } = useAutoSave();
   const [isLayersDrawerOpen, setIsLayersDrawerOpen] = useState(false);
   const [isToolSheetOpen, setIsToolSheetOpen] = useState(false);
   const [{ hasImage, toolName }] = useStore();
+  // An image that is already there (restored, opened, created) ends the first run for good. Adjusted during render
+  // so the modal never flashes over a document.
+  if (hasImage && firstRunPending) setFirstRunPending(false);
+  // Held back while the workspace is still being checked for a restorable document or is offering one, so the
+  // chooser never competes with the recovery prompt or covers a document about to be restored.
+  const firstRunChooserOpen = firstRunPending && !isCheckingAutosave && !autosaveMetadata && !hasImage;
+  // A dismissal leaves the ordinary empty editor, so focus goes to its primary action. It is done here, after the
+  // commit that lifts `inert`, rather than by the dialog's own focus restore: that one runs while the editor is
+  // still inert, and the button's ref is not attached yet when the dialog mounts in the same commit as the editor.
+  const wasFirstRunChooserOpen = useRef(false);
+  useEffect(() => {
+    if (wasFirstRunChooserOpen.current && !firstRunChooserOpen && !hasImage) chooserFocusRef.current?.focus();
+    wasFirstRunChooserOpen.current = firstRunChooserOpen;
+  }, [firstRunChooserOpen, hasImage]);
   const layout = usePanelLayout();
   const isMobile = useIsMobileViewport();
   const { isOpen: isRightPanelOpen } = useRightPanelVisibility();
@@ -133,7 +153,11 @@ function AppContainer() {
     // reorder, so the focus order the shell has always had is intact.
     <>
       {import.meta.env.DEV && <E2EDefaultDocument />}
+      {firstRunChooserOpen && <FirstRunChooser onClose={() => setFirstRunPending(false)} />}
+      {/* Inert, not unmounted, while the first-run chooser is up: the empty editor's own chooser stays rendered
+          underneath for the visitor to return to, but nothing in it can be reached or activated. */}
       <div
+        inert={firstRunChooserOpen}
         className={`grid h-full grid-rows-[auto_auto_1fr_auto] grid-cols-[auto_1fr_auto] [grid-template-areas:'header_header_header''toolbar_toolbar_toolbar''left_main_right''footer_footer_footer'] max-md:grid-cols-1 max-md:grid-rows-[auto_1fr_auto] max-md:[grid-template-areas:'header''main''bottom'] dark:bg-gray-900 ${hiddenChromeClasses}`}
       >
         <AppKeyboardShortcuts />
@@ -151,7 +175,7 @@ function AppContainer() {
           fallbackClassName="relative overflow-y-auto mobile-safe-bottom"
           fallbackStyle={{ gridArea: 'main' }}
         >
-          <Main />
+          <Main chooserFocusRef={chooserFocusRef} />
         </ErrorBoundary>
 
         <ErrorBoundary
@@ -193,7 +217,7 @@ function AppContainer() {
   );
 }
 
-function EditorApp() {
+function EditorApp({ firstRun }: { firstRun: boolean }) {
   return (
     <FileProvider>
       <ThemeProvider>
@@ -211,7 +235,7 @@ function EditorApp() {
                   <PanelLayoutProvider>
                     <ScreenModeProvider>
                       <RightPanelVisibilityProvider>
-                        <AppContainer />
+                        <AppContainer firstRun={firstRun} />
                       </RightPanelVisibilityProvider>
                     </ScreenModeProvider>
                   </PanelLayoutProvider>
@@ -234,7 +258,12 @@ function App() {
     }
   });
 
+  // True only for the visit on which Start was clicked. Nothing about it is stored: the landing flag keeps its
+  // meaning ("the intro was seen") and a later visit finds no trace of the chooser.
+  const [firstRun, setFirstRun] = useState(false);
+
   const handleStartClick = () => {
+    setFirstRun(true);
     try {
       window.localStorage.setItem(LANDING_PAGE_VIEWED_KEY, 'true');
     } catch {
@@ -244,7 +273,7 @@ function App() {
   };
 
   return showApp ? (
-    <EditorApp />
+    <EditorApp firstRun={firstRun} />
   ) : (
     <ThemeProvider>
       <LandingPage onStart={handleStartClick} />

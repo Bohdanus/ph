@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import AspectPreview from './AspectPreview';
+import type { ReactNode } from 'react';
 import { PRESETS, computePixelsFromPreset } from '../../constants/imagePresets';
 import type { NewDocumentBlankParams } from '../../contexts/tool-types.ts';
 import { PRIMARY_BUTTON, DIALOG_SECONDARY_BUTTON } from '../ToolbarsRight/buttonStyles.ts';
@@ -27,6 +28,57 @@ interface NewImageDialogProps {
   onCreate: (params: NewDocumentBlankParams) => void;
 }
 
+const MAX_SIDE = 10000;
+const clampSide = (value: number) => Math.min(MAX_SIDE, Math.max(1, value)) || 1;
+
+const LABEL_CLASS = 'mb-1 block text-sm font-bold text-gray-700 dark:text-gray-300';
+const FIELD_CLASS =
+  'w-full rounded border px-3 py-2 leading-tight text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200';
+
+/** "A4 (210 × 297 mm)" is a title and a physical size; "Photo 4 × 6 in" and "Custom" are only a title. */
+const splitPresetLabel = (label: string) => {
+  const match = /^(.*?)\s*\((.+)\)$/.exec(label);
+  return match ? { title: match[1], physical: match[2] } : { title: label, physical: null };
+};
+
+const ICON_PROPS = {
+  'aria-hidden': true,
+  className: 'h-8 w-8 shrink-0',
+  fill: 'none',
+  stroke: 'currentColor',
+  strokeLinecap: 'round',
+  strokeLinejoin: 'round',
+  strokeWidth: 1.5,
+  viewBox: '0 0 24 24',
+} as const;
+
+/** Simple outline icons, one per kind of preset, drawn in the tile's text colour. */
+function PresetIcon({ id }: { id: string }): ReactNode {
+  if (id === 'custom') {
+    return (
+      <svg {...ICON_PROPS}>
+        <path d="M4 4h16v16H4z" strokeDasharray="3 3" />
+        <path d="M12 9v6M9 12h6" />
+      </svg>
+    );
+  }
+  if (id.startsWith('photo')) {
+    return (
+      <svg {...ICON_PROPS}>
+        <path d="M3 6h18v12H3z" />
+        <path d="m3 16 5-5 4 4 3-3 6 6" />
+        <circle cx="16" cy="10" r="1" />
+      </svg>
+    );
+  }
+  return (
+    <svg {...ICON_PROPS}>
+      <path d="M6 3h8l4 4v14H6z" />
+      <path d="M14 3v4h4" />
+    </svg>
+  );
+}
+
 const NewImageDialog = ({ onClose, onCreate }: NewImageDialogProps) => {
   const [width, setWidth] = useState(800);
   const [height, setHeight] = useState(600);
@@ -34,6 +86,19 @@ const NewImageDialog = ({ onClose, onCreate }: NewImageDialogProps) => {
   const [dpi, setDpi] = useState<number>(300);
   const [background, setBackground] = useState<string>('#ffffff');
   const [opacity, setOpacity] = useState<number>(1);
+
+  // The tiles and the Preset select are two views of the same choice and share this one handler.
+  const choosePreset = (id: string) => {
+    setPresetId(id);
+    if (id !== 'custom') {
+      const preset = PRESETS[id];
+      if (preset) {
+        const { width: w, height: h } = computePixelsFromPreset({ ...preset, id }, dpi);
+        setWidth(clampSide(w));
+        setHeight(clampSide(h));
+      }
+    }
+  };
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
@@ -63,27 +128,36 @@ const NewImageDialog = ({ onClose, onCreate }: NewImageDialogProps) => {
   // focus restore still runs second, as it did while both lived in this file.
   const { panelRef, handleKeyDown } = useDialogFocusContainment({ onEscape: onClose });
 
+  const physicalPreset = PRESETS[presetId]?.unit !== 'px';
+
   return (
     <div
       ref={panelRef}
       onKeyDown={handleKeyDown}
-      className="fixed inset-0 z-[1050] flex items-center justify-center overflow-y-auto overflow-x-hidden outline-none focus:outline-none"
+      className="fixed inset-0 z-[1050] flex items-start justify-center overflow-y-auto overflow-x-hidden outline-none focus:outline-none md:items-center"
       role="dialog"
       aria-modal="true"
       aria-labelledby="new-image-dialog-title"
       data-testid="new-image-dialog"
     >
-      <div className="fixed inset-0 bg-black bg-opacity-25 transition-opacity" onClick={onClose} />
-      <div className="relative mx-auto my-6 w-full max-w-lg px-4">
+      <div
+        className="fixed inset-0 bg-black/25 transition-opacity"
+        onClick={onClose}
+        aria-hidden="true"
+        data-testid="new-image-dialog-backdrop"
+      />
+      <div className="relative mx-auto my-6 w-full max-w-5xl px-4">
         <div className="relative flex w-full flex-col rounded-lg border-0 bg-white shadow-lg outline-none focus:outline-none dark:bg-gray-800 dark:text-gray-100">
           <div className="flex items-center justify-between rounded-t border-b border-solid border-gray-200 p-4 dark:border-gray-700">
             {/* `h2`, not `h3`: the app shell's only heading is the `<h1>` in the header, so an
             `h3` here skipped a level and axe's `heading-order` rule failed the dialog. */}
             <h2 id="new-image-dialog-title" className="m-0 text-xl font-semibold">
-              New Image
+              New Document
             </h2>
             <button
               className="ml-auto border-0 bg-transparent p-1 text-3xl font-semibold leading-none text-black opacity-50 outline-none hover:opacity-100 focus:outline-none dark:text-white"
+              type="button"
+              aria-label="Close New Document"
               onClick={onClose}
               data-testid="new-image-dialog-close-button"
             >
@@ -91,31 +165,73 @@ const NewImageDialog = ({ onClose, onCreate }: NewImageDialogProps) => {
             </button>
           </div>
           <form onSubmit={handleCreate} data-testid="new-image-dialog-form">
-            <div className="relative flex-auto p-6">
-              <div className={`mb-4 grid gap-3 ${PRESETS[presetId]?.unit !== 'px' ? 'grid-cols-3' : 'grid-cols-2'}`}>
+            <div className="grid gap-6 p-6 md:grid-cols-[minmax(0,1fr)_minmax(16rem,20rem)]">
+              <div className="min-w-0">
+                <h3 className="mb-3 text-sm font-bold uppercase tracking-wide text-gray-600 dark:text-gray-300">
+                  Presets
+                </h3>
+                {/* Two rows of tiles are in view at the widest layout; further rows scroll inside the grid, so
+                    the footer buttons never leave the screen on a short window. */}
+                <div
+                  aria-label="Document presets"
+                  className="grid max-h-[22rem] grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))] gap-3 overflow-y-auto p-1"
+                  role="group"
+                  data-testid="new-image-preset-grid"
+                >
+                  {Object.entries(PRESETS).map(([id, preset]) => {
+                    const selected = presetId === id;
+                    const { title, physical } = splitPresetLabel(preset.label);
+                    const pixels = id === 'custom' ? null : computePixelsFromPreset({ ...preset, id }, dpi);
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => choosePreset(id)}
+                        data-testid={`new-image-preset-tile-${id}`}
+                        className={`flex min-h-32 min-w-0 flex-col items-start gap-1 rounded-lg border-2 p-3 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                          selected
+                            ? 'border-blue-600 bg-blue-50 dark:border-blue-400 dark:bg-blue-950'
+                            : 'border-gray-200 bg-white hover:border-gray-400 dark:border-gray-600 dark:bg-gray-800 dark:hover:border-gray-400'
+                        }`}
+                      >
+                        <span
+                          className={selected ? 'text-blue-600 dark:text-blue-400' : 'text-gray-500 dark:text-gray-400'}
+                        >
+                          <PresetIcon id={id} />
+                        </span>
+                        <span className="text-sm font-semibold text-gray-900 dark:text-gray-100">{title}</span>
+                        {pixels ? (
+                          <>
+                            {physical && <span className="text-xs text-gray-600 dark:text-gray-300">{physical}</span>}
+                            <span className="text-xs text-gray-600 dark:text-gray-300">
+                              {pixels.width} × {pixels.height} px
+                            </span>
+                          </>
+                        ) : (
+                          <span className="text-xs text-gray-600 dark:text-gray-300">Any size in pixels</span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="min-w-0 space-y-4 md:border-l md:border-gray-200 md:pl-6 dark:md:border-gray-700">
+                <h3 className="text-sm font-bold uppercase tracking-wide text-gray-600 dark:text-gray-300">
+                  Preset Details
+                </h3>
+                <div className="flex justify-center">
+                  <AspectPreview height={height} width={width} />
+                </div>
                 <div>
-                  <label
-                    htmlFor="presetSelect"
-                    className="mb-2 block text-sm font-bold text-gray-700 dark:text-gray-300"
-                  >
+                  <label htmlFor="presetSelect" className={LABEL_CLASS}>
                     Preset
                   </label>
                   <select
                     id="presetSelect"
                     value={presetId}
-                    onChange={(e) => {
-                      const id = e.target.value;
-                      setPresetId(id);
-                      if (id !== 'custom') {
-                        const preset = PRESETS[id];
-                        if (preset) {
-                          const { width: w, height: h } = computePixelsFromPreset({ ...preset, id }, dpi);
-                          // clamp
-                          setWidth(Math.min(10000, Math.max(1, w)) || 1);
-                          setHeight(Math.min(10000, Math.max(1, h)) || 1);
-                        }
-                      }
-                    }}
+                    onChange={(e) => choosePreset(e.target.value)}
                     className="w-full rounded border px-3 py-2 text-gray-700 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200"
                     data-testid="new-image-preset-select"
                   >
@@ -126,10 +242,50 @@ const NewImageDialog = ({ onClose, onCreate }: NewImageDialogProps) => {
                     ))}
                   </select>
                 </div>
-                {PRESETS[presetId]?.unit !== 'px' && (
+                <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label htmlFor="dpiInput" className="mb-2 block text-sm font-bold text-gray-700 dark:text-gray-300">
-                      DPI
+                    <label htmlFor="widthInput" className={LABEL_CLASS}>
+                      Width (px)
+                    </label>
+                    <input
+                      type="number"
+                      className={FIELD_CLASS}
+                      id="widthInput"
+                      min="1"
+                      max="10000"
+                      value={width}
+                      onChange={(e) => {
+                        setWidth(parseInt(e.target.value) || 0);
+                        setPresetId('custom');
+                      }}
+                      required
+                      data-testid="new-image-width-input"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="heightInput" className={LABEL_CLASS}>
+                      Height (px)
+                    </label>
+                    <input
+                      type="number"
+                      className={FIELD_CLASS}
+                      id="heightInput"
+                      min="1"
+                      max="10000"
+                      value={height}
+                      onChange={(e) => {
+                        setHeight(parseInt(e.target.value) || 0);
+                        setPresetId('custom');
+                      }}
+                      required
+                      data-testid="new-image-height-input"
+                    />
+                  </div>
+                </div>
+                {physicalPreset && (
+                  <div>
+                    <label htmlFor="dpiInput" className={LABEL_CLASS}>
+                      Resolution (DPI)
                     </label>
                     <input
                       id="dpiInput"
@@ -144,35 +300,37 @@ const NewImageDialog = ({ onClose, onCreate }: NewImageDialogProps) => {
                           const preset = PRESETS[presetId];
                           if (preset) {
                             const { width: w, height: h } = computePixelsFromPreset({ ...preset, id: presetId }, v);
-                            setWidth(Math.min(10000, Math.max(1, w)) || 1);
-                            setHeight(Math.min(10000, Math.max(1, h)) || 1);
+                            setWidth(clampSide(w));
+                            setHeight(clampSide(h));
                           }
                         }
                       }}
-                      className="w-full rounded border px-3 py-2 text-gray-700 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200"
+                      className={FIELD_CLASS}
                       data-testid="new-image-dpi-input"
                     />
                   </div>
-                )}{' '}
+                )}
                 <div>
-                  <label
-                    htmlFor="bgColorInput"
-                    className="mb-2 block text-sm font-bold text-gray-700 dark:text-gray-300"
-                  >
-                    Background
+                  <label htmlFor="bgColorInput" className={LABEL_CLASS}>
+                    Background Contents
                   </label>
-                  <input
-                    id="bgColorInput"
-                    type="color"
-                    value={background}
-                    onChange={(e) => setBackground(e.target.value)}
-                    className="h-10 w-full rounded border px-3 py-2 text-gray-700 dark:border-gray-600 dark:bg-gray-700"
-                    disabled={opacity === 0}
-                    data-testid="new-image-background-color-input"
-                  />
+                  <div className="flex items-center gap-3">
+                    <input
+                      id="bgColorInput"
+                      type="color"
+                      value={background}
+                      onChange={(e) => setBackground(e.target.value)}
+                      className="h-10 w-16 shrink-0 cursor-pointer rounded border px-1 py-1 text-gray-700 disabled:cursor-not-allowed dark:border-gray-600 dark:bg-gray-700"
+                      disabled={opacity === 0}
+                      data-testid="new-image-background-color-input"
+                    />
+                    <span className="font-mono text-sm uppercase text-gray-700 dark:text-gray-300">
+                      {opacity === 0 ? 'Transparent' : background}
+                    </span>
+                  </div>
                   <label
                     htmlFor="opacityInput"
-                    className="mt-2 block text-sm font-bold text-gray-700 dark:text-gray-300"
+                    className="mt-3 block text-sm font-bold text-gray-700 dark:text-gray-300"
                   >
                     Opacity: {(opacity * 100).toFixed(0)}%
                   </label>
@@ -189,63 +347,22 @@ const NewImageDialog = ({ onClose, onCreate }: NewImageDialogProps) => {
                   />
                 </div>
               </div>
-              <div className="mb-4">
-                <label htmlFor="widthInput" className="mb-2 block text-sm font-bold text-gray-700 dark:text-gray-300">
-                  Width (px)
-                </label>
-                <input
-                  type="number"
-                  className="w-full rounded border px-3 py-2 leading-tight text-gray-700 shadow focus:outline-none focus:ring-2 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200"
-                  id="widthInput"
-                  min="1"
-                  max="10000"
-                  value={width}
-                  onChange={(e) => {
-                    setWidth(parseInt(e.target.value) || 0);
-                    setPresetId('custom');
-                  }}
-                  required
-                  data-testid="new-image-width-input"
-                />
-              </div>
-              <div className="mb-4">
-                <label htmlFor="heightInput" className="mb-2 block text-sm font-bold text-gray-700 dark:text-gray-300">
-                  Height (px)
-                </label>
-                <input
-                  type="number"
-                  className="w-full rounded border px-3 py-2 leading-tight text-gray-700 shadow focus:outline-none focus:ring-2 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200"
-                  id="heightInput"
-                  min="1"
-                  max="10000"
-                  value={height}
-                  onChange={(e) => {
-                    setHeight(parseInt(e.target.value) || 0);
-                    setPresetId('custom');
-                  }}
-                  required
-                  data-testid="new-image-height-input"
-                />
-              </div>
-              <div className="mb-2 flex justify-center">
-                <AspectPreview height={height} width={width} />
-              </div>
             </div>
             <div className="flex items-center justify-end rounded-b border-t border-solid border-gray-200 p-4 dark:border-gray-700">
               <button
-                className={DIALOG_SECONDARY_BUTTON}
+                className={`${DIALOG_SECONDARY_BUTTON} border border-gray-300 dark:border-gray-600`}
                 type="button"
                 onClick={onClose}
                 data-testid="new-image-dialog-cancel-button"
               >
-                Cancel
+                Close
               </button>
               <button
                 className={`${PRIMARY_BUTTON} px-10 ml-3`}
                 type="submit"
                 data-testid="new-image-dialog-submit-button"
               >
-                OK
+                Create
               </button>
             </div>
           </form>
