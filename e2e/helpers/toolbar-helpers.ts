@@ -930,7 +930,21 @@ export async function navigateAndSelectInFlyout(
  * Opens the options bar's "More" panel when the current tool's controls did not all fit one row (a mouse
  * layout moves the overflow there instead of scrolling). A no-op when every control is already on the bar.
  */
+/** The overflow measure runs after the bar renders; two frames later its More button (or the lack of one) is final. */
+const settleBarOverflow = (page: Page): Promise<void> =>
+  page.evaluate(
+    () =>
+      new Promise<void>((done) => {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            done();
+          });
+        });
+      })
+  );
+
 export const openBarMoreIfPresent = async (page: Page): Promise<void> => {
+  await settleBarOverflow(page);
   const more = page.getByRole('button', { name: 'More options' });
   if ((await more.count()) === 0) return;
   if ((await more.getAttribute('aria-expanded')) !== 'true') await more.click();
@@ -938,6 +952,7 @@ export const openBarMoreIfPresent = async (page: Page): Promise<void> => {
 
 /** Runs `action` with the More panel open and closes the panel afterwards, so it cannot cover the canvas. */
 export const withBarMore = async (page: Page, action: () => Promise<void>): Promise<void> => {
+  await settleBarOverflow(page);
   const more = page.getByRole('button', { name: 'More options' });
   const opened = (await more.count()) > 0 && (await more.getAttribute('aria-expanded')) !== 'true';
   if (opened) await more.click();
