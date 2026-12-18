@@ -1,3 +1,4 @@
+import { finishDisposals } from './disposal-errors.ts';
 import React, {
   createContext,
   useContext,
@@ -1609,6 +1610,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // Documents that are open but not live (PEWORK-578). Their assets and presentation caches must outlive the id change that
   // would normally release them; only a switch back or an explicit release ends them.
   const parkedDocumentIdsRef = useRef<Set<string>>(new Set());
+  // A failed release remains unavailable for switching until its cleanup is retried.
+  const releasingDocumentIdsRef = useRef<Set<string>>(new Set());
+  const activeReleasesRef = useRef<Set<string>>(new Set());
+  const liveDisposalRef = useRef(false);
   const isStoreMountedRef = useRef(true);
   const replayAnchor = useRef<ReplayAnchor | null>(null);
   const historyReplayAttemptRef = useRef(0);
@@ -1647,11 +1652,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const parked = parkedDocumentIdsRef.current;
     return () => {
-      for (const documentId of parked) {
-        getAssetRegistry().disposeDocument(documentId);
-        presentationScope.releaseDocument(documentId);
-      }
+      const ids = [...parked];
       parked.clear();
+      finishDisposals(
+        ids.flatMap((documentId) => [
+          () => getAssetRegistry().disposeDocument(documentId),
+          () => presentationScope.releaseDocument(documentId),
+        ])
+      );
     };
   }, [presentationScope]);
 
@@ -1889,6 +1897,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const dispatchAction = (action: StoreAction) => {
     // Legacy writers still submit HistoryItem; conversion and registry ownership
     // happen here so the reducer remains a pure atomic state transition.
+    if (liveDisposalRef.current && action.type !== 'RELEASE_PARKED_DOCUMENT') return;
     const currentState = latestStateRef.current;
     if (!INTERCEPTED_STORE_ACTIONS.has(action.type)) {
       // The default transition, stated rather than fallen into. Every kind in
@@ -2369,6 +2378,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return;
     }
     if (action.type === 'REPLACE_DOCUMENT') {
+      // Reject collisions before conversion can register any assets for the target.
+      if (
+        parkedDocumentIdsRef.current.has(action.payload.documentId) ||
+        releasingDocumentIdsRef.current.has(action.payload.documentId)
+      )
+        return;
       const nextFrame = replacementFrame(currentState, action.payload);
       const converted = appendBoundaryDiagnostics(
         buildDurableDocument(
@@ -2386,15 +2401,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         action.payload.durableDiagnostics ?? []
       );
       const parked = parkedDocumentIdsRef.current;
-      // A replacement may not take the id of a parked document: two live records of one id would share a lifetime.
-      if (parked.has(action.payload.documentId)) return;
       // Project first: a projection that throws must leave the parked set and the outgoing document's assets untouched.
       const nextState = projectReplacedDocument(currentState, action.payload, converted);
+      let disposalFailed = false;
+      let disposalError: unknown;
       if (currentState.documentId !== action.payload.documentId) {
         if (action.payload.retainOutgoing && canPark(currentState)) {
           parked.add(currentState.documentId);
         } else {
-          getAssetRegistry().disposeDocument(currentState.documentId);
+          const registry = getAssetRegistry();
+          const generation = registry.getDocumentGeneration(currentState.documentId);
+          liveDisposalRef.current = true;
+          try {
+            registry.disposeDocument(currentState.documentId);
+          } catch (error) {
+            if (registry.getDocumentGeneration(currentState.documentId) === generation) throw error;
+            disposalFailed = true;
+            disposalError = error;
+          } finally {
+            liveDisposalRef.current = false;
+          }
         }
       }
       latestStateRef.current = nextState;
@@ -2420,12 +2446,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       // Clear unbounded text raster cache on document replacement (ADR-0003: bounded cache)
       clearTextRasterCache();
+      if (disposalFailed) throw disposalError;
       return;
     }
     if (action.type === 'SWITCH_DOCUMENT') {
       const { incoming } = action.payload;
       const parked = parkedDocumentIdsRef.current;
-      if (!isDocumentSlice(incoming) || !parked.has(incoming.documentId)) return;
+      if (
+        liveDisposalRef.current ||
+        !isDocumentSlice(incoming) ||
+        !parked.has(incoming.documentId) ||
+        releasingDocumentIdsRef.current.has(incoming.documentId)
+      )
+        return;
       // The live document is never in the parked set, so a switch to it is refused by the check above.
       if (!canPark(currentState)) return;
       // A replay that has not published yet belongs to the departing document; leaving would strand it.
@@ -2449,13 +2482,29 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // The same departure as a replacement that does not retain: the document's assets and presentation caches end with it.
       // Compute first: a reducer that throws must leave the live document's assets undisposed.
       const next = reducer(currentState, action);
-      getAssetRegistry().disposeDocument(currentState.documentId);
+      if (liveDisposalRef.current) return;
+      liveDisposalRef.current = true;
+      const registry = getAssetRegistry();
+      const generation = registry.getDocumentGeneration(currentState.documentId);
+      let disposalFailed = false;
+      let disposalError: unknown;
+      try {
+        registry.disposeDocument(currentState.documentId);
+      } catch (error) {
+        // A tombstoned document cannot remain live after a partial disposal.
+        if (registry.getDocumentGeneration(currentState.documentId) === generation) throw error;
+        disposalFailed = true;
+        disposalError = error;
+      } finally {
+        liveDisposalRef.current = false;
+      }
       latestStateRef.current = next;
       previewLayersRef.current = {};
       replayAnchor.current = null;
       viewStateRef.current = resetViewTransformPreservingPreferences(viewStateRef.current);
       rawDispatch(action);
       clearTextRasterCache();
+      if (disposalFailed) throw disposalError;
       return;
     }
     if (action.type === 'RELEASE_PARKED_DOCUMENT') {
@@ -2463,12 +2512,37 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const parked = parkedDocumentIdsRef.current;
       // The live document is never in the parked set, so releasing it is refused here too.
       if (!parked.has(documentId)) return;
-      // Dispose and release first, forget the id last: a throw leaves it parked so a later release retries.
-      // The registry marks a document disposed before it releases anything, so a retry never frees twice;
-      // presentation release removes its record before closing, so it is idempotent as well.
-      getAssetRegistry().disposeDocument(documentId);
-      presentationScope.releaseDocument(documentId);
-      parked.delete(documentId);
+      // Mark before invoking callbacks so reentrant switches cannot revive a disposed document.
+      const releasing = releasingDocumentIdsRef.current;
+      const activeReleases = activeReleasesRef.current;
+      if (activeReleases.has(documentId)) throw new Error('Document release is already in progress');
+      releasing.add(documentId);
+      activeReleases.add(documentId);
+      const registry = getAssetRegistry();
+      const generation = registry.getDocumentGeneration(documentId);
+      let releasePresentation = false;
+      try {
+        finishDisposals([
+          () => {
+            try {
+              registry.disposeDocument(documentId);
+              releasePresentation = true;
+            } catch (error) {
+              // If disposal started, the presentation must also be retired.
+              releasePresentation = registry.getDocumentGeneration(documentId) !== generation;
+              throw error;
+            }
+          },
+          () => {
+            if (releasePresentation) presentationScope.releaseDocument(documentId);
+          },
+        ]);
+        parked.delete(documentId);
+        releasing.delete(documentId);
+      } finally {
+        // A failed release keeps its marker and parked id for a retry.
+        activeReleases.delete(documentId);
+      }
       return;
     }
     // Unreachable at runtime: the chain above returns for every intercepted
