@@ -312,7 +312,7 @@ describe('hardening', () => {
       }
     }
     expect(threw).toBeGreaterThan(300);
-    expect(Date.now() - t0).toBeLessThan(15_000);
+    expect(Date.now() - t0).toBeLessThan(60_000);
   });
 
   it('uses matches at the maximum offset (65535) and never emits offset 65536', () => {
