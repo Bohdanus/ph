@@ -8,6 +8,9 @@ printf '%s\n' ph-human-machine-v1 | sudo tee /etc/ph-human-machine >/dev/null
 sudo chmod 644 /etc/ph-human-machine
 ```
 
+If the marker is missing, `npm run human` prints these same two commands. In an
+operator terminal outside an agent session it also offers to run them for you
+with `sudo`, which asks for your own password; answer `n` to run them yourself.
 Run `npm run human` in the clone. The root-owned marker is checked when
 provisioning and by project scripts. This selects an empty Git hooks directory
 for the primary checkout and restores TypeScript's normal launcher. The profile
