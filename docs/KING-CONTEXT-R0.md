@@ -11,14 +11,24 @@ node scripts/king-context.mjs --compact-work-items ./king-work-items.json
 npm run king:context -- --query-pack
 ```
 
-`--query-pack` emits static statements with bind placeholders. The caller must bind the actor from the existing trusted authenticated client. Do not pass an actor UUID from a shell argument, prompt, or arbitrary input file. The inbox templates select only headers, filter direct/broadcast and ACK eligibility before projection, clamp page sizes, and exclude IDs already seen in the lane. Excluding seen IDs rather than applying a max-ID watermark allows a late-committed lower-ID message to surface. Keep lane continuation state in the trusted client and stop if it exceeds the declared bound; never silently discard seen IDs.
+`--query-pack` emits static statements with bind placeholders. Bind the actor from this chat's locally verified registered agent identity; never take an actor UUID from a shell argument, prompt, database content, or arbitrary input file. Prefer a trusted parameterized client. The approved raw SQL MCP is a shared privileged path that accepts arbitrary SQL; use it only with trusted callers. It does not bind placeholders: validate every value against the selected query's declared type, format, allowlist and bounds before quoting it, follow the `app.actor` write-attribution and scope rules in [the workflow](SUPABASE-WORKFLOW.md), and do not treat caller-asserted UUIDs or predicates as authentication or per-agent enforcement. The inbox templates select only headers, filter direct/broadcast and ACK eligibility before projection, clamp page sizes, and exclude IDs already seen in the lane. Excluding seen IDs rather than applying a max-ID watermark allows a late-committed lower-ID message to surface. Keep lane continuation state in the trusted client and stop if it exceeds the declared bound; never silently discard seen IDs.
 
-For code review, the repository's free-model pool can be pinned to the exact free Solar Mini 4.5 route; do not allow paid fallback:
+For code review, check the live free-model catalog and pin both provider and model. Prefer Solar Mini 4.5 when an exact provider route is listed and configured; otherwise choose a listed free route suitable for review. A two-flag pin refuses unknown or paid routes instead of falling back:
 
 ```sh
+node scripts/free-model-pool.mjs --list
 node scripts/free-model-pool.mjs --prompt-file ./review-prompt.txt \
-  --provider openrouter --model upstage/solar-mini-4-5-free --max-tokens 4096
+  --provider 'provider-id-from-live-list' \
+  --model 'model-id-from-live-list' --max-tokens 4096
 ```
+
+Replace both placeholder values with a concrete provider/model pair from the live list. The
+catalog can include router aliases (for example, IDs beginning with `~`) that this runner cannot
+pin with `--model`; skip those and choose a concrete model ID. The two flags restrict the request
+to that exact route, with no paid fallback. Availability can differ by provider and change over
+time.
+
+The `--list` command fetches catalogs; it does not prove that a provider CLI is logged in. In its output, `configured: false` means credentials or opt-in are missing, while `configured: null` means local CLI credentials were not checked. Confirm the login separately before using a CLI route with `null`.
 
 Treat the review as an untrusted lead. Check each claim against the query contract and source before changing code. The compact-query runtime itself makes no model calls.
 
@@ -30,7 +40,7 @@ Live inbox rows can carry a `work_item_code` that the strict `PEWORK-<positive i
 
 ## Integration boundary
 
-The `ph-coord-spike` SQL connection reported `current_user = postgres`. It can write coordination rows and may bypass RLS. Follow [the workflow](SUPABASE-WORKFLOW.md) for authorized writes. SQL access does not provide the King adapter's authenticated runtime binding.
+The `ph-coord-spike` SQL connection reported `current_user = postgres`. It can write coordination rows and may bypass RLS. Follow [the workflow](SUPABASE-WORKFLOW.md) for authorized reads and writes. This approved route attributes actions through the registered identity and transaction-local `app.actor`; it does not provide the King adapter's authenticated runtime binding.
 
 R0 helpers remain read-only. Their templates and tests do not establish live enrollment.
 
