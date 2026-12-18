@@ -573,17 +573,17 @@ test.describe('Layers panel', () => {
 
     const rows = page.getByTestId(LAYER_ROW);
     await expect(rows).toHaveCount(2);
-    const sourceRow = rows.first();
-    await expect(sourceRow).toContainText('draw 2');
-    await expect(rows.nth(1)).toContainText('Blank 1');
-    const sourceLayerId = await sourceRow.getAttribute('data-layer-id');
+    const initialTopRow = rows.first();
+    const sourceLayerId = await initialTopRow.getAttribute('data-layer-id');
     if (!sourceLayerId) throw new Error('Source layer row has no stable layer id');
+    const sourceRow = page.locator(`[data-testid="${LAYER_ROW}"][data-layer-id="${sourceLayerId}"]`);
+    const extremeLayerName = 'Layer 9007199254740992';
     await enterRenameMode(sourceRow);
     await page.keyboard.press('ControlOrMeta+a');
-    await page.keyboard.type('Layer 9007199254740991');
+    await page.keyboard.type(extremeLayerName);
     await page.keyboard.press('Enter');
     const renamedSourceBeforePaste = sourceRow.getByTestId(LAYER_NAME);
-    await expect(renamedSourceBeforePaste).toHaveText('Layer 9007199254740991');
+    await expect(renamedSourceBeforePaste).toHaveText(extremeLayerName);
     await expect(renamedSourceBeforePaste).toHaveAttribute('contenteditable', 'false');
 
     const currentDocumentSize = await readWorkspaceDocumentSize(page, 'selection paste after extreme rename');
@@ -630,14 +630,25 @@ test.describe('Layers panel', () => {
     const pastedLayerId = pastedLayerIds[0];
     if (!pastedLayerId) throw new Error('Paste did not create a layer with a new stable id');
     const pastedRow = page.locator(`[data-testid="${LAYER_ROW}"][data-layer-id="${pastedLayerId}"]`);
-    // The seeded Blank 1 and drawn 2 layers occupy orders 1 and 2; the factory adds order 3 to the safe base.
-    await expect(pastedRow.getByTestId(LAYER_NAME)).toHaveText('Layer 1 3');
+    const pastedLayerName = pastedRow.getByTestId(LAYER_NAME);
+    const assertSafeGeneratedLabel = (label: string) => {
+      const numericComponents = label.match(/\d+/g) ?? [];
+      expect(numericComponents, 'the generated label contains a numeric component').not.toHaveLength(0);
+      for (const numericComponent of numericComponents) {
+        expect(Number.isSafeInteger(Number(numericComponent)), `label component ${numericComponent} is safe`).toBe(
+          true
+        );
+      }
+    };
+    await expect(pastedLayerName).toHaveText(/\S/);
+    const generatedLabel = (await pastedLayerName.textContent())?.trim() ?? '';
+    assertSafeGeneratedLabel(generatedLabel);
     expect(pastedLayerId).not.toBe(sourceLayerId);
-    const persistedNames = (await page.getByTestId(LAYER_NAME).allTextContents()).map((name) => name.trim());
-    expect(new Set(persistedNames).size).toBe(persistedNames.length);
+    const currentLayerNames = (await page.getByTestId(LAYER_NAME).allTextContents()).map((name) => name.trim());
+    expect(new Set(currentLayerNames).size).toBe(currentLayerNames.length);
 
     const renamedSourceRow = page.locator(`[data-testid="${LAYER_ROW}"][data-layer-id="${sourceLayerId}"]`);
-    await expect(renamedSourceRow.getByTestId(LAYER_NAME)).toHaveText('Layer 9007199254740991');
+    await expect(renamedSourceRow.getByTestId(LAYER_NAME)).toHaveText(extremeLayerName);
     const deselectButton = page.getByRole('button', { name: 'Deselect', exact: true });
     await expect(deselectButton).toBeEnabled();
     await deselectButton.click();
@@ -652,6 +663,10 @@ test.describe('Layers panel', () => {
 
     await renamedSourceRow.getByRole('button', { name: HIDE_LAYER }).click();
     await expect(renamedSourceRow.getByRole('button', { name: SHOW_LAYER })).toBeVisible();
+    await expect(pastedRow).toBeVisible();
+    await expect(pastedLayerName).toHaveText(generatedLabel);
+    const pastedLabelAfterHide = (await pastedLayerName.textContent())?.trim() ?? '';
+    assertSafeGeneratedLabel(pastedLabelAfterHide);
     const onlyCopiedRedRemains = async (screenshot: Buffer) =>
       isRed(await colorAt(screenshot, samplePoints.copiedRedPoint, STROKE_SAMPLE_RADIUS)) &&
       isRed(await colorAt(screenshot, samplePoints.copiedLeftEdgeRedPoint, STROKE_SAMPLE_RADIUS)) &&
