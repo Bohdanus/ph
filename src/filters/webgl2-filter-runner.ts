@@ -810,6 +810,12 @@ export type { WebGL2FilterRunner };
 /** The GPU lifecycle as it is now. */
 export const getGpuState = (): GpuLifecycleSnapshot => lifecycle.snapshot();
 
+/**
+ * How long until a lost GPU may be asked for a new context (`gpuRetryInMs`, with the lifecycle's own
+ * clock and policy): 0 now, null when waiting will not make an attempt due (PEWORK-1036).
+ */
+export const gpuRetryDueInMs = (): number | null => lifecycle.retryInMs();
+
 /** Why the GPU cannot run a filter now, for a caller that got no runner: the state's reason, else `no-webgl2`. */
 export const gpuUnavailableReason = (): GpuFailureReason => lifecycle.snapshot().reason ?? 'no-webgl2';
 

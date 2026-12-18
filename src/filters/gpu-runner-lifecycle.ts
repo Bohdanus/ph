@@ -175,6 +175,28 @@ export function mayCreateGpuContext(
   );
 }
 
+/**
+ * How long until `mayCreateGpuContext` allows the next attempt while `lost` (PEWORK-1036): 0 when it
+ * allows one now, the rest of `gpuRetryDelayMs(failedCreations)` after the last attempt otherwise (a
+ * clock that went backwards waits longer, as `mayCreateGpuContext` does). Null when no attempt will
+ * become due by waiting: any state but `lost`, a clock that is not a finite number, or a budget that
+ * leaves no creation (a loss only stays `lost` while it does, so this is a guard). Exactly when it
+ * returns 0, `mayCreateGpuContext` returns true.
+ */
+export function gpuRetryInMs(
+  snapshot: GpuLifecycleSnapshot,
+  now: number,
+  policy: GpuLifecyclePolicy = DEFAULT_GPU_LIFECYCLE_POLICY
+): number | null {
+  if (snapshot.state !== 'lost' || !budgetAllows(snapshot.creations, now, policy)) return null;
+  const last = snapshot.lastAttemptAt;
+  if (last === null) return 0;
+  if (!Number.isFinite(last)) return null;
+  const elapsed = now - last;
+  const delay = gpuRetryDelayMs(snapshot.failedCreations, policy);
+  return elapsed >= delay ? 0 : delay - elapsed;
+}
+
 const snapshotOf = (
   previous: GpuLifecycleSnapshot,
   changes: Partial<Omit<GpuLifecycleSnapshot, 'creations'>> & { creations?: readonly number[] }
@@ -266,6 +288,8 @@ export type GpuLifecycle = Readonly<{
   snapshot: () => GpuLifecycleSnapshot;
   dispatch: (event: GpuLifecycleEvent) => GpuLifecycleSnapshot;
   mayCreate: () => boolean;
+  /** `gpuRetryInMs` now, with this store's clock and policy. */
+  retryInMs: () => number | null;
   /** Calls `listener` after every change of snapshot; returns the unsubscribe. A throwing listener is reported, never propagated. */
   subscribe: (listener: (snapshot: GpuLifecycleSnapshot) => void) => () => void;
 }>;
@@ -281,6 +305,7 @@ export function createGpuLifecycle({
   return Object.freeze({
     snapshot: () => current,
     mayCreate: () => mayCreateGpuContext(current, now(), checked),
+    retryInMs: () => gpuRetryInMs(current, now(), checked),
     dispatch: (event: GpuLifecycleEvent) => {
       const next = nextGpuLifecycle(current, event, now(), checked);
       if (next === current) return current;

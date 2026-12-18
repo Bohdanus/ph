@@ -277,6 +277,7 @@ are **not current** and are not maintained as part of this hierarchy.
 | `briefs/filter-gpu-qualification.md`         | Filter GPU qualification brief (PEWORK-1029): hardware renderer class, surface digest, local receipts, stress receipt mirror            |
 | `briefs/flt-gpu-only.md`                     | GPU-only filters brief (PEWORK-1027): typed `needs-gpu` refusal reasons, runner lifecycle and budget, no CPU fallback, e2e handoff      |
 | `briefs/filter-run-admission-wiring.md`      | Filter admission wiring brief (PEWORK-1033): dialog and Gallery gates before allocation, budget codes, profile injection                |
+| `briefs/filter-gpu-recovery-ux.md`           | GPU recovery UX brief (PEWORK-1036): Filter Gallery menu item follows the GPU lifecycle; a lost refusal re-probes                       |
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
 | `CONTENT-AWARE-FILL.md`                      | Content-Aware Fill generalized PatchMatch reference brief (PEWORK-192): decisions, limits, open questions                               |
