@@ -607,7 +607,11 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     expect(f.ok('node', ['-e', "console.log(require('fs').readlinkSync('node_modules/.bin/tsc'))"])).toContain(
       'tsc-guard.mjs'
     );
-    expect(f.provision(['guarded-human']).status).toBe(0);
+    f.ok('node', ['scripts/install-tsc-guard.mjs', '--restore-human']);
+    expect(f.ok('node', ['-e', "console.log(require('fs').readlinkSync('node_modules/.bin/tsc'))"])).toContain(
+      'tsc-guard.mjs'
+    );
+    expect(f.provision(['human'], f.repo, { CODEX_THREAD_ID: 'fixture' }, true).status).toBe(0);
     f.ok('node', ['scripts/install-tsc-guard.mjs']);
     expect(f.ok('node', ['-e', "console.log(require('fs').readlinkSync('node_modules/.bin/tsc'))"])).toContain(
       'typescript/bin/tsc'

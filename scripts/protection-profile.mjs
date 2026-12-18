@@ -350,7 +350,7 @@ function installHumanClone(loc) {
     gitAt(loc.root, ['config', scope, '--add', key, config]);
     const profile = readProfile(loc.root);
     const compiler = fileURLToPath(new URL('./install-tsc-guard.mjs', import.meta.url));
-    const result = spawnSync(process.execPath, [compiler, '--restore-human'], { cwd: loc.root, encoding: 'utf8' });
+    const result = spawnSync(process.execPath, [compiler], { cwd: loc.root, encoding: 'utf8' });
     if (result.status !== 0) throw new Error('could not restore compiler: ' + result.stderr);
     return profile;
   } catch (error) {
