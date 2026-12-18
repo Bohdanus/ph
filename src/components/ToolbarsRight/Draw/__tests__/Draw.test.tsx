@@ -125,7 +125,7 @@ function resetToolArgs(overrides: Partial<DrawToolArgs> = {}) {
 
 const lastToolArgs = () => mockSetToolArgs.mock.lastCall?.[0] as DrawToolArgs;
 
-const getPenTypeSelect = () => screen.getByLabelText('Pen Type') as HTMLSelectElement;
+const getPenTypeSelect = () => screen.getByLabelText('Stroke') as HTMLSelectElement;
 const getSizeSlider = () => screen.getByLabelText(/Size/) as HTMLInputElement;
 const getAlphaSlider = () => screen.getByLabelText(/Opacity/) as HTMLInputElement;
 const getDashSlider = () => screen.getByLabelText(/Dash/) as HTMLInputElement;
@@ -210,7 +210,7 @@ describe('Draw toolbar', () => {
   it('renders pen type selector and size slider', () => {
     render(<Draw />);
 
-    expect(screen.getByLabelText('Pen Type')).toBeInTheDocument();
+    expect(screen.getByLabelText('Stroke')).toBeInTheDocument();
     expect(screen.getByLabelText(/Size/)).toBeInTheDocument();
     expect(screen.getByLabelText(/Opacity/)).toBeInTheDocument();
   });
@@ -242,7 +242,7 @@ describe('Draw toolbar', () => {
   it('dispatches pen type changes to setToolArgs', () => {
     render(<Draw />);
 
-    fireEvent.change(screen.getByLabelText('Pen Type'), { target: { value: 'pen-dashed' } });
+    fireEvent.change(screen.getByLabelText('Stroke'), { target: { value: 'pen-dashed' } });
 
     expect(mockSetToolArgs).toHaveBeenCalledWith(expect.objectContaining({ penType: 'pen-dashed' }));
   });
@@ -710,7 +710,7 @@ describe('Draw toolbar', () => {
     it('all focusable elements are reachable and in correct tab order', () => {
       render(<Draw />);
 
-      const penTypeSelect = screen.getByLabelText('Pen Type');
+      const penTypeSelect = screen.getByLabelText('Stroke');
       const sizeSlider = screen.getByLabelText(/Size/);
       const alphaSlider = screen.getByLabelText(/Opacity/);
 
@@ -725,7 +725,7 @@ describe('Draw toolbar', () => {
 
     it('allows arrow key navigation on pen type select', () => {
       render(<Draw />);
-      const penTypeSelect = screen.getByLabelText('Pen Type');
+      const penTypeSelect = screen.getByLabelText('Stroke');
 
       penTypeSelect.focus();
       expect(penTypeSelect).toHaveFocus();

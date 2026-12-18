@@ -5,6 +5,8 @@ import { useStore } from '../../contexts/StoreContext.tsx';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import { useApp } from '../../hooks/useApp.ts';
 import { makeSelectTool, mobileToolGroups } from './mobile-tools.ts';
+import { toolIcons } from '../SidebarLeft/toolIcons.tsx';
+import type { ToolIconName } from '../SidebarLeft/types.ts';
 
 export interface MobileBottomBarProps {
   onToggleToolSheet: () => void;
@@ -57,7 +59,7 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
   };
 
   return (
-    <div className="[grid-area:bottom] md:hidden safe-area-bottom fixed bottom-0 left-0 right-0 z-30 flex h-16 items-stretch gap-1 border-t border-gray-200 bg-white/95 px-1 backdrop-blur-md select-none dark:border-gray-800 dark:bg-gray-900/95">
+    <div className="[grid-area:bottom] md:hidden safe-area-bottom fixed bottom-0 left-0 right-0 z-30 flex h-[calc(4rem+env(safe-area-inset-bottom,0px))] items-stretch gap-1 border-t border-gray-200 bg-white/95 px-1 backdrop-blur-md select-none dark:border-gray-800 dark:bg-gray-900/95">
       <button
         type="button"
         onClick={() => scrollToolbar(-1)}
@@ -151,6 +153,11 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
           const isActive = group.matchingTools.includes(toolName as ToolName);
           const isSectionStart = index > 0 && group.sectionIndex !== mobileToolGroups[index - 1].sectionIndex;
 
+          const figureIcon = group.primary.figure
+            ? toolIcons[`shape-${group.primary.figure}` as ToolIconName]
+            : undefined;
+          const Icon = figureIcon ?? toolIcons[group.primary.name];
+
           return (
             <React.Fragment key={group.id}>
               {isSectionStart && (
@@ -169,7 +176,10 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
                     : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-200'
                 } disabled:pointer-events-none disabled:opacity-30`}
               >
-                <span className="max-w-full truncate text-[11px] leading-tight">{group.label}</span>
+                <span aria-hidden="true" className="flex items-center justify-center [&_svg]:h-6 [&_svg]:w-6">
+                  <Icon title="" />
+                </span>
+                <span className="max-w-full text-center text-[11px] leading-tight">{group.label}</span>
               </button>
             </React.Fragment>
           );

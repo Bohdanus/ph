@@ -1,0 +1,1125 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { hostname, tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+import {
+  BLOCK_KINDS,
+  BLOCKED_ATTEMPT_FRESH_MS,
+  FAST_RECOVERY_WINDOW_MS,
+  RECOVERABLE_NOTE_INTERVAL_MS,
+  RECOVERY_WINDOW_MS,
+  classifyMergeBlock,
+  evaluateRecoveryWindow,
+  fastWindowProof,
+  mayPostRecoverableNote,
+  observeSignature,
+  recoveryCommand,
+  summarizeStatusEntries,
+} from '../lib/landing/blocked-recovery.mjs';
+import {
+  canRecoverOrphanAutoMerge,
+  heartbeat,
+  land,
+  main,
+  recoverBlocked,
+  reportBlockedRecovery,
+  watch,
+} from '../main-landing.mjs';
+import { registerMainWorktree } from '../main-worktree-guard.mjs';
+import { processRuntimeScopeToken, processStartToken } from '../lib/process-identity.mjs';
+
+vi.setConfig({ testTimeout: 90_000 });
+
+const REPO_ROOT = resolve(import.meta.dirname, '..', '..');
+const LEASE = '0a1b2c3d-1111-4222-8333-444455556666';
+const CHAT = 'ses_0123456789ABCDEF0123456789';
+const MIN = 60_000;
+const GAP = 90_000;
+const HEARTBEAT = 30_000;
+const fixtures = [];
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  for (const dir of fixtures.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function git(cwd, args, { allowFailure = false } = {}) {
+  const result = spawnSync('git', args, { cwd, encoding: 'utf8' });
+  if (result.status !== 0 && !allowFailure) throw new Error('git ' + args.join(' ') + ': ' + result.stderr);
+  return result.stdout.trim();
+}
+
+/**
+ * A real repository whose designated main checkout holds a prepared merge, with a fabricated lease.
+ * kind: clean (prepared merge), conflict (merge with conflicts), none (no merge, clean main).
+ */
+function makeFixture({ kind = 'clean' } = {}) {
+  const fixture = realpathSync(mkdtempSync(join(tmpdir(), 'main-landing-blocked-')));
+  fixtures.push(fixture);
+  mkdirSync(join(fixture, '.kilo', 'worktrees'), { recursive: true });
+  writeFileSync(join(fixture, 'AGENTS.md'), '# test project\n');
+  writeFileSync(join(fixture, '.kilo', 'marker'), 'test project\n');
+  writeFileSync(join(fixture, '.gitignore'), '.kilo/worktrees/\n');
+  writeFileSync(join(fixture, 'base.txt'), 'base\n');
+  git(fixture, ['init', '-q', '-b', 'main']);
+  git(fixture, ['config', 'user.name', 'Blocked Recovery Test']);
+  git(fixture, ['config', 'user.email', 'blocked-recovery@example.invalid']);
+  git(fixture, ['add', '-A']);
+  git(fixture, ['commit', '-qm', 'base']);
+  git(fixture, ['switch', '-qc', 'feature-lane']);
+  writeFileSync(join(fixture, kind === 'conflict' ? 'base.txt' : 'feature.txt'), 'reviewed feature\n');
+  git(fixture, ['add', '-A']);
+  git(fixture, ['commit', '-qm', 'feature']);
+  const incomingSha = git(fixture, ['rev-parse', 'HEAD']);
+  git(fixture, ['switch', '-q', 'main']);
+  if (kind === 'conflict') {
+    writeFileSync(join(fixture, 'base.txt'), 'main side\n');
+    git(fixture, ['add', '-A']);
+    git(fixture, ['commit', '-qm', 'main side']);
+  }
+  git(fixture, ['switch', '-qc', 'task/root']);
+  const mainSha = git(fixture, ['rev-parse', 'main']);
+  const mergeTree = spawnSync('git', ['merge-tree', '--write-tree', '--merge-base=' + mainSha, mainSha, incomingSha], {
+    cwd: fixture,
+    encoding: 'utf8',
+  });
+  const treeSha =
+    kind === 'conflict' ? git(fixture, ['rev-parse', mainSha + '^{tree}']) : mergeTree.stdout.trim().split(/\s+/)[0];
+  const mainPath = join(fixture, '.kilo', 'worktrees', 'landing-main-original');
+  git(fixture, ['worktree', 'add', mainPath, 'main']);
+  expect(registerMainWorktree(mainPath, { required: true })).toBe(true);
+  if (kind !== 'none') {
+    git(mainPath, ['merge', '--no-commit', '--no-ff', '--no-edit', incomingSha], { allowFailure: kind === 'conflict' });
+  }
+  const commonDir = resolve(fixture, git(fixture, ['rev-parse', '--git-common-dir']));
+  const mainGitDir = realpathSync(git(mainPath, ['rev-parse', '--absolute-git-dir']));
+  const paths = {
+    cwd: mainPath,
+    commonDir,
+    mainGitDir,
+    mainPath,
+    lockDir: join(commonDir, 'main-landing-occupancy'),
+    archiveDir: join(commonDir, 'main-landing-archive'),
+  };
+  mkdirSync(paths.lockDir);
+  const f = { fixture, paths, mainSha, incomingSha, treeSha, mainPath };
+  f.signature = mainSha + ':' + incomingSha + ':' + treeSha;
+  f.writeOwner = (extra = {}, base = Date.now()) => {
+    const record = ownerRecord(f, base, extra);
+    writeFileSync(join(paths.lockDir, 'owner.json'), JSON.stringify(record, null, 2) + '\n');
+    return record;
+  };
+  f.read = () => JSON.parse(readFileSync(join(paths.lockDir, 'owner.json'), 'utf8'));
+  return f;
+}
+
+const iso = (ms) => new Date(ms).toISOString();
+
+function ownerRecord(f, base, extra) {
+  return {
+    version: 1,
+    leaseId: LEASE,
+    mode: 'landing',
+    occupiedSince: iso(base - 3 * 60 * MIN),
+    ownerSince: iso(base - 3 * 60 * MIN),
+    startedAt: iso(base - 3 * 60 * MIN),
+    heartbeatAt: iso(base - 10_000),
+    ownerHeartbeatAt: iso(base - 5 * MIN),
+    step: 'committing reviewed landing',
+    mainSha: f.mainSha,
+    incomingSha: f.incomingSha,
+    treeSha: f.treeSha,
+    originalMainPath: f.mainPath,
+    owner: {
+      branch: 'feature-lane',
+      chatId: CHAT,
+      pid: 0x7fffffff,
+      pidStartToken: 'recorded-token',
+      runtimeScopeToken: processRuntimeScopeToken(),
+      childPid: null,
+      childStartToken: null,
+      host: hostname(),
+      platform: process.platform,
+      script: 'scripts/main-landing.mjs',
+      scriptPath: null,
+    },
+    ...extra,
+  };
+}
+
+/** Observation of the merge-head signature, `minutes` long, last refreshed 10 seconds ago. */
+const observing = (f, base, minutes) => ({
+  mergeHeadSignature: f.signature,
+  mergeHeadObservedSince: iso(base - minutes * MIN),
+  mergeHeadLastObservedAt: iso(base - 10_000),
+});
+
+function snapshot(...dirs) {
+  const out = {};
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === 'worktrees' && dir.endsWith('.git')) continue;
+        walk(path);
+      } else out[path] = createHash('sha256').update(readFileSync(path)).digest('hex');
+    }
+  };
+  for (const dir of dirs) walk(dir);
+  return out;
+}
+
+const stoppedPids = () => ({ owner: false, child: null });
+
+function recoveryDeps(f, base, extra = {}) {
+  const notes = [];
+  const landed = [];
+  return {
+    notes,
+    landed,
+    deps: {
+      now: () => base,
+      pidStates: stoppedPids,
+      startHeartbeat: () => null,
+      note: (_paths, message) => {
+        notes.push(message);
+        return true;
+      },
+      runLanding: async (replacement, _owner, pins) => {
+        landed.push({ path: replacement.mainPath, pins });
+      },
+      run: async (command, args, options) => {
+        const child = spawnSync(command, args, { cwd: options.cwd, env: options.env, encoding: 'utf8' });
+        options.onPid?.(null);
+        return { code: child.status ?? 1, stderr: child.stderr };
+      },
+      ...extra,
+    },
+  };
+}
+
+const attestation = { chat: CHAT, model: 'gpt-6-luna', reasoning: 'xhigh' };
+const confirmed = { flags: new Set(['confirm-owner-stopped', 'confirm-paid-actor']), token: LEASE, ...attestation };
+
+describe('windows (pure)', () => {
+  const owner = (extra = {}) => ({
+    mode: 'landing',
+    mainSha: 'a'.repeat(40),
+    incomingSha: 'b'.repeat(40),
+    treeSha: 'c'.repeat(40),
+    mergeHeadSignature: 'sig',
+    mergeHeadObservedSince: iso(0),
+    mergeHeadLastObservedAt: iso(0),
+    ownerHeartbeatAt: iso(0),
+    owner: { branch: 'b', chatId: CHAT, pid: 1, pidStartToken: 'tok', childPid: null },
+    ...extra,
+  });
+  const timing = { heartbeatMs: HEARTBEAT, observationGapMs: GAP };
+  const at = (record, now, pids = { owner: false, child: null }) =>
+    evaluateRecoveryWindow(
+      { ...record, mergeHeadLastObservedAt: iso(now - 1000) },
+      BLOCK_KINDS.CLEAN_MERGE_HEAD,
+      now,
+      pids,
+      timing
+    );
+
+  it('uses a 15 minute default window and a 5 minute fast window', () => {
+    expect(RECOVERY_WINDOW_MS).toBe(15 * MIN);
+    expect(FAST_RECOVERY_WINDOW_MS).toBe(5 * MIN);
+  });
+
+  it('is not satisfied at 14:59 and satisfied at 15:00', () => {
+    expect(at(owner(), 15 * MIN - 1000).eligible).toBe(false);
+    expect(at(owner(), 15 * MIN - 1000).windowMs).toBe(15 * MIN);
+    expect(at(owner(), 15 * MIN).eligible).toBe(true);
+    expect(at(owner(), 15 * MIN).fast).toBe(false);
+  });
+
+  const allSignals = (now) => ({ landingBlockedAt: iso(now - MIN), ownerHeartbeatAt: iso(now - 3 * MIN) });
+
+  it('shortens to the fast window only when every dead-owner signal and a fresh blocked attempt hold', () => {
+    const now = 5 * MIN;
+    const full = owner(allSignals(now));
+    expect(fastWindowProof(full, now, { owner: false, child: null }, HEARTBEAT).all).toBe(true);
+    expect(at(full, now - 1000).eligible).toBe(false);
+    const ready = at(full, now);
+    expect(ready).toMatchObject({ eligible: true, fast: true, windowMs: FAST_RECOVERY_WINDOW_MS });
+  });
+
+  it.each([
+    ['owner pid still alive', (o) => o, { owner: true, child: null }],
+    ['owner liveness unknown', (o) => o, { owner: null, child: null }],
+    [
+      'no recorded start token',
+      (o) => ({ ...o, owner: { ...o.owner, pidStartToken: null } }),
+      { owner: false, child: null },
+    ],
+    ['live child', (o) => ({ ...o, owner: { ...o.owner, childPid: 9 } }), { owner: false, child: true }],
+    ['unproven child', (o) => ({ ...o, owner: { ...o.owner, childPid: 9 } }), { owner: false, child: null }],
+    [
+      'heartbeat renewed recently',
+      (o) => ({ ...o, ownerHeartbeatAt: iso(5 * MIN - 59_000) }),
+      { owner: false, child: null },
+    ],
+    ['heartbeat never recorded', (o) => ({ ...o, ownerHeartbeatAt: undefined }), { owner: false, child: null }],
+    ['no blocked attempt', (o) => ({ ...o, landingBlockedAt: undefined }), { owner: false, child: null }],
+    [
+      'stale blocked attempt',
+      (o) => ({ ...o, landingBlockedAt: iso(5 * MIN - BLOCKED_ATTEMPT_FRESH_MS - 1000) }),
+      { owner: false, child: null },
+    ],
+    [
+      'blocked attempt dated in the future',
+      (o) => ({ ...o, landingBlockedAt: iso(5 * MIN + 5000) }),
+      { owner: false, child: null },
+    ],
+  ])('keeps the 15 minute window on partial proof: %s', (_name, mutate, pids) => {
+    const now = 5 * MIN;
+    const record = mutate(owner(allSignals(now)));
+    const result = at(record, now, pids);
+    expect(result.fast).toBe(false);
+    expect(result.windowMs).toBe(15 * MIN);
+    expect(result.eligible).toBe(false);
+  });
+
+  it('requires the blocked attempt to be newer than the owner heartbeat', () => {
+    const now = 5 * MIN;
+    const base = owner({ ownerHeartbeatAt: iso(now - 3 * MIN) });
+    const proof = (blockedAgo) =>
+      fastWindowProof(
+        { ...base, landingBlockedAt: iso(now - blockedAgo) },
+        now,
+        { owner: false, child: null },
+        HEARTBEAT
+      );
+    expect(proof(3 * MIN - 1000).all).toBe(true);
+    expect(proof(3 * MIN).blockedFresh).toBe(false);
+    expect(proof(4 * MIN).blockedFresh).toBe(false);
+  });
+
+  it('accepts exactly two missed heartbeat periods and rejects fewer', () => {
+    const now = 5 * MIN;
+    const base = owner({ landingBlockedAt: iso(now - MIN) });
+    const proof = (heartbeatAgo) =>
+      fastWindowProof(
+        { ...base, ownerHeartbeatAt: iso(now - heartbeatAgo) },
+        now,
+        { owner: false, child: null },
+        HEARTBEAT
+      );
+    expect(proof(2 * HEARTBEAT - 1).heartbeatStale).toBe(false);
+    expect(proof(2 * HEARTBEAT).heartbeatStale).toBe(true);
+  });
+
+  it('refuses a live owner, a live child, an unproven owner and an unrelated lease', () => {
+    const ready = owner();
+    expect(at(ready, 15 * MIN, { owner: true, child: null }).eligible).toBe(false);
+    expect(at(ready, 15 * MIN, { owner: null, child: null }).eligible).toBe(false);
+    const withChild = owner({ owner: { ...ready.owner, childPid: 7 } });
+    expect(at(withChild, 15 * MIN, { owner: false, child: true }).eligible).toBe(false);
+    expect(at(withChild, 15 * MIN, { owner: false, child: null }).eligible).toBe(false);
+    expect(at(owner({ mode: 'recovery' }), 15 * MIN).eligible).toBe(false);
+    expect(at(owner({ autoMergeFailoverAttempted: true }), 15 * MIN).eligible).toBe(false);
+    expect(at(owner({ blockedRecoveryStartedAt: iso(1) }), 15 * MIN).eligible).toBe(false);
+    expect(at(owner({ treeSha: 'nope' }), 15 * MIN).eligible).toBe(false);
+  });
+
+  it('requires the recorded observation to be for the current signature', () => {
+    const result = evaluateRecoveryWindow(
+      { ...owner(), mergeHeadLastObservedAt: iso(15 * MIN - 1000) },
+      BLOCK_KINDS.CLEAN_MERGE_HEAD,
+      15 * MIN,
+      { owner: false, child: null },
+      { ...timing, currentSignature: 'another-signature' }
+    );
+    expect(result.eligible).toBe(false);
+    expect(result.reason).toContain('different blocked state');
+  });
+
+  it('refuses when the last observation is older than the continuity gap', () => {
+    const result = evaluateRecoveryWindow(
+      { ...owner(), mergeHeadLastObservedAt: iso(15 * MIN - GAP - 1) },
+      BLOCK_KINDS.CLEAN_MERGE_HEAD,
+      15 * MIN,
+      { owner: false, child: null },
+      timing
+    );
+    expect(result.eligible).toBe(false);
+    expect(result.reason).toContain('not continuous');
+  });
+
+  it('keeps the unattended AUTO_MERGE failover on the default 15 minute window only', () => {
+    const record = {
+      mode: 'landing',
+      autoMergeRecoveryReady: true,
+      mainSha: 'a'.repeat(40),
+      incomingSha: 'b'.repeat(40),
+      treeSha: 'c'.repeat(40),
+      autoMergeSignature: 's',
+      autoMergeObservedSince: iso(0),
+      autoMergeLastObservedAt: iso(0),
+      landingBlockedAt: iso(5 * MIN - 1000),
+      ownerHeartbeatAt: iso(0),
+      owner: { branch: 'b', chatId: CHAT, pid: 1, pidStartToken: 't', childPid: null },
+    };
+    const live = (now) => ({ ...record, autoMergeLastObservedAt: iso(now) });
+    expect(canRecoverOrphanAutoMerge(live(5 * MIN), 5 * MIN, { owner: false, child: null })).toBe(false);
+    expect(canRecoverOrphanAutoMerge(live(15 * MIN - 1000), 15 * MIN - 1000, { owner: false, child: null })).toBe(
+      false
+    );
+    expect(canRecoverOrphanAutoMerge(live(15 * MIN), 15 * MIN, { owner: false, child: null })).toBe(true);
+  });
+});
+
+describe('continuity and classification (pure)', () => {
+  const keys = { signature: 'sig', since: 'since', last: 'last' };
+
+  it('keeps the window for an unchanged signature and resets on a change or a gap', () => {
+    const first = observeSignature({}, keys, 's1', 0, GAP);
+    const same = observeSignature(first, keys, 's1', 60_000, GAP);
+    expect(same.since).toBe(first.since);
+    expect(observeSignature(same, keys, 's2', 61_000, GAP).since).toBe(iso(61_000));
+    expect(observeSignature(same, keys, 's1', 60_000 + GAP, GAP).since).toBe(first.since);
+    expect(observeSignature(same, keys, 's1', 60_000 + GAP + 1, GAP).since).toBe(iso(60_000 + GAP + 1));
+    expect(observeSignature(same, keys, null, 61_000, GAP)).not.toHaveProperty('since');
+  });
+
+  const pins = { mainSha: 'a'.repeat(40), incomingSha: 'b'.repeat(40), treeSha: 'c'.repeat(40) };
+  const mergeState = (extra = {}) => ({
+    branch: 'main',
+    operations: [{ operation: 'merge', marker: 'MERGE_HEAD' }],
+    dirty: true,
+    statusEntries: ['M  feature.txt', 'A  other.txt'],
+    statusEntryCount: 2,
+    unmerged: [],
+    ...extra,
+  });
+  const facts = { head: pins.mainSha, mergeHeads: [pins.incomingSha], indexMatchesTree: true };
+
+  it('recognises a clean prepared merge only when every recorded pin matches', () => {
+    const clean = classifyMergeBlock(mergeState(), facts, pins);
+    expect(clean).toMatchObject({ kind: BLOCK_KINDS.CLEAN_MERGE_HEAD, recoverable: true });
+    expect(clean.signature).toBe(pins.mainSha + ':' + pins.incomingSha + ':' + pins.treeSha);
+    for (const bad of [
+      { ...facts, head: 'd'.repeat(40) },
+      { ...facts, mergeHeads: ['d'.repeat(40)] },
+      { ...facts, mergeHeads: [pins.incomingSha, 'd'.repeat(40)] },
+      { ...facts, mergeHeads: [] },
+      { ...facts, indexMatchesTree: false },
+    ]) {
+      const result = classifyMergeBlock(mergeState(), bad, pins);
+      expect(result).toMatchObject({ kind: BLOCK_KINDS.MERGE_PIN_MISMATCH, recoverable: false, signature: null });
+    }
+    expect(classifyMergeBlock(mergeState(), facts, { ...pins, treeSha: 'short' }).recoverable).toBe(false);
+  });
+
+  it('reports conflicts and dirty tracked files without ever marking them recoverable', () => {
+    const conflicted = classifyMergeBlock(
+      mergeState({ unmerged: ['base.txt'], statusEntries: ['UU base.txt'] }),
+      facts,
+      pins
+    );
+    expect(conflicted).toMatchObject({ kind: BLOCK_KINDS.CONFLICTED_MERGE, recoverable: false, signature: null });
+    expect(conflicted.detail).toContain('1 unmerged');
+    expect(classifyMergeBlock(mergeState({ statusEntries: ['AA x.txt'] }), facts, pins).kind).toBe(
+      BLOCK_KINDS.CONFLICTED_MERGE
+    );
+    const dirty = classifyMergeBlock(mergeState({ statusEntries: ['M  a.txt', ' M b.txt'] }), facts, pins);
+    expect(dirty).toMatchObject({ kind: BLOCK_KINDS.DIRTY_MERGE, recoverable: false, signature: null });
+    expect(dirty.detail).toContain('1 tracked');
+    expect(classifyMergeBlock(mergeState({ statusEntries: ['M  a.txt', '?? junk'] }), facts, pins).kind).toBe(
+      BLOCK_KINDS.DIRTY_MERGE
+    );
+    expect(classifyMergeBlock(mergeState({ statusEntries: ['MM a.txt'] }), facts, pins).kind).toBe(
+      BLOCK_KINDS.DIRTY_MERGE
+    );
+    expect(classifyMergeBlock(mergeState({ statusEntryCount: 500 }), facts, pins).kind).toBe(BLOCK_KINDS.DIRTY_MERGE);
+  });
+
+  it('does not treat other operations or another branch as a prepared merge', () => {
+    expect(classifyMergeBlock(mergeState({ branch: 'feature' }), facts, pins).kind).toBe(BLOCK_KINDS.OTHER);
+    expect(classifyMergeBlock(mergeState({ operations: [] }), facts, pins).kind).toBe(BLOCK_KINDS.OTHER);
+    expect(
+      classifyMergeBlock(
+        mergeState({
+          operations: [
+            { operation: 'merge', marker: 'MERGE_HEAD' },
+            { operation: 'rebase', marker: 'rebase-merge' },
+          ],
+        }),
+        facts,
+        pins
+      ).kind
+    ).toBe(BLOCK_KINDS.OTHER);
+    expect(summarizeStatusEntries(['M  a', 'A  b', 'R  c -> d'])).toEqual({
+      conflicts: 0,
+      dirtyTracked: 0,
+      untracked: 0,
+    });
+  });
+
+  it('rate limits the note per signature and names the one-command recovery', () => {
+    const record = { recoverableNote: { signature: 's', at: iso(1000) } };
+    expect(mayPostRecoverableNote({}, 's', 5)).toBe(true);
+    expect(mayPostRecoverableNote(record, 's', 1000 + RECOVERABLE_NOTE_INTERVAL_MS - 1)).toBe(false);
+    expect(mayPostRecoverableNote(record, 's', 1000 + RECOVERABLE_NOTE_INTERVAL_MS)).toBe(true);
+    expect(mayPostRecoverableNote(record, 'other', 1001)).toBe(true);
+    expect(recoveryCommand(LEASE)).toBe('npm run main:landing -- recover-blocked --token ' + LEASE);
+  });
+});
+
+describe('detection and reporting on a real prepared merge', () => {
+  it('reports a clean MERGE_HEAD, observes it continuously and posts one rate limited note', () => {
+    const f = makeFixture();
+    const base = Date.now();
+    f.writeOwner(observing(f, base, 20), base);
+    const posted = [];
+    const post = (_paths, message) => {
+      posted.push(message);
+      return true;
+    };
+    const before = snapshot(f.mainPath, f.paths.mainGitDir);
+
+    const first = reportBlockedRecovery(f.paths, { now: base, post });
+    expect(first).toMatchObject({ kind: BLOCK_KINDS.CLEAN_MERGE_HEAD, recoverable: true, eligible: true, fast: false });
+    expect(first.command).toBe(recoveryCommand(LEASE));
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toContain('recover-blocked action');
+    expect(posted[0]).toContain(LEASE);
+    // Like the four-hour alert, the note does not print confirmation flags as a copy-paste default.
+    expect(posted[0]).not.toContain('--');
+    expect(posted[0]).toContain('paid, confirmed agent');
+    expect(posted[0]).toContain('Free agents: observe and report only');
+    expect(f.read().mergeHeadLastObservedAt).toBe(iso(base));
+    expect(f.read().mergeHeadObservedSince).toBe(iso(base - 20 * MIN));
+
+    reportBlockedRecovery(f.paths, { now: base + 30_000, post });
+    reportBlockedRecovery(f.paths, { now: base + RECOVERABLE_NOTE_INTERVAL_MS - 1000, post });
+    expect(posted).toHaveLength(1);
+    // Keep the observation continuous across the interval, as the watcher's polling does.
+    const later = base + RECOVERABLE_NOTE_INTERVAL_MS;
+    writeFileSync(
+      join(f.paths.lockDir, 'owner.json'),
+      JSON.stringify({
+        ...f.read(),
+        mergeHeadObservedSince: iso(later - 20 * MIN),
+        mergeHeadLastObservedAt: iso(later - 10_000),
+      })
+    );
+    reportBlockedRecovery(f.paths, { now: later, post });
+    expect(posted).toHaveLength(2);
+    // Detection is read only: the damaged checkout and its Git administration are untouched.
+    expect(snapshot(f.mainPath, f.paths.mainGitDir)).toEqual(before);
+    expect(git(f.fixture, ['worktree', 'list']).split('\n')).toHaveLength(2);
+  });
+
+  it('starts a fresh observation after a gap longer than the continuity rule', () => {
+    const f = makeFixture();
+    const base = Date.now();
+    f.writeOwner({ ...observing(f, base, 20), mergeHeadLastObservedAt: iso(base - GAP - 1) }, base);
+    const report = reportBlockedRecovery(f.paths, { now: base, post: () => true });
+    expect(f.read().mergeHeadObservedSince).toBe(iso(base));
+    expect(report.eligible).toBe(false);
+    expect(report.reason).toContain('observed 0s');
+  });
+
+  it('does not post while the window is open, the owner is alive, or the owner is unknown', () => {
+    const f = makeFixture();
+    const base = Date.now();
+    const post = vi.fn(() => true);
+    f.writeOwner(observing(f, base, 14), base);
+    expect(reportBlockedRecovery(f.paths, { now: base, post }).eligible).toBe(false);
+    f.writeOwner(
+      {
+        ...observing(f, base, 20),
+        owner: { ...ownerRecord(f, base, {}).owner, pid: process.pid, pidStartToken: null },
+      },
+      base
+    );
+    expect(reportBlockedRecovery(f.paths, { now: base, post }).ownerProcess).toBe('alive');
+    f.writeOwner(
+      { ...observing(f, base, 20), owner: { ...ownerRecord(f, base, {}).owner, host: 'another-host.invalid' } },
+      base
+    );
+    expect(reportBlockedRecovery(f.paths, { now: base, post }).ownerProcess).toBe('unknown');
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('reports a conflicted merge with its exact state and never marks it recoverable', async () => {
+    const f = makeFixture({ kind: 'conflict' });
+    const base = Date.now();
+    f.writeOwner({}, base);
+    const posted = [];
+    const report = reportBlockedRecovery(f.paths, {
+      now: base,
+      post: (_paths, message) => posted.push(message) > 0,
+    });
+    expect(report).toMatchObject({
+      kind: BLOCK_KINDS.CONFLICTED_MERGE,
+      recoverable: false,
+      eligible: false,
+      command: null,
+    });
+    expect(report.detail).toContain('unmerged');
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toContain('REPORT ONLY');
+    expect(posted[0]).not.toContain('recover-blocked');
+    const before = snapshot(f.mainPath, f.paths.mainGitDir);
+    await expect(recoverBlocked(f.paths, confirmed, recoveryDeps(f, base).deps)).rejects.toThrow(
+      /never recovers.*conflicted-merge/
+    );
+    expect(snapshot(f.mainPath, f.paths.mainGitDir)).toEqual(before);
+  });
+
+  it('reports dirty tracked files and untracked files without recovering', async () => {
+    const f = makeFixture();
+    const base = Date.now();
+    f.writeOwner(observing(f, base, 30), base);
+    writeFileSync(join(f.mainPath, 'feature.txt'), 'edited after the merge was prepared\n');
+    const dirty = reportBlockedRecovery(f.paths, { now: base, post: () => true });
+    expect(dirty).toMatchObject({ kind: BLOCK_KINDS.DIRTY_MERGE, recoverable: false });
+    await expect(recoverBlocked(f.paths, confirmed, recoveryDeps(f, base).deps)).rejects.toThrow(/dirty-merge/);
+
+    git(f.mainPath, ['checkout', '--', 'feature.txt']);
+    writeFileSync(join(f.mainPath, 'stray.txt'), 'untracked\n');
+    expect(reportBlockedRecovery(f.paths, { now: base, post: () => true }).kind).toBe(BLOCK_KINDS.DIRTY_MERGE);
+    expect(existsSync(join(f.mainPath, 'stray.txt'))).toBe(true);
+  });
+
+  it('reports a prepared merge whose recorded pins do not match', async () => {
+    const f = makeFixture();
+    const base = Date.now();
+    for (const key of ['mainSha', 'incomingSha', 'treeSha']) {
+      f.writeOwner({ ...observing(f, base, 30), [key]: 'e'.repeat(40) }, base);
+      const report = reportBlockedRecovery(f.paths, { now: base, post: () => true });
+      expect(report.kind).toBe(BLOCK_KINDS.MERGE_PIN_MISMATCH);
+      await expect(recoverBlocked(f.paths, confirmed, recoveryDeps(f, base).deps)).rejects.toThrow(
+        /merge-pin-mismatch/
+      );
+    }
+  });
+
+  it('clears the merge-head observation when the state is no longer a recoverable merge', () => {
+    const f = makeFixture({ kind: 'none' });
+    const base = Date.now();
+    f.writeOwner(observing(f, base, 30), base);
+    expect(reportBlockedRecovery(f.paths, { now: base, post: () => true })).toBeNull();
+    expect(f.read()).not.toHaveProperty('mergeHeadSignature');
+    expect(f.read()).not.toHaveProperty('mergeHeadObservedSince');
+  });
+
+  it('records the blocked landing attempt that a refused land leaves on the lease', async () => {
+    const f = makeFixture();
+    const base = Date.now();
+    f.writeOwner(observing(f, base, 20), base);
+    const options = {
+      'main-sha': f.mainSha,
+      'incoming-sha': f.incomingSha,
+      'tree-sha': f.treeSha,
+      branch: 'feature-lane',
+      chat: CHAT,
+    };
+    const before = Date.now();
+    await expect(
+      land(f.paths, options, f.mainPath, {
+        watcherStarter: async () => {},
+        acquireLock: async () => ({ protected: true, release: async () => {} }),
+      })
+    ).rejects.toThrow(/designated main is blocked/);
+    const marker = Date.parse(f.read().landingBlockedAt);
+    expect(marker).toBeGreaterThanOrEqual(before);
+    expect(marker).toBeLessThanOrEqual(Date.now());
+    const proof = fastWindowProof(f.read(), Date.now(), { owner: false, child: null }, HEARTBEAT);
+    expect(proof.blockedFresh).toBe(true);
+  });
+
+  it('lets the owner heartbeat renew its own timestamp and keep the blocked marker and observation', () => {
+    const f = makeFixture({ kind: 'none' });
+    const base = Date.now();
+    const record = f.writeOwner({ landingBlockedAt: iso(base - 1000), ...observing(f, base, 3) }, base);
+    const live = { ...ownerRecord(f, base, {}) };
+    delete live.mergeHeadSignature;
+    heartbeat(f.paths, live, 'still working', null);
+    const written = f.read();
+    expect(Date.parse(written.ownerHeartbeatAt)).toBeGreaterThan(Date.parse(record.ownerHeartbeatAt));
+    expect(written.ownerHeartbeatAt).toBe(written.heartbeatAt);
+    expect(written.landingBlockedAt).toBe(record.landingBlockedAt);
+    expect(written.mergeHeadSignature).toBe(f.signature);
+  });
+
+  it('observes and reports in the detached watcher but never recovers a merge head', async () => {
+    const f = makeFixture();
+    const base = Date.now();
+    f.writeOwner({}, base);
+    let polls = 0;
+    const acquireLandLock = vi.fn();
+    const canRecover = vi.fn(() => true);
+    await expect(
+      watch(f.paths, LEASE, {
+        sleep: async () => {
+          polls += 1;
+          if (polls > 2) throw new Error('stop the watcher fixture');
+        },
+        now: () => base + polls * 30_000,
+        notifyIfDueImpl: () => {},
+        canRecoverOrphanAutoMergeImpl: canRecover,
+        recoveryOptions: { acquireLandLock },
+      })
+    ).rejects.toThrow('stop the watcher fixture');
+    expect(f.read().mergeHeadSignature).toBe(f.signature);
+    expect(f.read().mergeHeadObservedSince).toBeTruthy();
+    expect(f.read().autoMergeFailoverAttempted).not.toBe(true);
+    expect(acquireLandLock).not.toHaveBeenCalled();
+    expect(canRecover).not.toHaveBeenCalled();
+    expect(git(f.fixture, ['worktree', 'list']).split('\n')).toHaveLength(2);
+  });
+
+  it('shows the blocked recovery state in status --json', async () => {
+    const f = makeFixture();
+    const base = Date.now();
+    f.writeOwner(observing(f, base, 3), base);
+    const chunks = [];
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      chunks.push(String(chunk));
+      return true;
+    });
+    const code = await main(['status', '--json'], { cwd: f.mainPath });
+    vi.restoreAllMocks();
+    expect(code).toBe(0);
+    const summary = JSON.parse(chunks.join(''));
+    expect(summary.blockedRecovery).toMatchObject({
+      kind: BLOCK_KINDS.CLEAN_MERGE_HEAD,
+      recoverable: true,
+      eligible: false,
+    });
+  });
+});
+
+describe('recover-blocked (paid, confirmed actor)', () => {
+  it.each([
+    ['both flags', { flags: new Set(), token: LEASE, ...attestation }],
+    ['the owner-stopped flag', { flags: new Set(['confirm-paid-actor']), token: LEASE, ...attestation }],
+    ['the paid-actor flag', { flags: new Set(['confirm-owner-stopped']), token: LEASE, ...attestation }],
+  ])('refuses without %s and changes nothing', async (_name, options) => {
+    const f = makeFixture();
+    const base = Date.now();
+    f.writeOwner(observing(f, base, 30), base);
+    const before = snapshot(f.mainPath, f.paths.mainGitDir);
+    const lease = readFileSync(join(f.paths.lockDir, 'owner.json'), 'utf8');
+    await expect(recoverBlocked(f.paths, options, recoveryDeps(f, base).deps)).rejects.toThrow(
+      /requires --confirm-owner-stopped/
+    );
+    expect(snapshot(f.mainPath, f.paths.mainGitDir)).toEqual(before);
+    expect(readFileSync(join(f.paths.lockDir, 'owner.json'), 'utf8')).toBe(lease);
+  });
+
+  it('refuses a token for another lease and a lease that is not a landing lease', async () => {
+    const f = makeFixture();
+    const base = Date.now();
+    f.writeOwner(observing(f, base, 30), base);
+    await expect(
+      recoverBlocked(f.paths, { ...confirmed, token: 'another-lease' }, recoveryDeps(f, base).deps)
+    ).rejects.toThrow('lease token does not match');
+    f.writeOwner({ ...observing(f, base, 30), mode: 'recovery' }, base);
+    await expect(recoverBlocked(f.paths, confirmed, recoveryDeps(f, base).deps)).rejects.toThrow('recovery-owned');
+  });
+
+  it.each([
+    ['live owner', { owner: true, child: null }],
+    ['unproven owner', { owner: null, child: null }],
+  ])('refuses a %s and leaves the checkout and lease unchanged', async (_name, pids) => {
+    const f = makeFixture();
+    const base = Date.now();
+    f.writeOwner(observing(f, base, 30), base);
+    const before = snapshot(f.mainPath, f.paths.mainGitDir);
+    const { deps } = recoveryDeps(f, base, { pidStates: () => pids });
+    await expect(recoverBlocked(f.paths, confirmed, deps)).rejects.toThrow(/live or cannot be proven stopped/);
+    expect(snapshot(f.mainPath, f.paths.mainGitDir)).toEqual(before);
+    expect(f.read().autoMergeFailoverAttempted).not.toBe(true);
+    expect(git(f.fixture, ['worktree', 'list']).split('\n')).toHaveLength(2);
+  });
+
+  it('refuses a live child', async () => {
+    const f = makeFixture();
+    const base = Date.now();
+    const record = ownerRecord(f, base, observing(f, base, 30));
+    f.writeOwner(
+      { owner: { ...record.owner, childPid: 424242, childStartToken: 'c' }, ...observing(f, base, 30) },
+      base
+    );
+    const { deps } = recoveryDeps(f, base, { pidStates: () => ({ owner: false, child: true }) });
+    await expect(recoverBlocked(f.paths, confirmed, deps)).rejects.toThrow(/child process is live/);
+  });
+
+  it('refuses at 14:59 of continuous observation and recovers at exactly 15:00', async () => {
+    const f = makeFixture();
+    const base = Date.now();
+    f.writeOwner({ ...observing(f, base, 15), mergeHeadObservedSince: iso(base - 15 * MIN + 1) }, base);
+    await expect(recoverBlocked(f.paths, confirmed, recoveryDeps(f, base).deps)).rejects.toThrow(
+      /not allowed yet.*default window/
+    );
+    expect(f.read().autoMergeFailoverAttempted).not.toBe(true);
+
+    f.writeOwner(observing(f, base, 15), base);
+    const { deps, landed } = recoveryDeps(f, base);
+    const quiet = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    await expect(recoverBlocked(f.paths, confirmed, deps)).resolves.toBe(0);
+    quiet.mockRestore();
+    expect(landed).toHaveLength(1);
+  });
+
+  it('uses the fast window only with every signal, and a partial proof keeps 15 minutes', async () => {
+    const f = makeFixture();
+    const base = Date.now();
+    const fast = { landingBlockedAt: iso(base - 60_000), ownerHeartbeatAt: iso(base - 3 * MIN) };
+    f.writeOwner({ ...fast, ...observing(f, base, 5), mergeHeadObservedSince: iso(base - 5 * MIN + 1) }, base);
+    await expect(recoverBlocked(f.paths, confirmed, recoveryDeps(f, base).deps)).rejects.toThrow(
+      /not allowed yet.*\(fast window\)/
+    );
+
+    // Same 5 minutes of observation but no blocked landing attempt: still the 15 minute window.
+    f.writeOwner({ ...observing(f, base, 5), ownerHeartbeatAt: fast.ownerHeartbeatAt }, base);
+    await expect(recoverBlocked(f.paths, confirmed, recoveryDeps(f, base).deps)).rejects.toThrow(/default window/);
+
+    f.writeOwner({ ...fast, ...observing(f, base, 5) }, base);
+    const { deps, landed } = recoveryDeps(f, base);
+    const quiet = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    await expect(recoverBlocked(f.paths, confirmed, deps)).resolves.toBe(0);
+    quiet.mockRestore();
+    expect(landed).toHaveLength(1);
+  });
+
+  it('restarts the window after a continuity gap instead of trusting the old observation', async () => {
+    const f = makeFixture();
+    const base = Date.now();
+    f.writeOwner({ ...observing(f, base, 30), mergeHeadLastObservedAt: iso(base - GAP - 1) }, base);
+    await expect(recoverBlocked(f.paths, confirmed, recoveryDeps(f, base).deps)).rejects.toThrow(/observed 0s/);
+    expect(f.read().mergeHeadObservedSince).toBe(iso(base));
+  });
+
+  it('recovers into a replacement worktree, leaves the damaged checkout byte for byte, and is idempotent', async () => {
+    const f = makeFixture();
+    const base = Date.now();
+    f.writeOwner(observing(f, base, 20), base);
+    const before = snapshot(f.mainPath, f.paths.mainGitDir);
+    const { deps, landed, notes } = recoveryDeps(f, base);
+    const chunks = [];
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      chunks.push(String(chunk));
+      return true;
+    });
+
+    await expect(recoverBlocked(f.paths, confirmed, deps)).resolves.toBe(0);
+    write.mockRestore();
+
+    expect(snapshot(f.mainPath, f.paths.mainGitDir)).toEqual(before);
+    expect(existsSync(join(f.mainPath, '.git'))).toBe(true);
+    expect(readFileSync(join(f.paths.mainGitDir, 'MERGE_HEAD'), 'utf8').trim()).toBe(f.incomingSha);
+    expect(landed).toHaveLength(1);
+    const replacementPath = landed[0].path;
+    expect(replacementPath.startsWith(join(f.fixture, '.kilo', 'worktrees', 'main-landing-recovery-'))).toBe(true);
+    expect(existsSync(replacementPath)).toBe(true);
+    expect(git(replacementPath, ['status', '--porcelain'])).toBe('');
+    expect(git(replacementPath, ['rev-parse', 'HEAD'])).toBe(f.mainSha);
+    expect(landed[0].pins).toEqual({
+      mainSha: f.mainSha,
+      incomingSha: f.incomingSha,
+      treeSha: f.treeSha,
+      branch: 'feature-lane',
+      chatId: CHAT,
+    });
+    // The lease is released and the previous owner record is archived.
+    expect(existsSync(f.paths.lockDir)).toBe(false);
+    expect(existsSync(join(f.paths.archiveDir, LEASE + '.recover-blocked.json'))).toBe(true);
+    expect(notes).toHaveLength(1);
+    const receipt = chunks.join('');
+    expect(receipt).toContain('recover-blocked receipt');
+    expect(receipt).toContain('actor: chat ' + CHAT + ', model gpt-6-luna xhigh');
+    expect(receipt).toContain('found: clean-merge-head');
+    expect(receipt).toContain('created: replacement main worktree ' + replacementPath);
+    expect(receipt).toContain('untouched: damaged checkout ' + f.mainPath);
+    expect(receipt).toContain('roll back:');
+
+    // A second run finds no lease and changes nothing.
+    const again = recoveryDeps(f, base);
+    const second = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    await expect(recoverBlocked(f.paths, confirmed, again.deps)).resolves.toBe(0);
+    second.mockRestore();
+    expect(again.landed).toHaveLength(0);
+    expect(git(f.fixture, ['worktree', 'list']).split('\n')).toHaveLength(3);
+  });
+
+  it('restores the lease and allows a retry when no replacement worktree could be created', async () => {
+    const f = makeFixture();
+    const base = Date.now();
+    f.writeOwner(observing(f, base, 20), base);
+    const before = snapshot(f.mainPath, f.paths.mainGitDir);
+    const failing = recoveryDeps(f, base, {
+      run: async (command, args, options) => {
+        options.onPid?.(null);
+        if (command === 'git' && args.includes('worktree')) return { code: 1 };
+        return { code: 0 };
+      },
+    });
+    await expect(recoverBlocked(f.paths, confirmed, failing.deps)).rejects.toThrow(/before any replacement existed/);
+    const lease = f.read();
+    expect(lease.autoMergeFailoverAttempted).toBe(false);
+    expect(lease).not.toHaveProperty('previousOwner');
+    expect(lease).not.toHaveProperty('blockedRecoveryStartedAt');
+    expect(lease.owner.pid).toBe(0x7fffffff);
+    // The claim's heartbeat is rolled back so the attempt does not look like a sign of life.
+    expect(lease.ownerHeartbeatAt).toBe(iso(base - 5 * MIN));
+    expect(lease).not.toHaveProperty('blockedRecoveryActor');
+    expect(lease).not.toHaveProperty('blockedRecoveryPreviousHeartbeat');
+    expect(snapshot(f.mainPath, f.paths.mainGitDir)).toEqual(before);
+
+    f.writeOwner(observing(f, base, 20), base);
+    const retry = recoveryDeps(f, base);
+    const quiet = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    await expect(recoverBlocked(f.paths, confirmed, retry.deps)).resolves.toBe(0);
+    quiet.mockRestore();
+  });
+
+  it('keeps the lease and both checkouts when the landing fails after the replacement exists, and refuses a second replacement', async () => {
+    const f = makeFixture();
+    const base = Date.now();
+    f.writeOwner(observing(f, base, 20), base);
+    const before = snapshot(f.mainPath, f.paths.mainGitDir);
+    const failing = recoveryDeps(f, base, {
+      runLanding: async () => {
+        throw new Error('hooks rejected the reviewed commit');
+      },
+    });
+    await expect(recoverBlocked(f.paths, confirmed, failing.deps)).rejects.toThrow(
+      /failed after creating replacement.*hooks rejected/
+    );
+    expect(existsSync(f.paths.lockDir)).toBe(true);
+    expect(f.read().owner.pid).toBe(0x7fffffff);
+    expect(f.read().step).toContain('recover-blocked failed after creating a replacement');
+    // The watcher keys off this flag, so it must stay set once a replacement exists.
+    expect(f.read().autoMergeFailoverAttempted).toBe(true);
+    expect(f.read().blockedRecoveryActor).toEqual({ chatId: CHAT, model: 'gpt-6-luna', reasoning: 'xhigh' });
+    expect(snapshot(f.mainPath, f.paths.mainGitDir)).toEqual(before);
+    const worktrees = git(f.fixture, ['worktree', 'list']).split('\n').length;
+
+    await expect(recoverBlocked(f.paths, confirmed, recoveryDeps(f, base).deps)).rejects.toThrow(/already started/);
+    expect(git(f.fixture, ['worktree', 'list']).split('\n')).toHaveLength(worktrees);
+  });
+});
+
+describe('free-agent observation never disturbs a live owner', () => {
+  const liveRecord = (f, base, extra = {}) => {
+    const record = ownerRecord(f, base, { ...observing(f, base, 20), ...extra });
+    record.owner = { ...record.owner, pid: process.pid, pidStartToken: processStartToken(process.pid) };
+    writeFileSync(join(f.paths.lockDir, 'owner.json'), JSON.stringify(record, null, 2) + '\n');
+  };
+  const leaseBytes = (f) => readFileSync(join(f.paths.lockDir, 'owner.json'), 'utf8');
+  const landOptions = (f) => ({
+    'main-sha': f.mainSha,
+    'incoming-sha': f.incomingSha,
+    'tree-sha': f.treeSha,
+    branch: 'feature-lane',
+    chat: CHAT,
+  });
+  const refusedLand = (f) =>
+    land(f.paths, landOptions(f), f.mainPath, {
+      watcherStarter: async () => {},
+      acquireLock: async () => ({ protected: true, release: async () => {} }),
+    });
+
+  it('writes nothing to the lease for a report, a status or a refused land against a live owner', async () => {
+    const f = makeFixture();
+    const base = Date.now();
+    liveRecord(f, base);
+    const before = leaseBytes(f);
+
+    reportBlockedRecovery(f.paths, { now: base, post: vi.fn(() => true) });
+    expect(leaseBytes(f)).toBe(before);
+
+    const quiet = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    await main(['status', '--json'], { cwd: f.mainPath });
+    quiet.mockRestore();
+    expect(leaseBytes(f)).toBe(before);
+
+    await expect(refusedLand(f)).rejects.toThrow(/designated main is blocked/);
+    expect(leaseBytes(f)).toBe(before);
+    expect(readdirSync(f.paths.lockDir).filter((name) => name.includes('owner-control'))).toEqual([]);
+  });
+
+  it('also writes nothing when the owner liveness is unknown (another host)', async () => {
+    const f = makeFixture();
+    const base = Date.now();
+    const record = ownerRecord(f, base, observing(f, base, 20));
+    record.owner = { ...record.owner, host: 'another-host.invalid' };
+    writeFileSync(join(f.paths.lockDir, 'owner.json'), JSON.stringify(record));
+    const before = leaseBytes(f);
+    reportBlockedRecovery(f.paths, { now: base, post: vi.fn(() => true) });
+    await expect(refusedLand(f)).rejects.toThrow(/designated main is blocked/);
+    expect(leaseBytes(f)).toBe(before);
+  });
+
+  it('writes the blocked marker for a dead owner at most once per minute', async () => {
+    const f = makeFixture();
+    const base = Date.now();
+    f.writeOwner(observing(f, base, 3), base);
+    await expect(refusedLand(f)).rejects.toThrow(/designated main is blocked/);
+    const first = f.read().landingBlockedAt;
+    expect(first).toBeTruthy();
+    await expect(refusedLand(f)).rejects.toThrow(/designated main is blocked/);
+    expect(f.read().landingBlockedAt).toBe(first);
+
+    writeFileSync(
+      join(f.paths.lockDir, 'owner.json'),
+      JSON.stringify({ ...f.read(), landingBlockedAt: iso(Date.now() - 61_000) })
+    );
+    await expect(refusedLand(f)).rejects.toThrow(/designated main is blocked/);
+    expect(Date.parse(f.read().landingBlockedAt)).toBeGreaterThan(Date.now() - 30_000);
+  });
+
+  const busyLock = (f, pid = process.pid) =>
+    writeFileSync(
+      join(f.paths.lockDir, 'owner-control.lock'),
+      JSON.stringify({
+        leaseId: LEASE,
+        pid,
+        pidStartToken: processStartToken(pid),
+        runtimeScopeToken: processRuntimeScopeToken(),
+        host: hostname(),
+        platform: process.platform,
+        startedAt: new Date().toISOString(),
+      })
+    );
+
+  it('lets the owner heartbeat ride out a brief owner-control lock collision', () => {
+    const f = makeFixture({ kind: 'none' });
+    const base = Date.now();
+    f.writeOwner({}, base);
+    busyLock(f);
+    let sleeps = 0;
+    const retry = {
+      attempts: 5,
+      delayMs: 20,
+      sleep: () => {
+        sleeps += 1;
+        if (sleeps === 2) rmSync(join(f.paths.lockDir, 'owner-control.lock'));
+      },
+    };
+    expect(() => heartbeat(f.paths, ownerRecord(f, base, {}), 'still working', null, { retry })).not.toThrow();
+    expect(sleeps).toBe(2);
+    expect(f.read().step).toBe('still working');
+  });
+
+  it('still fails a heartbeat whose lock stays busy, after a bounded number of tries', () => {
+    const f = makeFixture({ kind: 'none' });
+    const base = Date.now();
+    f.writeOwner({}, base);
+    busyLock(f);
+    const sleep = vi.fn();
+    expect(() =>
+      heartbeat(f.paths, ownerRecord(f, base, {}), 'x', null, { retry: { attempts: 5, delayMs: 20, sleep } })
+    ).toThrow(/owner-control lock is held/);
+    expect(sleep).toHaveBeenCalledTimes(4);
+    expect(sleep).toHaveBeenCalledWith(20);
+    expect(f.read().step).toBe('committing reviewed landing');
+  });
+});
+
+describe('recover-blocked attestation and time-of-check races', () => {
+  it.each([
+    ['no chat', { chat: undefined }, /--chat must be a native/],
+    ['a descriptive chat label', { chat: 'my-chat' }, /--chat must be a native/],
+    ['another model', { model: 'gpt-5-mini' }, /gpt-6-luna xhigh/],
+    ['another reasoning level', { reasoning: 'low' }, /gpt-6-luna xhigh/],
+  ])('refuses without the takeover attestation: %s', async (_name, patch, message) => {
+    const f = makeFixture();
+    const base = Date.now();
+    f.writeOwner(observing(f, base, 30), base);
+    const before = readFileSync(join(f.paths.lockDir, 'owner.json'), 'utf8');
+    const options = { ...confirmed, ...patch };
+    if (options.chat === undefined) delete options.chat;
+    await expect(recoverBlocked(f.paths, options, recoveryDeps(f, base).deps)).rejects.toThrow(message);
+    expect(readFileSync(join(f.paths.lockDir, 'owner.json'), 'utf8')).toBe(before);
+  });
+
+  const noReplacement = (f) =>
+    readdirSync(join(f.fixture, '.kilo', 'worktrees')).filter((name) => name.startsWith('main-landing-recovery'));
+  const claimed = (f) => existsSync(join(f.paths.archiveDir, LEASE + '.recover-blocked.json'));
+
+  it('re-verifies the reviewed pins at the claim: a branch tip that moves after the first check stops the recovery', async () => {
+    const f = makeFixture();
+    const base = Date.now();
+    f.writeOwner(observing(f, base, 30), base);
+    const { deps, landed } = recoveryDeps(f, base);
+    let calls = 0;
+    deps.pidStates = () => {
+      calls += 1;
+      // The first call is the first eligibility evaluation, after the first pin check.
+      if (calls === 1) git(f.fixture, ['branch', '-f', 'feature-lane', f.mainSha]);
+      return { owner: false, child: null };
+    };
+    await expect(recoverBlocked(f.paths, confirmed, deps)).rejects.toThrow(/source branch no longer points/);
+    expect(claimed(f)).toBe(false);
+    expect(f.read().autoMergeFailoverAttempted).not.toBe(true);
+    expect(f.read()).not.toHaveProperty('blockedRecoveryStartedAt');
+    expect(landed).toHaveLength(0);
+    expect(noReplacement(f)).toEqual([]);
+  });
+
+  it('re-checks eligibility at the claim: an owner that looks live by then stops the recovery', async () => {
+    const f = makeFixture();
+    const base = Date.now();
+    f.writeOwner(observing(f, base, 30), base);
+    const { deps, landed } = recoveryDeps(f, base);
+    let calls = 0;
+    deps.pidStates = () => {
+      calls += 1;
+      return { owner: calls === 1 ? false : true, child: null };
+    };
+    await expect(recoverBlocked(f.paths, confirmed, deps)).rejects.toThrow(/no longer allowed/);
+    expect(claimed(f)).toBe(false);
+    expect(f.read()).not.toHaveProperty('blockedRecoveryStartedAt');
+    expect(landed).toHaveLength(0);
+    expect(noReplacement(f)).toEqual([]);
+  });
+
+  it('re-verifies the blocked signature before creating the worktree: a file staged after the claim stops it and restores the lease', async () => {
+    const f = makeFixture();
+    const base = Date.now();
+    f.writeOwner(observing(f, base, 30), base);
+    const { deps, landed } = recoveryDeps(f, base);
+    let calls = 0;
+    deps.pidStates = () => {
+      calls += 1;
+      // The second call is the eligibility re-check inside the claim; staging here lands after the
+      // claim's own state check and before the replacement is created.
+      if (calls === 2) {
+        writeFileSync(join(f.mainPath, 'extra.txt'), 'staged late\n');
+        git(f.mainPath, ['add', 'extra.txt']);
+      }
+      return { owner: false, child: null };
+    };
+    await expect(recoverBlocked(f.paths, confirmed, deps)).rejects.toThrow(
+      /before any replacement existed.*blocked state changed before replacement creation/
+    );
+    expect(landed).toHaveLength(0);
+    expect(noReplacement(f)).toEqual([]);
+    const lease = f.read();
+    expect(lease.autoMergeFailoverAttempted).toBe(false);
+    expect(lease.owner.pid).toBe(0x7fffffff);
+    expect(lease).not.toHaveProperty('blockedRecoveryStartedAt');
+    expect(git(f.fixture, ['worktree', 'list']).split('\n')).toHaveLength(2);
+  });
+});
