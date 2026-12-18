@@ -1,24 +1,15 @@
 # Local protection profiles
 
-Use a separate clone on the human machine. An administrator first enables that
-machine with the following command on macOS or Linux.
-
-```sh
-printf '%s\n' ph-human-machine-v1 | sudo tee /etc/ph-human-machine >/dev/null
-sudo chmod 644 /etc/ph-human-machine
-```
-
-If the marker is missing, `npm run human` prints these same two commands. In an
-operator terminal outside an agent session it also offers to run them for you
-with `sudo`, which asks for your own password; answer `n` to run them yourself.
-Run `npm run human` in the clone. The root-owned marker is checked when
-provisioning and by project scripts. This selects an empty Git hooks directory
-for the primary checkout and restores TypeScript's normal launcher. The profile
-persists across installs, prepares and branch switches. No terminal or agent
-environment check is required. Run `npm run mode -- status` to inspect it.
-Removing the marker alone does not restore Git's existing hooks setting; run
-`npm run nohuman` in each enabled clone to restore the previous managed hooks
-and compiler guard before removing the marker. The default remains strict.
+Use a separate clone on the human machine and run `npm run human` in it from
+your own terminal. No administrator step is needed: there is no machine marker
+and no sudo. The command only refuses when its environment shows an agent
+session (a variable beginning `CODEX_`, `KILO_`, `COPILOT_` or `CLAUDE_CODE_`,
+or `CLAUDECODE`), so an automated session cannot switch hooks off for a clone;
+run it in a terminal that is not inside one. This selects an empty Git hooks
+directory for the primary checkout and restores TypeScript's normal launcher.
+The profile persists across installs, prepares and branch switches. Run
+`npm run mode -- status` to inspect it. Run `npm run nohuman` to restore the
+managed hooks and compiler guard. The default remains strict.
 
 The setting lives in this clone's Git configuration. A conditional include
 matches its primary Git directory only. Linked worktrees keep the shared managed
