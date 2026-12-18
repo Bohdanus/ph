@@ -696,6 +696,158 @@ describe('loadImageFile rejection paths', () => {
     expect(decoders.reader).toBeUndefined();
   });
 
+  // PEWORK-457 review. The existing relative-unit tests only prove that a unit is ACCEPTED; no test pins what it is
+  // worth. A 10000px height leaves exactly 10000px of width under MAX_CREATABLE_DOCUMENT_PIXELS (1e8): one step under
+  // is opened, one step over is refused for size. That pins each multiplier (em/rem 16, ex/ch 8, vw/vmax 12.8,
+  // vh/vmin 7.2) to within a fraction of a percent, and pins vw against vh and vmin against vmax.
+  it.each([
+    ['em', 625, 626],
+    ['rem', 625, 626],
+    ['ex', 1250, 1251],
+    ['ch', 1250, 1251],
+    ['vw', 780, 782],
+    ['vh', 1388, 1390],
+    ['vmin', 1388, 1390],
+    ['vmax', 780, 782],
+  ])('resolves %s so that %d fits the pixel ceiling and %d does not', async (unit, fits, tooBig) => {
+    const open = (length: number) =>
+      loadDocumentFile(
+        new File([`<svg width="${length}${unit}" height="10000px"/>`], 'rel.svg', { type: 'image/svg+xml' })
+      );
+    const accepted = installBrowserDecoders();
+    await expect(open(fits)).resolves.toMatchObject({ fileName: 'rel.svg' });
+    expect(accepted.reader).toBeDefined();
+
+    const refused = installBrowserDecoders();
+    await expect(open(tooBig)).rejects.toThrow('too large to open');
+    expect(refused.reader).toBeUndefined();
+  });
+
+  it.each([
+    ['uppercase', '625EM', '626EM'],
+    ['mixed case', '625Rem', '626Rem'],
+    ['upper-case viewport unit', '780VW', '782VW'],
+    ['a plus sign', '+625em', '+626em'],
+    ['an exponent', '6.25e2em', '6.26e2em'],
+    ['a trailing zero fraction', '625.0em', '626.0em'],
+    ['surrounding whitespace', ' 625em ', ' 626em '],
+  ])('reads %s on a relative length the same way', async (_label, fits, tooBig) => {
+    const open = (length: string) =>
+      loadDocumentFile(new File([`<svg width="${length}" height="10000px"/>`], 'form.svg', { type: 'image/svg+xml' }));
+    const accepted = installBrowserDecoders();
+    await expect(open(fits)).resolves.toMatchObject({ fileName: 'form.svg' });
+    expect(accepted.reader).toBeDefined();
+    const refused = installBrowserDecoders();
+    await expect(open(tooBig)).rejects.toThrow('too large to open');
+    expect(refused.reader).toBeUndefined();
+  });
+
+  // A 2:1 viewBox, so a ratio applied the wrong way round changes the answer: a lone 625em width is 10000 x 5000 and
+  // opens; a lone 625em height is 20000 x 10000 and is refused.
+  it('resolves a lone relative width or height through the viewBox before the pixel check', async () => {
+    const open = (attributes: string) =>
+      loadDocumentFile(new File([`<svg ${attributes} viewBox="0 0 2 1"/>`], 'lone.svg', { type: 'image/svg+xml' }));
+    const opened = installBrowserDecoders();
+    await expect(open('width="625em"')).resolves.toMatchObject({ fileName: 'lone.svg' });
+    expect(opened.reader).toBeDefined();
+    const wide = installBrowserDecoders();
+    await expect(open('width="1250em"')).rejects.toThrow('too large to open');
+    expect(wide.reader).toBeUndefined();
+    const tall = installBrowserDecoders();
+    await expect(open('height="625em"')).rejects.toThrow('too large to open');
+    expect(tall.reader).toBeUndefined();
+    const short = installBrowserDecoders();
+    await expect(open('height="312em"')).resolves.toMatchObject({ fileName: 'lone.svg' });
+    expect(short.reader).toBeDefined();
+  });
+
+  it.each(['1000000em', '100000rem', '1000000vw', '1e300ex'])(
+    'refuses a huge relative length %s for its size, before any decoder or reader is created',
+    async (length) => {
+      const decoders = installBrowserDecoders();
+      const file = new File([`<svg width="${length}" height="${length}"/>`], 'huge.svg', { type: 'image/svg+xml' });
+
+      await expect(loadDocumentFile(file)).rejects.toThrow(/too large to open|invalid intrinsic dimension/);
+
+      expect(decoders.reader).toBeUndefined();
+      expect(decoders.image).toBeUndefined();
+    }
+  );
+
+  it('refuses a relative length that overflows the pixel arithmetic as invalid, not as a crash', async () => {
+    const decoders = installBrowserDecoders();
+    const file = new File(['<svg width="1e308em" height="1px"/>'], 'overflow-em.svg', { type: 'image/svg+xml' });
+
+    await expect(loadDocumentFile(file)).rejects.toThrow('invalid intrinsic dimension');
+
+    expect(decoders.reader).toBeUndefined();
+  });
+
+  it.each(['lh', 'rlh', 'cap', 'ic', 'cqw', 'cqh', 'svw', 'lvh', 'dvh', 'vi', 'vb'])(
+    'still refuses the unsupported unit %s with the typed dimension error',
+    async (unit) => {
+      const decoders = installBrowserDecoders();
+      const file = new File([`<svg width="10${unit}" height="10${unit}"/>`], 'unsupported.svg', {
+        type: 'image/svg+xml',
+      });
+
+      await expect(loadDocumentFile(file)).rejects.toThrow(`unsupported intrinsic dimension: 10${unit}`);
+
+      expect(decoders.reader).toBeUndefined();
+    }
+  );
+
+  it.each([
+    ['a negative relative length', '-1em', 'unsupported intrinsic dimension'],
+    ['a zero relative length', '0em', 'invalid intrinsic dimension'],
+    ['a zero relative length with a fraction', '0.0rem', 'invalid intrinsic dimension'],
+  ])('refuses %s', async (_label, length, message) => {
+    const decoders = installBrowserDecoders();
+    const file = new File([`<svg width="${length}" height="10px"/>`], 'bad.svg', { type: 'image/svg+xml' });
+
+    await expect(loadDocumentFile(file)).rejects.toThrow(message);
+
+    expect(decoders.reader).toBeUndefined();
+  });
+
+  it('keeps ignoring auto and percentage sizes next to relative ones', async () => {
+    for (const markup of [
+      '<svg width="auto" height="auto"/>',
+      '<svg width="50%" height="10em"/>',
+      '<svg width="10em" height="100%"/>',
+    ]) {
+      const decoders = installBrowserDecoders();
+      await expect(
+        loadDocumentFile(new File([markup], 'implicit.svg', { type: 'image/svg+xml' }))
+      ).resolves.toMatchObject({ fileName: 'implicit.svg' });
+      expect(decoders.reader).toBeDefined();
+    }
+  });
+
+  // Measured in Chromium 156: a standalone SVG image sized in vw/vh/vmin/vmax decodes to 0x0 (the viewport is empty
+  // when the intrinsic size is read), so the preflight lets the file through and the decode-time check is what refuses it.
+  it('refuses, after decoding, an SVG that the engine sizes to 0x0 although its attributes passed the preflight', async () => {
+    const decoders = installBrowserDecoders({ width: 0, height: 0 });
+    const file = new File(['<svg width="10vw" height="10vh"/>'], 'viewport.svg', { type: 'image/svg+xml' });
+
+    await expect(loadDocumentFile(file)).rejects.toThrow('Image has invalid dimensions to open');
+
+    expect(decoders.reader).toBeDefined();
+  });
+
+  // The preflight resolves em/rem against 16px; an SVG that sets its own font-size resolves larger in a browser
+  // (Chromium 156: font-size:100000px, width=10em -> 1,000,000 px). The decode-time check is the backstop.
+  it('relies on the decode-time check when the root font-size makes an em length larger than the preflight read', async () => {
+    const decoders = installBrowserDecoders({ width: 1_000_000, height: 1_000_000 });
+    const file = new File(['<svg style="font-size:100000px" width="10em" height="10em"/>'], 'font.svg', {
+      type: 'image/svg+xml',
+    });
+
+    await expect(loadDocumentFile(file)).rejects.toThrow('Image is too large to open');
+
+    expect(decoders.reader).toBeDefined();
+  });
+
   it('refuses root minimum-size constraints before native decode', async () => {
     const decoders = installBrowserDecoders();
     const file = new File(
