@@ -483,6 +483,21 @@ const REVIEWED = {
       'FIFO ticket-queue tests run entirely inside unique OS temporary directories (PH_LOCK_DIR, never a real clone or machine lock directory), removed after each test; the helper processes they spawn only take, hold or queue for locks and create tickets under those directories, and are killed by handle in afterEach (a SIGSTOPped helper is resumed or killed by its recorded pid). Tests also damage, back-date and re-create ticket files inside those directories to exercise unreadable, stale and racing tickets.',
     patterns: `filesystem-write:chmodSync=5 filesystem-write:mkdirSync=5 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=5 filesystem-write:utimesSync=3 filesystem-write:writeFileSync=13 subprocess:spawn=1`,
   },
+  'ph-lock-fairness-gaps.test.mjs': {
+    scope:
+      'Pure and in-process tests of the ticket queue (scripts/lib/ph-lock/queue.mjs) with injected clocks and fake timers; every directory is made inside one unique OS temporary directory (PH_LOCK_DIR, never a real clone or machine lock directory) and removed after the test; chmod is applied only to directories inside it; the process-kill and pid-reuse cases use spies, never a real signal to another process.',
+    patterns: `filesystem-write:chmodSync=3 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=3 filesystem-write:writeFileSync=6`,
+  },
+  'ph-lock-fairness-faults.test.mjs': {
+    scope:
+      'Runs short child node processes that patch fs (link, readdir, read faults) against a ticket directory inside one unique OS temporary directory (PH_LOCK_DIR, never a real lock directory), removed after each test; the children only create, read and remove tickets there and exit.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 subprocess:spawnSync=1`,
+  },
+  'ph-lock-fairness-machine.test.mjs': {
+    scope:
+      'Two-root (clone plus machine) ticket-queue tests and the real ph-heavy wait line run against lock directories inside one unique OS temporary directory (PH_LOCK_DIR and PH_MACHINE_LOCK_DIR, never the real machine lock root), removed after each test; the helper processes only take, hold or queue for locks and create tickets there, and are killed in afterEach.',
+    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 subprocess:spawn=2 subprocess:spawnSync=1`,
+  },
   'ph-lock-machine-scope.test.mjs': {
     scope:
       'Exercises the machine-wide lock root resolution and the clone scope against directories made inside unique OS temporary directories (PH_MACHINE_LOCK_DIR, never the real machine lock root), each removed after the test; git init is run only inside those temporary directories, symlinks and permission changes are made only on paths inside them, and the child processes it spawns hold or wait for locks under those directories.',
