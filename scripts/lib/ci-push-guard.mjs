@@ -26,10 +26,36 @@ export class CiWaitBlocked extends Error {
   }
 }
 
+/** An anonymous API limit. Only timing metadata is retained. */
+export class CiRateLimited extends Error {
+  constructor(status, retryAfterMs) {
+    super(`GitHub API HTTP ${status} (rate limited)`);
+    this.name = 'CiRateLimited';
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+function rateLimitDelay(response, now) {
+  const remaining = response.headers.get('x-ratelimit-remaining');
+  const retry = response.headers.get('retry-after');
+  const reset = response.headers.get('x-ratelimit-reset');
+  if (response.status !== 429 && !(response.status === 403 && (remaining === '0' || retry !== null))) return null;
+  const delays = [];
+  if (retry !== null) {
+    const seconds = /^\d+$/.test(retry.trim()) ? Number(retry) * 1000 : Date.parse(retry) - now;
+    if (Number.isFinite(seconds)) delays.push(Math.max(0, seconds));
+  }
+  if (remaining === '0' && reset !== null && /^\d+$/.test(reset.trim())) {
+    const ms = Number(reset) * 1000 - now;
+    if (Number.isFinite(ms)) delays.push(Math.max(0, ms));
+  }
+  return new CiRateLimited(response.status, delays.length ? Math.max(...delays) : null);
+}
+
 // Credential-free transport with the same call shape as `gh` (cmd, args, opts) => { stdout }: the public workflow-runs endpoints are
 // readable anonymously, but `gh api` itself refuses to run without a login (gh 2.89.0: "please run gh auth login").
 // Sends NO Authorization header. Anonymous requests are limited to 60 per hour per IP, and a 304 does not avoid that limit.
-export function httpsTransport({ fetchImpl = globalThis.fetch, base = 'https://api.github.com' } = {}) {
+export function httpsTransport({ fetchImpl = globalThis.fetch, base = 'https://api.github.com', now = Date.now } = {}) {
   return async (_cmd, args, { timeout = 15_000, signal } = {}) => {
     const paginate = args.includes('--paginate');
     let url = new URL(args.at(-1), `${base}/`);
@@ -46,10 +72,13 @@ export function httpsTransport({ fetchImpl = globalThis.fetch, base = 'https://a
           'user-agent': 'ci-push-guard',
         },
       });
-      if (response.status !== 200)
+      if (response.status !== 200) {
+        const limited = rateLimitDelay(response, now());
+        if (limited) throw limited;
         throw new Error(
           `GitHub API HTTP ${response.status} (rate limit remaining ${response.headers.get('x-ratelimit-remaining') ?? 'unknown'})`
         );
+      }
       pages.push(await response.json());
       const next = /<([^>]+)>;\s*rel="next"/.exec(response.headers.get('link') ?? '')?.[1];
       url = paginate && next ? new URL(next) : null;
@@ -188,6 +217,7 @@ export async function waitForCiIdle({
   let last = { state: 'none' };
   while (now() - started < timeoutMs) {
     signal?.throwIfAborted();
+    let retryDelay = null;
     try {
       const remaining = Math.max(1, Math.ceil(timeoutMs - (now() - started)));
       const snapshot = await read(AbortSignal.any([AbortSignal.timeout(remaining), ...(signal ? [signal] : [])]));
@@ -214,13 +244,22 @@ export async function waitForCiIdle({
     } catch (error) {
       signal?.throwIfAborted();
       quietSince = null;
-      last = { state: 'unavailable' };
-      // Do not log raw CLI errors: auth context may contain credentials.
-      log('CI status unavailable; holding publication');
+      if (error instanceof CiRateLimited) {
+        last = { state: 'rate-limited', retryAfterMs: error.retryAfterMs };
+        // A fresh snapshot cannot be obtained before the deadline. Defer immediately.
+        const remaining = timeoutMs - (now() - started);
+        retryDelay = Math.max(Math.min(pollMs, 1000), error.retryAfterMs || pollMs);
+        if (retryDelay >= remaining) break;
+        log('CI API rate limited; holding publication until retry is permitted');
+      } else {
+        last = { state: 'unavailable' };
+        // Do not log raw CLI errors: auth context may contain credentials.
+        log('CI status unavailable; holding publication');
+      }
     }
     const remaining = timeoutMs - (now() - started);
     if (remaining <= 0) break;
-    await delay(Math.min(remaining, quietSince === null ? pollMs : quietMs), undefined, { signal });
+    await delay(Math.min(remaining, retryDelay ?? (quietSince === null ? pollMs : quietMs)), undefined, { signal });
   }
   throw new CiWaitBlocked('CI wait expired; publication remains blocked (no automatic bypass)', {
     waitedMs: Math.round(now() - started),
