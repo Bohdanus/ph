@@ -106,10 +106,21 @@ const sanitizePoints = (points: readonly StrokePoint[]): StrokePoint[] => {
  * dab is already within half a minimum step of it, so the stroke visibly ends where the
  * pointer lifted without adding a sub-pixel dab that would only resample the canvas again.
  */
-export const emitStrokeDabs = (points: readonly StrokePoint[], options: DabWalkOptions): Dab[] => {
+export const emitStrokeDabs = (points: readonly StrokePoint[], options: DabWalkOptions): Dab[] =>
+  collectStrokeDabs(points, options);
+
+const collectStrokeDabs = (
+  points: readonly StrokePoint[],
+  options: DabWalkOptions,
+  visit?: (x: number, y: number) => void,
+  stop?: () => boolean
+): Dab[] => {
   const control = sanitizePoints(points);
   if (control.length === 0) return [];
-  if (control.length === 1) return [{ x: control[0].x, y: control[0].y, step: 0 }];
+  if (control.length === 1) {
+    visit?.(control[0].x, control[0].y);
+    return visit ? [] : [{ x: control[0].x, y: control[0].y, step: 0 }];
+  }
 
   const diameter = Number.isFinite(options.diameter) ? Math.max(1, options.diameter) : 1;
   const spacing =
@@ -129,7 +140,17 @@ export const emitStrokeDabs = (points: readonly StrokePoint[], options: DabWalkO
   const dabStep = Math.max(minStep, diameter * spacing, estimatedLength / (maxDabs - 1));
 
   // The historical walk: no cap on the emitted list beyond the spacing estimate above, no finiteness checks.
-  return walkDabs(control, dabStep, minStep, null);
+  return walkDabs(control, dabStep, minStep, null, visit, stop);
+};
+
+/** Visit the same historical dab centres without retaining a dab array. */
+export const visitStrokeDabs = (
+  points: readonly StrokePoint[],
+  options: DabWalkOptions,
+  visit: (x: number, y: number) => void,
+  stop?: () => boolean
+): void => {
+  collectStrokeDabs(points, options, visit, stop);
 };
 
 type WalkFailure = 'dab-cap-exceeded' | 'nonfinite-geometry';
@@ -139,7 +160,14 @@ type WalkFailure = 'dab-cap-exceeded' | 'nonfinite-geometry';
  * historical walk. With a strict cap it additionally refuses (returns a failure name, never a partial list) when the
  * next dab, or the final endpoint dab, would exceed `cap`, or when any geometry it computes is not finite.
  */
-function walkDabs(control: readonly StrokePoint[], dabStep: number, minStep: number, strict: null): Dab[];
+function walkDabs(
+  control: readonly StrokePoint[],
+  dabStep: number,
+  minStep: number,
+  strict: null,
+  visit?: (x: number, y: number) => void,
+  stop?: () => boolean
+): Dab[];
 function walkDabs(
   control: readonly StrokePoint[],
   dabStep: number,
@@ -150,7 +178,9 @@ function walkDabs(
   control: readonly StrokePoint[],
   dabStep: number,
   minStep: number,
-  strict: { cap: number } | null
+  strict: { cap: number } | null,
+  visit?: (x: number, y: number) => void,
+  stop?: () => boolean
 ): Dab[] | WalkFailure {
   const first = control[0];
   const second = control[1];
@@ -161,7 +191,9 @@ function walkDabs(
   const phantomEnd: StrokePoint = { x: 2 * last.x - beforeLast.x, y: 2 * last.y - beforeLast.y };
   const extended = [phantomStart, ...control, phantomEnd];
 
-  const dabs: Dab[] = [{ x: first.x, y: first.y, step: 0 }];
+  const dabs: Dab[] = visit ? [] : [{ x: first.x, y: first.y, step: 0 }];
+  visit?.(first.x, first.y);
+  if (stop?.()) return dabs;
   const sample = new Float64Array(2);
   let arc = 0;
   let lastDabArc = 0;
@@ -197,11 +229,12 @@ function walkDabs(
         while (nextDabArc <= chordStartArc + chordLength + 1e-9) {
           if (strict !== null && dabs.length >= strict.cap) return 'dab-cap-exceeded';
           const along = Math.min(1, Math.max(0, (nextDabArc - chordStartArc) / chordLength));
-          dabs.push({
-            x: previousX + (sample[0] - previousX) * along,
-            y: previousY + (sample[1] - previousY) * along,
-            step: nextDabArc - lastDabArc,
-          });
+          const x = previousX + (sample[0] - previousX) * along;
+          const y = previousY + (sample[1] - previousY) * along;
+          if (visit) {
+            visit(x, y);
+            if (stop?.()) return dabs;
+          } else dabs.push({ x, y, step: nextDabArc - lastDabArc });
           lastDabArc = nextDabArc;
           nextDabArc += dabStep;
         }
@@ -216,7 +249,8 @@ function walkDabs(
   if (strict !== null && !Number.isFinite(arc)) return 'nonfinite-geometry';
   if (arc - lastDabArc >= minStep * FINAL_DAB_MIN_FRACTION) {
     if (strict !== null && dabs.length >= strict.cap) return 'dab-cap-exceeded';
-    dabs.push({ x: last.x, y: last.y, step: arc - lastDabArc });
+    if (visit) visit(last.x, last.y);
+    else dabs.push({ x: last.x, y: last.y, step: arc - lastDabArc });
   }
 
   return dabs;
