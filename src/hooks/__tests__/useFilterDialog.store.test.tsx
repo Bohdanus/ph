@@ -22,6 +22,16 @@ import {
 } from '../filter-gallery-draft.ts';
 import type { RasterCommandResult } from '../raster-command-refusal.ts';
 import type { RegisteredFilterType } from '../../filters/filter-registry.ts';
+import {
+  FilterGpuUnavailableError,
+  getGpuState,
+  getWebGL2FilterRunner,
+  resetWebGL2FilterRunnerForTests,
+} from '../../filters/webgl2-filter-runner.ts';
+import type { GpuLifecycleSnapshot } from '../../filters/gpu-runner-lifecycle.ts';
+import { runFilterAlgorithm } from '../../filters/gpu-filter-dispatch.ts';
+import { getFilterDefinition } from '../../filters/filter-registry.ts';
+import { GL, fakeGl, installCanvas, type FakeGl } from '../../__tests__/fixtures/fake-webgl2.ts';
 
 /**
  * PEWORK-245 (FLT-06) and PEWORK-246 (FLT-07) through the real store: a filter dialog's session owns only the preview record
@@ -57,6 +67,27 @@ vi.mock('../../contexts/StoreContext.tsx', async (importOriginal) => {
   };
 });
 
+/** When set, the dialog's commit waits for it before it starts (a commit in flight, for one test). */
+const commitGate = vi.hoisted(() => ({ held: null as Promise<void> | null }));
+vi.mock('../../contexts/useLayer.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../contexts/useLayer.ts')>();
+  return {
+    ...actual,
+    useLayers: () => {
+      const layers = actual.useLayers();
+      const gate = commitGate.held;
+      if (!gate) return layers;
+      return {
+        ...layers,
+        updateLayerByTool: async (...args: Parameters<typeof layers.updateLayerByTool>) => {
+          await gate;
+          return layers.updateLayerByTool(...args);
+        },
+      };
+    },
+  };
+});
+
 const SIZE = { width: 64, height: 48 };
 const lift: CurvesAdjustment = {
   ...IDENTITY_CURVES,
@@ -87,13 +118,28 @@ type Probe = {
 };
 type Harness = { current: Probe };
 
-/** What a test passes the dialog besides the fixed options: the GPU probe and the CPU size limit. */
-let dialogOptions: { gpuAvailable?: () => boolean; gpuMaxSide?: () => number | null; cpuMaxPixels?: number } = {};
+/**
+ * What a test passes the dialog besides the fixed options: the GPU probe, its texture limit and its
+ * lifecycle. jsdom has no GPU; a test that does not say otherwise runs with one (`GPU_PRESENT`), since
+ * the filters with a GPU form run on the GPU only (PEWORK-1027).
+ */
+let dialogOptions: {
+  gpuAvailable?: () => boolean;
+  gpuMaxSide?: () => number | null;
+  gpuState?: () => GpuLifecycleSnapshot;
+} = {};
+const GPU_PRESENT = { gpuAvailable: () => true, gpuMaxSide: () => 16384 };
 /** The filter the dialog opens for: Gaussian Blur unless a test names another. */
 let dialogType: RegisteredFilterType = 'blur.gaussian';
 
 function Dialog({ probeRef }: { probeRef: { current: Probe } }) {
-  const dialog = useFilterDialog({ type: dialogType, onClose, schedulePreview: scheduler, ...dialogOptions });
+  const dialog = useFilterDialog({
+    type: dialogType,
+    onClose,
+    schedulePreview: scheduler,
+    ...GPU_PRESENT,
+    ...dialogOptions,
+  });
   useLayoutEffect(() => {
     probeRef.current.dialog = dialog;
   });
@@ -122,6 +168,8 @@ const runs: ToolArgs[] = [];
 let processorSpies: MockInstance[] = [];
 
 beforeEach(() => {
+  commitGate.held = null;
+  resetWebGL2FilterRunnerForTests();
   dialogOptions = {};
   dialogType = 'blur.gaussian';
   produced.length = 0;
@@ -400,6 +448,9 @@ describe('OK and Cancel', () => {
   });
 
   it('with the runner’s own probe finding no WebGL2 (jsdom), a 24 megapixel layer is refused, not run on the CPU', async () => {
+    // The dialog's own defaults: the runner and its lifecycle, not `GPU_PRESENT`.
+    resetWebGL2FilterRunnerForTests();
+    dialogOptions = { gpuAvailable: undefined, gpuMaxSide: undefined };
     const { result, a } = openDialog({ layerSize: { width: 6000, height: 4000 } });
     runs.length = 0;
     flushFrame();
@@ -522,25 +573,50 @@ describe('the session owns only the preview it installed', () => {
     expect(slot(result, a)).toBeUndefined();
   });
 
-  it('without WebGL2 a raster over the CPU limit is refused with its reason: nothing runs, OK records nothing', async () => {
-    dialogOptions = { gpuAvailable: () => false, cpuMaxPixels: 100 };
-    const { result, a } = openDialog();
-    runs.length = 0;
+  // PEWORK-1027: there is no CPU tier any more. The former gate ran the CPU reference up to 65,536
+  // pixels; a 1 x 1 and a 64 x 48 layer (3,072 pixels, which it took) are refused alike.
+  it.each([
+    { width: 1, height: 1 },
+    { width: 64, height: 48 },
+  ])(
+    'without a GPU a $width x $height raster is refused with its reason: nothing runs, OK records nothing',
+    async (layerSize) => {
+      dialogOptions = { gpuAvailable: () => false };
+      const { result, a } = openDialog({ layerSize });
+      runs.length = 0;
+      flushFrame();
+      expect(runs).toEqual([]);
+      expect(slot(result, a)).toBeUndefined();
+      expect(dialog(result).status?.code).toBe('needs-gpu');
+      expect(dialog(result).status?.message).toBe(
+        'Gaussian Blur needs the GPU (WebGL2), and it is not available in this browser. This filter does not run without a GPU. Nothing was changed.'
+      );
+      const history = actions(result);
+      expect(codeOf(await ok(result))).toBe('needs-gpu');
+      expect(runs).toEqual([]);
+      expect(actions(result)).toEqual(history);
+      expect(onClose).not.toHaveBeenCalled();
+    }
+  );
+
+  it('a GPU blocked after repeated losses is refused with that reason', () => {
+    dialogOptions = {
+      gpuAvailable: () => false,
+      gpuState: () => ({ ...getGpuState(), state: 'blocked', reason: 'context-lost' }),
+    };
+    const { result } = openDialog();
     flushFrame();
-    expect(runs).toEqual([]);
-    expect(slot(result, a)).toBeUndefined();
-    expect(dialog(result).status?.code).toBe('needs-gpu');
-    const history = actions(result);
-    expect(codeOf(await ok(result))).toBe('needs-gpu');
-    expect(runs).toEqual([]);
-    expect(actions(result)).toEqual(history);
-    expect(onClose).not.toHaveBeenCalled();
+    expect(dialog(result).status).toEqual({
+      code: 'needs-gpu',
+      message:
+        'Gaussian Blur needs the GPU, and the GPU was lost too often. Reload the page to use it again. Nothing was changed.',
+    });
   });
 
   // PEWORK-325 (review of PEWORK-245): WebGL2 is available, but the layer has a side over the GPU's texture limit, so
   // the runner would hand it to the CPU reference on the main thread. It is refused like a missing WebGL2.
   it('with WebGL2 a raster with a side over the GPU texture limit is refused: nothing runs, OK records nothing', async () => {
-    dialogOptions = { gpuAvailable: () => true, gpuMaxSide: () => 50, cpuMaxPixels: 100 };
+    dialogOptions = { gpuAvailable: () => true, gpuMaxSide: () => 50 };
     const { result, a } = openDialog({ layerSize: { width: 64, height: 48 } });
     runs.length = 0;
     flushFrame();
@@ -553,28 +629,16 @@ describe('the session owns only the preview it installed', () => {
   });
 
   it('with WebGL2 a raster whose sides fit the GPU texture limit still previews', () => {
-    dialogOptions = { gpuAvailable: () => true, gpuMaxSide: () => 64, cpuMaxPixels: 100 };
+    dialogOptions = { gpuAvailable: () => true, gpuMaxSide: () => 64 };
     const { result, a } = openDialog({ layerSize: { width: 64, height: 48 } });
     flushFrame();
     expect(slot(result, a)).toBeDefined();
     expect(dialog(result).status).toBeNull();
   });
 
-  it('without WebGL2 a raster within the CPU limit still previews and commits', async () => {
-    dialogOptions = { gpuAvailable: () => false, cpuMaxPixels: 64 * 48 };
-    const { result, a } = openDialog();
-    flushFrame();
-    expect(slot(result, a)).toBeDefined();
-    expect(dialog(result).status).toBeNull();
-    act(() => dialog(result).setParam('radius', 4));
-    flushFrame();
-    expect((await ok(result)).ok).toBe(true);
-    expect(actions(result).filter(([name]) => name === TOOL_ACTION)).toHaveLength(1);
-  });
-
   it('losing WebGL2 while the dialog is open refuses the next preview and removes the stale one', () => {
     let gpu = true;
-    dialogOptions = { gpuAvailable: () => gpu, cpuMaxPixels: 100 };
+    dialogOptions = { gpuAvailable: () => gpu };
     const { result, a } = openDialog();
     flushFrame();
     expect(slot(result, a)).toBeDefined();
@@ -598,6 +662,227 @@ describe('the session owns only the preview it installed', () => {
     expect(slot(result, a)).toBeUndefined();
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(actions(result)).toEqual(history);
+  });
+});
+
+/**
+ * Review of PEWORK-1027, finding 1 and 7: the dialog against the REAL lifecycle and runner, on a fake
+ * WebGL2 context (`fake-webgl2.ts`); the processor stub runs Gaussian Blur through the real dispatcher.
+ * A GPU state change from outside asks for one preview; a failure the dialog's own run causes, or a
+ * failure count alone, asks for none, so a failing preview never asks for itself again.
+ */
+describe('the real GPU lifecycle', () => {
+  const gaussianAlgorithm = getFilterDefinition('blur.gaussian').algorithms[1]!;
+  let now = 0;
+  let canvases: ReturnType<typeof installCanvas> = [];
+  let gl: FakeGl;
+
+  /** The processor stub, running the filter on the real runner as the processor would. */
+  const runOnGpu = () =>
+    processorSpies[0]!.mockImplementation(() => (args: ToolArgs) => {
+      runs.push(args);
+      runFilterAlgorithm(
+        gaussianAlgorithm,
+        { width: 2, height: 2, data: new Uint8ClampedArray(16) },
+        { radius: 1 },
+        'clamp'
+      );
+      const canvas = new OffscreenCanvas(SIZE.width, SIZE.height);
+      produced.push(canvas);
+      return [canvas];
+    });
+
+  beforeEach(() => {
+    now = 0;
+    gl = fakeGl({ maxTextureSize: 16384 });
+    const RealCanvas = globalThis.OffscreenCanvas;
+    canvases = installCanvas(() => gl);
+    // Only the runner's canvas is the fake; the store and the stub keep jsdom's.
+    const FakeCanvas = globalThis.OffscreenCanvas;
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      new Proxy(RealCanvas, {
+        construct: (target, argsList: [number, number]) =>
+          argsList[0] === 1 && argsList[1] === 1
+            ? new (FakeCanvas as unknown as new () => object)()
+            : new (target as unknown as new (w: number, h: number) => object)(...argsList),
+      })
+    );
+    resetWebGL2FilterRunnerForTests({ now: () => now });
+    dialogOptions = { gpuAvailable: undefined, gpuMaxSide: undefined };
+    runOnGpu();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    resetWebGL2FilterRunnerForTests();
+  });
+
+  it('the first open creates the context inside its own preview, and that is one preview, not two', () => {
+    const { result, a } = openDialog();
+    expect(getGpuState().state).toBe('unknown');
+    flushFrame();
+    expect(getGpuState().state).toBe('available');
+    expect(runs).toHaveLength(1);
+    expect(frames, 'the creation it caused asked for nothing').toEqual([]);
+    expect(slot(result, a)).toBeDefined();
+    expect(dialog(result).status).toBeNull();
+  });
+
+  it('a preview that runs out of GPU memory is refused once, and does not ask for itself again', () => {
+    gl.options.readPixelsError = GL.OUT_OF_MEMORY;
+    const { result, a } = openDialog();
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    flushFrame();
+    expect(runs).toHaveLength(1);
+    expect(getGpuState()).toMatchObject({ state: 'available', runFailures: 1, lastRunFailure: 'out-of-memory' });
+    expect(frames, 'the failure count changed, nothing else: no new preview').toEqual([]);
+    expect(slot(result, a)).toBeUndefined();
+    expect(dialog(result).status?.message).toBe(
+      'Gaussian Blur needs more GPU memory than is free for a layer this size. Try a smaller layer or close other tabs. Nothing was changed.'
+    );
+    flushFrame();
+    expect(runs).toHaveLength(1);
+    // One run per change of value, however often it fails.
+    act(() => dialog(result).setParam('radius', 6));
+    flushFrame();
+    flushFrame();
+    expect(runs).toHaveLength(2);
+    expect(frames).toEqual([]);
+    errors.mockRestore();
+  });
+
+  it('a refused OK previews once more, and that failing preview does not loop', async () => {
+    gl.options.readPixelsError = GL.OUT_OF_MEMORY;
+    const { result } = openDialog();
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    flushFrame();
+    expect(runs).toHaveLength(1);
+    const refused = await ok(result);
+    expect(refused.ok ? null : refused.refusal.message).toContain('needs more GPU memory');
+    expect(runs).toHaveLength(2);
+    flushFrame();
+    flushFrame();
+    expect(runs).toHaveLength(3);
+    expect(frames).toEqual([]);
+    errors.mockRestore();
+  });
+
+  it('lost and then restored from outside: one preview for each change, and the restored GPU previews', () => {
+    const { result, a } = openDialog();
+    flushFrame();
+    expect(runs).toHaveLength(1);
+
+    gl.options.lost = true;
+    act(() => void canvases[0]!.fire('webglcontextlost'));
+    expect(getGpuState().state).toBe('lost');
+    expect(frames).toHaveLength(1);
+    flushFrame();
+    // Within the backoff there is no new context: refused with the loss, nothing run.
+    expect(runs).toHaveLength(1);
+    expect(slot(result, a)).toBeUndefined();
+    expect(dialog(result).status?.message).toBe(
+      'Gaussian Blur needs the GPU, and the GPU was lost. Try again when it is back. Nothing was changed.'
+    );
+    expect(frames).toEqual([]);
+
+    gl.options.lost = false;
+    act(() => void canvases[0]!.fire('webglcontextrestored'));
+    expect(getGpuState().state).toBe('restoring');
+    expect(frames).toHaveLength(1);
+    flushFrame();
+    // The rebuild inside the preview made it `available`: its own news, so no further preview.
+    expect(getGpuState().state).toBe('available');
+    expect(runs).toHaveLength(2);
+    expect(frames).toEqual([]);
+    expect(slot(result, a)).toBeDefined();
+    expect(dialog(result).status).toBeNull();
+  });
+
+  it('a change of reason alone, from outside, asks for one preview', () => {
+    const { result } = openDialog();
+    flushFrame();
+    gl.options.lost = true;
+    act(() => void canvases[0]!.fire('webglcontextlost'));
+    flushFrame();
+    expect(getGpuState()).toMatchObject({ state: 'lost', reason: 'context-lost' });
+    expect(frames).toEqual([]);
+    // Another caller's attempt, after the backoff, builds nothing on a context with no vertex array.
+    gl = fakeGl({ maxTextureSize: 16384, vertexArray: false });
+    now += 2_000;
+    act(() => void getWebGL2FilterRunner());
+    expect(getGpuState()).toMatchObject({ state: 'lost', reason: 'gl-error' });
+    expect(frames).toHaveLength(1);
+    expect(dialog(result).status?.code).toBe('needs-gpu');
+  });
+
+  it('a failure count alone, from another run, asks for no preview', () => {
+    const { result } = openDialog();
+    flushFrame();
+    gl.options.readPixelsError = GL.OUT_OF_MEMORY;
+    expect(() =>
+      runFilterAlgorithm(
+        gaussianAlgorithm,
+        { width: 2, height: 2, data: new Uint8ClampedArray(16) },
+        { radius: 1 },
+        'clamp'
+      )
+    ).toThrow(FilterGpuUnavailableError);
+    expect(getGpuState().runFailures).toBe(1);
+    expect(frames).toEqual([]);
+    expect(dialog(result).status).toBeNull();
+  });
+
+  it('an OK refused for another reason is not blamed on a GPU failure of another run during its await', async () => {
+    const { result } = openDialog();
+    flushFrame();
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    processorSpies[0]!.mockImplementation(() => () => {
+      // While the commit awaits, some other run fails on the GPU.
+      queueMicrotask(() => {
+        gl.options.readPixelsError = GL.OUT_OF_MEMORY;
+        try {
+          runFilterAlgorithm(
+            gaussianAlgorithm,
+            { width: 2, height: 2, data: new Uint8ClampedArray(16) },
+            { radius: 1 },
+            'clamp'
+          );
+        } catch {
+          // Its own failure.
+        }
+      });
+      throw new Error('this commit fails for a reason of its own');
+    });
+    const refused = await ok(result);
+    errors.mockRestore();
+    expect(getGpuState().runFailures).toBe(1);
+    expect(refused.ok ? null : refused.refusal.code).toBe('commit-refused');
+  });
+
+  it('a preview asked for while the commit is in flight does nothing', async () => {
+    let release!: () => void;
+    // Set before the dialog renders, so the callbacks it holds are the gated ones.
+    commitGate.held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { result, a } = openDialog();
+    flushFrame();
+    const before = runs.length;
+    let settled!: Promise<RasterCommandResult>;
+    // OK starts and its commit waits at the gate; meanwhile a value changes and its frame comes due.
+    act(() => {
+      settled = dialog(result).ok();
+    });
+    act(() => dialog(result).setParam('radius', 9));
+    flushFrame();
+    expect(runs.length - before, 'no preview ran mid-commit').toBe(0);
+    expect(slot(result, a), 'no temp preview was installed mid-commit').toBeUndefined();
+    release();
+    await act(async () => {
+      await settled;
+    });
+    expect(runs.length - before, 'then the commit ran the filter once').toBe(1);
+    commitGate.held = null;
   });
 });
 
@@ -838,15 +1123,15 @@ describe('Unsharp Mask and High Pass through the same session', () => {
       }
     );
 
-    it('is refused without WebGL2 on a layer over the CPU limit, in its own name', async () => {
-      dialogOptions = { gpuAvailable: () => false, cpuMaxPixels: 100 };
+    it('is refused without a GPU, in its own name', async () => {
+      dialogOptions = { gpuAvailable: () => false };
       const { result, a } = openDialog();
       runs.length = 0;
       flushFrame();
       expect(runs).toEqual([]);
       expect(slot(result, a)).toBeUndefined();
       expect(dialog(result).status).toMatchObject({ code: 'needs-gpu' });
-      expect(dialog(result).status?.message).toContain('Unsharp Mask needs WebGL2 on layers over 100 pixels');
+      expect(dialog(result).status?.message).toContain('Unsharp Mask needs the GPU (WebGL2)');
       const history = actions(result);
       expect(codeOf(await ok(result))).toBe('needs-gpu');
       expect(actions(result)).toEqual(history);
@@ -890,13 +1175,13 @@ describe('Unsharp Mask and High Pass through the same session', () => {
       }
     );
 
-    it('is refused without WebGL2 on a layer over the CPU limit, in its own name', async () => {
-      dialogOptions = { gpuAvailable: () => false, cpuMaxPixels: 100 };
+    it('is refused without a GPU, in its own name', async () => {
+      dialogOptions = { gpuAvailable: () => false };
       const { result } = openDialog();
       runs.length = 0;
       flushFrame();
       expect(runs).toEqual([]);
-      expect(dialog(result).status?.message).toContain('High Pass needs WebGL2 on layers over 100 pixels');
+      expect(dialog(result).status?.message).toContain('High Pass needs the GPU (WebGL2)');
       const history = actions(result);
       expect(codeOf(await ok(result))).toBe('needs-gpu');
       expect(actions(result)).toEqual(history);

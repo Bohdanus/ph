@@ -47,8 +47,9 @@ import { INVERT_FRAGMENT_SHADER, type WebGL2FilterRunner } from './webgl2-filter
  *   straight colour lets the colour of transparent pixels bleed in, which is a defect.
  * - **The CPU function is the definition.** It reads straight-alpha RGBA8, returns new straight-alpha
  *   RGBA8 of the same size, and never mutates its input. An optional GPU pass must match it byte for
- *   byte, so replay may run either; the processor uses the GPU where WebGL2 runs and falls back to
- *   the CPU for anything the GPU refuses (`FilterShaderError`).
+ *   byte. A filter with a GPU form runs on the GPU only: the CPU function is its test oracle, and
+ *   anything the GPU refuses is a `FilterGpuUnavailableError`, never a CPU run (PEWORK-1027,
+ *   `gpu-filter-dispatch.ts`). A filter with no GPU form runs its CPU function.
  * - **Selection coverage is not the filter's business.** The CPU function filters the whole raster;
  *   `filter-contract.ts` applies the selection once, after the whole stack, as masked replacement.
  *   So the optional `mask` argument of the PEWORK-247 utils (a straight-RGBA blend) is never passed.
@@ -125,7 +126,8 @@ export type FilterRaster = Readonly<{ width: number; height: number; data: Uint8
  *   `WebGL2FilterRunner.runFragment` (Invert);
  * - `{ run }`: any number of passes, described by a runner method (Gaussian Blur's two passes and
  *   RGBA16UI intermediate, `WebGL2FilterRunner.gaussianBlur`).
- * Either throws `FilterShaderError` for anything the GPU cannot do, and the caller runs `cpu`.
+ * Either throws `FilterShaderError` (in practice `FilterGpuUnavailableError`) for anything the GPU
+ * cannot do; the caller refuses, and never runs `cpu` instead (PEWORK-1027).
  */
 export type FilterGpuPass = Readonly<
   | { fragmentShader: string }
@@ -210,7 +212,8 @@ const invertDefinition = {
         return out;
       },
       // The runner's version 1 Invert shader with no mask: the whole raster, byte-identical to
-      // `invertPixels` (tested in `webgl2-filter-runner.test.ts` and in Chrome).
+      // `invertPixels` (tested in Chrome: `e2e/filter-gaussian-webgl2.spec.ts` and
+      // `e2e/filter-gallery-invert.spec.ts`).
       gpu: { fragmentShader: INVERT_FRAGMENT_SHADER },
     },
   },

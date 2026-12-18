@@ -200,7 +200,8 @@ test.describe('WebGL2 Gaussian blur (PEWORK-244)', () => {
     expect(result.fallbackReason).toBeNull();
   });
 
-  test('falls back to the CPU from the original input: no WebGL2, too large, context lost mid-run', async ({
+  // PEWORK-1027 GPU-only: rewrite as a refusal on local hardware (docs/briefs/flt-gpu-only.md, e2e TODO).
+  test.fixme('falls back to the CPU from the original input: no WebGL2, too large, context lost mid-run', async ({
     page,
   }) => {
     await recordRenderer(page);

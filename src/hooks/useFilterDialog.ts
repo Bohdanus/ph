@@ -12,7 +12,9 @@ import {
   resolveFilterEdgeMode,
   type FilterStackV2,
 } from '../filters/filter-contract.ts';
-import { getWebGL2FilterRunner } from '../filters/webgl2-filter-runner.ts';
+import { getGpuState, getWebGL2FilterRunner, subscribeGpuState } from '../filters/webgl2-filter-runner.ts';
+import type { GpuFailureReason, GpuLifecycleSnapshot } from '../filters/gpu-runner-lifecycle.ts';
+import { withGpuRunScope } from '../filters/gpu-filter-dispatch.ts';
 import {
   getFilterDefinition,
   type FilterParams,
@@ -24,7 +26,6 @@ import { runSliced, yieldToEventLoop, type SlicedRunOptions } from '../filters/s
 import type { FilterToolArgs } from '../tools/filter.ts';
 import {
   RASTER_COMMAND_OK,
-  filterDialogGpuRefusal,
   rasterCommandSize,
   rasterCommandFailure,
   rasterCommandPixelCount,
@@ -39,6 +40,7 @@ import {
   type FilterPreviewDraft,
 } from './filter-gallery-draft.ts';
 import { readLayerFilterRasterInBands } from './filter-layer-raster.ts';
+import { filterDialogGpuRefusal, filterGpuRefusal } from './filter-gpu-refusal.ts';
 
 /**
  * A filter command's dialog (PEWORK-245, FLT-06): `Filter ▸ Blur ▸ Gaussian Blur…` and the commands
@@ -137,8 +139,8 @@ export type FilterDialogOptions = Readonly<{
   gpuAvailable?: () => boolean;
   /** The longest raster side the GPU path takes; the runner's own answer unless a test supplies another. */
   gpuMaxSide?: () => number | null;
-  /** The largest raster the dialog runs on the CPU reference; `FILTER_DIALOG_CPU_MAX_PIXELS` by default. */
-  cpuMaxPixels?: number;
+  /** The GPU lifecycle, for the reason the GPU cannot run; `getGpuState` unless a test supplies another. */
+  gpuState?: () => GpuLifecycleSnapshot;
   /** For tests: the raster a sliced filter reads from the layer, in one task; `readLayerFilterRasterInBands` by default. */
   readRaster?: (layer: Layer) => FilterRaster;
   /** For tests: the scheduler, clock and slice budget of a sliced run; `runSliced`'s own by default. */
@@ -178,7 +180,7 @@ export const useFilterDialog = ({
   schedulePreview = animationFrameScheduler,
   gpuAvailable = webgl2Available,
   gpuMaxSide = webgl2MaxSide,
-  cpuMaxPixels,
+  gpuState = getGpuState,
   readRaster,
   slicedRun,
 }: FilterDialogOptions) => {
@@ -202,7 +204,7 @@ export const useFilterDialog = ({
     preview,
     gpuAvailable,
     gpuMaxSide,
-    cpuMaxPixels,
+    gpuState,
     readRaster,
     slicedRun,
   });
@@ -216,7 +218,7 @@ export const useFilterDialog = ({
       preview,
       gpuAvailable,
       gpuMaxSide,
-      cpuMaxPixels,
+      gpuState,
       readRaster,
       slicedRun,
     };
@@ -228,6 +230,8 @@ export const useFilterDialog = ({
   const abortRef = useRef<AbortController | null>(null);
   /** OK's commit is in flight: the history index it moves is the commit's own, not a stale session. */
   const committingRef = useRef(false);
+  /** A preview or commit of this dialog is running: the GPU state changes it causes are its own news. */
+  const runningRef = useRef(false);
   const cancelPendingRef = useRef<(() => void) | null>(null);
 
   const cancelPending = useCallback(() => {
@@ -301,21 +305,19 @@ export const useFilterDialog = ({
       if (refused) return { kind: 'refused', refusal: refused };
       // `rasterCommandRefusal` answers `no-layer` and `no-pixels` first, so both are present here.
       const target = layer!;
-      // Without WebGL2 the processor runs the CPU reference on the main thread: refuse what that
-      // would freeze the page on, here, before anything runs (PEMSG-880). A context lost in the
-      // middle of one run still finishes it on the CPU; the next call sees the runner gone. A
-      // sliced filter has no GPU form and never freezes the page, so the rule does not apply to it.
+      // A filter with a GPU form runs on the GPU only (PEWORK-1027): with no usable GPU, at any
+      // size, or a side over its texture limit, refuse here, before anything runs. A sliced filter
+      // has no GPU form, so the rule does not apply to it.
       const needsGpu = sliced
         ? null
         : filterDialogGpuRefusal(
             {
-              pixels: rasterCommandPixelCount(target),
               gpuAvailable: liveRef.current.gpuAvailable(),
+              gpuState: liveRef.current.gpuState(),
               ...rasterCommandSize(target),
               gpuMaxSide: liveRef.current.gpuMaxSide(),
             },
-            label,
-            liveRef.current.cpuMaxPixels
+            label
           );
       if (needsGpu) return { kind: 'refused', refusal: needsGpu };
       const stack = filterDialogStack(type, values, target);
@@ -342,11 +344,33 @@ export const useFilterDialog = ({
     [currentRefusal, label, sliced, type]
   );
 
+  /** The refusal for this run's own GPU failure (`withGpuRunScope`), or null when it had none. */
+  const gpuRunRefusal = useCallback(
+    (failure: GpuFailureReason | null): RasterCommandRefusal | null =>
+      failure ? filterGpuRefusal(failure, label, { blocked: liveRef.current.gpuState().state === 'blocked' }) : null,
+    [label]
+  );
+
+  /**
+   * `run` as this dialog's own: GPU state changes it causes (the first open creating the context, a
+   * failure it reports) do not ask for another preview.
+   */
+  const asOwnRun = useCallback(<T>(run: () => T): T => {
+    const outer = runningRef.current;
+    runningRef.current = true;
+    try {
+      return run();
+    } finally {
+      runningRef.current = outer;
+    }
+  }, []);
+
   /** One preview, with the values current now. */
   const runPreview = useCallback(() => {
     cancelPendingRef.current = null;
     const session = sessionRef.current;
-    if (closedRef.current || !session) return;
+    // No preview while OK's commit is in flight: the commit owns the layer until it settles.
+    if (closedRef.current || !session || committingRef.current) return;
     if (!isCurrentSession(session)) {
       close();
       return;
@@ -363,7 +387,7 @@ export const useFilterDialog = ({
       setStatus(null);
       return;
     }
-    const built = buildArgs(values);
+    const built = asOwnRun(() => buildArgs(values));
     if (built.kind === 'refused') {
       releaseOwnPreview();
       setStatus(built.refusal);
@@ -375,15 +399,29 @@ export const useFilterDialog = ({
       setStatus(null);
       return;
     }
-    if (live.tempUpdateLayer({ id: built.layerId, toolArgs: built.toolArgs })) {
+    const { value: previewed, gpuFailure } = asOwnRun(() =>
+      withGpuRunScope(() => live.tempUpdateLayer({ id: built.layerId, toolArgs: built.toolArgs }))
+    );
+    if (previewed) {
       // `tempUpdateLayer` writes a new record on every preview: that record is the session's token.
       sessionRef.current = { ...session, entry: previewLayers.current[built.layerId] ?? null };
       setStatus(null);
     } else {
       releaseOwnPreview();
-      setStatus(rasterCommandFailure('filter', 'preview-failed', label));
+      setStatus(gpuRunRefusal(gpuFailure) ?? rasterCommandFailure('filter', 'preview-failed', label));
     }
-  }, [buildArgs, close, currentRefusal, isCurrentSession, label, previewLayers, releaseOwnPreview, sliced]);
+  }, [
+    asOwnRun,
+    buildArgs,
+    close,
+    currentRefusal,
+    gpuRunRefusal,
+    isCurrentSession,
+    label,
+    previewLayers,
+    releaseOwnPreview,
+    sliced,
+  ]);
 
   const requestPreview = useCallback(() => {
     if (closedRef.current) return;
@@ -433,6 +471,19 @@ export const useFilterDialog = ({
   useEffect(() => {
     requestPreview();
   }, [params, preview, requestPreview]);
+
+  // The GPU went away or came back: the preview and its reason follow (a filter with a GPU form only).
+  // Only a change of state or reason counts, never a failure count alone, and never one this dialog's
+  // own run caused: a preview that fails on the GPU must not ask for itself again (review finding 1).
+  useEffect(() => {
+    if (sliced) return undefined;
+    let seen = getGpuState();
+    return subscribeGpuState((next) => {
+      const changed = next.state !== seen.state || next.reason !== seen.reason;
+      seen = next;
+      if (changed && !runningRef.current && !committingRef.current) requestPreview();
+    });
+  }, [requestPreview, sliced]);
 
   // After every render: a session the store has moved past (another document, an undo, its layer
   // gone or no longer active, its preview replaced) is over; the dialog closes and records nothing.
@@ -575,7 +626,7 @@ export const useFilterDialog = ({
       return stale;
     }
     const values = liveRef.current.params;
-    const built = buildArgs(values);
+    const built = asOwnRun(() => buildArgs(values));
     if (built.kind === 'refused') {
       setStatus(built.refusal);
       return { ok: false, refusal: built.refusal };
@@ -594,18 +645,27 @@ export const useFilterDialog = ({
     releaseOwnPreview();
     committingRef.current = true;
     let committed: boolean;
+    let gpuFailure: GpuFailureReason | null;
     try {
-      committed = await liveRef.current.layerCallbacks.updateLayerByTool({
-        id: built.layerId,
-        toolArgs: built.toolArgs,
-      });
+      // The processor runs in the synchronous part of the commit, so the scope sees this commit's own
+      // GPU failure and no other run's.
+      const started = asOwnRun(() =>
+        withGpuRunScope(() =>
+          liveRef.current.layerCallbacks.updateLayerByTool({
+            id: built.layerId,
+            toolArgs: built.toolArgs,
+          })
+        )
+      );
+      gpuFailure = started.gpuFailure;
+      committed = await started.value;
     } finally {
       committingRef.current = false;
       // The bytes are for this one commit: whether or not it went through, they are not kept.
       if (sliced) clearPrecomputedFilterResult();
     }
     if (!committed) {
-      const refusal = rasterCommandFailure('filter', 'commit-refused', label);
+      const refusal = gpuRunRefusal(gpuFailure) ?? rasterCommandFailure('filter', 'commit-refused', label);
       setStatus(refusal);
       requestPreview();
       return { ok: false, refusal };
@@ -616,9 +676,11 @@ export const useFilterDialog = ({
     close();
     return RASTER_COMMAND_OK;
   }, [
+    asOwnRun,
     buildArgs,
     cancelPending,
     close,
+    gpuRunRefusal,
     isCurrentSession,
     label,
     releaseOwnPreview,

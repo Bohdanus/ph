@@ -109,6 +109,17 @@ vi.mock('../../FilterDialog/FilterDialog.tsx', () => ({
   ),
 }));
 vi.mock('../../../hooks/useWorkspaceFitScale.ts', () => ({ useWorkspaceFitScale: () => 0.25 }));
+/** The GPU lifecycle the menu reads (PEWORK-1027); `probe` records whether it asked to settle `unknown`. */
+const gpu = vi.hoisted(() => ({
+  state: { state: 'available', reason: null } as { state: string; reason: string | null },
+  probes: [] as boolean[],
+}));
+vi.mock('../../../hooks/useGpuState.ts', () => ({
+  useGpuState: (probe = false) => {
+    gpu.probes.push(probe);
+    return gpu.state;
+  },
+}));
 vi.mock('../../../contexts/ThemeContext.tsx', () => ({
   useTheme: () => themeState,
 }));
@@ -440,6 +451,8 @@ describe('DesktopHeader', () => {
     beforeEach(() => {
       storeState.layers = { a: paintedLayer() };
       storeState.activeLayerId = 'a';
+      gpu.state = { state: 'available', reason: null };
+      gpu.probes = [];
     });
     afterEach(() => act(() => setViewportWidth(1024)));
 
@@ -509,6 +522,55 @@ describe('DesktopHeader', () => {
       expect(item).toHaveAttribute('aria-describedby', reason.id);
       fireEvent.click(item);
       expect(screen.queryByTestId('filter-dialog-stub')).toBeNull();
+    });
+
+    // PEWORK-1027: no usable GPU disables the GPU filters, with the reason; the sliced ones stay.
+    it.each([
+      [
+        'no-webgl2',
+        'Gaussian Blur needs the GPU (WebGL2), and it is not available in this browser. This filter does not run without a GPU. Nothing was changed.',
+      ],
+      [
+        'context-lost',
+        'Gaussian Blur needs the GPU, and the GPU was lost too often. Reload the page to use it again. Nothing was changed.',
+      ],
+    ])('is disabled with its reason when the GPU is blocked (%s); Surface Blur is not', (reason, message) => {
+      gpu.state = { state: 'blocked', reason };
+      renderHeader();
+      openBlur();
+      const item = screen.getByTestId('filter-menu-gaussian-blur-button');
+      expect(item).toBeDisabled();
+      expect(item).toHaveAttribute('title', message);
+      expect(screen.getByTestId('filter-menu-gaussian-blur-reason')).toHaveTextContent(message);
+      expect(screen.getByTestId('filter-menu-surface-blur-button')).not.toBeDisabled();
+      fireEvent.click(screen.getByTestId('filter-menu-noise-button'));
+      expect(screen.getByTestId('filter-menu-median-button')).not.toBeDisabled();
+      expect(screen.getByTestId('filter-menu-dust-scratches-button')).not.toBeDisabled();
+      fireEvent.click(screen.getByTestId('filter-menu-sharpen-button'));
+      expect(screen.getByTestId('filter-menu-unsharp-mask-button')).toBeDisabled();
+      fireEvent.click(screen.getByTestId('filter-menu-other-button'));
+      expect(screen.getByTestId('filter-menu-high-pass-button')).toBeDisabled();
+    });
+
+    it.each(['unknown', 'lost', 'restoring'])('stays offered while the GPU is %s: the dialog asks again', (state) => {
+      gpu.state = { state, reason: state === 'unknown' ? null : 'context-lost' };
+      renderHeader();
+      openBlur();
+      expect(screen.getByTestId('filter-menu-gaussian-blur-button')).not.toBeDisabled();
+    });
+
+    it('asks the GPU lifecycle to settle only while the Filter menu is open', () => {
+      renderHeader();
+      expect(gpu.probes.at(-1)).toBe(false);
+      openBlur();
+      expect(gpu.probes.at(-1)).toBe(true);
+    });
+
+    it('with no image open, the Filter menu creates no GPU context', () => {
+      storeState.hasImage = false;
+      renderHeader();
+      openBlur();
+      expect(gpu.probes).not.toContain(true);
     });
 
     it('is enabled on a 24 megapixel layer taken whole', () => {
