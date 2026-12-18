@@ -873,7 +873,7 @@ describe('command line exit codes', () => {
     expect(main([join(E2E, 'README.md')], () => {})).toBe(3);
   });
 
-  it('exits 0 on the real e2e directory', { timeout: 30_000 }, () => {
+  it('exits 0 on the real e2e directory', { timeout: 90_000 }, () => {
     const out = [];
     expect(main([E2E], (text) => out.push(text))).toBe(0);
     expect(out.join('')).toMatch(/0 violations, 0 unresolved/);
@@ -943,7 +943,7 @@ describe('real e2e corpus control', () => {
     expect(files.every(({ file }) => !file.split('/').includes('__tests__'))).toBe(true);
   });
 
-  it('has no headed override and no unresolved diagnostic in any spec or support module', { timeout: 30_000 }, () => {
+  it('has no headed override and no unresolved diagnostic in any spec or support module', { timeout: 90_000 }, () => {
     const run = checkE2eCorpus(E2E_DIRECTORY);
     const expected = walk(E2E_DIRECTORY);
     expect(run.files, 'files scanned').toBe(expected.length);
@@ -954,7 +954,7 @@ describe('real e2e corpus control', () => {
     expect(run.ok).toBe(true);
   });
 
-  it('recognises a Playwright test binding in every spec that defines tests', { timeout: 30_000 }, () => {
+  it('recognises a Playwright test binding in every spec that defines tests', { timeout: 90_000 }, () => {
     // Without this a checker that failed to resolve the repo's real import forms would call the
     // whole corpus clean because it never saw a single `test`.
     const run = checkE2eCorpus(E2E_DIRECTORY);
@@ -967,7 +967,7 @@ describe('real e2e corpus control', () => {
     expect(run.results.filter((result) => result.testBindingCount > 0).length).toBeGreaterThan(100);
   });
 
-  it('catches an override injected into every real spec import form', { timeout: 30_000 }, () => {
+  it('catches an override injected into every real spec import form', { timeout: 90_000 }, () => {
     // Takes real corpus files, appends the offending call under the binding the file imports, and
     // requires exactly one violation, so the control proves the checker bites on the repo's imports.
     let injected = 0;

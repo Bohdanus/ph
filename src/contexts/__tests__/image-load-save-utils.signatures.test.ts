@@ -652,6 +652,26 @@ describe('loadImageFile rejection paths', () => {
     expect(decoders.reader).toBeUndefined();
   });
 
+  it('imports font-relative SVG lengths against a 16 px em (PEWORK-457)', async () => {
+    const decoders = installBrowserDecoders();
+    const file = new File(['<svg width="10em" height="2rem"/>'], 'em.svg', { type: 'image/svg+xml' });
+
+    await expect(loadDocumentFile(file)).resolves.toMatchObject({ fileName: 'em.svg' });
+
+    expect(decoders.reader).toBeDefined();
+  });
+
+  it('still refuses a font-relative length that resolves past the size limit', async () => {
+    const decoders = installBrowserDecoders();
+    const file = new File(['<svg width="100000em" height="100000em"/>'], 'huge-em.svg', {
+      type: 'image/svg+xml',
+    });
+
+    await expect(loadDocumentFile(file)).rejects.toThrow();
+
+    expect(decoders.reader).toBeUndefined();
+  });
+
   it('accepts relative SVG lengths resolved against browser defaults (PEWORK-457)', async () => {
     for (const unit of ['em', 'rem', 'ex', 'ch', 'vw', 'vh', 'vmin', 'vmax']) {
       const decoders = installBrowserDecoders();

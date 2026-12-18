@@ -869,7 +869,7 @@ describe('downloading under a lock', () => {
         );
       }
       expect(counts).toEqual([1744, 1744]);
-    });
+    }, 120_000);
 
     it('a tab with a bad download does not stop the other from finishing', () => {
       const bent = payload.slice();

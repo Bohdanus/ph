@@ -153,6 +153,16 @@ const termBytes = (term: DecodeTerm, pixels: number, encodedBytes: number): numb
  * profile shape, then the arithmetic.
  */
 export function planDecodePeak(request: DecodeRequest, profile: DecodeProfile): DecodePlanOutcome {
+  // Untyped input can carry a throwing accessor anywhere in the request or profile: the contract is a refusal, never a
+  // throw, so a read that throws is an invalid profile, not an exception for the caller.
+  try {
+    return planDecodePeakChecked(request, profile);
+  } catch {
+    return refuse('invalid-profile', 'the request or profile could not be read');
+  }
+}
+
+function planDecodePeakChecked(request: DecodeRequest, profile: DecodeProfile): DecodePlanOutcome {
   // Untyped callers (JSON, a measurement file) get a refusal, never a TypeError.
   if (!isObject(request)) return refuse('invalid-input', 'the request must be an object');
   if (!isObject(profile)) return refuse('invalid-profile', 'the profile must be an object');
