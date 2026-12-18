@@ -163,12 +163,16 @@ function note(testInfo: TestInfo, type: string, description: string): void {
 test.describe('a layer of up to 25 million pixels is filtered whole', () => {
   test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS * 5 });
 
+  // The Filter Gallery's Invert is GPU-only (PEWORK-1027, ADR 0011 D3): a layer with a side over the GPU's
+  // MAX_TEXTURE_SIZE is refused, not sliced and not sent to the CPU. The hosted Linux and Windows runners' software
+  // GL reports 8192, so the wide case keeps its 25 MP and its thin shape but not a side past 8192. (It was
+  // 10000 x 2500, which CI used to filter on the CPU fallback that no longer exists.)
   const CASES: readonly [string, Size, Command][] = [
     ['24 MP (6000 x 4000)', { width: 6000, height: 4000 }, 'Ctrl+I'],
     ['24 MP (6000 x 4000)', { width: 6000, height: 4000 }, 'Filter Gallery'],
     ['24 MP (6000 x 4000)', { width: 6000, height: 4000 }, 'Curves'],
     ['exactly 25 MP (5000 x 5000)', { width: 5000, height: 5000 }, 'Ctrl+I'],
-    ['25 MP, wide and thin (10000 x 2500)', { width: 10_000, height: 2500 }, 'Filter Gallery'],
+    ['exactly 25 MP, wide and thin (8000 x 3125)', { width: 8000, height: 3125 }, 'Filter Gallery'],
   ];
 
   for (const [label, size, command] of CASES) {
