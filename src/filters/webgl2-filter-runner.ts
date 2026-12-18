@@ -1,5 +1,15 @@
 import { activeFilters, type FilterStack, type FilterType } from './filter-stack.ts';
 import { gaussianWeights } from './gaussian.ts';
+import type { ReduceColorFringingParams } from './reduce-color-fringing.ts';
+import {
+  DEFRINGE_FRAGMENT_SHADERS,
+  DEFRINGE_PROGRAM_KEYS,
+  DEFRINGE_TABLE_HEIGHT,
+  DEFRINGE_TABLE_WIDTH,
+  defringeTableTexels,
+  readDefringeParams,
+  type DefringeProgramKey,
+} from './webgl2-defringe.ts';
 import {
   createGpuLifecycle,
   DEFAULT_GPU_LIFECYCLE_POLICY,
@@ -194,12 +204,14 @@ const STACK_FRAGMENT_SHADERS: Record<FilterType, string> = {
  * A program: one of the runner's own, or a registry `{ fragmentShader }` keyed by its source text
  * (`runFragment`), so each distinct shader compiles once per context.
  */
-type ProgramKey = FilterType | 'gaussian.horizontal' | 'gaussian.vertical' | 'pack' | `fragment:${string}`;
+type ProgramKey =
+  FilterType | 'gaussian.horizontal' | 'gaussian.vertical' | DefringeProgramKey | 'pack' | `fragment:${string}`;
 
 const PROGRAM_SOURCES: Record<Exclude<ProgramKey, `fragment:${string}`>, string> = {
   ...STACK_FRAGMENT_SHADERS,
   'gaussian.horizontal': GAUSSIAN_HORIZONTAL_FRAGMENT_SHADER,
   'gaussian.vertical': GAUSSIAN_VERTICAL_FRAGMENT_SHADER,
+  ...DEFRINGE_FRAGMENT_SHADERS,
   pack: PACK_FRAGMENT_SHADER,
 };
 
@@ -209,7 +221,8 @@ type CompiledProgram = {
   uniforms: Map<string, WebGLUniformLocation | null>;
 };
 
-type TargetFormat = 'rgba8ui' | 'rgba16ui' | 'rgba8';
+/** `rgba32i` and `rg32i` are Reduce Color Fringing's signed 32-bit planes (color-renderable in every WebGL2 context). */
+type TargetFormat = 'rgba8ui' | 'rgba16ui' | 'rgba8' | 'rgba32i' | 'rg32i';
 
 type RenderTarget = { format: TargetFormat; texture: WebGLTexture; framebuffer: WebGLFramebuffer };
 
@@ -292,12 +305,17 @@ class RunResources {
     const free = this.targets.find((candidate) => candidate.format === format && !busy.includes(candidate.texture));
     if (free) return free;
     const { gl } = this;
-    const texture =
+    const [internalFormat, layout, type] =
       format === 'rgba8ui'
-        ? this.texture(gl.RGBA8UI, gl.RGBA_INTEGER, gl.UNSIGNED_BYTE, this.width, this.height, null)
+        ? [gl.RGBA8UI, gl.RGBA_INTEGER, gl.UNSIGNED_BYTE]
         : format === 'rgba16ui'
-          ? this.texture(gl.RGBA16UI, gl.RGBA_INTEGER, gl.UNSIGNED_SHORT, this.width, this.height, null)
-          : this.texture(gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, this.width, this.height, null);
+          ? [gl.RGBA16UI, gl.RGBA_INTEGER, gl.UNSIGNED_SHORT]
+          : format === 'rgba32i'
+            ? [gl.RGBA32I, gl.RGBA_INTEGER, gl.INT]
+            : format === 'rg32i'
+              ? [gl.RG32I, gl.RG_INTEGER, gl.INT]
+              : [gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE];
+    const texture = this.texture(internalFormat, layout, type, this.width, this.height, null);
     const framebuffer = gl.createFramebuffer();
     if (!framebuffer) throw new FilterGpuUnavailableError('gl-error', 'Could not create a framebuffer');
     const created = { format, texture, framebuffer };
@@ -306,6 +324,10 @@ class RunResources {
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
     const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
     if (status !== gl.FRAMEBUFFER_COMPLETE) {
+      // WebGL2 requires every format here to be color-renderable (ES 3.0 table 3.13, the 32-bit integer ones
+      // included: no extension is involved), so an incomplete one is a driver limit (a texture too large) or a
+      // non-conforming context; the one typed refusal for both is gl-error. The message is parsed by the stress
+      // ladder (e2e/bench/filter-stress-ladder.ts): keep its form.
       throw new FilterGpuUnavailableError('gl-error', `Framebuffer incomplete (0x${status.toString(16)})`);
     }
     return created;
@@ -632,6 +654,63 @@ class WebGL2FilterRunner {
       this.draw('gaussian.vertical', result, {
         textures: { u_pass1: pass1.texture, u_source: source, u_weights: weightTexture },
         ints: { u_half: half },
+      });
+      return result.texture;
+    });
+  }
+
+  /**
+   * `reduceColorFringingInt(pixels, params)` (`defringe-int.ts`, algo 1) on the GPU, byte for byte: straight-alpha
+   * RGBA8 in, new bytes out, the input never touched, every alpha byte kept, edges clamped (the only edge mode).
+   * Six integer passes (`webgl2-defringe.ts` documents the split and each pass's format) plus the pack. The
+   * parameters are read once and checked first, so an invalid one is the oracle's `RangeError`. Both amounts at
+   * 0 still run (every gate is then 0 and the result is the input); `isIdentity` is the registry's business.
+   *
+   * GPU memory at the peak: 44 bytes per pixel plus the 64 KiB table texture (`DEFRINGE_GPU_BYTES_PER_PIXEL`);
+   * nothing is admitted or refused here by size beyond the texture limit, as for the Gaussian: the memory plan
+   * (`filter-memory-plan.ts`, path `gpu-defringe`) is what admission reads.
+   */
+  defringe(
+    pixels: Uint8ClampedArray,
+    width: number,
+    height: number,
+    params: ReduceColorFringingParams
+  ): Uint8ClampedArray {
+    const { purpleAmount, greenAmount, fringeWidth, reach } = readDefringeParams(params);
+    const { gl } = this;
+    return this.execute(pixels, width, height, DEFRINGE_PROGRAM_KEYS, (resources, source) => {
+      const tables = resources.texture(
+        gl.R32I,
+        gl.RED_INTEGER,
+        gl.INT,
+        DEFRINGE_TABLE_WIDTH,
+        DEFRINGE_TABLE_HEIGHT,
+        defringeTableTexels()
+      );
+      const lab = resources.target('rgba32i', []);
+      this.draw('defringe.lab', lab, { textures: { u_source: source, u_tables: tables } });
+      const rows = resources.target('rg32i', []);
+      this.draw('defringe.lumaRows', rows, { textures: { u_lab: lab.texture, u_tables: tables } });
+      const edgeAxial = resources.target('rg32i', [rows.texture]);
+      this.draw('defringe.edgeAxial', edgeAxial, {
+        textures: { u_rows: rows.texture, u_source: source, u_tables: tables },
+      });
+      // The luminance rows are spent: the dilated plane takes their texture.
+      const dilated = resources.target('rg32i', [edgeAxial.texture]);
+      this.draw('defringe.dilateRows', dilated, {
+        textures: { u_edgeAxial: edgeAxial.texture, u_tables: tables },
+        ints: { u_radius: fringeWidth },
+      });
+      // The edge and axial plane is spent: the gate takes its texture.
+      const gate = resources.target('rg32i', [dilated.texture]);
+      this.draw('defringe.gate', gate, {
+        textures: { u_dilated: dilated.texture, u_lab: lab.texture, u_source: source, u_tables: tables },
+        ints: { u_radius: fringeWidth, u_purpleAmount: purpleAmount, u_greenAmount: greenAmount },
+      });
+      const result = resources.target('rgba8ui', [source]);
+      this.draw('defringe.propagate', result, {
+        textures: { u_gate: gate.texture, u_lab: lab.texture, u_source: source, u_tables: tables },
+        ints: { u_reach: reach },
       });
       return result.texture;
     });

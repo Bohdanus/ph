@@ -1,10 +1,10 @@
 # Reduce Color Fringing filter (PEWORK-272)
 
 Status: plan under [ADR 0011](../adr/0011-filters-gpu-contract-and-hardening-programme.md) decision D9, revised
-18 Dec 2026 (PEWORK-1038). Landed: the deterministic float maths and the float filter (now the quality oracle),
-the quality contract (DF-1) and the integer algo 1 byte oracle (DF-2). Not registered, no menu, no shader, no
-dialog. ADR 0011 is the home of the GPU-only contract and of the decision itself; this document only applies
-them to this filter.
+18 Dec 2026 (PEWORK-1038, PEWORK-1039). Landed: the deterministic float maths and the float filter (now the quality
+oracle), the quality contract (DF-1), the integer algo 1 byte oracle (DF-2) and its WebGL2 shader form (DF-3). Not
+registered, no menu, no dialog. ADR 0011 is the home of the GPU-only contract and of the decision itself; this
+document only applies them to this filter.
 
 ## What it is, and what it is not
 
@@ -97,33 +97,57 @@ input: a window that skips a term whose weight is already 0 (`w === 0`, `clean <
 against `dot < 0`, the identity fast path), a clamp or index written another way (range index 1023 against
 1024, `dy * dy` spelt with `abs`), a rounding the alpha gate saturates (alpha 127 to Q16, 1 unit), and
 `x < e0` against `x <= e0` in the smoothstep. One of them, dropping the row bounds check of the propagation
-window, is equivalent only in JavaScript (see the DF-3 notes below).
+window, is equivalent in JavaScript, and measured so on ANGLE Metal, but undefined in GLSL (see the GPU form below).
 
 ## Remaining slices
 
-| #    | Slice                | Needs                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| ---- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| DF-3 | Shader transcription | A `defringe` method on `webgl2-filter-runner.ts` (a filters-lane file) and a JS transcription of each pass that equals the stages of `defringe-int.ts` byte for byte on random images, alpha 0 and 1xN, with a mutation check. Needs integer textures (below).                                                                                                                                                                                                   |
-| DF-4 | Registry entry       | `other.fringe-reduction` in `filter-registry.ts`: algo 1 with `cpu` = `reduceColorFringingInt` (oracle only) and the DF-3 GPU form, `isIdentity` when both amounts are 0, `halo` = `fringeHalo`; `FILTER_MENU` under Other; the exact lists in `filter-registry.test.ts` and the Other submenu in `DesktopHeader.test.tsx`; strict reader, history title, replay of a stored algo-1 stack, selection by coverage. Shared files belong to the filters-lane owner. |
-| DF-5 | No-GPU refusal       | Dialog and menu refuse with `needs-gpu` at any size when no runner is usable; a stored step replays only on the GPU and otherwise fails closed (ADR 0011 D1). Shared dialog hook.                                                                                                                                                                                                                                                                                |
-| DF-6 | Local hardware run   | An e2e on a photo: GPU bytes equal `reduceColorFringingInt`, preview time at 4 MP with the renderer named, undo and redo byte-exact. On the owner's machine or in the Browser pane (`docs/GPU-VERIFICATION.md`), never in CI.                                                                                                                                                                                                                                    |
+| #    | Slice              | Needs                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ---- | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| DF-4 | Registry entry     | `other.fringe-reduction` in `filter-registry.ts`: algo 1 with `cpu` = `reduceColorFringingInt` (oracle only) and the DF-3 GPU form, `isIdentity` when both amounts are 0, `halo` = `fringeHalo`; `FILTER_MENU` under Other; the exact lists in `filter-registry.test.ts` and the Other submenu in `DesktopHeader.test.tsx`; strict reader, history title, replay of a stored algo-1 stack, selection by coverage. Shared files belong to the filters-lane owner. |
+| DF-5 | No-GPU refusal     | Dialog and menu refuse with `needs-gpu` at any size when no runner is usable; a stored step replays only on the GPU and otherwise fails closed (ADR 0011 D1). Shared dialog hook.                                                                                                                                                                                                                                                                                |
+| DF-6 | Local hardware run | An e2e on a photo: GPU bytes equal `reduceColorFringingInt`, preview time at 4 MP with the renderer named, undo and redo byte-exact. On the owner's machine or in the Browser pane (`docs/GPU-VERIFICATION.md`), never in CI.                                                                                                                                                                                                                                    |
 
-What DF-3 inherits from DF-2:
+## The GPU form (DF-3, PEWORK-1039)
 
-- **Passes.** Q16 linear and Oklab per pixel; separable 7x7 luminance max and min; three Sobel magnitudes;
-  a separable dilation of the axial gate; the gate; the propagation window (up to 17x17 fetches of gate,
-  Oklab and alpha per gated pixel).
-- **Textures.** The decode (up to 2^20), encode-threshold (up to 65536) and cube-root (up to 65552) tables and
-  the linear and Oklab planes do not fit 16 bits: R32I / RGBA32I with `texelFetch`, which WebGL2 can sample and
-  render to. The two hue tables have 4097 entries, above the 2048 texels WebGL2 guarantees in one row, so they
-  need a 2D layout. The spatial (129) and range (1025) tables fit 16 bits.
-- **Out-of-image fetches.** The propagation window SKIPS neighbours outside the image. In JavaScript an
-  out-of-range typed-array read is `undefined`, which `>>` turns into a weight of 0, so a mutant that drops the
-  row bounds check is equivalent there and only there; `texelFetch` outside the texture is undefined
-  behaviour. The shader must skip such fetches explicitly, and the DF-3 transcription test must cover gated
-  pixels on all four borders and corners at every reach.
-- **Arithmetic.** Integer division appears in the smoothstep, the alpha and amount scales, the hue window and
-  the average, always on non-negative operands; some drivers have emulated integer division inexactly, so the
-  transcription test and the hardware run must cover the extremes. `>>` on a negative `int` must extend the
-  sign, as GLSL ES 3.00 specifies. Loops: the integer square root is 16 fixed rounds, the cube-root scale at
-  most 6, the encode search 8.
+`WebGL2FilterRunner.defringe(pixels, width, height, params)` in `src/filters/webgl2-filter-runner.ts` runs the shaders
+of `src/filters/webgl2-defringe.ts`, whose header holds the pass table, the reasons for the split and the table
+texture's layout. In short: six GLSL ES 3.00 passes in `highp int` (Oklab and luminance to RGBA32I; the 7x7 luminance
+window in two halves through RG32I; the Sobel magnitudes and the axial gate; the dilation in two halves, the second
+also evaluating the gate and storing it with the alpha byte; the propagation, inverse Oklab and encode to RGBA8UI),
+then the runner's pack and read-back. No float type reaches a pixel. The seven tables are one 1024 x 16 R32I texture
+built from the oracle's copy accessors. The window SKIPS neighbours outside the image with explicit tests before any
+fetch; the other windows clamp.
+
+- **Byte parity.** `src/filters/__tests__/webgl2-defringe.test.ts` translates the shader text itself to JavaScript
+  (`glsl-int-emulator.ts`: line by line, int32-checked, with a `texelFetch` that throws outside its texture) and runs
+  the real runner on a software WebGL2 context: every pass equals the oracle's stage, and the output equals
+  `reduceColorFringingInt`, for every reach 1..8 and fringe width 0..3 on 1x1 to 20x16 images with gated pixels on
+  all four corners and borders, the 12 quality runs, the deviation cases and two rounding-tie images. On the
+  operator's Apple M3 Pro (Browser pane, 18 Dec 2026) the GPU bytes equal the oracle with 0 mismatching bytes over the
+  12 quality runs, 576 random cases (1x1 to 257x129, alpha 0 / 255 / mixed, every reach and width, three amount
+  pairs), four 1920x1080 runs and the three deviation cases; an integer probe of `/`, `udiv`, `isqrt`,
+  `roundDiv512`, signed `>>`, `mulQ16`, `cbrtQ16`, `encodeQ16` and `smoothstepQ12` (390,812 cases, numerators up to
+  2^31 - 1) matched JavaScript exactly.
+- **Memory.** 44 bytes per pixel on the GPU (source 4, Oklab RGBA32I 16, two pooled RG32I planes 8 + 8, result 4,
+  pack 4) plus 64 KiB of tables: 1.1 GB at 25 MP. `defringeRunItems` in `filter-memory-plan.ts` (path
+  `gpu-defringe`) states it and the test records it on the software context. The runner refuses only a side over
+  MAX_TEXTURE_SIZE (`texture-limit`, before any allocation), as for the Gaussian; a 32-bit integer target the context
+  cannot render to (WebGL2 requires all of them, so a driver size limit or a non-conforming context) is `gl-error`
+  "Framebuffer incomplete".
+- **Time** (M3 Pro, worst-case image where most pixels are gated): 1 MP 13 ms at reach 4 and 22 ms at reach 8;
+  4 MP 44 and 85 ms.
+- **What DF-4 must know.** The registry's GPU form is `{ run: (runner, { data, width, height }, params) =>
+runner.defringe(data, width, height, params) }`; `livePathOf` maps `other.fringe-reduction` to `gpu-defringe`.
+  Refusals are the runner's existing reasons (`no-webgl2`, `context-lost`, `out-of-memory`, `texture-limit`,
+  `compile`, `gl-error`); an invalid parameter is the oracle's `RangeError`. Both amounts 0 still run on the GPU
+  (and give the input back): `isIdentity` belongs to the registry.
+
+Notes from DF-2 that the shader keeps:
+
+- **Out-of-image fetches.** In JavaScript an out-of-range typed-array read is `undefined`, which `>>` turns into a
+  weight of 0, so a mutant that drops the propagation's row bounds check is equivalent there; on the M3 Pro (ANGLE
+  Metal) an out-of-range `texelFetch` reads 0, so it is equivalent there too, but GLSL leaves it undefined. The
+  shader tests both coordinates, and the emulator throws on such a fetch.
+- **Arithmetic.** Integer division appears only in `udiv`, on non-negative operands, and corrects a quotient that is
+  one off (some drivers have emulated integer division through floats); `>>` on a negative `int` extends the sign.
+  Loops: the integer square root is 16 fixed rounds, the cube-root scale at most 6, the encode search 8.
