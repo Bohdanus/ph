@@ -26,7 +26,11 @@ import { publishMain as publishMainOnHostDisk } from '../publish-main.mjs';
 const publishMain = (sha, options = {}) =>
   publishMainOnHostDisk(sha, { ...options, dependencies: { tmpSpace: () => ({ ok: true }), ...options.dependencies } });
 
+// Each test's beforeEach builds a real repository with two bare remotes (six git processes). On the hosted Windows runner
+// that took longer than vitest's default 10 s hook limit once (the "control: a lease held by a live process" test, run
+// 50213919188), which failed the whole Windows job although no test body had run. A hook that hangs still fails, at 120 s.
 vi.setConfig({ testTimeout: 30_000 });
+vi.setConfig({ hookTimeout: 120_000 });
 
 const git = (cwd, ...args) =>
   execFileSync('git', args, {

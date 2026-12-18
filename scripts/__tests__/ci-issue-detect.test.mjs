@@ -1344,6 +1344,20 @@ describe('runBisectForPush', () => {
     expect(git(repo.dir, ['symbolic-ref', '--short', 'HEAD']).stdout).toBe('main');
   });
 
+  it('bisects a verified push boundary on a linear history', () => {
+    const verified = analyzePush(repo.shas[4], 'o/r', {
+      cwd: repo.dir,
+      beforeSha: repo.shas[0],
+      boundarySource: 'github-push-event-receipt',
+    });
+    expect(verified.rangeStatus).toBe('verified-push-boundary');
+    expect(verified.headCommit.parents).toEqual([repo.shas[3]]);
+    expect(bisect(verified)).toMatchObject({
+      status: 'attributed-for-selected-reproduction',
+      firstBadCommit: repo.shas[2],
+    });
+  });
+
   it('uses the push base when one is given', () => {
     const result = bisect(push({ baseSha: repo.shas[1] }));
     expect(result.firstBadCommit).toBe(repo.shas[2]);
