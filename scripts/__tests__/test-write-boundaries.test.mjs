@@ -385,6 +385,11 @@ const REVIEWED = {
       'Disposable source, sentinel and fixture repositories are created under unique OS temporary directories (recorded and removed afterwards); spawned children are git and this Node run only inside them, the sentinel standing for the real checkout is proved byte-identical, and process environment changes are restored (skipped on Windows).',
     patterns: `filesystem-write:linkSync=1 filesystem-write:mkdirSync=8 filesystem-write:mkdtempSync=2 filesystem-write:renameSync=1 filesystem-write:rmSync=2 filesystem-write:symlinkSync=3 filesystem-write:writeFileSync=11 process-env-write:Object.assign:<object>=1 process-env-write:delete:<computed>=1 subprocess:spawnSync=7`,
   },
+  'king-doc-section.test.mjs': {
+    scope:
+      'Creates and removes unique temp directories under os.tmpdir() holding small Markdown fixtures and symlinks used to prove path containment; no repository writes, network or database access.',
+    patterns: `filesystem-write:mkdtempSync=3 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=4 filesystem-write:rmSync=3 filesystem-write:symlinkSync=2`,
+  },
   'king-message-contract.test.mjs': {
     scope:
       'Pure validator tests over in-memory King message request objects; no filesystem, subprocess, network or database access.',
