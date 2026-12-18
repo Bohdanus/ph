@@ -34,6 +34,7 @@ function createSpyCanvas(width: number, height: number) {
     set width(value: number) {
       widthWrites.push(value);
       size.width = value;
+      currentTransform = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }; // a real canvas resets its context state on any write
     },
     get height() {
       return size.height;
@@ -41,6 +42,7 @@ function createSpyCanvas(width: number, height: number) {
     set height(value: number) {
       heightWrites.push(value);
       size.height = value;
+      currentTransform = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
     },
     getAttribute: (name: string) => attributes.get(name) ?? null,
     setAttribute: (name: string, value: string) => attributes.set(name, value),
@@ -594,5 +596,28 @@ describe('resizeCanvas at a ratio of 1', () => {
 
     expect(getTransform().a).toBe(2);
     expect(canvas.getAttribute('data-hidpi-ratio')).toBe('2');
+  });
+  it('applies the scale after a dimension write has reset it, not before (a write resets the context transform)', () => {
+    // 50x25 at ratio 2 is a 100x50 backing store: a canvas that is already that size is left alone, one that is not
+    // is written, and the write resets the transform to identity. The scale must be read and set AFTER the write.
+    const sameSize = createSpyCanvas(100, 50);
+    resizeCanvas(sameSize.canvas, 50, 25, 2);
+    expect(sameSize.widthWrites).toEqual([]);
+    expect(sameSize.getTransform().a).toBe(2);
+    expect(sameSize.getTransform().d).toBe(2);
+
+    const resized = createSpyCanvas(10, 10);
+    resizeCanvas(resized.canvas, 50, 25, 2);
+    expect(resized.widthWrites).toEqual([100]);
+    expect(resized.getTransform()).toEqual({ a: 2, b: 0, c: 0, d: 2, e: 0, f: 0 });
+  });
+
+  it('puts a canvas that already has a stale 2x scale back to identity when the ratio drops to 1 at the same backing size', () => {
+    const { canvas, getTransform, mockContext } = createSpyCanvas(100, 50);
+    mockContext.setTransform(2, 0, 0, 2, 0, 0);
+
+    resizeCanvas(canvas, 100, 50, 1);
+
+    expect(getTransform()).toEqual({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
   });
 });
