@@ -7,7 +7,7 @@ import {
   type FaceSessionState,
   type ReplaceSelectionCommand,
 } from '../session.ts';
-import { createFaceSelectionSession } from '../session-driver.ts';
+import { createFaceSelectionSession, type FaceCommitResult } from '../session-driver.ts';
 import { thresholdCoverage } from '../rasterize.ts';
 import type { DocumentFingerprint, FaceDetector, ModelAccessOutcome } from '../types.ts';
 import {
@@ -38,7 +38,11 @@ const flush = () =>
 
 /** A recording fake world. `route` can rewrite the worker's answer; `onCommit` runs inside the commit port. */
 function world(
-  options: { route?: (request: FaceWorkerRequest, answer: unknown) => unknown; rasterHeight?: number } = {}
+  options: {
+    route?: (request: FaceWorkerRequest, answer: unknown) => unknown;
+    rasterHeight?: number;
+    commit?: (command: ReplaceSelectionCommand) => void | FaceCommitResult | Promise<void | FaceCommitResult>;
+  } = {}
 ) {
   let fingerprint: DocumentFingerprint = { documentId: 'doc-1', layerId: 'layer-1', revision: 1 };
   const modelAnswers: Deferred<ModelAccessOutcome>[] = [];
@@ -79,6 +83,7 @@ function world(
     commit: (command) => {
       commits.push(command);
       hooks.onCommit(command);
+      return options.commit?.(command);
     },
   });
   return {
@@ -89,6 +94,9 @@ function world(
     hooks,
     bumpRevision: () => {
       fingerprint = { ...fingerprint, revision: fingerprint.revision + 1 };
+    },
+    replaceDocument: () => {
+      fingerprint = { ...fingerprint, documentId: 'doc-2' };
     },
     status: () => session.getState().phase.status,
   };
@@ -416,5 +424,94 @@ describe('worker protocol: values at the edges of each field', () => {
     for (const token of [-1, 0, 1.5, 'x', Number.NaN]) {
       expect(parseFaceWorkerResponse({ ...error, token }), `token ${String(token)}`).toBeNull();
     }
+  });
+});
+
+describe('asynchronous face selection commits', () => {
+  it('waits for the host, ignores repeated Apply, and accepts an explicit success', async () => {
+    const commit = deferred<FaceCommitResult>();
+    const w = world({ commit: () => commit.promise });
+    await detectWith(w, SCENES.single());
+    w.session.apply();
+    expect(w.status()).toBe('committing');
+    w.session.apply();
+    expect(w.commits).toHaveLength(1);
+    commit.resolve({ kind: 'committed' });
+    await flush();
+    expect(w.status()).toBe('applied');
+  });
+
+  it('distinguishes an explicit refusal from an uncertain rejection or throw', async () => {
+    for (const [commit, reason] of [
+      [() => ({ kind: 'refused' as const }), 'commit-failed'],
+      [() => Promise.resolve({ kind: 'refused' as const }), 'commit-failed'],
+      [() => Promise.reject(new Error('unknown outcome')), 'commit-uncertain'],
+      [
+        () => {
+          throw new Error('unknown outcome');
+        },
+        'commit-uncertain',
+      ],
+    ] as const) {
+      const w = world({ commit });
+      await detectWith(w, SCENES.single());
+      w.session.apply();
+      await flush();
+      expect(w.session.getState().phase).toMatchObject({ status: 'refused', reason });
+      expect(w.commits).toHaveLength(1);
+    }
+  });
+
+  it('ignores a late result after cancellation, document replacement or a new request', async () => {
+    for (const interrupt of ['cancel', 'document', 'restart'] as const) {
+      const commit = deferred<FaceCommitResult>();
+      const w = world({ commit: () => commit.promise });
+      await detectWith(w, SCENES.single());
+      w.session.apply();
+      if (interrupt === 'cancel') w.session.cancel();
+      if (interrupt === 'document') {
+        w.bumpRevision();
+        w.session.documentChanged();
+      }
+      if (interrupt === 'restart') w.session.start();
+      const phase = w.session.getState().phase;
+      expect(phase.status).toBe(
+        interrupt === 'cancel' ? 'cancelled' : interrupt === 'document' ? 'stale' : 'consent-needed'
+      );
+      commit.reject(new Error('late failure'));
+      await flush();
+      expect(w.session.getState().phase).toBe(phase);
+      expect(w.commits).toHaveLength(1);
+    }
+  });
+
+  it('treats malformed host results as uncertain, including unreadable result properties', async () => {
+    for (const answer of [
+      null,
+      { kind: 'unexpected' },
+      {
+        get kind() {
+          throw new Error('unreadable');
+        },
+      },
+    ]) {
+      const w = world({ commit: () => Promise.resolve(answer as FaceCommitResult) });
+      await detectWith(w, SCENES.single());
+      w.session.apply();
+      await flush();
+      expect(w.session.getState().phase).toMatchObject({ status: 'refused', reason: 'commit-uncertain' });
+    }
+  });
+
+  it('invalidates a different document during a synchronous host callback', async () => {
+    const w = world();
+    await detectWith(w, SCENES.single());
+    w.hooks.onCommit = () => {
+      w.replaceDocument();
+      w.session.documentChanged();
+    };
+    w.session.apply();
+    expect(w.status()).toBe('stale');
+    expect(w.commits).toHaveLength(1);
   });
 });
