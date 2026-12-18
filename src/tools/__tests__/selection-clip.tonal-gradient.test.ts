@@ -188,19 +188,65 @@ const protectedExpected = (tool: 'dodge' | 'burn') => (src: Rgba, mask: number) 
   return { r: data[0]!, g: data[1]!, b: data[2]!, a: data[3]! };
 };
 
+type SpongeVariant = { mode: 'desaturate' | 'saturate'; vibrance: boolean; sceneLinear?: boolean };
+
 const spongeArgs =
-  (point: { x: number; y: number }, size: number) =>
+  (point: { x: number; y: number }, size: number, variant: SpongeVariant = { mode: 'desaturate', vibrance: false }) =>
   (selection?: SelectionProcessorSnapshot): ToolArgs =>
     ({
       toolName: 'sponge',
-      mode: 'desaturate',
+      mode: variant.mode,
       flow: 80,
-      vibrance: false,
+      vibrance: variant.vibrance,
+      ...(variant.sceneLinear ? { sceneLinear: true } : {}),
       size,
       hardness: 100,
       points: [point],
       ...(selection ? { selection } : {}),
     }) as SpongeToolArgs as unknown as ToolArgs;
+
+/** The legacy (encoded sRGB) Sponge rule at selection coverage `mask`, applied once. */
+const spongeExpected =
+  (variant: SpongeVariant) =>
+  (src: Rgba, mask: number): Rgba =>
+    mask === 0 ? src : store(chromaScale(src, variant.mode, spongeAmount(80, scaledCoverage(mask)), variant.vibrance));
+
+/** The scene-linear Sponge rule: the module's own per-pixel function at the mask's coverage, once. */
+const spongeLinearExpected =
+  (variant: SpongeVariant) =>
+  (src: Rgba, mask: number): Rgba => {
+    if (mask === 0) return src;
+    const data = new Uint8ClampedArray([src.r, src.g, src.b, src.a]);
+    applyToneToRgba8(data, { width: 1, height: 1 }, [scaledCoverage(mask)], {
+      kind: 'sponge',
+      mode: variant.mode,
+      avoidClipping: variant.mode === 'saturate' && variant.vibrance,
+      protectSkin: false,
+      strength: spongeAmount(80, 1),
+    });
+    return { r: data[0]!, g: data[1]!, b: data[2]!, a: data[3]! };
+  };
+
+const gradientArgs =
+  (type: 'linear' | 'radial') =>
+  (selection?: SelectionProcessorSnapshot): ToolArgs =>
+    ({
+      toolName: 'gradient',
+      type,
+      from: type === 'radial' ? { x: 20, y: 20 } : { x: 0, y: 0 },
+      to: type === 'radial' ? { x: 39, y: 20 } : { x: 39, y: 39 },
+      // Both stops the same colour, so the oracle needs no copy of the gradient's own sampling.
+      colorA: GRADIENT_STOP,
+      colorB: GRADIENT_STOP,
+      alpha: GRADIENT_ALPHA,
+      ...(selection ? { selection } : {}),
+    }) as GradientToolArgs as unknown as ToolArgs;
+
+const gradientExpected = (src: Rgba, mask: number): Rgba => {
+  const data = new Uint8ClampedArray([src.r, src.g, src.b, src.a]);
+  blendPixel(data, 0, fromHex(GRADIENT_STOP), GRADIENT_ALPHA * (mask / 255));
+  return { r: data[0], g: data[1], b: data[2], a: data[3] };
+};
 
 const GRADIENT_STOP = '#ff2010';
 const GRADIENT_ALPHA = 0.7;
@@ -276,6 +322,59 @@ const cases: Case[] = [
     preservesAlpha: false,
   },
 ];
+
+const VARIANT_SATURATE: SpongeVariant = { mode: 'saturate', vibrance: false };
+const VARIANT_SATURATE_VIBRANCE: SpongeVariant = { mode: 'saturate', vibrance: true };
+const VARIANT_LINEAR_DESATURATE: SpongeVariant = { mode: 'desaturate', vibrance: false, sceneLinear: true };
+const VARIANT_LINEAR_SATURATE_VIBRANCE: SpongeVariant = { mode: 'saturate', vibrance: true, sceneLinear: true };
+
+// The rest of the Sponge's rule paths and the radial Gradient, run through every generic test below.
+cases.push(
+  {
+    name: 'sponge',
+    label: 'sponge Saturate',
+    args: spongeArgs({ x: 20, y: 20 }, 200, VARIANT_SATURATE),
+    cornerArgs: spongeArgs({ x: 3, y: 3 }, 4, VARIANT_SATURATE),
+    run: runProcessor(sponge),
+    expected: spongeExpected(VARIANT_SATURATE),
+    preservesAlpha: true,
+  },
+  {
+    name: 'sponge',
+    label: 'sponge Saturate with Vibrance',
+    args: spongeArgs({ x: 20, y: 20 }, 200, VARIANT_SATURATE_VIBRANCE),
+    cornerArgs: spongeArgs({ x: 3, y: 3 }, 4, VARIANT_SATURATE_VIBRANCE),
+    run: runProcessor(sponge),
+    expected: spongeExpected(VARIANT_SATURATE_VIBRANCE),
+    preservesAlpha: true,
+  },
+  {
+    name: 'sponge',
+    label: 'scene-linear sponge Desaturate',
+    args: spongeArgs({ x: 20, y: 20 }, 200, VARIANT_LINEAR_DESATURATE),
+    cornerArgs: spongeArgs({ x: 3, y: 3 }, 4, VARIANT_LINEAR_DESATURATE),
+    run: runProcessor(sponge),
+    expected: spongeLinearExpected(VARIANT_LINEAR_DESATURATE),
+    preservesAlpha: true,
+  },
+  {
+    name: 'sponge',
+    label: 'scene-linear sponge Saturate with Vibrance',
+    args: spongeArgs({ x: 20, y: 20 }, 200, VARIANT_LINEAR_SATURATE_VIBRANCE),
+    cornerArgs: spongeArgs({ x: 3, y: 3 }, 4, VARIANT_LINEAR_SATURATE_VIBRANCE),
+    run: runProcessor(sponge),
+    expected: spongeLinearExpected(VARIANT_LINEAR_SATURATE_VIBRANCE),
+    preservesAlpha: true,
+  },
+  {
+    name: 'gradient',
+    label: 'radial gradient',
+    args: gradientArgs('radial'),
+    run: runProcessor(gradient),
+    expected: gradientExpected,
+    preservesAlpha: false,
+  }
+);
 
 const maskFor = (selection: SelectionProcessorSnapshot): Uint8Array => {
   PixelCanvas.instances = [new PixelCanvas(1, 1)];
@@ -355,6 +454,56 @@ describe.each(cases)('$label clips to the selection snapshot', (tool) => {
     expect(partialEdge).toBeGreaterThan(50);
     expect(discriminatesDouble).toBeGreaterThan(20);
     expect(discriminatesMissing).toBeGreaterThan(20);
+  });
+
+  it('a selection covering the whole raster, or reaching past it, gives the unclipped result exactly', () => {
+    const src = source();
+    const unclipped = tool.run(src, tool.args());
+    for (const [left, top, right, bottom] of [
+      [0, 0, SIZE.width, SIZE.height],
+      [-5, -5, SIZE.width + 5, SIZE.height + 5],
+    ] as const) {
+      const selection: SelectionProcessorSnapshot = {
+        points: square(left, top, right, bottom),
+        featherRadius: 0,
+        antiAlias: false,
+      };
+      expect(Array.from(tool.run(src, tool.args(selection)))).toEqual(Array.from(unclipped));
+    }
+  });
+
+  it.each([
+    ['top row', 0, 0, SIZE.width, 1],
+    ['bottom row', 0, SIZE.height - 1, SIZE.width, SIZE.height],
+    ['left column', 0, 0, 1, SIZE.height],
+    ['right column', SIZE.width - 1, 0, SIZE.width, SIZE.height],
+  ] as const)('a one-pixel selection along the %s clips to exactly that strip', (_name, left, top, right, bottom) => {
+    const src = source();
+    const unclipped = tool.run(src, tool.args());
+    const selection: SelectionProcessorSnapshot = {
+      points: square(left, top, right, bottom),
+      featherRadius: 0,
+      antiAlias: false,
+    };
+    const out = tool.run(src, tool.args(selection));
+    let stripChanged = 0;
+    for (let index = 0; index < PIXELS; index++) {
+      const x = index % SIZE.width;
+      const y = Math.floor(index / SIZE.width);
+      const inStrip = x >= left && x < right && y >= top && y < bottom;
+      expect(readPixel(out, index), `pixel ${x},${y}`).toEqual(readPixel(inStrip ? unclipped : src, index));
+      if (inStrip && JSON.stringify(readPixel(unclipped, index)) !== JSON.stringify(readPixel(src, index))) {
+        stripChanged++;
+      }
+    }
+    // The strip is not vacuous: the unclipped stroke really does change pixels on this edge.
+    expect(stripChanged).toBeGreaterThan(10);
+  });
+
+  it('an empty selection (no contour, no raster mask) selects nothing and leaves the layer byte for byte', () => {
+    const src = source();
+    const empty: SelectionProcessorSnapshot = { points: [], featherRadius: 0, antiAlias: false };
+    expect(Array.from(tool.run(src, tool.args(empty)))).toEqual(Array.from(src));
   });
 
   it('a selection that covers no pixel of the raster leaves the layer byte for byte', () => {

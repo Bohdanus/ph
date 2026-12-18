@@ -463,6 +463,20 @@ describe('selection processor edge options', () => {
     }
   );
 
+  it('rebases a packed raster mask to the raster origin on both axes', () => {
+    const rasterMask = encodeRasterSelectionMask(new Uint8Array(4 * 3).fill(1), 4, 3, {
+      x: 0,
+      y: 0,
+      width: 4,
+      height: 3,
+    })!;
+    const active = selection({ points: [], rasterMask, pos: { x: 30, y: 25, width: 4, height: 3 } });
+    const snapshot = getSelectionProcessorSnapshot(active, { x: 10, y: 5 });
+    // The mask sits at (30, 25) in the document; the raster starts at (10, 5), so it sits at (20, 20) in the raster.
+    expect(snapshot.rasterMask).toMatchObject({ x: 20, y: 20 });
+    expect(getSelectionProcessorSnapshot(active, { x: 0, y: 0 }).rasterMask).toMatchObject({ x: 30, y: 25 });
+  });
+
   it('disables polygon edge coverage when anti-alias is off and feather is zero', () => {
     const activeSelection = selection({
       points: polygonPoints,
