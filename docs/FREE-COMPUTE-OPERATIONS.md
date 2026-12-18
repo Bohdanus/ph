@@ -475,3 +475,11 @@ an hourly scheduler; run the command manually or configure an external scheduler
 ```sh
 npm run free:sweep
 ```
+
+## Nemotron: first choice, then a cooldown (2026-12-18)
+
+Nemotron 3 Ultra is the strongest free route when it is up, but it is often overloaded. The pool therefore no longer
+disables Nemotron outright: Nemotron 3 Ultra is ranked ahead of every other route, and any Nemotron route that fails in
+a run is quarantined as `provider_outage` for 3 hours (`NEMOTRON_COOLDOWN_HOURS`), so later runs skip it and then try it
+again when the hold expires. Solar Mini routes other than the exact Solar Mini 4.5 id stay disabled. An explicit
+`--model` request is not quarantined by this rule.

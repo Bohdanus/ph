@@ -13,7 +13,15 @@ const MODEL_STRENGTH_PRIORITY = new Map([
   [XINGCHEN_XING4_FREE_MODEL, 1],
 ]);
 
-const DISABLED_MODEL_PATTERN = /nemotron|solar[\s-]*mini/i;
+// Nemotron is NOT disabled: it is the strongest free model when it is up, but it is often overloaded. It is tried
+// first and, when a route fails, quarantined for NEMOTRON_COOLDOWN_HOURS (see quarantineFailedNemotronRoutes).
+const DISABLED_MODEL_PATTERN = /solar[\s-]*mini/i;
+const NEMOTRON_ULTRA_PATTERN = /nemotron-3-ultra/i;
+export const NEMOTRON_COOLDOWN_HOURS = 3;
+
+export function isNemotronModel(modelId) {
+  return typeof modelId === 'string' && /nemotron/i.test(modelId);
+}
 
 export function isDisabledFreeModel(modelId, modelName = '') {
   const isDisabled = [modelId, modelName].some(
@@ -25,6 +33,7 @@ export function isDisabledFreeModel(modelId, modelName = '') {
 }
 
 export function modelStrengthRank(modelId) {
+  if (typeof modelId === 'string' && NEMOTRON_ULTRA_PATTERN.test(modelId)) return -1;
   return MODEL_STRENGTH_PRIORITY.get(modelId) ?? MODEL_STRENGTH_PRIORITY.size;
 }
 

@@ -11,6 +11,8 @@ import { resolveKiloCli, runKiloCompletion } from './lib/free-model-kilo.mjs';
 import {
   freeModelProfile,
   isDisabledFreeModel,
+  isNemotronModel,
+  NEMOTRON_COOLDOWN_HOURS,
   MAX_FREE_COMPLETION_MAX_TOKENS as MAX_COMPLETION_TOKENS,
   MAX_FREE_COMPLETION_TIMEOUT_MS,
   modelStrengthRank,
@@ -1698,7 +1700,50 @@ export async function runOpenCodeCompletion({
   }
 }
 
+/**
+ * Nemotron is preferred but often overloaded: a route that failed in this run is quarantined for
+ * NEMOTRON_COOLDOWN_HOURS so later runs skip it, then it is tried again once the hold expires. `errors` holds
+ * `source/model: reason` lines. An operator-managed or already-held route is left alone.
+ */
+export async function quarantineFailedNemotronRoutes(
+  errors,
+  quarantineFile = DEFAULT_QUARANTINE_FILE,
+  now = Date.now()
+) {
+  const routes = new Map();
+  for (const line of errors) {
+    const match = /^(kilo|openrouter|groq|opencode)\/(\S+?):\s/.exec(line);
+    if (match && isNemotronModel(match[2]) && !isOperatorOnlyQuarantine(match[1], match[2])) {
+      routes.set(`${match[1]}/${match[2]}`, { source: match[1], model: match[2] });
+    }
+  }
+  if (routes.size === 0) return [];
+  await withQuarantineWriteLock(quarantineFile, async (saveState) => {
+    const state = await loadQuarantineStateLocked(quarantineFile, now);
+    for (const route of routes.values()) {
+      upsertQuarantine(state, { ...route, reason: 'provider_outage', hours: NEMOTRON_COOLDOWN_HOURS, now });
+    }
+    await saveState(state);
+  });
+  return [...routes.keys()];
+}
+
 export async function completeWithFreeModel(prompt, options = {}) {
+  const errors = [];
+  try {
+    return await completeWithFreeModelRun(prompt, options, errors);
+  } finally {
+    if (options.model === undefined) {
+      try {
+        await quarantineFailedNemotronRoutes(errors, options.quarantineFile ?? DEFAULT_QUARANTINE_FILE);
+      } catch {
+        // Recording the cooldown must never mask the completion or its error.
+      }
+    }
+  }
+}
+
+async function completeWithFreeModelRun(prompt, options, errors) {
   const {
     fetchImpl = fetch,
     provider,
@@ -1767,7 +1812,6 @@ export async function completeWithFreeModel(prompt, options = {}) {
   const exhausted = new Set();
   const exhaustedGroqKeys = new Set();
   const attempts = new Map();
-  const errors = [];
   let activeOpenRouterKey = openRouterKey ?? '';
   let openRouterCredentialRefreshAttempted = false;
   const refreshOpenRouterCredential = async () => {
