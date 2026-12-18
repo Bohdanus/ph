@@ -71,6 +71,19 @@ describe('a synthetic PNG is valid and exactly what its spec says', () => {
     expect(a.fingerprint).not.toBe(b.fingerprint);
   });
 
+  it.each([
+    // First two xorshift32 words per seed, derived by hand (seed 0 falls back to 0x9e3779b9), little-endian per pixel.
+    [0, [25, 70, 12, 81, 62, 85, 46, 224]],
+    [1, [33, 32, 4, 0, 1, 6, 8, 4]],
+    [0xffffffff, [31, 224, 3, 0, 255, 253, 7, 252]],
+  ] as const)(
+    'noise for seed %i starts with the exact xorshift32 bytes (and the largest seed is accepted)',
+    (seed, bytes) => {
+      const raw = inflateIdat(makeSyntheticPng({ width: 2, height: 2, pattern: 'noise', seed }).bytes);
+      expect([...raw.subarray(1, 9)]).toEqual(bytes);
+    }
+  );
+
   it('the stored packing spans several deflate blocks when the raster is larger than 65 535 bytes', () => {
     const fixture = makeSyntheticPng({ width: 200, height: 100, pattern: 'noise', seed: 3 }); // 80 100 raw bytes
     expect(inflateIdat(fixture.bytes).length).toBe(100 * (1 + 800));
@@ -166,6 +179,20 @@ describe('a spec that cannot be built is refused, never clamped', () => {
     const a = makeSyntheticPng(spec, { compress: good, compressorId: 'zlib-default' });
     const b = makeSyntheticPng(spec, { compress: good, compressorId: 'zlib-other' });
     expect(a.fixtureId).not.toBe(b.fixtureId); // the compressor is part of the identity
+  });
+
+  it('a blank compressor name is refused, and so are a too-short stream and a bad zlib header check', () => {
+    const spec = { width: 2, height: 2, pattern: 'flat', packing: 'compressed' } as const;
+    const good = (raw: Uint8Array) => new Uint8Array(deflateSync(Buffer.from(raw)));
+    expect(() => makeSyntheticPng(spec, { compress: good, compressorId: '  ' })).toThrow(/compressorId/);
+    // 0x78 0x01 is a valid header, but five bytes can never hold header + adler32.
+    const short = new Uint8Array([0x78, 0x01, 0, 0, 0]);
+    expect(() => makeSyntheticPng(spec, { compress: () => short, compressorId: 'short' })).toThrow(/zlib/);
+    // 0x78 0x02: method 8, but (0x78 * 256 + 0x02) % 31 === 1, so the header check bits are wrong.
+    const badCheck = new Uint8Array([0x78, 0x02, 0, 0, 0, 0, 0, 0]);
+    expect(() => makeSyntheticPng(spec, { compress: () => badCheck, compressorId: 'bad-fcheck' })).toThrow(/zlib/);
+    const okHeader = new Uint8Array([0x78, 0x01, 0, 0, 0, 0, 0, 0]);
+    expect(makeSyntheticPng(spec, { compress: () => okHeader, compressorId: 'ok-header' }).width).toBe(2);
   });
 
   it('the pixel cap is exact: at the cap builds, one pixel over refuses; the default cap is 1 048 576', () => {
