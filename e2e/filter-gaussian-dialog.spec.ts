@@ -420,8 +420,10 @@ test.describe('Filter ▸ Blur ▸ Gaussian Blur… on an opened photograph', ()
     await expectDocument(page, original.digest, 'undo is exact');
   });
 
-  // PEWORK-1027 GPU-only: rewrite as a refusal on local hardware (docs/briefs/flt-gpu-only.md, e2e TODO).
-  test.fixme('without WebGL2 a photograph is refused with its reason, nothing freezes and nothing is recorded (PEMSG-880)', async ({
+  // PEWORK-1035: GPU-only (PEWORK-1027). Opening the Filter menu on a document with an image probes
+  // the GPU once; with no WebGL2 the lifecycle blocks, so Gaussian Blur is disabled with its reason
+  // before its dialog can open. Observed on Chrome with the same `getContext` stub.
+  test('without WebGL2 the menu disables Gaussian Blur with its reason, nothing freezes and nothing is recorded (PEMSG-880)', async ({
     page,
   }, testInfo) => {
     await page.addInitScript(() => {
@@ -440,32 +442,38 @@ test.describe('Filter ▸ Blur ▸ Gaussian Blur… on an opened photograph', ()
     const original = await readDocument(page);
     const before = await settledHistoryCount(page);
 
-    await openGaussianBlur(page);
-    const status = page.getByTestId('filter-dialog-status');
-    await expect(status).toContainText('Gaussian Blur needs WebGL2 on layers over 65,536 pixels');
-    await expect(status).toContainText(`This layer has ${(SIZE.width * SIZE.height).toLocaleString()} pixels.`);
-    await expectDocument(page, original.digest, 'no preview ran: the document is untouched');
-
-    // A change of value is answered at once: the page is not busy with a full-size CPU blur.
-    await setRadius(page, '64');
+    // Opening the Filter menu probes the GPU (no WebGL2: blocked). The page answers at once: two
+    // frames from the click that opens it, probe included.
     const frameMs = await page.evaluate(
       () =>
         new Promise<number>((resolve) => {
           const start = performance.now();
+          document.querySelector<HTMLButtonElement>('[data-testid="header-filter-menu-button"]')!.click();
           requestAnimationFrame(() => requestAnimationFrame(() => resolve(performance.now() - start)));
         })
     );
-    expect(frameMs, 'two frames after a change to radius 64').toBeLessThan(500);
-    await expectDocument(page, original.digest, 'still untouched at radius 64');
+    expect(frameMs, 'two frames from opening the Filter menu').toBeLessThan(500);
+    await page.getByTestId('filter-menu-blur-button').click();
+    const reason =
+      'Gaussian Blur needs the GPU (WebGL2), and it is not available in this browser. This filter does not run without a GPU. Nothing was changed.';
+    const item = page.getByTestId('filter-menu-gaussian-blur-button');
+    await expect(item).toHaveText('Gaussian Blur…');
+    await expect(item).toBeDisabled();
+    await expect(item).toHaveAttribute('title', reason);
+    await expect(item).toHaveAttribute('aria-describedby', 'filter-menu-gaussian-blur-reason');
+    await expect(page.getByTestId('filter-menu-gaussian-blur-reason')).toHaveText(reason);
+    // Surface Blur, in the same submenu, has no GPU form (a sliced CPU filter): it stays offered.
+    await expect(page.getByTestId('filter-menu-surface-blur-button')).toBeEnabled();
 
-    // OK is refused with the same reason, the dialog stays open, and nothing is recorded.
-    await page.getByTestId('filter-dialog-ok').click();
-    await expect(status).toContainText('needs WebGL2');
-    await expect(dialog(page)).toBeVisible();
-    await expect(historyRows(page)).toHaveCount(before);
+    // The disabled item opens nothing. Escape closes the menu: once it is gone a render after the click
+    // has happened, so the dialog's absence below is read after any effect the click could have had.
+    await item.click({ force: true });
     await page.keyboard.press('Escape');
+    await expect(item).toBeHidden();
     await expect(dialog(page)).toBeHidden();
-    await expectDocument(page, original.digest, 'Cancel leaves the original exactly');
+    expect(await lastFilterBackend(page), 'the filter processor never ran, on the GPU or the CPU').toBeNull();
+    await expectDocument(page, original.digest, 'the document is untouched');
+    await expect(historyRows(page)).toHaveCount(before);
   });
 
   test('the menu item names its reason on a locked layer', async ({ page }, testInfo) => {

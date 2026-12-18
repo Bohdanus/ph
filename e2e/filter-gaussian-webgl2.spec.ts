@@ -4,10 +4,11 @@ import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
 
 /**
  * PEWORK-244 (FLT-05b): the WebGL2 Gaussian passes in `src/filters/webgl2-filter-runner.ts` on a
- * real GPU driver, byte for byte against the CPU reference `src/filters/gaussian.ts`, and the CPU
- * fallback in every case the card names. The GL backend is recorded as an annotation
- * (`gl-renderer`), because a result on software GL says nothing about a hardware driver, and the
- * reverse.
+ * real GPU driver, byte for byte against the CPU reference `src/filters/gaussian.ts`, and, since the
+ * filters are GPU-only (PEWORK-1027), the typed refusal in every case the card named for the former
+ * CPU fallback, then a context the browser restored running again. The GL backend is recorded as
+ * an annotation (`gl-renderer`), because a result on software GL says nothing about a hardware
+ * driver, and the reverse.
  *
  * Unit tests (`src/filters/__tests__/webgl2-gaussian.test.ts`) pin the shader text and its
  * arithmetic in JavaScript; only this file runs the shaders.
@@ -200,8 +201,9 @@ test.describe('WebGL2 Gaussian blur (PEWORK-244)', () => {
     expect(result.fallbackReason).toBeNull();
   });
 
-  // PEWORK-1027 GPU-only: rewrite as a refusal on local hardware (docs/briefs/flt-gpu-only.md, e2e TODO).
-  test.fixme('falls back to the CPU from the original input: no WebGL2, too large, context lost mid-run', async ({
+  // PEWORK-1035: GPU-only (PEWORK-1027). With no GPU there is no CPU answer: each case is a typed
+  // refusal with its reason, and the input is untouched. Nothing here needs the context restored.
+  test('refuses with a typed reason: no WebGL2, too large, context lost at the first and the last draw', async ({
     page,
   }) => {
     await recordRenderer(page);
@@ -215,95 +217,259 @@ test.describe('WebGL2 Gaussian blur (PEWORK-244)', () => {
         )) as typeof import('../src/filters/gaussian.ts');
         const image = (width: number, height: number) =>
           Uint8ClampedArray.from({ length: width * height * 4 }, (_, i) => (i * 97 + (i >> 2) * 31) & 255);
-        const check = (label: string, width: number, height: number, radius: number) => {
+        const describe = (label: string, error: unknown, before: Uint8ClampedArray, src: Uint8ClampedArray) => ({
+          label,
+          ran: error === null,
+          typed: error instanceof runnerModule.FilterGpuUnavailableError,
+          name: error instanceof Error ? error.name : String(error),
+          reason: error instanceof runnerModule.FilterGpuUnavailableError ? error.reason : null,
+          inputUntouched: before.every((value, i) => src[i] === value),
+          state: runnerModule.getGpuState().state,
+        });
+        const refusal = (label: string, width: number, height: number, radius: number) => {
           const src = image(width, height);
           const before = src.slice();
-          const outcome = runnerModule.gaussianBlurRgba8Accelerated(src, width, height, radius);
-          const cpu = gaussianBlurRgba8(before, width, height, radius);
-          return {
-            label,
-            backend: outcome.backend,
-            reason: outcome.fallbackReason,
-            equal: cpu.every((value, i) => outcome.pixels[i] === value),
-            inputUntouched: before.every((value, i) => src[i] === value),
-          };
+          let error: unknown = null;
+          try {
+            runnerModule.gaussianBlurRgba8Accelerated(src, width, height, radius);
+          } catch (thrown) {
+            error = thrown;
+          }
+          return describe(label, error, before, src);
         };
-        const outcomes = [];
 
-        // WebGL2 missing.
+        // WebGL2 missing: the first creation fails and the lifecycle blocks.
         const originalGetContext = OffscreenCanvas.prototype.getContext;
         runnerModule.resetWebGL2FilterRunnerForTests();
         OffscreenCanvas.prototype.getContext = function (this: OffscreenCanvas, kind: string, ...rest: unknown[]) {
           if (kind === 'webgl2') return null;
           return (originalGetContext as (...args: unknown[]) => unknown).call(this, kind, ...rest);
         } as typeof OffscreenCanvas.prototype.getContext;
+        let missing;
         try {
-          outcomes.push(check('no WebGL2', 23, 17, 3));
+          missing = refusal('no WebGL2', 23, 17, 3);
         } finally {
           OffscreenCanvas.prototype.getContext = originalGetContext;
           runnerModule.resetWebGL2FilterRunnerForTests();
         }
 
-        // Over MAX_TEXTURE_SIZE: one row one pixel wider than the limit.
+        // Over MAX_TEXTURE_SIZE: one row one pixel wider than the limit. Refused before any texture
+        // exists, and it is not a loss: the next run, a small one, runs on the GPU.
         const runner = runnerModule.getWebGL2FilterRunner();
         if (!runner) return { available: false as const };
-        outcomes.push(check('wider than MAX_TEXTURE_SIZE', runner.maxTextureSize + 1, 1, 2));
+        const tooLarge = refusal('wider than MAX_TEXTURE_SIZE', runner.maxTextureSize + 1, 1, 2);
+        const small = image(19, 11);
+        const afterTooLargeRun = runnerModule.gaussianBlurRgba8Accelerated(small, 19, 11, 2);
+        const oracle = gaussianBlurRgba8(small, 19, 11, 2);
+        const afterTooLarge = {
+          backend: afterTooLargeRun.backend,
+          equal: oracle.every((value, i) => afterTooLargeRun.pixels[i] === value),
+        };
 
-        // Context lost during the run: the first draw loses the context, then draws.
+        // Context lost during the run: a patched draw loses the context, then draws. The first draw
+        // fails the passes after it; the last one (the pack, just before the read-back) leaves a
+        // read-back of zeros, which the runner must refuse rather than return.
         const proto = WebGL2RenderingContext.prototype;
         const originalDraw = proto.drawArrays;
-        let lost = 0;
+        let drawsPerRun = 0;
         proto.drawArrays = function (this: WebGL2RenderingContext, ...args: Parameters<typeof originalDraw>) {
-          if (lost === 0) {
-            lost++;
-            this.getExtension('WEBGL_lose_context')?.loseContext();
-          }
+          drawsPerRun++;
           return originalDraw.apply(this, args);
         };
-        let invertError = '';
         try {
-          outcomes.push(check('context lost mid-run', 31, 29, 5));
-          // The Invert path throws the same error class, which `filter.ts` turns into its CPU fallback.
-          lost = 0;
-          const invertRunner = runnerModule.getWebGL2FilterRunner();
-          try {
-            invertRunner?.run(
-              image(4, 4),
-              4,
-              4,
-              {
-                version: 1,
-                filters: [{ id: 'a', type: 'adjustment.invert', enabled: true }],
-              },
-              null
-            );
-          } catch (error) {
-            invertError = error instanceof runnerModule.FilterShaderError ? error.message : `other: ${String(error)}`;
-          }
+          runnerModule.gaussianBlurRgba8Accelerated(image(31, 29), 31, 29, 5);
         } finally {
           proto.drawArrays = originalDraw;
         }
-
-        // And afterwards a fresh context runs on the GPU again.
-        outcomes.push(check('after the loss', 19, 11, 2));
-        return { available: true as const, outcomes, lost, invertError };
+        const loseAt = (label: string, at: number) => {
+          let draws = 0;
+          let lost = false;
+          proto.drawArrays = function (this: WebGL2RenderingContext, ...args: Parameters<typeof originalDraw>) {
+            draws++;
+            if (draws === at) {
+              const extension = this.getExtension('WEBGL_lose_context');
+              extension?.loseContext();
+              lost = extension !== null;
+            }
+            return originalDraw.apply(this, args);
+          };
+          try {
+            return { ...refusal(label, 31, 29, 5), lost };
+          } finally {
+            proto.drawArrays = originalDraw;
+          }
+        };
+        const lostAtFirstDraw = loseAt('context lost at the first draw', 1);
+        // While it is lost: no runner, the same reason.
+        const whileLost = refusal('while the context is lost', 7, 5, 1);
+        // The Invert path of the runner it handed out refuses with the same class and reason.
+        const invertSrc = image(4, 4);
+        const invertBefore = invertSrc.slice();
+        let invertError: unknown = null;
+        try {
+          runner.run(
+            invertSrc,
+            4,
+            4,
+            { version: 1, filters: [{ id: 'a', type: 'adjustment.invert', enabled: true }] },
+            null
+          );
+        } catch (thrown) {
+          invertError = thrown;
+        }
+        const invertWhileLost = describe('Invert while lost', invertError, invertBefore, invertSrc);
+        // A fresh lifecycle and context (no restore), lost at the last draw.
+        runnerModule.resetWebGL2FilterRunnerForTests();
+        const lostAtLastDraw = loseAt('context lost at the last draw, before the read-back', drawsPerRun);
+        runnerModule.resetWebGL2FilterRunnerForTests();
+        return {
+          available: true as const,
+          missing,
+          tooLarge,
+          afterTooLarge,
+          drawsPerRun,
+          lostAtFirstDraw,
+          lostAtLastDraw,
+          whileLost,
+          invertWhileLost,
+        };
       },
       { runnerUrl: RUNNER_URL, gaussianUrl: GAUSSIAN_URL }
     );
 
-    expect(result.available).toBe(true);
+    expect(result.available, 'this Chrome exposes WebGL2 to OffscreenCanvas').toBe(true);
     if (!result.available) return;
-    const [missing, tooLarge, lostMidRun, after] = result.outcomes;
-    for (const outcome of result.outcomes) {
-      expect(outcome.equal, `${outcome.label}: the CPU reference bytes`).toBe(true);
+    const refusals = [
+      result.missing,
+      result.tooLarge,
+      result.lostAtFirstDraw,
+      result.lostAtLastDraw,
+      result.whileLost,
+      result.invertWhileLost,
+    ];
+    for (const outcome of refusals) {
+      expect(outcome.ran, `${outcome.label}: nothing is returned, the run is refused`).toBe(false);
+      expect(outcome.typed, `${outcome.label}: a FilterGpuUnavailableError (got ${outcome.name})`).toBe(true);
+      expect(outcome.name, `${outcome.label}: the error's name`).toBe('FilterGpuUnavailableError');
       expect(outcome.inputUntouched, `${outcome.label}: the input is untouched`).toBe(true);
     }
-    expect(missing).toMatchObject({ backend: 'cpu', reason: 'WebGL2 is not available' });
-    expect(tooLarge?.backend).toBe('cpu');
-    expect(tooLarge?.reason).toContain("exceeds this GPU's texture size");
-    expect(lostMidRun?.backend).toBe('cpu');
-    expect(lostMidRun?.reason).toContain('lost');
-    expect(result.invertError).toContain('lost');
-    expect(after).toMatchObject({ backend: 'webgl2', reason: null });
+    expect(result.missing).toMatchObject({ reason: 'no-webgl2', state: 'blocked' });
+    expect(result.tooLarge).toMatchObject({ reason: 'texture-limit', state: 'available' });
+    expect(result.afterTooLarge, 'a texture-limit refusal is not a loss').toEqual({ backend: 'webgl2', equal: true });
+    expect(result.drawsPerRun, 'a Gaussian run draws more than once').toBeGreaterThan(1);
+    expect(result.lostAtFirstDraw).toMatchObject({ reason: 'context-lost', state: 'lost', lost: true });
+    expect(result.lostAtLastDraw).toMatchObject({ reason: 'context-lost', state: 'lost', lost: true });
+    expect(result.whileLost).toMatchObject({ reason: 'context-lost', state: 'lost' });
+    expect(result.invertWhileLost).toMatchObject({ reason: 'context-lost' });
+  });
+
+  // PEWORK-1035: needs a context the browser can restore (`WEBGL_lose_context.restoreContext` and
+  // `webglcontextrestored` on an OffscreenCanvas); seen on ANGLE Metal only. Kept apart from the
+  // refusals above, so a platform without restore cannot hide them.
+  test('a restorable lost context comes back: lost, restoring, available, the same runner, oracle bytes', async ({
+    page,
+  }) => {
+    await recordRenderer(page);
+    const result = await page.evaluate(
+      async ({ runnerUrl, gaussianUrl }) => {
+        const runnerModule = (await import(
+          /* @vite-ignore */ runnerUrl
+        )) as typeof import('../src/filters/webgl2-filter-runner.ts');
+        const { gaussianBlurRgba8 } = (await import(
+          /* @vite-ignore */ gaussianUrl
+        )) as typeof import('../src/filters/gaussian.ts');
+        const image = (width: number, height: number) =>
+          Uint8ClampedArray.from({ length: width * height * 4 }, (_, i) => (i * 97 + (i >> 2) * 31) & 255);
+        runnerModule.resetWebGL2FilterRunnerForTests();
+        const runner = runnerModule.getWebGL2FilterRunner();
+        if (!runner) return { available: false as const };
+        const states: string[] = [];
+        const unsubscribe = runnerModule.subscribeGpuState((snapshot) => states.push(snapshot.state));
+
+        // The first draw loses the context; the run is refused.
+        const proto = WebGL2RenderingContext.prototype;
+        const originalDraw = proto.drawArrays;
+        const lost: { gl: WebGL2RenderingContext | null; extension: WEBGL_lose_context | null } = {
+          gl: null,
+          extension: null,
+        };
+        proto.drawArrays = function (this: WebGL2RenderingContext, ...args: Parameters<typeof originalDraw>) {
+          if (!lost.gl) {
+            lost.gl = this;
+            // Kept: a lost context answers `getExtension` with null, and the restore needs it.
+            lost.extension = this.getExtension('WEBGL_lose_context');
+            lost.extension?.loseContext();
+          }
+          return originalDraw.apply(this, args);
+        };
+        let refusedReason: string | null = null;
+        try {
+          runnerModule.gaussianBlurRgba8Accelerated(image(31, 29), 31, 29, 5);
+        } catch (error) {
+          refusedReason = error instanceof runnerModule.FilterGpuUnavailableError ? error.reason : String(error);
+        } finally {
+          proto.drawArrays = originalDraw;
+        }
+
+        const within = (promise: Promise<boolean>) =>
+          Promise.race([
+            promise,
+            new Promise<boolean>((resolve) => {
+              setTimeout(() => resolve(false), 5_000);
+            }),
+          ]);
+        const canvas = lost.gl?.canvas as OffscreenCanvas | undefined;
+        let lostEvent = false;
+        let restoredEvent = false;
+        if (canvas && lost.extension) {
+          // The loss event is a task queued by the loss: a restore asked before its dispatch has
+          // ended (the runner's listener calls `preventDefault`) is ignored, so the next task is awaited.
+          lostEvent = await within(
+            new Promise((resolve) => {
+              canvas.addEventListener('webglcontextlost', () => setTimeout(() => resolve(true), 0), { once: true });
+            })
+          );
+          const restored = new Promise<boolean>((resolve) => {
+            canvas.addEventListener('webglcontextrestored', () => resolve(true), { once: true });
+          });
+          lost.extension.restoreContext();
+          restoredEvent = await within(restored);
+        }
+        const stateOnRestore = runnerModule.getGpuState().state;
+        const src = image(19, 11);
+        const outcome = runnerModule.gaussianBlurRgba8Accelerated(src, 19, 11, 2);
+        const oracle = gaussianBlurRgba8(src, 19, 11, 2);
+        // The restored context keeps its runner (rebuilt), rather than a new context replacing it.
+        const sameRunner = runnerModule.getWebGL2FilterRunner() === runner;
+        unsubscribe();
+        return {
+          available: true as const,
+          lostOnce: lost.extension !== null,
+          refusedReason,
+          lostEvent,
+          restoredEvent,
+          stateOnRestore,
+          backend: outcome.backend,
+          equal: oracle.every((value, i) => outcome.pixels[i] === value),
+          sameRunner,
+          states,
+        };
+      },
+      { runnerUrl: RUNNER_URL, gaussianUrl: GAUSSIAN_URL }
+    );
+
+    expect(result.available, 'this Chrome exposes WebGL2 to OffscreenCanvas').toBe(true);
+    if (!result.available) return;
+    expect(result.lostOnce, 'the patched draw lost the context').toBe(true);
+    expect(result.refusedReason).toBe('context-lost');
+    expect(result.lostEvent, 'webglcontextlost fired on the runner canvas').toBe(true);
+    expect(result.restoredEvent, 'webglcontextrestored fired on the runner canvas').toBe(true);
+    expect(result.stateOnRestore).toBe('restoring');
+    expect(result.backend).toBe('webgl2');
+    expect(result.equal, 'the restored runner equals the oracle').toBe(true);
+    expect(result.sameRunner, 'the restored context keeps its runner').toBe(true);
+    // Each change of the GPU state, in order (a repeated report of the same state is folded).
+    const changes = result.states.filter((state, i, all) => i === 0 || all[i - 1] !== state);
+    expect(changes).toEqual(['lost', 'restoring', 'available']);
   });
 });
