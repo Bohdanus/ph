@@ -95,6 +95,9 @@ function world(
     bumpRevision: () => {
       fingerprint = { ...fingerprint, revision: fingerprint.revision + 1 };
     },
+    replaceDocument: () => {
+      fingerprint = { ...fingerprint, documentId: 'doc-2' };
+    },
     status: () => session.getState().phase.status,
   };
 }
@@ -498,5 +501,17 @@ describe('asynchronous face selection commits', () => {
       await flush();
       expect(w.session.getState().phase).toMatchObject({ status: 'refused', reason: 'commit-uncertain' });
     }
+  });
+
+  it('invalidates a different document during a synchronous host callback', async () => {
+    const w = world();
+    await detectWith(w, SCENES.single());
+    w.hooks.onCommit = () => {
+      w.replaceDocument();
+      w.session.documentChanged();
+    };
+    w.session.apply();
+    expect(w.status()).toBe('stale');
+    expect(w.commits).toHaveLength(1);
   });
 });

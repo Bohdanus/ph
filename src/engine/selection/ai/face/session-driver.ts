@@ -216,7 +216,19 @@ export function createFaceSelectionSession(ports: FaceSessionPorts): FaceSelecti
     apply: () => dispatch({ type: 'apply', current: readCurrent() }),
     cancel: () => dispatch({ type: 'cancel' }),
     documentChanged: () => {
-      if (!invokingCommit) dispatch({ type: 'document-changed', current: readCurrent() });
+      const current = readCurrent();
+      const phase = state.phase;
+      // The host may synchronously notify the revision it just changed. A different
+      // document or layer still invalidates the pending request.
+      if (
+        invokingCommit &&
+        phase.status === 'committing' &&
+        current &&
+        current.documentId === phase.fingerprint.documentId &&
+        current.layerId === phase.fingerprint.layerId
+      )
+        return;
+      dispatch({ type: 'document-changed', current });
     },
     getState: () => state,
   });
