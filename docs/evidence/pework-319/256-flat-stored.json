@@ -1,0 +1,347 @@
+{
+  "claims": {
+    "browserPeak": false
+  },
+  "environment": {
+    "backend": "Chrome headless, browser-default; GPU state unobserved",
+    "browser": {
+      "name": "Chrome",
+      "version": "159.0.8154.59"
+    },
+    "build": "f088fabf8813be380174c6f5065ebfe4bd4c286d source-sha256:733565596b87911636c6f3498b5e874997eda4130ef26a5ac61189c2b6b303ec",
+    "decoderPath": "loadImageFile PNG FileReader/DataURL HTMLImageElement"
+  },
+  "fixture": {
+    "encodedBytes": 262488,
+    "fingerprint": "9bbfeae54b01f503",
+    "fixtureId": "png:256x256:flat:s42:stored",
+    "format": "png",
+    "height": 256,
+    "rgba8FloorBytes": 262144,
+    "width": 256
+  },
+  "kind": "browser-measurement",
+  "metrics": [
+    {
+      "name": "process-rss-sampled",
+      "scope": "process",
+      "source": "ps process-tree RSS, samples wholly within phase; shared pages may be counted twice",
+      "unit": "bytes"
+    },
+    {
+      "name": "js-heap-start",
+      "scope": "js-heap",
+      "source": "performance.memory.usedJSHeapSize at phase start",
+      "unit": "bytes"
+    },
+    {
+      "name": "js-heap-end",
+      "scope": "js-heap",
+      "source": "performance.memory.usedJSHeapSize at phase end",
+      "unit": "bytes"
+    }
+  ],
+  "phases": [
+    {
+      "endMarker": "load-start",
+      "name": "prepared",
+      "startMarker": "fixture-ready"
+    },
+    {
+      "endMarker": "read-start",
+      "name": "preflight",
+      "startMarker": "load-start"
+    },
+    {
+      "endMarker": "image-src",
+      "name": "data-url",
+      "startMarker": "read-start"
+    },
+    {
+      "endMarker": "image-loaded",
+      "name": "image-load",
+      "startMarker": "image-src"
+    },
+    {
+      "endMarker": "release",
+      "name": "retained-element",
+      "startMarker": "image-loaded"
+    }
+  ],
+  "provenance": {
+    "collectedAt": "2026-12-15T21:16:10.748Z",
+    "runId": "2026-12-15T21:16:10.748Z:flat:stored",
+    "tool": "PEWORK-319 bounded pilot"
+  },
+  "repetitions": 3,
+  "runs": [
+    {
+      "observations": [
+        {
+          "metric": "process-rss-sampled",
+          "phase": "prepared",
+          "value": 695074816
+        },
+        {
+          "metric": "js-heap-start",
+          "phase": "prepared",
+          "value": 8985966
+        },
+        {
+          "metric": "js-heap-end",
+          "phase": "prepared",
+          "value": 9028158
+        },
+        {
+          "metric": "process-rss-sampled",
+          "phase": "preflight",
+          "unobservable": "No successful process-tree sample wholly within this phase",
+          "value": null
+        },
+        {
+          "metric": "js-heap-start",
+          "phase": "preflight",
+          "value": 9028158
+        },
+        {
+          "metric": "js-heap-end",
+          "phase": "preflight",
+          "value": 9048533
+        },
+        {
+          "metric": "process-rss-sampled",
+          "phase": "data-url",
+          "unobservable": "No successful process-tree sample wholly within this phase",
+          "value": null
+        },
+        {
+          "metric": "js-heap-start",
+          "phase": "data-url",
+          "value": 9048533
+        },
+        {
+          "metric": "js-heap-end",
+          "phase": "data-url",
+          "value": 9409179
+        },
+        {
+          "metric": "process-rss-sampled",
+          "phase": "image-load",
+          "unobservable": "No successful process-tree sample wholly within this phase",
+          "value": null
+        },
+        {
+          "metric": "js-heap-start",
+          "phase": "image-load",
+          "value": 9409179
+        },
+        {
+          "metric": "js-heap-end",
+          "phase": "image-load",
+          "value": 9410123
+        },
+        {
+          "metric": "process-rss-sampled",
+          "phase": "retained-element",
+          "value": 698449920
+        },
+        {
+          "metric": "js-heap-start",
+          "phase": "retained-element",
+          "value": 9410123
+        },
+        {
+          "metric": "js-heap-end",
+          "phase": "retained-element",
+          "value": 9463991
+        }
+      ],
+      "run": 1
+    },
+    {
+      "observations": [
+        {
+          "metric": "process-rss-sampled",
+          "phase": "prepared",
+          "value": 680280064
+        },
+        {
+          "metric": "js-heap-start",
+          "phase": "prepared",
+          "value": 8987098
+        },
+        {
+          "metric": "js-heap-end",
+          "phase": "prepared",
+          "value": 9028170
+        },
+        {
+          "metric": "process-rss-sampled",
+          "phase": "preflight",
+          "unobservable": "No successful process-tree sample wholly within this phase",
+          "value": null
+        },
+        {
+          "metric": "js-heap-start",
+          "phase": "preflight",
+          "value": 9028170
+        },
+        {
+          "metric": "js-heap-end",
+          "phase": "preflight",
+          "value": 9048557
+        },
+        {
+          "metric": "process-rss-sampled",
+          "phase": "data-url",
+          "unobservable": "No successful process-tree sample wholly within this phase",
+          "value": null
+        },
+        {
+          "metric": "js-heap-start",
+          "phase": "data-url",
+          "value": 9048557
+        },
+        {
+          "metric": "js-heap-end",
+          "phase": "data-url",
+          "value": 9409215
+        },
+        {
+          "metric": "process-rss-sampled",
+          "phase": "image-load",
+          "unobservable": "No successful process-tree sample wholly within this phase",
+          "value": null
+        },
+        {
+          "metric": "js-heap-start",
+          "phase": "image-load",
+          "value": 9409215
+        },
+        {
+          "metric": "js-heap-end",
+          "phase": "image-load",
+          "value": 9410159
+        },
+        {
+          "metric": "process-rss-sampled",
+          "phase": "retained-element",
+          "value": 681345024
+        },
+        {
+          "metric": "js-heap-start",
+          "phase": "retained-element",
+          "value": 9410159
+        },
+        {
+          "metric": "js-heap-end",
+          "phase": "retained-element",
+          "value": 9464003
+        }
+      ],
+      "run": 2
+    },
+    {
+      "observations": [
+        {
+          "metric": "process-rss-sampled",
+          "phase": "prepared",
+          "value": 677969920
+        },
+        {
+          "metric": "js-heap-start",
+          "phase": "prepared",
+          "value": 8987138
+        },
+        {
+          "metric": "js-heap-end",
+          "phase": "prepared",
+          "value": 9028210
+        },
+        {
+          "metric": "process-rss-sampled",
+          "phase": "preflight",
+          "unobservable": "No successful process-tree sample wholly within this phase",
+          "value": null
+        },
+        {
+          "metric": "js-heap-start",
+          "phase": "preflight",
+          "value": 9028210
+        },
+        {
+          "metric": "js-heap-end",
+          "phase": "preflight",
+          "value": 9048597
+        },
+        {
+          "metric": "process-rss-sampled",
+          "phase": "data-url",
+          "unobservable": "No successful process-tree sample wholly within this phase",
+          "value": null
+        },
+        {
+          "metric": "js-heap-start",
+          "phase": "data-url",
+          "value": 9048597
+        },
+        {
+          "metric": "js-heap-end",
+          "phase": "data-url",
+          "value": 9409255
+        },
+        {
+          "metric": "process-rss-sampled",
+          "phase": "image-load",
+          "unobservable": "No successful process-tree sample wholly within this phase",
+          "value": null
+        },
+        {
+          "metric": "js-heap-start",
+          "phase": "image-load",
+          "value": 9409255
+        },
+        {
+          "metric": "js-heap-end",
+          "phase": "image-load",
+          "value": 9410199
+        },
+        {
+          "metric": "process-rss-sampled",
+          "phase": "retained-element",
+          "value": 681230336
+        },
+        {
+          "metric": "js-heap-start",
+          "phase": "retained-element",
+          "value": 9410199
+        },
+        {
+          "metric": "js-heap-end",
+          "phase": "retained-element",
+          "value": 9464067
+        }
+      ],
+      "run": 3
+    }
+  ],
+  "schema": "ph.decoder-measurement-receipt/1",
+  "unobserved": [
+    {
+      "allocation": "decoded pixel residency",
+      "reason": "Image onload and dimensions do not prove pixel decoding or continued bitmap residency; no explicit decode or draw is performed"
+    },
+    {
+      "allocation": "decoder internal allocations",
+      "reason": "Browser exposes no complete decoder allocation trace"
+    },
+    {
+      "allocation": "retained layer adoption",
+      "reason": "loadImageFile returns an image; the application layer-adoption path is outside this runner"
+    },
+    {
+      "allocation": "GPU memory and exact browser peak",
+      "reason": "RSS samples can miss short allocations and do not fully account for GPU memory"
+    }
+  ]
+}

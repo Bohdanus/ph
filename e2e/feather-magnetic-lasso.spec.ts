@@ -16,6 +16,7 @@ import {
   openToolFlyout,
   selectFromFlyout,
   verifyPrimaryTool,
+  withBarMore,
 } from './helpers/toolbar-helpers';
 import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
 
@@ -276,9 +277,12 @@ test.describe('Magnetic Lasso', () => {
     // This test measures the modifier, not automatic fastening. Keep the active
     // segment below the longest documented fastening span; the control test below
     // still pins the seeded Frequency 40 default.
+    // Frequency is a trailing control: where the bar is wider than one row it lives in the More panel (hosted macOS).
     const frequency = page.getByRole('slider', { name: /^Frequency/ });
-    await frequency.fill('0');
-    await expect(frequency).toHaveAccessibleName('Frequency 0');
+    await withBarMore(page, async () => {
+      await frequency.fill('0');
+      await expect(frequency).toHaveAccessibleName('Frequency 0');
+    });
 
     const box = await workspaceBox(page);
     const clip = canvasClip(page, box);

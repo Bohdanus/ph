@@ -2,17 +2,18 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import PhotoCarousel, { type PhotoCarouselPhoto } from '../PhotoCarousel.tsx';
 import { DWELL_MS, SCALE_BY_DISTANCE, scaleAt, SIDE_ROOM_PX, THUMB_SIZE } from '../magnification.ts';
+import { stripWheelDelta, WHEEL_LINE_PX, wheelDeltaPx } from '../wheelScroll.ts';
 
 const A: PhotoCarouselPhoto = { id: 'a', label: 'cat.jpg', dirty: false };
 const B: PhotoCarouselPhoto = { id: 'b', label: 'dog.jpg', dirty: false };
 const C: PhotoCarouselPhoto = { id: 'c', label: 'bird.jpg', dirty: false };
 
 const onActivate = vi.fn();
-const onClose = vi.fn();
+const onRequestClose = vi.fn();
 
 function mount(photos: readonly PhotoCarouselPhoto[], activeId: string | null = photos[0]?.id ?? null) {
   const ui = (p: readonly PhotoCarouselPhoto[], a: string | null) => (
-    <PhotoCarousel photos={p} activeId={a} onActivate={onActivate} onClose={onClose} />
+    <PhotoCarousel photos={p} activeId={a} onActivate={onActivate} onRequestClose={onRequestClose} />
   );
   const view = render(ui(photos, activeId));
   return { ...view, rerenderWith: (p: readonly PhotoCarouselPhoto[], a: string | null) => view.rerender(ui(p, a)) };
@@ -71,7 +72,7 @@ describe('PhotoCarousel naming and identity', () => {
     const names = closers().map((c) => c.getAttribute('aria-label'));
     expect(new Set(names).size).toBe(3);
     fireEvent.click(closers()[1]);
-    expect(onClose).toHaveBeenCalledWith('2');
+    expect(onRequestClose).toHaveBeenCalledWith('2');
   });
 
   it('keeps photos with the same label but different ids distinct for activate and close', () => {
@@ -79,8 +80,8 @@ describe('PhotoCarousel naming and identity', () => {
     fireEvent.click(tabs()[1]);
     expect(onActivate).toHaveBeenCalledWith('x');
     fireEvent.click(closers()[1]);
-    expect(onClose).toHaveBeenCalledWith('x');
-    expect(onClose).not.toHaveBeenCalledWith('a');
+    expect(onRequestClose).toHaveBeenCalledWith('x');
+    expect(onRequestClose).not.toHaveBeenCalledWith('a');
   });
 
   it('keeps identity by id when the photos are reordered', () => {
@@ -89,7 +90,7 @@ describe('PhotoCarousel naming and identity', () => {
     expect(tabs().map((t) => t.getAttribute('data-photo-id'))).toEqual(['c', 'b', 'a']);
     expect(screen.getByRole('tab', { selected: true })).toHaveAttribute('data-photo-id', 'b');
     fireEvent.click(closers()[0]);
-    expect(onClose).toHaveBeenCalledWith('c');
+    expect(onRequestClose).toHaveBeenCalledWith('c');
   });
 
   it('moves the same DOM node when photos are reordered', () => {
@@ -123,11 +124,11 @@ describe('PhotoCarousel dirty state and close', () => {
     expect(within(screen.getByRole('tablist')).getAllByTestId('photo-carousel-dirty')).toHaveLength(1);
   });
 
-  it('close click calls onClose once with that id and never activates', () => {
+  it('close click calls onRequestClose once with that id and never activates', () => {
     mount([A, B, C], 'a');
     fireEvent.click(closers()[2]);
-    expect(onClose).toHaveBeenCalledTimes(1);
-    expect(onClose).toHaveBeenCalledWith('c');
+    expect(onRequestClose).toHaveBeenCalledTimes(1);
+    expect(onRequestClose).toHaveBeenCalledWith('c');
     expect(onActivate).not.toHaveBeenCalled();
   });
 
@@ -135,26 +136,29 @@ describe('PhotoCarousel dirty state and close', () => {
     const parentClick = vi.fn();
     render(
       <div onClick={parentClick}>
-        <PhotoCarousel photos={[A, B]} activeId="a" onActivate={onActivate} onClose={onClose} />
+        <PhotoCarousel photos={[A, B]} activeId="a" onActivate={onActivate} onRequestClose={onRequestClose} />
       </div>
     );
     fireEvent.click(closers()[1]);
     expect(parentClick).not.toHaveBeenCalled();
   });
 
-  it('names a dirty close control as a discard and a clean one as a plain close', () => {
+  it('names every close control "Close <name>", dirty or not, and announces the dirty state on the cell', () => {
     mount([{ ...A, dirty: true }, B]);
-    expect(closers()[0]).toHaveAccessibleName('Discard unsaved changes and close cat.jpg');
+    expect(closers()[0]).toHaveAccessibleName('Close cat.jpg');
     expect(closers()[1]).toHaveAccessibleName('Close dog.jpg');
+    expect(within(tabs()[0]).getByText('unsaved changes')).toBeInTheDocument();
   });
 
-  it('opens no dialog or confirm UI when closing a dirty photo', () => {
-    mount([{ ...A, dirty: true }, B]);
+  it('closing a dirty photo is only a request: the caller decides, and the cell stays until it is removed', () => {
+    const { rerenderWith } = mount([{ ...A, dirty: true }, B, C], 'a');
     fireEvent.click(closers()[0]);
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('a');
+    expect(tabs()).toHaveLength(3);
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(screen.queryByRole('alertdialog')).toBeNull();
-    expect(screen.queryByText(/\bsave\b/i)).toBeNull();
-    expect(onClose).toHaveBeenCalledTimes(1);
+    // Only the caller removing the photo takes it out.
+    rerenderWith([B, C], 'b');
+    expect(tabs()).toHaveLength(2);
   });
 
   it('a tab click activates that id and does not close', () => {
@@ -162,7 +166,7 @@ describe('PhotoCarousel dirty state and close', () => {
     fireEvent.click(tabs()[1]);
     expect(onActivate).toHaveBeenCalledTimes(1);
     expect(onActivate).toHaveBeenCalledWith('b');
-    expect(onClose).not.toHaveBeenCalled();
+    expect(onRequestClose).not.toHaveBeenCalled();
   });
 });
 
@@ -189,7 +193,7 @@ describe('PhotoCarousel keyboard', () => {
     fireEvent.keyDown(tabs()[2], { key: 'ArrowRight' });
     expect(tabs()[0]).toHaveFocus();
     expect(onActivate).not.toHaveBeenCalled();
-    expect(onClose).not.toHaveBeenCalled();
+    expect(onRequestClose).not.toHaveBeenCalled();
   });
 
   it('Home and End jump to the ends', () => {
@@ -208,7 +212,7 @@ describe('PhotoCarousel keyboard', () => {
     fireEvent.keyDown(tabs()[2], { key: ' ' });
     expect(onActivate).toHaveBeenLastCalledWith('c');
     expect(onActivate).toHaveBeenCalledTimes(2);
-    expect(onClose).not.toHaveBeenCalled();
+    expect(onRequestClose).not.toHaveBeenCalled();
   });
 
   it('plain focus changes never activate or close', () => {
@@ -217,7 +221,7 @@ describe('PhotoCarousel keyboard', () => {
     fireEvent.focus(tabs()[1]);
     tabs()[0].focus();
     expect(onActivate).not.toHaveBeenCalled();
-    expect(onClose).not.toHaveBeenCalled();
+    expect(onRequestClose).not.toHaveBeenCalled();
   });
 
   it('ignores shortcuts typed in an input inside the strip', () => {
@@ -227,7 +231,7 @@ describe('PhotoCarousel keyboard', () => {
     input.focus();
     for (const key of ['ArrowRight', 'Home', 'End', 'Enter', ' ']) fireEvent.keyDown(input, { key });
     expect(onActivate).not.toHaveBeenCalled();
-    expect(onClose).not.toHaveBeenCalled();
+    expect(onRequestClose).not.toHaveBeenCalled();
     expect(tabs()[0]).not.toHaveFocus();
     expect(tabs()[1]).not.toHaveFocus();
   });
@@ -238,7 +242,7 @@ describe('PhotoCarousel keyboard', () => {
     tabs()[0].appendChild(field);
     for (const key of ['ArrowRight', 'End', 'Enter', ' ']) fireEvent.keyDown(field, { key });
     expect(onActivate).not.toHaveBeenCalled();
-    expect(onClose).not.toHaveBeenCalled();
+    expect(onRequestClose).not.toHaveBeenCalled();
     expect(tabs()[1]).not.toHaveFocus();
   });
 
@@ -250,7 +254,7 @@ describe('PhotoCarousel keyboard', () => {
     editable.setAttribute('contenteditable', 'true');
     list.append(area, editable);
     for (const el of [area, editable]) for (const key of ['Delete', 'Enter', ' ']) fireEvent.keyDown(el, { key });
-    expect(onClose).not.toHaveBeenCalled();
+    expect(onRequestClose).not.toHaveBeenCalled();
   });
 
   it('leaves modified key chords alone', () => {
@@ -271,7 +275,7 @@ describe('PhotoCarousel keyboard close and focus', () => {
   it('no key on a tab closes it, including Delete', () => {
     mount([{ ...A, dirty: true }, B], 'a');
     for (const key of ['Delete', 'Backspace', 'Enter', ' ']) fireEvent.keyDown(tabs()[0], { key });
-    expect(onClose).not.toHaveBeenCalled();
+    expect(onRequestClose).not.toHaveBeenCalled();
   });
 
   it('only the current tab stop has a tabbable close control', () => {
@@ -284,8 +288,8 @@ describe('PhotoCarousel keyboard close and focus', () => {
     act(() => closers()[1].focus());
     fireEvent.keyDown(closers()[1], { key: 'Enter' });
     fireEvent.click(closers()[1]);
-    expect(onClose).toHaveBeenCalledTimes(1);
-    expect(onClose).toHaveBeenCalledWith('b');
+    expect(onRequestClose).toHaveBeenCalledTimes(1);
+    expect(onRequestClose).toHaveBeenCalledWith('b');
     expect(onActivate).not.toHaveBeenCalled();
   });
 
@@ -296,7 +300,7 @@ describe('PhotoCarousel keyboard close and focus', () => {
     expect(tabs()[0]).toHaveFocus();
     expect(tabs().map((t) => t.tabIndex)).toEqual([0, -1]);
     expect(onActivate).not.toHaveBeenCalled();
-    expect(onClose).not.toHaveBeenCalled();
+    expect(onRequestClose).not.toHaveBeenCalled();
   });
 
   it('drops a vanished focused tab without stealing focus when focus is outside', () => {
@@ -339,6 +343,17 @@ describe('PhotoCarousel keyboard close and focus', () => {
     // 24px button plus 8px of invisible hit area on every side.
     expect(closers()[0].className).toMatch(/\bh-6\b.*\bw-6\b/);
     expect(closers()[0].className).toContain('before:-inset-2');
+  });
+
+  it('keeps the close control out of hit-testing until its cell is hovered or focused', () => {
+    // jsdom has no layout or hover, so this pins the classes that do it; a real-browser proof is a separate step.
+    mount([A, B]);
+    const classes = closers()[0].className.split(/\s+/);
+    expect(classes).toContain('opacity-0');
+    expect(classes).toContain('pointer-events-none');
+    expect(classes).toContain('group-hover:pointer-events-auto');
+    expect(classes).toContain('group-focus-within:pointer-events-auto');
+    expect(classes).toContain('group-hover:opacity-100');
   });
 });
 
@@ -556,7 +571,7 @@ describe('PhotoCarousel magnification', () => {
     fireEvent.click(twin(3));
     expect(onActivate).toHaveBeenCalledWith('d');
     fireEvent.click(within(twin(3)).getByTestId('photo-carousel-lens-close'));
-    expect(onClose).toHaveBeenCalledWith('d');
+    expect(onRequestClose).toHaveBeenCalledWith('d');
     expect(onActivate).toHaveBeenCalledTimes(1);
   });
 
@@ -566,6 +581,28 @@ describe('PhotoCarousel magnification', () => {
     Object.defineProperty(strip, 'scrollLeft', { configurable: true, value: 100 });
     fireEvent.scroll(strip);
     expect(twin(2).style.left).toBe(`${SIDE_ROOM_PX + 2 * THUMB_SIZE - 100}px`);
+  });
+
+  it('does not resume a magnification after the list shrank below two photos and grew again', () => {
+    const { rerenderWith } = mount(five);
+    hover(0);
+    advance(DWELL_MS);
+    expect(scales()[0]).toBe(1.5);
+    // One photo renders nothing, so no pointerleave can arrive to end the magnification of cell 0.
+    rerenderWith(five.slice(0, 1), 'a');
+    rerenderWith(five.slice(0, 2), 'a');
+    expect(scales()).toEqual([1, 1]);
+  });
+
+  it('forgets a wait that was running when the list shrank below two photos', () => {
+    const { rerenderWith } = mount(five);
+    hover(0);
+    advance(DWELL_MS - 1);
+    rerenderWith(five.slice(0, 1), 'a');
+    rerenderWith(five.slice(0, 2), 'a');
+    advance(DWELL_MS);
+    expect(scales()).toEqual([1, 1]);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('drops the magnification when the magnified photo is closed out of the list', () => {
@@ -636,6 +673,45 @@ describe('PhotoCarousel scrolling', () => {
     expect(event.defaultPrevented).toBe(true);
   });
 
+  it('scrolls the strip when the wheel turns over a magnified twin, which is not inside the strip', () => {
+    mount(many, 'p0');
+    const strip = screen.getByTestId('photo-carousel');
+    let left = 0;
+    Object.defineProperty(strip, 'scrollLeft', { configurable: true, get: () => left, set: (v: number) => (left = v) });
+    const twin = screen.getAllByTestId('photo-carousel-lens-item')[0];
+    expect(strip.contains(twin)).toBe(false);
+    const event = new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true });
+    twin.dispatchEvent(event);
+    expect(left).toBe(120);
+    expect(event.defaultPrevented).toBe(true);
+  });
+
+  it('reads a line-mode wheel (Firefox) as lines, not pixels', () => {
+    mount(many, 'p0');
+    const strip = screen.getByTestId('photo-carousel');
+    let left = 0;
+    Object.defineProperty(strip, 'scrollLeft', { configurable: true, get: () => left, set: (v: number) => (left = v) });
+    strip.dispatchEvent(new WheelEvent('wheel', { deltaY: 3, deltaMode: 1, bubbles: true, cancelable: true }));
+    expect(left).toBe(3 * WHEEL_LINE_PX);
+  });
+
+  it('lets the page scroll once the strip is at the end the wheel is pushing towards', () => {
+    mount(many, 'p0');
+    const strip = screen.getByTestId('photo-carousel');
+    let left = 0;
+    Object.defineProperty(strip, 'scrollLeft', { configurable: true, get: () => left, set: (v: number) => (left = v) });
+    const backwardsAtStart = new WheelEvent('wheel', { deltaY: -120, bubbles: true, cancelable: true });
+    strip.dispatchEvent(backwardsAtStart);
+    expect(backwardsAtStart.defaultPrevented).toBe(false);
+    left = sizes.scrollWidth - sizes.clientWidth;
+    const forwardsAtEnd = new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true });
+    strip.dispatchEvent(forwardsAtEnd);
+    expect(forwardsAtEnd.defaultPrevented).toBe(false);
+    const backwardsAtEnd = new WheelEvent('wheel', { deltaY: -120, bubbles: true, cancelable: true });
+    strip.dispatchEvent(backwardsAtEnd);
+    expect(backwardsAtEnd.defaultPrevented).toBe(true);
+  });
+
   it('leaves a horizontal gesture, and a strip that fits, to the browser', () => {
     mount(many, 'p0');
     const strip = screen.getByTestId('photo-carousel');
@@ -646,5 +722,28 @@ describe('PhotoCarousel scrolling', () => {
     const fits = new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true });
     strip.dispatchEvent(fits);
     expect(fits.defaultPrevented).toBe(false);
+  });
+});
+
+describe('wheelScroll rules', () => {
+  const strip = { scrollLeft: 100, scrollWidth: 2000, clientWidth: 800 };
+  const wheel = (deltaY: number, deltaMode = 0, deltaX = 0) => ({ deltaX, deltaY, deltaMode });
+
+  it('converts pixel, line and page movement', () => {
+    expect(wheelDeltaPx(120, 0, 800)).toBe(120);
+    expect(wheelDeltaPx(3, 1, 800)).toBe(3 * WHEEL_LINE_PX);
+    expect(wheelDeltaPx(1, 2, 800)).toBe(800);
+    expect(wheelDeltaPx(Number.NaN, 0, 800)).toBe(0);
+    expect(wheelDeltaPx(1, 2, 0)).toBe(1);
+  });
+
+  it('moves the strip for a mostly vertical wheel and keeps everything else for the browser', () => {
+    expect(stripWheelDelta(wheel(120), strip)).toBe(120);
+    expect(stripWheelDelta(wheel(10, 0, 90), strip)).toBe(0);
+    expect(stripWheelDelta(wheel(0), strip)).toBe(0);
+    expect(stripWheelDelta(wheel(120), { ...strip, scrollWidth: 800 })).toBe(0);
+    expect(stripWheelDelta(wheel(-120), { ...strip, scrollLeft: 0 })).toBe(0);
+    expect(stripWheelDelta(wheel(120), { ...strip, scrollLeft: 1200 })).toBe(0);
+    expect(stripWheelDelta(wheel(-120), { ...strip, scrollLeft: 1200 })).toBe(-120);
   });
 });
