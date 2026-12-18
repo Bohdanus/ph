@@ -88,10 +88,17 @@ const toolIconNames = [
 ] as const satisfies readonly ToolIconName[];
 
 const shapeFigures = allTools.flatMap((tool) => (tool.figure ? [tool.figure] : []));
+// Scan the complete SVG as well as paint attributes, including inline styles and gradient stops.
+const fixedHexLiteral = /#[0-9a-f]{3,8}/i;
 const nonInheritedPaintValues = (source: string) =>
   [...source.matchAll(/\b(?:fill|stroke)\s*=\s*["']([^"']+)["']/g)]
     .map(([, paint]) => paint)
     .filter((paint) => paint !== 'none' && paint !== 'currentColor');
+
+function assertInheritingSvgPaint(source: string, label: string) {
+  expect(source, label).not.toMatch(fixedHexLiteral);
+  expect(nonInheritedPaintValues(source), label).toEqual([]);
+}
 
 /** Widen the record so a name the union no longer allows can still be probed. */
 const iconsByName = toolIcons as Record<string, unknown>;
@@ -208,9 +215,16 @@ describe('tool icon factories', () => {
 
     expect(Object.keys(sources)).toHaveLength(64);
     for (const [path, source] of Object.entries(sources)) {
-      expect(nonInheritedPaintValues(source), path).toEqual([]);
+      assertInheritingSvgPaint(source, path);
     }
   });
+
+  it.each(['<stop stop-color="#abc"/>', '<path style="fill: #123456"/>', '<path stroke="#12345678"/>'])(
+    'detects fixed hex colors anywhere in supplied SVG source: %s',
+    (source) => {
+      expect(() => assertInheritingSvgPaint(source, 'fixture')).toThrow();
+    }
+  );
 
   it('detects non-inherited SVG paints with whitespace around the attribute equals sign', () => {
     expect(nonInheritedPaintValues('<path fill = "#fff" stroke = "red"/>')).toEqual(['#fff', 'red']);
