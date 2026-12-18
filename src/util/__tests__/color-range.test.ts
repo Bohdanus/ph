@@ -228,6 +228,13 @@ describe('coverageAt', () => {
     expect(coverageAt(50, 100, 1)).toBe(0.5);
   });
 
+  it('rejects the values nearest to the 0 to 1 bounds from outside and accepts negative zero', () => {
+    for (const bad of [-Number.MIN_VALUE, -1e-9, 1 + Number.EPSILON, 1.000001]) {
+      expect(() => coverageAt(50, 100, bad)).toThrow(RangeError);
+    }
+    expect(coverageAt(50, 100, -0)).toBe(1); // -0 >= 0, and it behaves exactly like fuzziness 0
+  });
+
   it('is the legacy hard test at fuzziness 0, including the pixel exactly at the threshold', () => {
     const t = 100;
     expect(coverageAt(100 - 1e-9, t, 0)).toBe(1);
