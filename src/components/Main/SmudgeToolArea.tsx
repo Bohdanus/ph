@@ -1,4 +1,4 @@
-import { useRef, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
@@ -9,6 +9,13 @@ import type { Pos } from '../../contexts/general-types.ts';
 import { documentFrameFromSize } from '../../contexts/document-frame.ts';
 import type { SmudgeToolArgs } from '../../tools/smudge.ts';
 import { SMUDGE_ALGORITHM_PICKUP } from '../../tools/smudgeV2.ts';
+import {
+  SMUDGE_SLOW_STROKE_TEXELS,
+  estimateSmudgePickupWork,
+  estimateSmudgeSeconds,
+  planSmudgePickup,
+} from '../../tools/smudgePickup.ts';
+import ConfirmDialog from '../ConfirmDialog/ConfirmDialog.tsx';
 
 /**
  * The args one gesture records. Everything the renderer needs beyond the toolbar settings is
@@ -41,6 +48,29 @@ export const smudgeGestureArgs = (
   ...(gesture.layerBounds ? { layerBounds: { ...gesture.layerBounds } } : {}),
   documentBounds: { ...gesture.documentBounds },
 });
+
+/**
+ * The canvas the slow-stroke check plans against. The estimate depends only on the dab count and the
+ * tip, never on where the stroke lands, so the check is given room for any document point rather than
+ * the layer, whose clipping could turn a stroke dragged past its edge into an apparent no-op.
+ */
+const SLOW_CHECK_CANVAS = { width: 1 << 20, height: 1 << 20 };
+
+/** The estimated texel visits of the stroke in `args`, or 0 when the planner calls it the identity. */
+const strokeWork = (args: SmudgeToolArgs): number => {
+  const plan = planSmudgePickup(args, SLOW_CHECK_CANVAS);
+  return plan ? estimateSmudgePickupWork(plan) : 0;
+};
+
+/** Resolves once the browser has had a chance to paint what the last state change rendered. */
+const afterNextPaint = (): Promise<void> =>
+  new Promise((resolve) => {
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => setTimeout(resolve, 0));
+    else setTimeout(resolve, 0);
+  });
+
+/** A stroke held back at pointer-up until the user decides: captured copies, so nothing aliases a ref the hook resets. */
+type HeldStroke = { id: string; toolArgs: SmudgeToolArgs };
 
 type smudgeToolAreaProps = {
   className?: string;
@@ -94,6 +124,13 @@ type smudgeToolAreaProps = {
  * states the two spaces and why the conversion is made here rather than in the hook or in
  * the processor. No `onPreview` is passed: the live pixels come from `tempUpdateLayer`, so a
  * second repaint path would only add a re-render per pointer move for the same result.
+ *
+ * A HUGE stroke is guarded at gesture time only, never in the renderer: once the estimated work
+ * passes `SMUDGE_SLOW_STROKE_TEXELS` the live preview freezes (every further move would otherwise
+ * re-run the whole stroke for seconds), and at pointer-up the stroke is held behind a dialog that
+ * says how long the editor will be unresponsive. "Wait" commits exactly the stroke the user drew;
+ * Cancel drops the preview and writes no history. Recorded args, the algorithm choice and replay
+ * are untouched.
  */
 export const SmudgeToolArea = ({ className }: smudgeToolAreaProps) => {
   const [{ containerRef, activeLayerId, layers, totalSize, documentFrame, color: foreground }] = useStore();
@@ -124,6 +161,15 @@ export const SmudgeToolArea = ({ className }: smudgeToolAreaProps) => {
   const previewLayerIdRef = useRef<typeof activeLayerId>(null);
   const altKeyRef = useRef(false);
   const gestureArgsRef = useRef<SmudgeToolArgs | null>(null);
+  /** Set once the stroke so far is slow: the preview is frozen at its last cheap state. */
+  const slowStrokeRef = useRef(false);
+  /** The slow stroke awaiting the user's answer; non-null exactly while the dialog is open. */
+  const heldStrokeRef = useRef<HeldStroke | null>(null);
+  /** True from the answer "Wait" until the commit has run, so no gesture can start in between. */
+  const committingHeldRef = useRef(false);
+  const mountedRef = useRef(true);
+  const [heldSeconds, setHeldSeconds] = useState<number | null>(null);
+  const [committingHeld, setCommittingHeld] = useState(false);
   /**
    * The toolbar, foreground and Alt choice are frozen at pointer-down; the GEOMETRY is stamped from
    * the same `rasterBounds` that rebases this call's points, so the recorded layer bounds always
@@ -145,6 +191,7 @@ export const SmudgeToolArea = ({ className }: smudgeToolAreaProps) => {
     { imageSize: totalSize, containerRef, enabled: isEnabled, gestureKey: activeLayerId },
     {
       onStart: () => {
+        slowStrokeRef.current = false;
         previewLayerIdRef.current = activeLayerId;
         gestureArgsRef.current = smudgeGestureArgs(args, {
           foreground,
@@ -164,6 +211,13 @@ export const SmudgeToolArea = ({ className }: smudgeToolAreaProps) => {
          * `tempUpdateLayer` runs the processor synchronously over the copy, so nothing here
          * retains it.
          */
+        // Once the stroke is slow the preview stays where it was: each further move would re-run
+        // the whole stroke from the source raster for seconds, and the dialog at pointer-up is
+        // where the user decides. Planning is cheap (dabs only, no pixels).
+        if (!slowStrokeRef.current && strokeWork({ ...currentGestureArgs(), points }) > SMUDGE_SLOW_STROKE_TEXELS) {
+          slowStrokeRef.current = true;
+        }
+        if (slowStrokeRef.current) return;
         tempUpdateLayer({
           id: activeLayerId!,
           toolArgs: { ...currentGestureArgs(), points: documentPointsToLayerLocal(points, rasterBounds) },
@@ -174,10 +228,18 @@ export const SmudgeToolArea = ({ className }: smudgeToolAreaProps) => {
         // the hook is about to reset, and the same rebase as the preview, so what history
         // retains is what the processor addresses on replay
         // (`src/contexts/useHistory.ts` — `applyRasterTool`).
-        await updateLayerByTool({
-          id: activeLayerId!,
-          toolArgs: { ...currentGestureArgs(), points: documentPointsToLayerLocal(points, rasterBounds) },
-        });
+        const commitArgs = { ...currentGestureArgs(), points: documentPointsToLayerLocal(points, rasterBounds) };
+        // The release point can itself tip a stroke over the threshold, so ask again.
+        const work = strokeWork({ ...commitArgs, points });
+        if (slowStrokeRef.current || work > SMUDGE_SLOW_STROKE_TEXELS) {
+          // Hold the stroke, not the gesture: the hook has already ended the gesture, and the
+          // modal covers the surface until the user answers.
+          slowStrokeRef.current = false;
+          heldStrokeRef.current = { id: activeLayerId!, toolArgs: commitArgs };
+          setHeldSeconds(estimateSmudgeSeconds(work));
+          return;
+        }
+        await updateLayerByTool({ id: activeLayerId!, toolArgs: commitArgs });
         previewLayerIdRef.current = null;
         gestureArgsRef.current = null;
       },
@@ -185,23 +247,89 @@ export const SmudgeToolArea = ({ className }: smudgeToolAreaProps) => {
         const layerId = previewLayerIdRef.current;
         previewLayerIdRef.current = null;
         gestureArgsRef.current = null;
+        slowStrokeRef.current = false;
         if (layerId) cancelLayerPreview(layerId);
       },
     }
   );
 
+  const settleHeldStroke = (): HeldStroke | null => {
+    const held = heldStrokeRef.current;
+    heldStrokeRef.current = null;
+    previewLayerIdRef.current = null;
+    gestureArgsRef.current = null;
+    setHeldSeconds(null);
+    return held;
+  };
+
+  /** Cancel, Escape, the close button and the backdrop: drop the preview and write nothing. */
+  const cancelHeldStroke = () => {
+    const held = settleHeldStroke();
+    if (held) cancelLayerPreview(held.id);
+  };
+
+  /** "Wait": let the page repaint without the dialog, then run the normal commit once. */
+  const commitHeldStroke = async () => {
+    const held = settleHeldStroke();
+    if (!held) return;
+    committingHeldRef.current = true;
+    setCommittingHeld(true);
+    try {
+      await afterNextPaint();
+      if (!mountedRef.current) {
+        cancelLayerPreview(held.id);
+        return;
+      }
+      await updateLayerByTool(held);
+    } finally {
+      committingHeldRef.current = false;
+      if (mountedRef.current) setCommittingHeld(false);
+    }
+  };
+
+  // A tool switch can unmount the surface while the dialog is up: the held stroke dies with it.
+  // The latest `cancelLayerPreview` is read through a ref so the cleanup runs on unmount only.
+  const cancelLayerPreviewRef = useRef(cancelLayerPreview);
+  useEffect(() => {
+    cancelLayerPreviewRef.current = cancelLayerPreview;
+  }, [cancelLayerPreview]);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      const held = heldStrokeRef.current;
+      heldStrokeRef.current = null;
+      if (held) cancelLayerPreviewRef.current(held.id);
+    };
+  }, []);
+
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    // The dialog covers the page, but a press that still reached the surface must not start a
+    // second gesture on top of a stroke that has not been answered or committed yet.
+    if (heldStrokeRef.current || committingHeldRef.current) return;
     altKeyRef.current = event.altKey;
     startStroke(event);
   };
 
   return (
-    <div
-      className={`${className} cursor-crosshair`}
-      onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerUp={onPointerUp}
-      onPointerLeave={onPointerLeave}
-    />
+    <>
+      <div
+        className={`${className} ${committingHeld ? 'cursor-wait' : 'cursor-crosshair'}`}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerLeave={onPointerLeave}
+      />
+      {heldSeconds !== null && (
+        <ConfirmDialog
+          title="Large smudge"
+          message={`This smudge is very large and may take about ${heldSeconds} seconds, during which the editor will not respond. Wait for it to finish, or cancel the smudge.`}
+          confirmLabel="Wait"
+          cancelLabel="Cancel smudge"
+          onConfirm={() => void commitHeldStroke()}
+          onCancel={cancelHeldStroke}
+        />
+      )}
+    </>
   );
 };
