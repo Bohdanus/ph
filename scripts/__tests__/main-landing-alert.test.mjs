@@ -1051,7 +1051,7 @@ describe('main landing alert claims', () => {
         process.stdin.once('data', () => {
           process.stdin.pause();
           process.stderr.write('watcher diagnostic\\n');
-          setTimeout(() => process.stdout.write('survived'), 50);
+          setTimeout(() => process.stdout.write('survived'), 750);
         });
       `;
       const child = spawn(process.execPath, ['--input-type=module', '-e', source], {
