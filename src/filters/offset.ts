@@ -23,9 +23,11 @@ export type OffsetMode = 'wrap' | 'repeat' | 'transparent';
 const OFFSET_MODES: ReadonlySet<string> = new Set<OffsetMode>(['wrap', 'repeat', 'transparent']);
 
 /** Source coordinate for `v` in 0..size-1, or -1 for a transparent pixel. */
-const resolve = (v: number, size: number, mode: OffsetMode): number => {
+const resolve = (coord: number, shift: number, size: number, mode: OffsetMode): number => {
+  const v = coord - shift;
   if (v >= 0 && v < size) return v;
-  if (mode === 'wrap') return ((v % size) + size) % size;
+  // Reduce coordinate and shift separately: their difference can leave the safe-integer range.
+  if (mode === 'wrap') return ((((coord % size) - (shift % size)) % size) + size) % size;
   if (mode === 'repeat') return v < 0 ? 0 : size - 1;
   return -1;
 };
@@ -50,9 +52,9 @@ export function offset(
 
   const out = new Uint8ClampedArray(data.length);
   for (let y = 0; y < height; y++) {
-    const sy = resolve(y - dy, height, mode);
+    const sy = resolve(y, dy, height, mode);
     for (let x = 0; x < width; x++) {
-      const sx = resolve(x - dx, width, mode);
+      const sx = resolve(x, dx, width, mode);
       const p = y * width + x;
       const o = p * 4;
       const s = sx < 0 || sy < 0 ? -1 : (sy * width + sx) * 4;

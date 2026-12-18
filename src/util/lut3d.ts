@@ -33,8 +33,15 @@ export class CubeLutParseError extends Error {
   }
 }
 
+const DECIMAL_NUMBER = /^[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$/;
+
+/** Number() also reads 0x, 0b and 0o literals; .cube files only use decimal syntax. */
+function parseDecimal(token: string | undefined): number {
+  return token !== undefined && DECIMAL_NUMBER.test(token) ? Number(token) : Number.NaN;
+}
+
 function parseTriple(tokens: string[], keyword: string, lineNumber: number): Rgb {
-  const values = tokens.slice(1).map(Number);
+  const values = tokens.slice(1).map(parseDecimal);
   if (values.length !== 3 || values.some((value) => !Number.isFinite(value))) {
     throw new CubeLutParseError(`${keyword} needs three numbers`, lineNumber);
   }
@@ -71,7 +78,7 @@ export function parseCubeLut(text: string): Lut3D {
       throw new CubeLutParseError(`Header keyword ${tokens[0]} after data rows`, lineNumber);
     } else if (keyword === 'LUT_3D_SIZE') {
       if (size !== 0) throw new CubeLutParseError('Duplicate LUT_3D_SIZE', lineNumber);
-      size = Number(tokens[1]);
+      size = parseDecimal(tokens[1]);
       if (!Number.isInteger(size) || size < MIN_LUT3D_SIZE || size > MAX_LUT3D_SIZE) {
         throw new CubeLutParseError(
           `LUT_3D_SIZE must be an integer from ${MIN_LUT3D_SIZE} to ${MAX_LUT3D_SIZE}`,
@@ -92,7 +99,7 @@ export function parseCubeLut(text: string): Lut3D {
       domainMax = parseTriple(tokens, 'DOMAIN_MAX', lineNumber);
     } else if (keyword === 'LUT_3D_INPUT_RANGE') {
       domainKeywords.add(keyword);
-      const range = tokens.slice(1).map(Number);
+      const range = tokens.slice(1).map(parseDecimal);
       if (tokens.length !== 3 || range.some((value) => !Number.isFinite(value))) {
         throw new CubeLutParseError('LUT_3D_INPUT_RANGE needs two numbers', lineNumber);
       }
@@ -343,6 +350,8 @@ export function sampleLut3DTetrahedralExtrapolated(lut: Lut3D, rgb: Rgb, out: nu
 /** Blend between the input and the graded colour. strength is clamped to [0, 1]. */
 export function mixLutStrength(original: Rgb, graded: Rgb, strength: number): [number, number, number] {
   const s = clamp01(Number.isFinite(strength) ? strength : 0);
+  if (s === 0) return [original[0], original[1], original[2]];
+  if (s === 1) return [graded[0], graded[1], graded[2]];
   return [
     original[0] + (graded[0] - original[0]) * s,
     original[1] + (graded[1] - original[1]) * s,

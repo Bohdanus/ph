@@ -10,7 +10,8 @@ import {
   registeredFilterTypes,
 } from '../filter-registry.ts';
 import { readStoredFilterStack } from '../filter-contract.ts';
-import { FILTER_CATALOG } from '../filter-stack.ts';
+import { FILTER_CATALOG } from '../filter-gallery-catalog.ts';
+import { FILTER_STACK_V1_TYPES } from '../filter-stack.ts';
 import { gaussianBlurRgba8, gaussianWeights } from '../gaussian.ts';
 import { INVERT_FRAGMENT_SHADER } from '../webgl2-filter-runner.ts';
 import { invertPixels } from '../../tools/invert.ts';
@@ -35,7 +36,7 @@ const defaults = (type: keyof typeof FILTER_REGISTRY) =>
   Object.fromEntries(getFilterDefinition(type).params.map((schema) => [schema.key, schema.default]));
 
 describe('filter registry', () => {
-  it('registers Invert, Box Blur, Gaussian Blur, Unsharp Mask and High Pass, under their stored ids', () => {
+  it('registers Invert, Box Blur, Gaussian Blur, Unsharp Mask, High Pass, Median, Surface Blur and Dust & Scratches, under their stored ids', () => {
     expect(registeredFilterTypes()).toEqual([
       'adjustment.invert',
       'blur.box',
@@ -78,9 +79,11 @@ describe('filter registry', () => {
   });
 
   it('keeps every version 1 type, so version 1 history has an entry to read', () => {
-    for (const entry of FILTER_CATALOG.filter((candidate) => candidate.available)) {
-      expect(isRegisteredFilterType(entry.type), entry.type).toBe(true);
-    }
+    for (const type of FILTER_STACK_V1_TYPES) expect(isRegisteredFilterType(type), type).toBe(true);
+    // The Gallery's usable entries are exactly those types.
+    expect(FILTER_CATALOG.filter((entry) => entry.available).map((entry) => entry.type)).toEqual([
+      ...FILTER_STACK_V1_TYPES,
+    ]);
   });
 
   it.each(registeredFilterTypes())('%s: a sound schema, a halo, and an implementation of its current algo', (type) => {
@@ -168,40 +171,7 @@ describe('filter registry', () => {
       expect(calls, type).toEqual([[data, 1, 1, 4.7]]);
     }
   });
-
-  it('decides stored pixels with IEEE basic operations only: no library transcendental', () => {
-    // Every module a registered algorithm or the coverage step runs through.
-    const modules = [
-      '../filter-registry.ts',
-      '../studio-bands.ts',
-      '../sliced-runner.ts',
-      '../precomputed-filter-result.ts',
-      '../filter-contract.ts',
-      '../box-blur.ts',
-      '../gaussian.ts',
-      '../unsharp-mask.ts',
-      '../deterministic-math.ts',
-      '../../util/defringe.ts',
-      '../reduce-color-fringing.ts',
-      '../webgl2-filter-runner.ts',
-      '../../tools/invert.ts',
-      '../../tools/filter.ts',
-    ];
-    for (const module of modules) {
-      // Code only: the rule itself is written down in comments.
-      const source = readFileSync(fileURLToPath(new URL(module, import.meta.url)), 'utf8')
-        .replace(/\/\*[\s\S]*?\*\//g, '')
-        .replace(/\/\/.*$/gm, '');
-      expect(
-        source.match(
-          /Math\.(exp|expm1|pow|sin|cos|tan|sinh|cosh|tanh|asin|acos|atan2?|asinh|acosh|atanh|log\w*|sqrt|cbrt|hypot|random)\b/g
-        ),
-        module
-      ).toBeNull();
-      // `**` is a library power in disguise: engines may approximate it too.
-      expect(source.match(/\*\*/g), `${module}: **`).toBeNull();
-    }
-  });
+  // The determinism source scan over every module is `filter-determinism-scan.test.ts` (PEWORK-1030).
 });
 
 describe('the studio filters run in slices', () => {
@@ -259,7 +229,13 @@ describe('the studio filters run in slices', () => {
     expect(definition.kind).toBe('neighbourhood');
     expect(definition.algo).toBe(1);
     expect(definition.usesSeed).toBe(false);
-    expect(definition.isIdentity).toBeUndefined();
+    // Threshold 1 weighs only identical neighbours, so it leaves every pixel as it is (PEWORK-1030).
+    expect([1, 2, 15, 255].map((threshold) => definition.isIdentity?.({ radius: 5, threshold }))).toEqual([
+      true,
+      false,
+      false,
+      false,
+    ]);
     expect(definition.params).toEqual([
       {
         key: 'radius',
