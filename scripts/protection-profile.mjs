@@ -3,7 +3,6 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  readSync,
   readdirSync,
   renameSync,
   rmSync,
@@ -29,9 +28,8 @@ import {
   humanHook,
   scopedHumanHook,
   isIndependentHumanProfile,
-  humanMachineAllowed,
-  humanMachineEnableCommands,
-  HUMAN_MACHINE_FILE,
+  agentSessionEnvironment,
+  humanProvisioningAllowed,
   verifyValidationHooks,
 } from './lib/protection-profile.mjs';
 import { isEntryPoint } from './lib/entrypoint.mjs';
@@ -57,11 +55,7 @@ function writeAtomic(path, text, mode) {
 }
 
 function isOperatorTerminal() {
-  return !(
-    !process.stdin.isTTY ||
-    !process.stdout.isTTY ||
-    Object.keys(process.env).some((key) => /^(CODEX_|KILO_|COPILOT_|CLAUDE_CODE_|CLAUDECODE$)/i.test(key))
-  );
+  return Boolean(process.stdin.isTTY && process.stdout.isTTY) && !agentSessionEnvironment();
 }
 
 function assertOperator() {
@@ -69,49 +63,15 @@ function assertOperator() {
     throw new Error('protection changes require an operator terminal outside an agent session');
 }
 
-function askYesNo(prompt) {
-  process.stdout.write(prompt);
-  try {
-    const buffer = Buffer.alloc(64);
-    const length = readSync(0, buffer, 0, buffer.length, null);
-    return /^y(es)?$/i.test(buffer.toString('utf8', 0, length).trim());
-  } catch {
-    return false;
-  }
-}
-
-function runEnableCommands(commands) {
-  for (const command of commands) {
-    const result = spawnSync('sh', ['-c', command], { stdio: 'inherit' });
-    if (result.status !== 0) throw new Error('machine opt-in command failed: ' + command);
-  }
-}
-
 /**
- * Refuse unless the root-owned machine marker is valid, and say how to create it. The marker is the machine
- * administrator's opt-in, so this only ever offers to create it, never creates it silently: in a real terminal
- * outside an agent session it shows the two sudo commands and runs them on a "y" (sudo asks for the person's own
- * password, which an agent cannot give); anywhere else it fails with the same two commands to run by hand.
- * The collaborators are injectable for the tests; the marker check itself is unchanged.
+ * `npm run human` is for a person's own terminal. It needs no machine opt-in or administrator step; it only refuses when
+ * the environment shows an agent session. The environment is injectable for the tests.
  */
-export function requireHumanMachine({
-  allowed = humanMachineAllowed,
-  operator = isOperatorTerminal,
-  ask = askYesNo,
-  run = runEnableCommands,
-} = {}) {
-  if (allowed()) return;
-  const commands = humanMachineEnableCommands();
-  const how =
-    'this machine is not enabled for hook-free human clones: the root-owned marker ' +
-    HUMAN_MACHINE_FILE +
-    ' is missing or not valid. A machine administrator enables it once with:\n  ' +
-    commands.join('\n  ') +
-    '\nthen run npm run human again (see docs/HUMAN-WORKFLOW.md)';
-  if (!operator()) throw new Error(how);
-  if (!ask(how + '\n\nRun these commands now with sudo (it asks for your password)? [y/N] ')) throw new Error(how);
-  run(commands);
-  if (!allowed()) throw new Error('the machine marker is still missing or not valid after the commands ran');
+export function requireHumanProvisioning(env = process.env) {
+  if (!humanProvisioningAllowed(env))
+    throw new Error(
+      "hook-free human clones are provisioned from a person's own terminal, not from an agent session: run npm run human there"
+    );
 }
 
 function worktrees(root) {
@@ -345,7 +305,7 @@ function humanIncludeKey(loc) {
 }
 
 function installHumanClone(loc) {
-  requireHumanMachine();
+  requireHumanProvisioning();
   const records = worktrees(loc.root);
   if (!loc.primary || records.length !== 1) throw new Error('human mode requires a standalone clone');
   const dir = join(loc.gitDir, 'ph-human-empty-hooks');
@@ -479,7 +439,7 @@ export function changeProfile(cwd, action, omitted = []) {
     throw new Error('restore strict before changing the human clone profile');
   }
   if (action === 'human') {
-    requireHumanMachine();
+    requireHumanProvisioning();
     if (omitted.length) throw new Error('hook selection is only valid for linked');
     if (!loc.primary) throw new Error('human mode requires a standalone clone');
     if (current.mode === 'human') {
@@ -495,7 +455,7 @@ export function changeProfile(cwd, action, omitted = []) {
     return installHumanClone(loc);
   }
   if (action === 'guarded-human') {
-    if (!humanMachineAllowed()) throw new Error('this machine is not enabled for human profiles');
+    requireHumanProvisioning();
     if (!isIndependentHumanProfile({ ...loc, mode: 'human' }))
       throw new Error('guarded human mode requires an independent unregistered clone');
     verifyValidationHooks(loc.root, VALIDATION_HOOKS);
