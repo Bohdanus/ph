@@ -262,6 +262,7 @@ describe('ticket creation under faults', () => {
        fs.readFileSync = (file, ...rest) => {
          if (globalThis.__broken && String(file).endsWith('000000000001.ticket')) {
            calls += 1;
+           globalThis.__broken = false;
            throw Object.assign(new Error('too many open files'), { code: 'EMFILE' });
          }
          return realRead(file, ...rest);
@@ -270,7 +271,6 @@ describe('ticket creation under faults', () => {
        const ref = { ticket: mine };
        const lines = [];
        globalThis.__broken = true;
-       setTimeout(() => { globalThis.__broken = false; }, 5);
        const outcome = await waitForTurn(ROOT, CLASS, ref, { pollMs: 10, log: (line) => lines.push(line) });
        console.log(JSON.stringify({ outcome, lines, calls, same: ref.ticket.id === mine.id }));`
     );
