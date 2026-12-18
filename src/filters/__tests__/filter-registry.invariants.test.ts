@@ -735,16 +735,23 @@ describe('every registered filter keeps the registry’s invariants (G-INV)', ()
     );
   });
 
-  it.each(CASES)('$label: reads nothing past its declared halo', (c) => {
-    const halo = c.definition.halo(c.set.params);
-    expect(Number.isSafeInteger(halo) && halo >= 0).toBe(true);
-    for (const image of HALO_IMAGES) {
-      expect(
-        haloMismatches((raster) => run(c, raster), halo, halo, image),
-        image.name
-      ).toEqual([]);
-    }
-  });
+  it.each(CASES)(
+    '$label: reads nothing past its declared halo',
+    (c) => {
+      const halo = c.definition.halo(c.set.params);
+      expect(Number.isSafeInteger(halo) && halo >= 0).toBe(true);
+      for (const image of HALO_IMAGES) {
+        expect(
+          haloMismatches((raster) => run(c, raster), halo, halo, image),
+          image.name
+        ).toEqual([]);
+      }
+      // Hosted unit shards run with coverage on two cores: this case takes about 4 s alone and measured 23 to 43 s
+      // there (blur.surface@1:max timed out at 30 s on two runs of the same commit), so it gets the 120 s budget the
+      // other exhaustive property tests use.
+    },
+    120_000
+  );
 
   const tightCases = CASES.filter((c) => c.definition.halo(c.set.params) > 0 && c.definition.halo(c.set.params) <= 10);
   it.each(tightCases)('$label: needs all of its declared halo, unless NOT_TIGHT says why not', (c) => {
