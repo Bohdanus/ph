@@ -1,0 +1,24 @@
+{
+  "rows": [
+    {
+      "code": "PEWORK-76",
+      "state": "Done",
+      "closureTrial": { "attempt": 3, "currentAttempt": 1 }
+    },
+    {
+      "code": "PEWORK-82",
+      "state": "Review",
+      "closureTrial": {
+        "attempt": 1,
+        "currentAttempt": 1,
+        "candidate": "4a59ca257199665f0bf0b31f2f730113ddbc1c83",
+        "currentCandidate": "4a59ca257199665f0bf0b31f2f730113ddbc1c83"
+      }
+    },
+    {
+      "code": "PEWORK-66",
+      "state": "Done",
+      "closureTrial": { "attempt": 1, "currentAttempt": 1 }
+    }
+  ]
+}

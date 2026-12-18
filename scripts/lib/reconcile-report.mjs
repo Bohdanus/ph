@@ -1,3 +1,5 @@
+import { trialClosure } from './closure-trial.mjs';
+
 /**
  * PEWORK-293: which board rows that still say Proposed already have their work in git?
  *
@@ -478,7 +480,16 @@ export function reconcileRows(input, git, options = {}) {
       }
     }
     const verdict = verdictOf(candidates, cardCommits, reasons);
-    return { code, state, verdict, candidates, cardCommits, mentions, reasons: [...new Set(reasons)].sort() };
+    return {
+      code,
+      state,
+      verdict,
+      candidates,
+      cardCommits,
+      mentions,
+      reasons: [...new Set(reasons)].sort(),
+      ...(Object.hasOwn(row, 'closureTrial') ? { closureTrial: trialClosure(code, row.closureTrial) } : {}),
+    };
   });
 
   rows.sort((a, b) => {
