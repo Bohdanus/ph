@@ -44,8 +44,11 @@ export type ThumbnailDeps = {
   revokeObjectURL: (url: string) => void;
 };
 
-/** Decodes (a Blob) or draws (a canvas or bitmap) `source` at thumbnail size and encodes it. */
-async function renderInBrowser(source: ThumbnailSource, width: number, height: number): Promise<Blob> {
+/**
+ * Decodes (a Blob) or draws (a canvas or bitmap) `source` at thumbnail size and encodes it. Exported so its resource
+ * handling can be tested with stubbed browser calls; the cache reaches it only through `BROWSER_DEPS`.
+ */
+export async function renderInBrowser(source: ThumbnailSource, width: number, height: number): Promise<Blob> {
   let bitmap: ImageBitmap | null = null;
   let drawable: CanvasImageSource;
   if (typeof Blob !== 'undefined' && source instanceof Blob) {

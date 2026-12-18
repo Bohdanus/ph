@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   REFRESH_DEBOUNCE_MS,
   THUMBNAIL_MAX_EDGE,
+  renderInBrowser,
   ThumbnailCache,
   thumbnailSize,
   type ThumbnailDeps,
@@ -241,5 +242,78 @@ describe('ThumbnailCache', () => {
     await flush();
     expect(cache.getSnapshot().size).toBe(1);
     cache.dispose();
+  });
+});
+
+describe('renderInBrowser resource handling (stubbed browser calls)', () => {
+  type FakeCtx = { imageSmoothingEnabled: boolean; imageSmoothingQuality: string; drawImage: ReturnType<typeof vi.fn> };
+  const encoded = new Blob(['thumb'], { type: 'image/webp' });
+
+  function stubBrowser(options: { ctx?: FakeCtx | null; blob?: Blob | null } = {}) {
+    const ctx: FakeCtx | null =
+      options.ctx === undefined
+        ? { imageSmoothingEnabled: false, imageSmoothingQuality: 'low', drawImage: vi.fn() }
+        : options.ctx;
+    const canvas = {
+      width: 0,
+      height: 0,
+      getContext: vi.fn(() => ctx),
+      toBlob: vi.fn((done: (blob: Blob | null) => void) => done(options.blob === undefined ? encoded : options.blob)),
+    };
+    const bitmap = { close: vi.fn() };
+    const createImageBitmapStub = vi.fn(async () => bitmap);
+    vi.stubGlobal('createImageBitmap', createImageBitmapStub);
+    vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
+      if (tag !== 'canvas') throw new Error(`unexpected element ${tag}`);
+      return canvas;
+    }) as unknown as typeof document.createElement);
+    return { ctx, canvas, bitmap, createImageBitmapStub };
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('asks the decoder for the small size, draws it, encodes it and closes the bitmap', async () => {
+    const { ctx, canvas, bitmap, createImageBitmapStub } = stubBrowser();
+    const source = new Blob(['png'], { type: 'image/png' });
+    await expect(renderInBrowser(source, 192, 128)).resolves.toBe(encoded);
+    expect(createImageBitmapStub).toHaveBeenCalledExactlyOnceWith(source, {
+      resizeWidth: 192,
+      resizeHeight: 128,
+      resizeQuality: 'medium',
+    });
+    expect([canvas.width, canvas.height]).toEqual([192, 128]);
+    expect(ctx?.drawImage).toHaveBeenCalledExactlyOnceWith(bitmap, 0, 0, 192, 128);
+    expect(canvas.toBlob).toHaveBeenCalledExactlyOnceWith(expect.any(Function), 'image/webp', 0.82);
+    expect(bitmap.close).toHaveBeenCalledOnce();
+  });
+
+  it('draws a canvas source directly: no decode, nothing to close', async () => {
+    const { ctx, createImageBitmapStub } = stubBrowser();
+    const source = { width: 4000, height: 3000 } as unknown as HTMLCanvasElement;
+    await renderInBrowser(source, 192, 144);
+    expect(createImageBitmapStub).not.toHaveBeenCalled();
+    expect(ctx?.drawImage).toHaveBeenCalledExactlyOnceWith(source, 0, 0, 192, 144);
+  });
+
+  it('closes the decoded bitmap when there is no 2D context', async () => {
+    const { bitmap } = stubBrowser({ ctx: null });
+    await expect(renderInBrowser(new Blob(['png']), 10, 10)).rejects.toThrow('No 2D context');
+    expect(bitmap.close).toHaveBeenCalledOnce();
+  });
+
+  it('closes the decoded bitmap when encoding fails', async () => {
+    const { bitmap } = stubBrowser({ blob: null });
+    await expect(renderInBrowser(new Blob(['png']), 10, 10)).rejects.toThrow('Thumbnail encoding failed');
+    expect(bitmap.close).toHaveBeenCalledOnce();
+  });
+
+  it('closes nothing it did not open when the decoder itself fails', async () => {
+    const { bitmap, createImageBitmapStub } = stubBrowser();
+    createImageBitmapStub.mockRejectedValueOnce(new Error('cannot decode'));
+    await expect(renderInBrowser(new Blob(['not an image']), 10, 10)).rejects.toThrow('cannot decode');
+    expect(bitmap.close).not.toHaveBeenCalled();
   });
 });

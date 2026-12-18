@@ -323,7 +323,10 @@ describe('review-queue: defects found by the independent review', () => {
     const outcome = await runReviewWorker({
       board,
       reviewer: 'r1',
-      leaseMs: 30,
+      // The lease must outlive the timeout by a wide margin: this test runs on real clocks, and on a loaded runner a
+      // 30 ms lease whose 10 ms heartbeat is starved expires first, which makes the worker report a lost lease instead
+      // of the timeout the test is about (seen on hosted CI, shard 3 of run 50197879448).
+      leaseMs: 1000,
       reviewTimeoutMs: 60,
       maxTickets: 1,
       review: () => new Promise(() => {}),

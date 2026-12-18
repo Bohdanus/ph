@@ -12,9 +12,11 @@
  *  - Thumbnails are supplied by the caller as `thumbnailUrl` (see ./photoThumbnail.ts, which makes them small, serially
  *    and without touching the originals). The carousel never reads pixels, allocates a canvas or decodes anything; a
  *    cell whose thumbnail is not ready yet shows a neutral placeholder, never the file name.
- *  - Closing calls `onClose(id)` for exactly that photo and never activates it. The close control appears on hover and
- *    on focus. There is no confirm UI here: a dirty photo's close control is named as a discard so the caller can close
- *    without a Save/Discard dialog.
+ *  - Closing calls `onRequestClose(id)` for exactly that photo and never activates it. It is a REQUEST: the carousel
+ *    removes nothing, and the caller decides whether a dirty photo goes through its Save/Discard flow before it leaves
+ *    the list. A dirty photo's close control is named like any other ("Close X"); the unsaved state is announced on
+ *    the cell. The close control appears on hover and on focus and does not take pointer events before then, so a tap
+ *    on the corner of a cell that shows no close control activates the cell instead of closing it unseen.
  *  - Moving focus never activates or closes anything. Arrow keys, Home and End move focus (roving tabindex);
  *    Enter and Space activate the focused cell. The close control of the current stop is itself tabbable, so the
  *    keyboard can close a photo, but nothing closes on a single key press from a cell.
@@ -26,9 +28,11 @@
  *    layer (the lens) laid over the row, one aria-hidden twin per cell, invisible at scale 1. Twins mirror the
  *    pointer behaviour (enter, click, close) of the real cells; the real cells keep all the accessibility. The lens
  *    paints above its siblings (z-index 50), so the canvas above the row must not use a higher one.
+ *  - The wheel scrolls the row sideways wherever it is over the carousel, lens twins included (see ./wheelScroll.ts).
  */
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { ANIMATION_MS, scaleAt, SIDE_ROOM_PX, THUMB_SIZE, useMagnification } from './magnification.ts';
+import { stripWheelDelta } from './wheelScroll.ts';
 
 /** `thumbnailUrl` is optional, caller-made and already small; the carousel only displays it. */
 export type PhotoCarouselPhoto = Readonly<{ id: string; label: string; dirty: boolean; thumbnailUrl?: string }>;
@@ -37,7 +41,8 @@ export type PhotoCarouselProps = Readonly<{
   photos: readonly PhotoCarouselPhoto[];
   activeId: string | null;
   onActivate: (id: string) => void;
-  onClose: (id: string) => void;
+  /** The user asked to close this photo. The caller decides what that means for unsaved changes. */
+  onRequestClose: (id: string) => void;
 }>;
 
 /** True for text-entry targets, where arrow, Home, End, Space and Delete belong to the field. */
@@ -83,7 +88,7 @@ const CELL_BASE =
 const CELL_ACTIVE = 'border-white shadow-[0_0_0_1px_rgba(0,0,0,0.6)]';
 const CELL_IDLE = 'border-transparent';
 const CLOSE_BUTTON =
-  'absolute right-0.5 top-0.5 flex h-6 w-6 items-center justify-center before:absolute before:-inset-2 rounded-full bg-black/70 text-xs leading-none text-white opacity-0 hover:bg-black focus:outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-blue-500 group-focus-within:opacity-100 group-hover:opacity-100';
+  'absolute right-0.5 top-0.5 flex h-6 w-6 items-center justify-center before:absolute before:-inset-2 rounded-full bg-black/70 text-xs leading-none text-white opacity-0 pointer-events-none hover:bg-black focus:outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-blue-500 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100';
 const CHEVRON_BUTTON =
   'flex w-5 shrink-0 items-center justify-center self-end bg-gray-700 text-gray-200 hover:bg-gray-600 focus:outline-none';
 /** How far a chevron button scrolls: a few cells. */
@@ -116,11 +121,12 @@ const DirtyDot = () => (
   />
 );
 
-const PhotoCarousel = ({ photos, activeId, onActivate, onClose }: PhotoCarouselProps) => {
+const PhotoCarousel = ({ photos, activeId, onActivate, onRequestClose }: PhotoCarouselProps) => {
   const tabRefs = useRef(new Map<string, HTMLButtonElement>());
   const [focusId, setFocusId] = useState<string | null>(null);
   const [inside, setInside] = useState(false);
   const stripRef = useRef<HTMLDivElement | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const [overflow, setOverflow] = useState({ left: false, right: false });
   // Where the row is scrolled to, so the lens can follow it.
   const [scrollLeft, setScrollLeft] = useState(0);
@@ -167,18 +173,22 @@ const PhotoCarousel = ({ photos, activeId, onActivate, onClose }: PhotoCarouselP
     };
   }, [stripVisible, photos.length]);
 
-  // The wheel scrolls the strip sideways. It needs a non-passive listener so the page does not scroll as well, and it
-  // leaves a gesture that is already horizontal, or a strip with nothing to scroll, alone.
+  // The wheel scrolls the strip sideways. The listener sits on the root, not the strip: a magnified twin is a sibling
+  // of the strip and is what lies under the pointer once the magnification has started. It must be non-passive so the
+  // page does not scroll as well, and `stripWheelDelta` leaves everything else to the browser.
   useEffect(() => {
-    const el = stripRef.current;
-    if (!stripVisible || !el) return;
+    const root = rootRef.current;
+    if (!stripVisible || !root) return;
     const onWheel = (event: WheelEvent) => {
-      if (Math.abs(event.deltaY) <= Math.abs(event.deltaX) || el.scrollWidth <= el.clientWidth) return;
+      const strip = stripRef.current;
+      if (!strip) return;
+      const delta = stripWheelDelta(event, strip);
+      if (delta === 0) return;
       event.preventDefault();
-      el.scrollLeft += event.deltaY;
+      strip.scrollLeft += delta;
     };
-    el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
+    root.addEventListener('wheel', onWheel, { passive: false });
+    return () => root.removeEventListener('wheel', onWheel);
   }, [stripVisible]);
 
   if (!stripVisible) return null;
@@ -237,6 +247,7 @@ const PhotoCarousel = ({ photos, activeId, onActivate, onClose }: PhotoCarouselP
     <div
       className="relative flex min-w-0 items-end"
       data-testid="photo-carousel-root"
+      ref={rootRef}
       onPointerLeave={magnification.leave}
     >
       {overflow.left ? (
@@ -270,7 +281,7 @@ const PhotoCarousel = ({ photos, activeId, onActivate, onClose }: PhotoCarouselP
             const active = photo.id === activeId;
             const handleClose = (event: MouseEvent<HTMLButtonElement>) => {
               event.stopPropagation();
-              onClose(photo.id);
+              onRequestClose(photo.id);
             };
             return (
               <div
@@ -308,8 +319,8 @@ const PhotoCarousel = ({ photos, activeId, onActivate, onClose }: PhotoCarouselP
                   type="button"
                   tabIndex={photo.id === stopId ? 0 : -1}
                   data-testid="photo-carousel-close"
-                  aria-label={photo.dirty ? `Discard unsaved changes and close ${name}` : `Close ${name}`}
-                  title={photo.dirty ? `Discard changes and close ${name}` : `Close ${name}`}
+                  aria-label={`Close ${name}`}
+                  title={`Close ${name}`}
                   className={CLOSE_BUTTON}
                   onFocus={() => setFocusId(photo.id)}
                   onClick={handleClose}
@@ -363,7 +374,7 @@ const PhotoCarousel = ({ photos, activeId, onActivate, onClose }: PhotoCarouselP
                   className={`${CLOSE_BUTTON} cursor-pointer`}
                   onClick={(event) => {
                     event.stopPropagation();
-                    onClose(photo.id);
+                    onRequestClose(photo.id);
                   }}
                 >
                   <span aria-hidden="true">{'×'}</span>
