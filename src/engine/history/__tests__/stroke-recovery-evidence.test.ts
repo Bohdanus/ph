@@ -420,3 +420,41 @@ describe('invariants over every state, revision and evidence shape', () => {
     }
   });
 });
+
+describe('evidence checks keep their documented order and boundaries (review of PEWORK-359)', () => {
+  it('reports an edit that names another document AND another stroke as inconsistent evidence, the document check first', () => {
+    expectInconclusive(
+      decideRecoveryWithEvidence(
+        journalAt('commit-started'),
+        8,
+        withEdit(8, { documentId: 'doc-B', strokeId: 'stroke-2' })
+      ),
+      'inconsistent-edit-evidence'
+    );
+  });
+
+  it('accepts the largest u32 revision as this stroke’s own edit when it equals the current revision', () => {
+    const result = decideRecoveryWithEvidence(journalAt('commit-started'), 0xffffffff, withEdit(0xffffffff));
+    expect(result).toEqual({
+      verdict: 'decided',
+      basis: 'same-stroke-edit',
+      action: { action: 'discard-journal', reason: 'already-committed' },
+    });
+  });
+
+  it.each([-1, 1.5, Number.NaN, 0x1_0000_0000])(
+    'throws invalid-journal for the revision %s before looking at any evidence, even when there is none',
+    (revision) => {
+      for (const evidence of [undefined, null, identity, withEdit(8)]) {
+        let thrown: unknown;
+        try {
+          decideRecoveryWithEvidence(journalAt('recording'), revision, evidence);
+        } catch (error) {
+          thrown = error;
+        }
+        expect(thrown).toBeInstanceOf(JournalError);
+        expect((thrown as JournalError).code).toBe('invalid-journal');
+      }
+    }
+  );
+});
