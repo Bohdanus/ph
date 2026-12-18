@@ -455,6 +455,10 @@ describe('references', () => {
 });
 
 describe('execute', () => {
+  // 7.1 s on a development machine. On the hosted Linux coverage shard, where every statement is instrumented, it did
+  // not finish inside the 30 s default (run 50393044138, unit shard 2/4; the report records 34.4 s at the stop). The
+  // 120 s budget is not a measurement of what it needs there; it is room over a figure that was cut off. The assertions
+  // are unchanged.
   it('matches the reference FIR bit-exactly on every fixture and core size', () => {
     for (const tc of CASES) {
       for (const id of IMAGE_IDS) {
@@ -497,7 +501,7 @@ describe('execute', () => {
       const out = executeTiledWienerInverse(img, psf, { supportRadius: R, padding }).image.data;
       for (let i = 0; i < out.length; i++) expect(Math.abs(out[i] - oracle[i])).toBeLessThanOrEqual(GATE_MAX);
     }
-  });
+  }, 120_000);
 
   it('output is bit-identical across tile cores 16, 32, 48, 64, 128 and 256', () => {
     for (const c of ['c1', 'c2'] as const) {
