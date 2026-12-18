@@ -349,6 +349,73 @@ describe('preserveTexture', () => {
   });
 });
 
+describe('preserveAlpha with preserveTexture (PEWORK-447)', () => {
+  const alphaOf = (pixels: Uint8ClampedArray): number[] => Array.from(pixels.filter((_, index) => index % 4 === 3));
+  const smudged = (
+    alphaAt: (x: number, y: number) => number,
+    extra: Partial<SmudgePickupToolArgs>
+  ): { before: number[]; after: number[]; colourChanged: boolean } => {
+    const width = 12;
+    const height = 8;
+    const pixels = new Uint8ClampedArray(width * height * 4);
+    for (let pixel = 0; pixel < width * height; pixel += 1) {
+      const x = pixel % width;
+      const y = Math.floor(pixel / width);
+      pixels.set([x < 6 ? 200 : 20, x < 6 ? 40 : 20, 20, alphaAt(x, y)], pixel * 4);
+    }
+    const before = alphaOf(pixels);
+    const colourBefore = Array.from(pixels.filter((_, index) => index % 4 !== 3));
+    smudgePickupRgba8InPlace(
+      pixels,
+      width,
+      height,
+      base({
+        size: 5,
+        hardness: 100,
+        strength: 90,
+        textureScale: 1,
+        points: [
+          { x: 3, y: 4 },
+          { x: 9, y: 4 },
+        ],
+        preserveAlpha: true,
+        preserveTexture: true,
+        ...extra,
+      })
+    );
+
+    return {
+      before,
+      after: alphaOf(pixels),
+      colourChanged: Array.from(pixels.filter((_, index) => index % 4 !== 3)).some(
+        (value, index) => value !== colourBefore[index]
+      ),
+    };
+  };
+
+  it.each([undefined, 0, 25, 50, 100])('keeps every alpha byte at texture amount %s', (textureAmount) => {
+    const { before, after, colourChanged } = smudged((x) => (x < 6 ? 255 : 0), { textureAmount });
+
+    expect(colourChanged).toBe(true);
+    expect(after).toEqual(before);
+  });
+
+  it('keeps semi-transparent alpha exactly while the colour still moves', () => {
+    const { before, after, colourChanged } = smudged((x, y) => 90 + ((x * 7 + y * 13) % 120), {
+      textureAmount: 50,
+    });
+
+    expect(colourChanged).toBe(true);
+    expect(after).toEqual(before);
+  });
+
+  it('still lets alpha move when preserveAlpha is off', () => {
+    const { before, after } = smudged((x) => (x < 6 ? 255 : 0), { preserveAlpha: false, textureAmount: 50 });
+
+    expect(after).not.toEqual(before);
+  });
+});
+
 describe('smudgePickup processor', () => {
   it('carries colour far past the boundary where the shipped smudge stops within about one dab step', () => {
     const args = base();
