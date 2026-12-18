@@ -102,6 +102,28 @@ describe('serial positive controls (the contract holds without re-entrancy)', ()
     expect(log.settled).toHaveLength(1);
   });
 
+  it('has already released the operation when onSettled runs, so a begin from onSettled is admitted and is the one pending operation', async () => {
+    const admission = new EditAdmission(host);
+    const log = newLog();
+    let pendingInsideSettled = -1;
+    let next: EditOperation | null | undefined;
+    const operation = prepared(
+      admission,
+      logging(log, {
+        onSettled: () => {
+          pendingInsideSettled = admission.pendingCount;
+          next = admission.begin({});
+        },
+      })
+    );
+    await operation.commit(() => log.appends.push('first'));
+    expect(pendingInsideSettled).toBe(0);
+    expect(next).not.toBeNull();
+    expect(next).toBeDefined();
+    expect(admission.pendingCount).toBe(1);
+    expect(log.settled).toHaveLength(1);
+  });
+
   it('abort re-entered from inside onAbort runs onAbort and onSettled once each', async () => {
     const admission = new EditAdmission(host);
     const log = newLog();
