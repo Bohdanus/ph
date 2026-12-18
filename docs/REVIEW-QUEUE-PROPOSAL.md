@@ -1,9 +1,12 @@
 # Review queue proposal: stop Review from growing faster than it drains
 
-Status: **PROPOSAL** (2026-12-13, chat 006b3ce6). Nothing here is applied to the King database. The SQL is a draft in
+Status: **HISTORICAL PROPOSAL; NOT CURRENT POLICY** (2026-12-13, chat 006b3ce6). Current review policy is in
+[`ORCHESTRATION.md`](ORCHESTRATION.md): it does not require a central queue or a fixed 4-free-plus-1-paid review for every
+ticket. Nothing here is applied to the King database. The SQL is a draft in
 [`proposals/review-queue-migration.draft.sql`](proposals/review-queue-migration.draft.sql); the worker logic is
 implemented and tested in [`scripts/lib/review-queue.mjs`](../scripts/lib/review-queue.mjs) against an in-memory board
-with the same rules the SQL is specified to have.
+with the rules the SQL was specified to have. Treat the measurements, design and implementation notes below as historical
+proposal context, not an active rollout, assignment, or gate requirement.
 
 ## What was measured (King `work_items`, 2026-12-13)
 
@@ -93,6 +96,8 @@ What is still missing, on purpose: the Supabase adapter (four RPC calls) and the
 read-only Sonnet reviewer. Both wait for stage 1 to exist.
 
 ## Rollout, smallest first
+
+This sequence is the proposal's historical rollout plan; it is not an approved rollout or a current assignment.
 
 1. **Now, no schema change**: the drain. Run `review-queue.mjs plan` on an export, and have two or three reviewer
    agents (registered as agents, not under an implementer's id) take the oldest tickets from the list by hand. Landed
