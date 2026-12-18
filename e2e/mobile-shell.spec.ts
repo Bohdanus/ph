@@ -539,3 +539,54 @@ test.describe('Tablet touch bottom bar', () => {
     await expect(page.getByTestId('mobile-delete-layer-button')).toHaveCount(0);
   });
 });
+
+test.describe('Touch tool tile presentation', () => {
+  test.use({ hasTouch: true, isMobile: false, deviceScaleFactor: 2 });
+  for (const viewport of [
+    { name: 'narrow phone', width: 320, height: 640 },
+    { name: 'standard phone', width: 390, height: 844 },
+    { name: 'iPad mini portrait', width: 744, height: 1133 },
+    { name: 'narrow split view', width: 600, height: 900 },
+  ]) {
+    test(`shows accessible icons and labels at ${viewport.name} size`, async ({ page }, testInfo) => {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await page.goto('/');
+      const bar = bottomBar(page);
+      await expect(bar).toBeVisible();
+      for (const name of ['Move', 'Hand']) {
+        const tile = bar.getByRole('button', { name: `${name} Tool`, exact: true });
+        await tile.scrollIntoViewIfNeeded();
+        await expect(tile.locator('svg[aria-hidden="true"]')).toBeVisible();
+        await expect(tile.getByText(name, { exact: true })).toBeVisible();
+        const box = await tile.boundingBox();
+        expect(box?.width).toBeGreaterThanOrEqual(44);
+        expect(box?.height).toBeGreaterThanOrEqual(44);
+        await tile.focus();
+        await expect(tile).toBeFocused();
+        await tile.press('Enter');
+        await expect(tile).toHaveAttribute('aria-pressed', 'true');
+        await expect(tile).toBeFocused();
+      }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+      await page.getByTestId('mobile-menu-button').click();
+      await page.getByTestId('mobile-menu-theme-button').click();
+      await expect(page.locator('html')).toHaveClass(/\bdark\b/);
+      await page.keyboard.press('Escape');
+      await expect(page.getByRole('dialog', { name: 'Mobile Navigation Menu' })).toBeHidden();
+      await testInfo.attach(`${viewport.name}-dark`, { body: await bar.screenshot(), contentType: 'image/png' });
+      await page.getByTestId('mobile-menu-button').click();
+      await page.getByTestId('mobile-menu-theme-button').click();
+      await expect(page.locator('html')).toHaveClass(/\blight\b/);
+      await page.keyboard.press('Escape');
+      await expect(page.getByRole('dialog', { name: 'Mobile Navigation Menu' })).toBeHidden();
+      await testInfo.attach(`${viewport.name}-light`, { body: await bar.screenshot(), contentType: 'image/png' });
+    });
+  }
+
+  test('landscape tablet keeps the existing desktop rail', async ({ page }) => {
+    await page.setViewportSize({ width: 1133, height: 744 });
+    await page.goto('/');
+    await expect(page.getByTestId('left-sidebar')).toBeVisible();
+    await expect(bottomBar(page)).toBeHidden();
+  });
+});

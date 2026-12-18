@@ -207,7 +207,7 @@ const Draw: React.FC<{}> = () => {
     <div className="flex flex-row items-center gap-6 h-full">
       <div className="flex items-center gap-2">
         <label htmlFor="pen-type" className="whitespace-nowrap text-sm font-medium text-gray-700 dark:text-gray-300">
-          Pen Type
+          Stroke
         </label>
         <select
           id="pen-type"
