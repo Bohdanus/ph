@@ -1,7 +1,7 @@
 import { act, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { RULER_ENDPOINT_HIT_RADIUS, type RulerMeasurement } from '../../../tools/ruler.ts';
+import { constrainRulerAngle, RULER_ENDPOINT_HIT_RADIUS, type RulerMeasurement } from '../../../tools/ruler.ts';
 import { resetRulerMeasurementForTest, useRulerMeasurement } from '../../../tools/ruler-measurement-store.ts';
 import { RulerToolArea } from '../RulerToolArea.tsx';
 
@@ -581,6 +581,310 @@ describe('RulerToolArea', () => {
 
       expect(lastFace()).toBe(0.25);
     });
+  });
+
+  describe('what a press takes hold of, and how a gesture ends (PEWORK-1032)', () => {
+    const standing: RulerMeasurement = { start: { x: 100, y: 100 }, end: { x: 300, y: 100 } };
+    const drawStanding = (el: HTMLElement) => drag(el, standing.start, standing.end);
+    /** The standing line plus a protractor leg from its end: (300,100) down to (300,200). */
+    const drawProtractor = (el: HTMLElement) => {
+      drawStanding(el);
+      drag(el, { x: 300, y: 100 }, { x: 300, y: 200 }, { altKey: true });
+      expect(lineAt(el)).toEqual({ ...standing, legEnd: { x: 300, y: 200 } });
+    };
+    /** Presses and moves without releasing, so a test can end the gesture its own way. */
+    const hold = (el: HTMLElement, from: { x: number; y: number }, to: { x: number; y: number }, init = {}) => {
+      const area = areaOf(el);
+      pointer(from.x, from.y);
+      fireEvent.pointerDown(area, { button: 0, pointerId: 1, ...init });
+      pointer(to.x, to.y);
+      fireEvent.pointerMove(area, { pointerId: 1, ...init });
+      return area;
+    };
+
+    it.each([
+      { press: { x: 308, y: 100 }, pulled: true },
+      { press: { x: 309, y: 100 }, pulled: false },
+    ])('pulls an end only from within the hit radius: press at $press', ({ press, pulled }) => {
+      const { container: el } = renderArea();
+      drawStanding(el);
+
+      drag(el, press, { x: 320, y: 180 });
+
+      expect(lineAt(el)).toEqual(
+        pulled ? { start: standing.start, end: { x: 320, y: 180 } } : { start: press, end: { x: 320, y: 180 } }
+      );
+    });
+
+    it.each([
+      { press: { x: 200, y: 108 }, carried: true },
+      { press: { x: 200, y: 109 }, carried: false },
+    ])('carries the line only from within the hit radius of its body: press at $press', ({ press, carried }) => {
+      const { container: el } = renderArea();
+      drawStanding(el);
+
+      drag(el, press, { x: press.x + 30, y: press.y + 40 });
+
+      expect(lineAt(el)).toEqual(
+        carried
+          ? { start: { x: 130, y: 140 }, end: { x: 330, y: 140 } }
+          : { start: press, end: { x: press.x + 30, y: press.y + 40 } }
+      );
+    });
+
+    it.each([
+      { press: { x: 308, y: 100 }, protractor: true },
+      { press: { x: 309, y: 100 }, protractor: false },
+    ])(
+      'starts a protractor only from within the hit radius of an end: Alt-press at $press',
+      ({ press, protractor }) => {
+        const { container: el } = renderArea();
+        drawStanding(el);
+
+        drag(el, press, { x: press.x, y: 180 }, { altKey: true });
+
+        expect(lineAt(el)).toEqual(
+          protractor ? { ...standing, legEnd: { x: press.x, y: 180 } } : { start: press, end: { x: press.x, y: 180 } }
+        );
+      }
+    );
+
+    it.each([
+      { x: 400, y: 100 },
+      { x: 20, y: 100 },
+    ])('does not take hold of the line from its straight extension: press at %o', (press) => {
+      const { container: el } = renderArea();
+      drawStanding(el);
+
+      drag(el, press, { x: press.x, y: press.y + 60 });
+
+      expect(lineAt(el)).toEqual({ start: press, end: { x: press.x, y: press.y + 60 } });
+    });
+
+    it('starts a fresh line from an Alt-press on the body: Alt is the protractor gesture, not a carry', () => {
+      const { container: el } = renderArea();
+      drawStanding(el);
+
+      drag(el, { x: 200, y: 103 }, { x: 230, y: 143 }, { altKey: true });
+
+      expect(lineAt(el)).toEqual({ start: { x: 200, y: 103 }, end: { x: 230, y: 143 } });
+    });
+
+    it('pulls either end of a protractor and keeps its leg in the measurement', () => {
+      const { container: el } = renderArea();
+      drawProtractor(el);
+
+      drag(el, { x: 300, y: 100 }, { x: 340, y: 120 });
+      expect(lineAt(el)).toEqual({ start: standing.start, end: { x: 340, y: 120 }, legEnd: { x: 300, y: 200 } });
+
+      drag(el, { x: 100, y: 100 }, { x: 60, y: 40 });
+      expect(lineAt(el)).toEqual({ start: { x: 60, y: 40 }, end: { x: 340, y: 120 }, legEnd: { x: 300, y: 200 } });
+    });
+
+    it('carries the whole line from the body of the protractor leg too', () => {
+      const { container: el } = renderArea();
+      drawProtractor(el);
+
+      drag(el, { x: 303, y: 150 }, { x: 333, y: 190 });
+
+      expect(lineAt(el)).toEqual({
+        start: { x: 130, y: 140 },
+        end: { x: 330, y: 140 },
+        legEnd: { x: 330, y: 240 },
+      });
+    });
+
+    it('carries by the pointer offset while Shift is held, and constrains a pulled end against the end that stays', () => {
+      const { container: el } = renderArea();
+      drawStanding(el);
+
+      drag(el, { x: 200, y: 103 }, { x: 230, y: 143 }, { shiftKey: true });
+      expect(lineAt(el)).toEqual({ start: { x: 130, y: 140 }, end: { x: 330, y: 140 } });
+
+      drag(el, { x: 330, y: 140 }, { x: 430, y: 200 }, { shiftKey: true });
+      expect(lineAt(el)).toEqual({
+        start: { x: 130, y: 140 },
+        end: constrainRulerAngle({ x: 130, y: 140 }, { x: 430, y: 200 }),
+      });
+    });
+
+    it.each([
+      { x: 303, y: 101 },
+      { x: 200, y: 103 },
+    ])(
+      'changes nothing at the press itself: the line follows the pointer only once it moves (press at %o)',
+      (press) => {
+        const { container: el } = renderArea();
+        drawStanding(el);
+
+        pointer(press.x, press.y);
+        fireEvent.pointerDown(areaOf(el), { button: 0, pointerId: 1 });
+
+        expect(lineAt(el)).toEqual(standing);
+      }
+    );
+
+    it('puts the line back when an end is pulled onto the end that stays, or a body click carries it nowhere', () => {
+      const { container: el } = renderArea();
+      drawStanding(el);
+
+      drag(el, { x: 300, y: 100 }, { x: 100, y: 100 });
+      expect(lineAt(el)).toEqual(standing);
+      drag(el, { x: 100, y: 100 }, { x: 300, y: 100 });
+      expect(lineAt(el)).toEqual(standing);
+      drag(el, { x: 200, y: 103 }, { x: 200, y: 103 });
+      expect(lineAt(el)).toEqual(standing);
+      // The pointer landing exactly on the line's old start is still a carry.
+      drag(el, { x: 110, y: 100 }, { x: 100, y: 100 });
+      expect(lineAt(el)).toEqual({ start: { x: 90, y: 100 }, end: { x: 290, y: 100 } });
+    });
+
+    it('keeps a standing line when an Alt-press that never moves lands exactly on the end it pivots on', () => {
+      const { container: el } = renderArea();
+      drawStanding(el);
+
+      drag(el, { x: 300, y: 100 }, { x: 300, y: 100 }, { altKey: true });
+
+      expect(lineAt(el)).toEqual(standing);
+    });
+
+    it.each([
+      { name: 'a fresh line', from: { x: 100, y: 400 }, to: { x: 250, y: 450 }, init: {} },
+      { name: 'an end pulled', from: { x: 300, y: 100 }, to: { x: 380, y: 260 }, init: {} },
+      { name: 'the line carried', from: { x: 200, y: 103 }, to: { x: 230, y: 143 }, init: {} },
+      { name: 'a protractor leg', from: { x: 300, y: 100 }, to: { x: 300, y: 200 }, init: { altKey: true } },
+    ])('puts the standing line back on Escape or a cancelled pointer: $name', ({ from, to, init }) => {
+      for (const cancel of ['escape', 'pointercancel'] as const) {
+        const { container: el, unmount } = renderArea();
+        drawStanding(el);
+        const area = hold(el, from, to, init);
+        expect(lineAt(el)).not.toEqual(standing);
+
+        if (cancel === 'escape') fireEvent.keyDown(window, { key: 'Escape' });
+        else fireEvent.pointerCancel(area, { pointerId: 1 });
+
+        expect(lineAt(el)).toEqual(standing);
+        unmount();
+        resetRulerMeasurementForTest();
+        h.trackedPointerId.current = null;
+      }
+    });
+
+    it('leaves no line behind when the first gesture is a plain click or is cancelled', () => {
+      const { container: el } = renderArea();
+      drag(el, { x: 500, y: 500 }, { x: 500, y: 500 });
+      expect(lineAt(el)).toBeNull();
+
+      hold(el, { x: 10, y: 10 }, { x: 110, y: 60 });
+      expect(lineAt(el)).not.toBeNull();
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(lineAt(el)).toBeNull();
+    });
+
+    it.each(['Shift', 'Alt', 'Enter', 'a'])('keeps the gesture going when %s is pressed during it', (key) => {
+      const { container: el } = renderArea();
+      drawStanding(el);
+      hold(el, { x: 300, y: 100 }, { x: 380, y: 260 });
+
+      fireEvent.keyDown(window, { key });
+
+      expect(lineAt(el)?.end).toEqual({ x: 380, y: 260 });
+    });
+
+    it('does not take the gesture up again after Escape, and Escape after a release undoes nothing', () => {
+      const { container: el } = renderArea();
+      drawStanding(el);
+      const area = hold(el, { x: 300, y: 100 }, { x: 380, y: 260 });
+      fireEvent.keyDown(window, { key: 'Escape' });
+
+      pointer(400, 300);
+      fireEvent.pointerMove(area, { pointerId: 1 });
+      fireEvent.pointerUp(area, { button: 0, pointerId: 1 });
+      expect(lineAt(el)).toEqual(standing);
+
+      drag(el, { x: 300, y: 100 }, { x: 320, y: 180 });
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(lineAt(el)).toEqual({ start: standing.start, end: { x: 320, y: 180 } });
+    });
+
+    it.each([
+      { name: 'an end pulled', from: { x: 300, y: 100 }, init: {} },
+      { name: 'the line carried', from: { x: 200, y: 103 }, init: {} },
+      { name: 'a protractor leg', from: { x: 300, y: 100 }, init: { altKey: true } },
+    ])('still clears the line when it is released outside the image: $name', ({ from, init }) => {
+      const { container: el } = renderArea();
+      drawStanding(el);
+
+      drag(el, from, { x: 900, y: 700 }, init);
+
+      expect(lineAt(el)).toBeNull();
+    });
+
+    it('keeps a line released exactly on the top-left border and clears one released just outside it', () => {
+      const { container: el } = renderArea();
+
+      drag(el, { x: 50, y: 50 }, { x: 0, y: 0 });
+      expect(lineAt(el)).toEqual({ start: { x: 50, y: 50 }, end: { x: 0, y: 0 } });
+
+      drag(el, { x: 400, y: 300 }, { x: -1, y: 0 });
+      expect(lineAt(el)).toBeNull();
+    });
+
+    it('ignores the moves and release of a pointer other than the one that is dragging', () => {
+      const { container: el } = renderArea();
+      const area = hold(el, { x: 10, y: 10 }, { x: 50, y: 50 });
+
+      pointer(300, 300);
+      fireEvent.pointerMove(area, { pointerId: 2 });
+      fireEvent.pointerUp(area, { button: 0, pointerId: 2 });
+      expect(lineAt(el)).toEqual({ start: { x: 10, y: 10 }, end: { x: 50, y: 50 } });
+
+      pointer(60, 60);
+      fireEvent.pointerMove(area, { pointerId: 1 });
+      expect(lineAt(el)?.end).toEqual({ x: 60, y: 60 });
+    });
+
+    it('stops listening for Escape once the tool area is gone', () => {
+      const area = render(
+        <RulerToolArea className="test" overlayCtxRef={{ current: ctx as unknown as CanvasRenderingContext2D }} />
+      );
+      const reader = render(<Probe />);
+      drawStanding(area.container);
+      hold(area.container, { x: 300, y: 100 }, { x: 380, y: 260 });
+
+      area.unmount();
+      fireEvent.keyDown(window, { key: 'Escape' });
+
+      expect(lineAt(reader.container)?.end).toEqual({ x: 380, y: 260 });
+    });
+  });
+
+  it('takes over the press, so the browser starts no native drag or selection from it', () => {
+    const { container: el } = renderArea();
+    pointer(10, 10);
+
+    const notCancelled = fireEvent.pointerDown(areaOf(el), { button: 0, pointerId: 1 });
+
+    expect(notCancelled).toBe(false);
+  });
+
+  // Not in the commit's claim, found by the non-author review of PEWORK-1032: cancelGesture ignores pointerId, so a
+  // pointercancel from a DIFFERENT pointer (a rejected palm, a second finger) restores the line and drops the draft while
+  // the first pointer is still down. Expected failure until the production fix: remember the dragging pointer's id in a ref
+  // set by handlePointerDown and have onPointerCancel call cancelGesture only for that id (the reviewer ran this change and
+  // every test here passed). The hook's own container-level pointercancel listener runs first and has already cleared its
+  // tracking, so the id cannot be read from the hook. Flip this to a plain `it` with that fix.
+  it.fails('keeps the gesture of one pointer when a different pointer is cancelled', () => {
+    const { container: el } = renderArea();
+    const area = areaOf(el);
+    pointer(10, 10);
+    fireEvent.pointerDown(area, { button: 0, pointerId: 1 });
+    pointer(50, 50);
+    fireEvent.pointerMove(area, { pointerId: 1 });
+
+    fireEvent.pointerCancel(area, { pointerId: 2 });
+
+    expect(lineAt(el)).toEqual({ start: { x: 10, y: 10 }, end: { x: 50, y: 50 } });
   });
 
   it('honours a hit radius that is reachable, in document pixels', () => {
