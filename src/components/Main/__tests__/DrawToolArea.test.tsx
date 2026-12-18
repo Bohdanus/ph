@@ -203,6 +203,35 @@ describe('DrawToolArea', () => {
     );
   });
 
+  // PEWORK-1068: at the largest Size every delivered sample and the moved release point reach both the
+  // final preview and the commit, in order; none is thinned or dropped because the brush is large.
+  it('keeps every move and the release point of a Size 500 stroke in the preview and the commit', () => {
+    toolArgsState.current = { ...toolArgsState.current, lineWidth: 500 };
+    const overlayCtx = makeMockContext() as unknown as CanvasRenderingContext2D;
+    const { container } = render(<DrawToolArea overlayCtxRef={{ current: overlayCtx }} />);
+    const toolArea = container.firstElementChild as HTMLDivElement;
+    const samples = [
+      { x: 40, y: 50 },
+      { x: 60, y: 50 },
+      { x: 80, y: 60 },
+      { x: 100, y: 60 },
+      { x: 120, y: 70 },
+    ];
+    const release = { x: 140, y: 70 };
+
+    fireEvent.pointerDown(toolArea, { button: 0, clientX: samples[0].x, clientY: samples[0].y });
+    for (const p of samples.slice(1)) fireEvent.pointerMove(toolArea, { button: 0, clientX: p.x, clientY: p.y });
+    fireEvent.pointerUp(toolArea, { button: 0, clientX: release.x, clientY: release.y });
+
+    // The crop is padded by the full width: floor(40 - 500) and floor(50 - 500).
+    const local = [...samples, release].map((p) => ({ x: p.x + 460, y: p.y + 450 }));
+    expect(createLayerFromToolMock).toHaveBeenCalledWith(
+      expect.objectContaining({ args: expect.objectContaining({ points: local }) })
+    );
+    const finalPreview = vi.mocked(drawLine).mock.calls.at(-1)![0];
+    expect(finalPreview.args.points).toEqual(local);
+  });
+
   it('does not create a layer when a paint stroke falls inside a sparse selection hole', () => {
     const pixels = new Uint8Array(100 * 100);
     pixels[0] = 1;
