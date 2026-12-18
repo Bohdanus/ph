@@ -160,6 +160,9 @@ describe('fail closed: unknown is never zero', () => {
     ],
     ['a missing tool', (r) => delete r.provenance.tool, 'missing'],
     ['a bad fingerprint', (r) => (r.fixture.fingerprint = 'XYZ'), 'type'],
+    ['an upper-case fingerprint', (r) => (r.fixture.fingerprint = 'ABCDEF0123456789'), 'type'],
+    ['a 15-digit fingerprint', (r) => (r.fixture.fingerprint = 'abcdef012345678'), 'type'],
+    ['a 17-digit fingerprint', (r) => (r.fixture.fingerprint = 'abcdef01234567890'), 'type'],
     ['a non-png format', (r) => (r.fixture.format = 'jpeg'), 'type'],
     ['an unsupported unit', (r) => (r.metrics[0].unit = 'kilobytes'), 'type'],
     ['an unknown metric scope', (r) => (r.metrics[0].scope = 'kernel'), 'type'],
@@ -184,6 +187,12 @@ describe('the RGBA8 floor is recomputed, not trusted', () => {
     const result = validateReceipt(mutated((r) => (r.fixture.rgba8FloorBytes = 431)));
     expect(result).toMatchObject({ ok: false });
     expect(!result.ok && result.errors.find((e) => e.code === 'mismatch')?.message).toMatch(/432.*431/);
+  });
+
+  it('a stated floor ABOVE width x height x 4 is refused too, not only one that is too small', () => {
+    const result = validateReceipt(mutated((r) => (r.fixture.rgba8FloorBytes = 433)));
+    expect(result).toMatchObject({ ok: false });
+    expect(!result.ok && result.errors.find((e) => e.code === 'mismatch')?.message).toMatch(/432.*433/);
   });
 
   it('a floor that is width x height x 4 for the wrong dimensions is also refused', () => {
@@ -357,6 +366,32 @@ describe('hostile and odd input: never a throw, never a hang, never an accepted 
     holePhases.phases = new Array(1);
     holePhases.runs.forEach((run: any) => (run.observations = []));
     expect(codes(holePhases)).toEqual(['not-plain']);
+  });
+
+  it('an array of exactly the cap is walked, one more is refused before any walk (the cap is inclusive)', () => {
+    const atCap = base();
+    atCap.extra = new Array(100_000).fill(null);
+    expect(codes(atCap)).toEqual(['unknown-key']);
+    const overCap = base();
+    overCap.extra = new Array(100_001).fill(null);
+    expect(codes(overCap)).toEqual(['not-plain']);
+  });
+
+  it('the total node budget is enforced across arrays that are each under the array cap', () => {
+    const within = base();
+    for (let i = 0; i < 5; i++) within[`extra${i}`] = new Array(100_000).fill(null);
+    expect(codes(within)).not.toContain('not-plain');
+    const over = base();
+    for (let i = 0; i < 11; i++) over[`extra${i}`] = new Array(100_000).fill(null);
+    expect(codes(over)).toEqual(['not-plain']);
+  });
+
+  it('keeps at most 50 errors however many problems the receipt has', () => {
+    const noisy = base();
+    for (let i = 0; i < 80; i++) noisy[`unknown${i}`] = i;
+    const result = validateReceipt(noisy);
+    expect(result.ok).toBe(false);
+    expect(!result.ok && result.errors.length).toBe(50);
   });
 
   it('a huge sparse array is refused at once, without walking it', () => {

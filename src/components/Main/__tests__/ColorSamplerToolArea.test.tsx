@@ -319,6 +319,35 @@ describe('ColorSamplerToolArea document identity (PEWORK-587)', () => {
     expect(samplersAt(view.container)).toEqual([]);
   });
 
+  it('lets a drag started AFTER a replacement move the new marker (the drag records the epoch it starts in)', () => {
+    const view = renderArea();
+    const el = view.container;
+    const area = areaOf(el);
+    click(el, { x: 200, y: 200 });
+
+    storeState.documentId = 'doc-B';
+    view.rerender(
+      <>
+        <ColorSamplerToolArea
+          className="test"
+          overlayCtxRef={{ current: ctx as unknown as CanvasRenderingContext2D }}
+        />
+        <Probe />
+      </>
+    );
+    act(() => {
+      addColorSampler({ x: 600, y: 400 }, '#abcdef');
+    });
+
+    pointer(604, 400);
+    fireEvent.pointerDown(area, { button: 0, pointerId: 1 });
+    pointer(650, 420);
+    fireEvent.pointerMove(area, { pointerId: 1 });
+    fireEvent.pointerUp(area, { button: 0, pointerId: 1 });
+
+    expect(samplersAt(el)).toEqual([{ id: 1, point: { x: 650, y: 420 }, color: '#abcdef' }]);
+  });
+
   it('lets a drag started before a replacement neither move nor delete a new #1', () => {
     const view = renderArea();
     const el = view.container;

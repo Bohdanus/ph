@@ -270,6 +270,23 @@ describe('createAirbrushEmitter debt stays finite (PEWORK-371)', () => {
     }
   });
 
+  it('carries the exact remainder when the subtraction undershoots by more than one interval (lower bound of the sane range)', () => {
+    // 1.07e-300 is so small that `total - whole * interval` lands below -interval; the remainder, not zero, is kept.
+    const interval = 1.0701306462614474e-300;
+    const dt = 255.17758738956303;
+    const emitter = createAirbrushEmitter({ intervalMs: interval });
+    expect(emitter.accumulate(dt)).toBe(8);
+    expect(emitter.debt()).toBe(dt % interval);
+    expect(emitter.debt()).toBeGreaterThan(0);
+  });
+
+  it('clamps a negative rounding residue at the spec cadence: 58.1 ms at 8.3 ms is 7 dabs and no debt, so the next 8.3 ms dabs once', () => {
+    const emitter = createAirbrushEmitter({ intervalMs: 8.3, maxDabsPerFrame: 50 });
+    expect(emitter.accumulate(58.1)).toBe(7);
+    expect(emitter.debt()).toBe(0);
+    expect(emitter.accumulate(8.3)).toBe(1);
+  });
+
   it('defect: a huge finite interval whose debt would overflow to Infinity (then NaN) is one dab, not a poisoned emitter', () => {
     const interval = 1.7e308;
     const emitter = createAirbrushEmitter({ intervalMs: interval });

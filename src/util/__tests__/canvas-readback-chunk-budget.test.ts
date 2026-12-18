@@ -128,6 +128,61 @@ describe('logical canvas readback chunk budget', () => {
     expect(imageData?.data).toEqual(centerOracle(width, height, backingWidth, backingHeight, ratio, ratio));
   });
 
+  it.each([
+    { label: '4x4 at 0.3 (a 1x1 backing store)', width: 4, height: 4, ratio: 0.3 },
+    { label: '5x5 at 0.25 (a 1x1 backing store)', width: 5, height: 5, ratio: 0.25 },
+  ])(
+    'clamps every sampled index into a backing store smaller than the logical size: $label',
+    ({ width, height, ratio }) => {
+      const backingWidth = Math.round(width * ratio);
+      const backingHeight = Math.round(height * ratio);
+      const { canvas, getImageData } = makeRecordingCanvas(backingWidth, backingHeight, ratio);
+
+      const imageData = readCanvasImageDataAtLogicalSize(canvas, { width, height });
+
+      expect(imageData).not.toBeNull();
+      for (const [x, y, readWidth, readHeight] of getImageData.mock.calls) {
+        expect(x).toBeGreaterThanOrEqual(0);
+        expect(y).toBeGreaterThanOrEqual(0);
+        expect(x + readWidth).toBeLessThanOrEqual(backingWidth);
+        expect(y + readHeight).toBeLessThanOrEqual(backingHeight);
+      }
+      expectPixelsToMatchOracle(
+        imageData!.data,
+        centerOracle(width, height, backingWidth, backingHeight, ratio, ratio)
+      );
+    }
+  );
+
+  it('budgets rows by the VERTICAL scale when the horizontal and vertical scales differ (undeclared ratio)', () => {
+    // Backing 1000x2200 for a 1000x1000 logical canvas: scaleX 1, scaleY 2.2. Using scaleX for the row search would
+    // pick a chunk 2.2 times too tall.
+    const { canvas, getImageData } = makeRecordingCanvas(1000, 2200);
+
+    const imageData = readCanvasImageDataAtLogicalSize(canvas, { width: 1000, height: 1000 });
+
+    expect(imageData).not.toBeNull();
+    expect(getImageData.mock.calls.length).toBeGreaterThan(1);
+    expect(
+      getImageData.mock.calls.find(([, , readWidth, readHeight]) => readWidth * readHeight > READBACK_PIXEL_BUDGET)
+    ).toBeUndefined();
+    expectPixelsToMatchOracle(imageData!.data, centerOracle(1000, 1000, 1000, 2200, 1, 2.2));
+  });
+
+  it('budgets columns by the HORIZONTAL scale when the scales differ (undeclared ratio)', () => {
+    // Backing 3,000,000x1 for a 2x1 logical canvas: scaleX 1.5 million, scaleY 1. Using scaleY for the column search
+    // would read both samples in one 1.5-million-column call.
+    const { canvas, getImageData } = makeRecordingCanvas(3_000_000, 1);
+
+    const imageData = readCanvasImageDataAtLogicalSize(canvas, { width: 2, height: 1 });
+
+    expect(imageData).not.toBeNull();
+    expect(
+      getImageData.mock.calls.every(([, , readWidth, readHeight]) => readWidth * readHeight <= READBACK_PIXEL_BUDGET)
+    ).toBe(true);
+    expectPixelsToMatchOracle(imageData!.data, centerOracle(2, 1, 3_000_000, 1, 1_500_000, 1));
+  });
+
   it('tiles a sampled backing row wider than the budget and preserves every center sample', () => {
     const logicalWidth = 2;
     const logicalHeight = 1;

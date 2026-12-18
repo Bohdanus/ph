@@ -362,6 +362,22 @@ describe('huge coordinates: bounded work, a typed refusal, never a hang', () => 
     expect(Date.now() - started).toBeLessThan(1000);
   });
 
+  it('a path whose every point is finite but whose total length overflows is refused as non-finite BEFORE the walk, not as a cap overflow', () => {
+    // Four points at 0.6e308: no phantom end point overflows, so the in-walk finite checks do not fire first. Only the
+    // pre-walk check on the estimated length turns this into 'nonfinite-geometry'; without it the walk would be
+    // entered with an infinite step.
+    const r = emitStrokeDabsChecked(
+      [
+        { x: 0, y: 0 },
+        { x: 0.6e308, y: 0 },
+        { x: 0.6e308, y: 0.6e308 },
+        { x: 0, y: 0.6e308 },
+      ],
+      { diameter: 10, maxDabs: 100 }
+    );
+    expect(reasonOf(r)).toBe('nonfinite-geometry');
+  });
+
   it('large but finite coordinates stay supported with a widened step, and respect the cap', () => {
     const r = emitStrokeDabsChecked(
       [

@@ -470,7 +470,10 @@ describe('two tabs', () => {
       }
       // The property is only interesting if the tabs really raced.
       expect(overlapping).toBeGreaterThan(100);
-    });
+      // Each schedule downloads and verifies about 550 kB with the pure-JS SHA-256 (about 12 ms a file on a laptop), 200
+      // schedules per test. The hosted unit shard runs this file under v8 coverage on a shared runner and took 31 to 36 s
+      // against the 30 s default (runs 50197879448 and 50205905444), so the test gets room instead of fewer schedules.
+    }, 120_000);
   }
 
   it('uses the vault’s own lock names, one per asset', () => {

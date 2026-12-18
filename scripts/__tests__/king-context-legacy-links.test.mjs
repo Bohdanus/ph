@@ -405,6 +405,20 @@ describe('hostile work_item_code values on inbox messages', () => {
     expect(envelope).not.toHaveProperty('work_item_link_diagnostics');
   });
 
+  it('counts exactly one blank-link diagnostic as not emitted when the envelope is too large', () => {
+    // A single blank link (one diagnostic) on a row whose other field overflows the envelope: the size error must still
+    // say that one link diagnostic was not emitted, not drop the count because it is not above one.
+    const result = compactInbox(
+      page([message(46, { work_item_code: '', reply_to_code: `PEMSG-${'9'.repeat(9_000)}` })])
+    );
+    expect(result.ok).toBe(false);
+    expect(JSON.parse(result.json)).toMatchObject({
+      error: 'envelope_too_large',
+      rows_not_emitted: 1,
+      work_item_link_diagnostics_not_emitted: 1,
+    });
+  });
+
   it('reports a very long ordinary-shaped code as an explicit size error, never a throw or silent drop', () => {
     const result = compactInbox(page([message(45, { work_item_code: `PEWORK-${'9'.repeat(9_000)}` })]));
     expect(result.ok).toBe(false);
@@ -462,6 +476,13 @@ describe('exact work item lookup with the legacy PEWORK-R7 code', () => {
 
   it('refuses non-string work item codes', () => {
     for (const code of [7, null, undefined, ['PEWORK-R7'], { code: 'PEWORK-R7' }]) {
+      expect(() => lookup(code)).toThrow(/work item code must be a PEWORK code/);
+    }
+  });
+
+  it('refuses a value that only LOOKS like a valid code once converted to a string', () => {
+    // An array, a String object and an object with toString all stringify to a valid code; none is a string.
+    for (const code of [['PEWORK-1'], new String('PEWORK-1'), { toString: () => 'PEWORK-1' }]) {
       expect(() => lookup(code)).toThrow(/work item code must be a PEWORK code/);
     }
   });

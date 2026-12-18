@@ -647,6 +647,34 @@ describe('EyedropperToolArea Shift-click, which places a color sampler', () => {
     expect(storedSamplers()).toHaveLength(1);
   });
 
+  it('writes the same identity the Color Sampler does for a frame that is neither square nor at the origin', () => {
+    // The fixture frame above is a square at the origin, where a swapped x/y or width/height pair is invisible.
+    storeState.documentFrame = { x: 2, y: 1, width: 4, height: 3 };
+    workspaceCanvas.height = 3;
+    composited = createCompositedImageData(4, 3);
+    const toolArea = renderArea();
+    fireEvent.pointerDown(toolArea, { button: 0, clientX: 1, clientY: 0, shiftKey: true });
+    expect(storedSamplers()).toHaveLength(1);
+
+    syncColorSamplerFrame({ documentId: 'doc-A', x: 2, y: 1, width: 4, height: 3 });
+
+    expect(storedSamplers()).toHaveLength(1);
+  });
+
+  it('syncs the document before it looks for a marker to delete, so Shift-Alt-click on a replaced document places a fresh #1', () => {
+    const view = render(<EyedropperToolArea className="test-eyedropper-area" />);
+    const toolArea = view.container.firstElementChild as HTMLDivElement;
+    fireEvent.pointerDown(toolArea, { button: 0, clientX: 1, clientY: 0, shiftKey: true });
+    expect(storedSamplers()).toHaveLength(1);
+
+    storeState.documentId = 'doc-B';
+    view.rerender(<EyedropperToolArea className="test-eyedropper-area" />);
+    // The old marker sits exactly under this click. It belongs to the previous document, so it is not a hit.
+    fireEvent.pointerDown(toolArea, { button: 0, clientX: 1, clientY: 0, shiftKey: true, altKey: true });
+
+    expect(storedSamplers()).toEqual([{ id: 1, point: { x: 1, y: 0 }, color: expect.any(String) }]);
+  });
+
   it('still sets the foreground on a click with no modifier, so Alt keeps meaning background', () => {
     // Adobe's two gestures are on adjacent modifiers, and the check is on `shiftKey` alone. If this
     // press were captured by the sampler branch, Alt-click-to-background would be dead.

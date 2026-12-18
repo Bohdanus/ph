@@ -13,11 +13,15 @@ import { invertPixels } from '../tools/invert.ts';
  */
 export type FilterStackVersion = 1;
 
-/** Every catalog type, available or not. */
-export type CatalogFilterType = (typeof FILTER_CATALOG)[number]['type'];
+/**
+ * The types a version 1 stack may hold: only those whose whole path is verified, Invert. Version 1
+ * is frozen (stored stacks replay with this arithmetic forever), so this list does not grow: a new
+ * Gallery filter comes with the Gallery's move to version 2 stacks. What the Gallery LISTS is
+ * `filter-gallery-catalog.ts`, derived from the filter registry.
+ */
+export const FILTER_STACK_V1_TYPES = Object.freeze(['adjustment.invert'] as const);
 
-/** The types a stack may hold: only those whose whole path is verified. */
-export type FilterType = Extract<(typeof FILTER_CATALOG)[number], { available: true }>['type'];
+export type FilterType = (typeof FILTER_STACK_V1_TYPES)[number];
 
 export type FilterStackEntry = {
   /** Stable within the stack, so React keys and removal survive reordering. */
@@ -31,43 +35,13 @@ export type FilterStack = {
   filters: FilterStackEntry[];
 };
 
-export type FilterCatalogEntry = {
-  type: string;
-  label: string;
-  /** False keeps the entry visible but unusable, with `unavailableReason` shown to the user. */
-  available: boolean;
-  unavailableReason?: string;
-};
-
-const NOT_YET_VERIFIED =
-  'Not available yet: this filter has not been verified to work end to end (shader, preview, history and reload).';
-
-/**
- * Every filter the panel lists. Only entries whose whole path is verified are `available`; the rest
- * stay visible and disabled, so a listed filter never silently does nothing. Invert is the first
- * verified slice. The unavailable entries are a deliberately short sample of the proposal's
- * classical filters, each of which the review found incomplete (F05/F07).
- */
-export const FILTER_CATALOG = [
-  { type: 'adjustment.invert', label: 'Invert', available: true },
-  {
-    type: 'adjustment.brightness-contrast',
-    label: 'Brightness/Contrast',
-    available: false,
-    unavailableReason: NOT_YET_VERIFIED,
-  },
-  { type: 'blur.gaussian', label: 'Gaussian Blur', available: false, unavailableReason: NOT_YET_VERIFIED },
-  { type: 'sharpen.unsharp-mask', label: 'Unsharp Mask', available: false, unavailableReason: NOT_YET_VERIFIED },
-  { type: 'adjustment.gradient-map', label: 'Gradient Map', available: false, unavailableReason: NOT_YET_VERIFIED },
-] as const satisfies readonly FilterCatalogEntry[];
-
 /** The most filters one stack may hold, so stored args and GPU passes stay bounded. */
 export const MAX_FILTER_STACK_LENGTH = 16;
 
 export const EMPTY_FILTER_STACK: FilterStack = Object.freeze({ version: 1, filters: [] }) as FilterStack;
 
 export const isAvailableFilterType = (type: unknown): type is FilterType =>
-  FILTER_CATALOG.some((entry) => entry.type === type && entry.available);
+  (FILTER_STACK_V1_TYPES as readonly unknown[]).includes(type);
 
 /**
  * Validates a stack read from tool args, history or a saved document. Anything malformed or not
