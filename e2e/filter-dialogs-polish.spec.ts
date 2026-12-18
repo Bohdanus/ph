@@ -34,9 +34,7 @@ async function start(page: Page, theme: Theme, size: { width: number; height: nu
 }
 
 /** Runs in the page: the layout defects of one dialog. */
-function measureDialog(selector: string): string[] {
-  const dialog = document.querySelector<HTMLElement>(selector);
-  if (!dialog) return ['no dialog'];
+function measureDialog(dialog: HTMLElement): string[] {
   const issues: string[] = [];
   const box = dialog.getBoundingClientRect();
   if (box.left < -1 || box.top < -1 || box.right > innerWidth + 1 || box.bottom > innerHeight + 1) {
@@ -83,6 +81,7 @@ async function auditAllDialogs(page: Page, label: string): Promise<string[]> {
   for (const submenu of SUBMENUS) {
     await page.getByTestId('header-filter-menu-button').click();
     await page.getByTestId(`filter-menu-${submenu}-button`).click();
+    await expect(page.getByTestId(`filter-menu-${submenu}`).getByRole('button').first()).toBeVisible();
     const names = (await page.getByTestId(`filter-menu-${submenu}`).getByRole('button').allTextContents()).map((n) =>
       n.trim()
     );
@@ -95,7 +94,7 @@ async function auditAllDialogs(page: Page, label: string): Promise<string[]> {
         const dialog = page.getByRole('dialog').last();
         await expect(dialog).toBeVisible();
         opened += 1;
-        const issues = await page.evaluate(measureDialog, '[role="dialog"]:last-of-type');
+        const issues = await dialog.evaluate(measureDialog);
         const axe = await new AxeBuilder({ page })
           .include('[role="dialog"]')
           .withRules([
