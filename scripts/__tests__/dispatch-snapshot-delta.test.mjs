@@ -1104,6 +1104,38 @@ describe('clock and lease boundaries are pinned', () => {
 });
 
 describe('prior-attempt disposition preflight', () => {
+  it('lists evidenceComplete before priorAttemptDisposition when both change on one row', () => {
+    const prior = snap([
+      row('PEWORK-1', [], 'Proposed', {
+        attempt: 1,
+        evidenceComplete: true,
+        priorAttemptDisposition: {
+          source: 'king-work-item-event',
+          code: 'PEWORK-1',
+          workItemId: 'id-PEWORK-1',
+          attempt: 1,
+          kind: 'released',
+          eventId: 42,
+          event: 'state_change',
+          fromState: 'In progress',
+          toState: 'Proposed',
+          fromOwner: '11111111-1111-4111-8111-111111111111',
+          toOwner: null,
+          actorAgentId: '11111111-1111-4111-8111-111111111111',
+          dispositionRef: 'PEMSG-123',
+        },
+      }),
+    ]);
+    const fresh = clone(prior);
+    fresh.rows[0].evidenceComplete = false;
+    fresh.rows[0].priorAttemptDisposition.eventId = 43;
+    const delta = compareDispatchSnapshots(
+      { code: 'PEWORK-1', expectedPriorDigest: snapshotDigest(prior), prior, fresh },
+      { verifiedDispositionFingerprints: new Set([dispositionFingerprint(prior.rows[0].priorAttemptDisposition)]) }
+    );
+    expect(delta.rows[0].changes.map((c) => c.field)).toEqual(['evidenceComplete', 'priorAttemptDisposition']);
+  });
+
   it('reports receipt-only changes and refuses drift on recheck', () => {
     const prior = snap([
       row('PEWORK-1', [], 'Proposed', {
@@ -1179,6 +1211,17 @@ describe('evidence completeness in the relevant closure', () => {
     expect(rowOf(d, 'PEWORK-1').changes).toEqual([{ field: 'evidenceComplete', before: true, after: false }]);
     expect(d.eligibility.prior.eligible).toBe(true);
     expect(d.eligibility.fresh.eligible).toBe(false);
+  });
+
+  it('lists evidence before evidenceComplete when both change, and prints the completeness change in the summary', () => {
+    const prior = withEvidence();
+    const next = clone(prior);
+    next.now = LATER;
+    rowOf(next, 'PEWORK-1').evidence = `${record} (edited)`;
+    rowOf(next, 'PEWORK-1').evidenceComplete = false;
+    const d = compare(prior, next);
+    expect(rowOf(d, 'PEWORK-1').changes.map((change) => change.field)).toEqual(['evidence', 'evidenceComplete']);
+    expect(summarizeDelta(d)).toContain('evidenceComplete true->false');
   });
 
   it('reports a dependency completeness change even when target eligibility is unchanged', () => {
