@@ -1977,3 +1977,51 @@ and maintainers.
 **Affected.** src/contexts/tiff-utils.ts — SUPPORTED_TIFF_COMPRESSION, MAX_TIFF_TILES,
 MAX_TIFF_SEGMENTS, and pre-dispatch validation; src/contexts/**tests**/tiff-utils-parser.test.ts
 — fail-closed codec coverage and tiled segment validation.
+
+## 235. PSD import can clear active canvases before document replacement
+
+**Problem.** `useApp.setImageFromUpload()` makes the PSD's immutable rasters, then calls
+`resizeCanvas()` on the live main, tool-overlay and rectangular-overlay canvases before dispatching
+`REPLACE_DOCUMENT`. Canvas width and height setters clear the backing bitmap and reset its context;
+`resizeCanvas()` may write both dimensions. If a setter throws after applying its native mutation,
+or a later canvas fails, the old document can remain in store while one or more visible surfaces
+have been cleared, resized or had their transform reset. The catch closes the imported owned
+rasters, but does not restore the outgoing canvases. The comment that a failed resize leaves the old
+document active describes store state, not the pixels the user sees.
+
+**Evidence.** The existing `useApp.psd-resize-state.test.tsx` expected-failure probe covers a mocked
+later-overlay failure but does not model a native setter that mutates before throwing.
+`e2e/psd-resize-atomicity.spec.ts` injects failure after the browser setter runs for each of the
+three surfaces and both dimensions. It seeds and compares outgoing pixels, dimensions and
+transforms, verifies the exact injected import error and bitmap cleanup, and checks tainted-canvas
+preservation. Its successful-import control verifies the incoming pixel, all three backing sizes
+and the owned bitmap lifetime. This is deterministic post-write fault injection: it tests recovery
+if a resize or later operation fails after mutation; it does not show that Chrome naturally throws
+from that setter at this point.
+
+Validation: `npm run tsc` passed; the focused `useApp.psd-resize-state.test.tsx` suite passed 6
+tests with 2 existing expected failures; `npm run test:meta` passed 319 tests. The WSL E2E wrapper
+completed on 2026-12-18 with exit 0: seven marked regression checks reproduced loss and the
+successful-import control passed. Remove the expected-failure markers when the defect is fixed.
+
+**Design constraint.** A safe approach must retain a complete way to restore the outgoing
+presentation through every pre-publication failure. Keeping old surfaces intact until replacements
+are prepared and committing through their React owners is one candidate; simply reordering the
+three live resizes does not make them atomic. Replacing React-owned canvas DOM nodes directly can
+leave StoreContext refs and consumers' cached contexts stale. A `getImageData()` snapshot cannot
+recover an origin-unclean canvas, and any staging or snapshot design must budget actual backing
+dimensions, active DPR, every surface and peak concurrent allocation rather than only the logical
+document-pixel cap. Treat active-gesture/preview and history semantics as
+transaction-boundary non-regression checks;
+do not fold PEWORK-629's history-baseline issue or PEWORK-631's post-publication bitmap-ownership
+issue into this resize task. Keep post-publication rendering failures distinct from a rejected
+pre-publication import.
+
+**Affected.** `src/hooks/useApp.ts` - `setImageFromUpload()`; `src/util/canvas.ts` -
+`resizeCanvas()`; `src/components/Main/Main.tsx` - React-owned canvas surfaces;
+`src/hooks/__tests__/useApp.psd-resize-state.test.tsx` - mocked expected-failure probe;
+`e2e/psd-resize-atomicity.spec.ts` - browser-backed regression matrix.
+
+**Next.** Coordinate the transaction and history write set with the canvas owners before production
+changes. Keep this item open until the browser regression matrix passes without expected-failure
+markers and failed imports demonstrably leave the outgoing document pixels and canvas state intact.
