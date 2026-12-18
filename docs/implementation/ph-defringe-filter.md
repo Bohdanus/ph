@@ -3,8 +3,9 @@
 Status: under [ADR 0011](../adr/0011-filters-gpu-contract-and-hardening-programme.md) decision D9, revised
 18 Dec 2026 (PEWORK-1038, PEWORK-1039). Landed: the deterministic float maths and the float filter (now the quality
 oracle), the quality contract (DF-1), the integer algo 1 byte oracle (DF-2), its WebGL2 shader form (DF-3), and the
-registry entry, menu item and dialog with the no-GPU refusal (DF-4, DF-5). Remaining: the local hardware e2e (DF-6).
-ADR 0011 is the home of the GPU-only contract and of the decision itself; this document only applies them to this
+registry entry, menu item and dialog with the no-GPU refusal (DF-4, DF-5), and the hardware e2e spec, its place in the
+qualification run, the bench rows and the ADR 0005 cost section (DF-6). Remaining: the operator's Playwright run of the
+spec (below). ADR 0011 is the home of the GPU-only contract and of the decision itself; this document only applies them to this
 filter.
 
 ## What it is, and what it is not
@@ -128,11 +129,58 @@ pixel that moves has a gate that changed within its reach. It is not reachable i
 premultiplied, so RGB under alpha 0 reads back as (0, 0, 0). A future input path that does not go through a canvas must
 bring algo 2.
 
-## Remaining slices
+## End to end (DF-6, PEWORK-1039)
 
-| #    | Slice              | Needs                                                                                                                                                                                                                                                                                                                |
-| ---- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| DF-6 | Local hardware run | An e2e on a photo: GPU bytes equal `reduceColorFringingInt`, preview time at 4 MP with the renderer named, undo and redo byte-exact; the spec added to `FILTER_QUALIFICATION_SPECS`, a bench row, and the ADR 0005 section. On the owner's machine or in the Browser pane (`docs/GPU-VERIFICATION.md`), never in CI. |
+`e2e/filter-defringe-dialog.spec.ts`, in `FILTER_QUALIFICATION_SPECS` (so `npm run qualify:filters:local` runs it).
+The photograph is the quality contract's photo-like scene (`photoLikeScene(960, 640, 2026)`) built in the page and
+opened as a PNG through File > Open; the expected bytes are `reduceColorFringingInt` run in the page on the
+document's own pixels. It checks: the menu item and the dialog (the four fields, focus, Preview); the preview at the
+defaults and at edited values equals the oracle and ran on `webgl2`; Preview off and on; Cancel and Escape restore
+the original exactly and record nothing; OK (Enter) records one state titled "Reduce Color Fringing" whose bytes are
+the oracle's; undo and redo are byte-exact; the values are remembered after OK and not after Cancel; reach 12, width
+9 and amount 250 are held to 8, 3 and 100 and preview the oracle at those; both amounts 0 show the layer as it is and
+OK records nothing; through a rectangular marquee the inside is the oracle's whole-layer result, the outside the
+original, and every pixel of the 4 px band at the edge is `replaceByCoverage(original, oracle, k)` for some k; a
+context lost while the dialog is open (no restore) shows the lost sentence with the canvas back to the original, read
+in one synchronous turn together with the lifecycle's `lost`, records nothing, and the preview comes back by itself
+after the backoff; with WebGL2 stubbed out the menu item is disabled with its reason (title, `aria-describedby`, the
+reason line), opens nothing, never runs the processor and records nothing. The GL renderer is recorded as the
+`gl-renderer` annotation. No digest check passes vacuously: each oracle result the spec compares
+against changes over 1,000 pixels (7,277 at the defaults, 7,331 at the edited values, 5,948 at the held values on the
+committed layer), and the oracle changes over 100 pixels outside the selection (4,745), where the document must stay
+the original. The "records nothing" checks also read the History count once it has settled, two frames after the
+dialog closed.
+
+Every page-side body and the menu and dialog steps were replayed on the operator's Apple M3 Pro in the Browser pane
+(18 Dec 2026), not as a Playwright run: all held (0 mismatching bytes against the oracle for the preview, OK, undo,
+redo, the held values and the selection; the lost refusal read in 19 to 82 ms with the state `lost`, the recovery at
+about 2.1 s). After the review's hardening the changed bodies were replayed once more, all held, with the counts above and
+the settled History counts unchanged. Not exercised there: Playwright's file chooser (a drop event opened the same PNG), its forced click on the
+disabled item (a DOM `click()` was used), Escape and Enter as real key presses (dispatched `keydown` events were used),
+the marquee drag as Playwright's mouse (the pane's own mouse once, synthetic pointer events after), the stub installed
+before the page loads (it was installed after load, with the runner reset), and frame timing (the pane tab ran in the
+background, so the app's frames ran on a timer). A mutation check of 14 hand-made production mutants, each replayed in
+the pane against a restarted dev server, killed 13; the survivor, the halo one smaller, gives the same bytes because
+the processor filters the whole layer and applies the selection afterwards (the halo sizes the cost and memory plans,
+which the registry's unit tests pin).
+
+The cost in the app at 1, 4 and 12 MP is in ADR 0005, section "Reduce Color Fringing"; the processor and runner
+bench rows are in `e2e/bench/filter-sharpen-processor.bench.ts` and `e2e/bench/filter-cost.bench.ts`.
+
+**It also runs in GitHub CI.** The default `playwright.config.ts` collects it (it is not one of the opt-in specs of
+`e2e/global-setup/opt-in-specs.ts`), so every CI e2e job (Linux, Windows and macOS, eight shards each) runs it on that
+runner's software GL (SwiftShader, or WARP), as it runs the sibling filter dialog specs (ADR 0011 F5; taking the GPU
+specs out of default CI is the owner's open decision D-B1, not applied). A CI pass is wiring, not qualification:
+qualification is the local `npm run qualify:filters:local` run on hardware. What could fail on software GL: the integer
+render targets (RGBA32I, RG32I, R32I) are colour-renderable in core OpenGL ES 3.0, so they are expected to work; the
+main risk is time on a slow shard, which the spec's 20 s canvas polls and its three-times-default test budget are
+meant to absorb (the oracle takes about 0.26 s per 0.6 MP document run on the M3 Pro, so expect 3 to 4 times that on
+CI, several runs per test).
+
+**Needs the operator:** `npm run test:e2e -- e2e/filter-defringe-dialog.spec.ts` (the wrapper; a bare
+`npx playwright test e2e/filter-defringe-dialog.spec.ts` is refused by `e2e/global-setup.ts` outside a held suite slot,
+docs/TESTING.md) and `PH_QUALIFY_MACHINE_LABEL=<label> npm run qualify:filters:local`, which now runs this spec too,
+on a machine where Chrome can start its GPU process; the agent shell cannot (docs/GPU-VERIFICATION.md).
 
 ## The GPU form (DF-3, PEWORK-1039)
 
