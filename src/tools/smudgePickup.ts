@@ -268,6 +268,53 @@ export const smudgePickupWithinBudget = (plan: SmudgePickupPlan, args: SmudgePic
   plan.region.width * plan.region.height <=
   (args.preserveTexture === true ? SMUDGE_PICKUP_MAX_TEXTURE_REGION_PIXELS : SMUDGE_PICKUP_MAX_REGION_PIXELS);
 
+/**
+ * Texel visits at which a Smudge stroke is "slow" and the editor warns before running it. This is a
+ * UI threshold only: it never changes how a stroke is rendered, replayed or recorded.
+ *
+ * Measured cost is about 105 to 190 ns per texel visit (Node, desktop CPU), so 64 million visits is
+ * roughly 7 to 12 seconds. It sits below the 10 to 20 seconds a user will sit through, so the warning
+ * appears before the wait becomes unreasonable rather than after.
+ */
+export const SMUDGE_SLOW_STROKE_TEXELS = 64_000_000;
+
+/** Seconds per texel visit used for the time quoted to the user: the middle of the measured 105 to 190 ns range. */
+const SMUDGE_SECONDS_PER_TEXEL = 150e-9;
+
+/** The distance beyond the tip radius that the pickup disc of one dab reaches. */
+const SMUDGE_PICKUP_RADIUS_PAD = 3;
+
+/**
+ * Texel visits one stroke costs: per dab, one visit for each texel of the pickup disc (radius
+ * `diameter / 2 + 3`) and of the deposit disc (radius `diameter / 2`). Plain arithmetic over the dab
+ * count, no allocation.
+ *
+ * With `preserveTexture` the guided filter adds cost this estimate does not count; no number is
+ * invented for it here.
+ */
+export const estimateSmudgePickupWork = (plan: Pick<SmudgePickupPlan, 'dabs' | 'diameter'>): number => {
+  const radius = plan.diameter / 2;
+  const pickupRadius = radius + SMUDGE_PICKUP_RADIUS_PAD;
+  const perDab = Math.round(Math.PI * pickupRadius * pickupRadius) + Math.round(Math.PI * radius * radius);
+  return perDab * plan.dabs.length;
+};
+
+/** Seconds a stroke of `texels` visits will take at 150 ns each, rounded UP to a multiple of 5 and never below 5. */
+export const estimateSmudgeSeconds = (texels: number): number => {
+  const seconds = Number.isFinite(texels) ? texels * SMUDGE_SECONDS_PER_TEXEL : 0;
+  return Math.max(5, Math.ceil(seconds / 5) * 5);
+};
+
+/**
+ * Whether the stroke in `args` is heavy enough to freeze the editor for longer than a user will wait.
+ * Plans only (no pixels are read), so it is cheap to ask on every pointer move. A stroke the planner
+ * calls the identity is never slow.
+ */
+export const smudgeStrokeIsSlow = (args: SmudgePickupToolArgs, canvas: Size): boolean => {
+  const plan = planSmudgePickup(args, canvas);
+  return plan !== null && estimateSmudgePickupWork(plan) > SMUDGE_SLOW_STROKE_TEXELS;
+};
+
 /** `Size` reduced to the integer extents a pixel buffer can address. */
 const extent = (value: number): number => (Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0);
 

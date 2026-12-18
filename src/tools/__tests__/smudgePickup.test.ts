@@ -2,8 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { smudge, type SmudgeToolArgs } from '../smudge.ts';
 import {
+  SMUDGE_SLOW_STROKE_TEXELS,
   applySmudgePickupToRegion,
+  estimateSmudgePickupWork,
+  estimateSmudgeSeconds,
   planSmudgePickup,
+  smudgeStrokeIsSlow,
   smudgePickup,
   smudgePickupRgba8InPlace,
   type SmudgePickupToolArgs,
@@ -527,5 +531,74 @@ describe('smudgePickup processor', () => {
     );
     expect(result.pixels.length).toBe(320 * 120 * 4);
     expect(result.pixels.every((value) => Number.isInteger(value))).toBe(true);
+  });
+});
+
+describe('slow-stroke estimate', () => {
+  const canvas = { width: 1 << 20, height: 1 << 20 };
+  const line = (size: number, endX: number): SmudgePickupToolArgs => ({
+    toolName: 'smudge',
+    size,
+    hardness: 50,
+    strength: 60,
+    points: [
+      { x: 20, y: 20 },
+      { x: endX, y: 20 },
+    ],
+  });
+  const workOf = (args: SmudgePickupToolArgs): number => estimateSmudgePickupWork(planSmudgePickup(args, canvas)!);
+
+  it('counts the pickup disc (radius + 3) and the deposit disc for every dab', () => {
+    const perDab = Math.round(Math.PI * 13 * 13) + Math.round(Math.PI * 10 * 10);
+    expect(estimateSmudgePickupWork({ dabs: [{ x: 0, y: 0, step: 0 }], diameter: 20 })).toBe(perDab);
+    const dabs = Array.from({ length: 7 }, () => ({ x: 0, y: 0, step: 1 }));
+    expect(estimateSmudgePickupWork({ dabs, diameter: 20 })).toBe(perDab * 7);
+    expect(estimateSmudgePickupWork({ dabs: [], diameter: 20 })).toBe(0);
+  });
+
+  it('scales with the number of dabs and with the tip diameter', () => {
+    const short = workOf(line(100, 200));
+    const long = workOf(line(100, 400));
+    expect(long).toBeGreaterThan(short * 1.9);
+    expect(workOf(line(200, 200))).toBeGreaterThan(workOf(line(100, 200)));
+  });
+
+  it('flags a stroke only once its estimate passes the threshold, and not a normal one', () => {
+    expect(smudgeStrokeIsSlow(line(24, 300), canvas)).toBe(false);
+
+    // One dab per 20 px at size 500, so sweeping the end point walks the estimate across the
+    // threshold in steps of one dab; the verdict must flip exactly where the estimate does.
+    let under = 0;
+    let over = 0;
+    let flipped = false;
+    let previous: boolean | null = null;
+    for (let endX = 500; endX <= 5000; endX += 20) {
+      const args = line(500, endX);
+      const slow = smudgeStrokeIsSlow(args, canvas);
+      expect(slow).toBe(workOf(args) > SMUDGE_SLOW_STROKE_TEXELS);
+      if (slow) over += 1;
+      else under += 1;
+      if (previous === false && slow) flipped = true;
+      previous = slow;
+    }
+    expect(under).toBeGreaterThan(0);
+    expect(over).toBeGreaterThan(0);
+    expect(flipped).toBe(true);
+  });
+
+  it('is not slow when the planner calls the stroke the identity', () => {
+    expect(smudgeStrokeIsSlow({ ...line(500, 4000), points: [] }, canvas)).toBe(false);
+    expect(smudgeStrokeIsSlow({ ...line(500, 4000), strength: 0 }, canvas)).toBe(false);
+    expect(smudgeStrokeIsSlow(line(500, 4000), { width: 0, height: 0 })).toBe(false);
+  });
+
+  it('quotes seconds at 150 ns per visit, rounded up to 5 s and never below 5', () => {
+    expect(estimateSmudgeSeconds(0)).toBe(5);
+    expect(estimateSmudgeSeconds(1_000)).toBe(5);
+    expect(estimateSmudgeSeconds(33_333_333)).toBe(5); // 4.99999995 s
+    expect(estimateSmudgeSeconds(33_333_334)).toBe(10); // just over 5 s
+    expect(estimateSmudgeSeconds(SMUDGE_SLOW_STROKE_TEXELS)).toBe(10); // 9.6 s
+    expect(estimateSmudgeSeconds(200_000_000)).toBe(30); // exactly 30 s stays 30
+    expect(estimateSmudgeSeconds(Number.NaN)).toBe(5);
   });
 });
