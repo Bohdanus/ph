@@ -390,6 +390,11 @@ const REVIEWED = {
       'Pure validator tests over in-memory King message request objects; no filesystem, subprocess, network or database access.',
     patterns: '',
   },
+  'closure-trial.test.mjs': {
+    scope:
+      'Pure closure-trial evaluator tests over in-memory receipt objects; no filesystem, subprocess, network or database access.',
+    patterns: '',
+  },
   'delivery-receipt.test.mjs': {
     scope:
       'Unit tests drive the receipt builder and CLI through injected spawn, git and gh fakes (vi.fn); no filesystem, subprocess, network or database access.',
