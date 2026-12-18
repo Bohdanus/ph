@@ -2,6 +2,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test, useAppDefaultTheme, type Page } from './fixtures/extended-test';
 import { getWorkspaceCanvas } from './helpers/canvas-helpers';
 import { isVisibleTool } from './helpers/experimental-tools';
+import { OPTIONS_BAR_AUDIT_TEST_TIMEOUT_MS } from './helpers/timeouts';
 import { clickToolButton, openToolFlyout, selectFromFlyout } from './helpers/toolbar-helpers';
 import { toolbarMap, type ToolbarTool } from '../toolbar-mapping.ts';
 
@@ -174,7 +175,7 @@ function report(audits: readonly Audit[]): string {
 }
 
 test.describe('every options bar, against the UI polish rules', () => {
-  test.describe.configure({ timeout: 300_000 });
+  test.describe.configure({ timeout: OPTIONS_BAR_AUDIT_TEST_TIMEOUT_MS });
 
   for (const [theme, width] of [
     ['dark', 1280],
