@@ -88,15 +88,6 @@ function setup() {
   return result;
 }
 
-/** True when the registry treats the document as disposed: a release attached to it runs immediately. */
-function isTombstoned(documentId: string): boolean {
-  let ran = false;
-  getAssetRegistry().attachDocumentRelease(documentId, () => {
-    ran = true;
-  });
-  return ran;
-}
-
 /** A raster the registry will adopt and later close; `close` is the injection point for a throw mid-disposal. */
 function ownedBitmap() {
   return { width: 4, height: 4, close: vi.fn() };
@@ -252,143 +243,122 @@ describe('provider teardown with several parked documents (neighbour of the PEWO
   });
 });
 
-/**
- * ------------------------------------------------------------------------------------------------------------------------------
- * TRIPWIRES for KNOWN DEFECTS. Each is `it.fails`: it passes today because its assertion fails. If one turns red, the defect was
- * fixed (or the scenario stopped reproducing): read the failure, then flip it to a plain `it`.
- * Each has been run once as a plain `it` to confirm it fails on the assertion quoted in its comment, not on setup.
- * ------------------------------------------------------------------------------------------------------------------------------
- */
-describe('TRIPWIRES: known order-safety defects around RELEASE_PARKED_DOCUMENT and CLOSE_LIVE_DOCUMENT', () => {
-  // Admitted by the card ("a SWITCH_DOCUMENT to it is admitted onto a document whose registry assets are disposed").
-  // Plain-run failure: expected true to be false (switched onto a tombstoned document).
-  it.fails(
-    'TRIPWIRE: after a presentation release throws, a switch to that parked id is refused or the document is not disposed',
-    () => {
-      const releaseScope = vi.spyOn(DocumentPresentationScope.prototype, 'releaseDocument');
-      const result = setup();
-      openPhoto(result, 'r951-t1-a', 'A', false);
-      const a = leave(result);
-      openPhoto(result, 'r951-t1-b', 'B', true);
-      releaseScope.mockImplementationOnce(() => {
-        throw BOOM;
-      });
-      expect(() => release(result, 'r951-t1-a')).toThrow(BOOM);
-
-      act(() => {
-        result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: a } });
-      });
-
-      const liveOnADisposedDocument = live(result).documentId === 'r951-t1-a' && isTombstoned('r951-t1-a');
-      expect(liveOnADisposedDocument).toBe(false);
-    }
-  );
-
-  // Plain-run failure: expected 'r951-t5-a' to be 'r951-t5-b'. Hazard introduced by deleting the id LAST: anything that runs
-  // during disposeDocument (registry release callbacks run there) can still switch to the id being released.
-  it.fails('TRIPWIRE: a document-release callback that dispatches a switch to the id being released is refused', () => {
+describe('disposal failure recovery', () => {
+  it('refuses reentrant switching during a parked release', () => {
     const result = setup();
-    openPhoto(result, 'r951-t5-a', 'A', false);
+    openPhoto(result, 'r1055-switch-a', 'A', false);
     const a = leave(result);
-    openPhoto(result, 'r951-t5-b', 'B', true);
-    getAssetRegistry().attachDocumentRelease('r951-t5-a', () => {
+    openPhoto(result, 'r1055-switch-b', 'B', true);
+    getAssetRegistry().attachDocumentRelease('r1055-switch-a', () => {
       result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: a } });
     });
-
-    release(result, 'r951-t5-a');
-
-    expect(live(result).documentId).toBe('r951-t5-b');
+    release(result, 'r1055-switch-a');
+    expect(live(result).documentId).toBe('r1055-switch-b');
   });
 
-  // Admitted by the card ("a throw midway through disposeDocument still leaks partially") but stronger than stated: the retry
-  // that the comment promises cannot finish the job, because the first attempt already tombstoned the document.
-  // Plain-run failure: expected "spy" to be called 1 times, but got 0 times (the second asset is never closed).
-  it.fails(
-    'TRIPWIRE: RELEASE whose registry disposal throws midway: the retry releases the assets the first attempt never reached',
-    () => {
-      const registry = getAssetRegistry();
-      const result = setup();
-      openPhoto(result, 'r951-t3-a', 'A', false);
-      openPhoto(result, 'r951-t3-b', 'B', true);
-      const first = ownedBitmap();
-      const second = ownedBitmap();
-      first.close.mockImplementationOnce(() => {
-        throw BOOM;
-      });
-      registry.registerBaseline('r951-t3-a', asBitmap(first));
-      registry.registerBaseline('r951-t3-a', asBitmap(second));
-      expect(() => release(result, 'r951-t3-a')).toThrow(BOOM);
-
-      release(result, 'r951-t3-a');
-
-      expect(first.close).toHaveBeenCalledTimes(1);
-      expect(second.close).toHaveBeenCalledTimes(1);
-    }
-  );
-
-  // Same, for a close. The document stays LIVE (latestStateRef unchanged) while the registry has already tombstoned it.
-  // Plain-run failure: expected "spy" to be called 1 times, but got 0 times.
-  it.fails(
-    'TRIPWIRE: CLOSE whose registry disposal throws midway: the retry releases the assets the first attempt never reached',
-    () => {
-      const registry = getAssetRegistry();
-      const result = setup();
-      openPhoto(result, 'r951-t2-a', 'A', false);
-      const first = ownedBitmap();
-      const second = ownedBitmap();
-      first.close.mockImplementationOnce(() => {
-        throw BOOM;
-      });
-      registry.registerBaseline('r951-t2-a', asBitmap(first));
-      registry.registerBaseline('r951-t2-a', asBitmap(second));
-      expect(() => close(result)).toThrow(BOOM);
-      expect(live(result).documentId).toBe('r951-t2-a');
-
-      close(result);
-
-      expect(live(result).documentId).toBe('uninitialized');
-      expect(second.close).toHaveBeenCalledTimes(1);
-    }
-  );
-
-  // Plain-run failure: expected true to be false. A failed close leaves a LIVE document that the registry already regards as disposed.
-  it.fails('TRIPWIRE: a close whose registry disposal throws does not leave the still-live document tombstoned', () => {
-    const registry = getAssetRegistry();
+  it('refuses switching to a failed release and permits retry', () => {
+    const scope = vi.spyOn(DocumentPresentationScope.prototype, 'releaseDocument');
     const result = setup();
-    openPhoto(result, 'r951-t7-a', 'A', false);
-    const stub = ownedBitmap();
-    stub.close.mockImplementationOnce(() => {
+    openPhoto(result, 'r1055-fail-a', 'A', false);
+    const a = leave(result);
+    openPhoto(result, 'r1055-fail-b', 'B', true);
+    scope.mockImplementationOnce(() => {
       throw BOOM;
     });
-    registry.registerBaseline('r951-t7-a', asBitmap(stub));
-    expect(() => close(result)).toThrow(BOOM);
-    expect(live(result).documentId).toBe('r951-t7-a');
-
-    expect(isTombstoned('r951-t7-a')).toBe(false);
+    expect(() => release(result, 'r1055-fail-a')).toThrow(BOOM);
+    act(() => result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: a } }));
+    expect(live(result).documentId).toBe('r1055-fail-b');
+    release(result, 'r1055-fail-a');
+    close(result);
+    expect(live(result).documentId).toBe('uninitialized');
   });
 
-  // Plain-run failure: expected "spy" to be called with arguments: [ 'r951-t6-b' ]. The teardown loop has no per-id try/catch, so
-  // the first parked id that throws strands every later one (and the id set is never cleared).
-  it.fails('TRIPWIRE: provider teardown still disposes the other parked documents when one dispose throws', () => {
+  it('continues releasing assets after a close callback throws', () => {
+    const registry = getAssetRegistry();
+    const result = setup();
+    openPhoto(result, 'r1055-assets-a', 'A', false);
+    openPhoto(result, 'r1055-assets-b', 'B', true);
+    const first = ownedBitmap();
+    const second = ownedBitmap();
+    first.close.mockImplementationOnce(() => {
+      throw BOOM;
+    });
+    registry.registerBaseline('r1055-assets-a', asBitmap(first));
+    registry.registerBaseline('r1055-assets-a', asBitmap(second));
+    expect(() => release(result, 'r1055-assets-a')).toThrow(BOOM);
+    expect(second.close).toHaveBeenCalledTimes(1);
+    release(result, 'r1055-assets-a');
+    expect(first.close).toHaveBeenCalledTimes(1);
+    expect(second.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves a tombstoned live document after partial close, completing the state transition', () => {
+    const registry = getAssetRegistry();
+    const result = setup();
+    openPhoto(result, 'r1055-close-a', 'A', false);
+    const first = ownedBitmap();
+    const second = ownedBitmap();
+    first.close.mockImplementationOnce(() => {
+      throw BOOM;
+    });
+    registry.registerBaseline('r1055-close-a', asBitmap(first));
+    registry.registerBaseline('r1055-close-a', asBitmap(second));
+    expect(() => close(result)).toThrow(BOOM);
+    expect(second.close).toHaveBeenCalledTimes(1);
+    expect(live(result).documentId).toBe('uninitialized');
+  });
+
+  it('allows an unrelated parked release during live disposal', () => {
+    const registry = getAssetRegistry();
+    const result = setup();
+    openPhoto(result, 'r1055-nested-a', 'A', false);
+    openPhoto(result, 'r1055-nested-b', 'B', true);
+    const bitmap = ownedBitmap();
+    registry.registerBaseline('r1055-nested-a', asBitmap(bitmap));
+    registry.attachDocumentRelease('r1055-nested-b', () => {
+      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'r1055-nested-a' } });
+    });
+    openPhoto(result, 'r1055-nested-c', 'C', false);
+    expect(live(result).documentId).toBe('r1055-nested-c');
+    expect(bitmap.close).toHaveBeenCalledTimes(1);
+    close(result);
+    expect(live(result).documentId).toBe('uninitialized');
+  });
+
+  it('refuses reentrant document changes while replacing a partially disposed live document', () => {
+    const registry = getAssetRegistry();
+    const result = setup();
+    openPhoto(result, 'r1055-replace-a', 'A', false);
+    const first = ownedBitmap();
+    const second = ownedBitmap();
+    first.close.mockImplementationOnce(() => {
+      result.current.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' });
+      throw BOOM;
+    });
+    registry.registerBaseline('r1055-replace-a', asBitmap(first));
+    registry.registerBaseline('r1055-replace-a', asBitmap(second));
+    expect(() => openPhoto(result, 'r1055-replace-b', 'B', false)).toThrow(BOOM);
+    expect(live(result).documentId).toBe('r1055-replace-b');
+    expect(second.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('attempts every parked document during teardown even when disposal throws', () => {
     const registry = getAssetRegistry();
     const original = registry.disposeDocument.bind(registry);
     const dispose = vi.spyOn(registry, 'disposeDocument');
     const { result, unmount } = renderHook(useHarness, { wrapper: StoreProvider });
-    openPhoto(result, 'r951-t6-a', 'A', false);
-    openPhoto(result, 'r951-t6-b', 'B', true);
-    openPhoto(result, 'r951-t6-c', 'C', true);
-    dispose.mockImplementation((id: string) => {
-      if (id === 'r951-t6-a') throw BOOM;
+    openPhoto(result, 'r1055-down-a', 'A', false);
+    openPhoto(result, 'r1055-down-b', 'B', true);
+    openPhoto(result, 'r1055-down-c', 'C', true);
+    dispose.mockImplementation((id) => {
+      if (id === 'r1055-down-a') throw BOOM;
       original(id);
     });
-
     try {
       unmount();
     } catch {
-      // React rethrows a cleanup error after it has run the remaining cleanups; the assertion below is about what ran.
+      /* React surfaces cleanup errors. */
     }
-
-    expect(dispose).toHaveBeenCalledWith('r951-t6-a');
-    expect(dispose).toHaveBeenCalledWith('r951-t6-b');
+    expect(dispose).toHaveBeenCalledWith('r1055-down-b');
   });
 });

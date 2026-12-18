@@ -92,6 +92,18 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     },
   });
 
+  // The registry can roll back its own session removal if dispatch throws.
+  // Already closed resources are not rolled back; the store refuses switches
+  // to a releasing document and permits another release attempt.
+  function closeParked(sessionId: string, documentId: string): boolean {
+    let closed = false;
+    workspace.commit(() => {
+      closed = workspace.close(sessionId);
+      if (closed) host.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId } });
+    });
+    return closed;
+  }
+
   async function closePhoto(
     sessionId: unknown,
     decide: (record: SessionRecord<DocumentSlice>) => Promise<CloseDecision>
@@ -122,8 +134,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     if (!stillSame) return { ok: false, reason: 'stale-target' };
 
     if (!wasActive) {
-      if (!workspace.close(record.id)) return { ok: false, reason: 'closed' };
-      host.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: record.data.documentId } });
+      if (!closeParked(record.id, record.data.documentId)) return { ok: false, reason: 'closed' };
       return { ok: true, closedId: record.id, activeId: now.activeId };
     }
 
@@ -131,7 +142,13 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     const index = order.indexOf(record.id);
     const neighbor = order[index + 1] ?? order[index - 1] ?? null;
     if (neighbor === null) {
-      host.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' });
+      try {
+        host.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' });
+      } catch (error) {
+        // A partial disposal may have committed the close before surfacing its error.
+        if (host.getCurrentState().documentId !== record.data.documentId) workspace.close(record.id);
+        throw error;
+      }
       if (host.getCurrentState().documentId === record.data.documentId) return { ok: false, reason: 'store-refused' };
       workspace.close(record.id);
       return { ok: true, closedId: record.id, activeId: null };
@@ -145,8 +162,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     // what the user decided about: keep the photo, now parked, with the edit, rather than discard it.
     const parked = getSession(after, record.id)!;
     if (!checkStoreDataToken(liveToken, parked.data).ok) return { ok: false, reason: 'edited-while-switching' };
-    workspace.close(record.id);
-    host.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: record.data.documentId } });
+    if (!closeParked(record.id, record.data.documentId)) return { ok: false, reason: 'closed' };
     return { ok: true, closedId: record.id, activeId: workspace.getSnapshot().activeId };
   }
 
@@ -206,7 +222,19 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
         ...request.payload.updates,
         hasUnsavedChanges: request.payload.updates.hasUnsavedChanges ?? false,
       };
-      host.dispatch({ type: 'REPLACE_DOCUMENT', payload: { ...request.payload, updates, retainOutgoing: true } });
+      try {
+        host.dispatch({ type: 'REPLACE_DOCUMENT', payload: { ...request.payload, updates, retainOutgoing: true } });
+      } catch (error) {
+        // A replacement may have committed before a disposal error surfaced.
+        const now = host.getCurrentState();
+        if (now.documentId === request.payload.documentId && now.documentId !== before.documentId) {
+          workspace.openActive(
+            { label: request.label, data: captureDocumentSlice(now) },
+            { id: active.id, data: outgoing }
+          );
+        }
+        throw error;
+      }
       const now = host.getCurrentState();
       if (now.documentId !== request.payload.documentId || now.documentId === before.documentId) {
         return { ok: false, reason: 'store-refused' };
@@ -231,9 +259,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       const snapshot = workspace.getSnapshot();
       const record = snapshot.sessions.find((session) => session.id === sessionId);
       if (!record || snapshot.activeId === sessionId) return false;
-      if (!workspace.close(sessionId)) return false;
-      host.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: record.data.documentId } });
-      return true;
+      return closeParked(sessionId, record.data.documentId);
     },
   };
 }
