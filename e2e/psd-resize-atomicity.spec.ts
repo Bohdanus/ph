@@ -145,7 +145,16 @@ async function readSurfaces(page: Page) {
           const ctx = c.getContext('2d')!;
           const p = [...ctx.getImageData(4, 4, 1, 1).data];
           const t = ctx.getTransform();
-          return [id, { width: c.width, height: c.height, pixel: p, transform: [t.a, t.b, t.c, t.d, t.e, t.f] }];
+          return [
+            id,
+            {
+              width: c.width,
+              height: c.height,
+              pixel: p,
+              alpha: ctx.globalAlpha,
+              transform: [t.a, t.b, t.c, t.d, t.e, t.f],
+            },
+          ];
         })
       ),
     surfaces
@@ -153,17 +162,28 @@ async function readSurfaces(page: Page) {
 }
 
 async function seed(page: Page) {
-  await page.evaluate(
+  const savedTransforms = await page.evaluate(
     (ids: readonly string[]) =>
-      ids.forEach((id, i) => {
-        const c = document.querySelector<HTMLCanvasElement>(`[data-testid="${id}"]`)!;
-        const ctx = c.getContext('2d')!;
-        ctx.fillStyle = `rgb(${20 + i * 40},${80 + i * 30},${190 - i * 40})`;
-        ctx.fillRect(2, 2, 2, 2);
-      }),
+      Object.fromEntries(
+        ids.map((id, i) => {
+          const c = document.querySelector<HTMLCanvasElement>('[data-testid="' + id + '"]')!;
+          const ctx = c.getContext('2d')!;
+          const t = ctx.getTransform();
+          const saved = [t.a, t.b, t.c, t.d, t.e, t.f];
+          ctx.fillStyle = 'rgb(' + (20 + i * 40) + ',' + (80 + i * 30) + ',' + (190 - i * 40) + ')';
+          ctx.fillRect(2, 2, 2, 2);
+          ctx.save();
+          ctx.translate(1 + i, 2 + i);
+          ctx.globalAlpha = 0.5;
+          ctx.beginPath();
+          ctx.rect(0, 0, 1, 1);
+          ctx.clip();
+          return [id, saved];
+        })
+      ),
     surfaces
   );
-  return readSurfaces(page);
+  return { snapshots: await readSurfaces(page), savedTransforms };
 }
 
 async function openPsd(page: Page, testInfo: TestInfo) {
@@ -231,9 +251,28 @@ test.describe('PEWORK-630 PSD import canvas resize', () => {
         expect(s.error).toContain('injected-after-native-set');
         expect(await getWorkspaceCanvas(page).getAttribute('data-presentation-paint-cursor')).toBe(cursor);
         expect({ created: s.created, closed: s.closed }).toEqual({ created: 1, closed: 1 });
-        const changed = surfaces.filter((id) => JSON.stringify(after[id]) !== JSON.stringify(before[id]));
-        test.fail('PEWORK-630: outgoing pixels, dimensions, and context transforms must survive every resize boundary');
+        const changed = surfaces.filter((id) => JSON.stringify(after[id]) !== JSON.stringify(before.snapshots[id]));
         expect(changed).toEqual([]);
+        const preserved = await page.evaluate(
+          (ids: readonly string[]) =>
+            ids.map((id) => {
+              const c = document.querySelector<HTMLCanvasElement>('[data-testid="' + id + '"]')!;
+              const ctx = c.getContext('2d')!;
+              const before = [...ctx.getImageData(20, 20, 1, 1).data];
+              ctx.save();
+              ctx.setTransform(1, 0, 0, 1, 0, 0);
+              ctx.fillStyle = '#ffffff';
+              ctx.globalAlpha = 1;
+              ctx.fillRect(20, 20, 1, 1);
+              const after = [...ctx.getImageData(20, 20, 1, 1).data];
+              ctx.restore();
+              ctx.restore();
+              const t = ctx.getTransform();
+              return { clipped: before.every((v, i) => v === after[i]), restored: [t.a, t.b, t.c, t.d, t.e, t.f] };
+            }),
+          surfaces
+        );
+        expect(preserved).toEqual(surfaces.map((id) => ({ clipped: true, restored: before.savedTransforms[id] })));
       });
     }
   }
@@ -279,7 +318,6 @@ test.describe('PEWORK-630 PSD import canvas resize', () => {
           return error instanceof DOMException && error.name === 'SecurityError';
         }
       });
-      test.fail('PEWORK-630: failed import must preserve the outgoing canvas origin-clean flag');
       expect(remainsTainted).toBe(true);
     } finally {
       await origin.close();

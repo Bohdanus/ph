@@ -1,3 +1,4 @@
+import { publishDocumentSurfaces, registerDocumentSurface } from '../../util/document-surfaces.ts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useApp, type UseAppType } from '../useApp.ts';
 import { createMockImageBitmap } from '@/__tests__/fixtures/canvas.ts';
@@ -104,7 +105,22 @@ describe('useApp failure paths', () => {
     harness.state.rectOverlayRef.current = null;
     harness.state.currentArgs.current = {};
     harness.state.documentId = 'uninitialized';
+    harness.state.clearPreviewLayers.mockReset();
+    for (const ref of [harness.state.canvasRef, harness.state.toolOverlayRef, harness.state.rectOverlayRef]) {
+      registerDocumentSurface(ref, {
+        current: () => ref.current,
+        replace: (next) => {
+          ref.current = next;
+        },
+      });
+    }
     harness.dispatch.mockReset();
+    harness.dispatch.mockImplementation((action) => {
+      if (action.type === 'REPLACE_DOCUMENT') {
+        harness.state.documentId = action.payload.documentId;
+        publishDocumentSurfaces(harness.state.canvasRef, action.payload.documentId);
+      }
+    });
     harness.adoptLayerBitmaps.mockReset();
     harness.state.toolName = 'reposition';
     harness.state.activeSelectionId = null;
@@ -142,7 +158,7 @@ describe('useApp failure paths', () => {
     expect(harness.layerMocks.createBlankLayer).not.toHaveBeenCalled();
   });
 
-  it('resizes every owned canvas and clears the tool state before replacing the document', async () => {
+  it('publishes prepared owned canvases and clears the departing tool state after replacement', async () => {
     const canvas = document.createElement('canvas');
     const toolOverlay = document.createElement('canvas');
     const rectOverlay = document.createElement('canvas');
@@ -153,9 +169,16 @@ describe('useApp failure paths', () => {
 
     await useApp().setImageFromUpload({ fileName: 'design.psd', document: createPsdDocument() });
 
-    expect([canvas.width, canvas.height]).toEqual([20, 30]);
-    expect([toolOverlay.width, toolOverlay.height]).toEqual([20, 30]);
-    expect([rectOverlay.width, rectOverlay.height]).toEqual([20, 30]);
+    expect([harness.state.canvasRef.current!.width, harness.state.canvasRef.current!.height]).toEqual([20, 30]);
+    expect(harness.state.canvasRef.current).not.toBe(canvas);
+    expect([harness.state.toolOverlayRef.current!.width, harness.state.toolOverlayRef.current!.height]).toEqual([
+      20, 30,
+    ]);
+    expect(harness.state.toolOverlayRef.current).not.toBe(toolOverlay);
+    expect([harness.state.rectOverlayRef.current!.width, harness.state.rectOverlayRef.current!.height]).toEqual([
+      20, 30,
+    ]);
+    expect(harness.state.rectOverlayRef.current).not.toBe(rectOverlay);
     expect(harness.state.currentArgs.current).toEqual({});
     expect(harness.state.clearPreviewLayers).toHaveBeenCalledOnce();
     expect(harness.dispatch).toHaveBeenCalledWith(
@@ -383,6 +406,26 @@ describe('useApp failure paths', () => {
       expect(made[0]!.close).not.toHaveBeenCalled();
     });
 
+    it('does not adopt refused rasters and cancels staging so the next accepted import can open', async () => {
+      const made = stubRasters();
+      harness.state.canvasRef.current = document.createElement('canvas');
+      const old = harness.state.canvasRef.current;
+      const dimensions = [old.width, old.height];
+      const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      harness.dispatch.mockImplementationOnce(() => undefined);
+      await expect(useUploadPsd()).rejects.toThrow('Document replacement was refused');
+      expect(harness.state.documentId).toBe('uninitialized');
+      expect(harness.state.canvasRef.current).toBe(old);
+      expect([old.width, old.height]).toEqual(dimensions);
+      expect(made[0]!.close).toHaveBeenCalledOnce();
+      expect(harness.adoptLayerBitmaps).not.toHaveBeenCalled();
+      expect(log).not.toHaveBeenCalled();
+      await expect(useUploadPsd()).resolves.toBe(true);
+      expect(harness.state.canvasRef.current).not.toBe(old);
+      expect(made[1]!.close).not.toHaveBeenCalled();
+      expect(harness.adoptLayerBitmaps).toHaveBeenCalledOnce();
+    });
+
     it('closes the rasters and rejects when the dispatch throws BEFORE anything was published', async () => {
       const made = stubRasters();
       harness.state.documentId = 'previous-doc';
@@ -397,17 +440,20 @@ describe('useApp failure paths', () => {
       expect(harness.adoptLayerBitmaps).not.toHaveBeenCalled();
     });
 
-    it('closes the rasters and rejects when the preview teardown fails before the dispatch', async () => {
+    it('keeps published rasters alive and retries preview teardown after a teardown error', async () => {
       const made = stubRasters();
       harness.state.canvasRef.current = document.createElement('canvas');
       harness.state.clearPreviewLayers.mockImplementationOnce(() => {
         throw new Error('preview teardown failed');
       });
 
-      await expect(useUploadPsd()).rejects.toThrow('preview teardown failed');
-
-      expect(made[0]!.close).toHaveBeenCalledOnce();
-      expect(harness.dispatch).not.toHaveBeenCalled();
+      const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      await expect(useUploadPsd()).resolves.toBe(true);
+      expect(made[0]!.close).not.toHaveBeenCalled();
+      expect(harness.dispatch).toHaveBeenCalledOnce();
+      expect(harness.state.clearPreviewLayers).toHaveBeenCalledTimes(2);
+      expect(harness.adoptLayerBitmaps).toHaveBeenCalledOnce();
+      expect(log).toHaveBeenCalled();
     });
 
     it('a normal import closes nothing and adopts the rasters once', async () => {

@@ -2022,6 +2022,25 @@ pre-publication import.
 `src/hooks/__tests__/useApp.psd-resize-state.test.tsx` - mocked expected-failure probe;
 `e2e/psd-resize-atomicity.spec.ts` - browser-backed regression matrix.
 
-**Next.** Coordinate the transaction and history write set with the canvas owners before production
-changes. Keep this item open until the browser regression matrix passes without expected-failure
-markers and failed imports demonstrably leave the outgoing document pixels and canvas state intact.
+**Implementation follow-up.** The PEWORK-630 candidate now prepares final, detached main/tool/rectangle
+surfaces before dispatch and publishes them through their React component owners in Main's layout phase.
+It never snapshots or reads the outgoing pixels, so a failed preparation preserves the original
+nodes, contexts (including clipping/save stacks), previews and origin-clean flags. Preparation also
+validates actual DPR backing dimensions against the existing per-document display ceiling.
+History construction runs before staging; tool args/previews are cleared only after accepted dispatch.
+The selection-ants surface is derived chrome: it is untouched on pre-publication failure and refreshed
+by its existing owner after publication. It is not claimed to have transactional rollback after dispatch.
+
+At 24,000,000 logical pixels the three incoming RGBA8 surfaces require a lower-bound 288,000,000 bytes
+at DPR 1 and 1,152,000,000 bytes at DPR 2, beside the old surfaces, layers, imported rasters and browser/GPU
+overhead. These are final replacement surfaces, with no additional outgoing backup copies.
+The existing 100M backing-pixel guard is per surface, not a process memory admission policy.
+This change does not qualify a device budget or wire the multi-photo shared memory ledger.
+A browser allocation that kills the process cannot be caught or rolled back by JavaScript.
+Global peak admission remains part of the existing multi-photo open pipeline.
+
+The seven browser preservation regressions now run as ordinary assertions. Staging cleanup,
+owner replacement, StrictMode, supersession, unsafe backing dimensions and partial publication
+are covered separately. Publication errors after accepted dispatch stay distinct from a rejected
+import; they are not described as whole-document rollback. Final review, canonical landing,
+publication and related CI are still required before closing this item.

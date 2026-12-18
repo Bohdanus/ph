@@ -1,3 +1,5 @@
+import { prepareDocumentSurfaces } from '../util/document-surfaces.ts';
+import { currentDevicePixelRatio } from './useDevicePixelRatio.ts';
 import type { BitmapSource, Size } from '../contexts/general-types.ts';
 import { useStore, type StoreMetadataUpdates } from '../contexts/StoreContext.tsx';
 import type { Layer, LayersRecord } from '../contexts/layer-types.ts';
@@ -156,31 +158,32 @@ export const useApp = (): UseAppType => {
         })
       ) as LayersRecord;
       const documentId = uuidv4();
+      let surfaces: ReturnType<typeof prepareDocumentSurfaces> | undefined;
       try {
         const activeLayerId = Object.values(immutableLayers).sort((a, b) => b.order - a.order)[0]?.id ?? null;
         const baseline = Object.fromEntries(
           Object.values(immutableLayers).map((layer) => [layer.id, { ...layer, pos: { ...layer.pos } }])
         );
-        for (const ref of [canvasRef, toolOverlayRef, rectOverlayRef]) {
-          if (ref.current) {
-            resizeCanvas(ref.current, size.width, size.height);
-          }
-        }
-        // Keep the outgoing tool state until every resize succeeds. A failed
-        // resize leaves the old document active.
-        setRefValue(currentArgsRef, {} as typeof currentArgsRef.current);
-        clearPreviewLayers?.();
+        const history = [
+          createHistoryItem({
+            actionName: OPEN_DOCUMENT_ACTION,
+            layerId: activeLayerId ?? '',
+            documentSource: { layers: baseline, size: { ...size }, frame: documentFrameFromSize(size) },
+          }),
+        ];
+        if (isDocumentGestureOpen()) throw new Error('Finish the current gesture before opening a document');
+        surfaces = prepareDocumentSurfaces(
+          [canvasRef, toolOverlayRef, rectOverlayRef],
+          documentId,
+          size.width,
+          size.height,
+          currentDevicePixelRatio()
+        );
         dispatch({
           type: 'REPLACE_DOCUMENT',
           payload: {
             documentId,
-            history: [
-              createHistoryItem({
-                actionName: OPEN_DOCUMENT_ACTION,
-                layerId: activeLayerId ?? '',
-                documentSource: { layers: baseline, size: { ...size }, frame: documentFrameFromSize(size) },
-              }),
-            ],
+            history,
             updates: {
               fileName,
               totalSize: size,
@@ -199,6 +202,9 @@ export const useApp = (): UseAppType => {
             },
           },
         });
+        if (getCurrentState().documentId !== documentId) throw new Error('Document replacement was refused');
+        setRefValue(currentArgsRef, {} as typeof currentArgsRef.current);
+        clearPreviewLayers?.();
         // Every raster this import produced is adopted into the store's presentation
         // scope, exactly as `useLayers().createLayerFromBitmap` does for a single-image
         // import. Called AFTER `REPLACE_DOCUMENT`: the scope is keyed by the owning
@@ -217,13 +223,24 @@ export const useApp = (): UseAppType => {
         // it committed is classified correctly too. A post-publication failure (the scope adoption) is reported, the rasters
         // stay open under the document, and the import is not claimed to have rolled back.
         if (getCurrentState().documentId !== documentId) {
+          surfaces?.cancel();
           closeOwnedRasters(createdRasters);
           throw error;
+        }
+        try {
+          setRefValue(currentArgsRef, {} as typeof currentArgsRef.current);
+          clearPreviewLayers?.();
+        } catch (resetError) {
+          console.error('Unable to clear the departing document preview after publication', resetError);
         }
         // Only the presentation scope closes these rasters when the document is released, so unadopted ones would leak for the life
         // of the page. Adoption skips bitmaps it already tracks, so retrying after a partial adoption is safe.
         try {
-          adoptLayerBitmaps(createdRasters.map((raster) => raster.bitmap));
+          adoptLayerBitmaps(
+            Object.values(immutableLayers)
+              .map((layer) => (layer.source?.kind === 'image' ? layer.source.bitmap : null))
+              .filter((bitmap): bitmap is BitmapSource => bitmap !== null)
+          );
         } catch (retryError) {
           console.error('Retry of presentation-scope adoption failed; the import rasters stay open', retryError);
         }
