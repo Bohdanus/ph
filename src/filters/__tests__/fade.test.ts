@@ -673,6 +673,27 @@ describe('properties, over fixed-seed random buffers, every enabled mode and eve
     }
   });
 
+  it('returns a new array even at the identity endpoints when no coverage is given', () => {
+    // With coverage the identity is a masked copy; without it the result must still be its own buffer, not P0 or F.
+    for (const [mode, opacity] of [
+      ['normal', 100],
+      ['normal', 0],
+      ['multiply', 0],
+    ] as const) {
+      const p0 = px(10, 20, 30, 255, 200, 100, 50, 128);
+      const f = px(90, 80, 70, 255, 20, 40, 60, 200);
+      const p0Before = p0.slice();
+      const fBefore = f.slice();
+      const result = fade(p0, f, mode, opacity);
+      expect(result).not.toBe(p0);
+      expect(result).not.toBe(f);
+      expect(result.buffer).not.toBe(p0.buffer);
+      expect(result.buffer).not.toBe(f.buffer);
+      expect(p0).toEqual(p0Before);
+      expect(f).toEqual(fBefore);
+    }
+  });
+
   it('is monotone in the opacity for Normal on opaque pixels: each channel moves from P0 toward F', () => {
     const rnd = mulberry32(0x249a0002);
     for (let trial = 0; trial < 30; trial++) {
