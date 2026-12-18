@@ -295,6 +295,12 @@ export async function loadBmpFile(file: Blob): Promise<HTMLImageElement> {
 
 export async function encodeBmp(canvas: HTMLCanvasElement): Promise<Blob> {
   const { width, height } = canvas;
+  // Same refusal as the import geometry check, before any 2D context or pixel read.
+  // A real canvas has unsigned-integer sides, so in practice only 0 reaches this; the integer
+  // test is kept so faked or patched canvas values (NaN, fractional) never reach getImageData.
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
+    throw new Error('Invalid BMP dimensions');
+  }
   if (width * height > MAX_CREATABLE_DOCUMENT_PIXELS) {
     throw new Error(
       `BMP image is too large to save (${width}×${height}). Maximum is ${MAX_CREATABLE_DOCUMENT_PIXELS} pixels.`
