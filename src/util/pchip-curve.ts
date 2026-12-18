@@ -182,7 +182,8 @@ function shaperFloor(shaper: Log2Shaper): number {
 export function encodeLog2Shaper(linear: number, shaper: Log2Shaper = DEFAULT_LOG2_SHAPER): number {
   const floor = shaperFloor(shaper);
   const range = shaper.maxEv - shaper.minEv;
-  const value = Math.max(0, Number.isFinite(linear) ? linear : 0);
+  // +Infinity is an overflowed highlight and encodes to the top, as applyShaperCurve treats it.
+  const value = Math.max(0, Number.isFinite(linear) ? linear : linear === Infinity ? Number.MAX_VALUE : 0);
   return clamp01((Math.log2(value + floor) - shaper.minEv) / range);
 }
 
