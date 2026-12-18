@@ -31,6 +31,7 @@ deliberately carries none of it.
 | [`TOOLS.md`](TOOLS.md)                                 | The per-tool specification. **Generated** — do not edit; run `npm run docs:tools`                                |
 | [`TOOLS-INVENTORY.md`](TOOLS-INVENTORY.md)             | The Adobe Tools-panel tools the rail does **not** have — the complement of `TOOLS.md`, keyed to Adobe's identity |
 | [`LAYERS-PANEL.md`](LAYERS-PANEL.md)                   | The Layers panel's requirements and status                                                                       |
+| [`LAYER-CREATION-MATRIX.md`](LAYER-CREATION-MATRIX.md) | Per tool and command: what the app does to layers today, against Adobe, with classification and test ids         |
 | [`CROP-UX.md`](CROP-UX.md)                             | Crop behavior against Photoshop and the app's retained-pixel recovery contract                                   |
 | [`TOOLS-TOO-HARD.md`](TOOLS-TOO-HARD.md)               | Capabilities deliberately not built, so nobody re-audits them                                                    |
 | [`ENTRY-LEVEL-WORKFLOWS.md`](ENTRY-LEVEL-WORKFLOWS.md) | Entry-level user scenarios and their executable E2E evidence                                                     |
