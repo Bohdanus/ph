@@ -12,6 +12,40 @@ const TRANSPARENT_ALPHA_THRESHOLD = 127;
  */
 const MAX_AXIS = 65535;
 
+/**
+ * Pixels the quantiser may be shown when the frame has discarded (at or below the cutoff) pixels. Their colour never
+ * reaches the output, but left in the histogram they take palette entries away from the visible pixels (PEWORK-633).
+ * The sample holds visible pixels only, in raster order. Above VISIBLE_SAMPLE_PIXELS visible pixels it takes an even
+ * stride across them, so the extra memory is bounded by 16 MiB instead of a second raster, and the result stays
+ * deterministic. A frame with no visible pixel is returned as is: its palette is never used.
+ */
+const VISIBLE_SAMPLE_PIXELS = 4_194_304;
+
+export function visiblePixelSample(data: Uint8ClampedArray): Uint8ClampedArray {
+  const total = data.length >> 2;
+  let visible = 0;
+  for (let offset = 3; offset < data.length; offset += 4) {
+    if (data[offset] > TRANSPARENT_ALPHA_THRESHOLD) visible += 1;
+  }
+  if (visible === 0 || visible === total) return data;
+  const stride = Math.max(1, Math.ceil(visible / VISIBLE_SAMPLE_PIXELS));
+  const sample = new Uint8ClampedArray(Math.ceil(visible / stride) * 4);
+  let seen = 0;
+  let written = 0;
+  for (let offset = 0; offset < data.length; offset += 4) {
+    if (data[offset + 3] <= TRANSPARENT_ALPHA_THRESHOLD) continue;
+    if (seen % stride === 0) {
+      sample[written] = data[offset];
+      sample[written + 1] = data[offset + 1];
+      sample[written + 2] = data[offset + 2];
+      sample[written + 3] = data[offset + 3];
+      written += 4;
+    }
+    seen += 1;
+  }
+  return sample.subarray(0, written);
+}
+
 /** Index of the palette entry closest to the colour, never entry 0 (the reserved transparent slot). */
 function nearestOpaqueIndex(palette: number[][], r: number, g: number, b: number, a: number): number {
   let best = 1;
@@ -69,7 +103,7 @@ export async function encodeGif(canvas: HTMLCanvasElement): Promise<Blob> {
     // clusters' mean alpha afterwards, so a transparent pixel can be absorbed into an
     // opaque neighbour and leave the palette with no zero-alpha entry at all. Reserve
     // slot 0 rather than searching for one the merge already destroyed.
-    const opaquePalette = quantize(data, 255, { format: paletteFormat, oneBitAlpha: true });
+    const opaquePalette = quantize(visiblePixelSample(data), 255, { format: paletteFormat, oneBitAlpha: true });
     palette = [[0, 0, 0, 0], ...opaquePalette];
     index = applyPalette(data, palette, paletteFormat);
     // The matcher measures distance over RGBA, so a dark pixel just above the cutoff can be nearer

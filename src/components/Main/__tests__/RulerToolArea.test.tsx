@@ -235,6 +235,80 @@ describe('RulerToolArea', () => {
     });
   });
 
+  it('pulls one end of the standing line and leaves the other where it was (PEWORK-1032)', () => {
+    const { container: el } = renderArea();
+    drag(el, { x: 100, y: 100 }, { x: 300, y: 100 });
+
+    drag(el, { x: 302, y: 101 }, { x: 320, y: 180 });
+    expect(lineAt(el)).toEqual({ start: { x: 100, y: 100 }, end: { x: 320, y: 180 } });
+
+    drag(el, { x: 100, y: 100 }, { x: 60, y: 40 });
+    expect(lineAt(el)).toEqual({ start: { x: 60, y: 40 }, end: { x: 320, y: 180 } });
+    expect(h.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('carries the whole line, protractor leg included, by its body (PEWORK-1032)', () => {
+    const { container: el } = renderArea();
+    drag(el, { x: 100, y: 100 }, { x: 300, y: 100 });
+    drag(el, { x: 300, y: 100 }, { x: 300, y: 200 }, { altKey: true });
+
+    drag(el, { x: 200, y: 103 }, { x: 230, y: 143 });
+
+    expect(lineAt(el)).toEqual({
+      start: { x: 130, y: 140 },
+      end: { x: 330, y: 140 },
+      legEnd: { x: 330, y: 240 },
+    });
+  });
+
+  it('starts a fresh line from a press that is away from the standing one', () => {
+    const { container: el } = renderArea();
+    drag(el, { x: 100, y: 100 }, { x: 300, y: 100 });
+
+    drag(el, { x: 100, y: 400 }, { x: 250, y: 450 });
+
+    expect(lineAt(el)).toEqual({ start: { x: 100, y: 400 }, end: { x: 250, y: 450 } });
+  });
+
+  it('puts the previous line back when a plain click would leave a zero-length one (PEWORK-911)', () => {
+    const { container: el } = renderArea();
+    drag(el, { x: 100, y: 100 }, { x: 300, y: 100 });
+
+    drag(el, { x: 500, y: 500 }, { x: 500, y: 500 });
+
+    expect(lineAt(el)).toEqual({ start: { x: 100, y: 100 }, end: { x: 300, y: 100 } });
+  });
+
+  it('puts the previous line back when the gesture is cancelled by Escape or by the browser', () => {
+    const { container: el } = renderArea();
+    drag(el, { x: 100, y: 100 }, { x: 300, y: 100 });
+    const area = areaOf(el);
+
+    pointer(300, 100);
+    fireEvent.pointerDown(area, { button: 0, pointerId: 1 });
+    pointer(380, 260);
+    fireEvent.pointerMove(area, { pointerId: 1 });
+    expect(lineAt(el)?.end).toEqual({ x: 380, y: 260 });
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(lineAt(el)).toEqual({ start: { x: 100, y: 100 }, end: { x: 300, y: 100 } });
+
+    pointer(100, 100);
+    fireEvent.pointerDown(area, { button: 0, pointerId: 1 });
+    pointer(20, 20);
+    fireEvent.pointerMove(area, { pointerId: 1 });
+    fireEvent.pointerCancel(area, { pointerId: 1 });
+    expect(lineAt(el)).toEqual({ start: { x: 100, y: 100 }, end: { x: 300, y: 100 } });
+  });
+
+  it('removes a carried line that is released outside the image, like any dragged-out line', () => {
+    const { container: el } = renderArea();
+    drag(el, { x: 100, y: 100 }, { x: 300, y: 100 });
+
+    drag(el, { x: 200, y: 100 }, { x: 900, y: 700 });
+
+    expect(lineAt(el)).toBeNull();
+  });
+
   it('clears the line when the drag ends outside the image, which is Adobe first removal', () => {
     const { container: el } = renderArea();
     drag(el, { x: 10, y: 10 }, { x: 110, y: 10 });
