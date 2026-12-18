@@ -887,7 +887,14 @@ export function mergeConflict(cwd, base) {
  * is a question about the whole repository and a reader counting the entries
  * against `git worktree list` must not come up one short.
  */
+function assertInventoryBase(base) {
+  if (typeof base !== 'string' || base.trim() === '') {
+    throw new Error('Worktree inventory requires a resolved, non-empty base ref');
+  }
+}
+
 export async function collectWorktrees(cwd, { base = 'main', baseName = base, worktreeRoster = null } = {}) {
+  assertInventoryBase(base);
   const root = resolve(cwd);
   const worktrees = worktreeRoster ?? listWorktrees(root);
   const nameCollisions = historicalNameCollisions(root, base, baseName);
@@ -1274,6 +1281,7 @@ export async function listBranchOnlyRefs(
  * Runs the async version and blocks until complete.
  */
 export function collectWorktreesSync(cwd, { base = 'main', baseName = base } = {}) {
+  assertInventoryBase(base);
   // This is only used by tests and legacy callers. The main inventory script
   // should use the async version directly.
   const root = resolve(cwd);

@@ -1064,6 +1064,18 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'session-scoped-required',
     'one shared view-state box for whichever document is displayed, while view state is session data; needs owner decision on how activation swaps it',
   ],
+  'src/filters/filter-admission.ts activeProfile': [
+    'app-global',
+    'the one injected, qualified filter budget profile of this hardware; off (null) by default, a device fact, not session data',
+  ],
+  'src/filters/filter-budget-profile.ts qualifiedProfiles': [
+    'app-global',
+    'a WeakSet keyed by object identity: the proof that the qualifier made a profile, not session data',
+  ],
+  'src/filters/filter-memory-plan.ts madeOutcomes': [
+    'app-global',
+    'a WeakSet keyed by object identity: the proof that the planner made a plan or a refusal, not session data',
+  ],
   'src/filters/fade.ts CHANNELS': [
     'app-global',
     'a registry filled once at module load from the blend-mode registry, read-only afterwards',
@@ -1343,7 +1355,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const containers = moduleLevelContainers();
     expect(containers.filter((c) => !Object.hasOwn(MODULE_CONTAINERS, c))).toEqual([]);
     expect(Object.keys(MODULE_CONTAINERS).filter((c) => !containers.includes(c))).toEqual([]);
-    expect(containers.length).toBe(36);
+    expect(containers.length).toBe(39);
   });
 
   it('the known mutable tables are still declared in source', () => {

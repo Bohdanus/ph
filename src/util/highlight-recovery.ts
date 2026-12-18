@@ -50,6 +50,12 @@ export function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+function assertStrength(strength: number): void {
+  if (!(strength >= 0 && strength <= 1)) {
+    throw new RangeError('Highlight recovery strength must be within [0, 1]');
+  }
+}
+
 function assertImage(image: RgbImage, name: string): void {
   if (!Number.isInteger(image.width) || !Number.isInteger(image.height) || image.width < 1 || image.height < 1) {
     throw new RangeError(`${name} needs positive integer dimensions`);
@@ -217,9 +223,7 @@ function validateOptions(options: HighlightRecoveryOptions): number {
     }
   }
   const strength = options.strength ?? 1;
-  if (!(strength >= 0 && strength <= 1)) {
-    throw new RangeError('Highlight recovery strength must be within [0, 1]');
-  }
+  assertStrength(strength);
   return strength;
 }
 
@@ -314,6 +318,7 @@ export function recoverHighlightsCamera(sensor: RgbImage, options: HighlightReco
  * reconstructed surroundings without a luminance step. Operates on white-balanced camera RGB.
  */
 export function blowoutToNeutral(camera: RgbImage, clipCount: Float32Array, strength = 1): RgbImage {
+  assertStrength(strength);
   assertImage(camera, 'camera image');
   if (clipCount.length !== camera.width * camera.height) {
     throw new RangeError('clipCount does not match the image');
@@ -359,6 +364,7 @@ export function cameraToAp1Image(camera: RgbImage, wbToAp1: Mat3): RgbImage {
  * lightness. Operates on linear ACEScg.
  */
 export function attenuateChromaOklab(ap1: RgbImage, clipCount: Float32Array, strength = 1): RgbImage {
+  assertStrength(strength);
   assertImage(ap1, 'ACEScg image');
   if (clipCount.length !== ap1.width * ap1.height) {
     throw new RangeError('clipCount does not match the image');

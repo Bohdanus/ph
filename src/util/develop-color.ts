@@ -287,6 +287,10 @@ export function xyToTemperatureTint(x: number, y: number): TemperatureTint {
   if (!Number.isFinite(x) || !(Number.isFinite(y) && y > 0)) {
     throw new RangeError('xy chromaticity needs a finite x and a finite, positive y');
   }
+  // The CIE 1960 conversion divides by -2x + 12y + 3; zero or negative values have no uv image.
+  if (!(-2 * x + 12 * y + 3 > 0)) {
+    throw new RangeError('xy chromaticity is outside the CIE 1960 uv domain');
+  }
   const [u, v] = xyToUv(x, y);
   const distanceAtMired = (mired: number): number => {
     const [pu, pv] = planckianUv(1e6 / mired);

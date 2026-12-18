@@ -42,6 +42,7 @@ import { parseHandoffDoc } from '../lib/agent-board/handoff-import.mjs';
 import {
   __testables,
   collectWorktrees,
+  collectWorktreesSync,
   findMissingWorktrees,
   historicalNameCollisions,
   listBranchOnlyRefs,
@@ -5570,6 +5571,13 @@ describe('listBranchOnlyRefs', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('inventory base validation', () => {
+  it.each([null, '', '  ', 42])('rejects an unresolved base %s before collecting', async (base) => {
+    await expect(collectWorktrees('/unused', { base, worktreeRoster: [] })).rejects.toThrow(/resolved, non-empty base/);
+    expect(() => collectWorktreesSync('/unused', { base })).toThrow(/resolved, non-empty base/);
   });
 });
 
