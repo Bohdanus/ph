@@ -1,4 +1,6 @@
+import { reduceColorFringingInt } from '../../filters/defringe-int.ts';
 import { applyFilterStackCpu, type FilterStack } from '../../filters/filter-stack.ts';
+import type { ReduceColorFringingParams } from '../../filters/reduce-color-fringing.ts';
 import { gaussianBlurRgba8 } from '../../filters/gaussian.ts';
 import { invertPixels } from '../../tools/invert.ts';
 import type { WebGL2FilterRunner } from '../../filters/webgl2-filter-runner.ts';
@@ -8,7 +10,8 @@ import type { WebGL2FilterRunner } from '../../filters/webgl2-filter-runner.ts';
  * run on the GPU only, so a test that drives the filter processor through a dialog, the gallery or
  * replay needs a runner; this one answers each runner method with its CPU oracle. That the real
  * runner's bytes equal these oracles is proven elsewhere: the shader transcriptions in
- * `webgl2-gaussian.test.ts` and the Chrome specs (`e2e/filter-gaussian-webgl2.spec.ts`).
+ * `webgl2-gaussian.test.ts` and the Chrome specs (`e2e/filter-gaussian-webgl2.spec.ts`); for `defringe`
+ * (PEWORK-1039), `webgl2-defringe.test.ts` (the shader translated and run on a software context).
  *
  * Install it inside `vi.mock('…/webgl2-filter-runner.ts', async (importOriginal) => …)` as
  * `getWebGL2FilterRunner: () => oracleWebGL2Runner(actual)`, passing the real module (this file does
@@ -36,6 +39,8 @@ export function oracleWebGL2Runner(
     },
     gaussianBlur: (pixels: Uint8ClampedArray, width: number, height: number, radius: number) =>
       gaussianBlurRgba8(pixels, width, height, radius),
+    defringe: (pixels: Uint8ClampedArray, width: number, height: number, params: ReduceColorFringingParams) =>
+      reduceColorFringingInt({ width, height, data: pixels }, params),
   };
   return runner as unknown as WebGL2FilterRunner;
 }

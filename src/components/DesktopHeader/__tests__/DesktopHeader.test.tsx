@@ -550,6 +550,36 @@ describe('DesktopHeader', () => {
       expect(screen.getByTestId('filter-menu-unsharp-mask-button')).toBeDisabled();
       fireEvent.click(screen.getByTestId('filter-menu-other-button'));
       expect(screen.getByTestId('filter-menu-high-pass-button')).toBeDisabled();
+      expect(screen.getByTestId('filter-menu-reduce-color-fringing-button')).toBeDisabled();
+    });
+
+    // PEWORK-1039 (DF-5): Reduce Color Fringing has no CPU path; a blocked GPU disables it with its own sentence.
+    it.each([
+      [
+        'no-webgl2',
+        'Reduce Color Fringing needs the GPU (WebGL2), and it is not available in this browser. This filter does not run without a GPU. Nothing was changed.',
+      ],
+      [
+        'context-lost',
+        'Reduce Color Fringing needs the GPU, and the GPU was lost too often. Reload the page to use it again. Nothing was changed.',
+      ],
+      [
+        'compile',
+        'Reduce Color Fringing needs the GPU, and the GPU could not be set up for filters in this session. Reload the page to try again. Nothing was changed.',
+      ],
+    ])('Reduce Color Fringing… is disabled with its reason when the GPU is blocked (%s)', (reason, message) => {
+      gpu.state = { state: 'blocked', reason };
+      renderHeader();
+      fireEvent.click(screen.getByRole('button', { name: 'Filter' }));
+      fireEvent.click(screen.getByTestId('filter-menu-other-button'));
+      const item = screen.getByTestId('filter-menu-reduce-color-fringing-button');
+      expect(item).toBeDisabled();
+      expect(item).toHaveAttribute('title', message);
+      const reasonNode = screen.getByTestId('filter-menu-reduce-color-fringing-reason');
+      expect(reasonNode).toHaveTextContent(message);
+      expect(item).toHaveAttribute('aria-describedby', reasonNode.id);
+      fireEvent.click(item);
+      expect(screen.queryByTestId('filter-dialog-stub')).toBeNull();
     });
 
     it.each(['unknown', 'lost', 'restoring'])('stays offered while the GPU is %s: the dialog asks again', (state) => {
@@ -692,6 +722,7 @@ describe('DesktopHeader', () => {
       text: 'Unsharp Mask…',
       itemId: 'filter-menu-unsharp-mask',
       type: 'sharpen.unsharp-mask',
+      siblings: ['Unsharp Mask…'],
     },
     {
       category: 'Other',
@@ -700,8 +731,19 @@ describe('DesktopHeader', () => {
       text: 'High Pass…',
       itemId: 'filter-menu-high-pass',
       type: 'other.high-pass',
+      siblings: ['High Pass…', 'Reduce Color Fringing…'],
     },
-  ])('Filter ▸ $category ▸ $text', ({ category, categoryTestId, label, text, itemId, type }) => {
+    // PEWORK-1039: this app's own filter (not an Adobe command, never "Defringe"), after High Pass.
+    {
+      category: 'Other',
+      categoryTestId: 'filter-menu-other',
+      label: 'Reduce Color Fringing',
+      text: 'Reduce Color Fringing…',
+      itemId: 'filter-menu-reduce-color-fringing',
+      type: 'other.fringe-reduction',
+      siblings: ['High Pass…', 'Reduce Color Fringing…'],
+    },
+  ])('Filter ▸ $category ▸ $text', ({ category, categoryTestId, label, text, itemId, type, siblings }) => {
     const paintedLayer = (overrides = {}) =>
       createMockLayer({ id: 'a', bitmap: {} as ImageBitmap, ...overrides }) as unknown as Record<string, unknown>;
 
@@ -715,7 +757,7 @@ describe('DesktopHeader', () => {
       fireEvent.click(screen.getByTestId(`${categoryTestId}-button`));
     }
 
-    it('is the only command of its submenu, named as Photoshop names it', () => {
+    it('sits in its submenu, in menu order, named as the menu names it', () => {
       renderHeader();
       fireEvent.click(screen.getByRole('button', { name: 'Filter' }));
       const submenu = screen.getByTestId(`${categoryTestId}-button`);
@@ -727,7 +769,9 @@ describe('DesktopHeader', () => {
         within(screen.getByTestId(categoryTestId))
           .getAllByRole('button')
           .map((button) => button.textContent)
-      ).toEqual([text]);
+      ).toEqual(siblings);
+      expect(siblings).toContain(text);
+      expect(screen.getByTestId(`${itemId}-button`)).toHaveTextContent(text);
     });
 
     it('opens its own dialog, closes the menu, and closes the dialog when it ends', () => {

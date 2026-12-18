@@ -53,6 +53,13 @@ describe('the Filter Gallery catalog', () => {
         available: false,
         unavailableReason: reason('Filter ▸ Other ▸ High Pass…'),
       },
+      // PEWORK-1039: listed as the other parametric filters are, NOT usable in a Gallery stack; it points at the menu.
+      {
+        type: 'other.fringe-reduction',
+        label: 'Reduce Color Fringing',
+        available: false,
+        unavailableReason: reason('Filter ▸ Other ▸ Reduce Color Fringing…'),
+      },
     ]);
   });
 

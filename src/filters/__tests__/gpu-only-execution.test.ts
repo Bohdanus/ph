@@ -175,6 +175,16 @@ const ORACLE_KERNELS: Readonly<
     definedIn: 'src/filters/unsharp-mask.ts',
     allowed: { 'src/filters/filter-registry.ts': "High Pass's oracle definition (its `cpu`)" },
   },
+  // PEWORK-1039: Reduce Color Fringing's byte oracle, and its float quality oracle, which nothing in production runs.
+  reduceColorFringingInt: {
+    definedIn: 'src/filters/defringe-int.ts',
+    allowed: { 'src/filters/filter-registry.ts': "Reduce Color Fringing's oracle definition (its `cpu`)" },
+  },
+  reduceColorFringing: { definedIn: 'src/filters/reduce-color-fringing.ts', allowed: {} },
+  defringeRgba8: {
+    definedIn: 'src/util/defringe.ts',
+    allowed: { 'src/filters/reduce-color-fringing.ts': 'the float quality oracle is defined from it' },
+  },
   invertPixels: {
     definedIn: 'src/tools/invert.ts',
     // Its own file (`tools/invert.ts`) also runs it in production: Image ▸ Adjustments ▸ Invert, a
@@ -318,9 +328,9 @@ describe('behaviour: every GPU-form algorithm is refused without a GPU, its cpu 
       .map(([algo]) => [type, Number(algo)] as const);
   });
 
-  it('there is something to check: Invert, Gaussian Blur, Unsharp Mask and High Pass', () => {
+  it('there is something to check: Invert, Gaussian Blur, Unsharp Mask, High Pass and Reduce Color Fringing', () => {
     expect(withGpuForm.map(([type]) => type).sort()).toEqual(
-      ['adjustment.invert', 'blur.gaussian', 'other.high-pass', 'sharpen.unsharp-mask'].sort()
+      ['adjustment.invert', 'blur.gaussian', 'other.fringe-reduction', 'other.high-pass', 'sharpen.unsharp-mask'].sort()
     );
   });
 

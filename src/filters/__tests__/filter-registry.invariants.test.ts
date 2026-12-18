@@ -10,6 +10,8 @@ import {
   type FilterParams,
   type FilterRaster,
 } from '../filter-registry.ts';
+import { decodeQ20Table, fringeGateQ12, linearQ16, linearToOklabQ16, reduceColorFringingInt } from '../defringe-int.ts';
+import type { ReduceColorFringingParams } from '../reduce-color-fringing.ts';
 import { gaussianBlurRgba8, gaussianWeights } from '../gaussian.ts';
 import { runSliced } from '../sliced-runner.ts';
 
@@ -388,6 +390,11 @@ const UNCOVERED: Readonly<Record<string, string>> = {
     'Surface Blur weights neighbours by 1 - sqrt(d2) / (r + 1) in doubles, so a byte-exact oracle would ' +
     'transcribe the implementation; its independent bilateral oracle (`studio-filters.test.ts`) agrees within ' +
     '±1 level only. Byte identity rests on the self-pin below and the util’s tiling/apron tests.',
+  'other.fringe-reduction':
+    'Reduce Color Fringing algo 1 IS an integer design defined by its tables (sRGB, cube root, hue, weights): a ' +
+    'byte-exact oracle here would transcribe `defringe-int.ts`. Its stages are pinned by table and output digests ' +
+    'and hand ties in `defringe-int.test.ts`, its quality is measured against the float version within the ' +
+    'contract (`defringe-quality.test.ts`), and the shader equals it in `webgl2-defringe.test.ts`. Self-pins here.',
 };
 
 type Behaviour = Readonly<{
@@ -405,6 +412,8 @@ const BEHAVIOUR: Readonly<Record<string, Behaviour>> = {
   'blur.gaussian': { alpha: 'window', flat: 'fixed', transparentBlack: [0, 0, 0, 0] },
   'sharpen.unsharp-mask': { alpha: 'kept', flat: 'fixed', transparentBlack: [0, 0, 0, 0] },
   'other.high-pass': { alpha: 'kept', flat: 'grey', transparentBlack: [128, 128, 128, 0] },
+  // A flat image has no edge, so no pixel is gated and every byte stays; alpha is never touched.
+  'other.fringe-reduction': { alpha: 'kept', flat: 'fixed', transparentBlack: [0, 0, 0, 0] },
   'noise.median': { alpha: 'window', flat: 'fixed', transparentBlack: [0, 0, 0, 0] },
   'blur.surface': { alpha: 'window', flat: 'fixed', transparentBlack: [0, 0, 0, 0] },
   'noise.dust-and-scratches': { alpha: 'window', flat: 'fixed', transparentBlack: [0, 0, 0, 0] },
@@ -420,9 +429,42 @@ const NOT_TIGHT: Readonly<Record<string, string>> = {
     'identity there), so the declared halo is one more than the reach. Safe: over-declaring only costs apron.',
   'sharpen.unsharp-mask@1:min': 'Its blur is Gaussian radius 0.1: see blur.gaussian@1:min.',
   'other.high-pass@1:min': 'Its blur is Gaussian radius 0.1: see blur.gaussian@1:min.',
+  'other.fringe-reduction@1:min':
+    'Both amounts are 0 at the minimum: no pixel is gated, the filter is the identity, as its isIdentity says.',
   'blur.surface@1:min':
     'Threshold 1 gives weight 1 - d to a neighbour at tonal distance d < 1, i.e. only to identical pixels, ' +
     'whose mean is the pixel itself: the filter is the identity at threshold 1, as its isIdentity says.',
+};
+
+/**
+ * Types whose output at a visible pixel DOES depend on the colour hidden under alpha 0, and why. The invariant is
+ * checked the other way round for them (some visible pixel must move), so a row that is no longer true fails.
+ */
+const READS_HIDDEN_COLOUR: Readonly<Record<string, string>> = {
+  'other.fringe-reduction':
+    'Algo 1 (DF-2, as landed) detects edges on the straight linear RGB of every pixel: the luminance window ' +
+    '(max - min) and the Sobel magnitudes read the colour of alpha-0 pixels, so a hidden colour can open or close ' +
+    'the gate of a visible neighbour. Only the gate: the chroma it propagates is weighted by alpha, so a hidden ' +
+    'colour is never copied into a visible pixel. Accepted for algo 1 because it is not reachable: the filter ' +
+    'processor (src/tools/filter.ts) reads its input from a 2D canvas (drawImage, then getImageData), and canvas ' +
+    'storage is premultiplied, so RGB under alpha 0 reads back as (0, 0, 0). A future input path that does not go ' +
+    'through a canvas must bring algo 2.',
+};
+
+/** Algo 1's fringe gate (Q12) for a raster, set up exactly as `reduceColorFringingInt` sets it up. */
+const fringeGateOf = (raster: Raster, params: ReduceColorFringingParams): Int32Array => {
+  const count = raster.width * raster.height;
+  const decode = decodeQ20Table();
+  const linear = new Int32Array(count * 3);
+  const alpha = new Uint8Array(count);
+  const lab = new Int32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    const [r, g, b, a] = raster.data.subarray(i * 4, i * 4 + 4);
+    linear.set([linearQ16(r!), linearQ16(g!), linearQ16(b!)], i * 3);
+    alpha[i] = a!;
+    linearToOklabQ16(decode[r!]!, decode[g!]!, decode[b!]!, lab, i * 3);
+  }
+  return fringeGateQ12(raster.width, raster.height, linear, alpha, lab, params);
 };
 
 /** Parameter sets that are not an identity but leave `FIXED` unchanged, and why. */
@@ -465,6 +507,13 @@ const PINS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
     max: 'c8859b4f2ecd265214aae1427b0c5592afcdde6cf5f7788e64e4e281121b10f6',
     mid: 'd8939747b811e4f4fd276bac18ab7f825da280959de343f7206f96a3d3aa6449',
   },
+  'other.fringe-reduction@1': {
+    // Self-pins (UNCOVERED).
+    default: '69b4a03cb35e0b453f4b8b7da7ab42fa17e85075df016635b87d2ff2d1106032',
+    min: FIXED_SHA, // both amounts 0 is the identity
+    max: 'cac345fc06f31cd4b389b286865034c5ad825fe495ca66108ae1886393c5e760',
+    mid: '51ccb781acf55f2bf9fd5414a979f11eb45650bf41106b35314f643ebd8bd7f5',
+  },
   'noise.median@1': {
     default: MEDIAN_R1_SHA,
     max: 'c17152c96eb579335ad1324da876555f8038444a75c91f2fe842a1237e48a8c6',
@@ -502,6 +551,8 @@ const MID: Readonly<Record<string, FilterParams>> = {
   'blur.gaussian': { radius: 2.5 },
   'sharpen.unsharp-mask': { amount: 250, radius: 2.5, threshold: 5 },
   'other.high-pass': { radius: 7.3 },
+  // Amounts off the ends (the mix's rounding), a width and a reach that neither end reaches.
+  'other.fringe-reduction': { purpleAmount: 40, greenAmount: 70, fringeWidth: 2, reach: 3 },
   'noise.median': { radius: 3 },
   'blur.surface': { radius: 4, threshold: 40 },
   'noise.dust-and-scratches': { radius: 3, threshold: 25 },
@@ -807,12 +858,42 @@ describe('every registered filter keeps the registry’s invariants (G-INV)', ()
     const before = run(c, FIXED);
     const after = run(c, repainted);
     let visible = 0;
+    let moved = 0;
+    const reads = Object.hasOwn(READS_HIDDEN_COLOUR, c.type) && !c.definition.isIdentity?.(c.set.params);
     for (let i = 0; i < before.length; i += 4) {
       if (before[i + 3] === 0 && after[i + 3] === 0) continue;
       visible++;
-      expect([...after.subarray(i, i + 4)], `pixel ${i / 4}`).toEqual([...before.subarray(i, i + 4)]);
+      if (after.subarray(i, i + 4).join() !== before.subarray(i, i + 4).join()) moved++;
+      if (!reads) expect([...after.subarray(i, i + 4)], `pixel ${i / 4}`).toEqual([...before.subarray(i, i + 4)]);
     }
     expect(visible).toBeGreaterThan(0);
+    if (!reads) return;
+    // An exempt type must still show it (else its READS_HIDDEN_COLOUR row is stale), and only through the gate:
+    // alpha never moves, and every visible pixel that moved is gated (G > 0) in one of the two runs and has a gate
+    // that differs between the runs within its reach (its own or a neighbour's, whose weight is 1 - G). A pixel
+    // whose whole window has the same gates must not move: the hidden colour changes where the filter acts, never
+    // what it copies (a hidden neighbour's weight is 0 through its alpha).
+    expect(moved, READS_HIDDEN_COLOUR[c.type]).toBeGreaterThan(0);
+    const params = c.set.params as unknown as ReduceColorFringingParams;
+    const gateBefore = fringeGateOf(FIXED, params);
+    const gateAfter = fringeGateOf(repainted, params);
+    for (let i = 0; i < before.length; i += 4) {
+      expect(after[i + 3], `alpha of pixel ${i / 4}`).toBe(before[i + 3]);
+      expect(before[i + 3], `alpha of pixel ${i / 4} against the input`).toBe(FIXED.data[i + 3]);
+      // A hidden pixel keeps its own (repainted) colour: only visible pixels are asked about.
+      if (before[i + 3] === 0 || after.subarray(i, i + 4).join() === before.subarray(i, i + 4).join()) continue;
+      const k = i / 4;
+      expect(Math.max(gateBefore[k]!, gateAfter[k]!), `gate of moved pixel ${k}`).toBeGreaterThan(0);
+      const [x, y] = [k % FIXED.width, Math.floor(k / FIXED.width)];
+      let gateMoved = false;
+      for (let ny = Math.max(0, y - params.reach); ny <= Math.min(FIXED.height - 1, y + params.reach); ny++) {
+        for (let nx = Math.max(0, x - params.reach); nx <= Math.min(FIXED.width - 1, x + params.reach); nx++) {
+          const j = ny * FIXED.width + nx;
+          if (gateBefore[j] !== gateAfter[j]) gateMoved = true;
+        }
+      }
+      expect(gateMoved, `pixel ${k} moved with every gate in its window unchanged`).toBe(true);
+    }
   });
 
   it.each(CASES)('$label: a flat image, semi-transparent included, maps to the hand-computed pixel', (c) => {
@@ -928,7 +1009,12 @@ describe('every registered filter keeps the registry’s invariants (G-INV)', ()
   it.each(runFormCases)(
     '$label: the GPU run form, on a runner whose blur is the CPU Gaussian, gives cpu’s bytes',
     (c) => {
-      const runner = { gaussianBlur: gaussianBlurRgba8 };
+      // Reduce Color Fringing's form calls `defringe`; given the oracle, this checks it passes the stored integers.
+      const runner = {
+        gaussianBlur: gaussianBlurRgba8,
+        defringe: (data: Uint8ClampedArray, width: number, height: number, params: never) =>
+          reduceColorFringingInt({ width, height, data }, params),
+      };
       const gpu = c.algorithm.gpu as { run: NonNullable<Extract<FilterAlgorithm['gpu'], { run: unknown }>>['run'] };
       expect(gpu.run(runner as never, FIXED, c.set.params)).toEqual(run(c, FIXED));
     }

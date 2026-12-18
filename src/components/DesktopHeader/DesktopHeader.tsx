@@ -768,7 +768,8 @@ const DesktopHeader = () => {
             Those two pages were read for PEWORK-246 by its coordinator in the built-in browser; the
             fetch tool is refused by that site (HTTP 403). `Filter ▸ Other ▸ High Pass…` is listed under
             "Other filters" in Adobe's filter effects reference, which gives no Radius range; see
-            `FILTER_MENU`. Only
+            `FILTER_MENU`. `Filter ▸ Other ▸ Reduce Color Fringing…` is this app's own filter, not an Adobe
+            command (ADR 0011 D9). Only
             commands that work end to end are offered, one category submenu each, from `FILTER_MENU`;
             the commands Adobe lists that are not built yet are not shown until each is verified. */}
         <li className="relative" ref={filterMenuRef}>
@@ -837,7 +838,7 @@ const DesktopHeader = () => {
                           return (
                             <li key={type}>
                               <button
-                                className={MENU_ITEM_BUTTON}
+                                className={`${MENU_ITEM_BUTTON} whitespace-nowrap`}
                                 type="button"
                                 disabled={!hasImage || refusal !== null}
                                 title={refusal ?? undefined}
