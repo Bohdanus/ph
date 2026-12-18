@@ -303,6 +303,10 @@ const REVIEWED = {
       'Model/provider fixtures use unique OS temporary directories. OpenCode environment overrides and Windows PATH changes are restored in finally blocks. Subprocesses cover the local CLI, owned local child processes for signal cleanup, and Windows taskkill of a test-owned child.',
     patterns: `filesystem-write:link=4 filesystem-write:mkdir=21 filesystem-write:mkdtemp=49 filesystem-write:rm=49 filesystem-write:symlinkSync=13 filesystem-write:writeFile=20 process-env-write:assignment:<computed>=2 process-env-write:assignment:PATH=2 process-env-write:delete:<computed>=1 process-env-write:delete:PATH=1 subprocess:spawn=1 subprocess:spawnSync=2`,
   },
+  'free-model-nemotron-cooldown.test.mjs': {
+    scope: 'Cooldown fixtures use one unique OS temporary directory, removed in a finally block.',
+    patterns: `filesystem-write:mkdtemp=1 filesystem-write:rm=1`,
+  },
   'free-model-quarantine.test.mjs': {
     scope: 'Quarantine fixtures use unique OS temporary directories.',
     patterns: `filesystem-write:mkdtemp=12 filesystem-write:rm=12`,
@@ -528,6 +532,10 @@ const REVIEWED = {
     scope:
       'Fixtures are temporary; shared node_modules is read for resolution and writes are gated by physical checkout ownership.',
     patterns: `subprocess:spawnSync=6 filesystem-write:mkdtempSync=5 filesystem-write:writeFileSync=10 filesystem-write:rmSync=9 filesystem-write:mkdirSync=2 filesystem-write:symlinkSync=3`,
+  },
+  'workflow-action-pins.test.mjs': {
+    scope: 'Reads the workflow files under .github/workflows; no writes, subprocesses or environment changes.',
+    patterns: ``,
   },
   'worktree-inventory.test.mjs': {
     scope:
