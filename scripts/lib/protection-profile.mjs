@@ -17,6 +17,15 @@ export const VALIDATION_HOOKS = ['pre-commit', 'pre-push'];
 
 export const HUMAN_MACHINE_FILE = '/etc/ph-human-machine';
 
+/**
+ * The two commands that provision the machine marker, as the human-workflow doc gives them. The marker has to be
+ * root-owned and not group- or world-writable, which is why it needs sudo: a process running as the same user, an
+ * agent included, cannot create it. Shown by `npm run human` when the marker is missing.
+ */
+export function humanMachineEnableCommands(file = HUMAN_MACHINE_FILE) {
+  return [`printf '%s\\n' ph-human-machine-v1 | sudo tee ${file} >/dev/null`, `sudo chmod 644 ${file}`];
+}
+
 // The machine administrator provisions this opt-in outside the repository.
 export function humanMachineAllowed(file = HUMAN_MACHINE_FILE, stat = lstatSync, read = readFileSync) {
   try {
