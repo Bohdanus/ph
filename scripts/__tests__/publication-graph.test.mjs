@@ -65,7 +65,9 @@ it.each(['replace', 'graft'])('rejects forged %s ancestry during delivery classi
   await expect(
     publishMain(candidate, {
       cwd,
-      env,
+      env: Object.fromEntries(
+        Object.entries(env).filter(([key]) => !['GIT_NO_REPLACE_OBJECTS', 'GIT_GRAFT_FILE'].includes(key))
+      ),
       dependencies: {
         tmpSpace: () => ({ ok: true }),
         guard: { lease: async () => ({ ok: true, release: async () => {} }) },
