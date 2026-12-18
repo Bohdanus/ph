@@ -187,7 +187,7 @@ export function judge(workflow, scenarios = SCENARIOS) {
   if (job['continue-on-error'] !== undefined && job['continue-on-error'] !== false) findings.push('continue-on-error');
   if (coverage.if !== undefined) findings.push('coverage-step-conditional');
   if (upload.with?.['if-no-files-found'] !== 'error') findings.push('missing-file-policy-weakened');
-  if (!/^actions\/upload-artifact@v4$/.test(upload.uses)) findings.push('artifact-identity-changed');
+  if (!/^actions\/upload-artifact@(v4|[0-9a-f]{40})$/.test(upload.uses)) findings.push('artifact-identity-changed');
   if (upload.with?.name !== 'e2e-helper-coverage-${{ github.run_id }}-attempt-${{ github.run_attempt }}') {
     findings.push('artifact-identity-changed');
   }
