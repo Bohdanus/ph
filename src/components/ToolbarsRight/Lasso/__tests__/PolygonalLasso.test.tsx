@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
 import PolygonalLasso from '../PolygonalLasso.tsx';
@@ -168,5 +168,25 @@ describe('PolygonalLasso Mode toggle accessibility', () => {
     fireEvent.click(getModeButton());
     expect(mockPatchToolArgs).toHaveBeenCalledTimes(2);
     expect(mockPatchToolArgs).toHaveBeenLastCalledWith('polygonal-lasso', { fill: false });
+  });
+});
+
+describe('PolygonalLasso Mode toggle presentation', () => {
+  beforeEach(() => {
+    setToolArgsResult(false);
+  });
+
+  it('shows exactly the current mode as the visible text, never both names', () => {
+    const { rerender } = render(<PolygonalLasso />);
+    expect(getModeButton().textContent).toBe('Outline');
+
+    setToolArgsResult(true);
+    rerender(<PolygonalLasso />);
+    expect(getModeButton().textContent).toBe('Fill');
+  });
+
+  it('keeps the visible Mode caption inside the named group', () => {
+    render(<PolygonalLasso />);
+    expect(within(screen.getByRole('group', { name: 'Mode' })).getByText('Mode')).toBeInTheDocument();
   });
 });

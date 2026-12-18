@@ -1,6 +1,6 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Selection } from '../../../../contexts/general-types.ts';
 import { SELECTION_ACTION } from '../../../../util/constants.ts';
 import FreehandLasso from '../FreehandLasso.tsx';
@@ -359,6 +359,13 @@ describe('FreehandLasso toolbar', () => {
 });
 
 describe('FreehandLasso Mode toggle accessibility', () => {
+  // Reset here, not at the end of a test body: a failed assertion would otherwise leave `perToolArgs` set and
+  // turn the unrelated 'negative paths' test below red as well.
+  afterEach(() => {
+    perToolArgs.value = null;
+    mockPatchToolArgs.mockReset();
+  });
+
   beforeEach(() => {
     setToolArgsResult(false);
     perToolArgs.value = null;
@@ -435,8 +442,28 @@ describe('FreehandLasso Mode toggle accessibility', () => {
       fill: true,
       lineWidth: 11,
     });
-    perToolArgs.value = null;
-    mockPatchToolArgs.mockReset();
+  });
+});
+
+describe('FreehandLasso Mode toggle presentation', () => {
+  beforeEach(() => {
+    setToolArgsResult(false);
+    setSelectionState();
+    setStoreSelections([]);
+  });
+
+  it('shows exactly the current mode as the visible text, never both names', () => {
+    const { rerender } = render(<FreehandLasso />);
+    expect(getModeButton().textContent).toBe('Outline');
+
+    setToolArgsResult(true);
+    rerender(<FreehandLasso />);
+    expect(getModeButton().textContent).toBe('Fill');
+  });
+
+  it('keeps the visible Mode caption inside the named group', () => {
+    render(<FreehandLasso />);
+    expect(within(screen.getByRole('group', { name: 'Mode' })).getByText('Mode')).toBeInTheDocument();
   });
 });
 
