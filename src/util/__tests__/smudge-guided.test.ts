@@ -28,6 +28,21 @@ describe('splitLowHigh', () => {
     for (let index = 0; index < data.length; index += 1) expect(low[index] + high[index]).toBeCloseTo(data[index], 6);
   });
 
+  it('keeps alpha untouched in the low band and zero in the high band when splitAlpha is false (PEWORK-447)', () => {
+    const data = raster(30, 20, (x, y) => 0.3 + 0.2 * hash(x, y) + (x > 15 ? 0.4 : 0));
+    for (let pixel = 0; pixel < 30 * 20; pixel += 1) data[pixel * 4 + 3] = (pixel % 7) / 7;
+    const { low, high } = splitLowHigh(data, 30, 20, { radius: 3, splitAlpha: false });
+    for (let pixel = 0; pixel < 30 * 20; pixel += 1) {
+      expect(low[pixel * 4 + 3]).toBe(data[pixel * 4 + 3]);
+      expect(high[pixel * 4 + 3]).toBe(0);
+    }
+    // The colour planes still split and reconstruct exactly.
+    for (let index = 0; index < data.length; index += 1) expect(low[index] + high[index]).toBeCloseTo(data[index], 6);
+    // The default is unchanged: alpha is split like the colour planes.
+    const split = splitLowHigh(data, 30, 20, { radius: 3 });
+    expect(split.high.some((value, index) => index % 4 === 3 && value !== 0)).toBe(true);
+  });
+
   it('puts a flat image entirely in the low band', () => {
     const data = raster(24, 24, () => 0.37);
     const { low, high } = splitLowHigh(data, 24, 24, { radius: 3 });

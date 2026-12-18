@@ -20,6 +20,12 @@ export type GuidedSplitOptions = {
   epsilon?: number;
   /** The high band is clamped to `+-detailClamp` so one fireflies pixel cannot dominate. */
   detailClamp?: number;
+  /**
+   * Split the alpha plane like the colour planes (default). When false the low band carries the
+   * original alpha untouched and the high band's alpha is exactly 0, so a caller that keeps alpha
+   * fixed cannot have it moved by the add-back.
+   */
+  splitAlpha?: boolean;
 };
 
 export type GuidedSplit = {
@@ -96,6 +102,7 @@ export const splitLowHigh = (
   const epsilon = options.epsilon !== undefined && options.epsilon > 0 ? options.epsilon : DEFAULT_GUIDED_EPSILON;
   const detailClamp =
     options.detailClamp !== undefined && options.detailClamp > 0 ? options.detailClamp : DEFAULT_DETAIL_CLAMP;
+  const splitAlpha = options.splitAlpha !== false;
   const pixelCount = width * height;
 
   const guide = new Float32Array(pixelCount);
@@ -127,6 +134,10 @@ export const splitLowHigh = (
   const high = new Float32Array(data.length);
 
   for (let component = 0; component < 4; component++) {
+    if (component === 3 && !splitAlpha) {
+      for (let pixel = 0; pixel < pixelCount; pixel++) low[pixel * 4 + 3] = data[pixel * 4 + 3];
+      continue;
+    }
     for (let pixel = 0; pixel < pixelCount; pixel++) {
       channel[pixel] = data[pixel * 4 + component];
       product[pixel] = guide[pixel] * channel[pixel];

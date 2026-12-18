@@ -174,7 +174,10 @@ export const applySmudgePickupToRegion = (
   const original = args.preserveTexture === true ? raster.data : null;
   let high: Float32Array | null = null;
   if (original) {
-    const split = splitLowHigh(original, width, height, { radius: plan.textureRadius });
+    const split = splitLowHigh(original, width, height, {
+      radius: plan.textureRadius,
+      splitAlpha: args.preserveAlpha !== true,
+    });
     raster.data = split.low;
     high = split.high;
   }
