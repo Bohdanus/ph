@@ -11,7 +11,8 @@ import { toolbarMap, type ToolbarTool } from '../toolbar-mapping.ts';
  *
  *   R1  no scrolling inside the bar, and no overlapping controls or labels;
  *   R3  consistent label placement: a label stands on the same row as, and to the left of, the slider, select or
- *       text field it names;
+ *       text field it names. Only labels that are SEPARATE from their control (`for=`/`htmlFor`) are checked; a label
+ *       that wraps its control (the usual stacked caption-over-slider) is the house pattern and is not measured;
  *   R4  text contrast, in the dark default theme and in the light one.
  *
  * The tool list is walked out of `toolbarMap`, never copied, so a tool added tomorrow is audited tomorrow. A tool

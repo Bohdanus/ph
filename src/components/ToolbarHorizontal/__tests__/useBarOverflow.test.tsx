@@ -125,7 +125,7 @@ describe('useBarOverflow', () => {
     expect(total).toBeLessThanOrEqual(600 - 72);
   });
 
-  it('never moves a pinned action button, even when the row cannot be made to fit', () => {
+  it('never moves a pinned action button, and moves only what can move when the row cannot fit', () => {
     const parts: Part[] = [
       { id: 's1', w: 200, kind: 'slider' },
       { id: 'copy', w: 300, kind: 'button', text: 'Copy' },
