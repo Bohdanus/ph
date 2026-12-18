@@ -92,7 +92,8 @@ export function useBarOverflow(wrapperRef: RefObject<HTMLElement | null>, toolKe
       remaining.delete(child);
       child.setAttribute('data-bar-overflow', '');
     }
-    setOverflowing(true);
+    // A More button whose panel would be empty (everything left is pinned or help text) is no use to anyone.
+    setOverflowing(children.some((child) => child.hasAttribute('data-bar-overflow')));
   }, [wrapperRef]);
 
   useEffect(() => {
