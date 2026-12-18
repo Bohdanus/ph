@@ -438,6 +438,11 @@ const REVIEWED = {
       'Linux procfs and platform command fixtures are mocked except for the current-process identity smoke test, which uses read-only procfs or one bounded ps/PowerShell query; no files or databases are written.',
     patterns: '',
   },
+  'ci-evidence-collector.test.mjs': {
+    scope:
+      'Collector/model tests use synthetic in-memory reports and injected provider/journal adapters; unique OS temporary directories hold the durable-journal, replay, and CLI path regression files and are removed after each test. The CLI regression invokes one isolated bounded parser child, and the non-Windows special-file regression creates a FIFO only inside its temporary artifact root; no repository, network or database is touched.',
+    patterns: `filesystem-write:mkdtemp=8 filesystem-write:mkdir=3 filesystem-write:rm=1 filesystem-write:writeFile=13 filesystem-write:symlink=2 subprocess:execFileSync=1`,
+  },
   'ci-brief.test.mjs': {
     scope:
       'The gh client is an injected fake that serves fixture JSON and log text; nothing touches the network, the filesystem or a subprocess. Output is captured by stubbing the stdout and stderr writers inside one test.',
