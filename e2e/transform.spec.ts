@@ -126,6 +126,7 @@ test.describe('Transform tool', () => {
 
   test('resizeX slider scales layer horizontally', async ({ page }, testInfo) => {
     await page.goto('/');
+    await expect(page.getByTestId('workspace-canvas')).toBeVisible(); // boundingBox() does not wait for layout
     const canvasBox = (await page.getByTestId('workspace-canvas').boundingBox()) ?? null;
     expect(canvasBox).not.toBeNull();
     const box = canvasBox!;
@@ -164,6 +165,7 @@ test.describe('Transform tool', () => {
 
   test('resizeY slider scales layer vertically', async ({ page }, testInfo) => {
     await page.goto('/');
+    await expect(page.getByTestId('workspace-canvas')).toBeVisible(); // boundingBox() does not wait for layout
     const canvasBox = (await page.getByTestId('workspace-canvas').boundingBox()) ?? null;
     expect(canvasBox).not.toBeNull();
     const box = canvasBox!;
@@ -202,6 +204,7 @@ test.describe('Transform tool', () => {
 
   test('skewX slider slants layer horizontally', async ({ page }, testInfo) => {
     await page.goto('/');
+    await expect(page.getByTestId('workspace-canvas')).toBeVisible(); // boundingBox() does not wait for layout
     const canvasBox = (await page.getByTestId('workspace-canvas').boundingBox()) ?? null;
     expect(canvasBox).not.toBeNull();
     const box = canvasBox!;
@@ -240,6 +243,7 @@ test.describe('Transform tool', () => {
 
   test('skewY slider slants layer vertically', async ({ page }, testInfo) => {
     await page.goto('/');
+    await expect(page.getByTestId('workspace-canvas')).toBeVisible(); // boundingBox() does not wait for layout
     const canvasBox = (await page.getByTestId('workspace-canvas').boundingBox()) ?? null;
     expect(canvasBox).not.toBeNull();
     const box = canvasBox!;
@@ -278,6 +282,7 @@ test.describe('Transform tool', () => {
 
   test('rotates a drawn layer 90 degrees and keeps the rotation after the commit', async ({ page }, testInfo) => {
     await page.goto('/');
+    await expect(page.getByTestId('workspace-canvas')).toBeVisible(); // boundingBox() does not wait for layout
     const canvasBox = (await page.getByTestId('workspace-canvas').boundingBox()) ?? null;
     expect(canvasBox, 'workspace canvas should have visible coordinates').not.toBeNull();
     const box = canvasBox!;
@@ -364,6 +369,7 @@ test.describe('Transform tool', () => {
    */
   test('a rotate is one history entry that one undo returns to the original pixels', async ({ page }, testInfo) => {
     await page.goto('/');
+    await expect(page.getByTestId('workspace-canvas')).toBeVisible(); // boundingBox() does not wait for layout
     const canvasBox = (await page.getByTestId('workspace-canvas').boundingBox()) ?? null;
     expect(canvasBox, 'workspace canvas should have visible coordinates').not.toBeNull();
     const box = canvasBox!;
@@ -439,6 +445,7 @@ test.describe('Transform tool', () => {
     page,
   }, testInfo) => {
     await page.goto('/');
+    await expect(page.getByTestId('workspace-canvas')).toBeVisible(); // boundingBox() does not wait for layout
     const canvasBox = (await page.getByTestId('workspace-canvas').boundingBox()) ?? null;
     expect(canvasBox, 'workspace canvas should have visible coordinates').not.toBeNull();
     const box = canvasBox!;
@@ -519,6 +526,7 @@ test.describe('Transform tool', () => {
     // no button press and no tool switch. Until this test existed, the only way to land a
     // transform was to leave the tool.
     await page.goto('/');
+    await expect(page.getByTestId('workspace-canvas')).toBeVisible(); // boundingBox() does not wait for layout
     const canvasBox = (await page.getByTestId('workspace-canvas').boundingBox()) ?? null;
     expect(canvasBox, 'workspace canvas should have visible coordinates').not.toBeNull();
     const box = canvasBox!;
