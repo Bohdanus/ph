@@ -55,3 +55,13 @@ Only a reply to the latest handoff with the exact message ID and code, work item
 The fixture includes the 16 Dec executor example: PEMSG-2271 preserves the attempt-1 candidate referenced by PEMSG-2260, but that reply changes the next work to candidate review and lawful disposition. It is not treated as an ACK, reassignment, or closure. The candidate reference is retained and the original obligation age remains visible.
 
 PEWORK-227 remains the coordination record for this bounded R0 shadow slice. A fixture result is not proof of live runtime enrollment, rollout readiness, task completion, or authorization to change coordination state. Free-model review is advisory and does not choose rows, call King, or influence ACK/claim behavior.
+
+### Local card size report
+
+Run `npm run --silent king:context -- --card-size-report cards.json` on an
+already-authorized local JSON array of objects with `code`, `body`, and optional
+`evidence` fields. Use `-` for stdin. The report lists codes and UTF-8 byte counts
+when body exceeds 4,096 bytes or evidence exceeds 2,048 bytes. It omits card
+text, orders codes lexicographically, accepts at most 1,000 cards, 16 MiB of serialized input, and 8 MiB of
+combined card text, and exits 2 for invalid
+input. It does not connect to King or change cards.
