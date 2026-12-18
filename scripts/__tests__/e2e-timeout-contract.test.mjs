@@ -323,7 +323,7 @@ describe('E2E timeout contract', () => {
       'scripts/__tests__/e2e-run.test.mjs': 1,
       'scripts/__tests__/free-chat-search-agent.test.mjs': 1,
       'scripts/__tests__/free-model-kilo.test.mjs': 4,
-      'scripts/__tests__/free-model-pool.test.mjs': 3,
+      'scripts/__tests__/free-model-pool.test.mjs': 4,
       'scripts/__tests__/hook-dispatcher.test.mjs': 1,
       'scripts/__tests__/install-hook.test.mjs': 1,
       'scripts/__tests__/landing-attempt-fence.test.mjs': 1,
