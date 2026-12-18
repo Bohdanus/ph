@@ -62,10 +62,19 @@ type RulerLeg = [from: Point, to: Point];
 type RulerDraft = {
   /** The line the drag starts from: empty for a fresh measurement, the first leg for a protractor. */
   base: { start: Point; end: Point };
-  /** Where the dragged segment starts. */
+  /** Where the dragged segment starts; for an endpoint drag, the end that stays put. */
   from: Point;
-  /** Whether the dragged segment is a protractor's second leg rather than a measuring line. */
-  protractor: boolean;
+  /**
+   * What the gesture is: a fresh line, a protractor's second leg, one endpoint of the standing line pulled to a
+   * new place, or the whole standing line carried by its body.
+   */
+  mode: 'measure' | 'protractor' | 'endpoint' | 'move';
+  /** The measurement standing when the gesture began, restored on cancel and on a collapsed no-op. */
+  before: RulerMeasurement | null;
+  /** For an endpoint drag, which end of `before` follows the pointer. */
+  moving?: 'start' | 'end';
+  /** For a body drag, where the pointer took hold. */
+  grab?: Point;
 };
 
 /** A tick of `cap` px across the segment's direction, centred on its end. */
@@ -197,8 +206,19 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
   );
 
   /** The measurement the drag in progress publishes for a pointer at `pointer`. */
-  const lineFor = (draft: RulerDraft, pointer: Point): RulerMeasurement =>
-    draft.protractor ? { ...draft.base, legEnd: pointer } : { start: draft.from, end: pointer };
+  const lineFor = (draft: RulerDraft, pointer: Point): RulerMeasurement => {
+    const before = draft.before;
+    if (draft.mode === 'protractor') return { ...draft.base, legEnd: pointer };
+    if (draft.mode === 'endpoint' && before && draft.moving) return { ...before, [draft.moving]: pointer };
+    if (draft.mode === 'move' && before && draft.grab) return translateMeasurement(before, pointer, draft.grab);
+    return { start: draft.from, end: pointer };
+  };
+
+  /** Puts back the measurement that stood before the gesture, or none when there was none. */
+  const restore = (draft: RulerDraft): void => {
+    if (draft.before) setRulerMeasurement(draft.before);
+    else clearRulerMeasurement();
+  };
 
   /**
    * The pointer in overlay-canvas pixels, under the 45° constraint while Shift is held.
@@ -209,7 +229,7 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
    */
   const constrainedPoint = (event: PointerEvent<HTMLDivElement>, draft: RulerDraft): Point => {
     const pointer = getLocalCoords(event);
-    return event.shiftKey ? constrainRulerAngle(draft.from, pointer) : pointer;
+    return event.shiftKey && draft.mode !== 'move' ? constrainRulerAngle(draft.from, pointer) : pointer;
   };
 
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
@@ -228,13 +248,51 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
       const atStart = isNear(pointer, measurement.start);
       const from = atStart ? measurement.start : measurement.end;
       const other = atStart ? measurement.end : measurement.start;
-      const draft: RulerDraft = { base: { start: other, end: from }, from, protractor: true };
+      const draft: RulerDraft = {
+        base: { start: other, end: from },
+        from,
+        mode: 'protractor',
+        before: measurement,
+      };
       draftRef.current = draft;
       setRulerMeasurement(lineFor(draft, pointer));
       return;
     }
 
-    const draft: RulerDraft = { base: { start: pointer, end: pointer }, from: pointer, protractor: false };
+    // Without Alt, a press on the standing line takes hold of it: on an end it pulls that end (the other stays),
+    // on the body it carries the whole line. Anywhere else it starts a fresh measurement.
+    if (measurement && !event.altKey) {
+      const end = nearestEnd(measurement, pointer);
+      if (end) {
+        const draft: RulerDraft = {
+          base: { start: measurement.start, end: measurement.end },
+          from: end === 'start' ? measurement.end : measurement.start,
+          mode: 'endpoint',
+          before: measurement,
+          moving: end,
+        };
+        draftRef.current = draft;
+        return;
+      }
+      if (isOnBody(measurement, pointer)) {
+        const draft: RulerDraft = {
+          base: { start: measurement.start, end: measurement.end },
+          from: measurement.start,
+          mode: 'move',
+          before: measurement,
+          grab: pointer,
+        };
+        draftRef.current = draft;
+        return;
+      }
+    }
+
+    const draft: RulerDraft = {
+      base: { start: pointer, end: pointer },
+      from: pointer,
+      mode: 'measure',
+      before: measurement ?? null,
+    };
     draftRef.current = draft;
     setRulerMeasurement(lineFor(draft, pointer));
   };
@@ -259,15 +317,42 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
       clearRulerMeasurement();
       return;
     }
+    // A gesture that ends where it began changes nothing: a protractor released at its vertex keeps the line it was
+    // pulled from (a zero-length leg is not a protractor), and a plain click returns the line it replaced rather
+    // than leaving a zero-length one.
+    const collapsed =
+      draft.mode === 'measure'
+        ? pointer.x === draft.from.x && pointer.y === draft.from.y
+        : draft.mode === 'protractor'
+          ? pointer.x === draft.from.x && pointer.y === draft.from.y
+          : draft.mode === 'endpoint'
+            ? pointer.x === draft.from.x && pointer.y === draft.from.y
+            : false;
+    if (collapsed) {
+      if (draft.mode === 'protractor') setRulerMeasurement(draft.base);
+      else restore(draft);
+      return;
+    }
     // Published from the same expression as the last move, so a released line is exactly the line
-    // the pointer was holding. A protractor released where it started keeps the line it was pulled
-    // from, because a zero-length leg is not a protractor.
-    setRulerMeasurement(
-      draft.protractor && pointer.x === draft.from.x && pointer.y === draft.from.y
-        ? draft.base
-        : lineFor(draft, pointer)
-    );
+    // the pointer was holding.
+    setRulerMeasurement(lineFor(draft, pointer));
   };
+
+  /** A cancelled gesture (the browser took the pointer, or Escape) puts the previous measurement back. */
+  const cancelGesture = () => {
+    const draft = draftRef.current;
+    draftRef.current = null;
+    if (draft) restore(draft);
+  };
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && draftRef.current) cancelGesture();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- cancelGesture reads only refs and module functions
+  }, []);
 
   return (
     <div
@@ -275,6 +360,7 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      onPointerCancel={cancelGesture}
       style={{ userSelect: 'none' }}
     />
   );
@@ -296,3 +382,36 @@ const isNear = (point: Point, end: Point): boolean =>
 /** Whether an Alt-drag at `point` is close enough to either end of `line` to pull a leg from it. */
 export const isNearEitherEnd = (line: RulerMeasurement, point: Point): boolean =>
   isNear(point, line.start) || isNear(point, line.end);
+
+/** The measurement carried by the vector from where the pointer took hold to where it is now. */
+const translateMeasurement = (line: RulerMeasurement, pointer: Point, grab: Point): RulerMeasurement => {
+  const dx = pointer.x - grab.x;
+  const dy = pointer.y - grab.y;
+  const move = (point: Point): Point => ({ x: point.x + dx, y: point.y + dy });
+  return {
+    start: move(line.start),
+    end: move(line.end),
+    ...(line.legEnd ? { legEnd: move(line.legEnd) } : {}),
+  };
+};
+
+/** Which end of the line a press at `point` is on, the nearer when both are in reach. */
+const nearestEnd = (line: RulerMeasurement, point: Point): 'start' | 'end' | null => {
+  const toStart = Math.hypot(point.x - line.start.x, point.y - line.start.y);
+  const toEnd = Math.hypot(point.x - line.end.x, point.y - line.end.y);
+  if (Math.min(toStart, toEnd) > RULER_ENDPOINT_HIT_RADIUS) return null;
+  return toStart <= toEnd ? 'start' : 'end';
+};
+
+/** Whether `point` is within the hit radius of any segment of the measurement, the protractor leg included. */
+const isOnBody = (line: RulerMeasurement, point: Point): boolean =>
+  rulerLegs(line).some(([from, to]) => distanceToSegment(point, from, to) <= RULER_ENDPOINT_HIT_RADIUS);
+
+const distanceToSegment = (point: Point, from: Point, to: Point): number => {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const lengthSquared = dx * dx + dy * dy;
+  if (lengthSquared === 0) return Math.hypot(point.x - from.x, point.y - from.y);
+  const t = Math.max(0, Math.min(1, ((point.x - from.x) * dx + (point.y - from.y) * dy) / lengthSquared));
+  return Math.hypot(point.x - (from.x + t * dx), point.y - (from.y + t * dy));
+};
