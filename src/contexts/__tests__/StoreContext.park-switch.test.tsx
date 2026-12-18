@@ -720,3 +720,135 @@ describe('dispose ordering for release and close', () => {
     expect(result.current.store.previewLayers.current).toBe(draft);
   });
 });
+
+/**
+ * PEWORK-951 independent review: what a refused or failed close must not touch, what a successful close must do, and that a release
+ * forgets exactly the id it was given when several documents are parked.
+ */
+describe('close and release: refusals, success side effects and id identity', () => {
+  it.each([
+    ['an empty workspace', 'empty'],
+    ['another photo is parked', 'parked'],
+    ['an unpublished history replay', 'replay'],
+  ] as const)('a close refused for %s disposes nothing', (_name, scenario) => {
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const result = setup();
+    if (scenario !== 'empty') openPhoto(result, 'photo-a', 'A', false);
+    if (scenario === 'parked') openPhoto(result, 'photo-b', 'B', true);
+    if (scenario === 'replay') {
+      const state = live(result);
+      result.current.store.beginHistoryReplayPresentation(state.documentId, state.documentRevision);
+    }
+    const before = live(result);
+    dispose.mockClear();
+
+    act(() => {
+      result.current.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' });
+    });
+
+    expect(live(result)).toBe(before);
+    expect(dispose).not.toHaveBeenCalled();
+  });
+
+  it('a close refused because another photo is parked never reaches the reducer', () => {
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    openPhoto(result, 'photo-b', 'B', true);
+    const before = live(result);
+
+    // The reducer is the only reader of the pristine workspace; a refused close that computed it would throw here.
+    captureControl.failWith = BOOM;
+    act(() => {
+      result.current.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' });
+    });
+    captureControl.failWith = null;
+
+    expect(live(result)).toBe(before);
+  });
+
+  it('a successful close disposes the live id first, publishes the empty workspace to React and clears drafts, replay anchor and view', () => {
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    const { store } = result.current;
+    store.previewLayers.current = { target: {} as never };
+    store.replayAnchor!.current = { attempt: 1 } as never;
+    store.viewStateRef.current = { ...store.viewStateRef.current, zoom: 3, panX: 40, fitToScreen: false };
+    dispose.mockClear();
+
+    act(() => {
+      result.current.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' });
+    });
+
+    // The dispatcher disposes synchronously; the provider's effect cleanup only backs it up later.
+    expect(dispose.mock.calls[0]).toEqual(['photo-a']);
+    expect(result.current.store.documentId).toBe('uninitialized');
+    expect(result.current.store.previewLayers.current).toEqual({});
+    expect(result.current.store.replayAnchor!.current).toBeNull();
+    expect(result.current.store.viewStateRef.current).toMatchObject({ zoom: 1, panX: 0, fitToScreen: true });
+  });
+
+  it.each(['reducer', 'dispose'] as const)(
+    'CLOSE_LIVE_DOCUMENT whose %s throws leaves drafts, replay anchor and view transform as they were',
+    (failing) => {
+      const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+      const result = setup();
+      openPhoto(result, 'photo-a', 'A', false);
+      const { store } = result.current;
+      const draft = { target: {} as never };
+      const anchor = { attempt: 1 } as never;
+      const settledView = store.viewStateRef.current;
+      const view = { ...settledView, zoom: 3, panX: 40, fitToScreen: false };
+      store.previewLayers.current = draft;
+      store.replayAnchor!.current = anchor;
+      store.viewStateRef.current = view;
+      if (failing === 'reducer') captureControl.failWith = BOOM;
+      else
+        dispose.mockImplementationOnce(() => {
+          throw BOOM;
+        });
+
+      expect(() => {
+        act(() => {
+          result.current.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' });
+        });
+      }).toThrow(BOOM);
+      captureControl.failWith = null;
+
+      expect(result.current.store.previewLayers.current).toBe(draft);
+      expect(result.current.store.replayAnchor!.current).toBe(anchor);
+      expect(result.current.store.viewStateRef.current).toBe(view);
+      result.current.store.viewStateRef.current = settledView;
+    }
+  );
+
+  it('releasing one of several parked documents disposes, releases and forgets exactly that id', () => {
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const releaseScope = vi.spyOn(DocumentPresentationScope.prototype, 'releaseDocument');
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    const a = leave(result);
+    openPhoto(result, 'photo-b', 'B', true);
+    const b = leave(result);
+    openPhoto(result, 'photo-c', 'C', true);
+    const before = live(result);
+
+    act(() => {
+      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-b' } });
+    });
+
+    expect(dispose).toHaveBeenCalledWith('photo-b');
+    expect(releaseScope).toHaveBeenCalledWith('photo-b');
+    expect(dispose).not.toHaveBeenCalledWith('photo-a');
+    expect(releaseScope).not.toHaveBeenCalledWith('photo-a');
+    // B is forgotten (a switch to it is refused); A is still parked (a switch to it is admitted).
+    act(() => {
+      result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: b } });
+    });
+    expect(live(result)).toBe(before);
+    act(() => {
+      result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: a } });
+    });
+    expect(live(result).documentId).toBe('photo-a');
+  });
+});
