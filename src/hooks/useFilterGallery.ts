@@ -6,11 +6,15 @@ import { stageProcessorInput } from '../contexts/presentation-evaluator.ts';
 import { MAX_RASTER_SELECTION_PIXELS } from '../util/selection-mask.ts';
 import { getActiveSelection, getSelectionProcessorSnapshot } from '../util/selection.ts';
 import { activeFilters, normalizeFilterStack, type FilterStack } from '../filters/filter-stack.ts';
+import { filterStackNeedsGpu, withGpuRunScope } from '../filters/gpu-filter-dispatch.ts';
+import type { GpuFailureReason, GpuLifecycleSnapshot } from '../filters/gpu-runner-lifecycle.ts';
+import { getGpuState } from '../filters/webgl2-filter-runner.ts';
 import type { FilterToolArgs } from '../tools/filter.ts';
 import {
   RASTER_COMMAND_OK,
   rasterCommandFailure,
   rasterCommandRefusal,
+  rasterCommandSize,
   type RasterCommandRefusal,
   type RasterCommandResult,
 } from './raster-command-refusal.ts';
@@ -24,7 +28,19 @@ import {
   sameDraftDocument,
   type FilterGalleryDraft,
 } from './filter-gallery-draft.ts';
-import type { LayerId, LayerPreviewRecord } from '../contexts/layer-types.ts';
+import type { Layer, LayerId, LayerPreviewRecord } from '../contexts/layer-types.ts';
+import { filterDialogGpuRefusal, filterGpuRefusal, filterMenuGpuRefusal } from './filter-gpu-refusal.ts';
+import {
+  filterGalleryAdmissionRefusal,
+  filterLiveGpuState,
+  runnerGpuAvailable,
+  runnerGpuMaxSide,
+  type LiveFilterRunPurpose,
+} from './filter-run-admission.ts';
+import { useGpuState } from './useGpuState.ts';
+
+/** The name the Gallery's reasons use (`rasterCommandRefusal`'s label for `filter`). */
+const GALLERY_LABEL = 'Filter Gallery';
 
 type BuiltArgs =
   | Readonly<{ kind: 'args'; layerId: string; toolArgs: FilterToolArgs }>
@@ -54,6 +70,12 @@ export type FilterGalleryOptions = Readonly<{
    * empty the stack it is showing. Not called for the panel's own Cancel or a successful Apply.
    */
   onDraftDiscarded?: () => void;
+  /** Whether the WebGL2 path can run now; the runner's own answer unless a test supplies another. */
+  gpuAvailable?: () => boolean;
+  /** The longest raster side the GPU takes, or null when unknown; the runner's own answer unless a test supplies another. */
+  gpuMaxSide?: () => number | null;
+  /** The GPU lifecycle, for the reason the GPU cannot run; `getGpuState` unless a test supplies another. */
+  gpuState?: () => GpuLifecycleSnapshot;
 }>;
 
 /**
@@ -88,7 +110,12 @@ export type FilterGalleryOptions = Readonly<{
  * now. A cleanup removes only the exact preview record the draft installed, and Apply commits only
  * the stack its draft previewed, on that draft's layer, while the draft is still current.
  */
-export const useFilterGallery = ({ onDraftDiscarded }: FilterGalleryOptions = {}) => {
+export const useFilterGallery = ({
+  onDraftDiscarded,
+  gpuAvailable = runnerGpuAvailable,
+  gpuMaxSide = runnerGpuMaxSide,
+  gpuState = getGpuState,
+}: FilterGalleryOptions = {}) => {
   const [
     {
       layers,
@@ -112,7 +139,7 @@ export const useFilterGallery = ({ onDraftDiscarded }: FilterGalleryOptions = {}
   const [draftVersion, setDraftVersion] = useState(0);
   const mountedRef = useRef(false);
   const applyingVersionRef = useRef<number | null>(null);
-  const liveRef = useRef({ getCurrentState, layerCallbacks, onDraftDiscarded });
+  const liveRef = useRef({ getCurrentState, layerCallbacks, onDraftDiscarded, gpuAvailable, gpuMaxSide, gpuState });
   const advanceDraftVersion = useCallback(() => {
     const next = draftVersionRef.current + 1;
     draftVersionRef.current = next;
@@ -120,7 +147,7 @@ export const useFilterGallery = ({ onDraftDiscarded }: FilterGalleryOptions = {}
     return next;
   }, []);
   useLayoutEffect(() => {
-    liveRef.current = { getCurrentState, layerCallbacks, onDraftDiscarded };
+    liveRef.current = { getCurrentState, layerCallbacks, onDraftDiscarded, gpuAvailable, gpuMaxSide, gpuState };
   });
 
   /** Whether `draft` is still this document's draft on the active layer, holding its own preview. */
@@ -190,17 +217,65 @@ export const useFilterGallery = ({ onDraftDiscarded }: FilterGalleryOptions = {}
 
   const activeLayer = activeLayerId ? layers[activeLayerId] : undefined;
   const activePreview = activeLayer ? previewLayers.current[activeLayer.id] : undefined;
-  const refusal: RasterCommandRefusal | null = rasterCommandRefusal('filter', {
-    layer: activeLayer,
-    layers,
-    // Advisory, for the render: another tool's preview. Each call judges the exact record instead.
-    foreignPreview: Boolean(activePreview && !isFilterGalleryPreview(activePreview)),
-    hasSelection: Boolean(getActiveSelection(selections ?? [], activeSelectionId ?? null)),
-  });
+  // PEWORK-1033: the Gallery's filters (Invert) run on the GPU only. Once the lifecycle is `blocked`
+  // nothing will change until a reload, so Apply is disabled with that reason; this never probes the GPU.
+  // `useGpuState` re-renders on a lifecycle change; the value read is the `gpuState` option, as `buildArgs` reads it.
+  useGpuState();
+  const gpuLifecycle = gpuState();
+  const refusal: RasterCommandRefusal | null =
+    rasterCommandRefusal('filter', {
+      layer: activeLayer,
+      layers,
+      // Advisory, for the render: another tool's preview. Each call judges the exact record instead.
+      foreignPreview: Boolean(activePreview && !isFilterGalleryPreview(activePreview)),
+      hasSelection: Boolean(getActiveSelection(selections ?? [], activeSelectionId ?? null)),
+    }) ?? (activeLayer ? filterMenuGpuRefusal(gpuLifecycle, GALLERY_LABEL) : null);
 
-  /** The args for `input` on the active layer, read from the live store. */
+  /**
+   * PEWORK-1033: why `stack` must not run on `target` now, or null: the GPU (from the lifecycle, as the dialog
+   * asks it) and then the admission gate, as a preview or as Apply's commit. Asked before anything is staged, and
+   * only for a run of the processor: never for replay, nor for an Apply that publishes its preview's record.
+   */
+  const runRefusal = useCallback(
+    (
+      stack: FilterStack,
+      target: Layer,
+      hasSelection: boolean,
+      purpose: LiveFilterRunPurpose
+    ): RasterCommandRefusal | null => {
+      const size = rasterCommandSize(target);
+      const needsGpu = filterStackNeedsGpu(stack);
+      const live = liveRef.current;
+      const available = needsGpu && live.gpuAvailable();
+      const maxSide = available ? (live.gpuMaxSide() ?? null) : null;
+      if (needsGpu) {
+        const noGpu = filterDialogGpuRefusal(
+          { gpuAvailable: available, gpuState: live.gpuState(), ...size, gpuMaxSide: maxSide },
+          GALLERY_LABEL
+        );
+        if (noGpu) return noGpu;
+      }
+      return filterGalleryAdmissionRefusal(
+        {
+          stack,
+          ...size,
+          hasSelection,
+          purpose,
+          gpuState: filterLiveGpuState(available, live.gpuState()),
+          maxTextureSize: maxSide,
+        },
+        GALLERY_LABEL
+      );
+    },
+    []
+  );
+
+  /**
+   * The args for `input` on the active layer, read from the live store. With a purpose, `runRefusal` is asked
+   * before anything is staged; Apply passes none and asks only when it will run the processor.
+   */
   const buildArgs = useCallback(
-    (input: FilterStack): BuiltArgs => {
+    (input: FilterStack, purpose: LiveFilterRunPurpose | null): BuiltArgs => {
       const state = liveRef.current.getCurrentState();
       const layer = state.activeLayerId ? state.layers[state.activeLayerId] : undefined;
       const refused = rasterCommandRefusal('filter', {
@@ -218,6 +293,8 @@ export const useFilterGallery = ({ onDraftDiscarded }: FilterGalleryOptions = {}
       if (activeFilters(stack).length === 0) return { kind: 'empty' };
 
       const activeSelection = getActiveSelection(state.selections ?? [], state.activeSelectionId ?? null);
+      const refusedToRun = purpose === null ? null : runRefusal(stack, target, Boolean(activeSelection), purpose);
+      if (refusedToRun) return { kind: 'refused', refusal: refusedToRun };
       let selection: FilterToolArgs['selection'];
       if (activeSelection) {
         try {
@@ -234,7 +311,7 @@ export const useFilterGallery = ({ onDraftDiscarded }: FilterGalleryOptions = {}
         toolArgs: { toolName: 'filter', stack, ...(selection ? { selection } : {}) },
       };
     },
-    [previewLayers]
+    [previewLayers, runRefusal]
   );
 
   /**
@@ -265,6 +342,15 @@ export const useFilterGallery = ({ onDraftDiscarded }: FilterGalleryOptions = {}
     [advanceDraftVersion]
   );
 
+  /** The refusal for a run's own GPU failure (`withGpuRunScope`), or null when it had none. */
+  const gpuRunRefusal = useCallback(
+    (gpuFailure: GpuFailureReason | null): RasterCommandRefusal | null =>
+      gpuFailure
+        ? filterGpuRefusal(gpuFailure, GALLERY_LABEL, { blocked: liveRef.current.gpuState().state === 'blocked' })
+        : null,
+    []
+  );
+
   /**
    * Shows `stack` on the canvas without recording anything. A stack with no visible filter, or one
    * that is refused, shows no preview, so the canvas never shows a stack the status says cannot run.
@@ -284,7 +370,7 @@ export const useFilterGallery = ({ onDraftDiscarded }: FilterGalleryOptions = {}
         const draft = draftRef.current;
         if (draft) releaseDraftPreview(draft, current(), previewLayers.current, live.cancelLayerPreview);
       };
-      const built = buildArgs(stack);
+      const built = buildArgs(stack, 'preview');
       let result: RasterCommandResult;
       if (built.kind === 'empty') {
         releaseOwnPreview();
@@ -298,18 +384,27 @@ export const useFilterGallery = ({ onDraftDiscarded }: FilterGalleryOptions = {}
         releaseOwnPreview();
         bindDraft(stack, null);
         result = { ok: false, refusal: built.refusal };
-      } else if (live.tempUpdateLayer({ id: built.layerId, toolArgs: built.toolArgs })) {
-        // `tempUpdateLayer` writes a new record on every preview: that record is this draft's token.
-        bindDraft(stack, previewLayers.current[built.layerId] ?? null);
-        result = RASTER_COMMAND_OK;
       } else {
-        bindDraft(stack, draftRef.current?.entry ?? null);
-        result = { ok: false, refusal: rasterCommandFailure('filter', 'preview-failed') };
+        // The run's own GPU failure, if it had one (`withGpuRunScope`): `tempUpdateLayer` reports only false.
+        const { value: previewed, gpuFailure } = withGpuRunScope(() =>
+          live.tempUpdateLayer({ id: built.layerId, toolArgs: built.toolArgs })
+        );
+        if (previewed) {
+          // `tempUpdateLayer` writes a new record on every preview: that record is this draft's token.
+          bindDraft(stack, previewLayers.current[built.layerId] ?? null);
+          result = RASTER_COMMAND_OK;
+        } else {
+          bindDraft(stack, draftRef.current?.entry ?? null);
+          result = {
+            ok: false,
+            refusal: gpuRunRefusal(gpuFailure) ?? rasterCommandFailure('filter', 'preview-failed'),
+          };
+        }
       }
       record(result, scope);
       return result;
     },
-    [bindDraft, buildArgs, discardStaleDraft, draftVersion, previewLayers, record, scope]
+    [bindDraft, buildArgs, discardStaleDraft, draftVersion, gpuRunRefusal, previewLayers, record, scope]
   );
 
   /**
@@ -329,7 +424,8 @@ export const useFilterGallery = ({ onDraftDiscarded }: FilterGalleryOptions = {}
       const draft = draftRef.current;
       // The reason the active layer refuses comes first, as it does for the other commands; then a
       // draft that is gone, or a stack it did not preview, is nothing to apply.
-      const built = buildArgs(stack);
+      // No purpose: the GPU and admission are asked below, only if Apply will run the processor.
+      const built = buildArgs(stack, null);
 
       let result: RasterCommandResult;
       if (built.kind === 'refused') result = { ok: false, refusal: built.refusal };
@@ -347,6 +443,22 @@ export const useFilterGallery = ({ onDraftDiscarded }: FilterGalleryOptions = {}
         const state = current();
         // The one record Apply may publish instead of computing, or null: compute once.
         const reusable = reusableDraftPreview(draft, state, previewLayers.current, built.toolArgs);
+        // PEWORK-1033: publishing the preview's record runs nothing and allocates nothing, so only a recompute
+        // asks the GPU and the admission gate, as a commit.
+        const target = state.layers[built.layerId];
+        const refusedToRun =
+          reusable || !target
+            ? null
+            : runRefusal(
+                normalizeFilterStack(stack),
+                target,
+                Boolean(getActiveSelection(state.selections ?? [], state.activeSelectionId ?? null)),
+                'commit'
+              );
+        if (refusedToRun) {
+          record({ ok: false, refusal: refusedToRun }, scope);
+          return { ok: false, refusal: refusedToRun };
+        }
 
         applyingVersionRef.current = draftVersion;
         // Keep a current, empty draft while the writer runs so the post-dispatch render does not
@@ -357,22 +469,27 @@ export const useFilterGallery = ({ onDraftDiscarded }: FilterGalleryOptions = {}
         draftRef.current = committing;
         try {
           if (!reusable) releaseDraftPreview(draft, state, previewLayers.current, live.cancelLayerPreview);
-          const committed = await live.updateLayerByTool({
-            id: built.layerId,
-            toolArgs: built.toolArgs,
-            ...(reusable
-              ? {
-                  expectedPreview: {
-                    record: reusable,
-                    layerId: draft.layerId,
-                    documentId: draft.documentId,
-                    documentRevision: draft.documentRevision,
-                    branchRevision: draft.branchRevision,
-                    historyIndex: draft.historyIndex,
-                  },
-                }
-              : {}),
-          });
+          // The processor runs in the synchronous part of the commit, so the scope sees this Apply's own
+          // GPU failure and no other run's.
+          const started = withGpuRunScope(() =>
+            live.updateLayerByTool({
+              id: built.layerId,
+              toolArgs: built.toolArgs,
+              ...(reusable
+                ? {
+                    expectedPreview: {
+                      record: reusable,
+                      layerId: draft.layerId,
+                      documentId: draft.documentId,
+                      documentRevision: draft.documentRevision,
+                      branchRevision: draft.branchRevision,
+                      historyIndex: draft.historyIndex,
+                    },
+                  }
+                : {}),
+            })
+          );
+          const committed = await started.value;
           if (committed && draftRef.current === committing) {
             draftRef.current = null;
             advanceDraftVersion();
@@ -381,7 +498,10 @@ export const useFilterGallery = ({ onDraftDiscarded }: FilterGalleryOptions = {}
           }
           result = committed
             ? RASTER_COMMAND_OK
-            : { ok: false, refusal: rasterCommandFailure('filter', 'commit-refused') };
+            : {
+                ok: false,
+                refusal: gpuRunRefusal(started.gpuFailure) ?? rasterCommandFailure('filter', 'commit-refused'),
+              };
         } finally {
           if (applyingVersionRef.current === draftVersion) applyingVersionRef.current = null;
         }
@@ -389,7 +509,17 @@ export const useFilterGallery = ({ onDraftDiscarded }: FilterGalleryOptions = {}
       record(result, scope);
       return result;
     },
-    [advanceDraftVersion, buildArgs, discardStaleDraft, draftVersion, previewLayers, record, scope]
+    [
+      advanceDraftVersion,
+      buildArgs,
+      discardStaleDraft,
+      draftVersion,
+      gpuRunRefusal,
+      previewLayers,
+      record,
+      runRefusal,
+      scope,
+    ]
   );
 
   /** Discards the draft's own preview, on the layer it belongs to. Records nothing. */

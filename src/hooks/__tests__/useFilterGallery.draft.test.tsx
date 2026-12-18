@@ -45,6 +45,14 @@ const cancelLayerPreview = vi.hoisted(() =>
 );
 const updateLayerByTool = vi.hoisted(() => vi.fn(async (_params?: unknown): Promise<boolean> => true));
 
+// PEWORK-1033: the Filter Gallery checks the GPU before it runs (Invert runs on the GPU only), and jsdom has
+// none: the oracle stand-in runner (`oracle-webgl2-runner.ts`) is the GPU here, as in the apply-reuse test.
+vi.mock('../../filters/webgl2-filter-runner.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../filters/webgl2-filter-runner.ts')>();
+  const { oracleWebGL2Runner } = await import('../../__tests__/fixtures/oracle-webgl2-runner.ts');
+  return { ...actual, getWebGL2FilterRunner: () => oracleWebGL2Runner(actual) };
+});
+
 vi.mock('../../contexts/StoreContext.tsx', () => ({ useStore: () => [storeState, vi.fn()] }));
 vi.mock('../../contexts/useLayer.ts', () => ({
   useLayers: () => ({ tempUpdateLayer, cancelLayerPreview, updateLayerByTool }),

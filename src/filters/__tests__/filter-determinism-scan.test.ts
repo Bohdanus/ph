@@ -217,6 +217,7 @@ describe('the filter determinism scan (every module, derived)', () => {
       'src/filters/fade.ts',
       'src/filters/filter-admission.ts',
       'src/filters/filter-budget-profile.ts',
+      'src/filters/filter-budget-startup.ts',
       'src/filters/filter-contract.ts',
       'src/filters/filter-gallery-catalog.ts',
       'src/filters/filter-memory-plan.ts',

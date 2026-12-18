@@ -34,7 +34,10 @@ export type RasterCommandRefusalCode =
   | 'stage-failed'
   | 'preview-failed'
   | 'commit-refused'
-  | 'cancelled';
+  | 'cancelled'
+  | 'over-memory-budget'
+  | 'over-time-budget'
+  | 'over-replay-freeze-ceiling';
 
 export type RasterCommandRefusal = Readonly<{ code: RasterCommandRefusalCode; message: string }>;
 
@@ -93,6 +96,37 @@ export function rasterCommandFailure(
       return refusal(code, `${label} could not be applied to this layer. Nothing was changed.`);
     case 'cancelled':
       return refusal(code, `${label} was cancelled. Nothing was changed.`);
+  }
+}
+
+/**
+ * The refusal of a filter run the admission gate (`filters/filter-admission.ts`, PEWORK-1028/1033) turned down
+ * before anything was allocated: an estimate over this device's measured budget, or (freeze guard) a step
+ * whose replay would freeze the page. `estimate` is the gate's own sentence, with the figures; without one
+ * the code's general sentence is used.
+ */
+export function rasterCommandBudgetRefusal(
+  code: Extract<RasterCommandRefusalCode, 'over-memory-budget' | 'over-time-budget' | 'over-replay-freeze-ceiling'>,
+  label: string,
+  estimate?: string
+): RasterCommandRefusal {
+  if (typeof estimate === 'string' && estimate.trim() !== '') return refusal(code, estimate);
+  switch (code) {
+    case 'over-memory-budget':
+      return refusal(
+        code,
+        `${label} needs more memory than this device was measured to handle for a layer this size. Try a smaller layer. Nothing was changed.`
+      );
+    case 'over-time-budget':
+      return refusal(
+        code,
+        `${label} would take longer than this device allows for one step on a layer this size. Try a smaller radius or layer. Nothing was changed.`
+      );
+    case 'over-replay-freeze-ceiling':
+      return refusal(
+        code,
+        `${label} on a layer this size would freeze the page for too long when it is undone or redone. Nothing was changed.`
+      );
   }
 }
 
