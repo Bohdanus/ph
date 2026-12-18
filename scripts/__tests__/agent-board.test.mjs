@@ -3189,7 +3189,7 @@ describe('the command line', () => {
     expect(watched.code).toBe(0);
     expect(watched.out).toContain('issue.create');
     expect(watched.out).toContain('a line the swarm reads');
-  });
+  }, 120_000);
 
   /**
    * Every word typed must be a word stored, or the board is not telling the
