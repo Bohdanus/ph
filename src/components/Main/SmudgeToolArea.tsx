@@ -11,9 +11,8 @@ import type { SmudgeToolArgs } from '../../tools/smudge.ts';
 import { SMUDGE_ALGORITHM_PICKUP } from '../../tools/smudgeV2.ts';
 import {
   SMUDGE_SLOW_STROKE_TEXELS,
-  estimateSmudgePickupWork,
+  estimateSmudgeStrokeWork,
   estimateSmudgeSeconds,
-  planSmudgePickup,
 } from '../../tools/smudgePickup.ts';
 import ConfirmDialog from '../ConfirmDialog/ConfirmDialog.tsx';
 
@@ -58,8 +57,7 @@ const SLOW_CHECK_CANVAS = { width: 1 << 20, height: 1 << 20 };
 
 /** The estimated texel visits of the stroke in `args`, or 0 when the planner calls it the identity. */
 const strokeWork = (args: SmudgeToolArgs): number => {
-  const plan = planSmudgePickup(args, SLOW_CHECK_CANVAS);
-  return plan ? estimateSmudgePickupWork(plan) : 0;
+  return estimateSmudgeStrokeWork(args, SLOW_CHECK_CANVAS);
 };
 
 /** Resolves once the browser has had a chance to paint what the last state change rendered. */
