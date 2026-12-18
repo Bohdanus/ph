@@ -947,8 +947,38 @@ describe('Main empty-document actions', () => {
     render(<GuardedMain />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Open image' }));
-    await vi.waitFor(() => expect(setImageFromUpload).toHaveBeenCalledExactlyOnceWith(data));
+    await vi.waitFor(() => expect(setImageFromUpload).toHaveBeenCalledExactlyOnceWith(data, { startedAtRevision: 0 }));
     expect(setBlankImage).not.toHaveBeenCalled();
+  });
+
+  describe('against a document replacement that begins while the picked file is still decoding', () => {
+    beforeEach(() => {
+      importRevision.current = 7;
+    });
+
+    afterEach(() => {
+      importRevision.current = 0;
+    });
+
+    it('hands the import the revision observed when Open image was clicked, not the one at the decode', async () => {
+      let settle!: (value: { fileName: string }) => void;
+      openLoadImageDialog.mockReturnValueOnce(
+        new Promise((resolve) => {
+          settle = resolve;
+        })
+      );
+      render(<GuardedMain />);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Open image' }));
+      await vi.waitFor(() => expect(openLoadImageDialog).toHaveBeenCalledTimes(1));
+      // A drop, a New or a recovery committed while this file decodes.
+      importRevision.current = 8;
+      settle({ fileName: 'slow.png' });
+
+      // `setImageFromUpload` compares the token with its live counter and opens nothing, so the newer document stays.
+      await vi.waitFor(() => expect(setImageFromUpload).toHaveBeenCalledTimes(1));
+      expect(setImageFromUpload).toHaveBeenCalledWith({ fileName: 'slow.png' }, { startedAtRevision: 7 });
+    });
   });
 
   it('does not upload when the file dialog is dismissed', async () => {

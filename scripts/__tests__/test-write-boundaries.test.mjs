@@ -12,6 +12,11 @@ function scriptTests() {
 }
 
 const REVIEWED = {
+  'audit-merge-loss.test.mjs': {
+    scope:
+      'Creates and removes disposable OS temporary Git repositories for merge history fixtures. Git and the audit CLI run against those repositories; no project refs or files are written.',
+    patterns: `filesystem-write:rmSync=1 filesystem-write:mkdtempSync=1 subprocess:execFileSync=1 filesystem-write:writeFileSync=1 subprocess:spawnSync=1`,
+  },
   'protection-profile.test.mjs': {
     scope:
       'Disposable repositories and a local bare remote in unique OS temporary directories. Tests copy scripts and hooks, provision profiles, and write fixture changes, custom hooks and symlinks. No production repository or network is accessed.',
@@ -279,8 +284,9 @@ const REVIEWED = {
     patterns: `filesystem-write:mkdtemp=12 filesystem-write:rm=12 filesystem-write:writeFile=1`,
   },
   'free-model-pool.test.mjs': {
-    scope: 'Model/provider fixtures use unique OS temporary directories.',
-    patterns: `filesystem-write:link=4 filesystem-write:mkdir=21 filesystem-write:mkdtemp=49 filesystem-write:rm=49 filesystem-write:symlinkSync=13 filesystem-write:writeFile=20 process-env-write:assignment:<computed>=2 process-env-write:assignment:PATH=2 process-env-write:delete:<computed>=1 process-env-write:delete:PATH=1 subprocess:spawnSync=2`,
+    scope:
+      'Model/provider fixtures use unique OS temporary directories. OpenCode environment overrides and Windows PATH changes are restored in finally blocks. Subprocesses cover the local CLI, owned local child processes for signal cleanup, and Windows taskkill of a test-owned child.',
+    patterns: `filesystem-write:link=4 filesystem-write:mkdir=21 filesystem-write:mkdtemp=49 filesystem-write:rm=49 filesystem-write:symlinkSync=13 filesystem-write:writeFile=20 process-env-write:assignment:<computed>=2 process-env-write:assignment:PATH=2 process-env-write:delete:<computed>=1 process-env-write:delete:PATH=1 subprocess:spawn=1 subprocess:spawnSync=2`,
   },
   'free-model-quarantine.test.mjs': {
     scope: 'Quarantine fixtures use unique OS temporary directories.',
@@ -538,8 +544,14 @@ const REVIEWED = {
     patterns: '',
   },
   'skills-mirrors.test.mjs': {
-    scope: 'Read-only skill file comparisons; no filesystem mutations, subprocesses, or database access.',
-    patterns: '',
+    scope:
+      'Read-only skill bundle comparisons; one git check-ignore child reads the repository policy without mutation.',
+    patterns: `subprocess:spawnSync=1`,
+  },
+  'sync-agent-skills.test.mjs': {
+    scope:
+      'Each case creates a disposable project and home under a unique OS temporary directory, copies the sync entrypoint and its lock helper into that fixture, writes canonical skills and generated mirrors only there, probes symlink and drift refusal, and removes the entire fixture after each test; the child Node process uses the fixture home and never reaches the real checkout or network.',
+    patterns: `filesystem-write:mkdirSync=12 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=3 filesystem-write:symlinkSync=5 filesystem-write:writeFileSync=22 subprocess:spawnSync=1`,
   },
   'test-write-boundaries.test.mjs': {
     scope: 'Self-test of the boundary scanner; test fixtures are inline strings, no external side effects.',
@@ -621,6 +633,11 @@ const REVIEWED = {
   'king-agent-client.test.mjs': {
     scope:
       'Unit tests drive the client through in-memory fake runtime and transport objects (vi.fn); no filesystem, subprocess, network or database access. Classified here by PEWORK-268 because PEWORK-388 landed the file on main without an entry.',
+    patterns: '',
+  },
+  'king-obligation-reconciliation.test.mjs': {
+    scope:
+      'Pure in-memory reconciliation tests over synthetic obligation and inbox snapshots; no filesystem, subprocess, network or database access.',
     patterns: '',
   },
   'king-context-legacy-links.test.mjs': {

@@ -161,13 +161,15 @@ export const useApp = (): UseAppType => {
         const baseline = Object.fromEntries(
           Object.values(immutableLayers).map((layer) => [layer.id, { ...layer, pos: { ...layer.pos } }])
         );
-        setRefValue(currentArgsRef, {} as typeof currentArgsRef.current);
-        clearPreviewLayers?.();
         for (const ref of [canvasRef, toolOverlayRef, rectOverlayRef]) {
           if (ref.current) {
             resizeCanvas(ref.current, size.width, size.height);
           }
         }
+        // Keep the outgoing tool state until every resize succeeds. A failed
+        // resize leaves the old document active.
+        setRefValue(currentArgsRef, {} as typeof currentArgsRef.current);
+        clearPreviewLayers?.();
         dispatch({
           type: 'REPLACE_DOCUMENT',
           payload: {
@@ -260,6 +262,18 @@ export const useApp = (): UseAppType => {
     // Choosing the tool already active is not a switch.
     if (getCurrentState().toolName !== nextToolName) cancelDocumentOperation();
     const hasOpenDocumentGesture = isDocumentGestureOpen();
+    // An unsupported pixel tool must never become editable while an existing selection
+    // still promises a constraint it cannot apply. The outgoing gesture owns its claim,
+    // so leave it mounted until it ends or is cancelled. A later switch can then clear
+    // the selection through the ordinary undoable append below.
+    const switchingState = getCurrentState();
+    if (
+      hasOpenDocumentGesture &&
+      nextToolName !== switchingState.toolName &&
+      switchingState.activeSelectionId &&
+      !preservesSelectionOnToolSwitch(nextToolName)
+    )
+      return false;
     // A live document gesture can have only a transient preview: its owner owns
     // whether that preview commits or rolls back. Committing here runs before
     // the outgoing tool unmounts and would turn a partial stroke into history.

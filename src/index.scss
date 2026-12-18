@@ -271,8 +271,14 @@ body {
   }
 
   // One slider track length everywhere, so a row of sliders reads as one rhythm.
-  input[type='range'] {
-    width: 6rem;
+  // Photoshop's options bar is compact: tighter gaps and shorter sliders so more tools fit one row.
+  :is(.gap-4, .gap-5, .gap-6) {
+    column-gap: 0.875rem;
+  }
+
+  // The View zoom slider is deliberately long (`w-80`, a long drag target) and keeps its width.
+  input[type='range']:not(.w-80) {
+    width: 5rem;
     flex-shrink: 0;
   }
 
@@ -348,7 +354,7 @@ body {
     flex-direction: column;
     flex-shrink: 1;
     height: 28px;
-    min-width: 6rem;
+    min-width: 5rem;
     max-width: 20rem;
     overflow: hidden;
 

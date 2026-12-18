@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { useTheme } from '../../contexts/ThemeContext.tsx';
 import HistoryControls from '../HistoryControls/HistoryControls';
 import { useStore } from '../../contexts/StoreContext.tsx';
-import { useApp } from '../../hooks/useApp.ts';
+import { documentImportRevision, useApp } from '../../hooks/useApp.ts';
 import { useFile } from '../../contexts/useFile.tsx';
 import { useSelectionHistory } from '../../contexts/useSelectionHistory.ts';
 import { MENU_ITEM_BUTTON } from '../ToolbarsRight/buttonStyles.ts';
@@ -521,9 +521,14 @@ const DesktopHeader = () => {
                       // Same ordering rule as New above, and for the same reason: the decline
                       // path returns before the close used to run.
                       setOpenMenu(null);
+                      // The revision this Open began under, taken before the prompt, the picker and the decode. A
+                      // replacement that begins while the file decodes (another Open, a drop, a New, a recovery)
+                      // overtakes this Open, and `setImageFromUpload` then opens nothing instead of replacing the
+                      // newer document.
+                      const startedAtRevision = documentImportRevision();
                       if (!(await confirmDiscard('open-document'))) return;
                       const data = await openLoadImageDialog();
-                      if (data) await setImageFromUpload(data);
+                      if (data) await setImageFromUpload(data, { startedAtRevision });
                     } catch (error) {
                       console.error('Unable to open document', error);
                     }

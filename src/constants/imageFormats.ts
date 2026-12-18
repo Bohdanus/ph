@@ -121,13 +121,13 @@ export function resolveImageFormat(format: string): ResolvedImageFormat {
 }
 
 export function withFileExtension(fileName: string, extension: string): string {
-  const normalizedName = fileName.trim() || 'image';
+  const stem = stripOutputFileExtension(fileName.trim()) || 'image';
   const normalizedExtension = extension
     .trim()
     .toLowerCase()
     .replace(/^image\//, '')
     .replace(/^\./, '');
-  return `${stripOutputFileExtension(normalizedName)}.${normalizedExtension}`;
+  return `${stem}.${normalizedExtension}`;
 }
 
 export function stripOutputFileExtension(fileName: string): string {

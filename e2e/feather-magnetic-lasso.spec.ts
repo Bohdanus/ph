@@ -10,7 +10,13 @@ import {
 } from './helpers/canvas-helpers';
 import { waitForCanvasPixels } from './helpers/canvas-redraw';
 import { setForegroundColor } from './helpers/color-helpers';
-import { clickToolButton, openToolFlyout, selectFromFlyout, verifyPrimaryTool } from './helpers/toolbar-helpers';
+import {
+  clickToolButton,
+  openBarMoreIfPresent,
+  openToolFlyout,
+  selectFromFlyout,
+  verifyPrimaryTool,
+} from './helpers/toolbar-helpers';
 import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
 
 /**
@@ -430,6 +436,8 @@ test.describe('Magnetic Lasso', () => {
    * Width, `%` on Contrast, and nothing at all on Frequency (`:311` renders the bare number).
    */
   test('every control on the bar is reachable and reports its own value', async ({ page }) => {
+    // The bar is wider than one row at this viewport, so the trailing controls live in the More panel.
+    await openBarMoreIfPresent(page);
     for (const { control, seeded, value, moved } of SEEDED_READOUTS) {
       const slider = page.getByRole('slider', { name: control });
       await expect(slider, `${control} must be on the magnetic lasso bar`).toBeVisible();

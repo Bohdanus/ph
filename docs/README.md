@@ -58,18 +58,21 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 
 ## Architecture decisions and proposals
 
-| Document                                                                                                                   | Its one job                                                                                                  |
-| -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| [`adr/0001-multi-document-and-rendering-refactor-sequence.md`](adr/0001-multi-document-and-rendering-refactor-sequence.md) | Proposed sequencing for multi-document support and future rendering work during the history migration        |
-| [`MULTI-DOCUMENT-SESSION.md`](MULTI-DOCUMENT-SESSION.md)                                                                   | Proposed `DocumentSession` lifecycle, state split and slice order for opening several images at once         |
-| [`DOCUMENT-OPEN-ROUTES.md`](DOCUMENT-OPEN-ROUTES.md)                                                                       | Census of every route that opens or replaces the document, with the open-race findings                       |
-| [`adr/0002-everyday-parity-bar.md`](adr/0002-everyday-parity-bar.md)                                                       | Accepted pixel-difference budget for legacy-vs-durable navigation and export parity                          |
-| [`adr/0003-entry-mid-scope.md`](adr/0003-entry-mid-scope.md)                                                               | Accepted entry- and mid-level migration scope, with pro features explicitly deferred                         |
-| [`adr/0004-filter-system-hardening.md`](adr/0004-filter-system-hardening.md)                                               | Proposed filter-system hardening, with the PEWORK-153 audit of its claims                                    |
-| [`adr/0005-filter-execution-model.md`](adr/0005-filter-execution-model.md)                                                 | Proposed filter execution model (PEWORK-242): measured preview, apply and undo cost, WebGL2 plus checkpoints |
-| [`adr/0006-layer-topology-and-isolated-groups.md`](adr/0006-layer-topology-and-isolated-groups.md)                         | Proposed layer topology (PEWORK-114): node identity, isolated groups, masks, refusals, integration handoff   |
-| [`adr/0007-clipping-and-pass-through.md`](adr/0007-clipping-and-pass-through.md)                                           | Proposed clipping runs and pass-through groups (PEWORK-116): topology 1.1, formulas, refusals, PSD table     |
-| [`adr/0001-opus-review-prompt.md`](adr/0001-opus-review-prompt.md)                                                         | The bounded prompt for an independent review of the proposed architecture decision                           |
+| Document                                                                                                                   | Its one job                                                                                                      |
+| -------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| [`adr/0001-multi-document-and-rendering-refactor-sequence.md`](adr/0001-multi-document-and-rendering-refactor-sequence.md) | Proposed sequencing for multi-document support and future rendering work during the history migration            |
+| [`MULTI-DOCUMENT-SESSION.md`](MULTI-DOCUMENT-SESSION.md)                                                                   | Proposed `DocumentSession` lifecycle, state split and slice order for opening several images at once             |
+| [`DOCUMENT-OPEN-ROUTES.md`](DOCUMENT-OPEN-ROUTES.md)                                                                       | Census of every route that opens or replaces the document, with the open-race findings                           |
+| [`adr/0002-everyday-parity-bar.md`](adr/0002-everyday-parity-bar.md)                                                       | Accepted pixel-difference budget for legacy-vs-durable navigation and export parity                              |
+| [`adr/0003-entry-mid-scope.md`](adr/0003-entry-mid-scope.md)                                                               | Accepted entry- and mid-level migration scope, with pro features explicitly deferred                             |
+| [`adr/0004-filter-system-hardening.md`](adr/0004-filter-system-hardening.md)                                               | Proposed filter-system hardening, with the PEWORK-153 audit of its claims                                        |
+| [`adr/0005-filter-execution-model.md`](adr/0005-filter-execution-model.md)                                                 | Proposed filter execution model (PEWORK-242): measured preview, apply and undo cost, WebGL2 plus checkpoints     |
+| [`adr/0006-layer-topology-and-isolated-groups.md`](adr/0006-layer-topology-and-isolated-groups.md)                         | Proposed layer topology (PEWORK-114): node identity, isolated groups, masks, refusals, integration handoff       |
+| [`adr/0007-clipping-and-pass-through.md`](adr/0007-clipping-and-pass-through.md)                                           | Proposed clipping runs and pass-through groups (PEWORK-116): topology 1.1, formulas, refusals, PSD table         |
+| [`adr/0008-ai-model-download-consent.md`](adr/0008-ai-model-download-consent.md)                                           | Proposed AI model download consent (PEWORK-1025): set manifest, 500,000-byte rule, consent key, session, handoff |
+| [`adr/0009-face-selection-poc.md`](adr/0009-face-selection-poc.md)                                                         | Proposed Face Selection PoC (PEWORK-1026): face-oval preview, detector contract, undoable apply, not wired       |
+| [`adr/0010-select-background-poc.md`](adr/0010-select-background-poc.md)                                                   | Proposed Select Background POC (PEWORK-158): 255 - foreground, pinned U2-Netp I/O, eval harness                  |
+| [`adr/0001-opus-review-prompt.md`](adr/0001-opus-review-prompt.md)                                                         | The bounded prompt for an independent review of the proposed architecture decision                               |
 
 ## Working practice
 
@@ -111,6 +114,7 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`NOTION-WORKFLOW.md`](NOTION-WORKFLOW.md)                                                                 | Retired Notion connector guidance retained for historical reference                                                                                        |
 | [`KILO.md`](KILO.md)                                                                                       | The agent-facing Kilo config, including the parts no tracked file holds                                                                                    |
 | [`CODE-REVIEW.md`](CODE-REVIEW.md)                                                                         | The verbatim prompt and rules for the code review subagent                                                                                                 |
+| [`SHARED-SKILLS.md`](SHARED-SKILLS.md)                                                                     | Canonical skill sources, host discovery roots, and generated mirror sync                                                                                   |
 | [`TOOLS-RESEARCH-BRIEF.md`](TOOLS-RESEARCH-BRIEF.md)                                                       | The protocol a per-tool-family research agent works under                                                                                                  |
 | [`TESTING.md`](TESTING.md)                                                                                 | Every gate, what it proves, and what to read when it fails                                                                                                 |
 | [`E2E-MIRROR.md`](E2E-MIRROR.md)                                                                           | The `mirror` workflow: broad headless E2E runs and Linux baseline capture                                                                                  |
@@ -123,13 +127,6 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`PUBLICATION-GUARD.md`](PUBLICATION-GUARD.md)                                                             | CI-aware main publication guard: outcomes, lease, anonymous CI reads, protected heavy gate                                                                 |
 | [`../.kilo/plans/durable-replay-authority.md`](../.kilo/plans/durable-replay-authority.md)                 | The problem-focused implementation plan for the durable replay authority cutover                                                                           |
 | [`../.kilo/plans/archived-branches-recovery-index.md`](../.kilo/plans/archived-branches-recovery-index.md) | Archived branches with unreviewed patches: what to recover                                                                                                 |
-| [`../.kilo/skills/parallel-test-hardening/SKILL.md`](../.kilo/skills/parallel-test-hardening/SKILL.md)     | The wave-based workflow for hardening tests with small parallel agents                                                                                     |
-| [`../.kilo/skills/kilo-chat-history/SKILL.md`](../.kilo/skills/kilo-chat-history/SKILL.md)                 | Kilo-local mirror of the chat-history workflow used by Kilo agents; keep identical to the repo skill                                                       |
-| [`../.kilo/skills/adr-tracking/SKILL.md`](../.kilo/skills/adr-tracking/SKILL.md)                           | Kilo-local mirror of the ADR tracking procedure; keep identical to the repo skill                                                                          |
-| [`../.kilo/skills/main-branch-sync/SKILL.md`](../.kilo/skills/main-branch-sync/SKILL.md)                   | Kilo-local mirror of the main-branch diagnosis and safe landing procedure                                                                                  |
-| [`../.kilo/skills/pipeline-health/SKILL.md`](../.kilo/skills/pipeline-health/SKILL.md)                     | Kilo-local mirror of the pipeline-health procedure; keep identical to the repo skill                                                                       |
-| [`../.kilo/skills/claude-desktop/SKILL.md`](../.kilo/skills/claude-desktop/SKILL.md)                       | Kilo-local mirror of the read-only Claude Desktop inspection procedure                                                                                     |
-| [`../.kilo/skills/claude-code-chat-history/SKILL.md`](../.kilo/skills/claude-code-chat-history/SKILL.md)   | Kilo-local mirror of the read-only Claude Code transcript and subagent-handback procedure                                                                  |
 | [`../README.md`](../README.md)                                                                             | Install, run, test, and the CI jobs — for a new clone                                                                                                      |
 | [`WSL-SETUP.md`](WSL-SETUP.md)                                                                             | Set up and run the project inside WSL2 on Windows                                                                                                          |
 | [`../e2e/README.md`](../e2e/README.md)                                                                     | The Playwright suite: helpers, conventions, and how to add a spec                                                                                          |
@@ -142,28 +139,37 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 
 ### Skills
 
-This is the entrypoint for repository procedures. Codex must open the selected `.skills/*.md`
-playbook explicitly. Current [Codex skill locations](https://learn.chatgpt.com/docs/build-skills)
+This is the entrypoint for repository procedures. `.skills/<name>.md` is the canonical flat
+source; host-discovered copies use `SKILL.md` under the runtime roots listed in
+[`SHARED-SKILLS.md`](SHARED-SKILLS.md). Open the discovered skill's runtime `SKILL.md` when a
+host has not already loaded it. Current [Codex skill locations](https://learn.chatgpt.com/docs/build-skills)
 are `.agents/skills/` in a repository and `~/.agents/skills/` for personal skills. Current
 [VS Code Copilot skill locations](https://code.visualstudio.com/docs/agents/reference/agent-skills-reference)
-are project `.github/skills/` and personal `~/.copilot/skills/`. Kilo runtime copies live under
-`.kilo/skills/*/SKILL.md`. Tool permission profiles live under `.kilo/agent/`.
+include project `.github/skills/` and `.agents/skills/`, plus personal `~/.copilot/skills/` and
+`~/.agents/skills/`. Kilo loads project and user `.agents/skills/` as well as native
+`.kilo/skills/`. Tool permission profiles live under `.kilo/agent/`.
 
-The tracked `.skills/` files are canonical for every procedure and its supporting files. General
-skills installed as runtime copies must be complete, byte-identical copies of their `.skills/`
-source. Keep Kilo-only skills out of Codex, Codex-only skills out of Kilo, and track every
-host-specific skill in `.skills/` so it survives independently of ignored runtime copies. Kilo
-runtime skills are full copies, not abbreviated loaders. `AGENTS.md` states repository rules, a
-skill states a procedure, and an agent profile defines its tool permissions.
+The tracked `.skills/` files are canonical for every procedure and its supporting files. Runtime
+copies are generated as complete, byte-identical bundles from the canonical source and its declared
+assets. Host routing and sync commands are defined in [`SHARED-SKILLS.md`](SHARED-SKILLS.md) and
+`scripts/skill-sync-manifest.json`. `AGENTS.md` states repository rules, a skill states a procedure,
+and an agent profile defines its tool permissions.
 
-Kilo-only skills, excluded from Codex, are `chat-loose-end-scan`, `e2e-hardening-cron`,
-`free-model-agent-rotation`, `free-model-chat-sweep`, `kilo-chat-history`, `overnight-sweep`, and
-`parallel-test-hardening`, and `pipeline-health`. `codex-chat-history` is Codex-only and must not be installed in Kilo.
-The Copilot-specific `copilot-chat-history` and `copilot-subagent-launch` remain tracked and
-available in Kilo for Copilot workflows, but are not Codex skills.
+The Kilo-only skills are `e2e-hardening-cron`, `free-model-chat-sweep`,
+`overnight-sweep`, `parallel-test-hardening`, and `pipeline-health`; they depend on Kilo's
+scheduler, task roles, local store, or worktree conventions. `codex-chat-history`,
+`copilot-chat-history`, `kilo-chat-history`, and `claude-code-chat-history` are shared because any
+local host may need to inspect another host's local history when that store is accessible.
+`copilot-subagent-launch` is Copilot-native. `photoshop-tool-creation` is a Kilo-oriented workflow
+with machine-specific path assumptions; the manifest keeps its project copy in `.kilo/skills/`
+and its personal copies in the local Codex and Kilo skill roots. Do not publish it through the
+cross-host `.agents/skills/` root or to Copilot. Review its path assumptions before installing it
+on another machine.
+`notion-pool-work` is retained as historical source material and has no runtime destination.
 
 | Skill                                                                                  | Its one job                                                                                                                                                                                                                                                               |
 | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`../.skills/agent-chat-archaeology.md`](../.skills/agent-chat-archaeology.md)         | Find prior agent work, reconstruct unfinished decisions, and verify whether later work closed each loose end                                                                                                                                                              |
 | [`../.skills/broad-test-improvement.md`](../.skills/broad-test-improvement.md)         | Fix broken tests, raise coverage, and strengthen assertions without touching source code                                                                                                                                                                                  |
 | [`../.skills/ci-failure-mitigation.md`](../.skills/ci-failure-mitigation.md)           | Fix non-browser CI failures via subagents, ignoring OS-bound e2e rendering issues                                                                                                                                                                                         |
 | [`../.skills/e2e-hardening-cron.md`](../.skills/e2e-hardening-cron.md)                 | Recurring E2E hardening pass: investigates flaky CI runs, classifies failures, applies smallest reproduced fix with regression coverage, lands verified changes. Uses free subagents and context-budget discipline; cron-resumed counterpart to `e2e-hardening-overnight` |
@@ -186,6 +192,7 @@ available in Kilo for Copilot workflows, but are not Codex skills.
 | [`../.skills/parallel-test-hardening.md`](../.skills/parallel-test-hardening.md)       | The wave-based workflow for hardening tests with small parallel agents                                                                                                                                                                                                    |
 | [`../.skills/pipeline-health.md`](../.skills/pipeline-health.md)                       | Triage and minimally fix failing GitHub Actions pipeline gates with verified-free research; preserve gates and hand off unproven failures                                                                                                                                 |
 | [`../.skills/photoshop-tool-creation.md`](../.skills/photoshop-tool-creation.md)       | Build a new Photoshop-faithful tool end to end: research, options bar, implementation, tests, e2e                                                                                                                                                                         |
+| [`../.skills/root-checkout-cleanup.md`](../.skills/root-checkout-cleanup.md)           | Safely clean an operator's primary checkout without bypassing worktree or publication protections                                                                                                                                                                         |
 | [`../.skills/stale-worktree-reclaim.md`](../.skills/stale-worktree-reclaim.md)         | Find abandoned worktrees, prove the owning session dead, triage into delete/land/defer                                                                                                                                                                                    |
 | [`../.skills/worktree-merge-harvest.md`](../.skills/worktree-merge-harvest.md)         | Land work from free worktrees onto `main`, with reviews and gates                                                                                                                                                                                                         |
 | [`../.skills/merge-preparation-research.md`](../.skills/merge-preparation-research.md) | Preparational read-only research on a stale worktree before merge: two-wave parallel data dump and deep review, produces a research dossier                                                                                                                               |
@@ -216,12 +223,14 @@ Three homes for an open defect, split by what broke. A defect goes in one of the
 | [`handoffs/`](handoffs/)                                                                                                                           | One per branch review-and-merge, named `docs/handoffs/<branch>-<topic>.md`                                                             |
 | [`handoffs/PEWORK-153-report.md`](handoffs/PEWORK-153-report.md)                                                                                   | Report for the filter intake: ADR audit, reproduced failures and the Invert slice                                                      |
 | [`handoffs/prescreen-triage-20261217.md`](handoffs/prescreen-triage-20261217.md)                                                                   | Triage of the auto-generated Kilo prescreen cards: which removals were intended, which are still missing, and the one real regression. |
+| [`handoffs/prescreen-triage-20261217-b.md`](handoffs/prescreen-triage-20261217-b.md)                                                               | Part 2 of the prescreen triage (PEWORK-955 to 1021): 58 replaced, 3 deleted, 5 cosmetic, 1 still missing (982, to PEWORK-944).         |
 | [`handoffs/focus-stroke-restore-audit-20261217.md`](handoffs/focus-stroke-restore-audit-20261217.md)                                               | Read-only audit of the lost brush-stroke Blur, Sharpen and Smudge work (PEWORK-944): what to restore or redesign, and the slice plan.  |
 | [`handoffs/task-ci-preprocessing-hardening-20261215-review.md`](handoffs/task-ci-preprocessing-hardening-20261215-review.md)                       | CI preprocessing candidate evidence and remaining review and activation checks                                                         |
 | [`handoffs/loose-ends-audit-20261210.md`](handoffs/loose-ends-audit-20261210.md)                                                                   | Audit of chat loose ends and systemic findings, with the evidence standard used                                                        |
 | [`handoffs/nemotron-disablement-unproven-20261111.md`](handoffs/nemotron-disablement-unproven-20261111.md)                                         | Review record for the Nemotron quarantine and its remaining landing steps                                                              |
 | [`handoffs/docs-orchestration-review-gotchas-20261102.md`](handoffs/docs-orchestration-review-gotchas-20261102.md)                                 | Review record for orchestration and code-review guidance                                                                               |
 | [`handoffs/task-test-unit-hardening-salvage-20261107-review-and-merge.md`](handoffs/task-test-unit-hardening-salvage-20261107-review-and-merge.md) | Review record and verified landing result for the salvaged unit-test hardening branch                                                  |
+| [`handoffs/pework-615-gif-palette-quality-20261217.md`](handoffs/pework-615-gif-palette-quality-20261217.md)                                       | Browser-backed GIF palette quality experiment and limits                                                                               |
 | [`handoffs/pework-355-review-controller-key-points-20261213.md`](handoffs/pework-355-review-controller-key-points-20261213.md)                     | Key points of the PEWORK-355 review-controller decision memo, and what has changed since                                               |
 
 ## Not maintained here

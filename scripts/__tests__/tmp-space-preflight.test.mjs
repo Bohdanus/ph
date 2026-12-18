@@ -43,6 +43,94 @@ describe('checkTmpSpace', () => {
     });
   });
 
+  describe('which directories it checks', () => {
+    const recording = (map) => {
+      const asked = [];
+      const statfs = (dir) => {
+        asked.push(dir);
+        return spaceByDir(map)(dir);
+      };
+      return { asked, statfs };
+    };
+
+    it('checks os.tmpdir() and /tmp when TMPDIR is unset, and treats an empty TMPDIR as unset', () => {
+      for (const env of [{}, { TMPDIR: '' }]) {
+        const { asked, statfs } = recording({ '/var/x': 5 * GIB, '/tmp': 5 * GIB });
+        expect(checkTmpSpace({ statfs, tmpdir: () => '/var/x', env })).toEqual({ ok: true });
+        expect(asked).toEqual(['/var/x', '/tmp']);
+      }
+    });
+
+    it('does not look at /tmp once TMPDIR is set: the documented remedy is to point TMPDIR at a real disk', () => {
+      const { asked, statfs } = recording({ '/data/tmp': 5 * GIB, '/tmp': 1024 });
+      expect(checkTmpSpace({ statfs, tmpdir: () => '/data/tmp', env: { TMPDIR: '/data/tmp' } })).toEqual({ ok: true });
+      expect(asked).not.toContain('/tmp');
+    });
+
+    it('checks both os.tmpdir() and the TMPDIR directory when they differ, and refuses on either', () => {
+      const map = { '/data/a': 5 * GIB, '/data/b': 5 * GIB, '/tmp': 5 * GIB };
+      expect(checkTmpSpace({ statfs: spaceByDir(map), tmpdir: () => '/data/a', env: { TMPDIR: '/data/b' } })).toEqual({
+        ok: true,
+      });
+      const lowB = checkTmpSpace({
+        statfs: spaceByDir({ ...map, '/data/b': 4096 }),
+        tmpdir: () => '/data/a',
+        env: { TMPDIR: '/data/b' },
+      });
+      expect(lowB).toMatchObject({ ok: false });
+      expect(lowB.reason).toContain('/data/b');
+      const lowA = checkTmpSpace({
+        statfs: spaceByDir({ ...map, '/data/a': 4096 }),
+        tmpdir: () => '/data/a',
+        env: { TMPDIR: '/data/b' },
+      });
+      expect(lowA.reason).toContain('/data/a');
+    });
+  });
+
+  describe('a statfs answer it cannot use', () => {
+    const stats = (value) => () => value;
+
+    it.each([
+      ['no bavail', { bsize: 4096 }],
+      ['no bsize', { bavail: 1_000_000 }],
+      ['a NaN bavail', { bavail: Number.NaN, bsize: 4096 }],
+      ['a text bsize', { bavail: 1_000_000, bsize: 'x' }],
+      ['an infinite count', { bavail: Infinity, bsize: 4096 }],
+      ['a negative count', { bavail: -1, bsize: 4096 }],
+      ['no object at all', undefined],
+    ])('fails CLOSED with its own reason for %s', (_label, answer) => {
+      const result = checkTmpSpace({ statfs: stats(answer), tmpdir: () => '/var/x', env: {} });
+      expect(result.ok).toBe(false);
+      expect(result.reason).toContain('/var/x');
+      expect(result.reason).toContain('could not be determined');
+      expect(result.reason).not.toContain('MiB free');
+    });
+
+    it('still passes on a real answer from a healthy host, including bigint counts, and a real zero is plain "low"', () => {
+      expect(
+        checkTmpSpace({ statfs: stats({ bavail: 5n * 1024n ** 3n, bsize: 1n }), tmpdir: () => '/var/x', env: {} })
+      ).toEqual({ ok: true });
+      const full = checkTmpSpace({ statfs: stats({ bavail: 0, bsize: 4096 }), tmpdir: () => '/var/x', env: {} });
+      expect(full.ok).toBe(false);
+      expect(full.reason).toContain('0 MiB free');
+    });
+
+    it.each([
+      ['ENOENT', 'ENOENT'],
+      ['EACCES', 'EACCES'],
+      ['ENOSYS', 'ENOSYS'],
+    ])(
+      'never blocks on a statfs ERROR (%s): the preflight is a guard, not a gate on a host that cannot answer',
+      (_l, code) => {
+        const statfs = () => {
+          throw Object.assign(new Error(code), { code });
+        };
+        expect(checkTmpSpace({ statfs, tmpdir: () => '/var/x', env: {} })).toEqual({ ok: true });
+      }
+    );
+  });
+
   it('honours the explicit env override and rejects a malformed one', () => {
     const statfs = spaceByDir({ '/tmp': 1024 * 1024 });
     const env = { [TMP_SPACE_FLOOR_ENV]: '1024' };
@@ -71,9 +159,16 @@ describe('publishMain wiring', () => {
       guard: { lease: async () => (calls.push('lease'), { ok: false, reason: 'busy' }), waitForCi: async () => ({}) },
     };
   };
-  const base = { git: () => '.git', proof: {} };
+  // No remotes exist here: the delivery state cannot be read, which must never soften a refusal.
+  const base = {
+    git: () => '.git',
+    proof: { load: () => null },
+    destinations: () => {
+      throw new Error('no remotes in this unit test');
+    },
+  };
 
-  it('refuses before the lease and any gate when space is low', async () => {
+  it('refuses before the lease and any gate when space is low and nothing says the candidate needs no gate', async () => {
     const { calls, guard } = leaseSpy();
     const gate = () => {
       throw new Error('gate must not run');

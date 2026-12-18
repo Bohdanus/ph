@@ -6,6 +6,7 @@ description: Locate and query OpenAI Codex CLI session history from local SQLite
 # Codex Chat History
 
 Use this skill to find, search, summarize, or export historical OpenAI Codex CLI conversation sessions. Do not authenticate to OpenAI or access remote hosts unless explicitly authorized.
+Another local agent host may use it only when it has authorized filesystem access to the relevant Codex state directory; an inaccessible store is an unknown source, not evidence that no session exists.
 
 ## Safety
 

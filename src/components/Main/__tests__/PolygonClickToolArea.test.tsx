@@ -493,10 +493,24 @@ describe('PolygonClickToolArea', () => {
       shortcutHandlers.get('Backspace')?.();
       vi.setSystemTime(1_050);
       fireEvent.pointerDown(toolArea, { button: 0, clientX: 12, clientY: 101 });
+      expect(selectionEdits()).toHaveLength(0);
+
       vi.setSystemTime(1_100);
       fireEvent.pointerDown(toolArea, { button: 0, clientX: 13, clientY: 102 });
 
       expect(selectionEdits()).toHaveLength(1);
+      expect(committedSelection()).toMatchObject({
+        // Selection bounds include one pixel of padding around the vertices.
+        pos: { x: 9, y: 9 },
+        points: [
+          [
+            { x: 1, y: 1 },
+            { x: 91, y: 1 },
+            { x: 91, y: 91 },
+            { x: 3, y: 92 },
+          ],
+        ],
+      });
     });
   });
 

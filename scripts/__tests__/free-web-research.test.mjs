@@ -395,6 +395,7 @@ describe('CLI: integration with mocked deps', () => {
     const code = await main(['--help'], { stdout });
     expect(code).toBe(0);
     expect(stdout.write).toHaveBeenCalledWith(expect.stringContaining('Usage:'));
+    expect(stdout.write).toHaveBeenCalledWith(expect.stringContaining('OpenRouter quota is checked automatically'));
   });
 
   it('errors on invalid --source value', async () => {

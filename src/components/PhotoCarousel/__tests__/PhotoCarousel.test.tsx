@@ -1,0 +1,650 @@
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import PhotoCarousel, { type PhotoCarouselPhoto } from '../PhotoCarousel.tsx';
+import { DWELL_MS, SCALE_BY_DISTANCE, scaleAt, SIDE_ROOM_PX, THUMB_SIZE } from '../magnification.ts';
+
+const A: PhotoCarouselPhoto = { id: 'a', label: 'cat.jpg', dirty: false };
+const B: PhotoCarouselPhoto = { id: 'b', label: 'dog.jpg', dirty: false };
+const C: PhotoCarouselPhoto = { id: 'c', label: 'bird.jpg', dirty: false };
+
+const onActivate = vi.fn();
+const onClose = vi.fn();
+
+function mount(photos: readonly PhotoCarouselPhoto[], activeId: string | null = photos[0]?.id ?? null) {
+  const ui = (p: readonly PhotoCarouselPhoto[], a: string | null) => (
+    <PhotoCarousel photos={p} activeId={a} onActivate={onActivate} onClose={onClose} />
+  );
+  const view = render(ui(photos, activeId));
+  return { ...view, rerenderWith: (p: readonly PhotoCarouselPhoto[], a: string | null) => view.rerender(ui(p, a)) };
+}
+
+const tabs = () => screen.getAllByRole('tab');
+const closers = () => screen.getAllByTestId('photo-carousel-close');
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
+describe('PhotoCarousel visibility', () => {
+  it('renders nothing for zero photos', () => {
+    const { container } = mount([], null);
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it('renders nothing for one photo', () => {
+    const { container } = mount([A]);
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it('renders a tablist with one tab per photo for two photos', () => {
+    mount([A, B]);
+    expect(screen.getByRole('tablist')).toBeInTheDocument();
+    expect(tabs()).toHaveLength(2);
+  });
+
+  it('marks only the active tab selected', () => {
+    mount([A, B], 'b');
+    expect(tabs().map((t) => t.getAttribute('aria-selected'))).toEqual(['false', 'true']);
+  });
+});
+
+describe('PhotoCarousel naming and identity', () => {
+  it('distinguishes duplicate filenames by position', () => {
+    mount([A, { id: 'x', label: 'cat.jpg', dirty: false }, B]);
+    expect(tabs().map((t) => t.textContent)).toEqual(['cat.jpg (1)', 'cat.jpg (2)', 'dog.jpg']);
+  });
+
+  it('does not add an ordinal to unique labels', () => {
+    mount([A, B]);
+    expect(tabs().map((t) => t.textContent)).toEqual(['cat.jpg', 'dog.jpg']);
+  });
+
+  it('keeps every generated name unique when a label already looks like an ordinal', () => {
+    mount([
+      { id: '1', label: 'IMG', dirty: false },
+      { id: '2', label: 'IMG', dirty: false },
+      { id: '3', label: 'IMG (2)', dirty: false },
+    ]);
+    const texts = tabs().map((t) => t.textContent);
+    expect(new Set(texts).size).toBe(3);
+    expect(texts[2]).toBe('IMG (2)');
+    const names = closers().map((c) => c.getAttribute('aria-label'));
+    expect(new Set(names).size).toBe(3);
+    fireEvent.click(closers()[1]);
+    expect(onClose).toHaveBeenCalledWith('2');
+  });
+
+  it('keeps photos with the same label but different ids distinct for activate and close', () => {
+    mount([A, { id: 'x', label: 'cat.jpg', dirty: false }], 'a');
+    fireEvent.click(tabs()[1]);
+    expect(onActivate).toHaveBeenCalledWith('x');
+    fireEvent.click(closers()[1]);
+    expect(onClose).toHaveBeenCalledWith('x');
+    expect(onClose).not.toHaveBeenCalledWith('a');
+  });
+
+  it('keeps identity by id when the photos are reordered', () => {
+    const { rerenderWith } = mount([A, B, C], 'b');
+    rerenderWith([C, B, A], 'b');
+    expect(tabs().map((t) => t.getAttribute('data-photo-id'))).toEqual(['c', 'b', 'a']);
+    expect(screen.getByRole('tab', { selected: true })).toHaveAttribute('data-photo-id', 'b');
+    fireEvent.click(closers()[0]);
+    expect(onClose).toHaveBeenCalledWith('c');
+  });
+
+  it('moves the same DOM node when photos are reordered', () => {
+    const { rerenderWith } = mount([A, B, C], 'a');
+    const nodeB = tabs()[1];
+    rerenderWith([C, B, A], 'a');
+    expect(tabs()[1]).toBe(nodeB);
+    expect(tabs()[0]).not.toBe(nodeB);
+    const nodeA = screen.getByRole('tab', { selected: true });
+    rerenderWith([A, B, C], 'a');
+    expect(screen.getByRole('tab', { selected: true })).toBe(nodeA);
+  });
+
+  it('moves the ordinal with position, not identity, after a reorder', () => {
+    const x = { id: 'x', label: 'cat.jpg', dirty: false };
+    const { rerenderWith } = mount([A, x]);
+    rerenderWith([x, A], 'a');
+    const names = tabs().map((t) => [t.getAttribute('data-photo-id'), t.textContent]);
+    expect(names).toEqual([
+      ['x', 'cat.jpg (1)'],
+      ['a', 'cat.jpg (2)'],
+    ]);
+  });
+});
+
+describe('PhotoCarousel dirty state and close', () => {
+  it('shows an accessible dirty badge only on dirty photos', () => {
+    mount([{ ...A, dirty: true }, B]);
+    expect(within(tabs()[0]).getByText('unsaved changes')).toBeInTheDocument();
+    expect(within(tabs()[1]).queryByText('unsaved changes')).toBeNull();
+    expect(within(screen.getByRole('tablist')).getAllByTestId('photo-carousel-dirty')).toHaveLength(1);
+  });
+
+  it('close click calls onClose once with that id and never activates', () => {
+    mount([A, B, C], 'a');
+    fireEvent.click(closers()[2]);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledWith('c');
+    expect(onActivate).not.toHaveBeenCalled();
+  });
+
+  it('close click does not bubble to ancestors', () => {
+    const parentClick = vi.fn();
+    render(
+      <div onClick={parentClick}>
+        <PhotoCarousel photos={[A, B]} activeId="a" onActivate={onActivate} onClose={onClose} />
+      </div>
+    );
+    fireEvent.click(closers()[1]);
+    expect(parentClick).not.toHaveBeenCalled();
+  });
+
+  it('names a dirty close control as a discard and a clean one as a plain close', () => {
+    mount([{ ...A, dirty: true }, B]);
+    expect(closers()[0]).toHaveAccessibleName('Discard unsaved changes and close cat.jpg');
+    expect(closers()[1]).toHaveAccessibleName('Close dog.jpg');
+  });
+
+  it('opens no dialog or confirm UI when closing a dirty photo', () => {
+    mount([{ ...A, dirty: true }, B]);
+    fireEvent.click(closers()[0]);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.queryByText(/\bsave\b/i)).toBeNull();
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('a tab click activates that id and does not close', () => {
+    mount([A, B], 'a');
+    fireEvent.click(tabs()[1]);
+    expect(onActivate).toHaveBeenCalledTimes(1);
+    expect(onActivate).toHaveBeenCalledWith('b');
+    expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
+describe('PhotoCarousel keyboard', () => {
+  it('uses a roving tabindex on the active tab', () => {
+    mount([A, B, C], 'b');
+    expect(tabs().map((t) => t.tabIndex)).toEqual([-1, 0, -1]);
+  });
+
+  it('falls back to the first tab when nothing is active', () => {
+    mount([A, B], null);
+    expect(tabs().map((t) => t.tabIndex)).toEqual([0, -1]);
+  });
+
+  it('arrow keys move focus with wrap, without activating or closing', () => {
+    mount([A, B, C], 'a');
+    tabs()[0].focus();
+    fireEvent.keyDown(tabs()[0], { key: 'ArrowRight' });
+    expect(tabs()[1]).toHaveFocus();
+    expect(tabs().map((t) => t.tabIndex)).toEqual([-1, 0, -1]);
+    fireEvent.keyDown(tabs()[1], { key: 'ArrowLeft' });
+    fireEvent.keyDown(tabs()[0], { key: 'ArrowLeft' });
+    expect(tabs()[2]).toHaveFocus();
+    fireEvent.keyDown(tabs()[2], { key: 'ArrowRight' });
+    expect(tabs()[0]).toHaveFocus();
+    expect(onActivate).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('Home and End jump to the ends', () => {
+    mount([A, B, C], 'b');
+    tabs()[1].focus();
+    fireEvent.keyDown(tabs()[1], { key: 'End' });
+    expect(tabs()[2]).toHaveFocus();
+    fireEvent.keyDown(tabs()[2], { key: 'Home' });
+    expect(tabs()[0]).toHaveFocus();
+  });
+
+  it('Enter and Space activate the focused tab only', () => {
+    mount([A, B, C], 'a');
+    fireEvent.keyDown(tabs()[1], { key: 'Enter' });
+    expect(onActivate).toHaveBeenLastCalledWith('b');
+    fireEvent.keyDown(tabs()[2], { key: ' ' });
+    expect(onActivate).toHaveBeenLastCalledWith('c');
+    expect(onActivate).toHaveBeenCalledTimes(2);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('plain focus changes never activate or close', () => {
+    mount([A, B], 'a');
+    tabs()[1].focus();
+    fireEvent.focus(tabs()[1]);
+    tabs()[0].focus();
+    expect(onActivate).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('ignores shortcuts typed in an input inside the strip', () => {
+    mount([A, B], 'a');
+    const input = document.createElement('input');
+    screen.getByRole('tablist').appendChild(input);
+    input.focus();
+    for (const key of ['ArrowRight', 'Home', 'End', 'Enter', ' ']) fireEvent.keyDown(input, { key });
+    expect(onActivate).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(tabs()[0]).not.toHaveFocus();
+    expect(tabs()[1]).not.toHaveFocus();
+  });
+
+  it('ignores shortcuts from an editable field nested inside a tab', () => {
+    mount([A, B], 'a');
+    const field = document.createElement('input');
+    tabs()[0].appendChild(field);
+    for (const key of ['ArrowRight', 'End', 'Enter', ' ']) fireEvent.keyDown(field, { key });
+    expect(onActivate).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(tabs()[1]).not.toHaveFocus();
+  });
+
+  it('ignores shortcuts in a textarea and a contenteditable element', () => {
+    mount([A, B], 'a');
+    const list = screen.getByRole('tablist');
+    const area = document.createElement('textarea');
+    const editable = document.createElement('div');
+    editable.setAttribute('contenteditable', 'true');
+    list.append(area, editable);
+    for (const el of [area, editable]) for (const key of ['Delete', 'Enter', ' ']) fireEvent.keyDown(el, { key });
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('leaves modified key chords alone', () => {
+    mount([A, B], 'a');
+    fireEvent.keyDown(tabs()[1], { key: 'Enter', metaKey: true });
+    fireEvent.keyDown(tabs()[1], { key: ' ', ctrlKey: true });
+    expect(onActivate).not.toHaveBeenCalled();
+  });
+
+  it('does not treat keys on the close control as tab shortcuts', () => {
+    mount([A, B], 'a');
+    fireEvent.keyDown(closers()[1], { key: 'Enter' });
+    expect(onActivate).not.toHaveBeenCalled();
+  });
+});
+
+describe('PhotoCarousel keyboard close and focus', () => {
+  it('no key on a tab closes it, including Delete', () => {
+    mount([{ ...A, dirty: true }, B], 'a');
+    for (const key of ['Delete', 'Backspace', 'Enter', ' ']) fireEvent.keyDown(tabs()[0], { key });
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('only the current tab stop has a tabbable close control', () => {
+    mount([A, B, C], 'b');
+    expect(closers().map((c) => c.tabIndex)).toEqual([-1, 0, -1]);
+  });
+
+  it('the tabbable close control closes only its id and never activates', () => {
+    mount([A, B, C], 'b');
+    act(() => closers()[1].focus());
+    fireEvent.keyDown(closers()[1], { key: 'Enter' });
+    fireEvent.click(closers()[1]);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledWith('b');
+    expect(onActivate).not.toHaveBeenCalled();
+  });
+
+  it('moves focus to the new tab stop when the focused tab disappears', () => {
+    const { rerenderWith } = mount([A, B, C], 'a');
+    act(() => tabs()[1].focus());
+    rerenderWith([A, C], 'a');
+    expect(tabs()[0]).toHaveFocus();
+    expect(tabs().map((t) => t.tabIndex)).toEqual([0, -1]);
+    expect(onActivate).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('drops a vanished focused tab without stealing focus when focus is outside', () => {
+    const outside = document.createElement('button');
+    document.body.appendChild(outside);
+    try {
+      const { rerenderWith } = mount([A, B, C], 'a');
+      act(() => tabs()[1].focus());
+      act(() => outside.focus());
+      rerenderWith([A, C], 'c');
+      expect(outside).toHaveFocus();
+      expect(tabs().map((t) => t.tabIndex)).toEqual([-1, 0]);
+    } finally {
+      outside.remove();
+    }
+  });
+
+  it('the tab stop follows the active photo again after focus leaves the strip', () => {
+    const { rerenderWith } = mount([A, B, C], 'a');
+    act(() => tabs()[1].focus());
+    expect(tabs().map((t) => t.tabIndex)).toEqual([-1, 0, -1]);
+    act(() => tabs()[1].blur());
+    expect(tabs().map((t) => t.tabIndex)).toEqual([0, -1, -1]);
+    rerenderWith([A, B, C], 'c');
+    expect(tabs().map((t) => t.tabIndex)).toEqual([-1, -1, 0]);
+  });
+
+  it('keeps the stop while focus moves between the tab and its close control', () => {
+    mount([A, B], 'a');
+    act(() => tabs()[1].focus());
+    act(() => closers()[1].focus());
+    expect(tabs().map((t) => t.tabIndex)).toEqual([-1, 0]);
+  });
+
+  it('gives cells a touch-sized hit area and the close control a 40px one', () => {
+    mount([A, B]);
+    const cell = screen.getAllByTestId('photo-carousel-item')[0];
+    expect(parseInt(cell.style.width, 10)).toBeGreaterThanOrEqual(44);
+    expect(parseInt(cell.style.height, 10)).toBeGreaterThanOrEqual(44);
+    // 24px button plus 8px of invisible hit area on every side.
+    expect(closers()[0].className).toMatch(/\bh-6\b.*\bw-6\b/);
+    expect(closers()[0].className).toContain('before:-inset-2');
+  });
+});
+
+describe('PhotoCarousel overflow', () => {
+  it('scrolls the horizontal strip and brings the active tab into view', () => {
+    const spy = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: spy });
+    try {
+      const { rerenderWith } = mount([A, B, C], 'a');
+      spy.mockClear();
+      rerenderWith([A, B, C], 'c');
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy.mock.instances[0]).toBe(tabs()[2]);
+      expect(screen.getByRole('tablist').className).toContain('overflow-x-auto');
+    } finally {
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollIntoView;
+    }
+  });
+
+  it('does not throw where scrollIntoView is absent', () => {
+    expect(typeof HTMLElement.prototype.scrollIntoView).not.toBe('function');
+    expect(() => mount([A, B], 'b')).not.toThrow();
+  });
+});
+
+describe('PhotoCarousel thumbnails and size', () => {
+  it('shows a caller-supplied thumbnail and keeps the name for assistive technology', () => {
+    mount([{ ...A, thumbnailUrl: 'blob:cat' }, B]);
+    const img = within(screen.getByRole('tablist')).getByTestId('photo-carousel-thumb');
+    // The lens twin shows the same picture.
+    expect(screen.getAllByTestId('photo-carousel-thumb')).toHaveLength(2);
+    expect(img).toHaveAttribute('src', 'blob:cat');
+    expect(img).toHaveAttribute('alt', '');
+    expect(tabs()[0]).toHaveTextContent('cat.jpg');
+  });
+
+  it('shows a neutral placeholder, not the file name, until a thumbnail is ready', () => {
+    mount([A, B]);
+    expect(screen.queryByTestId('photo-carousel-thumb')).toBeNull();
+    // One in the row and one in the lens for each of the two photos.
+    const placeholders = screen.getAllByTestId('photo-carousel-placeholder');
+    expect(placeholders).toHaveLength(4);
+    expect(placeholders.every((n) => n.textContent === '')).toBe(true);
+    // The name stays available to assistive technology, but nothing paints it.
+    expect(tabs()[1].querySelector('.sr-only')).toHaveTextContent('dog.jpg');
+  });
+
+  it('renders thirty photos as thirty cells of one fixed size', () => {
+    const many = Array.from({ length: 30 }, (_, i) => ({ id: `p${i}`, label: `img${i}.jpg`, dirty: i % 7 === 0 }));
+    mount(many, 'p12');
+    const cells = screen.getAllByTestId('photo-carousel-item');
+    expect(cells).toHaveLength(30);
+    expect(new Set(cells.map((c) => `${c.style.width}x${c.style.height}`)).size).toBe(1);
+    expect(within(screen.getByRole('tablist')).getAllByTestId('photo-carousel-dirty')).toHaveLength(5);
+  });
+
+  it('marks the active cell with a border and no other cell', () => {
+    mount([A, B, C], 'b');
+    const marked = tabs().map((t) => t.className.includes('border-white'));
+    expect(marked).toEqual([false, true, false]);
+  });
+});
+
+describe('PhotoCarousel scaling rules', () => {
+  it('scales by distance from the magnified cell and by nothing when none is', () => {
+    expect([0, 1, 2, 3].map((i) => scaleAt(2, i))).toEqual([1.1, 1.25, 1.5, 1.25]);
+    expect(scaleAt(null, 0)).toBe(1);
+    expect(scaleAt(0, 5)).toBe(1);
+  });
+
+  it('keeps the grow-room consistent with the largest scale', () => {
+    expect(SIDE_ROOM_PX).toBe(Math.ceil(((SCALE_BY_DISTANCE[0] - 1) * THUMB_SIZE) / 2));
+    expect(SCALE_BY_DISTANCE[0]).toBeLessThanOrEqual(1.6);
+    expect(DWELL_MS).toBe(700);
+  });
+});
+
+describe('PhotoCarousel magnification', () => {
+  const five = ['a', 'b', 'c', 'd', 'e'].map((id) => ({ id, label: `${id}.jpg`, dirty: false }));
+  const scales = () =>
+    screen.getAllByTestId('photo-carousel-lens-item').map((c) => Number(c.getAttribute('data-scale')));
+  // Hover reaches the real cell; the lens twin takes over once it is magnified.
+  const cell = (i: number) => screen.getAllByTestId('photo-carousel-item')[i];
+  const twin = (i: number) => screen.getAllByTestId('photo-carousel-lens-item')[i];
+
+  /** A pointer entering a cell; jsdom has no PointerEvent, so the type is attached by hand. */
+  const hover = (i: number, pointerType = 'mouse') => {
+    const event = new Event('pointerover', { bubbles: true });
+    Object.defineProperty(event, 'pointerType', { value: pointerType });
+    act(() => {
+      cell(i).dispatchEvent(event);
+    });
+  };
+  const leaveStrip = () => fireEvent.pointerOut(cell(0), { relatedTarget: document.body });
+  const advance = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
+
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('does nothing until the pointer has rested 700 ms', () => {
+    mount(five);
+    hover(2);
+    advance(699);
+    expect(scales()).toEqual([1, 1, 1, 1, 1]);
+    advance(1);
+    expect(scales()).toEqual([1.1, 1.25, 1.5, 1.25, 1.1]);
+  });
+
+  it('restarts the wait when the pointer moves to another cell before it elapses', () => {
+    mount(five);
+    hover(0);
+    advance(500);
+    hover(1);
+    advance(500);
+    expect(scales()).toEqual([1, 1, 1, 1, 1]);
+    advance(200);
+    expect(scales()[1]).toBe(1.5);
+  });
+
+  it('cancels a pending wait when the pointer leaves the strip', () => {
+    mount(five);
+    hover(2);
+    advance(400);
+    leaveStrip();
+    advance(2000);
+    expect(scales()).toEqual([1, 1, 1, 1, 1]);
+  });
+
+  it('follows the pointer along the strip with no new delay once started', () => {
+    mount(five);
+    hover(0);
+    advance(700);
+    expect(scales()[0]).toBe(1.5);
+    hover(3);
+    expect(scales()).toEqual([1, 1.1, 1.25, 1.5, 1.25]);
+  });
+
+  it('collapses 300 ms after the pointer leaves, and keeps going if it comes straight back', () => {
+    mount(five);
+    hover(1);
+    advance(700);
+    leaveStrip();
+    advance(299);
+    expect(scales()[1]).toBe(1.5);
+    hover(2);
+    advance(1000);
+    expect(scales()[2]).toBe(1.5);
+    leaveStrip();
+    advance(300);
+    expect(scales()).toEqual([1, 1, 1, 1, 1]);
+    // A fresh visit needs the full wait again.
+    hover(2);
+    advance(699);
+    expect(scales()).toEqual([1, 1, 1, 1, 1]);
+  });
+
+  it('ignores touch', () => {
+    mount(five);
+    hover(2, 'touch');
+    advance(3000);
+    expect(scales()).toEqual([1, 1, 1, 1, 1]);
+  });
+
+  it('accepts a pen', () => {
+    mount(five);
+    hover(2, 'pen');
+    advance(700);
+    expect(scales()[2]).toBe(1.5);
+  });
+
+  it('never magnifies for keyboard focus', () => {
+    mount(five);
+    act(() => tabs()[2].focus());
+    advance(3000);
+    expect(scales()).toEqual([1, 1, 1, 1, 1]);
+  });
+
+  it('draws the magnified cell in the lens, anchored at its bottom, and leaves the row alone', () => {
+    mount(five);
+    hover(2);
+    advance(700);
+    const row = cell(2);
+    expect(row.style.transform).toBe('');
+    expect(row.style.width).toBe(`${THUMB_SIZE}px`);
+    const t = twin(2);
+    expect(t.style.transform).toBe('scale(1.5)');
+    expect(t.style.transformOrigin).toBe('50% 100%');
+    expect(t.style.visibility).toBe('visible');
+    expect(t.style.left).toBe(`${SIDE_ROOM_PX + 2 * THUMB_SIZE}px`);
+    expect(twin(0).style.visibility).toBe('visible');
+    expect(screen.getByTestId('photo-carousel-lens')).toHaveAttribute('aria-hidden', 'true');
+  });
+
+  it('reserves no space above the row', () => {
+    mount(five);
+    expect(screen.getByTestId('photo-carousel').style.paddingTop).toBe('');
+    expect(screen.getByTestId('photo-carousel-lens').style.height).toBe(`${THUMB_SIZE}px`);
+  });
+
+  it('hides the twins while nothing is magnified, and animates both ways', () => {
+    mount(five);
+    expect(twin(1).style.visibility).toBe('hidden');
+    expect(twin(1).style.pointerEvents).toBe('none');
+    expect(twin(1).style.transition).toContain('transform');
+  });
+
+  it('a twin enters, activates and closes exactly like its cell', () => {
+    mount(five, 'a');
+    hover(1);
+    advance(700);
+    hover(3);
+    expect(scales()[3]).toBe(1.5);
+    fireEvent.click(twin(3));
+    expect(onActivate).toHaveBeenCalledWith('d');
+    fireEvent.click(within(twin(3)).getByTestId('photo-carousel-lens-close'));
+    expect(onClose).toHaveBeenCalledWith('d');
+    expect(onActivate).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the twins lined up with the row as it scrolls', () => {
+    mount(five);
+    const strip = screen.getByTestId('photo-carousel');
+    Object.defineProperty(strip, 'scrollLeft', { configurable: true, value: 100 });
+    fireEvent.scroll(strip);
+    expect(twin(2).style.left).toBe(`${SIDE_ROOM_PX + 2 * THUMB_SIZE - 100}px`);
+  });
+
+  it('drops the magnification when the magnified photo is closed out of the list', () => {
+    const { rerenderWith } = mount(five);
+    hover(4);
+    advance(700);
+    expect(scales()[4]).toBe(1.5);
+    rerenderWith(five.slice(0, 3), 'a');
+    expect(scales()).toEqual([1, 1, 1]);
+  });
+
+  it('leaves no timer behind when it unmounts mid-wait', () => {
+    const { unmount } = mount(five);
+    hover(2);
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('PhotoCarousel scrolling', () => {
+  const sizes = { scrollWidth: 2640, clientWidth: 800 };
+  const define = (name: string, value: unknown) =>
+    Object.defineProperty(HTMLElement.prototype, name, { configurable: true, writable: true, value });
+
+  beforeEach(() => {
+    Object.defineProperty(HTMLElement.prototype, 'scrollWidth', { configurable: true, get: () => sizes.scrollWidth });
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => sizes.clientWidth });
+  });
+  afterEach(() => {
+    for (const name of ['scrollWidth', 'clientWidth', 'scrollBy']) {
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>)[name];
+    }
+    sizes.scrollWidth = 2640;
+    sizes.clientWidth = 800;
+  });
+
+  const many = Array.from({ length: 30 }, (_, i) => ({ id: `p${i}`, label: `img${i}.jpg`, dirty: false }));
+
+  it('offers only the chevron that has somewhere to scroll', () => {
+    mount(many, 'p0');
+    expect(screen.queryByTestId('photo-carousel-scroll-left')).toBeNull();
+    expect(screen.getByTestId('photo-carousel-scroll-right')).toBeInTheDocument();
+  });
+
+  it('offers no chevron when everything fits', () => {
+    sizes.scrollWidth = 800;
+    mount([A, B]);
+    expect(screen.queryByTestId('photo-carousel-scroll-right')).toBeNull();
+    expect(screen.queryByTestId('photo-carousel-scroll-left')).toBeNull();
+  });
+
+  it('scrolls by a few cells when a chevron is pressed', () => {
+    const scrollBy = vi.fn();
+    define('scrollBy', scrollBy);
+    mount(many, 'p0');
+    fireEvent.click(screen.getByTestId('photo-carousel-scroll-right'));
+    expect(scrollBy).toHaveBeenCalledWith(expect.objectContaining({ left: THUMB_SIZE * 3 }));
+  });
+
+  it('turns the wheel into sideways scrolling and stops the page scrolling', () => {
+    mount(many, 'p0');
+    const strip = screen.getByTestId('photo-carousel');
+    let left = 0;
+    Object.defineProperty(strip, 'scrollLeft', { configurable: true, get: () => left, set: (v: number) => (left = v) });
+    const event = new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true });
+    strip.dispatchEvent(event);
+    expect(left).toBe(120);
+    expect(event.defaultPrevented).toBe(true);
+  });
+
+  it('leaves a horizontal gesture, and a strip that fits, to the browser', () => {
+    mount(many, 'p0');
+    const strip = screen.getByTestId('photo-carousel');
+    const horizontal = new WheelEvent('wheel', { deltaX: 90, deltaY: 10, bubbles: true, cancelable: true });
+    strip.dispatchEvent(horizontal);
+    expect(horizontal.defaultPrevented).toBe(false);
+    sizes.scrollWidth = 800;
+    const fits = new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true });
+    strip.dispatchEvent(fits);
+    expect(fits.defaultPrevented).toBe(false);
+  });
+});

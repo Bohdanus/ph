@@ -220,6 +220,8 @@ describe('runController: nothing fails silently or turns into a PASS', () => {
     expect(summary.parked).toEqual({ error: 1 });
   });
 
+  // Windows CI run 49871814839 exceeded the prior limit in the named cases below.
+  // Keep a bounded per-case budget for real Git or journal filesystem work.
   it('a rate limit trips that route, halves concurrency, and the other route carries on', async () => {
     const { dir, journal } = setup(Array.from({ length: 6 }, (_, n) => [packetFor(n + 1), 5]));
     const calls = { a: 0, b: 0 };
@@ -240,7 +242,7 @@ describe('runController: nothing fails silently or turns into a PASS', () => {
     expect(summary.finalLimit).toBeLessThan(4);
     expect(summary.accepted).toBe(6);
     expect(calls.a).toBeLessThan(6); // the breaker stopped sending work to a
-  });
+  }, 60_000);
 
   it('with every route behind an open breaker the run stops, packets stay QUEUED, and nothing is counted as failed', async () => {
     const { dir, journal } = setup([

@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { existsSync, realpathSync, symlinkSync } from 'node:fs';
 import { link, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join, relative, resolve } from 'node:path';
 import { PassThrough } from 'node:stream';
+import { pathToFileURL } from 'node:url';
 import {
   catalogCandidates,
   completeWithFreeModel as completeWithFreeModelImplementation,
@@ -64,6 +65,138 @@ async function writeFakeOpenCode(directory, source, name = 'fake-opencode') {
   await writeFile(commandPath, `#!/usr/bin/env node\n${source}\n`, { encoding: 'utf8', mode: 0o700 });
   return commandPath;
 }
+
+describe('OpenCode terminal signal cleanup', () => {
+  it.skipIf(process.platform === 'win32').each([
+    ['SIGINT', false],
+    ['SIGTERM', false],
+    ['SIGHUP', false],
+    ['SIGINT', true],
+  ])(
+    'drains concurrent detached children on %s with existing once listener %s',
+    async (signal, existingOnce) => {
+      const moduleUrl = pathToFileURL(resolve('scripts/free-model-pool.mjs')).href;
+      const source = `
+        import { spawn } from 'node:child_process';
+        import { runOpenCodeCompletion } from ${JSON.stringify(moduleUrl)};
+        ${existingOnce ? "process.once('SIGINT', () => process.send({ handled: true }));" : ''}
+        const spawnImpl = (_command, _args, options) => {
+          const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], options);
+          child.once('spawn', () => process.send({ pid: child.pid }));
+          return child;
+        };
+        await Promise.all([1, 2].map(() => runOpenCodeCompletion({
+          command: process.execPath, model: 'beam-free', prompt: 'test', timeoutMs: 30000, spawnImpl,
+        }))).catch(() => {});
+      `;
+      const parent = spawn(process.execPath, ['--input-type=module', '-e', source], {
+        stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+      });
+      const pids = [];
+      let handled = 0;
+      let stderr = '';
+      parent.stderr.on('data', (chunk) => (stderr += chunk));
+      const exited = new Promise((resolveExit) =>
+        parent.once('exit', (code, exitSignal) => resolveExit({ code, exitSignal }))
+      );
+      let timer;
+      try {
+        await Promise.race([
+          new Promise((resolveReady) => {
+            parent.on('message', ({ pid, handled: wasHandled }) => {
+              if (wasHandled) handled++;
+              if (pid) pids.push(pid);
+              if (pids.length === 2) resolveReady();
+            });
+          }),
+          exited.then((result) => {
+            throw new Error(`OpenCode test parent exited early: ${JSON.stringify(result)} ${stderr}`);
+          }),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('OpenCode test parent did not become ready')), 10000);
+          }),
+        ]);
+        clearTimeout(timer);
+        parent.kill(signal);
+        const result = await Promise.race([
+          exited,
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('OpenCode test parent did not exit')), 10000);
+          }),
+        ]);
+        clearTimeout(timer);
+        expect(result).toEqual(existingOnce ? { code: 0, exitSignal: null } : { code: null, exitSignal: signal });
+        expect(handled).toBe(existingOnce ? 1 : 0);
+        for (const pid of pids) expect(() => process.kill(pid, 0)).toThrow();
+        pids.length = 0;
+      } finally {
+        clearTimeout(timer);
+        if (parent.exitCode === null && parent.signalCode === null) parent.kill('SIGKILL');
+        for (const pid of pids) {
+          try {
+            process.kill(-pid, 'SIGKILL');
+          } catch {
+            // The owned process group has already exited.
+          }
+        }
+      }
+    },
+    20000
+  );
+
+  it('fails closed when Windows tree termination succeeds but output pipes never close', async () => {
+    const child = new EventEmitter();
+    child.pid = 12345678;
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.unref = vi.fn();
+    const terminateWindowsProcessTreeImpl = vi.fn(async () => {});
+    await expect(
+      runOpenCodeCompletion({
+        command: process.platform === 'win32' ? process.execPath : `${process.execPath}.exe`,
+        model: 'beam-free',
+        prompt: 'test',
+        timeoutMs: 1,
+        platform: 'win32',
+        spawnImpl: () => child,
+        terminateWindowsProcessTreeImpl,
+      })
+    ).rejects.toMatchObject({ safetyStop: true, message: expect.stringContaining('did not close') });
+    expect(terminateWindowsProcessTreeImpl).toHaveBeenCalledWith(child.pid);
+    expect(child.stdout.destroyed).toBe(true);
+    expect(child.stderr.destroyed).toBe(true);
+    expect(child.unref).toHaveBeenCalledOnce();
+  }, 30_000);
+
+  it.skipIf(process.platform === 'win32')(
+    'fails closed if a terminated child never closes its output pipes',
+    async () => {
+      const child = new EventEmitter();
+      child.pid = 12345678;
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.unref = vi.fn();
+      const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
+      try {
+        await expect(
+          runOpenCodeCompletion({
+            command: process.execPath,
+            model: 'beam-free',
+            prompt: 'test',
+            timeoutMs: 1,
+            platform: 'linux',
+            spawnImpl: () => child,
+          })
+        ).rejects.toMatchObject({ safetyStop: true, message: expect.stringContaining('did not close') });
+        expect(kill).toHaveBeenCalledWith(-child.pid, 'SIGKILL');
+        expect(child.unref).toHaveBeenCalledOnce();
+      } finally {
+        kill.mockRestore();
+      }
+    }
+  );
+});
+
 const kiloRow = (id) => ({ id, isFree: true, pricing: { prompt: '0', completion: '0' } });
 const openRouterRow = (id) => ({ id: `${id}:free`, pricing: { prompt: '0', completion: '0' } });
 

@@ -43,8 +43,9 @@ that edits is no longer a review.
 `.kilo/agents/code-reviewer.md` is where Kilo loads the mode from, and `.kilo/` is
 gitignored — a rule that pointed only at that path would be dead on every other
 clone. The tracked copy is this file; `.kilo/agents/code-reviewer.md` points back
-here. Same shape as the skills: `.kilo/skills/` is the loader, `.skills/` is the
-durable text.
+here. Skills follow the same source/mirror rule: `.skills/` is canonical, and
+the manifest in [`SHARED-SKILLS.md`](SHARED-SKILLS.md) generates each host's
+runtime copies.
 
 ## Launching it
 

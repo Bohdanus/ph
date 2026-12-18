@@ -337,3 +337,115 @@ describe('a refused ctx.filter tool leaves no history state and no operation', (
     errorSpy.mockRestore();
   });
 });
+
+describe('a Blur brush stroke does not need ctx.filter, a whole-layer Blur does', () => {
+  // The stroke runs the deterministic kernel and never assigns `ctx.filter`, so an engine without
+  // it still previews, commits and replays the stroke. The refusal is judged on the args of THIS
+  // edit, not on the tool name, at every site that reads it.
+  const STROKE = {
+    toolName: 'blur',
+    radius: 4,
+    points: [{ x: 100, y: 100 }],
+    size: 20,
+    hardness: 50,
+    strength: 60,
+  } as unknown as ToolArgs;
+
+  it('tempUpdateLayer previews a stroke without ctx.filter and still refuses the plain radius form', () => {
+    overrideCanvasFilterSupport(false);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const result = setupToolWithLayer('blur');
+    let strokePreviewed = false;
+    let plainPreviewed = true;
+
+    act(() => {
+      strokePreviewed = result.current.layers.tempUpdateLayer({ id: 'layer-1', toolArgs: STROKE });
+    });
+    expect(strokePreviewed).toBe(true);
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(result.current.store.layers['layer-1'].operations).toHaveLength(0);
+
+    act(() => {
+      plainPreviewed = result.current.layers.tempUpdateLayer({ id: 'layer-1', toolArgs: FILTER_TOOL_ARGS.blur });
+    });
+    expect(plainPreviewed).toBe(false);
+    expect(errorSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringMatching(/CanvasRenderingContext2D\.filter/) })
+    );
+    errorSpy.mockRestore();
+  });
+
+  it('updateLayerByTool records a stroke without ctx.filter and still records nothing for the plain form', async () => {
+    overrideCanvasFilterSupport(false);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const result = setupToolWithLayer('blur');
+    const historyBefore = result.current.store.history.length;
+
+    await act(async () => {
+      await result.current.layers.updateLayerByTool({ id: 'layer-1', toolArgs: FILTER_TOOL_ARGS.blur });
+    });
+    expect(result.current.store.history).toHaveLength(historyBefore);
+
+    await act(async () => {
+      await result.current.layers.updateLayerByTool({ id: 'layer-1', toolArgs: STROKE });
+    });
+
+    expect(result.current.store.history).toHaveLength(historyBefore + 1);
+    expect(result.current.store.history.at(-1)).toMatchObject({
+      actionName: TOOL_ACTION,
+      args: { toolName: 'blur', points: [{ x: 100, y: 100 }], strength: 60 },
+    });
+    expect(result.current.store.layers['layer-1'].operations).toHaveLength(0);
+    errorSpy.mockRestore();
+  });
+
+  it('commitDirtyTool publishes a staged stroke after ctx.filter disappears, and still drops a staged plain blur', () => {
+    overrideCanvasFilterSupport(true);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const stroked = setupToolWithLayer('blur');
+    const historyBefore = stroked.current.store.history.length;
+
+    act(() => {
+      stroked.current.layers.tempUpdateLayer({ id: 'layer-1', toolArgs: STROKE });
+    });
+    overrideCanvasFilterSupport(false);
+    act(() => {
+      stroked.current.layers.commitDirtyTool();
+    });
+    expect(stroked.current.store.history).toHaveLength(historyBefore + 1);
+    expect(stroked.current.store.layers['layer-1'].operations).toHaveLength(0);
+
+    overrideCanvasFilterSupport(true);
+    const plain = setupToolWithLayer('blur');
+    act(() => {
+      plain.current.layers.tempUpdateLayer({ id: 'layer-1', toolArgs: FILTER_TOOL_ARGS.blur });
+    });
+    overrideCanvasFilterSupport(false);
+    act(() => {
+      plain.current.layers.commitDirtyTool();
+    });
+    expect(plain.current.store.history).toHaveLength(historyBefore);
+    errorSpy.mockRestore();
+  });
+
+  it.each([
+    ['points without a strength', { toolName: 'blur', radius: 4, points: [{ x: 5, y: 5 }] }],
+    ['a null strength (what JSON makes of NaN)', { ...(STROKE as object), strength: null }],
+    ['a NaN strength', { ...(STROKE as object), strength: Number.NaN }],
+    ['an infinite strength', { ...(STROKE as object), strength: Number.POSITIVE_INFINITY }],
+    ['no points', { ...(STROKE as object), points: [] }],
+  ])('still refuses %s without ctx.filter', (_label, args) => {
+    overrideCanvasFilterSupport(false);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const result = setupToolWithLayer('blur');
+    let previewed = true;
+
+    act(() => {
+      previewed = result.current.layers.tempUpdateLayer({ id: 'layer-1', toolArgs: args as unknown as ToolArgs });
+    });
+
+    expect(previewed).toBe(false);
+    expect(errorSpy).toHaveBeenCalled();
+    errorSpy.mockRestore();
+  });
+});

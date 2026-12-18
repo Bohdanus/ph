@@ -189,6 +189,31 @@ function appendExpectedFailureSpec(report, identity) {
 }
 
 describe('E2E skipped-test baseline', () => {
+  it('rejects a planted waiver for a running test across the current complete matrix', () => {
+    const reports = currentEmptyReports();
+    for (const entry of reports.filter(({ shard }) => shard === 1)) {
+      entry.testInventory = [viewportDrawing];
+      appendSkippedSpec(entry.report, viewportDrawing);
+    }
+
+    expect(assertE2ESkipBaselineAcrossShards(reports, baseline([viewportDrawing]), { requireInventory: true })).toEqual(
+      [viewportDrawing]
+    );
+
+    for (const entry of reports.filter(({ shard }) => shard === 1)) {
+      const test = entry.report.suites[0].suites[0].specs[0].tests[0];
+      test.expectedStatus = 'passed';
+      test.status = 'expected';
+      test.results = [{ retry: 0, status: 'passed' }];
+      entry.report.stats.skipped = 0;
+    }
+
+    expect(assertE2ESkipBaselineAcrossShards(reports, baseline([]), { requireInventory: true })).toEqual([]);
+    expect(() =>
+      assertE2ESkipBaselineAcrossShards(reports, baseline([viewportDrawing]), { requireInventory: true })
+    ).toThrow(/baseline entry no longer skipped on linux:.*viewport-drawing\.spec\.ts/);
+  });
+
   it('requires all twenty-four current matrix reports and one full inventory per platform', () => {
     const reports = currentEmptyReports();
     expect(assertE2ESkipBaselineAcrossShards(reports, baseline([]), { requireInventory: true })).toEqual([]);

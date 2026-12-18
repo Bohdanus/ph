@@ -43,6 +43,8 @@ type Kind =
   | 'canvas-readback'
   /** Copies a canvas or bitmap into an ImageBitmap. Never sees a file. */
   | 'bitmap-copy'
+  /** Decodes or draws only to make a small preview. Its output is never written into a document or a saved file. */
+  | 'preview-only'
   /** Writes a file; the only read it makes is of the canvas being saved. */
   | 'encoder'
   /** Names `HTMLImageElement` in a type and nothing else. */
@@ -236,6 +238,16 @@ const ALLOWED_SITES: readonly Entry[] = [
     reason:
       'Paste (Ctrl+V, async clipboard read): a BMP blob goes to createImageBitmap directly, every other allowed type goes through loadDocumentFile first and this call then receives its HTMLImageElement. The 16-bit exposure is upstream in the loaders above; Chromium also sanitises clipboard images to 8-bit PNG (not verified here).',
   },
+  // ---- PREVIEWS: small pictures that never become document pixels ------------------------------
+  {
+    file: 'src/components/PhotoCarousel/photoThumbnail.ts',
+    symbol: 'renderInBrowser',
+    primitive: 'createImageBitmap',
+    count: 1,
+    kind: 'preview-only',
+    reason:
+      'Photo carousel thumbnails (PEWORK-1024): decodes a Blob at a size of at most 256 px on the long edge so a cell can show the photo, then encodes that to a small WebP for an object URL. It is a display preview: the result is never loaded into a document, a layer or a saved file, so a 16-bit source reduced to 8 bits here loses nothing that is kept. Nothing feeds it yet; the owner of the multi-image work chooses the source.',
+  },
   // ---- OPEN and DROP: what happens to the decoded image ------------------------------------------
   {
     file: 'src/hooks/useApp.ts',
@@ -373,6 +385,7 @@ const ALLOWED_SITES: readonly Entry[] = [
   readback('src/contexts/materialization.ts', 1),
   readback('src/hooks/filter-layer-raster.ts', 1),
   readback('src/hooks/useRect.ts', 1),
+  readback('src/tools/blur.ts', 2),
   readback('src/tools/cloneStamp.ts', 2),
   readback('src/tools/color-sampler-readback.ts', 2),
   readback('src/tools/colorReplacement.ts', 2),

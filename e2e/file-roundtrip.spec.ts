@@ -20,7 +20,13 @@ import {
 import { captureCanvasScreenshot } from './helpers/cdp-helpers';
 import { clickToolButton } from './helpers/toolbar-helpers';
 import { setForegroundColor } from './helpers/color-helpers';
-import { acceptDiscardPromptIfPresent, expectNoDiscardPrompt } from './helpers/discard-prompt';
+import {
+  acceptDiscardPrompt,
+  acceptDiscardPromptIfPresent,
+  declineDiscardPrompt,
+  discardPromptMessage,
+  expectNoDiscardPrompt,
+} from './helpers/discard-prompt';
 import { getRedoButton, getUndoButton } from './helpers/history-helpers';
 import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
 import {
@@ -876,4 +882,125 @@ test.describe('File round trip', () => {
       expect(claimed.has(token), `accept offers ${token}, which no loadDocumentFile branch opens`).toBe(true);
     }
   });
+});
+
+test('dirty File Open preserves the document on cancel and opens the selected file on discard', async ({
+  page,
+}, testInfo) => {
+  await page.goto('/');
+  const canvas = getWorkspaceCanvas(page);
+  await expect(canvas).toBeVisible();
+  const box = await canvas.boundingBox();
+  if (!box) throw new Error('Canvas not found');
+  const cleanBefore = await readWorkspaceDocumentRaster(page, await page.evaluate(() => window.devicePixelRatio));
+  expect(await hasRedPixels(cleanBefore)).toBe(false);
+  await expect(getUndoButton(page)).toBeDisabled();
+  await expect(getRedoButton(page)).toBeDisabled();
+  const cleanHistoryCursor = await canvas.getAttribute('data-presentation-paint-cursor');
+  if (cleanHistoryCursor === null) throw new Error('the clean document has no published paint-history cursor');
+  await clickToolButton(page, 'draw');
+  await setForegroundColor(page, STROKE_HEX, true);
+  await drawLineFromDocument(page, box, 150, 150, 350, 150);
+  const clip = documentClipInBox(box);
+  await waitForCanvasPixels(page, clip, hasRedPixels, { description: 'the dirty red stroke' });
+  const photoTabs = page.getByRole('tablist', { name: 'Open photos' }).getByRole('tab');
+  expect(await photoTabs.count()).toBeLessThanOrEqual(1);
+  await expect(getUndoButton(page)).toBeEnabled();
+  await expect(getRedoButton(page)).toBeDisabled();
+  const dirtyHistoryCursor = await canvas.getAttribute('data-presentation-paint-cursor');
+  if (dirtyHistoryCursor === null) throw new Error('the dirty document has no published paint-history cursor');
+  expect(dirtyHistoryCursor).not.toBe(cleanHistoryCursor);
+  const before = await readWorkspaceDocumentRaster(page, await page.evaluate(() => window.devicePixelRatio));
+  expect(Buffer.from(before.data).equals(Buffer.from(cleanBefore.data))).toBe(false);
+  expect(await hasRedPixels(before)).toBe(true);
+
+  let choosers = 0;
+  page.on('filechooser', () => {
+    choosers += 1;
+  });
+  await page.getByTestId('header-file-menu-button').click();
+  await page.getByTestId('header-file-open-button').click();
+  await expect(discardPromptMessage(page)).toHaveText('Discard unsaved changes and open another file?');
+  expect(choosers).toBe(0);
+  await declineDiscardPrompt(page);
+  expect(choosers).toBe(0);
+  expect(await photoTabs.count()).toBeLessThanOrEqual(1);
+  await expect(getUndoButton(page)).toBeEnabled();
+  await expect(canvas).toHaveAttribute('data-presentation-paint-cursor', dirtyHistoryCursor);
+  const after = await readWorkspaceDocumentRaster(page, await page.evaluate(() => window.devicePixelRatio));
+  expect(after.width).toBe(before.width);
+  expect(after.height).toBe(before.height);
+  expect(Buffer.from(after.data)).toEqual(Buffer.from(before.data));
+
+  // Exercise the preserved history entry, rather than only checking that Undo remains enabled.
+  // Undo must remove this exact stroke, and Redo must restore the exact dirty raster.
+  await getUndoButton(page).click();
+  await expect(getUndoButton(page)).toBeDisabled();
+  await expect(getRedoButton(page)).toBeEnabled();
+  await expect
+    .poll(async () => {
+      const undone = await readWorkspaceDocumentRaster(page, await page.evaluate(() => window.devicePixelRatio));
+      return (
+        undone.width === cleanBefore.width &&
+        undone.height === cleanBefore.height &&
+        Buffer.from(undone.data).equals(Buffer.from(cleanBefore.data))
+      );
+    })
+    .toBe(true);
+  await expect(canvas).toHaveAttribute('data-presentation-paint-cursor', cleanHistoryCursor);
+  await getRedoButton(page).click();
+  await expect(getUndoButton(page)).toBeEnabled();
+  await expect(getRedoButton(page)).toBeDisabled();
+  await expect(canvas).toHaveAttribute('data-presentation-paint-cursor', dirtyHistoryCursor);
+  await expect
+    .poll(async () => {
+      const redone = await readWorkspaceDocumentRaster(page, await page.evaluate(() => window.devicePixelRatio));
+      return (
+        redone.width === before.width &&
+        redone.height === before.height &&
+        Buffer.from(redone.data).equals(Buffer.from(before.data))
+      );
+    })
+    .toBe(true);
+
+  const chooser = page.waitForEvent('filechooser');
+  await page.getByTestId('header-file-menu-button').click();
+  await page.getByTestId('header-file-open-button').click();
+  await expect(discardPromptMessage(page)).toBeVisible();
+  expect(choosers).toBe(0);
+  await acceptDiscardPrompt(page);
+  await (await chooser).setFiles(path.join(testInfo.config.rootDir, FIXTURE_PATH_FROM_ROOT));
+  expect(choosers).toBe(1);
+  await hidePixelGrid(page);
+  const openedBox = await canvas.boundingBox();
+  if (!openedBox) throw new Error('Canvas not found after opening');
+  await waitForCanvasPixels(
+    page,
+    integralClip(documentContentRect(openedBox, FIXTURE_DOCUMENT_SIZE)),
+    fixtureHalvesRendered,
+    { description: 'the selected fixture replacing the dirty document' }
+  );
+
+  const expectedFixtureRaster = twoHalfRaster(FIXTURE_LEFT_RGB, FIXTURE_RIGHT_RGB);
+  await expect
+    .poll(async () => {
+      const openedRaster = await readWorkspaceDocumentRaster(page, await page.evaluate(() => window.devicePixelRatio));
+      return (
+        openedRaster.width === expectedFixtureRaster.width &&
+        openedRaster.height === expectedFixtureRaster.height &&
+        Buffer.from(openedRaster.data).equals(Buffer.from(expectedFixtureRaster.data))
+      );
+    })
+    .toBe(true);
+
+  expect(await photoTabs.count()).toBeLessThanOrEqual(1);
+  await expect(getUndoButton(page)).toBeDisabled();
+  await expect(getRedoButton(page)).toBeDisabled();
+
+  const cleanChooser = page.waitForEvent('filechooser');
+  await page.getByTestId('header-file-menu-button').click();
+  await page.getByTestId('header-file-open-button').click();
+  await cleanChooser;
+  expect(choosers).toBe(2);
+  await expectNoDiscardPrompt(page);
 });

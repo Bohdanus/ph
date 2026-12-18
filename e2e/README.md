@@ -157,48 +157,29 @@ The outcome is binary: **you get a server this run started, or you get a red run
 third state. Each run also writes its port to `.kilo/e2e-last-run.json` and prints it, so a run
 that fails an hour later is diagnosable from the port that actually served it.
 
-### The queue: advisory, and never a gate
+### Kernel queue and process cleanup
 
-The run also takes a swarm lock on `e2e/.swarm-e2e-runner` so two agents rarely run e2e at
-once — less port pressure, less CPU contention, one readable log at a time. **It is only a
-queue:**
+On local macOS and Linux, `npm run test:e2e` acquires clone-shared kernel
+slots in `suite`, `e2e`, `heavy` order. The `suite` slot has capacity one and
+also excludes full unit runs. The wrapper records each slot’s status and can
+continue if a later slot is unavailable while the suite slot is held. A local run refuses `E2E_SKIP_LOCK=1` and
+`--no-lock`, and refuses to start if it cannot hold the suite slot. Ordinary
+bare Playwright test runs are also refused unless a live suite holder is
+an ancestor of the global setup process.
+CI (`CI=true` or `CI=1`) and Windows are exempt from suite exclusion.
 
-- Two runs may proceed at the same time. That is survivable and needs no coordination — each
-  has its own port and its own output directory.
-- If the board cannot be reached, the run says so and starts.
-- If the wait times out, the run says so and starts.
+The default lock directory is `ph-locks` under the Git common directory.
+`PH_LOCK_DIR` can override it with a supported local filesystem path. The
+queue waits while slots are busy. `PH_LOCK_MAX_WAIT` sets a maximum wait
+for each acquisition, with no limit by default. A wait that expires does
+not authorize a local run to bypass the suite slot. Durations accept units
+such as `30s` or `5m`, with bare numbers interpreted as minutes.
 
-**No run ever refuses to start because of the lock.** A queue that can block a merge gate is a
-gate, and a gate that is not 100% enforceable is worse than no gate: it looks like a guarantee
-and is not one. An earlier version exited 4 when it could not have the lock, and that is exactly
-the trap this section exists to prevent.
-
-`npm run swarm status` shows the holder as `e2e-run/<branch>/<pid>` while a suite is in flight:
-the branch says which checkout, the pid says which process. The holder is a **run** rather than a
-branch because board identity is the branch and a branch never conflicts with itself.
-
-| Variable           | Default  | What it does                                                                                                                       |
-| ------------------ | -------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `E2E_LOCK_TIMEOUT` | `600000` | Milliseconds to queue before going ahead anyway.                                                                                   |
-| `E2E_LOCK_POLL`    | `3000`   | Milliseconds between queue re-checks.                                                                                              |
-| `E2E_LOCK_LEASE`   | `30m`    | A DURATION, not milliseconds. See below.                                                                                           |
-| `E2E_SKIP_LOCK`    | unset    | CI only. A local run REFUSES it: the `suite` slot is what keeps two e2e runs, or an e2e and a full unit run, off the same machine. |
-| `E2E_ALLOW_REMOTE` | unset    | `1` permits `PLAYWRIGHT_BASE_URL` (for every project), and is logged.                                                              |
-
-The units are mixed and that is a trap worth naming: **`E2E_LOCK_TIMEOUT` and
-`E2E_LOCK_POLL` are plain millisecond counts** (`E2E_LOCK_TIMEOUT=5000`), while
-**`E2E_LOCK_LEASE` is a duration** (`30m`, `90s`, `2h`, or a bare number of
-minutes). They are not interchangeable, and they fail in opposite ways —
-`E2E_LOCK_TIMEOUT=5m` is `NaN`, so it is silently ignored and you get the
-10-minute default, while a malformed lease is reported and replaced. A typo in
-either costs scheduling and nothing else.
-
-`--no-lock` is the same as `E2E_SKIP_LOCK=1`. The queue is skipped automatically under `CI`,
-where one job owns one checkout outright. The lease is renewed while the suite runs, because the
-board never renews a file lock itself, and a renewal that fails is a message rather than a
-failure: both runs have their own ports. A holder whose process is gone is reclaimed rather than
-waited out, which is why a killed run does not cost the next one its full timeout — the holder
-identity carries the pid, and only identities this wrapper created are probed.
+`PH_HEAVY_SLOTS` overrides the heavy-slot count. The default is based on
+total system memory. `PH_LOCK_MAX_HOLD` controls the lock keeper's watchdog
+and defaults to `60m`. The keeper releases slots on process death and
+cleans up the guarded process group. `E2E_ALLOW_REMOTE=1` separately permits
+an explicitly configured remote server and is logged.
 
 ### Ports and servers
 

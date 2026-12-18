@@ -12,6 +12,8 @@ const openSaveImageDialogMock = vi.hoisted(() => vi.fn());
 const setBlankImageMock = vi.hoisted(() => vi.fn());
 const setImageFromUploadMock = vi.hoisted(() => vi.fn());
 const handleImageSaveMock = vi.hoisted(() => vi.fn());
+// The import revision `documentImportRevision()` reports; a test moves it to model a replacement that began meanwhile.
+const importRevision = vi.hoisted(() => ({ current: 0 }));
 const commitDirtyToolMock = vi.hoisted(() => vi.fn(() => ({})));
 const dispatchMock = vi.hoisted(() => vi.fn());
 
@@ -39,6 +41,7 @@ vi.mock('../../../hooks/useApp.ts', () => ({
     setImageFromUpload: setImageFromUploadMock,
     handleImageSave: handleImageSaveMock,
   }),
+  documentImportRevision: () => importRevision.current,
 }));
 
 vi.mock('../../../contexts/useFile.tsx', () => ({
@@ -101,6 +104,7 @@ const drawerDialog = () => screen.queryByRole('dialog', { name: 'Mobile Navigati
 describe('MobileMenuDrawer', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    importRevision.current = 0;
     storeStateMock.hasUnsavedChanges = false;
     storeStateMock.currentArgs.current = {};
     storeStateMock.previewLayers.current = {};
@@ -247,7 +251,47 @@ describe('MobileMenuDrawer', () => {
       // Same claim as the `New` counterpart: no prompt appeared, and the picker opened anyway.
       await waitFor(() => expect(openLoadImageDialogMock).toHaveBeenCalledTimes(1));
       expect(screen.queryByTestId('confirm-dialog')).not.toBeInTheDocument();
-      expect(setImageFromUploadMock).toHaveBeenCalledTimes(1);
+      expect(setImageFromUploadMock).toHaveBeenCalledExactlyOnceWith(
+        { fileName: 'loaded.png' },
+        { startedAtRevision: 0 }
+      );
+    });
+
+    it('hands the import the revision observed when Open was tapped, not the one at the decode', async () => {
+      const user = userEvent.setup();
+      let settle!: (value: { fileName: string }) => void;
+      openLoadImageDialogMock.mockReturnValueOnce(
+        new Promise((resolve) => {
+          settle = resolve;
+        })
+      );
+      importRevision.current = 7;
+      renderDrawer(true);
+
+      await user.click(screen.getByRole('button', { name: /Open Image/ }));
+      await waitFor(() => expect(openLoadImageDialogMock).toHaveBeenCalledTimes(1));
+      // Another Open, a New or a recovery committed while this file decodes.
+      importRevision.current = 8;
+      settle({ fileName: 'slow.png' });
+
+      // `setImageFromUpload` compares the token with its live counter and opens nothing, so the newer document stays.
+      await waitFor(() => expect(setImageFromUploadMock).toHaveBeenCalledTimes(1));
+      expect(setImageFromUploadMock).toHaveBeenCalledWith({ fileName: 'slow.png' }, { startedAtRevision: 7 });
+    });
+
+    it('takes the revision before the discard prompt, so a replacement during it overtakes the Open', async () => {
+      const user = userEvent.setup();
+      storeStateMock.hasUnsavedChanges = true;
+      importRevision.current = 5;
+      renderDrawer(true);
+
+      await user.click(screen.getByRole('button', { name: /Open Image/ }));
+      const confirm = await screen.findByTestId('confirm-dialog-confirm-button');
+      importRevision.current = 6;
+      await user.click(confirm);
+
+      await waitFor(() => expect(setImageFromUploadMock).toHaveBeenCalledTimes(1));
+      expect(setImageFromUploadMock).toHaveBeenCalledWith({ fileName: 'loaded.png' }, { startedAtRevision: 5 });
     });
 
     it('refuses and opens nothing when there are unsaved changes and the user declines', async () => {

@@ -1,0 +1,257 @@
+/**
+ * PEWORK-1024: small, bounded thumbnails for the photo carousel, and the cache that makes them.
+ *
+ * WHY NOT THE ORIGINAL. Putting the original file in an <img> and letting the browser shrink it does not shrink the
+ * work: the browser still decodes the full image for every cell. A 12 MP photo is about 48 MB of pixels once decoded,
+ * so thirty open photos are over a gigabyte of decoded pixels just to draw 88 px squares, on top of the documents
+ * themselves, and the browser may re-decode when it evicts them. The editor already treats memory as the scarce thing
+ * (a photo is closed under pressure rather than allocating another canvas), so the carousel must not add to it.
+ *
+ * WHAT IT COSTS INSTEAD. One decode per photo, ever, and the decode is asked to produce the small size directly
+ * (`createImageBitmap` with resize options lets the decoder scale while decoding, which for JPEG is a fraction of a full
+ * decode and runs off the main thread). The result is a bitmap of at most `THUMBNAIL_MAX_EDGE` px, about 100-250 KB
+ * decoded and 5-20 KB encoded, so thirty photos add a few megabytes. Only the active photo can change, so a refresh
+ * after edits is a single `drawImage` down-scale of the document's canvas into a small canvas, debounced.
+ *
+ * RULES (the carousel contract): thumbnails are bounded derived data; nothing is allocated for a photo that was closed;
+ * a result that arrives after a close or after newer pixels is thrown away; nothing new is started while `paused`
+ * (a pressure close is running); work is serial, never a burst; every object URL is revoked.
+ */
+import { useEffect, useState, useSyncExternalStore } from 'react';
+
+/** Longest edge of a thumbnail. A 88 px cell magnified 1.5x on a 2x display needs 264 device px; 256 is enough. */
+export const THUMBNAIL_MAX_EDGE = 256;
+/** How long edits must stop before the active photo's thumbnail is redrawn. */
+export const REFRESH_DEBOUNCE_MS = 800;
+
+export type ThumbnailSource = Blob | ImageBitmap | HTMLCanvasElement | OffscreenCanvas;
+
+/** Fit within `maxEdge` keeping the aspect ratio, never enlarging, at least 1 px. Null for a size with no area. */
+export function thumbnailSize(
+  width: number,
+  height: number,
+  maxEdge: number = THUMBNAIL_MAX_EDGE
+): { width: number; height: number } | null {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width < 1 || height < 1) return null;
+  const k = Math.min(1, maxEdge / Math.max(width, height));
+  return { width: Math.max(1, Math.round(width * k)), height: Math.max(1, Math.round(height * k)) };
+}
+
+/** The browser calls the cache uses, injectable so it can be tested without a browser. */
+export type ThumbnailDeps = {
+  render: (source: ThumbnailSource, width: number, height: number) => Promise<Blob>;
+  createObjectURL: (blob: Blob) => string;
+  revokeObjectURL: (url: string) => void;
+};
+
+/** Decodes (a Blob) or draws (a canvas or bitmap) `source` at thumbnail size and encodes it. */
+async function renderInBrowser(source: ThumbnailSource, width: number, height: number): Promise<Blob> {
+  let bitmap: ImageBitmap | null = null;
+  let drawable: CanvasImageSource;
+  if (typeof Blob !== 'undefined' && source instanceof Blob) {
+    // The decoder produces the small size itself; the full-size pixels never exist.
+    bitmap = await createImageBitmap(source, { resizeWidth: width, resizeHeight: height, resizeQuality: 'medium' });
+    drawable = bitmap;
+  } else {
+    drawable = source as CanvasImageSource;
+  }
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('No 2D context for the thumbnail');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(drawable, 0, 0, width, height);
+    return await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(
+        (blob) => (blob ? resolve(blob) : reject(new Error('Thumbnail encoding failed'))),
+        'image/webp',
+        0.82
+      );
+    });
+  } finally {
+    bitmap?.close();
+  }
+}
+
+const BROWSER_DEPS: ThumbnailDeps = {
+  render: renderInBrowser,
+  createObjectURL: (blob) => URL.createObjectURL(blob),
+  revokeObjectURL: (url) => URL.revokeObjectURL(url),
+};
+
+/** One photo's wish for a thumbnail. `version` changes whenever its pixels do. */
+export type ThumbnailRequest = Readonly<{
+  id: string;
+  source: ThumbnailSource;
+  /** Pixel size of the photo, so a Blob never has to be decoded in full just to learn it. */
+  width: number;
+  height: number;
+  version: number | string;
+}>;
+
+type Entry = {
+  /** The version the photo wants now. */
+  version: number | string;
+  /** The version `url` was made from. */
+  renderedVersion?: number | string;
+  url: string | null;
+  /** The version that last failed to render, so a bad image is not retried in a loop. */
+  failedVersion?: number | string;
+  timer: ReturnType<typeof setTimeout> | null;
+  ready: boolean;
+};
+
+/**
+ * Keeps one object URL per requested photo. Framework-free so its rules can be tested directly; `usePhotoThumbnails`
+ * is the React binding.
+ */
+export class ThumbnailCache {
+  private entries = new Map<string, Entry>();
+  private requests = new Map<string, ThumbnailRequest>();
+  private listeners = new Set<() => void>();
+  private snapshot: ReadonlyMap<string, string> = new Map();
+  private running = false;
+  private paused = false;
+  private generation = 0;
+
+  private readonly deps: ThumbnailDeps;
+  private readonly debounceMs: number;
+
+  constructor(deps: ThumbnailDeps = BROWSER_DEPS, debounceMs: number = REFRESH_DEBOUNCE_MS) {
+    this.deps = deps;
+    this.debounceMs = debounceMs;
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  getSnapshot = (): ReadonlyMap<string, string> => this.snapshot;
+
+  /** Reconciles with the photos now open. Cheap and idempotent: call it on every change. */
+  sync(requests: readonly ThumbnailRequest[], paused = false): void {
+    this.paused = paused;
+    const next = new Map(requests.map((r) => [r.id, r]));
+    let changed = false;
+    // A closed photo gives its URL back at once.
+    for (const [id, entry] of this.entries) {
+      if (next.has(id)) continue;
+      if (entry.timer !== null) clearTimeout(entry.timer);
+      if (entry.url !== null) this.deps.revokeObjectURL(entry.url);
+      this.entries.delete(id);
+      changed = true;
+    }
+    this.requests = next;
+    for (const request of requests) {
+      const entry = this.entries.get(request.id);
+      if (!entry) {
+        this.entries.set(request.id, { version: request.version, url: null, timer: null, ready: true });
+      } else if (entry.version !== request.version) {
+        entry.version = request.version;
+        // New pixels: keep showing the old thumbnail and redraw once edits have settled. A photo that never had one
+        // gets it straight away.
+        if (entry.timer !== null) clearTimeout(entry.timer);
+        entry.ready = entry.url === null;
+        if (entry.url !== null) {
+          entry.timer = setTimeout(() => {
+            entry.timer = null;
+            entry.ready = true;
+            this.pump();
+          }, this.debounceMs);
+        }
+      }
+    }
+    if (changed) this.publish();
+    this.pump();
+  }
+
+  dispose(): void {
+    this.generation += 1;
+    for (const entry of this.entries.values()) {
+      if (entry.timer !== null) clearTimeout(entry.timer);
+      if (entry.url !== null) this.deps.revokeObjectURL(entry.url);
+    }
+    this.entries.clear();
+    this.requests.clear();
+    this.running = false;
+    this.publish();
+  }
+
+  private publish(): void {
+    const map = new Map<string, string>();
+    for (const [id, entry] of this.entries) if (entry.url !== null) map.set(id, entry.url);
+    this.snapshot = map;
+    for (const listener of this.listeners) listener();
+  }
+
+  /** Starts the next render, if one is due and nothing is running. */
+  private pump(): void {
+    if (this.running || this.paused) return;
+    for (const [id, entry] of this.entries) {
+      const request = this.requests.get(id);
+      if (!request || !entry.ready || entry.failedVersion === entry.version) continue;
+      if (entry.url !== null && entry.renderedVersion === entry.version) continue;
+      void this.render(id, entry, request);
+      return;
+    }
+  }
+
+  private async render(id: string, entry: Entry, request: ThumbnailRequest): Promise<void> {
+    const size = thumbnailSize(request.width, request.height);
+    if (!size) {
+      entry.failedVersion = request.version;
+      return this.pump();
+    }
+    this.running = true;
+    const generation = this.generation;
+    const version = request.version;
+    entry.ready = false;
+    try {
+      const blob = await this.deps.render(request.source, size.width, size.height);
+      const url = this.deps.createObjectURL(blob);
+      // Thrown away if the photo closed, the cache was disposed, or newer pixels were requested meanwhile.
+      if (generation !== this.generation || this.entries.get(id) !== entry || entry.version !== version) {
+        this.deps.revokeObjectURL(url);
+      } else {
+        if (entry.url !== null) this.deps.revokeObjectURL(entry.url);
+        entry.url = url;
+        entry.renderedVersion = version;
+        entry.failedVersion = undefined;
+        this.publish();
+      }
+    } catch {
+      if (generation === this.generation && this.entries.get(id) === entry) entry.failedVersion = version;
+    } finally {
+      if (generation === this.generation) {
+        this.running = false;
+        this.pump();
+      }
+    }
+  }
+}
+
+export type PhotoThumbnailOptions = Readonly<{
+  /** True while a pressure close is running: nothing new is started. */
+  paused?: boolean;
+}>;
+
+/**
+ * Thumbnail URLs by photo id for the photos in `requests`. Memoize `requests` (it is compared by identity); a photo
+ * without an entry yet is simply absent, and the carousel draws a neutral placeholder for it.
+ */
+export function usePhotoThumbnails(
+  requests: readonly ThumbnailRequest[],
+  options: PhotoThumbnailOptions = {}
+): ReadonlyMap<string, string> {
+  const [cache] = useState(() => new ThumbnailCache());
+  const paused = options.paused === true;
+  useEffect(() => {
+    cache.sync(requests, paused);
+  }, [cache, requests, paused]);
+  useEffect(() => () => cache.dispose(), [cache]);
+  return useSyncExternalStore(cache.subscribe, cache.getSnapshot);
+}

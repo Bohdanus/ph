@@ -286,7 +286,7 @@ describe('E2E timeout contract', () => {
     expect(job).toContain('persist-credentials: false');
     expect(runCommands).toEqual([
       'npm ci',
-      "npm run test -- scripts/__tests__ --exclude '**/e2e-run.test.mjs' --exclude '**/landing-cas.test.mjs' --exclude '**/main-landing-alert.test.mjs' --exclude '**/main-worktree-guard.test.mjs' --exclude '**/merge-takeover-guard.test.mjs' --exclude '**/ownership-orchestration.test.mjs' --exclude '**/ph-lock.test.mjs' --exclude '**/task-start.test.mjs'",
+      "npm run test -- scripts/__tests__ --exclude '**/e2e-run.test.mjs' --exclude '**/landing-cas.test.mjs' --exclude '**/main-landing-alert.test.mjs' --exclude '**/main-worktree-guard.test.mjs' --exclude '**/merge-takeover-guard.test.mjs' --exclude '**/ownership-orchestration.test.mjs' --exclude '**/ph-lock-fairness.test.mjs' --exclude '**/ph-lock.test.mjs' --exclude '**/task-start.test.mjs'",
       `npm run test -- scripts/__tests__/e2e-run.test.mjs -t "${processTreeCleanupTestTitle}"`,
       `npm run test -- scripts/__tests__/main-landing-alert.test.mjs -t "${windowsFileIdTestTitle}"`,
       `npm run test -- scripts/__tests__/main-worktree-guard.test.mjs -t "${windowsHookDispatcherTestTitle}"`,
@@ -323,7 +323,7 @@ describe('E2E timeout contract', () => {
       'scripts/__tests__/e2e-run.test.mjs': 1,
       'scripts/__tests__/free-chat-search-agent.test.mjs': 1,
       'scripts/__tests__/free-model-kilo.test.mjs': 4,
-      'scripts/__tests__/free-model-pool.test.mjs': 3,
+      'scripts/__tests__/free-model-pool.test.mjs': 4,
       'scripts/__tests__/hook-dispatcher.test.mjs': 1,
       'scripts/__tests__/install-hook.test.mjs': 1,
       'scripts/__tests__/landing-attempt-fence.test.mjs': 1,
@@ -337,6 +337,7 @@ describe('E2E timeout contract', () => {
       'scripts/__tests__/publish-main-ssh.test.mjs': 3,
       'scripts/__tests__/recover-stale-auto-merge.test.mjs': 3,
       'scripts/__tests__/repo-state-gate.test.mjs': 3,
+      'scripts/__tests__/sync-agent-skills.test.mjs': 5,
       'scripts/__tests__/supervised-test.test.mjs': 1,
       'scripts/__tests__/tool-cache.test.mjs': 1,
       'scripts/__tests__/windows-command-shim.test.mjs': 1,

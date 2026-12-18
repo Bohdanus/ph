@@ -453,6 +453,11 @@ describe('buildResearchPrompt', () => {
 });
 
 describe('free research CLI', () => {
+  it('explains that the OpenRouter quota check is automatic', async () => {
+    const stdout = { write: vi.fn() };
+    expect(await main(['--help'], { stdout })).toBe(0);
+    expect(stdout.write).toHaveBeenCalledWith(expect.stringContaining('OpenRouter quota is checked automatically'));
+  });
   it('accepts JSON output without an output file but still requires both inputs', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'free-research-json-'));
     const promptPath = join(directory, 'prompt.txt');

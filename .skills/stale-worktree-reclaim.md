@@ -5,7 +5,7 @@ description: Find worktrees abandoned by dead agents, prove the owning chat AND 
 
 # Stale worktree reclaim
 
-> **Current disposal controls:** an owner may run `npm run dispose -- --self --dry-run` and then `npm run dispose -- --self` from its own owned task worktree. Fleet-wide abandoned disposal is a separate two-phase operation: run `npm run dispose -- --abandoned --dry-run`, inspect blocked and eligible paths, then apply only the displayed SHA-256 with `--confirm-abandoned`. The tool archives unlanded or uncommitted Git-visible content before removing a worktree and keeps its branch in abandoned/self-disposal mode. Standard named disposal still requires the fresh inventory, ownership checks, Codex audit assertion, and dry-run. Never force removal. See [ORCHESTRATION-V2](../docs/ORCHESTRATION-V2.md).
+> **Current disposal controls:** an owner may run `npm run dispose -- --self --dry-run` and then `npm run dispose -- --self` from its own owned task worktree. Fleet-wide abandoned disposal is a separate two-phase operation: run `npm run dispose -- --abandoned --dry-run`, inspect blocked and eligible paths, then apply only the displayed SHA-256 with `--confirm-abandoned`. The tool archives unlanded or uncommitted Git-visible content before removing a worktree and keeps its branch in abandoned/self-disposal mode. Standard named disposal still requires the fresh inventory, ownership checks, Codex audit assertion, and dry-run. Never force removal. See repository-root `docs/ORCHESTRATION-V2.md`.
 
 A routine sweep for worktrees whose owning agent stopped working. The output is a **triage
 decision per worktree**, and nothing else. It deletes nothing and merges nothing until a
@@ -72,7 +72,7 @@ and `docs/ORCHESTRATION.md` are the authorities; this is the short form.
 
 - **Preflight every sweep.** Before taking over, harvesting, or cleaning anything, verify the
   coordinator task worktree, run `npm run repo:state`, inspect status, and read the relevant
-  handoff, as [`AGENTS.md`](../AGENTS.md) requires. If the gate reports an in-progress operation,
+  handoff, as repository-root `AGENTS.md` requires. If the gate reports an in-progress operation,
   leave that worktree to its owner; do not resolve or repair it from another checkout.
 - **Never resolve _or repair_ a merge conflict in the main worktree.** Bring `main` into the
   branch **in the branch's own worktree**, resolve there, run the gates there.
@@ -243,8 +243,7 @@ stop rather than a formality to clear.
 For Kilo, `session.directory` is the authoritative link. This is the query the sweep depends on:
 
 The SQL and `kilo_local_recall` examples below are Kilo-specific. For Codex and Copilot sessions,
-use the host-specific history procedures in [`codex-chat-history.md`](codex-chat-history.md) and
-[`copilot-chat-history.md`](copilot-chat-history.md); do not treat an empty Kilo query as evidence
+use the host-specific `codex-chat-history` and `copilot-chat-history` skills; do not treat an empty Kilo query as evidence
 that no other-host session worked in the tree, or translate session IDs between stores. Verify the
 complete root/descendant family and real activity in the host's own history. If the host's store
 cannot establish the family or its activity, classify death as **unproven**.
@@ -320,7 +319,7 @@ make the family **unproven**. Never bypass that refusal with direct `git worktre
 A missing UUID trailer is **not** proof of no Codex owner. Immediately before each disposal dry-run
 and again immediately before removal, search the four-hour Codex live overlay and full
 root/subagent family by the exact worktree path, worktree name, branch, changed file paths, and
-commit subject, following [Codex Chat History](codex-chat-history.md). Inspect the transcript's
+commit subject, using the `codex-chat-history` skill. Inspect the transcript's
 actual tool calls to distinguish a read-only review from a writer. Any unresolved
 Codex family, or any candidate whose Codex ownership cannot be established, is **unproven**; do
 not let the Kilo-only inventory verdict turn it into a disposal candidate.

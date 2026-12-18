@@ -138,10 +138,8 @@ describe('patch processor behavior', () => {
     );
 
     // Source rect should now have red pixels copied from donor
-    const [r, g, b] = at(canvas.pixels, 0, 0);
-    expect(r).toBeGreaterThan(100);
-    expect(g).toBeLessThan(100);
-    expect(b).toBeLessThan(100);
+    // Both sides of the patch boundary are flat grey, so the Poisson correction is zero.
+    expect(at(canvas.pixels, 0, 0)).toEqual([255, 0, 0, 255]);
   });
 
   it('uses source alpha from donor point', () => {
@@ -207,10 +205,8 @@ describe('patch processor behavior', () => {
     );
 
     // Both should have red pixels copied
-    const [r1] = at(canvas1.pixels, 0, 0);
-    const [r2] = at(canvas2.pixels, 5, 5);
-    expect(r1).toBeGreaterThan(100);
-    expect(r2).toBeGreaterThan(100);
+    expect(at(canvas1.pixels, 0, 0)).toEqual([255, 0, 0, 255]);
+    expect(at(canvas2.pixels, 5, 5)).toEqual([255, 0, 0, 255]);
   });
 
   it('source isolation: reads from sourceData not output (anti-compounding)', () => {

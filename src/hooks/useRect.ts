@@ -1264,11 +1264,10 @@ export function useRect({
             pointerAngle - rotationPreviousPointerAngleRef.current
           );
           rotationPreviousPointerAngleRef.current = pointerAngle;
-          const angleDelta = rotationAccumulatedDeltaRef.current;
-          const appliedDelta = rotationSnapRef.current
-            ? Math.round(angleDelta / ROTATION_SNAP_INCREMENT) * ROTATION_SNAP_INCREMENT
-            : angleDelta;
-          rotationRef.current = startRotationRef.current + appliedDelta;
+          const angle = startRotationRef.current + rotationAccumulatedDeltaRef.current;
+          rotationRef.current = rotationSnapRef.current
+            ? Math.round(angle / ROTATION_SNAP_INCREMENT) * ROTATION_SNAP_INCREMENT
+            : angle;
           onRotationChange?.(rotationRef.current);
           ({ x1, y1, x2, y2 } = _initialRect);
           break;

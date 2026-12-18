@@ -84,6 +84,7 @@ const MINIMUM_FACTOR = 3;
 const BUDGETED = [
   'agent-board.test.mjs',
   'agents-citations.test.mjs',
+  'audit-merge-loss.test.mjs',
   'chat-loose-end-scan.test.mjs',
   'check-export-baseline-provenance.test.mjs',
   'check-export-helper-preflight.test.mjs',
@@ -147,7 +148,9 @@ const BUDGETED = [
   'secrets.test.mjs',
   'ssh-keepalive.test.mjs',
   'stale-branch-files.test.mjs',
+  'skills-mirrors.test.mjs',
   'supervised-test.test.mjs',
+  'sync-agent-skills.test.mjs',
   'tsc-guard.test.mjs',
   'task-start.test.mjs',
   'tool-cache.test.mjs',
