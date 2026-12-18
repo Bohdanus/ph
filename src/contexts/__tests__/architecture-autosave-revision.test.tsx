@@ -28,7 +28,8 @@
  *   - Checkpoint 4. Once the transaction for B has started, nothing can stop B reaching the slot. The post-write
  *     checks only decide what to do next: the slot holds B (never accepted, or another document) until a later
  *     write replaces it. A crash in that window offers the withdrawn state. The slot IS repaired by the next save
- *     (asserted below), so it is a window, not a loss.
+ *     (asserted below), so it is a window, not a loss. For ANOTHER document (the old one, after a replacement)
+ *     there is no window since PEWORK-1067: its committed copy is retired by compare-delete right behind it.
  *   - A failed write is not retried. After `saveAutosave` rejects for an accepted B nothing re-runs the save until
  *     the next edit changes the dirty key, so the slot keeps A while the user sits on B (BASELINE below). This
  *     may be intended (no hot loop); it is recorded, not judged.
@@ -67,30 +68,39 @@ import type { ToolName } from '../tool-types.ts';
 const TOTAL_SIZE: Size = { width: 800, height: 600 };
 const DOCUMENT_FRAME: DocumentFrame = { x: 0, y: 0, width: 800, height: 600 };
 
-const { storeState, savePsdMock, loadPsdMock, saveAutosaveMock, loadAutosaveMock, clearAutosaveMock, layersMock } =
-  vi.hoisted(() => ({
-    storeState: {
-      hasImage: true,
-      hasUnsavedChanges: false,
-      fileName: 'test.psd',
-      totalSize: { width: 800, height: 600 } as Size,
-      documentFrame: { x: 0, y: 0, width: 800, height: 600 } as DocumentFrame,
-      documentId: 'doc-1',
-      documentRevision: 1,
-      branchRevision: 0,
-      historyIndex: 1,
-      toolName: 'reposition' as ToolName,
-      color: '#000000',
-      backgroundColor: '#ffffff',
-      layers: {} as LayersRecord,
-    },
-    savePsdMock: vi.fn(),
-    loadPsdMock: vi.fn(),
-    saveAutosaveMock: vi.fn(),
-    loadAutosaveMock: vi.fn(),
-    clearAutosaveMock: vi.fn(),
-    layersMock: vi.fn(),
-  }));
+const {
+  storeState,
+  savePsdMock,
+  loadPsdMock,
+  saveAutosaveMock,
+  loadAutosaveMock,
+  clearAutosaveMock,
+  clearAutosaveIfCurrentMock,
+  layersMock,
+} = vi.hoisted(() => ({
+  storeState: {
+    hasImage: true,
+    hasUnsavedChanges: false,
+    fileName: 'test.psd',
+    totalSize: { width: 800, height: 600 } as Size,
+    documentFrame: { x: 0, y: 0, width: 800, height: 600 } as DocumentFrame,
+    documentId: 'doc-1',
+    documentRevision: 1,
+    branchRevision: 0,
+    historyIndex: 1,
+    toolName: 'reposition' as ToolName,
+    color: '#000000',
+    backgroundColor: '#ffffff',
+    layers: {} as LayersRecord,
+  },
+  savePsdMock: vi.fn(),
+  loadPsdMock: vi.fn(),
+  saveAutosaveMock: vi.fn(),
+  loadAutosaveMock: vi.fn(),
+  clearAutosaveMock: vi.fn(),
+  clearAutosaveIfCurrentMock: vi.fn(),
+  layersMock: vi.fn(),
+}));
 
 vi.mock('../StoreContext.tsx', () => ({
   useStore: () => [{ ...storeState }, vi.fn()],
@@ -116,6 +126,7 @@ vi.mock('../autosave-storage.ts', () => ({
   loadAutosave: loadAutosaveMock,
   saveAutosave: saveAutosaveMock,
   clearAutosave: clearAutosaveMock,
+  clearAutosaveIfCurrent: clearAutosaveIfCurrentMock,
   isAutosaveAvailable: () => true,
 }));
 vi.mock('../../components/AutoSaveRecoveryBanner/AutoSaveRecoveryBanner.tsx', () => ({ default: () => null }));
@@ -198,6 +209,14 @@ function resetWorld() {
     const held = world.clearGates.shift();
     if (held) await held.promise;
     world.slot = null;
+  });
+  // PEWORK-1067: a replaced document's copy is retired by compare-delete; it decides on what the slot holds now.
+  clearAutosaveIfCurrentMock.mockReset().mockImplementation(async (accepts: (record: AutosaveRecord) => boolean) => {
+    const current = world.slot;
+    if (!current) return { status: 'missing' };
+    if (!accepts(current)) return { status: 'other-copy', current: current.metadata };
+    world.slot = null;
+    return { status: 'deleted', deleted: current.metadata };
   });
   loadAutosaveMock.mockReset().mockImplementation(async () => world.slot);
   loadPsdMock.mockReset().mockResolvedValue({ size: TOTAL_SIZE, layers: {}, warnings: [] });
@@ -505,7 +524,9 @@ describe('checkpoint 4: the transaction for a withdrawn state has started', () =
 });
 
 describe('checkpoint 4: the old document while a replacement is dirty', () => {
-  it('BASELINE: the slot takes the old document when its transaction commits, and the replacement is stored right after', async () => {
+  // PEWORK-1067 rewrote this BASELINE: the old document's copy no longer stays in the slot until the replacement's
+  // first write lands; it is retired right after its in-flight transaction commits.
+  it('the old document’s write lands, is retired at once (never offered), and the replacement is stored right after', async () => {
     const p = await storedAThenB();
     const writeB = gate();
     const heal = gate();
@@ -515,7 +536,8 @@ describe('checkpoint 4: the old document while a replacement is dirty', () => {
     await p.show('X', { documentId: 'doc-2' });
     writeB.release();
     await flush();
-    expect(world.slot?.metadata.documentId).toBe('doc-1'); // the window
+    expect(world.writes).toEqual(['A', 'B']); // the old document's write did commit...
+    expect(world.slot).toBeNull(); // ...and was retired behind it: no window in which a reload offers it
     heal.release();
     await flush();
     expect(world.slot?.metadata.documentId).toBe('doc-2');

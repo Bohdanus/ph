@@ -54,6 +54,7 @@ const {
   saveAutosaveMock,
   loadAutosaveMock,
   clearAutosaveMock,
+  clearAutosaveIfCurrentMock,
   isAutosaveAvailableMock,
   commitDirtyToolMock,
   getLayersForAutosaveMock,
@@ -81,6 +82,7 @@ const {
   saveAutosaveMock: vi.fn(),
   loadAutosaveMock: vi.fn(),
   clearAutosaveMock: vi.fn(),
+  clearAutosaveIfCurrentMock: vi.fn(),
   isAutosaveAvailableMock: vi.fn(),
   commitDirtyToolMock: vi.fn(),
   getLayersForAutosaveMock: vi.fn(),
@@ -108,6 +110,7 @@ vi.mock('../StoreContext.tsx', () => ({
       color: storeState.color,
       backgroundColor: storeState.backgroundColor,
       layers: storeState.layers,
+      getCurrentState: () => storeState,
     },
     vi.fn(),
   ],
@@ -139,6 +142,7 @@ vi.mock('../autosave-storage.ts', () => ({
   loadAutosave: loadAutosaveMock,
   saveAutosave: saveAutosaveMock,
   clearAutosave: clearAutosaveMock,
+  clearAutosaveIfCurrent: clearAutosaveIfCurrentMock,
   isAutosaveAvailable: isAutosaveAvailableMock,
 }));
 
@@ -204,6 +208,8 @@ function setupCommonMocks() {
   savePsdMock.mockResolvedValue(new ArrayBuffer(8));
   saveAutosaveMock.mockResolvedValue(undefined);
   clearAutosaveMock.mockResolvedValue(undefined);
+  clearAutosaveIfCurrentMock.mockReset();
+  clearAutosaveIfCurrentMock.mockResolvedValue({ status: 'deleted', deleted: baseMetadata });
   setImageFromUploadMock.mockResolvedValue(true);
   confirmDiscardMock.mockResolvedValue(true);
   loadPsdMock.mockResolvedValue({ size: TOTAL_SIZE, layers: {}, warnings: [] });
@@ -823,7 +829,15 @@ describe('AutoSaveProvider: save trigger', () => {
       await Promise.resolve();
     });
 
-    expect(clearAutosaveMock).toHaveBeenCalledTimes(1);
+    // PEWORK-1067: the offered copy is retired by an exact compare-delete, never by deleting whatever the slot holds.
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
+    expect(clearAutosaveIfCurrentMock).toHaveBeenCalledTimes(1);
+    const accepts = clearAutosaveIfCurrentMock.mock.calls[0][0] as (record: AutosaveRecord) => boolean;
+    expect(accepts({ metadata: { ...baseMetadata }, buffer: new ArrayBuffer(8) })).toBe(true);
+    expect(accepts({ metadata: { ...baseMetadata, documentId: 'other-tab' }, buffer: new ArrayBuffer(8) })).toBe(false);
+    expect(
+      accepts({ metadata: { ...baseMetadata, savedAt: baseMetadata.savedAt + 1 }, buffer: new ArrayBuffer(8) })
+    ).toBe(false);
     expect(api.autosaveMetadata).toBe(null);
   });
 
@@ -1457,6 +1471,54 @@ describe('AutoSaveProvider: startup check window', () => {
     expect(clearAutosaveMock).not.toHaveBeenCalled();
   });
 
+  it('PEWORK-1067: a held copy (found after work began) survives a clean document replacement and stays offered', async () => {
+    vi.useFakeTimers();
+    const check = deferredCheck();
+    const { api, rerender } = mount(() => {
+      storeState.hasUnsavedChanges = true;
+    });
+    check.finish(STORED_A);
+    await flush();
+    expect(api.autosaveMetadata).toEqual(baseMetadata);
+
+    // Discard, then a clean Open replaces the document: the held copy is not the discarded document's.
+    storeState.documentId = 'opened-clean';
+    storeState.hasUnsavedChanges = false;
+    await act(async () => {
+      rerender();
+      vi.advanceTimersByTime(30_000);
+    });
+    await flush();
+    expect(clearAutosaveIfCurrentMock).not.toHaveBeenCalled();
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
+    expect(api.autosaveMetadata).toEqual(baseMetadata);
+  });
+
+  it('PEWORK-1067: an offered copy is not deleted by a replacement that is itself unsaved work; that work replaces it', async () => {
+    vi.useFakeTimers();
+    const check = deferredCheck();
+    const { api, rerender } = mount();
+    check.finish(STORED_A);
+    await flush();
+    expect(api.autosaveMetadata).toEqual(baseMetadata);
+
+    // File > New (no prompt: nothing to lose) starts a new, unsaved document.
+    storeState.documentId = 'new-blank';
+    storeState.hasUnsavedChanges = true;
+    await act(async () => {
+      rerender();
+    });
+    await flush();
+    expect(clearAutosaveIfCurrentMock).not.toHaveBeenCalled();
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
+    expect(api.autosaveMetadata).toBe(null);
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+    });
+    await flush();
+    expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
+  });
+
   it('control: a copy offered before any work is still replaced once the user starts editing', async () => {
     vi.useFakeTimers();
     const check = deferredCheck();
@@ -1516,6 +1578,10 @@ describe('AutoSaveProvider: startup check window', () => {
     await act(async () => {
       rerender();
     });
-    await waitFor(() => expect(clearAutosaveMock).toHaveBeenCalledTimes(1));
+    // PEWORK-1067: retired by an exact compare-delete of the offered copy.
+    await waitFor(() => expect(clearAutosaveIfCurrentMock).toHaveBeenCalledTimes(1));
+    const accepts = clearAutosaveIfCurrentMock.mock.calls[0][0] as (record: AutosaveRecord) => boolean;
+    expect(accepts({ metadata: { ...baseMetadata }, buffer: new ArrayBuffer(8) })).toBe(true);
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
   });
 });

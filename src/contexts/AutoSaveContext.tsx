@@ -16,7 +16,13 @@ import { useCurrentTool } from './useCurrentTool.tsx';
 import { documentImportRevision, useApp } from '../hooks/useApp.ts';
 import { savePsd, loadPsd } from './psd-utils.ts';
 import { psdBackgroundMarker } from './psd-background.ts';
-import { loadAutosave, saveAutosave, clearAutosave, isAutosaveAvailable } from './autosave-storage.ts';
+import {
+  loadAutosave,
+  saveAutosave,
+  clearAutosave,
+  clearAutosaveIfCurrent,
+  isAutosaveAvailable,
+} from './autosave-storage.ts';
 import type { AutosaveMetadata } from './autosave-storage.ts';
 import { textLayerEditTarget } from './text-layer-edit.ts';
 import AutoSaveRecoveryBanner from '../components/AutoSaveRecoveryBanner/AutoSaveRecoveryBanner.tsx';
@@ -29,6 +35,8 @@ const AUTOSAVE_MIN_INTERVAL_MS = 10_000;
 // to the cap, for as long as the provider is mounted.
 const STARTUP_READ_RETRY_BASE_MS = 500;
 const STARTUP_READ_RETRY_MAX_MS = 30_000;
+// Shown on the recovery prompt when retiring a replaced document's copy failed (PEWORK-1067).
+const RETIRE_FAILED_MESSAGE = 'Could not clear the recovery copy of the replaced document. Please try again.';
 
 /** Whether two records describe the same stored copy, not merely the same document. */
 function sameAutosaveCopy(left: AutosaveMetadata, right: AutosaveMetadata): boolean {
@@ -84,6 +92,7 @@ function useVersionedDirtyKey(
 export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
   const [
     {
+      getCurrentState,
       hasImage,
       hasUnsavedChanges,
       fileName,
@@ -188,6 +197,19 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
   const performAutosaveRef = useRef<(() => void) | null>(null);
   const storageOperationsRef = useRef<Promise<void>>(Promise.resolve());
   const autosaveGenerationRef = useRef(0);
+  // PEWORK-1067: the copy in the slot that belongs to a document of this session, as far as this session knows: the
+  // last copy its autosave committed, or the copy a Recover opened the live document from. When that document is
+  // replaced (an explicit Discard then New, Open or drop, or a Recover of another copy) exactly this copy is retired,
+  // by an atomic compare-delete, whether or not the replacement is itself unsaved work. Nothing else is deleted.
+  const ownedCopyRef = useRef<{ documentId: string; metadata: AutosaveMetadata } | null>(null);
+  const getCurrentStateRef = useRef(getCurrentState);
+  // PEWORK-1067: a replaced document's copy whose retirement FAILED while newer unsaved work was live. There is no
+  // non-blocking notice surface in the app, and the recovery prompt is a modal, so it is not put over that work.
+  // Instead the copy stays in the slot (a reload still offers it), the failure is logged, and it is retried: the
+  // next successful autosave of the live document supersedes it in the single slot (this ref is then cleared), and
+  // the next replacement's retirement includes it. A retry that fails with no unsaved work live surfaces it on the
+  // recovery prompt with the error, as a failure on a clean replacement does at once.
+  const failedRetireRef = useRef<AutosaveMetadata | null>(null);
 
   const enqueueStorageOperation = useCallback((operation: () => Promise<void>) => {
     const queuedOperation = storageOperationsRef.current.then(operation, operation);
@@ -226,6 +248,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     getLayersForAutosaveRef.current = getLayersForAutosave;
     setImageFromUploadRef.current = setImageFromUpload;
     confirmDiscardRef.current = confirmDiscard;
+    getCurrentStateRef.current = getCurrentState;
   }, [
     hasImage,
     hasUnsavedChanges,
@@ -243,6 +266,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     getLayersForAutosave,
     setImageFromUpload,
     confirmDiscard,
+    getCurrentState,
   ]);
 
   useEffect(() => {
@@ -300,6 +324,48 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     hasUnsavedWorkRef.current = hasUnsavedWork;
   }, [dirtyKey, hasUnsavedWork]);
 
+  /**
+   * Retires the copy of a document that has just been replaced (PEWORK-1067), and, when `offered` is given, the
+   * recovery copy that was on offer. One compare-delete transaction decides on the record it reads: anything else in
+   * the slot (another tab's copy, a newer copy) is left byte-identical. The owned copy is read when the operation
+   * runs, behind any write of the replaced document already queued, so a write that was in flight lands first and is
+   * then retired; a write of it not yet queued is dropped by the dirty-key guard. A failed delete is not a success:
+   * the copy stays in the slot (discoverable on the next load), the failure is logged, and when nothing newer is
+   * being worked on it is offered again with the error so the user can retry the cleanup or recover it; otherwise it
+   * is kept for a retry (see `failedRetireRef`).
+   */
+  const retireReplacedCopy = useCallback(
+    (replacedDocumentId: string, offered: AutosaveMetadata | null) => {
+      void enqueueStorageOperation(async () => {
+        const owned = ownedCopyRef.current?.documentId === replacedDocumentId ? ownedCopyRef.current : null;
+        const earlierFailure = failedRetireRef.current;
+        if (!owned && !offered && !earlierFailure) return;
+        // `clearAutosaveIfCurrent` reports failures instead of rejecting; a rejection anyway is a failure too.
+        const result = await clearAutosaveIfCurrent(
+          ({ metadata }) =>
+            (owned !== null && sameAutosaveCopy(metadata, owned.metadata)) ||
+            (offered !== null && sameAutosaveCopy(metadata, offered)) ||
+            (earlierFailure !== null && sameAutosaveCopy(metadata, earlierFailure))
+        ).catch((cause: unknown) => ({ status: 'error' as const, cause }));
+        if (result.status !== 'error') {
+          if (owned && ownedCopyRef.current === owned) ownedCopyRef.current = null;
+          if (failedRetireRef.current === earlierFailure) failedRetireRef.current = null;
+          return;
+        }
+        console.error('AutoSave: Failed to retire the replaced document’s recovery copy', result.cause);
+        const failed = owned?.metadata ?? offered ?? earlierFailure;
+        if (hasUnsavedWorkRef.current) {
+          failedRetireRef.current = failed;
+          return;
+        }
+        failedRetireRef.current = null;
+        setDismissError(RETIRE_FAILED_MESSAGE);
+        setAutosaveMetadata(failed);
+      });
+    },
+    [enqueueStorageOperation]
+  );
+
   useEffect(() => {
     // The offer of a found copy is in this commit: without unsaved work here, the user sees the offer
     // before any work begins, so the ordinary rule applies (editing on replaces the copy).
@@ -308,6 +374,18 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     if (decideHoldRef.current && autosaveMetadata) {
       decideHoldRef.current = false;
       if (!hasUnsavedWork) recoveryHoldRef.current = false;
+    }
+
+    const replacedDocumentId = prevDocumentIdRef.current;
+    const documentChanged = replacedDocumentId !== documentId;
+    // A replaced document's copy is retired now, also when the replacement is itself unsaved work (File > New starts
+    // dirty): waiting for the replacement's first write left the discarded copy in the slot for up to 11 s, and a
+    // reload in that window offered it again (PEWORK-1067). The copy on offer is retired with it only on the
+    // pre-existing rule: a clean replacement, outside the recovery hold and outside a Recover in progress.
+    if (documentChanged) {
+      const retireOffered =
+        hasImage && !hasUnsavedWork && !recoveringRef.current && !recoveryHoldRef.current ? autosaveMetadata : null;
+      retireReplacedCopy(replacedDocumentId, retireOffered);
     }
 
     if (!hasImage) {
@@ -332,16 +410,21 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         // On the initial mount neither condition holds, so the recovery banner
         // from a crashed previous session is preserved until the user acts on it.
         const wasDirty = prevHadUnsavedWorkRef.current;
-        const documentChanged = prevDocumentIdRef.current !== documentId;
         // During the recovery hold the slot holds a copy the user has not been able to act on (it may
         // not even have been offered yet): neither a Save, a Text Cancel nor a document switch may
         // delete it. This session never wrote the slot during the hold, so there is nothing of its own
         // to retire.
         if (!recoveryHoldRef.current && (wasDirty || documentChanged)) {
-          void clearStoredAutosave().catch((error) => {
-            console.error('AutoSave: Failed to clear stored autosave', error);
-          });
+          // A replacement's copies were retired above, exactly; a Save or Text Cancel of the same document clears.
+          if (!documentChanged) {
+            void clearStoredAutosave().catch((error) => {
+              console.error('AutoSave: Failed to clear stored autosave', error);
+            });
+          }
           setAutosaveMetadata(null);
+          // Defensive: every path that shows the prompt again sets or resets the error first, so a stale one is
+          // not reachable today; cleared here so a future path cannot show an old error (PEWORK-1067).
+          setDismissError(null);
         }
       }
       prevHadUnsavedWorkRef.current = false;
@@ -372,6 +455,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     const dismissRecoveryBanner = () => {
       if (autosaveMetadata) {
         setAutosaveMetadata(null);
+        setDismissError(null); // defensive, as in the clean branch above
       }
     };
 
@@ -405,6 +489,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     autosaveMetadata,
     documentId,
     clearStoredAutosave,
+    retireReplacedCopy,
     recoveryHold,
   ]);
 
@@ -479,6 +564,10 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
             return;
           }
           await saveAutosave({ metadata, buffer });
+          // Committed: this is now the copy in the slot, and it belongs to the document it was taken from. It also
+          // superseded any copy whose retirement failed earlier: the slot holds one record.
+          ownedCopyRef.current = { documentId: metadata.documentId, metadata };
+          failedRetireRef.current = null;
           if (generation === autosaveGenerationRef.current) {
             storedVersionRef.current = currentDirtyKey;
           }
@@ -553,6 +642,9 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       );
       // A declined import warning or a newer open replaced nothing: keep the prompt and the copy.
       if (opened) {
+        // The recovered copy is the opened document's only durable copy until its own autosave replaces it, so it
+        // is that document's to retire if it is replaced in turn.
+        ownedCopyRef.current = { documentId: getCurrentStateRef.current().documentId, metadata: record.metadata };
         setAutosaveMetadata(null);
         setRecoveryHold(false);
       }
