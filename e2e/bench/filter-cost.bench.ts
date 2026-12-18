@@ -191,7 +191,7 @@ test.describe('filter cost benchmark (PEWORK-242)', () => {
     await page.context().close();
   });
 
-  test('kernels: invert and integer Gaussian, CPU and WebGL2', async ({ baseURL }) => {
+  test('kernels: invert, integer Gaussian and Reduce Color Fringing, CPU and WebGL2', async ({ baseURL }) => {
     test.skip(!PARTS.has('kernels'));
     const page = await openApp(baseURL!);
     const kernels: Record<
@@ -240,6 +240,23 @@ test.describe('filter cost benchmark (PEWORK-242)', () => {
             readback: 'uint',
           });
         }
+        await call(page, 'dropReference');
+      }
+      // PEWORK-1039 (DF-6): Reduce Color Fringing at its defaults (halo 7) and at its largest window (halo 12).
+      for (const [fringeWidth, reach] of [
+        [1, 4],
+        [3, 8],
+      ] as const) {
+        const params = { purpleAmount: 100, greenAmount: 100, fringeWidth, reach };
+        await run(size.label, `defringe integer oracle w=${fringeWidth} reach=${reach} (test-only CPU)`, {
+          kind: 'defringe-oracle',
+          params,
+          keepReference: true,
+        });
+        await run(size.label, `defringe WebGL2 runner w=${fringeWidth} reach=${reach} (src/filters)`, {
+          kind: 'defringe-webgl2-runner',
+          params,
+        });
         await call(page, 'dropReference');
       }
       await call(page, 'releaseSource');

@@ -41,9 +41,10 @@ const base = () => ({
 });
 
 describe('the qualification spec list', () => {
-  it('is the seven filter GPU specs and the probe, sorted, each a file in the repository', () => {
+  it('is the eight filter GPU specs (all seven FILTER_MENU dialogs among them) and the probe, sorted, each a file in the repository', () => {
     expect(FILTER_QUALIFICATION_SPECS).toEqual([
       'e2e/filter-contract-v2.spec.ts',
+      'e2e/filter-defringe-dialog.spec.ts',
       'e2e/filter-gallery-invert.spec.ts',
       'e2e/filter-gaussian-dialog.spec.ts',
       'e2e/filter-gaussian-webgl2.spec.ts',

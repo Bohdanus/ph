@@ -1,6 +1,7 @@
 /**
  * PEWORK-246 (FLT-07): what Unsharp Mask and High Pass cost in the `filter` processor, beside Gaussian
- * Blur, in system Chrome on the GPU path: one processor call (`drawImage`, `getImageData`, the GPU
+ * Blur, in system Chrome on the GPU path, and (PEWORK-1039, DF-6) Reduce Color Fringing at its defaults and at
+ * its largest window: one processor call (`drawImage`, `getImageData`, the GPU
  * blur, the integer combine, `putImageData`) on a generated 2048 x 2048 (4 MP) and 4096 x 4096
  * (16 MP) photograph-like opaque image, median of `PH_BENCH_RUNS` (5) after one warm-up call.
  *
@@ -22,7 +23,9 @@ const RUNS = Math.max(1, Number(process.env.PH_BENCH_RUNS ?? 5));
 
 type Sample = { size: string; filter: string; backend: string | null; samples: number[] };
 
-test('the filter processor for Gaussian Blur, Unsharp Mask and High Pass at 4 MP and 16 MP', async ({ page }) => {
+test('the filter processor for Gaussian Blur, Unsharp Mask, High Pass and Reduce Color Fringing at 4 MP and 16 MP', async ({
+  page,
+}) => {
   test.skip(!ENABLED, 'benchmark only: set PH_BENCH=1 and use e2e/bench/playwright.bench.config.ts');
   test.setTimeout(30 * 60_000);
   await page.route('https://www.googletagmanager.com/**', (route) =>
@@ -75,6 +78,16 @@ test('the filter processor for Gaussian Blur, Unsharp Mask and High Pass at 4 MP
         ['Unsharp Mask 100%/r64/t0', 'sharpen.unsharp-mask', { amount: 100, radius: 64, threshold: 0 }],
         ['High Pass r2.5', 'other.high-pass', { radius: 2.5 }],
         ['High Pass r64', 'other.high-pass', { radius: 64 }],
+        [
+          'Reduce Color Fringing 100/100/w1/reach4',
+          'other.fringe-reduction',
+          { purpleAmount: 100, greenAmount: 100, fringeWidth: 1, reach: 4 },
+        ],
+        [
+          'Reduce Color Fringing 100/100/w3/reach8',
+          'other.fringe-reduction',
+          { purpleAmount: 100, greenAmount: 100, fringeWidth: 3, reach: 8 },
+        ],
       ];
       for (const [name, type, params] of cases) {
         const run = () => {

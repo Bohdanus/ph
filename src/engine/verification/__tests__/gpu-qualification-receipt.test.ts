@@ -49,7 +49,8 @@ function goodReceipt(): Record<string, any> {
     browser: { product: 'chrome', version: '158.0.8127.108', userAgent: 'Mozilla/5.0 Chrome/158', headless: true },
     command: 'npm run qualify:filters:local',
     specs: FILTER_QUALIFICATION_SPECS.map((file) => ({ file, passed: 2, failed: 0, skipped: 0, flaky: 0 })),
-    totals: { passed: 16, failed: 0, skipped: 0, flaky: 0 },
+    // Two tests per spec, as `specs` above says.
+    totals: { passed: 2 * FILTER_QUALIFICATION_SPECS.length, failed: 0, skipped: 0, flaky: 0 },
     runErrors: 0,
     resultsDigest: 'c'.repeat(64),
   };
@@ -157,7 +158,7 @@ describe('verifyQualificationReceipt', () => {
   it('refuses a receipt that did not run a required spec', () => {
     const receipt = goodReceipt();
     receipt.specs = receipt.specs.filter((s: { file: string }) => s.file !== 'e2e/filter-pixel-cap.spec.ts');
-    receipt.totals.passed = 14;
+    receipt.totals.passed -= 2;
     const result = verifyQualificationReceipt(receipt, expected);
     expect(result).toMatchObject({
       ok: false,

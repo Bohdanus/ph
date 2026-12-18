@@ -21,12 +21,14 @@ export const FILTER_QUALIFICATION_PROBE = 'e2e/filters-gpu/renderer-probe.qualif
 
 /**
  * The specs a qualification runs (audit B, section 5, item 1, plus the probe). Repository paths, sorted.
- * Six of the seven FILTER_MENU dialogs are covered by the gaussian, sharpen and studio dialog specs; Reduce Color
- * Fringing's spec is PEWORK-1039 slice DF-6 and is added here when it exists.
+ * All seven FILTER_MENU dialogs are covered: Gaussian Blur, Unsharp Mask, High Pass, Median, Dust & Scratches and
+ * Surface Blur by the gaussian, sharpen and studio dialog specs, and Reduce Color Fringing by the defringe dialog
+ * spec (PEWORK-1039, DF-6).
  */
 export const FILTER_QUALIFICATION_SPECS: readonly string[] = Object.freeze(
   [
     'e2e/filter-contract-v2.spec.ts',
+    'e2e/filter-defringe-dialog.spec.ts',
     'e2e/filter-gallery-invert.spec.ts',
     'e2e/filter-gaussian-dialog.spec.ts',
     'e2e/filter-gaussian-webgl2.spec.ts',

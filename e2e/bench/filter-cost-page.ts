@@ -6,6 +6,7 @@
  * the benchmark's own page only.
  */
 import { gaussianBlurRgba8 } from '../../src/filters/gaussian.ts';
+import { reduceColorFringingInt } from '../../src/filters/defringe-int.ts';
 import { classifyWebGLRenderer } from '../../src/engine/verification/webgl-renderer-record.ts';
 import {
   gaussianBlurRgba8Uint16,
@@ -38,8 +39,11 @@ type RunnerModule = {
       mask: Uint8Array | null
     ): Uint8ClampedArray;
     gaussianBlur(pixels: Uint8ClampedArray, width: number, height: number, radius: number): Uint8ClampedArray;
+    defringe(pixels: Uint8ClampedArray, width: number, height: number, params: DefringeParams): Uint8ClampedArray;
   } | null;
 };
+/** Reduce Color Fringing's four stored integers (`ReduceColorFringingParams`). */
+type DefringeParams = { purpleAmount: number; greenAmount: number; fringeWidth: number; reach: number };
 type ProcessorsModule = { toolProcessors: Record<string, { imageProcessor: ImageProcessor }> };
 type HistoryModule = { getUndoRedoTimings: () => readonly number[] };
 
@@ -68,7 +72,11 @@ export type KernelOp =
   | { kind: 'gaussian-cpu'; radius: number; keepReference: boolean }
   | { kind: 'gaussian-cpu-uint16'; radius: number }
   | { kind: 'gaussian-webgl2'; radius: number; readback: 'unorm' | 'uint' }
-  | { kind: 'gaussian-webgl2-runner'; radius: number };
+  | { kind: 'gaussian-webgl2-runner'; radius: number }
+  // PEWORK-1039 (DF-6): Reduce Color Fringing, the integer byte oracle (test-only CPU code, timed for the record)
+  // and the runner's GPU form, compared with the oracle's bytes when they are stored for the same parameters.
+  | { kind: 'defringe-oracle'; params: DefringeParams; keepReference: boolean }
+  | { kind: 'defringe-webgl2-runner'; params: DefringeParams };
 
 export type KernelResult = {
   ms: number;
@@ -83,10 +91,19 @@ type BenchState = {
   height: number;
   source: Uint8ClampedArray | null;
   reference: { radius: number; pixels: Uint8ClampedArray } | null;
+  /** The oracle's bytes for one parameter set, keyed by its JSON. */
+  defringeReference: { key: string; pixels: Uint8ClampedArray } | null;
   prototype: WebGL2GaussianPrototype | null;
 };
 
-const state: BenchState = { width: 0, height: 0, source: null, reference: null, prototype: null };
+const state: BenchState = {
+  width: 0,
+  height: 0,
+  source: null,
+  reference: null,
+  defringeReference: null,
+  prototype: null,
+};
 
 const collectGarbage = () => (globalThis as { gc?: () => void }).gc?.();
 
@@ -123,6 +140,7 @@ export function gpuInfo() {
 export function prepareSource(width: number, height: number) {
   state.source = null;
   state.reference = null;
+  state.defringeReference = null;
   collectGarbage();
   const pixels = new Uint8ClampedArray(width * height * 4);
   let seed = 0x9e3779b9;
@@ -149,6 +167,7 @@ export function prepareSource(width: number, height: number) {
 export function releaseSource() {
   state.source = null;
   state.reference = null;
+  state.defringeReference = null;
   state.prototype = null;
   collectGarbage();
 }
@@ -227,6 +246,23 @@ export async function runKernel(op: KernelOp): Promise<KernelResult> {
       const reference = state.reference?.radius === op.radius ? state.reference.pixels : null;
       return { ms, ...(reference ? compare(output, reference) : {}) };
     }
+    case 'defringe-oracle': {
+      const started = performance.now();
+      const output = reduceColorFringingInt({ width, height, data: source }, op.params);
+      const ms = performance.now() - started;
+      state.defringeReference = op.keepReference ? { key: JSON.stringify(op.params), pixels: output } : null;
+      return { ms };
+    }
+    case 'defringe-webgl2-runner': {
+      const runner = modules().runner.getWebGL2FilterRunner();
+      if (!runner) throw new Error('no WebGL2 runner');
+      const started = performance.now();
+      const output = runner.defringe(source, width, height, op.params);
+      const ms = performance.now() - started;
+      const reference =
+        state.defringeReference?.key === JSON.stringify(op.params) ? state.defringeReference.pixels : null;
+      return { ms, ...(reference ? compare(output, reference) : {}) };
+    }
     case 'gaussian-webgl2': {
       state.prototype ??= new WebGL2GaussianPrototype();
       const { output, timings } = state.prototype.run(source, width, height, op.radius, op.readback);
@@ -238,6 +274,7 @@ export async function runKernel(op: KernelOp): Promise<KernelResult> {
 
 export function dropReference() {
   state.reference = null;
+  state.defringeReference = null;
   collectGarbage();
 }
 
