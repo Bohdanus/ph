@@ -40,6 +40,14 @@ database) under `/var/tmp`, not `/tmp`, and keep `TMPDIR` on a real disk when `/
 this preflight; it runs inside a publication that already passed it. Tests that call `publishMain` inject a healthy
 `tmpSpace` dependency (or set `PH_PUBLISH_TMP_FLOOR_BYTES=0` for a child process), so they do not depend on the host's disk.
 
+## Git graph used for publication
+
+Publication ancestry and commit resolution use the stored Git objects with replacement
+refs and legacy grafts disabled. Local `refs/replace` and `info/grafts` therefore
+cannot establish delivery or authorize a fast-forward. The source checkout and its
+Git executable remain trusted. This check does not protect against modification of
+the repository, the publisher, or its proof files by a local writer.
+
 ## Publishing: one command, one gate, two remotes
 
 ```sh
