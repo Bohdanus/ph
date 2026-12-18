@@ -766,7 +766,7 @@ repo:state` is what reports an operation in progress, and it separates the two s
   # Provision the throwaway checkout through task:start so it is owner-registered and
   # honours the main freeze; never use a raw `git worktree add` for it.
   VERIFY_SLUG="verify-main-$(date +%Y%m%d-%H%M%S)"
-  VERIFY="$(cd "$TASK_WORKTREE" && npm run -s task:start -- "$VERIFY_SLUG" --base main --deps ci --json \
+  VERIFY="$(cd "$TASK_WORKTREE" && npm run --silent task:start -- "$VERIFY_SLUG" --base main --deps ci --json \
     | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).worktreePath))')"
   VERIFY_NAME="$(git -C "$VERIFY" rev-parse --abbrev-ref HEAD)"
   VERIFY_SHA="$(git -C "$VERIFY" rev-parse HEAD)"

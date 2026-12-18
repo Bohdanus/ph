@@ -40,6 +40,10 @@ export const FILTER_GPU_SURFACE_PATTERNS = Object.freeze([
   'src/util/selection-mask.ts',
   'src/util/defringe.ts',
   'src/util/blend-mode-registry.ts',
+  // Imported by the filter memory plan and the budget-profile digest (PEWORK-1028): the plan's byte
+  // arithmetic and the profile's content hash decide admission, so a change to them changes behaviour.
+  'src/engine/memory/architecture-workspace-memory-ledger.ts',
+  'src/util/sha256.ts',
   // The processors, hooks and components below are surface ENTRIES: the import-closure test starts from
   // src/filters/** and the classifier only, so their own imports (contexts, history, UI) are not followed.
   // Their GPU behaviour reaches pixels only through src/filters. A deliberate scope choice; see the brief.
