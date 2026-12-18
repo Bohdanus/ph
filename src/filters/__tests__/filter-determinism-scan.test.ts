@@ -236,6 +236,7 @@ describe('the filter determinism scan (every module, derived)', () => {
       'src/filters/sliced-runner.ts',
       'src/filters/studio-bands.ts',
       'src/filters/unsharp-mask.ts',
+      'src/filters/webgl2-defringe.ts',
       'src/filters/webgl2-filter-runner.ts',
       'src/tools/invert.ts',
       'src/util/blend-mode-registry.ts',

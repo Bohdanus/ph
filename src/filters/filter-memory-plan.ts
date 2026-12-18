@@ -41,6 +41,10 @@ import { studioUnitSize, type StudioFilterSpec } from './studio-bands.ts';
  *     (`gaussianBlur`)                 + result RGBA8UI 4N + pack RGBA8 4N             = 20N + 4·taps
  *   Invert v1 stack of k (`run`)       source 4N + mask R8UI N (with a selection) + min(k, 2)
  *                                      pooled RGBA8UI targets 4N each + pack 4N
+ *   Reduce Color Fringing (`defringe`, source 4N + tables R32I 1024 x 16 (64 KiB) + Oklab and luminance RGBA32I
+ *     path `gpu-defringe`, PEWORK-1039) 16N + two pooled RG32I planes 8N each (four passes share them) + result
+ *                                      RGBA8UI 4N + pack RGBA8 4N                        = 44N + 64 KiB
+ *     Not reachable from `livePathOf` until the filter is registered (DF-4 maps `other.fringe-reduction` to it).
  * CORRECTION to ADR 0005 "Peak memory" (366 MiB at 24 MP = 16N for the Gaussian's "source, RGBA16UI
  * pass 1, result"): it omits the RGBA8 pack (readback) target. The code holds 20N + 4·taps, 458 MiB
  * at 24 MP (24,000,000 px), plus the 1.5 KiB weights texture at r = 64.
@@ -95,7 +99,8 @@ export type FilterPlanItem = Readonly<{
   scope: FilterPlanScope;
 }>;
 
-export type FilterPlanPath = 'gpu-fragment' | 'gpu-gaussian' | 'gpu-gaussian-combine' | 'gpu-v1-stack' | 'cpu-sliced';
+export type FilterPlanPath =
+  'gpu-fragment' | 'gpu-gaussian' | 'gpu-gaussian-combine' | 'gpu-defringe' | 'gpu-v1-stack' | 'cpu-sliced';
 
 export type FilterPlanRequest = Readonly<{
   type: RegisteredFilterType;
@@ -137,7 +142,46 @@ export type FilterPlanRefusal = Readonly<{ ok: false; reason: FilterPlanRefusalR
 export type FilterPlanOutcome = FilterMemoryPlan | FilterPlanRefusal;
 
 /** Bytes per texel of the sized internal formats the runner creates (WebGL2 / ES 3.0 table 3.13). */
-export const RUNNER_TEXEL_BYTES = Object.freeze({ rgba8ui: 4, rgba16ui: 8, rgba8: 4, r8ui: 1, r32ui: 4 });
+export const RUNNER_TEXEL_BYTES = Object.freeze({
+  rgba8ui: 4,
+  rgba16ui: 8,
+  rgba8: 4,
+  r8ui: 1,
+  r32ui: 4,
+  r32i: 4,
+  rg32i: 8,
+  rgba32i: 16,
+});
+
+/** The defringe table texture: 1024 x 16 R32I texels (`webgl2-defringe.ts`, `DEFRINGE_TABLE_WIDTH` x `_HEIGHT`). */
+const DEFRINGE_TABLE_TEXELS = 1024 * 16;
+
+/**
+ * What one `defringe` runner call allocates for an `n`-pixel raster (path `gpu-defringe`): every GPU texture alive
+ * at its high-water mark, and the CPU arrays it creates. Exported for the runner's own test, which records the
+ * same run on a software WebGL2 context.
+ */
+export function defringeRunItems(n: number): FilterPlanItem[] {
+  const gpu = (label: string, bytes: number): FilterPlanItem => ({
+    label,
+    bytes,
+    domain: 'gpu',
+    basis: 'recorded',
+    scope: 'run',
+  });
+  const tables = checkedMul(DEFRINGE_TABLE_TEXELS, RUNNER_TEXEL_BYTES.r32i);
+  return [
+    gpu('source texture RGBA8UI', checkedMul(n, RUNNER_TEXEL_BYTES.rgba8ui)),
+    gpu('tables texture R32I', tables),
+    gpu('Oklab and luminance target RGBA32I', checkedMul(n, RUNNER_TEXEL_BYTES.rgba32i)),
+    gpu('luminance rows, then dilated axial, target RG32I', checkedMul(n, RUNNER_TEXEL_BYTES.rg32i)),
+    gpu('edge and axial, then gate and alpha, target RG32I', checkedMul(n, RUNNER_TEXEL_BYTES.rg32i)),
+    gpu('result target RGBA8UI', checkedMul(n, RUNNER_TEXEL_BYTES.rgba8ui)),
+    gpu('pack (readback) target RGBA8', checkedMul(n, RUNNER_TEXEL_BYTES.rgba8)),
+    { label: 'tables upload Int32Array', bytes: tables, domain: 'cpu', basis: 'analytic', scope: 'run' },
+    { label: 'readback Uint8ClampedArray', bytes: checkedMul(n, 4), domain: 'cpu', basis: 'recorded', scope: 'run' },
+  ];
+}
 
 const madeOutcomes = new WeakSet<object>();
 
@@ -312,6 +356,8 @@ function runItems(path: FilterPlanPath, type: RegisteredFilterType, params: Filt
       }
       return items;
     }
+    case 'gpu-defringe':
+      return defringeRunItems(n);
     default:
       return [];
   }
