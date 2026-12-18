@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 
 import {
   EMPTY_FILTER_STACK,
-  FILTER_CATALOG,
   MAX_FILTER_STACK_LENGTH,
   activeFilters,
   addFilter,
@@ -13,6 +12,7 @@ import {
   setFilterEnabled,
   type FilterStack,
 } from '../filter-stack.ts';
+import { FILTER_CATALOG } from '../filter-gallery-catalog.ts';
 import { INVERT_FRAGMENT_SHADER } from '../webgl2-filter-runner.ts';
 import { invertPixels } from '../../tools/invert.ts';
 
