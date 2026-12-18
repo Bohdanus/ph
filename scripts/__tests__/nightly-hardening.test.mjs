@@ -287,7 +287,9 @@ describe('executePlan', () => {
   it('an empty lock left behind long ago is junk and is replaced', async () => {
     const { writeFile: write } = await import('node:fs/promises');
     await write(path.join(root, 'run.lock'), '');
-    const result = await acquireRunLock(root, { graceMs: -1 });
+    // A negative grace stands for "written long ago" without depending on the clock: on Windows a file's mtime can sit a
+    // few milliseconds ahead of Date.now(), which made a grace of -1 ms flaky (CI 482 on 527d0f206).
+    const result = await acquireRunLock(root, { graceMs: -60_000 });
     expect(result.ok).toBe(true);
     await result.release();
   });
