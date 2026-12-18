@@ -49,6 +49,17 @@ import { assertSupportedPlatform } from './lib/platform.mjs';
 import { cleanupStaleLandingToken, landCas, recordCasShadow, runCasShadow } from './lib/landing/cas.mjs';
 import { convergeCheckout, freezeCheckout, freezeStatus, thawCheckout } from './lib/landing/converge.mjs';
 import { buildLandingMessage } from './lib/landing/message.mjs';
+import {
+  BLOCK_KINDS,
+  OBSERVATION_KEYS,
+  RECOVERY_WINDOW_MS,
+  classifyMergeBlock,
+  evaluateRecoveryWindow,
+  isAutoMergeRecoveryReady,
+  mayPostRecoverableNote,
+  observeSignature,
+  recoveryCommand,
+} from './lib/landing/blocked-recovery.mjs';
 import { recordLandingBlocker } from './lib/landing/blocker-report.mjs';
 import { confirmFencedOutcome, loadLandingAuthority, prepareLandingFence } from './lib/landing/fenced-landing.mjs';
 import { acquire as acquirePhLock, DARWIN_GROUP_IDENTITY_REQUIRED } from './lib/ph-lock/index.mjs';
@@ -61,7 +72,7 @@ const WATCH_POLL_MS = 30_000;
 const WATCHER_READ_RETRY_MAX = 3;
 const WATCHER_READ_RETRY_BASE_MS = 500;
 const WATCHER_READY_TIMEOUT_MS = 10_000;
-const AUTO_MERGE_RECOVERY_MS = 30 * 60_000;
+const AUTO_MERGE_RECOVERY_MS = RECOVERY_WINDOW_MS;
 const AUTO_MERGE_OBSERVATION_GAP_MS = WATCH_POLL_MS * 3;
 const PENDING_RECOVERY_EXIT = 75;
 const FAILURE_LOG_MAX_BYTES = 256 * 1024;
@@ -86,11 +97,13 @@ const USAGE = [
   '  node scripts/main-landing.mjs status [--json]',
   '  node scripts/main-landing.mjs takeover --token ID --branch BRANCH --chat ID --model gpt-6-luna --reasoning xhigh --confirm-owner-stopped --confirm-chat-dead [--confirm-owner-pid-reused] [--confirm-child-pid-reused]',
   '  node scripts/main-landing.mjs release-stale --token ID --confirm-owner-stopped',
+  '  node scripts/main-landing.mjs recover-blocked --token ID --confirm-owner-stopped --confirm-paid-actor',
   '  node scripts/main-landing.mjs release-incomplete --confirm-holder-stopped --confirm-no-other-recovery',
   '  node scripts/main-landing.mjs clear-control-lock --confirm-control-process-stopped --confirm-no-other-recovery',
   '  node scripts/main-landing.mjs heartbeat --token ID --step TEXT',
   '  node scripts/main-landing.mjs release --token ID',
-  'A persistent orphan AUTO_MERGE is retried from a replacement main worktree after 30 minutes.',
+  'A persistent orphan AUTO_MERGE is retried from a replacement main worktree after 15 continuous minutes.',
+  'recover-blocked (paid, confirmed actor only) recovers a clean prepared MERGE_HEAD or orphan AUTO_MERGE the same way.',
   'Exit 75 means the pinned landing is pending that failover, not that it has landed.',
   'Other landing leases are never taken over based on age alone.',
 ].join('\n');
@@ -436,25 +449,13 @@ function orphanAutoMergeSignature(paths, state) {
 }
 
 export function observeOrphanAutoMerge(owner, state, signature, now = Date.now()) {
-  const next = { ...owner };
-  if (!isOrphanAutoMergeState(state) || !signature) {
-    delete next.autoMergeObservedSince;
-    delete next.autoMergeLastObservedAt;
-    delete next.autoMergeSignature;
-    return next;
-  }
-
-  const since = Date.parse(owner.autoMergeObservedSince ?? '');
-  const last = Date.parse(owner.autoMergeLastObservedAt ?? '');
-  const continuous =
-    owner.autoMergeSignature === signature &&
-    Number.isFinite(since) &&
-    Number.isFinite(last) &&
-    now - last <= AUTO_MERGE_OBSERVATION_GAP_MS;
-  next.autoMergeObservedSince = new Date(continuous ? since : now).toISOString();
-  next.autoMergeLastObservedAt = new Date(now).toISOString();
-  next.autoMergeSignature = signature;
-  return next;
+  return observeSignature(
+    owner,
+    OBSERVATION_KEYS[BLOCK_KINDS.ORPHAN_AUTO_MERGE],
+    isOrphanAutoMergeState(state) ? signature : null,
+    now,
+    AUTO_MERGE_OBSERVATION_GAP_MS
+  );
 }
 
 export function resetOrphanAutoMergeFailover(owner, state, signature, now = Date.now()) {
@@ -462,7 +463,7 @@ export function resetOrphanAutoMergeFailover(owner, state, signature, now = Date
     ...owner,
     owner: { ...(owner.previousOwner ?? owner.owner), childPid: null, childStartToken: null },
     autoMergeFailoverAttempted: false,
-    step: 'replacement creation failed before a new worktree existed; restarting the 30-minute AUTO_MERGE observation',
+    step: 'replacement creation failed before a new worktree existed; restarting the AUTO_MERGE observation window',
     heartbeatAt: new Date(now).toISOString(),
   };
   delete next.previousOwner;
@@ -478,12 +479,7 @@ export function canRecoverOrphanAutoMerge(owner, now = Date.now(), pids = record
   const since = Date.parse(owner?.autoMergeObservedSince ?? '');
   const last = Date.parse(owner?.autoMergeLastObservedAt ?? '');
   const childStopped = owner?.owner?.childPid == null ? true : pids.child === false;
-  const recoveryReady =
-    owner?.autoMergeRecoveryReady === true ||
-    (owner?.owner?.childPid == null &&
-      (owner?.step === 'commit-reviewed-landing and hooks' ||
-        owner?.step === 'waiting for persistent orphan AUTO_MERGE' ||
-        owner?.step?.startsWith('recovery required:')));
+  const recoveryReady = isAutoMergeRecoveryReady(owner);
   return (
     owner?.mode === 'landing' &&
     recoveryReady &&
@@ -1103,7 +1099,7 @@ function ownerSummary(owner, paths) {
         ? {
             observedSince: owner.autoMergeObservedSince ?? null,
             readyAt: owner.autoMergeRecoveryReadyAt ?? null,
-            recoveryAfter: '30 continuous minutes',
+            recoveryAfter: Math.round(AUTO_MERGE_RECOVERY_MS / 60_000) + ' continuous minutes',
             failoverAttempted: owner.autoMergeFailoverAttempted === true,
             originalPath: owner.originalMainPath ?? null,
             replacementPath: owner.autoMergeRecoveryPath ?? null,
@@ -1200,7 +1196,8 @@ async function showStatus(paths, json = false) {
   const owner = readOwner(paths);
   if (owner) {
     notifyIfDue(paths, owner);
-    const summary = { ...ownerSummary(owner, paths), mode, mainCheckout: mainCheckoutStatus(paths) };
+    const blockedRecovery = safeBlockedRecoveryReport(paths, owner);
+    const summary = { ...ownerSummary(owner, paths), mode, mainCheckout: mainCheckoutStatus(paths), blockedRecovery };
     if (json) process.stdout.write(JSON.stringify(summary, null, 2) + '\n');
     else {
       process.stdout.write(
@@ -1254,6 +1251,7 @@ async function showStatus(paths, json = false) {
           owner.leaseId +
           '.\n'
       );
+      if (blockedRecovery) process.stdout.write(formatBlockedRecovery(blockedRecovery) + '\n');
     }
     return 0;
   }
@@ -1327,6 +1325,7 @@ function parseOptions(args) {
         'confirm-holder-stopped',
         'confirm-control-process-stopped',
         'confirm-no-other-recovery',
+        'confirm-paid-actor',
         'json',
       ].includes(name)
     ) {
@@ -1418,7 +1417,9 @@ function captureBlockedMain(paths, state, owner) {
 }
 
 function refuseBlockedMain(paths, state) {
-  const report = captureBlockedMain(paths, state, readOwner(paths));
+  const leaseOwner = readOwner(paths);
+  noteLandingBlocked(paths, leaseOwner);
+  const report = captureBlockedMain(paths, state, leaseOwner);
   throw new Error(
     'designated main is blocked; preserve its state and run npm run main:landing -- status' +
       (report
@@ -1479,6 +1480,9 @@ export function newOwner(pins, mode = 'landing', mainPath = null, { startToken =
     ownerSince: now,
     startedAt: now,
     heartbeatAt: now,
+    // Written only by the owner's own heartbeat. The detached watcher also refreshes heartbeatAt,
+    // so only this field can show that the owner process stopped renewing the lease.
+    ownerHeartbeatAt: now,
     step: mode === 'landing' ? 'preflight complete' : 'recovery takeover',
     mainSha: pins.mainSha ?? null,
     incomingSha: pins.incomingSha ?? null,
@@ -1511,6 +1515,7 @@ function acquire(paths, owner) {
         'main landing lease directory exists without a readable owner record; manual inspection required'
       );
     notifyIfDue(paths, existing);
+    noteLandingBlocked(paths, existing);
     const report = captureBlockedMain(paths, mainGitState(paths), existing);
     if (report) process.stderr.write('[main-landing] escalation report: ' + report.file + '\n');
     throw new Error(
@@ -1662,11 +1667,21 @@ export function heartbeat(paths, owner, step = owner.step, childPid = owner.owne
     if (!current || current.leaseId !== owner.leaseId)
       throw new Error('main landing lease was replaced; stopping before another Git command');
     // Supervision (another process) rewrites these; this process's copy must not erase them.
-    for (const key of ['watcher', 'watcherRestarts', 'watcherGaveUpNoted']) {
+    for (const key of [
+      'watcher',
+      'watcherRestarts',
+      'watcherGaveUpNoted',
+      'landingBlockedAt',
+      'recoverableNote',
+      'mergeHeadSignature',
+      'mergeHeadObservedSince',
+      'mergeHeadLastObservedAt',
+    ]) {
       if (current[key] === undefined) delete owner[key];
       else owner[key] = current[key];
     }
     owner.heartbeatAt = new Date().toISOString();
+    owner.ownerHeartbeatAt = owner.heartbeatAt;
     owner.step = step;
     owner.owner.childPid = childPid ?? null;
     owner.owner.childStartToken = childPid == null ? null : processStartToken(childPid);
@@ -1821,9 +1836,14 @@ async function runPinnedLanding(paths, owner, pins, { run = runChild } = {}) {
   await runMergeReleaseAfterLanding(paths, owner, { run });
 }
 
-export async function createReplacementMainWorktree(paths, owner, { run = runChild, onStep = () => {} } = {}) {
+export async function createReplacementMainWorktree(
+  paths,
+  owner,
+  { run = runChild, onStep = () => {}, verifyOldState = null } = {}
+) {
   const oldState = mainGitState(paths);
-  if (orphanAutoMergeSignature(paths, oldState) !== owner.autoMergeSignature) {
+  if (verifyOldState) verifyOldState(oldState);
+  else if (orphanAutoMergeSignature(paths, oldState) !== owner.autoMergeSignature) {
     throw new Error('orphan AUTO_MERGE changed before replacement creation; preserving the old main checkout');
   }
   const mainParent = dirname(paths.mainPath);
@@ -2095,8 +2115,10 @@ async function landWithPhLock(paths, pins, cwd, { watcherStarter, mode }) {
     const convergeError = await selfHealMainMirror(paths);
     if (convergeError) throw new Error('main mirror recovery failed: ' + convergeError);
     assertMainMirrorReady(paths);
-    if (existsSync(paths.lockDir))
+    if (existsSync(paths.lockDir)) {
+      noteLandingBlocked(paths);
       throw new Error('legacy main landing state exists; inspect main:landing status before CAS');
+    }
     let fence = null;
     if (pins.ticket) {
       const authority = await loadLandingAuthority(process.env.PH_LANDING_FENCE_ADAPTER, {
@@ -2187,7 +2209,7 @@ async function landWithPhLock(paths, pins, cwd, { watcherStarter, mode }) {
     }
     if (waitingForAutoMerge) {
       process.stdout.write(
-        'landing pending (exit 75): orphan AUTO_MERGE blocks main; the detached watcher will preserve this checkout and retry the pinned landing from a replacement after 30 continuous minutes.\n'
+        'landing pending (exit 75): orphan AUTO_MERGE blocks main; the detached watcher will preserve this checkout and retry the pinned landing from a replacement after 15 continuous minutes.\n'
       );
       return PENDING_RECOVERY_EXIT;
     }
@@ -2488,6 +2510,461 @@ function releaseRecovery(paths, options) {
   return 0;
 }
 
+// ---- PEWORK-942: recovering a landing that a dead owner left blocked ----
+//
+// Detection is read-only and safe for any agent: a clean prepared MERGE_HEAD whose recorded pins
+// match the lease is recognised with the same continuity rule as the orphan AUTO_MERGE (signature
+// plus last-observed gap). Conflicted or dirty merges are reported with their exact state and are
+// never recovered. Free agents and the detached watcher only observe and report; recovery is the
+// separate, confirmed `recover-blocked` command below.
+
+function probeMergeFacts(paths, owner) {
+  const head = gitResult(['-C', paths.mainPath, 'rev-parse', 'HEAD^{commit}']);
+  const mergeHeads = readMergeHeadRefs(paths.mainPath);
+  let indexMatchesTree = false;
+  if (HEX_OBJECT_ID.test(owner?.treeSha ?? '')) {
+    // Compares the index with the reviewed tree without refreshing or writing the index.
+    indexMatchesTree =
+      gitResult(['-C', paths.mainPath, '--no-optional-locks', 'diff-index', '--cached', '--quiet', owner.treeSha])
+        .status === 0;
+  }
+  return { head: head.status === 0 ? head.stdout.trim() : null, mergeHeads, indexMatchesTree };
+}
+
+export function inspectMainBlock(paths, state, owner) {
+  if (isOrphanAutoMergeState(state)) {
+    const signature = orphanAutoMergeSignature(paths, state);
+    return signature
+      ? { kind: BLOCK_KINDS.ORPHAN_AUTO_MERGE, recoverable: true, detail: 'orphan AUTO_MERGE', signature }
+      : {
+          kind: BLOCK_KINDS.OTHER,
+          recoverable: false,
+          detail: 'orphan AUTO_MERGE with an invalid marker',
+          signature: null,
+        };
+  }
+  if (state.operations.length === 1 && state.operations[0]?.marker === 'MERGE_HEAD') {
+    return classifyMergeBlock(state, probeMergeFacts(paths, owner), {
+      mainSha: owner?.mainSha,
+      incomingSha: owner?.incomingSha,
+      treeSha: owner?.treeSha,
+    });
+  }
+  return {
+    kind: BLOCK_KINDS.OTHER,
+    recoverable: false,
+    detail:
+      'operations ' +
+      formatOperationSummary(state.operations) +
+      ', ' +
+      (state.dirty ? 'dirty' : 'clean') +
+      ', unmerged ' +
+      state.unmerged.length,
+    signature: null,
+  };
+}
+
+function blockedRecoveryTiming() {
+  return { heartbeatMs: HEARTBEAT_MS, observationGapMs: AUTO_MERGE_OBSERVATION_GAP_MS };
+}
+
+function observeMergeHeadOnRecord(record, block, now) {
+  return observeSignature(
+    record,
+    OBSERVATION_KEYS[BLOCK_KINDS.CLEAN_MERGE_HEAD],
+    block.kind === BLOCK_KINDS.CLEAN_MERGE_HEAD ? block.signature : null,
+    now,
+    AUTO_MERGE_OBSERVATION_GAP_MS
+  );
+}
+
+function observeBlockedRecord(record, block, now) {
+  if (block.kind === BLOCK_KINDS.ORPHAN_AUTO_MERGE) {
+    return observeSignature(
+      record,
+      OBSERVATION_KEYS[BLOCK_KINDS.ORPHAN_AUTO_MERGE],
+      block.signature,
+      now,
+      AUTO_MERGE_OBSERVATION_GAP_MS
+    );
+  }
+  return observeMergeHeadOnRecord(record, block, now);
+}
+
+function describeBlockedReport(report) {
+  const parts = [report.kind + ': ' + report.detail];
+  if (report.recoverable) {
+    parts.push(
+      report.eligible
+        ? 'recovery window satisfied (' + (report.fast ? 'fast ' : '') + Math.round(report.windowMs / 60_000) + ' min)'
+        : 'recovery not yet allowed: ' + report.reason
+    );
+  } else {
+    parts.push('report only, never auto-recovered');
+  }
+  return parts.join('; ');
+}
+
+export function formatBlockedRecovery(report) {
+  let text = 'blocked landing: ' + describeBlockedReport(report) + '.';
+  if (report.recoverable && report.eligible) {
+    text += ' Paid confirmed agent, after checking the owner process tree stopped: ' + report.command;
+  } else if (!report.recoverable) {
+    text += ' Preserve the checkout; use the documented four-hour takeover path.';
+  }
+  return text;
+}
+
+function recoverableNoteText(report, leaseId) {
+  if (report.recoverable) {
+    return (
+      'LANDING BLOCKED BUT RECOVERABLE: lease ' +
+      String(leaseId).slice(0, 8) +
+      ' left a ' +
+      report.kind +
+      ' (' +
+      (report.fast ? 'fast ' : '') +
+      Math.round(report.windowMs / 60_000) +
+      '-minute window satisfied, owner process proven stopped). Only a paid, confirmed agent may run: ' +
+      report.command +
+      ' . Free agents: observe and report only; do not run it and do not touch main.'
+    );
+  }
+  return (
+    'LANDING BLOCKED, REPORT ONLY: lease ' +
+    String(leaseId).slice(0, 8) +
+    ' owner is stopped and main holds ' +
+    safeText(report.kind + ': ' + report.detail, 200) +
+    '. This state is never auto-recovered; preserve it and use the four-hour takeover path.'
+  );
+}
+
+/**
+ * Read-only report of a blocked landing, plus one rate-limited board note when a stopped owner
+ * left a recoverable (or report-only) state. Records only the merge-head observation and the note
+ * time on the lease record; it never recovers anything.
+ */
+export function reportBlockedRecovery(
+  paths,
+  { owner: given = null, state: givenState = null, now = Date.now(), post = boardNote } = {}
+) {
+  let owner = given ?? readOwner(paths);
+  if (!owner || owner.mode !== 'landing' || typeof owner.leaseId !== 'string' || owner.leaseId === '') return null;
+  const state = givenState ?? mainGitState(paths);
+  if (state.operations.length === 0 && !state.dirty && state.unmerged.length === 0) {
+    if (owner.mergeHeadSignature) {
+      try {
+        updateOwnedRecord(paths, owner.leaseId, (current) =>
+          observeMergeHeadOnRecord(current, { kind: BLOCK_KINDS.OTHER, signature: null }, now)
+        );
+      } catch {
+        // Best effort: a stale observation cannot satisfy a window for a different state anyway.
+      }
+    }
+    return null;
+  }
+  const block = inspectMainBlock(paths, state, owner);
+  if (block.kind === BLOCK_KINDS.CLEAN_MERGE_HEAD || owner.mergeHeadSignature) {
+    try {
+      owner = updateOwnedRecord(paths, owner.leaseId, (current) => observeMergeHeadOnRecord(current, block, now));
+    } catch {
+      // The owner-control lock is busy: report from what is already recorded.
+    }
+  }
+  const pids = recordedPidStates(owner.owner);
+  const report = {
+    leaseId: owner.leaseId,
+    kind: block.kind,
+    detail: block.detail,
+    recoverable: block.recoverable,
+    signature: block.signature,
+    ownerProcess: pids.owner === false ? 'stopped' : pids.owner === true ? 'alive' : 'unknown',
+    eligible: false,
+    reason: null,
+    windowMs: RECOVERY_WINDOW_MS,
+    fast: false,
+    remainingMs: null,
+    command: block.recoverable ? recoveryCommand(owner.leaseId) : null,
+  };
+  if (block.recoverable) {
+    const evaluation = evaluateRecoveryWindow(owner, block.kind, now, pids, {
+      ...blockedRecoveryTiming(),
+      currentSignature: block.signature,
+    });
+    Object.assign(report, {
+      eligible: evaluation.eligible,
+      reason: evaluation.reason,
+      windowMs: evaluation.windowMs,
+      fast: evaluation.fast,
+      remainingMs: evaluation.remainingMs,
+    });
+  }
+  const ownerStopped = pids.owner === false && (owner.owner?.childPid == null || pids.child === false);
+  const noteWanted = block.recoverable ? report.eligible : ownerStopped;
+  const noteKey = block.signature ?? 'report:' + block.kind + ':' + block.detail;
+  if (noteWanted && mayPostRecoverableNote(owner, noteKey, now)) {
+    if (post(paths, recoverableNoteText(report, owner.leaseId)) !== false) {
+      try {
+        updateOwnedRecord(paths, owner.leaseId, (current) => ({
+          ...current,
+          recoverableNote: { signature: noteKey, at: new Date(now).toISOString() },
+        }));
+      } catch {
+        // The note was posted; failing to remember it only risks one duplicate.
+      }
+    }
+  }
+  return report;
+}
+
+function safeBlockedRecoveryReport(paths, owner, options = {}) {
+  try {
+    return reportBlockedRecovery(paths, { owner, ...options });
+  } catch (error) {
+    try {
+      appendFailureLog(paths, 'blocked-recovery report: ' + safeText(error?.message ?? error, 200));
+    } catch {
+      // Reporting is best effort and must never fail a landing or a status read.
+    }
+    return null;
+  }
+}
+
+/** A landing attempt was refused because of this lease: record it (fresh evidence for the fast window) and report. */
+function noteLandingBlocked(paths, owner = null) {
+  try {
+    const current = owner ?? readOwner(paths);
+    if (!current || current.mode !== 'landing' || typeof current.leaseId !== 'string' || current.leaseId === '') return;
+    const now = Date.now();
+    let latest = current;
+    try {
+      latest = updateOwnedRecord(paths, current.leaseId, (record) =>
+        record.mode === 'landing' ? { ...record, landingBlockedAt: new Date(now).toISOString() } : record
+      );
+    } catch {
+      // Lock contention: no fresh marker, so no fast window; the report below still runs.
+    }
+    safeBlockedRecoveryReport(paths, latest, { now });
+  } catch {
+    // Never let reporting change why the landing was refused.
+  }
+}
+
+function blockedRecoveryReceipt(lines) {
+  return ['recover-blocked receipt', ...lines].join('\n') + '\n';
+}
+
+/**
+ * Paid, confirmed recovery of a landing a dead owner left blocked. Runs under the land lock (the
+ * CLI entry point wraps every command in it). Recovers only a clean prepared MERGE_HEAD or the
+ * exact orphan AUTO_MERGE, only after the observation window (15 minutes, or the fast window when
+ * every dead-owner signal and a fresh blocked attempt hold) for the SAME signature, into a
+ * replacement main worktree. The damaged checkout is never modified.
+ */
+export async function recoverBlocked(
+  paths,
+  options,
+  {
+    now = Date.now,
+    run = runChild,
+    runLanding = runPinnedLanding,
+    startHeartbeat = beginHeartbeat,
+    note = boardNote,
+    pidStates = recordedPidStates,
+    resolvePathsImpl = resolvePaths,
+  } = {}
+) {
+  if (!options.flags.has('confirm-owner-stopped') || !options.flags.has('confirm-paid-actor')) {
+    throw new Error(
+      'recover-blocked requires --confirm-owner-stopped (the full owner process tree was checked and has stopped) and --confirm-paid-actor (a paid, confirmed agent runs this; free agents only observe and report)'
+    );
+  }
+  const token = requireNonEmpty(options, 'token');
+  const current = readOwner(paths);
+  if (!current) {
+    process.stdout.write('no landing lease is present; nothing to recover (already recovered or released).\n');
+    return 0;
+  }
+  if (current.leaseId !== token) throw new Error('lease token does not match the current main landing owner');
+  if (current.mode !== 'landing') throw new Error('the current lease is recovery-owned; recover-blocked refuses it');
+  if (current.autoMergeFailoverAttempted === true || current.blockedRecoveryStartedAt) {
+    throw new Error(
+      'a recovery for this lease was already started (replacement ' +
+        safeText(current.autoMergeRecoveryPath ?? 'not created') +
+        '); no second replacement is created, inspect main:landing status'
+    );
+  }
+  const state = mainGitState(paths);
+  const block = inspectMainBlock(paths, state, current);
+  if (!block.recoverable) {
+    throw new Error(
+      'main is blocked by a state this command never recovers (report only): ' + block.kind + ': ' + block.detail
+    );
+  }
+  assertReviewedPins(paths, pinsFromOwner(current));
+  const observed = updateOwnedRecord(paths, token, (latest) => observeBlockedRecord(latest, block, now()));
+  const evaluation = evaluateRecoveryWindow(observed, block.kind, now(), pidStates(observed.owner), {
+    ...blockedRecoveryTiming(),
+    currentSignature: block.signature,
+  });
+  if (!evaluation.eligible) {
+    throw new Error(
+      'recovery is not allowed yet: ' +
+        evaluation.reason +
+        (evaluation.fast
+          ? ' (fast window)'
+          : ' (default window; the fast window needs every dead-owner signal and a fresh blocked landing attempt)') +
+        '. Nothing was changed; the watcher keeps observing, retry after ' +
+        Math.ceil(evaluation.remainingMs / 1000) +
+        's'
+    );
+  }
+
+  let activeOwner;
+  let archived;
+  activeOwner = updateOwnedRecord(paths, token, (latest) => {
+    const currentPaths = resolvePathsImpl(paths.cwd);
+    const latestBlock = inspectMainBlock(currentPaths, mainGitState(currentPaths), latest);
+    if (!latestBlock.recoverable || latestBlock.kind !== block.kind || latestBlock.signature !== block.signature) {
+      throw new Error('the blocked state changed at the recovery boundary; nothing was changed');
+    }
+    const again = evaluateRecoveryWindow(latest, latestBlock.kind, now(), pidStates(latest.owner), {
+      ...blockedRecoveryTiming(),
+      currentSignature: latestBlock.signature,
+    });
+    if (!again.eligible) throw new Error('recovery is no longer allowed: ' + again.reason);
+    assertReviewedPins(currentPaths, pinsFromOwner(latest));
+    const pidStartToken = processStartToken(process.pid);
+    const runtimeScopeToken = processRuntimeScopeToken();
+    if (!pidStartToken) throw new Error('recover-blocked cannot identify its own process; preserving the lease');
+    if (process.platform === 'linux' && !runtimeScopeToken) {
+      throw new Error('recover-blocked cannot identify its Linux process scope; preserving the lease');
+    }
+    mkdirSync(paths.archiveDir, { recursive: true });
+    archived = join(paths.archiveDir, latest.leaseId + '.recover-blocked.json');
+    copyFileSync(ownerPath(paths), archived);
+    const stamp = new Date(now()).toISOString();
+    return {
+      ...latest,
+      previousOwner: latest.owner,
+      autoMergeFailoverAttempted: true,
+      blockedRecoveryStartedAt: stamp,
+      blockedRecoveryKind: latestBlock.kind,
+      owner: {
+        ...latest.owner,
+        pid: process.pid,
+        pidStartToken,
+        runtimeScopeToken,
+        childPid: null,
+        childStartToken: null,
+        host: hostname(),
+        platform: process.platform,
+        script: 'recover-blocked (paid, confirmed actor)',
+        scriptPath: SCRIPT_PATH,
+      },
+      step: 'creating replacement main worktree for a blocked landing',
+      heartbeatAt: stamp,
+      ownerHeartbeatAt: stamp,
+    };
+  });
+
+  const timer = startHeartbeat(paths, activeOwner);
+  try {
+    const replacement = await createReplacementMainWorktree(paths, activeOwner, {
+      run,
+      verifyOldState: (oldState) => {
+        const check = inspectMainBlock(paths, oldState, activeOwner);
+        if (check.signature !== block.signature) {
+          throw new Error('the blocked state changed before replacement creation; preserving the old main checkout');
+        }
+      },
+      onStep: (step, childPid, recoveryPath) => {
+        if (recoveryPath) activeOwner.autoMergeRecoveryPath = recoveryPath;
+        heartbeat(paths, activeOwner, step, childPid);
+      },
+    });
+    await runLanding(replacement, activeOwner, pinsFromOwner(activeOwner), { run });
+    clearInterval(timer);
+    releaseLock(replacement, token);
+    try {
+      note(
+        replacement,
+        'recover-blocked: a paid confirmed agent recovered a ' +
+          block.kind +
+          ' into ' +
+          replacement.mainPath +
+          '; the damaged checkout was left untouched at ' +
+          activeOwner.originalMainPath +
+          '.'
+      );
+    } catch {
+      // The landing and lease release succeeded; a note failure cannot undo either.
+    }
+    process.stdout.write(
+      blockedRecoveryReceipt([
+        'found: ' + block.kind + ' (' + block.detail + ') signature ' + block.signature,
+        'window: ' +
+          (evaluation.fast ? 'fast ' : 'default ') +
+          Math.round(evaluation.windowMs / 60_000) +
+          ' min, observed ' +
+          Math.floor(evaluation.observedMs / 1000) +
+          's',
+        'created: replacement main worktree ' +
+          replacement.mainPath +
+          ' (pinned landing completed there, lease released)',
+        'untouched: damaged checkout ' + activeOwner.originalMainPath + ' (state preserved, nothing reset or aborted)',
+        'archived: previous owner record ' + archived,
+        'roll back: the landing advanced refs/heads/main from the replacement; undo only with a new reviewed revert, never a reset. Remove the replacement later with git worktree remove after the normal sweep.',
+      ])
+    );
+    return 0;
+  } catch (error) {
+    clearInterval(timer);
+    const message = safeText(error instanceof Error ? error.message : error, 240);
+    const replacementExists = Boolean(
+      activeOwner.autoMergeRecoveryPath && existsSync(activeOwner.autoMergeRecoveryPath)
+    );
+    if (!replacementExists) {
+      updateOwnedRecord(paths, token, (latest) => {
+        const restored = { ...latest, owner: latest.previousOwner ?? latest.owner };
+        restored.owner = { ...restored.owner, childPid: null, childStartToken: null };
+        restored.autoMergeFailoverAttempted = false;
+        delete restored.previousOwner;
+        delete restored.blockedRecoveryStartedAt;
+        delete restored.blockedRecoveryKind;
+        delete restored.autoMergeRecoveryPath;
+        restored.step = 'recover-blocked stopped before a replacement existed: ' + message;
+        return restored;
+      });
+      throw new Error(
+        'recover-blocked stopped before any replacement existed; the old checkout and lease are unchanged: ' + message
+      );
+    }
+    try {
+      updateOwnedRecord(paths, token, (latest) => {
+        const restored = { ...latest, owner: latest.previousOwner ?? latest.owner };
+        restored.owner = { ...restored.owner, childPid: null, childStartToken: null };
+        delete restored.previousOwner;
+        restored.step = 'recover-blocked failed after creating a replacement: ' + message;
+        restored.heartbeatAt = new Date().toISOString();
+        return restored;
+      });
+    } catch (updateError) {
+      appendFailureLog(paths, 'recover-blocked: ' + updateError.message);
+    }
+    throw new Error(
+      'recover-blocked failed after creating replacement ' +
+        safeText(activeOwner.autoMergeRecoveryPath) +
+        '; both it and the damaged checkout ' +
+        safeText(activeOwner.originalMainPath) +
+        ' are preserved and the lease is retained for the four-hour recovery path: ' +
+        message
+    );
+  } finally {
+    clearInterval(timer);
+  }
+}
+
 function pinsFromOwner(owner) {
   return {
     mainSha: owner.mainSha,
@@ -2598,7 +3075,7 @@ async function recoverPersistentOrphanAutoMergeLocked(
           script: 'automatic stale AUTO_MERGE failover',
           scriptPath: SCRIPT_PATH,
         },
-        step: 'creating replacement main worktree after 30-minute orphan AUTO_MERGE',
+        step: 'creating replacement main worktree after the orphan AUTO_MERGE observation window',
         heartbeatAt: new Date(now()).toISOString(),
       };
     });
@@ -2621,7 +3098,7 @@ async function recoverPersistentOrphanAutoMergeLocked(
       }
       note(
         paths,
-        'The 30-minute orphan AUTO_MERGE fallback did not run because the reviewed landing pins changed. Preserve the damaged checkout and obtain a fresh review before retrying.'
+        'The orphan AUTO_MERGE fallback did not run because the reviewed landing pins changed. Preserve the damaged checkout and obtain a fresh review before retrying.'
       );
       return false;
     }
@@ -2642,7 +3119,7 @@ async function recoverPersistentOrphanAutoMergeLocked(
     try {
       note(
         replacement,
-        'Persistent orphan AUTO_MERGE blocked the old landing checkout for 30 continuous minutes. The old checkout was left untouched at ' +
+        'Persistent orphan AUTO_MERGE blocked the old landing checkout for 15 continuous minutes. The old checkout was left untouched at ' +
           activeOwner.originalMainPath +
           '; the pinned landing completed in ' +
           replacement.mainPath +
@@ -2677,7 +3154,7 @@ async function recoverPersistentOrphanAutoMergeLocked(
           paths,
           'Automatic stale AUTO_MERGE replacement creation failed before a new worktree existed: ' +
             message +
-            '. The old checkout is preserved and a fresh 30-minute observation will run before retry.'
+            '. The old checkout is preserved and a fresh 15-minute observation will run before retry.'
         );
         return false;
       }
@@ -2756,11 +3233,15 @@ export async function watch(
           if (signature || wasObserving) {
             owner = updateOwner((current) => observeOrphanAutoMerge(current, state, signature, now()));
           }
+          if (state?.operations?.some?.((entry) => entry?.marker === 'MERGE_HEAD') || owner.mergeHeadObservedSince) {
+            // Observe and report only: a clean MERGE_HEAD is never recovered unattended.
+            safeBlockedRecoveryReport(currentPaths, owner, { state, now: now() });
+          }
           if (!isOrphanAutoMergeState(state) && wasObserving && cleanMainImpl(currentPaths)) {
             releaseLock(currentPaths, leaseId);
             boardNote(
               currentPaths,
-              'The orphan AUTO_MERGE state cleared before the 30-minute failover threshold. The landing lease was released; retry the same pinned landing from the clean main checkout.'
+              'The orphan AUTO_MERGE state cleared before the 15-minute failover threshold. The landing lease was released; retry the same pinned landing from the clean main checkout.'
             );
             return 0;
           }
@@ -2819,6 +3300,10 @@ export async function main(
   if (action === 'land') return land(paths, options, cwd, { watcherStarter });
   if (action === 'takeover') return takeover(paths, options);
   if (action === 'release-stale') return releaseStale(paths, options);
+  if (action === 'recover-blocked') {
+    await superviseWatcher(paths).catch(() => {});
+    return recoverBlocked(paths, options);
+  }
   if (action === 'release-incomplete') return releaseIncomplete(paths, options);
   if (action === 'clear-control-lock') return clearControlLock(paths, options);
   if (action === 'heartbeat') return updateRecoveryHeartbeat(paths, options);

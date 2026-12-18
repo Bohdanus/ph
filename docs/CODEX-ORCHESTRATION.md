@@ -48,10 +48,10 @@ and [`KILO.md`](KILO.md).
 
 Follow the 15-minute owner alert in
 [`ORCHESTRATION.md#main-landing-ownership-and-deadlock-recovery`](ORCHESTRATION.md#main-landing-ownership-and-deadlock-recovery).
-An orphan `AUTO_MERGE` on the designated main checkout is handled by the landing watcher after 30
+An orphan `AUTO_MERGE` on the designated main checkout is handled by the landing watcher after 15
 continuous minutes: it preserves the old checkout, creates a replacement main worktree, revalidates
 the same landing pins, and retries without requiring the owner chat to be dead. Exit 75 means pending,
-not landed. Do not clear the marker or remove the old worktree. For other four-hour landing alerts, the user explicitly authorizes
+not landed. Do not clear the marker or remove the old worktree. A dead owner's clean prepared `MERGE_HEAD` is recovered the same way only by a paid, confirmed agent running `main:landing recover-blocked` (see [`ORCHESTRATION.md`](ORCHESTRATION.md)); free agents only observe and report. For other four-hour landing alerts, the user explicitly authorizes
 one paid recovery case: when the alert names a confirmed-dead owner chat and the recorded landing process has stopped, launch a `gpt-6-luna`
 subagent with `xhigh` reasoning to take recovery ownership. Verify liveness from structured host
 metadata and confirm the full holder process tree stopped; never inspect the dead chat transcript. The active agent that sees the alert is

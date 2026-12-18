@@ -422,8 +422,8 @@ describe('the guard tells a main worktree from a linked one on a real repository
     }
   });
 
-  // This exercises 60 real ownership polls; on Windows the full-suite run can exceed the file budget.
-  it('retries replacement creation after a fresh 30-minute orphan AUTO_MERGE observation', async () => {
+  // This exercises 30 real ownership polls; on Windows the full-suite run can exceed the file budget.
+  it('retries replacement creation after a fresh 15-minute orphan AUTO_MERGE observation', async () => {
     const fixture = realpathSync(mkdtempSync(join(tmpdir(), 'main-landing-watch-retry-')));
     try {
       mkdirSync(join(fixture, '.kilo', 'worktrees'), { recursive: true });
@@ -499,7 +499,7 @@ describe('the guard tells a main worktree from a linked one on a real repository
           // window, which allows three polling intervals to be missed.
           clock += 2 * milliseconds;
           polls += 1;
-          if (polls > 60) {
+          if (polls > 30) {
             const lastOwner = existsSync(ownerPath) ? readFileSync(ownerPath, 'utf8') : 'owner record missing';
             throw new Error(
               'watcher exceeded the two expected observation windows; attempts=' +
@@ -567,9 +567,9 @@ describe('the guard tells a main worktree from a linked one on a real repository
       });
 
       expect(result).toBe(0);
-      expect(clock - observedSince).toBe(60 * 60_000);
-      expect(polls).toBe(60);
-      expect(resetHeartbeatAt).toBe(new Date(observedSince + 30 * 60_000).toISOString());
+      expect(clock - observedSince).toBe(30 * 60_000);
+      expect(polls).toBe(30);
+      expect(resetHeartbeatAt).toBe(new Date(observedSince + 15 * 60_000).toISOString());
       expect(worktreeCreationAttempts).toBe(2);
       expect(landLockReleases).toBe(2);
       expect(attemptedRecoveryPaths[0]).not.toBe(attemptedRecoveryPaths[1]);

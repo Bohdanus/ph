@@ -767,6 +767,11 @@ const REVIEWED = {
       'Main landing alert tests create temporary Git repositories and spawn child processes under unique OS temporary directories; cleaned up in afterEach.',
     patterns: `filesystem-write:linkSync=1 filesystem-write:mkdirSync=7 filesystem-write:mkdtempSync=28 filesystem-write:renameSync=1 filesystem-write:rmSync=2 filesystem-write:symlinkSync=2 filesystem-write:utimesSync=1 filesystem-write:writeFileSync=25 subprocess:spawn=2 subprocess:spawnSync=19`,
   },
+  'main-landing-blocked-recovery.test.mjs': {
+    scope:
+      'Blocked-landing recovery tests create temporary Git repositories with fabricated lease records and run git and the hook installer under unique OS temporary directories (mkdtempSync); cleaned up in afterEach.',
+    patterns: `filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=10 subprocess:spawnSync=3`,
+  },
   'kilo-project-boundary.test.mjs': {
     scope:
       'Filesystem fixtures create temporary directories under unique OS temporary directories using async fs API; cleaned up in finally block.',
