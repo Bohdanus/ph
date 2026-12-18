@@ -159,4 +159,165 @@ describe('customKernel', () => {
     expect(() => customKernel({ width: 2, height: 2, data: new Uint8ClampedArray(3) }, ok)).toThrow(RangeError);
     expect(() => customKernel(image, ok, new Uint8Array(2))).toThrow(RangeError);
   });
+
+  it('accepts zero-dimension images (width: 0 or height: 0) and returns empty output', () => {
+    const kernel = { weights: identity(), scale: 1, offset: 0 };
+    expect(Array.from(customKernel({ width: 0, height: 5, data: new Uint8ClampedArray(0) }, kernel).data)).toEqual([]);
+    expect(Array.from(customKernel({ width: 5, height: 0, data: new Uint8ClampedArray(0) }, kernel).data)).toEqual([]);
+    expect(Array.from(customKernel({ width: 0, height: 0, data: new Uint8ClampedArray(0) }, kernel).data)).toEqual([]);
+  });
+
+  it('applies partial and gradient masks correctly against the oracle', () => {
+    const image = randomImage(10, 10, 42);
+    const kernel = randomKernel(17);
+    // horizontal gradient mask
+    const hGrad = new Uint8Array(100);
+    for (let y = 0; y < 10; y++) for (let x = 0; x < 10; x++) hGrad[y * 10 + x] = Math.floor((x / 9) * 255);
+    expect(Array.from(customKernel(image, kernel, hGrad).data)).toEqual(oracle(image, kernel, hGrad));
+    // vertical gradient mask
+    const vGrad = new Uint8Array(100);
+    for (let y = 0; y < 10; y++) for (let x = 0; x < 10; x++) vGrad[y * 10 + x] = Math.floor((y / 9) * 255);
+    expect(Array.from(customKernel(image, kernel, vGrad).data)).toEqual(oracle(image, kernel, vGrad));
+    // checkerboard mask
+    const check = new Uint8Array(100);
+    for (let y = 0; y < 10; y++) for (let x = 0; x < 10; x++) check[y * 10 + x] = (x + y) % 2 === 0 ? 255 : 0;
+    expect(Array.from(customKernel(image, kernel, check).data)).toEqual(oracle(image, kernel, check));
+  });
+
+  it('handles boundary weights at ±CUSTOM_WEIGHT_LIMIT with max scale and offset', () => {
+    const image = randomImage(4, 4, 99);
+    const maxW = CUSTOM_WEIGHT_LIMIT;
+    const minW = -CUSTOM_WEIGHT_LIMIT;
+    const weightsMax = Array.from({ length: 25 }, (_, i) => (i === 12 ? maxW : 0));
+    const weightsMin = Array.from({ length: 25 }, (_, i) => (i === 12 ? minW : 0));
+    const maxScale = CUSTOM_SCALE_MAX;
+    const maxOffset = CUSTOM_OFFSET_LIMIT;
+    // positive max weight, max scale, max offset
+    const out1 = customKernel(image, { weights: weightsMax, scale: maxScale, offset: maxOffset });
+    expect(Array.from(out1.data).every((v) => v >= 0 && v <= 255)).toBe(true);
+    // negative max weight, max scale, min offset
+    const out2 = customKernel(image, { weights: weightsMin, scale: maxScale, offset: -maxOffset });
+    expect(Array.from(out2.data).every((v) => v >= 0 && v <= 255)).toBe(true);
+    // verify against oracle for exactness
+    expect(Array.from(out1.data)).toEqual(oracle(image, { weights: weightsMax, scale: maxScale, offset: maxOffset }));
+    expect(Array.from(out2.data)).toEqual(oracle(image, { weights: weightsMin, scale: maxScale, offset: -maxOffset }));
+  });
+
+  it('processes R, G, B channels identically and independently', () => {
+    // Construct an image where R, G, B have distinct patterns
+    const data = new Uint8ClampedArray(4 * 4 * 4);
+    for (let y = 0; y < 4; y++) {
+      for (let x = 0; x < 4; x++) {
+        const i = (y * 4 + x) * 4;
+        data[i] = x * 64; // R varies horizontally
+        data[i + 1] = y * 64; // G varies vertically
+        data[i + 2] = 128; // B constant
+        data[i + 3] = 255;
+      }
+    }
+    const kernel = { weights: identity(), scale: 1, offset: 0 };
+    const out = customKernel({ width: 4, height: 4, data }, kernel);
+    // With identity kernel, each channel should be preserved exactly
+    for (let y = 0; y < 4; y++) {
+      for (let x = 0; x < 4; x++) {
+        const i = (y * 4 + x) * 4;
+        expect(out.data[i]).toBe(x * 64);
+        expect(out.data[i + 1]).toBe(y * 64);
+        expect(out.data[i + 2]).toBe(128);
+      }
+    }
+    // Now test with a kernel that mixes neighbours - each channel computed from same neighbours
+    const mixWeights = Array(25).fill(0);
+    mixWeights[12] = 4; // centre
+    mixWeights[7] = 1; // left
+    mixWeights[11] = 1; // up
+    mixWeights[13] = 1; // right
+    mixWeights[17] = 1; // down
+    const mixKernel = { weights: mixWeights, scale: 8, offset: 0 };
+    const outMix = customKernel({ width: 4, height: 4, data }, mixKernel);
+    // Verify R/G/B each follow the same formula independently
+    // For interior pixels (x=1,2 and y=1,2), the weighted sum is:
+    // centre (4*v) + left (1*(x-1)*64) + right (1*(x+1)*64) + up (1*x*64) + down (1*x*64) = (4x + x-1 + x+1 + x + x)*64 = 8x*64
+    // Scale = 8, so result = (8x*64)/8 = x*64 = original R value!
+    // Same for G (using y), B is constant
+    for (let y = 1; y < 3; y++) {
+      for (let x = 1; x < 3; x++) {
+        const i = (y * 4 + x) * 4;
+        // R: With the kernel, result = x*64 (same as original!)
+        expect(outMix.data[i]).toBe(x * 64);
+        // G: With the kernel, result = y*64 (same as original!)
+        expect(outMix.data[i + 1]).toBe(y * 64);
+        // B: constant 128 -> (4+1+1+1+1)*128/8 = 8*128/8 = 128
+        expect(outMix.data[i + 2]).toBe(128);
+      }
+    }
+  });
+
+  it('accepts typed array weights (Int16Array, Int32Array, Float32Array with integer values)', () => {
+    const image = randomImage(3, 3, 123);
+    const baseWeights = identity();
+    const expected = customKernel(image, { weights: baseWeights, scale: 1, offset: 0 });
+    // Int16Array
+    expect(
+      Array.from(
+        customKernel(image, {
+          weights: Int16Array.from(baseWeights) as unknown as readonly number[],
+          scale: 1,
+          offset: 0,
+        }).data
+      )
+    ).toEqual(Array.from(expected.data));
+    // Int32Array
+    expect(
+      Array.from(
+        customKernel(image, {
+          weights: Int32Array.from(baseWeights) as unknown as readonly number[],
+          scale: 1,
+          offset: 0,
+        }).data
+      )
+    ).toEqual(Array.from(expected.data));
+    // Float32Array with integer values
+    expect(
+      Array.from(
+        customKernel(image, {
+          weights: Float32Array.from(baseWeights) as unknown as readonly number[],
+          scale: 1,
+          offset: 0,
+        }).data
+      )
+    ).toEqual(Array.from(expected.data));
+    // Uint8Array
+    expect(
+      Array.from(
+        customKernel(image, {
+          weights: Uint8Array.from(baseWeights) as unknown as readonly number[],
+          scale: 1,
+          offset: 0,
+        }).data
+      )
+    ).toEqual(Array.from(expected.data));
+  });
+
+  it('accepts frozen array weights', () => {
+    const image = randomImage(3, 3, 456);
+    const frozen = Object.freeze([...identity()]);
+    const expected = customKernel(image, { weights: identity(), scale: 1, offset: 0 });
+    expect(Array.from(customKernel(image, { weights: frozen, scale: 1, offset: 0 }).data)).toEqual(
+      Array.from(expected.data)
+    );
+  });
+
+  it('rejects NaN and Infinity weights with RangeError', () => {
+    const image = randomImage(2, 2, 1);
+    const badNaN = [...identity()];
+    badNaN[0] = Number.NaN;
+    const badInf = [...identity()];
+    badInf[0] = Number.POSITIVE_INFINITY;
+    const badNegInf = [...identity()];
+    badNegInf[0] = Number.NEGATIVE_INFINITY;
+    expect(() => customKernel(image, { weights: badNaN, scale: 1, offset: 0 })).toThrow(RangeError);
+    expect(() => customKernel(image, { weights: badInf, scale: 1, offset: 0 })).toThrow(RangeError);
+    expect(() => customKernel(image, { weights: badNegInf, scale: 1, offset: 0 })).toThrow(RangeError);
+  });
 });

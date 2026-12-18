@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { blur, normalizeBlurToolArgs, type BlurToolArgs } from '../blur.ts';
+import { blur, normalizeBlurToolArgs, type BlurToolArgs, BLUR_RADIUS_SLIDER_RANGE } from '../blur.ts';
 import { sharpen } from '../sharpen.ts';
 import { overrideCanvasFilterSupport } from '../../util/canvas-filter.ts';
 import { createPixelCanvasContext } from '../../test/setup.ts';
@@ -296,7 +296,7 @@ describe('blur canvas allocation', () => {
     }
   });
 
-  it('floors sub-pixel dimensions', () => {
+  it('ceils sub-pixel dimensions', () => {
     RecordingOffscreenCanvas.instances = [];
     const data = new Uint8ClampedArray(size.width * size.height * 4);
     for (let i = 0; i < data.length; i += 4) {
@@ -481,6 +481,130 @@ describe('blur edge cases', () => {
 
     vi.unstubAllGlobals();
     vi.stubGlobal('OffscreenCanvas', RecordingOffscreenCanvas as unknown as typeof OffscreenCanvas);
+  });
+});
+
+describe('radius clamping and validation', () => {
+  it('clamps negative radius to BLUR_RADIUS_SLIDER_RANGE.min (0)', () => {
+    const data = new Uint8ClampedArray(size.width * size.height * 4);
+    for (let i = 0; i < data.length; i += 4) {
+      data[i] = 100;
+      data[i + 1] = 100;
+      data[i + 2] = 100;
+      data[i + 3] = 255;
+    }
+
+    run(data, args({ radius: -5 }));
+    const canvas = RecordingOffscreenCanvas.instances[0];
+    // Negative radius should be clamped to 0
+    expect(canvas.ctx.filter).toBe('blur(0px)');
+  });
+
+  it('clamps radius > 100 to BLUR_RADIUS_SLIDER_RANGE.max (100)', () => {
+    const data = new Uint8ClampedArray(size.width * size.height * 4);
+    for (let i = 0; i < data.length; i += 4) {
+      data[i] = 100;
+      data[i + 1] = 100;
+      data[i + 2] = 100;
+      data[i + 3] = 255;
+    }
+
+    run(data, args({ radius: 150 }));
+    const canvas = RecordingOffscreenCanvas.instances[0];
+    // Radius > 100 should be clamped to 100
+    expect(canvas.ctx.filter).toBe('blur(100px)');
+  });
+
+  it('clamps radius at exactly 100 boundary', () => {
+    const data = new Uint8ClampedArray(size.width * size.height * 4);
+    for (let i = 0; i < data.length; i += 4) {
+      data[i] = 100;
+      data[i + 1] = 100;
+      data[i + 2] = 100;
+      data[i + 3] = 255;
+    }
+
+    run(data, args({ radius: 100 }));
+    const canvas = RecordingOffscreenCanvas.instances[0];
+    expect(canvas.ctx.filter).toBe('blur(100px)');
+  });
+});
+
+describe('missing bitmap argument', () => {
+  it('throws when bitmap is missing from params', () => {
+    const blurArgs = { radius: 2, toolName: 'blur' as const };
+    expect(() => blur({ size, bitmap: undefined as never })(blurArgs)).toThrow('Blur tool requires a source bitmap');
+  });
+
+  it('throws when bitmap is null', () => {
+    const blurArgs = { radius: 2, toolName: 'blur' as const };
+    expect(() => blur({ size, bitmap: null as never })(blurArgs)).toThrow('Blur tool requires a source bitmap');
+  });
+});
+
+describe("ctx.getContext('2d') null handling", () => {
+  it('throws when ctx.getContext returns null', () => {
+    const data = new Uint8ClampedArray(size.width * size.height * 4);
+    for (let i = 0; i < data.length; i += 4) {
+      data[i] = 100;
+      data[i + 1] = 100;
+      data[i + 2] = 100;
+      data[i + 3] = 255;
+    }
+
+    // Mock OffscreenCanvas to return a canvas with null getContext
+    const originalGetContext = OffscreenCanvas.prototype.getContext;
+    OffscreenCanvas.prototype.getContext = vi.fn().mockReturnValue(null);
+
+    expect(() => run(data, args({ radius: 2 }))).toThrow();
+
+    OffscreenCanvas.prototype.getContext = originalGetContext;
+  });
+});
+
+describe('ToolResult return structure', () => {
+  it('returns array with canvas element', () => {
+    const data = new Uint8ClampedArray(size.width * size.height * 4);
+    for (let i = 0; i < data.length; i += 4) {
+      data[i] = 100;
+      data[i + 1] = 100;
+      data[i + 2] = 100;
+      data[i + 3] = 255;
+    }
+
+    const result = blur({ size, bitmap: sourceBitmap(data) })(args({ radius: 2 }));
+    expect(Array.isArray(result)).toBe(true);
+    expect(result).toHaveLength(1);
+    expect(result[0]).toBeInstanceOf(OffscreenCanvas);
+  });
+
+  it('returns ToolResult array with single canvas element', () => {
+    const data = new Uint8ClampedArray(size.width * size.height * 4);
+    const result = blur({ size, bitmap: sourceBitmap(data) })(args({ radius: 2 }));
+    expect(result).toBeDefined();
+    expect(result.length).toBe(1);
+  });
+});
+
+describe('negative radius normalization', () => {
+  it('normalizeBlurToolArgs clamps negative radius to 0', () => {
+    const result = normalizeBlurToolArgs({ radius: -10, toolName: 'blur' });
+    expect(result.radius).toBe(0);
+  });
+
+  it('normalizeBlurToolArgs clamps -Infinity to 0', () => {
+    const result = normalizeBlurToolArgs({ radius: -Infinity, toolName: 'blur' });
+    expect(result.radius).toBe(0);
+  });
+});
+
+describe('BLUR_RADIUS_SLIDER_RANGE boundary constants', () => {
+  it('exposes BLUR_RADIUS_SLIDER_RANGE.min = 0', () => {
+    expect(BLUR_RADIUS_SLIDER_RANGE.min).toBe(0);
+  });
+
+  it('exposes BLUR_RADIUS_SLIDER_RANGE.max = 100', () => {
+    expect(BLUR_RADIUS_SLIDER_RANGE.max).toBe(100);
   });
 });
 

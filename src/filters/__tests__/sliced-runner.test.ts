@@ -305,6 +305,29 @@ describe('runSliced', () => {
       expect(released).toBe(true);
       expect(written, 'the partial output was dropped with the job').toEqual([]);
     });
+
+    it('aborted inside onProgress at a non-final slice: stops after that progress, does not yield', async () => {
+      const trace = makeTrace();
+      const controller = new AbortController();
+      const outcome = await runSliced(
+        makeJob(10, 3, trace),
+        optionsFor(trace, {
+          sliceBudgetMs: 10,
+          signal: controller.signal,
+          onProgress: (fraction) => {
+            trace.progress.push(fraction);
+            trace.events.push(`progress${fraction.toFixed(2)}`);
+            // Abort at the first slice boundary (after 4 units, fraction 0.4)
+            if (fraction >= 0.4) controller.abort();
+          },
+        })
+      );
+      expect(outcome).toEqual({ status: 'cancelled', unitsDone: 4, slices: 1 });
+      expect(trace.ran).toEqual([0, 1, 2, 3]);
+      expect(trace.yields).toBe(1);
+      expect(trace.resultCalls).toBe(0);
+      expect(trace.disposed).toBe(1);
+    });
   });
 
   describe('failures', () => {
@@ -368,6 +391,122 @@ describe('runSliced', () => {
         expect(trace.disposed).toBe(1);
       }
     });
+
+    it('error thrown in onProgress does not call yieldToEventLoop', async () => {
+      const trace = makeTrace();
+      const error = new Error('progress failed');
+      await expect(
+        runSliced(
+          makeJob(10, 1, trace),
+          optionsFor(trace, {
+            sliceBudgetMs: 5,
+            onProgress: (fraction) => {
+              if (fraction > 0) throw error;
+            },
+          })
+        )
+      ).rejects.toBe(error);
+      // onProgress(0) is called before any slice, then onProgress(0.5) would throw
+      // No yield should happen after the error
+      expect(trace.yields).toBe(0);
+      expect(trace.disposed).toBe(1);
+    });
+
+    it('error thrown in yieldToEventLoop does not call onProgress again', async () => {
+      const trace = makeTrace();
+      const error = new Error('yield failed');
+      await expect(
+        runSliced(
+          makeJob(10, 1, trace),
+          optionsFor(trace, {
+            sliceBudgetMs: 5,
+            yieldToEventLoop: () => {
+              trace.yields += 1;
+              throw error;
+            },
+          })
+        )
+      ).rejects.toBe(error);
+      // First slice runs (units 0-4), progress(0.5) called, then yield throws
+      // No second progress call should happen
+      const progressAfterFirstSlice = trace.progress.filter((p) => p > 0.5);
+      expect(progressAfterFirstSlice).toHaveLength(0);
+      expect(trace.disposed).toBe(1);
+    });
+
+    it('signal aborted after run completes but before result is returned: returns cancelled (signal checked after final progress)', async () => {
+      const trace = makeTrace();
+      const controller = new AbortController();
+      const outcome = await runSliced(
+        makeJob(4, 1, trace),
+        optionsFor(trace, {
+          signal: controller.signal,
+          onProgress: (fraction) => {
+            if (fraction === 1) controller.abort();
+          },
+        })
+      );
+      expect(outcome).toEqual({ status: 'cancelled', unitsDone: 4, slices: 1 });
+      expect(trace.resultCalls).toBe(0);
+      expect(trace.disposed).toBe(1);
+    });
+
+    it('dispose called exactly once on all error paths', async () => {
+      // unit throw
+      {
+        const trace = makeTrace();
+        await expect(
+          runSliced(
+            makeJob(5, 1, trace, {
+              onUnit: (i) =>
+                i === 2 &&
+                (() => {
+                  throw new Error('unit');
+                })(),
+            }),
+            optionsFor(trace)
+          )
+        ).rejects.toThrow();
+        expect(trace.disposed).toBe(1);
+      }
+      // onProgress throw
+      {
+        const trace = makeTrace();
+        await expect(
+          runSliced(
+            makeJob(5, 1, trace),
+            optionsFor(trace, {
+              onProgress: () => {
+                throw new Error('progress');
+              },
+            })
+          )
+        ).rejects.toThrow();
+        expect(trace.disposed).toBe(1);
+      }
+      // yield throw
+      {
+        const trace = makeTrace();
+        await expect(
+          runSliced(
+            makeJob(5, 1, trace),
+            optionsFor(trace, {
+              sliceBudgetMs: 1,
+              yieldToEventLoop: () => {
+                throw new Error('yield');
+              },
+            })
+          )
+        ).rejects.toThrow();
+        expect(trace.disposed).toBe(1);
+      }
+      // invalid unitCount
+      {
+        const trace = makeTrace();
+        await expect(runSliced(makeJob(-1, 1, trace), optionsFor(trace))).rejects.toThrow();
+        expect(trace.disposed).toBe(1);
+      }
+    });
   });
 
   it('uses the real clock and a real macrotask by default, and finishes', async () => {
@@ -382,6 +521,19 @@ describe('runSliced', () => {
     };
     // A budget of one nanosecond forces a yield after every unit through the default scheduler.
     expect(await runSliced(job, { sliceBudgetMs: 1e-6 })).toEqual({ status: 'done', value: 3, slices: 3 });
+    expect(SLICE_BUDGET_MS).toBeGreaterThanOrEqual(8);
+    expect(SLICE_BUDGET_MS).toBeLessThanOrEqual(12);
+  });
+
+  it('uses SLICE_BUDGET_MS as default when sliceBudgetMs is omitted', async () => {
+    const trace = makeTrace();
+    // Units of 3ms each, SLICE_BUDGET_MS is ~10ms, so 3 units per slice (9ms) then yield, 4th unit starts next slice
+    const outcome = await runSliced(makeJob(10, 3, trace), optionsFor(trace));
+    // With default budget ~10ms and unit cost 3ms: 3 units = 9ms (under), 4th = 12ms (over) -> yield after 4 units
+    // Total 10 units -> slices: 3 (4+4+2)
+    expect(outcome.slices).toBeGreaterThanOrEqual(2);
+    expect(outcome.slices).toBeLessThanOrEqual(4);
+    // Verify the default budget constant is in expected range
     expect(SLICE_BUDGET_MS).toBeGreaterThanOrEqual(8);
     expect(SLICE_BUDGET_MS).toBeLessThanOrEqual(12);
   });
