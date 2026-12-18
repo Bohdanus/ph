@@ -696,20 +696,44 @@ async function rejectOversizedGif(file: File): Promise<void> {
   }
 }
 
+/**
+ * CSS pixels per unit. Relative units resolve against browser defaults because an intrinsic size is read before any
+ * layout exists: a 16px font (em, rem), half of it for ex and ch, and a 1280x720 reference viewport for vw, vh,
+ * vmin and vmax. The pixel budget check still bounds the result.
+ */
+const SVG_UNIT_PIXELS = {
+  px: 1,
+  in: 96,
+  cm: 96 / 2.54,
+  mm: 96 / 25.4,
+  pt: 96 / 72,
+  pc: 16,
+  q: 96 / 101.6,
+  em: 16,
+  rem: 16,
+  ex: 8,
+  ch: 8,
+  vw: 12.8,
+  vh: 7.2,
+  vmin: 7.2,
+  vmax: 12.8,
+} as const;
+
 function svgLengthInPixels(value: string | null): number | undefined {
   if (!value) return undefined;
   const trimmed = value.trim();
   if (trimmed.toLowerCase() === 'auto' || trimmed.endsWith('%')) return undefined;
-  const match = /^\s*([+]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*(px|in|cm|mm|pt|pc|q)?\s*$/i.exec(value);
+  const match =
+    /^\s*([+]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*(px|in|cm|mm|pt|pc|q|em|rem|ex|ch|vw|vh|vmin|vmax)?\s*$/i.exec(
+      value
+    );
   if (!match) throw new Error(`SVG image has an unsupported intrinsic dimension: ${value.trim()}`);
 
   const length = Number(match[1]);
   if (!Number.isFinite(length) || length <= 0) {
     throw new Error(`SVG image has invalid intrinsic dimension: ${value.trim()}`);
   }
-  const scale = ({ px: 1, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, pt: 96 / 72, pc: 16, q: 96 / 101.6 } as const)[
-    (match[2] ?? 'px').toLowerCase() as 'px' | 'in' | 'cm' | 'mm' | 'pt' | 'pc' | 'q'
-  ];
+  const scale = SVG_UNIT_PIXELS[(match[2] ?? 'px').toLowerCase() as keyof typeof SVG_UNIT_PIXELS];
   return length * scale;
 }
 
