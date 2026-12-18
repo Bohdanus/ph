@@ -413,11 +413,11 @@ A landing owner that died after `git merge --no-commit` leaves a prepared merge 
 main checkout. Until now only the exact orphan `AUTO_MERGE` recovered without the four-hour
 takeover. The recoverable shapes are now two, and who may act is split:
 
-| State on main                                                                                                                                                                          | Window                                 | Who acts                                                                                            |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| Exact orphan `AUTO_MERGE` (existing)                                                                                                                                                   | 15 continuous minutes                  | The detached watcher, unattended, exactly as before; or a paid actor with `recover-blocked`         |
-| Clean prepared `MERGE_HEAD` whose `HEAD`, `MERGE_HEAD` and index tree equal the lease `mainSha`/`incomingSha`/`treeSha`, no conflicts, no unstaged tracked changes, no untracked files | 15 minutes, or 5 minutes (fast window) | Only a paid, confirmed actor with `recover-blocked`; the watcher and free agents observe and report |
-| Conflicted merge, dirty tracked or untracked files, pin mismatch, octopus merge, any other operation                                                                                   | never                                  | Nobody automatically: reported with the exact state; use the four-hour takeover path                |
+| State on main                                                                                                                                                                          | Window                                                                    | Who acts                                                                                                                                           |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Exact orphan `AUTO_MERGE` (existing)                                                                                                                                                   | 15 continuous minutes unattended; 15 or 5 minutes under `recover-blocked` | The detached watcher, unattended, exactly as before on the 15-minute window; or a paid actor with `recover-blocked`, which may use the fast window |
+| Clean prepared `MERGE_HEAD` whose `HEAD`, `MERGE_HEAD` and index tree equal the lease `mainSha`/`incomingSha`/`treeSha`, no conflicts, no unstaged tracked changes, no untracked files | 15 minutes, or 5 minutes (fast window)                                    | Only a paid, confirmed actor with `recover-blocked`; the watcher and free agents observe and report                                                |
+| Conflicted merge, dirty tracked or untracked files, pin mismatch, octopus merge, any other operation                                                                                   | never                                                                     | Nobody automatically: reported with the exact state; use the four-hour takeover path                                                               |
 
 Detection is read only and safe for any agent. `status` and every refused landing attempt (and the
 detached watcher on each poll) record the observation of a clean `MERGE_HEAD` on the lease with the
@@ -433,21 +433,32 @@ The fast 5-minute window applies only when ALL of these hold; any partial proof 
 - the recorded child, if any, is proven stopped;
 - the owner's own heartbeat (`ownerHeartbeatAt`, not the watcher's refresh of `heartbeatAt`) has not
   been renewed for at least two heartbeat periods (60 seconds);
-- a landing attempt was refused because of this lease within the last 10 minutes (`landingBlockedAt`,
-  written by every refused `land`, including the CAS refusal for an existing lease directory).
+- a landing attempt was refused because of this lease within the last 10 minutes and AFTER the
+  owner's last heartbeat (`landingBlockedAt` newer than `ownerHeartbeatAt`; written by a refused
+  `land`, including the CAS refusal for an existing lease directory, at most once per minute).
 
-The fast window is used only by the confirmed `recover-blocked` command. The unattended `AUTO_MERGE`
-watcher failover stays on the default 15-minute window.
+The fast window is used only by the confirmed `recover-blocked` command, for both recoverable shapes.
+The unattended `AUTO_MERGE` watcher failover stays on the default 15-minute window.
+
+Observation by `status`, a refused landing or the watcher writes to the lease (the blocked marker,
+the merge-head observation, the note-rate record) ONLY when the recorded owner pid is proven dead.
+Against a live or unknown owner they are pure reads, so they never contend with the owner's
+heartbeat; the owner's heartbeat and lease updates also retry a busy owner-control lock briefly
+(5 tries, 20 ms apart) before failing.
 
 A paid agent that has checked the owner process tree clears the blocker with one command:
 
 ```sh
 npm run main:landing -- recover-blocked --token "$LEASE" \
+  --chat "$CHAT_ID" --model gpt-6-luna --reasoning xhigh \
   --confirm-owner-stopped --confirm-paid-actor
 ```
 
-Both flags are required; they are assertions, like the takeover flags, and the launcher must really
-be a paid, confirmed agent. The command works without waiting for four hours. It refuses (changing
+The attestation mirrors `takeover`: a native chat ID (see `CHAT-ID.md`), `gpt-6-luna` and `xhigh`,
+plus both confirmation flags. They are self-attested policy, not enforcement: nothing authenticates
+the host or the model, so the launcher must really be a paid, confirmed agent. The chat, model and
+reasoning are recorded on the lease and printed in the receipt. Like the four-hour alert, the board
+notes do not print these arguments as a copy-paste default. The command works without waiting for four hours. It refuses (changing
 nothing) unless the lease is a landing lease with complete pins, the owner and child are proven
 stopped, main holds exactly one of the recoverable states above, the observation for the SAME
 signature satisfies the 15-minute or fast window, and `assertReviewedPins` passes. It then archives
@@ -457,7 +468,9 @@ releases the lease. The damaged checkout, its index, markers and Git administrat
 never modified; both checkouts are preserved. It prints a receipt (what was found, what was created,
 how to roll back). A second run after success finds no lease and exits 0 without doing anything. If
 creation fails before a worktree exists, the original lease is restored and the command may be
-retried; after a replacement exists a failure keeps the lease and both paths for the four-hour
+retried, and the owner heartbeat the claim wrote is rolled back so the attempt does not look like a
+sign of life from the dead owner; after a replacement exists a failure keeps the lease (the
+recovery process was the live owner then, so its heartbeat stays) and both paths for the four-hour
 path, and no second replacement is created.
 
 If the orphan marker clears before the threshold and main is clean, the watcher releases the landing

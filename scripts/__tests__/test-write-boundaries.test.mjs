@@ -770,7 +770,7 @@ const REVIEWED = {
   'main-landing-blocked-recovery.test.mjs': {
     scope:
       'Blocked-landing recovery tests create temporary Git repositories with fabricated lease records and run git and the hook installer under unique OS temporary directories (mkdtempSync); cleaned up in afterEach.',
-    patterns: `filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=10 subprocess:spawnSync=3`,
+    patterns: `filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=2 filesystem-write:writeFileSync=15 subprocess:spawnSync=3`,
   },
   'kilo-project-boundary.test.mjs': {
     scope:

@@ -52,6 +52,7 @@ import { buildLandingMessage } from './lib/landing/message.mjs';
 import {
   BLOCK_KINDS,
   OBSERVATION_KEYS,
+  BLOCKED_MARKER_MIN_INTERVAL_MS,
   RECOVERY_WINDOW_MS,
   classifyMergeBlock,
   evaluateRecoveryWindow,
@@ -97,7 +98,7 @@ const USAGE = [
   '  node scripts/main-landing.mjs status [--json]',
   '  node scripts/main-landing.mjs takeover --token ID --branch BRANCH --chat ID --model gpt-6-luna --reasoning xhigh --confirm-owner-stopped --confirm-chat-dead [--confirm-owner-pid-reused] [--confirm-child-pid-reused]',
   '  node scripts/main-landing.mjs release-stale --token ID --confirm-owner-stopped',
-  '  node scripts/main-landing.mjs recover-blocked --token ID --confirm-owner-stopped --confirm-paid-actor',
+  '  node scripts/main-landing.mjs recover-blocked --token ID --chat ID --model gpt-6-luna --reasoning xhigh --confirm-owner-stopped --confirm-paid-actor',
   '  node scripts/main-landing.mjs release-incomplete --confirm-holder-stopped --confirm-no-other-recovery',
   '  node scripts/main-landing.mjs clear-control-lock --confirm-control-process-stopped --confirm-no-other-recovery',
   '  node scripts/main-landing.mjs heartbeat --token ID --step TEXT',
@@ -1660,8 +1661,33 @@ function runChild(command, args, { cwd, env, onPid }) {
   });
 }
 
-export function heartbeat(paths, owner, step = owner.step, childPid = owner.owner.childPid) {
-  const controlLock = acquireRecoveryControl(paths, owner);
+const sleepSyncMs = (milliseconds) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
+const CONTROL_LOCK_RETRY = { attempts: 5, delayMs: 20, sleep: sleepSyncMs };
+
+/**
+ * A non-owner observer (status, a refused landing, the watcher) can hold the non-blocking owner-control
+ * lock for a few milliseconds. The live owner's heartbeat must not die on that collision, so retry the
+ * busy case briefly. Any other failure, and a lock that stays busy, still throws exactly as before.
+ */
+function acquireRecoveryControlBounded(paths, owner, options = {}, retry = CONTROL_LOCK_RETRY) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return acquireRecoveryControl(paths, owner, options);
+    } catch (error) {
+      if (attempt >= retry.attempts || error?.message !== OWNER_CONTROL_LOCK_BUSY_ERROR) throw error;
+      retry.sleep(retry.delayMs);
+    }
+  }
+}
+
+export function heartbeat(
+  paths,
+  owner,
+  step = owner.step,
+  childPid = owner.owner.childPid,
+  { retry = CONTROL_LOCK_RETRY } = {}
+) {
+  const controlLock = acquireRecoveryControlBounded(paths, owner, {}, retry);
   try {
     const current = readOwner(paths);
     if (!current || current.leaseId !== owner.leaseId)
@@ -1691,8 +1717,13 @@ export function heartbeat(paths, owner, step = owner.step, childPid = owner.owne
   }
 }
 
-function updateOwnedRecord(paths, leaseId, update, { selfProcessStartTokenImpl = processStartToken } = {}) {
-  const controlLock = acquireRecoveryControl(paths, { leaseId }, { selfProcessStartTokenImpl });
+function updateOwnedRecord(
+  paths,
+  leaseId,
+  update,
+  { selfProcessStartTokenImpl = processStartToken, retry = CONTROL_LOCK_RETRY } = {}
+) {
+  const controlLock = acquireRecoveryControlBounded(paths, { leaseId }, { selfProcessStartTokenImpl }, retry);
   try {
     const current = readOwner(paths);
     if (!current || current.leaseId !== leaseId) {
@@ -2617,18 +2648,17 @@ export function formatBlockedRecovery(report) {
 
 function recoverableNoteText(report, leaseId) {
   if (report.recoverable) {
+    // Like the four-hour alert, no copy-paste flags: the arguments are in docs/ORCHESTRATION.md.
     return (
       'LANDING BLOCKED BUT RECOVERABLE: lease ' +
-      String(leaseId).slice(0, 8) +
+      leaseId +
       ' left a ' +
       report.kind +
       ' (' +
       (report.fast ? 'fast ' : '') +
       Math.round(report.windowMs / 60_000) +
-      '-minute window satisfied, owner process proven stopped). Only a paid, confirmed agent may run: ' +
-      report.command +
-      ' . Free agents: observe and report only; do not run it and do not touch main.'
-    );
+      '-minute window satisfied, owner process proven stopped). Only a paid, confirmed agent may run the recover-blocked action of main:landing for this lease; its arguments are in docs/ORCHESTRATION.md, section Blocked landing left by a dead owner. Free agents: observe and report only; do not run it and do not touch main.'
+    ).replace(/--/g, '- -');
   }
   return (
     'LANDING BLOCKED, REPORT ONLY: lease ' +
@@ -2651,8 +2681,12 @@ export function reportBlockedRecovery(
   let owner = given ?? readOwner(paths);
   if (!owner || owner.mode !== 'landing' || typeof owner.leaseId !== 'string' || owner.leaseId === '') return null;
   const state = givenState ?? mainGitState(paths);
+  // Observe-only writes by a non-owner happen ONLY when the owner pid is proven dead. While the owner is
+  // alive or unknown this is a pure read: it must never contend for the owner's lease lock.
+  const pids = recordedPidStates(owner.owner);
+  const mayWrite = pids.owner === false;
   if (state.operations.length === 0 && !state.dirty && state.unmerged.length === 0) {
-    if (owner.mergeHeadSignature) {
+    if (owner.mergeHeadSignature && mayWrite) {
       try {
         updateOwnedRecord(paths, owner.leaseId, (current) =>
           observeMergeHeadOnRecord(current, { kind: BLOCK_KINDS.OTHER, signature: null }, now)
@@ -2664,14 +2698,13 @@ export function reportBlockedRecovery(
     return null;
   }
   const block = inspectMainBlock(paths, state, owner);
-  if (block.kind === BLOCK_KINDS.CLEAN_MERGE_HEAD || owner.mergeHeadSignature) {
+  if (mayWrite && (block.kind === BLOCK_KINDS.CLEAN_MERGE_HEAD || owner.mergeHeadSignature)) {
     try {
       owner = updateOwnedRecord(paths, owner.leaseId, (current) => observeMergeHeadOnRecord(current, block, now));
     } catch {
       // The owner-control lock is busy: report from what is already recorded.
     }
   }
-  const pids = recordedPidStates(owner.owner);
   const report = {
     leaseId: owner.leaseId,
     kind: block.kind,
@@ -2702,7 +2735,7 @@ export function reportBlockedRecovery(
   const ownerStopped = pids.owner === false && (owner.owner?.childPid == null || pids.child === false);
   const noteWanted = block.recoverable ? report.eligible : ownerStopped;
   const noteKey = block.signature ?? 'report:' + block.kind + ':' + block.detail;
-  if (noteWanted && mayPostRecoverableNote(owner, noteKey, now)) {
+  if (mayWrite && noteWanted && mayPostRecoverableNote(owner, noteKey, now)) {
     if (post(paths, recoverableNoteText(report, owner.leaseId)) !== false) {
       try {
         updateOwnedRecord(paths, owner.leaseId, (current) => ({
@@ -2737,12 +2770,18 @@ function noteLandingBlocked(paths, owner = null) {
     if (!current || current.mode !== 'landing' || typeof current.leaseId !== 'string' || current.leaseId === '') return;
     const now = Date.now();
     let latest = current;
-    try {
-      latest = updateOwnedRecord(paths, current.leaseId, (record) =>
-        record.mode === 'landing' ? { ...record, landingBlockedAt: new Date(now).toISOString() } : record
-      );
-    } catch {
-      // Lock contention: no fresh marker, so no fast window; the report below still runs.
+    // Never write while the owner is alive or unknown, and at most once per interval.
+    const previous = Date.parse(current.landingBlockedAt ?? '');
+    const recentlyMarked =
+      Number.isFinite(previous) && now - previous < BLOCKED_MARKER_MIN_INTERVAL_MS && now >= previous;
+    if (recordedPidStates(current.owner).owner === false && !recentlyMarked) {
+      try {
+        latest = updateOwnedRecord(paths, current.leaseId, (record) =>
+          record.mode === 'landing' ? { ...record, landingBlockedAt: new Date(now).toISOString() } : record
+        );
+      } catch {
+        // Lock contention: no fresh marker, so no fast window; the report below still runs.
+      }
     }
     safeBlockedRecoveryReport(paths, latest, { now });
   } catch {
@@ -2778,6 +2817,13 @@ export async function recoverBlocked(
     throw new Error(
       'recover-blocked requires --confirm-owner-stopped (the full owner process tree was checked and has stopped) and --confirm-paid-actor (a paid, confirmed agent runs this; free agents only observe and report)'
     );
+  }
+  // Same attestation as the four-hour takeover. These are assertions, not host authentication.
+  const actorChatId = requireNativeChatId(options);
+  const actorModel = requireNonEmpty(options, 'model');
+  const actorReasoning = requireNonEmpty(options, 'reasoning');
+  if (actorModel !== 'gpt-6-luna' || actorReasoning !== 'xhigh') {
+    throw new Error('recover-blocked requires the specified gpt-6-luna xhigh agent, as the four-hour takeover does');
   }
   const token = requireNonEmpty(options, 'token');
   const current = readOwner(paths);
@@ -2850,6 +2896,8 @@ export async function recoverBlocked(
       autoMergeFailoverAttempted: true,
       blockedRecoveryStartedAt: stamp,
       blockedRecoveryKind: latestBlock.kind,
+      blockedRecoveryActor: { chatId: actorChatId, model: actorModel, reasoning: actorReasoning },
+      blockedRecoveryPreviousHeartbeat: latest.ownerHeartbeatAt ?? null,
       owner: {
         ...latest.owner,
         pid: process.pid,
@@ -2902,6 +2950,7 @@ export async function recoverBlocked(
     }
     process.stdout.write(
       blockedRecoveryReceipt([
+        'actor: chat ' + actorChatId + ', model ' + actorModel + ' ' + actorReasoning + ' (self-attested)',
         'found: ' + block.kind + ' (' + block.detail + ') signature ' + block.signature,
         'window: ' +
           (evaluation.fast ? 'fast ' : 'default ') +
@@ -2932,6 +2981,11 @@ export async function recoverBlocked(
         delete restored.previousOwner;
         delete restored.blockedRecoveryStartedAt;
         delete restored.blockedRecoveryKind;
+        delete restored.blockedRecoveryActor;
+        // Roll the owner heartbeat back: this attempt must not look like a sign of life from the dead owner.
+        if (restored.blockedRecoveryPreviousHeartbeat == null) delete restored.ownerHeartbeatAt;
+        else restored.ownerHeartbeatAt = restored.blockedRecoveryPreviousHeartbeat;
+        delete restored.blockedRecoveryPreviousHeartbeat;
         delete restored.autoMergeRecoveryPath;
         restored.step = 'recover-blocked stopped before a replacement existed: ' + message;
         return restored;

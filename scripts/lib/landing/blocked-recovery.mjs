@@ -21,6 +21,8 @@ export const BLOCKED_ATTEMPT_FRESH_MS = 10 * 60_000;
 export const FAST_HEARTBEAT_PERIODS = 2;
 /** One loud recoverable-state note per signature per interval. */
 export const RECOVERABLE_NOTE_INTERVAL_MS = 10 * 60_000;
+/** A refused landing re-writes its blocked marker at most this often. */
+export const BLOCKED_MARKER_MIN_INTERVAL_MS = 60_000;
 
 export const BLOCK_KINDS = Object.freeze({
   ORPHAN_AUTO_MERGE: 'orphan-auto-merge',
@@ -174,7 +176,14 @@ export function fastWindowProof(owner, now, pids, heartbeatMs) {
   const heartbeatStale = Number.isFinite(heartbeat) && now - heartbeat >= FAST_HEARTBEAT_PERIODS * heartbeatMs;
   const blockedAt = Date.parse(owner?.landingBlockedAt ?? '');
   const blockedAge = now - blockedAt;
-  const blockedFresh = Number.isFinite(blockedAt) && blockedAge >= 0 && blockedAge <= BLOCKED_ATTEMPT_FRESH_MS;
+  // The attempt must also be newer than the owner's last heartbeat: a refusal that predates the last
+  // sign of life says nothing about the owner having stopped.
+  const blockedFresh =
+    Number.isFinite(blockedAt) &&
+    blockedAge >= 0 &&
+    blockedAge <= BLOCKED_ATTEMPT_FRESH_MS &&
+    Number.isFinite(heartbeat) &&
+    blockedAt > heartbeat;
   return {
     ownerDeadWithToken,
     childStopped,
@@ -266,7 +275,10 @@ export function mayPostRecoverableNote(owner, signature, now) {
   return now - at >= RECOVERABLE_NOTE_INTERVAL_MS || now < at;
 }
 
-/** The one command a confirmed paid actor runs. */
+/**
+ * The command prefix a paid actor runs. Like the four-hour takeover alert, it does not print the
+ * confirmation and attestation arguments as a copy-paste default; docs/ORCHESTRATION.md lists them.
+ */
 export function recoveryCommand(leaseId) {
-  return `npm run main:landing -- recover-blocked --token ${leaseId} --confirm-owner-stopped --confirm-paid-actor`;
+  return `npm run main:landing -- recover-blocked --token ${leaseId}`;
 }
