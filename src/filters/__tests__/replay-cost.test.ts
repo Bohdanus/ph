@@ -150,6 +150,36 @@ describe('the cost model is pinned to ADR 0005', () => {
     expect(Math.abs(kernel / 1000 - secondsPerMp) / secondsPerMp).toBeLessThanOrEqual(STUDIO_TOLERANCE);
   });
 
+  /*
+   * Reduce Color Fringing (PEWORK-1039) is not in ADR 0005: its reference is the DF-3 runner timings (M3 Pro, Browser
+   * pane, the `defringe` call alone, worst-case image), as [low, high] ms per cell. The entry's own term
+   * (estimate minus the processor) is at or above each cell's low end and at most 6 % over its high end.
+   */
+  const FRINGE = (fringeWidth: number, reach: number) =>
+    v2({ type: 'other.fringe-reduction', params: { purpleAmount: 100, greenAmount: 100, fringeWidth, reach } });
+  it.each([
+    ['1 MP reach 4', 1_000_000, 4, 13, 17],
+    ['1 MP reach 8', 1_000_000, 8, 22, 22],
+    ['4 MP reach 4', 4_000_000, 4, 44, 53],
+    ['4 MP reach 8', 4_000_000, 8, 85, 99],
+  ] as const)(
+    'Reduce Color Fringing %s: the entry term covers the DF-3 runner cell',
+    (_name, pixels, reach, low, high) => {
+      const estimate = estimateReplayMs(FRINGE(1, reach), pixels, GPU);
+      if (!estimate.ok) throw new Error(estimate.detail);
+      const entry = estimate.ms - estimate.processorMs;
+      expect(entry).toBeGreaterThanOrEqual(low);
+      expect(entry).toBeLessThanOrEqual(high * 1.06);
+    }
+  );
+
+  it('Reduce Color Fringing: 0 ms/MP + 2 ms/MP per halo pixel, so 25 MP at the widest halo is 600 ms plus the processor', () => {
+    expect(ADR0005_REFERENCE_COST_MODEL.gpu['other.fringe-reduction']).toEqual({ msPerMp: 0, msPerMpPerHaloPx: 2 });
+    // Halo 12 (width 3, reach 8): 25 * 2 * 12 = 600; the processor 4.3 + 25 * 4.5 = 116.8.
+    expect(ms(FRINGE(3, 8), 25_000_000)).toBeCloseTo(716.8, 9);
+    expect(replayFreezeVerdict({ stack: FRINGE(3, 8), pixels: 25_000_000, backend: GPU }).ok).toBe(true);
+  });
+
   it('names a cost for exactly the registry entries with a GPU form', () => {
     const gpuTypes = registeredFilterTypes().filter((type) => {
       const definition = getFilterDefinition(type);
@@ -168,9 +198,30 @@ describe('estimateReplayMs: exact arithmetic', () => {
       'blur.gaussian': { msPerMp: 2, msPerMpPerHaloPx: 0.5 },
       'sharpen.unsharp-mask': { msPerMp: 3, msPerMpPerHaloPx: 0.5 },
       'other.high-pass': { msPerMp: 4, msPerMpPerHaloPx: 0.5 },
+      'other.fringe-reduction': { msPerMp: 5, msPerMpPerHaloPx: 0.25 },
     },
   };
   const backend = { gpu: 'available', model };
+
+  it('a Reduce Color Fringing step costs MP * (msPerMp + slope * its halo), from its own coefficients', () => {
+    // 2 MP: base 20; defaults halo 7: 2 * (5 + 1.75) = 13.5. Width 3, reach 8, halo 12: 2 * (5 + 3) = 16.
+    const step = (fringeWidth: number, reach: number) =>
+      v2({ type: 'other.fringe-reduction', params: { purpleAmount: 100, greenAmount: 100, fringeWidth, reach } });
+    expect(estimateReplayMs(step(1, 4), 2_000_000, backend)).toMatchObject({ ok: true, ms: 33.5, processorMs: 20 });
+    expect(estimateReplayMs(step(3, 8), 2_000_000, backend)).toMatchObject({ ok: true, ms: 36 });
+    expect(estimateReplayMs(step(1, 4), 2_000_000, backend)).toMatchObject({
+      steps: [{ type: 'other.fringe-reduction', kind: 'gpu', ms: 13.5 }],
+    });
+    // It replays only on the GPU: with none it is needs-gpu, never a CPU time.
+    expect(estimateReplayMs(step(1, 4), 5, { gpu: 'unavailable', model })).toMatchObject({
+      ok: false,
+      reason: 'needs-gpu',
+      detail: 'Reduce Color Fringing replays only on the GPU, and none is available',
+    });
+    // A model without its coefficient is not a model.
+    const { 'other.fringe-reduction': _drop, ...without } = model.gpu;
+    expect(readFilterCostModel({ ...model, gpu: without })).toMatch(/gpu\.other\.fringe-reduction is missing/);
+  });
 
   it('one processor base per step plus each enabled entry', () => {
     // 2 MP: base 20; invert 2; Gaussian r=1 (halo 3): 2 * (2 + 1.5) = 7; disabled High Pass: nothing.

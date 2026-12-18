@@ -29,6 +29,14 @@ const GL = {
   RGBA8: 0x8058,
   R8UI: 0x8232,
   R32UI: 0x8236,
+  // Reduce Color Fringing's integer targets and table (PEWORK-1039).
+  R32I: 0x8235,
+  RG32I: 0x823b,
+  RGBA32I: 0x8d82,
+  RED_INTEGER: 0x8d94,
+  RG_INTEGER: 0x8228,
+  RGBA_INTEGER: 0x8d99,
+  INT: 0x1404,
   FRAMEBUFFER: 0x8d40,
   FRAMEBUFFER_COMPLETE: 0x8cd5,
   NO_ERROR: 0,
@@ -40,6 +48,9 @@ const TEXEL_BYTES: Record<number, number> = {
   [GL.RGBA8]: 4,
   [GL.R8UI]: 1,
   [GL.R32UI]: 4,
+  [GL.R32I]: 4,
+  [GL.RG32I]: 8,
+  [GL.RGBA32I]: 16,
 };
 
 function installRecordingGl() {
@@ -142,6 +153,10 @@ const GPU_FIXTURES: Record<string, readonly FilterParams[]> = {
     { amount: 500, radius: 64, threshold: 255 },
   ],
   'other.high-pass': [{ radius: 0.1 }, { radius: 13.7 }],
+  'other.fringe-reduction': [
+    { purpleAmount: 100, greenAmount: 100, fringeWidth: 1, reach: 4 },
+    { purpleAmount: 40, greenAmount: 70, fringeWidth: 3, reach: 8 },
+  ],
 };
 const SIZES = [
   [1, 1],
@@ -240,6 +255,28 @@ describe('planFilterPeak: exact hand-computed coefficients', () => {
     expect(plan.cpuBytes).toBe(16 * N + 4 * taps(64));
     expect(plan.paths).toEqual(['gpu-gaussian']);
     expect(plan.requiresGpu).toBe(true);
+  });
+
+  it('Reduce Color Fringing (PEWORK-1039) takes the gpu-defringe path: 44N + 64 KiB of tables on the GPU at 25 MP', () => {
+    expect(livePathOf('other.fringe-reduction')).toBe('gpu-defringe');
+    const n = 5000 * 5000;
+    const plan = ok(
+      planFilterPeak({
+        type: 'other.fringe-reduction',
+        params: { purpleAmount: 100, greenAmount: 100, fringeWidth: 3, reach: 8 },
+        width: 5000,
+        height: 5000,
+        hasSelection: false,
+        stackLength: 1,
+      })
+    );
+    expect(plan.paths).toEqual(['gpu-defringe']);
+    expect(plan.requiresGpu).toBe(true);
+    // source 4 + Oklab RGBA32I 16 + two RG32I 8 + 8 + result 4 + pack 4 = 44 bytes a pixel, tables 1024 x 16 x 4.
+    expect(plan.gpuBytes).toBe(44 * n + 65_536);
+    expect(plan.gpuBytes).toBe(1_100_065_536);
+    // CPU: processor canvas + ImageData + staging 12N, then the run: readback 4N and the 64 KiB table upload.
+    expect(plan.cpuBytes).toBe(16 * n + 65_536);
   });
 
   it('Invert v2 holds 12N; with a selection the CPU adds the mask N and the coverage output 4N', () => {

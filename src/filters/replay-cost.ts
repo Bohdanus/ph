@@ -35,6 +35,7 @@ export const GPU_COSTED_FILTER_TYPES = Object.freeze([
   'blur.gaussian',
   'sharpen.unsharp-mask',
   'other.high-pass',
+  'other.fringe-reduction',
 ] as const satisfies readonly RegisteredFilterType[]);
 export type GpuCostedFilterType = (typeof GPU_COSTED_FILTER_TYPES)[number];
 
@@ -56,6 +57,18 @@ export type FilterCostModel = Readonly<{
  * 0.1 ms/MP grid to the smallest worst relative error over the 25 GPU cells: 10.9 % (5.3 ms/MP with no fixed
  * term gave 17.8 %). The pin test holds it within 25 % of every measured cell. ADR 0005 has no cell below
  * 4 MP, so the fixed term is weakly determined here; the stress harness fits it from strips (brief, item 4).
+ *
+ * Reduce Color Fringing (PEWORK-1039) is not in ADR 0005: its coefficients come from the DF-3 runner timings on the
+ * same machine (Browser pane, ANGLE Metal, worst-case image with most pixels gated, `defringe` call alone, upload and
+ * read-back included): 1 MP 13-17 ms at reach 4 (halo 7) and 22 ms at reach 8 (halo 11); 4 MP 44-53 ms and
+ * 85-99 ms. Per MP that is 11-17 at halo 7 and 21-25 at halo 11. The cost grows with the square of the reach (the
+ * propagation window is (2 reach + 1)^2 taps), so a straight line in the halo through these cells has a NEGATIVE
+ * intercept (4 MP upper ends: 13.25 and 24.75 ms/MP give a slope of 2.9 and -6.9 at halo 0), which a coefficient
+ * cannot be. The min-max fit with msPerMp >= 0 over the four cell ranges, on a 0.1 / 0.01 grid, is msPerMp 0 and
+ * 1.94 ms/MP/px (worst error 3 %); rounded up to 2.0 it is at or above the lower end of every cell (14, 22, 56,
+ * 88 ms against 13-17, 22, 44-53, 85-99) and at most 6 % over an upper end. Not measured: reach 1..3 and fringe
+ * width 3 (halo 4..6 and 12); at reach 1 the square law extrapolates to about 9 ms/MP where this line gives 8. One
+ * machine's reference, not a qualified profile.
  */
 export const ADR0005_REFERENCE_COST_MODEL: FilterCostModel = Object.freeze({
   processorFixedMs: 4.3,
@@ -65,6 +78,7 @@ export const ADR0005_REFERENCE_COST_MODEL: FilterCostModel = Object.freeze({
     'blur.gaussian': Object.freeze({ msPerMp: 1.9, msPerMpPerHaloPx: 0.038 }),
     'sharpen.unsharp-mask': Object.freeze({ msPerMp: 5.9, msPerMpPerHaloPx: 0.038 }),
     'other.high-pass': Object.freeze({ msPerMp: 4.9, msPerMpPerHaloPx: 0.038 }),
+    'other.fringe-reduction': Object.freeze({ msPerMp: 0, msPerMpPerHaloPx: 2 }),
   }),
 });
 

@@ -391,6 +391,77 @@ describe('FilterDialog for High Pass: one decimal radius, as Gaussian Blur', () 
   });
 });
 
+describe('FilterDialog for Reduce Color Fringing (PEWORK-1039): four integer controls', () => {
+  const DEFAULTS = { purpleAmount: 100, greenAmount: 100, fringeWidth: 1, reach: 4 };
+  const input = (key: string) => screen.getByTestId(`filter-dialog-param-${key}-input`) as HTMLInputElement;
+  const range = (key: string) => screen.getByTestId(`filter-dialog-param-${key}-slider`) as HTMLInputElement;
+  const renderFringe = () => render(<FilterDialog type="other.fringe-reduction" onClose={vi.fn()} />);
+
+  beforeEach(() => {
+    session.initial = { ...DEFAULTS };
+  });
+
+  it('is titled Reduce Color Fringing, never Defringe, with its four controls in order, linear, whole numbers', () => {
+    renderFringe();
+    expect(screen.getByRole('dialog', { name: 'Reduce Color Fringing' })).toBeInTheDocument();
+    expect(screen.getByTestId('filter-dialog')).not.toHaveTextContent(/defringe/i);
+    const form = screen.getByTestId('filter-dialog-form');
+    expect(
+      [...form.querySelectorAll('input[type="range"]')].map((control) => control.getAttribute('aria-label'))
+    ).toEqual(['Purple Amount', 'Green Amount', 'Fringe Width', 'Reach']);
+    for (const [key, label, value, min, max, unit] of [
+      ['purpleAmount', 'Purple Amount:', '100', '0', '100', '%'],
+      ['greenAmount', 'Green Amount:', '100', '0', '100', '%'],
+      ['fringeWidth', 'Fringe Width:', '1', '0', '3', 'Pixels'],
+      ['reach', 'Reach:', '4', '1', '8', 'Pixels'],
+    ] as const) {
+      expect(screen.getByLabelText(label)).toBe(input(key));
+      expect(input(key).value, key).toBe(value);
+      expect(input(key)).toHaveAttribute('inputmode', 'numeric');
+      expect([range(key).min, range(key).max, range(key).step], key).toEqual([min, max, '1']);
+      expect(screen.getByTestId(`filter-dialog-param-${key}`), key).toHaveTextContent(unit);
+    }
+    // A synchronous GPU filter: a live preview, on by default; no sliced note.
+    expect(screen.getByRole('checkbox', { name: 'Preview' })).toBeChecked();
+    expect(screen.queryByTestId('filter-dialog-sliced-note')).toBeNull();
+    expect(document.activeElement).toBe(input('purpleAmount'));
+  });
+
+  it('clamps typed values to each range and to whole numbers', () => {
+    renderFringe();
+    const type = (key: string, value: string) => {
+      fireEvent.change(input(key), { target: { value } });
+      fireEvent.blur(input(key));
+      return input(key).value;
+    };
+    expect(type('reach', '9')).toBe('8');
+    expect(type('reach', '0')).toBe('1');
+    expect(type('fringeWidth', '4')).toBe('3');
+    expect(type('fringeWidth', '1.6')).toBe('2');
+    expect(type('purpleAmount', '-5')).toBe('0');
+    expect(type('greenAmount', '250')).toBe('100');
+    expect(type('greenAmount', 'abc'), 'text that is not a number changes nothing').toBe('100');
+  });
+
+  it('shows the needs-GPU refusal its session reports, and OK and Cancel stay', () => {
+    session.status = {
+      code: 'needs-gpu',
+      message:
+        'Reduce Color Fringing needs the GPU, and the GPU was lost. Try again when it is back. Nothing was changed.',
+    };
+    renderFringe();
+    expect(screen.getByTestId('filter-dialog-status')).toHaveTextContent(
+      'Reduce Color Fringing needs the GPU, and the GPU was lost.'
+    );
+    expect(screen.getByRole('dialog', { name: 'Reduce Color Fringing' })).toHaveAttribute(
+      'aria-describedby',
+      screen.getByTestId('filter-dialog-status').id
+    );
+    fireEvent.click(screen.getByTestId('filter-dialog-cancel'));
+    expect(session.cancel).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('FilterDialog for the filters that run in slices (PEWORK-248)', () => {
   const renderSliced = (type: RegisteredFilterType) => render(<FilterDialog type={type} onClose={vi.fn()} />);
   const text = (id: string) => screen.getByTestId(id).textContent;

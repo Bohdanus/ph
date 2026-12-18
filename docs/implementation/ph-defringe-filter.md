@@ -1,10 +1,11 @@
 # Reduce Color Fringing filter (PEWORK-272)
 
-Status: plan under [ADR 0011](../adr/0011-filters-gpu-contract-and-hardening-programme.md) decision D9, revised
+Status: under [ADR 0011](../adr/0011-filters-gpu-contract-and-hardening-programme.md) decision D9, revised
 18 Dec 2026 (PEWORK-1038, PEWORK-1039). Landed: the deterministic float maths and the float filter (now the quality
-oracle), the quality contract (DF-1), the integer algo 1 byte oracle (DF-2) and its WebGL2 shader form (DF-3). Not
-registered, no menu, no dialog. ADR 0011 is the home of the GPU-only contract and of the decision itself; this
-document only applies them to this filter.
+oracle), the quality contract (DF-1), the integer algo 1 byte oracle (DF-2), its WebGL2 shader form (DF-3), and the
+registry entry, menu item and dialog with the no-GPU refusal (DF-4, DF-5). Remaining: the local hardware e2e (DF-6).
+ADR 0011 is the home of the GPU-only contract and of the decision itself; this document only applies them to this
+filter.
 
 ## What it is, and what it is not
 
@@ -99,13 +100,39 @@ against `dot < 0`, the identity fast path), a clamp or index written another way
 `x < e0` against `x <= e0` in the smoothstep. One of them, dropping the row bounds check of the propagation
 window, is equivalent in JavaScript, and measured so on ANGLE Metal, but undefined in GLSL (see the GPU form below).
 
+## Registered (DF-4, DF-5, PEWORK-1039)
+
+`other.fringe-reduction` in `filter-registry.ts`, `Filter > Other > Reduce Color Fringing…` after High Pass in
+`FILTER_MENU`, through the shared filter dialog (four integer sliders and fields, live preview on the GPU, OK one
+history state named "Reduce Color Fringing", Cancel restores). Algo 1: `cpu` = `reduceColorFringingInt` (the byte
+oracle, never run outside a test), `gpu` = `{ run: (runner, { data, width, height }, params) => runner.defringe(...) }`.
+The strict stored-parameter reader takes exactly the oracle's integer ranges (the table above); a value off them, a
+non-integer, a missing key or an unknown one is `bad-param`, any algo but 1 is `unknown-algo`. `isIdentity` is both
+amounts 0 (nothing previews or records); `halo` is `fringeHalo`. `livePathOf` is `gpu-defringe`. The replay-cost
+reference is 0 ms/MP + 2 ms/MP per halo pixel (`replay-cost.ts` states the derivation from the DF-3 timings; one
+machine, not a qualified profile). The Filter Gallery lists it, as every synchronous menu filter, as unusable with a
+pointer to the menu.
+
+No GPU: the menu item is disabled with its reason once the GPU is `blocked`; the dialog refuses with `needs-gpu` at any
+layer size when there is no runner (no WebGL2, lost, restoring, blocked) and recovers by itself after the backoff
+(PEWORK-1036); a stored step replays only on the GPU and otherwise fails closed with the typed
+`FilterGpuUnavailableError`, the history kept (ADR 0011 D1). The CPU oracle never runs in any of these.
+
+**Accepted for algo 1 (not reachable): the gate reads hidden colour.** Algo 1's edge detection (luminance window and
+Sobel) reads the straight RGB of pixels with alpha 0, so the colour hidden under a transparent pixel can open or close
+the gate of a visible neighbour (on the invariants' noise fixture, 105 of 369 visible pixels change, by up to 34 levels,
+when only hidden colours change). The chroma it propagates is weighted by alpha, so a hidden colour is never copied; the
+registry's invariant suite records the exception (`READS_HIDDEN_COLOUR`) and checks that alpha never moves and that every
+pixel that moves has a gate that changed within its reach. It is not reachable in the app: the filter processor
+(`src/tools/filter.ts`) reads its input from a 2D canvas (`drawImage`, then `getImageData`), and canvas storage is
+premultiplied, so RGB under alpha 0 reads back as (0, 0, 0). A future input path that does not go through a canvas must
+bring algo 2.
+
 ## Remaining slices
 
-| #    | Slice              | Needs                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| ---- | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| DF-4 | Registry entry     | `other.fringe-reduction` in `filter-registry.ts`: algo 1 with `cpu` = `reduceColorFringingInt` (oracle only) and the DF-3 GPU form, `isIdentity` when both amounts are 0, `halo` = `fringeHalo`; `FILTER_MENU` under Other; the exact lists in `filter-registry.test.ts` and the Other submenu in `DesktopHeader.test.tsx`; strict reader, history title, replay of a stored algo-1 stack, selection by coverage. Shared files belong to the filters-lane owner. |
-| DF-5 | No-GPU refusal     | Dialog and menu refuse with `needs-gpu` at any size when no runner is usable; a stored step replays only on the GPU and otherwise fails closed (ADR 0011 D1). Shared dialog hook.                                                                                                                                                                                                                                                                                |
-| DF-6 | Local hardware run | An e2e on a photo: GPU bytes equal `reduceColorFringingInt`, preview time at 4 MP with the renderer named, undo and redo byte-exact. On the owner's machine or in the Browser pane (`docs/GPU-VERIFICATION.md`), never in CI.                                                                                                                                                                                                                                    |
+| #    | Slice              | Needs                                                                                                                                                                                                                                                                                                                |
+| ---- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| DF-6 | Local hardware run | An e2e on a photo: GPU bytes equal `reduceColorFringingInt`, preview time at 4 MP with the renderer named, undo and redo byte-exact; the spec added to `FILTER_QUALIFICATION_SPECS`, a bench row, and the ADR 0005 section. On the owner's machine or in the Browser pane (`docs/GPU-VERIFICATION.md`), never in CI. |
 
 ## The GPU form (DF-3, PEWORK-1039)
 
@@ -136,9 +163,7 @@ fetch; the other windows clamp.
   "Framebuffer incomplete".
 - **Time** (M3 Pro, worst-case image where most pixels are gated): 1 MP 13 ms at reach 4 and 22 ms at reach 8;
   4 MP 44 and 85 ms.
-- **What DF-4 must know.** The registry's GPU form is `{ run: (runner, { data, width, height }, params) =>
-runner.defringe(data, width, height, params) }`; `livePathOf` maps `other.fringe-reduction` to `gpu-defringe`.
-  Refusals are the runner's existing reasons (`no-webgl2`, `context-lost`, `out-of-memory`, `texture-limit`,
+- **Refusals** are the runner's existing reasons (`no-webgl2`, `context-lost`, `out-of-memory`, `texture-limit`,
   `compile`, `gl-error`); an invalid parameter is the oracle's `RangeError`. Both amounts 0 still run on the GPU
   (and give the input back): `isIdentity` belongs to the registry.
 
