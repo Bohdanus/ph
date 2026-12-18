@@ -8,14 +8,14 @@
  *
  * Guarantees, each pinned by a test:
  * - Only `apply` in `previewing`, with a preview chosen and the CURRENT fingerprint equal to the request's, emits a
- *   `commit` effect, and it emits exactly one: `applied` ignores every later event but `start`, and `commit-failed`
- *   (the host's commit port threw, so nothing was recorded), which moves it to `refused`.
+ *   `commit` effect. The driver marks asynchronous work `committing` until it settles. A refused commit and an
+ *   uncertain outcome are distinct, and neither automatically retries.
  * - A second `start` for the same document while consent or detection is pending changes nothing.
  * - Hover (`highlight`), a worker completion (`detection-result`) and a pick never commit.
  * - Every asynchronous answer carries the request token; an answer for any other token is ignored (state and effects
  *   unchanged), so a late result for request A cannot touch request B. A result whose fingerprint (the one the worker
  *   ran on, or the current one) differs from the request's makes the session `stale`.
- * - Cancel, stale, denied and every refusal emit no effect at all: the caller's mask, pixels and history are untouched.
+ * - Cancel, stale, denied and refusals emit no new effects. A host commit already started may still complete.
  * - Undo, redo and replay are not session events. A committed command carries its mask, so replaying it never needs
  *   the detector or the model (`selectionFromCommand`).
  */
@@ -62,7 +62,8 @@ export type FaceRefusedReason =
   | 'model-unavailable'
   | 'empty-mask'
   | 'bad-capture'
-  | 'commit-failed';
+  | 'commit-failed'
+  | 'commit-uncertain';
 
 export type FaceSessionPhase =
   | Readonly<{ status: 'idle' }>
@@ -81,6 +82,7 @@ export type FaceSessionPhase =
       context: FaceDetectionContext;
     }>
   | Readonly<{ status: 'applied'; token: number; fingerprint: DocumentFingerprint }>
+  | Readonly<{ status: 'committing'; token: number; fingerprint: DocumentFingerprint }>
   | Readonly<{ status: 'cancelled' }>
   | Readonly<{ status: 'stale' }>
   | Readonly<{ status: 'denied' }>
@@ -112,8 +114,10 @@ export type FaceSessionEvent =
   | Readonly<{ type: 'apply'; current: DocumentFingerprint | null }>
   | Readonly<{ type: 'cancel' }>
   | Readonly<{ type: 'document-changed'; current: DocumentFingerprint | null }>
-  /** The host's commit port threw: nothing was recorded, so the session must not claim `applied`. */
-  | Readonly<{ type: 'commit-failed'; token: number }>;
+  | Readonly<{ type: 'commit-pending'; token: number }>
+  | Readonly<{ type: 'commit-succeeded'; token: number }>
+  | Readonly<{ type: 'commit-failed'; token: number }>
+  | Readonly<{ type: 'commit-uncertain'; token: number }>;
 
 export type FaceSessionEffect =
   | Readonly<{ kind: 'ensure-model'; token: number }>
@@ -129,7 +133,10 @@ export function initialFaceSessionState(): FaceSessionState {
 }
 
 const isLive = (phase: FaceSessionPhase): boolean =>
-  phase.status === 'consent-needed' || phase.status === 'detecting' || phase.status === 'previewing';
+  phase.status === 'consent-needed' ||
+  phase.status === 'detecting' ||
+  phase.status === 'previewing' ||
+  phase.status === 'committing';
 
 const step = (
   state: FaceSessionState,
@@ -259,14 +266,27 @@ export function reduceFaceSession(state: FaceSessionState, event: FaceSessionEve
     case 'cancel':
       return isLive(phase) ? step(state, { status: 'cancelled' }) : unchanged(state);
     case 'document-changed': {
-      if (phase.status !== 'consent-needed' && phase.status !== 'detecting' && phase.status !== 'previewing') {
+      if (
+        phase.status !== 'consent-needed' &&
+        phase.status !== 'detecting' &&
+        phase.status !== 'previewing' &&
+        phase.status !== 'committing'
+      ) {
         return unchanged(state);
       }
       return sameDocument(event.current, phase.fingerprint) ? unchanged(state) : step(state, { status: 'stale' });
     }
-    case 'commit-failed':
+    case 'commit-pending':
       if (phase.status !== 'applied' || phase.token !== event.token) return unchanged(state);
-      return step(state, refused('commit-failed'));
+      return step(state, { ...phase, status: 'committing' });
+    case 'commit-succeeded':
+      if (phase.status !== 'committing' || phase.token !== event.token) return unchanged(state);
+      return step(state, { ...phase, status: 'applied' });
+    case 'commit-failed':
+    case 'commit-uncertain':
+      if ((phase.status !== 'applied' && phase.status !== 'committing') || phase.token !== event.token)
+        return unchanged(state);
+      return step(state, refused(event.type));
   }
 }
 

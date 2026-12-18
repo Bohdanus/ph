@@ -14,7 +14,7 @@
  * Every port may throw or reject. A throwing port never leaves the session stuck and never escapes to the caller:
  * model access becomes `unavailable`, capture/route/fingerprint failures during detection become `detection-failed`,
  * an unreadable fingerprint elsewhere is treated as a changed document (`stale`; `start` does nothing), and a throwing
- * `commit` becomes `commit-failed` (refused: nothing was recorded).
+ * or rejected commit has an uncertain outcome. An explicit refusal guarantees no mutation.
  */
 import {
   initialFaceSessionState,
@@ -43,8 +43,11 @@ export type FaceSessionPorts = Readonly<{
   route: (request: FaceWorkerRequest) => Promise<unknown>;
   capture: (fingerprint: DocumentFingerprint) => FaceCapture | null;
   currentFingerprint: () => DocumentFingerprint;
-  commit: (command: ReplaceSelectionCommand) => void;
+  /** A refused result guarantees no mutation. Throws and rejected promises have an uncertain outcome. */
+  commit: (command: ReplaceSelectionCommand) => void | FaceCommitResult | Promise<void | FaceCommitResult>;
 }>;
+
+export type FaceCommitResult = Readonly<{ kind: 'committed' }> | Readonly<{ kind: 'refused' }>;
 
 export type FaceSelectionSession = Readonly<{
   start(): void;
@@ -163,9 +166,18 @@ export function createFaceSelectionSession(ports: FaceSessionPorts): FaceSelecti
         const phase = state.phase;
         const token = phase.status === 'applied' ? phase.token : 0;
         try {
-          ports.commit(effect.command);
+          const result = ports.commit(effect.command);
+          if (result && 'then' in result) {
+            dispatch({ type: 'commit-pending', token });
+            void Promise.resolve(result).then(
+              (answer) => dispatch({ type: answer?.kind === 'refused' ? 'commit-failed' : 'commit-succeeded', token }),
+              () => dispatch({ type: 'commit-uncertain', token })
+            );
+          } else if (result?.kind === 'refused') {
+            dispatch({ type: 'commit-failed', token });
+          }
         } catch {
-          dispatch({ type: 'commit-failed', token });
+          dispatch({ type: 'commit-uncertain', token });
         }
         return;
       }

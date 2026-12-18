@@ -334,12 +334,12 @@ describe('face selection session: nothing changes without Apply', () => {
     expect(() => lateFingerprint.session.start()).not.toThrow();
     expect(lateFingerprint.modelCalls).toHaveLength(1);
 
-    // The commit port throws: nothing was recorded, so the session is refused, not applied.
+    // A throwing host may already have mutated; report an uncertain outcome.
     const commit = world();
     await detectWith(commit, SCENES.single());
     commit.faults.commit = true;
     expect(() => commit.session.apply()).not.toThrow();
-    expect(commit.session.getState().phase).toMatchObject({ status: 'refused', reason: 'commit-failed' });
+    expect(commit.session.getState().phase).toMatchObject({ status: 'refused', reason: 'commit-uncertain' });
     expect(commit.commits).toHaveLength(0);
 
     // A synchronously throwing consent port and a synchronously throwing detector.
