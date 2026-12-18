@@ -226,6 +226,121 @@ describe('BMP encoding and decoding', () => {
     expect(getContext).not.toHaveBeenCalled();
   });
 
+  /** A canvas whose getContext throws if called: the tests assert it never was. */
+  function readSentinelCanvas(width: number, height: number) {
+    const canvas = document.createElement('canvas');
+    const getContext = vi.spyOn(canvas, 'getContext').mockImplementation(() => {
+      throw new Error('getContext must not be called');
+    });
+    Object.defineProperties(canvas, {
+      width: { configurable: true, value: width },
+      height: { configurable: true, value: height },
+    });
+    return { canvas, getContext };
+  }
+
+  it.each([
+    { width: 0, height: 1 },
+    { width: 1, height: 0 },
+    { width: 0, height: 0 },
+    // The area is 0 here, so this case does not pin the guard order against the ceiling.
+    { width: 0, height: 100_000_001 },
+  ])(
+    'rejects a $width x $height canvas with the BMP dimension error before reading pixels',
+    async ({ width, height }) => {
+      const { canvas, getContext } = readSentinelCanvas(width, height);
+
+      await expect(encodeBmp(canvas)).rejects.toThrow(/^Invalid BMP dimensions$/);
+      expect(getContext).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    { width: -1, height: 1 },
+    { width: 1, height: -1 },
+    { width: Number.NaN, height: 1 },
+    { width: 1, height: Number.NaN },
+    { width: 1.5, height: 1 },
+    { width: 1, height: 0.5 },
+  ])('rejects an impossible $width x $height canvas geometry before reading pixels', async ({ width, height }) => {
+    const { canvas, getContext } = readSentinelCanvas(width, height);
+
+    await expect(encodeBmp(canvas)).rejects.toThrow(/^Invalid BMP dimensions$/);
+    expect(getContext).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { width: 1.5, height: 100_000_000 },
+    { width: 100_000_000, height: 1.5 },
+  ])(
+    'checks the geometry before the area ceiling: impossible $width x $height over the ceiling gets the dimension error',
+    async ({ width, height }) => {
+      const { canvas, getContext } = readSentinelCanvas(width, height);
+
+      await expect(encodeBmp(canvas)).rejects.toThrow(/^Invalid BMP dimensions$/);
+      expect(getContext).not.toHaveBeenCalled();
+    }
+  );
+
+  it('keeps the oversized refusal for a canvas over the area ceiling (not the dimension error)', async () => {
+    const { canvas, getContext } = readSentinelCanvas(MAX_CREATABLE_DOCUMENT_PIXELS + 1, 1);
+
+    await expect(encodeBmp(canvas)).rejects.toThrow(
+      `BMP image is too large to save (${MAX_CREATABLE_DOCUMENT_PIXELS + 1}×1). Maximum is 100000000 pixels.`
+    );
+    expect(getContext).not.toHaveBeenCalled();
+  });
+
+  it('encodes a canvas exactly at the area ceiling past the guards (reads pixels once)', async () => {
+    const canvas = document.createElement('canvas');
+    const getContext = vi.spyOn(canvas, 'getContext').mockImplementation(() => {
+      throw new Error('reached the pixel read');
+    });
+    Object.defineProperties(canvas, {
+      width: { configurable: true, value: MAX_CREATABLE_DOCUMENT_PIXELS },
+      height: { configurable: true, value: 1 },
+    });
+
+    // The guards let the ceiling through; the sentinel proves the read is reached.
+    await expect(encodeBmp(canvas)).rejects.toThrow('reached the pixel read');
+    expect(getContext).toHaveBeenCalledTimes(1);
+  });
+
+  it('encodes a 1x1 semi-transparent canvas to the exact golden bytes and decodes the exact RGBA', async () => {
+    const rgba = [200, 100, 50, 128];
+    const canvas = document.createElement('canvas');
+    canvas.width = 1;
+    canvas.height = 1;
+    const getImageData = vi.fn(() => ({ data: new Uint8ClampedArray(rgba), width: 1, height: 1 }));
+    vi.spyOn(canvas, 'getContext').mockReturnValue({ getImageData } as unknown as CanvasRenderingContext2D);
+
+    const blob = await encodeBmp(canvas);
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+
+    // Hand-written golden file: 14-byte file header + 56-byte BITMAPV3INFOHEADER + one BGRA pixel.
+    // prettier-ignore
+    const golden = [
+      0x42, 0x4d, 74, 0, 0, 0, 0, 0, 0, 0, 70, 0, 0, 0, // 'BM', file size 74, reserved, pixel offset 70
+      56, 0, 0, 0, // DIB header size
+      1, 0, 0, 0, 1, 0, 0, 0, // width 1, height 1 (bottom-up)
+      1, 0, 32, 0, // planes 1, 32 bits per pixel
+      3, 0, 0, 0, // BI_BITFIELDS
+      4, 0, 0, 0, // image size
+      0x13, 0x0b, 0, 0, 0x13, 0x0b, 0, 0, // 2835 px/m both axes
+      0, 0, 0, 0, 0, 0, 0, 0, // colours used / important
+      0, 0, 0xff, 0, 0, 0xff, 0, 0, 0xff, 0, 0, 0, 0, 0, 0, 0xff, // R, G, B, A masks
+      50, 100, 200, 128, // B, G, R, A
+    ];
+    expect(blob.type).toBe('image/bmp');
+    expect(Array.from(bytes)).toEqual(golden);
+    expect(getImageData).toHaveBeenCalledTimes(1);
+    expect(getImageData).toHaveBeenCalledWith(0, 0, 1, 1);
+
+    const decoded = decodeBmp(bytes.buffer);
+    expect([decoded.width, decoded.height]).toEqual([1, 1]);
+    expect(Array.from(decoded.data)).toEqual(rgba);
+  });
+
   it('writes a BITMAPV4HEADER with 2835 pixels-per-metre and the four channel masks', async () => {
     const blob = await encodeBmp(canvasOf(1, 1, new Uint8ClampedArray([1, 2, 3, 4])));
     const view = new DataView(await blob.arrayBuffer());
