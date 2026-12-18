@@ -1,14 +1,19 @@
 import { fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Selection } from '../../../../contexts/general-types.ts';
 import { SELECTION_ACTION } from '../../../../util/constants.ts';
 import FreehandLasso from '../FreehandLasso.tsx';
+import PolygonalLasso from '../PolygonalLasso.tsx';
 
 const getToolArgsResult = vi.hoisted(() => ({
   value: { fill: false, toolName: 'freehand-lasso' } as { fill: boolean; toolName: string } | null,
 }));
 
 const mockPatchToolArgs = vi.hoisted(() => vi.fn());
+const perToolArgs = vi.hoisted(() => ({
+  value: null as Record<string, { fill: boolean; toolName: string; lineWidth: number }> | null,
+}));
 const mockDispatch = vi.hoisted(() => vi.fn());
 
 const storeState = vi.hoisted(() => ({
@@ -45,7 +50,7 @@ vi.mock('../../../../contexts/StoreContext.tsx', () => ({
 
 vi.mock('../../../../contexts/useCurrentTool.tsx', () => ({
   useCurrentTool: () => ({
-    getToolArgs: () => getToolArgsResult.value,
+    getToolArgs: (name: string) => (perToolArgs.value ? perToolArgs.value[name] : getToolArgsResult.value),
     patchToolArgs: mockPatchToolArgs,
   }),
 }));
@@ -126,7 +131,7 @@ const setStoreSelections = (selections: Selection[], activeSelectionId: string |
   storeState.activeSelectionId = activeSelectionId;
 };
 
-const getModeButton = () => screen.getByRole('button', { name: /^(Fill|Outline)$/ });
+const getModeButton = () => screen.getByRole('button', { name: 'Fill / Outline' });
 const getCopyButton = () => screen.getByRole('button', { name: 'Copy' });
 const getPasteButton = () => screen.getByRole('button', { name: 'Paste' });
 const getClearButton = () => screen.getByRole('button', { name: 'Deselect' });
@@ -356,41 +361,82 @@ describe('FreehandLasso toolbar', () => {
 describe('FreehandLasso Mode toggle accessibility', () => {
   beforeEach(() => {
     setToolArgsResult(false);
-    mockPatchToolArgs.mockClear();
+    perToolArgs.value = null;
+    mockPatchToolArgs.mockReset();
     setSelectionState();
     setStoreSelections([]);
+    mockDispatch.mockClear();
+    clipboardMocks.copyActiveSelection.mockClear();
+    clipboardMocks.pasteSelectionClipboard.mockClear();
   });
 
-  it('signals the Mode toggle only by swapping the label text and the CSS class (FreehandLasso.tsx:47-59)', () => {
-    render(<FreehandLasso />);
-
-    const button = getModeButton();
-    expect(button).toHaveTextContent('Outline');
-    expect(button).not.toHaveAttribute('aria-pressed');
-    expect(button).not.toHaveAttribute('role', 'switch');
-    expect(button.className).not.toContain('bg-blue-500');
-  });
-
-  it('keeps aria-pressed absent in the fill state too (FreehandLasso.tsx:47-59)', () => {
-    setToolArgsResult(true);
-    render(<FreehandLasso />);
-
-    const button = getModeButton();
-    expect(button).toHaveTextContent('Fill');
-    expect(button.className).toContain('bg-blue-500');
-    expect(button).not.toHaveAttribute('aria-pressed');
-  });
-
-  it.fails('reports the Mode toggle through aria-pressed (FreehandLasso.tsx:47-59)', () => {
-    render(<FreehandLasso />);
-
+  it('exposes a named group and a stable pressed state from the tool arguments', () => {
+    const { rerender, unmount } = render(<FreehandLasso />);
+    const group = screen.getByRole('group', { name: 'Mode' });
+    expect(group).toContainElement(getModeButton());
+    expect(getModeButton().tagName).toBe('BUTTON');
+    expect(getModeButton()).toHaveAttribute('type', 'button');
     expect(getModeButton()).toHaveAttribute('aria-pressed', 'false');
+    expect(getModeButton()).toHaveTextContent('Outline');
+    expect(getModeButton()).not.toHaveClass('bg-blue-500');
+
+    setToolArgsResult(true);
+    rerender(<FreehandLasso />);
+    expect(getModeButton()).toHaveAttribute('aria-pressed', 'true');
+    expect(getModeButton()).toHaveTextContent('Fill');
+    expect(getModeButton()).toHaveClass('bg-blue-500');
+
+    unmount();
+    render(<FreehandLasso />);
+    expect(getModeButton()).toHaveAttribute('aria-pressed', 'true');
   });
 
-  it.fails('labels the Mode group for assistive technology (FreehandLasso.tsx:46)', () => {
-    render(<FreehandLasso />);
+  it('toggles only the fill argument once per keyboard activation', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<FreehandLasso />);
+    getModeButton().focus();
+    await user.keyboard(' ');
+    expect(mockPatchToolArgs).toHaveBeenCalledExactlyOnceWith('freehand-lasso', { fill: true });
 
-    expect(screen.getByRole('group', { name: /mode/i })).toBeInTheDocument();
+    setToolArgsResult(true);
+    rerender(<FreehandLasso />);
+    await user.keyboard('{Enter}');
+    expect(mockPatchToolArgs).toHaveBeenCalledTimes(2);
+    expect(mockPatchToolArgs).toHaveBeenLastCalledWith('freehand-lasso', { fill: false });
+    expect(mockDispatch).not.toHaveBeenCalled();
+    expect(clipboardMocks.copyActiveSelection).not.toHaveBeenCalled();
+    expect(clipboardMocks.pasteSelectionClipboard).not.toHaveBeenCalled();
+  });
+
+  it('reads each tool’s stored mode after switching and preserves its other settings', () => {
+    perToolArgs.value = {
+      'freehand-lasso': { toolName: 'freehand-lasso', fill: false, lineWidth: 7 },
+      'polygonal-lasso': { toolName: 'polygonal-lasso', fill: false, lineWidth: 11 },
+    };
+    mockPatchToolArgs.mockImplementation((name: string, patch: { fill: boolean }) => {
+      Object.assign(perToolArgs.value![name], patch);
+    });
+    const { rerender } = render(<FreehandLasso />);
+    expect(getModeButton()).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(getModeButton());
+    expect(mockPatchToolArgs).toHaveBeenCalledExactlyOnceWith('freehand-lasso', { fill: true });
+
+    rerender(<PolygonalLasso />);
+    expect(getModeButton()).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(getModeButton());
+    expect(mockPatchToolArgs).toHaveBeenCalledTimes(2);
+    expect(mockPatchToolArgs).toHaveBeenLastCalledWith('polygonal-lasso', { fill: true });
+
+    rerender(<FreehandLasso />);
+    expect(getModeButton()).toHaveAttribute('aria-pressed', 'true');
+    expect(perToolArgs.value['freehand-lasso'].lineWidth).toBe(7);
+    expect(perToolArgs.value['polygonal-lasso']).toEqual({
+      toolName: 'polygonal-lasso',
+      fill: true,
+      lineWidth: 11,
+    });
+    perToolArgs.value = null;
+    mockPatchToolArgs.mockReset();
   });
 });
 
