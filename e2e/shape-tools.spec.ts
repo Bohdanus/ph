@@ -15,7 +15,7 @@ import {
 } from './helpers/canvas-helpers';
 import { type CanvasPixelPredicate, waitForCanvasPixels } from './helpers/canvas-redraw';
 import { captureCanvasScreenshot } from './helpers/cdp-helpers';
-import { clickToolButton, openToolFlyout, selectFromFlyout } from './helpers/toolbar-helpers';
+import { clickToolButton, openToolFlyout, selectFromFlyout, withBarMore } from './helpers/toolbar-helpers';
 import { setForegroundColor } from './helpers/color-helpers';
 
 import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
@@ -730,16 +730,20 @@ test.describe('Shape tools', () => {
     test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
     await selectShape(page, 'Star Tool');
 
-    // Verify Star Ratio / Indent control is present
-    const starRatioSlider = page.locator('#star-ratio-slider');
-    await expect(starRatioSlider).toBeVisible();
-    await expect(starRatioSlider).toHaveAttribute('aria-label', 'Star Ratio');
-    // Default value is 50%
-    await expect(starRatioSlider).toHaveValue('50');
+    // The ratio slider may sit in the options bar's More panel at narrow widths; the panel is closed again
+    // afterwards so it cannot cover the canvas the star is drawn on.
+    await withBarMore(page, async () => {
+      // Verify Star Ratio / Indent control is present
+      const starRatioSlider = page.locator('#star-ratio-slider');
+      await expect(starRatioSlider).toBeVisible();
+      await expect(starRatioSlider).toHaveAttribute('aria-label', 'Star Ratio');
+      // Default value is 50%
+      await expect(starRatioSlider).toHaveValue('50');
 
-    // Change the Star Ratio and verify it updates
-    await starRatioSlider.fill('75');
-    await expect(starRatioSlider).toHaveValue('75');
+      // Change the Star Ratio and verify it updates
+      await starRatioSlider.fill('75');
+      await expect(starRatioSlider).toHaveValue('75');
+    });
 
     // Draw a star
     const star: Rect = { from: { x: 40, y: 40 }, to: { x: 340, y: 300 } };

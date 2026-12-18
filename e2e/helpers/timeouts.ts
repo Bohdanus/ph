@@ -147,3 +147,9 @@ export const LEAK_AUDIT_TEST_TIMEOUT_MS = LEAK_AUDIT_BUDGET_MS + 60_000;
  * busy machine.
  */
 export const REAL_PHOTO_FILTER_TEST_TIMEOUT_MS = 240_000;
+
+/**
+ * One group of the options-bar audit (`options-bar-polish.spec.ts`): it selects each tool of a group in turn,
+ * measures its bar, opens More and runs an axe scan, so a group of six tools is minutes of work, not seconds.
+ */
+export const OPTIONS_BAR_AUDIT_TEST_TIMEOUT_MS = 300_000;
