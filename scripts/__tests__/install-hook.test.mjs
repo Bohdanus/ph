@@ -1,5 +1,14 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -29,6 +38,21 @@ describe('installHook', () => {
     expect(readFileSync(file, 'utf8')).toBe('#!/bin/sh\necho two\n');
     expect(readdirSync(dir).filter((name) => name.endsWith('.tmp'))).toEqual([]);
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'never writes through a symlink planted at the old predictable temporary name (PEWORK-203)',
+    () => {
+      const file = join(dir, 'planted');
+      const victim = join(dir, 'victim');
+      writeFileSync(victim, 'precious\n');
+      symlinkSync(victim, `${file}.${process.pid}.tmp`);
+
+      installHook(file, '#!/bin/sh\necho hook\n');
+
+      expect(readFileSync(victim, 'utf8')).toBe('precious\n');
+      expect(readFileSync(file, 'utf8')).toBe('#!/bin/sh\necho hook\n');
+    }
+  );
 
   it('leaves identical content untouched', () => {
     const file = join(dir, 'unchanged');
