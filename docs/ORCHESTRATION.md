@@ -38,6 +38,8 @@ refs/heads/main` and `git ls-remote mirror refs/heads/main`). Never infer
    evidence about the exact tested mirror SHA, not a substitute for source
    repository CI or an origin landing.
 
+For an in-flight snapshot and later queued landings, follow the [worked handoff](PAIN-POINTS-REMEDIATION-PLAN.md#publication-handoff-for-a-pinned-snapshot).
+
 For publication after the reviewed local landing, use
 `node scripts/publish-main.mjs --sha <full-reviewed-commit-sha>`. The command
 reads both live remote tips, fetches and verifies those exact tips, and refuses if
