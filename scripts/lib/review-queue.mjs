@@ -1,11 +1,11 @@
 /**
- * Review queue: the planning and worker logic that lets a few reviewer agents drain the King board's Review column
- * in parallel without reviewing the same ticket twice, reviewing their own work, or losing a ticket when a reviewer dies.
+ * Prototype review-queue planning and worker logic for a proposed King-board drain. This module exposes the board interface
+ * and an in-memory implementation of the proposed RPC semantics; it does not itself connect to the live King board.
  *
  * It is written against a small `board` interface (claimReview / renewReview / submitReview / releaseReview) whose
  * semantics are the ones docs/REVIEW-QUEUE-PROPOSAL.md asks the King schema to provide as SQL functions. Until that
- * migration is applied, `createMemoryBoard` implements the same rules in memory, so the logic here is tested now and a
- * Supabase adapter only has to forward four calls.
+ * migration is applied, `createMemoryBoard` implements the same rules in memory for tests. Enabling the proposal would
+ * need both an adapter for the four board calls and the separately described review callback.
  *
  * WHAT MAKES IT RELIABLE
  *  - one lease per review (`reviewer`, `until`, `attempt`); a dead reviewer's lease expires and the ticket returns to the

@@ -7,8 +7,8 @@
  *   publish  --dir D --agent UUID --to UUID                print the King look-up and post statements for accepted verdicts
  *   record-published --dir D --id PACKETID --gen N --pemsg PEMSG-n
  *   collect  --code PEWORK-n --out spec.json [--repo R] [--ref main] [--attempt N] [--acceptance-file F]   build a ticket spec from git (no --dir)
- *   enqueue-ticket --dir D --spec ticket.json              one ticket review: free slots F1-F4 and paid slot P1 from ONE shared packet material
- *   ticket-status --dir D [--expect PEWORK-n=sha,...]   per-ticket gate (4 free + 1 paid), blockers per slot, interval overlaps (read-only)
+ *   enqueue-ticket --dir D --spec ticket.json              legacy optional ticket review: free slots F1-F4 and paid slot P1 from ONE shared packet material
+ *   ticket-status --dir D [--expect PEWORK-n=sha,...]   legacy optional 4-free + 1-paid evaluator; not the current review or landing policy
  *   paid-brief --dir D --id P1PACKETID                     print the brief for the independent paid reviewer session
  *   adjudication-brief --dir D --id P1PACKETID             print the brief asking the paid session to rule on the free findings
  *   retry --dir D --id SLOTID                              void a BLOCKED/INCONCLUSIVE free slot so it runs again (a new generation)

@@ -3707,11 +3707,11 @@ This section carries only the parts a tool author cannot read off that file.
 
 ### 8.0 Required independent review
 
-Every non-trivial tool change needs a fresh read-only review. A tool addition that crosses modules,
-changes durable history/replay, or carries broad regression risk needs two independent reviewers,
-as required by `AGENTS.md` and `docs/ORCHESTRATION.md`. This is common for new tools: split the
-reviews across Photoshop behavior/history correctness and scope/architecture conventions. Fix
-blocking findings and have the affected concern re-reviewed before landing.
+Every non-trivial tool change needs a fresh read-only review. Classify cross-module,
+durable history/replay, and broad-regression work under the current risk policy. C-risk
+work requires a trusted independent non-author review plus evidence for affected
+integration surfaces. Add reviewers only when risk or the task contract requires distinct
+coverage. Fix blocking findings and have the affected concern re-reviewed before landing.
 
 ### 8.1 What the commands do not tell you
 
