@@ -135,22 +135,31 @@ export async function loadIcoFile(file: Blob): Promise<HTMLImageElement> {
 
   const imageCount = view.getUint16(4, true);
   ensureRange(view, 6, imageCount * 16);
-  let bestEntryOffset = 6;
+  // Only entries whose payload is a nonempty range inside the file take part in the ranking. A file
+  // cut short breaks the directory's promise for the entries at its tail and for nothing else, so
+  // ranking first and validating only the winner turned one truncated frame into a refused file.
+  // This screens where the bytes are, not whether they decode: the chosen entry is still the only
+  // one handed to a decoder, and its PNG/DIB checks below still refuse it outright.
+  let bestEntryOffset = -1;
   let bestArea = 0;
   for (let index = 0; index < imageCount; index++) {
     const entryOffset = 6 + index * 16;
+    const size = view.getUint32(entryOffset + 8, true);
+    const offset = view.getUint32(entryOffset + 12, true);
+    if (size === 0 || offset + size > view.byteLength) continue;
     const width = view.getUint8(entryOffset) || 256;
     const height = view.getUint8(entryOffset + 1) || 256;
     const area = width * height;
+    // Strictly greater, so among equal areas the first listed entry keeps winning.
     if (area > bestArea) {
       bestArea = area;
       bestEntryOffset = entryOffset;
     }
   }
+  if (bestEntryOffset < 0) throw new Error('Invalid ICO file');
 
   const imageSize = view.getUint32(bestEntryOffset + 8, true);
   const imageOffset = view.getUint32(bestEntryOffset + 12, true);
-  ensureRange(view, imageOffset, imageSize);
   const image = new Uint8Array(buffer, imageOffset, imageSize);
   if (!isPng(image)) return imageDataToImage(decodeBmpIcon(image), 'Failed to decode ICO image');
 
