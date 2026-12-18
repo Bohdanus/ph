@@ -8,6 +8,7 @@ import {
   getWorkspaceCanvas,
   hasDarkPixels,
   loadImageData,
+  readWorkspaceDocumentSize,
   viewportClip,
 } from './helpers/canvas-helpers';
 import { type CanvasPixelPredicate, waitForCanvasPixels } from './helpers/canvas-redraw';
@@ -320,12 +321,23 @@ test.describe('Layers panel', () => {
      * carries a commented-out `transform: scale(zoom)` that would put the
      * element box outside the viewport again.
      */
-    const region = viewportClip({
-      x: Math.max(box.x, 0),
-      y: Math.max(box.y, 0),
-      width: Math.min(box.x + box.width, viewport.width) - Math.max(box.x, 0),
-      height: Math.min(box.y + box.height, viewport.height) - Math.max(box.y, 0),
-    });
+    const visibleCanvasRegion = (canvasBox: BoundingBox, viewportSize: { width: number; height: number }) =>
+      viewportClip({
+        x: Math.max(canvasBox.x, 0),
+        y: Math.max(canvasBox.y, 0),
+        width: Math.min(canvasBox.x + canvasBox.width, viewportSize.width) - Math.max(canvasBox.x, 0),
+        height: Math.min(canvasBox.y + canvasBox.height, viewportSize.height) - Math.max(canvasBox.y, 0),
+      });
+    let region = visibleCanvasRegion(box, viewport);
+    const getRegion = () => region;
+    const refreshCanvasGeometry = async () => {
+      const currentBox = await getWorkspaceCanvas(page).boundingBox();
+      if (!currentBox) throw new Error('Workspace canvas has no bounding box');
+      const currentViewport = page.viewportSize();
+      if (!currentViewport) throw new Error('Page has no viewport size');
+      region = visibleCanvasRegion(currentBox, currentViewport);
+      return currentBox;
+    };
 
     /** Screenshot of `region`, captured and attached by the shared helper. */
     const capture = (name: string, testInfo: TestInfo) => captureCanvasScreenshot(page, region, testInfo, name);
@@ -364,7 +376,19 @@ test.describe('Layers panel', () => {
     const hasBothStrokes = async (screenshot: Buffer) => (await hasRed(screenshot)) && (await hasGreen(screenshot));
     const greenIsGone = (screenshot: Buffer) => isBare(screenshot, GREEN_SAMPLE);
 
-    return { region, capture, stroke, colorAt, isBare, hasRed, hasGreen, hasBothStrokes, greenIsGone };
+    return {
+      region,
+      getRegion,
+      refreshCanvasGeometry,
+      capture,
+      stroke,
+      colorAt,
+      isBare,
+      hasRed,
+      hasGreen,
+      hasBothStrokes,
+      greenIsGone,
+    };
   };
 
   /**
@@ -444,6 +468,141 @@ test.describe('Layers panel', () => {
     await expect(row).toContainText('Sky');
     await expect(row).not.toContainText('draw 2');
     await expect(row.getByTestId(LAYER_NAME)).toHaveAttribute('contenteditable', 'false');
+  });
+
+  test('pasting through the keyboard after an extreme rename keeps the real layer label valid', async ({ page }) => {
+    test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
+
+    const { getRegion, refreshCanvasGeometry, stroke, colorAt, isBare } = await setup(page);
+    const documentSize = await readWorkspaceDocumentSize(page, 'centered selection paste');
+    const devicePixelRatio = await page.evaluate(() => window.devicePixelRatio);
+    if (!Number.isFinite(devicePixelRatio) || devicePixelRatio <= 0) {
+      throw new RangeError(`Invalid device pixel ratio for canvas pixel checks: ${devicePixelRatio}`);
+    }
+    const selection = {
+      x: Math.round((documentSize.width - 200) / 2),
+      y: Math.round((documentSize.height - 100) / 2),
+      width: 200,
+      height: 100,
+    };
+    let canvas = await refreshCanvasGeometry();
+    const pointsForCanvas = (canvasBox: BoundingBox) => {
+      const canvasPoint = (x: number, y: number) => documentToCanvasOffset(canvasBox, x, y, documentSize);
+      const documentToImageScale = Math.abs(canvasPoint(1, 0).x - canvasPoint(0, 0).x) * devicePixelRatio;
+      if (!Number.isFinite(documentToImageScale) || documentToImageScale <= 0) {
+        throw new RangeError(`Invalid document-to-image scale for canvas pixel checks: ${documentToImageScale}`);
+      }
+      // The outside absence radius is measured in captured image pixels; leave two more pixels of margin.
+      const outsideSampleDocumentOffset = Math.ceil((ABSENCE_SAMPLE_RADIUS + 2) / documentToImageScale);
+      if (
+        selection.x <= outsideSampleDocumentOffset ||
+        documentSize.width - (selection.x + selection.width) <= outsideSampleDocumentOffset
+      ) {
+        throw new RangeError('Document is too small to sample outside both selection edges');
+      }
+      return {
+        copiedRedPoint: canvasPoint(selection.x + 100, selection.y + 50),
+        copiedLeftEdgeRedPoint: canvasPoint(selection.x + 5, selection.y + 50),
+        copiedRightEdgeRedPoint: canvasPoint(selection.x + selection.width - 5, selection.y + 50),
+        sourceOnlyLeftRedPoint: canvasPoint(selection.x - outsideSampleDocumentOffset, selection.y + 50),
+        sourceOnlyRightRedPoint: canvasPoint(
+          selection.x + selection.width + outsideSampleDocumentOffset,
+          selection.y + 50
+        ),
+      };
+    };
+    let samplePoints = pointsForCanvas(canvas);
+    // Span the document so scale-based outside probes remain on source paint after layout changes.
+    await stroke('#ff0000', {
+      from: documentToCanvasOffset(canvas, 1, selection.y + 50, documentSize),
+      to: documentToCanvasOffset(canvas, documentSize.width - 1, selection.y + 50, documentSize),
+    });
+    const sourceHasRedInsideAndOutsideSelection = async (screenshot: Buffer) =>
+      isRed(await colorAt(screenshot, samplePoints.copiedRedPoint, STROKE_SAMPLE_RADIUS)) &&
+      isRed(await colorAt(screenshot, samplePoints.copiedLeftEdgeRedPoint, STROKE_SAMPLE_RADIUS)) &&
+      isRed(await colorAt(screenshot, samplePoints.copiedRightEdgeRedPoint, STROKE_SAMPLE_RADIUS)) &&
+      isRed(await colorAt(screenshot, samplePoints.sourceOnlyLeftRedPoint, STROKE_SAMPLE_RADIUS)) &&
+      isRed(await colorAt(screenshot, samplePoints.sourceOnlyRightRedPoint, STROKE_SAMPLE_RADIUS));
+    await waitForCanvasPixels(page, getRegion(), sourceHasRedInsideAndOutsideSelection, {
+      description: 'source paint on both sides of the intended copy boundary',
+    });
+
+    const rows = page.getByTestId(LAYER_ROW);
+    await expect(rows).toHaveCount(2);
+    const sourceRow = rows.first();
+    await expect(sourceRow).toContainText('draw 2');
+    await expect(rows.nth(1)).toContainText('Blank 1');
+    const sourceLayerId = await sourceRow.getAttribute('data-layer-id');
+    if (!sourceLayerId) throw new Error('Source layer row has no stable layer id');
+    await enterRenameMode(sourceRow);
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.type('Layer 9007199254740991');
+    await page.keyboard.press('Enter');
+    const renamedSourceBeforePaste = sourceRow.getByTestId(LAYER_NAME);
+    await expect(renamedSourceBeforePaste).toHaveText('Layer 9007199254740991');
+    await expect(renamedSourceBeforePaste).toHaveAttribute('contenteditable', 'false');
+
+    const currentDocumentSize = await readWorkspaceDocumentSize(page, 'selection paste after extreme rename');
+    expect(currentDocumentSize).toEqual(documentSize);
+    canvas = await refreshCanvasGeometry();
+    samplePoints = pointsForCanvas(canvas);
+    await waitForCanvasPixels(page, getRegion(), sourceHasRedInsideAndOutsideSelection, {
+      description: 'source paint at the refreshed copy-boundary probes after rename',
+    });
+
+    await clickToolButton(page, 'rectangular-selection');
+    const copyButton = page.getByRole('button', { name: 'Copy', exact: true });
+    const pasteButton = page.getByRole('button', { name: 'Paste', exact: true });
+    await expect(copyButton).toBeDisabled();
+    await expect(pasteButton).toBeDisabled();
+    const from = documentToCanvasOffset(canvas, selection.x, selection.y, documentSize);
+    const to = documentToCanvasOffset(
+      canvas,
+      selection.x + selection.width,
+      selection.y + selection.height,
+      documentSize
+    );
+    await page.mouse.move(canvas.x + from.x, canvas.y + from.y);
+    await page.mouse.down();
+    await page.mouse.move(canvas.x + to.x, canvas.y + to.y, { steps: 8 });
+    await page.mouse.up();
+
+    await expect(copyButton).toBeEnabled();
+    await copyButton.click();
+    await expect(pasteButton).toBeEnabled();
+    await page.keyboard.press('ControlOrMeta+v');
+
+    await expect(rows).toHaveCount(3);
+    const pastedRow = rows.first();
+    // The seeded Blank 1 and drawn 2 layers occupy orders 1 and 2; the factory adds order 3 to the safe base.
+    await expect(pastedRow.getByTestId(LAYER_NAME)).toHaveText('Layer 1 3');
+    const pastedLayerId = await pastedRow.getAttribute('data-layer-id');
+    if (!pastedLayerId) throw new Error('Pasted layer row has no stable layer id');
+    expect(pastedLayerId).not.toBe(sourceLayerId);
+    const persistedNames = (await page.getByTestId(LAYER_NAME).allTextContents()).map((name) => name.trim());
+    expect(new Set(persistedNames).size).toBe(persistedNames.length);
+
+    const renamedSourceRow = page.locator(`[data-testid="${LAYER_ROW}"][data-layer-id="${sourceLayerId}"]`);
+    await expect(renamedSourceRow.getByTestId(LAYER_NAME)).toHaveText('Layer 9007199254740991');
+    await renamedSourceRow.getByRole('button', { name: HIDE_LAYER }).click();
+    await expect(renamedSourceRow.getByRole('button', { name: SHOW_LAYER })).toBeVisible();
+
+    const deselectButton = page.getByRole('button', { name: 'Deselect', exact: true });
+    await expect(deselectButton).toBeEnabled();
+    await deselectButton.click();
+    await expect(deselectButton).toBeDisabled();
+
+    canvas = await refreshCanvasGeometry();
+    samplePoints = pointsForCanvas(canvas);
+    const onlyCopiedRedRemains = async (screenshot: Buffer) =>
+      isRed(await colorAt(screenshot, samplePoints.copiedRedPoint, STROKE_SAMPLE_RADIUS)) &&
+      isRed(await colorAt(screenshot, samplePoints.copiedLeftEdgeRedPoint, STROKE_SAMPLE_RADIUS)) &&
+      isRed(await colorAt(screenshot, samplePoints.copiedRightEdgeRedPoint, STROKE_SAMPLE_RADIUS)) &&
+      (await isBare(screenshot, samplePoints.sourceOnlyLeftRedPoint)) &&
+      (await isBare(screenshot, samplePoints.sourceOnlyRightRedPoint));
+    await waitForCanvasPixels(page, getRegion(), onlyCopiedRedRemains, {
+      description: 'copied paint remains inside the selection while source-only paint disappears',
+    });
   });
 
   test('abandoning a rename with Escape keeps the original name', async ({ page }) => {
