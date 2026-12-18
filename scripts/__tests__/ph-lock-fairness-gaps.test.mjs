@@ -375,7 +375,7 @@ describe('ticket queue: the fail-open cap', () => {
   // waitForTurn counts every replacement over the whole wait and never resets. A waiter whose ticket is removed eleven times,
   // each time after it had seen the replacement, gives up its place and logs. Either reset the counter once a replacement is
   // seen (then remove `.fails`), or change the sentence to "ten replacements in total".
-  it.fails('only counts replacement tickets that were never seen', async () => {
+  it('only counts replacement tickets that were never seen', async () => {
     const { lockDir } = fixture();
     vi.useFakeTimers();
     const ahead = createTicket(lockDir, CLASS, { cmd: 'ahead' });
@@ -461,7 +461,7 @@ describe('ph-lock acquisition: ticket wiring', () => {
 
   // PROPOSED TRIPWIRE: production should say so (once) when it runs without queue ordering because no ticket could be made, as it
   // already does when replacement tickets are never seen. Today the fail-open is silent. Remove `.fails` once a line is logged.
-  it.fails('says so, once, when it has to run without a ticket', async () => {
+  it('says so, once, when it has to run without a ticket', async () => {
     const { lockDir, env } = fixture();
     mkdirSync(lockDir, { recursive: true });
     writeFileSync(path.join(lockDir, 'tickets'), 'not a directory');
@@ -499,7 +499,7 @@ describe('ph-lock acquisition: ticket wiring', () => {
   // PROPOSED TRIPWIRE: a start-token mismatch must prove a reused pid dead even when the pid is one this user may not signal
   // (EPERM). ticketOwnerLive returns true on EPERM before it ever compares the tokens, so a dead waiter whose pid was reused by a
   // root-owned process keeps its ticket (and, until it goes stale, the head of the line) for as long as that process lives.
-  it.fails('treats a reused pid as dead even when signalling it is not permitted', () => {
+  it('treats a reused pid as dead even when signalling it is not permitted', () => {
     const record = { id: 'ghost', pid: 4242, startToken: 'T-old' };
     const kill = vi.spyOn(process, 'kill').mockImplementation(() => {
       throw Object.assign(new Error('not permitted'), { code: 'EPERM' });
