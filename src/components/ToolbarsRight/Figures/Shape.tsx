@@ -267,7 +267,7 @@ const Shape: React.FC = () => {
   }, [args, brushScale, color, figure, lineWidth, dpr]);
 
   return (
-    <div className="flex flex-row flex-wrap items-center gap-4 h-full">
+    <div className="flex flex-row items-center gap-4 h-full">
       <label className="flex flex-col gap-1 text-[10px] font-medium text-gray-700 dark:text-gray-300">
         Tool mode
         <select

@@ -70,7 +70,8 @@ export function useBarOverflow(wrapperRef: RefObject<HTMLElement | null>, toolKe
     row.setAttribute('data-bar-row', '');
     const gap = Number.parseFloat(getComputedStyle(row).columnGap) || 0;
     const available = wrapper.clientWidth;
-    const shown = children.filter((child) => child.offsetWidth > 0 && !isHelp(child));
+    // Help boxes take room on the row like any other child, so they count here; they are only exempt from moving.
+    const shown = children.filter((child) => child.offsetWidth > 0);
     const widthOf = (items: HTMLElement[]) =>
       items.reduce((sum, child, index) => sum + child.offsetWidth + (index === 0 ? 0 : gap), 0);
     if (widthOf(shown) <= available) {
@@ -83,7 +84,7 @@ export function useBarOverflow(wrapperRef: RefObject<HTMLElement | null>, toolKe
     const isSlider = (child: HTMLElement) => !!child.querySelector('input[type="range"]');
     const candidates = shown
       .map((child, order) => ({ child, order }))
-      .filter(({ child }) => !isPinned(child))
+      .filter(({ child }) => !isPinned(child) && !isHelp(child))
       .sort((a, b) => Number(isSlider(b.child)) - Number(isSlider(a.child)) || b.order - a.order);
     const remaining = new Set(shown);
     for (const { child } of candidates) {
