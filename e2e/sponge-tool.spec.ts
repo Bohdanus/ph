@@ -10,6 +10,14 @@ import {
   waitForFlyout,
 } from './helpers/toolbar-helpers';
 import { PAINT_TOOLS_TEST_TIMEOUT_MS } from './helpers/timeouts';
+import { chromaScale } from '../src/tools/sponge.ts';
+import {
+  linearRgbToOklab,
+  linearToSrgb8,
+  oklabToOklch,
+  skinProtection,
+  srgb8ToLinear,
+} from '../src/util/scene-linear-tonal.ts';
 
 /**
  * The Sponge Tool: the third member of the `O` toning flyout, beside the Dodge and the Burn.
@@ -90,6 +98,10 @@ const BAND_LUMA = 102;
  * not. Level assertions compare against this; chroma assertions compare against `BAND_LUMA`.
  */
 const BAND_MEAN = 104;
+
+/** A band fixture colour, with its channels spelled out so no test re-parses the hex. */
+type BandColour = { hex: string; r: number; g: number; b: number };
+const DEFAULT_BAND: BandColour = { hex: BAND_COLOUR, r: BAND_RED, g: BAND_GREEN, b: BAND_BLUE };
 
 /**
  * The drawn band's extent, from `pointsBoundingPos` (`src/util/draw.ts:6-27`), which pads the
@@ -297,6 +309,14 @@ async function setVibrance(page: Page, checked: boolean): Promise<void> {
   await expect(checkbox).toBeChecked({ checked });
 }
 
+/** One of the Sponge bar's app-specific checkboxes, by its visible label. */
+async function setSpongeOption(page: Page, name: 'Protect skin tones' | 'Scene-linear', checked: boolean) {
+  const checkbox = page.getByRole('checkbox', { name, exact: true });
+  await expect(checkbox).toBeVisible();
+  if ((await checkbox.isChecked()) !== checked) await checkbox.setChecked(checked);
+  await expect(checkbox).toBeChecked({ checked });
+}
+
 /**
  * Sets a Sponge range input by value.
  *
@@ -400,11 +420,11 @@ function spongeStroke(page: Page, geometry: Geometry) {
  * AFTER activation, because `Draw.tsx` syncs the store colour into the tool args on mount, and
  * `setForegroundColor(…, true)` verifies the swatch the draw tool will actually stroke with.
  */
-async function paintColourBand(page: Page): Promise<Geometry> {
+async function paintColourBand(page: Page, colour: BandColour = DEFAULT_BAND): Promise<Geometry> {
   await clickToolButton(page, 'draw');
   await setSlider(page, 'Size', String(BAND_LINE_WIDTH));
   await setDrawOpacity(page);
-  await setForegroundColor(page, BAND_COLOUR, true);
+  await setForegroundColor(page, colour.hex, true);
 
   const geometry = await workspaceGeometry(page);
   await strokeDocument(page, geometry, { x: BAND_START_X, y: BAND_Y }, { x: BAND_END_X, y: BAND_Y }, 20);
@@ -413,7 +433,7 @@ async function paintColourBand(page: Page): Promise<Geometry> {
       message: 'the band was drawn and the workspace repainted',
       ...pollOptions,
     })
-    .toBe(BAND_MEAN);
+    .toBe(Math.round((colour.r + colour.g + colour.b) / 3));
   return geometry;
 }
 
@@ -449,6 +469,75 @@ async function expectWindow(
   message: string
 ): Promise<void> {
   await expect.poll(async () => readWindow(page, geometry, point), { message, ...pollOptions }).toEqual(expected);
+}
+
+/**
+ * One Sponge stroke, read, and rolled back to the verified starting pixels.
+ *
+ * Returning to `before` through `Meta+Z` is both the isolation between the OFF run and the ON run
+ * (they start from byte-identical pixels, not from a second fixture) and the undo assertion for the
+ * option under test: a stroke that did not reach history cannot be replayed away.
+ */
+async function strokeReadAndUndo(
+  page: Page,
+  geometry: Geometry,
+  before: ImageDataResult
+): Promise<{ r: number; g: number; b: number }> {
+  await spongeStroke(page, geometry);
+  await expect
+    .poll(async () => readWindow(page, geometry, INSIDE), {
+      message: 'the stroke must change the covered pixels',
+      ...pollOptions,
+    })
+    .not.toEqual(before);
+  const result = meanChannels(await readWindow(page, geometry, INSIDE));
+  await page.keyboard.press('Meta+z');
+  await expectWindow(page, geometry, INSIDE, before, 'Meta+Z must restore the starting pixels');
+  return result;
+}
+
+/** `strokeReadAndUndo`, plus the brush-not-filter probe and the spread, for the scene-linear test. */
+async function strokeReadAndUndoWithOutside(
+  page: Page,
+  geometry: Geometry,
+  before: ImageDataResult,
+  outsideBefore: ImageDataResult
+): Promise<{ channels: { r: number; g: number; b: number }; spread: number }> {
+  await spongeStroke(page, geometry);
+  await expect
+    .poll(async () => readWindow(page, geometry, INSIDE), {
+      message: 'the stroke must change the covered pixels',
+      ...pollOptions,
+    })
+    .not.toEqual(before);
+  const inside = await readWindow(page, geometry, INSIDE);
+  expect(await readWindow(page, geometry, OUTSIDE), 'pixels outside the footprint stay byte-identical').toEqual(
+    outsideBefore
+  );
+  await page.keyboard.press('Meta+z');
+  await expectWindow(page, geometry, INSIDE, before, 'Meta+Z must restore the starting pixels');
+  return { channels: meanChannels(inside), spread: spreadOf(inside) };
+}
+
+/** The grey a full scene-linear Desaturate leaves: Oklab lightness held, chroma removed. */
+function sceneLinearGrey(colour: BandColour): number {
+  const lab = linearRgbToOklab({
+    r: srgb8ToLinear(colour.r),
+    g: srgb8ToLinear(colour.g),
+    b: srgb8ToLinear(colour.b),
+  });
+  return linearToSrgb8(lab.L ** 3);
+}
+
+/** `chromaScale`'s own answer for a full-Flow, full-coverage Saturate, Vibrance off. */
+function legacySaturate(colour: BandColour, protectSkin: boolean) {
+  const { r, g, b } = chromaScale({ r: colour.r, g: colour.g, b: colour.b, a: 255 }, 'saturate', 1, false, protectSkin);
+  return { r, g, b };
+}
+
+/** Largest per-channel distance between two channel triples. */
+function channelDistance(a: { r: number; g: number; b: number }, b: { r: number; g: number; b: number }): number {
+  return Math.max(Math.abs(a.r - b.r), Math.abs(a.g - b.g), Math.abs(a.b - b.b));
 }
 
 test.describe('Sponge tool', () => {
@@ -869,6 +958,126 @@ test.describe('Sponge tool', () => {
       .soft(spreadOf(await readWindow(page, sponged, INSIDE)), 'the replayed window is back at the fixture spread')
       .toBe(BAND_SPREAD);
   });
+
+  /**
+   * 7b. SCENE-LINEAR IS A DIFFERENT MODEL, NOT A LABEL.
+   *
+   * With `sceneLinear` on, `sponge()` hands the stroke to `applyToneToRgba8` instead of
+   * `scalePaintedChroma`. A full-Flow Desaturate then removes all Oklab chroma while HOLDING Oklab
+   * lightness, so the grey it lands on is `linearToSrgb8(L ** 3)` of the source colour, where the
+   * legacy path lands on the Rec. 709 luma of the ENCODED channels (102 for `#c85020`). The two
+   * greys are different numbers for the same pixels, and that difference is what this asserts,
+   * on pixels that start byte-identical (the second run begins after an undo that is itself checked).
+   */
+  test('Scene-linear Desaturate changes the covered pixels differently from the legacy model, and undo restores them', async ({
+    page,
+  }) => {
+    const geometry = await paintColourBand(page);
+    const before = await readWindow(page, geometry, INSIDE);
+    const outsideBefore = await readWindow(page, geometry, OUTSIDE);
+
+    await selectSponge(page, 'desaturate');
+    await setSpongeOption(page, 'Scene-linear', true);
+    const linearGeometry = await workspaceGeometry(page);
+
+    const expectedGrey = sceneLinearGrey(DEFAULT_BAND);
+    expect(
+      Math.abs(expectedGrey - BAND_LUMA),
+      'the fixture must make the two models disagree, or this test could not tell them apart'
+    ).toBeGreaterThan(3);
+
+    const on = await strokeReadAndUndoWithOutside(page, linearGeometry, before, outsideBefore);
+    expect(on.spread, 'a scene-linear Desaturate removes the chroma it covers').toBeLessThanOrEqual(1);
+    expect(
+      channelDistance(on.channels, { r: expectedGrey, g: expectedGrey, b: expectedGrey }),
+      `scene-linear grey must be the lightness-held grey ${expectedGrey}, got ${JSON.stringify(on.channels)}`
+    ).toBeLessThanOrEqual(1);
+
+    await setSpongeOption(page, 'Scene-linear', false);
+    const legacyGeometry = await workspaceGeometry(page);
+    const off = await strokeReadAndUndoWithOutside(page, legacyGeometry, before, outsideBefore);
+    expect(off.channels, 'with Scene-linear off the legacy pivot is unchanged').toEqual({
+      r: BAND_LUMA,
+      g: BAND_LUMA,
+      b: BAND_LUMA,
+    });
+
+    expect(
+      channelDistance(on.channels, off.channels),
+      `Scene-linear must differ from legacy on identical pixels (on ${JSON.stringify(on.channels)}, off ${JSON.stringify(off.channels)})`
+    ).toBeGreaterThan(3);
+  });
+
+  /**
+   * 7c. PROTECT SKIN TONES HOLDS BACK A SATURATE ON SKIN, AND ONLY ON SKIN.
+   *
+   * `chromaScale` multiplies the Saturate amount by `skinProtection(hue)` of the pixel's Oklab hue:
+   * 0.35 at the 46 degree centre, 1 far from it. The skin patch is `#be8c6e` (190, 140, 110), a
+   * mid-tone that is not clamped by a full legacy Saturate, so its change is the plain scale. The
+   * blue patch (70, 100, 160) sits more than 150 degrees of hue from the window, where the
+   * multiplier is 1, so the option must be invisible there. Vibrance is switched off so the
+   * headroom cap cannot mask the difference; the expectations come from `chromaScale` itself.
+   */
+  for (const fixture of [
+    { name: 'a skin tone', colour: { hex: '#be8c6e', r: 190, g: 140, b: 110 }, protectedLess: true },
+    { name: 'a saturated blue', colour: { hex: '#4664a0', r: 70, g: 100, b: 160 }, protectedLess: false },
+  ]) {
+    test(`Protect skin tones changes ${fixture.name} ${fixture.protectedLess ? 'less' : 'exactly the same'} as without it`, async ({
+      page,
+    }) => {
+      const { colour } = fixture;
+      const hue = oklabToOklch(
+        linearRgbToOklab({ r: srgb8ToLinear(colour.r), g: srgb8ToLinear(colour.g), b: srgb8ToLinear(colour.b) })
+      ).h;
+      if (fixture.protectedLess) {
+        expect(skinProtection(hue), 'the fixture is inside the skin hue window').toBeLessThan(0.6);
+      } else {
+        expect(skinProtection(hue), 'the fixture is outside the skin hue window').toBeGreaterThan(0.99);
+      }
+
+      const geometry = await paintColourBand(page, colour);
+      const before = await readWindow(page, geometry, INSIDE);
+      expect(meanChannels(before), 'the fixture reads as the colour that was drawn').toEqual({
+        r: colour.r,
+        g: colour.g,
+        b: colour.b,
+      });
+
+      await selectSponge(page, 'saturate');
+      await setVibrance(page, false);
+      await setSpongeOption(page, 'Scene-linear', false);
+
+      await setSpongeOption(page, 'Protect skin tones', false);
+      const unprotected = await strokeReadAndUndo(page, await workspaceGeometry(page), before);
+
+      await setSpongeOption(page, 'Protect skin tones', true);
+      const protectedRun = await strokeReadAndUndo(page, await workspaceGeometry(page), before);
+
+      expect(
+        channelDistance(unprotected, legacySaturate(colour, false)),
+        `unprotected stroke ${JSON.stringify(unprotected)} must match chromaScale`
+      ).toBeLessThanOrEqual(1);
+      expect(
+        channelDistance(protectedRun, legacySaturate(colour, true)),
+        `protected stroke ${JSON.stringify(protectedRun)} must match chromaScale`
+      ).toBeLessThanOrEqual(1);
+
+      const spread = (c: { r: number; g: number; b: number }) => Math.max(c.r, c.g, c.b) - Math.min(c.r, c.g, c.b);
+      const startSpread = Math.max(colour.r, colour.g, colour.b) - Math.min(colour.r, colour.g, colour.b);
+      if (fixture.protectedLess) {
+        expect(spread(unprotected), 'the unprotected stroke saturates the skin').toBeGreaterThan(startSpread);
+        expect(spread(protectedRun), 'the protected stroke still saturates a little').toBeGreaterThan(startSpread);
+        expect(
+          spread(protectedRun),
+          `protected spread ${spread(protectedRun)} must be below unprotected ${spread(unprotected)}`
+        ).toBeLessThan(spread(unprotected));
+        expect(protectedRun.r - colour.r, 'protected red moves less').toBeLessThan(unprotected.r - colour.r);
+      } else {
+        expect(spread(unprotected), 'the blue is saturated either way').toBeGreaterThan(startSpread);
+        expect(protectedRun, 'a non-skin colour changes the same with the option on').toEqual(unprotected);
+      }
+    });
+  }
 
   /**
    * 8. THE BAR CARRIES PHOTOSHOP'S FIVE CONTROLS AND THE DOCUMENTED APP EXTENSIONS (Protect skin tones, Scene-linear).
