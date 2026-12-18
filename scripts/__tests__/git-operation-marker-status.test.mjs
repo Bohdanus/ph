@@ -27,7 +27,7 @@ import { chmodSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { OPERATION_MARKERS, readOperations } from '../lib/git-operation-state.mjs';
-import { probeOperationMarkers } from '../lib/git-operation-marker-status.mjs';
+import { probeOperationMarkers, readOperationsForSafety } from '../lib/git-operation-marker-status.mjs';
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -600,6 +600,7 @@ describe('probeOperationMarkers against real disposable git repositories', () =>
       expect(result.unknown.every((entry) => entry.reason === 'permission' && entry.code === 'EACCES')).toBe(true);
       // The bug being fixed: the legacy probe calls this directory clean.
       expect(readOperations(gitDir)).toEqual([]);
+      expect(() => readOperationsForSafety(gitDir)).toThrow(/unreadable: permission/);
     });
   });
 
@@ -616,6 +617,16 @@ describe('probeOperationMarkers against real disposable git repositories', () =>
       expect(result.state).toBe('present');
       expect(result.unknown.every((entry) => entry.reason === 'git-dir-unreadable')).toBe(true);
     });
+  });
+
+  it('refuses unknown or changed marker state before destructive use', () => {
+    const unknown = probeOperationMarkers(GIT_DIR, { fs: fakeFs({ markers: { MERGE_HEAD: 'EACCES' } }) });
+    expect(() => readOperationsForSafety(GIT_DIR, { probe: () => unknown, read: () => [] })).toThrow(/unreadable/);
+
+    const present = probeOperationMarkers(GIT_DIR, { fs: fakeFs({ markers: { MERGE_HEAD: 'file' } }) });
+    expect(() => readOperationsForSafety(GIT_DIR, { probe: () => present, read: () => [] })).toThrow(/changed/);
+    const operations = [{ operation: 'merge', marker: 'MERGE_HEAD', value: 'abc' }];
+    expect(readOperationsForSafety(GIT_DIR, { probe: () => present, read: () => operations })).toEqual(operations);
   });
 
   it('reports UNKNOWN, not absent, for a real git dir that does not exist', () => {

@@ -392,3 +392,21 @@ describe('ellipsePointsFromDrag', () => {
     expect(big.length).toBeGreaterThan(small.length);
   });
 });
+
+describe('PEWORK-468 document bound', () => {
+  it('clips a marquee dragged past the canvas edge to the document without resizing the ellipse', () => {
+    const size = { width: 200, height: 120 };
+    const pts = ellipsePointsFromDrag(drag({ x: 150, y: 20 }, { x: 400, y: 100 }), size)!;
+    expect(pts.length).toBeGreaterThan(3);
+    for (const p of pts) {
+      expect(p.x).toBeGreaterThanOrEqual(-1e-9);
+      expect(p.x).toBeLessThanOrEqual(200 + 1e-9);
+      expect(p.y).toBeGreaterThanOrEqual(-1e-9);
+      expect(p.y).toBeLessThanOrEqual(120 + 1e-9);
+    }
+    expect(Math.max(...pts.map((p) => p.x))).toBeCloseTo(200, 6);
+  });
+  it('returns null for a marquee wholly outside the document', () => {
+    expect(ellipsePointsFromDrag(drag({ x: 300, y: 20 }, { x: 400, y: 100 }), { width: 200, height: 120 })).toBeNull();
+  });
+});

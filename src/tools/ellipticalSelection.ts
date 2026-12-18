@@ -1,4 +1,4 @@
-import type { Point, RectXYSorted } from '../contexts/general-types.ts';
+import type { Point, RectXYSorted, Size } from '../contexts/general-types.ts';
 import type { ProcessorToolParams } from './toolProcessors.ts';
 
 /**
@@ -267,8 +267,45 @@ export function ellipsePointsInRect(rect: RectXYSorted): Point[] {
  * the same arguments, so the outline the user watched being drawn and the polygon that
  * lands in the store are the same points by construction rather than by agreement.
  */
-export function ellipsePointsFromDrag(drag: EllipticalMarqueeDrag): Point[] | null {
+export function ellipsePointsFromDrag(drag: EllipticalMarqueeDrag, bounds?: Size): Point[] | null {
   const rect = resolveEllipseRect(drag);
+  if (!rect) return null;
+  const points = ellipsePointsInRect(rect);
 
-  return rect ? ellipsePointsInRect(rect) : null;
+  return bounds ? clipPolygonToSize(points, bounds) : points;
+}
+
+/** Sutherland-Hodgman clip of a polygon to [0,width]x[0,height]; empty result becomes null. */
+function clipPolygonToSize(points: Point[], { width, height }: Size): Point[] | null {
+  type Edge = { inside: (p: Point) => boolean; cut: (a: Point, b: Point) => Point };
+  const edges: Edge[] = [
+    { inside: (p) => p.x >= 0, cut: (a, b) => ({ x: 0, y: a.y + ((b.y - a.y) * (0 - a.x)) / (b.x - a.x) }) },
+    {
+      inside: (p) => p.x <= width,
+      cut: (a, b) => ({ x: width, y: a.y + ((b.y - a.y) * (width - a.x)) / (b.x - a.x) }),
+    },
+    { inside: (p) => p.y >= 0, cut: (a, b) => ({ y: 0, x: a.x + ((b.x - a.x) * (0 - a.y)) / (b.y - a.y) }) },
+    {
+      inside: (p) => p.y <= height,
+      cut: (a, b) => ({ y: height, x: a.x + ((b.x - a.x) * (height - a.y)) / (b.y - a.y) }),
+    },
+  ];
+  let output = points;
+  for (const edge of edges) {
+    const input = output;
+    output = [];
+    for (let i = 0; i < input.length; i++) {
+      const current = input[i];
+      const previous = input[(i + input.length - 1) % input.length];
+      if (edge.inside(current)) {
+        if (!edge.inside(previous)) output.push(edge.cut(previous, current));
+        output.push(current);
+      } else if (edge.inside(previous)) {
+        output.push(edge.cut(previous, current));
+      }
+    }
+    if (output.length === 0) return null;
+  }
+
+  return output.length >= 3 ? output : null;
 }

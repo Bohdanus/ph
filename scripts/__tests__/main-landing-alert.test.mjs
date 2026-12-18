@@ -18,7 +18,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import {
@@ -34,6 +34,7 @@ import {
   recordedPidStates,
   resetOrphanAutoMergeFailover,
   runMergeReleaseAfterLanding,
+  protectDetachedWatcherStderr,
   startWatcher,
   watch,
 } from '../main-landing.mjs';
@@ -1037,6 +1038,47 @@ describe('main landing alert claims', () => {
       leaseId: owner.leaseId,
     });
     expect(existsSync(controlFile)).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')('keeps the detached watcher alive when its ready pipe closes', async () => {
+    expect(protectDetachedWatcherStderr).toBeTypeOf('function');
+    const moduleUrl = pathToFileURL(resolve('scripts/main-landing.mjs')).href;
+    for (const guarded of [false, true]) {
+      const source = `
+        import { protectDetachedWatcherStderr } from ${JSON.stringify(moduleUrl)};
+        ${guarded ? 'protectDetachedWatcherStderr();' : ''}
+        process.stdout.write('ready');
+        process.stdin.once('data', () => {
+          process.stdin.pause();
+          process.stderr.write('watcher diagnostic\\n');
+          setTimeout(() => process.stdout.write('survived'), 50);
+        });
+      `;
+      const child = spawn(process.execPath, ['--input-type=module', '-e', source], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      let output = '';
+      let diagnostics = '';
+      child.stderr.on('data', (chunk) => (diagnostics += chunk));
+      child.stdout.on('data', (chunk) => (output += chunk));
+      const closed = new Promise((resolve) => child.once('close', (code) => resolve(code)));
+      try {
+        await new Promise((resolve, reject) => {
+          child.stdout.once('data', resolve);
+          child.once('error', reject);
+          child.once('exit', (code) => reject(new Error('watcher exited before ready: ' + code + ' ' + diagnostics)));
+        });
+        const pipeClosed = new Promise((resolve) => child.stderr.once('close', resolve));
+        child.stderr.destroy();
+        await pipeClosed;
+        child.stdin.end('go');
+        const code = await closed;
+        expect(code === 0).toBe(guarded);
+        expect(output.includes('survived')).toBe(guarded);
+      } finally {
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      }
+    }
   });
 
   it('waits for the detached watcher readiness token before returning', async () => {
