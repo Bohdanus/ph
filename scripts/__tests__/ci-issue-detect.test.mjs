@@ -973,29 +973,48 @@ describe('CI Failure Analysis workflow artifact contract', () => {
       removeDir(dir);
     }
   });
-  it('uploads a read-only shadow plan for the exact analyzed source run', () => {
-    const workflow = readFileSync(
-      join(import.meta.dirname, '..', '..', '.github', 'workflows', 'ci-failure-analysis.yml'),
-      'utf8'
-    ).replace(/\r\n/g, '\n');
-    expect(workflow).toContain("if: ${{ steps.analyze.outcome == 'success' && steps.receipt.outcome == 'success' }}");
-    expect(workflow).toContain('--run-id "$RUN_ID" --run-attempt "$RUN_ATTEMPT" --head-sha "$HEAD_SHA"');
-    expect(workflow).toMatch(/id: shadow\n[^\n]*\n\s*continue-on-error: true/);
-    expect(workflow).toMatch(/id: shadow-upload\n[^\n]*\n\s*continue-on-error: true/);
-    expect(workflow).toContain('WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}');
-    expect(workflow).toContain('--require-workflow-identity');
-    expect(workflow).toContain('node scripts/ci-ledger-shadow.mjs plan --repo "$REPO" --workflow-id "$WORKFLOW_ID"');
-    expect(workflow).toContain('".ci-reports/ci-analysis-${RUN_ID}.json" > "${plan}.tmp"');
-    expect(workflow).toContain('id: receipt');
-    expect(workflow).toContain('RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}');
-    expect(workflow).toContain('HEAD_SHA: ${{ github.event.workflow_run.head_sha }}');
-    expect(workflow).toContain("steps.shadow.outcome == 'success' || steps.shadow.outcome == 'failure'");
-    expect(workflow).toContain('if (( plan_status != 0 )); then exit "$plan_status"; fi');
-    expect(workflow).toContain('path: .ci-reports/ci-shadow-${{ github.event.workflow_run.id }}.json');
-    expect(workflow).toContain('Coverage gaps: ');
-    expect(workflow).toContain('No ledger writes or ticket assignments were made.');
-    expect(workflow).toContain('::warning::CI shadow preprocessing or artifact upload failed');
-  });
+  it.each(['\n', '\r\n'])(
+    'uploads a read-only shadow plan for the exact analyzed source run with %j endings',
+    (eol) => {
+      const workflow = readFileSync(
+        join(import.meta.dirname, '..', '..', '.github', 'workflows', 'ci-failure-analysis.yml'),
+        'utf8'
+      ).replace(/\r?\n/g, eol);
+      expect(workflow).toContain("if: ${{ steps.analyze.outcome == 'success' && steps.receipt.outcome == 'success' }}");
+      expect(workflow).toContain('--run-id "$RUN_ID" --run-attempt "$RUN_ATTEMPT" --head-sha "$HEAD_SHA"');
+      const steps = parseYaml(workflow).jobs['analyze-failure'].steps;
+      const isAdvisoryStep = (entries, id) => {
+        const matches = entries.filter((step) => step.id === id);
+        return matches.length === 1 && matches[0]['continue-on-error'] === true;
+      };
+      for (const id of ['shadow', 'shadow-upload']) expect(isAdvisoryStep(steps, id)).toBe(true);
+      expect(
+        isAdvisoryStep(
+          steps.filter((step) => step.id !== 'shadow'),
+          'shadow'
+        )
+      ).toBe(false);
+      expect(
+        isAdvisoryStep(
+          steps.map((step) => (step.id === 'shadow-upload' ? { ...step, 'continue-on-error': false } : step)),
+          'shadow-upload'
+        )
+      ).toBe(false);
+      expect(workflow).toContain('WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}');
+      expect(workflow).toContain('--require-workflow-identity');
+      expect(workflow).toContain('node scripts/ci-ledger-shadow.mjs plan --repo "$REPO" --workflow-id "$WORKFLOW_ID"');
+      expect(workflow).toContain('".ci-reports/ci-analysis-${RUN_ID}.json" > "${plan}.tmp"');
+      expect(workflow).toContain('id: receipt');
+      expect(workflow).toContain('RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}');
+      expect(workflow).toContain('HEAD_SHA: ${{ github.event.workflow_run.head_sha }}');
+      expect(workflow).toContain("steps.shadow.outcome == 'success' || steps.shadow.outcome == 'failure'");
+      expect(workflow).toContain('if (( plan_status != 0 )); then exit "$plan_status"; fi');
+      expect(workflow).toContain('path: .ci-reports/ci-shadow-${{ github.event.workflow_run.id }}.json');
+      expect(workflow).toContain('Coverage gaps: ');
+      expect(workflow).toContain('No ledger writes or ticket assignments were made.');
+      expect(workflow).toContain('::warning::CI shadow preprocessing or artifact upload failed');
+    }
+  );
 
   it('uploads the exact hidden report files and fails if they are missing', () => {
     const workflowPath = join(import.meta.dirname, '..', '..', '.github', 'workflows', 'ci-failure-analysis.yml');
