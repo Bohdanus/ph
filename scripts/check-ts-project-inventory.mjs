@@ -50,6 +50,14 @@ export function parseGitLsFilesZ(buffer) {
 const unsupportedReason = (path) => (/[\n\r]/.test(path) ? 'contains a newline or carriage return' : null);
 
 /**
+ * True when a slash-separated path has a `node_modules` directory segment. A name that only contains the
+ * text (`my_node_modules_x`) is not a dependency path.
+ */
+export function isDependencyPath(path) {
+  return path.split('/').slice(0, -1).includes('node_modules');
+}
+
+/**
  * The files tsc reported, as repo-relative paths.
  *
  * `pathMode: 'posix'` (default) takes every character literally: a backslash is a legal filename
@@ -58,8 +66,15 @@ const unsupportedReason = (path) => (/[\n\r]/.test(path) ? 'contains a newline o
  * the root and in each line, and the root prefix (a filesystem location, case-insensitive there) is
  * compared without case. The part after the root stays exact.
  *
- * Lines under node_modules and lines outside the root can never satisfy a tracked path, and are
- * returned separately so a caller can show them.
+ * Returns `{ included, outside }`. `included` holds the repo-relative paths of project-owned files.
+ * `outside` holds the lines that do not start with the root, so a caller can show them.
+ *
+ * A line whose path has a `node_modules` directory segment is a dependency, not a project file. It is
+ * dropped (never put in `included`, and not in `outside` either) because this module is an inventory of
+ * tracked files, and no tracked file can be a dependency. It never reads type errors, so dropping hides
+ * none. A workspace package linked into node_modules by a symlink is project-owned: tsc prints its real
+ * path (outside node_modules), so it is kept in `included`, or in `outside` when it lives outside the
+ * root. See `isDependencyPath`.
  */
 export function parseTscList(text, root, { pathMode = 'posix' } = {}) {
   const windows = pathMode === 'windows';
@@ -79,7 +94,7 @@ export function parseTscList(text, root, { pathMode = 'posix' } = {}) {
       continue;
     }
     const relative = line.slice(prefix.length);
-    if (relative.startsWith('node_modules/') || relative.includes('/node_modules/')) continue;
+    if (isDependencyPath(relative)) continue;
     included.add(relative);
   }
   return { included, outside };
@@ -134,7 +149,7 @@ export function main(argv, { log = console.log, error = console.error, readTrack
   const { included, outside } = parseTscList(readFileSync(listFile, 'utf8'), root, { pathMode });
   const { uncovered, unsupported } = compareInventory({ tracked, included });
   for (const hex of undecodable) unsupported.push({ path: `bytes:${hex}`, reason: 'is not valid UTF-8' });
-  for (const line of outside.filter((entry) => !entry.includes('/node_modules/'))) {
+  for (const line of outside.filter((entry) => !isDependencyPath(entry))) {
     error(`!UNPREFIXED ${line}`);
   }
   if (unsupported.length > 0) {
