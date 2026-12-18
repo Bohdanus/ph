@@ -5,14 +5,17 @@ import {
   GAUSSIAN_HORIZONTAL_FRAGMENT_SHADER,
   GAUSSIAN_VERTICAL_FRAGMENT_SHADER,
   PACK_FRAGMENT_SHADER,
+  FilterGpuUnavailableError,
   gaussianBlurRgba8Accelerated,
   resetWebGL2FilterRunnerForTests,
 } from '../webgl2-filter-runner.ts';
 
 /**
  * PEWORK-244 (FLT-05b), the parts a Node test can reach: the shader text, its arithmetic
- * transcribed to JavaScript and compared with the CPU reference, and the CPU fallback. Byte
- * equality on a real GPU is `e2e/filter-gaussian-webgl2.spec.ts`.
+ * transcribed to JavaScript and compared with the CPU reference, and (since PEWORK-1027) the typed
+ * refusal where the GPU cannot run: there is no CPU fallback. Byte equality on a real GPU is
+ * `e2e/filter-gaussian-webgl2.spec.ts`; the full fake-GL failure matrix is
+ * `webgl2-filter-runner-lifecycle.test.ts`.
  */
 
 /** Deterministic PRNG so failures reproduce. */
@@ -183,6 +186,8 @@ describe('WebGL2 Gaussian arithmetic against the CPU reference', () => {
   });
 });
 
+// PEWORK-1027: these four tests asserted the CPU fallback (backend 'cpu', the reference's bytes);
+// they now assert the typed refusal, on purpose.
 describe('gaussianBlurRgba8Accelerated without a usable GPU', () => {
   beforeEach(() => resetWebGL2FilterRunnerForTests());
   afterEach(() => {
@@ -193,7 +198,14 @@ describe('gaussianBlurRgba8Accelerated without a usable GPU', () => {
 
   const fakeContext = (overrides: Record<string, unknown>) =>
     new Proxy(
-      { isContextLost: () => false, createVertexArray: () => ({}), getParameter: () => 16384, ...overrides },
+      {
+        isContextLost: () => false,
+        createVertexArray: () => ({}),
+        getParameter: () => 16384,
+        getError: () => 0,
+        NO_ERROR: 0,
+        ...overrides,
+      },
       {
         get: (target, key) =>
           key in target
@@ -212,30 +224,34 @@ describe('gaussianBlurRgba8Accelerated without a usable GPU', () => {
         }
       }
     );
+  const refusalOf = (run: () => unknown) => {
+    try {
+      run();
+    } catch (error) {
+      expect(error).toBeInstanceOf(FilterGpuUnavailableError);
+      return error as FilterGpuUnavailableError;
+    }
+    throw new Error('expected a FilterGpuUnavailableError, and the run returned');
+  };
 
-  it('runs the CPU reference where WebGL2 is missing', () => {
+  it('refuses where WebGL2 is missing, leaving the input untouched', () => {
     stubCanvas(null);
     const src = randomImage(5, 4, 1);
     const before = Array.from(src);
-    const result = gaussianBlurRgba8Accelerated(src, 5, 4, 2);
-    expect(result.backend).toBe('cpu');
-    expect(result.fallbackReason).toBe('WebGL2 is not available');
-    expect(Array.from(result.pixels)).toEqual(Array.from(gaussianBlurRgba8(src, 5, 4, 2)));
+    expect(refusalOf(() => gaussianBlurRgba8Accelerated(src, 5, 4, 2)).reason).toBe('no-webgl2');
     expect(Array.from(src)).toEqual(before);
   });
 
-  it('runs the CPU reference for a raster over MAX_TEXTURE_SIZE, before any GPU work', () => {
+  it('refuses a raster over MAX_TEXTURE_SIZE, before any GPU work', () => {
     const createTexture = vi.fn();
     stubCanvas(fakeContext({ getParameter: () => 4, createTexture }));
-    const src = randomImage(5, 1, 2);
-    const result = gaussianBlurRgba8Accelerated(src, 5, 1, 1);
-    expect(result.backend).toBe('cpu');
-    expect(result.fallbackReason).toContain("exceeds this GPU's texture size (4)");
-    expect(Array.from(result.pixels)).toEqual(Array.from(gaussianBlurRgba8(src, 5, 1, 1)));
+    const refusal = refusalOf(() => gaussianBlurRgba8Accelerated(randomImage(5, 1, 2), 5, 1, 1));
+    expect(refusal.reason).toBe('texture-limit');
+    expect(refusal.message).toContain("exceeds this GPU's texture size (4)");
     expect(createTexture).not.toHaveBeenCalled();
   });
 
-  it('runs the CPU reference when the driver refuses the program', () => {
+  it('refuses when the driver refuses the program, with its log', () => {
     stubCanvas(
       fakeContext({
         createShader: () => ({}),
@@ -243,22 +259,17 @@ describe('gaussianBlurRgba8Accelerated without a usable GPU', () => {
         getShaderInfoLog: () => 'forced failure',
       })
     );
-    const src = randomImage(4, 3, 3);
-    const result = gaussianBlurRgba8Accelerated(src, 4, 3, 1);
-    expect(result.backend).toBe('cpu');
-    expect(result.fallbackReason).toContain('forced failure');
-    expect(Array.from(result.pixels)).toEqual(Array.from(gaussianBlurRgba8(src, 4, 3, 1)));
+    const refusal = refusalOf(() => gaussianBlurRgba8Accelerated(randomImage(4, 3, 3), 4, 3, 1));
+    expect(refusal.reason).toBe('compile');
+    expect(refusal.message).toContain('forced failure');
   });
 
-  it('runs the CPU reference when the context is already lost', () => {
+  it('refuses when the context is already lost', () => {
     stubCanvas(fakeContext({ isContextLost: () => true }));
-    const src = randomImage(3, 3, 4);
-    const result = gaussianBlurRgba8Accelerated(src, 3, 3, 1);
-    expect(result.backend).toBe('cpu');
-    expect(Array.from(result.pixels)).toEqual(Array.from(gaussianBlurRgba8(src, 3, 3, 1)));
+    expect(refusalOf(() => gaussianBlurRgba8Accelerated(randomImage(3, 3, 4), 3, 3, 1)).reason).toBe('context-lost');
   });
 
-  it('does not hide an invalid radius or raster behind the fallback', () => {
+  it('does not hide an invalid radius or raster behind the refusal', () => {
     stubCanvas(null);
     expect(() => gaussianBlurRgba8Accelerated(new Uint8ClampedArray(16), 2, 2, 65)).toThrow(RangeError);
     expect(() => gaussianBlurRgba8Accelerated(new Uint8ClampedArray(15), 2, 2, 1)).toThrow(RangeError);

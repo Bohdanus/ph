@@ -398,9 +398,10 @@ export function replaceByCoverage(
 }
 
 /**
- * Runs one filter's algorithm on a whole raster. The CPU reference is `runFilterCpu`; the filter
- * processor passes one that tries the algorithm's GPU form first (`tools/filter.ts`). Either way the
- * bytes are the CPU function's: a GPU form is registered only when it is byte-identical.
+ * Runs one filter's algorithm on a whole raster. The CPU reference is `runFilterCpu` (tests and
+ * oracles only); the filter processor passes `runFilterAlgorithm` (`gpu-filter-dispatch.ts`), GPU only
+ * for a filter with a GPU form. Either way the bytes are the CPU function's: a GPU form is registered
+ * only when it is byte-identical.
  */
 export type FilterAlgorithmRun = (
   algorithm: FilterAlgorithm,
@@ -416,7 +417,8 @@ export const runFilterCpu: FilterAlgorithmRun = (algorithm, raster, params, edge
  * Runs a version 2 stack: every enabled filter in order on the WHOLE raster (pixels outside the
  * selection included, so a neighbourhood filter reads them), each through `run`, then the selection
  * once, by `replaceByCoverage`. Returns new pixels; `original` is not touched. The stack must come
- * from `readStoredFilterStack` or `normalizeFilterStackV2`.
+ * from `readStoredFilterStack` or `normalizeFilterStackV2`. `run` has no default (PEWORK-1027 review):
+ * a caller says which backend it means, so nothing reaches the CPU reference by leaving it out.
  */
 export function applyFilterStackV2(
   original: Uint8ClampedArray,
@@ -424,7 +426,7 @@ export function applyFilterStackV2(
   height: number,
   stack: FilterStackV2,
   mask: Uint8Array | null,
-  run: FilterAlgorithmRun = runFilterCpu
+  run: FilterAlgorithmRun
 ): Uint8ClampedArray {
   if (!Number.isInteger(width) || !Number.isInteger(height) || original.length !== width * height * 4) {
     throw new RangeError('The raster size does not match its pixels.');

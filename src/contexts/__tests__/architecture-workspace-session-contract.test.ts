@@ -1064,6 +1064,18 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'session-scoped-required',
     'one shared view-state box for whichever document is displayed, while view state is session data; needs owner decision on how activation swaps it',
   ],
+  'src/filters/filter-admission.ts activeProfile': [
+    'app-global',
+    'the one injected, qualified filter budget profile of this hardware; off (null) by default, a device fact, not session data',
+  ],
+  'src/filters/filter-budget-profile.ts qualifiedProfiles': [
+    'app-global',
+    'a WeakSet keyed by object identity: the proof that the qualifier made a profile, not session data',
+  ],
+  'src/filters/filter-memory-plan.ts madeOutcomes': [
+    'app-global',
+    'a WeakSet keyed by object identity: the proof that the planner made a plan or a refusal, not session data',
+  ],
   'src/filters/fade.ts CHANNELS': [
     'app-global',
     'a registry filled once at module load from the blend-mode registry, read-only afterwards',
@@ -1071,6 +1083,10 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
   'src/filters/precomputed-filter-result.ts pending': [
     'app-global',
     'content-addressed: a hit needs byte-identical input',
+  ],
+  'src/filters/gpu-filter-dispatch.ts runScope': [
+    'app-global',
+    'the GPU failure of the synchronous filter run in progress, for the dialog that opened the scope; empty between runs',
   ],
   'src/filters/sliced-runner.ts channel': [
     'app-global',
@@ -1080,13 +1096,21 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'app-global',
     'resolvers of callers waiting for the next macrotask; they carry no document data and are flushed together',
   ],
-  'src/filters/webgl2-filter-runner.ts runner': [
+  'src/filters/webgl2-filter-runner.ts gpuStateListeners': [
     'app-global',
-    'the shared WebGL2 runner, created on first use and recreated when its context is lost; a device resource, not session data',
+    'subscribers to the GPU lifecycle (dialogs and menus); a device state, not session data',
   ],
-  'src/filters/webgl2-filter-runner.ts unavailable': [
+  'src/filters/webgl2-filter-runner.ts hadContext': [
     'app-global',
-    'a sticky capability flag: WebGL2 could not be created in this app run',
+    'whether a WebGL2 context was ever created in this app run, so a later null context reads as a lost GPU',
+  ],
+  'src/filters/webgl2-filter-runner.ts instance': [
+    'app-global',
+    'the shared WebGL2 runner with its canvas and context listeners, created on first use and replaced within the lifecycle budget; a device resource, not session data',
+  ],
+  'src/filters/webgl2-filter-runner.ts lifecycle': [
+    'app-global',
+    'the GPU lifecycle (available, lost, restoring, blocked) and its creation budget; a device state, not session data',
   ],
   'src/hooks/document-gesture.ts documentGestureListeners': [
     'app-global',
@@ -1343,7 +1367,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const containers = moduleLevelContainers();
     expect(containers.filter((c) => !Object.hasOwn(MODULE_CONTAINERS, c))).toEqual([]);
     expect(Object.keys(MODULE_CONTAINERS).filter((c) => !containers.includes(c))).toEqual([]);
-    expect(containers.length).toBe(36);
+    expect(containers.length).toBe(42);
   });
 
   it('the known mutable tables are still declared in source', () => {

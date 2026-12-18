@@ -4,9 +4,7 @@ import { MAX_RASTER_FILTER_PIXELS } from '../../util/raster-filter-limit.ts';
 import { MAX_RASTER_SELECTION_PIXELS } from '../../util/selection-mask.ts';
 import { findToolProcessor } from '../../tools/toolProcessors.ts';
 import {
-  FILTER_DIALOG_CPU_MAX_PIXELS,
   canConvertBackgroundLayer,
-  filterDialogGpuRefusal,
   rasterCommandFailure,
   rasterCommandPixelCount,
   rasterCommandRefusal,
@@ -293,89 +291,5 @@ describe('canConvertBackgroundLayer', () => {
     expect(canConvertBackgroundLayer(background, { bg: background, other: makeLayer('other') })).toBe(false);
     expect(canConvertBackgroundLayer(makeLayer('a'), only(makeLayer('a')))).toBe(false);
     expect(canConvertBackgroundLayer(null, {})).toBe(false);
-  });
-});
-
-describe('filterDialogGpuRefusal', () => {
-  const label = 'Gaussian Blur';
-
-  it('allows any size while WebGL2 can run', () => {
-    expect(filterDialogGpuRefusal({ pixels: 16_000_000, gpuAvailable: true }, label)).toBeNull();
-  });
-
-  it('allows the CPU reference up to the limit, inclusive, without WebGL2', () => {
-    expect(FILTER_DIALOG_CPU_MAX_PIXELS).toBe(65_536);
-    expect(filterDialogGpuRefusal({ pixels: 65_536, gpuAvailable: false }, label)).toBeNull();
-    expect(filterDialogGpuRefusal({ pixels: 1, gpuAvailable: false }, label)).toBeNull();
-  });
-
-  it('refuses one pixel over the limit without WebGL2, naming the reason and the sizes', () => {
-    expect(filterDialogGpuRefusal({ pixels: 65_537, gpuAvailable: false }, label)).toEqual({
-      code: 'needs-gpu',
-      message: `Gaussian Blur needs WebGL2 on layers over ${(65_536).toLocaleString()} pixels, and WebGL2 is not available in this browser right now. This layer has ${(65_537).toLocaleString()} pixels. Nothing was changed.`,
-    });
-  });
-
-  // PEWORK-325 (review of PEWORK-245): the runner takes a raster only when both sides fit the GPU's texture limit;
-  // a long narrow layer falls back to the CPU reference with WebGL2 reported available, and froze the page.
-  it('refuses a raster whose side is over the GPU texture limit, though WebGL2 runs', () => {
-    const refused = filterDialogGpuRefusal(
-      { pixels: 20_000 * 100, gpuAvailable: true, width: 20_000, height: 100, gpuMaxSide: 16_384 },
-      label
-    );
-    expect(refused?.code).toBe('needs-gpu');
-    expect(refused?.message).toContain('16,384');
-    expect(refused?.message).toContain('Nothing was changed.');
-    expect(
-      filterDialogGpuRefusal(
-        { pixels: 100 * 20_000, gpuAvailable: true, width: 100, height: 20_000, gpuMaxSide: 16_384 },
-        label
-      )?.code
-    ).toBe('needs-gpu');
-  });
-
-  // PEWORK-245 follow-up: a caller that gives only one side must get a refusal, not a TypeError from a non-null assertion.
-  it('refuses with only one side given instead of throwing', () => {
-    const onlyHeight = filterDialogGpuRefusal(
-      { pixels: 20_000 * 100, gpuAvailable: true, height: 20_000, gpuMaxSide: 16_384 },
-      label
-    );
-    expect(onlyHeight?.code).toBe('needs-gpu');
-    expect(onlyHeight?.message).toContain('20,000');
-    const onlyWidth = filterDialogGpuRefusal(
-      { pixels: 20_000 * 100, gpuAvailable: true, width: 20_000, gpuMaxSide: 16_384 },
-      label
-    );
-    expect(onlyWidth?.code).toBe('needs-gpu');
-    expect(onlyWidth?.message).toContain('20,000');
-  });
-
-  it('allows a raster whose sides fit the GPU texture limit, at the limit inclusive, and a small raster either way', () => {
-    expect(
-      filterDialogGpuRefusal(
-        { pixels: 16_384 * 16, gpuAvailable: true, width: 16_384, height: 16, gpuMaxSide: 16_384 },
-        label
-      )
-    ).toBeNull();
-    expect(
-      filterDialogGpuRefusal(
-        { pixels: 4_000 * 3_000, gpuAvailable: true, width: 4_000, height: 3_000, gpuMaxSide: 16_384 },
-        label
-      )
-    ).toBeNull();
-    // Small enough for the CPU reference: not refused even when a side is over the limit.
-    expect(
-      filterDialogGpuRefusal(
-        { pixels: 20_000 * 2, gpuAvailable: true, width: 20_000, height: 2, gpuMaxSide: 8_192 },
-        label
-      )
-    ).toBeNull();
-    // A caller that does not say the sides keeps the old answer.
-    expect(filterDialogGpuRefusal({ pixels: 2_000_000, gpuAvailable: true }, label)).toBeNull();
-  });
-
-  it('takes the limit it is given', () => {
-    expect(filterDialogGpuRefusal({ pixels: 101, gpuAvailable: false }, label, 100)?.code).toBe('needs-gpu');
-    expect(filterDialogGpuRefusal({ pixels: 100, gpuAvailable: false }, label, 100)).toBeNull();
   });
 });

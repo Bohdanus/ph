@@ -1,0 +1,476 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import {
+  FILTER_REGISTRY,
+  getFilterDefinition,
+  registeredFilterTypes,
+  type FilterParams,
+  type RegisteredFilterType,
+} from '../filter-registry';
+import {
+  isFilterMemoryPlan,
+  livePathOf,
+  planFilterPeak,
+  planFilterStackPeak,
+  type FilterMemoryPlan,
+  type FilterPlanOutcome,
+} from '../filter-memory-plan';
+import { getWebGL2FilterRunner, resetWebGL2FilterRunnerForTests } from '../webgl2-filter-runner';
+
+/*
+ * The oracle for GPU bytes is a recording fake WebGL2 context: it sums width x height x bytes-per-texel of every
+ * LIVE texture (specified by texImage2D, not yet deleted) and keeps the high-water mark. Bytes per texel come from
+ * the GL ES 3.0 sized-format table, written here independently of the plan. The real runner runs on it.
+ */
+const GL = {
+  TEXTURE_2D: 0x0de1,
+  RGBA8UI: 0x8d7c,
+  RGBA16UI: 0x8d76,
+  RGBA8: 0x8058,
+  R8UI: 0x8232,
+  R32UI: 0x8236,
+  FRAMEBUFFER: 0x8d40,
+  FRAMEBUFFER_COMPLETE: 0x8cd5,
+  NO_ERROR: 0,
+  MAX_TEXTURE_SIZE: 0x0d33,
+} as const;
+const TEXEL_BYTES: Record<number, number> = {
+  [GL.RGBA8UI]: 4,
+  [GL.RGBA16UI]: 8,
+  [GL.RGBA8]: 4,
+  [GL.R8UI]: 1,
+  [GL.R32UI]: 4,
+};
+
+function installRecordingGl() {
+  const live = new Map<object, number>();
+  let bound: object | null = null;
+  let current = 0;
+  let highWater = 0;
+  let created = 0;
+  const base: Record<string, unknown> = {
+    ...GL,
+    isContextLost: () => false,
+    getParameter: (name: number) => (name === GL.MAX_TEXTURE_SIZE ? 16384 : 0),
+    createVertexArray: () => ({ kind: 'vao' }),
+    createShader: () => ({ kind: 'shader' }),
+    createProgram: () => ({ kind: 'program' }),
+    getShaderParameter: () => true,
+    getProgramParameter: () => true,
+    getUniformLocation: () => ({ kind: 'uniform' }),
+    createFramebuffer: () => ({ kind: 'framebuffer' }),
+    checkFramebufferStatus: () => GL.FRAMEBUFFER_COMPLETE,
+    getError: () => GL.NO_ERROR,
+    createTexture: () => {
+      created += 1;
+      return { kind: 'texture', id: created };
+    },
+    bindTexture: (_target: number, texture: object | null) => {
+      bound = texture;
+    },
+    texImage2D: (_t: number, _l: number, internalFormat: number, width: number, height: number) => {
+      const texel = TEXEL_BYTES[internalFormat];
+      if (texel === undefined) throw new Error(`the recorder does not know format 0x${internalFormat.toString(16)}`);
+      if (!bound) throw new Error('texImage2D with no texture bound');
+      current -= live.get(bound) ?? 0;
+      live.set(bound, width * height * texel);
+      current += width * height * texel;
+      highWater = Math.max(highWater, current);
+    },
+    deleteTexture: (texture: object) => {
+      current -= live.get(texture) ?? 0;
+      live.delete(texture);
+    },
+  };
+  const gl = new Proxy(base, { get: (target, key) => (key in target ? target[key as string] : () => undefined) });
+  vi.stubGlobal(
+    'OffscreenCanvas',
+    class {
+      getContext(kind: string) {
+        return kind === 'webgl2' ? gl : null;
+      }
+    }
+  );
+  resetWebGL2FilterRunnerForTests();
+  const runner = getWebGL2FilterRunner()!;
+  return {
+    runner,
+    reset: () => {
+      highWater = current;
+    },
+    highWater: () => highWater,
+    liveBytes: () => current,
+  };
+}
+
+/** Counts every Uint8ClampedArray allocated while `work` runs (its byteLength), by replacing the global. */
+function recordClampedAllocations<T>(work: () => T): { result: T; bytes: number[] } {
+  const Original = Uint8ClampedArray;
+  const bytes: number[] = [];
+  class Recording extends Original {
+    constructor(...args: unknown[]) {
+      super(...(args as [number]));
+      bytes.push(this.byteLength);
+    }
+  }
+  vi.stubGlobal('Uint8ClampedArray', Recording);
+  try {
+    return { result: work(), bytes };
+  } finally {
+    vi.stubGlobal('Uint8ClampedArray', Original);
+  }
+}
+
+afterEach(() => {
+  resetWebGL2FilterRunnerForTests();
+  vi.unstubAllGlobals();
+});
+
+const ok = (plan: FilterPlanOutcome): FilterMemoryPlan => {
+  if (!plan.ok) throw new Error(`refused: ${plan.reason} ${plan.detail}`);
+  return plan;
+};
+const sum = (plan: FilterMemoryPlan, pick: (item: FilterMemoryPlan['items'][number]) => boolean) =>
+  plan.items.filter(pick).reduce((total, item) => total + item.bytes, 0);
+
+/** Every registry filter with a GPU form, with parameter sets that span its radius range. */
+const GPU_FIXTURES: Record<string, readonly FilterParams[]> = {
+  'adjustment.invert': [{}],
+  'blur.gaussian': [{ radius: 0.1 }, { radius: 1 }, { radius: 2.5 }, { radius: 64 }],
+  'sharpen.unsharp-mask': [
+    { amount: 100, radius: 1, threshold: 0 },
+    { amount: 500, radius: 64, threshold: 255 },
+  ],
+  'other.high-pass': [{ radius: 0.1 }, { radius: 13.7 }],
+};
+const SIZES = [
+  [1, 1],
+  [7, 3],
+  [3, 7],
+  [64, 33],
+  [5, 200],
+] as const;
+
+/** Independent oracle: ceil(3 sigma) half-width, 2h + 1 taps (gaussian.ts's documented kernel). */
+const taps = (radius: number) => 2 * Math.ceil(3 * radius) + 1;
+
+describe('planFilterPeak against the real runner on a recording GL', () => {
+  it('covers exactly the registry entries that have a GPU form', () => {
+    const gpuTypes = registeredFilterTypes().filter((type) => {
+      const definition = getFilterDefinition(type);
+      return definition.algorithms[definition.algo]?.gpu !== undefined;
+    });
+    expect(Object.keys(GPU_FIXTURES).sort()).toEqual([...gpuTypes].sort());
+  });
+
+  for (const [type, paramSets] of Object.entries(GPU_FIXTURES)) {
+    for (const params of paramSets) {
+      for (const [width, height] of SIZES) {
+        it(`${type} ${JSON.stringify(params)} at ${width}x${height}: GPU high-water and Uint8ClampedArray bytes are the plan's`, () => {
+          const recorder = installRecordingGl();
+          const definition = getFilterDefinition(type as RegisteredFilterType);
+          const gpu = definition.algorithms[definition.algo]!.gpu!;
+          const data = new Uint8ClampedArray(width * height * 4).fill(77);
+          recorder.reset();
+          const { bytes } = recordClampedAllocations(() =>
+            'fragmentShader' in gpu
+              ? recorder.runner.runFragment(data, width, height, gpu.fragmentShader)
+              : gpu.run(recorder.runner, { width, height, data }, params)
+          );
+          const plan = ok(planFilterPeak({ type, params, width, height, hasSelection: false, stackLength: 1 }));
+          expect(recorder.highWater()).toBe(plan.gpuBytes);
+          expect(recorder.liveBytes()).toBe(0); // everything deleted again
+          const recordedRun = sum(
+            plan,
+            (item) => item.domain === 'cpu' && item.basis === 'recorded' && item.scope === 'run'
+          );
+          expect(bytes.reduce((a, b) => a + b, 0)).toBe(recordedRun);
+        });
+      }
+    }
+  }
+
+  it.each([
+    [1, false],
+    [2, false],
+    [3, true],
+    [16, true],
+  ])('the version-1 Invert stack of %i (selection %s) holds what the plan says', (count, hasSelection) => {
+    const recorder = installRecordingGl();
+    const [width, height] = [9, 4];
+    const data = new Uint8ClampedArray(width * height * 4);
+    const mask = hasSelection ? new Uint8Array(width * height).fill(128) : null;
+    const stack = {
+      version: 1 as const,
+      filters: Array.from({ length: count }, (_, i) => ({
+        id: `i${i}`,
+        type: 'adjustment.invert' as const,
+        enabled: true,
+      })),
+    };
+    recorder.reset();
+    const { bytes } = recordClampedAllocations(() => recorder.runner.run(data, width, height, stack, mask));
+    const plan = ok(
+      planFilterPeak({ type: 'adjustment.invert', version: 1, width, height, hasSelection, stackLength: count })
+    );
+    expect(recorder.highWater()).toBe(plan.gpuBytes);
+    expect(bytes.reduce((a, b) => a + b, 0)).toBe(
+      sum(plan, (item) => item.domain === 'cpu' && item.basis === 'recorded' && item.scope === 'run')
+    );
+  });
+});
+
+describe('planFilterPeak: exact hand-computed coefficients', () => {
+  const N = 6000 * 4000;
+  it('Gaussian at 24 MP holds 20N + 4 taps on the GPU (ADR 0005 counted 16N: it omitted the pack target)', () => {
+    const plan = ok(
+      planFilterPeak({
+        type: 'blur.gaussian',
+        params: { radius: 64 },
+        width: 6000,
+        height: 4000,
+        hasSelection: false,
+        stackLength: 1,
+      })
+    );
+    expect(plan.gpuBytes).toBe(20 * N + 4 * taps(64));
+    expect(plan.gpuBytes).toBe(480_001_540);
+    expect(plan.gpuBytes - 16 * N).toBe(4 * N + 4 * 385); // the pack target and the weights
+    // CPU: processor canvas + ImageData + browser staging 12N, then the run: readback 4N, weights upload 4 taps.
+    expect(plan.cpuBytes).toBe(16 * N + 4 * taps(64));
+    expect(plan.paths).toEqual(['gpu-gaussian']);
+    expect(plan.requiresGpu).toBe(true);
+  });
+
+  it('Invert v2 holds 12N; with a selection the CPU adds the mask N and the coverage output 4N', () => {
+    const plan = ok(
+      planFilterPeak({
+        type: 'adjustment.invert',
+        params: {},
+        width: 100,
+        height: 10,
+        hasSelection: true,
+        stackLength: 1,
+      })
+    );
+    expect(plan.gpuBytes).toBe(12 * 1000);
+    // processor 12N + mask N, then the larger of the run (readback 4N) and the end (result 4N + coverage 4N).
+    expect(plan.cpuBytes).toBe(12 * 1000 + 1000 + 8 * 1000);
+  });
+
+  it('Unsharp Mask adds the combine output 4N to the Gaussian', () => {
+    const plan = ok(
+      planFilterPeak({
+        type: 'sharpen.unsharp-mask',
+        params: { amount: 100, radius: 1, threshold: 0 },
+        width: 10,
+        height: 10,
+        hasSelection: false,
+        stackLength: 1,
+      })
+    );
+    expect(plan.gpuBytes).toBe(20 * 100 + 4 * 7);
+    expect(plan.cpuBytes).toBe(12 * 100 + 4 * 100 + 4 * 100 + 4 * 7);
+  });
+
+  it('a stack of k GPU runs: GPU peak is one run, churn is k runs, CPU is the largest run plus the result it reads', () => {
+    const one = ok(
+      planFilterPeak({
+        type: 'blur.gaussian',
+        params: { radius: 2 },
+        width: 50,
+        height: 20,
+        hasSelection: false,
+        stackLength: 1,
+      })
+    );
+    const four = ok(
+      planFilterPeak({
+        type: 'blur.gaussian',
+        params: { radius: 2 },
+        width: 50,
+        height: 20,
+        hasSelection: false,
+        stackLength: 4,
+      })
+    );
+    expect(four.gpuBytes).toBe(one.gpuBytes);
+    expect(four.gpuChurnBytes).toBe(4 * one.gpuBytes);
+    expect(one.cpuBytes).toBe(12 * 1000 + 4 * 1000 + 4 * taps(2));
+    expect(four.cpuBytes).toBe(12 * 1000 + 4 * 1000 + (4 * 1000 + 4 * taps(2)));
+  });
+
+  it('16 Gaussians at 4 MP are one carried result heavier than one, not 16 readbacks', () => {
+    const plan = (stackLength: number) =>
+      ok(
+        planFilterPeak({
+          type: 'blur.gaussian',
+          params: { radius: 64 },
+          width: 2048,
+          height: 2048,
+          hasSelection: false,
+          stackLength,
+        })
+      );
+    const N4 = 2048 * 2048;
+    // processor 12N; run i >= 1: carried 4N + readback 4N + weights. Summing all 16 readbacks would be 76N.
+    expect(plan(16).cpuBytes).toBe(12 * N4 + 8 * N4 + 4 * taps(64));
+    expect(plan(16).cpuBytes - plan(1).cpuBytes).toBe(4 * N4);
+  });
+
+  it('refuses an entry whose algo is not the one the plan models', () => {
+    const algorithms = FILTER_REGISTRY['blur.gaussian'].algorithms as Record<number, unknown>;
+    algorithms[2] = algorithms[1];
+    try {
+      const stack = {
+        version: 2,
+        edge: 'clamp',
+        filters: [{ id: 'a', type: 'blur.gaussian', algo: 2, enabled: true, params: { radius: 1 } }],
+      };
+      expect(planFilterStackPeak({ stack, width: 4, height: 4, hasSelection: false })).toMatchObject({
+        ok: false,
+        reason: 'unplanned-algo',
+      });
+    } finally {
+      delete algorithms[2];
+    }
+  });
+
+  it('the version-1 stack pools at most two targets', () => {
+    const plan = (k: number, hasSelection: boolean) =>
+      ok(planFilterPeak({ type: 'adjustment.invert', version: 1, width: 10, height: 10, hasSelection, stackLength: k }))
+        .gpuBytes;
+    expect(plan(1, false)).toBe(4 * 100 + 4 * 100 + 4 * 100);
+    expect(plan(2, false)).toBe(4 * 100 + 8 * 100 + 4 * 100);
+    expect(plan(16, true)).toBe(4 * 100 + 100 + 8 * 100 + 4 * 100);
+  });
+
+  it('a sliced studio filter needs no GPU and counts the dialog commit', () => {
+    const plan = ok(
+      planFilterPeak({
+        type: 'noise.median',
+        params: { radius: 3 },
+        width: 100,
+        height: 100,
+        hasSelection: false,
+        stackLength: 1,
+      })
+    );
+    expect(plan.requiresGpu).toBe(false);
+    expect(plan.gpuBytes).toBe(0);
+    const N10k = 10_000;
+    // read canvas, banded raster, job output 12N, processor canvas, ImageData and staging 12N, the pad scratch.
+    const scratch = plan.items.find((item) => item.label.includes('scratch'))!.bytes;
+    expect(plan.cpuBytes).toBe(24 * N10k + scratch);
+    expect(scratch % 5).toBe(0);
+  });
+
+  it('every registered filter gets a path or a typed no-live-path refusal', () => {
+    for (const type of registeredFilterTypes()) {
+      const definition = FILTER_REGISTRY[type];
+      const params = Object.fromEntries(definition.params.map((schema) => [schema.key, schema.default]));
+      const plan = planFilterPeak({ type, params, width: 4, height: 4, hasSelection: false, stackLength: 1 });
+      if (livePathOf(type) === null) expect(plan).toMatchObject({ ok: false, reason: 'no-live-path' });
+      else expect(plan.ok).toBe(true);
+    }
+    expect(livePathOf('blur.box')).toBeNull();
+  });
+});
+
+describe('planFilterPeak: hostile input', () => {
+  const good = {
+    type: 'blur.gaussian',
+    params: { radius: 1 },
+    width: 4,
+    height: 4,
+    hasSelection: false,
+    stackLength: 1,
+  };
+  it.each([
+    ['not an object', 7, 'invalid-request'],
+    ['unknown type', { ...good, type: 'blur.lens' }, 'unknown-filter'],
+    ['zero width', { ...good, width: 0 }, 'invalid-request'],
+    ['fractional height', { ...good, height: 2.5 }, 'invalid-request'],
+    ['NaN radius', { ...good, params: { radius: Number.NaN } }, 'invalid-request'],
+    ['radius off the grid', { ...good, params: { radius: 1.25 } }, 'invalid-request'],
+    ['radius out of range', { ...good, params: { radius: 65 } }, 'invalid-request'],
+    ['extra parameter', { ...good, params: { radius: 1, sigma: 2 } }, 'invalid-request'],
+    ['stack of 17', { ...good, stackLength: 17 }, 'invalid-request'],
+    ['stack of 0', { ...good, stackLength: 0 }, 'invalid-request'],
+    ['selection not boolean', { ...good, hasSelection: 1 }, 'invalid-request'],
+    ['bad version', { ...good, version: 3 }, 'invalid-request'],
+    ['bytes overflow', { ...good, width: 2 ** 30, height: 2 ** 30 }, 'overflow'],
+    [
+      'studio filter in a stack',
+      { type: 'noise.median', params: { radius: 1 }, width: 4, height: 4, hasSelection: false, stackLength: 2 },
+      'no-live-path',
+    ],
+  ])('%s is a typed refusal', (_name, input, reason) => {
+    expect(planFilterPeak(input)).toMatchObject({ ok: false, reason });
+  });
+
+  it('a getter, a throwing Proxy and a symbol key are refused without running them', () => {
+    const getter = vi.fn(() => 4);
+    const withGetter = { ...good };
+    Object.defineProperty(withGetter, 'width', { get: getter, enumerable: true });
+    expect(planFilterPeak(withGetter)).toMatchObject({ ok: false, reason: 'invalid-request' });
+    expect(getter).not.toHaveBeenCalled();
+    const proxy = new Proxy(good, {
+      getOwnPropertyDescriptor: () => {
+        throw new Error('trap');
+      },
+    });
+    expect(planFilterPeak(proxy)).toMatchObject({ ok: false, reason: 'invalid-request' });
+    expect(planFilterPeak({ ...good, params: { radius: 1, [Symbol('x')]: 1 } })).toMatchObject({ ok: false });
+  });
+
+  it('reads the caller once: a later mutation does not change the frozen plan', () => {
+    const params = { radius: 2 };
+    const input = { ...good, params };
+    const plan = ok(planFilterPeak(input));
+    params.radius = 64;
+    expect(plan.request.params.radius).toBe(2);
+    expect(Object.isFrozen(plan) && Object.isFrozen(plan.items) && Object.isFrozen(plan.request.params)).toBe(true);
+    expect(isFilterMemoryPlan(plan)).toBe(true);
+    expect(isFilterMemoryPlan({ ...plan })).toBe(false);
+  });
+});
+
+describe('planFilterStackPeak', () => {
+  it('a mixed v2 stack: GPU peak is the largest run, CPU the largest run with what it reads', () => {
+    const stack = {
+      version: 2,
+      edge: 'clamp',
+      filters: [
+        { id: 'a', type: 'adjustment.invert', algo: 1, enabled: true, params: {} },
+        { id: 'b', type: 'blur.gaussian', algo: 1, enabled: true, params: { radius: 1 } },
+        { id: 'c', type: 'other.high-pass', algo: 1, enabled: false, params: { radius: 1 } },
+      ],
+    };
+    const plan = ok(planFilterStackPeak({ stack, width: 10, height: 10, hasSelection: false }));
+    expect(plan.paths).toEqual(['gpu-fragment', 'gpu-gaussian']);
+    expect(plan.gpuBytes).toBe(20 * 100 + 4 * 7);
+    expect(plan.gpuChurnBytes).toBe(12 * 100 + 20 * 100 + 4 * 7);
+    // processor 12N; the Gaussian (run 2) reads Invert's 4N result and allocates its readback 4N + weights.
+    expect(plan.cpuBytes).toBe(12 * 100 + 4 * 100 + 4 * 100 + 4 * 7);
+    expect(Object.isFrozen(plan.stack) && Object.isFrozen((plan.stack as { filters: object }).filters)).toBe(true);
+  });
+
+  it('an empty stack holds only the processor canvas; a malformed one is refused', () => {
+    expect(
+      ok(
+        planFilterStackPeak({
+          stack: { version: 2, edge: 'clamp', filters: [] },
+          width: 3,
+          height: 3,
+          hasSelection: true,
+        })
+      ).cpuBytes
+    ).toBe(36);
+    expect(planFilterStackPeak({ stack: { version: 9 }, width: 3, height: 3, hasSelection: false })).toMatchObject({
+      ok: false,
+      reason: 'invalid-request',
+    });
+    expect(planFilterStackPeak(null)).toMatchObject({ ok: false, reason: 'invalid-request' });
+  });
+});

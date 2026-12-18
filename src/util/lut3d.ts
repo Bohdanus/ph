@@ -350,6 +350,8 @@ export function sampleLut3DTetrahedralExtrapolated(lut: Lut3D, rgb: Rgb, out: nu
 /** Blend between the input and the graded colour. strength is clamped to [0, 1]. */
 export function mixLutStrength(original: Rgb, graded: Rgb, strength: number): [number, number, number] {
   const s = clamp01(Number.isFinite(strength) ? strength : 0);
+  if (s === 0) return [original[0], original[1], original[2]];
+  if (s === 1) return [graded[0], graded[1], graded[2]];
   return [
     original[0] + (graded[0] - original[0]) * s,
     original[1] + (graded[1] - original[1]) * s,

@@ -763,15 +763,16 @@ repo:state` is what reports an operation in progress, and it separates the two s
   TASK_WORKTREE="$(git rev-parse --show-toplevel)"
   MAIN="<absolute path paired with branch refs/heads/main>"
   BASE_SHA="$(git -C "$MAIN" rev-parse refs/heads/main)"
-  VERIFY_NAME="verify-main-$(date +%Y%m%d-%H%M%S)-$$"
-  VERIFY="${TASK_WORKTREE%/*}/$VERIFY_NAME"
-  test -d "${TASK_WORKTREE%/*}"
-  git -C "$TASK_WORKTREE" worktree add -b "$VERIFY_NAME" "$VERIFY" "$BASE_SHA"
+  # Provision the throwaway checkout through task:start so it is owner-registered and
+  # honours the main freeze; never use a raw `git worktree add` for it.
+  VERIFY_SLUG="verify-main-$(date +%Y%m%d-%H%M%S)"
+  VERIFY="$(cd "$TASK_WORKTREE" && npm run --silent task:start -- "$VERIFY_SLUG" --base main --deps ci --json \
+    | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).worktreePath))')"
+  VERIFY_NAME="$(git -C "$VERIFY" rev-parse --abbrev-ref HEAD)"
   VERIFY_SHA="$(git -C "$VERIFY" rev-parse HEAD)"
   test "$VERIFY_SHA" = "$BASE_SHA"
-  (cd "$VERIFY" && npm ci && npm run tsc && npm run build && npm run test -- "<same failing suite>")
+  (cd "$VERIFY" && npm run tsc && npm run build && npm run test -- "<same failing suite>")
   test "$(git -C "$MAIN" rev-parse refs/heads/main)" = "$BASE_SHA"
-  ```
   # After testing, run each fresh preflight from TASK_WORKTREE; inspect, do not suppress errors.
   (cd "$TASK_WORKTREE" && npm run repo:state)
   (cd "$TASK_WORKTREE" && node scripts/worktree-inventory.mjs)
@@ -791,6 +792,8 @@ repo:state` is what reports an operation in progress, and it separates the two s
   worktree in place and record cleanup as pending. Never use a detached worktree, a broad
   `verify-*` cleanup, `git worktree remove --force`, or `--no-live-writers` without independent
   evidence that all writers are gone.
+  ```
+
   ```
 - **After any interrupted or abandoned merge**, run `git rev-parse -q --verify
 MERGE_HEAD` and `git rev-list --parents -n 1 HEAD` before committing. An

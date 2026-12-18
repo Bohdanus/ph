@@ -72,6 +72,7 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`adr/0008-ai-model-download-consent.md`](adr/0008-ai-model-download-consent.md)                                           | Proposed AI model download consent (PEWORK-1025): set manifest, 500,000-byte rule, consent key, session, handoff |
 | [`adr/0009-face-selection-poc.md`](adr/0009-face-selection-poc.md)                                                         | Proposed Face Selection PoC (PEWORK-1026): face-oval preview, detector contract, undoable apply, not wired       |
 | [`adr/0010-select-background-poc.md`](adr/0010-select-background-poc.md)                                                   | Proposed Select Background POC (PEWORK-158): 255 - foreground, pinned U2-Netp I/O, eval harness                  |
+| [`adr/0011-filters-gpu-contract-and-hardening-programme.md`](adr/0011-filters-gpu-contract-and-hardening-programme.md)     | Filters: GPU-only contract, admission, test tiers and the hardening programme (decisions and owner-left items)   |
 | [`adr/0001-opus-review-prompt.md`](adr/0001-opus-review-prompt.md)                                                         | The bounded prompt for an independent review of the proposed architecture decision                               |
 
 ## Working practice
@@ -262,6 +263,7 @@ are **not current** and are not maintained as part of this hierarchy.
 | `briefs/swap-storage.md`                     | Swap storage brief (PEWORK-256): arena growth against quota, lease and sweeper interleavings, RAM fallback sizing, cross-tab headroom   |
 | `briefs/model-vault.md`                      | Model vault brief (PEWORK-215): manifest, download lock and interleavings, incremental hashing, eviction plan, license admission        |
 | `briefs/history-ownership.md`                | History ownership brief (PEWORK-257): one tile identity, who frees and persists tiles, measured snapshot and hashing cost               |
+| `briefs/raster-checkpoint-cache.md`          | Undo checkpoint cache brief (PEWORK-266): content-addressed LRU core, checkpoint policy, history integration contract                   |
 | `briefs/lasso-prompt.md`                     | Lasso prompt brief (PEWORK-155): lasso to pole, pockets, mask prior and SAM 2 prompt layout; padded exact distance field                |
 | `briefs/roi-select.md`                       | ROI re-encode brief (PEWORK-157): square crop rule, coordinates and logit warp, seam feather, embedding cache and reuse                 |
 | `briefs/hover-atlas.md`                      | Hover atlas brief (PEWORK-156): filters, suppression, parents and a two-channel hit map from decoder logits; stale-batch rule           |
@@ -272,6 +274,8 @@ are **not current** and are not maintained as part of this hierarchy.
 | `briefs/patchmatch.md`                       | PatchMatch brief (PEWORK-102): integer NNF reference, valid sources, Jacobi passes, vote weights, mutation classes                      |
 | `briefs/review-dossier.md`                   | Review dossier brief (PEWORK-230): offline read-only Git facts, exact paths, holds, semantic digest, 8 KiB summary                      |
 | `briefs/filter-invariants.md`                | Filter invariants brief (PEWORK-1030): per-filter oracles and invariants, determinism scan, Gallery catalog from the registry           |
+| `briefs/filter-gpu-qualification.md`         | Filter GPU qualification brief (PEWORK-1029): hardware renderer class, surface digest, local receipts, stress receipt mirror            |
+| `briefs/flt-gpu-only.md`                     | GPU-only filters brief (PEWORK-1027): typed `needs-gpu` refusal reasons, runner lifecycle and budget, no CPU fallback, e2e handoff      |
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
 | `CONTENT-AWARE-FILL.md`                      | Content-Aware Fill generalized PatchMatch reference brief (PEWORK-192): decisions, limits, open questions                               |
@@ -381,6 +385,7 @@ are **not current** and are not maintained as part of this hierarchy.
 | `briefs/graph-cut.md`                        | Graph-cut brief (PEWORK-127): min-cut oracles, warm repair, cost model, exact contraction, flood-fill baseline                          |
 | `briefs/patchmatch.md`                       | PatchMatch brief (PEWORK-102): integer NNF reference, valid sources, Jacobi passes, vote weights, mutation classes                      |
 | `briefs/review-dossier.md`                   | Review dossier brief (PEWORK-230): offline read-only Git facts, exact paths, holds, semantic digest, 8 KiB summary                      |
+| `briefs/filter-budget-admission.md`          | Filter budget brief (PEWORK-1028): exact allocation plan, admission gate, stack bound, replay freeze guard, profile qualification       |
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
 | `VECTOR-PATH-RASTER.md`                      | Vector path model, analytic coverage rasterizer and feather reference (PEWORK-194)                                                      |

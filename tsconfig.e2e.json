@@ -42,7 +42,13 @@
   },
   // The specs and the `__tests__` unit files are included on purpose: type-checking the
   // tests is the point of wiring this project into `tsc -b`.
-  "include": ["e2e/**/*.ts", "playwright.config.ts", "playwright.gpu.config.ts", "vitest.e2e.config.ts"],
+  "include": [
+    "e2e/**/*.ts",
+    "playwright.config.ts",
+    "playwright.gpu.config.ts",
+    "playwright.filters-gpu.config.ts",
+    "vitest.e2e.config.ts"
+  ],
   // `e2e/**/*.spec.ts-snapshots/**` holds the committed visual-regression baselines
   // (PNG/ICO/BMP/GIF/AVIF/WebP/JPEG/SVG) and no TypeScript, so nothing in it would be
   // picked up by the glob above. It is listed to document that the directory is image

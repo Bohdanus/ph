@@ -220,6 +220,14 @@ describe('the Lab metric', () => {
 });
 
 describe('coverageAt', () => {
+  it('rejects a fuzziness outside the 0 to 1 contract instead of returning a silently wrong ramp', () => {
+    for (const bad of [-0.1, 1.5, 2, Number.NaN, Infinity, -Infinity]) {
+      expect(() => coverageAt(50, 100, bad)).toThrow(RangeError);
+    }
+    expect(coverageAt(50, 100, 0)).toBe(1);
+    expect(coverageAt(50, 100, 1)).toBe(0.5);
+  });
+
   it('is the legacy hard test at fuzziness 0, including the pixel exactly at the threshold', () => {
     const t = 100;
     expect(coverageAt(100 - 1e-9, t, 0)).toBe(1);

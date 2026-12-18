@@ -420,7 +420,8 @@ test.describe('Filter ▸ Blur ▸ Gaussian Blur… on an opened photograph', ()
     await expectDocument(page, original.digest, 'undo is exact');
   });
 
-  test('without WebGL2 a photograph is refused with its reason, nothing freezes and nothing is recorded (PEMSG-880)', async ({
+  // PEWORK-1027 GPU-only: rewrite as a refusal on local hardware (docs/briefs/flt-gpu-only.md, e2e TODO).
+  test.fixme('without WebGL2 a photograph is refused with its reason, nothing freezes and nothing is recorded (PEMSG-880)', async ({
     page,
   }, testInfo) => {
     await page.addInitScript(() => {

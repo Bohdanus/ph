@@ -6,6 +6,7 @@
  * the benchmark's own page only.
  */
 import { gaussianBlurRgba8 } from '../../src/filters/gaussian.ts';
+import { classifyWebGLRenderer } from '../../src/engine/verification/webgl-renderer-record.ts';
 import {
   gaussianBlurRgba8Uint16,
   WebGL2GaussianPrototype,
@@ -102,7 +103,11 @@ export function gpuInfo() {
     webgl2: true as const,
     renderer,
     vendor,
-    software: /swiftshader|llvmpipe|software|basic render/i.test(`${renderer} ${vendor}`),
+    /** Whether `WEBGL_debug_renderer_info` answered: the strings are the unmasked ones. */
+    unmasked: debug !== null,
+    // The one renderer classifier (PEWORK-1029); `software` keeps its meaning: a CPU rasterizer is named.
+    software:
+      classifyWebGLRenderer({ available: true, unmasked: debug !== null, vendor, renderer }).kind === 'software',
     maxTextureSize: gl.getParameter(gl.MAX_TEXTURE_SIZE) as number,
     maxRenderbufferSize: gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) as number,
     userAgent: navigator.userAgent,

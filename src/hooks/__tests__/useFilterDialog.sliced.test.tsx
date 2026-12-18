@@ -513,13 +513,13 @@ describe('OK', () => {
     expect(dialog(next.result).params).toEqual(SURFACE);
   });
 
-  it('is not refused for want of WebGL2 or because the layer is large: it never freezes the page', async () => {
-    dialogOptions = { slicedRun: slicedRun(freeYield), gpuAvailable: () => false, cpuMaxPixels: 1 };
+  it('is not refused for want of a GPU: it has no GPU form and runs in slices (PEWORK-1027 leaves it alone)', async () => {
+    dialogOptions = { slicedRun: slicedRun(freeYield), gpuAvailable: () => false };
     const { result } = openDialog();
     expect(await okToEnd(result)).toEqual({ ok: true });
     dialogType = 'blur.gaussian';
     const gaussian = openDialog();
-    expect(codeOf(await okToEnd(gaussian.result)), 'the preview filters are').not.toBe('ok');
+    expect(codeOf(await okToEnd(gaussian.result)), 'the GPU filters are').toBe('needs-gpu');
   });
 });
 

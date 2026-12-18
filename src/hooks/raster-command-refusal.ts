@@ -96,51 +96,6 @@ export function rasterCommandFailure(
   }
 }
 
-/**
- * The most pixels a filter dialog will run on the CPU reference, on the main thread, when WebGL2 is
- * missing or lost. Gaussian Blur at radius 64 costs about 0.23 s at this size and about 4 s per
- * megapixel above it (PEWORK-242/244 measured 16 s at 4 MP): a preview would freeze the page on
- * every change. Beyond it the dialog says why it cannot run, instead of freezing.
- */
-export const FILTER_DIALOG_CPU_MAX_PIXELS = 65_536;
-
-/**
- * The refusal for a filter dialog that would run the CPU reference on a raster too large for it:
- * null while the GPU path can run, or the raster is small enough to do without it.
- *
- * The GPU path takes a raster only when both sides fit its texture limit (`runFilterOnGpuOrCpu`); a longer side goes
- * to the CPU reference with WebGL2 still reported available. A caller that passes `width`, `height` and `gpuMaxSide`
- * gets that case refused like a missing WebGL2; one that leaves them out gets the earlier answer.
- */
-export function filterDialogGpuRefusal(
-  {
-    pixels,
-    gpuAvailable,
-    width,
-    height,
-    gpuMaxSide,
-  }: Readonly<{ pixels: number; gpuAvailable: boolean; width?: number; height?: number; gpuMaxSide?: number | null }>,
-  label: string,
-  cpuMaxPixels: number = FILTER_DIALOG_CPU_MAX_PIXELS
-): RasterCommandRefusal | null {
-  if (pixels <= cpuMaxPixels) return null;
-  if (gpuAvailable) {
-    const sideOver =
-      gpuMaxSide !== undefined &&
-      gpuMaxSide !== null &&
-      ((width !== undefined && width > gpuMaxSide) || (height !== undefined && height > gpuMaxSide));
-    if (!sideOver) return null;
-    return refusal(
-      'needs-gpu',
-      `${label} cannot run on this GPU for a layer ${[width, height].map((side) => (side === undefined ? '?' : side.toLocaleString())).join(' x ')} pixels: a side is over its texture limit of ${gpuMaxSide!.toLocaleString()} pixels, and layers over ${cpuMaxPixels.toLocaleString()} pixels are too large for the CPU reference. Nothing was changed.`
-    );
-  }
-  return refusal(
-    'needs-gpu',
-    `${label} needs WebGL2 on layers over ${cpuMaxPixels.toLocaleString()} pixels, and WebGL2 is not available in this browser right now. This layer has ${pixels.toLocaleString()} pixels. Nothing was changed.`
-  );
-}
-
 export type RasterCommandTarget = Readonly<{
   layer: Layer | null | undefined;
   /** The document's layers. No rule reads them since the background rule was removed. */

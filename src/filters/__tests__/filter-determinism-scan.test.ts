@@ -81,6 +81,13 @@ const ALLOWED: Readonly<Record<string, { counts: Readonly<Record<string, number>
       'event loop. Time decides WHEN a unit runs, never what it computes: the joined result equals `cpu` byte for ' +
       'byte whatever the slice size (`filter-registry.test.ts`, "the sliced form joins to exactly what cpu returns").',
   },
+  'src/filters/webgl2-filter-runner.ts': {
+    counts: { 'performance.now': 1, 'Date.now': 1 },
+    reason:
+      'The runner’s default clock (`performance.now`, else `Date.now`) feeds the GPU lifecycle, which uses it only ' +
+      'to schedule context re-creation: the creation budget window and the retry backoff (PEWORK-1027). The clock ' +
+      'decides WHETHER and WHEN a context is created, never a pixel: a run either succeeds on the GPU or is refused.',
+  },
   'src/util/studio-filters.ts': {
     counts: { 'Math.sqrt': 1, '**': 1 },
     reason:
@@ -203,20 +210,27 @@ describe('the filter determinism scan (every module, derived)', () => {
     // Pinned, not trusted: if a filter module starts importing a new kernel, this fails and the new
     // module is looked at (it is scanned either way, because the list is derived).
     expect(modules).toEqual([
+      'src/engine/memory/architecture-workspace-memory-ledger.ts',
       'src/filters/box-blur.ts',
       'src/filters/custom-kernel.ts',
       'src/filters/deterministic-math.ts',
       'src/filters/fade.ts',
+      'src/filters/filter-admission.ts',
+      'src/filters/filter-budget-profile.ts',
       'src/filters/filter-contract.ts',
       'src/filters/filter-gallery-catalog.ts',
+      'src/filters/filter-memory-plan.ts',
       'src/filters/filter-registry.ts',
       'src/filters/filter-stack.ts',
       'src/filters/gaussian.ts',
+      'src/filters/gpu-filter-dispatch.ts',
+      'src/filters/gpu-runner-lifecycle.ts',
       'src/filters/min-max.ts',
       'src/filters/mosaic.ts',
       'src/filters/offset.ts',
       'src/filters/precomputed-filter-result.ts',
       'src/filters/reduce-color-fringing.ts',
+      'src/filters/replay-cost.ts',
       'src/filters/sliced-runner.ts',
       'src/filters/studio-bands.ts',
       'src/filters/unsharp-mask.ts',
@@ -224,6 +238,7 @@ describe('the filter determinism scan (every module, derived)', () => {
       'src/tools/invert.ts',
       'src/util/blend-mode-registry.ts',
       'src/util/defringe.ts',
+      'src/util/sha256.ts',
       'src/util/studio-filters.ts',
       'src/tools/filter.ts',
     ]);

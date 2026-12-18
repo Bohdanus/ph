@@ -361,7 +361,8 @@ test.describe('Filter Gallery: Invert end to end', () => {
     await expectDocumentLevel(page, 255, 'the recovered document holds the original pixels, not the cancelled draft');
   });
 
-  test('without WebGL2 the preview and Apply run on the CPU and give the same pixels', async ({ page }) => {
+  // PEWORK-1027 GPU-only: rewrite as a refusal on local hardware (docs/briefs/flt-gpu-only.md, e2e TODO).
+  test.fixme('without WebGL2 the preview and Apply run on the CPU and give the same pixels', async ({ page }) => {
     await page.addInitScript(() => {
       const original = OffscreenCanvas.prototype.getContext as (
         this: OffscreenCanvas,

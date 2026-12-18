@@ -75,9 +75,13 @@ const TEST_SUPPORT_DIRECTORIES = new Set(['__tests__']);
  * Everything a benchmark imports (`process-memory.ts`, `filter-cost-page.ts`, ...) stays in the
  * universe and must be reachable from a unit test. `playwright.bench.config.ts` does not end in
  * `.bench.ts`; it is a plain module that Vitest can import, and it is tested as one.
+ *
+ * `*.qualify.ts` (PEWORK-1029) is a Playwright spec that only `playwright.filters-gpu.config.ts`
+ * collects, on local GPU hardware (the default config matches `.spec.ts` / `.test.ts` only, so CI
+ * never runs it). It calls the fixture `test` at module scope, which the check below requires.
  */
 const isSuiteFile = (name: string): boolean =>
-  name.endsWith('.spec.ts') || name.endsWith('.test.ts') || name.endsWith('.bench.ts');
+  name.endsWith('.spec.ts') || name.endsWith('.test.ts') || name.endsWith('.bench.ts') || name.endsWith('.qualify.ts');
 const isModuleFile = (name: string): boolean => name.endsWith('.ts') && !isSuiteFile(name);
 const isUnitTestFile = (name: string): boolean => name.endsWith('.unit.test.ts');
 
@@ -88,11 +92,14 @@ const isUnitTestFile = (name: string): boolean => name.endsWith('.unit.test.ts')
  * excluding a `.bench.ts` from the module universe. Read through the TypeScript parser for the
  * same reason `relativeImportsOf` is: a comment that says `test()` must not count.
  */
-function callsPlaywrightTestAtModuleScope(source: string): boolean {
+function callsPlaywrightTestAtModuleScope(
+  source: string,
+  testModules: readonly string[] = ['@playwright/test']
+): boolean {
   const file = ts.createSourceFile('entry.ts', source, ts.ScriptTarget.Latest, true);
   const importsTest = file.statements.some((statement) => {
     if (!ts.isImportDeclaration(statement) || !ts.isStringLiteralLike(statement.moduleSpecifier)) return false;
-    if (statement.moduleSpecifier.text !== '@playwright/test') return false;
+    if (!testModules.includes(statement.moduleSpecifier.text)) return false;
     const clause = statement.importClause;
     if (!clause || clause.isTypeOnly || !clause.namedBindings || !ts.isNamedImports(clause.namedBindings)) return false;
     return clause.namedBindings.elements.some(
@@ -414,6 +421,7 @@ describe('the suite-file rule', () => {
     ['screenshot-scale.unit.test.ts', true],
     ['filter-cost.bench.ts', true],
     ['x.bench.ts', true],
+    ['renderer-probe.qualify.ts', true],
     // Negative controls: neighbours in e2e/bench/ that are ordinary modules, and near misses.
     ['process-memory.ts', false],
     ['filter-cost-page.ts', false],
@@ -425,6 +433,9 @@ describe('the suite-file rule', () => {
     ['x.bench.ts.bak', false],
     ['x.bench.tsx', false],
     ['bench.config.ts', false],
+    ['qualify.ts', false],
+    ['x.qualify.ts.bak', false],
+    ['filter-qualification.ts', false],
   ])('classifies %s as a suite file: %s', (name, expected) => {
     expect(isSuiteFile(name)).toBe(expected);
   });
@@ -441,6 +452,21 @@ describe('the suite-file rule', () => {
     expect(WALKED_MODULES.filter((module) => module.endsWith('.bench.ts'))).toEqual([]);
     expect(WALKED_MODULES).toContain('e2e/bench/process-memory.ts');
     expect(WALKED_MODULES).toContain('e2e/bench/playwright.bench.config.ts');
+  });
+
+  it('accepts only a .qualify.ts that really calls the Playwright fixture test() at module scope', () => {
+    const probes = walkTypeScript(E2E_DIR, new Set<string>(), (name) => name.endsWith('.qualify.ts'));
+    expect(probes).toContain('e2e/filters-gpu/renderer-probe.qualify.ts');
+    for (const probe of probes) {
+      expect(
+        callsPlaywrightTestAtModuleScope(readFileSync(join(REPO_ROOT, probe), 'utf8'), [
+          '@playwright/test',
+          '../fixtures/extended-test',
+        ]),
+        `${probe} does not call Playwright test() at module scope, so it is importable and must be reachable`
+      ).toBe(true);
+    }
+    expect(WALKED_MODULES.filter((module) => module.endsWith('.qualify.ts'))).toEqual([]);
   });
 
   it('accepts only a .bench.ts that really calls Playwright test() at module scope', () => {

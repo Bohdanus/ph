@@ -1,8 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { FilterShaderError, getWebGL2FilterRunner, resetWebGL2FilterRunnerForTests } from '../webgl2-filter-runner';
+import {
+  FilterGpuUnavailableError,
+  FilterShaderError,
+  getWebGL2FilterRunner,
+  resetWebGL2FilterRunnerForTests,
+} from '../webgl2-filter-runner';
 import { getFilterDefinition } from '../filter-registry';
-import { runFilterOnGpuOrCpu } from '../../tools/filter';
+import { runFilterAlgorithm } from '../gpu-filter-dispatch';
 
 type Failure = 'vertex-compile' | 'fragment-create' | 'fragment-compile' | 'program-create' | 'link' | null;
 type Handle = { kind: string; id: number };
@@ -18,6 +23,8 @@ function installContext() {
     COMPILE_STATUS: 3,
     LINK_STATUS: 4,
     MAX_TEXTURE_SIZE: 5,
+    NO_ERROR: 0,
+    getError: () => 0,
     isContextLost: () => false,
     createVertexArray: () => ({}),
     getParameter: () => 16384,
@@ -84,6 +91,8 @@ describe('WebGL filter program ownership', () => {
         error = caught;
       }
       expect(error).toBeInstanceOf(FilterShaderError);
+      expect(error).toBeInstanceOf(FilterGpuUnavailableError);
+      expect((error as FilterGpuUnavailableError).reason).toBe('compile');
       expect((error as Error).message).toBe(message);
     }
     expect(f.shaders).toHaveLength(shaderCount * 3);
@@ -113,24 +122,31 @@ describe('WebGL filter program ownership', () => {
     expect(f.gl.deleteProgram.mock.calls.map(([program]) => program)).toEqual([f.programs[1]]);
   });
 
-  it('falls back to the CPU reference on a real runner construction failure', () => {
+  // PEWORK-1027: this fell back to the CPU reference; a program the driver refuses is now a typed
+  // `compile` refusal, and the CPU oracle is never called.
+  it('refuses with compile on a real runner program failure, with no CPU run', () => {
     const f = installContext();
     f.fail('fragment-compile');
-    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const algorithm = getFilterDefinition('adjustment.invert').algorithms[1]!;
+    const oracle = vi.spyOn(algorithm, 'cpu');
     try {
-      const algorithm = getFilterDefinition('adjustment.invert').algorithms[1]!;
       const data = new Uint8ClampedArray([10, 20, 30, 255, 40, 50, 60, 128]);
       const original = data.slice();
       const raster = { data, width: 2, height: 1 };
-      const result = runFilterOnGpuOrCpu(algorithm, raster, {}, 'clamp');
-      expect(result.backend).toBe('cpu');
-      expect(result.pixels).toEqual(algorithm.cpu(raster, {}, 'clamp'));
+      let error: unknown;
+      try {
+        runFilterAlgorithm(algorithm, raster, {}, 'clamp');
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error).toBeInstanceOf(FilterGpuUnavailableError);
+      expect((error as FilterGpuUnavailableError).reason).toBe('compile');
+      expect(oracle).not.toHaveBeenCalled();
       expect(data).toEqual(original);
-      expect(log).toHaveBeenCalledOnce();
       expect(f.gl.createTexture).not.toHaveBeenCalled();
       expect(f.gl.deleteShader).toHaveBeenCalledTimes(2);
     } finally {
-      log.mockRestore();
+      oracle.mockRestore();
     }
   });
 });

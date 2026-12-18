@@ -15,13 +15,17 @@ describe('the e2e coverage universe', () => {
     expect(coverage.include).toEqual(['e2e/**/*.ts']);
   });
 
-  it.each(['.spec.ts', '.test.ts', '.bench.ts'])('leaves out %s files, which are runner entry points', (suffix) => {
-    expect(coverage.exclude).toContain(`e2e/**/*${suffix}`);
-  });
+  it.each(['.spec.ts', '.test.ts', '.bench.ts', '.qualify.ts'])(
+    'leaves out %s files, which are runner entry points',
+    (suffix) => {
+      expect(coverage.exclude).toContain(`e2e/**/*${suffix}`);
+    }
+  );
 
   it('leaves out the test-support directory and nothing else', () => {
     expect([...coverage.exclude!].sort()).toEqual([
       'e2e/**/*.bench.ts',
+      'e2e/**/*.qualify.ts',
       'e2e/**/*.spec.ts',
       'e2e/**/*.test.ts',
       'e2e/**/__tests__/**',
