@@ -240,10 +240,11 @@ test.describe('Filter Gallery: Invert end to end', () => {
     const before = await settledHistoryCount(page);
     expect(before, 'the history holds the copy').toBeGreaterThan(0);
 
-    // Unsupported filters are listed but cannot be used, and say why.
+    // Filters the Gallery cannot stack yet are listed but cannot be used, and name the Filter menu
+    // command that applies them (the catalog is derived from the registry, PEWORK-1030).
     const blur = page.getByTestId('filter-gallery-add-blur.gaussian');
     await expect(blur).toBeDisabled();
-    await expect(blur).toHaveAttribute('title', /Not available yet/);
+    await expect(blur).toHaveAttribute('title', /^Use Filter ▸ Blur ▸ Gaussian Blur… instead/);
 
     // Add once: one entry, and the canvas previews the result.
     await page.getByTestId('filter-gallery-add-adjustment.invert').click();
@@ -360,7 +361,8 @@ test.describe('Filter Gallery: Invert end to end', () => {
     await expectDocumentLevel(page, 255, 'the recovered document holds the original pixels, not the cancelled draft');
   });
 
-  test('without WebGL2 the preview and Apply run on the CPU and give the same pixels', async ({ page }) => {
+  // PEWORK-1027 GPU-only: rewrite as a refusal on local hardware (docs/briefs/flt-gpu-only.md, e2e TODO).
+  test.fixme('without WebGL2 the preview and Apply run on the CPU and give the same pixels', async ({ page }) => {
     await page.addInitScript(() => {
       const original = OffscreenCanvas.prototype.getContext as (
         this: OffscreenCanvas,

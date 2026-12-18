@@ -188,6 +188,11 @@ slot.
 
 #### Without WebGL2 (PEMSG-880)
 
+> **Superseded by PEWORK-1027** (`docs/briefs/flt-gpu-only.md`): filters with a GPU form no longer
+> run on the CPU anywhere. The dialog refuses `needs-gpu` at every size (the 65,536-pixel CPU tier is
+> removed), and replay without a GPU fails the navigation closed instead of falling back. The text
+> below is the PEMSG-880 record.
+
 The dialog never runs the full-size CPU reference on the main thread. When WebGL2 is missing or the
 context is lost, `useFilterDialog` refuses a raster over `FILTER_DIALOG_CPU_MAX_PIXELS` (65,536
 pixels; measured CPU Gaussian at radius 64: 0.23 s at 65,536 px, 0.9 s at 262,144 px, 4.0 s at
@@ -416,16 +421,16 @@ Where the measurement can be checked it agrees with the arithmetic: the runner's
 readback raised renderer RSS by 59 / 183 / 243 / 366 MiB at 4 / 12 / 16 / 24 MP, which is
 16 bytes per pixel.
 
-| Allocation at 24 MP (24.0 M pixels)                                     | MiB, analytic | Measured                 |
-| ----------------------------------------------------------------------- | ------------- | ------------------------ |
-| One RGBA8 raster                                                        | 92            |                          |
-| Open the 24 MP photo (whole browser, peak RSS rise)                     |               | +412 and +586 (two runs) |
-| Invert app processor: canvas, ImageData and its staging                 | ~275          | +183 renderer            |
-| Runner Invert: `Uint32` readback (16 B/px) and `Uint8ClampedArray.from` | 366 + 92      | +366 renderer, +91 GPU   |
-| CPU Gaussian working set: pass-1 `Uint32` (366) and output (92)         | 458           | under-read (see above)   |
-| Same with `Uint16` pass-1 buffers                                       | 275 (−183)    | under-read               |
-| WebGL2 Gaussian GPU textures: source, RGBA16UI pass 1, result           | 366           | not visible in RSS       |
-| WebGL2 Gaussian readback (UNORM)                                        | 92            |                          |
+| Allocation at 24 MP (24.0 M pixels)                                                  | MiB, analytic                                                    | Measured                 |
+| ------------------------------------------------------------------------------------ | ---------------------------------------------------------------- | ------------------------ |
+| One RGBA8 raster                                                                     | 92                                                               |                          |
+| Open the 24 MP photo (whole browser, peak RSS rise)                                  |                                                                  | +412 and +586 (two runs) |
+| Invert app processor: canvas, ImageData and its staging                              | ~275                                                             | +183 renderer            |
+| Runner Invert: `Uint32` readback (16 B/px) and `Uint8ClampedArray.from`              | 366 + 92                                                         | +366 renderer, +91 GPU   |
+| CPU Gaussian working set: pass-1 `Uint32` (366) and output (92)                      | 458                                                              | under-read (see above)   |
+| Same with `Uint16` pass-1 buffers                                                    | 275 (−183)                                                       | under-read               |
+| WebGL2 Gaussian GPU textures: source, RGBA16UI pass 1, result, pack target (20 B/px) | 458 (corrected by PEWORK-1027; was 366, without the pack target) | not visible in RSS       |
+| WebGL2 Gaussian readback (UNORM)                                                     | 92                                                               |                          |
 
 The `Uint16` pass-1 buffers save 183 MiB at 24 MP (8 bytes per pixel) and were 6 to 37 % faster
 for r = 10, with identical bytes. Worth taking in `gaussian.ts` when its owner next touches it.
