@@ -897,7 +897,11 @@ export function runBisectForPush(
   console.log(`\n=== Starting bisect for push ===`);
   console.log(`Commits to test: ${pushInfo.commitsInPush.length}`);
 
-  if (pushInfo.rangeStatus !== 'operator-supplied-boundaries' || !pushInfo.baseSha || !pushInfo.afterSha) {
+  if (
+    !['operator-supplied-boundaries', 'verified-push-boundary'].includes(pushInfo.rangeStatus) ||
+    !pushInfo.baseSha ||
+    !pushInfo.afterSha
+  ) {
     return {
       status: 'skipped',
       reason: pushInfo.rangeError || 'Authentic push boundaries were not supplied; no attribution was attempted.',

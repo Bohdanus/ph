@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 import { StoreProvider, useStore } from '../../contexts/StoreContext.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useHistory } from '../../contexts/useHistory.ts';
+import { useSelectionHistory } from '../../contexts/useSelectionHistory.ts';
 import { getSortedLayersArray } from '../../contexts/layer-utils.ts';
 import { toolProcessors } from '../../tools/toolProcessors.ts';
 import {
@@ -65,6 +66,7 @@ function useHarness() {
     invert: useInvertLayer(),
     curves: useApplyCurves(),
     gallery: useFilterGallery(),
+    selection: useSelectionHistory(),
   };
 }
 type Harness = { current: ReturnType<typeof useHarness> };
@@ -301,6 +303,33 @@ describe.each(BACKGROUNDS)('$label', (background) => {
       expect(result.current.store.documentFrame).toEqual(frame);
       expect(result.current.store.totalSize).toEqual(totalSize);
       expectDurableCurrent(result);
+    }
+  );
+
+  it.each(COMMANDS)(
+    '%s inside a selection edits it in place and records the selection it was limited to',
+    async (command) => {
+      const result = mount();
+      await background.create(result);
+      const id = bedrockId(result);
+      act(() => {
+        result.current.selection.selectAll();
+      });
+      expect(result.current.store.selections?.length).toBe(1);
+      const historyBefore = result.current.store.history.length;
+
+      expect(await apply(result, command)).toEqual({ ok: true });
+
+      const store = result.current.store;
+      expect(store.history).toHaveLength(historyBefore + 1);
+      const last = store.history.at(-1)!;
+      expect(last.actionName).toBe(TOOL_ACTION);
+      expect(last.layerId).toBe(id);
+      expect(last.args).toMatchObject({ toolName: command });
+      // The replayable arguments carry the selection, so redo and a reload clip to it too.
+      expect((last.args as { selection?: unknown }).selection).toBeTruthy();
+      expect(store.layers[id]!.isBedrock).toBe(true);
+      expect(rasterOf(result, id)).toBe(produced.at(-1));
     }
   );
 
