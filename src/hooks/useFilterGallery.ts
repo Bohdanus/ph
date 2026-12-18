@@ -38,6 +38,7 @@ import {
   type LiveFilterRunPurpose,
 } from './filter-run-admission.ts';
 import { useGpuState } from './useGpuState.ts';
+import { useGpuRetryWhileRefused, usePreviewWhenGpuBack } from './useGpuRetryWhileRefused.ts';
 
 /** The name the Gallery's reasons use (`rasterCommandRefusal`'s label for `filter`). */
 const GALLERY_LABEL = 'Filter Gallery';
@@ -528,6 +529,17 @@ export const useFilterGallery = ({
     discardDraft(false);
     record(RASTER_COMMAND_OK, scope);
   }, [discardDraft, draftVersion, record, scope]);
+
+  // PEWORK-1036: a GPU refusal left on screen asks the GPU again after the backoff, and the draft previews again
+  // when the GPU is back.
+  const gpuRefused = (refusal ?? failure)?.code === 'needs-gpu';
+  useGpuRetryWhileRefused(gpuRefused);
+  // Never while an Apply is in flight: its own GPU check may bring the GPU back, and the draft is the commit's.
+  const previewDraftAgain = useCallback(() => {
+    const draft = draftRef.current;
+    if (draft && applyingVersionRef.current === null) previewStack(draft.stack);
+  }, [previewStack]);
+  usePreviewWhenGpuBack(gpuRefused, gpuLifecycle.state, previewDraftAgain);
 
   return { previewStack, applyStack, cancelPreview, refusal, status: refusal ?? failure };
 };

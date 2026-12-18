@@ -379,6 +379,9 @@ const DesktopHeader = () => {
         null)
       : null;
 
+  // PEWORK-1036: every Gallery entry is a GPU form, so the Gallery item is disabled as they are.
+  const galleryRefusal = hasImage ? (filterMenuGpuRefusal(gpuState, 'Filter Gallery')?.message ?? null) : null;
+
   const openFilterDialog = (type: FilterMenuType) => {
     closeMenus();
     setFilterDialog(type);
@@ -788,12 +791,23 @@ const DesktopHeader = () => {
                 <button
                   className={MENU_ITEM_BUTTON}
                   type="button"
-                  disabled={!hasImage}
+                  disabled={!hasImage || galleryRefusal !== null}
+                  title={galleryRefusal ?? undefined}
+                  aria-describedby={galleryRefusal !== null ? 'filter-menu-filter-gallery-reason' : undefined}
                   onClick={() => handleToolSelection('filter')}
                   data-testid="filter-menu-filter-gallery-button"
                 >
                   Filter Gallery…
                 </button>
+                {galleryRefusal !== null && (
+                  <p
+                    id="filter-menu-filter-gallery-reason"
+                    className="m-0 max-w-[260px] px-4 pb-1 text-[11px] leading-snug text-gray-600 dark:text-gray-300"
+                    data-testid="filter-menu-filter-gallery-reason"
+                  >
+                    {galleryRefusal}
+                  </p>
+                )}
               </li>
               {FILTER_SUBMENUS.map(({ label, items }) => {
                 const slug = slugifyToolLabel(label);

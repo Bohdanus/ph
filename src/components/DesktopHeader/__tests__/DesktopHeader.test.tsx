@@ -559,6 +559,64 @@ describe('DesktopHeader', () => {
       expect(screen.getByTestId('filter-menu-gaussian-blur-button')).not.toBeDisabled();
     });
 
+    // PEWORK-1036: every Gallery entry is a GPU form, so Filter Gallery… follows the lifecycle as Gaussian Blur does.
+    it.each([
+      [
+        'no-webgl2',
+        'Filter Gallery needs the GPU (WebGL2), and it is not available in this browser. This filter does not run without a GPU. Nothing was changed.',
+      ],
+      [
+        'context-lost',
+        'Filter Gallery needs the GPU, and the GPU was lost too often. Reload the page to use it again. Nothing was changed.',
+      ],
+      [
+        'gl-error',
+        'Filter Gallery needs the GPU, and the GPU could not be set up for filters in this session. Reload the page to try again. Nothing was changed.',
+      ],
+    ])('Filter Gallery… is disabled with its reason when the GPU is blocked (%s)', (reason, message) => {
+      gpu.state = { state: 'blocked', reason };
+      renderHeader();
+      fireEvent.click(screen.getByRole('button', { name: 'Filter' }));
+      const item = screen.getByTestId('filter-menu-filter-gallery-button');
+      expect(item).toBeDisabled();
+      expect(item).toHaveAttribute('title', message);
+      const shown = screen.getByTestId('filter-menu-filter-gallery-reason');
+      expect(shown).toHaveTextContent(message);
+      expect(item).toHaveAttribute('aria-describedby', shown.id);
+      fireEvent.click(item);
+      expect(app.goToTool).not.toHaveBeenCalled();
+      // The same state the Gaussian item is in.
+      fireEvent.click(screen.getByTestId('filter-menu-blur-button'));
+      expect(screen.getByTestId('filter-menu-gaussian-blur-button')).toBeDisabled();
+    });
+
+    it.each(['unknown', 'available', 'lost', 'restoring'])(
+      'Filter Gallery… stays offered, with no reason, while the GPU is %s, as Gaussian Blur does',
+      (state) => {
+        gpu.state = { state, reason: state === 'lost' || state === 'restoring' ? 'context-lost' : null };
+        renderHeader();
+        fireEvent.click(screen.getByRole('button', { name: 'Filter' }));
+        const item = screen.getByTestId('filter-menu-filter-gallery-button');
+        expect(item).not.toBeDisabled();
+        expect(item).not.toHaveAttribute('title');
+        expect(item).not.toHaveAttribute('aria-describedby');
+        expect(screen.queryByTestId('filter-menu-filter-gallery-reason')).toBeNull();
+        fireEvent.click(screen.getByTestId('filter-menu-blur-button'));
+        expect(screen.getByTestId('filter-menu-gaussian-blur-button')).not.toBeDisabled();
+        fireEvent.click(item);
+        expect(app.goToTool).toHaveBeenCalled();
+      }
+    );
+
+    it('Filter Gallery… with no image is disabled without a reason, even with the GPU blocked', () => {
+      storeState.hasImage = false;
+      gpu.state = { state: 'blocked', reason: 'no-webgl2' };
+      renderHeader();
+      fireEvent.click(screen.getByRole('button', { name: 'Filter' }));
+      expect(screen.getByTestId('filter-menu-filter-gallery-button')).toBeDisabled();
+      expect(screen.queryByTestId('filter-menu-filter-gallery-reason')).toBeNull();
+    });
+
     it('asks the GPU lifecycle to settle only while the Filter menu is open', () => {
       renderHeader();
       expect(gpu.probes.at(-1)).toBe(false);

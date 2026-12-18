@@ -42,6 +42,7 @@ import {
 import { readLayerFilterRasterInBands } from './filter-layer-raster.ts';
 import { filterDialogGpuRefusal, filterGpuRefusal } from './filter-gpu-refusal.ts';
 import { filterDialogAdmissionRefusal, filterLiveGpuState } from './filter-run-admission.ts';
+import { useGpuRetryWhileRefused } from './useGpuRetryWhileRefused.ts';
 
 /**
  * A filter command's dialog (PEWORK-245, FLT-06): `Filter ▸ Blur ▸ Gaussian Blur…` and the commands
@@ -195,6 +196,8 @@ export const useFilterDialog = ({
   const [preview, setPreview] = useState(true);
   const [status, setStatus] = useState<RasterCommandRefusal | null>(null);
   const [progress, setProgress] = useState<FilterRunProgress | null>(null);
+  // PEWORK-1036: a GPU refusal left on screen asks the GPU again after the backoff; the subscription below re-previews.
+  useGpuRetryWhileRefused(!sliced && status?.code === 'needs-gpu');
 
   const liveRef = useRef({
     getCurrentState,
