@@ -303,7 +303,7 @@ export const estimateSmudgePickupWork = (plan: Pick<SmudgePickupPlan, 'dabs' | '
  * Estimate the same work as the planner without retaining its dab objects. The guard still checks
  * the dab bounds against the canvas, since a wholly clipped stroke is an identity.
  */
-export const estimateSmudgeStrokeWork = (args: SmudgePickupToolArgs, canvas: Size): number => {
+const measureSmudgeStrokeWork = (args: SmudgePickupToolArgs, canvas: Size, stopAbove?: number): number => {
   const width = Math.max(0, Math.floor(Number.isFinite(canvas.width) ? canvas.width : 0));
   const height = Math.max(0, Math.floor(Number.isFinite(canvas.height) ? canvas.height : 0));
   if (
@@ -315,18 +315,6 @@ export const estimateSmudgeStrokeWork = (args: SmudgePickupToolArgs, canvas: Siz
   )
     return 0;
   const tip = clampBrushTipSettings({ size: args.size, hardness: args.hardness });
-  let count = 0;
-  let minX = Infinity,
-    minY = Infinity,
-    maxX = -Infinity,
-    maxY = -Infinity;
-  visitStrokeDabs(args.points, { diameter: tip.size, spacing: SMUDGE_PICKUP_SPACING }, (x, y) => {
-    count++;
-    minX = Math.min(minX, x);
-    minY = Math.min(minY, y);
-    maxX = Math.max(maxX, x);
-    maxY = Math.max(maxY, y);
-  });
   const sigma = clampNumber(
     args.textureScale,
     SMUDGE_TEXTURE_SCALE_MIN,
@@ -337,16 +325,44 @@ export const estimateSmudgeStrokeWork = (args: SmudgePickupToolArgs, canvas: Siz
     Math.ceil(tip.size / 2) +
     SAMPLING_MARGIN_PAD +
     (args.preserveTexture === true ? guidedApron(Math.ceil(2 * sigma)) : 0);
-  if (
-    !count ||
-    Math.min(width - 1, Math.ceil(maxX) + margin) < Math.max(0, Math.floor(minX) - margin) ||
-    Math.min(height - 1, Math.ceil(maxY) + margin) < Math.max(0, Math.floor(minY) - margin)
-  )
-    return 0;
   const radius = tip.size / 2;
   const pickupRadius = radius + SMUDGE_PICKUP_RADIUS_PAD;
-  return (Math.round(Math.PI * pickupRadius * pickupRadius) + Math.round(Math.PI * radius * radius)) * count;
+  const perDab = Math.round(Math.PI * pickupRadius * pickupRadius) + Math.round(Math.PI * radius * radius);
+  let count = 0;
+  let minX = Infinity,
+    minY = Infinity,
+    maxX = -Infinity,
+    maxY = -Infinity;
+  const intersects = (): boolean =>
+    !(
+      Math.min(width - 1, Math.ceil(maxX) + margin) < Math.max(0, Math.floor(minX) - margin) ||
+      Math.min(height - 1, Math.ceil(maxY) + margin) < Math.max(0, Math.floor(minY) - margin)
+    );
+  // Bounds expand monotonically for finite geometry. Extreme coordinates use the
+  // full walk because intermediate arithmetic can overflow.
+  const canStop = stopAbove !== undefined && args.points.every((p) => Math.abs(p.x) <= 1e9 && Math.abs(p.y) <= 1e9);
+  visitStrokeDabs(
+    args.points,
+    { diameter: tip.size, spacing: SMUDGE_PICKUP_SPACING },
+    (x, y) => {
+      count++;
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x);
+      maxY = Math.max(maxY, y);
+    },
+    canStop ? () => count * perDab > stopAbove! && intersects() : undefined
+  );
+  return count && intersects() ? perDab * count : 0;
 };
+
+/** Estimate the planner's work without retaining dab objects. */
+export const estimateSmudgeStrokeWork = (args: SmudgePickupToolArgs, canvas: Size): number =>
+  measureSmudgeStrokeWork(args, canvas);
+
+/** Decide the strict threshold without walking remaining dabs after a crossing. */
+export const smudgeStrokeExceedsWork = (args: SmudgePickupToolArgs, canvas: Size, threshold: number): boolean =>
+  measureSmudgeStrokeWork(args, canvas, threshold) > threshold;
 
 /** Seconds a stroke of `texels` visits will take at 150 ns each, rounded UP to a multiple of 5 and never below 5. */
 export const estimateSmudgeSeconds = (texels: number): number => {

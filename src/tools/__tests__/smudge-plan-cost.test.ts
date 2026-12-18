@@ -3,6 +3,7 @@ import {
   estimateSmudgePickupWork,
   estimateSmudgeStrokeWork,
   planSmudgePickup,
+  smudgeStrokeExceedsWork,
   SMUDGE_SLOW_STROKE_TEXELS,
 } from '../smudgePickup.ts';
 import { emitStrokeDabs, visitStrokeDabs } from '../../util/smudge-spline.ts';
@@ -25,6 +26,9 @@ describe('Smudge planning work', () => {
           const expected = plan ? estimateSmudgePickupWork(plan) : 0;
           const actual = estimateSmudgeStrokeWork(args, canvas);
           expect(actual).toBe(expected);
+          for (const threshold of [0, expected - 1, expected, expected + 1, SMUDGE_SLOW_STROKE_TEXELS]) {
+            expect(smudgeStrokeExceedsWork(args, canvas, threshold)).toBe(expected > threshold);
+          }
           if (actual > SMUDGE_SLOW_STROKE_TEXELS) above++;
           else below++;
           const centres: { x: number; y: number }[] = [];
@@ -54,11 +58,30 @@ describe('Smudge planning work', () => {
       const plan = planSmudgePickup(args, canvas)!;
       const expected = estimateSmudgePickupWork(plan) > SMUDGE_SLOW_STROKE_TEXELS;
       expect(estimateSmudgeStrokeWork(args, canvas) > SMUDGE_SLOW_STROKE_TEXELS).toBe(expected);
+      expect(smudgeStrokeExceedsWork(args, canvas, SMUDGE_SLOW_STROKE_TEXELS)).toBe(expected);
       outcomes.push(expected);
     }
     const crossing = outcomes.indexOf(true);
     expect(crossing).toBeGreaterThan(0);
     expect(outcomes[crossing - 1]).toBe(false);
+  });
+
+  it('stops visiting dabs only when requested, without changing their prefix', () => {
+    const points = [
+      { x: 10, y: 10 },
+      { x: 2000, y: 100 },
+      { x: 3000, y: 10 },
+    ];
+    const all = emitStrokeDabs(points, { diameter: 20 });
+    const prefix: { x: number; y: number }[] = [];
+    visitStrokeDabs(
+      points,
+      { diameter: 20 },
+      (x, y) => prefix.push({ x, y }),
+      () => prefix.length === 5
+    );
+    expect(prefix).toEqual(all.slice(0, 5).map(({ x, y }) => ({ x, y })));
+    expect(all.length).toBeGreaterThan(prefix.length);
   });
 
   it('returns zero for empty, clipped and zero-strength strokes', () => {

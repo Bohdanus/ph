@@ -12,6 +12,7 @@ import { SMUDGE_ALGORITHM_PICKUP } from '../../tools/smudgeV2.ts';
 import {
   SMUDGE_SLOW_STROKE_TEXELS,
   estimateSmudgeStrokeWork,
+  smudgeStrokeExceedsWork,
   estimateSmudgeSeconds,
 } from '../../tools/smudgePickup.ts';
 import ConfirmDialog from '../ConfirmDialog/ConfirmDialog.tsx';
@@ -212,7 +213,10 @@ export const SmudgeToolArea = ({ className }: smudgeToolAreaProps) => {
         // Once the stroke is slow the preview stays where it was: each further move would re-run
         // the whole stroke from the source raster for seconds, and the dialog at pointer-up is
         // where the user decides. Planning is cheap (dabs only, no pixels).
-        if (!slowStrokeRef.current && strokeWork({ ...currentGestureArgs(), points }) > SMUDGE_SLOW_STROKE_TEXELS) {
+        if (
+          !slowStrokeRef.current &&
+          smudgeStrokeExceedsWork({ ...currentGestureArgs(), points }, SLOW_CHECK_CANVAS, SMUDGE_SLOW_STROKE_TEXELS)
+        ) {
           slowStrokeRef.current = true;
         }
         if (slowStrokeRef.current) return;

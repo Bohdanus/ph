@@ -112,7 +112,8 @@ export const emitStrokeDabs = (points: readonly StrokePoint[], options: DabWalkO
 const collectStrokeDabs = (
   points: readonly StrokePoint[],
   options: DabWalkOptions,
-  visit?: (x: number, y: number) => void
+  visit?: (x: number, y: number) => void,
+  stop?: () => boolean
 ): Dab[] => {
   const control = sanitizePoints(points);
   if (control.length === 0) return [];
@@ -139,16 +140,17 @@ const collectStrokeDabs = (
   const dabStep = Math.max(minStep, diameter * spacing, estimatedLength / (maxDabs - 1));
 
   // The historical walk: no cap on the emitted list beyond the spacing estimate above, no finiteness checks.
-  return walkDabs(control, dabStep, minStep, null, visit);
+  return walkDabs(control, dabStep, minStep, null, visit, stop);
 };
 
 /** Visit the same historical dab centres without retaining a dab array. */
 export const visitStrokeDabs = (
   points: readonly StrokePoint[],
   options: DabWalkOptions,
-  visit: (x: number, y: number) => void
+  visit: (x: number, y: number) => void,
+  stop?: () => boolean
 ): void => {
-  collectStrokeDabs(points, options, visit);
+  collectStrokeDabs(points, options, visit, stop);
 };
 
 type WalkFailure = 'dab-cap-exceeded' | 'nonfinite-geometry';
@@ -163,7 +165,8 @@ function walkDabs(
   dabStep: number,
   minStep: number,
   strict: null,
-  visit?: (x: number, y: number) => void
+  visit?: (x: number, y: number) => void,
+  stop?: () => boolean
 ): Dab[];
 function walkDabs(
   control: readonly StrokePoint[],
@@ -176,7 +179,8 @@ function walkDabs(
   dabStep: number,
   minStep: number,
   strict: { cap: number } | null,
-  visit?: (x: number, y: number) => void
+  visit?: (x: number, y: number) => void,
+  stop?: () => boolean
 ): Dab[] | WalkFailure {
   const first = control[0];
   const second = control[1];
@@ -189,6 +193,7 @@ function walkDabs(
 
   const dabs: Dab[] = visit ? [] : [{ x: first.x, y: first.y, step: 0 }];
   visit?.(first.x, first.y);
+  if (stop?.()) return dabs;
   const sample = new Float64Array(2);
   let arc = 0;
   let lastDabArc = 0;
@@ -226,8 +231,10 @@ function walkDabs(
           const along = Math.min(1, Math.max(0, (nextDabArc - chordStartArc) / chordLength));
           const x = previousX + (sample[0] - previousX) * along;
           const y = previousY + (sample[1] - previousY) * along;
-          if (visit) visit(x, y);
-          else dabs.push({ x, y, step: nextDabArc - lastDabArc });
+          if (visit) {
+            visit(x, y);
+            if (stop?.()) return dabs;
+          } else dabs.push({ x, y, step: nextDabArc - lastDabArc });
           lastDabArc = nextDabArc;
           nextDabArc += dabStep;
         }
