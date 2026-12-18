@@ -640,6 +640,67 @@ describe('useCanvasTouchNavigation', () => {
       expect(state.setViewState).not.toHaveBeenCalled();
     });
 
+    it('observes a single tool touch being CANCELLED outside the canvas, so the next single stroke is not taken for a takeover', () => {
+      const { tool } = renderHarness();
+      touchDown(tool, 4, 100, 100);
+      // A cancel, not an up: the browser took the stream over, and only the document listener sees it land outside.
+      fireEvent.pointerCancel(document.body, { pointerId: 4, pointerType: 'touch', clientX: 900, clientY: 900 });
+
+      touchDown(tool, 9, 200, 100);
+      touchMove(tool, 9, 210, 100);
+      touchUp(tool, 9, 210, 100);
+
+      expect(toolEvents.downs).toEqual([4, 9]);
+      expect(toolEvents.moves).toEqual([9]);
+      expect(toolEvents.ups).toEqual([9]);
+      expect(toolEvents.cancels).toEqual([]);
+      expect(state.setViewState).not.toHaveBeenCalled();
+    });
+
+    it('treats a capture that does not throw but does not take as a failed takeover, and keeps both contacts from the tool', () => {
+      const { tool } = renderHarness();
+      const working = HTMLElement.prototype.setPointerCapture;
+      Object.defineProperty(HTMLElement.prototype, 'setPointerCapture', {
+        configurable: true,
+        value(this: HTMLElement, pointerId: number) {
+          // The root silently ignores the request: no exception, and hasPointerCapture stays false for it.
+          if (this.getAttribute('data-testid') === 'touch-surface') return;
+          return working.call(this, pointerId);
+        },
+      });
+
+      touchDown(tool, 4, 100, 100);
+      touchDown(tool, 9, 200, 100);
+      touchMove(tool, 4, 110, 100);
+      touchMove(tool, 9, 260, 100);
+      touchUp(tool, 4, 110, 100);
+      touchUp(tool, 9, 260, 100);
+
+      // Counted as a takeover that failed, not as a pinch: nothing navigates and nothing reaches the tool.
+      expect(state.setViewState).not.toHaveBeenCalled();
+      expect(toolEvents.moves).toEqual([]);
+      expect(toolEvents.ups).toEqual([]);
+    });
+
+    it('removes every document listener it added when it unmounts', () => {
+      const added: [string, unknown][] = [];
+      const removed: [string, unknown][] = [];
+      const addSpy = vi.spyOn(document, 'addEventListener');
+      const removeSpy = vi.spyOn(document, 'removeEventListener');
+      const view = renderHarness();
+      for (const [type, listener, options] of addSpy.mock.calls) {
+        if (options === true && ['pointermove', 'pointerup', 'pointercancel'].includes(type))
+          added.push([type, listener]);
+      }
+      view.unmount();
+      for (const [type, listener, options] of removeSpy.mock.calls) {
+        if (options === true) removed.push([type, listener]);
+      }
+
+      expect(added.map(([type]) => type).sort()).toEqual(['pointercancel', 'pointermove', 'pointerup']);
+      for (const entry of added) expect(removed).toContainEqual(entry);
+    });
+
     it('keeps tracking a single tool touch that moved, so a second finger still takes over', () => {
       const { tool } = renderHarness();
       touchDown(tool, 4, 100, 100);
