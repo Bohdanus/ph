@@ -1536,6 +1536,40 @@ describe('failure report hardening', () => {
       expect(sanitizeFailureText('at 12:30 on host a@b.example', noEnv)).toBe('at 12:30 on host a@b.example');
     });
 
+    it('keeps ratios and plain commit SHAs readable', () => {
+      const sha = '0123456789abcdef0123456789abcdef01234567';
+      expect(sanitizeFailureText('ratio 3:4@host', noEnv)).toBe('ratio 3:4@host');
+      expect(sanitizeFailureText('aspect -u 16:9 kept', noEnv)).toBe('aspect -u 16:9 kept');
+      expect(sanitizeFailureText('HEAD is ' + sha + ' and failed', noEnv)).toBe('HEAD is ' + sha + ' and failed');
+    });
+
+    it('still redacts near-miss ratio, SHA and mysql password shapes', () => {
+      expect(sanitizeFailureText('connect root:hunter2xyzQ@db.example.com', noEnv)).not.toContain('hunter2xyzQ');
+      expect(sanitizeFailureText('connect 1234:5678@db.example.com', noEnv)).not.toContain('5678');
+      expect(sanitizeFailureText('curl -u 1234:5678 https://x.example.com', noEnv)).not.toContain('5678');
+      expect(sanitizeFailureText('connect 1234:5@db.example.com', noEnv)).not.toContain('1234');
+      expect(sanitizeFailureText('connect 5:5678@db.example.com', noEnv)).not.toContain('5678');
+      expect(sanitizeFailureText('curl -u 1234:5 https://x.example.com', noEnv)).not.toContain('1234');
+      expect(sanitizeFailureText('curl -u 5:5678 https://x.example.com', noEnv)).not.toContain('5678');
+      expect(sanitizeFailureText('token ' + '0123456789ABCDEF0123456789abcdef01234567', noEnv)).toContain('<redacted>');
+      expect(sanitizeFailureText('x ' + '0123456789abcdef0123456789abcdef012345678', noEnv)).toContain('<redacted>');
+      expect(sanitizeFailureText('x ' + 'g123456789abcdef0123456789abcdef01234567', noEnv)).toContain('<redacted>');
+    });
+
+    it.each([
+      ['mysql glued -p', 'mysql -u root -phunter2xyzQ appdb failed'],
+      ['mysqldump glued -p', 'mysqldump -hdb -uroot -phunter2xyzQ appdb'],
+      ['mariadb glued quoted -p', 'mariadb -u root -p"hunter2xyzQ" appdb'],
+    ])('redacts %s', (_label, text) => {
+      const out = sanitizeFailureText(text, noEnv);
+      expect(out).not.toContain('hunter2xyzQ');
+      expect(out).toContain('<redacted>');
+    });
+
+    it('treats a spaced mysql -p value as the database name and keeps it readable', () => {
+      expect(sanitizeFailureText('mysql -u root -p appdb failed', noEnv)).toBe('mysql -u root -p appdb failed');
+    });
+
     it('keeps branch names, worktree paths and SHAs in nextAction untouched', () => {
       const worktree = '/work/.kilo/worktrees/pw-940';
       const text = 'preserve: ' + worktree + ' branch task/pework-940-x-20261217 at 1eeb56bb6a1c -u origin/main';

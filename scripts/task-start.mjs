@@ -57,6 +57,9 @@ export const MAX_SANITIZE_INPUT_CHARS = 8192;
 const SENSITIVE_ENV_NAME = /token|secret|passw|credential|auth|cookie|private|session|key/i;
 const SECRET_NAME = /token|secret|passw|passphrase|pwd|credential|auth|cookie|key/i;
 const SECRET_SHORT_NAME = /^(?:pass|pw)$/i;
+// A short numeric ratio such as 3:4 or 16:9 is not a credential pair; a 40-character lowercase hex run is a commit id.
+const SHORT_RATIO = /^\d{1,3}:\d{1,3}$/;
+const COMMIT_SHA = /^[0-9a-f]{40}$/;
 const TRUNCATION_MARKER = '...[truncated]';
 // Private-use markers that shield text from the redactions below; stripped from the input first.
 const KEEP = '';
@@ -96,9 +99,14 @@ export function sanitizeFailureText(
       /(\bsshpass(?:\s{1,8}-[A-Za-z]{1,8}){0,4}\s{1,8}-p)(\s{1,8}|(?=[^\s-]))("[^"]*"|'[^']*'|\S+)/g,
       '$1$2<redacted>'
     )
+    // mysql -pSECRET (glued; a spaced -p value is the database name, so it stays readable).
+    .replace(
+      /(\b(?:mysql|mariadb)\w{0,12}(?:\s{1,8}\S{1,64}){0,8}?\s{1,8}-p)(?=[^\s-])("[^"]*"|'[^']*'|\S+)/g,
+      '$1<redacted>'
+    )
     .replace(
       /(?<![\w-])(-u(?:\s{1,8}|=)?|--user(?:\s{1,8}|=))("[^"]{0,256}:[^"]*"|'[^']{0,256}:[^']*'|[^\s:/\\'"]{0,128}:\S+)/g,
-      '$1<redacted>'
+      (match, flag, value) => (SHORT_RATIO.test(value) ? match : flag + '<redacted>')
     )
     .replace(
       /\b((?:Proxy-)?Authorization)(\s{0,8}:\s{0,8})\S+(?:\s+\S+)?(?:[,\s]+\w{1,32}=(?:"[^"]*"|[^\s,]+))*/gi,
@@ -123,13 +131,15 @@ export function sanitizeFailureText(
     .replace(/\b([a-z][a-z0-9+.-]{0,31}):\/\//gi, '$1' + SCHEME)
     .replace(new RegExp(SCHEME + '[^\\s/@]+@', 'g'), SCHEME + '<redacted>@')
     // user:pass@host without a scheme.
-    .replace(/(?<![\w.~:/@-])[^\s/@:'"]{1,64}:[^\s/@'"]{1,128}@(?=[\w.-])/g, '<redacted>@')
+    .replace(/(?<![\w.~:/@-])[^\s/@:'"]{1,64}:[^\s/@'"]{1,128}@(?=[\w.-])/g, (match) =>
+      SHORT_RATIO.test(match.slice(0, -1)) ? match : '<redacted>@'
+    )
     .replace(/\bhooks\.slack\.com\/services\/\S+/g, 'hooks.slack.com/services/<redacted>')
     .replace(/\b(?:gh[pousr]_|github_pat_|sk-|npm_|xox[baprs]-|glpat-|AKIA|ASIA)[A-Za-z0-9_-]{8,}/g, '<redacted>')
     .replace(/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}(?:\.[A-Za-z0-9_-]*)?/g, '<redacted>')
     .replace(/\bses_[A-Za-z0-9]{26}\b/g, '<redacted>')
     .replace(/(?<![\w.~\uE000-])(?:[A-Za-z]:[\\/]|\/)[^\s'"`<>|;,()]+/g, '<path>')
-    .replace(/\b[A-Za-z0-9_-]{32,}\b/g, '<redacted>')
+    .replace(/\b[A-Za-z0-9_-]{32,}\b/g, (match) => (COMMIT_SHA.test(match) ? match : '<redacted>'))
     .split(SCHEME)
     .join('://')
     .split(KEEP)
