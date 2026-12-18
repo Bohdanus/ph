@@ -57,9 +57,21 @@ export const MAX_SANITIZE_INPUT_CHARS = 8192;
 const SENSITIVE_ENV_NAME = /token|secret|passw|credential|auth|cookie|private|session|key/i;
 const SECRET_NAME = /token|secret|passw|passphrase|pwd|credential|auth|cookie|key/i;
 const SECRET_SHORT_NAME = /^(?:pass|pw)$/i;
-// A short numeric ratio such as 3:4 or 16:9 is not a credential pair; a 40-character lowercase hex run is a commit id.
-const SHORT_RATIO = /^\d{1,3}:\d{1,3}$/;
+// A 40-character lowercase hex run is a commit id only in a git context and never right after a secret-named word.
 const COMMIT_SHA = /^[0-9a-f]{40}$/;
+const GIT_CONTEXT_BEFORE =
+  /(?:\b(?:commit|HEAD|rev-parse|sha\d*|refs?|merge|cherry-pick|reset|checkout|at)\b|->|\.\.|\b[0-9a-f]{7,39}\.\.)/i;
+const GIT_CONTEXT_AFTER = /^\.\.\.?[0-9a-f]{7}/i;
+const SECRET_WORD_BEFORE = /token|secret|passw|pwd|key|auth|credential|login|bearer|api/i;
+const SECRET_LOOKBACK_CHARS = 60;
+const GIT_LOOKBACK_CHARS = 120;
+// mysql family clients (a trailing .exe is covered by the non-word boundary) whose glued -pSECRET (or -PSECRET) is a password.
+const MYSQL_CLIENT = /(?<![\w.-])(?:mysql(?:admin|dump)?|mariadb(?:-dump)?|mycli)(?![\w-])/i;
+function isGitContext(whole, offset, length) {
+  const before = whole.slice(Math.max(0, offset - GIT_LOOKBACK_CHARS), offset);
+  if (SECRET_WORD_BEFORE.test(before.slice(-SECRET_LOOKBACK_CHARS))) return false;
+  return GIT_CONTEXT_BEFORE.test(before) || GIT_CONTEXT_AFTER.test(whole.slice(offset + length, offset + length + 10));
+}
 const TRUNCATION_MARKER = '...[truncated]';
 // Private-use markers that shield text from the redactions below; stripped from the input first.
 const KEEP = '';
@@ -99,14 +111,14 @@ export function sanitizeFailureText(
       /(\bsshpass(?:\s{1,8}-[A-Za-z]{1,8}){0,4}\s{1,8}-p)(\s{1,8}|(?=[^\s-]))("[^"]*"|'[^']*'|\S+)/g,
       '$1$2<redacted>'
     )
-    // mysql -pSECRET (glued; a spaced -p value is the database name, so it stays readable).
-    .replace(
-      /(\b(?:mysql|mariadb)\w{0,12}(?:\s{1,8}\S{1,64}){0,8}?\s{1,8}-p)(?=[^\s-])("[^"]*"|'[^']*'|\S+)/g,
-      '$1<redacted>'
+    // mysql -pSECRET and -PSECRET (glued; a spaced -p value is the database name, so it stays readable). The client
+    // command may be anywhere earlier on the line, with any number of tokens in between.
+    .replace(/(?<![\w-])(-[pP])(?=[^\s-])("[^"]*"|'[^']*'|\S+)/g, (match, flag, _value, offset, whole) =>
+      MYSQL_CLIENT.test(whole.slice(0, offset)) ? flag + '<redacted>' : match
     )
     .replace(
       /(?<![\w-])(-u(?:\s{1,8}|=)?|--user(?:\s{1,8}|=))("[^"]{0,256}:[^"]*"|'[^']{0,256}:[^']*'|[^\s:/\\'"]{0,128}:\S+)/g,
-      (match, flag, value) => (SHORT_RATIO.test(value) ? match : flag + '<redacted>')
+      '$1<redacted>'
     )
     .replace(
       /\b((?:Proxy-)?Authorization)(\s{0,8}:\s{0,8})\S+(?:\s+\S+)?(?:[,\s]+\w{1,32}=(?:"[^"]*"|[^\s,]+))*/gi,
@@ -131,15 +143,15 @@ export function sanitizeFailureText(
     .replace(/\b([a-z][a-z0-9+.-]{0,31}):\/\//gi, '$1' + SCHEME)
     .replace(new RegExp(SCHEME + '[^\\s/@]+@', 'g'), SCHEME + '<redacted>@')
     // user:pass@host without a scheme.
-    .replace(/(?<![\w.~:/@-])[^\s/@:'"]{1,64}:[^\s/@'"]{1,128}@(?=[\w.-])/g, (match) =>
-      SHORT_RATIO.test(match.slice(0, -1)) ? match : '<redacted>@'
-    )
+    .replace(/(?<![\w.~:/@-])[^\s/@:'"]{1,64}:[^\s/@'"]{1,128}@(?=[\w.-])/g, '<redacted>@')
     .replace(/\bhooks\.slack\.com\/services\/\S+/g, 'hooks.slack.com/services/<redacted>')
     .replace(/\b(?:gh[pousr]_|github_pat_|sk-|npm_|xox[baprs]-|glpat-|AKIA|ASIA)[A-Za-z0-9_-]{8,}/g, '<redacted>')
     .replace(/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}(?:\.[A-Za-z0-9_-]*)?/g, '<redacted>')
     .replace(/\bses_[A-Za-z0-9]{26}\b/g, '<redacted>')
     .replace(/(?<![\w.~\uE000-])(?:[A-Za-z]:[\\/]|\/)[^\s'"`<>|;,()]+/g, '<path>')
-    .replace(/\b[A-Za-z0-9_-]{32,}\b/g, (match) => (COMMIT_SHA.test(match) ? match : '<redacted>'))
+    .replace(/\b[A-Za-z0-9_-]{32,}\b/g, (match, offset, whole) =>
+      COMMIT_SHA.test(match) && isGitContext(whole, offset, match.length) ? match : '<redacted>'
+    )
     .split(SCHEME)
     .join('://')
     .split(KEEP)

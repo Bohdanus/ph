@@ -332,6 +332,24 @@ describe('legacy and blank work_item_code links on inbox messages', () => {
     expect(row.work_item_link.value_chars).toBe(Array.from(value).length);
   });
 
+  it('keeps joiners, tag characters, variation selectors, soft hyphens and Persian text in the preview', () => {
+    for (const value of [
+      '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}',
+      '\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}',
+      '\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645',
+      'soft\u00ADhyphen \u2764\uFE0F',
+    ]) {
+      const [row] = parsed(page([message(49, { work_item_code: value })])).messages;
+      expect(row.work_item_link.value_preview).toBe(Array.from(value).slice(0, 24).join(''));
+    }
+  });
+
+  it('still replaces bidi controls, byte order marks and zero-width spaces in the preview', () => {
+    const value = 'a\u202Ab\u202Ec\u2066d\u2069e\u200Ef\u200Fg\uFEFFh\u200Bi';
+    const [row] = parsed(page([message(50, { work_item_code: value })])).messages;
+    expect(row.work_item_link.value_preview).toBe('a\uFFFDb\uFFFDc\uFFFDd\uFFFDe\uFFFDf\uFFFDg\uFFFDh\uFFFDi');
+  });
+
   it('keeps ordinary printable text in the link preview unchanged', () => {
     const [row] = parsed(page([message(48, { work_item_code: 'PEWORK-R70 caf\u00e9 \u{1F600}' })])).messages;
     expect(row.work_item_link.value_preview).toBe('PEWORK-R70 caf\u00e9 \u{1F600}');

@@ -9,7 +9,7 @@ export const MAX_CURSOR_BYTES = 256;
 export const MAX_HEADER_TEXT_CHARS = 180;
 export const MAX_LINK_PREVIEW_CHARS = 24;
 
-const UNSAFE_PREVIEW_CHARS = /[\p{Cc}\p{Cf}\u2028\u2029]/gu;
+const UNSAFE_PREVIEW_CHARS = /[\p{Cc}\u200B\u200E\u200F\u202A-\u202E\u2066-\u2069\u2028\u2029\uFEFF]/gu;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MESSAGE_CODE = /^PEMSG-[1-9][0-9]*$/;
 const WORK_ITEM_CODE = /^PEWORK-[1-9][0-9]*$/;
@@ -175,7 +175,8 @@ function resolveMessageWorkItemLink(value) {
   };
   if (typeof value === 'string') {
     const points = Array.from(value);
-    // Control, format (bidi, zero-width) and line-separator characters never reach the preview raw.
+    // Control, bidi, BOM, zero-width-space and line-separator characters never reach the preview raw; joiners, tag
+    // characters, variation selectors and the soft hyphen stay, because emoji sequences and Persian text need them.
     link.value_preview = points.slice(0, MAX_LINK_PREVIEW_CHARS).join('').replace(UNSAFE_PREVIEW_CHARS, '\uFFFD');
     link.value_chars = points.length;
   }
