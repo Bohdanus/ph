@@ -1536,6 +1536,90 @@ describe('failure report hardening', () => {
       expect(sanitizeFailureText('at 12:30 on host a@b.example', noEnv)).toBe('at 12:30 on host a@b.example');
     });
 
+    const HEX = '0123456789abcdef0123456789abcdef01234567';
+    const HEX2 = 'fedcba9876543210fedcba9876543210fedcba98';
+
+    it.each([
+      ['HEAD is now at', 'HEAD is now at ' + HEX + ' fix thing'],
+      ['commit', 'commit ' + HEX + ' failed'],
+      ['range', 'diff ' + HEX + '..' + HEX2 + ' failed'],
+      ['three-dot range', 'diff ' + HEX + '...' + HEX2 + ' failed'],
+      ['rev-parse arrow', 'rev-parse HEAD -> ' + HEX],
+      ['merge', 'merge ' + HEX + ' conflicted'],
+      ['short-sha range start', 'abc1234..' + HEX],
+    ])('keeps a commit SHA readable in git context: %s', (_label, text) => {
+      expect(sanitizeFailureText(text, noEnv)).toBe(text);
+    });
+
+    it.each([
+      'token ' + HEX,
+      'export GH_TOKEN ' + HEX,
+      'password is ' + HEX,
+      'API key ' + HEX + ' leaked',
+      'login ' + HEX,
+      'npm config set //registry.example.com/:_authToken ' + HEX,
+      'secret ' + HEX,
+      'GITHUB_TOKEN ' + HEX,
+      'commit token ' + HEX,
+      'HEAD is now at the secret ' + HEX,
+      'commit login ' + HEX,
+      'commit bearer ' + HEX,
+      'checkout token ' + 'x'.repeat(40) + ' ' + HEX,
+    ])('redacts a 40-hex run without git context or with a secret word before it: %s', (text) => {
+      const out = sanitizeFailureText(text, noEnv);
+      expect(out).not.toContain(HEX);
+      expect(out).toContain('<redacted>');
+    });
+
+    it('still redacts mixed-case and 39 or 41 character hex runs in git context', () => {
+      for (const run of [HEX.toUpperCase(), HEX.slice(0, 39), HEX + '8']) {
+        expect(sanitizeFailureText('commit ' + run, noEnv)).toBe('commit <redacted>');
+      }
+    });
+
+    it('redacts numeric user:pass in userinfo and -u positions, including the former ratio shapes', () => {
+      for (const text of [
+        'connect 123:456@host.example',
+        'connect 1:2@x.y',
+        'ratio 3:4@host',
+        'curl -u 12:345 https://x.example',
+        'tool -u 16:9 x',
+      ]) {
+        expect(sanitizeFailureText(text, noEnv)).toContain('<redacted>');
+      }
+      expect(sanitizeFailureText('curl -u 12:345 https://x.example', noEnv)).not.toContain('345');
+      expect(sanitizeFailureText('ffmpeg -ar 16:9 in.mp4 and 3:4 crop', noEnv)).toBe(
+        'ffmpeg -ar 16:9 in.mp4 and 3:4 crop'
+      );
+    });
+
+    it.each([
+      ['mysql', 'mysql -u root -phunter2xyzQ appdb'],
+      ['upper-case command', 'MySQL -u root -phunter2xyzQ appdb'],
+      ['mysqldump', 'mysqldump -hdb -uroot -phunter2xyzQ appdb'],
+      ['mysqladmin', 'mysqladmin -u root -phunter2xyzQ status'],
+      ['mariadb quoted', 'mariadb -u root -p"hunter2xyzQ" appdb'],
+      ['mycli', 'mycli -u root -phunter2xyzQ appdb'],
+      ['mysql.exe', 'mysql.exe -u root -phunter2xyzQ appdb'],
+      ['mariadb.exe', 'mariadb.exe -u root -phunter2xyzQ appdb'],
+      ['mariadb-dump', 'mariadb-dump -u root -phunter2xyzQ appdb'],
+      ['upper-case -P', 'mysql -u root -Phunter2xyzQ appdb'],
+      ['12-token prefix', 'mysql --a1 --a2 --a3 --a4 --a5 --a6 --a7 --a8 --a9 --a10 --a11 -phunter2xyzQ appdb'],
+      [
+        'command earlier in a pipeline',
+        'cat dump.sql | mysql --one --two --three --four --five --six --seven --eight --nine -u root -phunter2xyzQ',
+      ],
+    ])('redacts glued mysql -p: %s', (_label, text) => {
+      const out = sanitizeFailureText(text, noEnv);
+      expect(out).not.toContain('hunter2xyzQ');
+      expect(out).toContain('<redacted>');
+    });
+
+    it('treats a spaced mysql -p value as the database name and a -p without a mysql command as plain text', () => {
+      expect(sanitizeFailureText('mysql -u root -p appdb failed', noEnv)).toBe('mysql -u root -p appdb failed');
+      expect(sanitizeFailureText('mkdir -pv some/dir', noEnv)).toBe('mkdir -pv some/dir');
+    });
+
     it('keeps branch names, worktree paths and SHAs in nextAction untouched', () => {
       const worktree = '/work/.kilo/worktrees/pw-940';
       const text = 'preserve: ' + worktree + ' branch task/pework-940-x-20261217 at 1eeb56bb6a1c -u origin/main';

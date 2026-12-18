@@ -9,6 +9,7 @@ export const MAX_CURSOR_BYTES = 256;
 export const MAX_HEADER_TEXT_CHARS = 180;
 export const MAX_LINK_PREVIEW_CHARS = 24;
 
+const UNSAFE_PREVIEW_CHARS = /[\p{Cc}\u200B\u200E\u200F\u202A-\u202E\u2066-\u2069\u2028\u2029\uFEFF]/gu;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MESSAGE_CODE = /^PEMSG-[1-9][0-9]*$/;
 const WORK_ITEM_CODE = /^PEWORK-[1-9][0-9]*$/;
@@ -174,7 +175,9 @@ function resolveMessageWorkItemLink(value) {
   };
   if (typeof value === 'string') {
     const points = Array.from(value);
-    link.value_preview = points.slice(0, MAX_LINK_PREVIEW_CHARS).join('');
+    // Control, bidi, BOM, zero-width-space and line-separator characters never reach the preview raw; joiners, tag
+    // characters, variation selectors and the soft hyphen stay, because emoji sequences and Persian text need them.
+    link.value_preview = points.slice(0, MAX_LINK_PREVIEW_CHARS).join('').replace(UNSAFE_PREVIEW_CHARS, '\uFFFD');
     link.value_chars = points.length;
   }
   return { code: null, link };
@@ -273,6 +276,10 @@ function workItemHeader(row) {
   };
 }
 
+function isDiagnosticLink(link) {
+  return Boolean(link) && (link.status === 'blank_normalized' || link.status === 'unresolved');
+}
+
 function serializeWithinBudget(envelope, rowCount) {
   const linkDiagnosticCount = Array.isArray(envelope.work_item_link_diagnostics)
     ? envelope.work_item_link_diagnostics.length
@@ -305,6 +312,31 @@ function serializeWithinBudget(envelope, rowCount) {
             const preview = Array.from(next.work_item_link.value_preview);
             if (preview.length > limit)
               next.work_item_link = { ...next.work_item_link, value_preview: preview.slice(0, limit).join('') };
+          }
+          return next;
+        }),
+      };
+      const compactJson = JSON.stringify(compacted);
+      const compactBytes = Buffer.byteLength(compactJson, 'utf8');
+      if (compactBytes <= MAX_ENVELOPE_BYTES) return { ok: true, json: compactJson, bytes: compactBytes };
+    }
+    // Last resort: keep the diagnostics array (id, code, status, reason) and drop the per-row bodies of the
+    // blank and unresolved links, so a page of malformed links is still delivered instead of withheld.
+    const hasLinkBodies = envelope[rowKey].some((row) => isDiagnosticLink(row.work_item_link));
+    if (hasLinkBodies) {
+      const compacted = {
+        ...envelope,
+        text_compacted: true,
+        work_item_links_compacted: true,
+        [rowKey]: envelope[rowKey].map((row) => {
+          const next = { ...row };
+          if (isDiagnosticLink(next.work_item_link)) delete next.work_item_link;
+          for (const field of ['subject', 'pickup', 'title', 'lane']) {
+            if (typeof next[field] !== 'string') continue;
+            if (Array.from(next[field]).length > 0) {
+              next[field] = '';
+              next[`${field}_truncated`] = true;
+            }
           }
           return next;
         }),

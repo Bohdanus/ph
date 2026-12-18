@@ -259,15 +259,15 @@ describe('legacy and blank work_item_code links on inbox messages', () => {
   });
 
   it('shrinks the diagnostic preview, not the diagnostic, when the page only fits at the smallest text limit', () => {
-    const rows = Array.from({ length: 12 }, (_, index) =>
-      message(400 + index, { work_item_code: '\u0000'.repeat(500), subject: 's'.repeat(180), pickup: 'p'.repeat(180) })
+    const rows = Array.from({ length: 14 }, (_, index) =>
+      message(400 + index, { work_item_code: 'x'.repeat(500), subject: 's'.repeat(180), pickup: 'p'.repeat(180) })
     );
     const result = compactInbox(page(rows.slice(0, 10), { oldestDirectRows: rows.slice(10) }));
 
     expect(result.ok).toBe(true);
     expect(result.bytes).toBeLessThanOrEqual(MAX_ENVELOPE_BYTES);
     const out = JSON.parse(result.json);
-    expect(out.work_item_link_diagnostics).toHaveLength(12);
+    expect(out.work_item_link_diagnostics).toHaveLength(14);
     for (const m of out.messages) {
       expect(m.work_item_link).toMatchObject({ status: 'unresolved', value_chars: 500, value_preview: '' });
     }
@@ -280,9 +280,89 @@ describe('legacy and blank work_item_code links on inbox messages', () => {
     expect(Array.from(row.work_item_link.value_preview)).toHaveLength(24);
   });
 
+  it('keeps a worst-case page with many malformed links by dropping the link bodies, not the page', () => {
+    const rows = Array.from({ length: MAX_HEADER_ROWS }, (_, index) =>
+      message(300 + index, {
+        work_item_code:
+          index < 8 ? (index === 7 ? '' : index % 2 === 0 ? '\u0000'.repeat(300) : 'not a code ' + index) : 'PEWORK-9',
+        subject: 's'.repeat(180),
+        pickup: 'p'.repeat(180),
+      })
+    );
+    const result = compactInbox(
+      page(rows.slice(0, 10), { oldestDirectRows: rows.slice(10, 15), oldestBroadcastRows: rows.slice(15, 20) })
+    );
+
+    expect(result.ok, result.json.slice(0, 200)).toBe(true);
+    expect(result.bytes).toBeLessThanOrEqual(MAX_ENVELOPE_BYTES);
+    const out = JSON.parse(result.json);
+    expect(out.messages).toHaveLength(20);
+    expect(out.work_item_link_diagnostics.map((d) => d.id)).toEqual([300, 301, 302, 303, 304, 305, 306, 307]);
+    expect(out.unresolved_work_item_links).toBe(7);
+    expect(out.work_item_links_compacted).toBe(true);
+    for (const m of out.messages) {
+      expect(m).not.toHaveProperty('work_item_link');
+      expect(m.work_item_code).toBe(m.id < 308 ? null : 'PEWORK-9');
+    }
+  });
+
+  it('keeps legacy_supported links when it has to drop the malformed link bodies', () => {
+    const rows = Array.from({ length: MAX_HEADER_ROWS }, (_, index) =>
+      message(300 + index, {
+        work_item_code: index === 0 ? 'PEWORK-R7' : index < 11 ? '\u0000'.repeat(300) : null,
+        subject: 's'.repeat(180),
+        pickup: 'p'.repeat(180),
+      })
+    );
+    const result = compactInbox(
+      page(rows.slice(0, 10), { oldestDirectRows: rows.slice(10, 15), oldestBroadcastRows: rows.slice(15, 20) })
+    );
+    expect(result.ok).toBe(true);
+    const out = JSON.parse(result.json);
+    expect(out.messages.find((m) => m.id === 300).work_item_link).toEqual({ status: 'legacy_supported' });
+    expect(out.work_item_links_compacted).toBe(true);
+    expect(out.work_item_link_diagnostics).toHaveLength(10);
+  });
+
+  it('replaces control, bidi, zero-width and line-separator characters in the link preview', () => {
+    const value = 'a\u001b[31m\u0000\u007f\u009b\u202e\u200b\u2028\u2029\ufeffz';
+    const [row] = parsed(page([message(47, { work_item_code: value })])).messages;
+    expect(row.work_item_link.value_preview).toBe('a\uFFFD[31m' + '\uFFFD'.repeat(8) + 'z');
+    expect(row.work_item_link.value_preview.startsWith('a')).toBe(true);
+    expect(row.work_item_link.value_chars).toBe(Array.from(value).length);
+  });
+
+  it('keeps joiners, tag characters, variation selectors, soft hyphens and Persian text in the preview', () => {
+    for (const value of [
+      '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}',
+      '\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}',
+      '\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645',
+      'soft\u00ADhyphen \u2764\uFE0F',
+    ]) {
+      const [row] = parsed(page([message(49, { work_item_code: value })])).messages;
+      expect(row.work_item_link.value_preview).toBe(Array.from(value).slice(0, 24).join(''));
+    }
+  });
+
+  it('still replaces bidi controls, byte order marks and zero-width spaces in the preview', () => {
+    const value = 'a\u202Ab\u202Ec\u2066d\u2069e\u200Ef\u200Fg\uFEFFh\u200Bi';
+    const [row] = parsed(page([message(50, { work_item_code: value })])).messages;
+    expect(row.work_item_link.value_preview).toBe('a\uFFFDb\uFFFDc\uFFFDd\uFFFDe\uFFFDf\uFFFDg\uFFFDh\uFFFDi');
+  });
+
+  it('keeps ordinary printable text in the link preview unchanged', () => {
+    const [row] = parsed(page([message(48, { work_item_code: 'PEWORK-R70 caf\u00e9 \u{1F600}' })])).messages;
+    expect(row.work_item_link.value_preview).toBe('PEWORK-R70 caf\u00e9 \u{1F600}');
+  });
+
   it('fails explicitly, counting the diagnostics it could not emit, when a full page cannot fit', () => {
     const rows = Array.from({ length: MAX_HEADER_ROWS }, (_, index) =>
-      message(300 + index, { work_item_code: '\u0000'.repeat(300), subject: 's'.repeat(180), pickup: 'p'.repeat(180) })
+      message(300 + index, {
+        work_item_code: '\u0000'.repeat(300),
+        reply_to_code: `PEMSG-${'9'.repeat(400)}`,
+        subject: 's'.repeat(180),
+        pickup: 'p'.repeat(180),
+      })
     );
     const result = compactInbox(
       page(rows.slice(0, 10), { oldestDirectRows: rows.slice(10, 15), oldestBroadcastRows: rows.slice(15, 20) })
