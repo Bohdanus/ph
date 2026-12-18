@@ -426,18 +426,18 @@ describe('ph-lock: ticket queue robustness (PEWORK-949 review)', () => {
         log: (line) => lines.push(line),
       }
     );
-    expect(turn).toBe('head');
+    expect(turn).toBe('unordered');
     expect(MAX_RECREATIONS).toBe(10);
     expect(recreated).toHaveLength(MAX_RECREATIONS);
     expect(lines).toHaveLength(1);
     expect(lines[0]).toMatch(/10 replacement tickets were never seen; continuing without queue ordering/);
   });
 
-  it('is not held back by its own unreadable ticket when nothing is ahead', async () => {
+  it('falls back without ordering when only its own ticket is unreadable', async () => {
     const { lockDir } = fixture();
     const mine = createTicket(lockDir, CLASS, { cmd: 'me' });
     chmodSync(mine.path, 0o000);
-    expect(await waitForTurn(lockDir, CLASS, { ticket: mine }, { pollMs: 20 })).toBe('head');
+    expect(await waitForTurn(lockDir, CLASS, { ticket: mine }, { pollMs: 20 })).toBe('unordered');
     chmodSync(mine.path, 0o600);
   });
 

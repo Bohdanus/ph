@@ -181,7 +181,7 @@ describe('ticket creation under faults', () => {
   // PROPOSED TRIPWIRE: a directory listing that fails for a moment (EMFILE under load) is read as an EMPTY queue, so a waiter
   // with a live ticket ahead of it is told it is the head and starts its keeper out of turn. The failure should instead be
   // retried (or at least not mistaken for "nobody is ahead"). Remove `.fails` once the listing failure is no longer fail-open.
-  it.fails('does not treat a failed directory listing as an empty queue', () => {
+  it('does not treat a failed directory listing as an empty queue', () => {
     const root = lockRoot();
     const result = child(
       root,
@@ -205,7 +205,7 @@ describe('ticket creation under faults', () => {
   // PROPOSED TRIPWIRE: same family. A live lower ticket that cannot be read for a moment (EMFILE under load) is classified as
   // damaged ("unreadable") and IGNORED, so the waiter behind it is told it is the head. The documented fail-open is meant for
   // tickets this code could not have written; a transient errno should be retried, not ignored.
-  it.fails('does not treat a transient failure to read a live lower ticket as a damaged ticket', () => {
+  it('does not treat a transient failure to read a live lower ticket as a damaged ticket', () => {
     const root = lockRoot();
     const result = child(
       root,
@@ -225,5 +225,73 @@ describe('ticket creation under faults', () => {
        console.log(JSON.stringify({ outcome }));`
     );
     expect(lastJson(result)).toEqual({ outcome: 'max-wait' });
+  });
+
+  it('retries persistent queue I/O errors a bounded number of times before reporting unordered fallback', () => {
+    const root = lockRoot();
+    const result = child(
+      root,
+      `fs.readdirSync = (...args) => {
+         if (globalThis.__broken && String(args[0]) === DIR) {
+           calls += 1;
+           throw Object.assign(new Error('too many open files'), { code: 'EMFILE' });
+         }
+         return realReaddir(...args);
+       };`,
+      `createTicket(ROOT, CLASS, { cmd: 'ahead' });
+       const mine = createTicket(ROOT, CLASS, { cmd: 'me' });
+       const lines = [];
+       globalThis.__broken = true;
+       const outcome = await waitForTurn(ROOT, CLASS, { ticket: mine }, {
+         pollMs: 1, log: (line) => lines.push(line)
+       });
+       console.log(JSON.stringify({ outcome, lines, calls }));`
+    );
+    expect(lastJson(result)).toEqual({
+      outcome: 'unordered',
+      lines: ['ticket queue: cannot read queue reliably; continuing without queue ordering'],
+      calls: 6,
+    });
+  });
+
+  it('recovers after a transient own-ticket read error without recreating the ticket', () => {
+    const root = lockRoot();
+    const result = child(
+      root,
+      `const realRead = fs.readFileSync;
+       fs.readFileSync = (file, ...rest) => {
+         if (globalThis.__broken && String(file).endsWith('000000000001.ticket')) {
+           calls += 1;
+           throw Object.assign(new Error('too many open files'), { code: 'EMFILE' });
+         }
+         return realRead(file, ...rest);
+       };`,
+      `const mine = createTicket(ROOT, CLASS, { cmd: 'me' });
+       const ref = { ticket: mine };
+       const lines = [];
+       globalThis.__broken = true;
+       setTimeout(() => { globalThis.__broken = false; }, 5);
+       const outcome = await waitForTurn(ROOT, CLASS, ref, { pollMs: 10, log: (line) => lines.push(line) });
+       console.log(JSON.stringify({ outcome, lines, calls, same: ref.ticket.id === mine.id }));`
+    );
+    const value = lastJson(result);
+    expect(value).toMatchObject({ outcome: 'head', lines: [], same: true });
+    expect(value.calls).toBeGreaterThan(0);
+  });
+
+  it('does not create a ticket using an empty sequence list after a listing failure', () => {
+    const root = lockRoot();
+    const result = child(
+      root,
+      `fs.readdirSync = (...args) => {
+         if (String(args[0]) === DIR) throw Object.assign(new Error('I/O'), { code: 'EIO' });
+         return realReaddir(...args);
+       };`,
+      `const ticket = createTicket(ROOT, CLASS, { cmd: 'me' });
+       console.log(JSON.stringify({ ticket }));`
+    );
+    expect(lastJson(result)).toEqual({ ticket: null });
+    expect(ticketNames(root)).toEqual([]);
+    expect(tempFiles(root)).toEqual([]);
   });
 });
