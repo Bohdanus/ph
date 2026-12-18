@@ -749,6 +749,44 @@ describe('hardening', () => {
     }
   });
 
+  it('reports an events array whose length getter throws as unreadable instead of throwing', () => {
+    const trap = new Proxy([task(1500, 100)], {
+      get(target, key, receiver) {
+        if (key === 'length') throw new Error('boom');
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const evidence = attributePhaseEvidence(trap, PHASES);
+    expect(evidence.rejected).toEqual([{ index: 0, reason: 'unreadable', event: undefined }]);
+    expect(evidence.events).toEqual([]);
+    expect(evidence.incomplete).toBe(true);
+  });
+
+  it('reports a phases array whose length getter throws as unreadable instead of throwing', () => {
+    const trap = new Proxy([...PHASES], {
+      get(target, key, receiver) {
+        if (key === 'length') throw new Error('boom');
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const evidence = attributePhaseEvidence([task(1500, 100)], trap);
+    expect(evidence.missingPhases).toEqual([
+      { name: 'run', reason: 'unreadable' },
+      { name: 'commit', reason: 'unreadable' },
+    ]);
+    expect(evidence.events.map((item) => item.attributedPhase)).toEqual(['outside']);
+    expect(evidence.incomplete).toBe(true);
+  });
+
+  it('treats null option fields as the defaults without throwing', () => {
+    const expected = attributePhaseEvidence([task(1500, 100)], PHASES);
+    const viaNullFields = attributePhaseEvidence([task(1500, 100)], PHASES, {
+      skewToleranceMs: null as never,
+      expectedPhases: null as never,
+    });
+    expect(viaNullFields).toEqual(expected);
+  });
+
   it('rejects an event whose end is not finite even though start and duration each are', () => {
     const huge: PhaseEvent = { kind: 'task', startMs: Number.MAX_VALUE, durationMs: Number.MAX_VALUE };
     const evidence = attributePhaseEvidence([huge], PHASES);

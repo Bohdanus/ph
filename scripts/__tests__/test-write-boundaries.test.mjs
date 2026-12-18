@@ -193,8 +193,8 @@ const REVIEWED = {
   },
   'check-ts-project-inventory.test.mjs': {
     scope:
-      'Throwaway git repositories and TypeScript file lists are written only inside unique OS temporary directories that are removed afterwards; spawned children are git and the helper script under test.',
-    patterns: `filesystem-write:rmSync=1 filesystem-write:mkdtempSync=2 subprocess:execFileSync=4 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=6 subprocess:spawnSync=2`,
+      'Throwaway git repositories, TypeScript file lists and one workspace-package symlink are written only inside unique OS temporary directories that are removed afterwards (removing the link, not its target); spawned children are git and the helper script under test.',
+    patterns: `filesystem-write:rmSync=1 filesystem-write:mkdtempSync=3 subprocess:execFileSync=4 filesystem-write:mkdirSync=3 filesystem-write:writeFileSync=8 filesystem-write:symlinkSync=1 subprocess:spawnSync=2`,
   },
   'check-export-helper-preflight.test.mjs': {
     scope:

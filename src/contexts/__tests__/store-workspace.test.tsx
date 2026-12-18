@@ -845,3 +845,111 @@ describe('closing one photo (PEWORK-579)', () => {
     expect(live(result).documentId).toBe('photo-b');
   });
 });
+
+describe('addPhoto and the new photo dirty flag (PEWORK-1044)', () => {
+  function withFlag(documentId: string, flag: boolean | 'omit') {
+    const payload = replacePayload(documentId, 'B');
+    const { hasUnsavedChanges: _drop, ...rest } = payload.updates;
+    void _drop;
+    return { ...payload, updates: flag === 'omit' ? rest : { ...rest, hasUnsavedChanges: flag } };
+  }
+  function dirtyA() {
+    const env = setup();
+    act(() => {
+      env.result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: replacePayload('photo-a', 'A') });
+    });
+    const a = env.binding.adoptLive('photo.jpg')!;
+    act(() => {
+      env.result.current.layers.removeLayer('target');
+    });
+    expect(live(env.result).hasUnsavedChanges).toBe(true);
+    return { ...env, a };
+  }
+  function add(env: ReturnType<typeof dirtyA>, flag: boolean | 'omit') {
+    let b = '';
+    act(() => {
+      const outcome = env.binding.addPhoto({ label: 'photo.jpg', payload: withFlag('photo-b', flag) });
+      if (outcome.ok) b = outcome.sessionId;
+    });
+    expect(b).not.toBe('');
+    return b;
+  }
+
+  it('a payload without the flag opens clean over a dirty photo, in the live store and in its own session', () => {
+    const env = dirtyA();
+    const b = add(env, 'omit');
+    expect(live(env.result).documentId).toBe('photo-b');
+    expect(live(env.result).hasUnsavedChanges).toBe(false);
+    const session = env.binding.workspace.getSnapshot().sessions.find((s) => s.id === b)!;
+    expect(session.data.hasUnsavedChanges).toBe(false);
+  });
+
+  it('an explicit dirty payload is honoured, over a clean photo as well as a dirty one', () => {
+    const env = dirtyA();
+    add(env, true);
+    expect(live(env.result).hasUnsavedChanges).toBe(true);
+
+    const clean = setup();
+    act(() => {
+      clean.result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: replacePayload('photo-a', 'A') });
+    });
+    clean.binding.adoptLive('photo.jpg');
+    expect(live(clean.result).hasUnsavedChanges).toBe(false);
+    act(() => void clean.binding.addPhoto({ label: 'photo.jpg', payload: withFlag('photo-b', true) }));
+    expect(live(clean.result).hasUnsavedChanges).toBe(true);
+  });
+
+  it('an explicit clean payload stays clean over a dirty photo', () => {
+    const env = dirtyA();
+    add(env, false);
+    expect(live(env.result).hasUnsavedChanges).toBe(false);
+  });
+
+  it('the parked outgoing photo keeps its own dirty flag, and it is live again, still dirty, after a switch back', async () => {
+    const env = dirtyA();
+    const b = add(env, 'omit');
+    const parked = env.binding.workspace.getSnapshot().sessions.find((s) => s.id === env.a)!;
+    expect(parked.data.hasUnsavedChanges).toBe(true);
+
+    await act(async () => void (await env.binding.workspace.switchTo(env.a)));
+    expect(live(env.result).documentId).toBe('photo-a');
+    expect(live(env.result).hasUnsavedChanges).toBe(true);
+    await act(async () => void (await env.binding.workspace.switchTo(b)));
+    expect(live(env.result).hasUnsavedChanges).toBe(false);
+  });
+
+  it('a clean outgoing photo parks clean, so a dirty payload does not leak back into it', () => {
+    const env = setup();
+    act(() => {
+      env.result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: replacePayload('photo-a', 'A') });
+    });
+    const a = env.binding.adoptLive('photo.jpg')!;
+    act(() => void env.binding.addPhoto({ label: 'photo.jpg', payload: withFlag('photo-b', true) }));
+    const parked = env.binding.workspace.getSnapshot().sessions.find((s) => s.id === a)!;
+    expect(parked.data.hasUnsavedChanges).toBe(false);
+  });
+
+  it('the flag default is not a history event: B starts with exactly its one baseline entry, A keeps its entries, Undo and an edit still work', () => {
+    const env = dirtyA();
+    const aHistory = live(env.result).history;
+    add(env, 'omit');
+    const state = live(env.result);
+    expect(state.history).toHaveLength(1);
+    expect(state.history[0]!.actionName).toBe(OPEN_DOCUMENT_ACTION);
+    expect(state.historyIndex).toBe(0);
+    const parked = env.binding.workspace.getSnapshot().sessions.find((s) => s.data.documentId === 'photo-a')!;
+    expect(parked.data.history).toEqual(aHistory);
+
+    act(() => {
+      env.result.current.layers.removeLayer('target');
+    });
+    expect(live(env.result).history).toHaveLength(2);
+    expect(live(env.result).hasUnsavedChanges).toBe(true);
+    act(() => {
+      env.result.current.history.undo();
+    });
+    expect(live(env.result).layers.target?.name).toBe('B-target');
+    expect(live(env.result).history).toHaveLength(2);
+    expect(live(env.result).historyIndex).toBe(0);
+  });
+});

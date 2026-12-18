@@ -135,6 +135,16 @@ describe('useBarOverflow', () => {
     expect(moved(container)).toEqual(['s1']);
   });
 
+  it('offers no More button when nothing on the row can move into it', () => {
+    const parts: Part[] = [
+      { id: 'copy', w: 300, kind: 'button', text: 'Copy' },
+      { id: 'paste', w: 300, kind: 'button', text: 'Paste' },
+    ];
+    const { container } = render(<Bar width={400} parts={parts} />);
+    expect(moved(container)).toEqual([]);
+    expect(container.querySelector('[data-testid=wrapper]')?.getAttribute('data-overflowing')).toBe('false');
+  });
+
   it('leaves a coarse pointer alone: it scrolls, nothing moves', () => {
     vi.stubGlobal(
       'matchMedia',

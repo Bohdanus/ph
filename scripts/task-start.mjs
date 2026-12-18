@@ -57,6 +57,21 @@ export const MAX_SANITIZE_INPUT_CHARS = 8192;
 const SENSITIVE_ENV_NAME = /token|secret|passw|credential|auth|cookie|private|session|key/i;
 const SECRET_NAME = /token|secret|passw|passphrase|pwd|credential|auth|cookie|key/i;
 const SECRET_SHORT_NAME = /^(?:pass|pw)$/i;
+// A 40-character lowercase hex run is a commit id only in a git context and never right after a secret-named word.
+const COMMIT_SHA = /^[0-9a-f]{40}$/;
+const GIT_CONTEXT_BEFORE =
+  /(?:\b(?:commit|HEAD|rev-parse|sha\d*|refs?|merge|cherry-pick|reset|checkout|at)\b|->|\.\.|\b[0-9a-f]{7,39}\.\.)/i;
+const GIT_CONTEXT_AFTER = /^\.\.\.?[0-9a-f]{7}/i;
+const SECRET_WORD_BEFORE = /token|secret|passw|pwd|key|auth|credential|login|bearer|api/i;
+const SECRET_LOOKBACK_CHARS = 60;
+const GIT_LOOKBACK_CHARS = 120;
+// mysql family clients (a trailing .exe is covered by the non-word boundary) whose glued -pSECRET (or -PSECRET) is a password.
+const MYSQL_CLIENT = /(?<![\w.-])(?:mysql(?:admin|dump)?|mariadb(?:-dump)?|mycli)(?![\w-])/i;
+function isGitContext(whole, offset, length) {
+  const before = whole.slice(Math.max(0, offset - GIT_LOOKBACK_CHARS), offset);
+  if (SECRET_WORD_BEFORE.test(before.slice(-SECRET_LOOKBACK_CHARS))) return false;
+  return GIT_CONTEXT_BEFORE.test(before) || GIT_CONTEXT_AFTER.test(whole.slice(offset + length, offset + length + 10));
+}
 const TRUNCATION_MARKER = '...[truncated]';
 // Private-use markers that shield text from the redactions below; stripped from the input first.
 const KEEP = '';
@@ -96,6 +111,11 @@ export function sanitizeFailureText(
       /(\bsshpass(?:\s{1,8}-[A-Za-z]{1,8}){0,4}\s{1,8}-p)(\s{1,8}|(?=[^\s-]))("[^"]*"|'[^']*'|\S+)/g,
       '$1$2<redacted>'
     )
+    // mysql -pSECRET and -PSECRET (glued; a spaced -p value is the database name, so it stays readable). The client
+    // command may be anywhere earlier on the line, with any number of tokens in between.
+    .replace(/(?<![\w-])(-[pP])(?=[^\s-])("[^"]*"|'[^']*'|\S+)/g, (match, flag, _value, offset, whole) =>
+      MYSQL_CLIENT.test(whole.slice(0, offset)) ? flag + '<redacted>' : match
+    )
     .replace(
       /(?<![\w-])(-u(?:\s{1,8}|=)?|--user(?:\s{1,8}|=))("[^"]{0,256}:[^"]*"|'[^']{0,256}:[^']*'|[^\s:/\\'"]{0,128}:\S+)/g,
       '$1<redacted>'
@@ -129,7 +149,9 @@ export function sanitizeFailureText(
     .replace(/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}(?:\.[A-Za-z0-9_-]*)?/g, '<redacted>')
     .replace(/\bses_[A-Za-z0-9]{26}\b/g, '<redacted>')
     .replace(/(?<![\w.~\uE000-])(?:[A-Za-z]:[\\/]|\/)[^\s'"`<>|;,()]+/g, '<path>')
-    .replace(/\b[A-Za-z0-9_-]{32,}\b/g, '<redacted>')
+    .replace(/\b[A-Za-z0-9_-]{32,}\b/g, (match, offset, whole) =>
+      COMMIT_SHA.test(match) && isGitContext(whole, offset, match.length) ? match : '<redacted>'
+    )
     .split(SCHEME)
     .join('://')
     .split(KEEP)
