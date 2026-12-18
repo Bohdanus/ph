@@ -263,6 +263,21 @@ const REVIEWED = {
       'Pure outcome-consistency helper driven by in-memory reports; the only filesystem access is a read of the committed e2e-skip-baseline-ci-reports.json fixture. No writes, subprocesses, network or database access.',
     patterns: '',
   },
+  'filter-gpu-surface.test.mjs': {
+    scope:
+      'Pure ls-tree parsing, selection, digest and diff tests over hand-written tree text; git is a fake function. Read-only over the checkout: one test stats every surface pattern, and the import-closure tests readdir src/filters and read (readFileSync) the source files they parse; nothing is written or run.',
+    patterns: ``,
+  },
+  'filter-qualification-run.test.mjs': {
+    scope:
+      'Pure decision tests of the qualification check and receipt assembly over in-memory trees, receipts and Playwright reports; no filesystem, git, browser or network.',
+    patterns: ``,
+  },
+  'filter-qualification-ci-isolation.test.mjs': {
+    scope:
+      'Reads the workflow files under .github/workflows to prove none names the local-only filter qualification or stress commands; no writes or subprocesses.',
+    patterns: ``,
+  },
   'find-session-id.test.mjs': {
     scope: 'Database and file fixtures live under unique OS temporary directories.',
     patterns: `database-open:DatabaseSync:write-capable=2 filesystem-write:mkdtempSync=18 filesystem-write:rmSync=18`,
