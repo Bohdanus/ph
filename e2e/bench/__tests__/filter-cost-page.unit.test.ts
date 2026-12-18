@@ -565,6 +565,7 @@ describe('gpuInfo', () => {
       webgl2: true,
       renderer: 'ANGLE (Apple, Apple M3 Pro, Metal)',
       vendor: 'Google Inc. (Apple)',
+      unmasked: true,
       software: false,
       maxTextureSize: 16384,
       maxRenderbufferSize: 8192,
@@ -580,6 +581,7 @@ describe('gpuInfo', () => {
       webgl2: true,
       renderer: 'GENERIC RENDERER',
       vendor: 'GENERIC VENDOR',
+      unmasked: false,
       software: false,
     });
   });

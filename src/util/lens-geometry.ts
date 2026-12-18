@@ -581,6 +581,13 @@ export function warpLensCorrected(
     throw new RangeError('The source image must match the lens geometry sensor size');
   }
   const frame = frameOf(g);
+  if (options.vignette) {
+    for (const value of [options.vignette.v1, options.vignette.v2, options.vignette.v3]) {
+      if (!Number.isFinite(value)) {
+        throw new RangeError('Vignette coefficients must be finite');
+      }
+    }
+  }
   const method = options.method ?? 'difference-aligned';
   const region = options.region ?? { x: 0, y: 0, width: g.width, height: g.height };
   // Admit the exact output geometry before the first allocation, including the difference planes below.

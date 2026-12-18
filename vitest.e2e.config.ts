@@ -51,7 +51,14 @@ export default defineConfig({
       // `*.bench.ts` are Playwright benchmark entry points, the same kind of file as a spec: they
       // call `test()` at module scope, so Vitest cannot import them and they can never be covered.
       // The gate's `isSuiteFile` excludes them from the module universe for the same reason.
-      exclude: ['e2e/**/*.spec.ts', 'e2e/**/*.test.ts', 'e2e/**/*.bench.ts', 'e2e/**/__tests__/**'],
+      // `*.qualify.ts` (PEWORK-1029) is a local-GPU Playwright spec of the same kind.
+      exclude: [
+        'e2e/**/*.spec.ts',
+        'e2e/**/*.test.ts',
+        'e2e/**/*.bench.ts',
+        'e2e/**/*.qualify.ts',
+        'e2e/**/__tests__/**',
+      ],
       reporter: ['text', 'json', 'html'],
       thresholds: {
         perFile: true,

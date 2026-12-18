@@ -188,6 +188,44 @@ describe('rasterCommandRefusal', () => {
       ).toBe('selection-over-pixel-limit');
     });
 
+    it.each(COMMANDS)(
+      'refuses %s on a layer one pixel past the mask bound, not only one that is far past it',
+      (command) => {
+        // 257 x 65,281 = 16,777,217 = MAX_RASTER_SELECTION_PIXELS + 1 exactly (4097 x 4096 is 4,096 pixels over).
+        const onePast = makeLayer('b', { pos: { x: 0, y: 0, width: 257, height: 65_281 } });
+        expect(257 * 65_281).toBe(MAX_RASTER_SELECTION_PIXELS + 1);
+        expect(
+          rasterCommandRefusal(command, {
+            layer: onePast,
+            layers: only(onePast),
+            foreignPreview: false,
+            hasSelection: true,
+          })?.code
+        ).toBe('selection-over-pixel-limit');
+        expect(
+          rasterCommandRefusal(command, { layer: onePast, layers: only(onePast), foreignPreview: false })
+        ).toBeNull();
+      }
+    );
+
+    it.each(COMMANDS)(
+      'applies the mask bound to the Background too: %s inside a selection on a 6000 x 4000 one',
+      (command) => {
+        const background = makeLayer('bg', { isBedrock: true, pos: { x: 0, y: 0, width: 6000, height: 4000 } });
+        expect(
+          rasterCommandRefusal(command, {
+            layer: background,
+            layers: only(background),
+            foreignPreview: false,
+            hasSelection: true,
+          })?.code
+        ).toBe('selection-over-pixel-limit');
+        expect(
+          rasterCommandRefusal(command, { layer: background, layers: only(background), foreignPreview: false })
+        ).toBeNull();
+      }
+    );
+
     it('reports the whole-layer limit first when the layer is past it too', () => {
       const huge = makeLayer('a', { pos: { x: 0, y: 0, width: 5001, height: 5000 } });
       expect(

@@ -348,6 +348,12 @@ describe('verifyGrantedLimits', () => {
     ]);
   });
 
+  it('reports an unreadable limit as granted null even when the request is 0', () => {
+    expect(verifyGrantedLimits({}, { maxBufferSize: 0 })).toEqual([
+      { name: 'maxBufferSize', requested: 0, granted: null },
+    ]);
+  });
+
   it('reports a limit that cannot be read as granted null', () => {
     expect(verifyGrantedLimits({}, { maxBufferSize: 1 })).toEqual([
       { name: 'maxBufferSize', requested: 1, granted: null },

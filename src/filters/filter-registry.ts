@@ -502,6 +502,7 @@ const surfaceBlurDefinition = {
     },
   ],
   halo: (params) => studioFilterApron(params.radius),
+  isIdentity: (params) => params.threshold === 1,
   usesSeed: false,
   algo: 1,
   algorithms: {

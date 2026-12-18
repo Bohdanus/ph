@@ -102,6 +102,8 @@ describe('threadedPoolSize', () => {
     [2, 2],
     [3, 2],
     [4, 3],
+    // A fractional core count rounds DOWN before the one core kept for the main thread is taken off.
+    [4.9, 3],
     [5, 4],
     [6, 4],
     [8, 4],

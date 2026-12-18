@@ -70,6 +70,8 @@ function occurrences(pattern: RegExp): string[] {
  */
 const CPU_FIELD_ELSEWHERE: Readonly<Record<string, string>> = {
   'src/engine/memory/workspace-domain-charge.ts': 'a memory charge vector with a cpu and a gpu byte count',
+  'src/engine/verification/gpu-qualification-receipt.ts':
+    "a GPU qualification receipt's machine description, whose `cpu` is the processor model string (PEWORK-1029)",
 };
 
 /** The index of the bracket that opens the one enclosing `index`, scanning back; -1 if none. */

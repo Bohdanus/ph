@@ -66,7 +66,7 @@ Constants: `DEFAULT_GPU_LIFECYCLE_POLICY = { maxCreations: 3, windowMs: 60_000, 
 - `src/hooks/raster-command-refusal.ts`: `FILTER_DIALOG_CPU_MAX_PIXELS` and `filterDialogGpuRefusal` deleted (moved without the CPU tier to `filter-gpu-refusal.ts`).
 - `src/hooks/useFilterDialog.ts`: imports; the `cpuMaxPixels` option became `gpuState`; the `needsGpu` block in `buildArgs`; `runningRef`, `asOwnRun` and `gpuRunRefusal`; the preview and the commit run inside `withGpuRunScope`; no preview while committing; one effect subscribing to the GPU state.
 - `src/components/DesktopHeader/DesktopHeader.tsx`: two imports, `useGpuState(openMenu === 'filter' && hasImage)`, and one `??` term in `filterCommandRefusal`.
-- `src/contexts/__tests__/architecture-workspace-session-contract.test.ts`: the module-state census, five runner and dispatch entries (`instance`, `hadContext`, `lifecycle`, `gpuStateListeners`, `runScope`) replace two; count 36 to 39.
+- `src/contexts/__tests__/architecture-workspace-session-contract.test.ts`: the module-state census, five runner and dispatch entries (`instance`, `hadContext`, `lifecycle`, `gpuStateListeners`, `runScope`) replace two; count 39 to 42 on main.
 - `e2e/skip-baseline.json`: three entries for the `test.fixme` tests below.
 
 ## Not done / handoff
