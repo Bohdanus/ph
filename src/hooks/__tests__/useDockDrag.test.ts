@@ -484,16 +484,35 @@ describe('useDockDrag pointer capture release', () => {
     expect(target.releasePointerCapture).not.toHaveBeenCalled();
   });
 
-  it('tolerates a release that throws because the handle was detached', () => {
-    const { target } = press();
+  it('tolerates a release that throws because the handle was detached, and still reports the end', () => {
+    const onEnd = vi.fn();
+    const { target } = press({ onMove: () => {}, onEnd });
     target.releasePointerCapture.mockImplementation(() => {
       throw new DOMException('gone', 'NotFoundError');
     });
-    expect(() =>
-      act(() => {
-        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-      })
-    ).not.toThrow();
+    // jsdom reports an exception from a listener asynchronously, so not.toThrow() alone proves nothing: what is
+    // observable is that the end callback still ran, which it cannot do if the release escaped the hook.
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(target.releasePointerCapture).toHaveBeenCalledOnce();
+    expect(onEnd).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
+  it('gives the capture back BEFORE it reports the end, so a throwing onEnd cannot leave the pointer captured', () => {
+    let ledger: Set<number> | null = null;
+    const heldWhenEndReported: number[] = [];
+    const hook = setup({ onMove: () => {}, onEnd: () => heldWhenEndReported.push(ledger?.size ?? -1) });
+    const captured = ledgerEvent();
+    ledger = captured.held;
+    act(() => hook.result.current.handleProps.onPointerDown(captured.event));
+    expect(ledger.size).toBe(1);
+
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+
+    expect(heldWhenEndReported).toEqual([0]);
   });
 
   it('has ended the gesture before it gives the capture back, so a re-entrant release ends it once', () => {
