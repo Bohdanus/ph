@@ -560,3 +560,29 @@ test('retry-after HTTP dates and primary reset use the later limit', async () =>
     (error) => error instanceof CiRateLimited && error.retryAfterMs === 4000
   );
 });
+
+test('repeated limits without usable timing back off and defer within the deadline', async () => {
+  let time = 0,
+    calls = 0;
+  const waits = [];
+  await assert.rejects(
+    waitForCiIdle({
+      read: async () => {
+        calls++;
+        throw new CiRateLimited(429, null);
+      },
+      timeoutMs: 200_000,
+      pollMs: 10,
+      quietMs: 5,
+      now: () => time,
+      delay: async (ms) => {
+        waits.push(ms);
+        time += ms;
+      },
+      log: () => {},
+    }),
+    (error) => error instanceof CiWaitBlocked && error.details.last.state === 'rate-limited'
+  );
+  assert.deepEqual(waits, [60_000, 120_000]);
+  assert.equal(calls, 3);
+});

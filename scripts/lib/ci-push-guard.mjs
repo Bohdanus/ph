@@ -214,6 +214,7 @@ export async function waitForCiIdle({
   if (![timeoutMs, pollMs, quietMs].every((x) => Number.isFinite(x) && x > 0)) throw new Error('Invalid wait settings');
   const started = now();
   let quietSince = null;
+  let rateLimitAttempts = 0;
   let last = { state: 'none' };
   while (now() - started < timeoutMs) {
     signal?.throwIfAborted();
@@ -223,6 +224,7 @@ export async function waitForCiIdle({
       const snapshot = await read(AbortSignal.any([AbortSignal.timeout(remaining), ...(signal ? [signal] : [])]));
       signal?.throwIfAborted();
       if (now() - started >= timeoutMs) break;
+      rateLimitAttempts = 0;
       if (typeof snapshot?.registered !== 'boolean' || !Array.isArray(snapshot.active))
         throw new Error('Invalid CI snapshot');
       if (snapshot.registered && snapshot.active.length === 0) {
@@ -248,7 +250,9 @@ export async function waitForCiIdle({
         last = { state: 'rate-limited', retryAfterMs: error.retryAfterMs };
         // A fresh snapshot cannot be obtained before the deadline. Defer immediately.
         const remaining = timeoutMs - (now() - started);
-        retryDelay = Math.max(Math.min(pollMs, 1000), error.retryAfterMs || pollMs);
+        rateLimitAttempts += 1;
+        const minimum = error.retryAfterMs > 0 ? error.retryAfterMs : 60_000;
+        retryDelay = minimum * 2 ** Math.min(rateLimitAttempts - 1, 10);
         if (retryDelay >= remaining) break;
         log('CI API rate limited; holding publication until retry is permitted');
       } else {
