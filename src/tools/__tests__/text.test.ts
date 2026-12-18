@@ -2255,6 +2255,17 @@ describe('textRasterCache LRU eviction', () => {
     expect(canvas1[0]).toBe(canvas2[0]);
   });
 
+  it('keys the cache by backing scale, so a 2x request never gets the 1x raster back', () => {
+    const [one] = text({ size: baseSize, backingScale: 1 })(lruBaseArgs);
+    const [two] = text({ size: baseSize, backingScale: 2 })(lruBaseArgs);
+    expect(two).not.toBe(one);
+    expect([one!.width, one!.height]).toEqual([100, 50]);
+    expect([two!.width, two!.height]).toEqual([200, 100]);
+    // Each scale has its own entry: asking again returns the same canvas for that scale.
+    expect(text({ size: baseSize, backingScale: 2 })(lruBaseArgs)[0]).toBe(two);
+    expect(text({ size: baseSize, backingScale: 1 })(lruBaseArgs)[0]).toBe(one);
+  });
+
   it('evicts oldest entry when cache exceeds max size', () => {
     // Fill cache to max
     const originalCanvases: unknown[] = [];
