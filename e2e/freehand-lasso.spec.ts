@@ -242,18 +242,25 @@ test.describe('Freehand Lasso', () => {
    * `PolygonalLasso.tsx` renders a Mode toggle and two hints and NOTHING else — no Copy, no Deselect.
    * `FreehandLasso.tsx` adds Copy/Paste/Deselect because a freehand selection is commit-on-release
    * with no explicit finish step, so the bar is where its lifetime is controlled. Asserting the
-   * toggle's own label text is the check: it reads `isFill ? 'Fill' : 'Outline'`
-   * (`FreehandLasso.tsx:59`), so the label states the mode and the assertion is a round trip
-   * through `args.fill` rather than a re-read of the click.
+   * toggle is the check: its accessible name is the constant 'Fill / Outline' (PEWORK-847), its
+   * `aria-pressed` states the mode, and its visible text reads `isFill ? 'Fill' : 'Outline'`
+   * (`FreehandLasso.tsx`), so the assertion is a round trip through `args.fill` rather than a
+   * re-read of the click.
    */
   test('the bar toggles between Outline and Fill', async ({ page }) => {
-    const mode = page.getByRole('button', { name: /^(Outline|Fill)$/ });
-    await expect(mode, 'the freehand bar exposes a Mode toggle seeded on Outline').toHaveAccessibleName('Outline');
+    const mode = page.getByRole('group', { name: 'Mode' }).getByRole('button', { name: 'Fill / Outline', exact: true });
+    await expect(mode, 'the freehand bar exposes a Mode toggle seeded on Outline').toHaveAttribute(
+      'aria-pressed',
+      'false'
+    );
+    await expect(mode).toHaveText('Outline');
 
     await mode.click();
-    await expect(mode, 'clicking it must switch the label to Fill').toHaveAccessibleName('Fill');
+    await expect(mode, 'clicking it must switch the mode to Fill').toHaveAttribute('aria-pressed', 'true');
+    await expect(mode).toHaveText('Fill');
     await mode.click();
-    await expect(mode, 'clicking it again must switch back to Outline').toHaveAccessibleName('Outline');
+    await expect(mode, 'clicking it again must switch back to Outline').toHaveAttribute('aria-pressed', 'false');
+    await expect(mode).toHaveText('Outline');
 
     // And the two sibling controls exist only here, which is what distinguishes this bar from the
     // polygonal one the eye is really being compared against.
