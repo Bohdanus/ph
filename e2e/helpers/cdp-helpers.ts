@@ -63,6 +63,17 @@ export async function captureCanvasScreenshot(
   const clipRight = captureClip.x + captureClip.width;
   const clipBottom = captureClip.y + captureClip.height;
   if (
+    !Object.values(captureClip).every(Number.isFinite) ||
+    captureClip.width <= 0 ||
+    captureClip.height <= 0 ||
+    !Number.isFinite(clipRight) ||
+    !Number.isFinite(clipBottom)
+  ) {
+    throw new Error(
+      `captureCanvasScreenshot: invalid viewport clip (${captureClip.x},${captureClip.y},${captureClip.width},${captureClip.height})`
+    );
+  }
+  if (
     captureClip.x < 0 ||
     captureClip.y < 0 ||
     clipRight > pageStateBefore.innerWidth ||
