@@ -643,11 +643,35 @@ describe('loadImageFile rejection paths', () => {
 
   it('refuses unrecognized explicit dimensions instead of substituting the default size', async () => {
     const decoders = installBrowserDecoders();
-    const file = new File(['<svg width="100000em" height="100000em"/>'], 'sized.svg', {
+    const file = new File(['<svg width="10furlongs" height="10furlongs"/>'], 'sized.svg', {
       type: 'image/svg+xml',
     });
 
     await expect(loadDocumentFile(file)).rejects.toThrow('unsupported intrinsic dimension');
+
+    expect(decoders.reader).toBeUndefined();
+  });
+
+  it('accepts relative SVG lengths resolved against browser defaults (PEWORK-457)', async () => {
+    for (const unit of ['em', 'rem', 'ex', 'ch', 'vw', 'vh', 'vmin', 'vmax']) {
+      const decoders = installBrowserDecoders();
+      const file = new File([`<svg width="10${unit}" height="10${unit}"/>`], `rel-${unit}.svg`, {
+        type: 'image/svg+xml',
+      });
+
+      await expect(loadDocumentFile(file)).resolves.toMatchObject({ fileName: `rel-${unit}.svg` });
+
+      expect(decoders.reader).toBeDefined();
+    }
+  });
+
+  it('still enforces the pixel budget on a huge relative SVG length', async () => {
+    const decoders = installBrowserDecoders();
+    const file = new File(['<svg width="100000em" height="100000em"/>'], 'huge.svg', {
+      type: 'image/svg+xml',
+    });
+
+    await expect(loadDocumentFile(file)).rejects.toThrow();
 
     expect(decoders.reader).toBeUndefined();
   });
