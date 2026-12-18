@@ -41,8 +41,9 @@
  * DETERMINISM (PEWORK-272). Every number this file decides is made of `+ - * /`, comparisons and the
  * functions of `filters/deterministic-math.ts`; there is no `Math.cbrt`, `atan2`, `cos`, `exp`, `hypot`,
  * `pow` or `**` here, so the result is the same bytes on every engine. `Float32Array` stores round to
- * nearest, which IEEE defines. The output is therefore the reference for filter `algo` 1; it differs from
- * the library-function version in the last bits, never in design.
+ * nearest, which IEEE defines. Under ADR 0011 D9 the output is the QUALITY ORACLE for Reduce Color
+ * Fringing and is never stored (the stored algo 1 is the integer design in `filters/defringe-int.ts`); it
+ * differs from the library-function version in the last bits, never in design.
  *
  * EDGES. The luminance windows and the Sobel gradients clamp to the nearest edge pixel. The bilateral
  * propagation window instead SKIPS neighbours outside the image (they carry no weight), which is part of

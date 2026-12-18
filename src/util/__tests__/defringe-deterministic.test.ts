@@ -60,7 +60,7 @@ describe('defringe determinism', () => {
     expect(source.match(/\*\*/g)).toBeNull();
   });
 
-  it('pins the output bytes of a seeded fringe scene (algo 1 reference)', () => {
+  it('pins the output bytes of a seeded fringe scene (the quality oracle, never stored)', () => {
     const scene = fringeScene(48, 40, 7);
     const out = defringeRgba8(scene);
     let changed = 0;

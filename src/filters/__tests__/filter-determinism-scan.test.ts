@@ -213,6 +213,7 @@ describe('the filter determinism scan (every module, derived)', () => {
       'src/engine/memory/architecture-workspace-memory-ledger.ts',
       'src/filters/box-blur.ts',
       'src/filters/custom-kernel.ts',
+      'src/filters/defringe-int.ts',
       'src/filters/deterministic-math.ts',
       'src/filters/fade.ts',
       'src/filters/filter-admission.ts',

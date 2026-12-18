@@ -12,9 +12,10 @@
  * "Fix Blue/Yellow Fringe". The name and menu placement are provisional and an owner decision.
  *
  * Deterministic by construction: the maths is `util/defringe.ts` on `deterministic-math.ts` (`+ - * /`
- * only), plus `amount / 100`, one division of an integer, correctly rounded by IEEE. So a stored
- * `algo` 1 gives the same bytes on every engine. It runs on the CPU only and takes about a
- * microsecond per pixel, so the registry entry that uses it must carry a size limit.
+ * only), plus `amount / 100`, one division of an integer, correctly rounded by IEEE, so it gives the same
+ * bytes on every engine. Under ADR 0011 D9 it is the QUALITY ORACLE only and is never stored: the shipped
+ * filter is the integer GPU design whose byte oracle is `defringe-int.ts`, and the quality contract
+ * measures that against this version (see `docs/implementation/ph-defringe-filter.md`).
  */
 
 import { defringeRgba8, DEFRINGE_AXIAL_RADIUS_MAX, DEFRINGE_PROPAGATION_RADIUS_MAX } from '../util/defringe.ts';
