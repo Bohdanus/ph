@@ -54,6 +54,9 @@ An agent's context is the scarcest thing in a session. In one long orchestration
 - Windows runners print colour codes as the two characters `^[`, and paths with backslashes. Parse both.
 - The main branch is often red for reasons unrelated to your change. Name each red job and test and say which card owns it; do not say "CI failed" or "CI passed" alone.
 - Do not run a project typecheck with `npx tsc --noEmit`: the root tsconfig is a stub. Use `npm run tsc`.
+- The agent shell cannot start Chrome's GPU process (sandbox, `error_code=1003`): Playwright and `npm run qualify:filters:local` do not run there. Do not retry them and never disable the sandbox. The Claude Browser pane has the real GPU: see [real-GPU verification](GPU-VERIFICATION.md) before you skip a card as "needs a GPU".
+- In the pane use your own tab and `tabId`, your own vite port, and stop only the processes you started; the rest of the pane traps (a silent 200 for files added to vite's `public/`, the picker that cannot be driven, the autosave dialog on reload) are in [GPU-VERIFICATION.md](GPU-VERIFICATION.md). (18 Dec)
+- Apple Metal never reports GL `OUT_OF_MEMORY`, so admission must refuse by budget before allocating; the measured limits are in [GPU-VERIFICATION.md](GPU-VERIFICATION.md). (18 Dec)
 
 ## Reviews and free models
 

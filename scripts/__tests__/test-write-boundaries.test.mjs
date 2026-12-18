@@ -532,7 +532,7 @@ const REVIEWED = {
   'worktree-inventory.test.mjs': {
     scope:
       'Writable databases are test fixtures; the machine session database is explicitly opened read-only. The Git wrapper moves a test ref during conflict analysis to verify commit pinning.',
-    patterns: `database-open:DatabaseSync:readOnly=3 database-open:DatabaseSync:write-capable=9 filesystem-write:chmodSync=3 filesystem-write:mkdirSync=4 filesystem-write:mkdtempSync=16 filesystem-write:rmSync=61 filesystem-write:writeFileSync=30 process-env-write:assignment:<computed>=2 process-env-write:delete:<computed>=2 process-env-write:assignment:PATH=2 subprocess:execFileSync=90`,
+    patterns: `database-open:DatabaseSync:readOnly=3 database-open:DatabaseSync:write-capable=9 filesystem-write:chmodSync=3 filesystem-write:mkdirSync=4 filesystem-write:mkdtempSync=16 filesystem-write:rmSync=62 filesystem-write:writeFileSync=30 process-env-write:assignment:<computed>=2 process-env-write:delete:<computed>=2 process-env-write:assignment:PATH=2 subprocess:execFileSync=91`,
   },
   'board-post-cap.test.mjs': {
     scope: 'Read-only document checks; no filesystem mutations, subprocesses, or database access.',
@@ -702,7 +702,7 @@ const REVIEWED = {
   'ownership-orchestration.test.mjs': {
     scope:
       'Git and filesystem fixtures create temporary repositories and archives under unique OS temporary directories; cleaned up in afterEach. The process-scan cases make empty unique temporary directories and run a read-only node child (directly and under /bin/sh) with its cwd inside them.',
-    patterns: `filesystem-write:mkdtempSync=3 subprocess:execFileSync=5 filesystem-write:writeFileSync=8 filesystem-write:rmSync=1 filesystem-write:mkdirSync=5 subprocess:spawnSync=1 filesystem-write:utimesSync=2`,
+    patterns: `filesystem-write:mkdtempSync=3 subprocess:execFileSync=5 filesystem-write:writeFileSync=10 filesystem-write:rmSync=1 filesystem-write:mkdirSync=6 subprocess:spawnSync=2 filesystem-write:utimesSync=2`,
   },
   'path-identity.test.mjs': {
     scope:
