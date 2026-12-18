@@ -312,6 +312,17 @@ describe('RulerToolArea', () => {
       }
     });
 
+    it('clears the line when the frame changes by a fraction that the whole-pixel total size does not show', () => {
+      // `totalSize` is the frame rounded up to whole pixels, so 800 and 800.5 wide frames both have an 801-wide total
+      // size in the real store; the sync must key on the frame itself, not on the total size.
+      storeState.documentFrame = { x: 0, y: 0, width: 800.25, height: 600 };
+      storeState.totalSize = { width: 801, height: 600 };
+      const view = drawOnA();
+      storeState.documentFrame = { x: 0, y: 0, width: 800.75, height: 600 };
+      rerenderArea(view);
+      expect(lineAt(view.container)).toBeNull();
+    });
+
     it('a fresh line can be drawn on the new document and survives re-renders there', () => {
       const view = drawOnA();
       storeState.documentId = 'document-b';
