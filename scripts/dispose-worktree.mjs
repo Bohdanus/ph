@@ -108,12 +108,12 @@ import { ACTION, LIVE_WINDOW_MS } from './lib/worktree-inventory/classify.mjs';
 import { SCHEMA_VERSION } from './lib/worktree-inventory/assemble.mjs';
 import {
   abortCommand,
-  readOperations,
   resolveAdminDirFor,
   resolveCommonDir,
   resolveGitDir,
   unmergedPaths,
 } from './lib/git-operation-state.mjs';
+import { readOperationsForSafety } from './lib/git-operation-marker-status.mjs';
 import { listWorktrees } from './lib/worktree-inventory/git.mjs';
 import { assertSupportedPlatform } from './lib/platform.mjs';
 import {
@@ -1095,16 +1095,17 @@ export function inspectOrphanContent(root, { lstat = lstatSync, readdir = readdi
  * reader that cannot answer must not be indistinguishable from one that answered
  * "nothing in progress".
  *
- * BOTH injected readers are guarded, not one. `preflight` is a pure decision
- * function with no try/catch of its own, so an unguarded throw here escapes it as
- * a stack trace — which is the outcome this refusal exists to replace. An earlier
- * version guarded `unmergedPaths` and left `readOperations` bare, which is
- * untestable as well as unreachable: `readOperations` cannot throw, so nothing
- * could have shown the asymmetry to be a hole.
+ * Both readers are guarded. The operation reader refuses unknown marker state,
+ * and a failed index read remains distinct from an empty index.
  */
 export function readOperationState(
   absolutePath,
-  { gitDirOf = resolveGitDir, readOps = readOperations, unmergedOf = unmergedPaths, fallbackGitDir = null } = {}
+  {
+    gitDirOf = resolveGitDir,
+    readOps = readOperationsForSafety,
+    unmergedOf = unmergedPaths,
+    fallbackGitDir = null,
+  } = {}
 ) {
   // `fallbackGitDir` exists for the shape that matters most. A worktree whose DIRECTORY
   // is gone cannot be asked anything, so `gitDirOf` — which runs git inside it — answers
@@ -1630,6 +1631,14 @@ function firstLine(err) {
  * conflict-free merge whose result tree equals the exact main snapshot. The
  * latter rechecks main before removal and before branch deletion.
  */
+// Recheck immediately before each destructive step. An operation may have started
+// while an archive or ownership check was being prepared.
+export function assertNoGitOperation(worktreePath) {
+  const gitDir = resolveGitDir(worktreePath);
+  const operations = readOperationsForSafety(gitDir);
+  if (operations.length > 0) throw new Error('Git operation started before removal; preserving the worktree');
+}
+
 export function dispose(
   cwd,
   gitState,
@@ -1641,6 +1650,7 @@ export function dispose(
     deleteUnmergedBranch = false,
     deleteReason = null,
     expectedBaseHead = null,
+    checkOperations = assertNoGitOperation,
   } = {}
 ) {
   const steps = [];
@@ -1763,7 +1773,9 @@ export function dispose(
       if (saved.written?.includes('tracked.patch')) {
         run(gitState.absolutePath, ['apply', '--check', '--reverse', join(saved.dir, 'tracked.patch')]);
       }
+      checkOperations(gitState.absolutePath);
       run(gitState.absolutePath, ['reset', '--hard', 'HEAD']);
+      checkOperations(gitState.absolutePath);
       run(gitState.absolutePath, ['clean', '-fd']);
       const remaining = run(gitState.absolutePath, ['status', '--porcelain']).stdout;
       if (remaining.trim()) throw new Error('working tree remains dirty after archive cleanup');
@@ -1802,6 +1814,7 @@ export function dispose(
   // override", which is the flag this program exists to deny, so it is reported
   // as text an operator reads rather than as an exception an agent routes around.
   try {
+    checkOperations(gitState.absolutePath);
     run(cwd, ['worktree', 'remove', gitState.absolutePath]);
     steps.push(`removed worktree ${gitState.absolutePath}`);
   } catch (err) {
@@ -1968,7 +1981,7 @@ export function inspectAbandonedWorktree(
   try {
     gitDir = currentGitDir(state.absolutePath);
     owner = readOwnerRecord(gitDir, { worktreePath: state.absolutePath, branch: state.branch });
-    operations = readOperations(gitDir);
+    operations = readOperationsForSafety(gitDir);
     unmerged = unmergedPaths(state.absolutePath);
   } catch (error) {
     return refuse('owner or operation state is unreadable: ' + firstLine(error));
@@ -2164,7 +2177,7 @@ export function disposeOwnedSelf({
   const gitDir = currentGitDir(root);
   const owner = readOwnerRecord(gitDir, { worktreePath: root, branch: state.branch });
   if (!owner) throw new Error('self-disposal requires a readable owner record created by task:start or --adopt');
-  const operations = readOperations(gitDir);
+  const operations = readOperationsForSafety(gitDir);
   const unmerged = unmergedPaths(root);
   if (operations.length > 0 || unmerged.length > 0) {
     throw new Error('self-disposal refuses Git operation state or unmerged paths; preserve and resolve them first');
@@ -2244,7 +2257,9 @@ export function disposeOwnedSelf({
     // Git refuses worktree removal on a dirty directory. The working state is
     // already archived and has just been compared byte-for-byte as a Git tree,
     // so clean it back to HEAD before the ordinary non-force removal path.
+    assertNoGitOperation(root);
     defaultRun(root, ['reset', '--hard', state.tip]);
+    assertNoGitOperation(root);
     defaultRun(root, ['clean', '-fd']);
   }
   const finalStatus = defaultRun(root, ['status', '--porcelain=v1', '--untracked-files=all'], {
@@ -2252,6 +2267,7 @@ export function disposeOwnedSelf({
   }).stdout;
   if (finalStatus.trim()) throw new Error('worktree did not become clean after archival; preserving it');
 
+  assertNoGitOperation(root);
   process.chdir(state.mainWorktreePath);
   defaultRun(state.mainWorktreePath, ['worktree', 'remove', '--', root]);
   return {

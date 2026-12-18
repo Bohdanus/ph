@@ -42,7 +42,7 @@ import {
   MAX_INVENTORY_AGE_MS,
   PLACEHOLDER_BRANCHES,
   anchorRefFor,
-  dispose,
+  dispose as disposeWorktree,
   disposalExitCode,
   isRegenerableIgnored,
   locateInventory,
@@ -60,6 +60,10 @@ import {
   resolveAvailability,
 } from '../dispose-worktree.mjs';
 import { SCHEMA_VERSION } from '../lib/worktree-inventory/assemble.mjs';
+
+// The unit harness uses synthetic paths. Supply its operation check explicitly.
+const dispose = (cwd, state, options) => disposeWorktree(cwd, state, { checkOperations: () => {}, ...options });
+
 // Imported from its own module, not re-exported: the test asserts against the
 // same constant objects the generator writes into WORKTREES.json, so a rename of
 // an action value breaks these cases rather than silently agreeing with them.
@@ -1007,6 +1011,27 @@ describe('dispose execution', () => {
       expect(removeAt).toBeGreaterThan(salvageAt);
       expect(result.salvage.written.sort()).toEqual(['tracked.patch', 'untracked.tar']);
       expect(tars).toHaveLength(1);
+    });
+
+    it.each([1, 2, 3])('refuses destructive step %i when a Git operation appears late', (refusalAt) => {
+      const h = harness({
+        'diff HEAD --binary': 'diff --git a/x.png b/x.png\n',
+        'ls-files --others --exclude-standard -z': 'notes.md\0',
+      });
+      let checks = 0;
+      const result = dispose('/repo', greenState({ modified: 1, untracked: 1, dirtyPaths: ['x.png', 'notes.md'] }), {
+        run: h.run,
+        fs: h.fs,
+        keepBranch: true,
+        tar: () => {},
+        checkOperations: () => {
+          if (++checks === refusalAt) throw new Error('Git operation started');
+        },
+      });
+      const destructive = h.calls.filter((args) => ['reset', 'clean', 'worktree'].includes(args[0]));
+      expect(destructive.map((args) => args[0])).toEqual(['reset', 'clean', 'worktree'].slice(0, refusalAt - 1));
+      expect(result.worktreeRemoved).toBe(false);
+      expect(result.steps.join(' ')).toContain('Git operation started');
     });
 
     it('clears dirty files only after archiving them, then verifies cleanliness before removal', () => {

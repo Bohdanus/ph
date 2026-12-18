@@ -157,7 +157,7 @@ export const EllipticalSelectionToolArea = ({ className, overlayCtxRef }: Ellipt
     drag.constrainToCircle = event.shiftKey;
     drag.fromCentre = event.altKey;
     const params = dragParams(drag);
-    drag.previewPoints = params ? ellipsePointsFromDrag(params) : null;
+    drag.previewPoints = params ? ellipsePointsFromDrag(params, totalSize) : null;
   }
 
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {

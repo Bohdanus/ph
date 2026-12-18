@@ -722,7 +722,7 @@ const REVIEWED = {
   'main-landing-alert.test.mjs': {
     scope:
       'Main landing alert tests create temporary Git repositories and spawn child processes under unique OS temporary directories; cleaned up in afterEach.',
-    patterns: `filesystem-write:linkSync=1 filesystem-write:mkdirSync=7 filesystem-write:mkdtempSync=28 filesystem-write:renameSync=1 filesystem-write:rmSync=2 filesystem-write:symlinkSync=2 filesystem-write:utimesSync=1 filesystem-write:writeFileSync=25 subprocess:spawn=1 subprocess:spawnSync=19`,
+    patterns: `filesystem-write:linkSync=1 filesystem-write:mkdirSync=7 filesystem-write:mkdtempSync=28 filesystem-write:renameSync=1 filesystem-write:rmSync=2 filesystem-write:symlinkSync=2 filesystem-write:utimesSync=1 filesystem-write:writeFileSync=25 subprocess:spawn=2 subprocess:spawnSync=19`,
   },
   'kilo-project-boundary.test.mjs': {
     scope:

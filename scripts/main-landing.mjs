@@ -2782,6 +2782,14 @@ export async function watch(
   }
 }
 
+// The parent closes the readiness pipes once the detached watcher is ready.
+// Later diagnostic writes can therefore encounter EPIPE.
+export function protectDetachedWatcherStderr(stream = process.stderr) {
+  stream.on('error', (error) => {
+    if (error?.code !== 'EPIPE') throw error;
+  });
+}
+
 export async function main(
   argv = process.argv.slice(2),
   { cwd = process.cwd(), watcherStarter = startWatcher, sleep = sleepFor, readOwnerImpl = readOwner } = {}
@@ -2793,6 +2801,7 @@ export async function main(
     return 0;
   }
   if (action === 'watch') {
+    if (process.env.PH_LAND_WATCHER_DETACHED === '1') protectDetachedWatcherStderr();
     const paths = resolvePaths(cwd);
     const leaseId = rest[0];
     if (!leaseId || rest.length !== 1) throw new Error('watch requires one lease ID');

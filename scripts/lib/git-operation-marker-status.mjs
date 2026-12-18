@@ -105,7 +105,7 @@
 
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { OPERATION_MARKERS } from './git-operation-state.mjs';
+import { OPERATION_MARKERS, readOperations } from './git-operation-state.mjs';
 
 const DEFAULT_FS = { existsSync, readdirSync, statSync };
 
@@ -279,4 +279,21 @@ export function probeOperationMarkers(gitDir, options) {
   result.operations.sort((a, b) => key(a).localeCompare(key(b)));
   result.state = result.operations.length > 0 ? 'present' : result.unknown.length > 0 ? 'unknown' : 'absent';
   return result;
+}
+
+/**
+ * Read operation details for a destructive action. Refuse when the marker probe
+ * cannot establish a readable state or when the two reads disagree.
+ */
+export function readOperationsForSafety(gitDir, { probe = probeOperationMarkers, read = readOperations } = {}) {
+  const result = probe(gitDir);
+  if (result.gitDirStatus.state !== 'readable' || result.unknown.length > 0) {
+    const reason = result.unknown[0]?.reason ?? result.gitDirStatus.reason ?? 'unknown';
+    throw new Error(`Git operation markers are unreadable: ${reason}`);
+  }
+  const operations = read(gitDir);
+  if (result.operations.some((marker) => !operations.some((operation) => operation.marker === marker.marker))) {
+    throw new Error('Git operation markers changed while being read');
+  }
+  return operations;
 }
