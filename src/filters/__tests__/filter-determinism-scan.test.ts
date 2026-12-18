@@ -203,12 +203,16 @@ describe('the filter determinism scan (every module, derived)', () => {
     // Pinned, not trusted: if a filter module starts importing a new kernel, this fails and the new
     // module is looked at (it is scanned either way, because the list is derived).
     expect(modules).toEqual([
+      'src/engine/memory/architecture-workspace-memory-ledger.ts',
       'src/filters/box-blur.ts',
       'src/filters/custom-kernel.ts',
       'src/filters/deterministic-math.ts',
       'src/filters/fade.ts',
+      'src/filters/filter-admission.ts',
+      'src/filters/filter-budget-profile.ts',
       'src/filters/filter-contract.ts',
       'src/filters/filter-gallery-catalog.ts',
+      'src/filters/filter-memory-plan.ts',
       'src/filters/filter-registry.ts',
       'src/filters/filter-stack.ts',
       'src/filters/gaussian.ts',
@@ -217,6 +221,7 @@ describe('the filter determinism scan (every module, derived)', () => {
       'src/filters/offset.ts',
       'src/filters/precomputed-filter-result.ts',
       'src/filters/reduce-color-fringing.ts',
+      'src/filters/replay-cost.ts',
       'src/filters/sliced-runner.ts',
       'src/filters/studio-bands.ts',
       'src/filters/unsharp-mask.ts',
@@ -224,6 +229,7 @@ describe('the filter determinism scan (every module, derived)', () => {
       'src/tools/invert.ts',
       'src/util/blend-mode-registry.ts',
       'src/util/defringe.ts',
+      'src/util/sha256.ts',
       'src/util/studio-filters.ts',
       'src/tools/filter.ts',
     ]);

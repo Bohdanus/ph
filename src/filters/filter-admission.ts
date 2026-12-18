@@ -72,9 +72,23 @@ const GPU_STATES: readonly string[] = ['available', 'unknown', 'lost', 'restorin
 const PURPOSES: readonly string[] = ['preview', 'commit', 'replay'];
 
 const MIB = 1024 * 1024;
+/**
+ * A whole number with comma thousands separators ("16,384"), as en-US prints it, without a locale
+ * API: the determinism scan bans those in `src/filters` (PEWORK-1030). Anything that is not a safe
+ * integer prints as `String` does.
+ */
+const grouped = (n: number): string => {
+  if (!Number.isSafeInteger(n)) return String(n);
+  const digits = String(Math.abs(n));
+  let out = '';
+  for (let end = digits.length; end > 0; end -= 3) {
+    out = digits.slice(Math.max(0, end - 3), end) + (out === '' ? '' : `,${out}`);
+  }
+  return n < 0 ? `-${out}` : out;
+};
 /** Needed rounds up and the limit down, so a refusal never prints "needs 2 MiB, 2 MiB allowed". */
-const mibUp = (bytes: number): string => `${Math.ceil(bytes / MIB).toLocaleString('en-US')} MiB`;
-const mibDown = (bytes: number): string => `${Math.floor(bytes / MIB).toLocaleString('en-US')} MiB`;
+const mibUp = (bytes: number): string => `${grouped(Math.ceil(bytes / MIB))} MiB`;
+const mibDown = (bytes: number): string => `${grouped(Math.floor(bytes / MIB))} MiB`;
 const secondsUp = (ms: number): string => `${(Math.ceil(ms / 100) / 10).toFixed(1)} s`;
 const secondsDown = (ms: number): string => `${(Math.floor(ms / 100) / 10).toFixed(1)} s`;
 
@@ -137,7 +151,7 @@ function needsGpu(plan: FilterMemoryPlan, live: ReadLive): Refusal | null {
   if (max !== null && side > max) {
     return refusal(
       'needs-gpu',
-      `${nameOf(plan)} cannot run on this ${sizeOf(plan)} layer: this GPU takes at most ${max.toLocaleString('en-US')} pixels on a side. Your image is unchanged.`,
+      `${nameOf(plan)} cannot run on this ${sizeOf(plan)} layer: this GPU takes at most ${grouped(max)} pixels on a side. Your image is unchanged.`,
       { needed: side, limit: max }
     );
   }
@@ -150,7 +164,7 @@ function memoryRefusal(plan: FilterMemoryPlan, profile: QualifiedFilterBudgetPro
   if (side > limits.maxLiveSide) {
     return refusal(
       'over-memory-budget',
-      `${what} on this ${sizeOf(plan)} layer is past what this device was measured to handle (${limits.maxLiveSide.toLocaleString('en-US')} pixels on a side). This is an estimate from measurements on this hardware. Try a smaller layer. Your image is unchanged.`,
+      `${what} on this ${sizeOf(plan)} layer is past what this device was measured to handle (${grouped(limits.maxLiveSide)} pixels on a side). This is an estimate from measurements on this hardware. Try a smaller layer. Your image is unchanged.`,
       { needed: side, limit: limits.maxLiveSide }
     );
   }
