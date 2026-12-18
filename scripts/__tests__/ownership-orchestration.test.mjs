@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -210,6 +210,51 @@ describe('worktree ownership and archives', () => {
     const archive = repo.git('for-each-ref', '--format=%(objectname)', 'refs/archive').split('\\n')[0];
     expect(repo.gitRaw('show', archive + ':README.md')).toBe('owned dirty bytes\\n');
     expect(repo.gitRaw('show', archive + ':untracked.txt')).toBe('owned untracked bytes\\n');
+  });
+
+  it('lets the owner dispose a clean worktree by path despite a lone stale AUTO_MERGE, and still refuses a real marker', () => {
+    const repo = createRepo();
+    mkdirSync(join(repo.root, '.kilo', 'worktrees'), { recursive: true });
+    const make = (name) => {
+      const taskPath = join(repo.root, '.kilo', 'worktrees', name);
+      repo.git('worktree', 'add', '--quiet', '-b', 'task/' + name, taskPath, 'main');
+      const gitDir = currentGitDir(taskPath);
+      ensureOwnerRecord({
+        worktreePath: taskPath,
+        gitDir,
+        branch: currentBranch(taskPath),
+        host: 'codex',
+        nativeChatId: null,
+      });
+      return { taskPath, gitDir };
+    };
+    const moduleUrl = pathToFileURL(resolve(import.meta.dirname, '..', 'dispose-worktree.mjs')).href;
+    const run = (taskPath) =>
+      spawnSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          'import { disposeOwnedSelf } from ' +
+            JSON.stringify(moduleUrl) +
+            ';disposeOwnedSelf({ cwd: ' +
+            JSON.stringify(taskPath) +
+            ", getAncestors: () => new Set([process.pid]), inspectProcesses: () => ({ status: 'clear', pids: [] }) });",
+        ],
+        { cwd: repo.root, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }
+      );
+
+    const stale = make('stale-auto-merge');
+    writeFileSync(join(stale.gitDir, 'AUTO_MERGE'), repo.git('rev-parse', 'HEAD') + '\n');
+    const ok = run(stale.taskPath);
+    expect(ok.status, ok.stderr + ok.stdout).toBe(0);
+    expect(existsSync(stale.taskPath)).toBe(false);
+
+    const real = make('real-marker');
+    writeFileSync(join(real.gitDir, 'MERGE_HEAD'), repo.git('rev-parse', 'HEAD') + '\n');
+    const refused = run(real.taskPath);
+    expect(refused.status).not.toBe(0);
+    expect(existsSync(real.taskPath)).toBe(true);
   });
 
   it('refuses abandoned disposal when process liveness is unknown', () => {

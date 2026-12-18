@@ -1341,6 +1341,13 @@ worktree: the verdict is right — you _were_ writing there — and the remedy b
 can stop your session. The half that is wrong is that an agent cannot release its own recorded
 ownership, which is a gap in the program and is filed as one.
 
+**The owner's immediate exit is `npm run dispose -- --self [--dry-run] [<worktree-path>]`.** It needs no inventory and
+no operator: the worktree must carry the owner record `task:start` wrote, be clean, have no unmerged paths or git
+operation marker, and have no other process using it. Run it inside the worktree, or name the path from anywhere. A
+lone `AUTO_MERGE` left by a finished cherry-pick, rebase or merge does not block it on a clean tree. The branch is
+kept, and uncommitted work is archived to a ref before removal. A shell pipeline started inside the worktree counts as
+another process, so run it without `| tail`.
+
 **A signal that could not be read is not an empty signal.** A `git status` that
 fails refuses as `dirty-tree-unreadable` rather than leaving the counts at zero,
 a board database that is present but unreadable refuses, and a bare name that

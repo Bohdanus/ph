@@ -1633,9 +1633,13 @@ function firstLine(err) {
  */
 // Recheck immediately before each destructive step. An operation may have started
 // while an archive or ownership check was being prepared.
-export function assertNoGitOperation(worktreePath) {
+export function assertNoGitOperation(worktreePath, { allowStaleAutoMerge = false } = {}) {
   const gitDir = resolveGitDir(worktreePath);
-  const operations = readOperationsForSafety(gitDir);
+  let operations = readOperationsForSafety(gitDir);
+  // Only the owner's `--self` path opts in: a lone AUTO_MERGE on a worktree with no unmerged paths holds nothing.
+  if (allowStaleAutoMerge && unmergedPaths(worktreePath).length === 0) {
+    operations = operations.filter((op) => !(op.operation === null && op.marker === 'AUTO_MERGE'));
+  }
   if (operations.length > 0) throw new Error('Git operation started before removal; preserving the worktree');
 }
 
@@ -2177,8 +2181,17 @@ export function disposeOwnedSelf({
   const gitDir = currentGitDir(root);
   const owner = readOwnerRecord(gitDir, { worktreePath: root, branch: state.branch });
   if (!owner) throw new Error('self-disposal requires a readable owner record created by task:start or --adopt');
-  const operations = readOperationsForSafety(gitDir);
   const unmerged = unmergedPaths(root);
+  // A lone `AUTO_MERGE` is what every finished cherry-pick, rebase and merge leaves behind. On a clean tree with no
+  // unmerged paths and no primary marker it holds nothing that is not already in a commit, so the owner is not blocked
+  // by it; any other marker, any unmerged path, or any dirt still refuses.
+  const cleanTree =
+    defaultRun(root, ['status', '--porcelain=v1', '--untracked-files=all'], {
+      env: { GIT_OPTIONAL_LOCKS: '0' },
+    }).stdout.trim() === '';
+  const operations = readOperationsForSafety(gitDir).filter(
+    (op) => !(cleanTree && op.operation === null && op.marker === 'AUTO_MERGE' && unmerged.length === 0)
+  );
   if (operations.length > 0 || unmerged.length > 0) {
     throw new Error('self-disposal refuses Git operation state or unmerged paths; preserve and resolve them first');
   }
@@ -2257,9 +2270,9 @@ export function disposeOwnedSelf({
     // Git refuses worktree removal on a dirty directory. The working state is
     // already archived and has just been compared byte-for-byte as a Git tree,
     // so clean it back to HEAD before the ordinary non-force removal path.
-    assertNoGitOperation(root);
+    assertNoGitOperation(root, { allowStaleAutoMerge: true });
     defaultRun(root, ['reset', '--hard', state.tip]);
-    assertNoGitOperation(root);
+    assertNoGitOperation(root, { allowStaleAutoMerge: true });
     defaultRun(root, ['clean', '-fd']);
   }
   const finalStatus = defaultRun(root, ['status', '--porcelain=v1', '--untracked-files=all'], {
@@ -2267,7 +2280,7 @@ export function disposeOwnedSelf({
   }).stdout;
   if (finalStatus.trim()) throw new Error('worktree did not become clean after archival; preserving it');
 
-  assertNoGitOperation(root);
+  assertNoGitOperation(root, { allowStaleAutoMerge: true });
   process.chdir(state.mainWorktreePath);
   defaultRun(state.mainWorktreePath, ['worktree', 'remove', '--', root]);
   return {
@@ -2284,7 +2297,7 @@ export function disposeOwnedSelf({
 
 const USAGE = `Usage: node scripts/dispose-worktree.mjs <worktree> --codex-owner-audit-complete [--dry-run] [--keep-branch] [--max-age-minutes <n>]
 
-Self-disposal: --self [--dry-run] works only from an owned task worktree.\nAbandoned preview/apply: --abandoned --dry-run, then pass --confirm-abandoned <sha256>.\nArchive pruning: --prune-archives [--dry-run] [--retention-days <n>].\n\n  <worktree>   a registered worktree, or an unregistered directory to inspect for a
+Self-disposal: --self [--dry-run] [<worktree-path>] works for an owned task worktree (run inside it, or name its path); it needs the owner record, a clean tree and no other process, and needs no inventory.\nAbandoned preview/apply: --abandoned --dry-run, then pass --confirm-abandoned <sha256>.\nArchive pruning: --prune-archives [--dry-run] [--retention-days <n>].\n\n  <worktree>   a registered worktree, or an unregistered directory to inspect for a
                refusal. Recursive removal of unregistered directories is disabled.
 
 For a registered worktree, refuses unless the generated inventory calls it
@@ -2461,13 +2474,18 @@ function main(argv) {
     }
   }
   if (args.includes('--self')) {
-    const unsupported = args.filter((arg) => arg !== '--self' && arg !== '--dry-run');
-    if (unsupported.length > 0) {
-      process.stderr.write('dispose: --self accepts only --dry-run.\n');
+    const unsupported = args.filter((arg) => arg.startsWith('--') && arg !== '--self' && arg !== '--dry-run');
+    const paths = args.filter((arg) => !arg.startsWith('--'));
+    if (unsupported.length > 0 || paths.length > 1) {
+      process.stderr.write('dispose: --self accepts --dry-run and at most one worktree path.\n');
       return 3;
     }
     try {
-      const result = disposeOwnedSelf({ cwd: process.cwd(), dryRun: args.includes('--dry-run') });
+      // The owner can name its worktree from anywhere; the owner record, process and cleanliness checks are the same.
+      const result = disposeOwnedSelf({
+        cwd: paths[0] ? resolve(paths[0]) : process.cwd(),
+        dryRun: args.includes('--dry-run'),
+      });
       if (result.archiveNeeded) {
         process.stdout.write(
           (result.dryRun ? 'would archive ' : 'archived ') +
