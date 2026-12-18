@@ -210,6 +210,35 @@ describe('createStabilizer clock samples (PEWORK-370)', () => {
     expect(s.tick(49)).toEqual([]);
   });
 
+  it.each([Infinity, -Infinity])('treats a clock that returns %s like an unusable clock, not as a timestamp', (bad) => {
+    // Every other test here uses a NaN clock, so an accepted infinite clock reading went unnoticed.
+    const s = make(() => bad);
+    s.push(P(1));
+    expect(s.tick()).toEqual([]);
+    expect(s.tick(100)).toEqual([P(1)]);
+    expect(s.tick(105)).toEqual([]);
+    expect(s.tick(110)).toEqual([P(1)]);
+  });
+
+  it('keeps a finite but overflowing gap on the steady-state path to one dab, not a burst', () => {
+    // The first tick re-anchors; the NEXT one has an elapsed time that overflows (1e308 - -1e308), which only the
+    // steady-state elapsed guard handles.
+    const s = make();
+    s.push(P(1), -1e308);
+    expect(s.tick(-1e308)).toEqual([P(1)]);
+    expect(s.tick(1e308)).toEqual([P(1)]);
+    expect(s.tick(1e308)).toEqual([]);
+  });
+
+  it('reset forgets that the first tick is still pending, so the next stroke starts like a fresh stabilizer', () => {
+    const s = make();
+    s.push(P(1), 100);
+    s.reset();
+    s.push(P(2), Number.NaN);
+    expect(s.tick(200)).toEqual([P(2)]);
+    expect(s.tick(203)).toEqual([]);
+  });
+
   it('control: an irregular tick keeps the phase, one dab per tick, never a burst', () => {
     const s = make();
     s.push(P(1), 100);
