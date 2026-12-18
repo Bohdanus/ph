@@ -139,8 +139,8 @@ same shape as [`LAYERS-PANEL.md`](LAYERS-PANEL.md).
 | [`E2E-HARDENING-PLAN.md`](E2E-HARDENING-PLAN.md)                                                           | The e2e hardening campaign: who owns which file, what order, and what not to schedule again                                                                |
 | [`PUSH-GATE-SLIMMING-PLAN.md`](PUSH-GATE-SLIMMING-PLAN.md)                                                 | Proposal: what the push gate should run so it stays fast; where the unit-suite time goes and which tests CI alone should own.                              |
 | [`PAIN-POINTS-REMEDIATION-PLAN.md`](PAIN-POINTS-REMEDIATION-PLAN.md)                                       | Proposal: remedies for the publishing, CI, board, worktree and documentation-coupling pain points seen on 17 Dec, with what to do first and what to defer. |
-| [`CI-ISSUE-DETECTION.md`](CI-ISSUE-DETECTION.md)                                                           | CI issue detection machinery: config, scripts, and git operations                                                                                          |
-| [`CI-ISSUE-DETECTION-PROBLEMS.md`](CI-ISSUE-DETECTION-PROBLEMS.md)                                         | Open problems in the CI issue detection machinery                                                                                                          |
+| [`CI-ISSUE-DETECTION.md`](../CI-ISSUE-DETECTION.md)                                                        | CI issue detection machinery: config, scripts, and git operations                                                                                          |
+| [`CI-ISSUE-DETECTION-PROBLEMS.md`](../CI-ISSUE-DETECTION-PROBLEMS.md)                                      | Open problems in the CI issue detection machinery                                                                                                          |
 
 ### Skills
 
