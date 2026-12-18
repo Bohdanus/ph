@@ -702,7 +702,7 @@ const REVIEWED = {
   'ownership-orchestration.test.mjs': {
     scope:
       'Git and filesystem fixtures create temporary repositories and archives under unique OS temporary directories; cleaned up in afterEach. The process-scan cases make empty unique temporary directories and run a read-only node child (directly and under /bin/sh) with its cwd inside them.',
-    patterns: `filesystem-write:mkdtempSync=3 subprocess:execFileSync=5 filesystem-write:writeFileSync=8 filesystem-write:rmSync=1 filesystem-write:mkdirSync=5 subprocess:spawnSync=1 filesystem-write:utimesSync=2`,
+    patterns: `filesystem-write:mkdtempSync=3 subprocess:execFileSync=5 filesystem-write:writeFileSync=10 filesystem-write:rmSync=1 filesystem-write:mkdirSync=6 subprocess:spawnSync=2 filesystem-write:utimesSync=2`,
   },
   'path-identity.test.mjs': {
     scope:
