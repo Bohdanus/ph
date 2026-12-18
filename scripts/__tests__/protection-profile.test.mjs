@@ -14,7 +14,13 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { HOOK_NAMES, humanMachineAllowed } from '../lib/protection-profile.mjs';
+import {
+  HOOK_NAMES,
+  HUMAN_MACHINE_FILE,
+  humanMachineAllowed,
+  humanMachineEnableCommands,
+} from '../lib/protection-profile.mjs';
+import { requireHumanMachine } from '../protection-profile.mjs';
 
 const source = join(import.meta.dirname, '..', '..');
 const roots = [];
@@ -123,6 +129,59 @@ describe('human machine marker validation', () => {
     expect(humanMachineAllowed('fixture-marker', () => stat({ file: false }), marker)).toBe(false);
     expect(humanMachineAllowed('fixture-marker', () => stat({ symlink: true }), marker)).toBe(false);
     expect(humanMachineAllowed('fixture-marker', allowed, () => 'wrong marker')).toBe(false);
+  });
+});
+
+describe('machine opt-in guidance for npm run human', () => {
+  const commands = humanMachineEnableCommands();
+
+  it('names the exact sudo commands and the marker path', () => {
+    expect(HUMAN_MACHINE_FILE).toBe('/etc/ph-human-machine');
+    expect(commands).toEqual([
+      "printf '%s\\n' ph-human-machine-v1 | sudo tee /etc/ph-human-machine >/dev/null",
+      'sudo chmod 644 /etc/ph-human-machine',
+    ]);
+  });
+
+  it('does nothing when the machine is already enabled', () => {
+    const run = vi.fn();
+    expect(() => requireHumanMachine({ allowed: () => true, operator: () => false, run })).not.toThrow();
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('outside an operator terminal fails with the commands and never asks or runs anything', () => {
+    const ask = vi.fn();
+    const run = vi.fn();
+    expect(() => requireHumanMachine({ allowed: () => false, operator: () => false, ask, run })).toThrow(
+      /not enabled for hook-free human clones[\s\S]*sudo tee \/etc\/ph-human-machine[\s\S]*sudo chmod 644/
+    );
+    expect(ask).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('in an operator terminal runs the commands only after a yes, and re-checks the marker', () => {
+    let enabled = false;
+    const ask = vi.fn(() => true);
+    const run = vi.fn(() => {
+      enabled = true;
+    });
+    requireHumanMachine({ allowed: () => enabled, operator: () => true, ask, run });
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(run).toHaveBeenCalledWith(commands);
+  });
+
+  it('a no answer runs nothing and still refuses with the commands', () => {
+    const run = vi.fn();
+    expect(() => requireHumanMachine({ allowed: () => false, operator: () => true, ask: () => false, run })).toThrow(
+      /sudo tee/
+    );
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('refuses when the commands ran but the marker is still not valid', () => {
+    expect(() =>
+      requireHumanMachine({ allowed: () => false, operator: () => true, ask: () => true, run: () => {} })
+    ).toThrow(/still missing or not valid/);
   });
 });
 
