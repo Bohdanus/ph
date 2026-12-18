@@ -673,6 +673,26 @@ const REVIEWED = {
       'Dependency-injected Git command simulations; no real filesystem mutations, subprocesses, or database access.',
     patterns: '',
   },
+  'publish-main.review.test.mjs': {
+    scope:
+      'Independent mutation review of publish-main (PEWORK-410): dependency-injected git, lease, CI wait, gate and proof store; the two remotes are numbers; no real filesystem mutations, subprocesses, network or database access.',
+    patterns: '',
+  },
+  'publication-lib.review.test.mjs': {
+    scope:
+      'Independent mutation review of the publication batch, guard and temp-space helpers (PEWORK-410): pure functions with injected readers plus one lease file inside a unique OS temporary directory removed after each test; no subprocess, network or database access.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=4`,
+  },
+  'publish-main.cli.review.test.mjs': {
+    scope:
+      'Independent review of the publish-main command line (PEWORK-410): the child process runs in a disposable repository with no remote and GIT_SSH_COMMAND=/usr/bin/false inside one unique OS temporary directory removed after each test, so no case can reach a network or a real remote; HOME, TMPDIR and the temp-space floor are set by the test.',
+    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 subprocess:spawnSync=2`,
+  },
+  'pinned-git-transport.review.test.mjs': {
+    scope:
+      'Independent mutation review of the pinned transport (PEWORK-410): disposable local bare repositories, hook scripts and stub ssh programs live only in unique OS temporary directories removed after each test; one case points TMPDIR at a scratch directory inside that fixture and restores it in a finally block; no network.',
+    patterns: `filesystem-write:chmodSync=2 filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=2 filesystem-write:writeFileSync=5 process-env-write:assignment:TMPDIR=2 process-env-write:delete:TMPDIR=1 subprocess:spawnSync=3`,
+  },
   'tmp-space-preflight.test.mjs': {
     scope:
       'Pure policy tests with an injected statfs and dependency-injected publishMain; no filesystem mutations, subprocesses, or database access.',
