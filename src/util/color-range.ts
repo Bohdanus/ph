@@ -194,6 +194,9 @@ export function toleranceDistance(metric: Metric, tolerance: number): number {
  * place the two differ.
  */
 export function coverageAt(distance: number, threshold: number, fuzziness: number): number {
+  if (!(fuzziness >= 0 && fuzziness <= 1)) {
+    throw new RangeError(`fuzziness must be from 0 to 1, got ${fuzziness}`);
+  }
   const inner = threshold * (1 - fuzziness);
   if (distance <= inner) return 1;
   if (distance >= threshold) return 0;
