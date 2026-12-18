@@ -4,7 +4,14 @@ vi.setConfig({ testTimeout: 30_000 });
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
-import { readCi, createCiReader, waitForCiIdle, CiWaitBlocked, httpsTransport } from '../lib/ci-push-guard.mjs';
+import {
+  readCi,
+  createCiReader,
+  waitForCiIdle,
+  CiWaitBlocked,
+  CiRateLimited,
+  httpsTransport,
+} from '../lib/ci-push-guard.mjs';
 
 // ---- waitForCiIdle (unchanged behaviour from the candidate) ----
 const idle = { registered: true, active: [] };
@@ -299,7 +306,10 @@ test('anonymous transport fails closed on rate limit, other statuses, foreign or
   const limited = httpsTransport({
     fetchImpl: fakeFetch(() => ({ status: 403, headers: { 'x-ratelimit-remaining': '0' } })),
   });
-  await assert.rejects(readCi({ workflow: 'ci.yml', priorHead: A, gh: limited }), /HTTP 403.*remaining 0/);
+  await assert.rejects(
+    readCi({ workflow: 'ci.yml', priorHead: A, gh: limited }),
+    (error) => error instanceof CiRateLimited && /HTTP 403/.test(error.message)
+  );
   const server = httpsTransport({ fetchImpl: fakeFetch(() => ({ status: 502 })) });
   await assert.rejects(readCi({ workflow: 'ci.yml', priorHead: A, gh: server }), /HTTP 502/);
   const foreign = httpsTransport({
@@ -382,4 +392,171 @@ test('a server that ignores the branch filter cannot register the prior SHA with
   const reader = createCiReader({ workflow: 'ci.yml', priorHead: A, gh: unfiltered });
   assert.equal((await reader()).registered, false);
   assert.equal((await reader()).registered, false);
+});
+
+test('anonymous reader consumes complete stable page sets at different sizes', async () => {
+  for (const count of [1, 4, 10]) {
+    const seen = [];
+    const fetchImpl = fakeFetch((url) => {
+      if (!url.includes('/runs')) return { body: WORKFLOW };
+      const page = Number(new URL(url).searchParams.get('page') ?? 1);
+      return {
+        body: {
+          total_count: count,
+          workflow_runs: [run({ id: page, status: page === count && count > 1 ? 'queued' : 'completed' })],
+        },
+        headers:
+          page < count
+            ? {
+                link: `<https://api.github.com/repos/Bohdanus/ph/actions/workflows/4242/runs?page=${page + 1}>; rel="next"`,
+              }
+            : {},
+      };
+    }, seen);
+    const snapshot = await readCi({ workflow: 'ci.yml', priorHead: A, gh: httpsTransport({ fetchImpl }) });
+    assert.equal(snapshot.registered, true);
+    assert.deepEqual(
+      snapshot.active.map((r) => r.id),
+      count > 1 ? [count] : []
+    );
+    assert.equal(seen.length, count + 1);
+  }
+});
+
+test('changing page counts and duplicate rows cannot establish a snapshot', async () => {
+  for (const second of [
+    { total_count: 3, workflow_runs: [run({ id: 2 })] },
+    { total_count: 2, workflow_runs: [run()] },
+  ]) {
+    const fetchImpl = fakeFetch((url) => {
+      if (!url.includes('/runs')) return { body: WORKFLOW };
+      if (url.includes('page=2')) return { body: second };
+      return {
+        body: { total_count: 2, workflow_runs: [run()] },
+        headers: { link: '<https://api.github.com/runs?page=2>; rel="next"' },
+      };
+    });
+    await assert.rejects(readCi({ workflow: 'ci.yml', priorHead: A, gh: httpsTransport({ fetchImpl }) }), /pagination/);
+  }
+});
+
+test('rate limit reset and retry-after delay a fresh full snapshot within budget', async () => {
+  for (const response of [
+    { status: 403, headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '2' } },
+    { status: 429, headers: { 'retry-after': '2' } },
+    { status: 403, headers: { 'retry-after': '2' } },
+  ]) {
+    let time = 0;
+    const seen = [];
+    const waits = [];
+    const fetchImpl = fakeFetch((url, n) => {
+      if (n === 2) return response;
+      if (!url.includes('/runs')) return { body: WORKFLOW };
+      return { body: { total_count: 1, workflow_runs: [run()] } };
+    }, seen);
+    const read = createCiReader({
+      workflow: 'ci.yml',
+      priorHead: A,
+      gh: httpsTransport({ fetchImpl, now: () => time }),
+    });
+    await waitForCiIdle({
+      read,
+      timeoutMs: 5000,
+      pollMs: 100,
+      quietMs: 10,
+      now: () => time,
+      delay: async (ms) => {
+        waits.push(ms);
+        time += ms;
+      },
+      log: () => {},
+    });
+    assert.deepEqual(waits, [2000, 10]);
+    assert.equal(seen.length, 4);
+  }
+});
+
+test('rate limit past deadline defers without retry, and ordinary 403 stays unavailable', async () => {
+  for (const [headers, expected] of [
+    [{ 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '10' }, 'rate-limited'],
+    [{}, 'unavailable'],
+  ]) {
+    let time = 0;
+    const seen = [];
+    const read = createCiReader({
+      workflow: 'ci.yml',
+      priorHead: A,
+      gh: httpsTransport({
+        now: () => time,
+        fetchImpl: fakeFetch(() => ({ status: 403, headers }), seen),
+      }),
+    });
+    await assert.rejects(
+      waitForCiIdle({
+        read,
+        timeoutMs: 1000,
+        pollMs: 100,
+        quietMs: 10,
+        now: () => time,
+        delay: async (ms) => {
+          time += ms;
+        },
+        log: () => {},
+      }),
+      (error) => error instanceof CiWaitBlocked && error.details.last.state === expected
+    );
+    if (expected === 'rate-limited') assert.equal(seen.length, 1);
+    else assert.equal(seen.length, 10);
+  }
+});
+
+test('a rate limit invalidates the first quiet observation', async () => {
+  let time = 0,
+    calls = 0;
+  const read = async () => {
+    if (++calls === 2) throw new CiRateLimited(429, 20);
+    return idle;
+  };
+  await waitForCiIdle({
+    read,
+    timeoutMs: 100,
+    pollMs: 10,
+    quietMs: 5,
+    now: () => time,
+    delay: async (ms) => {
+      time += ms;
+    },
+    log: () => {},
+  });
+  assert.equal(calls, 4);
+  assert.equal(time, 30);
+});
+
+test('a timed-out page cannot yield a partial or ready snapshot', async () => {
+  const seen = [];
+  const fetchImpl = fakeFetch((url) => {
+    if (!url.includes('/runs')) return { body: WORKFLOW };
+    if (url.includes('page=2')) throw new DOMException('Timed out', 'TimeoutError');
+    return {
+      body: { total_count: 2, workflow_runs: [run()] },
+      headers: { link: '<https://api.github.com/runs?page=2>; rel="next"' },
+    };
+  }, seen);
+  const read = createCiReader({ workflow: 'ci.yml', priorHead: A, gh: httpsTransport({ fetchImpl }) });
+  await assert.rejects(read(), /Timed out/);
+  assert.equal(seen.length, 3);
+});
+
+test('retry-after HTTP dates and primary reset use the later limit', async () => {
+  const transport = httpsTransport({
+    now: () => 1000,
+    fetchImpl: fakeFetch(() => ({
+      status: 403,
+      headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '4', 'retry-after': new Date(5000).toUTCString() },
+    })),
+  });
+  await assert.rejects(
+    transport('gh', ['api', 'repos/Bohdanus/ph']),
+    (error) => error instanceof CiRateLimited && error.retryAfterMs === 4000
+  );
 });
