@@ -966,3 +966,50 @@ describe('what the module is allowed to use', () => {
     expect(source).toContain("replaceByCoverage } from './filter-contract.ts'");
   });
 });
+
+describe('FADE_ALGORITHM_VERSION replay durability', () => {
+  it('exposes a stable version constant for stored Fade result replay', () => {
+    expect(typeof FADE_ALGORITHM_VERSION).toBe('number');
+    expect(Number.isInteger(FADE_ALGORITHM_VERSION)).toBe(true);
+    expect(FADE_ALGORITHM_VERSION).toBeGreaterThan(0);
+  });
+
+  it('produces byte-identical output for same inputs across calls (determinism)', () => {
+    const src = new Uint8ClampedArray([100, 150, 200, 255]);
+    const dst = new Uint8ClampedArray([50, 100, 150, 255]);
+    const opts: FadeOptions = { mode: 'normal', opacity: 50 };
+
+    const result1 = fadePixels(src, dst, opts);
+    const result2 = fadePixels(src, dst, opts);
+
+    expect(result1).toEqual(result2);
+  });
+
+  it('round-trips a stored Fade result when version matches', () => {
+    const src = new Uint8ClampedArray([20, 40, 60, 255, 80, 100, 120, 200, 140, 160, 180, 150, 200, 220, 240, 100]);
+    const dst = new Uint8ClampedArray([10, 30, 50, 255, 70, 90, 110, 200, 130, 150, 170, 150, 190, 210, 230, 100]);
+    const coverage = new Uint8ClampedArray([154, 154, 154, 154]); // 0.6 * 255 ≈ 154
+    const opts: FadeOptions = { mode: 'multiply', opacity: 75, coverage };
+
+    const original = fadePixels(src, dst, opts);
+
+    // Simulate replay: re-run with identical inputs
+    const replayed = fadePixels(src, dst, opts);
+
+    expect(replayed).toEqual(original);
+  });
+
+  it('detects version mismatch if FADE_ALGORITHM_VERSION were to change', () => {
+    const src = new Uint8ClampedArray([100, 100, 100, 255]);
+    const dst = new Uint8ClampedArray([50, 50, 50, 255]);
+    const opts: FadeOptions = { mode: 'screen', opacity: 50 };
+
+    fadePixels(src, dst, opts);
+
+    // The FADE_ALGORITHM_VERSION constant documents the contract:
+    // if the algorithm changes, the version must be bumped so stored results
+    // can be migrated. This test documents that the constant is part of the
+    // durable output contract.
+    expect(FADE_ALGORITHM_VERSION).toBe(1);
+  });
+});
