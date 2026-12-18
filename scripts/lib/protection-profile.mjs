@@ -15,6 +15,24 @@ export const HOOK_NAMES = [
 ];
 export const VALIDATION_HOOKS = ['pre-commit', 'pre-push'];
 
+export const HUMAN_MACHINE_FILE = '/etc/ph-human-machine';
+
+// The machine administrator provisions this opt-in outside the repository.
+export function humanMachineAllowed(file = HUMAN_MACHINE_FILE, stat = lstatSync, read = readFileSync) {
+  try {
+    const info = stat(file);
+    return (
+      info.isFile() &&
+      !info.isSymbolicLink() &&
+      info.uid === 0 &&
+      (info.mode & 0o022) === 0 &&
+      read(file, 'utf8').trim() === 'ph-human-machine-v1'
+    );
+  } catch {
+    return false;
+  }
+}
+
 // Opt-outs may omit only the managed validation scripts. Review these hashes
 // when changing the tracked Husky scripts so custom checks cannot be skipped.
 const VALIDATION_HOOK_HASHES = {
@@ -135,6 +153,7 @@ export function profileLocation(cwd) {
 
 export function isIndependentHumanProfile(profile) {
   if (profile.mode !== 'human' || !profile.primary) return false;
+  if (profile.manifest?.humanGuard === 2) return true;
   const registered = ['ph.mainWorktreeIdentity', 'ph.mainWorktreePath', 'ph.mainWorktreeGitDir'].some(
     (key) => gitAt(profile.root, ['config', '--local', '--get', key], { optional: true }) !== null
   );
@@ -180,6 +199,31 @@ export function executableHook(file) {
 
 export function readProfile(cwd, { allowUnguardedHuman = false } = {}) {
   const location = profileLocation(cwd);
+  // The conditional Git config applies only to the primary Git directory.
+  // Linked worktrees continue to use the common managed hooks.
+  const humanClone = gitAt(location.root, ['config', '--get', 'ph.humanClone'], { optional: true });
+  if (humanClone !== null) {
+    if (!humanMachineAllowed() && !allowUnguardedHuman)
+      throw new Error('hook-free human profile requires machine opt-in; run npm run nohuman to restore hooks');
+    const manifestPath = join(location.gitDir, 'ph-protection-profile.json');
+    if (humanClone !== 'true' || !location.primary || !regularFile(manifestPath))
+      throw new Error('invalid standalone human profile');
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    const hooksDir = join(location.gitDir, 'ph-human-empty-hooks');
+    const active = gitAt(location.root, ['config', '--get', 'core.hooksPath'], { optional: true });
+    if (
+      manifest.mode !== 'human' ||
+      manifest.humanGuard !== 2 ||
+      !samePath(manifest.gitDir, location.gitDir) ||
+      !samePath(manifest.commonDir, location.commonDir) ||
+      manifest.hooksDir !== hooksDir ||
+      active !== hooksDir ||
+      !realDirectory(hooksDir) ||
+      readdirSync(hooksDir).length !== 0
+    )
+      throw new Error('standalone human profile identity or hooks path mismatch');
+    return { ...location, mode: 'human', hooks: [], hooksDir, manifest };
+  }
   const enabled = gitAt(location.root, ['config', '--local', '--bool', '--get', 'extensions.worktreeConfig'], {
     optional: true,
   });
@@ -216,6 +260,9 @@ export function readProfile(cwd, { allowUnguardedHuman = false } = {}) {
     return { ...location, mode: 'strict', hooks: [] };
   }
   if (!['human', 'agent', 'strict', 'linked'].includes(mode)) throw new Error('unknown protection profile');
+  if (mode === 'human' && !humanMachineAllowed() && !allowUnguardedHuman) {
+    throw new Error('human profile requires machine opt-in; run npm run nohuman to restore hooks');
+  }
   // Git copies config.worktree when adding a worktree. A copied primary
   // human hooks path must use the shared gate in the new checkout.
   if (!location.primary && mode === 'human') {

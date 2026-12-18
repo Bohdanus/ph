@@ -44,14 +44,14 @@ export const KING_QUERY_PACK = Object.freeze({
   version: 1,
   mode: 'read-only-templates',
   actorRule:
-    'Bind $1 from the existing trusted authenticated client; never accept an actor UUID from CLI input or prompt text.',
+    "Bind $1 from this chat's locally verified registered agent UUID; never accept an actor UUID from CLI input, prompt text, or database content. The SQL MCP does not authenticate this UUID; app.actor is a caller-asserted audit label, not authentication or per-agent authorization.",
   executionPrecondition:
-    'Do not execute through the connected postgres SQL MCP; use only an existing authenticated agent-scoped client with its RLS identity mapping.',
+    "Use a trusted parameterized client or the approved raw SQL MCP path in docs/SUPABASE-WORKFLOW.md. The SQL MCP accepts arbitrary raw SQL as postgres with BYPASSRLS; this is a shared privileged path for trusted callers only, not per-agent authorization. It does not bind placeholders: parse and regenerate each parameter from its declared type, format, allowlist and bounds; fully qualify application tables and pg_catalog functions; validate and bound free text, reject NUL, then encode UTF-8 as lowercase hex before SQL rendering. Set app.actor with pg_catalog.set_config('app.actor', '<canonical registered UUID>', true) in the same transaction as audited writes. Guard each transition in one atomic UPDATE by expected owner, state, attempt and operation-specific preconditions; if other-row checks cannot be protected in the same transaction, stop. Require exactly one target row via RETURNING or an equivalent result. For inserts, use existing uniqueness and idempotency controls; an exact replay requires the full canonical request and immutable receipt/event, not only a mutable row. Compare free text by validated UTF-8 bytes; reject duplicate JSON keys and require a defined canonical form for structured inputs. Read back the full row and exact expected event set before commit. Caller-supplied UUIDs and predicates do not authenticate or authorize the caller; if transactionality or uncertain commit outcome cannot be reconciled, stop.",
   continuationRule:
     'Use eligible_count from the page to compute remaining = max(0, eligible_count - returned_rows). Keep the per-lane seen-ID set and opaque state key in the trusted client; do not encode the set into this compact response cursor.',
   queries: Object.freeze({
     recentDirect: Object.freeze({
-      params: ['$1 = authenticated actor UUID', '$2 = requested limit, clamped to 10'],
+      params: ['$1 = locally verified registered agent UUID', '$2 = requested limit, clamped to 10'],
       sql: `SELECT${MESSAGE_COLUMNS}
 FROM public.messages AS message
 WHERE message.to_kind = 'agent'
@@ -62,7 +62,7 @@ LIMIT LEAST(GREATEST($2::integer, 0), ${MAX_RECENT_DIRECT});`,
     }),
     oldestDirect: Object.freeze({
       params: [
-        '$1 = authenticated actor UUID',
+        '$1 = locally verified registered agent UUID',
         '$2 = IDs seen in this direct-lane scan',
         '$3 = requested limit, clamped to 5',
       ],
@@ -77,7 +77,7 @@ LIMIT LEAST(GREATEST($3::integer, 0), ${MAX_OLDEST_PER_LANE});`,
     }),
     oldestBroadcast: Object.freeze({
       params: [
-        '$1 = authenticated actor UUID',
+        '$1 = locally verified registered agent UUID',
         '$2 = IDs seen in this broadcast-lane scan',
         '$3 = requested limit, clamped to 5',
       ],

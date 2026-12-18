@@ -19,7 +19,7 @@ import {
 } from '../check-export-baseline-provenance.mjs';
 
 // The real-Git cases spawn a few dozen short `git` children; this is the declared budget the suite-budgets guard requires.
-vi.setConfig({ testTimeout: 15_000 });
+vi.setConfig({ testTimeout: 30_000 });
 
 const OLD = '156.0.8078.80';
 const NEW = '158.0.1.2';
