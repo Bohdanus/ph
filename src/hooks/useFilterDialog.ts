@@ -41,6 +41,7 @@ import {
 } from './filter-gallery-draft.ts';
 import { readLayerFilterRasterInBands } from './filter-layer-raster.ts';
 import { filterDialogGpuRefusal, filterGpuRefusal } from './filter-gpu-refusal.ts';
+import { filterDialogAdmissionRefusal, filterLiveGpuState } from './filter-run-admission.ts';
 
 /**
  * A filter command's dialog (PEWORK-245, FLT-06): `Filter ▸ Blur ▸ Gaussian Blur…` and the commands
@@ -295,9 +296,38 @@ export const useFilterDialog = ({
     );
   }, [label, previewLayers]);
 
+  /**
+   * PEWORK-1033: the admission gate's answer for `values` on the session's layer, or null when the run may
+   * start (`filter-run-admission.ts`). The texture limit is `null` when unknown, never 0.
+   */
+  const admissionRefusal = useCallback(
+    (values: FilterParams, purpose: 'preview' | 'commit'): RasterCommandRefusal | null => {
+      const session = sessionRef.current;
+      const live = liveRef.current;
+      const state = live.getCurrentState();
+      const target = session ? state.layers[session.layerId] : undefined;
+      if (!target) return null;
+      // A sliced filter has no GPU form: its plan is CPU only, and the GPU is not probed for it.
+      const available = !sliced && live.gpuAvailable();
+      return filterDialogAdmissionRefusal(
+        {
+          type,
+          params: values,
+          ...rasterCommandSize(target),
+          hasSelection: Boolean(getActiveSelection(state.selections ?? [], state.activeSelectionId ?? null)),
+          purpose,
+          gpuState: filterLiveGpuState(available, live.gpuState()),
+          maxTextureSize: available ? (live.gpuMaxSide() ?? null) : null,
+        },
+        label
+      );
+    },
+    [label, sliced, type]
+  );
+
   /** The args for `values` on the session's layer, from the live store. */
   const buildArgs = useCallback(
-    (values: FilterParams): BuiltArgs => {
+    (values: FilterParams, purpose: 'preview' | 'commit'): BuiltArgs => {
       const session = sessionRef.current;
       const state = liveRef.current.getCurrentState();
       const layer = session ? state.layers[session.layerId] : undefined;
@@ -320,7 +350,14 @@ export const useFilterDialog = ({
             label
           );
       if (needsGpu) return { kind: 'refused', refusal: needsGpu };
+      // PEWORK-1033: a preview asks the admission gate here, before anything is staged. OK asks in `ok`,
+      // after its identity check, so identity values still close the dialog without running.
       const stack = filterDialogStack(type, values, target);
+      // Identity values run nothing (the preview shows the layer's own pixels), so they are not admitted.
+      if (purpose === 'preview' && !isIdentityFilterStack(stack)) {
+        const refusedToRun = admissionRefusal(values, 'preview');
+        if (refusedToRun) return { kind: 'refused', refusal: refusedToRun };
+      }
 
       const activeSelection = getActiveSelection(state.selections ?? [], state.activeSelectionId ?? null);
       let selection: FilterToolArgs['selection'];
@@ -341,7 +378,7 @@ export const useFilterDialog = ({
         toolArgs: { toolName: 'filter', stack, ...(selection ? { selection } : {}) },
       };
     },
-    [currentRefusal, label, sliced, type]
+    [admissionRefusal, currentRefusal, label, sliced, type]
   );
 
   /** The refusal for this run's own GPU failure (`withGpuRunScope`), or null when it had none. */
@@ -379,7 +416,7 @@ export const useFilterDialog = ({
     if (sliced) {
       // No preview, ever: it would run the CPU algorithm on the whole layer in one call. What the
       // dialog can say before OK is why the command cannot run on this layer, so it says that.
-      setStatus(currentRefusal());
+      setStatus(currentRefusal() ?? admissionRefusal(liveRef.current.params, 'preview'));
       return;
     }
     if (!showPreview) {
@@ -387,7 +424,7 @@ export const useFilterDialog = ({
       setStatus(null);
       return;
     }
-    const built = asOwnRun(() => buildArgs(values));
+    const built = asOwnRun(() => buildArgs(values, 'preview'));
     if (built.kind === 'refused') {
       releaseOwnPreview();
       setStatus(built.refusal);
@@ -411,6 +448,7 @@ export const useFilterDialog = ({
       setStatus(gpuRunRefusal(gpuFailure) ?? rasterCommandFailure('filter', 'preview-failed', label));
     }
   }, [
+    admissionRefusal,
     asOwnRun,
     buildArgs,
     close,
@@ -626,7 +664,7 @@ export const useFilterDialog = ({
       return stale;
     }
     const values = liveRef.current.params;
-    const built = asOwnRun(() => buildArgs(values));
+    const built = asOwnRun(() => buildArgs(values, 'commit'));
     if (built.kind === 'refused') {
       setStatus(built.refusal);
       return { ok: false, refusal: built.refusal };
@@ -635,6 +673,16 @@ export const useFilterDialog = ({
       rememberedParams.set(type, { ...values });
       close();
       return RASTER_COMMAND_OK;
+    }
+    // PEWORK-1033: OK asks the admission gate as a commit, before a sliced run reads the layer or the
+    // processor stages it. The replay freeze guard stays 'off' until the checkpoint integration.
+    const refusedToCommit = asOwnRun(() => admissionRefusal(values, 'commit'));
+    if (refusedToCommit) {
+      setStatus(refusedToCommit);
+      // OK dropped the pending preview of these values: preview them now, so an older admitted preview does
+      // not stay on the canvas under this refusal (a refused preview schedules nothing, so this cannot loop).
+      requestPreview();
+      return { ok: false, refusal: refusedToCommit };
     }
     if (sliced) {
       setStatus(null);
@@ -676,6 +724,7 @@ export const useFilterDialog = ({
     close();
     return RASTER_COMMAND_OK;
   }, [
+    admissionRefusal,
     asOwnRun,
     buildArgs,
     cancelPending,

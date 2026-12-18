@@ -23,6 +23,14 @@ import type { RasterCommandResult } from '../raster-command-refusal.ts';
  * The pixels themselves are asserted by `e2e/filter-gallery-draft.spec.ts`.
  */
 
+// PEWORK-1033: the Filter Gallery checks the GPU before it runs (Invert runs on the GPU only), and jsdom has
+// none: the oracle stand-in runner (`oracle-webgl2-runner.ts`) is the GPU here, as in the apply-reuse test.
+vi.mock('../../filters/webgl2-filter-runner.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../filters/webgl2-filter-runner.ts')>();
+  const { oracleWebGL2Runner } = await import('../../__tests__/fixtures/oracle-webgl2-runner.ts');
+  return { ...actual, getWebGL2FilterRunner: () => oracleWebGL2Runner(actual) };
+});
+
 vi.mock('../../contexts/layer-renderer.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../contexts/layer-renderer.ts')>();
   return { ...actual, drawLayersToCanvas: vi.fn(() => true) };
