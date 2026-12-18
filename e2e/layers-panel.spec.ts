@@ -349,6 +349,24 @@ test.describe('Layers panel', () => {
       await drawLine(page, box, line.from.x, line.from.y, line.to.x, line.to.y, { steps: 15 });
     };
 
+    const strokePath = async (color: string, points: Point[]) => {
+      if (points.length < 2) throw new RangeError('A stroke path needs at least two points');
+      await clickToolButton(page, 'draw');
+      await setForegroundColor(page, color, true);
+      const currentBox = await getWorkspaceCanvas(page).boundingBox();
+      if (!currentBox) throw new Error('Workspace canvas has no bounding box');
+      const [first, ...rest] = points;
+      await page.mouse.move(currentBox.x + first.x, currentBox.y + first.y);
+      await page.mouse.down();
+      try {
+        for (const point of rest) {
+          await page.mouse.move(currentBox.x + point.x, currentBox.y + point.y, { steps: 15 });
+        }
+      } finally {
+        await page.mouse.up();
+      }
+    };
+
     /** Reads a canvas-relative point out of a capture of `region`. */
     const colorAt = async (screenshot: Buffer, point: Point, radius?: number): Promise<Rgb | null> => {
       const image = await loadImageData(screenshot);
@@ -382,6 +400,7 @@ test.describe('Layers panel', () => {
       refreshCanvasGeometry,
       capture,
       stroke,
+      strokePath,
       colorAt,
       isBare,
       hasRed,
@@ -473,7 +492,7 @@ test.describe('Layers panel', () => {
   test('pasting through the keyboard after an extreme rename keeps the real layer label valid', async ({ page }) => {
     test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
 
-    const { getRegion, refreshCanvasGeometry, stroke, colorAt, isBare } = await setup(page);
+    const { getRegion, refreshCanvasGeometry, strokePath, colorAt, isBare } = await setup(page);
     const documentSize = await readWorkspaceDocumentSize(page, 'centered selection paste');
     const devicePixelRatio = await page.evaluate(() => window.devicePixelRatio);
     if (!Number.isFinite(devicePixelRatio) || devicePixelRatio <= 0) {
@@ -488,43 +507,68 @@ test.describe('Layers panel', () => {
     let canvas = await refreshCanvasGeometry();
     const pointsForCanvas = (canvasBox: BoundingBox) => {
       const canvasPoint = (x: number, y: number) => documentToCanvasOffset(canvasBox, x, y, documentSize);
-      const documentToImageScale = Math.abs(canvasPoint(1, 0).x - canvasPoint(0, 0).x) * devicePixelRatio;
-      if (!Number.isFinite(documentToImageScale) || documentToImageScale <= 0) {
-        throw new RangeError(`Invalid document-to-image scale for canvas pixel checks: ${documentToImageScale}`);
+      const documentToImageScaleX = Math.abs(canvasPoint(1, 0).x - canvasPoint(0, 0).x) * devicePixelRatio;
+      const documentToImageScaleY = Math.abs(canvasPoint(0, 1).y - canvasPoint(0, 0).y) * devicePixelRatio;
+      if (
+        !Number.isFinite(documentToImageScaleX) ||
+        documentToImageScaleX <= 0 ||
+        !Number.isFinite(documentToImageScaleY) ||
+        documentToImageScaleY <= 0
+      ) {
+        throw new RangeError(
+          `Invalid document-to-image scale for canvas pixel checks: ${documentToImageScaleX}x${documentToImageScaleY}`
+        );
       }
       // The outside absence radius is measured in captured image pixels; leave two more pixels of margin.
-      const outsideSampleDocumentOffset = Math.ceil((ABSENCE_SAMPLE_RADIUS + 2) / documentToImageScale);
+      const outsideSampleDocumentOffsetX = Math.ceil((ABSENCE_SAMPLE_RADIUS + 2) / documentToImageScaleX);
+      const outsideSampleDocumentOffsetY = Math.ceil((ABSENCE_SAMPLE_RADIUS + 2) / documentToImageScaleY);
       if (
-        selection.x <= outsideSampleDocumentOffset ||
-        documentSize.width - (selection.x + selection.width) <= outsideSampleDocumentOffset
+        selection.x <= outsideSampleDocumentOffsetX ||
+        documentSize.width - (selection.x + selection.width) <= outsideSampleDocumentOffsetX ||
+        selection.y <= outsideSampleDocumentOffsetY ||
+        documentSize.height - (selection.y + selection.height) <= outsideSampleDocumentOffsetY
       ) {
-        throw new RangeError('Document is too small to sample outside both selection edges');
+        throw new RangeError('Document is too small to sample outside all selection edges');
       }
+      const centerX = selection.x + selection.width / 2;
+      const centerY = selection.y + selection.height / 2;
       return {
-        copiedRedPoint: canvasPoint(selection.x + 100, selection.y + 50),
-        copiedLeftEdgeRedPoint: canvasPoint(selection.x + 5, selection.y + 50),
-        copiedRightEdgeRedPoint: canvasPoint(selection.x + selection.width - 5, selection.y + 50),
-        sourceOnlyLeftRedPoint: canvasPoint(selection.x - outsideSampleDocumentOffset, selection.y + 50),
-        sourceOnlyRightRedPoint: canvasPoint(
-          selection.x + selection.width + outsideSampleDocumentOffset,
-          selection.y + 50
-        ),
+        copiedRedPoint: canvasPoint(centerX, centerY),
+        copiedLeftEdgeRedPoint: canvasPoint(selection.x + 5, centerY),
+        copiedRightEdgeRedPoint: canvasPoint(selection.x + selection.width - 5, centerY),
+        copiedTopEdgeRedPoint: canvasPoint(centerX, selection.y + 5),
+        copiedBottomEdgeRedPoint: canvasPoint(centerX, selection.y + selection.height - 5),
+        sourceOnlyLeftRedPoint: canvasPoint(selection.x - outsideSampleDocumentOffsetX, centerY),
+        sourceOnlyRightRedPoint: canvasPoint(selection.x + selection.width + outsideSampleDocumentOffsetX, centerY),
+        sourceOnlyTopRedPoint: canvasPoint(centerX, selection.y - outsideSampleDocumentOffsetY),
+        sourceOnlyBottomRedPoint: canvasPoint(centerX, selection.y + selection.height + outsideSampleDocumentOffsetY),
       };
     };
     let samplePoints = pointsForCanvas(canvas);
-    // Span the document so scale-based outside probes remain on source paint after layout changes.
-    await stroke('#ff0000', {
-      from: documentToCanvasOffset(canvas, 1, selection.y + 50, documentSize),
-      to: documentToCanvasOffset(canvas, documentSize.width - 1, selection.y + 50, documentSize),
-    });
+    // One continuous cross stroke reaches every probe while staying on a single source layer.
+    const centerX = selection.x + selection.width / 2;
+    const centerY = selection.y + selection.height / 2;
+    const point = (x: number, y: number) => documentToCanvasOffset(canvas, x, y, documentSize);
+    await strokePath('#ff0000', [
+      point(1, centerY),
+      point(centerX, centerY),
+      point(centerX, 1),
+      point(centerX, documentSize.height - 1),
+      point(centerX, centerY),
+      point(documentSize.width - 1, centerY),
+    ]);
     const sourceHasRedInsideAndOutsideSelection = async (screenshot: Buffer) =>
       isRed(await colorAt(screenshot, samplePoints.copiedRedPoint, STROKE_SAMPLE_RADIUS)) &&
       isRed(await colorAt(screenshot, samplePoints.copiedLeftEdgeRedPoint, STROKE_SAMPLE_RADIUS)) &&
       isRed(await colorAt(screenshot, samplePoints.copiedRightEdgeRedPoint, STROKE_SAMPLE_RADIUS)) &&
+      isRed(await colorAt(screenshot, samplePoints.copiedTopEdgeRedPoint, STROKE_SAMPLE_RADIUS)) &&
+      isRed(await colorAt(screenshot, samplePoints.copiedBottomEdgeRedPoint, STROKE_SAMPLE_RADIUS)) &&
       isRed(await colorAt(screenshot, samplePoints.sourceOnlyLeftRedPoint, STROKE_SAMPLE_RADIUS)) &&
-      isRed(await colorAt(screenshot, samplePoints.sourceOnlyRightRedPoint, STROKE_SAMPLE_RADIUS));
+      isRed(await colorAt(screenshot, samplePoints.sourceOnlyRightRedPoint, STROKE_SAMPLE_RADIUS)) &&
+      isRed(await colorAt(screenshot, samplePoints.sourceOnlyTopRedPoint, STROKE_SAMPLE_RADIUS)) &&
+      isRed(await colorAt(screenshot, samplePoints.sourceOnlyBottomRedPoint, STROKE_SAMPLE_RADIUS));
     await waitForCanvasPixels(page, getRegion(), sourceHasRedInsideAndOutsideSelection, {
-      description: 'source paint on both sides of the intended copy boundary',
+      description: 'source paint on all sides of the intended copy boundary',
     });
 
     const rows = page.getByTestId(LAYER_ROW);
@@ -567,26 +611,33 @@ test.describe('Layers panel', () => {
     await page.mouse.move(canvas.x + to.x, canvas.y + to.y, { steps: 8 });
     await page.mouse.up();
 
+    const existingLayerIds = new Set(
+      (await rows.evaluateAll((layerRows) => layerRows.map((row) => row.getAttribute('data-layer-id')))).filter(
+        (id): id is string => id !== null
+      )
+    );
     await expect(copyButton).toBeEnabled();
     await copyButton.click();
     await expect(pasteButton).toBeEnabled();
     await page.keyboard.press('ControlOrMeta+v');
 
     await expect(rows).toHaveCount(3);
-    const pastedRow = rows.first();
+    const rowIdsAfterPaste = await Promise.all((await rows.all()).map((row) => row.getAttribute('data-layer-id')));
+    const pastedLayerIds = rowIdsAfterPaste.filter(
+      (layerId): layerId is string => layerId !== null && !existingLayerIds.has(layerId)
+    );
+    expect(pastedLayerIds).toHaveLength(1);
+    const pastedLayerId = pastedLayerIds[0];
+    if (!pastedLayerId) throw new Error('Paste did not create a layer with a new stable id');
+    const pastedRow = page.locator(`[data-testid="${LAYER_ROW}"][data-layer-id="${pastedLayerId}"]`);
     // The seeded Blank 1 and drawn 2 layers occupy orders 1 and 2; the factory adds order 3 to the safe base.
     await expect(pastedRow.getByTestId(LAYER_NAME)).toHaveText('Layer 1 3');
-    const pastedLayerId = await pastedRow.getAttribute('data-layer-id');
-    if (!pastedLayerId) throw new Error('Pasted layer row has no stable layer id');
     expect(pastedLayerId).not.toBe(sourceLayerId);
     const persistedNames = (await page.getByTestId(LAYER_NAME).allTextContents()).map((name) => name.trim());
     expect(new Set(persistedNames).size).toBe(persistedNames.length);
 
     const renamedSourceRow = page.locator(`[data-testid="${LAYER_ROW}"][data-layer-id="${sourceLayerId}"]`);
     await expect(renamedSourceRow.getByTestId(LAYER_NAME)).toHaveText('Layer 9007199254740991');
-    await renamedSourceRow.getByRole('button', { name: HIDE_LAYER }).click();
-    await expect(renamedSourceRow.getByRole('button', { name: SHOW_LAYER })).toBeVisible();
-
     const deselectButton = page.getByRole('button', { name: 'Deselect', exact: true });
     await expect(deselectButton).toBeEnabled();
     await deselectButton.click();
@@ -594,14 +645,25 @@ test.describe('Layers panel', () => {
 
     canvas = await refreshCanvasGeometry();
     samplePoints = pointsForCanvas(canvas);
+    await expect(renamedSourceRow.getByRole('button', { name: HIDE_LAYER })).toBeVisible();
+    await waitForCanvasPixels(page, getRegion(), sourceHasRedInsideAndOutsideSelection, {
+      description: 'the original source remains visible after paste and deselect',
+    });
+
+    await renamedSourceRow.getByRole('button', { name: HIDE_LAYER }).click();
+    await expect(renamedSourceRow.getByRole('button', { name: SHOW_LAYER })).toBeVisible();
     const onlyCopiedRedRemains = async (screenshot: Buffer) =>
       isRed(await colorAt(screenshot, samplePoints.copiedRedPoint, STROKE_SAMPLE_RADIUS)) &&
       isRed(await colorAt(screenshot, samplePoints.copiedLeftEdgeRedPoint, STROKE_SAMPLE_RADIUS)) &&
       isRed(await colorAt(screenshot, samplePoints.copiedRightEdgeRedPoint, STROKE_SAMPLE_RADIUS)) &&
+      isRed(await colorAt(screenshot, samplePoints.copiedTopEdgeRedPoint, STROKE_SAMPLE_RADIUS)) &&
+      isRed(await colorAt(screenshot, samplePoints.copiedBottomEdgeRedPoint, STROKE_SAMPLE_RADIUS)) &&
       (await isBare(screenshot, samplePoints.sourceOnlyLeftRedPoint)) &&
-      (await isBare(screenshot, samplePoints.sourceOnlyRightRedPoint));
+      (await isBare(screenshot, samplePoints.sourceOnlyRightRedPoint)) &&
+      (await isBare(screenshot, samplePoints.sourceOnlyTopRedPoint)) &&
+      (await isBare(screenshot, samplePoints.sourceOnlyBottomRedPoint));
     await waitForCanvasPixels(page, getRegion(), onlyCopiedRedRemains, {
-      description: 'copied paint remains inside the selection while source-only paint disappears',
+      description: 'copied paint remains inside all selection edges while source-only paint disappears',
     });
   });
 
