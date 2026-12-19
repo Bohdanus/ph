@@ -141,6 +141,7 @@ const BUDGETED = [
   'ph-lock.test.mjs',
   'publication-batch.test.mjs',
   'publication-guard.test.mjs',
+  'publication-graph.review.test.mjs',
   'publication-graph.test.mjs',
   'publish-main-ssh.test.mjs',
   'publish-main.cli.review.test.mjs',
