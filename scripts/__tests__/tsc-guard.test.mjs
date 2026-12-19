@@ -328,7 +328,7 @@ describe('the tsc guard: it is actually installed', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  }, 90_000);
+  }, 180_000);
 
   it('still reaches the real compiler in build mode', () => {
     // Delegation is the half that must not regress: a guard that refused

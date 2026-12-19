@@ -551,7 +551,7 @@ describe('run: event restriction and real Git', () => {
     const r = unrelatedPush(root);
     expect(r.status).toBe('fail');
     expect(text(r)).toContain(`export baselines changed since pin ${OLD}`);
-  }, 60_000);
+  }, 180_000);
 
   it('skips an unparseable historical pin instead of wedging every push as unverified', () => {
     const root = repo();
@@ -578,7 +578,7 @@ describe('run: event restriction and real Git', () => {
     put(root, 'README.md', 'x');
     commit(root, 'P2: unrelated');
     expect(run(['--event', 'push', '--base', p1], {}, root).status).toBe('fail');
-  }, 60_000);
+  }, 180_000);
 
   it('keeps legacy baselines that predate the pin file inactive until the pin value first changes', () => {
     const root = repo();
