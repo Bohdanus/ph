@@ -371,6 +371,149 @@ describe('useModalA11y', () => {
     });
   });
 
+  /**
+   * PEWORK-1073. The app's shortcut layer is a document-level bubble listener registered by a
+   * provider that mounts long before any drawer, so the stand-ins below are attached BEFORE the
+   * hook renders, in the same order as the real ones.
+   */
+  describe('ownsKeyboard', () => {
+    let documentListener: ReturnType<typeof vi.fn<(event: KeyboardEvent) => void>>;
+    let windowListener: ReturnType<typeof vi.fn<(event: KeyboardEvent) => void>>;
+
+    beforeEach(() => {
+      documentListener = vi.fn<(event: KeyboardEvent) => void>();
+      windowListener = vi.fn<(event: KeyboardEvent) => void>();
+      document.addEventListener('keydown', documentListener);
+      window.addEventListener('keydown', windowListener);
+    });
+
+    afterEach(() => {
+      document.removeEventListener('keydown', documentListener);
+      window.removeEventListener('keydown', windowListener);
+    });
+
+    const press = (target: EventTarget, init: KeyboardEventInit) => {
+      const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+      act(() => {
+        target.dispatchEvent(event);
+      });
+      return event;
+    };
+
+    it('keeps every key pressed in the panel from the document and window listeners behind it', () => {
+      const onClose = vi.fn();
+      const button = makeFocusable();
+      panel.appendChild(button);
+      renderHook(() => useModalA11y(true, onClose, panelRef, { ownsKeyboard: true }));
+
+      press(panel, { key: 'j' });
+      press(button, { key: 'j' });
+      press(button, { key: 'z', metaKey: true });
+      press(button, { key: 'z', ctrlKey: true });
+      press(button, { key: 'Enter' });
+      press(button, { key: 'Tab' });
+      press(button, { key: 'Tab', shiftKey: true });
+
+      expect(documentListener).not.toHaveBeenCalled();
+      expect(windowListener).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it('still closes on Escape, and the Escape reaches nothing behind the panel', () => {
+      const onClose = vi.fn();
+      renderHook(() => useModalA11y(true, onClose, panelRef, { ownsKeyboard: true }));
+
+      const event = press(panel, { key: 'Escape' });
+
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(event.defaultPrevented).toBe(true);
+      expect(documentListener).not.toHaveBeenCalled();
+      expect(windowListener).not.toHaveBeenCalled();
+    });
+
+    it('still wraps Tab inside the panel', () => {
+      const first = makeFocusable();
+      const last = makeFocusable();
+      panel.append(first, last);
+      renderHook(() => useModalA11y(true, vi.fn(), panelRef, { ownsKeyboard: true }));
+
+      last.focus();
+      const forward = press(last, { key: 'Tab' });
+      expect(document.activeElement).toBe(first);
+      expect(forward.defaultPrevented).toBe(true);
+
+      press(first, { key: 'Tab', shiftKey: true });
+      expect(document.activeElement).toBe(last);
+      expect(documentListener).not.toHaveBeenCalled();
+    });
+
+    it("leaves the browser's default action alone, so Enter still activates a menu button", () => {
+      const button = makeFocusable();
+      panel.appendChild(button);
+      renderHook(() => useModalA11y(true, vi.fn(), panelRef, { ownsKeyboard: true }));
+
+      expect(press(button, { key: 'Enter' }).defaultPrevented).toBe(false);
+      expect(press(button, { key: 'j' }).defaultPrevented).toBe(false);
+    });
+
+    it('also holds a key whose target fell outside the panel, while the modal is open', () => {
+      renderHook(() => useModalA11y(true, vi.fn(), panelRef, { ownsKeyboard: true }));
+
+      press(document.body, { key: 'j' });
+
+      expect(documentListener).not.toHaveBeenCalled();
+      expect(windowListener).not.toHaveBeenCalled();
+    });
+
+    it('hands the keyboard back once the modal closes', () => {
+      const { rerender } = renderHook(({ open }) => useModalA11y(open, vi.fn(), panelRef, { ownsKeyboard: true }), {
+        initialProps: { open: true },
+      });
+      press(panel, { key: 'j' });
+      expect(documentListener).not.toHaveBeenCalled();
+
+      rerender({ open: false });
+      press(panel, { key: 'j' });
+
+      expect(documentListener).toHaveBeenCalledTimes(1);
+      expect(windowListener).toHaveBeenCalledTimes(1);
+    });
+
+    it('hands the keyboard back on unmount', () => {
+      const { unmount } = renderHook(() => useModalA11y(true, vi.fn(), panelRef, { ownsKeyboard: true }));
+      unmount();
+
+      press(panel, { key: 'j' });
+
+      expect(documentListener).toHaveBeenCalledTimes(1);
+    });
+
+    it('follows the option if it changes while the modal is open', () => {
+      const { rerender } = renderHook(({ owns }) => useModalA11y(true, vi.fn(), panelRef, { ownsKeyboard: owns }), {
+        initialProps: { owns: false },
+      });
+      press(panel, { key: 'j' });
+      expect(documentListener).toHaveBeenCalledTimes(1);
+
+      rerender({ owns: true });
+      press(panel, { key: 'j' });
+
+      expect(documentListener).toHaveBeenCalledTimes(1);
+    });
+
+    it('is opt-in: without it keys still propagate, which is the Layers drawer contract', () => {
+      const onClose = vi.fn();
+      renderHook(() => useModalA11y(true, onClose, panelRef));
+
+      press(panel, { key: 'j' });
+      press(panel, { key: 'Escape' });
+
+      expect(documentListener).toHaveBeenCalledTimes(2);
+      expect(windowListener).toHaveBeenCalledTimes(2);
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('known limitations (tripwires)', () => {
     it('handles a null panelRef.current without throwing', () => {
       const nullRef = createRef<HTMLElement>();
