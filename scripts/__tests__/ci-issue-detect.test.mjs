@@ -11,7 +11,7 @@ import {
 } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parse as parseYaml } from 'yaml';
 
 import { runCommand } from '../ci-bisect.mjs';
@@ -1111,10 +1111,13 @@ describe('CI Failure Analysis workflow artifact contract', () => {
 
 describe('getCommitRange', () => {
   let repo;
-  beforeEach(() => {
+  // These cases only read the graph. Build it once to reduce Git process startup on Windows.
+  beforeAll(() => {
     repo = makeRepo({ commits: 5, badFrom: 3 });
+  }, 120_000);
+  afterAll(() => {
+    if (repo) removeDir(repo.dir);
   });
-  afterEach(() => removeDir(repo.dir));
 
   it('lists the commits after `before` up to `after`, oldest first', () => {
     expect(getCommitRange(repo.shas[0], repo.shas[4], { cwd: repo.dir })).toEqual(repo.shas.slice(1));
