@@ -1197,6 +1197,22 @@ describe('ShapeToolArea', () => {
         expect(dialog!.querySelector('h2')?.textContent).toBe('Create Ellipse');
       });
 
+      it('keeps the dialog open after a refused write and retries the same geometry', () => {
+        createLayerFromToolMock.mockReturnValueOnce(null).mockReturnValueOnce({ id: 'created' });
+        const { container } = render(<ShapeToolArea overlayCtxRef={{ current: storeMocks.ctx }} />);
+        clickOnce(container.firstElementChild as HTMLDivElement, { x: 10, y: 20 });
+        const submit = () =>
+          fireEvent.click(document.body.querySelector('[data-testid="create-shape-dialog-submit-button"]')!);
+
+        submit();
+        expect(document.body.querySelector('[data-testid="create-shape-dialog"]')).not.toBeNull();
+        expect(document.body.querySelector('[role="alert"]')?.textContent).toContain('The shape could not be applied.');
+        submit();
+        expect(createLayerFromToolMock).toHaveBeenCalledTimes(2);
+        expect(createLayerFromToolMock.mock.calls[1][0]).toEqual(createLayerFromToolMock.mock.calls[0][0]);
+        expect(document.body.querySelector('[data-testid="create-shape-dialog"]')).toBeNull();
+      });
+
       it('commits the shape the dialog describes, anchored at the clicked point', () => {
         const { container } = render(<ShapeToolArea overlayCtxRef={{ current: storeMocks.ctx }} />);
         const toolArea = container.firstElementChild as HTMLDivElement;

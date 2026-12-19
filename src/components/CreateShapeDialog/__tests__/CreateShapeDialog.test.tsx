@@ -13,7 +13,7 @@ import CreateShapeDialog, { type CreateShapeParams } from '../CreateShapeDialog.
 
 const renderDialog = (props: Partial<React.ComponentProps<typeof CreateShapeDialog>> = {}) => {
   const onClose = vi.fn();
-  const onCreate = vi.fn<(params: CreateShapeParams) => void>();
+  const onCreate = vi.fn<(params: CreateShapeParams) => boolean>().mockReturnValue(true);
   const view = render(<CreateShapeDialog figure="rectangle" onClose={onClose} onCreate={onCreate} {...props} />);
   return { view, onClose, onCreate };
 };
@@ -74,6 +74,23 @@ describe('CreateShapeDialog', () => {
   });
 
   describe('the size it reports', () => {
+    it('keeps the entered values and announces a refused creation until a retry succeeds', () => {
+      const { onClose, onCreate } = renderDialog();
+      onCreate.mockReturnValueOnce(false).mockReturnValueOnce(true);
+      setNumber('create-shape-width-input', '240');
+      setNumber('create-shape-height-input', '160');
+
+      submit();
+      expect(onClose).not.toHaveBeenCalled();
+      expect(screen.getByRole('alert')).toHaveTextContent('The shape could not be applied.');
+      expect(screen.getByTestId('create-shape-width-input')).toHaveValue(240);
+      expect(screen.getByTestId('create-shape-height-input')).toHaveValue(160);
+
+      submit();
+      expect(onCreate).toHaveBeenLastCalledWith({ width: 240, height: 160, fromCenter: false, cornerRadius: 0 });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
     it('seeds 100 x 100, continuing the prompt default this dialog replaced', () => {
       renderDialog();
       expect(screen.getByTestId('create-shape-width-input')).toHaveValue(100);

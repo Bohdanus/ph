@@ -271,14 +271,15 @@ export const ShapeToolArea = ({ className, overlayCtxRef }: ShapeHandlerProps) =
       editsActiveLayer && activeLayer
         ? replaceLayerSource(activeLayer.id, { kind: 'tool', args: newArgs, pos })
         : createLayerFromTool(fullArgs);
-    if (committed === null) return;
+    if (committed === null) return false;
 
     // The committed layer is now the source of truth; remove the preview so it is not painted twice.
     clearPreview();
+    return true;
   };
 
   const handleDialogCreate = ({ width, height, fromCenter, cornerRadius }: CreateShapeParams) => {
-    if (!pendingShape) return;
+    if (!pendingShape) return false;
     const { anchor } = pendingShape;
 
     // Adobe's From Center is the drag's Alt/Option, applied to a size the dialog supplied.
@@ -290,7 +291,7 @@ export const ShapeToolArea = ({ className, overlayCtxRef }: ShapeHandlerProps) =
       ? { x: anchor.x + width / 2, y: anchor.y + height / 2 }
       : { x: anchor.x + width, y: anchor.y + height };
 
-    commitShape(start, end, cornerRadius);
+    return commitShape(start, end, cornerRadius);
   };
 
   const handlePointerCancel = (event: PointerEvent<HTMLDivElement>) => {
