@@ -945,6 +945,84 @@ test.describe('crop growth and negative document origin', () => {
       .toEqual(cropDisplay);
   });
 
+  test('a paste after a negative-origin crop lands in the centre of the visible frame (PEWORK-1072)', async ({
+    page,
+  }) => {
+    test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
+
+    await page.goto('/');
+    await expect(getWorkspaceCanvas(page)).toBeVisible();
+    const baselineRows = await page.getByTestId('layer-row').count();
+
+    // The same frame class as the test above: (-120, -80, 620, 480).
+    const afterCrop = await cropInDocument(page, { x: 500, y: 400 }, { x: -120, y: -80 });
+    expect(afterCrop).toEqual({ width: 620, height: 480 });
+    await expectBackingStoreMatchesDocument(page, afterCrop);
+
+    // A synthetic 40x20 opaque green PNG through a page-local clipboard double (no permission
+    // grant, the host clipboard is untouched), the way `smudge-uat.spec.ts` pastes.
+    await page.evaluate(async () => {
+      const source = document.createElement('canvas');
+      source.width = 40;
+      source.height = 20;
+      const context = source.getContext('2d');
+      if (!context) throw new Error('Missing source context');
+      context.fillStyle = 'rgb(0, 200, 0)';
+      context.fillRect(0, 0, 40, 20);
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        source.toBlob((value) => (value ? resolve(value) : reject(new Error('Missing clipboard PNG'))), 'image/png');
+      });
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { read: async () => [{ types: ['image/png'], getType: async () => blob }] },
+      });
+    });
+    await page.keyboard.press('ControlOrMeta+v');
+    await expect(page.getByTestId('layer-row'), 'the paste adds one layer').toHaveCount(baselineRows + 1);
+
+    // Canvas-space oracle: round((620 - 40) / 2) = 290, round((480 - 20) / 2) = 230, so the block
+    // covers canvas x 290..329, y 230..249. The defect stored (290, 230) as DOCUMENT space, which
+    // the renderer drew at canvas (410, 310).
+    const GREEN = [0, 200, 0, 255];
+    const WHITE = [255, 255, 255, 255];
+    const inside = [
+      { x: 290, y: 230 },
+      { x: 329, y: 230 },
+      { x: 290, y: 249 },
+      { x: 329, y: 249 },
+      { x: 310, y: 240 },
+    ];
+    const outside = [
+      { x: 289, y: 240 },
+      { x: 330, y: 240 },
+      { x: 310, y: 229 },
+      { x: 310, y: 250 },
+      { x: 420, y: 320 },
+    ];
+    const placement = async () => {
+      const rows: string[] = [];
+      for (const point of inside) rows.push(`in ${JSON.stringify(await readDocumentPixel(page, point, afterCrop))}`);
+      for (const point of outside) rows.push(`out ${JSON.stringify(await readDocumentPixel(page, point, afterCrop))}`);
+      return rows;
+    };
+    const expected = [
+      ...inside.map(() => `in ${JSON.stringify(GREEN)}`),
+      ...outside.map(() => `out ${JSON.stringify(WHITE)}`),
+    ];
+    await expect.poll(placement, 'the 40x20 block sits exactly at canvas (290, 230)').toEqual(expected);
+
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect(page.getByTestId('layer-row'), 'undo removes the paste').toHaveCount(baselineRows);
+    await expect
+      .poll(() => readDocumentPixel(page, { x: 310, y: 240 }, afterCrop), 'undo clears the block')
+      .toEqual(WHITE);
+    await expect.poll(() => logicalDocumentSize(page), 'undo of the paste keeps the crop').toEqual(afterCrop);
+
+    await page.keyboard.press('ControlOrMeta+Shift+z');
+    await expect(page.getByTestId('layer-row'), 'redo restores the paste').toHaveCount(baselineRows + 1);
+    await expect.poll(placement, 'redo restores the block at the same canvas place').toEqual(expected);
+  });
+
   test('undo/redo across crop', async ({ page }) => {
     test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
 
