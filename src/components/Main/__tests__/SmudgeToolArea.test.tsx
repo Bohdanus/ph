@@ -29,11 +29,13 @@ const storeState = vi.hoisted(
     layers: LayersRecord;
     activeLayerId: string | null;
     containerRef: { current: HTMLDivElement };
+    previewLayers: { current: Record<string, unknown> };
   } => ({
     documentFrame: null,
     layers: {},
     activeLayerId: null,
     containerRef: { current: document.createElement('div') },
+    previewLayers: { current: {} },
   })
 );
 const toolState = vi.hoisted((): { toolArgs: SmudgeToolArgs | null } => ({ toolArgs: null }));
@@ -56,6 +58,16 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
       get documentFrame() {
         return storeState.documentFrame;
       },
+      // The held large stroke reads the live document scope and the shared preview map (PEWORK-1047). An unchanged
+      // scope here; `SmudgeToolArea.heldFence.store.test.tsx` changes it under the real store.
+      getCurrentState: () => ({
+        documentId: 'doc',
+        documentRevision: 0,
+        branchRevision: 0,
+        historyIndex: 0,
+        layers: storeState.layers,
+      }),
+      previewLayers: storeState.previewLayers,
     },
     vi.fn(),
   ],
@@ -264,6 +276,7 @@ describe('SmudgeToolArea', () => {
     pointerState.hookOptions = null;
     storeState.documentFrame = null;
     storeState.containerRef = { current: document.createElement('div') };
+    storeState.previewLayers = { current: {} };
     storeState.layers = { base: makeLayer('base') };
     storeState.activeLayerId = 'base';
     toolState.toolArgs = smudgeArgs();
