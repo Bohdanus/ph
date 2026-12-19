@@ -256,6 +256,20 @@ describe('Draw toolbar', () => {
       expect(getPenTypeSelect()).toHaveValue('pen');
     });
 
+    it('labels the selector "Stroke" and keeps its choice names, values and association', () => {
+      render(<Draw />);
+
+      const select = getPenTypeSelect();
+      // The visible label is the only text that changed: no "Pen Type" is left on screen, and the label is the one
+      // that names the select (htmlFor/id), not a stray caption.
+      expect(screen.queryByText('Pen Type')).toBeNull();
+      const label = screen.getByText('Stroke', { selector: 'label' });
+      expect(label).toHaveAttribute('for', 'pen-type');
+      expect(select).toHaveAttribute('id', 'pen-type');
+      expect(select).toHaveAccessibleName('Stroke');
+      expect(Array.from(select.options, (option) => option.textContent)).toEqual(['Pen', 'Dashed Pen', 'Spray']);
+    });
+
     it('publishes the saved pen-dashed settings together with the new pen type', () => {
       resetToolArgs({ lineWidth: 5, alpha: 1, lineDash: null });
       render(<Draw />);
