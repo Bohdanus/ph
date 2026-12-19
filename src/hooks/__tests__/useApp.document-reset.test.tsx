@@ -1,3 +1,5 @@
+import { useLayoutEffect } from 'react';
+import { publishDocumentSurfaces, registerDocumentSurface } from '../../util/document-surfaces.ts';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -166,6 +168,9 @@ function makeOutgoingHistory(layers: LayersRecord) {
 
 function useDocumentHarness() {
   const [store, dispatch] = useStore();
+  useLayoutEffect(() => {
+    publishDocumentSurfaces(store.canvasRef, store.documentId);
+  }, [store.canvasRef, store.documentId]);
   return { store, dispatch, app: useApp(), history: useHistory() };
 }
 
@@ -183,6 +188,15 @@ type Result = { current: Harness };
  */
 function setup() {
   const { result } = renderHook(useDocumentHarness, { wrapper: StoreProvider });
+  for (const name of ['canvasRef', 'toolOverlayRef', 'rectOverlayRef'] as const) {
+    const ref = result.current.store[name];
+    registerDocumentSurface(ref, {
+      current: () => ref.current,
+      replace: (next) => {
+        ref.current = next;
+      },
+    });
+  }
   act(() => {
     result.current.store.canvasRef.current = document.createElement('canvas');
     result.current.store.toolOverlayRef.current = document.createElement('canvas');

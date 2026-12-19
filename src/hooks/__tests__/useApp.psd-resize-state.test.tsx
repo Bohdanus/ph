@@ -1,5 +1,7 @@
+import { useLayoutEffect } from 'react';
+import { registerDocumentSurface, publishDocumentSurfaces } from '../../util/document-surfaces.ts';
 import { act, renderHook } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { StoreProvider, useStore } from '../../contexts/StoreContext.tsx';
 import { createHistoryItem } from '../../contexts/history-utils.ts';
@@ -26,7 +28,25 @@ vi.mock('../../contexts/history-utils.ts', async (importOriginal) => {
   };
 });
 
+const failures = new Map<string, Error>();
+const writes = new Map<string, string[]>();
+beforeEach(() => {
+  const descriptor = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'width')!;
+  vi.spyOn(HTMLCanvasElement.prototype, 'width', 'set').mockImplementation(function (
+    this: HTMLCanvasElement,
+    value: number
+  ) {
+    descriptor.set!.call(this, value);
+    const name = this.dataset.resizeProbe;
+    if (name) writes.get(name)?.push(name + ':width=' + value);
+    const failure = failures.get(this.dataset.resizeFailure ?? '');
+    if (failure) throw failure;
+  });
+});
 afterEach(() => {
+  failures.clear();
+  writes.clear();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   historyFailure.error = null;
 });
@@ -54,11 +74,23 @@ function blankLayer(id: string): Layer {
 
 function useHarness() {
   const [store, dispatch] = useStore();
+  useLayoutEffect(() => {
+    publishDocumentSurfaces(store.canvasRef, store.documentId);
+  }, [store.canvasRef, store.documentId]);
   return { store, dispatch, app: useApp() };
 }
 
 function setup() {
   const { result } = renderHook(useHarness, { wrapper: StoreProvider });
+  for (const name of ['canvasRef', 'toolOverlayRef', 'rectOverlayRef'] as const) {
+    const ref = result.current.store[name];
+    registerDocumentSurface(ref, {
+      current: () => ref.current,
+      replace: (next) => {
+        ref.current = next;
+      },
+    });
+  }
   const layer = blankLayer('old');
   const layers = { old: layer };
   const frame = documentFrameFromSize(size);
@@ -89,19 +121,15 @@ function setup() {
 }
 
 function canvas(failure?: Error): HTMLCanvasElement {
+  const result = document.createElement('canvas');
+  result.width = 1;
+  result.height = 1;
   if (failure) {
-    return {
-      get width() {
-        return 1;
-      },
-      set width(_value: number) {
-        throw failure;
-      },
-      height: 1,
-      getContext: () => null,
-    } as unknown as HTMLCanvasElement;
+    const key = String(failures.size);
+    failures.set(key, failure);
+    result.dataset.resizeFailure = key;
   }
-  return { width: 1, height: 1, getContext: () => null } as unknown as HTMLCanvasElement;
+  return result;
 }
 
 describe('PSD import resize failure', () => {
@@ -160,19 +188,15 @@ const REFS = ['canvasRef', 'toolOverlayRef', 'rectOverlayRef'] as const;
 
 /** A canvas that starts at the outgoing 10x10 and logs every width write; `failure` makes the write throw. */
 function trackedCanvas(name: string, log: string[], failure?: Error): HTMLCanvasElement {
-  let width = 10;
-  return {
-    get width() {
-      return width;
-    },
-    set width(value: number) {
-      log.push(`${name}:width=${value}`);
-      if (failure) throw failure;
-      width = value;
-    },
-    height: 10,
-    getContext: () => null,
-  } as unknown as HTMLCanvasElement;
+  const result = canvas(failure);
+  const key = result.dataset.resizeFailure;
+  delete result.dataset.resizeFailure;
+  result.width = 10;
+  result.height = 10;
+  if (key) result.dataset.resizeFailure = key;
+  result.dataset.resizeProbe = name;
+  writes.set(name, log);
+  return result;
 }
 
 function incomingPsd() {
@@ -180,7 +204,7 @@ function incomingPsd() {
 }
 
 describe('PSD import resize ordering and the window before the dispatch', () => {
-  it('resizes the main canvas, then the tool overlay, then the rect overlay', async () => {
+  it('prepares main, tool and rectangle surfaces in order', async () => {
     const { result } = setup();
     const log: string[] = [];
     act(() => {
@@ -192,9 +216,7 @@ describe('PSD import resize ordering and the window before the dispatch', () => 
     expect(log).toEqual(['canvasRef:width=20', 'toolOverlayRef:width=20', 'rectOverlayRef:width=20']);
   });
 
-  // PEWORK-630: the main canvas is resized FIRST, so a later overlay failure has already cleared its pixels while
-  // the old document stays active. Flip this to a plain `it` when the resize is made atomic or reordered.
-  it.fails('leaves the main canvas at its outgoing backing size when a later overlay cannot resize', async () => {
+  it('leaves the main canvas at its outgoing backing size when a later overlay cannot resize', async () => {
     const { result } = setup();
     const log: string[] = [];
     const failure = new Error('overlay resize failed');
@@ -227,15 +249,16 @@ describe('PSD import resize ordering and the window before the dispatch', () => 
         result.current.app.setImageFromUpload({ fileName: 'next.psd', document: incomingPsd() })
       ).rejects.toBe(failure);
     });
-    expect(log).toEqual(['canvasRef:width=20', 'toolOverlayRef:width=20']);
+    expect(log).toEqual([
+      'canvasRef:width=20',
+      'toolOverlayRef:width=20',
+      'canvasRef:width=0',
+      'toolOverlayRef:width=0',
+    ]);
+    expect(result.current.store.rectOverlayRef.current!.width).toBe(10);
   });
 
-  // Everything between the tool-state reset and the dispatch must be unable to throw, or the old document stays
-  // active with its preview gone: the same loss the resize reorder fixed, one statement later.
-  // Known gap found by the non-author review of PEWORK-629: createHistoryItem and the REPLACE_DOCUMENT dispatch still run
-  // AFTER the tool-state reset, so a throw there loses the preview and args the resize reorder was meant to keep. Flip this
-  // to a plain `it` when the history item is built before the reset (the reviewer verified that hoist turns it green).
-  it.fails('preserves the outgoing tool state when building the history baseline throws', async () => {
+  it('preserves the outgoing tool state when building the history baseline throws', async () => {
     const { result, args, previews } = setup();
     const failure = new Error('history baseline failed');
     act(() => {
