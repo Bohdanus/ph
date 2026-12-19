@@ -6,6 +6,8 @@
  * the manifest and compares the previous head. Old generations remain readable. Crash-orphan
  * collection and explicit deletion require a separate cross-tab lease protocol.
  */
+import { admitStorageWrite, type StorageAdmissionOptions } from './storage-admission.ts';
+
 const CHUNK_BYTES = 1024 * 1024;
 const MAX_CHUNKS = 4096;
 const DB_NAME = 'ph-experimental-session-archive-v1';
@@ -113,10 +115,14 @@ export class SessionArchive {
   private writing = false;
   private reading = false;
   private closed = false;
-  private constructor(private readonly db: IDBDatabase, private readonly cryptoApi: Crypto) {}
+  private constructor(private readonly db: IDBDatabase, private readonly cryptoApi: Crypto, private readonly storage: StorageAdmissionOptions) {}
 
-  static async open(factory: IDBFactory = indexedDB, cryptoApi: Crypto = crypto): Promise<SessionArchive> {
-    return new SessionArchive(await openDatabase(factory), cryptoApi);
+  static async open(
+    factory: IDBFactory = indexedDB,
+    cryptoApi: Crypto = crypto,
+    storage: StorageAdmissionOptions = {}
+  ): Promise<SessionArchive> {
+    return new SessionArchive(await openDatabase(factory), cryptoApi, storage);
   }
 
   close(): void {
@@ -158,6 +164,8 @@ export class SessionArchive {
     let staged = 0;
     let ref: ArchiveRef | undefined;
     try {
+      checkAbort(signal);
+      await admitStorageWrite(data.size, this.storage);
       checkAbort(signal);
       ref = Object.freeze({ sessionId, generation: this.cryptoApi.randomUUID(), bytes: data.size,
         chunks: Math.ceil(data.size / CHUNK_BYTES), chunkBytes: CHUNK_BYTES });
