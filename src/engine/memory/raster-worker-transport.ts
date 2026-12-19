@@ -20,6 +20,8 @@ type Reply = { type: 'settled'; id: number; status: 'completed'; output: ArrayBu
 
 const validSize = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
 
+const ownedWorkers = new WeakSet<Worker>();
+
 export class RasterWorkerTransport {
   private nextId = 1;
   private active = false;
@@ -29,6 +31,8 @@ export class RasterWorkerTransport {
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647) {
       throw new RangeError('Invalid worker settlement timeout');
     }
+    if (ownedWorkers.has(worker)) throw new Error('Worker already has a transport owner');
+    ownedWorkers.add(worker);
   }
 
   /** Termination invalidates the transport. Outstanding resources remain uncertain. */
@@ -140,7 +144,7 @@ export function installRasterWorker(
           endpoint.postMessage({ type: 'settled', id, status: 'cancelled' } satisfies Reply);
         } else {
           if (!(output instanceof ArrayBuffer) || output.byteLength > limit) {
-            throw new Error('Worker output exceeds its admitted bound');
+            throw new WorkerDrainUncertain('Worker output exceeds its admitted bound');
           }
           endpoint.postMessage({ type: 'settled', id, status: 'completed', output } satisfies Reply, [output]);
         }
