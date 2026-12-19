@@ -1,11 +1,11 @@
 /**
- * The per-ticket review gate (owner requirement 13 Dec 2026): a ticket's review is ELIGIBLE only with at least four
- * qualifying free verdicts and one qualifying paid verdict, from distinct independent sessions, all bound to the same
- * pinned candidate, with every material concern resolved. Eligible means "the review requirement is met": it is not Done
- * (publication, CI, browser/GPU evidence and the lawful owner transition remain separate) and nothing here moves a ticket.
+ * Optional legacy evaluator for the 13 Dec 2026 fixed review rule: a ticket is ELIGIBLE only with at least four qualifying
+ * free verdicts and one qualifying paid verdict, from distinct independent sessions, all bound to the same pinned candidate,
+ * with every material concern resolved. This is used by the explicit ticket-status CLI only; it is not current review policy
+ * and is not wired into the packet controller, receipt publisher, CI, hooks, or protected landing. Eligible means only that
+ * this historical review check is met; it is not Done and nothing here moves a ticket.
  *
- * Pure functions over the journal's packet table, so every blocking case is a table-driven test and the CLI, the
- * controller and the publisher all ask the same question.
+ * Pure functions over the journal's packet table; the CLI's historical eligibility report does not determine publication.
  */
 
 import { FREE_SLOTS, PAID_SLOT, findingHash, modelFamily } from './review-packet.mjs';

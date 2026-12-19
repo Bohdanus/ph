@@ -182,6 +182,7 @@ test.describe('every options bar, against the UI polish rules', () => {
     ['dark', 1280],
     ['light', 1280],
     ['dark', 1024],
+    ['light', 1024],
   ] as const) {
     for (const group of GROUPS) {
       test(`${theme} ${width}px: ${group.map((t) => t.name).join(', ')}`, async ({ page }) => {

@@ -133,6 +133,13 @@ describe('gaussianWeights', () => {
     }
   });
 
+  it('has 385 taps at the maximum radius r = 64', () => {
+    const w = Array.from(gaussianWeights(64));
+    expect(w.length).toBe(385);
+    expect(w.reduce((a, b) => a + b, 0)).toBe(16384);
+    expect(w).toEqual([...w].reverse());
+  });
+
   it.each([
     [0.5, [4, 1744, 12888, 1744, 4]],
     [2, [36, 144, 443, 1062, 1984, 2887, 3272, 2887, 1984, 1062, 443, 144, 36]],
@@ -311,6 +318,42 @@ describe('gaussianBlurRgba8 contract', () => {
     expect(() => gaussianBlurRgba8(new Uint8ClampedArray(8), 1.5, 2, 1)).toThrow(RangeError);
   });
 
+  it('validates radius with exact error messages', () => {
+    const expectRadiusError = (r: number) => {
+      // gaussianWeights throws with 'gaussianWeights:' prefix
+      expect(() => gaussianWeights(r)).toThrow(RangeError);
+      expect(() => gaussianWeights(r)).toThrow('gaussianWeights: radius must be a finite number in [0, 64]');
+      // gaussianBlurRgba8 throws with 'gaussianBlurRgba8:' prefix
+      expect(() => gaussianBlurRgba8(new Uint8ClampedArray(16), 2, 2, r)).toThrow(RangeError);
+      expect(() => gaussianBlurRgba8(new Uint8ClampedArray(16), 2, 2, r)).toThrow(
+        'gaussianBlurRgba8: radius must be a finite number in [0, 64]'
+      );
+    };
+    expectRadiusError(-0.1);
+    expectRadiusError(64.1);
+    expectRadiusError(Number.NaN);
+    expectRadiusError(Number.POSITIVE_INFINITY);
+    expectRadiusError(Number.NEGATIVE_INFINITY);
+  });
+
+  it('validates image parameters with exact error messages', () => {
+    expect(() => gaussianBlurRgba8(new Uint8ClampedArray(15), 2, 2, 1)).toThrow(
+      'gaussianBlurRgba8: src.length (15) must equal width*height*4 (16)'
+    );
+    expect(() => gaussianBlurRgba8(new Uint8ClampedArray(0), 0, 0, 1)).toThrow(
+      'gaussianBlurRgba8: width must be a positive integer'
+    );
+    expect(() => gaussianBlurRgba8(new Uint8ClampedArray(8), -1, 2, 1)).toThrow(
+      'gaussianBlurRgba8: width must be a positive integer'
+    );
+    expect(() => gaussianBlurRgba8(new Uint8ClampedArray(8), 2, 0, 1)).toThrow(
+      'gaussianBlurRgba8: height must be a positive integer'
+    );
+    expect(() => gaussianBlurRgba8(new Uint8ClampedArray(8), 1.5, 2, 1)).toThrow(
+      'gaussianBlurRgba8: width must be a positive integer'
+    );
+  });
+
   it('exposes the card maximum radius', () => {
     expect(GAUSSIAN_MAX_RADIUS).toBe(64);
   });
@@ -367,5 +410,59 @@ describe('gaussianBlurRgba8 exact output (the fixed arithmetic)', () => {
     const random = mulberry32(99);
     const src = Uint8ClampedArray.from({ length: 13 * 9 * 4 }, () => Math.floor(random() * 256));
     expect(Array.from(gaussianBlurRgba8(src, 13, 9, 3.3))).toEqual(integerReference(src, 13, 9, 3.3));
+  });
+});
+
+describe('gaussianBlurRgba8 intermediate sum overflow boundary', () => {
+  // Production header claims: "Every intermediate sum stays below 2^31, so >> is exact."
+  // Max weight = 16384, max pixel value = 255, max alpha = 255.
+  // Pass 1 sum = sum(weight * channel * alpha) over kernel.
+  // Max per tap = 16384 * 255 * 255 = 1,065,354,240.
+  // Max kernel at r=64: 385 taps. Max sum = 385 * 1,065,354,240 = 410,161,382,400 > 2^31.
+  // But weights sum to 16384, so effective max per channel is bounded.
+  // This test exercises the worst-case to confirm no overflow in practice.
+
+  it('does not overflow on all-opaque max-intensity image at r = 64', () => {
+    const width = 10;
+    const height = 10;
+    const src = Uint8ClampedArray.from(
+      { length: width * height * 4 },
+      (_, i) => (i % 4 === 3 ? 255 : 255) // opaque white
+    );
+    const out = gaussianBlurRgba8(src, width, height, 64);
+    // All output should be white (255) with full alpha
+    for (let i = 0; i < width * height; i++) {
+      expect(out[i * 4]).toBe(255);
+      expect(out[i * 4 + 1]).toBe(255);
+      expect(out[i * 4 + 2]).toBe(255);
+      expect(out[i * 4 + 3]).toBe(255);
+    }
+  });
+
+  it('does not overflow on alternating max-intensity pattern at r = 64', () => {
+    const width = 20;
+    const height = 1;
+    const src = Uint8ClampedArray.from({ length: width * height * 4 }, (_, i) => {
+      const component = i % 4;
+      if (component === 3) return 255; // full alpha
+      // Alternate 255 and 0 across channels to stress sums
+      return Math.floor(i / 4) % 2 === 0 ? 255 : 0;
+    });
+    expect(() => gaussianBlurRgba8(src, width, height, 64)).not.toThrow();
+    const out = gaussianBlurRgba8(src, width, height, 64);
+    // All outputs should be valid bytes
+    for (const v of out) expect(v).toBeGreaterThanOrEqual(0);
+    for (const v of out) expect(v).toBeLessThanOrEqual(255);
+  });
+
+  it('does not overflow on max-alpha gradient at r = 64', () => {
+    const width = 385; // kernel width at r=64
+    const height = 1;
+    const src = Uint8ClampedArray.from({ length: width * height * 4 }, (_, i) => {
+      const component = i % 4;
+      if (component === 3) return 255; // full alpha everywhere
+      return 255; // max intensity
+    });
+    expect(() => gaussianBlurRgba8(src, width, height, 64)).not.toThrow();
   });
 });

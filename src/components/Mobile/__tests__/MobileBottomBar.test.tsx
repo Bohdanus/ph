@@ -36,6 +36,19 @@ describe('MobileBottomBar', () => {
     setTool('draw');
   });
 
+  it('shows a decorative icon and visible caption on Move and Hand tiles', () => {
+    render(<MobileBottomBar isToolSheetOpen={false} onToggleToolSheet={vi.fn()} onOpenLayers={vi.fn()} />);
+    for (const [name, caption] of [
+      ['Move Tool', 'Move'],
+      ['Hand Tool', 'Hand'],
+    ]) {
+      const tile = screen.getByRole('button', { name });
+      expect(tile.querySelector('svg[aria-hidden="true"]')).toBeInTheDocument();
+      expect(tile).toHaveTextContent(caption);
+      expect(tile.querySelector('svg')).toHaveAttribute('focusable', 'false');
+    }
+  });
+
   // Rendering the complete toolbar registry took 2.2s alone and exceeded 5s in the full WSL gate.
   it('derives one tile per visible desktop rail group', () => {
     render(<MobileBottomBar isToolSheetOpen={false} onToggleToolSheet={vi.fn()} onOpenLayers={vi.fn()} />);

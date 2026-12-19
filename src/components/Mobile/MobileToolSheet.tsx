@@ -33,7 +33,7 @@ export const MobileToolSheet: React.FC<MobileToolSheetProps> = ({ isOpen, onTogg
 
   return (
     <div
-      className="fixed bottom-16 left-0 right-0 z-40 px-3 pb-2 select-none pointer-events-none md:hidden"
+      className="fixed bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] left-0 right-0 z-40 px-3 pb-2 select-none pointer-events-none md:hidden"
       data-testid="mobile-tool-sheet"
     >
       <div className="mx-auto max-w-lg rounded-2xl bg-white/95 dark:bg-gray-900/95 backdrop-blur-md shadow-2xl border border-gray-200/80 dark:border-gray-700/80 pointer-events-auto transition-all overflow-hidden">

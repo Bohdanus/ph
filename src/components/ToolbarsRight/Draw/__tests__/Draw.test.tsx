@@ -125,7 +125,7 @@ function resetToolArgs(overrides: Partial<DrawToolArgs> = {}) {
 
 const lastToolArgs = () => mockSetToolArgs.mock.lastCall?.[0] as DrawToolArgs;
 
-const getPenTypeSelect = () => screen.getByLabelText('Pen Type') as HTMLSelectElement;
+const getPenTypeSelect = () => screen.getByLabelText('Stroke') as HTMLSelectElement;
 const getSizeSlider = () => screen.getByLabelText(/Size/) as HTMLInputElement;
 const getAlphaSlider = () => screen.getByLabelText(/Opacity/) as HTMLInputElement;
 const getDashSlider = () => screen.getByLabelText(/Dash/) as HTMLInputElement;
@@ -210,7 +210,7 @@ describe('Draw toolbar', () => {
   it('renders pen type selector and size slider', () => {
     render(<Draw />);
 
-    expect(screen.getByLabelText('Pen Type')).toBeInTheDocument();
+    expect(screen.getByLabelText('Stroke')).toBeInTheDocument();
     expect(screen.getByLabelText(/Size/)).toBeInTheDocument();
     expect(screen.getByLabelText(/Opacity/)).toBeInTheDocument();
   });
@@ -242,7 +242,7 @@ describe('Draw toolbar', () => {
   it('dispatches pen type changes to setToolArgs', () => {
     render(<Draw />);
 
-    fireEvent.change(screen.getByLabelText('Pen Type'), { target: { value: 'pen-dashed' } });
+    fireEvent.change(screen.getByLabelText('Stroke'), { target: { value: 'pen-dashed' } });
 
     expect(mockSetToolArgs).toHaveBeenCalledWith(expect.objectContaining({ penType: 'pen-dashed' }));
   });
@@ -254,6 +254,20 @@ describe('Draw toolbar', () => {
       const options = Array.from(getPenTypeSelect().options, (option) => option.value);
       expect(options).toEqual(['pen', 'pen-dashed', 'spray']);
       expect(getPenTypeSelect()).toHaveValue('pen');
+    });
+
+    it('labels the selector "Stroke" and keeps its choice names, values and association', () => {
+      render(<Draw />);
+
+      const select = getPenTypeSelect();
+      // The visible label is the only text that changed: no "Pen Type" is left on screen, and the label is the one
+      // that names the select (htmlFor/id), not a stray caption.
+      expect(screen.queryByText('Pen Type')).toBeNull();
+      const label = screen.getByText('Stroke', { selector: 'label' });
+      expect(label).toHaveAttribute('for', 'pen-type');
+      expect(select).toHaveAttribute('id', 'pen-type');
+      expect(select).toHaveAccessibleName('Stroke');
+      expect(Array.from(select.options, (option) => option.textContent)).toEqual(['Pen', 'Dashed Pen', 'Spray']);
     });
 
     it('publishes the saved pen-dashed settings together with the new pen type', () => {
@@ -710,7 +724,7 @@ describe('Draw toolbar', () => {
     it('all focusable elements are reachable and in correct tab order', () => {
       render(<Draw />);
 
-      const penTypeSelect = screen.getByLabelText('Pen Type');
+      const penTypeSelect = screen.getByLabelText('Stroke');
       const sizeSlider = screen.getByLabelText(/Size/);
       const alphaSlider = screen.getByLabelText(/Opacity/);
 
@@ -725,7 +739,7 @@ describe('Draw toolbar', () => {
 
     it('allows arrow key navigation on pen type select', () => {
       render(<Draw />);
-      const penTypeSelect = screen.getByLabelText('Pen Type');
+      const penTypeSelect = screen.getByLabelText('Stroke');
 
       penTypeSelect.focus();
       expect(penTypeSelect).toHaveFocus();

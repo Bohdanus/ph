@@ -707,6 +707,9 @@ async function acquireAtQueued(className, options, rootOverride, queue) {
   queue.staleMs = options.ticketStaleMs ?? parseTicketStaleMs(env);
   queue.observed = new Map();
   queue.ref.ticket = createTicket(root, className, { cmd: command, startToken: ticketStartToken });
+  if (!queue.ref.ticket) {
+    log(`${PREFIX} ticket queue: cannot create a ticket; continuing without queue ordering`);
+  }
   if (queue.ref.ticket) {
     queue.exitHook = () => queue.drop();
     process.once('exit', queue.exitHook);
@@ -736,6 +739,8 @@ async function acquireAtQueued(className, options, rootOverride, queue) {
         }),
     });
     if (turn === 'max-wait') return unavailableHandle('max-wait', { log });
+    // Do not retain a queue position once ordering has been abandoned.
+    if (turn === 'unordered') queue.drop();
   }
 
   try {

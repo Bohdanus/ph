@@ -373,9 +373,11 @@ const wienerDeconvolveImpl = (img: FloatImage, psf: Psf, opts: WienerOptions): W
         const original = Number.isFinite(img.data[p]) ? img.data[p] : sourceMean;
         let v = original + strength * (restored - original);
         if (clamp) v = Math.min(clamp[1], Math.max(clamp[0], v));
-        if (!Number.isFinite(v))
+        // Validate the representation that the output array actually stores.
+        const sample32 = Math.fround(v);
+        if (!Number.isFinite(sample32))
           throw new DeconvolutionError('non-finite-output', `restored sample at channel ${c} is not finite`);
-        out[p] = v;
+        out[p] = sample32;
       }
     }
     channelsProcessed++;

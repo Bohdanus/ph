@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs';
 
 import { isEntryPoint } from './lib/entrypoint.mjs';
 import { checkPublicationPush } from './lib/publication-batch.mjs';
+import { publicationGraphEnv } from './lib/publication-git-graph.mjs';
 import { resolveKeepalive, sanitizeFailure } from './lib/ssh-origin-keepalive.mjs';
 import { pinnedGit } from './lib/pinned-git-transport.mjs';
 
@@ -41,7 +42,7 @@ export function runCli(
         };
       }
     }
-    const result = spawnSync('git', args, { cwd, env, encoding: 'utf8' });
+    const result = spawnSync('git', args, { cwd, env: publicationGraphEnv(env), encoding: 'utf8' });
     return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
   };
   let verdict;

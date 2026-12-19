@@ -4,6 +4,7 @@ import { SmudgeToolArea } from '../SmudgeToolArea.tsx';
 import type { Layer, LayersRecord } from '../../../contexts/layer-types.ts';
 import type { SmudgeToolArgs } from '../../../tools/smudge.ts';
 import { resetDocumentGestures } from '../../../hooks/document-gesture.ts';
+import { estimateSmudgeSeconds, estimateSmudgeStrokeWork } from '../../../tools/smudgePickup.ts';
 
 const tempUpdateLayerMock = vi.hoisted(() => vi.fn());
 const updateLayerByToolMock = vi.hoisted(() => vi.fn());
@@ -29,11 +30,13 @@ const storeState = vi.hoisted(
     layers: LayersRecord;
     activeLayerId: string | null;
     containerRef: { current: HTMLDivElement };
+    previewLayers: { current: Record<string, unknown> };
   } => ({
     documentFrame: null,
     layers: {},
     activeLayerId: null,
     containerRef: { current: document.createElement('div') },
+    previewLayers: { current: {} },
   })
 );
 const toolState = vi.hoisted((): { toolArgs: SmudgeToolArgs | null } => ({ toolArgs: null }));
@@ -56,6 +59,16 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
       get documentFrame() {
         return storeState.documentFrame;
       },
+      // The held large stroke reads the live document scope and the shared preview map (PEWORK-1047). An unchanged
+      // scope here; `SmudgeToolArea.heldFence.store.test.tsx` changes it under the real store.
+      getCurrentState: () => ({
+        documentId: 'doc',
+        documentRevision: 0,
+        branchRevision: 0,
+        historyIndex: 0,
+        layers: storeState.layers,
+      }),
+      previewLayers: storeState.previewLayers,
     },
     vi.fn(),
   ],
@@ -264,6 +277,7 @@ describe('SmudgeToolArea', () => {
     pointerState.hookOptions = null;
     storeState.documentFrame = null;
     storeState.containerRef = { current: document.createElement('div') };
+    storeState.previewLayers = { current: {} };
     storeState.layers = { base: makeLayer('base') };
     storeState.activeLayerId = 'base';
     toolState.toolArgs = smudgeArgs();
@@ -847,6 +861,38 @@ describe('SmudgeToolArea', () => {
       expect(screen.getByTestId('confirm-dialog-message')).toHaveTextContent(/about \d+ seconds/);
       expect(screen.getByTestId('confirm-dialog-confirm-button')).toHaveTextContent('Wait');
       expect(screen.getByTestId('confirm-dialog-cancel-button')).toHaveTextContent('Cancel smudge');
+    });
+
+    it('measures the stroke on a canvas large enough for any document, so a huge stroke far from the origin is still slow', () => {
+      const { toolArea } = renderArea();
+      const OFF = 6000;
+
+      press(toolArea, [OFF + 20, OFF + 20]);
+      move(toolArea, [OFF + 100, OFF + 20]);
+      move(toolArea, [OFF + FAR, OFF + 20]);
+      move(toolArea, [OFF + FAR + 100, OFF + 20]);
+      release(toolArea, [OFF + FAR + 100, OFF + 20]);
+
+      // Only the cheap first move previewed; the guard saw the crossing although the dabs lie 6000 px from the origin.
+      expect(tempUpdateLayerMock).toHaveBeenCalledTimes(1);
+      expect(updateLayerByToolMock).not.toHaveBeenCalled();
+      // The time quoted is the stroke's real work, not the 5 second floor a clipped (zero-work) stroke would show.
+      const work = estimateSmudgeStrokeWork(
+        {
+          ...hugeArgs(),
+          points: [
+            { x: OFF + 20, y: OFF + 20 },
+            { x: OFF + 100, y: OFF + 20 },
+            { x: OFF + FAR, y: OFF + 20 },
+            { x: OFF + FAR + 100, y: OFF + 20 },
+          ],
+        },
+        { width: 1 << 20, height: 1 << 20 }
+      );
+      expect(estimateSmudgeSeconds(work)).toBeGreaterThan(5);
+      expect(screen.getByTestId('confirm-dialog-message')).toHaveTextContent(
+        `about ${estimateSmudgeSeconds(work)} seconds`
+      );
     });
 
     it('Wait commits the whole stroke exactly once, after the page has had a chance to paint', async () => {

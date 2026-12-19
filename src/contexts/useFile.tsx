@@ -39,6 +39,7 @@ import { getAssetRegistry } from './asset-registry.ts';
 import { durableExportRecords } from './export-canvas.ts';
 import { documentFrameEquals } from './document-frame.ts';
 import { layersDifferOnlyByPresentation } from './layer-presentation.ts';
+import { SaveDialogLiveStoreContext, type ConnectLiveStore, type LiveStoreReader } from './save-dialog-live-store.tsx';
 
 import { ensureAvifEncoderReady } from './avif-utils.ts';
 
@@ -331,10 +332,26 @@ export const FileProvider = ({ children }: FileProviderProps) => {
   useEffect(() => {
     latestStoreRef.current = store;
   }, [store]);
-  const getCurrentStoreSnapshot = useCallback(() => {
-    const observed = latestStoreRef.current;
-    return observed?.getCurrentState?.() ?? observed;
+  // PEWORK-1075: the real app mounts this provider ABOVE StoreProvider, so `store` is null there. The live store
+  // reaches the Save dialog through `SaveDialogLiveStoreBridge` instead (see save-dialog-live-store.tsx).
+  const liveStoreReaderRef = useRef<LiveStoreReader | null>(null);
+  const connectLiveStore = useCallback<ConnectLiveStore>((reader) => {
+    liveStoreReaderRef.current = reader;
+    return () => {
+      if (liveStoreReaderRef.current === reader) liveStoreReaderRef.current = null;
+    };
   }, []);
+  const getCurrentStoreSnapshot = useCallback((): StoreData | null => {
+    const observed = latestStoreRef.current;
+    if (observed) return observed.getCurrentState?.() ?? observed;
+    return liveStoreReaderRef.current?.() ?? null;
+  }, []);
+  // UNCHANGED ROLLOUT GUARD (PEWORK-269): durable export is selected only from an ANCESTOR store, as before
+  // PEWORK-1075. A snapshot read through the bridge serves freshness and the current records, never the durable route.
+  const durableEligibleSnapshot = useCallback(
+    (snapshot: StoreData | null): StoreData | null => (latestStoreRef.current ? snapshot : null),
+    []
+  );
   const fileInputRef = useRef<HTMLInputElement>(null);
   const fileInputStoreSnapshotRef = useRef<FileInputStoreSnapshot | null>(null);
 
@@ -507,7 +524,7 @@ export const FileProvider = ({ children }: FileProviderProps) => {
         openedStoreSnapshot &&
         input.layers === openedStoreSnapshot.layers &&
         current?.layers === openedStoreSnapshot.layers
-          ? durableExportCursor(current, { layers, size, documentFrame })
+          ? durableExportCursor(durableEligibleSnapshot(current), { layers, size, documentFrame })
           : null;
       // PEDEC-27 / PEWORK-290: ask the shared workspace ledger for the export's whole peak BEFORE anything
       // allocates, the durable composition below included, and hold it until the encode and download are done
@@ -743,7 +760,7 @@ export const FileProvider = ({ children }: FileProviderProps) => {
 
   return (
     <FileContext.Provider value={value}>
-      {children}
+      <SaveDialogLiveStoreContext.Provider value={connectLiveStore}>{children}</SaveDialogLiveStoreContext.Provider>
       <input
         type="file"
         data-testid="file-open-input"

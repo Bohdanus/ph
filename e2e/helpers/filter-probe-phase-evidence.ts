@@ -204,6 +204,14 @@ export type PhaseEvidence<T extends PhaseEvent> = {
 
 const record = <V>(): Record<string, V> => Object.create(null) as Record<string, V>;
 
+const readLength = (list: readonly unknown[]): number | undefined => {
+  try {
+    return list.length;
+  } catch {
+    return undefined;
+  }
+};
+
 const isFiniteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 
 /** Length of `[aStart, aEnd) ∩ [bStart, bEnd)`; zero when they only touch or do not meet. */
@@ -307,7 +315,12 @@ export function attributePhaseEvidence<T extends PhaseEvent>(
   const usable: UsablePhase[] = [];
   const seenNames = new Set<string>();
   const problemOf = new Map<string, PhaseProblem>();
-  for (let order = 0; order < phases.length; order += 1) {
+  // An array whose length cannot be read is reported like an unreadable element, never thrown.
+  const phaseCount = readLength(phases);
+  if (phaseCount === undefined) {
+    reports.push({ name: '<unreadable>', startMs: undefined, endMs: undefined, usable: false, problem: 'unreadable' });
+  }
+  for (let order = 0; order < (phaseCount ?? 0); order += 1) {
     const snapshot = snapshotPhase(phases[order]);
     if (snapshot === 'unreadable') {
       reports.push({
@@ -368,7 +381,9 @@ export function attributePhaseEvidence<T extends PhaseEvent>(
   const firstByKey = new Map<string, number>();
   const kept: { index: number; event: T; seen: EventSnapshot }[] = [];
   const byIndex = new Map<number, EventSnapshot>();
-  for (let index = 0; index < events.length; index += 1) {
+  const eventCount = readLength(events);
+  if (eventCount === undefined) rejected.push({ index: 0, reason: 'unreadable', event: undefined });
+  for (let index = 0; index < (eventCount ?? 0); index += 1) {
     let event: T;
     try {
       event = events[index];

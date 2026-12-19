@@ -1,5 +1,6 @@
 import { v4 as uuidv4 } from 'uuid';
 
+import { finishDisposals } from './disposal-errors.ts';
 import type { AssetId } from './history-model.ts';
 import type { BitmapSource } from './general-types.ts';
 
@@ -313,8 +314,8 @@ export class AssetRegistry {
     entry.retainCount = Math.max(0, entry.retainCount - 1);
     if (entry.retainCount !== 0 || entry.baselineDocuments.size !== 0) return;
     entry.disposed = true;
-    if (entry.record.ownership === 'adopt') disposeOwnedBitmap(entry.bitmap);
     this.assets.delete(assetId);
+    if (entry.record.ownership === 'adopt') disposeOwnedBitmap(entry.bitmap);
   }
 
   /** Returns a retained lease. The caller must release it exactly once. */
@@ -508,20 +509,20 @@ export class AssetRegistry {
     this.documentInvalidationEpochs.set(documentId, (this.documentInvalidationEpochs.get(documentId) ?? 0) + 1);
     if (this.disposedDocuments.has(documentId)) return;
     this.disposedDocuments.add(documentId);
+    this.nextGeneration(documentId);
+    // Detach every obligation before invoking user-provided close callbacks.
+    const steps: Array<() => void> = [];
     for (const entry of this.assets.values()) {
       if (!entry.baselineDocuments.delete(documentId)) continue;
-      this.release(entry.record.id);
+      steps.push(() => this.release(entry.record.id));
     }
     for (const [key, entry] of this.cache) {
       if (entry.documentId !== documentId) continue;
-      if (entry.retainCount === 0) {
-        this.removeCacheEntry(key, entry);
-      } else {
-        entry.invalidated = true;
-      }
+      entry.invalidated = true;
+      if (entry.retainCount === 0) steps.push(() => this.removeCacheEntry(key, entry));
     }
-    this.nextGeneration(documentId);
-    this.runDocumentReleases(documentId);
+    steps.push(() => this.runDocumentReleases(documentId));
+    finishDisposals(steps);
   }
 
   /**
@@ -545,18 +546,28 @@ export class AssetRegistry {
   shutdown(): void {
     if (this.shutdownComplete) return;
     this.shutdownComplete = true;
-    for (const documentId of [...this.documentGenerations.keys()]) this.disposeDocument(documentId);
-    for (const entry of this.cache.values()) {
-      if (entry.retainCount > 0) entry.invalidated = true;
-    }
-    this.clearMaterializations();
-    for (const documentId of [...this.documentReleases.keys()]) this.runDocumentReleases(documentId);
+    const steps: Array<() => void> = [];
+    for (const documentId of [...this.documentGenerations.keys()]) steps.push(() => this.disposeDocument(documentId));
+    steps.push(() => {
+      for (const entry of this.cache.values()) {
+        if (entry.retainCount > 0) entry.invalidated = true;
+      }
+    });
+    steps.push(() => this.clearMaterializations());
+    for (const documentId of [...this.documentReleases.keys()]) steps.push(() => this.runDocumentReleases(documentId));
+    finishDisposals(steps);
   }
 
   clearMaterializations(): void {
-    for (const [key, entry] of this.cache) {
-      if (entry.retainCount === 0) this.removeCacheEntry(key, entry);
-    }
+    finishDisposals(
+      [...this.cache]
+        .filter(([, entry]) => entry.retainCount === 0)
+        .map(
+          ([key, entry]) =>
+            () =>
+              this.removeCacheEntry(key, entry)
+        )
+    );
   }
 
   private cacheLease<Metadata>(entry: CacheEntry): MaterializationLease<Metadata> {

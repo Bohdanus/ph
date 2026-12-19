@@ -1,0 +1,105 @@
+import { useRef, useState } from 'react';
+import { useStore } from '../../contexts/StoreContext.tsx';
+import { useFile } from '../../contexts/useFile.tsx';
+import { documentImportRevision, useApp } from '../../hooks/useApp.ts';
+import type { StartImagePreset } from './imageChooserPresets.ts';
+
+export interface ImageChooserController {
+  /** Opens a blank document of the preset's size. */
+  createPreset: (preset: Pick<StartImagePreset, 'width' | 'height'>) => void;
+  /** Hands over to the New dialog; creates the document it returns. */
+  openCustom: () => Promise<void>;
+  /** Hands over to the native picker; opens the file it returns. */
+  openFile: () => Promise<void>;
+  /** True while the New dialog, which owns the screen, is up on behalf of this chooser. */
+  customDialogOpen: boolean;
+  /** True from the moment a picked file is decoded into the document until it has opened or failed. */
+  importing: boolean;
+  /** The last failure to turn an action into a document, cleared by the next action. */
+  error: string | null;
+}
+
+/**
+ * The actions behind the new-image chooser: the three canvas-size presets, "Custom size…" and "Open image".
+ *
+ * One implementation serves the empty editor and the first-run modal, so a choice made in either goes through
+ * the same validation, loading and error handling. The hook holds no document state of its own; it calls the
+ * same `useApp` / `useFile` entry points the empty editor always has, so it never adds a provider, a file input
+ * or a history entry of its own.
+ *
+ * `onComplete` runs only once an action has left an image open. A cancelled New dialog, a cancelled picker, an
+ * upload another replacement overtook, and any failure leave it uncalled, so a host that closes on completion
+ * can never close onto an empty editor by accident.
+ */
+export function useImageChooser({ onComplete }: { onComplete?: () => void } = {}): ImageChooserController {
+  const [store] = useStore();
+  const { setBlankImage, setImageFromUpload } = useApp();
+  const { openLoadImageDialog, openNewImageDialog } = useFile();
+  const [customDialogOpen, setCustomDialogOpen] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // One action at a time: a second activation while a dialog, a picker or a decode is in flight is ignored.
+  const busy = useRef(false);
+
+  const createPreset: ImageChooserController['createPreset'] = ({ width, height }) => {
+    if (busy.current || store.hasImage) return;
+    setError(null);
+    try {
+      setBlankImage({ color: '#ffffff', opacity: 1, size: { width, height }, isBedrock: true });
+      onComplete?.();
+    } catch (cause) {
+      console.error('Failed to create document:', cause);
+      setError('Could not create the document. Please try again.');
+    }
+  };
+
+  const openCustom = async () => {
+    if (busy.current || store.hasImage) return;
+    busy.current = true;
+    setError(null);
+    setCustomDialogOpen(true);
+    // A replacement that begins while the New dialog is up (a recovery, a drop) wins over this Create.
+    const startedAtRevision = documentImportRevision();
+    try {
+      const data = await openNewImageDialog();
+      if (data && documentImportRevision() === startedAtRevision) {
+        setBlankImage(data);
+        onComplete?.();
+      }
+    } catch (cause) {
+      console.error('Failed to create document:', cause);
+      setError('Could not create the document. Please try again.');
+    } finally {
+      busy.current = false;
+      setCustomDialogOpen(false);
+    }
+  };
+
+  const openFile = async () => {
+    if (busy.current || store.hasImage) return;
+    busy.current = true;
+    setError(null);
+    try {
+      // The revision this Open began under, taken before the picker and the decode. A replacement that
+      // begins while the file decodes (another Open, a drop, a New, a recovery) overtakes this Open, and
+      // `setImageFromUpload` then opens nothing instead of replacing the newer document.
+      const startedAtRevision = documentImportRevision();
+      const data = await openLoadImageDialog();
+      if (data) {
+        setImporting(true);
+        try {
+          if (await setImageFromUpload(data, { startedAtRevision })) onComplete?.();
+        } finally {
+          setImporting(false);
+        }
+      }
+    } catch (cause) {
+      console.error('Failed to open file:', cause);
+      setError('Could not open the image. Please try again.');
+    } finally {
+      busy.current = false;
+    }
+  };
+
+  return { createPreset, openCustom, openFile, customDialogOpen, importing, error };
+}

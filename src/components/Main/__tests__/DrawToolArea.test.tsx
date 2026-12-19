@@ -203,6 +203,90 @@ describe('DrawToolArea', () => {
     );
   });
 
+  // PEWORK-1068: at the largest Size every delivered sample and the moved release point reach both the
+  // final preview and the commit, in order; none is thinned or dropped because the brush is large.
+  it('keeps every move and the release point of a Size 500 stroke in the preview and the commit', () => {
+    toolArgsState.current = { ...toolArgsState.current, lineWidth: 500 };
+    const overlayCtx = makeMockContext() as unknown as CanvasRenderingContext2D;
+    const { container } = render(<DrawToolArea overlayCtxRef={{ current: overlayCtx }} />);
+    const toolArea = container.firstElementChild as HTMLDivElement;
+    const samples = [
+      { x: 40, y: 50 },
+      { x: 60, y: 50 },
+      { x: 80, y: 60 },
+      { x: 100, y: 60 },
+      { x: 120, y: 70 },
+    ];
+    const release = { x: 140, y: 70 };
+
+    fireEvent.pointerDown(toolArea, { button: 0, clientX: samples[0].x, clientY: samples[0].y });
+    for (const p of samples.slice(1)) fireEvent.pointerMove(toolArea, { button: 0, clientX: p.x, clientY: p.y });
+    fireEvent.pointerUp(toolArea, { button: 0, clientX: release.x, clientY: release.y });
+
+    // The crop is padded by the full width: floor(40 - 500) and floor(50 - 500).
+    const local = [...samples, release].map((p) => ({ x: p.x + 460, y: p.y + 450 }));
+    expect(createLayerFromToolMock).toHaveBeenCalledWith(
+      expect.objectContaining({ args: expect.objectContaining({ points: local }) })
+    );
+    const finalPreview = vi.mocked(drawLine).mock.calls.at(-1)![0];
+    expect(finalPreview.args.points).toEqual(local);
+  });
+
+  it('keeps a release that moved only in y at Size 500: the final preview and the commit end on it', () => {
+    toolArgsState.current = { ...toolArgsState.current, lineWidth: 500 };
+    const overlayCtx = makeMockContext() as unknown as CanvasRenderingContext2D;
+    const { container } = render(<DrawToolArea overlayCtxRef={{ current: overlayCtx }} />);
+    const toolArea = container.firstElementChild as HTMLDivElement;
+    const samples = [
+      { x: 40, y: 50 },
+      { x: 80, y: 60 },
+      { x: 120, y: 70 },
+    ];
+    // Same x as the last move, different y: a release test that compared only x would drop this tail.
+    const release = { x: 120, y: 95 };
+
+    fireEvent.pointerDown(toolArea, { button: 0, clientX: samples[0].x, clientY: samples[0].y });
+    for (const p of samples.slice(1)) fireEvent.pointerMove(toolArea, { button: 0, clientX: p.x, clientY: p.y });
+    fireEvent.pointerUp(toolArea, { button: 0, clientX: release.x, clientY: release.y });
+
+    // The crop is padded by the full width: floor(40 - 500) and floor(50 - 500).
+    const local = [...samples, release].map((p) => ({ x: p.x + 460, y: p.y + 450 }));
+    expect(createLayerFromToolMock).toHaveBeenCalledWith(
+      expect.objectContaining({ args: expect.objectContaining({ points: local }) })
+    );
+    expect(vi.mocked(drawLine).mock.calls.at(-1)![0].args.points).toEqual(local);
+  });
+
+  it('paints the live preview with the stroke settings, not with whatever the shared overlay context held', () => {
+    toolArgsState.current = { ...toolArgsState.current, lineWidth: 500, alpha: 0.5 };
+    const overlayCtx = makeMockContext() as unknown as CanvasRenderingContext2D;
+    const seen: Array<{ lineWidth: number; lineCap: string; lineJoin: string; globalAlpha: number }> = [];
+    vi.mocked(drawLine).mockImplementation(({ ctx }) => {
+      seen.push({
+        lineWidth: ctx.lineWidth,
+        lineCap: ctx.lineCap,
+        lineJoin: ctx.lineJoin,
+        globalAlpha: ctx.globalAlpha,
+      });
+    });
+    try {
+      const { container } = render(<DrawToolArea overlayCtxRef={{ current: overlayCtx }} />);
+      const toolArea = container.firstElementChild as HTMLDivElement;
+      fireEvent.pointerDown(toolArea, { button: 0, clientX: 40, clientY: 50 });
+      fireEvent.pointerMove(toolArea, { button: 0, clientX: 80, clientY: 60 });
+      fireEvent.pointerUp(toolArea, { button: 0, clientX: 120, clientY: 70 });
+    } finally {
+      // Back to the file's own `vi.fn()` default, so later tests see an inert `drawLine`.
+      vi.mocked(drawLine).mockReset();
+    }
+
+    // The mock context starts at lineWidth 1 and alpha 1; only `setupDrawCtx` can have made these values.
+    expect(seen.length).toBeGreaterThan(0);
+    for (const state of seen) {
+      expect(state).toEqual({ lineWidth: 500, lineCap: 'round', lineJoin: 'round', globalAlpha: 0.5 });
+    }
+  });
+
   it('does not create a layer when a paint stroke falls inside a sparse selection hole', () => {
     const pixels = new Uint8Array(100 * 100);
     pixels[0] = 1;

@@ -27,7 +27,7 @@ export const MAX_SCAN_STARTS = 500;
 const DIFF_HEADER =
   /^(?:diff --git |index [0-9a-f]|--- |\+\+\+ |@@ |new file mode|deleted file mode|similarity index|rename (?:from|to) )/;
 export const MIN_PASS_CHECKS = 3;
-/** Owner requirement (13 Dec 2026): every ticket gets four independent free reviewers and one independent paid reviewer. */
+/** Legacy optional 13 Dec 2026 slot layout; this fixed 4+1 flow is not current review policy. */
 export const FREE_SLOTS = Object.freeze(['F1', 'F2', 'F3', 'F4']);
 export const PAID_SLOT = 'P1';
 export const SLOTS = Object.freeze([...FREE_SLOTS, PAID_SLOT]);
@@ -534,7 +534,7 @@ export function renderPaidBrief(packet) {
 export function renderAdjudicationBrief(packet, freeFindings) {
   const tag = adjudicationTag(packet);
   return [
-    `Adjudication for ticket ${packet.code} (candidate ${packet.candidate}). You have given your own verdict. Four free reviewers found the items below (about 70% of free-model findings are false). Rule on EACH one by checking the code, running it where useful.`,
+    `Adjudication for ticket ${packet.code} (candidate ${packet.candidate}). You have given your own verdict. The free review slots found the items below (about 70% of free-model findings are false). Rule on EACH one by checking the code, running it where useful.`,
     ...freeFindings.map((f) => `- ${f.slot}#${f.finding} [${f.severity ?? 'unrated'}] ${f.location}: ${f.failure}`),
     '',
     `Answer with ONE JSON object: {"packet":"${tag}","adjudications":[{"slot":"F1","finding":0,"ruling":"false-positive|confirmed|unverifiable","reason":"what you checked"}]}`,

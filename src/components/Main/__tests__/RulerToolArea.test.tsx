@@ -239,11 +239,12 @@ describe('RulerToolArea', () => {
     const { container: el } = renderArea();
     drag(el, { x: 100, y: 100 }, { x: 300, y: 100 });
 
+    // The end follows the pointer's movement from where it took hold (+18, +79), not the pointer's position.
     drag(el, { x: 302, y: 101 }, { x: 320, y: 180 });
-    expect(lineAt(el)).toEqual({ start: { x: 100, y: 100 }, end: { x: 320, y: 180 } });
+    expect(lineAt(el)).toEqual({ start: { x: 100, y: 100 }, end: { x: 318, y: 179 } });
 
     drag(el, { x: 100, y: 100 }, { x: 60, y: 40 });
-    expect(lineAt(el)).toEqual({ start: { x: 60, y: 40 }, end: { x: 320, y: 180 } });
+    expect(lineAt(el)).toEqual({ start: { x: 60, y: 40 }, end: { x: 318, y: 179 } });
     expect(h.dispatch).not.toHaveBeenCalled();
   });
 
@@ -612,7 +613,9 @@ describe('RulerToolArea', () => {
       drag(el, press, { x: 320, y: 180 });
 
       expect(lineAt(el)).toEqual(
-        pulled ? { start: standing.start, end: { x: 320, y: 180 } } : { start: press, end: { x: 320, y: 180 } }
+        pulled
+          ? { start: standing.start, end: { x: 300 + 320 - press.x, y: 100 + 180 - press.y } }
+          : { start: press, end: { x: 320, y: 180 } }
       );
     });
 
@@ -770,6 +773,57 @@ describe('RulerToolArea', () => {
       }
     });
 
+    it('keeps the standing line, in its own direction, when an Alt-press on the START end never moves', () => {
+      const { container: el } = renderArea();
+      drawStanding(el);
+
+      drag(el, { x: 100, y: 100 }, { x: 100, y: 100 }, { altKey: true });
+
+      expect(lineAt(el)).toEqual(standing);
+    });
+
+    it('does not jump an end onto the pointer when the press lands a few pixels off it', () => {
+      const { container: el } = renderArea();
+      drawStanding(el);
+
+      drag(el, { x: 305, y: 100 }, { x: 305, y: 100 });
+      expect(lineAt(el)).toEqual(standing);
+
+      // A drag then moves the end by the pointer's movement, not to the pointer's position.
+      drag(el, { x: 305, y: 100 }, { x: 355, y: 160 });
+      expect(lineAt(el)).toEqual({ start: standing.start, end: { x: 350, y: 160 } });
+    });
+
+    it('puts the standing line back when the tool unmounts mid-drag', () => {
+      const { container: el, unmount } = renderArea();
+      drawStanding(el);
+      hold(el, { x: 300, y: 100 }, { x: 380, y: 260 });
+      expect(lineAt(el)).not.toEqual(standing);
+
+      unmount();
+
+      const { container: again } = renderArea();
+      expect(lineAt(again)).toEqual(standing);
+    });
+
+    it('drops a gesture in progress when the document changes, so Escape cannot restore the old line onto it', () => {
+      const { container: el, rerender } = renderArea();
+      drawStanding(el);
+      hold(el, { x: 300, y: 100 }, { x: 380, y: 260 });
+
+      storeState.documentId = 'document-b';
+      rerender(
+        <>
+          <RulerToolArea className="test" overlayCtxRef={{ current: ctx as unknown as CanvasRenderingContext2D }} />
+          <Probe />
+        </>
+      );
+      expect(lineAt(el)).toBeNull();
+
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(lineAt(el)).toBeNull();
+    });
+
     it('leaves no line behind when the first gesture is a plain click or is cancelled', () => {
       const { container: el } = renderArea();
       drag(el, { x: 500, y: 500 }, { x: 500, y: 500 });
@@ -853,9 +907,11 @@ describe('RulerToolArea', () => {
       hold(area.container, { x: 300, y: 100 }, { x: 380, y: 260 });
 
       area.unmount();
+      // Leaving the tool mid-drag puts the standing line back; a later Escape has nothing left to restore.
+      expect(lineAt(reader.container)).toEqual(standing);
       fireEvent.keyDown(window, { key: 'Escape' });
 
-      expect(lineAt(reader.container)?.end).toEqual({ x: 380, y: 260 });
+      expect(lineAt(reader.container)).toEqual(standing);
     });
   });
 

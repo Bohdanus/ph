@@ -486,6 +486,24 @@ describe('ringing, noise gain and misuse', () => {
 describe('guards', () => {
   const psf = gaussianPsf(1);
 
+  it('rejects finite intermediates that overflow the Float32 output', () => {
+    const kernel: Psf = { width: 3, height: 1, data: new Float32Array([0.25, 0.5, 0.25]) };
+    const options: WienerOptions = { noiseToSignal: 0, padding: 0, boundary: 'periodic' };
+    const magnitude = Math.fround(3e38);
+    const img = gray(4, 1, (x) => [0, magnitude, 0, -magnitude][x]);
+    const original = img.data.slice();
+    expect(failCode(() => wienerDeconvolve(img, kernel, options))).toBe('non-finite-output');
+    expect(img.data).toEqual(original);
+
+    const small = gray(4, 1, (x) => [0, 0.25, 0, -0.25][x]);
+    const restored = wienerDeconvolve(small, kernel, options).image.data;
+    expect(Array.from(restored)).toEqual([0, 0.5, 0, -0.5]);
+
+    const clamped = wienerDeconvolve(img, kernel, { ...options, clampRange: [-1, 1] }).image.data;
+    expect(Array.from(clamped)).toEqual([0, 1, 0, -1]);
+    expect(img.data).toEqual(original);
+  });
+
   it('rejects non-finite input by default and counts it under sanitize', () => {
     for (const bad of [NaN, Infinity, -Infinity]) {
       const img = textured(16, 1);
