@@ -59,6 +59,23 @@ describe('experimental parking and restore ownership', () => {
     expect(g.installParked).not.toHaveBeenCalled();
   });
 
+  it('retains the pin if parking may have installed before throwing', async () => {
+    const f = fixture();
+    f.installParked.mockImplementation(() => { throw new Error('unknown effect'); });
+    const result = await parkSession(f.owner, f.archive, 'session');
+    expect(result.status).toBe('install-uncertain');
+    expect(f.release).not.toHaveBeenCalled();
+    if (result.status === 'install-uncertain') expect(result.ref).toEqual(ref);
+  });
+
+  it('returns the pin for reconciliation if release throws', async () => {
+    const f = fixture();
+    f.release.mockImplementation(() => { throw new Error('unknown release'); });
+    const result = await parkSession(f.owner, f.archive, 'session');
+    expect(result.status).toBe('release-uncertain');
+    if (result.status === 'release-uncertain') expect(result.pin.token).toEqual(token);
+  });
+
   it('rejects partial restore and disposes its candidate', async () => {
     const f = fixture();
     f.restorer.prepare = async () => f.candidate;
