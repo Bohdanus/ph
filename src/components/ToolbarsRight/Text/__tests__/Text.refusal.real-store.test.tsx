@@ -1,0 +1,202 @@
+// PROPOSED (PEWORK-617 review). Goes in src/components/ToolbarsRight/Text/__tests__/.
+// Real StoreProvider + CurrentToolProvider + real `useLayers` + the real Text bar. Only the raster processor is a spy,
+// so a layer's `tmpCanvas` identity is the pixel sentinel. Every test passes at HEAD ae0018a1e.
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { useLayoutEffect } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { StoreProvider, useStore } from '../../../../contexts/StoreContext.tsx';
+import { CurrentToolProvider, useCurrentTool } from '../../../../contexts/useCurrentTool.tsx';
+import { KeyboardEventsProvider } from '../../../../hooks/useKeyboardEvents.tsx';
+import {
+  claimDocumentGesture,
+  releaseDocumentGesture,
+  resetDocumentGestures,
+} from '../../../../hooks/document-gesture.ts';
+import { documentFrameFromSize } from '../../../../contexts/document-frame.ts';
+import type { ToolArgs } from '../../../../contexts/tool-types.ts';
+import { toolProcessors, type ToolResult } from '../../../../tools/toolProcessors.ts';
+import { NEW_LAYER_ACTION, OPEN_DOCUMENT_ACTION } from '../../../../util/constants.ts';
+import Text from '../Text.tsx';
+
+type Probe = {
+  store: ReturnType<typeof useStore>[0];
+  dispatch: ReturnType<typeof useStore>[1];
+  tool: ReturnType<typeof useCurrentTool>;
+};
+const probe: { current: Probe | null } = { current: null };
+const live = (): Probe => {
+  if (!probe.current) throw new Error('probe not mounted');
+  return probe.current;
+};
+
+function Probe() {
+  const [store, dispatch] = useStore();
+  const tool = useCurrentTool();
+  useLayoutEffect(() => {
+    probe.current = { store, dispatch, tool };
+  });
+  return null;
+}
+
+const size = { width: 800, height: 600 };
+const frame = documentFrameFromSize(size);
+
+const draft = (): ToolArgs =>
+  ({
+    toolName: 'text',
+    text: 'Hello',
+    angle: 0,
+    fontSize: 64,
+    lineHeight: 1.1,
+    rect: { x1: 0, y1: 0, x2: 100, y2: 50 },
+    bold: false,
+    italic: false,
+    fontFamily: 'Arial',
+    color: '#000000',
+    align: 'left',
+  }) as ToolArgs;
+
+function mount() {
+  render(
+    <StoreProvider>
+      <CurrentToolProvider>
+        <KeyboardEventsProvider>
+          <Probe />
+          <Text />
+        </KeyboardEventsProvider>
+      </CurrentToolProvider>
+    </StoreProvider>
+  );
+  act(() => {
+    // No measuring canvas: the mock 2D context has no getTransform, and calculateNewRect then keeps the draft's own rect.
+    live().store.canvasRef.current = null;
+    live().store.toolOverlayRef.current = document.createElement('canvas');
+    live().dispatch({
+      type: 'BATCH_UPDATES',
+      payload: { layers: {}, activeLayerId: null, totalSize: { ...size }, documentFrame: frame, hasImage: true },
+    });
+  });
+  act(() => live().dispatch({ type: 'SET_TOOL_NAME', payload: 'text' }));
+  act(() => live().tool.setToolArgs(draft()));
+}
+
+const commit = () => fireEvent.click(screen.getByRole('button', { name: 'Commit' }));
+const layerIds = () => Object.keys(live().store.layers);
+const draftText = () => (live().tool.toolArgs as { text?: string }).text;
+
+let raster: OffscreenCanvas;
+let processor: ReturnType<typeof vi.spyOn>;
+
+beforeEach(() => {
+  raster = new OffscreenCanvas(100, 50);
+  processor = vi.spyOn(toolProcessors.text, 'imageProcessor').mockReturnValue(() => [raster] as unknown as ToolResult);
+});
+
+afterEach(() => {
+  resetDocumentGestures();
+  vi.restoreAllMocks();
+});
+
+describe('Text Commit against the real store when the layer write is refused (PEWORK-617 scope A)', () => {
+  it('a refusal keeps the exact draft and writes nothing; the retry creates one layer and one history entry', () => {
+    mount();
+    act(() => void claimDocumentGesture('patch-tool', 41));
+    const historyBefore = live().store.history;
+
+    commit();
+
+    expect(layerIds()).toEqual([]);
+    expect(live().store.history).toBe(historyBefore);
+    expect(processor).not.toHaveBeenCalled();
+    expect(draftText()).toBe('Hello');
+    expect((live().tool.toolArgs as { rect?: unknown }).rect).not.toBeNull();
+
+    act(() => releaseDocumentGesture('patch-tool', 41));
+    commit();
+
+    expect(layerIds()).toHaveLength(1);
+    const created = live().store.layers[layerIds()[0]!]!;
+    expect(created.tmpCanvas).toBe(raster);
+    expect(live().store.history).toHaveLength(1);
+    expect(live().store.history[0]).toMatchObject({ actionName: NEW_LAYER_ACTION, layerId: created.id });
+    expect(live().store.activeLayerId).toBe(created.id);
+    expect(draftText()).toBe('');
+  });
+
+  it('a throw keeps the draft, and the next Commit creates once', () => {
+    mount();
+    processor.mockImplementationOnce(() => {
+      throw new Error('raster failed');
+    });
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    // React routes a throw from an event handler to window.onerror, which jsdom reports as a console error.
+    const caught = vi.fn();
+    window.addEventListener('error', caught);
+    try {
+      commit();
+    } finally {
+      window.removeEventListener('error', caught);
+    }
+    errors.mockRestore();
+
+    expect(layerIds()).toEqual([]);
+    expect(live().store.history).toEqual([]);
+    expect(draftText()).toBe('Hello');
+
+    commit();
+
+    expect(layerIds()).toHaveLength(1);
+    expect(live().store.history).toHaveLength(1);
+    expect(draftText()).toBe('');
+  });
+
+  it('a repeated Commit after a success creates no second layer and no second history entry', () => {
+    mount();
+    const button = screen.getByRole('button', { name: 'Commit' });
+
+    // Both activations land before React re-renders, so the second hits the same DOM node and the same render closure.
+    act(() => {
+      fireEvent.click(button);
+      fireEvent.click(button);
+    });
+
+    expect(layerIds()).toHaveLength(1);
+    expect(live().store.history).toHaveLength(1);
+    expect(processor).toHaveBeenCalledTimes(1);
+  });
+
+  it('a refused draft is not carried into a replacement document, and Commit there writes nothing', () => {
+    mount();
+    act(() => void claimDocumentGesture('patch-tool', 41));
+    commit();
+    expect(draftText()).toBe('Hello');
+    act(() => releaseDocumentGesture('patch-tool', 41));
+
+    const layers = {};
+    act(() => {
+      live().dispatch({
+        type: 'REPLACE_DOCUMENT',
+        payload: {
+          documentId: 'replacement-document',
+          history: [
+            {
+              id: 'replacement-baseline',
+              actionName: OPEN_DOCUMENT_ACTION,
+              layerId: 'none',
+              documentSource: { layers, size, frame },
+            },
+          ],
+          historyIndex: 0,
+          updates: { layers, totalSize: size, documentFrame: frame, hasImage: true },
+        },
+      });
+    });
+
+    expect(live().store.documentId).toBe('replacement-document');
+    expect(draftText() ?? '').toBe('');
+    expect(screen.queryByRole('button', { name: 'Commit' })).toBeNull();
+    expect(layerIds()).toEqual([]);
+    expect(processor).not.toHaveBeenCalled();
+    expect(live().store.history).toHaveLength(1);
+  });
+});
