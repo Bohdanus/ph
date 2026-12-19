@@ -306,6 +306,45 @@ describe('useApp setImageFromUpload', () => {
     });
   });
 
+  it('reports false and leaves the canvas, the layer stack and the name alone when the raster was overtaken while it materialised', async () => {
+    // `createLayerFromBitmap` answers false when its own request predicate went stale. The import must pass that on:
+    // callers such as the start-page chooser close themselves on a `true`.
+    renderFileNameProbe();
+    layerMocks.createLayerFromBitmap.mockResolvedValue(false);
+
+    await expect(useApp().setImageFromUpload({ fileName: 'late.png', image: createImage(80, 40) })).resolves.toBe(
+      false
+    );
+
+    expect(harness.canvasSize).toEqual({ width: 640, height: 480 });
+    expect(harness.dispatch).not.toHaveBeenCalled();
+    expect(screen.getByTestId('document-name')).toHaveTextContent('untitled.png');
+  });
+
+  it('never closes bitmaps the PSD already owns when the import is overtaken while its rasters are made', async () => {
+    // The loader contract: a closeable bitmap belongs to its document, so only rasters this import materialised itself
+    // (from mutable canvases) may be closed on the stale path. Closing an adopted bitmap would leave a published layer dead.
+    const app = useApp();
+    const psd = createPsdDocument([]);
+    const top = psd.layers.top as unknown as { bitmap: { close: ReturnType<typeof vi.fn> }; source?: unknown };
+    // An image-kind layer is what makes the import materialise a raster for it; its bitmap is already closeable.
+    top.source = {
+      kind: 'image',
+      bitmap: top.bitmap,
+      name: 'Imported top',
+      isBedrock: false,
+      size: { width: 20, height: 30 },
+    };
+    const owned = top.bitmap;
+
+    const stale = app.setImageFromUpload({ fileName: 'late.psd', document: psd });
+    app.setBlankImage({ color: '#ffffff', opacity: 1, size: { width: 100, height: 50 }, isBedrock: true });
+
+    await expect(stale).resolves.toBe(false);
+    expect(owned.close).not.toHaveBeenCalled();
+    expect(harness.dispatch).not.toHaveBeenCalled();
+  });
+
   it('renames the rendered document once the image layer exists', async () => {
     renderFileNameProbe();
     expect(screen.getByTestId('document-name')).toHaveTextContent('untitled.png');
