@@ -47,12 +47,24 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
 
   const args = toolArgs as TextToolArgs;
   const argsRef = useRef(args);
+  /**
+   * The angle `useRect` has published through `onRotationChange` that no render has caught up with yet.
+   *
+   * `useRect` applies pointer moves in an animation frame, and its release publishes the final angle and then
+   * calls `onChangeEnd` in the same event turn, before React has rendered that angle. `onChangeEnd` builds its
+   * args from the ones it rendered with, so without this it wrote the previous angle back over the one just
+   * published and a release in the frame of the last move kept the rotation of the move before it (the e2e
+   * rotation tests read 84.80453716911904, which is 90 - atan(1/11): the last of 12 steps lost). Cleared by
+   * every render of new args, because from then on the rendered args hold the truth.
+   */
+  const publishedAngleRef = useRef<number | null>(null);
   const smallCapsDraftRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const smallCapsDraftRetryAttemptRef = useRef(0);
   const smallCapsDraftRetryRectRef = useRef<RectXY | null>(null);
   const smallCapsDraftRetryCallbackRef = useRef<((rect: RectXY) => void) | null>(null);
   useEffect(() => {
     argsRef.current = args;
+    publishedAngleRef.current = null;
     if (!args.text || !args.rect || !args.smallCaps || args.allCaps) {
       if (smallCapsDraftRetryTimerRef.current !== null) clearTimeout(smallCapsDraftRetryTimerRef.current);
       smallCapsDraftRetryTimerRef.current = null;
@@ -132,7 +144,10 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
     handlesOutside: true,
     rotationEnabled: true,
     rotation: args.angle ?? 0,
-    onRotationChange: (angle: number) => setToolArgs({ ...argsRef.current, angle }),
+    onRotationChange: (angle: number) => {
+      publishedAngleRef.current = angle;
+      setToolArgs({ ...argsRef.current, angle });
+    },
     onRepaint: redrawDraftChrome,
     onChangeEnd: (rect: RectXYSorted) => {
       // Whether this press PLACED a box or merely acted on one that was already there. A press that
@@ -211,6 +226,8 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
       // same shape of loss this commit removes for the second-click case, reached by the opposite
       // gesture.
       const { editingLayerId, ...persistedArgs } = args;
+      const liveAngle = publishedAngleRef.current ?? persistedArgs.angle;
+      publishedAngleRef.current = null;
       const placementBaseArgs =
         placing && (isDocumentBacked || Boolean(editingLayerId)) ? lastSavedSettings.text : persistedArgs;
       const seeded: TextToolArgs = {
@@ -221,7 +238,7 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
         // A placement can follow an implicit commit in the same pointer event. That commit clears
         // the tool state, but this callback still holds the pre-commit args; never let the old
         // layer's per-layer rotation leak into the new draft's placeholder.
-        angle: placing ? NEUTRAL_TEXT_ANGLE : persistedArgs.angle,
+        angle: placing ? NEUTRAL_TEXT_ANGLE : liveAngle,
       };
 
       /**

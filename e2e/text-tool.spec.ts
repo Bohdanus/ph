@@ -509,7 +509,8 @@ async function settledDraftOverlayBox(page: Page): Promise<BoundingBox> {
  * digits, which a layout offset would not give and a lost last step does. The 0.001 degree between 84.8045 and
  * 84.8056 is sub-pixel rounding of the pointer positions. That is inferred from the code and the arithmetic, not reproduced: local Playwright does
  * not start on the development machine. A human does not release inside the frame of the last move, so this is
- * a defect of the product only for a flick release, and it is reported, not worked around in the app.
+ * a defect of the product only for a flick release. `TextToolArea` now keeps the angle the release publishes
+ * (`publishedAngleRef`, with unit tests); this wait stays so the e2e does not depend on that inference being right.
  */
 async function rotateDraftByNinetyDegrees(page: Page, overlay: BoundingBox): Promise<number> {
   const surface = page.locator('.cursor-text');
