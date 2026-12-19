@@ -196,6 +196,21 @@ const REVIEWED = {
       'Throwaway git repositories, TypeScript file lists and one workspace-package symlink are written only inside unique OS temporary directories that are removed afterwards (removing the link, not its target); spawned children are git and the helper script under test.',
     patterns: `filesystem-write:rmSync=1 filesystem-write:mkdtempSync=3 subprocess:execFileSync=4 filesystem-write:mkdirSync=3 filesystem-write:writeFileSync=8 filesystem-write:symlinkSync=1 subprocess:spawnSync=2`,
   },
+  'check-ts-project-inventory.review-gaps.test.mjs': {
+    scope:
+      'In-process tests of the inventory CLI over synthetic TypeScript file lists; each list is written as one small file inside a unique OS temporary directory that is removed afterwards; nothing is spawned and the repository is never read or written.',
+    patterns: `filesystem-write:rmSync=1 filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=1`,
+  },
+  'king-context.review-gaps.test.mjs': {
+    scope:
+      'Pure in-memory tests of the King compact-context formatter over invented, anonymised inbox rows; no filesystem, subprocess, environment, network or database access, and no King call.',
+    patterns: '',
+  },
+  'task-start.sanitiser-gaps.test.mjs': {
+    scope:
+      'Pure string tests of the failure-text sanitiser exported by task-start.mjs over invented strings and a fixed fake 40-hex id; no filesystem, subprocess, network or database access, and the environment is passed in as an empty object.',
+    patterns: '',
+  },
   'check-export-helper-preflight.test.mjs': {
     scope:
       'Disposable fixture repositories (a vitest.e2e.config.ts, one export helper test file and a node_modules link to the installed packages) are written only inside unique OS temporary directories that are removed afterwards, which removes the link and not its target; the child processes are the preflight command line under test and, through it, the installed Vitest.',
