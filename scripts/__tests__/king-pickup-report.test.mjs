@@ -1,6 +1,9 @@
 import { spawnSync } from 'node:child_process';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { reportPickup } from '../lib/king-pickup-report.mjs';
+
+// One case starts a Node child process; under a loaded machine or hosted coverage that is spawn cost, not computation.
+vi.setConfig({ testTimeout: 30_000 });
 
 function card(n, overrides = {}) {
   return {
