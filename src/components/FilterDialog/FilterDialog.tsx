@@ -81,8 +81,13 @@ type ParamControlProps = {
 function ParamControl({ schema, value, disabled, hint, onChange }: ParamControlProps) {
   const id = useId();
   const [draft, setDraft] = useState<string | null>(null);
+  const invalid = draft !== null && (draft.trim() === '' || !Number.isFinite(Number(draft.trim())));
   const unit = UNIT_LABELS[schema.unit];
   const log = isLogSlider(schema);
+  const setSliderValue = (next: number) => {
+    setDraft(null);
+    onChange(next);
+  };
 
   // The keys step by the schema's own step on both mappings: on the logarithmic one a single
   // position near the minimum is less than a step, which would snap back to the same value and
@@ -98,10 +103,10 @@ function ParamControl({ schema, value, disabled, hint, onChange }: ParamControlP
     };
     if (event.key === 'Home' || event.key === 'End') {
       event.preventDefault();
-      onChange(event.key === 'Home' ? schema.min : schema.max);
+      setSliderValue(event.key === 'Home' ? schema.min : schema.max);
     } else if (event.key in steps) {
       event.preventDefault();
-      onChange(value + steps[event.key]! * schema.step);
+      setSliderValue(value + steps[event.key]! * schema.step);
     }
   };
 
@@ -118,18 +123,28 @@ function ParamControl({ schema, value, disabled, hint, onChange }: ParamControlP
           autoComplete="off"
           disabled={disabled}
           value={draft ?? formatParam(value, schema)}
+          aria-invalid={invalid || undefined}
+          aria-describedby={invalid ? `${id}-error` : undefined}
           onChange={(event) => {
             const text = event.target.value;
             setDraft(text);
             const parsed = Number(text.trim());
-            if (text.trim() !== '' && Number.isFinite(parsed)) onChange(parsed);
+            const valid = text.trim() !== '' && Number.isFinite(parsed);
+            if (valid) onChange(parsed);
           }}
-          onBlur={() => setDraft(null)}
+          onBlur={() => {
+            if (!invalid) setDraft(null);
+          }}
           className="h-10 w-24 rounded border px-2 text-right text-gray-700 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200"
           data-testid={`filter-dialog-param-${schema.key}-input`}
         />
         {unit && <span className="text-sm text-gray-600 dark:text-gray-300">{unit}</span>}
       </div>
+      {invalid && (
+        <p id={`${id}-error`} className="m-0 mb-1 text-sm text-red-700 dark:text-red-300">
+          Enter a finite number.
+        </p>
+      )}
       <input
         type="range"
         aria-label={schema.label}
@@ -139,10 +154,7 @@ function ParamControl({ schema, value, disabled, hint, onChange }: ParamControlP
         step={log ? 1 : schema.step}
         disabled={disabled}
         value={sliderPosition(value, schema)}
-        onChange={(event) => {
-          setDraft(null);
-          onChange(sliderValue(Number(event.target.value), schema));
-        }}
+        onChange={(event) => setSliderValue(sliderValue(Number(event.target.value), schema))}
         onKeyDown={stepWithKeys}
         className="h-8 w-full cursor-pointer accent-blue-600"
         data-testid={`filter-dialog-param-${schema.key}-slider`}
@@ -193,6 +205,11 @@ export default function FilterDialog({ type, onClose, schedulePreview }: FilterD
 
   const submit = async () => {
     if (busy) return;
+    const invalidField = panelRef.current?.querySelector<HTMLInputElement>('input[aria-invalid="true"]');
+    if (invalidField) {
+      invalidField.focus();
+      return;
+    }
     setBusy(true);
     // The fields are disabled while a sliced run goes on; keep the keyboard on the one control that works.
     if (sliced) cancelRef.current?.focus();
