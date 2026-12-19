@@ -406,6 +406,127 @@ describe('useSelectionMarchingAnts', () => {
         expect(Math.abs((((step % cycle) + cycle) % cycle) - SPEED / 2.5)).toBeLessThan(1e-9);
       }
     });
+
+    const rectangle = (): Selection =>
+      polygon({
+        id: 'rect-1',
+        geometry: 'rectangle',
+        sourceTool: 'rectangular-selection',
+        points: [
+          [
+            { x: 0, y: 0 },
+            { x: 30, y: 0 },
+            { x: 30, y: 40 },
+            { x: 0, y: 40 },
+          ],
+        ],
+      });
+
+    // What reaches the screen is canvas length * fit * zoom (object-contain, then CSS scale()); rotate() and translate()
+    // in the view transform do not change a length. So for a polygon and a rectangle, at the card's zooms and at a
+    // fractional fit, the stroke must come out at 1 CSS px and each of the dash and the gap at 6.
+    it.each([
+      [1, 1],
+      [4, 1],
+      [0.25, 1],
+      [4, 0.8],
+      [0.25, 0.8],
+      [1, 0.8],
+      [2.5, 1 / 3],
+    ])(
+      'draws a 1 px stroke and a 6 px dash and gap on screen at zoom %s and fit %s, polygon and rectangle',
+      (zoom, fit) => {
+        for (const selection of [polygon(), rectangle()]) {
+          const { ctx, unmount } = setup({
+            selections: [selection],
+            scaleRef: { current: fit },
+            viewZoomRef: { current: zoom },
+          });
+
+          frame();
+
+          const [dash, gap] = vi.mocked(ctx.setLineDash).mock.calls.at(-1)![0] as number[];
+          expect(ctx.lineWidth * fit * zoom).toBeCloseTo(1, 12);
+          expect(dash! * fit * zoom).toBeCloseTo(6, 12);
+          expect(gap! * fit * zoom).toBeCloseTo(6, 12);
+          unmount();
+        }
+      }
+    );
+
+    it.each([1, 2, 3])('does not fold the physical device pixel ratio into the divisor (dpr %s)', (dpr) => {
+      // `Main` sizes this backing store at width * dpr and keeps a scale(dpr) transform, so the loop draws in
+      // document px and the ratio cancels. A divisor that included it would make the stroke dpr times too thin.
+      vi.stubGlobal('devicePixelRatio', dpr);
+      try {
+        const { ctx, overlayRef } = setup({ viewZoomRef: { current: 4 } });
+        overlayRef.current!.width = CANVAS_SIZE.width * dpr;
+        overlayRef.current!.height = CANVAS_SIZE.height * dpr;
+
+        frame();
+
+        expect(ctx.lineWidth).toBe(0.25);
+        expect(ctx.setLineDash).toHaveBeenCalledWith([DASH_LENGTH / 4, GAP_LENGTH / 4]);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('paints a dragged vector contour on the vector phase and the zoomed dash length', () => {
+      const { ctx } = setup({ viewZoomRef: { current: 4 } });
+      const { offsets } = recordStrokes(ctx);
+      frame();
+      frame();
+      offsets.length = 0;
+
+      publishSelectionDragPreview({ kind: 'follow', selection: polygon() });
+      frame();
+
+      // Two crawling frames moved the vector phase by 2 * SPEED / 4 (the raster phase would be 2 * SPEED); a
+      // dragged contour holds that phase, and its second stroke is half a vector cycle on, not DASH_LENGTH.
+      expect(offsets).toHaveLength(2);
+      expect(offsets[0]).toBeCloseTo((-2 * SPEED) / 4, 12);
+      expect(offsets[1]).toBeCloseTo((-2 * SPEED) / 4 + DASH_LENGTH / 4, 12);
+    });
+
+    it('leaves the raster-mask pattern on the contain fit alone at 400% view zoom', () => {
+      // The raster edge keeps its fit-only transform and cycle (a separate, known limitation of the card).
+      const createElement = document.createElement.bind(document);
+      vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
+        if (tag !== 'canvas') return createElement('div');
+        const element = createElement('canvas');
+        const context = createPixelCanvasContext(element);
+        element.getContext = vi.fn(() => context) as unknown as HTMLCanvasElement['getContext'];
+        return element;
+      }) as typeof document.createElement);
+      // A mask no other case uses: the outline canvas is cached by mask data, and a shared one would change what
+      // 'builds and reuses a raster outline canvas' sees later in this file.
+      const rasterMask = encodeRasterSelectionMask(Uint8Array.of(1, 0, 1), 3, 1, { x: 0, y: 0, width: 3, height: 1 })!;
+      const rasterSelection: Selection = {
+        ...polygon({ id: 'raster-zoom', pos: { x: 10, y: 20, width: 3, height: 1 }, points: [] }),
+        rasterMask,
+      };
+      const pattern = { setTransform: vi.fn() };
+      const { ctx } = setup({
+        selections: [rasterSelection],
+        scaleRef: { current: 0.5 },
+        viewZoomRef: { current: 4 },
+      });
+      ctx.createPattern = vi.fn(() => pattern as unknown as CanvasPattern);
+
+      for (let i = 0; i < 10; i += 1) frame();
+
+      const transforms = pattern.setTransform.mock.calls.map(([transform]) => transform as DOMMatrix2DInit);
+      expect(transforms[0]).toEqual({ a: 2, b: 0, c: 0, d: 2, e: 0, f: 0 });
+      // 1 / fit = 2 on every frame, and a crawl of SPEED / fit per frame inside a (DASH + GAP) / fit = 24 cycle.
+      expect(transforms[9]!.a).toBe(2);
+      expect(transforms[9]!.e).toBeCloseTo(-9 * (SPEED / 0.5), 9);
+
+      // A dragged raster selection is drawn by the other call site, which must keep the same fit-only transform.
+      publishSelectionDragPreview({ kind: 'follow', selection: rasterSelection });
+      frame();
+      expect(pattern.setTransform.mock.calls.at(-1)![0]).toMatchObject({ a: 2, d: 2 });
+    });
   });
 
   describe('the contain fit divisor', () => {
