@@ -420,8 +420,9 @@ const REVIEWED = {
     patterns: `subprocess:spawnSync=2 filesystem-write:writeFileSync=2 filesystem-write:chmodSync=2 filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=1 filesystem-write:rmSync=2`,
   },
   'install-hook.test.mjs': {
-    scope: 'Hook files live in a unique temporary directory that is removed afterwards; the spawned reader only reads.',
-    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 subprocess:spawn=1`,
+    scope:
+      'Hook files, a decoy victim and a planted symlink live in a unique temporary directory that is removed afterwards; the spawned reader only reads.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:symlinkSync=1 filesystem-write:writeFileSync=1 subprocess:spawn=1`,
   },
   'orphan-branches.test.mjs': {
     scope:

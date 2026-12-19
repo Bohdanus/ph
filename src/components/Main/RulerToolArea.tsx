@@ -73,7 +73,7 @@ type RulerDraft = {
   before: RulerMeasurement | null;
   /** For an endpoint drag, which end of `before` follows the pointer. */
   moving?: 'start' | 'end';
-  /** For a body drag, where the pointer took hold. */
+  /** For a body or endpoint drag, where the pointer took hold: the line follows the pointer's movement, not its position. */
   grab?: Point;
 };
 
@@ -180,6 +180,8 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
   // a document it was not drawn on. See the store's own doc.
   useEffect(() => {
     syncRulerFrame({ documentId, x: frame.x, y: frame.y, width: frame.width, height: frame.height });
+    // A gesture in progress belongs to the document it began on; its `before` must not be restored onto another.
+    draftRef.current = null;
   }, [documentId, frame.x, frame.y, frame.width, frame.height]);
 
   useEffect(() => {
@@ -209,6 +211,7 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
   const lineFor = (draft: RulerDraft, pointer: Point): RulerMeasurement => {
     const before = draft.before;
     if (draft.mode === 'protractor') return { ...draft.base, legEnd: pointer };
+    // For an endpoint drag `pointer` is already the end's own target position (see `constrainedPoint`).
     if (draft.mode === 'endpoint' && before && draft.moving) return { ...before, [draft.moving]: pointer };
     if (draft.mode === 'move' && before && draft.grab) return translateMeasurement(before, pointer, draft.grab);
     return { start: draft.from, end: pointer };
@@ -228,7 +231,16 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
    * end a fraction of a degree off the multiple it spent the whole drag on.
    */
   const constrainedPoint = (event: PointerEvent<HTMLDivElement>, draft: RulerDraft): Point => {
-    const pointer = getLocalCoords(event);
+    const raw = getLocalCoords(event);
+    // An endpoint pulled by a press a few pixels off it keeps that offset, so a press and release without movement
+    // leaves the line where it was instead of jumping the end onto the pointer.
+    const pointer =
+      draft.mode === 'endpoint' && draft.before && draft.moving && draft.grab
+        ? {
+            x: draft.before[draft.moving].x + raw.x - draft.grab.x,
+            y: draft.before[draft.moving].y + raw.y - draft.grab.y,
+          }
+        : raw;
     return event.shiftKey && draft.mode !== 'move' ? constrainRulerAngle(draft.from, pointer) : pointer;
   };
 
@@ -270,6 +282,7 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
           mode: 'endpoint',
           before: measurement,
           moving: end,
+          grab: pointer,
         };
         draftRef.current = draft;
         return;
@@ -329,7 +342,9 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
             ? pointer.x === draft.from.x && pointer.y === draft.from.y
             : false;
     if (collapsed) {
-      if (draft.mode === 'protractor') setRulerMeasurement(draft.base);
+      // The line as it stood, in its own direction (`base` is stored from the pulled end, so it can be reversed).
+      if (draft.mode === 'protractor' && draft.before)
+        setRulerMeasurement({ start: draft.before.start, end: draft.before.end });
       else restore(draft);
       return;
     }
@@ -350,7 +365,11 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
       if (event.key === 'Escape' && draftRef.current) cancelGesture();
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      // Leaving the tool mid-drag puts the previous line back instead of leaving a half-drawn one published.
+      if (draftRef.current) cancelGesture();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- cancelGesture reads only refs and module functions
   }, []);
 
