@@ -495,6 +495,30 @@ describe('AVIF decoded RGBA length', () => {
     expect(Array.from(data)).toEqual(before);
   });
 
+  const spoofTag = <T extends object>(value: T, tag: string): T => {
+    Object.defineProperty(value, Symbol.toStringTag, { value: tag });
+    return value;
+  };
+
+  it.each([
+    { label: 'an Int8Array of the right length (signed bytes would be clamped, not copied)', data: new Int8Array(8) },
+    {
+      label: 'a Uint16Array whose own @@toStringTag claims Uint8Array',
+      data: spoofTag(new Uint16Array(8), 'Uint8Array'),
+    },
+    {
+      label: 'a Uint16Array whose own @@toStringTag claims Uint8ClampedArray',
+      data: spoofTag(new Uint16Array(8), 'Uint8ClampedArray'),
+    },
+    { label: 'a plain object whose @@toStringTag claims Uint8Array', data: spoofTag({ length: 8 }, 'Uint8Array') },
+  ])('refuses $label before any canvas exists', async ({ data }) => {
+    const probe = installRasterProbe();
+    decode.mockResolvedValue({ data, width: 2, height: 1, colorSpace: 'srgb' });
+
+    await expect(loadAvifFile(avifFile())).rejects.toThrow(`${INVALID_RGBA} (not 8-bit RGBA).`);
+    probe.expectUntouched();
+  });
+
   it('lets a geometry error win over a length error', async () => {
     const probe = installRasterProbe();
     decode.mockResolvedValue({ data: new Uint8ClampedArray(3), width: -2, height: 1, colorSpace: 'srgb' });
