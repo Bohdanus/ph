@@ -12,6 +12,7 @@ import { UnsavedChangesProvider } from './contexts/UnsavedChangesContext.tsx';
 import { AutoSaveProvider, useAutoSave } from './contexts/AutoSaveContext.tsx';
 import { CurrentToolProvider } from './contexts/useCurrentTool.tsx';
 import { FileProvider } from './contexts/useFile.tsx';
+import { SaveDialogLiveStoreBridge } from './contexts/save-dialog-live-store.tsx';
 import { KeyboardEventsProvider } from './hooks/useKeyboardEvents.tsx';
 import { AppKeyboardShortcuts } from './components/Common/AppKeyboardShortcuts.tsx';
 import { SelectionShortcuts } from './components/Common/SelectionShortcuts.tsx';
@@ -222,6 +223,9 @@ function EditorApp({ firstRun }: { firstRun: boolean }) {
     <FileProvider>
       <ThemeProvider>
         <StoreProvider>
+          {/* FileProvider sits above the store, so its Save dialog reads the live store through this bridge
+              (PEWORK-1075). Freshness and current records only: durable export selection is unchanged. */}
+          <SaveDialogLiveStoreBridge />
           {/* Directly inside the store, because it reads `hasUnsavedChanges`,
               `currentArgs` and `previewLayers` from it. Above every component that can
               replace the document — the desktop header, the mobile drawer, `Main`'s drop
