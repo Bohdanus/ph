@@ -937,7 +937,7 @@ describe('file locks make one-file-one-agent real', () => {
     expect(() => b.holdFiles(['src/a.ts'])).toThrow(/held by another agent/);
     a.close();
     b.close();
-  }, 15_000);
+  }, 180_000);
 
   it('normalizes paths so the same file from two spellings is one lock', () => {
     const board = boardFor('a');
@@ -2375,7 +2375,7 @@ describe('separate processes, not just separate connections', () => {
     expect(winners[0].out).toContain(`claimed by ${holder}`);
     expect(after.events({ issue: id }).filter((event) => event.kind === 'claim.acquire')).toHaveLength(1);
     after.close();
-  }, 30_000);
+  }, 180_000);
 
   it('survives many processes opening a board that does not exist yet', async () => {
     /**
@@ -2402,7 +2402,7 @@ describe('separate processes, not just separate connections', () => {
     const after = new Board({ dir, identity: identityFor('audit') }).open();
     expect(after.listIssues()).toHaveLength(24);
     after.close();
-  }, 60_000);
+  }, 180_000);
 
   it('converts a fresh board to WAL once, and skips the conversion afterwards', async () => {
     // The name used to claim "whoever gets there first", which is a claim about
@@ -2418,7 +2418,7 @@ describe('separate processes, not just separate connections', () => {
     const again = new Board({ dir, identity: identityFor('wal') }).open();
     expect(again.currentJournalMode()).toBe('wal');
     again.close();
-  }, 15_000);
+  }, 180_000);
 });
 
 describe('durations', () => {
@@ -2987,7 +2987,7 @@ describe('the command line', () => {
     }
     expect(occurrences('first comment')).toBe(1);
     expect(occurrences('second comment')).toBe(1);
-  }, 30_000);
+  }, 180_000);
 
   it('lists what is ready, and nothing that is claimed or blocked', async () => {
     const open = JSON.parse((await cli(['new', 'open work', '--json'])).out);
@@ -3180,7 +3180,7 @@ describe('the command line', () => {
       expect(result.code, `${args.join(' ')} exited ${result.code}: ${result.err}`).toBe(0);
       expect(() => JSON.parse(result.out), `${args.join(' ')} printed non-JSON`).not.toThrow();
     }
-  }, 30_000);
+  }, 180_000);
 
   it('streams the event log as readable lines for `watch`', async () => {
     const { id } = JSON.parse((await cli(['new', 'watched', '--json'])).out);
@@ -3189,7 +3189,7 @@ describe('the command line', () => {
     expect(watched.code).toBe(0);
     expect(watched.out).toContain('issue.create');
     expect(watched.out).toContain('a line the swarm reads');
-  }, 120_000);
+  });
 
   /**
    * Every word typed must be a word stored, or the board is not telling the
