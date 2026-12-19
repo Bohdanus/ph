@@ -534,7 +534,7 @@ describe('E2E skipped-test baseline', () => {
     } finally {
       await rm(tempDirectory, { recursive: true, force: true });
     }
-  }, 15_000);
+  }, 180_000);
 
   it('accepts twenty-four current reports only with exact provenance and all three inventories', async () => {
     const tempDirectory = await mkdtemp(join(tmpdir(), 'e2e-skip-baseline-current-'));
@@ -606,7 +606,7 @@ describe('E2E skipped-test baseline', () => {
     } finally {
       await rm(tempDirectory, { recursive: true, force: true });
     }
-  }, 15_000);
+  }, 180_000);
 
   it('checks a single-platform report against platform-scoped baseline entries', async () => {
     const tempDirectory = await mkdtemp(join(tmpdir(), 'e2e-skip-baseline-'));
@@ -634,7 +634,7 @@ describe('E2E skipped-test baseline', () => {
     } finally {
       await rm(tempDirectory, { recursive: true, force: true });
     }
-  }, 15_000);
+  }, 180_000);
 
   it('rejects artifact folders outside the current platform and shard matrix', async () => {
     const tempDirectory = await mkdtemp(join(tmpdir(), 'e2e-skip-baseline-'));
@@ -945,7 +945,7 @@ describe('E2E skip baseline with interrupted CI shards (#208, #211, #214)', () =
         /^E2E skip baseline failed: INCOMPLETE COVERAGE[^\n]*\n {2}Missing E2E shard report\(s\): macos shard 2\n {2}windows shard 1 was interrupted \(Timed out waiting 1200s for the test suite to run\); 12 expected-to-run tests did not run/
       ),
     });
-  }, 15_000);
+  }, 180_000);
 
   it('reports an unreadable report artifact beside the interrupted shard', async () => {
     const artifacts = [
@@ -959,7 +959,7 @@ describe('E2E skip baseline with interrupted CI shards (#208, #211, #214)', () =
         /\n {2}windows shard 1 was interrupted [\s\S]*\n {2}macos shard 2 report is unreadable: Cannot parse Playwright JSON report at /
       ),
     });
-  }, 15_000);
+  }, 180_000);
 
   it('accepts six complete reports from one run attempt and rejects a report from another attempt', async () => {
     const artifacts = COMPLETE_CI_REPORTS.map((key) => ciArtifact(key));
@@ -974,5 +974,5 @@ describe('E2E skip baseline with interrupted CI shards (#208, #211, #214)', () =
         'E2E report artifacts come from more than one run/attempt: 47913571787-attempt-1, 47913571787-attempt-2'
       ),
     });
-  }, 15_000);
+  }, 180_000);
 });

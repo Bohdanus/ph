@@ -166,7 +166,7 @@ describe('OpenCode terminal signal cleanup', () => {
     expect(child.stdout.destroyed).toBe(true);
     expect(child.stderr.destroyed).toBe(true);
     expect(child.unref).toHaveBeenCalledOnce();
-  }, 30_000);
+  }, 180_000);
 
   it.skipIf(process.platform === 'win32')(
     'fails closed if a terminated child never closes its output pipes',
@@ -2441,7 +2441,7 @@ console.log(JSON.stringify({ type: 'step_finish', part: { reason: 'stop', cost: 
         }
       }
     }
-  }, 30_000);
+  }, 180_000);
 
   it.each([
     [

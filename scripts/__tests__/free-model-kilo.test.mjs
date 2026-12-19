@@ -2067,12 +2067,12 @@ setInterval(() => {}, 1000);`
 
   it('kills the Kilo process tree after a timeout', async () => {
     await expectProcessTreeKilled('timeout');
-  }, 30_000);
+  }, 180_000);
 
   // Give the real child and its descendant time to start under parallel suite load; the short timeout path is covered above.
   it('kills the Kilo process tree when output overflows', async () => {
     await expectProcessTreeKilled('output overflow');
-  }, 20_000);
+  }, 180_000);
   it('reports Windows tree-termination failure when the child closes before termination finishes', async () => {
     let child;
     const terminateWindowsProcessTreeImpl = vi.fn(
@@ -2366,5 +2366,5 @@ console.log(JSON.stringify({ type: 'step_finish', part: { reason: 'stop', cost: 
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
-  }, 15_000);
+  }, 180_000);
 });

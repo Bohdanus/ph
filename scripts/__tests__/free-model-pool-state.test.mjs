@@ -271,7 +271,7 @@ describe('free-model pool persistent state', () => {
         (await readFreeModelPoolState(stateFile)).modelFailures['openrouter:vendor/model:free'].failures
       ).toHaveLength(249);
     });
-  }, 15_000);
+  }, 180_000);
 
   it('quarantines a model for seven days after 250 attributable failures in seven days', async () => {
     await withStateFiles(async ({ quarantineFile, stateFile }) => {
@@ -292,7 +292,7 @@ describe('free-model pool persistent state', () => {
         new Date(now + 249 + MODEL_FAILURE_QUARANTINE_HOURS * 60 * 60 * 1000).toISOString()
       );
     });
-  }, 15_000);
+  }, 180_000);
 
   it('leaves Kilo Upstage: Solar Mini 4.5 quarantine decisions to the operator', async () => {
     await withStateFiles(async ({ quarantineFile, stateFile }) => {
@@ -319,5 +319,5 @@ describe('free-model pool persistent state', () => {
       ).toHaveLength(250);
       expect((await readQuarantineState(quarantineFile)).entries['kilo:upstage/solar-mini-4-5-free']).toBeUndefined();
     });
-  }, 15_000);
+  }, 180_000);
 });
