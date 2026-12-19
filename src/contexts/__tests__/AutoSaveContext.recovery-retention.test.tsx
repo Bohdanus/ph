@@ -44,6 +44,17 @@ vi.mock('../autosave-storage.ts', () => ({
     storage.clears += 1;
     storage.slot = null;
   }),
+  // PEWORK-1067: a replaced document's copy is retired by compare-delete; a delete it commits counts as a clear.
+  clearAutosaveIfCurrent: vi.fn(async (accepts: (record: { metadata: unknown; buffer: ArrayBuffer }) => boolean) => {
+    const current = storage.slot;
+    if (!current) return { status: 'missing' };
+    if (!accepts({ metadata: current.metadata, buffer: current.buffer.slice(0) })) {
+      return { status: 'other-copy', current: current.metadata };
+    }
+    storage.clears += 1;
+    storage.slot = null;
+    return { status: 'deleted', deleted: current.metadata };
+  }),
 }));
 
 vi.mock('../psd-utils.ts', () => ({
