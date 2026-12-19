@@ -1,4 +1,5 @@
 import { finishDisposals } from './disposal-errors.ts';
+import { replaceFilterHistoryTail, type FilterHistoryTail } from './filter-history-tail.ts';
 import React, {
   createContext,
   useContext,
@@ -78,6 +79,7 @@ import {
   deriveMergeDocumentEntry,
   deriveReorderLayersEntry,
   durableAppendDiagnostic,
+  validatePlannedDurableEntry,
   type SourceBackedEntryContext,
 } from './history-append.ts';
 import { replayDurableAtCursor, replayDurableDocument, type DurableReplayLayer } from './durable-replay.ts';
@@ -265,6 +267,8 @@ export type StoreData = {
   /** Internal adoption registration; the action is not part of public dispatch. */
   adoptLayerBitmaps: (bitmaps: readonly BitmapSource[]) => void;
   publishDurableNavigationPresentation: (attemptId?: number) => Promise<DurableNavigationPresentationOutcome>;
+  /** Resume durable presentation after a live filter session ends. */
+  finishLiveFilterPresentation: (tail: FilterHistoryTail, documentId: string, documentRevision: number) => void;
   /** Starts a unique replay attempt scoped to a document generation. */
   beginHistoryReplayPresentation: (documentId: string, documentRevision: number) => number;
   /** True only while the supplied attempt is the current, unfinished replay. */
@@ -387,6 +391,10 @@ type ReorderLayersAction = ReorderLayersIntentAction | ReorderLayersCommittedAct
 type CommitDocumentEditIntentPayload = {
   updates?: StoreUpdates;
   historyItem: HistoryItem;
+  /** A live filter may replace its own unchanged final entry. */
+  replaceFilterTail?: FilterHistoryTail;
+  /** Keep replay off the live interaction path until the session ends. */
+  deferFilterPresentation?: boolean;
   /** The durable entry the append boundary planned for this edit. */
   durableEntry?: DurableHistoryEntry | null;
   /** Diagnostics from the append boundary; they are folded into the projection. */
@@ -585,6 +593,7 @@ const initialState: StoreData = {
   promoteLayerPresentation: () => undefined,
   publishRuntimePresentation: () => undefined,
   adoptLayerBitmaps: () => undefined,
+  finishLiveFilterPresentation: () => undefined,
   publishDurableNavigationPresentation: async () => ({ status: 'legacy-fallback', reason: 'stale', cursor: -1 }),
   beginHistoryReplayPresentation: () => 0,
   isHistoryReplayPresentationCurrent: () => true,
@@ -1144,10 +1153,15 @@ function reducer(state: StoreData, action: StoreAction): StoreData {
       )
         return state;
       const committedPayload = action.payload as CommitDocumentEditCommittedPayload;
-      const timeline = updateHistoryTimeline(
-        { entries: state.history, cursor: state.historyIndex, branchRevision: state.branchRevision },
-        { type: 'append', entry: committedPayload.historyItem }
-      );
+      const priorTimeline = {
+        entries: state.history,
+        cursor: state.historyIndex,
+        branchRevision: state.branchRevision,
+      };
+      const timeline = committedPayload.replaceFilterTail
+        ? replaceFilterHistoryTail(priorTimeline, committedPayload.replaceFilterTail, committedPayload.historyItem)
+        : updateHistoryTimeline(priorTimeline, { type: 'append', entry: committedPayload.historyItem });
+      if (!timeline) return state;
       return projectPublishedTimeline(state, { ...committedPayload, timeline });
     }
     case 'APPLY_HISTORY_REPLAY': {
@@ -1894,6 +1908,33 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const publishDurableAppendPresentation = (state: StoreData, document: DurableDocument) =>
     publishDurablePresentation(state, document, document.cursor, true);
 
+  const finishLiveFilterPresentation = (tail: FilterHistoryTail, documentId: string, documentRevision: number) => {
+    // Replay clones and traverses the full document. Start it after the dialog
+    // closes, and only if the exact tail still describes the current document.
+    const resume = (retries: number) => {
+      const current = latestStateRef.current;
+      const document = current.durableStatus === 'current' ? current.durableDocument : null;
+      if (
+        !isStoreMountedRef.current ||
+        !document ||
+        current.documentId !== documentId ||
+        current.documentRevision !== documentRevision ||
+        current.branchRevision !== tail.branchRevision ||
+        current.historyIndex !== tail.cursor ||
+        current.history[tail.cursor]?.id !== tail.entryId ||
+        current.history[tail.cursor]?.layerId !== tail.layerId ||
+        durablePresentationGateReason(current.history, current.historyIndex) !== null
+      )
+        return;
+      if (Object.keys(previewLayersRef.current).length > 0) {
+        if (retries > 0) setTimeout(() => resume(retries - 1), 250);
+        return;
+      }
+      void publishDurableAppendPresentation(current, document);
+    };
+    setTimeout(() => resume(8), 0);
+  };
+
   const dispatchAction = (action: StoreAction) => {
     // Legacy writers still submit HistoryItem; conversion and registry ownership
     // happen here so the reducer remains a pure atomic state transition.
@@ -2098,6 +2139,70 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return;
     }
     if (action.type === 'COMMIT_DOCUMENT_EDIT') {
+      if (action.payload.replaceFilterTail) {
+        const timeline = replaceFilterHistoryTail(
+          {
+            entries: currentState.history,
+            cursor: currentState.historyIndex,
+            branchRevision: currentState.branchRevision,
+          },
+          action.payload.replaceFilterTail,
+          action.payload.historyItem
+        );
+        if (!timeline) return;
+        // A filter operation carries only arguments. Reuse the frozen durable prefix
+        // after checking the exact tail and independently validating the new operation.
+        const base = currentState.durableStatus === 'current' ? currentState.durableDocument : null;
+        const planned = action.payload.durableEntry;
+        const canReplace =
+          base &&
+          base.documentId === currentState.documentId &&
+          base.documentRevision === currentState.documentRevision &&
+          base.branchRevision === currentState.branchRevision &&
+          base.cursor === base.history.length - 1 &&
+          base.history.at(-1)?.id === action.payload.historyItem.id &&
+          base.history.at(-1)?.operation.kind === 'apply-raster-processor' &&
+          planned?.id === action.payload.historyItem.id &&
+          planned.operation.kind === 'apply-raster-processor' &&
+          planned.operation.processorId === 'filter' &&
+          validatePlannedDurableEntry(action.payload.historyItem, planned) === null;
+        const converted = canReplace
+          ? {
+              document: refreezeDurableDocument(base, {
+                history: [...base.history.slice(0, -1), planned],
+                branchRevision: timeline.branchRevision,
+                durableRevision: base.durableRevision + 1,
+              }),
+              status: 'current' as const,
+              diagnostics: currentState.durableDiagnostics,
+            }
+          : buildDurableDocument(currentState, [...timeline.entries], timeline.cursor, timeline.branchRevision);
+        const payload: CommitDocumentEditCommittedPayload = {
+          ...action.payload,
+          durableDocument: converted.document,
+          durableStatus: converted.status,
+          durableDiagnostics: converted.diagnostics,
+        };
+        const nextState = projectPublishedTimeline(currentState, {
+          updates: payload.updates,
+          timeline,
+          durableDocument: converted.document,
+          durableStatus: converted.status,
+          durableDiagnostics: converted.diagnostics,
+        });
+        latestStateRef.current = nextState;
+        rawDispatch({ type: 'COMMIT_DOCUMENT_EDIT', payload });
+        retireDepartedPresentationBitmaps(presentationScope, currentState.documentId, nextState);
+        if (
+          !action.payload.deferFilterPresentation &&
+          converted.status === 'current' &&
+          converted.document &&
+          durablePresentationGateReason(timeline.entries, timeline.cursor) === null
+        ) {
+          void publishDurableAppendPresentation(nextState, converted.document);
+        }
+        return;
+      }
       const timeline = updateHistoryTimeline(
         {
           entries: currentState.history,
@@ -2267,6 +2372,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
           if (
             allowBackgroundPresentation &&
+            !action.payload.deferFilterPresentation &&
             durableAppendReady &&
             published.converted.status === 'current' &&
             published.converted.document
@@ -2321,7 +2427,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // commit that swaps a layer's cache all leave a published bitmap behind
       // with no remaining reference.
       retireDepartedPresentationBitmaps(presentationScope, currentState.documentId, nextState);
-      if (allowBackgroundPresentation && converted.status === 'current' && converted.document) {
+      if (
+        allowBackgroundPresentation &&
+        !action.payload.deferFilterPresentation &&
+        converted.status === 'current' &&
+        converted.document
+      ) {
         void publishDurableAppendPresentation(nextState, converted.document);
       }
       return;
@@ -2667,6 +2778,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     publishRuntimePresentation,
     adoptLayerBitmaps,
     publishDurableNavigationPresentation: publishDurableNavigation,
+    finishLiveFilterPresentation,
     beginHistoryReplayPresentation,
     isHistoryReplayPresentationCurrent,
     hasPendingHistoryReplayPresentation,

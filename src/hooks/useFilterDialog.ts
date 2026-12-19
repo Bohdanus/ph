@@ -1,9 +1,13 @@
+import { isEqual } from 'lodash-es';
+import { TOOL_ACTION } from '../util/constants.ts';
+import type { FilterHistoryTail } from '../contexts/filter-history-tail.ts';
+import { isLiveFilterCandidate, LIVE_FILTER_MAX_LATENCY_MS } from './filter-live-eligibility.ts';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useStore } from '../contexts/StoreContext.tsx';
 import { useLayers } from '../contexts/useLayer.ts';
 import { stageProcessorInput } from '../contexts/presentation-evaluator.ts';
 import type { Layer, LayerId } from '../contexts/layer-types.ts';
-import { sameLayerMaterializationInputs } from '../contexts/layer-presentation.ts';
+import { sameLayerExceptPresentation, sameLayerMaterializationInputs } from '../contexts/layer-presentation.ts';
 import { MAX_RASTER_SELECTION_PIXELS } from '../util/selection-mask.ts';
 import { getActiveSelection, getSelectionProcessorSnapshot } from '../util/selection.ts';
 import {
@@ -35,6 +39,7 @@ import {
 } from './raster-command-refusal.ts';
 import {
   ownsPreviewSlot,
+  reusableDraftPreview,
   registerFilterGalleryDraftOwner,
   releaseDraftPreview,
   type FilterPreviewDraft,
@@ -46,7 +51,7 @@ import { useGpuRetryWhileRefused } from './useGpuRetryWhileRefused.ts';
 
 /**
  * A filter command's dialog (PEWORK-245, FLT-06): `Filter ▸ Blur ▸ Gaussian Blur…` and the commands
- * that follow it. One filter, its parameters from the registry schema, a live preview, OK and Cancel.
+ * that follow it. One filter and its parameters from the registry schema.
  *
  * **The session.** Opening the dialog captures the document (id, revision, branch and history
  * index), the active layer and, once it previews, the exact preview record it installed in that
@@ -60,6 +65,10 @@ import { useGpuRetryWhileRefused } from './useGpuRetryWhileRefused.ts';
  *   that is refused or fails removes the dialog's own preview, so the canvas never shows a result
  *   for values the dialog no longer holds. Identity values (`FilterDefinition.isIdentity`) show the
  *   layer's own pixels without running the filter.
+ * - **Automatic sessions** publish an owned preview after a short quiet period. Further changes
+ *   replace the session’s unchanged history tail and render from the original raster. If the
+ *   elapsed-time check fails, the dialog returns to explicit Apply. The check measures application
+ *   work and cannot establish the time of the compositor’s next paint.
  * - **Cancel** removes only the preview record the session installed (a newer preview in the slot,
  *   another tool's or another session's, is left alone) and records nothing.
  * - **OK** first checks the session against the store as it is now: same document, revision,
@@ -147,6 +156,8 @@ export type FilterDialogOptions = Readonly<{
   readRaster?: (layer: Layer) => FilterRaster;
   /** For tests: the scheduler, clock and slice budget of a sliced run; `runSliced`'s own by default. */
   slicedRun?: Pick<SlicedRunOptions, 'yieldToEventLoop' | 'now' | 'sliceBudgetMs'>;
+  /** Override hardware admission in deterministic session tests. */
+  liveCandidate?: (type: RegisteredFilterType, width: number, height: number) => boolean;
 }>;
 
 /** How far a sliced run is: whole percent, and the time left once enough has run to say. */
@@ -185,8 +196,9 @@ export const useFilterDialog = ({
   gpuState = getGpuState,
   readRaster,
   slicedRun,
+  liveCandidate = isLiveFilterCandidate,
 }: FilterDialogOptions) => {
-  const [{ previewLayers, getCurrentState, layers, activeLayerId }] = useStore();
+  const [{ previewLayers, getCurrentState, layers, activeLayerId, finishLiveFilterPresentation }] = useStore();
   const layerCallbacks = useLayers();
   const definition = getFilterDefinition(type);
   const label = definition.label;
@@ -196,11 +208,33 @@ export const useFilterDialog = ({
   const [preview, setPreview] = useState(true);
   const [status, setStatus] = useState<RasterCommandRefusal | null>(null);
   const [progress, setProgress] = useState<FilterRunProgress | null>(null);
+  const [liveDisabled, setLiveDisabled] = useState(false);
+  const [liveAdmitted, setLiveAdmitted] = useState(false);
+  const [previewReady, setPreviewReady] = useState(false);
+  const liveApply = !sliced && !liveDisabled && liveAdmitted;
+  const finishLiveRef = useRef<(() => Promise<RasterCommandResult>) | null>(null);
+  const liveModeRef = useRef(false);
+  const liveDisabledRef = useRef(false);
+  useLayoutEffect(() => {
+    liveModeRef.current = liveApply;
+  }, [liveApply]);
+  const baselineRef = useRef<Layer | null>(null);
+  const tailRef = useRef<FilterHistoryTail | null>(null);
+  const inputTimeRef = useRef<number | null>(null);
+  const selectionRef = useRef<ReturnType<typeof getActiveSelection>>(null);
+  const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const requestPreviewRef = useRef<(() => void) | null>(null);
+  const cancelSettle = useCallback(() => {
+    if (settleTimerRef.current !== null) clearTimeout(settleTimerRef.current);
+    settleTimerRef.current = null;
+  }, []);
+
   // PEWORK-1036: a GPU refusal left on screen asks the GPU again after the backoff; the subscription below re-previews.
   useGpuRetryWhileRefused(!sliced && status?.code === 'needs-gpu');
 
   const liveRef = useRef({
     getCurrentState,
+    finishLiveFilterPresentation,
     layerCallbacks,
     onClose,
     schedulePreview,
@@ -215,6 +249,7 @@ export const useFilterDialog = ({
   useLayoutEffect(() => {
     liveRef.current = {
       getCurrentState,
+      finishLiveFilterPresentation,
       layerCallbacks,
       onClose,
       schedulePreview,
@@ -262,6 +297,8 @@ export const useFilterDialog = ({
         state.branchRevision === session.branchRevision &&
         state.historyIndex === session.historyIndex &&
         state.activeLayerId === session.layerId &&
+        ((!liveModeRef.current && !tailRef.current) ||
+          getActiveSelection(state.selections ?? [], state.activeSelectionId ?? null) === selectionRef.current) &&
         Boolean(state.layers[session.layerId]) &&
         sameLayerMaterializationInputs(session.baseLayer, state.layers[session.layerId]) &&
         (session.entry === null || previewLayers.current[session.layerId] === session.entry)
@@ -274,12 +311,16 @@ export const useFilterDialog = ({
   const close = useCallback(() => {
     if (closedRef.current) return;
     closedRef.current = true;
+    cancelSettle();
     abortRef.current?.abort();
     cancelPending();
     releaseOwnPreview();
+    const session = sessionRef.current;
+    if (tailRef.current && session)
+      liveRef.current.finishLiveFilterPresentation(tailRef.current, session.documentId, session.documentRevision);
     sessionRef.current = null;
     liveRef.current.onClose();
-  }, [cancelPending, releaseOwnPreview]);
+  }, [cancelPending, cancelSettle, releaseOwnPreview]);
 
   /** Why the command cannot run on the session's layer now, or null: `rasterCommandRefusal`'s answer. */
   const currentRefusal = useCallback((): RasterCommandRefusal | null => {
@@ -337,7 +378,7 @@ export const useFilterDialog = ({
       const refused = currentRefusal();
       if (refused) return { kind: 'refused', refusal: refused };
       // `rasterCommandRefusal` answers `no-layer` and `no-pixels` first, so both are present here.
-      const target = layer!;
+      const target = tailRef.current && baselineRef.current ? baselineRef.current : layer!;
       // A filter with a GPU form runs on the GPU only (PEWORK-1027): with no usable GPU, at any
       // size, or a side over its texture limit, refuse here, before anything runs. A sliced filter
       // has no GPU form, so the rule does not apply to it.
@@ -405,6 +446,126 @@ export const useFilterDialog = ({
     }
   }, []);
 
+  /** Publish the exact owned preview, replacing only this session's unchanged history tail. */
+  const commitLivePreview = useCallback(
+    async (built: Extract<BuiltArgs, { kind: 'args' }>): Promise<boolean> => {
+      const session = sessionRef.current;
+      if (!session || !isCurrentSession(session) || committingRef.current) return false;
+      const state = liveRef.current.getCurrentState();
+      const record = reusableDraftPreview(session, state, previewLayers.current, built.toolArgs);
+      if (!record) return false;
+      if (!baselineRef.current) {
+        // Presentation bitmaps may be retired after commit. Own a stable copy of the original raster.
+        const source = session.baseLayer.tmpCanvas ?? session.baseLayer.bitmap;
+        if (!source || source.width < 1 || source.height < 1) return false;
+        try {
+          const canvas = new OffscreenCanvas(source.width, source.height);
+          const context = canvas.getContext('2d');
+          if (!context) return false;
+          context.drawImage(source, 0, 0);
+          baselineRef.current = { ...session.baseLayer, bitmap: canvas, tmpCanvas: canvas };
+        } catch {
+          return false;
+        }
+      }
+      const inputTime = inputTimeRef.current;
+      const priorTail = tailRef.current;
+      committingRef.current = true;
+      try {
+        let result = false;
+        try {
+          result = await liveRef.current.layerCallbacks.updateLayerByTool({
+            id: built.layerId,
+            toolArgs: built.toolArgs,
+            expectedPreview: {
+              record,
+              layerId: session.layerId,
+              documentId: session.documentId,
+              documentRevision: session.documentRevision,
+              branchRevision: session.branchRevision,
+              historyIndex: session.historyIndex,
+            },
+            deferFilterPresentation: true,
+            ...(tailRef.current ? { replaceFilterTail: tailRef.current } : {}),
+          });
+        } catch (error) {
+          // Cleanup can fail after the store has published. Reconcile the exact
+          // expected transition below before deciding whether another apply is safe.
+          console.error('Live filter publication reported a failure', error);
+          result = true;
+        }
+        if (!result) return false;
+        const next = liveRef.current.getCurrentState();
+        const entry = next.history[next.historyIndex];
+        const layer = next.layers[session.layerId];
+        if (
+          !entry ||
+          !layer ||
+          next.documentId !== session.documentId ||
+          next.documentRevision !== session.documentRevision ||
+          entry.actionName !== TOOL_ACTION ||
+          entry.layerId !== session.layerId ||
+          (next.branchRevision ?? 0) !== session.branchRevision + 1 ||
+          next.historyIndex !== session.historyIndex + (priorTail ? 0 : 1) ||
+          (priorTail && entry.id !== priorTail.entryId) ||
+          !isEqual(entry.args, built.toolArgs)
+        )
+          return false;
+        tailRef.current = {
+          entryId: entry.id,
+          layerId: session.layerId,
+          branchRevision: next.branchRevision ?? 0,
+          cursor: next.historyIndex,
+        };
+        sessionRef.current = {
+          ...session,
+          baseLayer: layer,
+          entry: null,
+          documentRevision: next.documentRevision,
+          branchRevision: next.branchRevision ?? 0,
+          historyIndex: next.historyIndex,
+        };
+        rememberedParams.set(type, { ...built.stack.filters[0]!.params });
+        if (inputTimeRef.current === inputTime) inputTimeRef.current = null;
+        return true;
+      } finally {
+        committingRef.current = false;
+        if (inputTimeRef.current !== null && inputTimeRef.current !== inputTime) requestPreviewRef.current?.();
+      }
+    },
+    [isCurrentSession, previewLayers, type]
+  );
+
+  const scheduleLiveSettlement = useCallback(
+    (built: Extract<BuiltArgs, { kind: 'args' }>) => {
+      cancelSettle();
+      if (!liveModeRef.current || inputTimeRef.current === null) return;
+      const inputTime = inputTimeRef.current;
+      settleTimerRef.current = setTimeout(() => {
+        settleTimerRef.current = null;
+        if (closedRef.current || !liveModeRef.current || inputTimeRef.current !== inputTime) return;
+        if (performance.now() - inputTime > LIVE_FILTER_MAX_LATENCY_MS) {
+          liveDisabledRef.current = true;
+          setLiveDisabled(true);
+          return;
+        }
+        void commitLivePreview(built)
+          .catch((error: unknown) => {
+            console.error('Live filter settlement failed', error);
+            return false;
+          })
+          .then((committed) => {
+            if ((!committed || performance.now() - inputTime > LIVE_FILTER_MAX_LATENCY_MS) && !closedRef.current) {
+              liveDisabledRef.current = true;
+              liveModeRef.current = false;
+              setLiveDisabled(true);
+            }
+          });
+      }, 100);
+    },
+    [cancelSettle, commitLivePreview]
+  );
+
   /** One preview, with the values current now. */
   const runPreview = useCallback(() => {
     cancelPendingRef.current = null;
@@ -415,6 +576,7 @@ export const useFilterDialog = ({
       close();
       return;
     }
+    setPreviewReady(true);
     const { params: values, preview: showPreview, layerCallbacks: live } = liveRef.current;
     if (sliced) {
       // No preview, ever: it would run the CPU algorithm on the whole layer in one call. What the
@@ -427,26 +589,63 @@ export const useFilterDialog = ({
       setStatus(null);
       return;
     }
+    const previewStarted = performance.now();
     const built = asOwnRun(() => buildArgs(values, 'preview'));
     if (built.kind === 'refused') {
+      if (liveModeRef.current) {
+        cancelSettle();
+        liveDisabledRef.current = true;
+        setLiveDisabled(true);
+      }
       releaseOwnPreview();
       setStatus(built.refusal);
       return;
     }
-    if (isIdentityFilterStack(built.stack)) {
+    if (isIdentityFilterStack(built.stack) && !tailRef.current) {
       // The result is the layer's own pixels: show those, without running the filter.
       releaseOwnPreview();
       setStatus(null);
       return;
     }
     const { value: previewed, gpuFailure } = asOwnRun(() =>
-      withGpuRunScope(() => live.tempUpdateLayer({ id: built.layerId, toolArgs: built.toolArgs }))
+      withGpuRunScope(() =>
+        live.tempUpdateLayer({
+          id: built.layerId,
+          toolArgs: built.toolArgs,
+          ...(tailRef.current && baselineRef.current
+            ? {
+                filterSession: {
+                  baseline: baselineRef.current,
+                  currentLayer: session.baseLayer,
+                  tail: tailRef.current,
+                },
+              }
+            : {}),
+        })
+      )
     );
     if (previewed) {
       // `tempUpdateLayer` writes a new record on every preview: that record is the session's token.
       sessionRef.current = { ...session, entry: previewLayers.current[built.layerId] ?? null };
       setStatus(null);
+      if (performance.now() - previewStarted > LIVE_FILTER_MAX_LATENCY_MS) {
+        cancelSettle();
+        liveDisabledRef.current = true;
+        setLiveDisabled(true);
+      } else if (!liveModeRef.current && !liveDisabledRef.current) {
+        const size = rasterCommandSize(session.baseLayer);
+        if (liveCandidate(type, size.width, size.height)) {
+          liveModeRef.current = true;
+          setLiveAdmitted(true);
+        }
+      }
+      scheduleLiveSettlement(built);
     } else {
+      cancelSettle();
+      if (liveModeRef.current) {
+        liveDisabledRef.current = true;
+        setLiveDisabled(true);
+      }
       releaseOwnPreview();
       setStatus(gpuRunRefusal(gpuFailure) ?? rasterCommandFailure('filter', 'preview-failed', label));
     }
@@ -461,6 +660,10 @@ export const useFilterDialog = ({
     label,
     previewLayers,
     releaseOwnPreview,
+    scheduleLiveSettlement,
+    cancelSettle,
+    liveCandidate,
+    type,
     sliced,
   ]);
 
@@ -470,10 +673,15 @@ export const useFilterDialog = ({
     cancelPendingRef.current = liveRef.current.schedulePreview(runPreview);
   }, [cancelPending, runPreview]);
 
+  useLayoutEffect(() => {
+    requestPreviewRef.current = requestPreview;
+  }, [requestPreview]);
+
   // Open: capture the session and register it as a draft owner. Unmount: end it.
   useLayoutEffect(() => {
     const state = liveRef.current.getCurrentState();
     closedRef.current = false;
+    selectionRef.current = getActiveSelection(state.selections ?? [], state.activeSelectionId ?? null);
     const baseLayer = state.activeLayerId ? state.layers[state.activeLayerId] : undefined;
     sessionRef.current = baseLayer
       ? {
@@ -489,7 +697,10 @@ export const useFilterDialog = ({
     if (!sessionRef.current)
       setStatus(rasterCommandRefusal('filter', { layer: undefined, layers: {}, foreignPreview: false }, label));
     const unregister = registerFilterGalleryDraftOwner({
-      discard: () => close(),
+      discard: () => {
+        if (liveModeRef.current && finishLiveRef.current) void finishLiveRef.current();
+        else close();
+      },
       preview: () => {
         const session = sessionRef.current;
         if (!session) return null;
@@ -501,12 +712,16 @@ export const useFilterDialog = ({
     return () => {
       unregister();
       abortRef.current?.abort();
+      cancelSettle();
       cancelPending();
       releaseOwnPreview();
+      const session = sessionRef.current;
+      if (!closedRef.current && tailRef.current && session)
+        liveRef.current.finishLiveFilterPresentation(tailRef.current, session.documentId, session.documentRevision);
       sessionRef.current = null;
       closedRef.current = true;
     };
-  }, [cancelPending, close, label, previewLayers, releaseOwnPreview]);
+  }, [cancelPending, cancelSettle, close, label, previewLayers, releaseOwnPreview]);
 
   // Every change of values or of the Preview box asks for one preview, on the next frame.
   useEffect(() => {
@@ -529,17 +744,49 @@ export const useFilterDialog = ({
   // After every render: a session the store has moved past (another document, an undo, its layer
   // gone or no longer active, its preview replaced) is over; the dialog closes and records nothing.
   useLayoutEffect(() => {
-    const session = sessionRef.current;
-    if (session && !closedRef.current && !committingRef.current && !isCurrentSession(session)) close();
+    let session = sessionRef.current;
+    if (!session || closedRef.current || committingRef.current) return;
+    const state = liveRef.current.getCurrentState();
+    const layer = state.layers[session.layerId];
+    // A published raster can be promoted from its canvas to an ImageBitmap while the
+    // history and logical layer stay unchanged. Refresh the ownership fence after promotion.
+    if (
+      tailRef.current &&
+      layer &&
+      session.baseLayer.tmpCanvas &&
+      !layer.tmpCanvas &&
+      layer.bitmap &&
+      sameLayerExceptPresentation(session.baseLayer, layer) &&
+      state.documentId === session.documentId &&
+      state.documentRevision === session.documentRevision &&
+      state.branchRevision === session.branchRevision &&
+      state.historyIndex === session.historyIndex &&
+      state.activeLayerId === session.layerId
+    ) {
+      if (session.entry && previewLayers.current[session.layerId] === session.entry) {
+        liveRef.current.layerCallbacks.cancelLayerPreview(session.layerId);
+      }
+      session = { ...session, baseLayer: layer, entry: null };
+      sessionRef.current = session;
+      requestPreview();
+    }
+    if (!isCurrentSession(session)) close();
   });
 
   const setParam = useCallback(
     (key: string, value: number) => {
       const schema = definition.params.find((candidate) => candidate.key === key);
       if (!schema) return;
-      setParams((current) => ({ ...current, [key]: clampFilterParam(value, schema) }));
+      const current = liveRef.current.params;
+      const next = clampFilterParam(value, schema);
+      if (current[key] === next) return;
+      cancelSettle();
+      inputTimeRef.current = performance.now();
+      const updated = { ...current, [key]: next };
+      liveRef.current.params = updated;
+      setParams(updated);
     },
-    [definition]
+    [cancelSettle, definition]
   );
 
   // While OK's commit is in flight the state is being recorded: Cancel cannot take it back. While a
@@ -549,7 +796,9 @@ export const useFilterDialog = ({
       abortRef.current.abort();
       return;
     }
-    if (!committingRef.current) close();
+    if (committingRef.current) return;
+    if (liveModeRef.current && finishLiveRef.current) void finishLiveRef.current();
+    else close();
   }, [close]);
 
   /**
@@ -667,6 +916,68 @@ export const useFilterDialog = ({
       return stale;
     }
     const values = liveRef.current.params;
+    // A live session, including an explicit fallback after a live commit, always
+    // stages from its original baseline and publishes only the exact owned preview.
+    if (liveModeRef.current || tailRef.current) {
+      cancelSettle();
+      if (inputTimeRef.current === null) {
+        close();
+        return RASTER_COMMAND_OK;
+      }
+      const built = asOwnRun(() => buildArgs(values, 'commit'));
+      if (built.kind === 'refused') {
+        setStatus(built.refusal);
+        return { ok: false, refusal: built.refusal };
+      }
+      if (isIdentityFilterStack(built.stack) && !tailRef.current) {
+        close();
+        return RASTER_COMMAND_OK;
+      }
+      const refused = asOwnRun(() => admissionRefusal(values, 'commit'));
+      if (refused) {
+        setStatus(refused);
+        return { ok: false, refusal: refused };
+      }
+      if (!reusableDraftPreview(session, liveRef.current.getCurrentState(), previewLayers.current, built.toolArgs)) {
+        const { value: staged, gpuFailure } = asOwnRun(() =>
+          withGpuRunScope(() =>
+            liveRef.current.layerCallbacks.tempUpdateLayer({
+              id: built.layerId,
+              toolArgs: built.toolArgs,
+              ...(tailRef.current && baselineRef.current
+                ? {
+                    filterSession: {
+                      baseline: baselineRef.current,
+                      currentLayer: session.baseLayer,
+                      tail: tailRef.current,
+                    },
+                  }
+                : {}),
+            })
+          )
+        );
+        if (!staged) {
+          const refusal = gpuRunRefusal(gpuFailure) ?? rasterCommandFailure('filter', 'commit-refused', label);
+          setStatus(refusal);
+          return { ok: false, refusal };
+        }
+        sessionRef.current = { ...session, entry: previewLayers.current[built.layerId] ?? null };
+      }
+      const committed = await commitLivePreview(built).catch((error: unknown) => {
+        console.error('Live filter publication failed', error);
+        return false;
+      });
+      if (!committed) {
+        liveDisabledRef.current = true;
+        liveModeRef.current = false;
+        setLiveDisabled(true);
+        const refusal = rasterCommandFailure('filter', 'commit-refused', label);
+        setStatus(refusal);
+        return { ok: false, refusal };
+      }
+      close();
+      return RASTER_COMMAND_OK;
+    }
     const built = asOwnRun(() => buildArgs(values, 'commit'));
     if (built.kind === 'refused') {
       setStatus(built.refusal);
@@ -731,16 +1042,23 @@ export const useFilterDialog = ({
     asOwnRun,
     buildArgs,
     cancelPending,
+    cancelSettle,
     close,
+    commitLivePreview,
     gpuRunRefusal,
     isCurrentSession,
     label,
     releaseOwnPreview,
     requestPreview,
+    previewLayers,
     runSlicedComputation,
     sliced,
     type,
   ]);
+
+  useLayoutEffect(() => {
+    finishLiveRef.current = ok;
+  }, [ok]);
 
   // The layer's raster size, for the estimate: the staging `tempUpdateLayer` would do.
   const activeLayer = activeLayerId ? layers[activeLayerId] : undefined;
@@ -752,6 +1070,8 @@ export const useFilterDialog = ({
   return {
     definition,
     params,
+    live: liveApply,
+    previewReady,
     setParam,
     preview,
     setPreview,

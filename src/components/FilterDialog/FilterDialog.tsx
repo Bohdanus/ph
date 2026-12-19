@@ -7,7 +7,8 @@ import type { FilterParamSchema, FilterParamUnit, RegisteredFilterType } from '.
 
 /**
  * A filter command's dialog (PEWORK-245), generated from the filter's parameter schema: per
- * parameter a slider and a number field, then Preview (on by default), OK and Cancel. Enter is OK
+ * parameter a slider and a number field. Eligible sessions apply automatically and show Done.
+ * Other sessions show Preview where supported, Apply and Cancel. Enter finishes
  * from any control but a button (a button's own Enter presses it), Escape is Cancel, and the
  * keyboard and focus stay inside through `useDialogFocusContainment`.
  *
@@ -170,6 +171,8 @@ export default function FilterDialog({ type, onClose, schedulePreview }: FilterD
   const {
     definition,
     params,
+    live,
+    previewReady,
     setParam,
     preview,
     setPreview,
@@ -233,6 +236,7 @@ export default function FilterDialog({ type, onClose, schedulePreview }: FilterD
         onSubmit={onSubmit}
         className="absolute right-4 top-16 w-[min(22rem,calc(100vw-2rem))] rounded-lg border border-gray-300 bg-white p-4 shadow-xl dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
         data-testid="filter-dialog-form"
+        data-filter-preview-ready={previewReady}
       >
         <h2 id={titleId} className="m-0 mb-4 text-lg font-semibold" data-testid="filter-dialog-title">
           {definition.label}
@@ -263,7 +267,7 @@ export default function FilterDialog({ type, onClose, schedulePreview }: FilterD
               </p>
             )}
           </div>
-        ) : (
+        ) : live ? null : (
           <label className="mb-4 flex min-h-9 items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
             <input
               type="checkbox"
@@ -313,24 +317,38 @@ export default function FilterDialog({ type, onClose, schedulePreview }: FilterD
           </p>
         )}
         <div className="flex justify-end">
-          <button
-            ref={cancelRef}
-            type="button"
-            className={DIALOG_SECONDARY_BUTTON}
-            disabled={busy && !sliced}
-            onClick={cancel}
-            data-testid="filter-dialog-cancel"
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            className={`${PRIMARY_BUTTON} min-w-[5rem]`}
-            disabled={busy}
-            data-testid="filter-dialog-ok"
-          >
-            OK
-          </button>
+          {live ? (
+            <button
+              type="button"
+              className={PRIMARY_BUTTON}
+              disabled={busy}
+              onClick={() => void submit()}
+              data-testid="filter-dialog-done"
+            >
+              Done
+            </button>
+          ) : (
+            <>
+              <button
+                ref={cancelRef}
+                type="button"
+                className={DIALOG_SECONDARY_BUTTON}
+                disabled={busy && !sliced}
+                onClick={cancel}
+                data-testid="filter-dialog-cancel"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className={`${PRIMARY_BUTTON} min-w-[5rem]`}
+                disabled={busy}
+                data-testid="filter-dialog-ok"
+              >
+                OK
+              </button>
+            </>
+          )}
         </div>
       </form>
     </div>,

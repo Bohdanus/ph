@@ -1,3 +1,4 @@
+import { setFilterLiveAdmissionForTest } from './helpers/filter-live-admission';
 import path from 'node:path';
 import { expect, test, type Page, type TestInfo } from './fixtures/extended-test';
 import { E2E_DEFAULT_DOCUMENT_STORAGE_KEY } from '../src/testing/e2e-startup.ts';
@@ -11,6 +12,9 @@ import { expectNoDiscardPrompt } from './helpers/discard-prompt';
 import { getRedoButton, getUndoButton } from './helpers/history-helpers';
 import { waitForCommittedAnts } from './helpers/selection-ants';
 import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
+
+// These cases cover the explicit Apply fallback. Automatic sessions have separate coverage.
+test.beforeEach(async ({ page }) => setFilterLiveAdmissionForTest(page, false));
 
 /**
  * PEWORK-246 (FLT-07): `Filter ▸ Sharpen ▸ Unsharp Mask…` and `Filter ▸ Other ▸ High Pass…` end to

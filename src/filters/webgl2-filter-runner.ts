@@ -1,3 +1,4 @@
+import { classifyWebGLRenderer, readWebGLRendererInput } from '../engine/verification/webgl-renderer-record.ts';
 import { activeFilters, type FilterStack, type FilterType } from './filter-stack.ts';
 import { gaussianWeights } from './gaussian.ts';
 import type { ReduceColorFringingParams } from './reduce-color-fringing.ts';
@@ -403,6 +404,17 @@ class WebGL2FilterRunner {
       return this.gl.isContextLost() !== false;
     } catch {
       return true;
+    }
+  }
+
+  /** The unmasked hardware renderer, when the browser provides one. */
+  get hardwareRenderer(): string | null {
+    try {
+      if (this.contextLost) return null;
+      const record = classifyWebGLRenderer(readWebGLRendererInput(this.gl));
+      return record.kind === 'hardware' ? record.renderer : null;
+    } catch {
+      return null;
     }
   }
 
