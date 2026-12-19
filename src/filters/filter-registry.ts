@@ -6,6 +6,7 @@ import {
   studioFilterApron,
 } from '../util/studio-filters.ts';
 import { boxBlur, BOX_BLUR_MAX_RADIUS } from './box-blur.ts';
+import { reduceColorFringingInt } from './defringe-int.ts';
 import { GAUSSIAN_MAX_RADIUS, gaussianBlurRgba8, gaussianWeights } from './gaussian.ts';
 import {
   highPass,
@@ -18,6 +19,14 @@ import {
   unsharpMask,
   unsharpMaskFromBlur,
 } from './unsharp-mask.ts';
+import {
+  fringeHalo,
+  FRINGE_MAX_AMOUNT,
+  FRINGE_MAX_REACH,
+  FRINGE_MAX_WIDTH,
+  FRINGE_MIN_REACH,
+  type ReduceColorFringingParams,
+} from './reduce-color-fringing.ts';
 import type { SlicedJob } from './sliced-runner.ts';
 import {
   createStudioFilterJob,
@@ -55,7 +64,8 @@ import { INVERT_FRAGMENT_SHADER, type WebGL2FilterRunner } from './webgl2-filter
  *   So the optional `mask` argument of the PEWORK-247 utils (a straight-RGBA blend) is never passed.
  *
  * Registered: Invert (point, with v1 semantics), Box Blur, Gaussian Blur, Unsharp Mask and High Pass
- * (neighbourhood), and, since PEWORK-248, Median, Surface Blur and Dust and Scratches. The other
+ * (neighbourhood), since PEWORK-248 Median, Surface Blur and Dust and Scratches, and since PEWORK-1039
+ * Reduce Color Fringing (GPU only, its integer `cpu` the byte oracle). The other
  * PEWORK-247 utils are not registered yet; see the PEWORK-241 report for why each waits.
  *
  * **CPU filters that run in slices.** Median, Surface Blur and Dust and Scratches have no GPU form
@@ -412,6 +422,89 @@ const highPassDefinition = {
   },
 } as const satisfies FilterDefinition;
 
+/** The four stored integers as the oracle and the runner read them (the strict reader has checked them). */
+const fringeParams = (params: FilterParams): ReduceColorFringingParams => ({
+  purpleAmount: params.purpleAmount,
+  greenAmount: params.greenAmount,
+  fringeWidth: params.fringeWidth,
+  reach: params.reach,
+});
+
+const reduceColorFringingDefinition = {
+  type: 'other.fringe-reduction',
+  label: 'Reduce Color Fringing',
+  menuPath: ['Filter', 'Other', 'Reduce Color Fringing…'],
+  kind: 'neighbourhood',
+  // NOT an Adobe command and never called "Defringe" (ADR 0011 D9; `Layer > Matting > Defringe` is a different
+  // feature): this app's own filter, under Filter > Other. The stored id never contains the label, so the label
+  // may change. Ranges are the oracle's (`defringe-int.ts`, `reduce-color-fringing.ts`), all integers; the
+  // defaults are the contract's: both amounts at full strength, fringe width 1, reach 4
+  // (`docs/implementation/ph-defringe-filter.md`, Parameters).
+  params: [
+    {
+      key: 'purpleAmount',
+      label: 'Purple Amount',
+      type: 'integer',
+      min: 0,
+      max: FRINGE_MAX_AMOUNT,
+      step: 1,
+      default: 100,
+      unit: 'percent',
+      slider: 'linear',
+    },
+    {
+      key: 'greenAmount',
+      label: 'Green Amount',
+      type: 'integer',
+      min: 0,
+      max: FRINGE_MAX_AMOUNT,
+      step: 1,
+      default: 100,
+      unit: 'percent',
+      slider: 'linear',
+    },
+    {
+      key: 'fringeWidth',
+      label: 'Fringe Width',
+      type: 'integer',
+      min: 0,
+      max: FRINGE_MAX_WIDTH,
+      step: 1,
+      default: 1,
+      unit: 'px',
+      slider: 'linear',
+    },
+    {
+      key: 'reach',
+      label: 'Reach',
+      type: 'integer',
+      min: FRINGE_MIN_REACH,
+      max: FRINGE_MAX_REACH,
+      step: 1,
+      default: 4,
+      unit: 'px',
+      slider: 'linear',
+    },
+  ],
+  // reach + max(3, fringeWidth + 1): 4 to 12 pixels, 7 by default.
+  halo: (params) => fringeHalo(fringeParams(params)),
+  // Both amounts 0: every gate is 0 and the oracle returns the input's bytes, whatever the width and reach.
+  isIdentity: (params) => params.purpleAmount === 0 && params.greenAmount === 0,
+  usesSeed: false,
+  algo: 1,
+  algorithms: {
+    // `defringe-int.ts` as of PEWORK-1039 (DF-2): the integer / fixed-point design, the BYTE ORACLE. The product
+    // path is the GPU form (DF-3, `webgl2-defringe.ts`), equal to it byte for byte; `cpu` never runs outside a
+    // test (ADR 0011 D1/D9). A change to any table, constant or rounding is a new algo.
+    1: {
+      cpu: (raster, params, edge) => reduceColorFringingInt(raster, fringeParams(params), edge),
+      gpu: {
+        run: (runner, { data, width, height }, params) => runner.defringe(data, width, height, fringeParams(params)),
+      },
+    },
+  },
+} as const satisfies FilterDefinition;
+
 /**
  * The CPU algorithm and its sliced form for one of the three studio filters, from one spec builder,
  * so the two cannot be given different arithmetic: `cpu` is the util's whole-raster call and
@@ -567,6 +660,7 @@ export const FILTER_REGISTRY = {
   [gaussianBlurDefinition.type]: gaussianBlurDefinition,
   [unsharpMaskDefinition.type]: unsharpMaskDefinition,
   [highPassDefinition.type]: highPassDefinition,
+  [reduceColorFringingDefinition.type]: reduceColorFringingDefinition,
   [medianDefinition.type]: medianDefinition,
   [surfaceBlurDefinition.type]: surfaceBlurDefinition,
   [dustAndScratchesDefinition.type]: dustAndScratchesDefinition,
@@ -594,6 +688,8 @@ export const FILTER_REGISTRY = {
  *   detail in specified radius where sharp color transitions occur, suppressing the rest":
  *   https://helpx.adobe.com/photoshop/using/filter-effects-reference.html
  *   The page gives no Radius range or default, so the app's own range stands.
+ * - `Filter ▸ Other ▸ Reduce Color Fringing…` (PEWORK-1039): this app's own filter, not an Adobe command
+ *   (ADR 0011 D9; never "Defringe"). GPU only: disabled with its reason when the GPU is blocked.
  * - `Filter ▸ Noise ▸ Median`, `Filter ▸ Noise ▸ Dust & Scratches` and `Filter ▸ Blur ▸ Surface
  *   Blur`: the card's reading of the same filter effects reference is that it lists Median and
  *   Dust & Scratches under Noise and Surface Blur under Blur. This implementer did not re-read it
@@ -608,6 +704,7 @@ export const FILTER_MENU = [
   'noise.dust-and-scratches',
   'sharpen.unsharp-mask',
   'other.high-pass',
+  'other.fringe-reduction',
 ] as const satisfies readonly RegisteredFilterType[];
 export type FilterMenuType = (typeof FILTER_MENU)[number];
 

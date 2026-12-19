@@ -82,6 +82,81 @@ function oracleHighPass(image: SharpenImage, radius: number): Uint8ClampedArray 
   return out;
 }
 
+// Validation error message tests
+describe('validation error messages', () => {
+  it('unsharpMask rejects radius below SHARPEN_MIN_RADIUS with descriptive message', () => {
+    const img = randomImage(8, 8, 1);
+    const radius = SHARPEN_MIN_RADIUS - 0.1;
+    expect(() => unsharpMask(img, 100, radius, 0)).toThrowError(
+      `radius must be a number in ${SHARPEN_MIN_RADIUS}..${SHARPEN_MAX_RADIUS}, got ${radius}`
+    );
+  });
+
+  it('unsharpMask rejects radius above SHARPEN_MAX_RADIUS with descriptive message', () => {
+    const img = randomImage(8, 8, 2);
+    const radius = SHARPEN_MAX_RADIUS + 0.1;
+    expect(() => unsharpMask(img, 100, radius, 0)).toThrowError(
+      `radius must be a number in ${SHARPEN_MIN_RADIUS}..${SHARPEN_MAX_RADIUS}, got ${radius}`
+    );
+  });
+
+  it('unsharpMask rejects amount below UNSHARP_MIN_AMOUNT with descriptive message', () => {
+    const img = randomImage(8, 8, 3);
+    const amount = UNSHARP_MIN_AMOUNT - 1;
+    expect(() => unsharpMask(img, amount, 1, 0)).toThrowError(
+      `amount must be an integer in ${UNSHARP_MIN_AMOUNT}..${UNSHARP_MAX_AMOUNT}, got ${amount}`
+    );
+  });
+
+  it('unsharpMask rejects amount above UNSHARP_MAX_AMOUNT with descriptive message', () => {
+    const img = randomImage(8, 8, 4);
+    const amount = UNSHARP_MAX_AMOUNT + 1;
+    expect(() => unsharpMask(img, amount, 1, 0)).toThrowError(
+      `amount must be an integer in ${UNSHARP_MIN_AMOUNT}..${UNSHARP_MAX_AMOUNT}, got ${amount}`
+    );
+  });
+
+  it('unsharpMask rejects threshold above UNSHARP_MAX_THRESHOLD with descriptive message', () => {
+    const img = randomImage(8, 8, 5);
+    const threshold = UNSHARP_MAX_THRESHOLD + 1;
+    expect(() => unsharpMask(img, 100, 1, threshold)).toThrowError(
+      `threshold must be an integer in 0..${UNSHARP_MAX_THRESHOLD}, got ${threshold}`
+    );
+  });
+});
+
+// High Pass identity region tests (radius < 0.3)
+describe('highPass identity region (radius < 0.3)', () => {
+  it('highPass returns flat 128 grey for radius 0.1', () => {
+    const img = randomImage(11, 7, 3);
+    const result = highPass(img, 0.1);
+    for (let i = 0; i < 11 * 7; i++) {
+      expect(result.data[i * 4]).toBe(128);
+      expect(result.data[i * 4 + 1]).toBe(128);
+      expect(result.data[i * 4 + 2]).toBe(128);
+      expect(result.data[i * 4 + 3]).toBe(img.data[i * 4 + 3]);
+    }
+  });
+
+  it('highPass returns flat 128 grey for radius 0.2', () => {
+    const img = randomImage(11, 7, 3);
+    const result = highPass(img, 0.2);
+    for (let i = 0; i < 11 * 7; i++) {
+      expect(result.data[i * 4]).toBe(128);
+      expect(result.data[i * 4 + 1]).toBe(128);
+      expect(result.data[i * 4 + 2]).toBe(128);
+      expect(result.data[i * 4 + 3]).toBe(img.data[i * 4 + 3]);
+    }
+  });
+
+  it('highPass matches oracle at radius 0.3 (boundary)', () => {
+    const img = randomImage(11, 7, 3);
+    const result = highPass(img, 0.3);
+    const expected = oracleHighPass(img, 0.3);
+    expect(result.data).toEqual(expected);
+  });
+});
+
 const SPIKE = [128, 128, 128, 160, 128, 128, 128];
 
 describe('the card’s golden vectors (grey 7x1, radius 1)', () => {

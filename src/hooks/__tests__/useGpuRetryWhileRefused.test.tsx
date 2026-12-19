@@ -400,16 +400,16 @@ describe('the Gaussian Blur dialog left on the lost refusal', () => {
   const onClose = vi.fn();
 
   /** The dialog opened with a GPU, its first preview run, then the context lost from outside and that preview refused. */
-  function openThenLose() {
+  function openThenLose(type: 'blur.gaussian' | 'other.fringe-reduction' = 'blur.gaussian', label = 'Gaussian Blur') {
     contexts = [fakeGl({ maxTextureSize: 16384 })];
-    const view = renderHook(() => useFilterDialog({ type: 'blur.gaussian', onClose, schedulePreview: scheduler }));
+    const view = renderHook(() => useFilterDialog({ type, onClose, schedulePreview: scheduler }));
     flushFrame();
     expect(tempUpdateLayer).toHaveBeenCalledTimes(1);
     expect(view.result.current.status).toBeNull();
     firstContext!.options.lost = true;
     act(() => void canvases[0]!.fire('webglcontextlost'));
     flushFrame();
-    expect(view.result.current.status?.message).toBe(`Gaussian Blur ${LOST}`);
+    expect(view.result.current.status?.message).toBe(`${label} ${LOST}`);
     expect(tempUpdateLayer).toHaveBeenCalledTimes(1);
     expect(frames).toEqual([]);
     return view;
@@ -436,6 +436,23 @@ describe('the Gaussian Blur dialog left on the lost refusal', () => {
     expect(storeState.previewLayers.current.a).toBeDefined();
     expect(vi.getTimerCount()).toBe(0);
     expect(frames).toEqual([]);
+  });
+
+  // PEWORK-1039 (DF-5): the hook is the dialog's, whatever the filter: Reduce Color Fringing recovers the same way.
+  it('Reduce Color Fringing recovers by itself after the backoff too, in its own name', () => {
+    const { result } = openThenLose('other.fringe-reduction', 'Reduce Color Fringing');
+    expect(vi.getTimerCount()).toBe(1);
+    contexts = [fakeGl({ maxTextureSize: 16384 })];
+    advance(2_000 + MARGIN);
+    expect(getGpuState().state).toBe('available');
+    expect(frames).toHaveLength(1);
+    flushFrame();
+    expect(tempUpdateLayer).toHaveBeenCalledTimes(2);
+    expect(tempUpdateLayer.mock.calls[1]![0]).toMatchObject({
+      toolArgs: { stack: { filters: [{ type: 'other.fringe-reduction', params: { purpleAmount: 100, reach: 4 } }] } },
+    });
+    expect(result.current.status).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('a GPU that never comes back: no preview per failure, then the blocked reason once, and no timer', () => {

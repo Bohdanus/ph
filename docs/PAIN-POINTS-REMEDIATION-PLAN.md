@@ -146,6 +146,18 @@ Add one invariant checker that runs before and after publish: local main, origin
 6. Verify delivery by remote heads, not by exit code: fetch origin and mirror and compare both to the published SHA.
 7. Free-model research is cheap but concurrent jobs share a local quarantine lock file: run them serially or two at a time, and check the cost field of every result.
 
+## Publication handoff for a pinned snapshot
+
+Record the candidate SHA, pinned local and remote tips, expected ancestry, active publisher, queued commits and next checkpoint. Read live push endpoints again after the publisher finishes. Only the active publisher can disposition its gate. See the [publication guard](PUBLICATION-GUARD.md) for supported commands and outcomes.
+
+| Situation                                   | Evidence and action                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Valid snapshot, local main advanced         | In the PEMSG-3404/3410 example, candidate `d925a0b5e597dc785b8e31ecfa069dc9ca2838e8` was based on remote `619a7336cbcd16943ebeadc3c07e103578355a58`; local `4f47fb6b06fa7b2586bd6c3b45e7e30a1eda2755` did not contain that snapshot. Let its valid gate finish. Queue the later local landing and reconcile the histories before pinning the next candidate. Local advancement alone is no reason to stop the gate. |
+| A remote moved outside the expected lineage | Hypothetical: origin or mirror now points to a commit outside the pinned candidate's fast-forward lineage. Record the new tip and ask the publisher to reconcile the unique commits before another gate. Preserve both histories.                                                                                                                                                                                   |
+| Both remotes contain the intended landing   | Hypothetical: fresh push-endpoint reads and ancestry confirm both contain the landing. Record delivery and start no gate for it. Any later local work remains separately queued.                                                                                                                                                                                                                                    |
+
+After a partial result, record each remote receipt and the next checkpoint. Do not start a parallel gate, force-push or reset. A partial delivery does not establish synchronization.
+
 ## Suggested order
 
 1. "Do next" items 1 to 3 (hours, no runner changes).

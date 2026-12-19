@@ -10,6 +10,8 @@
 export {
   canvasRedrawClip,
   waitForCanvasPixels,
+  waitForCanvasRelativePixels,
   type CanvasPixelPredicate,
+  type CanvasRelativeClip,
   type WaitForCanvasPixelsOptions,
 } from './canvas-helpers';

@@ -286,7 +286,7 @@ describe('E2E timeout contract', () => {
     expect(job).toContain('persist-credentials: false');
     expect(runCommands).toEqual([
       'npm ci',
-      "npm run test -- scripts/__tests__ --exclude '**/e2e-run.test.mjs' --exclude '**/landing-cas.test.mjs' --exclude '**/main-landing-alert.test.mjs' --exclude '**/main-worktree-guard.test.mjs' --exclude '**/merge-takeover-guard.test.mjs' --exclude '**/ownership-orchestration.test.mjs' --exclude '**/ph-lock-fairness.test.mjs' --exclude '**/ph-lock-machine-scope.test.mjs' --exclude '**/ph-lock.test.mjs' --exclude '**/task-start.test.mjs'",
+      "npm run test -- scripts/__tests__ --exclude '**/e2e-run.test.mjs' --exclude '**/landing-cas.test.mjs' --exclude '**/main-landing-alert.test.mjs' --exclude '**/main-worktree-guard.test.mjs' --exclude '**/merge-takeover-guard.test.mjs' --exclude '**/ownership-orchestration.test.mjs' --exclude '**/ph-lock-fairness.test.mjs' --exclude '**/ph-lock-fairness-faults.test.mjs' --exclude '**/ph-lock-fairness-gaps.test.mjs' --exclude '**/ph-lock-fairness-machine.test.mjs' --exclude '**/ph-lock-machine-scope.test.mjs' --exclude '**/ph-lock.test.mjs' --exclude '**/task-start.test.mjs'",
       `npm run test -- scripts/__tests__/e2e-run.test.mjs -t "${processTreeCleanupTestTitle}"`,
       `npm run test -- scripts/__tests__/main-landing-alert.test.mjs -t "${windowsFileIdTestTitle}"`,
       `npm run test -- scripts/__tests__/main-worktree-guard.test.mjs -t "${windowsHookDispatcherTestTitle}"`,
@@ -317,6 +317,7 @@ describe('E2E timeout contract', () => {
     expect(readConditionalTestSkipCounts(['scripts/__tests__'], WINDOWS_EXCLUDED_SKIP_PATTERN)).toEqual({
       'scripts/__tests__/agent-board.test.mjs': 2,
       'scripts/__tests__/chat-search-zstd-ranking.test.mjs': 5,
+      'scripts/__tests__/chat-search.tmpdir-allowlist.review.test.mjs': 1,
       'scripts/__tests__/check-ts-project-inventory.test.mjs': 1,
       'scripts/__tests__/ci-bisect.test.mjs': 1,
       'scripts/__tests__/e2e-run-grace.test.mjs': 1,
@@ -332,9 +333,12 @@ describe('E2E timeout contract', () => {
       'scripts/__tests__/path-identity.test.mjs': 3,
       'scripts/__tests__/ph-lock.test.mjs': 11,
       'scripts/__tests__/pinned-git-transport.test.mjs': 1,
+      'scripts/__tests__/pinned-git-transport.review.test.mjs': 3,
       'scripts/__tests__/protection-profile.test.mjs': 1,
       'scripts/__tests__/publication-batch.test.mjs': 1,
+      'scripts/__tests__/publication-graph.review.test.mjs': 2,
       'scripts/__tests__/publish-main-ssh.test.mjs': 3,
+      'scripts/__tests__/publish-main.cli.review.test.mjs': 1,
       'scripts/__tests__/recover-stale-auto-merge.test.mjs': 3,
       'scripts/__tests__/repo-state-gate.test.mjs': 3,
       'scripts/__tests__/sync-agent-skills.test.mjs': 5,

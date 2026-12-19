@@ -15,35 +15,72 @@ const MAX_AXIS = 65535;
 /**
  * Pixels the quantiser may be shown when the frame has discarded (at or below the cutoff) pixels. Their colour never
  * reaches the output, but left in the histogram they take palette entries away from the visible pixels (PEWORK-633).
- * The sample holds visible pixels only, in raster order. Above VISIBLE_SAMPLE_PIXELS visible pixels it takes an even
- * stride across them, so the extra memory is bounded by 16 MiB instead of a second raster, and the result stays
- * deterministic. A frame with no visible pixel is returned as is: its palette is never used.
+ * The sample holds visible pixels only, in raster order: every one of them up to VISIBLE_SAMPLE_PIXELS, so the extra
+ * memory is bounded by 16 MiB instead of a second raster. A frame with no visible pixel is returned as is: its palette
+ * is never used.
  */
 const VISIBLE_SAMPLE_PIXELS = 4_194_304;
 
-export function visiblePixelSample(data: Uint8ClampedArray): Uint8ClampedArray {
+/**
+ * Offset of the pixel kept in block `block`, of `length` pixels: MurmurHash3's 32-bit finaliser of the block index,
+ * mod `length`. The finaliser is a fixed bijection with full avalanche, so every bit of the result depends on every bit
+ * of the block index. A plain LCG would not do here: its low bits cycle with a short period (bit 0 alternates), and
+ * `lcg(block) % 2` would phase-lock to two-pixel patterns exactly as the old even stride did. The hash is reduced in
+ * 16-bit halves, ((hi mod length) * 2^16 + lo) mod length, which equals (hash >>> 0) % length but never leaves int32
+ * while length <= 2^15 (production blocks are at most 1024 pixels), so V8 keeps the sampler's positions as small
+ * integers: about 50 ms at 4 Mi + 1 visible pixels and 130 ms at 16 Mi on an M3 Pro, against about 200 ms and 390 ms
+ * for the plain unsigned modulo, with the same picks.
+ */
+function blockOffset(block: number, length: number): number {
+  let h = block | 0;
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35);
+  h ^= h >>> 16;
+  if (length > 0x8000) return (h >>> 0) % length;
+  return ((((h >>> 16) % length) << 16) + (h & 0xffff)) % length;
+}
+
+/**
+ * Above `cap` visible pixels the visible sequence is cut into blocks of ceil(visible / cap) and one pixel is kept per
+ * block, at offset fmix32(block) mod the block's length (PEWORK-1061). An even stride kept the same offset in every
+ * block and so saw one colour only of art whose period divides the stride. The pick depends on the visible sequence
+ * alone, so the same frame always gives the same sample and the same GIF. `cap` exists for tests; production passes
+ * the default.
+ */
+export function visiblePixelSample(data: Uint8ClampedArray, cap = VISIBLE_SAMPLE_PIXELS): Uint8ClampedArray {
+  if (!Number.isSafeInteger(cap) || cap < 1) {
+    throw new RangeError('GIF sample cap must be a positive integer');
+  }
   const total = data.length >> 2;
   let visible = 0;
   for (let offset = 3; offset < data.length; offset += 4) {
     if (data[offset] > TRANSPARENT_ALPHA_THRESHOLD) visible += 1;
   }
   if (visible === 0 || visible === total) return data;
-  const stride = Math.max(1, Math.ceil(visible / VISIBLE_SAMPLE_PIXELS));
-  const sample = new Uint8ClampedArray(Math.ceil(visible / stride) * 4);
+  const blockLength = Math.ceil(visible / cap);
+  const blocks = Math.ceil(visible / blockLength);
+  // gifenc's quantize reads the whole backing buffer, so the sample is allocated at exactly its final length.
+  const sample = new Uint8ClampedArray(blocks * 4);
+  let block = 0;
+  let next = blockOffset(0, Math.min(blockLength, visible));
   let seen = 0;
-  let written = 0;
-  for (let offset = 0; offset < data.length; offset += 4) {
+  for (let offset = 0; offset < data.length && block < blocks; offset += 4) {
     if (data[offset + 3] <= TRANSPARENT_ALPHA_THRESHOLD) continue;
-    if (seen % stride === 0) {
+    if (seen === next) {
+      const written = block * 4;
       sample[written] = data[offset];
       sample[written + 1] = data[offset + 1];
       sample[written + 2] = data[offset + 2];
       sample[written + 3] = data[offset + 3];
-      written += 4;
+      block += 1;
+      const start = block * blockLength;
+      if (block < blocks) next = start + blockOffset(block, Math.min(blockLength, visible - start));
     }
     seen += 1;
   }
-  return sample.subarray(0, written);
+  return sample;
 }
 
 /** Index of the palette entry closest to the colour, never entry 0 (the reserved transparent slot). */
@@ -61,7 +98,11 @@ function nearestOpaqueIndex(palette: number[][], r: number, g: number, b: number
   return best;
 }
 
-export async function encodeGif(canvas: HTMLCanvasElement): Promise<Blob> {
+/**
+ * `sampleCap` only exists so tests can reach the bounded sampler with a small frame; callers leave it out, and the
+ * sampler's own default (VISIBLE_SAMPLE_PIXELS) applies.
+ */
+export async function encodeGif(canvas: HTMLCanvasElement, sampleCap?: number): Promise<Blob> {
   // The geometry is read off the canvas itself, not out of `getCanvasImageData`, because that
   // call allocates `width * height * 4` before it returns: a 70000×100000 canvas would cost
   // 28 GB of `getImageData` to produce a buffer this function then refuses, which is the
@@ -99,11 +140,14 @@ export async function encodeGif(canvas: HTMLCanvasElement): Promise<Blob> {
   let palette: number[][];
   let index: Uint8Array;
   if (hasTransparentPixels) {
-    // `quantize` merges colour bins on RGB alone and only binarises the surviving
-    // clusters' mean alpha afterwards, so a transparent pixel can be absorbed into an
-    // opaque neighbour and leave the palette with no zero-alpha entry at all. Reserve
-    // slot 0 rather than searching for one the merge already destroyed.
-    const opaquePalette = quantize(visiblePixelSample(data), 255, { format: paletteFormat, oneBitAlpha: true });
+    // Slot 0 is reserved for transparency and the quantiser is shown only the visible pixels,
+    // so discarded pixels cannot take palette entries from the colours that are drawn. (`quantize`
+    // merges bins on RGB alone, so a transparent pixel left in its input could also be absorbed
+    // into an opaque neighbour and leave no zero-alpha entry to search for.)
+    const opaquePalette = quantize(visiblePixelSample(data, sampleCap), 255, {
+      format: paletteFormat,
+      oneBitAlpha: true,
+    });
     palette = [[0, 0, 0, 0], ...opaquePalette];
     index = applyPalette(data, palette, paletteFormat);
     // The matcher measures distance over RGBA, so a dark pixel just above the cutoff can be nearer

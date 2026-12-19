@@ -94,8 +94,10 @@ with coordinator-owned work that does not require paid inference.
 - Every non-trivial implementation requires a fresh read-only code review per
   `docs/CODE-REVIEW.md` § "The prompt"; format each finding as a file path plus a symbol, test
   name, heading, or unique matched phrase, with evidence and no source line number, per `AGENTS.md`;
-  cross-module, persistence/migration, architecture-boundary and broad-regression changes require
-  two reviewers split by concern. Fix and re-review blocking findings. See also
+  Review depth follows the current risk policy: ordinary A/B work uses one bounded,
+  read-only local reviewer; C-risk work requires a trusted independent non-author review
+  plus evidence for affected integration surfaces. Add reviewers only when risk or the
+  ticket contract requires distinct coverage. Fix and re-review blocking findings. See also
   `docs/ORCHESTRATION.md#the-task-lifecycle`.
 - Security vulnerability → invoke the security-review process.
 - Tests support confidence, not definition of done. Prefer existing focused tests; add the
@@ -242,8 +244,9 @@ Rank order:
 
 **Good-enough-to-fix threshold (the Phase 1→2 gate):** a candidate is safe to attempt only when
 all of these hold: (a) the cause is confirmed against the current `main` baseline,
-(b) the fix touches a bounded set of files with no cross-module boundary change (cross-module
-requires two reviewers per Operating Rules), (c) the coordinator's task worktree has no
+(b) the fix touches a bounded set of files, and any cross-module or architecture impact
+is classified under the current review policy (module count alone does not set reviewer
+count), (c) the coordinator's task worktree has no
 unexplained `mustNotPrune` veto on landing and `npm run swarm -- check <paths>` reports no file
 claim, and (d) the fix has a clear, fast
 validation path (`npm run tsc` + targeted `vitest`, or the specific `npm run lint:check` scope).
@@ -259,17 +262,20 @@ For each selected issue:
    `main` is retired, not re-done. Re-check `git rev-parse main` and `git log --oneline -1 main`.
 2. **Solve**: high confidence → narrowest complete fix across affected surfaces. Update directly
    related docs/tests only as needed. Do not use `git stash`; keep work in the working tree.
-3. **Scope check**: confirm the change set is single-module or obtain explicit two-reviewer
-   approval for cross-module/architecture-boundary changes. `npm run swarm -- check <paths>` must
-   pass.
+3. **Scope check**: classify the change's risk and follow the current review contract;
+   module count alone is not a reviewer-count gate. C-risk work requires trusted independent
+   non-author review plus evidence for affected integration surfaces.
+   `npm run swarm -- check <paths>` must pass.
 4. **Validate**: smallest useful focused check (`npm run tsc` for a TS change; the targeted
    `vitest` file for a test fix; `npm run lint:check` for a linted surface). Consult
    `docs/TESTING.md#gates` for commands and known failures. No broad or E2E suites by default.
 5. **Review**: `git diff main...HEAD` for unintended behavior, stale references, missing surfaces,
    out-of-scope changes. Complex task → a fresh read-only review subagent per `docs/CODE-REVIEW.md`
    § "The prompt"; format each finding as a file path plus a symbol, test name, heading, or unique
-   matched phrase, with evidence and no source line number, per `AGENTS.md`; cross-module/architecture
-   boundary changes → two reviewers split by concern. Fix and re-review blocking findings.
+   matched phrase, with evidence and no source line number, per `AGENTS.md`; C-risk
+   changes → trusted independent non-author review plus affected integration evidence; add
+   reviewers only when they provide distinct required coverage. Fix and re-review blocking
+   findings.
 6. **Commit**: update any verified-fixed `HANDOFF.md` entry per that document's retirement rules.
    Resolve the current host's chat ID using `docs/CHAT-ID.md`, stage only the reviewed paths, and
    commit in the task worktree with exactly one valid `Chat:` trailer. Do not create a `.mjs` file

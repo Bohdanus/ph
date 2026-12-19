@@ -6,6 +6,8 @@ import type { Layer } from '../../contexts/layer-types.ts';
 import type { PsdDocument } from '../../contexts/psd-utils.ts';
 import type { ImageUploadResponse } from '../../contexts/useFile.tsx';
 
+// Surface staging is covered by document-surfaces and the real-browser PSD matrix.
+vi.mock('../../util/document-surfaces.ts', () => ({ prepareDocumentSurfaces: () => ({ cancel: vi.fn() }) }));
 const harness = vi.hoisted(() => {
   const events: string[] = [];
   const listeners = new Set<() => void>();
@@ -29,6 +31,7 @@ const harness = vi.hoisted(() => {
   };
 
   return {
+    documentId: 'old-document',
     canvas,
     canvasSize,
     currentArgs: { current: {} as Record<string, unknown> },
@@ -55,6 +58,7 @@ const layerMocks = vi.hoisted(() => ({
 vi.mock('../../contexts/StoreContext.tsx', () => ({
   useStore: () => [
     {
+      getCurrentState: () => ({ documentId: harness.documentId }),
       canvasRef: { current: harness.canvas },
       clearPreviewLayers: vi.fn(),
       currentArgs: harness.currentArgs,
@@ -128,6 +132,9 @@ describe('useApp setImageFromUpload', () => {
     harness.fileName.current = 'untitled.png';
     harness.dispatch.mockImplementation((action: { type: string; payload?: unknown }) => {
       harness.events.push(action.type);
+      if (action.type === 'REPLACE_DOCUMENT') {
+        harness.documentId = (action.payload as { documentId: string }).documentId;
+      }
       if (action.type === 'SET_FILE_NAME' && typeof action.payload === 'string') {
         harness.fileName.current = action.payload;
         for (const listener of [...harness.listeners]) listener();
@@ -306,6 +313,45 @@ describe('useApp setImageFromUpload', () => {
     });
   });
 
+  it('reports false and leaves the canvas, the layer stack and the name alone when the raster was overtaken while it materialised', async () => {
+    // `createLayerFromBitmap` answers false when its own request predicate went stale. The import must pass that on:
+    // callers such as the start-page chooser close themselves on a `true`.
+    renderFileNameProbe();
+    layerMocks.createLayerFromBitmap.mockResolvedValue(false);
+
+    await expect(useApp().setImageFromUpload({ fileName: 'late.png', image: createImage(80, 40) })).resolves.toBe(
+      false
+    );
+
+    expect(harness.canvasSize).toEqual({ width: 640, height: 480 });
+    expect(harness.dispatch).not.toHaveBeenCalled();
+    expect(screen.getByTestId('document-name')).toHaveTextContent('untitled.png');
+  });
+
+  it('never closes bitmaps the PSD already owns when the import is overtaken while its rasters are made', async () => {
+    // The loader contract: a closeable bitmap belongs to its document, so only rasters this import materialised itself
+    // (from mutable canvases) may be closed on the stale path. Closing an adopted bitmap would leave a published layer dead.
+    const app = useApp();
+    const psd = createPsdDocument([]);
+    const top = psd.layers.top as unknown as { bitmap: { close: ReturnType<typeof vi.fn> }; source?: unknown };
+    // An image-kind layer is what makes the import materialise a raster for it; its bitmap is already closeable.
+    top.source = {
+      kind: 'image',
+      bitmap: top.bitmap,
+      name: 'Imported top',
+      isBedrock: false,
+      size: { width: 20, height: 30 },
+    };
+    const owned = top.bitmap;
+
+    const stale = app.setImageFromUpload({ fileName: 'late.psd', document: psd });
+    app.setBlankImage({ color: '#ffffff', opacity: 1, size: { width: 100, height: 50 }, isBedrock: true });
+
+    await expect(stale).resolves.toBe(false);
+    expect(owned.close).not.toHaveBeenCalled();
+    expect(harness.dispatch).not.toHaveBeenCalled();
+  });
+
   it('renames the rendered document once the image layer exists', async () => {
     renderFileNameProbe();
     expect(screen.getByTestId('document-name')).toHaveTextContent('untitled.png');
@@ -361,12 +407,7 @@ describe('useApp setImageFromUpload', () => {
 
     // The adoption lands after the replacement: the presentation scope is keyed by the owning
     // document, so a registration published first would be filed under the outgoing one.
-    expect(harness.events).toEqual([
-      'resizeCanvas:320x480',
-      'resizeCanvas:320x180',
-      'REPLACE_DOCUMENT',
-      'ADOPT_LAYER_BITMAPS',
-    ]);
+    expect(harness.events).toEqual(['REPLACE_DOCUMENT', 'ADOPT_LAYER_BITMAPS']);
     expect(harness.dispatch).toHaveBeenCalledWith(
       expect.objectContaining({
         type: 'REPLACE_DOCUMENT',

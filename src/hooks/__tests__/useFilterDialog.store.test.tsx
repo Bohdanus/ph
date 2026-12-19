@@ -1188,3 +1188,176 @@ describe('Unsharp Mask and High Pass through the same session', () => {
     });
   });
 });
+
+/**
+ * PEWORK-1039 (DF-4, DF-5): Reduce Color Fringing through the same session. Its four integer controls, its identity
+ * (both amounts 0: nothing previews or records), one history state named for it, and the needs-GPU refusal at any
+ * layer size, with the document and the history untouched.
+ */
+describe('Reduce Color Fringing through the same session', () => {
+  const DEFAULTS = { purpleAmount: 100, greenAmount: 100, fringeWidth: 1, reach: 4 };
+  const paramsOf = (args: ToolArgs | undefined) =>
+    (args as { stack?: { filters?: { params?: Record<string, number> }[] } } | undefined)?.stack?.filters?.[0]?.params;
+
+  beforeEach(() => {
+    dialogType = 'other.fringe-reduction';
+  });
+
+  it('opens on the contract defaults and previews them as one version 2 entry, algo 1', () => {
+    const { result, a } = openDialog();
+    expect(dialog(result).params).toEqual(DEFAULTS);
+    expect(initialFilterDialogParams('other.fringe-reduction')).toEqual(DEFAULTS);
+    flushFrame();
+    expect(slot(result, a)?.toolArgs).toEqual({
+      toolName: 'filter',
+      stack: {
+        version: 2,
+        edge: 'clamp',
+        filters: [
+          { id: 'other.fringe-reduction', type: 'other.fringe-reduction', algo: 1, enabled: true, params: DEFAULTS },
+        ],
+      },
+    });
+  });
+
+  it('clamps each control to its own range and to whole numbers', () => {
+    const { result } = openDialog();
+    act(() => {
+      dialog(result).setParam('purpleAmount', 140);
+      dialog(result).setParam('greenAmount', -3);
+      dialog(result).setParam('fringeWidth', 4);
+      dialog(result).setParam('reach', 9);
+    });
+    expect(dialog(result).params).toEqual({ purpleAmount: 100, greenAmount: 0, fringeWidth: 3, reach: 8 });
+    act(() => {
+      dialog(result).setParam('purpleAmount', 12.5);
+      dialog(result).setParam('fringeWidth', 1.4);
+      dialog(result).setParam('reach', 0);
+    });
+    expect(dialog(result).params).toEqual({ purpleAmount: 13, greenAmount: 0, fringeWidth: 1, reach: 1 });
+  });
+
+  it('previews again on a change of any one control, with the latest values', () => {
+    const { result } = openDialog();
+    flushFrame();
+    runs.length = 0;
+    act(() => dialog(result).setParam('reach', 6));
+    flushFrame();
+    act(() => dialog(result).setParam('greenAmount', 30));
+    flushFrame();
+    expect(runs.map(paramsOf)).toEqual([
+      { ...DEFAULTS, reach: 6 },
+      { ...DEFAULTS, reach: 6, greenAmount: 30 },
+    ]);
+  });
+
+  it('OK records one state named Reduce Color Fringing with all four values, and remembers them', async () => {
+    const { result, a } = openDialog();
+    const history = actions(result);
+    act(() => {
+      dialog(result).setParam('purpleAmount', 70);
+      dialog(result).setParam('fringeWidth', 2);
+    });
+    flushFrame();
+    expect(await ok(result)).toEqual({ ok: true });
+    expect(actions(result)).toEqual([...history, [TOOL_ACTION, a]]);
+    const entry = result.current.store.history.at(-1)!;
+    expect(paramsOf(entry.args as ToolArgs)).toEqual({ ...DEFAULTS, purpleAmount: 70, fringeWidth: 2 });
+    expect(getHistoryItemTitle(entry)).toBe('Reduce Color Fringing');
+    expect(slot(result, a), 'the preview is replaced by the commit').toBeUndefined();
+    expect(runs.map(paramsOf), 'the preview, then the commit').toHaveLength(2);
+    expect(initialFilterDialogParams('other.fringe-reduction')).toEqual({
+      ...DEFAULTS,
+      purpleAmount: 70,
+      fringeWidth: 2,
+    });
+  });
+
+  it('Cancel removes its preview and records nothing', () => {
+    const { result, a } = openDialog();
+    const history = actions(result);
+    flushFrame();
+    expect(slot(result, a)).toBeDefined();
+    act(() => dialog(result).cancel());
+    expect(slot(result, a)).toBeUndefined();
+    expect(isFiltered(result, a)).toBe(false);
+    expect(actions(result)).toEqual(history);
+  });
+
+  it('both amounts 0 is the identity: nothing previews, and OK records nothing', async () => {
+    const { result, a } = openDialog();
+    const history = actions(result);
+    act(() => {
+      dialog(result).setParam('purpleAmount', 0);
+      dialog(result).setParam('greenAmount', 0);
+      dialog(result).setParam('reach', 8);
+    });
+    flushFrame();
+    expect(runs).toEqual([]);
+    expect(slot(result, a)).toBeUndefined();
+    expect(await ok(result)).toEqual({ ok: true });
+    expect(actions(result)).toEqual(history);
+    expect(runs).toEqual([]);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([[{ purpleAmount: 50, greenAmount: 0 }], [{ purpleAmount: 0, greenAmount: 1 }]])(
+    'one amount alone (%o) is not the identity: it previews and commits',
+    async (amounts) => {
+      const { result, a } = openDialog();
+      const history = actions(result);
+      act(() => {
+        dialog(result).setParam('purpleAmount', amounts.purpleAmount);
+        dialog(result).setParam('greenAmount', amounts.greenAmount);
+      });
+      flushFrame();
+      expect(runs.map(paramsOf)).toEqual([{ ...DEFAULTS, ...amounts }]);
+      expect(await ok(result)).toEqual({ ok: true });
+      expect(actions(result)).toEqual([...history, [TOOL_ACTION, a]]);
+    }
+  );
+
+  it.each([
+    ['a 1 x 1 layer', { width: 1, height: 1 }],
+    ['a 64 x 48 layer', { width: 64, height: 48 }],
+    ['a 4000 x 3000 layer', { width: 4000, height: 3000 }],
+  ])('without a GPU it is refused at any size (%s): nothing runs, OK records nothing', async (_label, layerSize) => {
+    dialogOptions = { gpuAvailable: () => false };
+    const { result, a } = openDialog({ layerSize });
+    runs.length = 0;
+    flushFrame();
+    expect(runs).toEqual([]);
+    expect(slot(result, a)).toBeUndefined();
+    expect(dialog(result).status).toEqual({
+      code: 'needs-gpu',
+      message:
+        'Reduce Color Fringing needs the GPU (WebGL2), and it is not available in this browser. This filter does not run without a GPU. Nothing was changed.',
+    });
+    const history = actions(result);
+    expect(codeOf(await ok(result))).toBe('needs-gpu');
+    expect(actions(result)).toEqual(history);
+    expect(slot(result, a)).toBeUndefined();
+    expect(isFiltered(result, a)).toBe(false);
+    expect(runs).toEqual([]);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'lost',
+      { state: 'lost', reason: 'context-lost' },
+      'Reduce Color Fringing needs the GPU, and the GPU was lost. Try again when it is back. Nothing was changed.',
+    ],
+    [
+      'blocked',
+      { state: 'blocked', reason: 'context-lost' },
+      'Reduce Color Fringing needs the GPU, and the GPU was lost too often. Reload the page to use it again. Nothing was changed.',
+    ],
+  ] as const)('with the GPU %s it is refused with that sentence', (_label, gpu, message) => {
+    dialogOptions = { gpuAvailable: () => false, gpuState: () => ({ ...getGpuState(), ...gpu }) };
+    const { result } = openDialog();
+    flushFrame();
+    expect(runs).toEqual([]);
+    expect(dialog(result).status).toEqual({ code: 'needs-gpu', message });
+  });
+});

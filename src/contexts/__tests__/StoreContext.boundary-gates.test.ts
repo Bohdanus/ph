@@ -21,7 +21,7 @@ const materializationModule = 'materialization';
  */
 const deletedModules = ['replay-budget', 'replay-coordinator', 'replay-checkpoints', 'durable-presentation'] as const;
 
-vi.setConfig({ testTimeout: 20_000 });
+vi.setConfig({ testTimeout: 90_000 });
 
 const IMPORT_SPECIFIER = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s*)['"]([^'"]+)['"]/g;
 

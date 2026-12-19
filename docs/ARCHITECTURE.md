@@ -129,6 +129,11 @@ Traced through Smudge, a `usePaintStroke` consumer:
    `onMove(gesture)`: the live array, deliberately not a copy, which the `onMove`
    callback's own JSDoc states. `SmudgeToolArea.tsx`'s `onMove` callback rebases
    document→layer-local and merges into the current args.
+   For a huge Smudge stroke (`smudgeStrokeIsSlow` in `src/tools/smudgePickup.ts`
+   estimates the work from the dab plan alone) the callback stops previewing, and
+   pointer-up holds the commit behind a "Large smudge" dialog: Wait commits as
+   normal, Cancel drops the preview and writes no history. It is a gesture-time
+   guard only; rendering, recorded args and replay are unchanged.
 3. **Preview.** `src/contexts/useLayer.ts` — `tempUpdateLayer()` — commented
    _"THE ONE place a tool's pixels or geometry reach a layer"_. It looks
    the processor up (`findToolProcessor`) and runs the curried

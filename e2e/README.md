@@ -555,6 +555,9 @@ npm run test:e2e:ui                  # Playwright UI mode
 npm run test:e2e:debug               # Playwright inspector
 npm run test:e2e:install             # one-time browser install
 npm run test:e2e:leak-audit          # the 200-stroke leak audit (PH_LEAK_AUDIT=1); a default run leaves it out
+PH_REAL_PHOTO_PATH=/path/to/khwa-ttu.jpg npm run test:e2e -- e2e/filter-real-photo.spec.ts
+                                     # opt-in: Gaussian Blur, Unsharp Mask, High Pass on a real 16 MP photograph;
+                                     # the photograph is not committed (source, license and sha256 are in the spec header)
 
 # helper unit tests
 npm run test:e2e:unit

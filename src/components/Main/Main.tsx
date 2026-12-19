@@ -1,5 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import AspectPreview from '../NewImageDialog/AspectPreview';
+import { DocumentSurface } from './DocumentSurface.tsx';
+import { publishDocumentSurfaces } from '../../util/document-surfaces.ts';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Ref } from 'react';
+import { ImageChooserOptions } from '../ImageChooser/ImageChooser.tsx';
+import { useImageChooser } from '../ImageChooser/useImageChooser.ts';
+import { IMAGE_CHOOSER_DESCRIPTION } from '../ImageChooser/imageChooserPresets.ts';
 import { CropToolArea } from './CropToolArea.tsx';
 import { DrawToolArea } from './DrawToolArea.tsx';
 import { TextToolArea } from './TextToolArea.tsx';
@@ -35,9 +39,7 @@ import { FillToolArea } from './FillToolArea.tsx';
 import { ViewToolArea, type ViewToolMode } from './ViewToolArea.tsx';
 import { useTheme } from '../../contexts/ThemeContext.tsx';
 import { useStore } from '../../contexts/StoreContext.tsx';
-import { PRIMARY_BUTTON, SECONDARY_BUTTON } from '../ToolbarsRight/buttonStyles.ts';
 import { documentImportRevision, useApp } from '../../hooks/useApp.ts';
-import { useFile } from '../../contexts/useFile.tsx';
 import { useAutoSave } from '../../contexts/AutoSaveContext.tsx';
 import { loadDocumentFile } from '../../contexts/image-load-save-utils.ts';
 import { MoveToolArea } from './MoveToolArea.tsx';
@@ -80,13 +82,12 @@ export const SELECTION_INTERACTION_MODES: ReadonlySet<string> = new Set([
   'rectangular-selection',
 ]);
 
-const START_IMAGE_PRESETS = [
-  { id: 'landscape', label: 'Landscape', width: 1920, height: 1080 },
-  { id: 'square', label: 'Square', width: 1080, height: 1080 },
-  { id: 'portrait', label: 'Portrait', width: 1080, height: 1350 },
-] as const;
+interface MainProps {
+  /** Receives the empty editor's "Custom size…" button, so a first-run host can return focus to it. */
+  chooserFocusRef?: Ref<HTMLButtonElement>;
+}
 
-const Main = () => {
+const Main = ({ chooserFocusRef }: MainProps = {}) => {
   const [
     {
       canvasRef,
@@ -106,9 +107,9 @@ const Main = () => {
   ] = useStore();
   const { theme } = useTheme();
   const { isCheckingAutosave } = useAutoSave();
-  const { setBlankImage, setImageFromUpload } = useApp();
+  const { setImageFromUpload } = useApp();
   const latestDropRef = useRef(0);
-  const { openLoadImageDialog, openNewImageDialog } = useFile();
+  const imageChooser = useImageChooser();
   const { confirmDiscard } = useUnsavedChanges();
   const { drawAllLayers } = useLayers();
   const documentGestureOpen = useSyncExternalStore(subscribeDocumentGesture, isDocumentGestureOpen, () => false);
@@ -262,7 +263,11 @@ const Main = () => {
   const dpr = useDevicePixelRatio();
   const fitScale = useWorkspaceFitScale();
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    publishDocumentSurfaces(canvasRef, documentId);
+  }, [canvasRef, documentId]);
+
+  useLayoutEffect(() => {
     drawAllLayers();
   }, [documentFrame, drawAllLayers, layers]);
 
@@ -289,7 +294,7 @@ const Main = () => {
     if (selectionAntsOverlayRef.current) {
       resizeCanvas(selectionAntsOverlayRef.current, width, height, dpr);
     }
-  }, [rectOverlayRef, toolOverlayRef, totalSize, dpr]);
+  }, [rectOverlayRef, toolOverlayRef, totalSize, dpr, documentId]);
 
   const handleDragOver = (event: React.DragEvent) => {
     if (event.dataTransfer.types.includes('Files')) {
@@ -428,8 +433,8 @@ const Main = () => {
         style={{ display: hasImage ? undefined : 'none' }}
       >
         <div className="zoom-container relative h-full w-full" style={{ transform: viewTransform }}>
-          <canvas
-            ref={canvasRef}
+          <DocumentSurface
+            surfaceRef={canvasRef}
             data-testid="workspace-canvas"
             className="h-full w-full object-contain pointer-events-none"
           />
@@ -450,8 +455,8 @@ const Main = () => {
             }}
           />
         </div>
-        <canvas
-          ref={toolOverlayRef}
+        <DocumentSurface
+          surfaceRef={toolOverlayRef}
           data-testid="tool-overlay-canvas"
           className="h-full w-full object-contain absolute pointer-events-none"
           style={{
@@ -503,8 +508,8 @@ const Main = () => {
               : 'none',
           }}
         />
-        <canvas
-          ref={rectOverlayRef}
+        <DocumentSurface
+          surfaceRef={rectOverlayRef}
           data-testid="rect-overlay-canvas"
           className="h-full w-full object-contain absolute pointer-events-none"
           style={{
@@ -620,74 +625,10 @@ const Main = () => {
               >
                 Create a new image
               </h1>
-              <p className="mt-2 max-w-xl text-sm text-gray-600 dark:text-gray-300">
-                Choose a canvas size to start with, set your own dimensions, or open an image from your device.
-              </p>
+              <p className="mt-2 max-w-xl text-sm text-gray-600 dark:text-gray-300">{IMAGE_CHOOSER_DESCRIPTION}</p>
             </div>
 
-            <div aria-label="Canvas size presets" className="grid grid-cols-3 gap-4" role="group">
-              {START_IMAGE_PRESETS.map(({ id, label, width, height }) => (
-                <button
-                  className="flex min-h-44 min-w-0 flex-col items-start rounded-lg border border-gray-300 bg-white p-4 text-left shadow-sm transition hover:border-blue-500 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-gray-700 dark:bg-gray-800 dark:hover:border-blue-400"
-                  data-testid={`main-preset-${id}-button`}
-                  key={id}
-                  onClick={() =>
-                    setBlankImage({
-                      color: '#ffffff',
-                      opacity: 1,
-                      size: { width, height },
-                      isBedrock: true,
-                    })
-                  }
-                  type="button"
-                >
-                  <span className="mb-4 block">
-                    <AspectPreview height={height} width={width} />
-                  </span>
-                  <span className="font-medium text-gray-900 dark:text-gray-100">{label}</span>
-                  <span className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                    {width} × {height} px
-                  </span>
-                </button>
-              ))}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3">
-              <button
-                className={PRIMARY_BUTTON}
-                data-testid="main-blank-image-button"
-                onClick={async () => {
-                  try {
-                    const data = await openNewImageDialog();
-                    if (data) setBlankImage(data);
-                  } catch (error) {
-                    console.error('Failed to create document:', error);
-                  }
-                }}
-                type="button"
-              >
-                Custom size…
-              </button>
-              <button
-                className={SECONDARY_BUTTON}
-                data-testid="main-open-file-button"
-                onClick={async () => {
-                  try {
-                    // The revision this Open began under, taken before the picker and the decode. A replacement that
-                    // begins while the file decodes (another Open, a drop, a New, a recovery) overtakes this Open, and
-                    // `setImageFromUpload` then opens nothing instead of replacing the newer document.
-                    const startedAtRevision = documentImportRevision();
-                    const data = await openLoadImageDialog();
-                    if (data) await setImageFromUpload(data, { startedAtRevision });
-                  } catch (error) {
-                    console.error('Failed to open file:', error);
-                  }
-                }}
-                type="button"
-              >
-                Open image
-              </button>
-            </div>
+            <ImageChooserOptions chooser={imageChooser} customButtonRef={chooserFocusRef} />
           </section>
         ))}
     </main>

@@ -7,7 +7,10 @@ import { StoreProvider, useStore, type StoreData, type StoreDispatch } from '../
 import { useHistory } from '../useHistory.ts';
 import { HistoryReplayEntryError, replayHistory, type HistoryReplayDependencies } from '../history-replay.ts';
 import { filter, type FilterToolArgs } from '../../tools/filter.ts';
-import { FilterContractError, type FilterStackV2 } from '../../filters/filter-contract.ts';
+import { FilterContractError, replaceByCoverage, type FilterStackV2 } from '../../filters/filter-contract.ts';
+import { reduceColorFringingInt } from '../../filters/defringe-int.ts';
+import { getFilterDefinition } from '../../filters/filter-registry.ts';
+import { blobRimScene } from '../../util/__tests__/defringe-quality-fixtures.ts';
 import { FilterGpuUnavailableError, resetWebGL2FilterRunnerForTests } from '../../filters/webgl2-filter-runner.ts';
 import { OPEN_DOCUMENT_ACTION, RENAME_LAYER_ACTION, TOOL_ACTION } from '../../util/constants.ts';
 import { createMockCanvasContext } from '../../__tests__/fixtures/canvas.ts';
@@ -211,6 +214,90 @@ describe('replay without a usable GPU (PEWORK-1027)', () => {
     }
     // The baseline needs no GPU and still replays.
     expect(replayHistory(history, 0, SIZE, replayDependencies).layers['layer-1']?.tmpCanvas).toBeNull();
+  });
+});
+
+describe('Reduce Color Fringing (PEWORK-1039): Apply, Undo, Redo, and replay with no GPU', () => {
+  const FRINGE_SIZE = { width: 14, height: 12 };
+  const scene = blobRimScene(FRINGE_SIZE.width, FRINGE_SIZE.height, 21);
+  const params = { purpleAmount: 100, greenAmount: 90, fringeWidth: 1, reach: 3 };
+  const args = (withSelection: boolean): FilterToolArgs => ({
+    toolName: 'filter',
+    stack: {
+      version: 2,
+      edge: 'clamp',
+      filters: [{ id: 'other.fringe-reduction', type: 'other.fringe-reduction', algo: 1, enabled: true, params }],
+    },
+    ...(withSelection ? { selection: someSelection } : {}),
+  });
+  const fringeLayer = (): Layer => ({
+    ...imageLayer(),
+    pos: { x: 0, y: 0, ...FRINGE_SIZE },
+    source: { kind: 'blank', color: '#ffffff', opacity: 1, size: { ...FRINGE_SIZE }, isBedrock: true },
+  });
+  const fringeBaseline = (): HistoryItem =>
+    ({
+      id: 'baseline',
+      actionName: OPEN_DOCUMENT_ACTION,
+      layerId: 'layer-1',
+      documentSource: {
+        layers: { 'layer-1': fringeLayer() },
+        size: { ...FRINGE_SIZE },
+        frame: { x: 0, y: 0, ...FRINGE_SIZE },
+      },
+    }) as HistoryItem;
+  const deps: HistoryReplayDependencies = {
+    ...replayDependencies,
+    applyRasterTool: (layer, toolArgs) => {
+      const [canvas] = filter({ bitmap: (layer.tmpCanvas ?? layer.bitmap)!, size: FRINGE_SIZE })(toolArgs);
+      return { ...layer, tmpCanvas: canvas as Layer['tmpCanvas'] };
+    },
+  };
+  const mask = () =>
+    new Uint8Array(FRINGE_SIZE.width * FRINGE_SIZE.height).map((_, p) => [0, 255, 128, 37, 255][p % 5]!);
+
+  beforeEach(() => {
+    PixelCanvas.seed = scene.data.slice();
+  });
+
+  it.each([
+    ['the whole layer', false],
+    ['through a selection, by coverage', true],
+  ])('%s: Apply and Redo give the oracle’s bytes, Undo the original', (_label, withSelection) => {
+    selectionMask.value = withSelection ? mask() : null;
+    const filtered = reduceColorFringingInt(scene, params);
+    const expected = [...(withSelection ? replaceByCoverage(scene.data, filtered, mask()) : filtered)];
+    expect(expected).not.toEqual([...scene.data]);
+
+    const [applied] = filter({ bitmap, size: FRINGE_SIZE })(args(withSelection));
+    expect([...(applied as unknown as PixelCanvas).buffer]).toEqual(expected);
+
+    const history = [fringeBaseline(), toolEntry('fringe', args(withSelection))];
+    expect(replayHistory(history, 0, FRINGE_SIZE, deps).layers['layer-1']?.tmpCanvas).toBeNull();
+    expect(pixelsOf(replayHistory(history, 1, FRINGE_SIZE, deps).layers['layer-1'])).toEqual(expected);
+  });
+
+  it('with no GPU the replay fails closed, typed no-webgl2, naming the entry, and the oracle never runs', () => {
+    const oracle = vi.spyOn(getFilterDefinition('other.fringe-reduction').algorithms[1]!, 'cpu');
+    const history = [fringeBaseline(), toolEntry('fringe', args(false))];
+    gpu.available = false;
+    let thrown: unknown;
+    try {
+      replayHistory(history, 1, FRINGE_SIZE, deps);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(HistoryReplayEntryError);
+    expect(thrown).toMatchObject({ historyId: 'fringe', actionName: TOOL_ACTION });
+    expect((thrown as Error).cause).toBeInstanceOf(FilterGpuUnavailableError);
+    expect(((thrown as Error).cause as FilterGpuUnavailableError).reason).toBe('no-webgl2');
+    expect(oracle).not.toHaveBeenCalled();
+    // The baseline needs no GPU and still replays; with the GPU back the step replays to the oracle's bytes.
+    expect(replayHistory(history, 0, FRINGE_SIZE, deps).layers['layer-1']?.tmpCanvas).toBeNull();
+    gpu.available = true;
+    expect(pixelsOf(replayHistory(history, 1, FRINGE_SIZE, deps).layers['layer-1'])).toEqual([
+      ...reduceColorFringingInt(scene, params),
+    ]);
   });
 });
 

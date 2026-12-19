@@ -1,3 +1,6 @@
+// PEWORK-1030 review additions (independent review, 19 Dec): the dangling-import control for `scan` (S13), the ban on
+// dynamic import(), require(), globalThis/self/window and a bare Date or crypto in a scanned module (P7, P8), each marked REVIEW.
+// The ban has no exception list: none of the scanned modules uses any of them today.
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import * as ts from 'typescript';
@@ -134,6 +137,18 @@ const counts = (tokens: readonly string[]) => {
   return result;
 };
 
+/**
+ * REVIEW: what the one-hop import derivation and the named patterns cannot see: `import()` and `require()` load a module
+ * the scan never reads; `globalThis`, `self` and `window` reach any API by a computed name; a bare `Date` (an alias such as
+ * `const D = Date; D.now()`) or `crypto` hides the member the BANNED patterns look for. The allowed `Date.now` calls
+ * (ALLOWED: sliced-runner, webgl2-filter-runner) are removed first. None of these occurs in any scanned module today.
+ */
+const indirections = (code: string): string[] => [
+  ...(code.match(/\bimport\s*\(|\brequire\s*\(|\bglobalThis\b|\bself\b|\bwindow\b/g) ?? []),
+  ...(code.replace(/\bDate\s*\.\s*now\b/g, '').match(/\bDate\b/g) ?? []),
+  ...(code.match(/\bcrypto\b/g) ?? []),
+];
+
 /** The relative modules `source` imports or re-exports for a value (type-only ones skipped). */
 const valueImports = (source: string): string[] => {
   const found: string[] = [];
@@ -179,14 +194,16 @@ const resolveImport = (from: string, specifier: string): string | null => {
  * header), and every relative import that resolves to no file, which must be none: an import the
  * scan cannot follow would silently leave its module unscanned.
  */
-const scan = (): { modules: string[]; unresolved: string[] } => {
+const scan = (
+  read: (file: string) => string = (file) => readFileSync(file, 'utf8') // REVIEW: injectable so the dangling-import path can be tested
+): { modules: string[]; unresolved: string[] } => {
   const own = readdirSync(FILTERS_DIR)
     .filter((name) => name.endsWith('.ts') && !name.endsWith('.d.ts'))
     .map((name) => join(FILTERS_DIR, name));
   const outside = new Set<string>();
   const unresolved: string[] = [];
   for (const file of own) {
-    for (const specifier of valueImports(readFileSync(file, 'utf8'))) {
+    for (const specifier of valueImports(read(file))) {
       const target = resolveImport(file, specifier);
       if (target === null) unresolved.push(`${relative(REPO_ROOT, file)}: ${specifier}`);
       else if (!target.startsWith(FILTERS_DIR + '/')) outside.add(target);
@@ -259,6 +276,23 @@ describe('the filter determinism scan (every module, derived)', () => {
       expect(Object.keys(allowed).length, module).toBeGreaterThan(0);
     }
   });
+
+  // REVIEW additions.
+  it.each(modules)('%s: no dynamic import, require, global-object access, or Date/crypto alias', (module) => {
+    const code = stripComments(readFileSync(join(REPO_ROOT, module), 'utf8'));
+    expect(indirections(code), module).toEqual([]);
+  });
+
+  it('scan() collects a relative import that resolves to no file (a dangling import in a filter module)', () => {
+    const dangling = scan((file) =>
+      file.endsWith('/src/filters/box-blur.ts')
+        ? "import { x } from './no-such-module.ts';"
+        : readFileSync(file, 'utf8')
+    );
+    expect(dangling.unresolved).toEqual(['src/filters/box-blur.ts: ./no-such-module.ts']);
+    // And the unmodified tree has none.
+    expect(scan().unresolved).toEqual([]);
+  });
 });
 
 describe('the scan bites', () => {
@@ -327,6 +361,22 @@ describe('the scan bites', () => {
 
   it('a `//` inside a regular expression literal is code, not a comment', () => {
     expect(violations(stripComments('const r = /\\/\\//g; const w = Math.cbrt(8);'))).toEqual(['Math.cbrt']);
+  });
+
+  it.each([
+    ["const m = () => import('../util/x.ts');", 'import('],
+    ["const r = require('../util/x.ts');", 'require('],
+    ["globalThis['Ma' + 'th'].random();", 'globalThis'],
+    ['const D = Date; const t = D.now();', 'Date'],
+    ['const C = crypto; C.getRandomValues(b);', 'crypto'],
+  ])('REVIEW: %s is an indirection', (line, token) => {
+    expect(indirections(stripComments(line))).toContain(token);
+  });
+
+  it('REVIEW: the exact Date.now allowance and plain code are not indirections', () => {
+    expect(
+      indirections(stripComments('const t = Date.now(); const u = performance.now(); const x = Math.floor(1);'))
+    ).toEqual([]);
   });
 
   it('a second use of an allowed call fails its module (counts are exact)', () => {

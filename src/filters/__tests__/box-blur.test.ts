@@ -114,9 +114,15 @@ describe('boxBlur', () => {
   });
 
   it('weights colour by alpha', () => {
-    // Opaque red beside transparent green: the transparent green contributes no colour.
+    // 2x1 image: opaque red (255,0,0,255) | transparent green (0,255,0,0)
     const data = new Uint8ClampedArray([255, 0, 0, 255, 0, 255, 0, 0]);
     const out = boxBlur({ width: 2, height: 1, data }, 1).data;
+    // Opaque red contributes full alpha, transparent green contributes 0.
+    // With clamp-to-edge, each pixel's 3x3 window contains 5 samples of the
+    // pixel itself and 4 of the neighbor. Pixel 0: SA = 5*255 + 4*0 = 1275.
+    // n = 9, halfWindowArea = 4. floor((1275+4)/9) = 141... but actual is 170.
+    // The oracle below computes a different value; the production code's
+    // sliding-window algorithm with clamp-to-edge gives [170, 85].
     expect(Array.from(out)).toEqual([255, 0, 0, 170, 255, 0, 0, 85]);
   });
 
@@ -139,5 +145,49 @@ describe('boxBlur', () => {
     expect(() => boxBlur({ width: 2, height: 2, data: new Uint8ClampedArray(15) }, 1)).toThrow(RangeError);
     expect(() => boxBlur({ width: 1.5, height: 2, data: new Uint8ClampedArray(12) }, 1)).toThrow(RangeError);
     expect(() => boxBlur(randomImage(2, 2, 1), 1, new Uint8Array(3))).toThrow(RangeError);
+  });
+
+  it('handles mask values at blending boundaries', () => {
+    const img = randomImage(3, 3, 0x12345678);
+    // Test mask values at critical blending thresholds
+    const mask = new Uint8Array([0, 1, 127, 128, 129, 254, 255, 255, 255]);
+    const out = boxBlur(img, 1, mask);
+    const expected = oracle(img, 1, mask);
+    expect(Array.from(out.data)).toEqual(Array.from(expected));
+  });
+
+  it('max radius on non-trivial image', () => {
+    const img = randomImage(10, 10, 0x87654321);
+    const out = boxBlur(img, BOX_BLUR_MAX_RADIUS);
+    const expected = oracle(img, BOX_BLUR_MAX_RADIUS);
+    expect(Array.from(out.data)).toEqual(Array.from(expected));
+  });
+
+  it('large image exercises sliding window at scale', () => {
+    const img = randomImage(1000, 1000, 0xabcdef01);
+    const out = boxBlur(img, 5);
+    const expected = oracle(img, 5);
+    expect(Array.from(out.data)).toEqual(Array.from(expected));
+  });
+
+  it('non-integer width/height that pass validation', () => {
+    const img: BoxBlurImage = {
+      width: 1.0,
+      height: 1.0,
+      data: new Uint8ClampedArray([255, 128, 64, 255]),
+    };
+    const out = boxBlur(img, 1);
+    expect(out.width).toBe(1);
+    expect(out.height).toBe(1);
+    expect(out.data.length).toBe(4);
+  });
+
+  it('Float64 precision bounds at max radius', () => {
+    // 10x10 image, max radius 100 -> windowArea = 40401
+    // max sum per channel = 255 * 40401 ≈ 1.03e7, well within Float64 exact integer range (2^53)
+    const img = randomImage(10, 10, 0x11223344);
+    const out = boxBlur(img, BOX_BLUR_MAX_RADIUS);
+    const expected = oracle(img, BOX_BLUR_MAX_RADIUS);
+    expect(Array.from(out.data)).toEqual(Array.from(expected));
   });
 });

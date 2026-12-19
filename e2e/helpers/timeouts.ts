@@ -139,3 +139,17 @@ export const STUDIO_FILTER_12MP_TEST_TIMEOUT_MS = 240_000;
 export const LEAK_AUDIT_CDP_CALL_TIMEOUT_MS = 30_000;
 export const LEAK_AUDIT_BUDGET_MS = 360_000;
 export const LEAK_AUDIT_TEST_TIMEOUT_MS = LEAK_AUDIT_BUDGET_MS + 60_000;
+
+/**
+ * The real 16 megapixel photograph of `filter-real-photo.spec.ts` (PEWORK-625, opt-in): the page decodes a
+ * 4624 x 3468 JPEG, and Gaussian Blur, Unsharp Mask or High Pass then previews, cancels, commits, undoes and redoes
+ * on it, each step followed by a whole-canvas read of 64 MB. One filter is one test; the budget leaves room for a
+ * busy machine.
+ */
+export const REAL_PHOTO_FILTER_TEST_TIMEOUT_MS = 240_000;
+
+/**
+ * One group of the options-bar audit (`options-bar-polish.spec.ts`): it selects each tool of a group in turn,
+ * measures its bar, opens More and runs an axe scan, so a group of six tools is minutes of work, not seconds.
+ */
+export const OPTIONS_BAR_AUDIT_TEST_TIMEOUT_MS = 300_000;

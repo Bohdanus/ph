@@ -45,8 +45,9 @@ export default defineConfig({
   // defence in depth so a unit file that lands outside `__tests__` is still skipped
   // by Playwright and left to vitest.
   //
-  // `optInSpecIgnores` adds the specs a default run leaves out until `PH_LEAK_AUDIT=1` asks for them (today:
-  // the 200-stroke leak audit, which never finished on Linux or Windows CI). It is a collection rule, not
+  // `optInSpecIgnores` adds the specs a default run leaves out until `PH_LEAK_AUDIT=1` or `PH_REAL_PHOTO_PATH` asks
+  // for them (today: the 200-stroke leak audit, which never finished on Linux or Windows CI, and the real 16 MP
+  // photograph filter proof, whose photograph is not in the repository). It is a collection rule, not
   // `test.skip`, so the skip baseline has nothing to explain. See e2e/global-setup/opt-in-specs.ts.
   testIgnore: ['**/__tests__/**', '**/*.unit.spec.ts', '**/*.unit.test.ts', ...optInSpecIgnores(process.env)],
   timeout: 30_000,

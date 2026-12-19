@@ -1223,6 +1223,81 @@ describe('FileProvider overlapping Open requests (PEWORK-571)', () => {
     pending.get(file)!.resolve(importedFor('a.png'));
     await waitFor(() => expect(settled).toHaveBeenCalledTimes(1));
   });
+
+  it('does not hand the first file to a second Open that is still waiting for its picker when the first decode finishes', async () => {
+    // The original defect: the resolver was read AFTER the decode, so a request that started while the decode was
+    // running (its picker still open, no change event yet) received the earlier file. The other tests choose the second
+    // file before the first decode finishes, so the ref was already empty by then and they cannot see it.
+    const pending = deferredDecodes();
+    const { input } = mount();
+    const fileA = new File(['a'], 'a.png');
+    const fileB = new File(['b'], 'b.png');
+    const importedA = importedFor('a.png');
+    const importedB = importedFor('b.png');
+
+    const first = open();
+    fireEvent.change(input, { target: { files: [fileA] } });
+    const second = open(); // picker open, nothing chosen yet
+    pending.get(fileA)!.resolve(importedA);
+    await waitFor(() => expect(first).toHaveBeenCalledWith(importedA));
+    expect(second).not.toHaveBeenCalled();
+
+    fireEvent.change(input, { target: { files: [fileB] } });
+    pending.get(fileB)!.resolve(importedB);
+    await waitFor(() => expect(second).toHaveBeenCalledWith(importedB));
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not settle a second Open that is still waiting for its picker when the first decode fails', async () => {
+    const pending = deferredDecodes();
+    const { input } = mount();
+    const fileA = new File(['a'], 'a.png');
+    const fileB = new File(['b'], 'b.png');
+    const importedB = importedFor('b.png');
+
+    const first = open();
+    fireEvent.change(input, { target: { files: [fileA] } });
+    const second = open();
+    pending.get(fileA)!.reject(new Error('unsupported'));
+    await waitFor(() => expect(first).toHaveBeenCalledWith(null));
+    expect(second).not.toHaveBeenCalled();
+
+    fireEvent.change(input, { target: { files: [fileB] } });
+    pending.get(fileB)!.resolve(importedB);
+    await waitFor(() => expect(second).toHaveBeenCalledWith(importedB));
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  it('forgets a request the cancel event settled, so a stray chosen file is neither decoded nor handed to anyone', async () => {
+    deferredDecodes();
+    const { input } = mount();
+    const first = open();
+    fireEvent(input, new Event('cancel'));
+    await waitFor(() => expect(first).toHaveBeenCalledWith(null));
+
+    fireEvent.change(input, { target: { files: [new File(['a'], 'a.png')] } });
+
+    expect(loadDocumentFile).not.toHaveBeenCalled();
+    expect(first).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens the native picker once per request, and not at all once the provider is gone', async () => {
+    deferredDecodes();
+    const { input, unmount } = mount();
+    const click = vi.spyOn(input, 'click').mockImplementation(() => undefined);
+    const openAfterUnmount = filesRef.current!.openLoadImageDialog;
+
+    open();
+    expect(click).toHaveBeenCalledTimes(1);
+    open(); // supersedes the first request and opens the picker for itself
+    expect(click).toHaveBeenCalledTimes(2);
+
+    unmount();
+    await expect(openAfterUnmount()).resolves.toBeNull();
+    expect(click).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('useFile outside its provider', () => {

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MobileMenuDrawer } from '../MobileMenuDrawer.tsx';
 import { UnsavedChangesProvider } from '../../../contexts/UnsavedChangesContext.tsx';
+import { KeyboardEventsProvider, useKeyDownShortcut } from '../../../hooks/useKeyboardEvents.tsx';
 
 const openNewImageDialogMock = vi.hoisted(() => vi.fn());
 const openLoadImageDialogMock = vi.hoisted(() => vi.fn());
@@ -485,6 +486,47 @@ describe('MobileMenuDrawer', () => {
 
     await user.tab({ shift: true });
     expect(document.activeElement).toBe(last);
+  });
+
+  /**
+   * PEWORK-1073, through the app's REAL shortcut layer: `KeyboardEventsProvider` is the
+   * document listener `AppKeyboardShortcuts` registers into, mounted outside the drawer exactly
+   * as `App.tsx` mounts it. The two registrations stand in for Healing Brush's `j` and Rotate
+   * View's Escape reset.
+   */
+  it('keeps the editor shortcut layer behind it from answering keys while it is open', async () => {
+    const user = userEvent.setup();
+    const onJ = vi.fn();
+    const onEscape = vi.fn();
+    const Probe = () => {
+      useKeyDownShortcut({ key: 'j', mod: false, onKeyDown: onJ });
+      useKeyDownShortcut({ key: 'Escape', mod: false, mutatesDocument: false, onKeyDown: onEscape });
+      return null;
+    };
+    render(
+      <KeyboardEventsProvider>
+        <Probe />
+        <Harness />
+      </KeyboardEventsProvider>
+    );
+
+    const trigger = screen.getByRole('button', { name: 'Open menu' });
+    await user.click(trigger);
+    await user.keyboard('j');
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Close menu' }));
+    await user.keyboard('j');
+    expect(onJ).not.toHaveBeenCalled();
+
+    await user.keyboard('{Escape}');
+    expect(drawerDialog()).toBeNull();
+    expect(onEscape).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(trigger);
+
+    await user.keyboard('j');
+    await user.keyboard('{Escape}');
+    expect(onJ).toHaveBeenCalledTimes(1);
+    expect(onEscape).toHaveBeenCalledTimes(1);
   });
 
   it('closes from the backdrop and the close button', async () => {

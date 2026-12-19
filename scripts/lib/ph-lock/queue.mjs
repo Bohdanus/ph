@@ -43,10 +43,9 @@ import { processStartToken } from '../process-identity.mjs';
  * file is still there. Safety never depends on this: if two keepers end up queued on the slot, the kernel flock still lets exactly
  * one hold it.
  *
- * Unprovable tickets (the file cannot be read or parsed, or carries no usable pid) cannot be written by this code (creation is atomic),
- * so they mean damage or tampering. They are IGNORED, not waited for: the queue fails open to the old kernel behaviour for that one
- * entry instead of deadlocking every later waiter. A failure to create a ticket at all (read-only directory) is the same: the
- * acquirer proceeds without a ticket.
+ * Malformed records are ignored because creation is atomic. Filesystem read failures can hide live tickets,
+ * so waiters retry them a bounded number of times before logging a fallback to kernel ordering. A failure to
+ * create a ticket also falls back to the kernel lock with a diagnostic.
  *
  * Actors running older code take no ticket and meet the new waiters on the kernel lock; the queue orders only ticket takers.
  */
@@ -54,6 +53,7 @@ import { processStartToken } from '../process-identity.mjs';
 const TICKET_NAME = /^(\d{12})\.ticket$/;
 const MAX_CREATE_ATTEMPTS = 500;
 export const MAX_RECREATIONS = 10;
+const MAX_QUEUE_READ_FAILURES = 3;
 
 export function ticketDirectory(root, className) {
   return path.join(root, 'tickets', className);
@@ -64,12 +64,7 @@ function ticketName(seq) {
 }
 
 function scanSequences(directory) {
-  let names;
-  try {
-    names = readdirSync(directory);
-  } catch {
-    return [];
-  }
+  const names = readdirSync(directory);
   return names.flatMap((name) => {
     const match = TICKET_NAME.exec(name);
     return match ? [Number(match[1])] : [];
@@ -134,7 +129,9 @@ function readTicket(filePath) {
   try {
     text = readFileSync(filePath, 'utf8');
   } catch (error) {
-    return error?.code === 'ENOENT' ? { state: 'gone', record: null } : { state: 'unreadable', record: null };
+    return error?.code === 'ENOENT'
+      ? { state: 'gone', record: null }
+      : { state: 'io-error', record: null, code: error?.code };
   }
   try {
     return { state: 'present', record: JSON.parse(text) };
@@ -153,6 +150,7 @@ export function removeTicket(ticket, { owner = false, beforeUnlink = null } = {}
   const current = readTicket(ticket.path);
   if (current.state === 'gone') return;
   if (current.state === 'present' && current.record?.id !== ticket.id) return;
+  if (current.state === 'io-error' && (!owner || !['EACCES', 'EPERM'].includes(current.code))) return;
   if (current.state === 'unreadable' && !owner) return;
   beforeUnlink?.(ticket);
   try {
@@ -186,7 +184,8 @@ export function ticketOwnerLive(record, { tokenOf = processStartToken, cache = n
     process.kill(record.pid, 0);
   } catch (error) {
     if (error?.code === 'ESRCH') return false;
-    return true; // EPERM: it exists, we are just not allowed to signal it.
+    // A readable start token can still disprove identity after a denied signal.
+    // Unknown signal errors never establish death on their own.
   }
   if (!record.startToken) return true;
   const key = `${record.id}:${record.pid}`;
@@ -236,14 +235,24 @@ export function liveTickets(root, className, options = {}) {
   } = options;
   const directory = ticketDirectory(root, className);
   sweepTemps(directory);
-  const entries = scanSequences(directory)
-    .sort((a, b) => a - b)
-    .map((seq) => ({ seq, path: path.join(directory, ticketName(seq)) }));
+  let sequences;
+  try {
+    sequences = scanSequences(directory);
+  } catch (error) {
+    return { live: [], ignored: 0, uncertain: [], scanError: error?.code ?? 'UNKNOWN' };
+  }
+  const entries = sequences.sort((a, b) => a - b).map((seq) => ({ seq, path: path.join(directory, ticketName(seq)) }));
   const live = [];
   let ignored = 0;
+  const uncertain = [];
   for (const entry of entries) {
     const { state, record } = readTicket(entry.path);
     if (state === 'gone') continue; // removed between the scan and the read
+    if (state === 'io-error') {
+      uncertain.push(entry.seq);
+      ignored += 1;
+      continue;
+    }
     const verdict = ticketOwnerLive(record, options);
     if (verdict === false) {
       beforeReap?.(entry);
@@ -270,7 +279,7 @@ export function liveTickets(root, className, options = {}) {
     const present = new Set(live.map((entry) => entry.record.id));
     for (const id of observed.keys()) if (!present.has(id)) observed.delete(id);
   }
-  return { live, ignored };
+  return { live, ignored, uncertain, scanError: null };
 }
 
 /** The place of `ticket` among live tickets: only fresh tickets with a lower number are ahead of it. */
@@ -314,13 +323,43 @@ export async function waitForTurn(
   const cache = new Map();
   let lastTick = Date.now();
   let recreated = 0;
+  let failedScans = 0;
   while (true) {
     const ticket = ticketRef.ticket;
-    const { live } = liveTickets(root, className, { cache, observed, ...liveOptions });
+    const { live, uncertain, scanError } = liveTickets(root, className, { cache, observed, ...liveOptions });
     const place = placeIn(live, ticket);
+    // A failed listing or a lower unreadable file can hide an earlier waiter.
+    // Retry briefly, then explicitly fall back to the kernel lock alone.
+    if (scanError || uncertain.some((seq) => seq < ticket.seq)) {
+      failedScans += 1;
+      if (deadline !== null && Date.now() >= deadline) return 'max-wait';
+      if (failedScans >= MAX_QUEUE_READ_FAILURES) {
+        log?.('ticket queue: cannot read queue reliably; continuing without queue ordering');
+        return 'unordered';
+      }
+      const delay = deadline === null ? pollMs : Math.max(1, Math.min(pollMs, deadline - Date.now()));
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      continue;
+    }
+    if (place.own) {
+      failedScans = 0;
+      recreated = 0;
+    }
     if (!place.own) {
       const current = readTicket(ticket.path);
       const gone = current.state === 'gone' || (current.state === 'present' && current.record?.id !== ticket.id);
+      if (current.state === 'io-error' && place.ahead === 0) {
+        // The own ticket may still exist. Retry without recreating it.
+        failedScans += 1;
+        if (deadline !== null && Date.now() >= deadline) return 'max-wait';
+        if (failedScans >= MAX_QUEUE_READ_FAILURES) {
+          log?.('ticket queue: cannot read own ticket reliably; continuing without queue ordering');
+          return 'unordered';
+        }
+        const delay = deadline === null ? pollMs : Math.max(1, Math.min(pollMs, deadline - Date.now()));
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        continue;
+      }
       if (gone) {
         removeTicket(ticket, { owner: true });
         // Bounded: a replacement that is itself never seen (a hostile or broken directory) must not spin forever.
@@ -333,7 +372,7 @@ export async function waitForTurn(
               ? `ticket queue: ${MAX_RECREATIONS} replacement tickets were never seen; continuing without queue ordering`
               : 'ticket queue: cannot create a ticket; continuing without queue ordering'
           );
-          return 'head';
+          return 'unordered';
         }
         onRecreate?.(replacement);
         ticketRef.ticket = replacement;

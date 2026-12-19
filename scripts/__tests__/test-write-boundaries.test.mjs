@@ -20,7 +20,7 @@ const REVIEWED = {
   'protection-profile.test.mjs': {
     scope:
       'Disposable repositories and a local bare remote in unique OS temporary directories. Tests copy scripts and hooks, provision profiles, and write fixture changes, custom hooks and symlinks. No production repository or network is accessed.',
-    patterns: `filesystem-write:chmodSync=2 filesystem-write:rmSync=6 filesystem-write:mkdtempSync=1 subprocess:spawnSync=1 filesystem-write:cpSync=3 filesystem-write:writeFileSync=45 filesystem-write:symlinkSync=1`,
+    patterns: `filesystem-write:chmodSync=2 filesystem-write:rmSync=5 filesystem-write:mkdtempSync=1 subprocess:spawnSync=1 filesystem-write:cpSync=3 filesystem-write:writeFileSync=42 filesystem-write:symlinkSync=1`,
   },
   'assert-worktree.test.mjs': {
     scope:
@@ -193,8 +193,23 @@ const REVIEWED = {
   },
   'check-ts-project-inventory.test.mjs': {
     scope:
-      'Throwaway git repositories and TypeScript file lists are written only inside unique OS temporary directories that are removed afterwards; spawned children are git and the helper script under test.',
-    patterns: `filesystem-write:rmSync=1 filesystem-write:mkdtempSync=2 subprocess:execFileSync=4 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=6 subprocess:spawnSync=2`,
+      'Throwaway git repositories, TypeScript file lists and one workspace-package symlink are written only inside unique OS temporary directories that are removed afterwards (removing the link, not its target); spawned children are git and the helper script under test.',
+    patterns: `filesystem-write:rmSync=1 filesystem-write:mkdtempSync=3 subprocess:execFileSync=4 filesystem-write:mkdirSync=3 filesystem-write:writeFileSync=8 filesystem-write:symlinkSync=1 subprocess:spawnSync=2`,
+  },
+  'check-ts-project-inventory.review-gaps.test.mjs': {
+    scope:
+      'In-process tests of the inventory CLI over synthetic TypeScript file lists; each list is written as one small file inside a unique OS temporary directory that is removed afterwards; nothing is spawned and the repository is never read or written.',
+    patterns: `filesystem-write:rmSync=1 filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=1`,
+  },
+  'king-context.review-gaps.test.mjs': {
+    scope:
+      'Pure in-memory tests of the King compact-context formatter over invented, anonymised inbox rows; no filesystem, subprocess, environment, network or database access, and no King call.',
+    patterns: '',
+  },
+  'task-start.sanitiser-gaps.test.mjs': {
+    scope:
+      'Pure string tests of the failure-text sanitiser exported by task-start.mjs over invented strings and a fixed fake 40-hex id; no filesystem, subprocess, network or database access, and the environment is passed in as an empty object.',
+    patterns: '',
   },
   'check-export-helper-preflight.test.mjs': {
     scope:
@@ -210,6 +225,16 @@ const REVIEWED = {
     scope:
       'Report, source-dependency, failed-link and shadow workflow fixtures are confined to unique temporary directories cleaned by afterEach or test finally. Bash runs the bisect predicate and the extracted shadow step with a temporary Node stub. Other Node children check quiet import and fixed --help output.',
     patterns: `filesystem-write:mkdirSync=5 filesystem-write:writeFileSync=5 filesystem-write:symlinkSync=1 subprocess:spawnSync=5`,
+  },
+  'ci-issue-detect.commit-metadata.review1053.test.mjs': {
+    scope:
+      'Writes only through the shared fixtures/ci-temp-repo.mjs helper, which builds one throwaway five-commit repository in a unique OS temporary directory and removes it; the bounded-metadata cases inject a stub for the one rev-list call and the history cases are pure stubs. No direct filesystem write, hook, network or database access in this file.',
+    patterns: '',
+  },
+  'ci-issue-detect.getCommitRange-readonly.review1053.test.mjs': {
+    scope:
+      'Writes only through the shared fixtures/ci-temp-repo.mjs helper (one throwaway repository in a unique OS temporary directory, removed in afterAll); this file itself only reads and hashes the files of that directory and calls the read-only range and history helpers. No direct filesystem write, hook, network or database access.',
+    patterns: '',
   },
   'ci-reconcile.test.mjs': {
     scope:
@@ -272,6 +297,11 @@ const REVIEWED = {
     scope:
       'Pure decision tests of the qualification check and receipt assembly over in-memory trees, receipts and Playwright reports; no filesystem, git, browser or network.',
     patterns: ``,
+  },
+  'filter-qualification-run.cap.review.test.mjs': {
+    scope:
+      'Pure in-memory tests of the qualification receipt-file cap and the surface helpers (byte-order sort, mode-only change, SHA-256 object ids) over invented trees and path lists; no filesystem, git, browser or network.',
+    patterns: '',
   },
   'filter-qualification-ci-isolation.test.mjs': {
     scope:
@@ -385,6 +415,21 @@ const REVIEWED = {
       'Disposable source, sentinel and fixture repositories are created under unique OS temporary directories (recorded and removed afterwards); spawned children are git and this Node run only inside them, the sentinel standing for the real checkout is proved byte-identical, and process environment changes are restored (skipped on Windows).',
     patterns: `filesystem-write:linkSync=1 filesystem-write:mkdirSync=8 filesystem-write:mkdtempSync=2 filesystem-write:renameSync=1 filesystem-write:rmSync=2 filesystem-write:symlinkSync=3 filesystem-write:writeFileSync=11 process-env-write:Object.assign:<object>=1 process-env-write:delete:<computed>=1 subprocess:spawnSync=7`,
   },
+  'king-card-size.test.mjs': {
+    scope:
+      'Runs the king-context CLI in a child process against small JSON fixtures written to unique temp directories under os.tmpdir() and removed afterwards; no repository writes, network or database access.',
+    patterns: `subprocess:spawnSync=2 filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=5 filesystem-write:rmSync=1`,
+  },
+  'king-doc-section.test.mjs': {
+    scope:
+      'Creates and removes unique temp directories under os.tmpdir() holding small Markdown fixtures and symlinks used to prove path containment; no repository writes, network or database access.',
+    patterns: `filesystem-write:mkdtempSync=3 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=4 filesystem-write:rmSync=3 filesystem-write:symlinkSync=2`,
+  },
+  'king-pickup-report.test.mjs': {
+    scope:
+      'Pure analysis tests over in-memory snapshot objects, plus one case that runs the king-context CLI in a child process with JSON fed on stdin; no filesystem writes, network or database access.',
+    patterns: `subprocess:spawnSync=1`,
+  },
   'king-message-contract.test.mjs': {
     scope:
       'Pure validator tests over in-memory King message request objects; no filesystem, subprocess, network or database access.',
@@ -410,8 +455,9 @@ const REVIEWED = {
     patterns: `subprocess:spawnSync=2 filesystem-write:writeFileSync=2 filesystem-write:chmodSync=2 filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=1 filesystem-write:rmSync=2`,
   },
   'install-hook.test.mjs': {
-    scope: 'Hook files live in a unique temporary directory that is removed afterwards; the spawned reader only reads.',
-    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 subprocess:spawn=1`,
+    scope:
+      'Hook files, a decoy victim and a planted symlink live in a unique temporary directory that is removed afterwards; the spawned reader only reads.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:symlinkSync=1 filesystem-write:writeFileSync=1 subprocess:spawn=1`,
   },
   'orphan-branches.test.mjs': {
     scope:
@@ -482,6 +528,21 @@ const REVIEWED = {
     scope:
       'FIFO ticket-queue tests run entirely inside unique OS temporary directories (PH_LOCK_DIR, never a real clone or machine lock directory), removed after each test; the helper processes they spawn only take, hold or queue for locks and create tickets under those directories, and are killed by handle in afterEach (a SIGSTOPped helper is resumed or killed by its recorded pid). Tests also damage, back-date and re-create ticket files inside those directories to exercise unreadable, stale and racing tickets.',
     patterns: `filesystem-write:chmodSync=5 filesystem-write:mkdirSync=5 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=5 filesystem-write:utimesSync=3 filesystem-write:writeFileSync=13 subprocess:spawn=1`,
+  },
+  'ph-lock-fairness-gaps.test.mjs': {
+    scope:
+      'Pure and in-process tests of the ticket queue (scripts/lib/ph-lock/queue.mjs) with injected clocks and fake timers; every directory is made inside one unique OS temporary directory (PH_LOCK_DIR, never a real clone or machine lock directory) and removed after the test; chmod is applied only to directories inside it; the process-kill and pid-reuse cases use spies, never a real signal to another process.',
+    patterns: `filesystem-write:chmodSync=5 filesystem-write:mkdirSync=4 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=4 filesystem-write:writeFileSync=7`,
+  },
+  'ph-lock-fairness-faults.test.mjs': {
+    scope:
+      'Runs short child node processes that patch fs (link, readdir, read faults) against a ticket directory inside one unique OS temporary directory (PH_LOCK_DIR, never a real lock directory), removed after each test; the children only create, read and remove tickets there and exit.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 subprocess:spawnSync=1`,
+  },
+  'ph-lock-fairness-machine.test.mjs': {
+    scope:
+      'Two-root (clone plus machine) ticket-queue tests and the real ph-heavy wait line run against lock directories inside one unique OS temporary directory (PH_LOCK_DIR and PH_MACHINE_LOCK_DIR, never the real machine lock root), removed after each test; the helper processes only take, hold or queue for locks and create tickets there, and are killed in afterEach.',
+    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 subprocess:spawn=2 subprocess:spawnSync=1`,
   },
   'ph-lock-machine-scope.test.mjs': {
     scope:
@@ -633,6 +694,45 @@ const REVIEWED = {
     scope: 'Unit tests with mocked platform data; no filesystem mutations, subprocesses, or database access.',
     patterns: '',
   },
+  'tmp-space-preflight.review.test.mjs': {
+    scope:
+      'Injected statfs and dependency-injected publishMain; the only real call is a read-only statfs of the OS temp directory; no filesystem write, subprocess or network.',
+    patterns: ``,
+  },
+  'chat-search.tmpdir-allowlist.review.test.mjs': {
+    scope:
+      'One unique OS temporary directory per test holding one real directory and one symlink to it, removed after each test; chat-search is reloaded with TMPDIR stubbed; no process is spawned and no network is reached.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=1 filesystem-write:rmSync=1 filesystem-write:symlinkSync=1`,
+  },
+  'publish-main.until-delivered-model.test.mjs': {
+    scope:
+      'Dependency-injected publishMain over an in-memory fake git, a fake lease and a fake clock; no filesystem, subprocess or network.',
+    patterns: ``,
+  },
+  'publication-guard.until-delivered-rows.review.test.mjs': {
+    scope:
+      'Disposable bare origin and mirror repositories, a work clone and push counters live under one unique OS temporary directory removed after each test; git runs with the global and system config disabled, the CI reader is injected, the lease file is written inside that clone, and no real remote or network is reachable.',
+    patterns: `filesystem-write:chmodSync=1 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=1 filesystem-write:renameSync=1 filesystem-write:rmSync=4 filesystem-write:writeFileSync=3 subprocess:execFileSync=1`,
+  },
+  'ci-push-guard.rate-limit-review.test.mjs': {
+    scope:
+      'Rate-limit header and back-off arithmetic against an injected fake fetch and a fake clock; no network, filesystem or subprocess.',
+    patterns: ``,
+  },
+  'publication-guard.rate-limit-reason.open-defect.test.mjs': {
+    scope: 'Injected wait rejection only; no filesystem, network or subprocess.',
+    patterns: ``,
+  },
+  'publication-graph.review.test.mjs': {
+    scope:
+      'Disposable work repository, linked worktree, two local bare remotes and a recording pre-push wrapper in one unique OS temporary directory per test, removed afterwards; scripts are copied from this repository into it (read-only source) and the forged replace and graft fixtures live only inside those disposable repositories. Children are git, node and the tracked hook with isolated configuration and no network. Skipped on Windows like publication-batch.test.mjs.',
+    patterns: `filesystem-write:chmodSync=2 filesystem-write:cpSync=2 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=2 filesystem-write:writeFileSync=11 subprocess:execFileSync=1 subprocess:spawnSync=2`,
+  },
+  'publication-graph.test.mjs': {
+    scope:
+      'Disposable local Git repositories and graft/replace fixtures in unique OS temporary directories, removed after each test. Git subprocesses have isolated configuration and no network remotes.',
+    patterns: `filesystem-write:rmSync=1 filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=2 subprocess:spawnSync=1`,
+  },
   'publication-batch.test.mjs': {
     scope:
       'Disposable work repository, linked worktree, two local bare remotes and their hooks, created under one unique OS temporary directory per test and removed afterwards; scripts are copied from this repository into it (read-only source). Children are git, npm, node and the fixture hooks, with an isolated HOME and git config and every inherited GIT_*/PH_* variable removed; the one hook that kills a process kills its own parent receive-pack. No network. Skipped on Windows.',
@@ -647,6 +747,26 @@ const REVIEWED = {
     scope:
       'Dependency-injected Git command simulations; no real filesystem mutations, subprocesses, or database access.',
     patterns: '',
+  },
+  'publish-main.review.test.mjs': {
+    scope:
+      'Independent mutation review of publish-main (PEWORK-410): dependency-injected git, lease, CI wait, gate and proof store; the two remotes are numbers; no real filesystem mutations, subprocesses, network or database access.',
+    patterns: '',
+  },
+  'publication-lib.review.test.mjs': {
+    scope:
+      'Independent mutation review of the publication batch, guard and temp-space helpers (PEWORK-410): pure functions with injected readers plus one lease file inside a unique OS temporary directory removed after each test; no subprocess, network or database access.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=4`,
+  },
+  'publish-main.cli.review.test.mjs': {
+    scope:
+      'Independent review of the publish-main command line (PEWORK-410): the child process runs in a disposable repository with no remote and GIT_SSH_COMMAND=/usr/bin/false inside one unique OS temporary directory removed after each test, so no case can reach a network or a real remote; HOME, TMPDIR and the temp-space floor are set by the test.',
+    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 subprocess:spawnSync=2`,
+  },
+  'pinned-git-transport.review.test.mjs': {
+    scope:
+      'Independent mutation review of the pinned transport (PEWORK-410): disposable local bare repositories, hook scripts and stub ssh programs live only in unique OS temporary directories removed after each test; one case points TMPDIR at a scratch directory inside that fixture and restores it in a finally block; no network.',
+    patterns: `filesystem-write:chmodSync=2 filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=2 filesystem-write:writeFileSync=5 process-env-write:assignment:TMPDIR=2 process-env-write:delete:TMPDIR=1 subprocess:spawnSync=3`,
   },
   'tmp-space-preflight.test.mjs': {
     scope:
@@ -741,6 +861,11 @@ const REVIEWED = {
     scope:
       'Main landing alert tests create temporary Git repositories and spawn child processes under unique OS temporary directories; cleaned up in afterEach.',
     patterns: `filesystem-write:linkSync=1 filesystem-write:mkdirSync=7 filesystem-write:mkdtempSync=28 filesystem-write:renameSync=1 filesystem-write:rmSync=2 filesystem-write:symlinkSync=2 filesystem-write:utimesSync=1 filesystem-write:writeFileSync=25 subprocess:spawn=2 subprocess:spawnSync=19`,
+  },
+  'main-landing-blocked-recovery.test.mjs': {
+    scope:
+      'Blocked-landing recovery tests create temporary Git repositories with fabricated lease records and run git and the hook installer under unique OS temporary directories (mkdtempSync); cleaned up in afterEach.',
+    patterns: `filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=2 filesystem-write:writeFileSync=15 subprocess:spawnSync=3`,
   },
   'kilo-project-boundary.test.mjs': {
     scope:

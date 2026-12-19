@@ -234,6 +234,115 @@ test.describe('Mobile shell', () => {
   });
 
   /**
+   * PEWORK-1073. The navigation drawer is `aria-modal`, and focus sits on its panel (a plain
+   * `tabIndex={-1}` div) or on one of its buttons — neither is an editable target, so before the
+   * fix the app's document-level shortcut layer still answered every key pressed in the drawer:
+   * `j` switched the tool, Undo rewound the document and Escape reset a tilted view while it
+   * closed the drawer. Every key here is a native Playwright keyboard press, and every assertion
+   * reads the app's own state, never a mocked event.
+   */
+  test('the navigation drawer keeps editor shortcuts from reaching the document behind it', async ({ page }) => {
+    const undo = page.getByTestId('mobile-undo-button');
+    const redo = page.getByTestId('mobile-redo-button');
+    const sheet = page.getByTestId('mobile-tool-sheet');
+    const opener = page.getByTestId('mobile-menu-button');
+    const drawer = page.getByRole('dialog', { name: 'Mobile Navigation Menu' });
+
+    await bottomBar(page).getByRole('button', { name: 'Draw Tool' }).click();
+    const box = await getWorkspaceCanvas(page).boundingBox();
+    if (!box) throw new Error('The workspace canvas has no box on a phone');
+    await drawLineFromDocument(page, box, 150, 150, 350, 150);
+    await expect(undo, 'the stroke is a history entry').toBeEnabled();
+    await expect(sheet).toContainText('draw Options');
+
+    await opener.click();
+    await expect(drawer).toBeVisible();
+    await expect(page.locator('#mobile-menu-panel'), 'the panel owns focus on open').toBeFocused();
+
+    await page.keyboard.press('j');
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect(sheet, '`j` must not change the tool behind the drawer').toContainText('draw Options');
+    await expect(undo, 'Undo must not rewind the document behind the drawer').toBeEnabled();
+    await expect(redo).toBeDisabled();
+
+    // Keyboard navigation inside the drawer still works, and a focused menu BUTTON is as
+    // non-editable as the panel, so it is the second place the keys must stay inside.
+    await page.keyboard.press('Tab');
+    await expect(page.getByRole('button', { name: 'Close menu' })).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(page.getByTestId('mobile-menu-theme-button'), 'Shift+Tab wraps to the last action').toBeFocused();
+    await page.keyboard.press('j');
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect(sheet).toContainText('draw Options');
+    await expect(undo).toBeEnabled();
+
+    // Enter on a menu action still activates it.
+    await expect(page.locator('html')).toHaveClass(/\blight\b/);
+    await page.keyboard.press('Enter');
+    await expect(page.locator('html')).toHaveClass(/\bdark\b/);
+    await expect(drawer, 'the theme action does not close the drawer').toBeVisible();
+
+    await page.keyboard.press('Escape');
+    await expect(drawer).toHaveCount(0);
+    await expect(opener, 'focus returns to the control that opened the drawer').toBeFocused();
+
+    // With the drawer gone the same keys reach the editor again.
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect(undo, 'Undo works again once the drawer has closed').toBeDisabled();
+    await expect(redo).toBeEnabled();
+    await page.keyboard.press('j');
+    await expect(sheet, '`j` works again once the drawer has closed').toContainText('healing brush Options');
+  });
+
+  test('Escape closes the navigation drawer without resetting a rotated view', async ({ page }) => {
+    const workspace = page.getByTestId('workspace-container');
+    const opener = page.getByTestId('mobile-menu-button');
+    const drawer = page.getByRole('dialog', { name: 'Mobile Navigation Menu' });
+    const rotation = () => workspace.evaluate((node) => Number((node as HTMLElement).dataset.viewRotation));
+
+    const tilt = async () => {
+      const box = await getWorkspaceCanvas(page).boundingBox();
+      if (!box) throw new Error('The workspace canvas has no box on a phone');
+      const cx = box.x + box.width / 2;
+      const cy = box.y + box.height / 2;
+      const radius = Math.min(box.width, box.height) / 3;
+      await page.mouse.move(cx + radius, cy);
+      await page.mouse.down();
+      for (let step = 1; step <= 8; step++) {
+        const angle = (step / 8) * (Math.PI / 3);
+        await page.mouse.move(cx + radius * Math.cos(angle), cy + radius * Math.sin(angle));
+      }
+      await page.mouse.up();
+      await expect.poll(rotation, 'the drag tilts the view').not.toBe(0);
+    };
+
+    // A real pointer press first, so the page owns keyboard focus, then `r` for Rotate View.
+    await bottomBar(page).getByRole('button', { name: 'Draw Tool' }).click();
+    await page.keyboard.press('r');
+    await expect(page.getByTestId('mobile-tool-sheet')).toContainText('rotate view Options');
+
+    // Control: with no drawer, Escape is Rotate View's own "reset the angle".
+    await tilt();
+    await page.keyboard.press('Escape');
+    await expect.poll(rotation, 'Escape resets the view with no drawer open').toBe(0);
+
+    await tilt();
+    await opener.click();
+    await expect(drawer).toBeVisible();
+    // Read only now: the tilt's poll resolves on the first non-zero angle, and a late pointer
+    // move may still land after it, so the reference is taken immediately before the Escape.
+    const tilted = await rotation();
+    await page.keyboard.press('Escape');
+    await expect(drawer, 'Escape closes the drawer').toHaveCount(0);
+    await expect(opener).toBeFocused();
+    expect(await rotation(), 'closing the drawer must not reset the rotation').toBe(tilted);
+
+    // The drawer is gone, so the next Escape is Rotate View's again.
+    await page.keyboard.press('Escape');
+    await expect.poll(rotation, 'Escape resets the view again once the drawer has closed').toBe(0);
+  });
+
+  /**
    * P2 — the mobile bottom bar scrolls 615px with no affordance. `nav[data-testid="mobile-
    * bottom-bar"]` overflows its width by 615px at 390×844 and carries `scrollbar-none`, so
    * the only cue that most tiles are off-screen is gone. This is the reachability test the
@@ -537,5 +646,56 @@ test.describe('Tablet touch bottom bar', () => {
 
     await expect(drawer).toHaveAttribute('aria-modal', 'true');
     await expect(page.getByTestId('mobile-delete-layer-button')).toHaveCount(0);
+  });
+});
+
+test.describe('Touch tool tile presentation', () => {
+  test.use({ hasTouch: true, isMobile: false, deviceScaleFactor: 2 });
+  for (const viewport of [
+    { name: 'narrow phone', width: 320, height: 640 },
+    { name: 'standard phone', width: 390, height: 844 },
+    { name: 'iPad mini portrait', width: 744, height: 1133 },
+    { name: 'narrow split view', width: 600, height: 900 },
+  ]) {
+    test(`shows accessible icons and labels at ${viewport.name} size`, async ({ page }, testInfo) => {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await page.goto('/');
+      const bar = bottomBar(page);
+      await expect(bar).toBeVisible();
+      for (const name of ['Move', 'Hand']) {
+        const tile = bar.getByRole('button', { name: `${name} Tool`, exact: true });
+        await tile.scrollIntoViewIfNeeded();
+        await expect(tile.locator('svg[aria-hidden="true"]')).toBeVisible();
+        await expect(tile.getByText(name, { exact: true })).toBeVisible();
+        const box = await tile.boundingBox();
+        expect(box?.width).toBeGreaterThanOrEqual(44);
+        expect(box?.height).toBeGreaterThanOrEqual(44);
+        await tile.focus();
+        await expect(tile).toBeFocused();
+        await tile.press('Enter');
+        await expect(tile).toHaveAttribute('aria-pressed', 'true');
+        await expect(tile).toBeFocused();
+      }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+      await page.getByTestId('mobile-menu-button').click();
+      await page.getByTestId('mobile-menu-theme-button').click();
+      await expect(page.locator('html')).toHaveClass(/\bdark\b/);
+      await page.keyboard.press('Escape');
+      await expect(page.getByRole('dialog', { name: 'Mobile Navigation Menu' })).toBeHidden();
+      await testInfo.attach(`${viewport.name}-dark`, { body: await bar.screenshot(), contentType: 'image/png' });
+      await page.getByTestId('mobile-menu-button').click();
+      await page.getByTestId('mobile-menu-theme-button').click();
+      await expect(page.locator('html')).toHaveClass(/\blight\b/);
+      await page.keyboard.press('Escape');
+      await expect(page.getByRole('dialog', { name: 'Mobile Navigation Menu' })).toBeHidden();
+      await testInfo.attach(`${viewport.name}-light`, { body: await bar.screenshot(), contentType: 'image/png' });
+    });
+  }
+
+  test('landscape tablet keeps the existing desktop rail', async ({ page }) => {
+    await page.setViewportSize({ width: 1133, height: 744 });
+    await page.goto('/');
+    await expect(page.getByTestId('left-sidebar')).toBeVisible();
+    await expect(bottomBar(page)).toBeHidden();
   });
 });

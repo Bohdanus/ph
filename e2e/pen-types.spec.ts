@@ -103,7 +103,7 @@ for (const { label, test: testTitle, value, name, y, expect: exp, wait } of PEN_
       if (!box) throw new Error('Canvas not found');
 
       // Select pen type from the dropdown in the Draw tool component
-      const penTypeSelect = page.getByRole('combobox', { name: 'Pen Type' });
+      const penTypeSelect = page.getByRole('combobox', { name: 'Stroke' });
       await expect(penTypeSelect).toBeVisible();
       await penTypeSelect.selectOption(value);
 

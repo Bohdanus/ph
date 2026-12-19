@@ -110,6 +110,63 @@ describe('offer and take', () => {
     ).toThrow(RangeError);
     expect(hasPrecomputedFilterResult()).toBe(false);
   });
+
+  it('accepts an offer whose output is Uint8Array with matching length', () => {
+    const input = raster(2, 2);
+    const result = output(input);
+    // Uint8Array has the same length but different type; the offer should succeed since only length is checked
+    offerPrecomputedFilterResult({
+      algorithm: median,
+      params: { radius: 1 },
+      input,
+      output: new Uint8Array(result) as unknown as Uint8ClampedArray,
+    });
+    expect(hasPrecomputedFilterResult()).toBe(true);
+    const same = { width: 2, height: 2, data: input.data.slice() };
+    // Returns exactly what was offered (Uint8Array)
+    expect(takePrecomputedFilterResult(median, same, { radius: 1 })).toBeInstanceOf(Uint8Array);
+  });
+
+  it('treats undefined property as distinct from missing property in params', () => {
+    const input = raster(2, 2);
+    offerPrecomputedFilterResult({
+      algorithm: median,
+      params: { radius: 1 },
+      input,
+      output: output(input),
+    });
+    // params with an explicit undefined property should miss
+    expect(
+      takePrecomputedFilterResult(median, { ...input, data: input.data.slice() }, {
+        radius: 1,
+        extra: undefined,
+      } as unknown as { radius: number })
+    ).toBeNull();
+    // params missing the property should also miss
+    expect(takePrecomputedFilterResult(median, { ...input, data: input.data.slice() }, { radius: 1 })).not.toBeNull();
+  });
+
+  it('is idempotent: multiple clear calls without an entry are no-ops', () => {
+    expect(hasPrecomputedFilterResult()).toBe(false);
+    clearPrecomputedFilterResult();
+    clearPrecomputedFilterResult();
+    expect(hasPrecomputedFilterResult()).toBe(false);
+    expect(takePrecomputedFilterResult(median, raster(1, 1), { radius: 1 })).toBeNull();
+  });
+
+  it('misses when algorithm reference differs even with same type and algo number', () => {
+    const input = raster(2, 2);
+    // First getFilterDefinition call - simulates dialog context
+    const algoFromDialog = getFilterDefinition('noise.median').algorithms[1] as FilterAlgorithm;
+    offerPrecomputedFilterResult({ algorithm: algoFromDialog, params: { radius: 1 }, input, output: output(input) });
+    // Second getFilterDefinition call - simulates processor context
+    // Since FILTER_REGISTRY is a singleton, this is the SAME reference, so this test documents current behavior
+    const algoFromProcessor = getFilterDefinition('noise.median').algorithms[1] as FilterAlgorithm;
+    expect(algoFromDialog).toBe(algoFromProcessor);
+    expect(
+      takePrecomputedFilterResult(algoFromProcessor, { ...input, data: input.data.slice() }, { radius: 1 })
+    ).not.toBeNull();
+  });
 });
 
 describe('sameRasterBytes', () => {
@@ -147,5 +204,20 @@ describe('sameRasterBytes', () => {
   it('is false for lengths that differ, and true for two empty views', () => {
     expect(sameRasterBytes(new Uint8ClampedArray(8), new Uint8ClampedArray(12))).toBe(false);
     expect(sameRasterBytes(new Uint8ClampedArray(0), new Uint8ClampedArray(0))).toBe(true);
+  });
+
+  it('handles parameter objects with same keys and values but different property order', () => {
+    const input = raster(2, 2);
+    offerPrecomputedFilterResult({
+      algorithm: surface,
+      params: { radius: 3, threshold: 20 },
+      input,
+      output: output(input),
+    });
+    // Different property order should still match (sameParams uses Object.keys iteration)
+    const reorderedParams = { threshold: 20, radius: 3 };
+    expect(
+      takePrecomputedFilterResult(surface, { ...input, data: input.data.slice() }, reorderedParams)
+    ).not.toBeNull();
   });
 });

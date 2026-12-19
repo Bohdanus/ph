@@ -44,7 +44,7 @@ import { studioUnitSize, type StudioFilterSpec } from './studio-bands.ts';
  *   Reduce Color Fringing (`defringe`, source 4N + tables R32I 1024 x 16 (64 KiB) + Oklab and luminance RGBA32I
  *     path `gpu-defringe`, PEWORK-1039) 16N + two pooled RG32I planes 8N each (four passes share them) + result
  *                                      RGBA8UI 4N + pack RGBA8 4N                        = 44N + 64 KiB
- *     Not reachable from `livePathOf` until the filter is registered (DF-4 maps `other.fringe-reduction` to it).
+ *     `livePathOf` maps `other.fringe-reduction` to it (DF-4).
  * CORRECTION to ADR 0005 "Peak memory" (366 MiB at 24 MP = 16N for the Gaussian's "source, RGBA16UI
  * pass 1, result"): it omits the RGBA8 pack (readback) target. The code holds 20N + 4·taps, 458 MiB
  * at 24 MP (24,000,000 px), plus the 1.5 KiB weights texture at r = 64.
@@ -308,6 +308,7 @@ export function livePathOf(type: RegisteredFilterType): FilterPlanPath | null {
     if ('fragmentShader' in algorithm.gpu) return 'gpu-fragment';
     if (type === 'blur.gaussian') return 'gpu-gaussian';
     if (type === 'sharpen.unsharp-mask' || type === 'other.high-pass') return 'gpu-gaussian-combine';
+    if (type === 'other.fringe-reduction') return 'gpu-defringe';
     return null; // A GPU form this plan does not know: unplanned, so refused rather than guessed.
   }
   if (algorithm?.sliced && STUDIO_KINDS[type] !== undefined) return 'cpu-sliced';

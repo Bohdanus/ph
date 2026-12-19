@@ -7,7 +7,7 @@ import {
   parseHexColorBytes,
   srgb8ToLinearPremulColor,
 } from '../util/smudge-linear-color.ts';
-import { SMUDGE_DEFAULT_SPACING, emitStrokeDabs, type Dab } from '../util/smudge-spline.ts';
+import { SMUDGE_DEFAULT_SPACING, emitStrokeDabs, visitStrokeDabs, type Dab } from '../util/smudge-spline.ts';
 import type { Size } from '../contexts/general-types.ts';
 import { smudge, type SmudgeToolArgs } from './smudge.ts';
 import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
@@ -267,6 +267,118 @@ export const smudgePickupRgba8InPlace = (
 export const smudgePickupWithinBudget = (plan: SmudgePickupPlan, args: SmudgePickupToolArgs): boolean =>
   plan.region.width * plan.region.height <=
   (args.preserveTexture === true ? SMUDGE_PICKUP_MAX_TEXTURE_REGION_PIXELS : SMUDGE_PICKUP_MAX_REGION_PIXELS);
+
+/**
+ * Texel visits at which a Smudge stroke is "slow" and the editor warns before running it. This is a
+ * UI threshold only: it never changes how a stroke is rendered, replayed or recorded.
+ *
+ * Measured cost is about 105 to 190 ns per texel visit (Node, desktop CPU), so 64 million visits is
+ * roughly 7 to 12 seconds. It sits below the 10 to 20 seconds a user will sit through, so the warning
+ * appears before the wait becomes unreasonable rather than after.
+ */
+export const SMUDGE_SLOW_STROKE_TEXELS = 64_000_000;
+
+/** Seconds per texel visit used for the time quoted to the user: the middle of the measured 105 to 190 ns range. */
+const SMUDGE_SECONDS_PER_TEXEL = 150e-9;
+
+/** The distance beyond the tip radius that the pickup disc of one dab reaches. */
+const SMUDGE_PICKUP_RADIUS_PAD = 3;
+
+/**
+ * Texel visits one stroke costs: per dab, one visit for each texel of the pickup disc (radius
+ * `diameter / 2 + 3`) and of the deposit disc (radius `diameter / 2`). Plain arithmetic over the dab
+ * count, no allocation.
+ *
+ * With `preserveTexture` the guided filter adds cost this estimate does not count; no number is
+ * invented for it here.
+ */
+export const estimateSmudgePickupWork = (plan: Pick<SmudgePickupPlan, 'dabs' | 'diameter'>): number => {
+  const radius = plan.diameter / 2;
+  const pickupRadius = radius + SMUDGE_PICKUP_RADIUS_PAD;
+  const perDab = Math.round(Math.PI * pickupRadius * pickupRadius) + Math.round(Math.PI * radius * radius);
+  return perDab * plan.dabs.length;
+};
+
+/**
+ * Estimate the same work as the planner without retaining its dab objects. The guard still checks
+ * the dab bounds against the canvas, since a wholly clipped stroke is an identity.
+ */
+const measureSmudgeStrokeWork = (args: SmudgePickupToolArgs, canvas: Size, stopAbove?: number): number => {
+  const width = Math.max(0, Math.floor(Number.isFinite(canvas.width) ? canvas.width : 0));
+  const height = Math.max(0, Math.floor(Number.isFinite(canvas.height) ? canvas.height : 0));
+  if (
+    !width ||
+    !height ||
+    !Array.isArray(args.points) ||
+    !args.points.length ||
+    !(clampNumber(args.strength, 0, SMUDGE_PICKUP_STRENGTH_SCALE, 0) > 0)
+  )
+    return 0;
+  const tip = clampBrushTipSettings({ size: args.size, hardness: args.hardness });
+  const sigma = clampNumber(
+    args.textureScale,
+    SMUDGE_TEXTURE_SCALE_MIN,
+    SMUDGE_TEXTURE_SCALE_MAX,
+    SMUDGE_TEXTURE_SCALE_DEFAULT
+  );
+  const margin =
+    Math.ceil(tip.size / 2) +
+    SAMPLING_MARGIN_PAD +
+    (args.preserveTexture === true ? guidedApron(Math.ceil(2 * sigma)) : 0);
+  const radius = tip.size / 2;
+  const pickupRadius = radius + SMUDGE_PICKUP_RADIUS_PAD;
+  const perDab = Math.round(Math.PI * pickupRadius * pickupRadius) + Math.round(Math.PI * radius * radius);
+  let count = 0;
+  let minX = Infinity,
+    minY = Infinity,
+    maxX = -Infinity,
+    maxY = -Infinity;
+  const intersects = (): boolean =>
+    !(
+      Math.min(width - 1, Math.ceil(maxX) + margin) < Math.max(0, Math.floor(minX) - margin) ||
+      Math.min(height - 1, Math.ceil(maxY) + margin) < Math.max(0, Math.floor(minY) - margin)
+    );
+  // Bounds expand monotonically for finite geometry. Extreme coordinates use the
+  // full walk because intermediate arithmetic can overflow.
+  const canStop = stopAbove !== undefined && args.points.every((p) => Math.abs(p.x) <= 1e9 && Math.abs(p.y) <= 1e9);
+  visitStrokeDabs(
+    args.points,
+    { diameter: tip.size, spacing: SMUDGE_PICKUP_SPACING },
+    (x, y) => {
+      count++;
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x);
+      maxY = Math.max(maxY, y);
+    },
+    canStop ? () => count * perDab > stopAbove! && intersects() : undefined
+  );
+  return count && intersects() ? perDab * count : 0;
+};
+
+/** Estimate the planner's work without retaining dab objects. */
+export const estimateSmudgeStrokeWork = (args: SmudgePickupToolArgs, canvas: Size): number =>
+  measureSmudgeStrokeWork(args, canvas);
+
+/** Decide the strict threshold without walking remaining dabs after a crossing. */
+export const smudgeStrokeExceedsWork = (args: SmudgePickupToolArgs, canvas: Size, threshold: number): boolean =>
+  measureSmudgeStrokeWork(args, canvas, threshold) > threshold;
+
+/** Seconds a stroke of `texels` visits will take at 150 ns each, rounded UP to a multiple of 5 and never below 5. */
+export const estimateSmudgeSeconds = (texels: number): number => {
+  const seconds = Number.isFinite(texels) ? texels * SMUDGE_SECONDS_PER_TEXEL : 0;
+  return Math.max(5, Math.ceil(seconds / 5) * 5);
+};
+
+/**
+ * Whether the stroke in `args` is heavy enough to freeze the editor for longer than a user will wait.
+ * Plans only (no pixels are read), so it is cheap to ask on every pointer move. A stroke the planner
+ * calls the identity is never slow.
+ */
+export const smudgeStrokeIsSlow = (args: SmudgePickupToolArgs, canvas: Size): boolean => {
+  const plan = planSmudgePickup(args, canvas);
+  return plan !== null && estimateSmudgePickupWork(plan) > SMUDGE_SLOW_STROKE_TEXELS;
+};
 
 /** `Size` reduced to the integer extents a pixel buffer can address. */
 const extent = (value: number): number => (Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0);

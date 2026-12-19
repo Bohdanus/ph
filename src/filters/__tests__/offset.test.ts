@@ -113,4 +113,115 @@ describe('offset', () => {
     expect(() => offset({ width: 2, height: 2, data: new Uint8ClampedArray(3) }, 0, 0, 'wrap')).toThrow(RangeError);
     expect(() => offset(image, 0, 0, 'wrap', new Uint8Array(3))).toThrow(RangeError);
   });
+
+  // --- Added tests for missing coverage ---
+
+  it('accepts Uint8ClampedArray as mask and matches Uint8Array behaviour', () => {
+    const image = randomImage(10, 8, 42);
+    const next = rng(99);
+    const maskU8 = new Uint8Array(80).map(() => Math.floor(next() * 256));
+    const maskClamped = new Uint8ClampedArray(maskU8);
+    for (const mode of MODES) {
+      const outU8 = offset(image, 3, -2, mode, maskU8);
+      const outClamped = offset(image, 3, -2, mode, maskClamped);
+      expect(Array.from(outU8.data)).toEqual(Array.from(outClamped.data));
+    }
+  });
+
+  it('handles mask boundary values 0 and 255 and intermediate values deterministically', () => {
+    const data = new Uint8ClampedArray([
+      100,
+      150,
+      200,
+      255, // pixel 0
+      50,
+      60,
+      70,
+      255, // pixel 1
+    ]);
+    const image: OffsetImage = { width: 2, height: 1, data };
+    // mask = 0 -> bit-exact copy of source
+    expect(Array.from(offset(image, 1, 0, 'wrap', new Uint8Array([0, 0])).data)).toEqual(Array.from(data));
+    // mask = 255 -> bit-exact copy of shifted
+    const shifted255 = offset(image, 1, 0, 'wrap', new Uint8Array([255, 255])); // wrap: pixel 0 gets pixel 1, pixel 1 gets pixel 0
+    expect(Array.from(shifted255.data)).toEqual([50, 60, 70, 255, 100, 150, 200, 255]);
+    // mask = 128 -> 50/50 blend (floor((src * 127 + shifted * 128 + 127) / 255))
+    const blended = offset(image, 1, 0, 'wrap', new Uint8Array([128, 128]));
+    const expected0 = [
+      Math.floor((100 * 127 + 50 * 128 + 127) / 255),
+      Math.floor((150 * 127 + 60 * 128 + 127) / 255),
+      Math.floor((200 * 127 + 70 * 128 + 127) / 255),
+      255,
+    ];
+    const expected1 = [
+      Math.floor((50 * 127 + 100 * 128 + 127) / 255),
+      Math.floor((60 * 127 + 150 * 128 + 127) / 255),
+      Math.floor((70 * 127 + 200 * 128 + 127) / 255),
+      255,
+    ];
+    expect(Array.from(blended.data)).toEqual([...expected0, ...expected1]);
+  });
+
+  it('uses mask values directly without clamping; values >255 wrap per Uint8Array semantics', () => {
+    // Uint8Array truncates to 8 bits; 256 -> 0, 257 -> 1, 511 -> 255, etc.
+    // Production uses mask[p] directly without clamping, so it follows Uint8Array semantics.
+    const data = new Uint8ClampedArray([100, 0, 0, 255, 0, 0, 0, 255]);
+    const image: OffsetImage = { width: 2, height: 1, data };
+    // mask[0] = 256 (== 0) -> copy source; mask[1] = 257 (== 1) -> almost source
+    const mask = new Uint8Array([256, 257]);
+    const out = offset(image, 1, 0, 'wrap', mask);
+    expect(out.data[0]).toBe(100); // mask 0 -> source pixel 0 red
+    expect(out.data[4]).toBe(0); // mask 1 -> ~source pixel 1 red (which is 0)
+  });
+
+  it('throws RangeError for dx/dy exceeding Number.isSafeInteger boundary', () => {
+    const image = randomImage(4, 4, 1);
+    const maxSafe = Number.MAX_SAFE_INTEGER;
+    expect(() => offset(image, maxSafe + 1, 0, 'wrap')).toThrow(RangeError);
+    expect(() => offset(image, 0, maxSafe + 1, 'wrap')).toThrow(RangeError);
+    expect(() => offset(image, -(maxSafe + 1), 0, 'wrap')).toThrow(RangeError);
+    // max safe integer itself should work (no throw)
+    expect(() => offset(image, maxSafe, 0, 'wrap')).not.toThrow();
+    expect(() => offset(image, 0, maxSafe, 'wrap')).not.toThrow();
+  });
+
+  it('validates width and height as non-negative integers', () => {
+    const data = new Uint8ClampedArray(16);
+    expect(() => offset({ width: -1, height: 2, data }, 0, 0, 'wrap')).toThrow(RangeError);
+    expect(() => offset({ width: 2, height: -1, data }, 0, 0, 'wrap')).toThrow(RangeError);
+    expect(() => offset({ width: 1.5, height: 2, data }, 0, 0, 'wrap')).toThrow(RangeError);
+    expect(() => offset({ width: 2, height: 1.5, data }, 0, 0, 'wrap')).toThrow(RangeError);
+    expect(() => offset({ width: Number.NaN, height: 2, data }, 0, 0, 'wrap')).toThrow(RangeError);
+    expect(() => offset({ width: 2, height: Number.NaN, data }, 0, 0, 'wrap')).toThrow(RangeError);
+    // zero dimensions are valid
+    expect(offset({ width: 0, height: 0, data: new Uint8ClampedArray(0) }, 0, 0, 'wrap').data.length).toBe(0);
+    expect(offset({ width: 0, height: 5, data: new Uint8ClampedArray(0) }, 0, 0, 'wrap').data.length).toBe(0);
+    expect(offset({ width: 5, height: 0, data: new Uint8ClampedArray(0) }, 0, 0, 'wrap').data.length).toBe(0);
+  });
+
+  it('validates data length matches width * height * 4 exactly', () => {
+    expect(() => offset({ width: 2, height: 2, data: new Uint8ClampedArray(15) }, 0, 0, 'wrap')).toThrow(RangeError);
+    expect(() => offset({ width: 2, height: 2, data: new Uint8ClampedArray(17) }, 0, 0, 'wrap')).toThrow(RangeError);
+    expect(() => offset({ width: 2, height: 2, data: new Uint8ClampedArray(0) }, 0, 0, 'wrap')).toThrow(RangeError);
+    expect(() => offset({ width: 2, height: 2, data: new Uint8ClampedArray(16) }, 0, 0, 'wrap')).not.toThrow();
+  });
+
+  it('validates mask length matches width * height exactly', () => {
+    const image = randomImage(3, 4, 1);
+    expect(() => offset(image, 0, 0, 'wrap', new Uint8Array(11))).toThrow(RangeError);
+    expect(() => offset(image, 0, 0, 'wrap', new Uint8Array(13))).toThrow(RangeError);
+    expect(() => offset(image, 0, 0, 'wrap', new Uint8Array(0))).toThrow(RangeError);
+    expect(() => offset(image, 0, 0, 'wrap', new Uint8Array(12))).not.toThrow();
+  });
+
+  it('handles large dimensions without throwing (memory permitting)', () => {
+    // 1000x1000 = 4M pixels = 16MB data array - should work within test memory limits
+    const large = randomImage(1000, 1000, 123);
+    const out = offset(large, 123, -456, 'wrap');
+    expect(out.width).toBe(1000);
+    expect(out.height).toBe(1000);
+    expect(out.data.length).toBe(1000 * 1000 * 4);
+    // Verify a few pixels against oracle
+    expect(Array.from(out.data.slice(0, 4))).toEqual(oracle(large, 123, -456, 'wrap').slice(0, 4));
+  });
 });

@@ -52,7 +52,7 @@ function replacePayload(documentId: string, tag: string): Extract<Action, { type
       },
     ],
     historyIndex: 0,
-    // Real openers state the flag explicitly: REPLACE_DOCUMENT otherwise inherits the OUTGOING photo's flag (see the last test).
+    // Real openers state the flag explicitly; addPhoto defaults an omitted flag to clean (see the last test).
     updates: {
       layers,
       totalSize: size,
@@ -324,17 +324,19 @@ describe('unload guard against the real workspace binding and reducer (PEWORK-94
     expect(beforeUnload()).toBe(false);
   });
 
-  // FINDING (PEWORK-948): addPhoto does not normalise the new photo's dirty flag. REPLACE_DOCUMENT inherits the OUTGOING photo's
-  // `hasUnsavedChanges` unless the payload's `updates` names it, so a clean B opened over dirty A is registered dirty. The error
-  // is in the safe direction (extra prompt, never a lost one) and real openers pass the flag, so this pins the behaviour.
-  it('a payload that omits hasUnsavedChanges inherits the outgoing photo flag (safe-direction finding)', () => {
+  // PEWORK-1044 (found by PEWORK-948): addPhoto used to let REPLACE_DOCUMENT inherit the OUTGOING photo's `hasUnsavedChanges`, so a
+  // clean B opened over dirty A was registered dirty and prompted a spurious discard. A new photo is now clean unless stated.
+  it('a payload that omits hasUnsavedChanges opens clean over a dirty photo, and the parked photo stays dirty', () => {
     const env = mount();
     env.edit();
+    expect(env.liveState().hasUnsavedChanges).toBe(true);
     const payload = replacePayload('photo-b', 'B');
     const { hasUnsavedChanges: _omitted, ...updates } = payload.updates;
     void _omitted;
     act(() => void env.binding.addPhoto({ label: 'photo.jpg', payload: { ...payload, updates } }));
     expect(env.liveState().documentId).toBe('photo-b');
-    expect(env.liveState().hasUnsavedChanges).toBe(true);
+    expect(env.liveState().hasUnsavedChanges).toBe(false);
+    const parked = env.binding.workspace.getSnapshot().sessions.find((s) => s.id === env.a)!;
+    expect(parked.data.hasUnsavedChanges).toBe(true);
   });
 });

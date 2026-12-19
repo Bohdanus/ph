@@ -28,7 +28,8 @@ import {
   humanHook,
   scopedHumanHook,
   isIndependentHumanProfile,
-  humanMachineAllowed,
+  agentSessionEnvironment,
+  humanProvisioningAllowed,
   verifyValidationHooks,
 } from './lib/protection-profile.mjs';
 import { isEntryPoint } from './lib/entrypoint.mjs';
@@ -53,13 +54,24 @@ function writeAtomic(path, text, mode) {
   }
 }
 
+function isOperatorTerminal() {
+  return Boolean(process.stdin.isTTY && process.stdout.isTTY) && !agentSessionEnvironment();
+}
+
 function assertOperator() {
-  if (
-    !process.stdin.isTTY ||
-    !process.stdout.isTTY ||
-    Object.keys(process.env).some((key) => /^(CODEX_|KILO_|COPILOT_|CLAUDE_CODE_|CLAUDECODE$)/i.test(key))
-  )
+  if (!isOperatorTerminal())
     throw new Error('protection changes require an operator terminal outside an agent session');
+}
+
+/**
+ * `npm run human` is for a person's own terminal. It needs no machine opt-in or administrator step; it only refuses when
+ * the environment shows an agent session. The environment is injectable for the tests.
+ */
+export function requireHumanProvisioning(env = process.env) {
+  if (!humanProvisioningAllowed(env))
+    throw new Error(
+      "hook-free human clones are provisioned from a person's own terminal, not from an agent session: run npm run human there"
+    );
 }
 
 function worktrees(root) {
@@ -293,8 +305,7 @@ function humanIncludeKey(loc) {
 }
 
 function installHumanClone(loc) {
-  if (!humanMachineAllowed())
-    throw new Error('this machine is not enabled for hook-free human clones; see docs/HUMAN-WORKFLOW.md');
+  requireHumanProvisioning();
   const records = worktrees(loc.root);
   if (!loc.primary || records.length !== 1) throw new Error('human mode requires a standalone clone');
   const dir = join(loc.gitDir, 'ph-human-empty-hooks');
@@ -428,8 +439,7 @@ export function changeProfile(cwd, action, omitted = []) {
     throw new Error('restore strict before changing the human clone profile');
   }
   if (action === 'human') {
-    if (!humanMachineAllowed())
-      throw new Error('this machine is not enabled for hook-free human clones; see docs/HUMAN-WORKFLOW.md');
+    requireHumanProvisioning();
     if (omitted.length) throw new Error('hook selection is only valid for linked');
     if (!loc.primary) throw new Error('human mode requires a standalone clone');
     if (current.mode === 'human') {
@@ -445,7 +455,7 @@ export function changeProfile(cwd, action, omitted = []) {
     return installHumanClone(loc);
   }
   if (action === 'guarded-human') {
-    if (!humanMachineAllowed()) throw new Error('this machine is not enabled for human profiles');
+    requireHumanProvisioning();
     if (!isIndependentHumanProfile({ ...loc, mode: 'human' }))
       throw new Error('guarded human mode requires an independent unregistered clone');
     verifyValidationHooks(loc.root, VALIDATION_HOOKS);

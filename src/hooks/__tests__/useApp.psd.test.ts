@@ -1,3 +1,5 @@
+import { createMockCanvasContext } from '../../test/setup.ts';
+import { publishDocumentSurfaces, registerDocumentSurface } from '../../util/document-surfaces.ts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { documentImportRevision, useApp } from '../useApp.ts';
 import type { PsdDocument } from '../../contexts/psd-utils.ts';
@@ -86,9 +88,10 @@ function setup(warnings: string[] = []) {
   };
   const state = {
     ...createMockStoreData(),
-    canvasRef: { current: { width: 10, height: 10 } },
-    toolOverlayRef: { current: { width: 10, height: 10 } },
-    rectOverlayRef: { current: { width: 10, height: 10 } },
+    documentId: 'old-document',
+    canvasRef: { current: globalThis.document.createElement('canvas') },
+    toolOverlayRef: { current: globalThis.document.createElement('canvas') },
+    rectOverlayRef: { current: globalThis.document.createElement('canvas') },
     currentArgs: { current: { toolName: 'text', text: 'Uncommitted' } } as { current: ToolArgs },
     layers: { old: layer },
     deletedLayers: { deleted: layer },
@@ -97,7 +100,22 @@ function setup(warnings: string[] = []) {
     selections: [{ id: 'old-selection' }],
     hasUnsavedChanges: true,
   };
-  const dispatch = vi.fn();
+  for (const ref of [state.canvasRef, state.toolOverlayRef, state.rectOverlayRef]) {
+    ref.current.width = 10;
+    ref.current.height = 10;
+    registerDocumentSurface(ref, {
+      current: () => ref.current,
+      replace: (next) => {
+        ref.current = next;
+      },
+    });
+  }
+  const dispatch = vi.fn((action) => {
+    if (action.type === 'REPLACE_DOCUMENT') {
+      state.documentId = action.payload.documentId;
+      publishDocumentSurfaces(state.canvasRef, state.documentId);
+    }
+  });
   mocks.useStore.mockReturnValue([
     { ...state, getCurrentState: () => state, adoptLayerBitmaps: mocks.adoptLayerBitmaps },
     dispatch,
@@ -109,6 +127,9 @@ describe('useApp PSD replacement', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     vi.clearAllMocks();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement) {
+      return createMockCanvasContext(this);
+    });
   });
 
   afterEach(() => {
@@ -164,7 +185,7 @@ describe('useApp PSD replacement', () => {
     });
     expect(state.currentArgs.current).toEqual({});
     for (const ref of [state.canvasRef, state.toolOverlayRef, state.rectOverlayRef]) {
-      expect(ref.current).toEqual(document.size);
+      expect({ width: ref.current.width, height: ref.current.height }).toEqual(document.size);
     }
     const baseline = action.payload.history[0].documentSource;
     expect(baseline.layers).not.toBe(document.layers);
@@ -197,7 +218,7 @@ describe('useApp PSD replacement', () => {
     expect(dispatch).not.toHaveBeenCalled();
     expect(state.currentArgs.current).toBe(args);
     for (const ref of [state.canvasRef, state.toolOverlayRef, state.rectOverlayRef]) {
-      expect(ref.current).toEqual({ width: 10, height: 10 });
+      expect(ref.current).toMatchObject({ width: 10, height: 10 });
     }
     expect(mocks.commitDirtyTool).not.toHaveBeenCalled();
     expect(mocks.createLayerFromBitmap).not.toHaveBeenCalled();
@@ -375,9 +396,9 @@ describe('useApp PSD replacement', () => {
     resolveRasterMaterialization(true);
     await staleRasterUpload;
 
-    expect(state.canvasRef.current).toEqual({ width: 320, height: 180 });
-    expect(state.toolOverlayRef.current).toEqual({ width: 320, height: 180 });
-    expect(state.rectOverlayRef.current).toEqual({ width: 320, height: 180 });
+    expect(state.canvasRef.current).toMatchObject({ width: 320, height: 180 });
+    expect(state.toolOverlayRef.current).toMatchObject({ width: 320, height: 180 });
+    expect(state.rectOverlayRef.current).toMatchObject({ width: 320, height: 180 });
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         type: 'REPLACE_DOCUMENT',

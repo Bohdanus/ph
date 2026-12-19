@@ -334,12 +334,12 @@ describe('face selection session: nothing changes without Apply', () => {
     expect(() => lateFingerprint.session.start()).not.toThrow();
     expect(lateFingerprint.modelCalls).toHaveLength(1);
 
-    // The commit port throws: nothing was recorded, so the session is refused, not applied.
+    // A throwing host may already have mutated; report an uncertain outcome.
     const commit = world();
     await detectWith(commit, SCENES.single());
     commit.faults.commit = true;
     expect(() => commit.session.apply()).not.toThrow();
-    expect(commit.session.getState().phase).toMatchObject({ status: 'refused', reason: 'commit-failed' });
+    expect(commit.session.getState().phase).toMatchObject({ status: 'refused', reason: 'commit-uncertain' });
     expect(commit.commits).toHaveLength(0);
 
     // A synchronously throwing consent port and a synchronously throwing detector.
@@ -640,12 +640,34 @@ describe('session reducer', () => {
     phase.preview.softMask.coverage.fill(7); // the preview overlay scribbles on its own bytes
     expect([...effect.command.softMask.coverage]).toEqual(before);
     expect(Object.isFrozen(effect.command.softMask)).toBe(true);
-    // commit-failed only applies to the applied request.
+    // Commit outcomes apply only to the matching pending request.
     expect(reduceFaceSession(applied.state, { type: 'commit-failed', token: 99 }).state).toBe(applied.state);
     expect(reduceFaceSession(applied.state, { type: 'commit-failed', token: 1 }).state.phase).toMatchObject({
       status: 'refused',
       reason: 'commit-failed',
     });
+    expect(reduceFaceSession(applied.state, { type: 'commit-succeeded', token: 1 }).state.phase.status).toBe('applied');
+  });
+
+  // Paste into face-session.test.ts, inside describe('session reducer'), before 'applies the transparent-area rule to the preview mask'.
+  it('ignores a commit outcome in every phase except the matching committing one (same state object)', () => {
+    const previewing = detected(SCENES.single());
+    const committing = reduceFaceSession(previewing, { type: 'apply', current: fp }).state;
+    const applied = reduceFaceSession(committing, { type: 'commit-succeeded', token: 1 }).state;
+    const failed = reduceFaceSession(committing, { type: 'commit-failed', token: 1 }).state;
+    const cancelled = reduceFaceSession(committing, { type: 'cancel' }).state;
+    const stale = reduceFaceSession(committing, {
+      type: 'document-changed',
+      current: { ...fp, revision: fp.revision + 1 },
+    }).state;
+    const consent = reduceFaceSession(initialFaceSessionState(), { type: 'start', fingerprint: fp }).state;
+    const outcomes = ['commit-succeeded', 'commit-failed', 'commit-uncertain'] as const;
+    for (const [name, state] of Object.entries({ previewing, applied, failed, cancelled, stale, consent })) {
+      for (const type of outcomes)
+        expect(reduceFaceSession(state, { type, token: 1 }).state, `${name} ${type}`).toBe(state);
+    }
+    // A different request's outcome never settles the pending one.
+    for (const type of outcomes) expect(reduceFaceSession(committing, { type, token: 2 }).state, type).toBe(committing);
   });
 
   it('applies the transparent-area rule to the preview mask', () => {
