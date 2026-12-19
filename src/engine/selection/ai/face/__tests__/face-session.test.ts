@@ -649,6 +649,27 @@ describe('session reducer', () => {
     expect(reduceFaceSession(applied.state, { type: 'commit-succeeded', token: 1 }).state.phase.status).toBe('applied');
   });
 
+  // Paste into face-session.test.ts, inside describe('session reducer'), before 'applies the transparent-area rule to the preview mask'.
+  it('ignores a commit outcome in every phase except the matching committing one (same state object)', () => {
+    const previewing = detected(SCENES.single());
+    const committing = reduceFaceSession(previewing, { type: 'apply', current: fp }).state;
+    const applied = reduceFaceSession(committing, { type: 'commit-succeeded', token: 1 }).state;
+    const failed = reduceFaceSession(committing, { type: 'commit-failed', token: 1 }).state;
+    const cancelled = reduceFaceSession(committing, { type: 'cancel' }).state;
+    const stale = reduceFaceSession(committing, {
+      type: 'document-changed',
+      current: { ...fp, revision: fp.revision + 1 },
+    }).state;
+    const consent = reduceFaceSession(initialFaceSessionState(), { type: 'start', fingerprint: fp }).state;
+    const outcomes = ['commit-succeeded', 'commit-failed', 'commit-uncertain'] as const;
+    for (const [name, state] of Object.entries({ previewing, applied, failed, cancelled, stale, consent })) {
+      for (const type of outcomes)
+        expect(reduceFaceSession(state, { type, token: 1 }).state, `${name} ${type}`).toBe(state);
+    }
+    // A different request's outcome never settles the pending one.
+    for (const type of outcomes) expect(reduceFaceSession(committing, { type, token: 2 }).state, type).toBe(committing);
+  });
+
   it('applies the transparent-area rule to the preview mask', () => {
     const alphaData = new Uint8Array(100 * 100).fill(255);
     for (let y = 0; y < 100; y += 1) for (let x = 0; x < 50; x += 1) alphaData[y * 100 + x] = 0;

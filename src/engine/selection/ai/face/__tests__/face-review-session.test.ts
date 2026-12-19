@@ -45,6 +45,7 @@ function world(
   } = {}
 ) {
   let fingerprint: DocumentFingerprint = { documentId: 'doc-1', layerId: 'layer-1', revision: 1 };
+  let fingerprintFails = false;
   const modelAnswers: Deferred<ModelAccessOutcome>[] = [];
   const detectorAnswers: Deferred<unknown>[] = [];
   const commits: ReplaceSelectionCommand[] = [];
@@ -79,7 +80,10 @@ function world(
       },
       context: { transform: identityTransform(100, 100), alpha: hooks.alpha },
     }),
-    currentFingerprint: () => fingerprint,
+    currentFingerprint: () => {
+      if (fingerprintFails) throw new Error('document closed');
+      return fingerprint;
+    },
     commit: (command) => {
       commits.push(command);
       hooks.onCommit(command);
@@ -97,6 +101,12 @@ function world(
     },
     replaceDocument: () => {
       fingerprint = { ...fingerprint, documentId: 'doc-2' };
+    },
+    replaceLayer: () => {
+      fingerprint = { ...fingerprint, layerId: 'layer-2' };
+    },
+    failFingerprint: (fails: boolean) => {
+      fingerprintFails = fails;
     },
     status: () => session.getState().phase.status,
   };
@@ -513,5 +523,159 @@ describe('asynchronous face selection commits', () => {
     w.session.apply();
     expect(w.status()).toBe('stale');
     expect(w.commits).toHaveLength(1);
+  });
+});
+
+// Paste into src/engine/selection/ai/face/__tests__/face-review-session.test.ts.
+// 1) In world(): add `let fingerprintFails = false;` next to `let fingerprint`, replace
+//      currentFingerprint: () => fingerprint,
+//    with
+//      currentFingerprint: () => {
+//        if (fingerprintFails) throw new Error('document closed');
+//        return fingerprint;
+//      },
+//    and add to the returned object:
+//      replaceLayer: () => {
+//        fingerprint = { ...fingerprint, layerId: 'layer-2' };
+//      },
+//      failFingerprint: (fails: boolean) => {
+//        fingerprintFails = fails;
+//      },
+// 2) Append this block.
+describe('asynchronous face selection commits: review additions (PEWORK-1056)', () => {
+  it.each(['committed', 'refused', 'rejected'] as const)(
+    'an older request’s late %s answer cannot settle a newer request’s pending commit',
+    async (late) => {
+      const first = deferred<FaceCommitResult>();
+      const second = deferred<FaceCommitResult>();
+      const pending = [first, second];
+      const w = world({ commit: () => pending.shift()!.promise });
+      await detectWith(w, SCENES.single());
+      w.session.apply(); // request 1: host commit pending
+      await detectWith(w, SCENES.single()); // a new request (same document) while that commit is still pending
+      w.session.apply(); // request 2: host commit pending
+      expect(w.status()).toBe('committing');
+      expect(w.commits).toHaveLength(2);
+      const stillCommitting = w.session.getState();
+      if (late === 'rejected') first.reject(new Error('late'));
+      else first.resolve({ kind: late });
+      await flush();
+      expect(w.session.getState()).toBe(stillCommitting);
+      second.resolve({ kind: 'committed' });
+      await flush();
+      expect(w.status()).toBe('applied');
+      expect(w.commits).toHaveLength(2);
+    }
+  );
+
+  it('invalidates a replaced layer during a synchronous host callback', async () => {
+    const w = world();
+    await detectWith(w, SCENES.single());
+    w.hooks.onCommit = () => {
+      w.replaceLayer();
+      w.session.documentChanged();
+    };
+    w.session.apply();
+    expect(w.status()).toBe('stale');
+    expect(w.commits).toHaveLength(1);
+  });
+
+  it('treats an unreadable document fingerprint inside the host callback as a change, without throwing into the host', async () => {
+    const w = world();
+    await detectWith(w, SCENES.single());
+    let thrownIntoHost: unknown = null;
+    w.hooks.onCommit = () => {
+      w.failFingerprint(true);
+      try {
+        w.session.documentChanged();
+      } catch (error) {
+        thrownIntoHost = error;
+      }
+      w.failFingerprint(false);
+    };
+    w.session.apply();
+    expect(thrownIntoHost).toBeNull();
+    expect(w.status()).toBe('stale');
+    expect(w.commits).toHaveLength(1);
+  });
+
+  it('a request started inside the host callback is still invalidated by a later revision change', async () => {
+    const w = world();
+    await detectWith(w, SCENES.single());
+    w.hooks.onCommit = () => {
+      w.session.cancel();
+      w.session.start(); // a new request, recorded against revision 1
+      w.bumpRevision();
+      w.session.documentChanged(); // not the committing request any more: this is an ordinary invalidation
+    };
+    w.session.apply();
+    expect(w.status()).toBe('stale');
+  });
+
+  it('follows a host that returns a thenable which is not a Promise: resolve, reject and a throwing then', async () => {
+    const cases: [() => unknown, string][] = [
+      [() => ({ then: (ok: (value: unknown) => void) => ok({ kind: 'committed' }) }), 'applied'],
+      [() => ({ then: (ok: (value: unknown) => void) => ok({ kind: 'refused' }) }), 'commit-failed'],
+      [
+        () => ({ then: (_ok: unknown, bad: (error: unknown) => void) => bad(new Error('rejected')) }),
+        'commit-uncertain',
+      ],
+      [
+        () => ({
+          then: () => {
+            throw new Error('then threw');
+          },
+        }),
+        'commit-uncertain',
+      ],
+    ];
+    for (const [commit, expected] of cases) {
+      const w = world({ commit: commit as never });
+      await detectWith(w, SCENES.single());
+      expect(() => w.session.apply()).not.toThrow();
+      await flush();
+      const phase = w.session.getState().phase;
+      expect(phase.status === 'refused' ? phase.reason : phase.status).toBe(expected);
+      expect(w.commits).toHaveLength(1);
+    }
+  });
+
+  it('settles a thenable only once even if it answers twice', async () => {
+    const w = world({
+      commit: (() => ({
+        then: (ok: (value: unknown) => void, bad: (error: unknown) => void) => {
+          ok({ kind: 'committed' });
+          bad(new Error('too late'));
+        },
+      })) as never,
+    });
+    await detectWith(w, SCENES.single());
+    w.session.apply();
+    await flush();
+    expect(w.status()).toBe('applied');
+  });
+  it('settles a thenable like a promise (asynchronously) and treats a non-callable then as a plain result', async () => {
+    const eager = world({
+      commit: (() => ({ then: (ok: (value: unknown) => void) => ok({ kind: 'committed' }) })) as never,
+    });
+    await detectWith(eager, SCENES.single());
+    eager.session.apply();
+    expect(eager.status()).toBe('committing'); // a thenable never settles inside apply()
+    await flush();
+    expect(eager.status()).toBe('applied');
+
+    const odd = world({ commit: (() => ({ kind: 'committed', then: 5 })) as never });
+    await detectWith(odd, SCENES.single());
+    odd.session.apply();
+    await flush();
+    expect(odd.status()).toBe('applied');
+  });
+
+  it('treats a function-valued host result as malformed even when it carries kind: committed', async () => {
+    const w = world({ commit: (() => Object.assign(() => undefined, { kind: 'committed' })) as never });
+    await detectWith(w, SCENES.single());
+    w.session.apply();
+    await flush();
+    expect(w.session.getState().phase).toMatchObject({ status: 'refused', reason: 'commit-uncertain' });
   });
 });
