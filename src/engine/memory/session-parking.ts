@@ -39,11 +39,12 @@ export interface ParkingOwner {
   installParked(token: ParkToken, ref: ArchiveRef): boolean;
 }
 
-export type ParkResult =
+export type ParkOutcome =
   | Readonly<{ status: 'parked'; ref: ArchiveRef }>
   | Readonly<{ status: 'stale' | 'cancelled' | 'refused' }>
-  | Readonly<{ status: 'failed'; error: unknown }>
-  | Readonly<{ status: 'release-uncertain'; error: unknown; result: Exclude<ParkResult, { status: 'release-uncertain' }> }>;
+  | Readonly<{ status: 'failed'; error: unknown }>;
+
+export type ParkResult = ParkOutcome | Readonly<{ status: 'release-uncertain'; error: unknown; result: ParkOutcome }>;
 
 /**
  * The caller must reserve the full overlapping serialization, Blob, IDB and pin footprint
@@ -59,7 +60,7 @@ export async function parkSession(
   if (signal?.aborted) return { status: 'cancelled' };
   const pin = owner.pin(sessionId);
   if (!pin) return { status: 'refused' };
-  let result: Exclude<ParkResult, { status: 'release-uncertain' }>;
+  let result: ParkOutcome;
   try {
     const head = await archive.head(sessionId);
     if (signal?.aborted) result = { status: 'cancelled' };
