@@ -1615,6 +1615,16 @@ describe('failure report hardening', () => {
       expect(out).toContain('<redacted>');
     });
 
+    it('keeps a bare git object id and its neighbours exact while other long tokens stay redacted (PEWORK-940)', () => {
+      const sha = '07dd275e2069f065cc4ed291199200ae50812550';
+      expect(sanitizeFailureText(`commit ${sha} not found`, noEnv)).toBe(`commit ${sha} not found`);
+      expect(sanitizeFailureText('key ' + 'a1B2'.repeat(10), noEnv)).toBe('key <redacted>');
+      expect(sanitizeFailureText('hex ' + sha + '0', noEnv)).toBe('hex <redacted>');
+      expect(sanitizeFailureText('mysql -u root -ps3cret mydb failed', noEnv)).toBe(
+        'mysql -u root -p<redacted> mydb failed'
+      );
+    });
+
     it('treats a spaced mysql -p value as the database name and a -p without a mysql command as plain text', () => {
       expect(sanitizeFailureText('mysql -u root -p appdb failed', noEnv)).toBe('mysql -u root -p appdb failed');
       expect(sanitizeFailureText('mkdir -pv some/dir', noEnv)).toBe('mkdir -pv some/dir');

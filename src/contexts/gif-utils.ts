@@ -140,10 +140,10 @@ export async function encodeGif(canvas: HTMLCanvasElement, sampleCap?: number): 
   let palette: number[][];
   let index: Uint8Array;
   if (hasTransparentPixels) {
-    // `quantize` merges colour bins on RGB alone and only binarises the surviving
-    // clusters' mean alpha afterwards, so a transparent pixel can be absorbed into an
-    // opaque neighbour and leave the palette with no zero-alpha entry at all. Reserve
-    // slot 0 rather than searching for one the merge already destroyed.
+    // Slot 0 is reserved for transparency and the quantiser is shown only the visible pixels,
+    // so discarded pixels cannot take palette entries from the colours that are drawn. (`quantize`
+    // merges bins on RGB alone, so a transparent pixel left in its input could also be absorbed
+    // into an opaque neighbour and leave no zero-alpha entry to search for.)
     const opaquePalette = quantize(visiblePixelSample(data, sampleCap), 255, {
       format: paletteFormat,
       oneBitAlpha: true,

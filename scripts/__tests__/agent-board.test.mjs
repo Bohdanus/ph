@@ -69,8 +69,8 @@ import { formatDoctorFinding, run } from '../agent-board.mjs';
  * A per-test `it(name, fn, timeout)` argument still wins over this, and the six
  * tests below that already declare one keep it.
  */
-// Raised from 20 s to 60 s (PEWORK-299 publish): the full gate still timed out 4 CLI tests on a quiet 12-CPU box.
-vi.setConfig({ testTimeout: 60_000 });
+// Raised from 20 s to 60 s (PEWORK-299 publish), then to 180 s: under a loaded push gate a different CLI test timed out on each attempt.
+vi.setConfig({ testTimeout: 180_000 });
 
 describe('doctor finding output', () => {
   it('does not describe a worktree as gone when only its lease expired', () => {
@@ -3189,7 +3189,7 @@ describe('the command line', () => {
     expect(watched.code).toBe(0);
     expect(watched.out).toContain('issue.create');
     expect(watched.out).toContain('a line the swarm reads');
-  });
+  }, 120_000);
 
   /**
    * Every word typed must be a word stored, or the board is not telling the

@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { chmodSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 
 /**
@@ -19,13 +20,17 @@ export function installHook(file, contents) {
   } catch {
     // Missing or unreadable: fall through and write it.
   }
-  const temporary = `${file}.${process.pid}.tmp`;
+  // An unpredictable name, created exclusively: a predictable `<file>.<pid>.tmp` could be pre-planted as a
+  // symlink in the shared hooks directory, and a plain write would follow it and overwrite its target.
+  const temporary = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+  let created = false;
   try {
-    writeFileSync(temporary, contents, { mode: 0o755 });
+    writeFileSync(temporary, contents, { mode: 0o755, flag: 'wx' });
+    created = true;
     chmodSync(temporary, 0o755);
     renameSync(temporary, file);
   } catch (error) {
-    rmSync(temporary, { force: true });
+    if (created) rmSync(temporary, { force: true });
     // Windows will not replace a file another process holds open. A plain write
     // is the old behaviour and the only option there.
     if (process.platform !== 'win32') throw error;
