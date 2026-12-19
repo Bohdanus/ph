@@ -5,6 +5,7 @@ import { redactEvidence } from '../evidence-redaction.mjs';
 import {
   exactFailureIdentity,
   getVerifiedInvocationManifest,
+  IDENTITY_FIELDS,
   jsonPointer,
   validateSourceIdentity,
 } from './identity.mjs';
@@ -714,9 +715,28 @@ export function collectEvidence({ manifest, deliveries, parseCache = new Map(), 
   }
   if (deliveries.length > EVIDENCE_LIMITS.deliveries) throw new Error('Artifact deliveries exceed the 64-item limit');
   const manifestValue = trustedManifest.manifest;
+  const manifestArtifactList = Array.isArray(manifestValue.artifacts)
+    ? manifestValue.artifacts
+    : isRecord(manifestValue) && nonEmpty(manifestValue.artifactId)
+      ? [manifestValue]
+      : [];
+  if (
+    manifestArtifactList.length === 0 ||
+    manifestArtifactList.length > EVIDENCE_LIMITS.deliveries ||
+    manifestArtifactList.some((artifact) => !isRecord(artifact))
+  ) {
+    throw new Error('Controller-pinned invocation manifest must list 1-64 artifact records');
+  }
+  const normalizedManifestArtifacts = manifestArtifactList.map((artifact) => ({ ...manifestValue, ...artifact }));
+  const artifactIdentity = (source) => JSON.stringify(IDENTITY_FIELDS.map((field) => source[field]));
+  const manifestArtifacts = new Set(normalizedManifestArtifacts.map(artifactIdentity));
+  if (manifestArtifacts.size !== normalizedManifestArtifacts.length) {
+    throw new Error('Controller-pinned invocation manifest contains duplicate artifact identities');
+  }
   const deliveryIds = new Set();
   const accepted = [];
   const rejected = [];
+  const deliveredArtifactIdentities = new Set();
   if (
     !parseCache ||
     typeof parseCache.get !== 'function' ||
@@ -753,6 +773,7 @@ export function collectEvidence({ manifest, deliveries, parseCache = new Map(), 
       );
       continue;
     }
+    deliveredArtifactIdentities.add(artifactIdentity(source));
     if (delivery.readError !== undefined) {
       rejected.push(
         rejectedDelivery(
@@ -1018,6 +1039,9 @@ export function collectEvidence({ manifest, deliveries, parseCache = new Map(), 
     });
   }
 
+  const missingArtifactCount = [...manifestArtifacts].filter(
+    (identity) => !deliveredArtifactIdentities.has(identity)
+  ).length;
   const sourceKey = (entry) => entry.artifactDigest + ':' + entry.identityDigest;
   const sourceEntries = [...new Map(accepted.map((entry) => [sourceKey(entry), entry])).values()];
   const deliveryIdsBySource = new Map();
@@ -1047,6 +1071,7 @@ export function collectEvidence({ manifest, deliveries, parseCache = new Map(), 
   const normalizedArtifacts = sourceEntries.map((entry) => entry.normalized);
   const incompleteReasons = [
     ...rejected.map(({ reason }) => reason),
+    ...(missingArtifactCount > 0 ? ['manifest-artifact-missing-delivery'] : []),
     ...normalizedArtifacts
       .filter(({ completeness }) => completeness !== 'structured')
       .map(({ completeness }) => completeness),
@@ -1088,6 +1113,7 @@ export function collectEvidence({ manifest, deliveries, parseCache = new Map(), 
     model: { calls: 0, cached: 0, failed: 0, zeroModelCalls: 1 },
   };
   const scopedInterpretationEligible =
+    missingArtifactCount === 0 &&
     accepted.length > 0 &&
     rejected.length === 0 &&
     normalizedArtifacts.every(
@@ -1115,7 +1141,12 @@ export function collectEvidence({ manifest, deliveries, parseCache = new Map(), 
         ? 'consistent-partial-projection-with-bounded-question-required'
         : 'complete-structured-evidence-required',
     },
-    executionProof: accepted.length > 0 && normalizedArtifacts.every(({ executionProof }) => executionProof),
+    executionProof:
+      missingArtifactCount === 0 &&
+      rejected.length === 0 &&
+      new Set(accepted.map((entry) => artifactIdentity(entry.source))).size === manifestArtifacts.size &&
+      accepted.length > 0 &&
+      normalizedArtifacts.every(({ executionProof }) => executionProof),
     sources: sourceEntries.map(({ source }) => source),
     deliveries: accepted.map(({ deliveryId, artifactDigest, identityDigest }) => ({
       deliveryId,

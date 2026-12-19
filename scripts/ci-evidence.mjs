@@ -20,7 +20,7 @@ const MAX_MANIFEST_BYTES = 1024 * 1024;
 const MAX_QUESTION_BYTES = 8 * 1024;
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const USAGE =
-  'Usage: node scripts/ci-evidence.mjs --manifest <manifest.json> --manifest-sha256 <controller-pinned-sha256> --artifact-root <directory> [--question-file <public-sanitized-question.json> --journal-dir <private-persistent-directory>]';
+  'Usage: node scripts/ci-evidence.mjs --manifest <manifest.json> --manifest-sha256 <controller-pinned-sha256> --artifact-root <directory> [--question-file <public-sanitized-question.json> --journal-dir <private-persistent-directory>] (journal mode requires directory fsync; use WSL on Windows)';
 
 const PARSER_WORKER_PATH = (() => {
   try {

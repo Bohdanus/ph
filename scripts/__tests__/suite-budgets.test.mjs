@@ -90,6 +90,7 @@ const BUDGETED = [
   'check-export-helper-preflight.test.mjs',
   'check-ts-project-inventory.test.mjs',
   'ci-bisect-hardening.test.mjs',
+  'ci-evidence-collector.test.mjs',
   'ci-bisect.test.mjs',
   'ci-pinned-citation-range.test.mjs',
   'ci-push-guard.test.mjs',

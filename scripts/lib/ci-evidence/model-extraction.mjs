@@ -48,13 +48,14 @@ const usageSnapshot = (usage) => {
 };
 const boundedError = (value) => redactEvidence(String(value ?? '')).slice(0, 1024);
 const MAX_JOURNAL_JSON_BYTES = 32 * 1024;
+const JOURNAL_MISSING = Symbol('journal-missing');
 
 async function readJournalJson(path) {
   let handle;
   try {
     handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   } catch (error) {
-    if (error?.code === 'ENOENT') return null;
+    if (error?.code === 'ENOENT') return JOURNAL_MISSING;
     throw error;
   }
   try {
@@ -88,7 +89,10 @@ function replayableAttempt(attempt, question, packet, route) {
     attempt.truncated !== false ||
     !Number.isFinite(attempt.durationMs) ||
     attempt.durationMs < 0 ||
-    !/^[a-f0-9]{64}$/.test(attempt.responseDigest ?? '') ||
+    typeof attempt.responseDigest !== 'string' ||
+    !/^[a-f0-9]{64}$/.test(attempt.responseDigest) ||
+    typeof attempt.resultDigest !== 'string' ||
+    !/^[a-f0-9]{64}$/.test(attempt.resultDigest) ||
     typeof attempt.reportedCostKnown !== 'boolean' ||
     (attempt.reportedCostKnown ? attempt.reportedCost !== 0 : attempt.reportedCost !== null) ||
     typeof attempt.retryCountKnown !== 'boolean' ||
@@ -104,7 +108,12 @@ function replayableAttempt(attempt, question, packet, route) {
     question.failureIds,
     { evidenceScope: packet.state }
   );
-  if (!validation.valid || JSON.stringify(validation.value) !== JSON.stringify(attempt.result)) return null;
+  if (
+    !validation.valid ||
+    JSON.stringify(validation.value) !== JSON.stringify(attempt.result) ||
+    sha256(JSON.stringify(validation.value)) !== attempt.resultDigest
+  )
+    return null;
   return validation.value;
 }
 
@@ -152,10 +161,25 @@ function evidenceForFailures(failures, failureIds) {
  * creation and fsync before the provider is called. Existing reservations are never reused;
  * a lost response therefore consumes its allowance instead of being retried.
  */
-export function createFileAttemptJournal(directory) {
+export function createFileAttemptJournal(directory, { onDirectorySync } = {}) {
   if (typeof directory !== 'string' || !directory.trim()) throw new Error('Attempt journal directory is required');
+  if (onDirectorySync !== undefined && typeof onDirectorySync !== 'function') {
+    throw new TypeError('onDirectorySync must be a function when provided');
+  }
   const requestedDirectory = resolve(directory);
+  async function syncDirectory(path) {
+    const handle = await open(path, 'r');
+    try {
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    onDirectorySync?.(path);
+  }
   async function ensureDirectory() {
+    if (process.platform === 'win32') {
+      throw new Error('Durable journal directory sync is unavailable on Windows; use WSL for model extraction');
+    }
     const rootPath = parse(requestedDirectory).root;
     let current = rootPath;
     for (const segment of relative(rootPath, requestedDirectory).split(sep).filter(Boolean)) {
@@ -165,6 +189,9 @@ export function createFileAttemptJournal(directory) {
       } catch (error) {
         if (error?.code !== 'EEXIST') throw error;
       }
+      // EEXIST can mean another process created this entry but has not synced
+      // its parent yet. Persist that directory entry before reserving a call.
+      await syncDirectory(resolve(current, '..'));
       const stat = await lstat(current);
       if (!stat.isDirectory() || stat.isSymbolicLink()) {
         throw new Error('Attempt journal directory path must contain only real directories');
@@ -176,14 +203,6 @@ export function createFileAttemptJournal(directory) {
       throw new Error('Attempt journal directory must be private');
     }
     return actual;
-  }
-  async function syncDirectory(actual) {
-    const handle = await open(actual, 'r');
-    try {
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
   }
   return {
     async lookup({ reservationKey, taskId, taskAttempt, questionId, route, cacheKey }) {
@@ -206,11 +225,11 @@ export function createFileAttemptJournal(directory) {
       const reservationPath = resolve(actual, reservationKey + '.reserved.json');
       const resultPath = resolve(actual, reservationKey + '.result.json');
       const reservation = await readJournalJson(reservationPath);
-      if (reservation === null) {
+      if (reservation === JOURNAL_MISSING) {
         // A result without its durable reservation means journal storage was
         // partially lost or replaced. Never treat that state as a fresh allowance.
         const orphanResult = await readJournalJson(resultPath);
-        return orphanResult === null ? { status: 'available' } : { status: 'blocked' };
+        return orphanResult === JOURNAL_MISSING ? { status: 'available' } : { status: 'blocked' };
       }
       const reservationMatches =
         isRecord(reservation) &&
@@ -224,7 +243,7 @@ export function createFileAttemptJournal(directory) {
         JSON.stringify(reservation.route) === JSON.stringify(route);
       if (!reservationMatches) return { status: 'blocked' };
       const recorded = await readJournalJson(resultPath);
-      if (recorded === null) return { status: 'reserved' };
+      if (recorded === JOURNAL_MISSING) return { status: 'reserved' };
       if (
         !isRecord(recorded) ||
         recorded.reservationId !== reservationKey ||
@@ -523,7 +542,21 @@ export async function interpretUnresolvedQuestion({
           cacheKey,
           evidenceScope: packet.state,
           result: normalized,
-          attempt: prior.attempt,
+          attempt: {
+            provider: prior.attempt.provider,
+            model: prior.attempt.model,
+            status: 'complete',
+            truncated: false,
+            durationMs: prior.attempt.durationMs,
+            reportedUsage: usageSnapshot(prior.attempt.reportedUsage),
+            reportedCost: prior.attempt.reportedCost,
+            reportedCostKnown: prior.attempt.reportedCostKnown,
+            retries: prior.attempt.retries,
+            retryCountKnown: prior.attempt.retryCountKnown,
+            responseDigest: prior.attempt.responseDigest,
+            resultDigest: prior.attempt.resultDigest,
+            result: normalized,
+          },
           telemetry: telemetry(),
         },
       };
@@ -618,6 +651,7 @@ export async function interpretUnresolvedQuestion({
       } else {
         attempt.status = 'complete';
         attempt.result = validation.value;
+        attempt.resultDigest = sha256(JSON.stringify(validation.value));
       }
     }
   } catch (error) {

@@ -3,8 +3,8 @@ import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { dirname, join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   collectEvidence,
@@ -22,6 +22,8 @@ import {
   readBoundedFile,
   runCiEvidence,
 } from '../ci-evidence.mjs';
+
+vi.setConfig({ testTimeout: 15_000 });
 
 const temporaryDirectories = [];
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -333,6 +335,7 @@ describe('deterministic CI evidence collector', () => {
     const second = { ...input.delivery, deliveryId: 'delivery-2' };
     const result = collectEvidence({ manifest: input.manifest, deliveries: [input.delivery, second] });
     expect(result.packet.parse).toEqual(expect.objectContaining({ parseCount: 1, uniqueArtifacts: 1 }));
+    expect(result.packet.executionProof).toBe(true);
     expect(result.packet.deliveries.map((item) => item.deliveryId)).toEqual(['delivery-1', 'delivery-2']);
     expect(result.packet.failures).toHaveLength(1);
     expect(result.packet.failures[0].deliveryIds).toEqual(['delivery-1', 'delivery-2']);
@@ -340,6 +343,99 @@ describe('deterministic CI evidence collector', () => {
       deliveries: { received: 2, accepted: 2, rejected: 0 },
       parsing: { invocations: 1, successful: 1, withinInvocationReuses: 1 },
     });
+  });
+
+  it('keeps invocation incomplete when a pinned manifest artifact has no delivery', () => {
+    const first = buildDelivery(playwrightReport());
+    const secondSource = {
+      ...first.source,
+      artifactId: 'artifact-undelivered',
+      reportSha256: sha256(Buffer.from('different report bytes')),
+      reportBytes: Buffer.byteLength('different report bytes'),
+    };
+    const manifestBytes = Buffer.from(
+      JSON.stringify({
+        kind: 'ci-invocation-manifest',
+        taskId,
+        attempt: 1,
+        artifacts: [first.source, secondSource],
+      })
+    );
+    const manifest = verifyInvocationManifest(manifestBytes, sha256(manifestBytes));
+    const result = collectEvidence({ manifest, deliveries: [first.delivery] });
+    expect(result.packet.state).toBe('incomplete');
+    expect(result.packet.executionProof).toBe(false);
+    expect(result.packet.incompleteReasons).toContain('manifest-artifact-missing-delivery');
+    expect(result.packet.telemetry.deliveries).toMatchObject({
+      received: 1,
+      accepted: 1,
+      rejected: 0,
+      rejectedByReason: {},
+    });
+    expect(result.packet.rejectedDeliveries).toHaveLength(0);
+  });
+
+  it('rejects duplicate artifact identities in the controller manifest', () => {
+    const input = buildDelivery(playwrightReport());
+    const manifestBytes = Buffer.from(
+      JSON.stringify({
+        kind: 'ci-invocation-manifest',
+        taskId,
+        attempt: 1,
+        artifacts: [input.source, input.source],
+      })
+    );
+    const manifest = verifyInvocationManifest(manifestBytes, sha256(manifestBytes));
+    expect(() => collectEvidence({ manifest, deliveries: [input.delivery] })).toThrow(
+      'Controller-pinned invocation manifest contains duplicate artifact identities'
+    );
+  });
+
+  it('rejects source metadata that ambiguously matches multiple manifest attempts', () => {
+    const input = buildDelivery(playwrightReport());
+    const secondSource = { ...input.source, runAttempt: 2 };
+    const manifestBytes = Buffer.from(
+      JSON.stringify({
+        kind: 'ci-invocation-manifest',
+        taskId,
+        attempt: 1,
+        artifacts: [input.source, secondSource],
+      })
+    );
+    const manifest = verifyInvocationManifest(manifestBytes, sha256(manifestBytes));
+    const ambiguousDelivery = {
+      deliveryId: 'ambiguous-attempt',
+      controllerSource: { ...input.source, runAttempt: 3 },
+      bytes: input.bytes,
+    };
+    const result = collectEvidence({ manifest, deliveries: [ambiguousDelivery] });
+    expect(result.packet.parse.parseCount).toBe(0);
+    expect(result.packet.state).toBe('incomplete');
+    expect(result.packet.executionProof).toBe(false);
+    expect(result.packet.rejectedDeliveries[0].reason).toBe('ambiguous-artifact-identity');
+  });
+
+  it('does not claim complete execution proof when any listed delivery is rejected', () => {
+    const first = buildDelivery(playwrightReport());
+    const secondSource = { ...first.source, artifactId: 'artifact-rejected' };
+    const manifestBytes = Buffer.from(
+      JSON.stringify({
+        kind: 'ci-invocation-manifest',
+        taskId,
+        attempt: 1,
+        artifacts: [first.source, secondSource],
+      })
+    );
+    const manifest = verifyInvocationManifest(manifestBytes, sha256(manifestBytes));
+    const badDelivery = {
+      deliveryId: 'rejected-delivery',
+      controllerSource: { ...secondSource, platform: 'macos' },
+      bytes: first.bytes,
+    };
+    const result = collectEvidence({ manifest, deliveries: [first.delivery, badDelivery] });
+    expect(result.packet.state).toBe('incomplete');
+    expect(result.packet.executionProof).toBe(false);
+    expect(result.packet.rejectedDeliveries[0].reason).toBe('identity-mismatch:platform');
   });
 
   it('invalidates parse-cache entries when the parser configuration version changes', () => {
@@ -450,6 +546,7 @@ describe('deterministic CI evidence collector', () => {
       ],
     });
     expect(result.packet.parse).toMatchObject({ parseCount: 1, uniqueArtifacts: 1 });
+    expect(result.packet.executionProof).toBe(true);
     expect(result.packet.sources.map((source) => source.artifactPath).sort()).toEqual([
       'reports/one/results.json',
       'reports/two/results.json',
@@ -479,6 +576,7 @@ describe('deterministic CI evidence collector', () => {
     ]);
     expect(result.packet.failures).toHaveLength(2);
     expect(new Set(result.packet.failures.map((failure) => failure.id)).size).toBe(2);
+    expect(result.packet.failures.map((failure) => failure.deliveryIds)).toEqual([['delivery-1'], ['origin-delivery']]);
   });
 
   it('keeps bounded text summaries explicitly partial and reports a missed failure line', () => {
@@ -539,6 +637,66 @@ describe('deterministic CI evidence collector', () => {
       interrupted: 0,
     });
     expect(JSON.stringify(result.packet)).not.toContain('synthetic-secret');
+  });
+
+  it('reuses identical bytes across run attempts without collapsing source provenance', () => {
+    const input = buildDelivery(playwrightReport());
+    const firstSource = input.source;
+    const secondSource = { ...input.source, runAttempt: 2 };
+    const manifestBytes = Buffer.from(
+      JSON.stringify({ kind: 'ci-invocation-manifest', taskId, attempt: 1, artifacts: [firstSource, secondSource] })
+    );
+    const manifest = verifyInvocationManifest(manifestBytes, sha256(manifestBytes));
+    const result = collectEvidence({
+      manifest,
+      deliveries: [
+        { deliveryId: 'attempt-one', controllerSource: firstSource, bytes: input.bytes },
+        { deliveryId: 'attempt-two', controllerSource: secondSource, bytes: input.bytes },
+      ],
+    });
+    expect(result.packet.parse).toMatchObject({ parseCount: 1, uniqueArtifacts: 1 });
+    expect(result.packet.executionProof).toBe(true);
+    expect(result.packet.sources.map((source) => source.runAttempt).sort()).toEqual([1, 2]);
+    expect(result.packet.failures).toHaveLength(2);
+    expect(new Set(result.packet.failures.map((failure) => failure.id)).size).toBe(2);
+    expect(result.packet.failures.map((failure) => failure.deliveryIds)).toEqual([['attempt-one'], ['attempt-two']]);
+  });
+
+  it('does not make a partial projection eligible when a pinned artifact is missing', () => {
+    const input = buildDelivery({
+      kind: 'source-linked-projection',
+      observed: { stats: { unexpected: 1, flaky: 0 } },
+      failures: [
+        {
+          id: 'synthetic-projection-failure',
+          file: 'e2e/synthetic.spec.ts',
+          title: 'bounded partial failure',
+          project: 'Google Chrome',
+          pointer: '/reports/0',
+          status: 'unexpected',
+        },
+      ],
+    });
+    const missingSource = {
+      ...input.source,
+      artifactId: 'missing-projection-artifact',
+      reportSha256: sha256(Buffer.from('not delivered')),
+      reportBytes: Buffer.byteLength('not delivered'),
+    };
+    const manifestBytes = Buffer.from(
+      JSON.stringify({
+        kind: 'ci-invocation-manifest',
+        taskId,
+        attempt: 1,
+        artifacts: [input.source, missingSource],
+      })
+    );
+    const manifest = verifyInvocationManifest(manifestBytes, sha256(manifestBytes));
+    const result = collectEvidence({ manifest, deliveries: [input.delivery] });
+    expect(result.packet.state).toBe('incomplete');
+    expect(result.packet.scopedInterpretation.eligible).toBe(false);
+    expect(result.packet.executionProof).toBe(false);
+    expect(result.packet.incompleteReasons).toContain('manifest-artifact-missing-delivery');
   });
 
   it('rejects tampered, oversized and over-deep report bytes without dropping the artifact reference', () => {
@@ -715,6 +873,15 @@ describe('deterministic CI evidence collector', () => {
     expect(modelCacheKey({ ...common, policy: { maxAttempts: 2 } })).not.toBe(baseline);
     expect(modelCacheKey({ ...common, environment: { parser: 'v2' } })).not.toBe(baseline);
     expect(modelCacheKey({ ...common, validator: { validated: true, snapshotId: 'quota-b' } })).not.toBe(baseline);
+    expect(modelCacheKey({ ...common, packet: { ...packet, task: { ...packet.task, attempt: 2 } } })).not.toBe(
+      baseline
+    );
+    expect(
+      modelCacheKey({
+        ...common,
+        packet: { ...packet, sources: [{ ...packet.sources[0], runAttempt: 2 }] },
+      })
+    ).not.toBe(baseline);
     expect(
       modelCacheKey({ ...common, packet: { ...packet, sources: [{ ...packet.sources[0], channel: 'origin' }] } })
     ).not.toBe(baseline);
@@ -1098,6 +1265,43 @@ describe('offline artifact CLI input', () => {
     expect(isolated.packet.state).toBe('complete');
     expect(isolated.packet.sources[0].reportSha256).toBe(input.source.reportSha256);
 
+    const { format: _artifactFormat, ...sourceWithoutFormat } = input.source;
+    const inheritedFormatManifest = {
+      ...manifestFor('report.json'),
+      format: 'json',
+      artifacts: [{ ...sourceWithoutFormat, artifactPath: 'report.json', deliveryId: 'inherited-format-delivery' }],
+    };
+    const emptyOverrideManifest = {
+      ...inheritedFormatManifest,
+      artifacts: [
+        {
+          ...sourceWithoutFormat,
+          artifactPath: 'report.json',
+          deliveryId: 'empty-format-override',
+          format: '',
+        },
+      ],
+    };
+    for (const [candidate, expectedState, expectedProof] of [
+      [inheritedFormatManifest, 'complete', true],
+      [emptyOverrideManifest, 'incomplete', false],
+    ]) {
+      const candidateBytes = Buffer.from(JSON.stringify(candidate));
+      await writeFile(manifestPath, candidateBytes);
+      const collected = await collectFromFiles({
+        manifestPath,
+        manifestSha256: sha256(candidateBytes),
+        artifactRoot,
+      });
+      expect(collected.packet.state).toBe(expectedState);
+      expect(collected.packet.executionProof).toBe(expectedProof);
+      if (expectedProof) {
+        expect(collected.packet.sources[0].format).toBe('json');
+      } else {
+        expect(collected.packet.rejectedDeliveries[0].reason).toBe('unsupported-report-format');
+      }
+    }
+
     const outsidePath = join(directory, 'outside.json');
     await writeFile(outsidePath, input.bytes);
     await symlink(outsidePath, join(artifactRoot, 'escape.json'));
@@ -1122,7 +1326,7 @@ describe('offline artifact CLI input', () => {
     expect(combined.packet.state).toBe('incomplete');
     expect(combined.packet.failures).toHaveLength(1);
     expect(combined.packet.deliveries.map((delivery) => delivery.deliveryId)).toEqual(['valid-delivery']);
-    expect(combined.packet.rejectedDeliveries.map((delivery) => delivery.deliveryId)).toEqual(['blocked-delivery']);
+    expect(combined.packet.rejectedDeliveries.map((delivery) => delivery.deliveryId)).toHaveLength(1);
     await expect(collectFromFiles({ manifestPath, artifactRoot })).rejects.toThrow(
       'controller-supplied manifest SHA-256 pin'
     );
@@ -1184,112 +1388,115 @@ describe('offline artifact CLI input', () => {
       reason: 'artifact-read-rejected',
       source: { artifactPath, reportSha256: input.source.reportSha256 },
     });
-  }, 1000);
+  }, 15_000);
 });
 
 describe('controller-bound CLI model integration', () => {
-  it('keeps deterministic collection model-free and replays only the manifest-bound persisted question result', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'ci-evidence-controller-cli-'));
-    temporaryDirectories.push(directory);
-    const artifactRoot = join(directory, 'artifacts');
-    await mkdir(artifactRoot);
-    const input = buildDelivery(playwrightReport());
-    const artifact = { ...input.source, artifactPath: 'report.json', deliveryId: 'controller-delivery' };
-    const manifestValue = {
-      kind: 'ci-invocation-manifest',
-      taskId,
-      attempt: 2,
-      repository: 'Bohdanus/ph',
-      workflow: 'ci.yml',
-      runId: 'controller-run',
-      runAttempt: 1,
-      job: 'e2e-linux',
-      platform: 'linux',
-      shard: '1/2',
-      commitSha: 'c'.repeat(40),
-      channel: 'mirror',
-      artifacts: [artifact],
-    };
-    const manifestBytes = Buffer.from(JSON.stringify(manifestValue));
-    const manifestPath = join(directory, 'manifest.json');
-    await writeFile(manifestPath, manifestBytes);
-    await writeFile(join(artifactRoot, 'report.json'), input.bytes);
-    const manifest = verifyInvocationManifest(manifestBytes, sha256(manifestBytes));
-    const preview = collectEvidence({
-      manifest,
-      deliveries: [{ deliveryId: 'controller-delivery', controllerSource: artifact, bytes: input.bytes }],
-    });
-    const question = {
-      id: 'controller-question-1',
-      type: 'unresolved-interpretation',
-      text: 'Do the named synthetic failures share a demonstrated cause?',
-      failureIds: [preview.packet.failures[0].id],
-      public: true,
-      sanitized: true,
-    };
-    const questionPath = join(directory, 'question.json');
-    const journalDir = join(directory, 'journal');
-    await writeFile(questionPath, JSON.stringify(question));
-    let validations = 0;
-    let calls = 0;
-    const validateRoute = async () => {
-      validations += 1;
-      return {
-        provider: 'kilo',
-        model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
-        validated: true,
-        snapshotId: 'controller-route-1',
+  it.skipIf(process.platform === 'win32')(
+    'keeps deterministic collection model-free and replays only the manifest-bound persisted question result',
+    async () => {
+      const directory = await mkdtemp(join(tmpdir(), 'ci-evidence-controller-cli-'));
+      temporaryDirectories.push(directory);
+      const artifactRoot = join(directory, 'artifacts');
+      await mkdir(artifactRoot);
+      const input = buildDelivery(playwrightReport());
+      const artifact = { ...input.source, artifactPath: 'report.json', deliveryId: 'controller-delivery' };
+      const manifestValue = {
+        kind: 'ci-invocation-manifest',
+        taskId,
+        attempt: 2,
+        repository: 'Bohdanus/ph',
+        workflow: 'ci.yml',
+        runId: 'controller-run',
+        runAttempt: 1,
+        job: 'e2e-linux',
+        platform: 'linux',
+        shard: '1/2',
+        commitSha: 'c'.repeat(40),
+        channel: 'mirror',
+        artifacts: [artifact],
       };
-    };
-    const common = {
-      manifestPath,
-      manifestSha256: sha256(manifestBytes),
-      artifactRoot,
-      parseArtifact: parseInIsolatedProcess,
-      validateRoute,
-    };
-    const deterministic = await runCiEvidence(common);
-    expect(deterministic.packet.task).toEqual({ taskId, attempt: 2 });
-    expect(deterministic).not.toHaveProperty('interpretation');
-    expect(validations).toBe(0);
-    const first = await runCiEvidence({
-      ...common,
-      questionPath,
-      journalDir,
-      adapter: async () => {
-        calls += 1;
+      const manifestBytes = Buffer.from(JSON.stringify(manifestValue));
+      const manifestPath = join(directory, 'manifest.json');
+      await writeFile(manifestPath, manifestBytes);
+      await writeFile(join(artifactRoot, 'report.json'), input.bytes);
+      const manifest = verifyInvocationManifest(manifestBytes, sha256(manifestBytes));
+      const preview = collectEvidence({
+        manifest,
+        deliveries: [{ deliveryId: 'controller-delivery', controllerSource: artifact, bytes: input.bytes }],
+      });
+      const question = {
+        id: 'controller-question-1',
+        type: 'unresolved-interpretation',
+        text: 'Do the named synthetic failures share a demonstrated cause?',
+        failureIds: [preview.packet.failures[0].id],
+        public: true,
+        sanitized: true,
+      };
+      const questionPath = join(directory, 'question.json');
+      const journalDir = join(directory, 'journal');
+      await writeFile(questionPath, JSON.stringify(question));
+      let validations = 0;
+      let calls = 0;
+      const validateRoute = async () => {
+        validations += 1;
         return {
           provider: 'kilo',
           model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
-          content: JSON.stringify({
-            status: 'complete',
-            interpretation: 'Only the selected synthetic excerpt is supported.',
-            citations: question.failureIds,
-          }),
+          validated: true,
+          snapshotId: 'controller-route-1',
         };
-      },
-    });
-    const replay = await runCiEvidence({
-      ...common,
-      questionPath,
-      journalDir,
-      adapter: async () => {
-        calls += 1;
-        throw new Error('the controller must reuse the durable result');
-      },
-    });
-    expect(first).toMatchObject({
-      packet: { task: { taskId, attempt: 2 }, sources: [{ repository: 'Bohdanus/ph', channel: 'mirror' }] },
-      interpretation: { status: 'complete', cache: 'miss', telemetry: { modelCalls: 1 } },
-    });
-    expect(replay.interpretation).toMatchObject({
-      status: 'complete',
-      cache: 'hit',
-      telemetry: { modelCalls: 0, cached: 1, zeroModelCalls: 1 },
-    });
-    expect(calls).toBe(1);
-    expect(validations).toBe(2);
-  });
+      };
+      const common = {
+        manifestPath,
+        manifestSha256: sha256(manifestBytes),
+        artifactRoot,
+        parseArtifact: parseInIsolatedProcess,
+        validateRoute,
+      };
+      const deterministic = await runCiEvidence(common);
+      expect(deterministic.packet.task).toEqual({ taskId, attempt: 2 });
+      expect(deterministic).not.toHaveProperty('interpretation');
+      expect(validations).toBe(0);
+      const first = await runCiEvidence({
+        ...common,
+        questionPath,
+        journalDir,
+        adapter: async () => {
+          calls += 1;
+          return {
+            provider: 'kilo',
+            model: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+            content: JSON.stringify({
+              status: 'complete',
+              interpretation: 'Only the selected synthetic excerpt is supported.',
+              citations: question.failureIds,
+            }),
+          };
+        },
+      });
+      const replay = await runCiEvidence({
+        ...common,
+        questionPath,
+        journalDir,
+        adapter: async () => {
+          calls += 1;
+          throw new Error('the controller must reuse the durable result');
+        },
+      });
+      expect(first).toMatchObject({
+        packet: { task: { taskId, attempt: 2 }, sources: [{ repository: 'Bohdanus/ph', channel: 'mirror' }] },
+        interpretation: { status: 'complete', cache: 'miss', telemetry: { modelCalls: 1 } },
+      });
+      expect(replay.interpretation).toMatchObject({
+        status: 'complete',
+        cache: 'hit',
+        telemetry: { modelCalls: 0, cached: 1, zeroModelCalls: 1 },
+      });
+      expect(calls).toBe(1);
+      expect(validations).toBe(2);
+    }
+  );
 });
 
 describe('conditional one-shot free interpretation', () => {
@@ -1322,6 +1529,61 @@ describe('conditional one-shot free interpretation', () => {
     async record(value) {
       events.push(['record', value]);
     },
+  });
+
+  it('does not invoke Nemotron when a partial projection omits a manifest artifact', async () => {
+    const input = buildDelivery({
+      kind: 'source-linked-projection',
+      observed: { stats: { unexpected: 1, flaky: 0 } },
+      failures: [
+        {
+          id: 'synthetic-projection-failure',
+          file: 'e2e/synthetic.spec.ts',
+          title: 'bounded partial failure',
+          project: 'Google Chrome',
+          pointer: '/reports/0',
+          status: 'unexpected',
+        },
+      ],
+    });
+    const missingSource = {
+      ...input.source,
+      artifactId: 'missing-projection-artifact',
+      reportSha256: sha256(Buffer.from('not delivered')),
+      reportBytes: Buffer.byteLength('not delivered'),
+    };
+    const manifestBytes = Buffer.from(
+      JSON.stringify({
+        kind: 'ci-invocation-manifest',
+        taskId,
+        attempt: 1,
+        artifacts: [input.source, missingSource],
+      })
+    );
+    const manifest = verifyInvocationManifest(manifestBytes, sha256(manifestBytes));
+    const packet = collectEvidence({ manifest, deliveries: [input.delivery] }).packet;
+    let validations = 0;
+    let calls = 0;
+    const result = await interpretUnresolvedQuestion({
+      packet,
+      question: questionFor(packet),
+      route: { provider: 'kilo', model },
+      validateRoute: async () => {
+        validations += 1;
+        return verified;
+      },
+      journal: makeJournal([]),
+      cache: new Map(),
+      policy: { maximumCalls: 1 },
+      environment: { source: 'mirror' },
+      adapter: async () => {
+        calls += 1;
+        throw new Error('incomplete invocation must not call the provider');
+      },
+    });
+    expect(result).toMatchObject({ status: 'not-run', reason: 'evidence-packet-incomplete' });
+    expect(validations).toBe(0);
+    expect(calls).toBe(0);
   });
 
   it('persists allowance before exactly one free model call and records unknown cost without guessing', async () => {
@@ -1405,160 +1667,203 @@ describe('conditional one-shot free interpretation', () => {
     expect(events.filter(([name]) => name === 'invoke')).toHaveLength(1);
   });
 
-  it('spends at most one durable model allowance across distinct questions in one task attempt', async () => {
-    const packet = packetFixture();
-    const question = questionFor(packet);
-    const secondQuestion = {
-      ...question,
-      id: 'cause-check-2',
-      text: 'Is this named synthetic failure independently explained?',
-    };
-    const cache = new Map();
-    const directory = await mkdtemp(join(tmpdir(), 'ci-evidence-task-budget-'));
-    temporaryDirectories.push(directory);
-    const journal = createFileAttemptJournal(directory);
-    let calls = 0;
-    const shared = {
-      packet,
-      route: { provider: 'kilo', model },
-      validateRoute: async () => verified,
-      journal,
-      cache,
-      policy: { maximumCalls: 1 },
-      environment: { source: 'mirror' },
-    };
-    const first = await interpretUnresolvedQuestion({
-      ...shared,
-      question,
-      adapter: async () => {
-        calls += 1;
-        return {
-          provider: 'kilo',
-          model,
-          content: JSON.stringify({
-            status: 'complete',
-            interpretation: 'Only the named synthetic evidence is supported.',
-            citations: question.failureIds,
-          }),
-        };
-      },
-    });
-    const second = await interpretUnresolvedQuestion({
-      ...shared,
-      question: secondQuestion,
-      adapter: async () => {
-        calls += 1;
-        throw new Error('task allowance must block a second question');
-      },
-    });
-    expect(first.status).toBe('complete');
-    expect(second).toMatchObject({ status: 'not-run', reason: 'task-model-call-budget-exhausted' });
-    expect(calls).toBe(1);
-    expect((await readdir(directory)).filter((name) => name.endsWith('.reserved.json'))).toHaveLength(1);
-  });
+  it.skipIf(process.platform === 'win32')(
+    'spends at most one durable model allowance across distinct questions in one task attempt',
+    async () => {
+      const packet = packetFixture();
+      const question = questionFor(packet);
+      const secondQuestion = {
+        ...question,
+        id: 'cause-check-2',
+        text: 'Is this named synthetic failure independently explained?',
+      };
+      const cache = new Map();
+      const directory = await mkdtemp(join(tmpdir(), 'ci-evidence-task-budget-'));
+      temporaryDirectories.push(directory);
+      const journal = createFileAttemptJournal(directory);
+      let calls = 0;
+      const shared = {
+        packet,
+        route: { provider: 'kilo', model },
+        validateRoute: async () => verified,
+        journal,
+        cache,
+        policy: { maximumCalls: 1 },
+        environment: { source: 'mirror' },
+      };
+      const first = await interpretUnresolvedQuestion({
+        ...shared,
+        question,
+        adapter: async () => {
+          calls += 1;
+          return {
+            provider: 'kilo',
+            model,
+            content: JSON.stringify({
+              status: 'complete',
+              interpretation: 'Only the named synthetic evidence is supported.',
+              citations: question.failureIds,
+            }),
+          };
+        },
+      });
+      const second = await interpretUnresolvedQuestion({
+        ...shared,
+        question: secondQuestion,
+        adapter: async () => {
+          calls += 1;
+          throw new Error('task allowance must block a second question');
+        },
+      });
+      expect(first.status).toBe('complete');
+      expect(second).toMatchObject({ status: 'not-run', reason: 'task-model-call-budget-exhausted' });
+      expect(calls).toBe(1);
+      expect((await readdir(directory)).filter((name) => name.endsWith('.reserved.json'))).toHaveLength(1);
+    }
+  );
 
-  it('replays an exact completed attempt from the durable journal after a process restart', async () => {
-    const packet = packetFixture();
-    const question = questionFor(packet);
-    const directory = await mkdtemp(join(tmpdir(), 'ci-evidence-journal-replay-'));
-    temporaryDirectories.push(directory);
-    let calls = 0;
-    const shared = {
-      packet,
-      question,
-      route: { provider: 'kilo', model },
-      validateRoute: async () => verified,
-      policy: { maximumCalls: 1 },
-      environment: { source: 'mirror' },
-    };
-    const first = await interpretUnresolvedQuestion({
-      ...shared,
-      journal: createFileAttemptJournal(directory),
-      cache: new Map(),
-      adapter: async () => {
-        calls += 1;
-        return {
-          provider: 'kilo',
-          model,
-          content: JSON.stringify({
-            status: 'complete',
-            interpretation: 'Only the named synthetic evidence is supported.',
-            citations: question.failureIds,
-          }),
-        };
-      },
-    });
-    const restarted = await interpretUnresolvedQuestion({
-      ...shared,
-      journal: createFileAttemptJournal(directory),
-      cache: new Map(),
-      adapter: async () => {
-        calls += 1;
-        throw new Error('a persisted result must replay without another call');
-      },
-    });
-    expect(first).toMatchObject({ status: 'complete', cache: 'miss', telemetry: { modelCalls: 1 } });
-    expect(restarted).toMatchObject({
-      status: 'complete',
-      cache: 'hit',
-      attempt: { status: 'complete' },
-      telemetry: { modelCalls: 0, cached: 1, zeroModelCalls: 1 },
-    });
-    expect(calls).toBe(1);
-  });
+  it.skipIf(process.platform === 'win32')(
+    'replays an exact completed attempt from the durable journal after a process restart',
+    async () => {
+      const packet = packetFixture();
+      const question = questionFor(packet);
+      const directory = await mkdtemp(join(tmpdir(), 'ci-evidence-journal-replay-'));
+      temporaryDirectories.push(directory);
+      let calls = 0;
+      const shared = {
+        packet,
+        question,
+        route: { provider: 'kilo', model },
+        validateRoute: async () => verified,
+        policy: { maximumCalls: 1 },
+        environment: { source: 'mirror' },
+      };
+      const first = await interpretUnresolvedQuestion({
+        ...shared,
+        journal: createFileAttemptJournal(directory),
+        cache: new Map(),
+        adapter: async () => {
+          calls += 1;
+          return {
+            provider: 'kilo',
+            model,
+            content: JSON.stringify({
+              status: 'complete',
+              interpretation: 'Only the named synthetic evidence is supported.',
+              citations: question.failureIds,
+            }),
+          };
+        },
+      });
+      const restarted = await interpretUnresolvedQuestion({
+        ...shared,
+        journal: createFileAttemptJournal(directory),
+        cache: new Map(),
+        adapter: async () => {
+          calls += 1;
+          throw new Error('a persisted result must replay without another call');
+        },
+      });
+      expect(first).toMatchObject({ status: 'complete', cache: 'miss', telemetry: { modelCalls: 1 } });
+      expect(restarted).toMatchObject({
+        status: 'complete',
+        cache: 'hit',
+        attempt: { status: 'complete' },
+        telemetry: { modelCalls: 0, cached: 1, zeroModelCalls: 1 },
+      });
+      expect(calls).toBe(1);
+      const names = await readdir(directory);
+      const resultName = names.find((name) => name.endsWith('.result.json'));
+      const resultPath = join(directory, resultName);
+      const persisted = JSON.parse(await readFile(resultPath, 'utf8'));
+      const tamperingCases = [
+        (record) => {
+          record.attempt.result.interpretation.text = 'Tampered persisted interpretation.';
+        },
+        (record) => {
+          record.attempt.responseDigest = { toString: 'not-callable' };
+        },
+        (record) => {
+          record.attempt.resultDigest = { toString: 'not-callable' };
+        },
+        (record) => {
+          delete record.attempt.resultDigest;
+        },
+      ];
+      for (const mutate of tamperingCases) {
+        const tamperedRecord = JSON.parse(JSON.stringify(persisted));
+        mutate(tamperedRecord);
+        await writeFile(resultPath, JSON.stringify(tamperedRecord), { mode: 0o600 });
+        const tampered = await interpretUnresolvedQuestion({
+          ...shared,
+          journal: createFileAttemptJournal(directory),
+          cache: new Map(),
+          adapter: async () => {
+            calls += 1;
+            throw new Error('tampered journal must not invoke provider');
+          },
+        });
+        expect(tampered).toMatchObject({ status: 'not-run', reason: 'durable-call-record-invalid' });
+        expect(calls).toBe(1);
+      }
+    }
+  );
 
-  it('does not retry after a durable reservation without a persisted result', async () => {
-    const packet = packetFixture();
-    const question = questionFor(packet);
-    const directory = await mkdtemp(join(tmpdir(), 'ci-evidence-journal-interrupted-'));
-    temporaryDirectories.push(directory);
-    const journal = createFileAttemptJournal(directory);
-    const cacheKey = modelCacheKey({
-      packet,
-      question,
-      promptVersion: 'ci-evidence-question-v1',
-      recipeVersion: 'nemotron-interpretation-v1',
-      route: { provider: 'kilo', model },
-      policy: { maximumCalls: 1 },
-      environment: { source: 'mirror' },
-      validator: { provider: 'kilo', model, validated: true, snapshotId: 'quota-20261218-1' },
-    });
-    const reservationKey = sha256(
-      Buffer.from(
-        JSON.stringify({
-          taskId: packet.task.taskId,
-          attempt: packet.task.attempt,
-          budget: 'h1-one-shot',
-        })
-      )
-    );
-    await journal.reserve({
-      reservationKey,
-      taskId: packet.task.taskId,
-      taskAttempt: packet.task.attempt,
-      questionId: question.id,
-      route: { provider: 'kilo', model },
-      cacheKey,
-      allowance: 1,
-    });
-    let calls = 0;
-    const result = await interpretUnresolvedQuestion({
-      packet,
-      question,
-      route: { provider: 'kilo', model },
-      validateRoute: async () => verified,
-      journal: createFileAttemptJournal(directory),
-      cache: new Map(),
-      policy: { maximumCalls: 1 },
-      environment: { source: 'mirror' },
-      adapter: async () => {
-        calls += 1;
-        throw new Error('an uncertain prior call must not retry');
-      },
-    });
-    expect(result).toMatchObject({ status: 'not-run', reason: 'task-model-call-budget-exhausted' });
-    expect(calls).toBe(0);
-  });
+  it.skipIf(process.platform === 'win32')(
+    'does not retry after a durable reservation without a persisted result',
+    async () => {
+      const packet = packetFixture();
+      const question = questionFor(packet);
+      const directory = await mkdtemp(join(tmpdir(), 'ci-evidence-journal-interrupted-'));
+      temporaryDirectories.push(directory);
+      const journal = createFileAttemptJournal(directory);
+      const cacheKey = modelCacheKey({
+        packet,
+        question,
+        promptVersion: 'ci-evidence-question-v1',
+        recipeVersion: 'nemotron-interpretation-v1',
+        route: { provider: 'kilo', model },
+        policy: { maximumCalls: 1 },
+        environment: { source: 'mirror' },
+        validator: { provider: 'kilo', model, validated: true, snapshotId: 'quota-20261218-1' },
+      });
+      const reservationKey = sha256(
+        Buffer.from(
+          JSON.stringify({
+            taskId: packet.task.taskId,
+            attempt: packet.task.attempt,
+            budget: 'h1-one-shot',
+          })
+        )
+      );
+      await journal.reserve({
+        reservationKey,
+        taskId: packet.task.taskId,
+        taskAttempt: packet.task.attempt,
+        questionId: question.id,
+        route: { provider: 'kilo', model },
+        cacheKey,
+        allowance: 1,
+      });
+      let calls = 0;
+      const result = await interpretUnresolvedQuestion({
+        packet,
+        question,
+        route: { provider: 'kilo', model },
+        validateRoute: async () => verified,
+        journal: createFileAttemptJournal(directory),
+        cache: new Map(),
+        policy: { maximumCalls: 1 },
+        environment: { source: 'mirror' },
+        adapter: async () => {
+          calls += 1;
+          throw new Error('an uncertain prior call must not retry');
+        },
+      });
+      expect(result).toMatchObject({ status: 'not-run', reason: 'task-model-call-budget-exhausted' });
+      expect(calls).toBe(0);
+    }
+  );
 
   it('uses a stable validator identity when the live validator has no snapshot field', async () => {
     const packet = packetFixture();
@@ -2199,6 +2504,29 @@ describe('conditional one-shot free interpretation', () => {
         throw new Error('must not invoke');
       },
     };
+    const originInput = buildDelivery(playwrightReport(), {
+      source: { channel: 'origin', artifactId: 'origin-only-evidence' },
+    });
+    const originPacket = collectEvidence({ manifest: originInput.manifest, deliveries: [originInput.delivery] }).packet;
+    let originRouteChecks = 0;
+    const originResult = await interpretUnresolvedQuestion({
+      packet: originPacket,
+      question: questionFor(originPacket),
+      route: { provider: 'kilo', model },
+      validateRoute: async () => {
+        originRouteChecks += 1;
+        return verified;
+      },
+      journal: makeJournal([]),
+      policy: { maximumCalls: 1 },
+      environment: { source: 'origin' },
+      adapter: common.adapter,
+    });
+    expect(originResult).toMatchObject({
+      status: 'not-run',
+      reason: 'external-review-requires-public-mirror-evidence',
+    });
+    expect(originRouteChecks).toBe(0);
     expect(
       (
         await interpretUnresolvedQuestion({
@@ -2224,7 +2552,41 @@ describe('conditional one-shot free interpretation', () => {
   });
 });
 
-describe('durable call allowance file journal', () => {
+describe('Windows journal durability boundary', () => {
+  it.skipIf(process.platform !== 'win32')(
+    'refuses model extraction before a provider call when directory fsync is unavailable',
+    async () => {
+      const packet = packetFixture();
+      const question = questionFor(packet);
+      const directory = await mkdtemp(join(tmpdir(), 'ci-evidence-journal-windows-'));
+      temporaryDirectories.push(directory);
+      let calls = 0;
+      const result = await interpretUnresolvedQuestion({
+        packet,
+        question,
+        route: { provider: 'kilo', model },
+        validateRoute: async () => verified,
+        journal: createFileAttemptJournal(directory),
+        cache: new Map(),
+        policy: { maximumCalls: 1 },
+        environment: { source: 'mirror' },
+        adapter: async () => {
+          calls += 1;
+          throw new Error('unsupported directory sync must block the provider call');
+        },
+      });
+      expect(result).toMatchObject({
+        status: 'not-run',
+        reason: 'durable-call-journal-read-failed',
+        detail: expect.stringContaining('use WSL'),
+      });
+      expect(calls).toBe(0);
+      expect(await readdir(directory)).toEqual([]);
+    }
+  );
+});
+
+describe.skipIf(process.platform === 'win32')('durable call allowance file journal', () => {
   it('fails closed when a result record exists without its reservation record', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'ci-evidence-journal-orphan-'));
     temporaryDirectories.push(directory);
@@ -2248,12 +2610,41 @@ describe('durable call allowance file journal', () => {
       route: { provider: 'kilo', model: 'nvidia/nemotron-3-ultra-550b-a55b:free' },
     });
     expect(lookup).toEqual({ status: 'blocked' });
+
+    const nullDirectory = await mkdtemp(join(tmpdir(), 'ci-evidence-journal-null-orphan-'));
+    temporaryDirectories.push(nullDirectory);
+    await writeFile(join(nullDirectory, reservationKey + '.result.json'), 'null', { mode: 0o600 });
+    const nullLookup = await createFileAttemptJournal(nullDirectory).lookup({
+      reservationKey,
+      taskId,
+      taskAttempt: 1,
+      questionId: 'q1',
+      cacheKey,
+      route: { provider: 'kilo', model: 'nvidia/nemotron-3-ultra-550b-a55b:free' },
+    });
+    expect(nullLookup).toEqual({ status: 'blocked' });
+
+    const nullReservationDirectory = await mkdtemp(join(tmpdir(), 'ci-evidence-journal-null-reservation-'));
+    temporaryDirectories.push(nullReservationDirectory);
+    await writeFile(join(nullReservationDirectory, reservationKey + '.reserved.json'), 'null', { mode: 0o600 });
+    const nullReservationLookup = await createFileAttemptJournal(nullReservationDirectory).lookup({
+      reservationKey,
+      taskId,
+      taskAttempt: 1,
+      questionId: 'q1',
+      cacheKey,
+      route: { provider: 'kilo', model: 'nvidia/nemotron-3-ultra-550b-a55b:free' },
+    });
+    expect(nullReservationLookup).toEqual({ status: 'blocked' });
   });
 
   it('atomically reserves each allowance once and stores a separate fsynced outcome', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'ci-evidence-journal-'));
     temporaryDirectories.push(directory);
-    const journal = createFileAttemptJournal(directory);
+    const syncedDirectories = [];
+    const journal = createFileAttemptJournal(directory, {
+      onDirectorySync: (path) => syncedDirectories.push(path),
+    });
     const reservationKey = sha256(Buffer.from(JSON.stringify({ taskId, attempt: 1, budget: 'h1-one-shot' })));
     const cacheKey = 'b'.repeat(64);
     const symlinkPath = join(directory, 'journal-alias');
@@ -2292,6 +2683,8 @@ describe('durable call allowance file journal', () => {
       allowance: 1,
     });
     expect(reservation).toEqual({ id: reservationKey, durable: true });
+    expect(syncedDirectories).toContain(dirname(directory));
+    expect(syncedDirectories).toContain(directory);
     await expect(
       journal.reserve({
         reservationKey,

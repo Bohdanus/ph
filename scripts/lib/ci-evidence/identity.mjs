@@ -69,15 +69,23 @@ export function validateSourceIdentity(controllerSource, manifest) {
     return { valid: false, reason: 'missing-controller-source-or-manifest' };
   let expected = manifest;
   if (Array.isArray(manifest.artifacts)) {
-    expected = manifest.artifacts.find(
-      (artifact) =>
-        isRecord(artifact) &&
-        artifact.artifactId === controllerSource.artifactId &&
-        artifact.reportSha256 === controllerSource.reportSha256 &&
-        artifact.artifactPath === controllerSource.artifactPath
+    const candidates = manifest.artifacts
+      .filter(
+        (artifact) =>
+          isRecord(artifact) &&
+          artifact.artifactId === controllerSource.artifactId &&
+          artifact.reportSha256 === controllerSource.reportSha256 &&
+          artifact.artifactPath === controllerSource.artifactPath
+      )
+      .map((artifact) => ({ ...manifest, ...artifact }));
+    if (candidates.length === 0) return { valid: false, reason: 'artifact-not-in-trusted-manifest' };
+    const exactMatches = candidates.filter((candidate) =>
+      IDENTITY_FIELDS.every((field) => controllerSource[field] === candidate[field])
     );
-    if (!expected) return { valid: false, reason: 'artifact-not-in-trusted-manifest' };
-    expected = { ...manifest, ...expected };
+    if (exactMatches.length > 1) return { valid: false, reason: 'ambiguous-artifact-identity' };
+    if (exactMatches.length === 1) expected = exactMatches[0];
+    else if (candidates.length === 1) expected = candidates[0];
+    else return { valid: false, reason: 'ambiguous-artifact-identity' };
   }
   for (const field of IDENTITY_FIELDS) {
     if (controllerSource[field] !== expected[field])
