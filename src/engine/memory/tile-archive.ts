@@ -106,6 +106,10 @@ export class TileArchive {
   async put(meta: TileContentMeta, payload: Uint8Array): Promise<ContentId> {
     this.enter();
     try {
+      if (!(payload instanceof Uint8Array) ||
+          (typeof SharedArrayBuffer !== 'undefined' && payload.buffer instanceof SharedArrayBuffer)) {
+        throw new TileArchiveError('invalid', 'Tile payload must be an unshared byte array');
+      }
       if (payload.byteLength + CONTENT_HEADER_BYTES + DIGEST_BYTES > MAX_TILE_BYTES) {
         throw new TileArchiveError('invalid', 'Tile exceeds maximum encoded size');
       }
