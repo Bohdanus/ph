@@ -16,6 +16,8 @@ import {
   type TileContentMeta,
 } from '../raster/content';
 
+import { admitStorageWrite, type StorageAdmissionOptions } from './storage-admission.ts';
+
 const DB_NAME = 'ph-experimental-tile-archive-v1';
 const STORE = 'tiles';
 // 256 × 256 pixels, at most 16 bytes per pixel, plus the canonical header and digest.
@@ -81,10 +83,10 @@ function tileTransaction<T>(
 export class TileArchive {
   private busy = false;
   private closed = false;
-  private constructor(private readonly db: IDBDatabase) {}
+  private constructor(private readonly db: IDBDatabase, private readonly storage: StorageAdmissionOptions) {}
 
-  static async open(factory: IDBFactory = indexedDB): Promise<TileArchive> {
-    return new TileArchive(await openTiles(factory));
+  static async open(factory: IDBFactory = indexedDB, storage: StorageAdmissionOptions = {}): Promise<TileArchive> {
+    return new TileArchive(await openTiles(factory), storage);
   }
 
   close(): void {
@@ -115,6 +117,7 @@ export class TileArchive {
       }
       const encoded = serializeContent(meta, payload);
       const { id } = deserializeContent(encoded);
+      await admitStorageWrite(encoded.byteLength, this.storage);
       await tileTransaction(this.db, 'readwrite', (store) => store.put(encoded, id));
       return id;
     } finally {
