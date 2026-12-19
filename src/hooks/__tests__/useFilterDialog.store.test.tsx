@@ -1375,6 +1375,122 @@ describe('Reduce Color Fringing through the same session', () => {
 });
 
 describe('automatic filter sessions', () => {
+  it('keeps other field changes suspended until the final invalid draft is corrected', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      dialogOptions = { liveCandidate: () => true };
+      const { result, a, unmount } = openDialog();
+      const before = result.current.store.history.length;
+      act(() => dialog(result).setParam('radius', 3));
+      flushFrame();
+      expect(slot(result, a)).toBeTruthy();
+      act(() => {
+        dialog(result).setDraftValidity('radius', false);
+        dialog(result).setDraftValidity('other', false);
+        dialog(result).setParam('radius', 5);
+      });
+      flushFrame();
+      expect(slot(result, a)).toBeUndefined();
+      expect((await ok(result)).ok).toBe(false);
+      expect(onClose).not.toHaveBeenCalled();
+      act(() => dialog(result).setDraftValidity('radius', true));
+      flushFrame();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+      });
+      expect(result.current.store.history).toHaveLength(before);
+      act(() => dialog(result).setDraftValidity('other', true));
+      flushFrame();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(result.current.store.history).toHaveLength(before + 1);
+      expect(radiusOf(result.current.store.history.at(-1)!.args as ToolArgs)).toBe(5);
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([false, true])('restores an opening preview after invalid input (live=%s)', async (live) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      dialogOptions = { liveCandidate: () => live };
+      const { result, a, unmount } = openDialog();
+      const before = result.current.store.history.length;
+      flushFrame();
+      expect(slot(result, a)).toBeTruthy();
+      act(() => dialog(result).setDraftValidity('radius', false));
+      expect(slot(result, a)).toBeUndefined();
+      act(() => dialog(result).setDraftValidity('radius', true));
+      flushFrame();
+      expect(slot(result, a)).toBeTruthy();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+      });
+      expect(result.current.store.history).toHaveLength(before);
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('suspends pending settlement while any numeric draft is invalid and resumes after correction', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      dialogOptions = { liveCandidate: () => true };
+      const { result, unmount } = openDialog();
+      const before = result.current.store.history.length;
+      act(() => dialog(result).setParam('radius', 3));
+      flushFrame();
+      act(() => {
+        dialog(result).setDraftValidity('radius', false);
+        dialog(result).setDraftValidity('amount', false);
+      });
+      flushFrame();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+      });
+      expect(result.current.store.history).toHaveLength(before);
+      act(() => dialog(result).setDraftValidity('radius', true));
+      flushFrame();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+      });
+      expect(result.current.store.history).toHaveLength(before);
+      act(() => dialog(result).setDraftValidity('amount', true));
+      flushFrame();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(result.current.store.history).toHaveLength(before + 1);
+      expect(radiusOf(result.current.store.history.at(-1)!.args as ToolArgs)).toBe(3);
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not flush a pending value on close while a numeric draft is invalid', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      dialogOptions = { liveCandidate: () => true };
+      const { result, unmount } = openDialog();
+      const before = result.current.store.history.length;
+      act(() => dialog(result).setParam('radius', 3));
+      flushFrame();
+      act(() => dialog(result).setDraftValidity('radius', false));
+      await act(async () => {
+        dialog(result).cancel();
+        await vi.advanceTimersByTimeAsync(200);
+      });
+      expect(result.current.store.history).toHaveLength(before);
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('settles without OK and replaces its own tail after a second adjustment', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {

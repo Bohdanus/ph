@@ -221,6 +221,8 @@ export const useFilterDialog = ({
   const baselineRef = useRef<Layer | null>(null);
   const tailRef = useRef<FilterHistoryTail | null>(null);
   const inputTimeRef = useRef<number | null>(null);
+  const invalidDraftsRef = useRef(new Set<string>());
+  const suspendedInputRef = useRef(false);
   const selectionRef = useRef<ReturnType<typeof getActiveSelection>>(null);
   const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const requestPreviewRef = useRef<(() => void) | null>(null);
@@ -571,7 +573,7 @@ export const useFilterDialog = ({
     cancelPendingRef.current = null;
     const session = sessionRef.current;
     // No preview while OK's commit is in flight: the commit owns the layer until it settles.
-    if (closedRef.current || !session || committingRef.current) return;
+    if (closedRef.current || !session || committingRef.current || invalidDraftsRef.current.size > 0) return;
     if (!isCurrentSession(session)) {
       close();
       return;
@@ -698,7 +700,8 @@ export const useFilterDialog = ({
       setStatus(rasterCommandRefusal('filter', { layer: undefined, layers: {}, foreignPreview: false }, label));
     const unregister = registerFilterGalleryDraftOwner({
       discard: () => {
-        if (liveModeRef.current && finishLiveRef.current) void finishLiveRef.current();
+        if (invalidDraftsRef.current.size) close();
+        else if (liveModeRef.current && finishLiveRef.current) void finishLiveRef.current();
         else close();
       },
       preview: () => {
@@ -773,6 +776,32 @@ export const useFilterDialog = ({
     if (!isCurrentSession(session)) close();
   });
 
+  const setDraftValidity = useCallback(
+    (key: string, valid: boolean) => {
+      const invalid = invalidDraftsRef.current;
+      if (!valid) {
+        if (invalid.size === 0) {
+          suspendedInputRef.current = inputTimeRef.current !== null;
+          inputTimeRef.current = null;
+          cancelSettle();
+          cancelPending();
+          releaseOwnPreview();
+        }
+        invalid.add(key);
+        return;
+      }
+      if (!invalid.delete(key) || invalid.size > 0) return;
+      if (suspendedInputRef.current) {
+        suspendedInputRef.current = false;
+        inputTimeRef.current = performance.now();
+      }
+      // Restore the preview even when the corrected value equals the opening value.
+      // An untouched opening value must not create a history entry.
+      setParams({ ...liveRef.current.params });
+    },
+    [cancelPending, cancelSettle, releaseOwnPreview]
+  );
+
   const setParam = useCallback(
     (key: string, value: number) => {
       const schema = definition.params.find((candidate) => candidate.key === key);
@@ -781,7 +810,8 @@ export const useFilterDialog = ({
       const next = clampFilterParam(value, schema);
       if (current[key] === next) return;
       cancelSettle();
-      inputTimeRef.current = performance.now();
+      if (invalidDraftsRef.current.size > 0) suspendedInputRef.current = true;
+      else inputTimeRef.current = performance.now();
       const updated = { ...current, [key]: next };
       liveRef.current.params = updated;
       setParams(updated);
@@ -797,6 +827,10 @@ export const useFilterDialog = ({
       return;
     }
     if (committingRef.current) return;
+    if (invalidDraftsRef.current.size) {
+      close();
+      return;
+    }
     if (liveModeRef.current && finishLiveRef.current) void finishLiveRef.current();
     else close();
   }, [close]);
@@ -909,6 +943,8 @@ export const useFilterDialog = ({
   const ok = useCallback(async (): Promise<RasterCommandResult> => {
     const stale = { ok: false, refusal: rasterCommandFailure('filter', 'nothing-to-apply', label) } as const;
     if (closedRef.current || abortRef.current) return stale;
+    if (invalidDraftsRef.current.size > 0)
+      return { ok: false, refusal: rasterCommandFailure('filter', 'commit-refused', label) };
     cancelPending();
     const session = sessionRef.current;
     if (!session || !isCurrentSession(session)) {
@@ -1073,6 +1109,7 @@ export const useFilterDialog = ({
     live: liveApply,
     previewReady,
     setParam,
+    setDraftValidity,
     preview,
     setPreview,
     ok,

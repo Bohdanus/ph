@@ -16,6 +16,12 @@ checks the document and history tail before starting. An unrelated edit,
 selection change, or history movement invalidates
 the session. Explicit sessions retain their existing cancellation behavior.
 
+Numeric drafts that are empty or non-finite suspend automatic settlement immediately.
+All invalid fields must be corrected before settlement resumes. Closing while a
+draft is invalid discards the pending draft and preserves any already published
+history. Explicit Apply also refuses invalid drafts. An already dispatched
+commit cannot be revoked by typing a later invalid draft.
+
 ## Verification
 
 Run the focused checks from an isolated worktree.
