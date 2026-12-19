@@ -386,6 +386,20 @@ describe('BMP encoding and decoding', () => {
     expect(decoded.data).toHaveLength(width * height * 4);
     expect(Array.from(decoded.data)).toEqual(Array.from(data));
   });
+
+  // Two negative sides have a positive product, so a guard written as `width * height <= 0` lets them through.
+  it.each([
+    { width: -1, height: -1 },
+    { width: -100_000_000, height: -2 },
+  ])(
+    'rejects a negative $width x $height canvas whose area is positive before reading pixels',
+    async ({ width, height }) => {
+      const { canvas, getContext } = readSentinelCanvas(width, height);
+
+      await expect(encodeBmp(canvas)).rejects.toThrow(/^Invalid BMP dimensions$/);
+      expect(getContext).not.toHaveBeenCalled();
+    }
+  );
 });
 
 describe('BMP decoding of stored pixel formats', () => {

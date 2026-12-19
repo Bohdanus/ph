@@ -984,6 +984,92 @@ describe('ICO directory selection over entries whose payload range is unusable',
     await expect(loadIcoFile(new Blob([ico]))).rejects.toThrow('ICO image is too large to open (4096×4096)');
     expectNoDecodeStarted();
   });
+
+  // Pins that the range screen is plain (double) arithmetic on unsigned reads: a `>>> 0`, `| 0` or getInt32
+  // regression turns these corrupt entries into "usable" ones and the 32x32 would be chosen and fail to slice.
+  it.each([
+    {
+      label: 'an offset and size whose sum wraps past 2^32',
+      corrupt: (ico: Uint8Array<ArrayBuffer>) => {
+        setEntry(ico, 0, 'offset', 0xffffffff);
+        setEntry(ico, 0, 'size', 2);
+      },
+    },
+    { label: 'a size of 0xFFFFFFFF', corrupt: (ico: Uint8Array<ArrayBuffer>) => setEntry(ico, 0, 'size', 0xffffffff) },
+    {
+      label: 'a size of 2^31 (negative as a signed read)',
+      corrupt: (ico: Uint8Array<ArrayBuffer>) => setEntry(ico, 0, 'size', 0x80000000),
+    },
+    {
+      label: 'an offset of 2^31 (negative as a signed read)',
+      corrupt: (ico: Uint8Array<ArrayBuffer>) => setEntry(ico, 0, 'offset', 0x80000000),
+    },
+  ])('screens out a larger entry with $label, as unsigned arithmetic', async ({ corrupt }) => {
+    installImageHarness();
+    const ico = buildIco([
+      { width: 32, height: 32, data: big32() },
+      { width: 16, height: 16, data: intact16() },
+    ]);
+    corrupt(ico);
+
+    expectIntact16(await decodeIco(ico));
+  });
+
+  // every existing case leaves to square entries where area, edge sum and longest edge all order alike.
+  const solidRect = (width: number, height: number, value: number) =>
+    buildDib({
+      width,
+      height,
+      rows: Array.from({ length: height }, () => ({ rgba: new Array(width * 4).fill(value) })),
+    });
+
+  it('ranks the usable entries by pixel area, not by the sum of their edges', async () => {
+    installImageHarness();
+    // 16x1 has the larger edge sum (17 against 10) and the smaller area (16 against 25).
+    const ico = buildIco([
+      { width: 16, height: 1, data: solidRect(16, 1, 50) },
+      { width: 5, height: 5, data: solidRect(5, 5, 60) },
+    ]);
+
+    const image = await decodeIco(ico);
+    expect([image.width, image.height]).toEqual([5, 5]);
+    expect(Array.from(image.data.slice(0, 4))).toEqual([60, 60, 60, 255]);
+  });
+
+  it('keeps the first of two usable entries of equal area but different shape', async () => {
+    installImageHarness();
+    // Both are 16 pixels; the second has the larger edge sum (10 against 8) and must still lose the tie.
+    const ico = buildIco([
+      { width: 4, height: 4, data: solidRect(4, 4, 60) },
+      { width: 2, height: 8, data: solidRect(2, 8, 70) },
+    ]);
+
+    const image = await decodeIco(ico);
+    expect([image.width, image.height]).toEqual([4, 4]);
+    expect(Array.from(image.data.slice(0, 4))).toEqual([60, 60, 60, 255]);
+  });
+
+  // The card says browser decodes are not retried. The existing no-fallback cases stop at the pre-decode geometry
+  // checks; none of them has the browser itself fail a chosen entry while a smaller usable one is available.
+  it('does not retry the next entry when the browser fails to decode the chosen PNG', async () => {
+    installImageHarness();
+    const ico = buildIco([
+      { width: 16, height: 16, data: intact16() },
+      { width: 32, height: 32, data: pngOf(32, 32) },
+    ]);
+
+    const pending = loadIcoFile(new Blob([ico]));
+    const rejection = expect(pending).rejects.toThrow('Failed to decode ICO image');
+    await vi.waitFor(() => expect(imageStub).not.toBeNull());
+    const first = imageStub!;
+
+    first.onerror!.call(first, new Event('error'));
+    await rejection;
+
+    expect(imageStub).toBe(first);
+    expect(vi.mocked(URL.createObjectURL)).toHaveBeenCalledTimes(1);
+    expect(putImageData).not.toHaveBeenCalled();
+  });
 });
 
 describe('ICO PNG-compressed entries', () => {
