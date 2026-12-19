@@ -15,7 +15,8 @@ type Request = { type: 'run'; id: number; input: ArrayBuffer; maxOutputBytes: nu
   | { type: 'cancel'; id: number };
 type Reply = { type: 'settled'; id: number; status: 'completed'; output: ArrayBuffer }
   | { type: 'settled'; id: number; status: 'cancelled' }
-  | { type: 'settled'; id: number; status: 'failed'; message: string };
+  | { type: 'settled'; id: number; status: 'failed'; message: string }
+  | { type: 'settled'; id: number; status: 'drain-uncertain' };
 
 const validSize = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
 
@@ -23,7 +24,19 @@ export class RasterWorkerTransport {
   private nextId = 1;
   private active = false;
   private broken = false;
-  constructor(private readonly worker: Worker) {}
+  private stopActive: (() => void) | null = null;
+  constructor(private readonly worker: Worker, private readonly timeoutMs = 120_000) {
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647) {
+      throw new RangeError('Invalid worker settlement timeout');
+    }
+  }
+
+  /** Termination invalidates the transport. Outstanding resources remain uncertain. */
+  terminate(): void {
+    this.broken = true;
+    this.stopActive?.();
+    this.worker.terminate();
+  }
 
   run(input: ArrayBuffer, maxOutputBytes: number, signal?: AbortSignal): Promise<WorkerResult> {
     if (this.broken || this.active || !validSize(maxOutputBytes) || !(input instanceof ArrayBuffer)) {
@@ -35,9 +48,15 @@ export class RasterWorkerTransport {
     this.active = true;
     return new Promise((resolve) => {
       let settled = false;
+      const timer = setTimeout(() => finish({
+        status: 'drain-uncertain', error: new Error('Worker settlement timed out'),
+      }), this.timeoutMs);
+      this.stopActive = () => finish({ status: 'drain-uncertain', error: new Error('Worker terminated') });
       const finish = (result: WorkerResult) => {
         if (settled) return;
         settled = true;
+        clearTimeout(timer);
+        this.stopActive = null;
         this.worker.removeEventListener('message', onMessage);
         this.worker.removeEventListener('error', onError);
         this.worker.removeEventListener('messageerror', onError);
@@ -62,6 +81,8 @@ export class RasterWorkerTransport {
           } else {
             finish({ status: 'completed', output: reply.output });
           }
+        } else if (reply.status === 'drain-uncertain') {
+          finish({ status: 'drain-uncertain', error: new Error('Worker could not confirm drain') });
         } else if (reply.status === 'cancelled') finish({ status: 'cancelled' });
         else if (reply.status === 'failed' && typeof reply.message === 'string') {
           finish(signal?.aborted ? { status: 'cancelled' } : { status: 'failed', message: reply.message });
@@ -125,8 +146,7 @@ export function installRasterWorker(
         }
       } catch (error) {
         if (error instanceof WorkerDrainUncertain) {
-          // A malformed reply intentionally forces the client into drain-uncertain.
-          endpoint.postMessage({ type: 'settled', id, status: 'drain-uncertain' });
+          endpoint.postMessage({ type: 'settled', id, status: 'drain-uncertain' } satisfies Reply);
         } else {
           endpoint.postMessage({ type: 'settled', id, status: 'failed',
             message: error instanceof Error ? error.message : 'Worker processing failed' } satisfies Reply);
