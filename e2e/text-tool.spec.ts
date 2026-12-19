@@ -512,7 +512,11 @@ async function settledDraftOverlayBox(page: Page): Promise<BoundingBox> {
  * a defect of the product only for a flick release. `TextToolArea` now keeps the angle the release publishes
  * (`publishedAngleRef`, with unit tests); this wait stays so the e2e does not depend on that inference being right.
  */
-async function rotateDraftByNinetyDegrees(page: Page, overlay: BoundingBox): Promise<number> {
+async function rotateDraftByNinetyDegrees(
+  page: Page,
+  overlay: BoundingBox,
+  { waitForLastMove = true }: { waitForLastMove?: boolean } = {}
+): Promise<number> {
   const surface = page.locator('.cursor-text');
   const centerX = overlay.x + overlay.width / 2;
   const centerY = overlay.y + overlay.height / 2;
@@ -527,12 +531,14 @@ async function rotateDraftByNinetyDegrees(page: Page, overlay: BoundingBox): Pro
   await page.mouse.down();
   const rotationRadius = centerY - rotationGrip.y;
   await page.mouse.move(centerX + rotationRadius, centerY, { steps: 12 });
-  await expect
-    .poll(async () => Number(await surface.getAttribute('data-rotation')), {
-      message: 'the last rotation move was not rendered before the release',
-      timeout: 5_000,
-    })
-    .toBeGreaterThanOrEqual(89);
+  if (waitForLastMove) {
+    await expect
+      .poll(async () => Number(await surface.getAttribute('data-rotation')), {
+        message: 'the last rotation move was not rendered before the release',
+        timeout: 5_000,
+      })
+      .toBeGreaterThanOrEqual(89);
+  }
   await page.mouse.up();
 
   await expect
@@ -3073,6 +3079,45 @@ test.describe('Text tool', () => {
       'data-rotation',
       '0'
     );
+  });
+
+  test('a release in the frame of the last rotation move keeps the whole sweep through Apply and the next placement', async ({
+    page,
+  }) => {
+    const box = await canvasBox(page);
+    await page.mouse.click(box.x + CLICK_POINT.x, box.y + CLICK_POINT.y);
+    await replaceDraftText(page, 'Fast release');
+
+    const overlay = await settledDraftOverlayBox(page);
+    const centerX = overlay.x + overlay.width / 2;
+    const centerY = overlay.y + overlay.height / 2;
+    const surface = page.locator('.cursor-text');
+    // The release is sent straight after the last move, with no wait for that move to render. `useRect` applies
+    // pointer moves in an animation frame, so this is the frame in which `TextToolArea`'s `onChangeEnd` used to
+    // write the angle it had rendered back over the one the release had just published (84.80453716911904, the
+    // last of 12 steps lost). A sweep whose last step is on the target ends at 90 whatever the frame timing, and the
+    // step before it is at 84.8, so anything above 88 proves the last move was kept.
+    const rotation = await rotateDraftByNinetyDegrees(page, overlay, { waitForLastMove: false });
+    expect(rotation, 'the release in the frame of the last move dropped part of the sweep').toBeGreaterThan(88);
+
+    await commitDraft(page);
+    await expect(draftOverlay(page), 'Apply did not commit the rotated text layer').toHaveCount(0);
+
+    // The committed layer holds the whole sweep, and re-entering it does not carry a stale angle either way.
+    await page.mouse.click(centerX, centerY);
+    await expect(draftOverlay(page), 'clicking the committed text did not re-enter editing').toHaveText('Fast release');
+    await expect(surface, 'the committed layer lost part of its rotation when it was applied').toHaveAttribute(
+      'data-rotation',
+      String(rotation)
+    );
+
+    // The immediate next edit commits again from the re-entered layer, then a new placement must start upright.
+    await replaceDraftText(page, 'Fast release edited');
+    await commitDraft(page);
+    await expect(draftOverlay(page), 'the second Apply left the text editor open').toHaveCount(0);
+    await page.mouse.click(box.x + box.width * 0.8, box.y + box.height * 0.8);
+    await expect(draftOverlay(page), 'the next placement did not create a fresh placeholder').toHaveText('Lorem ipsum');
+    await expect(surface, 'no rotation may carry into the next placement').toHaveAttribute('data-rotation', '0');
   });
 
   /**
