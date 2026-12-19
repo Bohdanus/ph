@@ -514,3 +514,23 @@ describe('PEWORK-290 independent review: the refusal tells the truth', () => {
     expect(grown).toMatchObject({ needed: 18_000_000, available: 15_000_000 });
   });
 });
+
+
+describe('export cancellation lifecycle', () => {
+  it('refuses further reservations after cancellation and holds existing bytes until release', () => {
+    const p = policy(20_000_000);
+    const lease = reserveExportMemory(p, 1000, 500);
+    lease.cancel();
+    const cancelled = p.ledger.snapshot();
+    expect(cancelled).toMatchObject({ headroomBytes: 6_000_000, cancelledBytes: 6_000_000 });
+    expect(() => lease.ensure(1200, 500)).toThrow(/cancelled/);
+    expect(() => lease.ensure(1000, 500)).toThrow(/cancelled/);
+    expect(lease.bytes).toBe(6_000_000);
+    expect(p.ledger.snapshot()).toEqual(cancelled);
+    lease.cancel();
+    lease.release();
+    lease.release();
+    expect(p.ledger.snapshot()).toMatchObject({ availableBytes: 20_000_000, cancelledBytes: 0, openReservations: 0 });
+    p.ledger.assertConsistent();
+  });
+});
