@@ -683,6 +683,35 @@ const REVIEWED = {
     scope: 'Unit tests with mocked platform data; no filesystem mutations, subprocesses, or database access.',
     patterns: '',
   },
+  'tmp-space-preflight.review.test.mjs': {
+    scope:
+      'Injected statfs and dependency-injected publishMain; the only real call is a read-only statfs of the OS temp directory; no filesystem write, subprocess or network.',
+    patterns: ``,
+  },
+  'chat-search.tmpdir-allowlist.review.test.mjs': {
+    scope:
+      'One unique OS temporary directory per test holding one real directory and one symlink to it, removed after each test; chat-search is reloaded with TMPDIR stubbed; no process is spawned and no network is reached.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=1 filesystem-write:rmSync=1 filesystem-write:symlinkSync=1`,
+  },
+  'publish-main.until-delivered-model.test.mjs': {
+    scope:
+      'Dependency-injected publishMain over an in-memory fake git, a fake lease and a fake clock; no filesystem, subprocess or network.',
+    patterns: ``,
+  },
+  'publication-guard.until-delivered-rows.review.test.mjs': {
+    scope:
+      'Disposable bare origin and mirror repositories, a work clone and push counters live under one unique OS temporary directory removed after each test; git runs with the global and system config disabled, the CI reader is injected, the lease file is written inside that clone, and no real remote or network is reachable.',
+    patterns: `filesystem-write:chmodSync=1 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=1 filesystem-write:renameSync=1 filesystem-write:rmSync=4 filesystem-write:writeFileSync=3 subprocess:execFileSync=1`,
+  },
+  'ci-push-guard.rate-limit-review.test.mjs': {
+    scope:
+      'Rate-limit header and back-off arithmetic against an injected fake fetch and a fake clock; no network, filesystem or subprocess.',
+    patterns: ``,
+  },
+  'publication-guard.rate-limit-reason.open-defect.test.mjs': {
+    scope: 'Injected wait rejection only; no filesystem, network or subprocess.',
+    patterns: ``,
+  },
   'publication-graph.review.test.mjs': {
     scope:
       'Disposable work repository, linked worktree, two local bare remotes and a recording pre-push wrapper in one unique OS temporary directory per test, removed afterwards; scripts are copied from this repository into it (read-only source) and the forged replace and graft fixtures live only inside those disposable repositories. Children are git, node and the tracked hook with isolated configuration and no network. Skipped on Windows like publication-batch.test.mjs.',
