@@ -44,7 +44,9 @@ export type ParkOutcome =
   | Readonly<{ status: 'stale' | 'cancelled' | 'refused' }>
   | Readonly<{ status: 'failed'; error: unknown }>;
 
-export type ParkResult = ParkOutcome | Readonly<{ status: 'release-uncertain'; error: unknown; result: ParkOutcome }>;
+export type ParkResult = ParkOutcome
+  | Readonly<{ status: 'release-uncertain'; error: unknown; result: ParkOutcome; pin: PinnedSnapshot }>
+  | Readonly<{ status: 'install-uncertain'; error: unknown; ref: ArchiveRef; pin: PinnedSnapshot }>;
 
 /**
  * The caller must reserve the full overlapping serialization, Blob, IDB and pin footprint
@@ -74,8 +76,14 @@ export async function parkSession(
         // No await between the final check and the owner's synchronous compare-and-install.
         if (signal?.aborted) result = { status: 'cancelled' };
         else if (!owner.isCurrent(pin.token)) result = { status: 'stale' };
-        else if (!owner.installParked(pin.token, ref)) result = { status: 'refused' };
-        else result = { status: 'parked', ref };
+        else {
+          try {
+            result = owner.installParked(pin.token, ref) ? { status: 'parked', ref } : { status: 'refused' };
+          } catch (error) {
+            // Installation may have taken effect. Keep the pin and reference for reconciliation.
+            return { status: 'install-uncertain', error, ref, pin };
+          }
+        }
       }
     }
   } catch (error) {
@@ -85,7 +93,7 @@ export async function parkSession(
     await pin.release();
   } catch (error) {
     // Preserve the installation outcome. A failed release may have had a partial effect.
-    return { status: 'release-uncertain', error, result };
+    return { status: 'release-uncertain', error, result, pin };
   }
   return result;
 }
