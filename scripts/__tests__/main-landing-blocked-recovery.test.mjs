@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 
 import {
   BLOCK_KINDS,
@@ -830,8 +830,11 @@ describe('recover-blocked (paid, confirmed actor)', () => {
     expect(readFileSync(join(f.paths.mainGitDir, 'MERGE_HEAD'), 'utf8').trim()).toBe(f.incomingSha);
     expect(landed).toHaveLength(1);
     const replacementPath = landed[0].path;
-    expect(replacementPath.startsWith(join(f.fixture, '.kilo', 'worktrees', 'main-landing-recovery-'))).toBe(true);
     expect(existsSync(replacementPath)).toBe(true);
+    // Compare real paths: on Windows git reports forward slashes, another drive-letter case or an 8.3 short name,
+    // so a raw string prefix of the fixture path is not a portable test of "inside the managed worktrees directory".
+    const insideFixture = relative(realpathSync(f.fixture), realpathSync(replacementPath)).split(sep).join('/');
+    expect(insideFixture.startsWith('.kilo/worktrees/main-landing-recovery-')).toBe(true);
     expect(git(replacementPath, ['status', '--porcelain'])).toBe('');
     expect(git(replacementPath, ['rev-parse', 'HEAD'])).toBe(f.mainSha);
     expect(landed[0].pins).toEqual({
