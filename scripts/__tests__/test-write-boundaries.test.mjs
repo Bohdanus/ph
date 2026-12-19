@@ -288,6 +288,11 @@ const REVIEWED = {
       'Pure decision tests of the qualification check and receipt assembly over in-memory trees, receipts and Playwright reports; no filesystem, git, browser or network.',
     patterns: ``,
   },
+  'filter-qualification-run.cap.review.test.mjs': {
+    scope:
+      'Pure in-memory tests of the qualification receipt-file cap and the surface helpers (byte-order sort, mode-only change, SHA-256 object ids) over invented trees and path lists; no filesystem, git, browser or network.',
+    patterns: '',
+  },
   'filter-qualification-ci-isolation.test.mjs': {
     scope:
       'Reads the workflow files under .github/workflows to prove none names the local-only filter qualification or stress commands; no writes or subprocesses.',
