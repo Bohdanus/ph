@@ -501,7 +501,7 @@ const REVIEWED = {
   'ph-lock-fairness-gaps.test.mjs': {
     scope:
       'Pure and in-process tests of the ticket queue (scripts/lib/ph-lock/queue.mjs) with injected clocks and fake timers; every directory is made inside one unique OS temporary directory (PH_LOCK_DIR, never a real clone or machine lock directory) and removed after the test; chmod is applied only to directories inside it; the process-kill and pid-reuse cases use spies, never a real signal to another process.',
-    patterns: `filesystem-write:chmodSync=3 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=3 filesystem-write:writeFileSync=6`,
+    patterns: `filesystem-write:chmodSync=5 filesystem-write:mkdirSync=4 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=4 filesystem-write:writeFileSync=7`,
   },
   'ph-lock-fairness-faults.test.mjs': {
     scope:
