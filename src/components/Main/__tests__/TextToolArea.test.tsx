@@ -670,6 +670,71 @@ describe('TextToolArea', () => {
       expect(h.setToolArgs).toHaveBeenCalledWith(expect.objectContaining({ kind: 'paragraph' }));
     });
 
+    it('keeps the angle a rotation release has just published instead of writing back the angle it rendered with', () => {
+      const existing = { x1: 10, y1: 10, x2: 120, y2: 40 };
+      // The rendered args hold 84.8, the angle of the last move that had been rendered. `useRect` applies
+      // the final move and the release in one event turn, so it publishes 90 through `onRotationChange`
+      // and calls `onChangeEnd` before React has rendered 90. Writing `args.angle` back (84.8) over it lost
+      // the last step of the rotation; the e2e text-rotation tests read exactly 84.80453716911904 when the
+      // release beat the render.
+      toolArgs = makeTextArgs({ text: 'hello world', rect: existing, kind: 'point', angle: 84.8 } as Partial<TextArgs>);
+      h.currentEdgeRef.current = 'rotate';
+      vi.mocked(calculateNewRect).mockReturnValue(existing);
+
+      renderArea();
+      act(() => {
+        h.useRectProps.current!.onRotationChange?.(90);
+        h.useRectProps.current!.onChangeEnd(existing);
+      });
+
+      expect(h.setToolArgs.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({ angle: 90 }));
+    });
+
+    it('prefers the rendered angle once a render has followed the published rotation', () => {
+      const existing = { x1: 10, y1: 10, x2: 120, y2: 40 };
+      toolArgs = makeTextArgs({ text: 'hello world', rect: existing, kind: 'point', angle: 84.8 } as Partial<TextArgs>);
+      h.currentEdgeRef.current = 'inside';
+      vi.mocked(calculateNewRect).mockReturnValue(existing);
+
+      const rendered = renderArea();
+      act(() => h.useRectProps.current!.onRotationChange?.(90));
+      // Something else (an undo, another control) moved the angle, and the component rendered it.
+      toolArgs = makeTextArgs({ text: 'hello world', rect: existing, kind: 'point', angle: 120 } as Partial<TextArgs>);
+      rendered.rerender(<TextToolArea overlayCtxRef={{ current: null }} />);
+      act(() => h.useRectProps.current!.onChangeEnd(existing));
+
+      expect(h.setToolArgs.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({ angle: 120 }));
+    });
+
+    it('uses a published rotation once: the next release without a new rotation takes the rendered angle', () => {
+      const existing = { x1: 10, y1: 10, x2: 120, y2: 40 };
+      toolArgs = makeTextArgs({ text: 'hello world', rect: existing, kind: 'point', angle: 84.8 } as Partial<TextArgs>);
+      h.currentEdgeRef.current = 'rotate';
+      vi.mocked(calculateNewRect).mockReturnValue(existing);
+
+      renderArea();
+      act(() => {
+        h.useRectProps.current!.onRotationChange?.(90);
+        h.useRectProps.current!.onChangeEnd(existing);
+      });
+      h.currentEdgeRef.current = 'inside';
+      act(() => h.useRectProps.current!.onChangeEnd(existing));
+
+      expect(h.setToolArgs.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({ angle: 84.8 }));
+    });
+
+    it('still takes the angle from the rendered args when no rotation was published since the last render', () => {
+      const existing = { x1: 10, y1: 10, x2: 120, y2: 40 };
+      toolArgs = makeTextArgs({ text: 'hello world', rect: existing, kind: 'point', angle: 30 } as Partial<TextArgs>);
+      h.currentEdgeRef.current = 'inside';
+      vi.mocked(calculateNewRect).mockReturnValue(existing);
+
+      const rendered = renderArea();
+      gesture(rendered, { x: 60, y: 25 }, { x: 61, y: 25 }, existing);
+
+      expect(h.setToolArgs.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({ angle: 30 }));
+    });
+
     it('does not reclassify a PARAGRAPH draft when a handle is dragged, and hands the rect through', () => {
       const existing = { x1: 10, y1: 10, x2: 120, y2: 40 };
       const resized = { x1: 10, y1: 10, x2: 200, y2: 40 };
