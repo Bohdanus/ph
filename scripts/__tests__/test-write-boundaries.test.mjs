@@ -659,6 +659,11 @@ const REVIEWED = {
     scope: 'Unit tests with mocked platform data; no filesystem mutations, subprocesses, or database access.',
     patterns: '',
   },
+  'publication-graph.test.mjs': {
+    scope:
+      'Disposable local Git repositories and graft/replace fixtures in unique OS temporary directories, removed after each test. Git subprocesses have isolated configuration and no network remotes.',
+    patterns: `filesystem-write:rmSync=1 filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=2 subprocess:spawnSync=1`,
+  },
   'publication-batch.test.mjs': {
     scope:
       'Disposable work repository, linked worktree, two local bare remotes and their hooks, created under one unique OS temporary directory per test and removed afterwards; scripts are copied from this repository into it (read-only source). Children are git, npm, node and the fixture hooks, with an isolated HOME and git config and every inherited GIT_*/PH_* variable removed; the one hook that kills a process kills its own parent receive-pack. No network. Skipped on Windows.',

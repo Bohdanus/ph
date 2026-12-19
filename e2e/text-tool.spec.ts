@@ -466,12 +466,10 @@ async function dragDraftRect(page: Page, box: BoundingBox, rect: DraftRect = DRA
  * The draft overlay's box once it has stopped changing: two reads 100 ms apart that agree to the pixel.
  *
  * A point-type draft "grows and shrinks with its content" (`TextToolArea`), so the box measured the instant
- * after `replaceDraftText` can be the one from before the last keystroke's re-render. The rotation drag takes
- * its centre from that box, while the app rotates about the centre of its own rect, and the drag angle is the
- * difference of two pointer angles around the app's centre, so a centre that is a few pixels off turns a
- * 90 degree sweep into 85 or 95. On the hosted Linux shard of run 50336875947 the rotated-draft test read
- * 84.80 against its 85 floor on the first attempt and passed on the retry, which `failOnFlakyTests` counts as
- * a failure. Measuring the box after it settles removes the disagreement rather than widening the tolerance.
+ * after `replaceDraftText` can be the one from before the last keystroke's re-render, and the rotation drag
+ * takes its centre from that box. That is a real hazard, and this removes it, but it is NOT what produced the
+ * 84.80 readings that led to it being written: those recurred after it landed (run 50408966145, macOS shard
+ * 8/8) and are explained by the release racing the last move, see {@link rotateDraftByNinetyDegrees}.
  */
 async function settledDraftOverlayBox(page: Page): Promise<BoundingBox> {
   const reads: { previous?: BoundingBox; settled?: BoundingBox } = {};
@@ -498,7 +496,27 @@ async function settledDraftOverlayBox(page: Page): Promise<BoundingBox> {
   return reads.settled;
 }
 
-async function rotateDraftByNinetyDegrees(page: Page, overlay: BoundingBox): Promise<number> {
+/**
+ * Drags the rotation grip a quarter turn clockwise and returns the angle the draft kept.
+ *
+ * **It waits for the last move to render before it releases, and that wait is the fix for a recurring 84.80.**
+ * `useRect` applies pointer moves in an animation frame, and `TextToolArea`'s `onChangeEnd` writes the args it
+ * rendered with back over the angle that the release has just published. A release that arrives before the
+ * last move has been rendered therefore keeps the angle of the move before it. The drag below is 12 straight
+ * steps from the grip to the target, so losing the last one leaves atan(1/11) = 5.194 degrees of the 90, and
+ * 90 - 5.194 = 84.806. Both failures seen read 84.80453716911904, the first attempt of Linux shard 8/8 in run
+ * 50336875947 and of macOS shard 8/8 in run 50408966145, with two different texts: the same number to fourteen
+ * digits, which a layout offset would not give and a lost last step does. The 0.001 degree between 84.8045 and
+ * 84.8056 is sub-pixel rounding of the pointer positions. That is inferred from the code and the arithmetic, not reproduced: local Playwright does
+ * not start on the development machine. A human does not release inside the frame of the last move, so this is
+ * a defect of the product only for a flick release. `TextToolArea` now keeps the angle the release publishes
+ * (`publishedAngleRef`, with unit tests); this wait stays so the e2e does not depend on that inference being right.
+ */
+async function rotateDraftByNinetyDegrees(
+  page: Page,
+  overlay: BoundingBox,
+  { waitForLastMove = true }: { waitForLastMove?: boolean } = {}
+): Promise<number> {
   const surface = page.locator('.cursor-text');
   const centerX = overlay.x + overlay.width / 2;
   const centerY = overlay.y + overlay.height / 2;
@@ -513,6 +531,14 @@ async function rotateDraftByNinetyDegrees(page: Page, overlay: BoundingBox): Pro
   await page.mouse.down();
   const rotationRadius = centerY - rotationGrip.y;
   await page.mouse.move(centerX + rotationRadius, centerY, { steps: 12 });
+  if (waitForLastMove) {
+    await expect
+      .poll(async () => Number(await surface.getAttribute('data-rotation')), {
+        message: 'the last rotation move was not rendered before the release',
+        timeout: 5_000,
+      })
+      .toBeGreaterThanOrEqual(89);
+  }
   await page.mouse.up();
 
   await expect
@@ -3053,6 +3079,45 @@ test.describe('Text tool', () => {
       'data-rotation',
       '0'
     );
+  });
+
+  test('a release in the frame of the last rotation move keeps the whole sweep through Apply and the next placement', async ({
+    page,
+  }) => {
+    const box = await canvasBox(page);
+    await page.mouse.click(box.x + CLICK_POINT.x, box.y + CLICK_POINT.y);
+    await replaceDraftText(page, 'Fast release');
+
+    const overlay = await settledDraftOverlayBox(page);
+    const centerX = overlay.x + overlay.width / 2;
+    const centerY = overlay.y + overlay.height / 2;
+    const surface = page.locator('.cursor-text');
+    // The release is sent straight after the last move, with no wait for that move to render. `useRect` applies
+    // pointer moves in an animation frame, so this is the frame in which `TextToolArea`'s `onChangeEnd` used to
+    // write the angle it had rendered back over the one the release had just published (84.80453716911904, the
+    // last of 12 steps lost). A sweep whose last step is on the target ends at 90 whatever the frame timing, and the
+    // step before it is at 84.8, so anything above 88 proves the last move was kept.
+    const rotation = await rotateDraftByNinetyDegrees(page, overlay, { waitForLastMove: false });
+    expect(rotation, 'the release in the frame of the last move dropped part of the sweep').toBeGreaterThan(88);
+
+    await commitDraft(page);
+    await expect(draftOverlay(page), 'Apply did not commit the rotated text layer').toHaveCount(0);
+
+    // The committed layer holds the whole sweep, and re-entering it does not carry a stale angle either way.
+    await page.mouse.click(centerX, centerY);
+    await expect(draftOverlay(page), 'clicking the committed text did not re-enter editing').toHaveText('Fast release');
+    await expect(surface, 'the committed layer lost part of its rotation when it was applied').toHaveAttribute(
+      'data-rotation',
+      String(rotation)
+    );
+
+    // The immediate next edit commits again from the re-entered layer, then a new placement must start upright.
+    await replaceDraftText(page, 'Fast release edited');
+    await commitDraft(page);
+    await expect(draftOverlay(page), 'the second Apply left the text editor open').toHaveCount(0);
+    await page.mouse.click(box.x + box.width * 0.8, box.y + box.height * 0.8);
+    await expect(draftOverlay(page), 'the next placement did not create a fresh placeholder').toHaveText('Lorem ipsum');
+    await expect(surface, 'no rotation may carry into the next placement').toHaveAttribute('data-rotation', '0');
   });
 
   /**

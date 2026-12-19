@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { pinnedGit } from './lib/pinned-git-transport.mjs';
+import { publicationGraphEnv } from './lib/publication-git-graph.mjs';
 import {
   BATCH_ENV,
   BATCH_VERSION,
@@ -491,14 +492,17 @@ export async function publishMain(
           gitResult: deps.gitResult,
         })),
     networkGit:
-      dependencies.networkGit ?? dependencies.git ?? ((args, options) => pinnedGit(args, { env, ...options })),
-    git: dependencies.git ?? ((args, options) => git(args, { env, ...options })),
+      dependencies.networkGit ??
+      dependencies.git ??
+      ((args, options) => pinnedGit(args, { ...options, env: publicationGraphEnv(options?.env ?? env) })),
+    git:
+      dependencies.git ?? ((args, options) => git(args, { ...options, env: publicationGraphEnv(options?.env ?? env) })),
     gitResult:
       dependencies.gitResult ??
       ((args, options) => {
         const result = spawnSync('git', args, {
           cwd: options.cwd,
-          env: options.env ?? env,
+          env: publicationGraphEnv(options.env ?? env),
           encoding: 'utf8',
           stdio: ['ignore', 'pipe', 'pipe'],
         });
