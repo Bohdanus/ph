@@ -723,6 +723,29 @@ describe('TextToolArea', () => {
       expect(h.setToolArgs.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({ angle: 84.8 }));
     });
 
+    it('a placement after a rotation release starts at the neutral angle and takes nothing from the published rotation', () => {
+      const existing = { x1: 10, y1: 10, x2: 120, y2: 40 };
+      const placed = { x1: 60, y1: 60, x2: 100, y2: 80 };
+      toolArgs = makeTextArgs({ text: 'hello world', rect: existing, kind: 'point', angle: 84.8 } as Partial<TextArgs>);
+      h.currentEdgeRef.current = 'rotate';
+      vi.mocked(calculateNewRect).mockReturnValue(existing);
+
+      const rendered = renderArea();
+      act(() => {
+        h.useRectProps.current!.onRotationChange?.(90);
+        h.useRectProps.current!.onChangeEnd(existing);
+      });
+      // The next press lands on empty canvas: a placement, not a gesture on the rotated draft.
+      h.currentEdgeRef.current = null;
+      h.commitDirtyTool.mockReturnValue({});
+      vi.mocked(calculateNewRect).mockReturnValue(placed);
+      gesture(rendered, { x: 60, y: 60 }, { x: 60, y: 60 }, placed);
+
+      expect(h.setToolArgs.mock.calls.at(-1)?.[0]).toEqual(
+        expect.objectContaining({ angle: NEUTRAL_TEXT_ANGLE, rect: placed })
+      );
+    });
+
     it('still takes the angle from the rendered args when no rotation was published since the last render', () => {
       const existing = { x1: 10, y1: 10, x2: 120, y2: 40 };
       toolArgs = makeTextArgs({ text: 'hello world', rect: existing, kind: 'point', angle: 30 } as Partial<TextArgs>);
