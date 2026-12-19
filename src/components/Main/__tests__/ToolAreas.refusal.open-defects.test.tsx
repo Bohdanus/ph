@@ -177,8 +177,8 @@ afterEach(() => {
 const visibleRefusal = (): boolean =>
   document.body.querySelector('[role="status"], [role="alert"]') !== null || live().status !== null;
 
-// OPEN DEFECTS (PEWORK-617, independent review): both tests state what the card requires and fail at ae0018a1e, so they are
-// `it.fails`; flip each to `it` when its fix lands.
+// OPEN DEFECTS (PEWORK-617, independent review): both tests state what the card requires and failed at ae0018a1e, so they were
+// `it.fails`; each flips to `it` when its fix lands. Test 1 flipped when CreateShapeDialog learned to stay open on a refusal.
 describe('OPEN DEFECT: a refused commit must not silently discard valid input', () => {
   const rectangle = () => ({
     toolName: 'shape',
@@ -194,34 +194,31 @@ describe('OPEN DEFECT: a refused commit must not silently discard valid input', 
   const dialog = () => document.body.querySelector('[data-testid="create-shape-dialog"]');
   const field = (testId: string) => document.body.querySelector(`[data-testid="${testId}"]`) as HTMLInputElement;
 
-  it.fails(
-    '1. the Create dialog stays open with the typed size after a refused OK, and a retry creates exactly one layer',
-    () => {
-      currentToolArgs.value = rectangle();
-      mount('shape');
-      press(10, 20);
-      release(10, 20);
-      expect(dialog()).not.toBeNull();
-      act(() => void fireEvent.change(field('create-shape-width-input'), { target: { value: '120' } }));
-      act(() => void fireEvent.change(field('create-shape-height-input'), { target: { value: '80' } }));
+  it('1. the Create dialog stays open with the typed size after a refused OK, and a retry creates exactly one layer', () => {
+    currentToolArgs.value = rectangle();
+    mount('shape');
+    press(10, 20);
+    release(10, 20);
+    expect(dialog()).not.toBeNull();
+    act(() => void fireEvent.change(field('create-shape-width-input'), { target: { value: '120' } }));
+    act(() => void fireEvent.change(field('create-shape-height-input'), { target: { value: '80' } }));
 
-      act(() => void claimDocumentGesture('patch-tool', 41));
-      submit();
+    act(() => void claimDocumentGesture('patch-tool', 41));
+    submit();
 
-      expect(layerIds()).toEqual([]);
-      expect(live().store.history).toEqual([]);
-      expect(dialog()).not.toBeNull();
-      expect(field('create-shape-width-input').value).toBe('120');
-      expect(field('create-shape-height-input').value).toBe('80');
+    expect(layerIds()).toEqual([]);
+    expect(live().store.history).toEqual([]);
+    expect(dialog()).not.toBeNull();
+    expect(field('create-shape-width-input').value).toBe('120');
+    expect(field('create-shape-height-input').value).toBe('80');
 
-      act(() => releaseDocumentGesture('patch-tool', 41));
-      submit();
+    act(() => releaseDocumentGesture('patch-tool', 41));
+    submit();
 
-      expect(layerIds()).toHaveLength(1);
-      expect(live().store.history).toHaveLength(1);
-      expect(dialog()).toBeNull();
-    }
-  );
+    expect(layerIds()).toHaveLength(1);
+    expect(live().store.history).toHaveLength(1);
+    expect(dialog()).toBeNull();
+  });
 
   it.fails('2. a refused Draw stroke is announced to the user', () => {
     currentToolArgs.value = { toolName: 'draw', alpha: 1, color: '#000000', penType: 'pen', lineWidth: 10, points: [] };
