@@ -51,11 +51,12 @@ describe('DocumentPresentationScope.releaseDocument when a close throws (PEWORK-
   });
 
   /**
-   * KNOWN DEFECT (the card admits "a throw midway still leaks partially"): the record is deleted first, so a throw from the
-   * FIRST bitmap's close abandons every later bitmap of the document, and no retry can reach them. `it.fails` is a tripwire:
-   * it goes red when the scope is made to finish its job (or to keep the unreleased remainder reachable).
+   * PEWORK-951 recorded this as a known defect (the record was deleted first, so a throw from the FIRST bitmap's close
+   * abandoned every later bitmap of the document) and pinned it with an `it.fails` tripwire. PEWORK-1055 made
+   * `releaseDocument` attempt every bitmap, so the tripwire went red and this is now an ordinary test: one throwing close
+   * leaves no bitmap of the document unclosed, and a retry closes nothing a second time.
    */
-  it.fails('TRIPWIRE: a retry after a throwing release closes the bitmaps the first attempt never reached', () => {
+  it("a throwing close does not abandon the document's other bitmaps, and a retry closes none of them again", () => {
     const scope = new DocumentPresentationScope();
     const first = throwingOnce(BOOM);
     const second = createMockImageBitmap();
@@ -63,8 +64,10 @@ describe('DocumentPresentationScope.releaseDocument when a close throws (PEWORK-
     scope.trackPublished('doc-a', second);
 
     expect(() => scope.releaseDocument('doc-a')).toThrow(BOOM);
-    scope.releaseDocument('doc-a');
+    expect(second.close).toHaveBeenCalledTimes(1);
 
+    expect(() => scope.releaseDocument('doc-a')).not.toThrow();
+    expect(first.close).toHaveBeenCalledTimes(1);
     expect(second.close).toHaveBeenCalledTimes(1);
   });
 });
