@@ -122,6 +122,34 @@ describe('waitForCanvasPixels', () => {
     expect(harness.elapsed()).toBe(0);
   });
 
+  it('discards a capture when the workspace canvas is replaced and retries', async () => {
+    const harness = createPollingPage();
+    const boundingBox = vi.mocked(harness.page.getByTestId('workspace-canvas').boundingBox);
+    boundingBox.mockResolvedValueOnce(null);
+    const predicate = always(true);
+
+    await waitForCanvasPixels(harness.page, STANDALONE_CLIP, predicate, { timeoutMs: 300, pollIntervalMs: 100 });
+
+    expect(harness.screenshot).toHaveBeenCalledTimes(2);
+    expect(predicate).toHaveBeenCalledTimes(1);
+    expect(harness.waitForTimeout.mock.calls).toEqual([[100]]);
+  });
+
+  it('fails within the deadline when the workspace canvas never becomes measurable', async () => {
+    const harness = createPollingPage();
+    vi.mocked(harness.page.getByTestId('workspace-canvas').boundingBox).mockResolvedValue(null);
+    const predicate = always(true);
+
+    await expect(
+      waitForCanvasPixels(harness.page, STANDALONE_CLIP, predicate, {
+        timeoutMs: 200,
+        pollIntervalMs: 100,
+        description: 'the replacement canvas',
+      })
+    ).rejects.toThrow('Canvas did not render the replacement canvas within 200ms after 3 polls');
+    expect(predicate).not.toHaveBeenCalled();
+  });
+
   it('hands the predicate the screenshot buffer and retries while it answers false', async () => {
     const harness = createPollingPage();
     const predicate = sequence(false, false, true);
