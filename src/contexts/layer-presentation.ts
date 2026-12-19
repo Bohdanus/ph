@@ -1,3 +1,4 @@
+import { finishDisposals } from './disposal-errors.ts';
 import { isEqual } from 'lodash-es';
 
 import type { BitmapSource } from './general-types.ts';
@@ -239,7 +240,7 @@ export class DocumentPresentationScope {
     const releases = this.leases.get(bitmap);
     this.leases.delete(bitmap);
     if (releases?.size) {
-      for (const release of releases) release();
+      finishDisposals(releases);
     } else {
       closePresentationBitmap(bitmap);
     }
@@ -277,7 +278,7 @@ export class DocumentPresentationScope {
     if (!departed.length) return;
     for (const bitmap of departed) owned.delete(bitmap);
     if (!owned.size) this.published.delete(documentId);
-    for (const bitmap of departed) this.releaseOwner(documentId, bitmap);
+    finishDisposals(departed.map((bitmap) => () => this.releaseOwner(documentId, bitmap)));
   }
 
   /** Closes every published cache of a document that is being replaced. */
@@ -285,7 +286,7 @@ export class DocumentPresentationScope {
     const owned = this.published.get(documentId);
     if (!owned) return;
     this.published.delete(documentId);
-    for (const bitmap of owned) this.releaseOwner(documentId, bitmap);
+    finishDisposals([...owned].map((bitmap) => () => this.releaseOwner(documentId, bitmap)));
   }
 
   /**
@@ -335,6 +336,6 @@ export class DocumentPresentationScope {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    for (const documentId of [...this.published.keys()]) this.releaseDocument(documentId);
+    finishDisposals([...this.published.keys()].map((documentId) => () => this.releaseDocument(documentId)));
   }
 }

@@ -141,7 +141,8 @@ describe('buildReceipt', () => {
       endedAt: 2,
       route: 'openrouter/x:free',
     });
-    expect(JSON.parse(json).ratification).toMatch(/Sonnet gate/);
+    expect(JSON.parse(json).ratification).toMatch(/one packet generation only/);
+    expect(JSON.parse(json).ratification).not.toMatch(/Sonnet|mandatory|same head/);
   });
 
   it('refuses a packet that has no accepted verdict', () => {

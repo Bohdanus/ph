@@ -306,6 +306,30 @@ describe('the workspaceStartup fixture', () => {
   });
 });
 
+describe('the workspaceStartup fixture at the landing page', () => {
+  it('leaves the landing flag unset and seeds no document, so the test starts as a first-time visitor', async () => {
+    const recording = recorder();
+    await runFixture(fixture('workspaceStartup'), recording, { initialEntry: 'landing' });
+
+    expect(recording.initScripts).toHaveLength(1);
+    const { fn, arg } = recording.initScripts[0];
+    const localStorage = memoryStorage();
+    const sessionStorage = memoryStorage();
+    runInPage(fn, arg, { localStorage, sessionStorage });
+    expect(localStorage.getItem('lightshopy_landing_viewed')).toBeNull();
+    expect(sessionStorage.getItem(E2E_DEFAULT_DOCUMENT_STORAGE_KEY)).toBeNull();
+  });
+
+  it('does not clear a flag the app stored itself, so a reload after Start is a returning visit', async () => {
+    const recording = recorder();
+    await runFixture(fixture('workspaceStartup'), recording, { initialEntry: 'landing' });
+    const { fn, arg } = recording.initScripts[0];
+    const localStorage = memoryStorage({ lightshopy_landing_viewed: 'true' });
+    runInPage(fn, arg, { localStorage, sessionStorage: memoryStorage() });
+    expect(localStorage.getItem('lightshopy_landing_viewed')).toBe('true');
+  });
+});
+
 describe('the pinnedTheme fixture', () => {
   it('seeds the theme the suite pins, under the key the app reads', async () => {
     const { arg } = await capturedThemePin();

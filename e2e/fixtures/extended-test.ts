@@ -159,7 +159,7 @@ export const test = base.extend<{
   analyticsNetworkStub: null;
   pinnedTheme: null;
   firstUseTourSuppressed: null;
-  initialEntry: 'workspace' | 'start-page';
+  initialEntry: 'workspace' | 'start-page' | 'landing';
   workspaceStartup: null;
 }>({
   initialEntry: ['workspace', { option: true }],
@@ -182,11 +182,15 @@ export const test = base.extend<{
   workspaceStartup: [
     async ({ page, initialEntry }, use) => {
       await page.addInitScript(
-        ({ landingPageViewedKey, defaultDocumentStorageKey, startsWithWorkspace }) => {
-          try {
-            window.localStorage.setItem(landingPageViewedKey, 'true');
-          } catch {
-            // Opaque origins have no local storage to seed.
+        ({ landingPageViewedKey, defaultDocumentStorageKey, startsWithWorkspace, startsAtLanding }) => {
+          // `landing` is the one entry that starts as a first-time visitor: the flag is left exactly as the app
+          // and the test leave it, so a reload after Start finds the flag the app itself stored.
+          if (!startsAtLanding) {
+            try {
+              window.localStorage.setItem(landingPageViewedKey, 'true');
+            } catch {
+              // Opaque origins have no local storage to seed.
+            }
           }
 
           if (!startsWithWorkspace) return;
@@ -200,6 +204,7 @@ export const test = base.extend<{
           landingPageViewedKey: 'lightshopy_landing_viewed',
           defaultDocumentStorageKey: E2E_DEFAULT_DOCUMENT_STORAGE_KEY,
           startsWithWorkspace: initialEntry === 'workspace',
+          startsAtLanding: initialEntry === 'landing',
         }
       );
       await use(null);

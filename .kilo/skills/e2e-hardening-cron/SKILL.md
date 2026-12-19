@@ -102,8 +102,11 @@ host's permission boundary.
   research. Record source URLs, versions and unresolved claims in a research note or handoff.
 - Every non-trivial implementation requires a fresh read-only code review per
   `docs/CODE-REVIEW.md` for the review brief; format findings with file paths and identifiers
-  per `AGENTS.md`, without line numbers; cross-module, persistence/migration, architecture-boundary and broad-regression
-  changes require two reviewers split by concern. Fix and re-review blocking findings. See
+  per `AGENTS.md`, without line numbers. Review depth follows the current risk policy:
+  ordinary A/B work uses one bounded, read-only local reviewer; C-risk work requires a
+  trusted independent non-author review plus evidence for affected integration surfaces.
+  Add reviewers only when risk or the ticket contract requires distinct coverage. Fix and
+  re-review blocking findings. See
   also `docs/ORCHESTRATION.md#the-task-lifecycle`.
 - Security vulnerability -> invoke the security-review process.
 - Tests support confidence, not definition of done. Prefer existing focused tests; add the
@@ -309,8 +312,9 @@ For each candidate from Phase 1:
 
 **Good-enough-to-fix threshold (the Phase 1→2 gate):** a candidate is safe to attempt only
 when all of these hold: (a) the cause is confirmed against the current `main` baseline, (b) the
-fix touches a bounded set of files with no cross-module boundary change (cross-module requires
-two reviewers per Operating Rules), (c) the task worktree has no unexplained `mustNotPrune`
+fix touches a bounded set of files, and any cross-module or architecture impact is
+classified under the current review policy (module count alone does not set reviewer
+count), (c) the task worktree has no unexplained `mustNotPrune`
 veto on landing and `npm run swarm -- check <paths>` reports no file claim, and (d) the fix has
 a clear, fast validation path (`npm run tsc` + targeted `vitest`, or the specific
 `npm run lint:check` scope, or `npm run test:e2e:unit`). Candidates that fail this gate go to
@@ -322,9 +326,10 @@ Handoff, not to Solve.
    is still open on the current `main` baseline; reproduce or confirm the cause.
 2. **Solve.** High confidence → narrowest complete fix across affected surfaces. Update directly
    related docs/tests only as needed. Do not use `git stash`; keep work in the working tree.
-3. **Scope check.** Confirm the change set is single-module or obtain explicit two-reviewer
-   approval for cross-module/architecture-boundary changes. `npm run swarm -- check <paths>`
-   must pass.
+3. **Scope check.** Classify the change's risk and follow the current review contract;
+   module count alone is not a reviewer-count gate. C-risk work requires trusted independent
+   non-author review plus evidence for affected integration surfaces.
+   `npm run swarm -- check <paths>` must pass.
 4. **Validate.** Smallest useful focused check:
    - For E2E helper changes: `npm run test:e2e:unit -- e2e/helpers/__tests__/<file>.unit.test.ts`
    - For E2E spec changes: `npm run test:e2e -- e2e/<file>.spec.ts`
@@ -337,7 +342,8 @@ Handoff, not to Solve.
    surfaces, out-of-scope changes. Complex task -> a fresh read-only review subagent per
    `docs/CODE-REVIEW.md` for the review brief; format findings with file paths and identifiers
    per `AGENTS.md`, without line numbers;
-   cross-module/architecture-boundary changes -> two reviewers split by concern. Fix and
+   C-risk changes -> trusted independent non-author review plus affected integration
+   evidence; add reviewers only when they provide distinct required coverage. Fix and
    re-review blocking findings.
 
 **Never:**

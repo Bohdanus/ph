@@ -38,6 +38,8 @@ refs/heads/main` and `git ls-remote mirror refs/heads/main`). Never infer
    evidence about the exact tested mirror SHA, not a substitute for source
    repository CI or an origin landing.
 
+For an in-flight snapshot and later queued landings, follow the [worked handoff](PAIN-POINTS-REMEDIATION-PLAN.md#publication-handoff-for-a-pinned-snapshot).
+
 For publication after the reviewed local landing, use
 `node scripts/publish-main.mjs --sha <full-reviewed-commit-sha>`. The command
 reads both live remote tips, fetches and verifies those exact tips, and refuses if
@@ -133,9 +135,12 @@ Every brief names **Goal, Owner, Worktree, Paths, Dependencies, Proof,** and **H
 receive the contract and diff, not the writer’s rationale; they never edit. Keep a
 user-requested review, audit, or summary in the root when its evidence fits one
 direct read or follows a single continuous trace; do not split it by labels or
-subsystems just to fan out. For implementation reviews, use independent reviewers
-as needed and parallelize only independent scopes. Two independent reviewers are
-required for cross-module, persistence, migration, or high-risk changes.
+subsystems just to fan out. For implementation reviews, the default is one bounded,
+read-only local subagent in the implementing session; scale review depth to the
+change's risk and contract. For A/B changes, adjust review depth to risk; run the
+focused tests required by the change. C-risk changes require a trusted
+independent non-author review plus the affected integration evidence. Parallelize only independent scopes with distinct coverage;
+do not impose two reviewers or a central review queue by default.
 
 ### Autonomous and overnight runs
 
@@ -387,22 +392,88 @@ unrelated work. It must not wait for the landing owner or modify the occupied wo
 There is one automatic exception to the four-hour recovery path: a landing lease may encounter an
 orphan `AUTO_MERGE` in the designated main checkout after the commit guard refuses the reviewed
 landing. If the only reported operation is `AUTO_MERGE`, the marker names a valid tree, and the same
-main SHA plus marker tree remain continuously observable for 30 minutes, the detached watcher
+main SHA plus marker tree remain continuously observable for 15 minutes, the detached watcher
 revalidates the pinned candidate and waits for the landing wrapper and its recorded Git child to
 stop. It then creates a unique replacement under `.kilo/worktrees` with `git worktree add --force
 <path> main`, installs the hooks there, rechecks all pins, and retries the same reviewed landing.
 `main:landing status` reports the observation and replacement path. This does not unlink the marker,
 clean files or the index, remove the old worktree, or bypass the commit guards; the damaged checkout
 and its Git administrative directory remain untouched for a later sweep. A changed marker or main
-SHA restarts the 30-minute observation. Other operation markers, an invalid marker, changed candidate
+SHA restarts the 15-minute observation. Other operation markers, an invalid marker, changed candidate
 pins, or an owner/child process that is live or cannot be proven stopped do not qualify.
 The watcher runs the reviewed candidate's hook installer with the replacement path explicitly selected;
 ordinary hook installs with duplicate `main` checkouts preserve the saved designated-main identity.
 If the designated main path changes outside the active lease, the automatic failover stops and
 preserves the owner record for review. If replacement creation fails before any new worktree exists,
-the watcher restores the original owner and starts a fresh 30-minute observation. Once a replacement
+the watcher restores the original owner and starts a fresh 15-minute observation. Once a replacement
 path exists, automatic creation is one-shot; a hook or landing failure preserves the lease and paths
 for the four-hour recovery process rather than creating competing main checkouts.
+
+### Blocked landing left by a dead owner (clean `MERGE_HEAD`, paid recovery)
+
+A landing owner that died after `git merge --no-commit` leaves a prepared merge in the designated
+main checkout. Until now only the exact orphan `AUTO_MERGE` recovered without the four-hour
+takeover. The recoverable shapes are now two, and who may act is split:
+
+| State on main                                                                                                                                                                          | Window                                                                    | Who acts                                                                                                                                           |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Exact orphan `AUTO_MERGE` (existing)                                                                                                                                                   | 15 continuous minutes unattended; 15 or 5 minutes under `recover-blocked` | The detached watcher, unattended, exactly as before on the 15-minute window; or a paid actor with `recover-blocked`, which may use the fast window |
+| Clean prepared `MERGE_HEAD` whose `HEAD`, `MERGE_HEAD` and index tree equal the lease `mainSha`/`incomingSha`/`treeSha`, no conflicts, no unstaged tracked changes, no untracked files | 15 minutes, or 5 minutes (fast window)                                    | Only a paid, confirmed actor with `recover-blocked`; the watcher and free agents observe and report                                                |
+| Conflicted merge, dirty tracked or untracked files, pin mismatch, octopus merge, any other operation                                                                                   | never                                                                     | Nobody automatically: reported with the exact state; use the four-hour takeover path                                                               |
+
+Detection is read only and safe for any agent. `status` and every refused landing attempt (and the
+detached watcher on each poll) record the observation of a clean `MERGE_HEAD` on the lease with the
+same continuity rule as `AUTO_MERGE`: the signature `mainSha:incomingSha:treeSha` must be unchanged
+and the previous observation no older than 90 seconds, otherwise the window restarts. The same
+callers post one loud board note per signature per 10 minutes once a recovery is possible. It names
+the one command below. Free agents must not run it. A report-only state also posts one note, but only
+after the owner is proven stopped, and it names no recovery command.
+
+The fast 5-minute window applies only when ALL of these hold; any partial proof keeps 15 minutes:
+
+- the recorded owner pid is not running and the lease recorded its process start token;
+- the recorded child, if any, is proven stopped;
+- the owner's own heartbeat (`ownerHeartbeatAt`, not the watcher's refresh of `heartbeatAt`) has not
+  been renewed for at least two heartbeat periods (60 seconds);
+- a landing attempt was refused because of this lease within the last 10 minutes and AFTER the
+  owner's last heartbeat (`landingBlockedAt` newer than `ownerHeartbeatAt`; written by a refused
+  `land`, including the CAS refusal for an existing lease directory, at most once per minute).
+
+The fast window is used only by the confirmed `recover-blocked` command, for both recoverable shapes.
+The unattended `AUTO_MERGE` watcher failover stays on the default 15-minute window.
+
+Observation by `status`, a refused landing or the watcher writes to the lease (the blocked marker,
+the merge-head observation, the note-rate record) ONLY when the recorded owner pid is proven dead.
+Against a live or unknown owner they are pure reads, so they never contend with the owner's
+heartbeat; the owner's heartbeat and lease updates also retry a busy owner-control lock briefly
+(5 tries, 20 ms apart) before failing.
+
+A paid agent that has checked the owner process tree clears the blocker with one command:
+
+```sh
+npm run main:landing -- recover-blocked --token "$LEASE" \
+  --chat "$CHAT_ID" --model gpt-6-luna --reasoning xhigh \
+  --confirm-owner-stopped --confirm-paid-actor
+```
+
+The attestation mirrors `takeover`: a native chat ID (see `CHAT-ID.md`), `gpt-6-luna` and `xhigh`,
+plus both confirmation flags. They are self-attested policy, not enforcement: nothing authenticates
+the host or the model, so the launcher must really be a paid, confirmed agent. The chat, model and
+reasoning are recorded on the lease and printed in the receipt. Like the four-hour alert, the board
+notes do not print these arguments as a copy-paste default. The command works without waiting for four hours. It refuses (changing
+nothing) unless the lease is a landing lease with complete pins, the owner and child are proven
+stopped, main holds exactly one of the recoverable states above, the observation for the SAME
+signature satisfies the 15-minute or fast window, and `assertReviewedPins` passes. It then archives
+the owner record, creates a unique replacement under `.kilo/worktrees` with `git worktree add --force`,
+installs hooks there, re-verifies every pin in the replacement, runs the pinned landing there and
+releases the lease. The damaged checkout, its index, markers and Git administrative directory are
+never modified; both checkouts are preserved. It prints a receipt (what was found, what was created,
+how to roll back). A second run after success finds no lease and exits 0 without doing anything. If
+creation fails before a worktree exists, the original lease is restored and the command may be
+retried, and the owner heartbeat the claim wrote is rolled back so the attempt does not look like a
+sign of life from the dead owner; after a replacement exists a failure keeps the lease (the
+recovery process was the live owner then, so its heartbeat stays) and both paths for the four-hour
+path, and no second replacement is created.
 
 If the orphan marker clears before the threshold and main is clean, the watcher releases the landing
 lease and tells the operator to retry the same pinned landing. If it changes into any other dirty or

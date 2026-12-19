@@ -12,10 +12,8 @@ import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
 
 /**
- * PEWORK-951 independent review (read-only reviewer, proposed tests): the only production caller of RELEASE_PARKED_DOCUMENT is
- * store-workspace.ts. It closes the registry session BEFORE it dispatches the release, so the "a later release retries" that
- * StoreContext promises is not reachable through it once the store throws. `it.fails` tripwires pin that; the plain test pins the
- * part that is right (the throw propagates).
+ * A failed release must leave the session available for retry. Closing a
+ * partially disposed live document must also keep the workspace consistent.
  */
 const size = { width: 800, height: 600 };
 const frame = documentFrameFromSize(size);
@@ -97,32 +95,29 @@ describe('closing a parked photo when the store throws while releasing it', () =
     });
   });
 
-  // Plain-run failure: expected { ok: false, reason: 'store-refused' } to match object { ok: true }. The store still holds
-  // photo-a as parked with no session, so CLOSE_LIVE_DOCUMENT is refused (parked set not empty) and the last photo cannot be closed.
-  it.fails(
-    'TRIPWIRE: a parked photo whose release threw does not strand the last photo: it can still be closed',
-    async () => {
-      const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
-      const { binding, a, b } = twoPhotos('r951-ws2-a', 'r951-ws2-b');
-      dispose.mockImplementationOnce(() => {
-        throw BOOM;
-      });
-      await act(async () => {
-        await expect(binding.closePhoto(a, async () => 'discard')).rejects.toBe(BOOM);
-      });
+  it('a failed parked release retains its session for retry before closing the last photo', async () => {
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const { binding, a, b } = twoPhotos('r951-ws2-a', 'r951-ws2-b');
+    dispose.mockImplementationOnce(() => {
+      throw BOOM;
+    });
+    await act(async () => {
+      await expect(binding.closePhoto(a, async () => 'discard')).rejects.toBe(BOOM);
+    });
 
-      let outcome: unknown;
-      await act(async () => {
-        outcome = await binding.closePhoto(b, async () => 'discard');
-      });
+    expect(binding.workspace.getSnapshot().sessions.some((session) => session.id === a)).toBe(true);
+    act(() => {
+      expect(binding.close(a)).toBe(true);
+    });
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await binding.closePhoto(b, async () => 'discard');
+    });
 
-      expect(outcome).toMatchObject({ ok: true });
-    }
-  );
+    expect(outcome).toMatchObject({ ok: true });
+  });
 
-  // Plain-run failure: expected [ [ 'r951-ws3-a' ] ] to have a length of 2 but got 1. The session is closed before the
-  // dispatch, so the workspace API has nothing left to retry with (binding.close returns false for it).
-  it.fails('TRIPWIRE: the workspace API can retry the release of a photo whose release threw', async () => {
+  it('the workspace API can retry the release of a photo whose release threw', async () => {
     const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
     const { binding, a } = twoPhotos('r951-ws3-a', 'r951-ws3-b');
     dispose.mockImplementationOnce(() => {
@@ -137,5 +132,27 @@ describe('closing a parked photo when the store throws while releasing it', () =
     });
 
     expect(dispose.mock.calls.filter(([id]) => id === 'r951-ws3-a')).toHaveLength(2);
+  });
+  it('removes the last session if a partial live close commits before throwing', async () => {
+    const { result } = renderHook(useHarness, { wrapper: StoreProvider });
+    const binding = createStoreWorkspace({
+      getCurrentState: () => result.current.store.getCurrentState(),
+      dispatch: (action: Action) => result.current.dispatch(action),
+    });
+    act(() => result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: replacePayload('r1055-last', 'A') }));
+    const session = binding.adoptLive('photo.jpg')!;
+    const bitmap = {
+      width: 4,
+      height: 4,
+      close: vi.fn(() => {
+        throw BOOM;
+      }),
+    } as unknown as ImageBitmap;
+    getAssetRegistry().registerBaseline('r1055-last', bitmap);
+    await act(async () => {
+      await expect(binding.closePhoto(session, async () => 'discard')).rejects.toBe(BOOM);
+    });
+    expect(result.current.store.getCurrentState().documentId).toBe('uninitialized');
+    expect(binding.workspace.getSnapshot().sessions).toHaveLength(0);
   });
 });

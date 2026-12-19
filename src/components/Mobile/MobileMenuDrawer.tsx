@@ -26,7 +26,9 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
   const { theme, toggleTheme } = useTheme();
   const panelRef = useRef<HTMLDivElement>(null);
 
-  useModalA11y(isOpen, onClose, panelRef);
+  // The navigation menu has no text field and no key handling of its own, so it owns the
+  // whole keyboard while open: nothing pressed in it may reach the editor behind (PEWORK-1073).
+  useModalA11y(isOpen, onClose, panelRef, { ownsKeyboard: true });
 
   if (!isOpen) return null;
 

@@ -387,6 +387,213 @@ describe('AVIF decoding', () => {
   });
 });
 
+/**
+ * PEWORK-1063: the decoded RGBA must be exactly `width * height * 4` bytes before any canvas is
+ * made. The shared rasteriser copies into a zero-filled ImageData, so a short buffer used to
+ * succeed with the missing pixels silently transparent black, and a long one failed later with a
+ * generic `RangeError` from `TypedArray.set`.
+ */
+describe('AVIF decoded RGBA length', () => {
+  const INVALID_RGBA = 'AVIF image decoded to an invalid RGBA buffer';
+
+  const RASTERISED_MALFORMED = 'loader proceeded to rasterise a malformed buffer';
+
+  /**
+   * Every observable step of the rasteriser, so a refusal can be shown to have touched none. A
+   * refusal test (the default) also traps the rasteriser's first step, creating the canvas: if the
+   * guard regresses, the load rejects at once with RASTERISED_MALFORMED instead of waiting for an
+   * Image load the test never fires, so a regression fails fast without any timing margin.
+   */
+  function installRasterProbe({ allowRaster = false }: { allowRaster?: boolean } = {}) {
+    installImageHarness();
+    const createImageData = vi.fn((width: number, height: number) => ({
+      data: new Uint8ClampedArray(width * height * 4),
+      width,
+      height,
+    }));
+    const getContext = vi
+      .spyOn(HTMLCanvasElement.prototype, 'getContext')
+      .mockReturnValue({ createImageData, putImageData } as unknown as CanvasRenderingContext2D);
+    const toDataURL = vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL');
+    const createElementUnspied = document.createElement.bind(document);
+    const createElement = vi.spyOn(document, 'createElement');
+    if (!allowRaster) {
+      createElement.mockImplementation(((tagName: string, options?: ElementCreationOptions) => {
+        if (tagName.toLowerCase() === 'canvas') throw new Error(RASTERISED_MALFORMED);
+        return createElementUnspied(tagName, options);
+      }) as typeof document.createElement);
+    }
+    return {
+      expectUntouched() {
+        expect(createElement).not.toHaveBeenCalled();
+        expect(getContext).not.toHaveBeenCalled();
+        expect(createImageData).not.toHaveBeenCalled();
+        expect(putImageData).not.toHaveBeenCalled();
+        expect(toDataURL).not.toHaveBeenCalled();
+        expect(imageStub).toBeNull();
+      },
+      createImageData,
+    };
+  }
+
+  const avifFile = () => new Blob([new Uint8Array([0])], { type: 'image/avif' });
+
+  async function resolveDecoded(pending: Promise<HTMLImageElement>) {
+    await vi.waitFor(() => expect(imageStub).not.toBeNull());
+    imageStub!.onload!.call(imageStub!, new Event('load'));
+    return pending;
+  }
+
+  it.each([
+    { length: 4, expected: '(4 bytes, expected 8 for 2×1)' },
+    { length: 7, expected: '(7 bytes, expected 8 for 2×1)' },
+    { length: 9, expected: '(9 bytes, expected 8 for 2×1)' },
+    { length: 0, expected: '(0 bytes, expected 8 for 2×1)' },
+  ])('refuses a 2×1 decode of $length bytes before any canvas exists', async ({ length, expected }) => {
+    const probe = installRasterProbe();
+    decode.mockResolvedValue({ data: new Uint8ClampedArray(length).fill(7), width: 2, height: 1, colorSpace: 'srgb' });
+
+    await expect(loadAvifFile(avifFile())).rejects.toThrow(`${INVALID_RGBA} ${expected}.`);
+    probe.expectUntouched();
+  });
+
+  it('refuses 8 bytes for a 1×1 image (one pixel too many)', async () => {
+    const probe = installRasterProbe();
+    decode.mockResolvedValue({ data: new Uint8ClampedArray(8), width: 1, height: 1, colorSpace: 'srgb' });
+
+    await expect(loadAvifFile(avifFile())).rejects.toThrow(`${INVALID_RGBA} (8 bytes, expected 4 for 1×1).`);
+    probe.expectUntouched();
+  });
+
+  it.each([
+    { label: 'a Uint8ClampedArray', make: (bytes: number[]) => new Uint8ClampedArray(bytes) },
+    { label: 'a Uint8Array', make: (bytes: number[]) => new Uint8Array(bytes) },
+    {
+      label: 'an offset Uint8Array view into a larger buffer',
+      make: (bytes: number[]) => {
+        const backing = new Uint8Array(bytes.length + 6).fill(0xee);
+        backing.set(bytes, 3);
+        return new Uint8Array(backing.buffer, 3, bytes.length);
+      },
+    },
+  ])('rasterises exactly 8 bytes of a 2×1 decode from $label unchanged', async ({ make }) => {
+    const probe = installRasterProbe({ allowRaster: true });
+    const channels = [255, 0, 1, 254, 17, 128, 64, 0];
+    const data = make(channels);
+    const before = Array.from(data);
+    decode.mockResolvedValue({ data, width: 2, height: 1, colorSpace: 'srgb' });
+
+    const image = await resolveDecoded(loadAvifFile(avifFile()));
+    expect(image).toBe(imageStub);
+
+    expect(probe.createImageData).toHaveBeenCalledExactlyOnceWith(2, 1);
+    expect(putImageData).toHaveBeenCalledTimes(1);
+    const written = putImageData.mock.calls[0][0];
+    expect([written.width, written.height]).toEqual([2, 1]);
+    expect(Array.from(written.data)).toEqual(channels);
+    // The decoder's own buffer is not rewritten.
+    expect(Array.from(data)).toEqual(before);
+  });
+
+  const spoofTag = <T extends object>(value: T, tag: string): T => {
+    Object.defineProperty(value, Symbol.toStringTag, { value: tag });
+    return value;
+  };
+
+  it.each([
+    { label: 'an Int8Array of the right length (signed bytes would be clamped, not copied)', data: new Int8Array(8) },
+    {
+      label: 'a Uint16Array whose own @@toStringTag claims Uint8Array',
+      data: spoofTag(new Uint16Array(8), 'Uint8Array'),
+    },
+    {
+      label: 'a Uint16Array whose own @@toStringTag claims Uint8ClampedArray',
+      data: spoofTag(new Uint16Array(8), 'Uint8ClampedArray'),
+    },
+    { label: 'a plain object whose @@toStringTag claims Uint8Array', data: spoofTag({ length: 8 }, 'Uint8Array') },
+  ])('refuses $label before any canvas exists', async ({ data }) => {
+    const probe = installRasterProbe();
+    decode.mockResolvedValue({ data, width: 2, height: 1, colorSpace: 'srgb' });
+
+    await expect(loadAvifFile(avifFile())).rejects.toThrow(`${INVALID_RGBA} (not 8-bit RGBA).`);
+    probe.expectUntouched();
+  });
+
+  it('lets a geometry error win over a length error', async () => {
+    const probe = installRasterProbe();
+    decode.mockResolvedValue({ data: new Uint8ClampedArray(3), width: -2, height: 1, colorSpace: 'srgb' });
+
+    await expect(loadAvifFile(avifFile())).rejects.toThrow('AVIF image has invalid dimensions to open (-2×1).');
+    probe.expectUntouched();
+  });
+
+  it('lets the pixel budget win over a length error', async () => {
+    const probe = installRasterProbe();
+    decode.mockResolvedValue({ data: new Uint8ClampedArray(4), width: 10000, height: 8001, colorSpace: 'srgb' });
+
+    await expect(loadAvifFile(avifFile())).rejects.toThrow('AVIF image is too large to open (10000×8001).');
+    probe.expectUntouched();
+  });
+
+  it.each([
+    { label: 'an ArrayBuffer', data: new ArrayBuffer(8) },
+    { label: 'a plain array', data: [1, 2, 3, 4, 5, 6, 7, 8] },
+    { label: 'an array-like object', data: { length: 8 } },
+    { label: 'a 16-bit view of the same channel count', data: new Uint16Array(8) },
+    { label: 'a 16-bit view of the same byte count', data: new Uint16Array(4) },
+    { label: 'a Float32Array', data: new Float32Array(8) },
+    { label: 'a DataView', data: new DataView(new ArrayBuffer(8)) },
+    { label: 'a Proxy around a Uint8ClampedArray', data: new Proxy(new Uint8ClampedArray(8), {}) },
+    { label: 'null', data: null },
+  ])('refuses $label as the decoded pixels before any canvas exists', async ({ data }) => {
+    const probe = installRasterProbe();
+    decode.mockResolvedValue({ data, width: 2, height: 1, colorSpace: 'srgb' });
+
+    await expect(loadAvifFile(avifFile())).rejects.toThrow(`${INVALID_RGBA} (not 8-bit RGBA).`);
+    probe.expectUntouched();
+  });
+
+  it('measures the real length of a byte view whose length and byteLength lie', async () => {
+    const probe = installRasterProbe();
+    const data = new Uint8ClampedArray(4);
+    Object.defineProperty(data, 'length', { value: 8 });
+    Object.defineProperty(data, 'byteLength', { value: 8 });
+    decode.mockResolvedValue({ data, width: 2, height: 1, colorSpace: 'srgb' });
+
+    await expect(loadAvifFile(avifFile())).rejects.toThrow(`${INVALID_RGBA} (4 bytes, expected 8 for 2×1).`);
+    probe.expectUntouched();
+  });
+
+  it('reads the decoder result once, so the geometry it validated is the geometry it rasterises', async () => {
+    const probe = installRasterProbe({ allowRaster: true });
+    const reads = { data: 0, width: 0, height: 0 };
+    const channels = [1, 2, 3, 4, 5, 6, 7, 8];
+    const decoded = {
+      get data() {
+        reads.data += 1;
+        return reads.data === 1 ? new Uint8ClampedArray(channels) : new Uint8ClampedArray(64);
+      },
+      get width() {
+        reads.width += 1;
+        return reads.width === 1 ? 2 : 4;
+      },
+      get height() {
+        reads.height += 1;
+        return reads.height === 1 ? 1 : 4;
+      },
+      colorSpace: 'srgb',
+    };
+    decode.mockResolvedValue(decoded);
+
+    const image = await resolveDecoded(loadAvifFile(avifFile()));
+    expect(image).toBe(imageStub);
+
+    expect(reads).toEqual({ data: 1, width: 1, height: 1 });
+    expect(probe.createImageData).toHaveBeenCalledExactlyOnceWith(2, 1);
+    expect(Array.from(putImageData.mock.calls[0][0].data)).toEqual(channels);
+  });
+});
+
 describe('AVIF encoding error paths', () => {
   it('rejects when the canvas has no 2d context', async () => {
     const canvas = document.createElement('canvas');

@@ -13,8 +13,8 @@
  *     that first-line identity, read-only, and reused only on the same full match;
  *  4. zero rows posts; one row that matches is reused; one that differs, or several, is an explicit diagnostic with no guessed
  *     winner. The journal is marked only after a full match, never on a mismatch, an empty read-back or a transport error.
- * A receipt is evidence and triage. It never changes ticket state: only the owner (or Dot's PEDEC-31 route) can do that,
- * and only after the mandatory Sonnet ratification and a CI receipt for the same head.
+ * A receipt is evidence for one packet generation and does not determine current review depth or integration requirements.
+ * It never changes ticket state: only the owner (or Dot's PEDEC-31 route) can do that under the current review policy.
  */
 
 export const MAX_RECEIPT_BODY_CHARS = 6000;
@@ -73,7 +73,7 @@ export function buildReceipt(packetState, span = {}) {
     remainingGates: merged.remainingGates,
     checks: merged.checks.length,
     ratification:
-      'a free verdict is triage and evidence; the mandatory Sonnet gate and a CI receipt for the same head still apply',
+      'evidence for one packet generation only; it does not determine current review depth or integration requirements',
   };
   let json = JSON.stringify(payload);
   if (json.length > MAX_RECEIPT_BODY_CHARS) {

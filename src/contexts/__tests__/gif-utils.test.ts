@@ -3,15 +3,80 @@ import { encodeGif, visiblePixelSample } from '../gif-utils.ts';
 
 import { decodeIndices, graphicControl, imageBlock, parseGif, type GifBlock } from './fixtures/gif-reader.ts';
 
-async function encode(width: number, height: number, data: Uint8ClampedArray) {
+async function encodeBytes(width: number, height: number, data: Uint8ClampedArray, sampleCap?: number) {
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
   vi.spyOn(canvas, 'getContext').mockReturnValue({
     getImageData: vi.fn(() => ({ data, width, height })),
   } as unknown as CanvasRenderingContext2D);
-  const blob = await encodeGif(canvas);
-  return parseGif(new Uint8Array(await blob.arrayBuffer()));
+  const blob = await encodeGif(canvas, sampleCap);
+  return new Uint8Array(await blob.arrayBuffer());
+}
+
+async function encode(width: number, height: number, data: Uint8ClampedArray, sampleCap?: number) {
+  return parseGif(await encodeBytes(width, height, data, sampleCap));
+}
+
+// MurmurHash3's 32-bit finaliser, written from its published constants (not from gif-utils.ts).
+function fmix32(value: number): number {
+  let h = value >>> 0;
+  h = (h ^ (h >>> 16)) >>> 0;
+  h = Math.imul(h, 0x85ebca6b) >>> 0;
+  h = (h ^ (h >>> 13)) >>> 0;
+  h = Math.imul(h, 0xc2b2ae35) >>> 0;
+  return (h ^ (h >>> 16)) >>> 0;
+}
+
+/** Visible indices the bounded sampler must keep: every one up to the cap, else one per block of ceil(visible / cap). */
+function expectedPicks(visible: number, cap: number): number[] {
+  const block = Math.ceil(visible / cap);
+  const picks: number[] = [];
+  for (let start = 0, blockIndex = 0; start < visible; start += block, blockIndex += 1) {
+    picks.push(start + (fmix32(blockIndex) % Math.min(block, visible - start)));
+  }
+  return picks;
+}
+
+/** Visible pixel n carries n in its colour channels; discarded noise pixels are put after every `noiseEvery` visible ones. */
+function indexedFrame(visible: number, noiseEvery = 0): Uint8ClampedArray {
+  const noise = noiseEvery > 0 ? Math.floor(visible / noiseEvery) + 1 : 1;
+  const data = new Uint8ClampedArray((visible + noise) * 4);
+  let pixel = 0;
+  const pushNoise = () => {
+    // Alpha cycles through 0..127 (all at or below the cutoff); the colour is arbitrary.
+    const offset = pixel * 4;
+    data[offset] = (pixel * 37) & 255;
+    data[offset + 1] = (pixel * 91) & 255;
+    data[offset + 2] = (pixel * 13) & 255;
+    data[offset + 3] = pixel & 127;
+    pixel += 1;
+  };
+  for (let index = 0; index < visible; index += 1) {
+    if (noiseEvery > 0 && index % noiseEvery === 0) pushNoise();
+    const offset = pixel * 4;
+    data[offset] = index & 255;
+    data[offset + 1] = (index >> 8) & 255;
+    data[offset + 2] = index >> 16;
+    data[offset + 3] = 128 + (index % 128);
+    pixel += 1;
+  }
+  while (pixel * 4 < data.length) pushNoise();
+  return data;
+}
+
+const visibleIndexAt = (sample: Uint8ClampedArray, position: number) =>
+  sample[position * 4] | (sample[position * 4 + 1] << 8) | (sample[position * 4 + 2] << 16);
+const sampledIndices = (sample: Uint8ClampedArray) =>
+  Array.from({ length: sample.length / 4 }, (_, position) => visibleIndexAt(sample, position));
+/** Positions where a (large) sample differs from the oracle; a count, so a failure does not diff millions of entries. */
+function pickMismatches(sample: Uint8ClampedArray, visible: number, cap: number) {
+  const picks = expectedPicks(visible, cap);
+  let mismatches = Math.abs(picks.length - sample.length / 4);
+  for (let position = 0; position < Math.min(picks.length, sample.length / 4); position += 1) {
+    if (visibleIndexAt(sample, position) !== picks[position]) mismatches += 1;
+  }
+  return mismatches;
 }
 
 function gradient(width: number, height: number): Uint8ClampedArray {
@@ -382,43 +447,32 @@ describe('GIF visible-only palette (PEWORK-633)', () => {
     expect(matching).toBe(exact);
   });
 
-  it('takes every visible pixel up to 4 Mi of them and an even stride above, never more than 16 MiB', () => {
+  it('takes every visible pixel up to 4 Mi of them and one per block above, never more than 16 MiB', () => {
+    // PEWORK-1061 replaced the even stride (every second pixel from the first) with one hashed pick per block; the
+    // 4 Mi pixel (16 MiB) ceiling, the block sizes and the exact-length buffer are unchanged.
     const limit = 4_194_304;
-    // Visible pixel n carries n in its colour channels; the last pixel stays discarded.
-    const frame = (visible: number) => {
-      const data = new Uint8ClampedArray((visible + 1) * 4);
-      for (let pixel = 0; pixel < visible; pixel += 1) {
-        data[pixel * 4] = pixel & 255;
-        data[pixel * 4 + 1] = (pixel >> 8) & 255;
-        data[pixel * 4 + 2] = pixel >> 16;
-        data[pixel * 4 + 3] = 255;
-      }
-      return data;
-    };
-    const visibleIndexAt = (sample: Uint8ClampedArray, position: number) =>
-      sample[position * 4] | (sample[position * 4 + 1] << 8) | (sample[position * 4 + 2] << 16);
+    const frame = (visible: number) => indexedFrame(visible);
 
     const atLimit = visiblePixelSample(frame(limit));
     expect(atLimit.length).toBe(limit * 4);
     expect([visibleIndexAt(atLimit, 1), visibleIndexAt(atLimit, limit - 1)]).toEqual([1, limit - 1]);
 
-    // One visible pixel over: stride 2, starting at the first pixel, every second one after it.
+    // One visible pixel over: blocks of 2, one pixel from each.
     const over = visiblePixelSample(frame(limit + 1));
     expect(over.length).toBe(Math.ceil((limit + 1) / 2) * 4);
     // gifenc reads the whole backing buffer, not the view, so the buffer must not be longer than the sample.
     expect(over.buffer.byteLength).toBe(over.length);
-    expect([visibleIndexAt(over, 0), visibleIndexAt(over, 1), visibleIndexAt(over, over.length / 4 - 1)]).toEqual([
-      0,
-      2,
-      limit,
-    ]);
+    expect(pickMismatches(over, limit + 1, limit)).toBe(0);
+    // The last block holds a single pixel, so it must be the last visible one.
+    expect(visibleIndexAt(over, over.length / 4 - 1)).toBe(limit);
 
-    // 8 Mi visible pixels still fill exactly the 16 MiB bound (stride 2); one more steps to stride 3.
+    // 8 Mi visible pixels still fill exactly the 16 MiB bound (blocks of 2); one more steps to blocks of 3.
     expect(visiblePixelSample(frame(2 * limit)).length).toBe(limit * 4);
     const third = visiblePixelSample(frame(2 * limit + 1));
     expect(third.length).toBe(Math.ceil((2 * limit + 1) / 3) * 4);
     expect(third.length).toBeLessThanOrEqual(limit * 4);
-    expect(visibleIndexAt(third, 1)).toBe(3);
+    expect(third.buffer.byteLength).toBe(third.length);
+    expect(pickMismatches(third, 2 * limit + 1, limit)).toBe(0);
   });
 
   it('keeps all 256 colours of a frame without discarded pixels', async () => {
@@ -461,8 +515,9 @@ describe('GIF visible-only palette (PEWORK-633)', () => {
   });
 
   it('keeps a visible pixel off the reserved slot when the strided sample of a huge frame never saw its colour', async () => {
-    // 2049 x 2049 leaves 4 198 400 visible pixels, above the 4 Mi bound, so the sample takes every second one.
-    // Visible pixel 1 (document pixel 2) is skipped; the sample is all white, so the palette is white plus slot 0
+    // 2049 x 2049 leaves 4 198 400 visible pixels, above the 4 Mi bound, so the sample takes one of every two.
+    // Block 0 keeps its first pixel (fmix32(0) = 0), so visible pixel 1 (document pixel 2) is skipped; the sample is
+    // all white, so the palette is white plus slot 0
     // and the dark half-transparent pixel is nearer to slot 0 than to white until it is moved to an opaque entry.
     const side = 2049;
     const data = new Uint8ClampedArray(side * side * 4).fill(255);
@@ -474,6 +529,206 @@ describe('GIF visible-only palette (PEWORK-633)', () => {
     expect(indices[0]).toBe(0);
     expect(indices[2]).not.toBe(0);
     expect(indices.filter((entry) => entry === 0)).toHaveLength(1);
+  });
+});
+
+describe('GIF bounded sampler across blocks (PEWORK-1061)', () => {
+  const red = [255, 0, 0];
+  const blue = [0, 0, 255];
+
+  it('uses the published MurmurHash3 finaliser values in the oracle', () => {
+    // Reference values computed independently (Python, 32-bit arithmetic).
+    expect([0, 1, 2, 3, 4, 5].map(fmix32)).toEqual([0, 1364076727, 821347078, 2247144487, 614249093, 3423425485]);
+  });
+
+  /** Red and blue alternate along the visible sequence; a discarded noise pixel follows every third visible one. */
+  function alternatingWithNoise(visible: number) {
+    const pixels: number[][] = [];
+    const kinds: ('red' | 'blue' | 'noise')[] = [];
+    for (let index = 0; index < visible; index += 1) {
+      const color = index % 2 === 0 ? red : blue;
+      pixels.push([...color, index % 3 === 0 ? 200 : 255]);
+      kinds.push(index % 2 === 0 ? 'red' : 'blue');
+      if (index % 3 === 2) {
+        const n = pixels.length;
+        // Below-cutoff noise in colours far from both red and blue, with alpha anywhere in 0..127.
+        pixels.push([(n * 53) & 255, 128 + ((n * 29) & 127), (n * 71) & 127, (n * 41) & 127]);
+        kinds.push('noise');
+      }
+    }
+    return { data: new Uint8ClampedArray(pixels.flat()), kinds };
+  }
+
+  it.each([
+    { cap: 64, visible: 128, block: 2 },
+    { cap: 32, visible: 128, block: 4 },
+    { cap: 50, visible: 100, block: 2 },
+  ])(
+    'keeps both colours of a red/blue alternation through a real encode and decode (cap $cap, blocks of $block)',
+    async ({ cap, visible, block }) => {
+      expect(Math.ceil(visible / cap)).toBe(block);
+      const { data, kinds } = alternatingWithNoise(visible);
+      const gif = await encode(kinds.length, 1, data, cap);
+      const indices = decodeIndices(imageBlock(gif));
+      const control = graphicControl(gif);
+
+      expect(control.packed & 0x01).toBe(0x01);
+      expect(control.transparentIndex).toBe(0);
+      kinds.forEach((kind, pixel) => {
+        if (kind === 'noise') expect(indices[pixel], `pixel ${pixel}`).toBe(0);
+        else expect(gif.globalColorTable[indices[pixel]], `pixel ${pixel}`).toEqual(kind === 'red' ? red : blue);
+      });
+    }
+  );
+
+  it('passes the injected cap to the sampler the encoder quantises', async () => {
+    // Two visible pixels, cap 1: one block of 2, whose hashed pick is offset fmix32(0) % 2 = 0 (white). The yellow
+    // pixel is then outside the sample and is drawn from the white entry; with the default cap it keeps its colour.
+    const data = new Uint8ClampedArray([0, 0, 0, 0, 255, 255, 255, 255, 250, 250, 10, 255]);
+    const capped = await encode(3, 1, data, 1);
+    const cappedIndices = decodeIndices(imageBlock(capped));
+    expect(capped.globalColorTable[cappedIndices[2]]).toEqual([255, 255, 255]);
+    const full = await encode(3, 1, data);
+    const fullIndices = decodeIndices(imageBlock(full));
+    expect(full.globalColorTable[fullIndices[2]]).toEqual([250, 250, 10]);
+  });
+
+  it('keeps both colours at the production 4 Mi cap, where the even stride kept only red, and samples at that cap', async () => {
+    // 2049 x 2049 with one discarded pixel leaves 4 198 400 visible pixels (even, between 4 Mi and 8 Mi): blocks of 2.
+    // Visible pixel 1 is yellow instead of blue. Block 0 keeps its first pixel (fmix32(0) = 0), so at the true 4 Mi
+    // default the yellow pixel is outside the sample and is drawn from the nearest sampled colour, red; any default
+    // of at least 4 198 400 would sample it and keep it yellow.
+    const side = 2049;
+    const visible = side * side - 1;
+    const yellow = [250, 250, 10];
+    const colorOf = (pixel: number) => (pixel === 2 ? yellow : (pixel - 1) % 2 === 0 ? red : blue);
+    const data = new Uint8ClampedArray(side * side * 4).fill(255);
+    for (let pixel = 1; pixel < side * side; pixel += 1) {
+      const [r, g, b] = colorOf(pixel);
+      data[pixel * 4] = r;
+      data[pixel * 4 + 1] = g;
+      data[pixel * 4 + 2] = b;
+    }
+    data.fill(0, 0, 4);
+
+    expect(visiblePixelSample(data).length).toBe((visible / 2) * 4);
+    const gif = await encode(side, side, data);
+    const indices = decodeIndices(imageBlock(gif));
+
+    expect(indices[0]).toBe(0);
+    expect(gif.globalColorTable[indices[2]]).toEqual(red);
+    let wrong = 0;
+    for (let pixel = 3; pixel < side * side; pixel += 1) {
+      const expected = colorOf(pixel);
+      const actual = gif.globalColorTable[indices[pixel]];
+      if (actual[0] !== expected[0] || actual[1] !== expected[1] || actual[2] !== expected[2]) wrong += 1;
+    }
+    expect(wrong).toBe(0);
+    expect(gif.globalColorTable[indices[1]]).toEqual(red);
+  });
+
+  it.each([
+    { visible: 15, cap: 16 },
+    { visible: 16, cap: 16 },
+    { visible: 17, cap: 16 },
+    { visible: 32, cap: 16 },
+    { visible: 33, cap: 16 },
+    { visible: 112, cap: 16 },
+    { visible: 1000, cap: 7 },
+    { visible: 1, cap: 1 },
+    { visible: 5, cap: 1 },
+    // Blocks either side of 2^15 pixels, where the offset switches from the split int32 modulo to the plain one;
+    // block 3's hash has a high half of 34288, so a split modulo past 2^15 would overflow int32 there.
+    { visible: 4 * 32768, cap: 4 },
+    { visible: 4 * 32769, cap: 4 },
+    { visible: 4 * 40000, cap: 4 },
+    { visible: 4 * 65536, cap: 4 },
+  ])('keeps exactly the hashed pick of each block ($visible visible, cap $cap)', ({ visible, cap }) => {
+    const sample = visiblePixelSample(indexedFrame(visible, 3), cap);
+    const picks = expectedPicks(visible, cap);
+
+    expect(sample.length).toBe(picks.length * 4);
+    expect(sample.length).toBeLessThanOrEqual(cap * 4);
+    expect(sample.buffer.byteLength).toBe(sample.length);
+    expect(sampledIndices(sample)).toEqual(picks);
+    // Only visible pixels: every sampled alpha is above the cutoff.
+    for (let offset = 3; offset < sample.length; offset += 4) expect(sample[offset]).toBeGreaterThan(127);
+  });
+
+  it('keeps every visible pixel, in raster order, at and below the cap, and one per block just above it', () => {
+    const cap = 16;
+    expect(sampledIndices(visiblePixelSample(indexedFrame(cap - 1, 2), cap))).toEqual(
+      Array.from({ length: cap - 1 }, (_, index) => index)
+    );
+    expect(sampledIndices(visiblePixelSample(indexedFrame(cap, 2), cap))).toEqual(
+      Array.from({ length: cap }, (_, index) => index)
+    );
+    const over = sampledIndices(visiblePixelSample(indexedFrame(cap + 1, 2), cap));
+    expect(over).toHaveLength(Math.ceil((cap + 1) / 2));
+    over.forEach((index, block) => expect(Math.floor(index / 2)).toBe(block));
+  });
+
+  it('is repeatable: the same frame gives the same sample and the same GIF bytes', async () => {
+    const frame = indexedFrame(999, 4);
+    const first = visiblePixelSample(frame, 37);
+    const second = visiblePixelSample(new Uint8ClampedArray(frame), 37);
+    expect(Array.from(second)).toEqual(Array.from(first));
+    // The pick depends on the visible sequence only, not on where the discarded pixels sit.
+    expect(Array.from(visiblePixelSample(indexedFrame(999, 7), 37))).toEqual(Array.from(first));
+
+    const { data, kinds } = alternatingWithNoise(128);
+    const a = await encodeBytes(kinds.length, 1, data, 64);
+    const b = await encodeBytes(kinds.length, 1, new Uint8ClampedArray(data), 64);
+    expect(Array.from(b)).toEqual(Array.from(a));
+  });
+
+  it.each([
+    { stride: 2, period: 2 },
+    { stride: 3, period: 3 },
+    { stride: 4, period: 2 },
+    { stride: 4, period: 4 },
+    { stride: 7, period: 7 },
+  ])('is not phase-locked: blocks of $stride over a period-$period pattern', ({ stride, period }) => {
+    // Visible pixel n has colour n mod period. Blocks of `stride` hold a whole number of periods, so a sampler that
+    // takes the same offset in every block sees one colour only.
+    const cap = 4096;
+    const visible = cap * stride;
+    const data = new Uint8ClampedArray((visible + 1) * 4);
+    for (let index = 0; index < visible; index += 1) data.set([index % period, 0, 0, 255], index * 4);
+    const sample = visiblePixelSample(data, cap);
+    expect(sample.length).toBe(cap * 4);
+
+    const colorCounts = new Array<number>(period).fill(0);
+    let changes = 0;
+    for (let position = 0; position < cap; position += 1) {
+      colorCounts[sample[position * 4]] += 1;
+      if (position > 0 && sample[position * 4] !== sample[(position - 1) * 4]) changes += 1;
+    }
+    // Every colour is represented near its true share 1/period (binomial sd is under 1.6 % of the sample here).
+    for (const count of colorCounts) {
+      expect(count / cap).toBeGreaterThan((1 / period) * 0.85);
+      expect(count / cap).toBeLessThan((1 / period) * 1.15);
+    }
+    // Consecutive picks are not correlated: the colour changes about (1 - 1/period) of the time.
+    const expectedChanges = (cap - 1) * (1 - 1 / period);
+    expect(Math.abs(changes - expectedChanges)).toBeLessThan(expectedChanges * 0.1);
+  });
+
+  it.each([2 ** 53, 2 ** 60])('refuses a sample cap of %s, which is an integer but not a safe one', (cap) => {
+    expect(() => visiblePixelSample(indexedFrame(4), cap)).toThrow(RangeError);
+  });
+
+  it('keeps the oracle pick in every block of an 8 Mi frame, up to the highest block index the production cap reaches', () => {
+    // 2 * 4 Mi visible pixels at the production cap are 4 Mi blocks of 2. The first hash multiply, h * 0x85ebca6b, stays
+    // exact in a double only while h < 2^53 / 0x85ebca6b (about 4.009 M), so the last ~185 000 blocks are the ones that
+    // tell Math.imul from a plain `*`; the 2 * limit + 1 case above stops at block 2 796 202 and never reaches them.
+    const limit = 4_194_304;
+    const visible = 2 * limit;
+    expect(pickMismatches(visiblePixelSample(indexedFrame(visible)), visible, limit)).toBe(0);
+  });
+
+  it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])('refuses a sample cap of %s', (cap) => {
+    expect(() => visiblePixelSample(indexedFrame(4), cap)).toThrow(RangeError);
   });
 });
 

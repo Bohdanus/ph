@@ -1,8 +1,15 @@
-# Review controller (PEWORK-355, Phase A, no schema)
+# Review controller (legacy optional tooling; PEWORK-355 prototype)
 
-One process on one named host turns queued **review packets** into accepted, attributable verdicts using up to 16
-concurrent free reviewer slots. It is the operational half of [REVIEW-QUEUE-PROPOSAL.md](REVIEW-QUEUE-PROPOSAL.md); the
-database lease design there is Phase B and needs separate owner approval. Nothing here writes a ticket's state.
+This document describes optional, local review-packet tooling and a historical ticket-eligibility evaluator. It is not the
+current review policy, a required queue, or a CI, hook, publisher, or protected-landing gate. Current review policy is in
+[`ORCHESTRATION.md`](ORCHESTRATION.md): ordinary A/B work defaults to one bounded local read-only review with depth matched to
+risk; C-risk work requires a trusted independent non-author review and the affected integration evidence.
+
+When explicitly run, one process on one named host turns queued **review packets** into accepted, attributable verdicts
+using up to 16 concurrent free reviewer slots. It is optional tooling related to
+[`REVIEW-QUEUE-PROPOSAL.md`](REVIEW-QUEUE-PROPOSAL.md); the database lease design there is a proposal and needs separate
+owner approval. The ticket CLI can evaluate its historical 4-free-plus-1-paid rule, but the controller and publisher do
+not apply that cross-packet eligibility check. Nothing here writes a ticket's state.
 
 ## Parts
 
@@ -14,7 +21,7 @@ database lease design there is Phase B and needs separate owner approval. Nothin
 | `scripts/lib/review-pool-adapter.mjs` | one tool-free call through `free-review-batch`'s `runJob` / `spawnPoolProcess` (reuses the pool's cost guard)                  |
 | `scripts/lib/review-publisher.mjs`    | receipt format, look-first / post / read-back publishing, King SQL rendering, checkpoint metrics                               |
 | `scripts/lib/review-cli.mjs`          | `enqueue`, `enqueue-ticket`, `status`, `ticket-status`, `run`, `publish`, `record-published`, `paid-brief`, `submit`, `ingest` |
-| `scripts/lib/review-ticket.mjs`       | the per-ticket gate: 4 free + 1 paid qualifying verdicts, blockers per slot, interval overlaps                                 |
+| `scripts/lib/review-ticket.mjs`       | optional CLI evaluator: historical 4-free + 1-paid rule, blockers per slot, interval overlaps                                  |
 | `scripts/lib/review-inbox.mjs`        | how a paid verdict, an adjudication or an imported earlier review reaches the journal (single writer)                          |
 | `scripts/lib/review-store.mjs`        | packet files, re-checked against key and digest on every read                                                                  |
 | `scripts/lib/mutation-fixture.mjs`    | the disposable independent clone a mutating review step runs in, verified before every start (below)                           |
@@ -34,9 +41,10 @@ database lease design there is Phase B and needs separate owner approval. Nothin
 - **Generation fence.** Every dispatch writes `intent` (generation g) before the call. Only generation g's result is accepted;
   an older generation's result is journaled as `stale-result` and changes nothing. A restart abandons in-flight work and
   requeues it as g+1; a crash loop (3 restarts) or two infrastructure failures park the packet with the reason.
-- **A free verdict is triage.** PASS needs three checks that each quote the packet verbatim; a PASS that cannot is rejected,
-  not downgraded. A truncated packet can only be INCONCLUSIVE. The mandatory Sonnet ratification and a CI receipt for the
-  same head still apply, and only the owner (or Dot's PEDEC-31 route) moves the ticket.
+- **A packet verdict is scoped evidence.** PASS needs three checks that each quote the packet verbatim; a PASS that cannot
+  is rejected, not downgraded. A truncated packet can only be INCONCLUSIVE. This tool reports and publishes evidence for
+  one packet generation; it does not determine the current risk-based review depth or integration requirements. Only the
+  owner (or Dot's PEDEC-31 route) moves the ticket.
 - **No paid routes.** The pool refuses anything not exactly zero-cost; the controller additionally refuses an answer whose
   resolved route does not look free and stops that route for the run. A model of the author's family is never the reviewer.
 - **Answers are tied to what the reviewer was shown.** Each chunk gets a marker derived from the packet digest, which the
@@ -54,13 +62,18 @@ database lease design there is Phase B and needs separate owner approval. Nothin
 - **A per-route breaker** stops all slots from hammering a provider that said 429; the run reports `blockedByBreakers`
   and the queue stays durable. A canary packet with a planted defect disables any route that rubber-stamps it.
 
-## Per ticket: four free reviewers and one paid reviewer
+## Legacy optional ticket evaluator: four free reviewers and one paid reviewer
 
-Owner requirement (13 Dec 2026): every ticket under review gets its own **four independent free reviews (F1 to F4) and one
-independent paid review (P1)**, all of the same pinned candidate. `enqueue-ticket --spec ticket.json` queues the five slot
-packets of one ticket review. They share the ticket key (`code|attempt|candidate|rvq-1|code-review`) and differ only by the
-`|slot=Fn` suffix, so each slot has its own id, generation, lease, journal entries, receipt (`rvq-key`) and idempotency; the
-five slots of one ticket never supersede each other, and a new candidate or attempt supersedes all five.
+The 13 Dec 2026 design required every ticket under review to get its own **four independent free reviews (F1 to F4) and
+one independent paid review (P1)**, all of the same pinned candidate. `enqueue-ticket` can still create that legacy F1–F4/P1
+packet set; only the explicit `ticket-status` command evaluates the fixed 4+1 eligibility rule. Neither command expresses
+current policy. The rule is not consulted by the packet controller, receipt publisher, CI, hooks, or protected landing.
+The following details describe that optional legacy CLI behavior, not requirements for current work.
+
+`enqueue-ticket --spec ticket.json` queues the five slot packets of one ticket review. They share the ticket key
+(`code|attempt|candidate|rvq-1|code-review`) and differ only by the `|slot=Fn` suffix, so each slot has its own id,
+generation, lease, journal entries, receipt (`rvq-key`) and idempotency; the five slots of one ticket never supersede each
+other, and a new candidate or attempt supersedes all five.
 
 - **Free slots** run in the controller like any packet, at the same time (`concurrency >= 4`), and several tickets run side by
   side. Each slot is a separate model call with its own session id (`<agent>/e<epoch>/<packet>/g<gen>`). Slots of one ticket
@@ -70,9 +83,11 @@ five slots of one ticket never supersede each other, and a new candidate or atte
   answers BLOCKED or INCONCLUSIVE is not an acceptance: it is voided and run again (a new generation, at most twice by
   itself); after that `retry --id <slot id>` voids it again. A PASS or CHANGES is never voided, only replaced by a new
   candidate or changed material.
-- **The paid slot is never claimed by the free controller.** `paid-brief --id <P1 id>` prints the brief; whoever runs the paid
-  reviewer (an independent Sonnet session, the existing mandated Sonnet review route) writes its answer with `submit --kind
-paid-verdict`, and the controller ingests it. The answer must echo the paid tag and the candidate, and every PASS check
+- **The paid slot is never claimed by the free controller.** `paid-brief --id <P1 id>` prints the brief; a separate reviewer
+  session can write its answer with `submit --kind paid-verdict`, and the controller ingests it. The optional legacy protocol
+  expects a paid, independent session, but the code checks non-free cost-class/provenance and contributor separation; it does
+  not require Sonnet identity or establish that a current review-policy requirement has been met. The answer must echo the
+  paid tag and the candidate, and every PASS check
   must quote the packet verbatim, exactly as for a free reviewer; session, model, provider and start and end times are
   recorded; the interval must be in the past and under a day. A model that looks free cannot fill the paid slot, and a paid
   answer that is not PASS or CHANGES is refused without using up the slot. Initial verdicts are independent: no reviewer is
@@ -91,7 +106,7 @@ paid-verdict`, and the controller ingests it. The answer must echo the paid tag 
   quotes cannot be imported and is run again. Imports are marked as imported in the receipt and listed by `ticket-status`
   so whoever closes the ticket can re-check them; they go through the same gate as a live review. Nothing is carried over
   to a different candidate.
-- **`ticket-status`** applies the gate. A ticket is `eligible` only when there are four qualifying free verdicts, one
+- **`ticket-status`** applies the optional legacy CLI rule. A ticket is `eligible` only when there are four qualifying free verdicts, one
   qualifying paid verdict, and no blocker. A free verdict qualifies only if it is PASS or CHANGES, covers the whole packet,
   is bound to the packet digest, came from a resolved route that looks free with cost class `free`, is not of the author
   family, and (for PASS) has three anchored checks; neither kind may carry findings on a PASS or lack one on CHANGES. Every
@@ -111,6 +126,10 @@ paid-verdict`, and the controller ingests it. The answer must echo the paid tag 
 
 ## Running
 
+The commands below are optional tooling examples. In particular, `enqueue-ticket` creates the historical five-slot packet set;
+`ticket-status` runs its 4-free-plus-1-paid eligibility evaluator. Do not use that result as the current review-policy or
+landing decision.
+
 ```bash
 # 1. add packets (spec: code, attempt, candidate sha, material or materialFile, authors[])
 node scripts/review-queue.mjs enqueue --dir ~/.ph-review-queue/ctl --spec packet.json --priority 1
@@ -119,7 +138,7 @@ node scripts/review-queue.mjs run --dir ~/.ph-review-queue/ctl --routes kilo:ups
 # 3. run live (one controller per directory; a second start is refused)
 node scripts/review-queue.mjs run --dir ~/.ph-review-queue/ctl --routes kilo:upstage/solar-mini-4-5-free --concurrency 4 --live
 # 3b. add --canary canary.json (a packet spec plus "token") to disable any route that cannot find the planted defect
-# 3c. one ticket review: five slots (F1-F4 free, P1 paid); spec adds acceptance and contributors[] (required)
+# 3c. optional legacy ticket evaluation: five slots (F1-F4 free, P1 paid); spec adds acceptance and contributors[] (required)
 node scripts/review-queue.mjs collect --code PEWORK-274 --out ticket.json --acceptance-file acceptance.txt   # spec from git
 node scripts/review-queue.mjs enqueue-ticket --dir ~/.ph-review-queue/ctl --spec ticket.json
 node scripts/review-queue.mjs ticket-status --dir ~/.ph-review-queue/ctl --expect PEWORK-274=<candidate sha>@1
@@ -194,8 +213,9 @@ the fixture first and starts nothing if it cannot.
   the submitter reports, and the receipt says so. Anyone who can write to the inbox directory can submit as anyone; the
   checks make a forged answer expensive (tag, candidate, verbatim quotes, receipt body digest) and a replay impossible, not
   impossible to fake. Free "sessions" are fresh single model calls, as everywhere else here.
-- Four free slots need four distinct sessions, not four distinct models: with one route configured all four may be the same
-  model. `ticket-status` reports `distinctFreeModels` so the diversity actually achieved is visible; it is a measure, not a gate.
+- When the optional legacy evaluator is used, its four free slots need four distinct sessions, not four distinct models: with
+  one route configured all four may be the same model. `ticket-status` reports `distinctFreeModels` so the diversity actually
+  achieved is visible; it is a measure, not a gate.
 - `ticket-status` shows the free findings to whoever runs it, so initial-verdict independence is a process rule for the paid
   reviewer (it is given the brief, not the status), not something the tool can enforce.
 - Free reviewers are tool-free and see only the packet. A defect that needs the repository around the change is for the paid
@@ -203,7 +223,8 @@ the fixture first and starts nothing if it cannot.
 - One host. The journal is a local file; a second machine needs the Phase B database leases. Lock takeover uses a guard
   file, so two starters racing for a dead controller's lock may both be refused once; starting again succeeds.
 - Free reviewers see one 9 KB slice at a time, so slice-boundary "truncated" complaints still occur; the prompt tells them to
-  ignore them and receipts flag them. A free verdict is triage for the Sonnet gate, never a close.
+  ignore them and receipts flag them. A packet receipt is not a ticket close or a substitute for the current risk-based
+  review and integration requirements.
 - The dry run shows order and waves only; author conflicts and breakers are decided when a packet is claimed.
 - Anyone able to post to King can still deny a receipt by posting a message under its identity first. It is no longer silently
   adopted: the publisher refuses a row that is not exactly the expected message, names the fields that differ and records

@@ -161,6 +161,16 @@ describe('MobileToolSheet', () => {
     expect(card).toHaveClass('pointer-events-auto');
   });
 
+  it('sits above the safe-area-aware bottom bar: the same 4rem plus the bottom inset the bar is sized with', () => {
+    render(<MobileToolSheet isOpen={true} onToggle={vi.fn()} />);
+
+    // `MobileBottomBar` is `h-[calc(4rem+env(safe-area-inset-bottom,0px))]`; a sheet anchored at plain `bottom-16`
+    // would slide under the bar's inset on a notched phone.
+    expect(screen.getByTestId('mobile-tool-sheet').className).toContain(
+      'bottom-[calc(4rem+env(safe-area-inset-bottom,0px))]'
+    );
+  });
+
   it('renders nothing without a document', () => {
     useStoreMock.mockReturnValue([{ toolName: 'draw', hasImage: false }]);
     const { container } = render(<MobileToolSheet isOpen={true} onToggle={vi.fn()} />);

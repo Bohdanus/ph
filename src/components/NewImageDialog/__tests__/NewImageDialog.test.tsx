@@ -81,7 +81,7 @@ const dpiInput = () => screen.getByTestId('new-image-dpi-input') as HTMLInputEle
 const widthInput = () => screen.getByTestId('new-image-width-input') as HTMLInputElement;
 const heightInput = () => screen.getByTestId('new-image-height-input') as HTMLInputElement;
 const opacitySlider = () => screen.getByRole('slider') as HTMLInputElement;
-const backgroundInput = () => screen.getByLabelText('Background') as HTMLInputElement;
+const backgroundInput = () => screen.getByLabelText('Background Contents') as HTMLInputElement;
 
 describe('NewImageDialog presets', () => {
   it('offers every preset and the custom entry', () => {
@@ -374,10 +374,9 @@ describe('NewImageDialog close paths', () => {
   });
 
   it('closes when the backdrop is clicked', () => {
-    const { onClose, onCreate, container } = renderDialog();
+    const { onClose, onCreate } = renderDialog();
 
-    const backdrop = container.querySelector('.fixed.inset-0.bg-black') as HTMLElement;
-    fireEvent.click(backdrop);
+    fireEvent.click(screen.getByTestId('new-image-dialog-backdrop'));
 
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onCreate).not.toHaveBeenCalled();
@@ -599,7 +598,7 @@ describe('NewImageDialog focus ownership', () => {
     width.focus();
     expect(document.activeElement).toBe(width);
 
-    // Clicking the "New Image" title or the "Opacity:" label focuses nothing, so the
+    // Clicking the "New Document" title or the "Opacity:" label focuses nothing, so the
     // browser blurs the control and leaves focus on <body> without firing focusin.
     (document.activeElement as HTMLElement).blur();
 
@@ -701,6 +700,117 @@ describe('NewImageDialog focus ownership', () => {
 
     const dialog = screen.getByRole('dialog');
     expect(dialog).toHaveAttribute('aria-modal', 'true');
-    expect(dialog).toHaveAccessibleName('New Image');
+    expect(dialog).toHaveAccessibleName('New Document');
+  });
+});
+
+describe('NewImageDialog preset tiles and details', () => {
+  const tile = (id: string) => screen.getByTestId(`new-image-preset-tile-${id}`);
+
+  it('shows one tile per preset, each with a title and its dimensions, in a labelled group', () => {
+    renderDialog();
+
+    const group = screen.getByRole('group', { name: 'Document presets' });
+    expect(group.querySelectorAll('button')).toHaveLength(7);
+    expect(tile('a4')).toHaveTextContent('A4');
+    expect(tile('a4')).toHaveTextContent('210 × 297 mm');
+    expect(tile('a4')).toHaveTextContent('2480 × 3508 px');
+    expect(tile('photo-4x6')).toHaveTextContent('Photo 4 × 6 in');
+    expect(tile('photo-4x6')).toHaveTextContent('1200 × 1800 px');
+    expect(tile('custom')).toHaveTextContent('Custom');
+  });
+
+  it('marks the selected tile with aria-pressed and a blue border, and only that one', () => {
+    renderDialog();
+
+    expect(tile('custom')).toHaveAttribute('aria-pressed', 'true');
+    expect(tile('a4')).toHaveAttribute('aria-pressed', 'false');
+    expect(tile('custom').className).toContain('border-blue-600');
+    expect(tile('a4').className).not.toContain('border-blue-600');
+
+    fireEvent.click(tile('a4'));
+
+    expect(tile('a4')).toHaveAttribute('aria-pressed', 'true');
+    expect(tile('a4').className).toContain('border-blue-600');
+    expect(tile('custom')).toHaveAttribute('aria-pressed', 'false');
+    expect(tile('custom').className).not.toContain('border-blue-600');
+  });
+
+  it('fills the same fields as the Preset select when a tile is chosen', () => {
+    renderDialog();
+
+    fireEvent.click(tile('us-letter'));
+
+    expect(presetSelect().value).toBe('us-letter');
+    expect(widthInput().value).toBe('2550');
+    expect(heightInput().value).toBe('3300');
+    expect(dpiInput().value).toBe('300');
+  });
+
+  it('keeps the tiles in step with the select and with editing a dimension', () => {
+    renderDialog();
+
+    fireEvent.change(presetSelect(), { target: { value: 'a5' } });
+    expect(tile('a5')).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.change(widthInput(), { target: { value: '500' } });
+    expect(tile('custom')).toHaveAttribute('aria-pressed', 'true');
+    expect(tile('a5')).toHaveAttribute('aria-pressed', 'false');
+    expect(presetSelect().value).toBe('custom');
+  });
+
+  it('shows pixel dimensions on the tiles at the chosen resolution', () => {
+    renderDialog();
+    fireEvent.click(tile('a4'));
+
+    fireEvent.change(dpiInput(), { target: { value: '150' } });
+
+    expect(tile('a4')).toHaveTextContent('1240 × 1754 px');
+    expect(tile('us-letter')).toHaveTextContent('1275 × 1650 px');
+  });
+
+  it('creates what the chosen tile describes', () => {
+    const { onCreate } = renderDialog();
+
+    fireEvent.click(tile('photo-4x6'));
+    fireEvent.click(screen.getByTestId('new-image-dialog-submit-button'));
+
+    expect(onCreate).toHaveBeenCalledWith({
+      color: '#ffffff',
+      opacity: 1,
+      size: { width: 1200, height: 1800 },
+      isBedrock: true,
+    });
+  });
+
+  it('groups the fields under Preset Details and ends with Close and Create', () => {
+    renderDialog();
+
+    expect(screen.getByRole('heading', { name: 'Preset Details' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Width (px)')).toBeInTheDocument();
+    expect(screen.getByLabelText('Height (px)')).toBeInTheDocument();
+    expect(screen.getByLabelText('Background Contents')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Close$/ })).toBe(screen.getByTestId('new-image-dialog-cancel-button'));
+    expect(screen.getByRole('button', { name: 'Create' })).toBe(screen.getByTestId('new-image-dialog-submit-button'));
+  });
+
+  it('shows the resolution field only for a physical preset', () => {
+    renderDialog();
+    expect(screen.queryByLabelText('Resolution (DPI)')).toBeNull();
+
+    fireEvent.click(tile('a3'));
+    expect(screen.getByLabelText('Resolution (DPI)')).toBe(dpiInput());
+
+    fireEvent.click(tile('custom'));
+    expect(screen.queryByLabelText('Resolution (DPI)')).toBeNull();
+  });
+
+  it('closes from the footer Close button without creating', () => {
+    const { onClose, onCreate } = renderDialog();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Close$/ }));
+
+    expect(onClose).toHaveBeenCalled();
+    expect(onCreate).not.toHaveBeenCalled();
   });
 });

@@ -220,4 +220,47 @@ describe('SelectionMarchingAnts', () => {
 
     delete storeState.viewState;
   });
+
+  it('uses zoom x fitScaleCompensation as the view zoom and follows a change without a remount', () => {
+    storeState.selections = [polygon()];
+    storeState.viewState = { ...DEFAULT_VIEW_STATE, zoom: 2, fitScaleCompensation: 2 };
+    const canvas = document.createElement('canvas');
+    canvas.width = 200;
+    canvas.height = 120;
+    const ctx = createMockCanvasContext(canvas);
+    canvas.getContext = vi.fn(() => ctx) as unknown as HTMLCanvasElement['getContext'];
+    const overlayRef = { current: canvas };
+    const view = render(<SelectionMarchingAnts overlayRef={overlayRef} enabled />);
+
+    frame();
+    // The canvas is scaled by `effectiveViewZoom` = zoom * compensation = 4, not by `zoom` alone.
+    expect(ctx.lineWidth).toBe(0.25);
+    expect(ctx.setLineDash).toHaveBeenLastCalledWith([1.5, 1.5]);
+
+    storeState.viewState = { ...DEFAULT_VIEW_STATE, zoom: 0.5 };
+    view.rerender(<SelectionMarchingAnts overlayRef={overlayRef} enabled />);
+    frame();
+
+    // A stale ref would keep drawing at 4.
+    expect(ctx.lineWidth).toBe(2);
+    expect(ctx.setLineDash).toHaveBeenLastCalledWith([12, 12]);
+    delete storeState.viewState;
+  });
+
+  it('does not treat the physical device pixel ratio or the view rotation and pan as view zoom', () => {
+    vi.stubGlobal('devicePixelRatio', 2);
+    try {
+      storeState.selections = [polygon()];
+      storeState.viewState = { ...DEFAULT_VIEW_STATE, zoom: 1, rotation: 90, panX: 120, panY: -40 };
+
+      const { ctx } = setup();
+      frame();
+
+      expect(ctx.lineWidth).toBe(1);
+      expect(ctx.setLineDash).toHaveBeenCalledWith([6, 6]);
+    } finally {
+      vi.unstubAllGlobals();
+      delete storeState.viewState;
+    }
+  });
 });

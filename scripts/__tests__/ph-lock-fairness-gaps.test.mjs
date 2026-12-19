@@ -375,7 +375,7 @@ describe('ticket queue: the fail-open cap', () => {
   // waitForTurn counts every replacement over the whole wait and never resets. A waiter whose ticket is removed eleven times,
   // each time after it had seen the replacement, gives up its place and logs. Either reset the counter once a replacement is
   // seen (then remove `.fails`), or change the sentence to "ten replacements in total".
-  it.fails('only counts replacement tickets that were never seen', async () => {
+  it('only counts replacement tickets that were never seen', async () => {
     const { lockDir } = fixture();
     vi.useFakeTimers();
     const ahead = createTicket(lockDir, CLASS, { cmd: 'ahead' });
@@ -461,7 +461,7 @@ describe('ph-lock acquisition: ticket wiring', () => {
 
   // PROPOSED TRIPWIRE: production should say so (once) when it runs without queue ordering because no ticket could be made, as it
   // already does when replacement tickets are never seen. Today the fail-open is silent. Remove `.fails` once a line is logged.
-  it.fails('says so, once, when it has to run without a ticket', async () => {
+  it('says so, once, when it has to run without a ticket', async () => {
     const { lockDir, env } = fixture();
     mkdirSync(lockDir, { recursive: true });
     writeFileSync(path.join(lockDir, 'tickets'), 'not a directory');
@@ -499,7 +499,7 @@ describe('ph-lock acquisition: ticket wiring', () => {
   // PROPOSED TRIPWIRE: a start-token mismatch must prove a reused pid dead even when the pid is one this user may not signal
   // (EPERM). ticketOwnerLive returns true on EPERM before it ever compares the tokens, so a dead waiter whose pid was reused by a
   // root-owned process keeps its ticket (and, until it goes stale, the head of the line) for as long as that process lives.
-  it.fails('treats a reused pid as dead even when signalling it is not permitted', () => {
+  it('treats a reused pid as dead even when signalling it is not permitted', () => {
     const record = { id: 'ghost', pid: 4242, startToken: 'T-old' };
     const kill = vi.spyOn(process, 'kill').mockImplementation(() => {
       throw Object.assign(new Error('not permitted'), { code: 'EPERM' });
@@ -509,5 +509,33 @@ describe('ph-lock acquisition: ticket wiring', () => {
     } finally {
       kill.mockRestore();
     }
+  });
+
+  it('drops its ticket as soon as it falls back without ordering, while its keeper is still queued on the slot', async () => {
+    const { lockDir, env } = fixture();
+    const holder = await acquire(CLASS, { env, cwd: REPO_ROOT, command: 'holder', log: quiet });
+    expect(holder.protected).toBe(true);
+    const directory = ticketDirectory(lockDir, CLASS);
+    mkdirSync(directory, { recursive: true });
+    const ghost = path.join(directory, '000000000001.ticket');
+    writeFileSync(ghost, JSON.stringify({ seq: 1, id: 'ghost', pid: process.pid, startToken: null }));
+    chmodSync(ghost, 0o000); // exists but cannot be read: the queue cannot tell whether anyone is ahead
+    const lines = [];
+    const pending = acquire(CLASS, {
+      env,
+      cwd: REPO_ROOT,
+      command: 'waiter',
+      log: (line) => lines.push(line),
+      queuePollMs: 5,
+    });
+    await until(() => lines.some((line) => /cannot read queue reliably/.test(line)), 'the fallback diagnostic');
+    const tickets = () => readdirSync(directory).filter((name) => name.endsWith('.ticket'));
+    await until(() => !tickets().includes('000000000002.ticket'), 'the waiter to drop its ticket');
+    chmodSync(ghost, 0o600);
+    await holder.release();
+    const lock = await pending;
+    expect(lock.protected).toBe(true);
+    await lock.release();
+    rmSync(ghost, { force: true });
   });
 });

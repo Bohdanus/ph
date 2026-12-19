@@ -15,22 +15,21 @@ export const HOOK_NAMES = [
 ];
 export const VALIDATION_HOOKS = ['pre-commit', 'pre-push'];
 
-export const HUMAN_MACHINE_FILE = '/etc/ph-human-machine';
+/**
+ * Hook-free human clones need no machine-level opt-in and no administrator step. The only gate left is that the
+ * provisioning command is not run from inside an agent session: an agent's environment carries one of these
+ * variables, a person's terminal does not. A local hook-free clone is a workflow convenience, not a security
+ * boundary (a same-user process can always edit its own Git config), so required CI, protected branches and
+ * restricted publication credentials on the remotes remain the real protection.
+ */
+export const AGENT_ENV_PATTERN = /^(CODEX_|KILO_|COPILOT_|CLAUDE_CODE_|CLAUDECODE$)/i;
 
-// The machine administrator provisions this opt-in outside the repository.
-export function humanMachineAllowed(file = HUMAN_MACHINE_FILE, stat = lstatSync, read = readFileSync) {
-  try {
-    const info = stat(file);
-    return (
-      info.isFile() &&
-      !info.isSymbolicLink() &&
-      info.uid === 0 &&
-      (info.mode & 0o022) === 0 &&
-      read(file, 'utf8').trim() === 'ph-human-machine-v1'
-    );
-  } catch {
-    return false;
-  }
+export function agentSessionEnvironment(env = process.env) {
+  return Object.keys(env).some((key) => AGENT_ENV_PATTERN.test(key));
+}
+
+export function humanProvisioningAllowed(env = process.env) {
+  return !agentSessionEnvironment(env);
 }
 
 // Opt-outs may omit only the managed validation scripts. Review these hashes
@@ -203,8 +202,6 @@ export function readProfile(cwd, { allowUnguardedHuman = false } = {}) {
   // Linked worktrees continue to use the common managed hooks.
   const humanClone = gitAt(location.root, ['config', '--get', 'ph.humanClone'], { optional: true });
   if (humanClone !== null) {
-    if (!humanMachineAllowed() && !allowUnguardedHuman)
-      throw new Error('hook-free human profile requires machine opt-in; run npm run nohuman to restore hooks');
     const manifestPath = join(location.gitDir, 'ph-protection-profile.json');
     if (humanClone !== 'true' || !location.primary || !regularFile(manifestPath))
       throw new Error('invalid standalone human profile');
@@ -260,9 +257,6 @@ export function readProfile(cwd, { allowUnguardedHuman = false } = {}) {
     return { ...location, mode: 'strict', hooks: [] };
   }
   if (!['human', 'agent', 'strict', 'linked'].includes(mode)) throw new Error('unknown protection profile');
-  if (mode === 'human' && !humanMachineAllowed() && !allowUnguardedHuman) {
-    throw new Error('human profile requires machine opt-in; run npm run nohuman to restore hooks');
-  }
   // Git copies config.worktree when adding a worktree. A copied primary
   // human hooks path must use the shared gate in the new checkout.
   if (!location.primary && mode === 'human') {

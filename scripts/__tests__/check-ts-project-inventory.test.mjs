@@ -1,10 +1,16 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { compareInventory, main, parseGitLsFilesZ, parseTscList } from '../check-ts-project-inventory.mjs';
+import {
+  compareInventory,
+  isDependencyPath,
+  main,
+  parseGitLsFilesZ,
+  parseTscList,
+} from '../check-ts-project-inventory.mjs';
 
 // The suite spawns git/node children, so a test costs spawn count, not computation; the 5s default is a coin flip on a loaded runner.
 vi.setConfig({ testTimeout: 30_000 });
@@ -158,6 +164,94 @@ describe('comparing exact repo-relative paths', () => {
 
   it('has nothing to say for no tracked files', () => {
     expect(check([], '')).toEqual({ uncovered: [], unsupported: [] });
+  });
+});
+
+describe('dependency paths under node_modules', () => {
+  const root = '/work/repo';
+  const parse = (lines, options) => parseTscList(lines.join('\n') + '\n', root, options);
+
+  it('documents dropping, not returning, dependency lines, and the code agrees', () => {
+    const source = readFileSync(SCRIPT, 'utf8');
+    expect(source).not.toMatch(/returned separately/);
+    expect(source).toMatch(/dropped/);
+    const parsed = parse(['/work/repo/node_modules/pkg/index.d.ts', '/work/repo/src/a.ts']);
+    expect([...parsed.included]).toEqual(['src/a.ts']);
+    expect(parsed.outside).toEqual([]);
+  });
+
+  it('drops a node_modules path and a nested node_modules path', () => {
+    const parsed = parse([
+      '/work/repo/node_modules/pkg/a.ts',
+      '/work/repo/packages/app/node_modules/pkg/a.ts',
+      '/work/repo/node_modules/a/node_modules/b/a.ts',
+      '/work/repo/src/a.ts',
+    ]);
+    expect([...parsed.included]).toEqual(['src/a.ts']);
+    expect(parsed.outside).toEqual([]);
+  });
+
+  it('keeps a path that contains the text node_modules but not as a directory segment', () => {
+    const names = ['my_node_modules_x/a.ts', 'src/node_modules_x/a.ts', 'src/x_node_modules/a.ts', 'src/node_modules'];
+    expect([...parse(names.map((name) => `${root}/${name}`)).included]).toEqual(names);
+    expect(isDependencyPath('my_node_modules_x/a.ts')).toBe(false);
+    expect(isDependencyPath('a/node_modules/b.ts')).toBe(true);
+    expect(isDependencyPath('node_modules/b.ts')).toBe(true);
+    expect(isDependencyPath('a/node_modules')).toBe(false);
+  });
+
+  it('drops dependency paths written with Windows separators only in windows mode', () => {
+    const lines = ['C:\\work\\repo\\node_modules\\pkg\\a.ts', 'C:/work/repo/src/a.ts', 'C:\\work\\repo\\src\\b.ts'];
+    const windows = parseTscList(lines.join('\r\n') + '\r\n', 'C:\\work\\repo', { pathMode: 'windows' });
+    expect([...windows.included]).toEqual(['src/a.ts', 'src/b.ts']);
+    expect(windows.outside).toEqual([]);
+    const posix = parseTscList('/work/repo/node_modules\\pkg\\a.ts\n', root);
+    expect([...posix.included]).toEqual(['node_modules\\pkg\\a.ts']);
+  });
+
+  it('ignores blank and diagnostic-looking lines without treating them as files', () => {
+    const parsed = parse(['', '   ', 'error TS2307: Cannot find module', '/work/repo/src/a.ts', '']);
+    expect([...parsed.included]).toEqual(['src/a.ts']);
+    expect(parsed.outside).toEqual(['   ', 'error TS2307: Cannot find module']);
+  });
+
+  it('keeps a symlinked workspace package, whose real path is not under node_modules', () => {
+    const base = mkdtempSync(join(tmpdir(), 'ts-inventory-link-'));
+    directories.push(base);
+    const repo = join(base, 'repo');
+    mkdirSync(join(repo, 'packages', 'pkg', 'src'), { recursive: true });
+    mkdirSync(join(repo, 'node_modules'));
+    writeFileSync(join(repo, 'packages', 'pkg', 'src', 'a.ts'), 'export {};\n');
+    try {
+      symlinkSync(join(repo, 'packages', 'pkg'), join(repo, 'node_modules', 'pkg'), 'junction');
+    } catch (cause) {
+      if (process.platform === 'win32') return; // creating a link may need a privilege there
+      throw cause;
+    }
+    const printed = realpathSync(join(repo, 'node_modules', 'pkg', 'src', 'a.ts')).replace(/\\/g, '/');
+    const repoPath = realpathSync(repo).replace(/\\/g, '/');
+    expect(printed).toBe(`${repoPath}/packages/pkg/src/a.ts`);
+    const parsed = parseTscList(`${printed}\n`, repoPath);
+    expect([...parsed.included]).toEqual(['packages/pkg/src/a.ts']);
+    // A workspace outside the root is reported, not dropped; a real dependency outside the root is not.
+    const external = parseTscList('/elsewhere/pkg/src/a.ts\n/elsewhere/node_modules/dep/a.ts\n', repoPath);
+    expect(external.outside).toEqual(['/elsewhere/pkg/src/a.ts', '/elsewhere/node_modules/dep/a.ts']);
+    const lines = [];
+    const listFile = join(base, 'tsc.txt');
+    writeFileSync(listFile, '/elsewhere/pkg/src/a.ts\n/elsewhere/node_modules/dep/a.ts\n');
+    main(['--root', repo, '--tsc-list', listFile], {
+      log: () => {},
+      error: (line) => lines.push(line),
+      readTracked: () => ({ paths: [], undecodable: [] }),
+    });
+    expect(lines).toEqual(['!UNPREFIXED /elsewhere/pkg/src/a.ts']);
+  });
+
+  it('keeps a tracked file uncovered when tsc printed it only through a node_modules link', () => {
+    const parsed = parse(['/work/repo/node_modules/pkg/src/a.ts']);
+    expect(compareInventory({ tracked: ['packages/pkg/src/a.ts'], included: parsed.included }).uncovered).toEqual([
+      'packages/pkg/src/a.ts',
+    ]);
   });
 });
 

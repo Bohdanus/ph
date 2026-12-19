@@ -330,9 +330,11 @@ on it.
 Review the diff **before** merging, and make the reviewers genuinely independent
 of the chat that wrote it.
 
-- **How many:** follow `AGENTS.md` and `docs/CODE-REVIEW.md`: one fresh read-only
-  review for non-trivial changes, two independent reviewers for cross-module or
-  high-risk changes. A stale review does not cover a changed candidate tree.
+- **How many:** follow `AGENTS.md`, `docs/CODE-REVIEW.md`, and the current risk
+  contract: ordinary A/B work gets one bounded read-only local review with depth matched
+  to risk; C-risk needs a trusted independent non-author review plus affected integration
+  evidence. Add reviewers only for distinct required coverage. A stale review does not
+  cover a changed candidate tree.
 - **Independence means:** a fresh context that has not read the implementing
   chat's reasoning. Give the reviewer the diff, the requirement from step 2, and
   the platform contract — **not** the author's justification. A reviewer told

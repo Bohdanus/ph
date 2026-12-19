@@ -82,6 +82,38 @@ describe('detSqrt and detHypot', () => {
     expect(detHypot(Infinity, 1)).toBe(Infinity);
     expect(detHypot(NaN, 1)).toBeNaN();
   });
+
+  it('detHypot overflow boundary near 1e154 and underflow boundary near 1e-154', () => {
+    // JSDoc: overflows to Infinity above ~1e154, loses accuracy below ~1e-154, zero below ~1.5e-162
+    // Test just below overflow threshold
+    const nearOverflow = 9e153;
+    expect(Number.isFinite(detHypot(nearOverflow, 0))).toBe(true);
+    expect(detHypot(nearOverflow, 0)).toBeCloseTo(nearOverflow, 14);
+    // Test just above overflow threshold (should be Infinity)
+    expect(detHypot(2e154, 0)).toBe(Infinity);
+    expect(detHypot(1e154, 1e154)).toBe(Infinity);
+
+    // Test underflow region - detHypot uses detSqrt(a*a + b*b), so a*a underflows first
+    const nearUnderflow = 1e-154;
+    expect(Number.isFinite(detHypot(nearUnderflow, 0))).toBe(true);
+    expect(detHypot(nearUnderflow, 0)).toBeCloseTo(nearUnderflow, 10);
+
+    // Very small values where a*a underflows to 0 (below ~1.5e-162)
+    expect(detHypot(1e-162, 0)).toBe(0);
+    expect(detHypot(1e-163, 1e-163)).toBe(0);
+  });
+
+  it('detHypot handles mixed large/small without spurious overflow', () => {
+    // One large, one small - should not overflow from cross term
+    expect(detHypot(1e150, 1e-150)).toBeCloseTo(1e150, 10);
+    expect(detHypot(1e-150, 1e150)).toBeCloseTo(1e150, 10);
+  });
+
+  it('detHypot preserves exact Pythagorean triples at scale boundaries', () => {
+    // 3-4-5 scaled to near overflow/underflow
+    expect(detHypot(3e150, 4e150)).toBe(5e150);
+    expect(detHypot(3e-150, 4e-150)).toBeCloseTo(5e-150, 14);
+  });
 });
 
 describe('detAtan2', () => {
@@ -197,6 +229,55 @@ describe('detLn and detExpNeg', () => {
       previous = y;
     }
   });
+
+  it('detLn scaling loop boundaries at exact sqrt(2) and 1/sqrt(2)', () => {
+    const SQRT2 = 1.4142135623730951;
+    const INV_SQRT2 = 0.7071067811865476;
+
+    // Exact boundary values used in while loop conditions (lines 161, 165 in source)
+    // m >= SQRT2 triggers scaling down; m < INV_SQRT2 triggers scaling up
+    expect(detLn(SQRT2)).toBeCloseTo(Math.log(SQRT2), 14);
+    expect(detLn(INV_SQRT2)).toBeCloseTo(Math.log(INV_SQRT2), 14);
+
+    // Just above/below the boundaries
+    expect(detLn(SQRT2 * (1 + 2 ** -52))).toBeCloseTo(Math.log(SQRT2 * (1 + 2 ** -52)), 14);
+    expect(detLn(SQRT2 * (1 - 2 ** -52))).toBeCloseTo(Math.log(SQRT2 * (1 - 2 ** -52)), 14);
+    expect(detLn(INV_SQRT2 * (1 + 2 ** -52))).toBeCloseTo(Math.log(INV_SQRT2 * (1 + 2 ** -52)), 14);
+    expect(detLn(INV_SQRT2 * (1 - 2 ** -52))).toBeCloseTo(Math.log(INV_SQRT2 * (1 - 2 ** -52)), 14);
+
+    // Powers of 2 that land exactly on boundaries after scaling
+    // 2^0.5 = sqrt(2), 2^-0.5 = 1/sqrt(2)
+    for (let e = -100; e <= 100; e++) {
+      const x = Math.pow(2, e + 0.5);
+      expect(relErr(detLn(x), Math.log(x))).toBeLessThan(2e-15);
+    }
+  });
+
+  it('detExpNeg table boundary at k=-1074 (subnormal transition)', () => {
+    // Source: if (k < -1074) return p * 0.5 * POW2_NEG[1074]; else return p * POW2_NEG[-k]
+    // k = round(x * INV_LN2), INV_LN2 ≈ 1.4426950408889634
+    // Boundary: k = -1074  => x ≈ -1074 / INV_LN2 ≈ -744.44
+    //         k = -1075  => x ≈ -1075 / INV_LN2 ≈ -745.13 (enters subnormal path)
+
+    // Test the exact k=-1074 boundary (uses POW2_NEG[1074] directly)
+    const x_k1074 = -1074 / 1.4426950408889634;
+    expect(detExpNeg(x_k1074)).toBeCloseTo(Math.exp(x_k1074), 12);
+
+    // Test just below boundary (k = -1075, uses p * 0.5 * POW2_NEG[1074] path)
+    const x_k1075 = -1075 / 1.4426950408889634;
+    expect(detExpNeg(x_k1075)).toBeCloseTo(Math.exp(x_k1075), 10);
+
+    // Test the subnormal range explicitly around the transition
+    for (const x of [-744.44, -744.5, -744.8, -745.0, -745.13, -745.133, -745.14]) {
+      expect(detExpNeg(x)).toBeCloseTo(Math.exp(x), 10);
+    }
+
+    // Verify the table has correct length for 0..1100 (k up to -1100)
+    // -1100 / 1.44 ≈ -763, which is in the subnormal/zero transition
+    // Test a value that should still be in the table range
+    expect(detExpNeg(-740)).toBeGreaterThan(0);
+    expect(detExpNeg(-1150)).toBe(0); // well into zero range
+  });
 });
 
 describe('sRGB tables', () => {
@@ -250,6 +331,49 @@ describe('sRGB tables', () => {
     expect(srgbToLinearDet(Infinity)).toBe(1);
     expect(srgbToLinearDet(NaN)).toBe(0);
     for (const bad of [-1, 256, 1.5, NaN]) expect(srgbDecode8(bad)).toBeNaN();
+  });
+
+  it('srgbToLinearDet edge cases around the 0.04045 threshold', () => {
+    const THRESHOLD = 0.04045;
+
+    // Exactly at threshold: uses linear path c / 12.92
+    expect(srgbToLinearDet(THRESHOLD)).toBe(THRESHOLD / 12.92);
+
+    // Just below threshold (linear path)
+    const justBelow = THRESHOLD * (1 - 2 ** -52);
+    expect(srgbToLinearDet(justBelow)).toBe(justBelow / 12.92);
+
+    // Just above threshold (exponential path: detExpNeg(2.4 * detLn((c + 0.055) / 1.055)))
+    const justAbove = THRESHOLD * (1 + 2 ** -52);
+    const wantAbove = Math.exp(2.4 * Math.log((justAbove + 0.055) / 1.055));
+    expect(srgbToLinearDet(justAbove)).toBeCloseTo(wantAbove, 12);
+
+    // Verify continuity at threshold (both paths should give ~same value)
+    const linearAtThreshold = THRESHOLD / 12.92;
+    const expAtThreshold = Math.exp(2.4 * Math.log((THRESHOLD + 0.055) / 1.055));
+    expect(Math.abs(linearAtThreshold - expAtThreshold)).toBeLessThan(1e-8);
+
+    // Additional boundary: c = 0 and c = 1
+    expect(srgbToLinearDet(0)).toBe(0);
+    expect(srgbToLinearDet(-0)).toBe(0);
+    expect(srgbToLinearDet(1)).toBe(1);
+    expect(srgbToLinearDet(1.0000000000000002)).toBe(1);
+
+    // Negative and NaN clamp to 0
+    expect(srgbToLinearDet(-1)).toBe(0);
+    expect(srgbToLinearDet(-Infinity)).toBe(0);
+    expect(srgbToLinearDet(NaN)).toBe(0);
+
+    // Large positive clamps to 1
+    expect(srgbToLinearDet(Infinity)).toBe(1);
+    expect(srgbToLinearDet(1e100)).toBe(1);
+  });
+
+  it('srgbToLinearDet matches srgbDecode8 table for all 256 byte values', () => {
+    for (let i = 0; i < 256; i++) {
+      const c = i / 255;
+      expect(srgbToLinearDet(c)).toBe(srgbDecode8(i));
+    }
   });
 });
 
