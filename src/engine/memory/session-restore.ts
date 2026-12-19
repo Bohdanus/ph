@@ -64,12 +64,23 @@ export async function restoreSession<C extends RestoreCandidate>(
   try {
     candidate = await owner.prepare(stream, signal);
   } catch (error) {
-    await stream.return(undefined);
+    try {
+      await stream.return(undefined);
+    } catch (closeError) {
+      return { status: 'failed', error: new AggregateError([error, closeError], 'Restore and stream cleanup failed') };
+    }
     return signal?.aborted ? { status: 'cancelled' } : { status: 'failed', error };
+  }
+  let streamFailure: { error: unknown } | undefined;
+  try {
+    await stream.return(undefined);
+  } catch (error) {
+    streamFailure = { error };
   }
   let result: RestoreResult<C>;
   try {
-    if (!consumed) result = { status: 'failed', error: new Error('snapshot stream not fully consumed') };
+    if (streamFailure) result = { status: 'failed', error: streamFailure.error };
+    else if (!consumed) result = { status: 'failed', error: new Error('snapshot stream not fully consumed') };
     else if (signal?.aborted) result = { status: 'cancelled' };
     else if (!owner.isCurrent(token, ref)) result = { status: 'stale' };
     else {
@@ -83,8 +94,6 @@ export async function restoreSession<C extends RestoreCandidate>(
     }
   } catch (error) {
     result = { status: 'failed', error };
-  } finally {
-    await stream.return(undefined);
   }
   try {
     await candidate.dispose();
