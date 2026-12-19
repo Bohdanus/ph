@@ -1499,25 +1499,26 @@ describe('controller-bound CLI model integration', () => {
   );
 });
 
-describe('conditional one-shot free interpretation', () => {
-  function packetFixture() {
-    const input = buildDelivery(playwrightReport());
-    const packet = collectEvidence({ manifest: input.manifest, deliveries: [input.delivery] }).packet;
-    packet.sources[0].repository = 'Bohdanus/ph';
-    packet.sources[0].channel = 'mirror';
-    return packet;
-  }
+function packetFixture() {
+  const input = buildDelivery(playwrightReport());
+  const packet = collectEvidence({ manifest: input.manifest, deliveries: [input.delivery] }).packet;
+  packet.sources[0].repository = 'Bohdanus/ph';
+  packet.sources[0].channel = 'mirror';
+  return packet;
+}
 
-  const model = 'nvidia/nemotron-3-ultra-550b-a55b:free';
-  const questionFor = (packet) => ({
-    id: 'cause-check-1',
-    type: 'unresolved-interpretation',
-    text: 'Do these two synthetic failures share a cause?',
-    failureIds: [packet.failures[0].id],
-    public: true,
-    sanitized: true,
-  });
-  const verified = { provider: 'kilo', model, validated: true, snapshotId: 'quota-20261218-1' };
+const model = 'nvidia/nemotron-3-ultra-550b-a55b:free';
+const questionFor = (packet) => ({
+  id: 'cause-check-1',
+  type: 'unresolved-interpretation',
+  text: 'Do these two synthetic failures share a cause?',
+  failureIds: [packet.failures[0].id],
+  public: true,
+  sanitized: true,
+});
+const verified = { provider: 'kilo', model, validated: true, snapshotId: 'quota-20261218-1' };
+
+describe('conditional one-shot free interpretation', () => {
   const makeJournal = (events) => ({
     async lookup() {
       return { status: 'available' };
@@ -2553,15 +2554,17 @@ describe('conditional one-shot free interpretation', () => {
 });
 
 describe('Windows journal durability boundary', () => {
-  it.skipIf(process.platform !== 'win32')(
-    'refuses model extraction before a provider call when directory fsync is unavailable',
-    async () => {
-      const packet = packetFixture();
-      const question = questionFor(packet);
-      const directory = await mkdtemp(join(tmpdir(), 'ci-evidence-journal-windows-'));
-      temporaryDirectories.push(directory);
-      let calls = 0;
-      const result = await interpretUnresolvedQuestion({
+  it('refuses model extraction before a provider call when directory fsync is unavailable', async () => {
+    const packet = packetFixture();
+    const question = questionFor(packet);
+    const directory = await mkdtemp(join(tmpdir(), 'ci-evidence-journal-windows-'));
+    temporaryDirectories.push(directory);
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    let calls = 0;
+    let result;
+    try {
+      Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+      result = await interpretUnresolvedQuestion({
         packet,
         question,
         route: { provider: 'kilo', model },
@@ -2575,15 +2578,17 @@ describe('Windows journal durability boundary', () => {
           throw new Error('unsupported directory sync must block the provider call');
         },
       });
-      expect(result).toMatchObject({
-        status: 'not-run',
-        reason: 'durable-call-journal-read-failed',
-        detail: expect.stringContaining('use WSL'),
-      });
-      expect(calls).toBe(0);
-      expect(await readdir(directory)).toEqual([]);
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
     }
-  );
+    expect(result).toMatchObject({
+      status: 'not-run',
+      reason: 'durable-call-journal-read-failed',
+      detail: expect.stringContaining('use WSL'),
+    });
+    expect(calls).toBe(0);
+    expect(await readdir(directory)).toEqual([]);
+  });
 });
 
 describe.skipIf(process.platform === 'win32')('durable call allowance file journal', () => {
