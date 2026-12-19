@@ -29,8 +29,26 @@ const getFocusable = (panel: HTMLElement) =>
  * dependency on its identity would re-run the effect on every render, re-steal
  * focus into the panel and re-fire the restore. The effect must run exactly
  * when `isOpen` flips, and `panelRef` is stable for the component's lifetime.
+ *
+ * `ownsKeyboard` is the `useDialogFocusContainment` rule applied to a drawer: the app's
+ * shortcut layer (`useKeyboardEvents`) is a document listener whose only suppression test is
+ * an editable target, and a drawer's panel and buttons are not editable, so without it `j`,
+ * Undo or Rotate View's Escape reset still act on the document behind an open drawer
+ * (PEWORK-1073). With it the listener runs in the document CAPTURE phase — ahead of the
+ * shortcut layer, which mounted first and so would otherwise run first in the bubble phase —
+ * and stops every keydown there, Escape and Tab still handled as above. It stops propagation only:
+ * the browser's default action (Enter or Space activating a button, Tab moving focus) is
+ * left alone. Opt-in, because the Layers drawer hosts inline rename and its own key
+ * handling (PEWORK-636). Because the stop happens at document CAPTURE, the event never
+ * reaches its target or React's root listener: an `onKeyDown` inside an `ownsKeyboard` drawer
+ * will never fire, so key handling for such a drawer has to go through this hook.
  */
-export function useModalA11y(isOpen: boolean, onClose: () => void, panelRef: RefObject<HTMLElement | null>) {
+export function useModalA11y(
+  isOpen: boolean,
+  onClose: () => void,
+  panelRef: RefObject<HTMLElement | null>,
+  { ownsKeyboard = false }: { ownsKeyboard?: boolean } = {}
+) {
   const onCloseRef = useRef(onClose);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
 
@@ -47,6 +65,8 @@ export function useModalA11y(isOpen: boolean, onClose: () => void, panelRef: Ref
     if (!activeElement || !panel?.contains(activeElement)) panel?.focus();
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (ownsKeyboard) event.stopPropagation();
+
       if (event.key === 'Escape') {
         event.preventDefault();
         onCloseRef.current();
@@ -80,13 +100,13 @@ export function useModalA11y(isOpen: boolean, onClose: () => void, panelRef: Ref
       }
     };
 
-    document.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('keydown', handleKeyDown, ownsKeyboard);
 
     return () => {
-      document.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('keydown', handleKeyDown, ownsKeyboard);
       const restoreTo = restoreFocusRef.current;
       restoreFocusRef.current = null;
       if (panel && !panel.isConnected) restoreTo?.focus();
     };
-  }, [isOpen, panelRef]);
+  }, [isOpen, panelRef, ownsKeyboard]);
 }
