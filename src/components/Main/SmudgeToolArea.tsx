@@ -16,6 +16,8 @@ import {
   planSmudgePickup,
 } from '../../tools/smudgePickup.ts';
 import ConfirmDialog from '../ConfirmDialog/ConfirmDialog.tsx';
+import { sameLayerExceptPresentation } from '../../contexts/layer-presentation.ts';
+import type { Layer, LayerPreviewRecord } from '../../contexts/layer-types.ts';
 
 /**
  * The args one gesture records. Everything the renderer needs beyond the toolbar settings is
@@ -69,8 +71,26 @@ const afterNextPaint = (): Promise<void> =>
     else setTimeout(resolve, 0);
   });
 
+/**
+ * What a held stroke was drawn against, read from the LIVE store at pointer-up (PEWORK-1047). The dialog leaves the
+ * document unowned (the gesture claim ends at pointer-up), and the component re-renders under any change, so the
+ * `updateLayerByTool` that "Wait" reaches is a fresh closure whose render-snapshot check cannot see what changed
+ * while the user was deciding. Every timeline change moves `historyIndex` (undo, redo) or `branchRevision` (any
+ * append, a disabled-step toggle); a document replacement or switch moves `documentId`/`documentRevision`; the layer
+ * record catches a change to the target made outside the timeline. `preview` is the frozen preview this stroke left,
+ * so only that record, never another owner's, is dropped.
+ */
+type HeldScope = {
+  documentId: string;
+  documentRevision: number;
+  branchRevision: number;
+  historyIndex: number;
+  layer: Layer | undefined;
+  preview: LayerPreviewRecord | undefined;
+};
+
 /** A stroke held back at pointer-up until the user decides: captured copies, so nothing aliases a ref the hook resets. */
-type HeldStroke = { id: string; toolArgs: SmudgeToolArgs };
+type HeldStroke = { id: string; toolArgs: SmudgeToolArgs; scope: HeldScope };
 
 type smudgeToolAreaProps = {
   className?: string;
@@ -133,7 +153,18 @@ type smudgeToolAreaProps = {
  * are untouched.
  */
 export const SmudgeToolArea = ({ className }: smudgeToolAreaProps) => {
-  const [{ containerRef, activeLayerId, layers, totalSize, documentFrame, color: foreground }] = useStore();
+  const [
+    {
+      containerRef,
+      activeLayerId,
+      layers,
+      totalSize,
+      documentFrame,
+      color: foreground,
+      getCurrentState,
+      previewLayers,
+    },
+  ] = useStore();
   const documentBounds: Pos = { ...(documentFrame ?? documentFrameFromSize(totalSize)) };
   const { tempUpdateLayer, updateLayerByTool, cancelLayerPreview } = useLayers();
   const { toolArgs } = useCurrentTool();
@@ -235,7 +266,19 @@ export const SmudgeToolArea = ({ className }: smudgeToolAreaProps) => {
           // Hold the stroke, not the gesture: the hook has already ended the gesture, and the
           // modal covers the surface until the user answers.
           slowStrokeRef.current = false;
-          heldStrokeRef.current = { id: activeLayerId!, toolArgs: commitArgs };
+          const current = getCurrentState();
+          heldStrokeRef.current = {
+            id: activeLayerId!,
+            toolArgs: commitArgs,
+            scope: {
+              documentId: current.documentId,
+              documentRevision: current.documentRevision,
+              branchRevision: current.branchRevision ?? 0,
+              historyIndex: current.historyIndex,
+              layer: current.layers[activeLayerId!],
+              preview: previewLayers.current[activeLayerId!],
+            },
+          };
           setHeldSeconds(estimateSmudgeSeconds(work));
           return;
         }
@@ -262,10 +305,32 @@ export const SmudgeToolArea = ({ className }: smudgeToolAreaProps) => {
     return held;
   };
 
+  /**
+   * True while the document, its timeline and the target layer are still the ones the stroke was drawn against.
+   * The ACTIVE layer is deliberately not part of it: selecting another layer is not an edit, so while the dialog is
+   * open the stroke still commits to the layer it was drawn on. During the one-frame paint yield the same change is
+   * refused instead, by `updateLayerByTool`'s render-snapshot check; nothing selects a layer in that frame in practice.
+   */
+  const heldScopeIsCurrent = ({ id, scope }: HeldStroke): boolean => {
+    const current = getCurrentState();
+    return (
+      current.documentId === scope.documentId &&
+      current.documentRevision === scope.documentRevision &&
+      (current.branchRevision ?? 0) === scope.branchRevision &&
+      current.historyIndex === scope.historyIndex &&
+      sameLayerExceptPresentation(scope.layer, current.layers[id])
+    );
+  };
+
+  /** Drops this stroke's own frozen preview, and nothing that another owner (or another document) put in its slot. */
+  const dropHeldPreview = ({ id, scope }: HeldStroke) => {
+    if (previewLayers.current[id] === scope.preview) cancelLayerPreview(id);
+  };
+
   /** Cancel, Escape, the close button and the backdrop: drop the preview and write nothing. */
   const cancelHeldStroke = () => {
     const held = settleHeldStroke();
-    if (held) cancelLayerPreview(held.id);
+    if (held) dropHeldPreview(held);
   };
 
   /** "Wait": let the page repaint without the dialog, then run the normal commit once. */
@@ -276,11 +341,12 @@ export const SmudgeToolArea = ({ className }: smudgeToolAreaProps) => {
     setCommittingHeld(true);
     try {
       await afterNextPaint();
-      if (!mountedRef.current) {
-        cancelLayerPreview(held.id);
+      // Unmounted, or the document or target changed while the dialog was open or during the yield: write nothing.
+      if (!mountedRef.current || !heldScopeIsCurrent(held)) {
+        dropHeldPreview(held);
         return;
       }
-      await updateLayerByTool(held);
+      await updateLayerByTool({ id: held.id, toolArgs: held.toolArgs });
     } finally {
       committingHeldRef.current = false;
       if (mountedRef.current) setCommittingHeld(false);
@@ -288,18 +354,18 @@ export const SmudgeToolArea = ({ className }: smudgeToolAreaProps) => {
   };
 
   // A tool switch can unmount the surface while the dialog is up: the held stroke dies with it.
-  // The latest `cancelLayerPreview` is read through a ref so the cleanup runs on unmount only.
-  const cancelLayerPreviewRef = useRef(cancelLayerPreview);
+  // The latest `dropHeldPreview` is read through a ref so the cleanup runs on unmount only.
+  const dropHeldPreviewRef = useRef(dropHeldPreview);
   useEffect(() => {
-    cancelLayerPreviewRef.current = cancelLayerPreview;
-  }, [cancelLayerPreview]);
+    dropHeldPreviewRef.current = dropHeldPreview;
+  });
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       const held = heldStrokeRef.current;
       heldStrokeRef.current = null;
-      if (held) cancelLayerPreviewRef.current(held.id);
+      if (held) dropHeldPreviewRef.current(held);
     };
   }, []);
 
