@@ -1266,6 +1266,37 @@ describe('Main file drop', () => {
     expect(setImageFromUpload).not.toHaveBeenCalled();
   });
 
+  it('ignores a drop that carries no files even after the discard guard has answered', async () => {
+    // The existing "no files" test asserts synchronously, but the handler awaits `confirmDiscard` before it decodes, so
+    // a handler that lost its `if (!file) return` would only call the decoder one microtask later and still pass it.
+    render(<GuardedMain />);
+
+    dropOnMain(screen.getByRole('main'), []);
+    await act(async () => {
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    expect(loadDocumentFile).not.toHaveBeenCalled();
+    expect(setImageFromUpload).not.toHaveBeenCalled();
+  });
+
+  it('reports a failure of the import itself through console.error, exactly like a decode failure', async () => {
+    // `setImageFromUpload` can reject after a good decode (bitmap creation, pixel budget). The drop awaits it inside the
+    // try, so that rejection is logged once instead of escaping the handler as an unhandled rejection.
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    setImageFromUpload.mockRejectedValueOnce(new Error('bitmap failed'));
+    render(<GuardedMain />);
+
+    dropOnMain(screen.getByRole('main'));
+
+    await waitFor(() =>
+      expect(consoleError).toHaveBeenCalledExactlyOnceWith('Failed to open file:', new Error('bitmap failed'))
+    );
+    expect(setImageFromUpload).toHaveBeenCalledOnce();
+  });
+
   it('ignores a drop whose data transfer has no Files type', () => {
     render(<GuardedMain />);
 
