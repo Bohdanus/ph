@@ -1144,8 +1144,10 @@ export interface WaitForCanvasPixelsOptions {
  * see the comment inside the loop, which is the difference between what this function re-reads
  * (the window) and what it takes on trust (the box).
  *
- * The single poll loop: every redraw wait below is a specialization of it, so the
- * timeout, the interval and the error wording can only be changed in one place.
+ * The single FIXED-CLIP poll loop: every redraw wait below is a specialization of it. Its one
+ * sibling is the opt-in `waitForCanvasRelativePixels` below, which shares the timeout and
+ * interval constants but carries its own copy of the loop and of the timeout wording (plus a
+ * discard note), so a change to either must be made in both.
  */
 export async function waitForCanvasPixels(
   page: Page,
@@ -1172,7 +1174,9 @@ export async function waitForCanvasPixels(
     // So a caller that measured the box, then ran an action that reflowed the workspace, is
     // polling a stale region for the full 10s — and the failure is silent, because the region
     // it photographs is still a region. `onScreenClip` is a no-op when the region is already
-    // in view, which is every poll in the current layout.
+    // in view, which is every poll in the current layout. A caller whose region is relative to
+    // the canvas opts into `waitForCanvasRelativePixels` instead, which re-derives box and clip
+    // together on every poll; this loop's by-value behaviour is unchanged for everyone else.
     const onScreen = await onScreenClip(page, clip);
     try {
       const screenshot = await page.screenshot({ clip: onScreen.clip });
@@ -1187,6 +1191,116 @@ export async function waitForCanvasPixels(
       const pollLabel = pollCount === 1 ? 'poll' : 'polls';
       throw new Error(
         `Canvas did not render ${options.description ?? 'the expected pixels'} within ${timeoutMs}ms after ${pollCount} ${pollLabel}`
+      );
+    }
+    await page.waitForTimeout(pollIntervalMs);
+  }
+}
+
+/**
+ * A canvas-relative region: given the workspace canvas box (`[BOX]` origin, measured now), the
+ * `[VIEWPORT]` clip to photograph. `canvasRedrawClip` is one; so is any `(box) => viewportClip(...)`
+ * that adds the box origin.
+ */
+export type CanvasRelativeClip = (box: BoundingBox) => ViewportClip;
+
+/**
+ * `[CSS]` px. How far a box edge may differ from its expected position before a capture counts as
+ * taken mid-reflow. Not zero: with the window already scrolled, `before + (captured - requested)`
+ * and the box the page reports after `onScreenClip`'s scroll are equal only up to float rounding
+ * when the clip offset is not exactly representable (contain-fit letterbox offsets rarely are).
+ * 1/64 px is far below a visible move and far above that rounding; any layout change of a
+ * device pixel or more is still caught.
+ */
+const BOX_STABILITY_TOLERANCE_CSS_PX = 1 / 64;
+
+/** True when `after` is not `before` moved only by the scroll `onScreenClip` applied to its clip. */
+function boxMovedDuringCapture(
+  before: BoundingBox,
+  after: BoundingBox,
+  requested: ViewportClip,
+  captured: ViewportClip
+): boolean {
+  const differs = (actual: number, expected: number) => Math.abs(actual - expected) > BOX_STABILITY_TOLERANCE_CSS_PX;
+  return (
+    differs(after.x, before.x + (captured.x - requested.x)) ||
+    differs(after.y, before.y + (captured.y - requested.y)) ||
+    differs(after.width, before.width) ||
+    differs(after.height, before.height)
+  );
+}
+
+/**
+ * Opt-in, canvas-relative sibling of `waitForCanvasPixels` (PEWORK-1071). `[BOX]` -> `[VIEWPORT]`
+ * on every poll.
+ *
+ * `waitForCanvasPixels` holds its clip BY VALUE: a caller that measured the box, then ran an
+ * action that reflowed the workspace, keeps photographing the old viewport rect while the mask
+ * follows the moved document — so the wait can pass on other ink that now sits there, or time out
+ * on the stroke that landed in the moved target. This one takes the REGION as a function of the
+ * box and, on every poll, in this order:
+ *
+ * 1. measures the canvas box (none -> throws, nothing captured);
+ * 2. resolves the clip from that box (`clipForBox` gets a copy);
+ * 3. captures it (scrolling it into view if needed, exactly as `waitForCanvasPixels` does);
+ * 4. re-measures the box. If it moved other than by that scroll (by more than
+ *    `BOX_STABILITY_TOLERANCE_CSS_PX` on any edge or size), the layout changed during the
+ *    capture, so the capture is DISCARDED unseen and the poll counts towards the timeout; a
+ *    vanished box throws;
+ * 5. otherwise hands the predicate the capture and the document mask of that same box and clip.
+ *
+ * So the clip, the pixels and the mask always describe one layout. Timeout, interval and error
+ * wording are the shared ones; a timeout after discarded captures says how many. Callers whose
+ * region is genuinely a fixed viewport rect keep using `waitForCanvasPixels`, unchanged.
+ */
+export async function waitForCanvasRelativePixels(
+  page: Page,
+  clipForBox: CanvasRelativeClip,
+  predicate: CanvasPixelPredicate,
+  options: WaitForCanvasPixelsOptions = {}
+): Promise<void> {
+  const timeoutMs = options.timeoutMs ?? CANVAS_REDRAW_TIMEOUT_MS;
+  const pollIntervalMs = options.pollIntervalMs ?? CANVAS_REDRAW_POLL_INTERVAL_MS;
+  const deadline = Date.now() + timeoutMs;
+  const canvas = getWorkspaceCanvas(page);
+  let pollCount = 0;
+  let discarded = 0;
+
+  for (;;) {
+    pollCount += 1;
+    const box = await canvas.boundingBox();
+    if (!box) {
+      throw new Error(
+        `waitForCanvasRelativePixels: workspace canvas has no measurable bounding box before capture (poll ${pollCount})`
+      );
+    }
+    const clip = clipForBox({ x: box.x, y: box.y, width: box.width, height: box.height });
+    const onScreen = await onScreenClip(page, clip);
+    try {
+      const screenshot = await page.screenshot({ clip: onScreen.clip });
+      const after = await canvas.boundingBox();
+      if (!after) {
+        throw new Error(
+          `waitForCanvasRelativePixels: workspace canvas has no measurable bounding box after capture (poll ${pollCount})`
+        );
+      }
+      if (boxMovedDuringCapture(box, after, clip, onScreen.clip)) {
+        discarded += 1;
+      } else {
+        const mask = await workspaceDocumentPixelMask(page, after, onScreen.clip);
+        if (await predicate(screenshot, mask)) return;
+      }
+    } finally {
+      await onScreen.restore();
+    }
+    if (Date.now() >= deadline) {
+      const pollLabel = pollCount === 1 ? 'poll' : 'polls';
+      const discardNote =
+        discarded === 0
+          ? ''
+          : ` (${discarded} ${discarded === 1 ? 'capture' : 'captures'} discarded because the canvas box moved during capture)`;
+      throw new Error(
+        `Canvas did not render ${options.description ?? 'the expected pixels'} within ${timeoutMs}ms after ${pollCount} ${pollLabel}${discardNote}`
       );
     }
     await page.waitForTimeout(pollIntervalMs);

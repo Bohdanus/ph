@@ -17,7 +17,12 @@ import {
   takeLineScreenshot,
   WHOLE_CAPTURE,
 } from './helpers/canvas-helpers';
-import { canvasRedrawClip, type CanvasPixelPredicate, waitForCanvasPixels } from './helpers/canvas-redraw';
+import {
+  canvasRedrawClip,
+  type CanvasPixelPredicate,
+  waitForCanvasPixels,
+  waitForCanvasRelativePixels,
+} from './helpers/canvas-redraw';
 import { cssPointToImage, viewportClip, type ViewportClipOptions } from './helpers/screenshot-scale';
 import { clickToolButton } from './helpers/toolbar-helpers';
 import { setForegroundColor } from './helpers/color-helpers';
@@ -199,7 +204,7 @@ test.describe('Colors adjustment', () => {
     const beforeBounds = await inkBounds(before);
 
     await openColorsPanel(page);
-    const { box: panelBox, clip: panelClip } = await remeasureCanvasBox(page);
+    await remeasureCanvasBox(page);
 
     const reset = page.getByTestId('undo-button-reset');
     await expect(reset, 'Reset is gated on a live preview, and there is none yet').toBeDisabled();
@@ -210,9 +215,16 @@ test.describe('Colors adjustment', () => {
     await expect(grayscale).toHaveValue('100');
     await expect(reset, 'Moving the slider creates the live preview Reset is gated on').toBeEnabled();
 
-    await waitForCanvasPixels(page, canvasRedrawClip(panelBox), isNot(hasRedPixelsWithMask), {
+    // CANVAS-RELATIVE (PEWORK-1071): the region is the box-relative standard-line region, and
+    // opening the panel is what reflows the canvas, so the wait re-derives the box and the clip
+    // together on every poll rather than trusting a box measured once. A negative wait on a stale
+    // region would pass at once, on whatever is not red there. (`hasRedPixelsWithMask` ignores
+    // the mask, so what this buys here is the region, not the document mask.) The capture and
+    // the samples below then use a box measured AFTER the wait, not the one from before it.
+    await waitForCanvasRelativePixels(page, canvasRedrawClip, isNot(hasRedPixelsWithMask), {
       description: 'the stroke to stop being red',
     });
+    const { box: panelBox, clip: panelClip } = await remeasureCanvasBox(page);
 
     const after = await takeLineScreenshot(page, panelBox, 'colors-grayscale-100', testInfo, panelClip);
     expect(await hasRedPixels(after), 'grayscale(100%) must leave no red pixel in the stroke').toBe(false);
@@ -261,7 +273,7 @@ test.describe('Colors adjustment', () => {
     // Reset discards the uncommitted preview: the stroke comes back red and the button
     // goes back to disabled, because there is no preview left for it to remove.
     await reset.click();
-    await waitForCanvasPixels(page, canvasRedrawClip(panelBox), hasRedPixels, {
+    await waitForCanvasRelativePixels(page, canvasRedrawClip, hasRedPixels, {
       description: 'the red stroke to come back after Reset',
     });
     await expect(reset, 'Reset has nothing left to discard once the preview is gone').toBeDisabled();
