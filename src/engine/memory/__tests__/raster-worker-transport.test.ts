@@ -54,9 +54,15 @@ describe('bounded worker transport', () => {
     transport.terminate();
   });
 
-  it('rejects output exceeding its admitted size', async () => {
+  it('rejects a second transport for the same worker', () => {
+    const worker = {} as Worker;
+    new RasterWorkerTransport(worker);
+    expect(() => new RasterWorkerTransport(worker)).toThrow(/owner/);
+  });
+
+  it('quarantines output exceeding its admitted size', async () => {
     const transport = pair(async () => new ArrayBuffer(2));
-    expect((await transport.run(new ArrayBuffer(1), 1)).status).toBe('failed');
+    expect((await transport.run(new ArrayBuffer(1), 1)).status).toBe('drain-uncertain');
     transport.terminate();
   });
 });
