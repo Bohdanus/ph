@@ -714,6 +714,19 @@ describe('GIF bounded sampler across blocks (PEWORK-1061)', () => {
     expect(Math.abs(changes - expectedChanges)).toBeLessThan(expectedChanges * 0.1);
   });
 
+  it.each([2 ** 53, 2 ** 60])('refuses a sample cap of %s, which is an integer but not a safe one', (cap) => {
+    expect(() => visiblePixelSample(indexedFrame(4), cap)).toThrow(RangeError);
+  });
+
+  it('keeps the oracle pick in every block of an 8 Mi frame, up to the highest block index the production cap reaches', () => {
+    // 2 * 4 Mi visible pixels at the production cap are 4 Mi blocks of 2. The first hash multiply, h * 0x85ebca6b, stays
+    // exact in a double only while h < 2^53 / 0x85ebca6b (about 4.009 M), so the last ~185 000 blocks are the ones that
+    // tell Math.imul from a plain `*`; the 2 * limit + 1 case above stops at block 2 796 202 and never reaches them.
+    const limit = 4_194_304;
+    const visible = 2 * limit;
+    expect(pickMismatches(visiblePixelSample(indexedFrame(visible)), visible, limit)).toBe(0);
+  });
+
   it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])('refuses a sample cap of %s', (cap) => {
     expect(() => visiblePixelSample(indexedFrame(4), cap)).toThrow(RangeError);
   });
