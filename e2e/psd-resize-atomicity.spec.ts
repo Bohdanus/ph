@@ -5,6 +5,7 @@ import { writePsdBuffer } from 'ag-psd';
 import { expect, test, type Page, type TestInfo } from './fixtures/extended-test';
 import { getWorkspaceCanvas } from './helpers/canvas-helpers';
 import { acceptDiscardPromptIfPresent } from './helpers/discard-prompt';
+import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
 
 const surfaces = ['workspace-canvas', 'tool-overlay-canvas', 'rect-overlay-canvas'] as const;
 const dimensions = ['width', 'height'] as const;
@@ -215,7 +216,7 @@ async function startCrossOriginImageServer(testInfo: TestInfo) {
 }
 
 test.describe('PEWORK-630 PSD import canvas resize', () => {
-  test.describe.configure({ timeout: 60_000 });
+  test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS });
   test.use({ deviceScaleFactor: 2 });
 
   for (const target of surfaces) {
