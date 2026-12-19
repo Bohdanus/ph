@@ -466,12 +466,10 @@ async function dragDraftRect(page: Page, box: BoundingBox, rect: DraftRect = DRA
  * The draft overlay's box once it has stopped changing: two reads 100 ms apart that agree to the pixel.
  *
  * A point-type draft "grows and shrinks with its content" (`TextToolArea`), so the box measured the instant
- * after `replaceDraftText` can be the one from before the last keystroke's re-render. The rotation drag takes
- * its centre from that box, while the app rotates about the centre of its own rect, and the drag angle is the
- * difference of two pointer angles around the app's centre, so a centre that is a few pixels off turns a
- * 90 degree sweep into 85 or 95. On the hosted Linux shard of run 50336875947 the rotated-draft test read
- * 84.80 against its 85 floor on the first attempt and passed on the retry, which `failOnFlakyTests` counts as
- * a failure. Measuring the box after it settles removes the disagreement rather than widening the tolerance.
+ * after `replaceDraftText` can be the one from before the last keystroke's re-render, and the rotation drag
+ * takes its centre from that box. That is a real hazard, and this removes it, but it is NOT what produced the
+ * 84.80 readings that led to it being written: those recurred after it landed (run 50408966145, macOS shard
+ * 8/8) and are explained by the release racing the last move, see {@link rotateDraftByNinetyDegrees}.
  */
 async function settledDraftOverlayBox(page: Page): Promise<BoundingBox> {
   const reads: { previous?: BoundingBox; settled?: BoundingBox } = {};
@@ -498,6 +496,21 @@ async function settledDraftOverlayBox(page: Page): Promise<BoundingBox> {
   return reads.settled;
 }
 
+/**
+ * Drags the rotation grip a quarter turn clockwise and returns the angle the draft kept.
+ *
+ * **It waits for the last move to render before it releases, and that wait is the fix for a recurring 84.80.**
+ * `useRect` applies pointer moves in an animation frame, and `TextToolArea`'s `onChangeEnd` writes the args it
+ * rendered with back over the angle that the release has just published. A release that arrives before the
+ * last move has been rendered therefore keeps the angle of the move before it. The drag below is 12 straight
+ * steps from the grip to the target, so losing the last one leaves atan(1/11) = 5.194 degrees of the 90, and
+ * 90 - 5.194 = 84.806. Both failures seen read 84.80453716911904, the first attempt of Linux shard 8/8 in run
+ * 50336875947 and of macOS shard 8/8 in run 50408966145, with two different texts: the same number to fourteen
+ * digits, which a layout offset would not give and a lost last step does. The 0.001 degree between 84.8045 and
+ * 84.8056 is sub-pixel rounding of the pointer positions. That is inferred from the code and the arithmetic, not reproduced: local Playwright does
+ * not start on the development machine. A human does not release inside the frame of the last move, so this is
+ * a defect of the product only for a flick release, and it is reported, not worked around in the app.
+ */
 async function rotateDraftByNinetyDegrees(page: Page, overlay: BoundingBox): Promise<number> {
   const surface = page.locator('.cursor-text');
   const centerX = overlay.x + overlay.width / 2;
@@ -513,6 +526,12 @@ async function rotateDraftByNinetyDegrees(page: Page, overlay: BoundingBox): Pro
   await page.mouse.down();
   const rotationRadius = centerY - rotationGrip.y;
   await page.mouse.move(centerX + rotationRadius, centerY, { steps: 12 });
+  await expect
+    .poll(async () => Number(await surface.getAttribute('data-rotation')), {
+      message: 'the last rotation move was not rendered before the release',
+      timeout: 5_000,
+    })
+    .toBeGreaterThanOrEqual(89);
   await page.mouse.up();
 
   await expect
