@@ -226,6 +226,16 @@ const REVIEWED = {
       'Report, source-dependency, failed-link and shadow workflow fixtures are confined to unique temporary directories cleaned by afterEach or test finally. Bash runs the bisect predicate and the extracted shadow step with a temporary Node stub. Other Node children check quiet import and fixed --help output.',
     patterns: `filesystem-write:mkdirSync=5 filesystem-write:writeFileSync=5 filesystem-write:symlinkSync=1 subprocess:spawnSync=5`,
   },
+  'ci-issue-detect.commit-metadata.review1053.test.mjs': {
+    scope:
+      'Writes only through the shared fixtures/ci-temp-repo.mjs helper, which builds one throwaway five-commit repository in a unique OS temporary directory and removes it; the bounded-metadata cases inject a stub for the one rev-list call and the history cases are pure stubs. No direct filesystem write, hook, network or database access in this file.',
+    patterns: '',
+  },
+  'ci-issue-detect.getCommitRange-readonly.review1053.test.mjs': {
+    scope:
+      'Writes only through the shared fixtures/ci-temp-repo.mjs helper (one throwaway repository in a unique OS temporary directory, removed in afterAll); this file itself only reads and hashes the files of that directory and calls the read-only range and history helpers. No direct filesystem write, hook, network or database access.',
+    patterns: '',
+  },
   'ci-reconcile.test.mjs': {
     scope:
       'Pure reconciliation and Markdown rendering fixtures with injected API and ancestry functions; no filesystem, network or subprocess operations.',
