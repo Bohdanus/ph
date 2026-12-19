@@ -1,3 +1,4 @@
+import { setFilterLiveAdmissionForTest } from './helpers/filter-live-admission';
 import { expect, test, type Page } from './fixtures/extended-test';
 import {
   documentToCanvasOffset,
@@ -9,6 +10,9 @@ import { expectNoDiscardPrompt } from './helpers/discard-prompt';
 import { getRedoButton, getUndoButton } from './helpers/history-helpers';
 import { waitForCommittedAnts } from './helpers/selection-ants';
 import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
+
+// Exercise the explicit Apply fallback. Automatic sessions have separate coverage.
+test.beforeEach(async ({ page }) => setFilterLiveAdmissionForTest(page, false));
 
 /**
  * PEWORK-1039 (DF-6): `Filter ▸ Other ▸ Reduce Color Fringing…` end to end, in the manner of

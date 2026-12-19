@@ -1,3 +1,4 @@
+import { setFilterLiveAdmissionForTest } from './helpers/filter-live-admission';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -6,6 +7,9 @@ import { getWorkspaceCanvas, readWorkspaceDocumentSize } from './helpers/canvas-
 import { expectNoDiscardPrompt } from './helpers/discard-prompt';
 import { getRedoButton, getUndoButton } from './helpers/history-helpers';
 import { REAL_PHOTO_FILTER_TEST_TIMEOUT_MS } from './helpers/timeouts';
+
+// Exercise the explicit Apply fallback. Automatic sessions have separate coverage.
+test.beforeEach(async ({ page }) => setFilterLiveAdmissionForTest(page, false));
 
 /**
  * PEWORK-625: Gaussian Blur, Unsharp Mask and High Pass through the Filter menu and their dialogs, on a REAL

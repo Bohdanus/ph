@@ -16,6 +16,7 @@ import type { RasterCommandRefusal, RasterCommandResult } from '../../../hooks/r
 
 const session = vi.hoisted(() => ({
   ok: vi.fn<() => Promise<RasterCommandResult>>(),
+  setDraftValidity: vi.fn(),
   cancel: vi.fn(),
   status: null as RasterCommandRefusal | null,
   initial: { radius: 1 } as FilterParams,
@@ -37,6 +38,7 @@ vi.mock('../../../hooks/useFilterDialog.ts', () => ({
       definition,
       params,
       setParam,
+      setDraftValidity: session.setDraftValidity,
       preview,
       setPreview,
       ok: session.ok,
@@ -52,6 +54,7 @@ vi.mock('../../../hooks/useFilterDialog.ts', () => ({
 
 beforeEach(() => {
   session.ok.mockReset().mockResolvedValue({ ok: true });
+  session.setDraftValidity.mockReset();
   session.cancel.mockReset();
   session.status = null;
   session.initial = { radius: 1 };
@@ -118,6 +121,41 @@ describe('FilterDialog', () => {
     expect(field().value).toBe('0.1');
   });
 
+  it.each(['', 'abc', 'Infinity'])('rejects invalid numeric draft %j on Enter and OK', async (draft) => {
+    renderDialog();
+    fireEvent.change(field(), { target: { value: '12.3' } });
+    fireEvent.change(field(), { target: { value: draft } });
+    expect(session.setDraftValidity).toHaveBeenLastCalledWith('radius', false);
+    await act(async () => {
+      fireEvent.keyDown(field(), { key: 'Enter' });
+    });
+    expect(session.ok).not.toHaveBeenCalled();
+    expect(field()).toHaveAttribute('aria-invalid', 'true');
+    fireEvent.blur(field());
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'OK' }));
+    });
+    expect(session.ok).not.toHaveBeenCalled();
+    fireEvent.change(field(), { target: { value: '9.5' } });
+    expect(session.setDraftValidity).toHaveBeenLastCalledWith('radius', true);
+    await act(async () => {
+      fireEvent.keyDown(field(), { key: 'Enter' });
+    });
+    expect(session.ok).toHaveBeenCalledTimes(1);
+    expect(field()).not.toHaveAttribute('aria-invalid', 'true');
+  });
+
+  it('clears an invalid draft when the slider supplies a value', async () => {
+    renderDialog();
+    fireEvent.change(field(), { target: { value: 'abc' } });
+    fireEvent.change(slider(), { target: { value: '500' } });
+    expect(field()).not.toHaveAttribute('aria-invalid', 'true');
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'OK' }));
+    });
+    expect(session.ok).toHaveBeenCalledTimes(1);
+  });
+
   it('takes typed values as they are typed, clamped to the range, and shows the value on blur', () => {
     renderDialog();
     fireEvent.change(field(), { target: { value: '12.3' } });
@@ -132,7 +170,8 @@ describe('FilterDialog', () => {
 
     fireEvent.change(field(), { target: { value: 'abc' } });
     fireEvent.blur(field());
-    expect(field().value, 'text that is not a number changes nothing').toBe('64.0');
+    expect(field()).toHaveAttribute('aria-invalid', 'true');
+    expect(slider()).toHaveAttribute('aria-valuetext', '64.0 pixels');
   });
 
   it.each([
@@ -251,6 +290,24 @@ describe('FilterDialog for Unsharp Mask: an integer percent, a decimal radius an
 
   const renderUnsharp = () => render(<FilterDialog type="sharpen.unsharp-mask" onClose={vi.fn()} />);
 
+  it('requires every invalid field to be corrected before applying', async () => {
+    renderUnsharp();
+    fireEvent.change(amount(), { target: { value: '' } });
+    fireEvent.change(threshold(), { target: { value: 'abc' } });
+    fireEvent.change(amount(), { target: { value: '25' } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'OK' }));
+    });
+    expect(session.ok).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(threshold());
+    fireEvent.keyDown(thresholdSlider(), { key: 'End' });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'OK' }));
+    });
+    expect(session.ok).toHaveBeenCalledTimes(1);
+    expect(threshold().value).toBe('255');
+  });
+
   it('is titled Unsharp Mask, with Amount, Radius and Threshold in that order, then Preview, OK and Cancel', () => {
     renderUnsharp();
     expect(screen.getByRole('dialog', { name: 'Unsharp Mask' })).toBeInTheDocument();
@@ -332,7 +389,8 @@ describe('FilterDialog for Unsharp Mask: an integer percent, a decimal radius an
 
     fireEvent.change(amount(), { target: { value: 'abc' } });
     fireEvent.blur(amount());
-    expect(amount().value, 'text that is not a number changes nothing').toBe('13');
+    expect(amount()).toHaveAttribute('aria-invalid', 'true');
+    expect(amountSlider()).toHaveAttribute('aria-valuetext', '13 %');
   });
 
   it('steps Amount and Threshold by one, ten with Page keys, and to their ends with Home and End', () => {
@@ -440,7 +498,9 @@ describe('FilterDialog for Reduce Color Fringing (PEWORK-1039): four integer con
     expect(type('fringeWidth', '1.6')).toBe('2');
     expect(type('purpleAmount', '-5')).toBe('0');
     expect(type('greenAmount', '250')).toBe('100');
-    expect(type('greenAmount', 'abc'), 'text that is not a number changes nothing').toBe('100');
+    expect(type('greenAmount', 'abc')).toBe('abc');
+    expect(input('greenAmount')).toHaveAttribute('aria-invalid', 'true');
+    expect(range('greenAmount')).toHaveAttribute('aria-valuetext', '100 %');
   });
 
   it('shows the needs-GPU refusal its session reports, and OK and Cancel stay', () => {
@@ -512,7 +572,8 @@ describe('FilterDialog for the filters that run in slices (PEWORK-248)', () => {
     expect(field().value, 'a radius is a whole number of pixels').toBe('13');
     fireEvent.change(field(), { target: { value: 'abc' } });
     fireEvent.blur(field());
-    expect(field().value, 'text that is not a number changes nothing').toBe('13');
+    expect(field()).toHaveAttribute('aria-invalid', 'true');
+    expect(slider()).toHaveAttribute('aria-valuetext', '13 pixels');
   });
 
   it('shows the layer size and the estimated time, and warns when it is long', () => {

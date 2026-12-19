@@ -7,7 +7,8 @@ import type { FilterParamSchema, FilterParamUnit, RegisteredFilterType } from '.
 
 /**
  * A filter command's dialog (PEWORK-245), generated from the filter's parameter schema: per
- * parameter a slider and a number field, then Preview (on by default), OK and Cancel. Enter is OK
+ * parameter a slider and a number field. Eligible sessions apply automatically and show Done.
+ * Other sessions show Preview where supported, Apply and Cancel. Enter finishes
  * from any control but a button (a button's own Enter presses it), Escape is Cancel, and the
  * keyboard and focus stay inside through `useDialogFocusContainment`.
  *
@@ -76,13 +77,20 @@ type ParamControlProps = {
   /** The range, stated under the control, for a filter that has no preview to show it. */
   hint?: string;
   onChange: (value: number) => void;
+  onDraftValidity: (key: string, valid: boolean) => void;
 };
 
-function ParamControl({ schema, value, disabled, hint, onChange }: ParamControlProps) {
+function ParamControl({ schema, value, disabled, hint, onChange, onDraftValidity }: ParamControlProps) {
   const id = useId();
   const [draft, setDraft] = useState<string | null>(null);
+  const invalid = draft !== null && (draft.trim() === '' || !Number.isFinite(Number(draft.trim())));
   const unit = UNIT_LABELS[schema.unit];
   const log = isLogSlider(schema);
+  const setSliderValue = (next: number) => {
+    setDraft(null);
+    onDraftValidity(schema.key, true);
+    onChange(next);
+  };
 
   // The keys step by the schema's own step on both mappings: on the logarithmic one a single
   // position near the minimum is less than a step, which would snap back to the same value and
@@ -98,10 +106,10 @@ function ParamControl({ schema, value, disabled, hint, onChange }: ParamControlP
     };
     if (event.key === 'Home' || event.key === 'End') {
       event.preventDefault();
-      onChange(event.key === 'Home' ? schema.min : schema.max);
+      setSliderValue(event.key === 'Home' ? schema.min : schema.max);
     } else if (event.key in steps) {
       event.preventDefault();
-      onChange(value + steps[event.key]! * schema.step);
+      setSliderValue(value + steps[event.key]! * schema.step);
     }
   };
 
@@ -118,18 +126,29 @@ function ParamControl({ schema, value, disabled, hint, onChange }: ParamControlP
           autoComplete="off"
           disabled={disabled}
           value={draft ?? formatParam(value, schema)}
+          aria-invalid={invalid || undefined}
+          aria-describedby={invalid ? `${id}-error` : undefined}
           onChange={(event) => {
             const text = event.target.value;
             setDraft(text);
             const parsed = Number(text.trim());
-            if (text.trim() !== '' && Number.isFinite(parsed)) onChange(parsed);
+            const valid = text.trim() !== '' && Number.isFinite(parsed);
+            onDraftValidity(schema.key, valid);
+            if (valid) onChange(parsed);
           }}
-          onBlur={() => setDraft(null)}
+          onBlur={() => {
+            if (!invalid) setDraft(null);
+          }}
           className="h-10 w-24 rounded border px-2 text-right text-gray-700 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200"
           data-testid={`filter-dialog-param-${schema.key}-input`}
         />
         {unit && <span className="text-sm text-gray-600 dark:text-gray-300">{unit}</span>}
       </div>
+      {invalid && (
+        <p id={`${id}-error`} className="m-0 mb-1 text-sm text-red-700 dark:text-red-300">
+          Enter a finite number.
+        </p>
+      )}
       <input
         type="range"
         aria-label={schema.label}
@@ -139,10 +158,7 @@ function ParamControl({ schema, value, disabled, hint, onChange }: ParamControlP
         step={log ? 1 : schema.step}
         disabled={disabled}
         value={sliderPosition(value, schema)}
-        onChange={(event) => {
-          setDraft(null);
-          onChange(sliderValue(Number(event.target.value), schema));
-        }}
+        onChange={(event) => setSliderValue(sliderValue(Number(event.target.value), schema))}
         onKeyDown={stepWithKeys}
         className="h-8 w-full cursor-pointer accent-blue-600"
         data-testid={`filter-dialog-param-${schema.key}-slider`}
@@ -170,7 +186,10 @@ export default function FilterDialog({ type, onClose, schedulePreview }: FilterD
   const {
     definition,
     params,
+    live,
+    previewReady,
     setParam,
+    setDraftValidity,
     preview,
     setPreview,
     ok,
@@ -193,6 +212,11 @@ export default function FilterDialog({ type, onClose, schedulePreview }: FilterD
 
   const submit = async () => {
     if (busy) return;
+    const invalidField = panelRef.current?.querySelector<HTMLInputElement>('input[aria-invalid="true"]');
+    if (invalidField) {
+      invalidField.focus();
+      return;
+    }
     setBusy(true);
     // The fields are disabled while a sliced run goes on; keep the keyboard on the one control that works.
     if (sliced) cancelRef.current?.focus();
@@ -233,6 +257,7 @@ export default function FilterDialog({ type, onClose, schedulePreview }: FilterD
         onSubmit={onSubmit}
         className="absolute right-4 top-16 w-[min(22rem,calc(100vw-2rem))] rounded-lg border border-gray-300 bg-white p-4 shadow-xl dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
         data-testid="filter-dialog-form"
+        data-filter-preview-ready={previewReady}
       >
         <h2 id={titleId} className="m-0 mb-4 text-lg font-semibold" data-testid="filter-dialog-title">
           {definition.label}
@@ -245,6 +270,7 @@ export default function FilterDialog({ type, onClose, schedulePreview }: FilterD
             disabled={busy}
             hint={sliced ? rangeHint(schema) : undefined}
             onChange={(value) => setParam(schema.key, value)}
+            onDraftValidity={setDraftValidity}
           />
         ))}
         {sliced ? (
@@ -263,7 +289,7 @@ export default function FilterDialog({ type, onClose, schedulePreview }: FilterD
               </p>
             )}
           </div>
-        ) : (
+        ) : live ? null : (
           <label className="mb-4 flex min-h-9 items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
             <input
               type="checkbox"
@@ -313,24 +339,38 @@ export default function FilterDialog({ type, onClose, schedulePreview }: FilterD
           </p>
         )}
         <div className="flex justify-end">
-          <button
-            ref={cancelRef}
-            type="button"
-            className={DIALOG_SECONDARY_BUTTON}
-            disabled={busy && !sliced}
-            onClick={cancel}
-            data-testid="filter-dialog-cancel"
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            className={`${PRIMARY_BUTTON} min-w-[5rem]`}
-            disabled={busy}
-            data-testid="filter-dialog-ok"
-          >
-            OK
-          </button>
+          {live ? (
+            <button
+              type="button"
+              className={PRIMARY_BUTTON}
+              disabled={busy}
+              onClick={() => void submit()}
+              data-testid="filter-dialog-done"
+            >
+              Done
+            </button>
+          ) : (
+            <>
+              <button
+                ref={cancelRef}
+                type="button"
+                className={DIALOG_SECONDARY_BUTTON}
+                disabled={busy && !sliced}
+                onClick={cancel}
+                data-testid="filter-dialog-cancel"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className={`${PRIMARY_BUTTON} min-w-[5rem]`}
+                disabled={busy}
+                data-testid="filter-dialog-ok"
+              >
+                OK
+              </button>
+            </>
+          )}
         </div>
       </form>
     </div>,

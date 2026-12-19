@@ -3,8 +3,9 @@ import { useLayoutEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 
 import { StoreProvider, useStore } from '../../contexts/StoreContext.tsx';
+import * as historyAdapter from '../../contexts/history-adapter.ts';
 import { useLayers } from '../../contexts/useLayer.ts';
-import { getHistoryItemTitle } from '../../contexts/useHistory.ts';
+import { getHistoryItemTitle, useHistory } from '../../contexts/useHistory.ts';
 import { toolProcessors } from '../../tools/toolProcessors.ts';
 import { LOCK_LAYER_ACTION, NEW_LAYER_ACTION, TOOL_ACTION } from '../../util/constants.ts';
 import { IDENTITY_CURVES, type CurvesAdjustment } from '../../util/curves-adjust.ts';
@@ -68,7 +69,7 @@ vi.mock('../../contexts/StoreContext.tsx', async (importOriginal) => {
 });
 
 /** When set, the dialog's commit waits for it before it starts (a commit in flight, for one test). */
-const commitGate = vi.hoisted(() => ({ held: null as Promise<void> | null }));
+const commitGate = vi.hoisted(() => ({ held: null as Promise<void> | null, fault: null as 'before' | 'after' | null }));
 vi.mock('../../contexts/useLayer.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../contexts/useLayer.ts')>();
   return {
@@ -76,12 +77,16 @@ vi.mock('../../contexts/useLayer.ts', async (importOriginal) => {
     useLayers: () => {
       const layers = actual.useLayers();
       const gate = commitGate.held;
-      if (!gate) return layers;
+      const fault = commitGate.fault;
+      if (!gate && !fault) return layers;
       return {
         ...layers,
         updateLayerByTool: async (...args: Parameters<typeof layers.updateLayerByTool>) => {
-          await gate;
-          return layers.updateLayerByTool(...args);
+          if (gate) await gate;
+          if (fault === 'before') throw new Error('test failure before publication');
+          const result = await layers.updateLayerByTool(...args);
+          if (fault === 'after') throw new Error('test failure after publication');
+          return result;
         },
       };
     },
@@ -114,6 +119,7 @@ type Probe = {
   store: ReturnType<typeof useStore>[0];
   dispatch: ReturnType<typeof useStore>[1];
   layers: ReturnType<typeof useLayers>;
+  history: ReturnType<typeof useHistory>;
   dialog: ReturnType<typeof useFilterDialog> | null;
 };
 type Harness = { current: Probe };
@@ -127,8 +133,10 @@ let dialogOptions: {
   gpuAvailable?: () => boolean;
   gpuMaxSide?: () => number | null;
   gpuState?: () => GpuLifecycleSnapshot;
+  liveCandidate?: (type: RegisteredFilterType, width: number, height: number) => boolean;
 } = {};
 const GPU_PRESENT = { gpuAvailable: () => true, gpuMaxSide: () => 16384 };
+const NO_LIVE = () => false;
 /** The filter the dialog opens for: Gaussian Blur unless a test names another. */
 let dialogType: RegisteredFilterType = 'blur.gaussian';
 
@@ -138,6 +146,7 @@ function Dialog({ probeRef }: { probeRef: { current: Probe } }) {
     onClose,
     schedulePreview: scheduler,
     ...GPU_PRESENT,
+    liveCandidate: NO_LIVE,
     ...dialogOptions,
   });
   useLayoutEffect(() => {
@@ -155,7 +164,9 @@ function Dialog({ probeRef }: { probeRef: { current: Probe } }) {
 function Shell({ open, probeRef }: { open: boolean; probeRef: { current: Probe } }) {
   const [store, dispatch] = useStore();
   const layers = useLayers();
+  const history = useHistory();
   useLayoutEffect(() => {
+    probeRef.current.history = history;
     probeRef.current.store = store;
     probeRef.current.dispatch = dispatch;
     probeRef.current.layers = layers;
@@ -169,6 +180,7 @@ let processorSpies: MockInstance[] = [];
 
 beforeEach(() => {
   commitGate.held = null;
+  commitGate.fault = null;
   resetWebGL2FilterRunnerForTests();
   dialogOptions = {};
   dialogType = 'blur.gaussian';
@@ -1359,5 +1371,292 @@ describe('Reduce Color Fringing through the same session', () => {
     flushFrame();
     expect(runs).toEqual([]);
     expect(dialog(result).status).toEqual({ code: 'needs-gpu', message });
+  });
+});
+
+describe('automatic filter sessions', () => {
+  it.each([false, true])('restores an opening preview after invalid input (live=%s)', async (live) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      dialogOptions = { liveCandidate: () => live };
+      const { result, a, unmount } = openDialog();
+      const before = result.current.store.history.length;
+      flushFrame();
+      expect(slot(result, a)).toBeTruthy();
+      act(() => dialog(result).setDraftValidity('radius', false));
+      expect(slot(result, a)).toBeUndefined();
+      act(() => dialog(result).setDraftValidity('radius', true));
+      flushFrame();
+      expect(slot(result, a)).toBeTruthy();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+      });
+      expect(result.current.store.history).toHaveLength(before);
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('suspends pending settlement while any numeric draft is invalid and resumes after correction', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      dialogOptions = { liveCandidate: () => true };
+      const { result, unmount } = openDialog();
+      const before = result.current.store.history.length;
+      act(() => dialog(result).setParam('radius', 3));
+      flushFrame();
+      act(() => {
+        dialog(result).setDraftValidity('radius', false);
+        dialog(result).setDraftValidity('amount', false);
+      });
+      flushFrame();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+      });
+      expect(result.current.store.history).toHaveLength(before);
+      act(() => dialog(result).setDraftValidity('radius', true));
+      flushFrame();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+      });
+      expect(result.current.store.history).toHaveLength(before);
+      act(() => dialog(result).setDraftValidity('amount', true));
+      flushFrame();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(result.current.store.history).toHaveLength(before + 1);
+      expect(radiusOf(result.current.store.history.at(-1)!.args as ToolArgs)).toBe(3);
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not flush a pending value on close while a numeric draft is invalid', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      dialogOptions = { liveCandidate: () => true };
+      const { result, unmount } = openDialog();
+      const before = result.current.store.history.length;
+      act(() => dialog(result).setParam('radius', 3));
+      flushFrame();
+      act(() => dialog(result).setDraftValidity('radius', false));
+      await act(async () => {
+        dialog(result).cancel();
+        await vi.advanceTimersByTimeAsync(200);
+      });
+      expect(result.current.store.history).toHaveLength(before);
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('settles without OK and replaces its own tail after a second adjustment', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      dialogOptions = { liveCandidate: () => true };
+      const { result, a, unmount } = openDialog();
+      const before = result.current.store.history.length;
+      act(() => dialog(result).setParam('radius', 3));
+      flushFrame();
+      expect(result.current.store.history).toHaveLength(before);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      const first = result.current.store.history.at(-1)!;
+      expect(first.layerId).toBe(a);
+      expect(radiusOf(first.args as ToolArgs)).toBe(3);
+      expect(result.current.store.history).toHaveLength(before + 1);
+      const firstInput = processorSpies[0]!.mock.calls.at(-1)![0] as { bitmap: unknown };
+      act(() => dialog(result).setParam('radius', 5));
+      flushFrame();
+      const secondInput = processorSpies[0]!.mock.calls.at(-1)![0] as { bitmap: unknown };
+      expect(secondInput.bitmap).not.toBe(firstInput.bitmap);
+      const convert = vi.spyOn(historyAdapter, 'convertLegacyHistorySafely');
+      convert.mockClear();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      const second = result.current.store.history.at(-1)!;
+      expect(second.id).toBe(first.id);
+      expect(radiusOf(second.args as ToolArgs)).toBe(5);
+      expect(result.current.store.durableStatus).toBe('current');
+      expect(convert).not.toHaveBeenCalled();
+      expect(result.current.store.durableDocument?.history.at(-1)?.id).toBe(first.id);
+      convert.mockRestore();
+      expect(result.current.store.history).toHaveLength(before + 1);
+      act(() => dialog(result).setParam('radius', 7));
+      flushFrame();
+      const thirdInput = processorSpies[0]!.mock.calls.at(-1)![0] as { bitmap: unknown };
+      expect(thirdInput.bitmap).toBe(secondInput.bitmap);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(radiusOf(result.current.store.history.at(-1)!.args as ToolArgs)).toBe(7);
+      expect(result.current.store.history).toHaveLength(before + 1);
+      expect(await ok(result)).toEqual({ ok: true });
+      expect(result.current.store.history).toHaveLength(before + 1);
+      await act(async () => {
+        await result.current.history.undo();
+      });
+      expect(result.current.store.historyIndex).toBe(before - 1);
+      await act(async () => {
+        await result.current.history.redo();
+      });
+      expect(result.current.store.historyIndex).toBe(before);
+      expect(radiusOf(result.current.store.history[before]!.args as ToolArgs)).toBe(7);
+      expect(radiusOf(runs.at(-1))).toBe(7);
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('flushes the latest pending value on Done and does not apply an opening default', async () => {
+    dialogOptions = { liveCandidate: () => true };
+    const { result, unmount } = openDialog();
+    const before = result.current.store.history.length;
+    flushFrame();
+    expect(await ok(result)).toEqual({ ok: true });
+    expect(result.current.store.history).toHaveLength(before);
+    unmount();
+    const opened = openDialog();
+    act(() => dialog(opened.result).setParam('radius', 8));
+    expect(await ok(opened.result)).toEqual({ ok: true });
+    expect(radiusOf(opened.result.current.store.history.at(-1)!.args as ToolArgs)).toBe(8);
+    opened.unmount();
+  });
+
+  it('does not publish a scheduled result after an unrelated layer edit', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      dialogOptions = { liveCandidate: () => true };
+      const { result, a, unmount } = openDialog();
+      act(() => dialog(result).setParam('radius', 3));
+      flushFrame();
+      act(() => result.current.layers.updateLayer(a, { locked: true }, LOCK_LAYER_ACTION));
+      const after = result.current.store.history.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+      });
+      expect(result.current.store.history).toHaveLength(after);
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('automatic session boundaries', () => {
+  it('restores the original baseline when a settled filter returns to identity', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      dialogOptions = { liveCandidate: () => true };
+      const { result, unmount } = openDialog();
+      const before = result.current.store.history.length;
+      act(() => dialog(result).setParam('radius', 3));
+      flushFrame();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      const first = result.current.store.history.at(-1)!;
+      act(() => dialog(result).setParam('radius', 0.1));
+      flushFrame();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      const reset = result.current.store.history.at(-1)!;
+      expect(reset.id).toBe(first.id);
+      expect(radiusOf(reset.args as ToolArgs)).toBe(0.1);
+      expect(result.current.store.history).toHaveLength(before + 1);
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps explicit Apply available when the settled interaction exceeds the budget', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+    try {
+      dialogOptions = { liveCandidate: () => true };
+      const { result, unmount } = openDialog();
+      const before = result.current.store.history.length;
+      act(() => dialog(result).setParam('radius', 3));
+      flushFrame();
+      expect(dialog(result).live).toBe(true);
+      clock.mockReturnValue(1200);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(dialog(result).live).toBe(false);
+      expect(result.current.store.history).toHaveLength(before);
+      expect(await ok(result)).toEqual({ ok: true });
+      expect(radiusOf(result.current.store.history.at(-1)!.args as ToolArgs)).toBe(3);
+      unmount();
+    } finally {
+      clock.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('automatic publication failures', () => {
+  it('reconciles an error after publication without appending a duplicate', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      dialogOptions = { liveCandidate: () => true };
+      const { result, unmount } = openDialog();
+      const before = result.current.store.history.length;
+      commitGate.fault = 'after';
+      act(() => dialog(result).setParam('radius', 3));
+      flushFrame();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      const entry = result.current.store.history.at(-1)!;
+      expect(result.current.store.history).toHaveLength(before + 1);
+      expect(radiusOf(entry.args as ToolArgs)).toBe(3);
+      commitGate.fault = null;
+      act(() => dialog(result).setParam('radius', 5));
+      flushFrame();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(result.current.store.history.at(-1)?.id).toBe(entry.id);
+      expect(radiusOf(result.current.store.history.at(-1)?.args as ToolArgs)).toBe(5);
+      expect(result.current.store.history).toHaveLength(before + 1);
+      unmount();
+    } finally {
+      error.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('offers explicit Apply after a failed Done and allows a safe retry', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      dialogOptions = { liveCandidate: () => true };
+      const { result, unmount } = openDialog();
+      const before = result.current.store.history.length;
+      commitGate.fault = 'before';
+      act(() => dialog(result).setParam('radius', 3));
+      flushFrame();
+      expect(codeOf(await ok(result))).toBe('commit-refused');
+      expect(dialog(result).live).toBe(false);
+      expect(result.current.store.history).toHaveLength(before);
+      commitGate.fault = null;
+      // Refresh the callback after the injected failure is removed.
+      act(() => dialog(result).setParam('radius', 4));
+      expect(await ok(result)).toEqual({ ok: true });
+      expect(result.current.store.history).toHaveLength(before + 1);
+      unmount();
+    } finally {
+      error.mockRestore();
+    }
   });
 });

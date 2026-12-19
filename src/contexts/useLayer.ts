@@ -1,3 +1,4 @@
+import { replaceFilterHistoryTail, type FilterHistoryTail } from './filter-history-tail.ts';
 import { captureDataToken, checkDataToken } from '../engine/workspace/session-identity.ts';
 import { useCallback, useEffect, useRef } from 'react';
 import { v4 as uuidv4 } from 'uuid';
@@ -133,6 +134,10 @@ export type LayerEditParams = {
   toolArgs: ToolArgs;
   /** Strict cache-commit path. A stale token refuses without changing any preview. */
   expectedPreview?: ExpectedLayerPreview;
+  /** Runtime-only baseline for replacing this session's own filter tail. */
+  filterSession?: Readonly<{ baseline: Layer; currentLayer: Layer; tail: FilterHistoryTail }>;
+  replaceFilterTail?: FilterHistoryTail;
+  deferFilterPresentation?: boolean;
 };
 
 function createPresentationCanvas(width: number, height: number): OffscreenCanvas | HTMLCanvasElement {
@@ -821,6 +826,8 @@ export const useLayers = () => {
     id = activeLayerId,
     toolArgs: inputToolArgs,
     expectedPreview,
+    replaceFilterTail,
+    deferFilterPresentation,
   }: LayerEditParams): Promise<boolean> => {
     let ownsStagedPreview = false;
     const refuse = () => {
@@ -864,6 +871,25 @@ export const useLayers = () => {
     if (refusal) {
       console.error(refusal);
       return refuse();
+    }
+
+    if (replaceFilterTail) {
+      const prior = initialState.history[initialState.historyIndex];
+      if (
+        !expectedPreview ||
+        toolArgsToolName !== 'filter' ||
+        !prior ||
+        !replaceFilterHistoryTail(
+          {
+            entries: initialState.history,
+            cursor: initialState.historyIndex,
+            branchRevision: initialState.branchRevision ?? 0,
+          },
+          replaceFilterTail,
+          prior
+        )
+      )
+        return false;
     }
 
     if (expectedPreview) {
@@ -951,16 +977,20 @@ export const useLayers = () => {
     try {
       planned = planHistoryAppend({
         item,
-        timeline: {
-          entries: latestState.history,
-          cursor: latestState.historyIndex,
-          branchRevision: latestState.branchRevision ?? 0,
-        },
+        timeline: replaceFilterTail
+          ? {
+              entries: latestState.history.slice(0, -1),
+              cursor: latestState.historyIndex - 1,
+              branchRevision: latestState.branchRevision ?? 0,
+            }
+          : {
+              entries: latestState.history,
+              cursor: latestState.historyIndex,
+              branchRevision: latestState.branchRevision ?? 0,
+            },
         currentFrame: latestState.documentFrame ?? documentFrameFromSize(latestState.totalSize),
-        // The closure's layer can be stale after a pointer move. The committed
-        // record is the one the store is about to publish and the one affine
-        // validation must grade.
         currentLayer: committedLayerWithCurrentCache,
+        id: replaceFilterTail?.entryId,
       });
     } catch (error) {
       console.error('Unable to plan durable history for a tool commit', error);
@@ -972,7 +1002,9 @@ export const useLayers = () => {
       type: 'COMMIT_DOCUMENT_EDIT',
       payload: {
         updates: { layers: outgoingLayers },
-        historyItem: planned?.entry ?? createHistoryItem(item),
+        historyItem: planned?.entry ?? createHistoryItem(item, replaceFilterTail?.entryId),
+        ...(replaceFilterTail ? { replaceFilterTail } : {}),
+        ...(deferFilterPresentation ? { deferFilterPresentation: true } : {}),
         durableEntry: planned?.durableEntry,
         ...(planned ? { durableDiagnostics: planned.diagnostics } : {}),
       },
@@ -1795,7 +1827,7 @@ export const useLayers = () => {
   // The `boolean` is load-bearing: `updateLayerByTool` appends the `TOOL_ACTION` history entry
   // only after this succeeds. Filter args are normalized before rendering, and the same args
   // are recorded in history.
-  function tempUpdateLayer({ id = activeLayerId, toolArgs: inputToolArgs }: LayerEditParams): boolean {
+  function tempUpdateLayer({ id = activeLayerId, toolArgs: inputToolArgs, filterSession }: LayerEditParams): boolean {
     const toolArgs = normalizeToolArgs(inputToolArgs);
     if (!id) return false;
 
@@ -1827,7 +1859,28 @@ export const useLayers = () => {
     // The commit kind of THIS edit: a Blur brush stroke is a raster commit, a whole-layer Blur a retained filter.
     const commit = commitKindForArgs(processor, toolArgs);
     const preview = previewLayersRef.current[id];
-    const previewBaseLayer = preview?.baseLayer ?? layer;
+    if (filterSession) {
+      const tail = currentState.history[currentState.historyIndex];
+      if (
+        toolArgsToolName !== 'filter' ||
+        currentState.activeLayerId !== id ||
+        filterSession.baseline.id !== id ||
+        !sameLayerMaterializationInputs(filterSession.currentLayer, layer) ||
+        !tail ||
+        !replaceFilterHistoryTail(
+          {
+            entries: currentState.history,
+            cursor: currentState.historyIndex,
+            branchRevision: currentState.branchRevision ?? 0,
+          },
+          filterSession.tail,
+          tail
+        )
+      )
+        return false;
+    }
+    const processingLayer = filterSession?.baseline ?? layer;
+    const previewBaseLayer = filterSession ? layer : (preview?.baseLayer ?? layer);
 
     // A `ctx.filter` assignment the engine discards leaves the layer unchanged, so the tool is
     // refused here rather than previewed as a no-op that `commitDirtyTool` later records. Above
@@ -1904,7 +1957,7 @@ export const useLayers = () => {
     // stroke length on EVERY pointer move (so quadratic over a stroke) plus a full-raster read-back
     // and write-back; no cap or throttle is chosen, see docs/implementation/ph-tonal-preview-cost.md
     // (PEWORK-397) for the measurements and the open decision.
-    const bitmap = layer.tmpCanvas ?? layer.bitmap;
+    const bitmap = processingLayer.tmpCanvas ?? processingLayer.bitmap;
     if (!bitmap && (commit === 'raster' || !processor.creator)) {
       console.error('No active layer or bitmap to update preview');
       return false;
@@ -1919,7 +1972,7 @@ export const useLayers = () => {
     let result: ToolResult;
     let input: ReturnType<typeof stageProcessorInputForTool> | null;
     try {
-      input = bitmap ? stageProcessorInputForTool(layer, bitmap, processor) : null;
+      input = bitmap ? stageProcessorInputForTool(processingLayer, bitmap, processor) : null;
       // Sample All Layers reads the COMMITTED document (previews live outside state), so every
       // preview of a stroke and its commit see the same stroke-start composite.
       const documentSample =
@@ -1950,11 +2003,11 @@ export const useLayers = () => {
     // same baked bounds and drop the retained operations or undo/redo will diverge.
     const rasterBoundary = commit === 'raster' || (isTransformArgs(toolArgs) && toolArgs.trapezoid !== 0);
     const bakedPresentation = rasterBoundary && input !== null && input.presentationIsBaked;
-    const publishedPosition = bakedPresentation && input ? input.bounds : layer.pos;
+    const publishedPosition = bakedPresentation && input ? input.bounds : processingLayer.pos;
     const previewLayer = {
-      ...layer,
+      ...processingLayer,
       pos: positionPatch ? { ...publishedPosition, ...positionPatch } : { ...publishedPosition },
-      ...(bakedPresentation ? { operations: operationsRetainedAfterBake(layer) } : {}),
+      ...(bakedPresentation ? { operations: operationsRetainedAfterBake(processingLayer) } : {}),
       ...(commit === 'raster' || (isTransformArgs(toolArgs) && toolArgs.trapezoid !== 0) ? { source: undefined } : {}),
       tmpCanvas: canvas,
       presentationBounds: null,
