@@ -767,6 +767,47 @@ describe('pasteSelectionClipboard', () => {
       return call.name;
     };
 
+    it('numbers after a multi-digit ordinary maximum and ignores names that only contain a label', async () => {
+      // Kills: regex \d+ -> \d, and the dropped ^ anchor ("My Layer 40" must not count).
+      await expect(pasteWithLayerNames(['Layer 3', 'Layer 12', 'My Layer 40', 'Layer 40 copy'])).resolves.toBe(
+        'Layer 13'
+      );
+    });
+
+    it('keeps max + 1 for a large label that is still a safe integer', async () => {
+      // Kills: a cap on the accepted magnitude (value < 1e15). 1e15 + 1 is exactly representable.
+      await expect(pasteWithLayerNames(['Layer 2', 'Layer 1000000000000000'])).resolves.toBe('Layer 1000000000000001');
+    });
+
+    it('keeps the current leading-zero behaviour when the zero-padded label is the maximum', async () => {
+      // Number('0012') is 12, so the next number is 13 (the existing case only has a padded label below the maximum).
+      await expect(pasteWithLayerNames(['Layer 2', 'Layer 0012'])).resolves.toBe('Layer 13');
+    });
+
+    it('never generates an unsafe number, even when that label is unused', async () => {
+      // Kills: dropping Number.isSafeInteger(next) (the label "Layer 9007199254740992" would be unused here).
+      await expect(pasteWithLayerNames(['Layer 9007199254740991'])).resolves.toBe('Layer 1');
+    });
+
+    it('finds the smallest unused number past a long run of used ones, with no silent cap', async () => {
+      // Kills: a bounded fallback loop (candidate < 100 would return the existing "Layer 100").
+      const run = Array.from({ length: 150 }, (_, index) => `Layer ${index + 1}`);
+      await expect(pasteWithLayerNames([...run, 'Layer 9007199254740991'])).resolves.toBe('Layer 151');
+    });
+
+    it('treats a safe-maximum label as the high-water mark rather than numbering after a smaller label', async () => {
+      // Pins the documented rule: a safe maximum whose successor is unsafe falls back to the smallest unused number.
+      // Kills: strict `value < MAX_SAFE_INTEGER` in the maximum scan.
+      await expect(pasteWithLayerNames(['Layer 5', 'Layer 9007199254740991'])).resolves.toBe('Layer 1');
+    });
+
+    it('does only linear work with thousands of layers', async () => {
+      const many = Array.from({ length: 5000 }, (_, index) => `Layer ${index + 1}`);
+      await expect(pasteWithLayerNames([...many, 'Layer 9007199254740991', `Layer ${'9'.repeat(309)}`])).resolves.toBe(
+        'Layer 5001'
+      );
+    });
+
     it('does not generate an existing label when a layer is named 2^53', async () => {
       await expect(pasteWithLayerNames(['Layer 2', 'Layer 9007199254740992'])).resolves.toBe('Layer 3');
     });

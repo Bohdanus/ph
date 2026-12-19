@@ -507,5 +507,214 @@ describe('useResizeObserverRAF', () => {
       expect(onResize).not.toHaveBeenCalled();
       expect(instance.disconnect).toHaveBeenCalledTimes(1);
     });
+
+    it('uses the measured rect when the border box size is infinite', () => {
+      // Kills: dropping Number.isFinite from usableSize.
+      const { onResize } = mount({ left: 1, top: 2, width: 70, height: 50 });
+
+      fire([{ ...makeEntry(5, 5), borderBoxSize: [{ inlineSize: Infinity, blockSize: Infinity }] }]);
+
+      expect(onResize).toHaveBeenCalledExactlyOnceWith({ x: 1, y: 2, width: 70, height: 50 });
+    });
+
+    it('reads the viewport origin when the frame runs, not when the entry was delivered', () => {
+      // Kills: reading getBoundingClientRect() in the observer callback instead of inside the frame.
+      const el = makeElement({ left: 1, top: 2 });
+      const ref = { current: el } as RefObject<HTMLElement | null>;
+      const onResize = vi.fn();
+      renderHook(() => useResizeObserverRAF(ref, onResize));
+      const instance = getInstance()!;
+
+      instance.callback([makeEntry(10, 10)], instance as unknown as ResizeObserver);
+      el.getBoundingClientRect = () => ({
+        left: 9,
+        top: 8,
+        right: 109,
+        bottom: 108,
+        width: 100,
+        height: 100,
+        x: 9,
+        y: 8,
+        toJSON: () => {},
+      });
+      vi.advanceTimersByTime(16);
+
+      expect(onResize).toHaveBeenCalledExactlyOnceWith({ x: 9, y: 8, width: 10, height: 10 });
+    });
+
+    it('skips, rather than fabricating a zero, when only the width cannot be measured', () => {
+      // Kills: dropping `width === null` from the skip guard, or `?? 0` on the width.
+      const { onResize } = mount({ left: 0, top: 0, width: NaN, height: 70 });
+
+      fire([{ ...makeEntry(5, 5), borderBoxSize: [{ inlineSize: NaN, blockSize: 50 }] }]);
+
+      expect(onResize).not.toHaveBeenCalled();
+    });
+
+    it('skips, rather than fabricating a zero, when only the height cannot be measured', () => {
+      // Kills: dropping `height === null` from the skip guard, or `?? 0` on the height.
+      const { onResize } = mount({ left: 0, top: 0, width: 70, height: NaN });
+
+      fire([{ ...makeEntry(5, 5), borderBoxSize: [{ inlineSize: 50, blockSize: NaN }] }]);
+
+      expect(onResize).not.toHaveBeenCalled();
+    });
+
+    it('skips the callback when only the top of the viewport origin is not finite', () => {
+      // Kills: dropping the rect.top finite check (the existing case only breaks `left`).
+      const { onResize } = mount({ left: 0, top: NaN });
+
+      fire([makeEntry(10, 10)]);
+
+      expect(onResize).not.toHaveBeenCalled();
+    });
+
+    it('never observes again after mount, however many entries are delivered', () => {
+      // Kills: an observe() inside the delivered-entry path (a repeated observe loop).
+      mount();
+      const instance = getInstance()!;
+      const observedAtMount = instance.observe.mock.calls.length;
+
+      fire([makeEntry(10, 10)]);
+      fire([makeEntry(20, 20)]);
+
+      expect(observedAtMount).toBe(2);
+      expect(instance.observe).toHaveBeenCalledTimes(observedAtMount);
+      expect(instance.unobserve).not.toHaveBeenCalled();
+    });
+
+    it('keeps the same observer when only the callback identity changes on a re-render', () => {
+      // Kills: `[ref, onResize]` or no dependency list on the observing effect. Every caller passes a fresh
+      // inline arrow, so a re-observing effect would re-create the observer (and re-deliver its first
+      // notification) on every render of the caller.
+      const ref = { current: makeElement() } as RefObject<HTMLElement | null>;
+      const { rerender } = renderHook(
+        ({ onResize }: { onResize: (size: Pos) => void }) => useResizeObserverRAF(ref, onResize),
+        {
+          initialProps: { onResize: vi.fn() },
+        }
+      );
+      const first = getInstance()!;
+
+      rerender({ onResize: vi.fn() });
+      rerender({ onResize: vi.fn() });
+
+      expect(getInstance()).toBe(first);
+      expect(first.disconnect).not.toHaveBeenCalled();
+      expect(first.observe).toHaveBeenCalledTimes(2);
+    });
+
+    it('sets up nothing, and does not throw, when the platform has no ResizeObserver at all', () => {
+      // The existing "undefined" case replaces the constructor with a spy, so `typeof ResizeObserver` is still
+      // 'function' and its guard is never reached. Kills: removing the `typeof ResizeObserver` guard.
+      vi.stubGlobal('ResizeObserver', undefined);
+      try {
+        const ref = { current: makeElement() } as RefObject<HTMLElement | null>;
+        expect(() => renderHook(() => useResizeObserverRAF(ref, vi.fn()))).not.toThrow();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+  });
+
+  describe('with a ResizeObserver that follows the specification (PEWORK-570 review)', () => {
+    // observe(target, options) on a target the observer ALREADY observes first unobserves it (spec step 1:
+    // "If target is in [[observationTargets]] slot, call unobserve()"), so only the LAST box option stays
+    // active for one observer. And an observation reports only when ITS box changed. The plain mock above
+    // records every observe() call and so cannot tell a replaced observation from a live one.
+    type Sizes = { border: [number, number]; content: [number, number] };
+    type Observation = { box: 'border-box' | 'content-box'; last: [number, number] | null };
+    const live: SpecResizeObserver[] = [];
+
+    class SpecResizeObserver {
+      observations = new Map<Element, Observation>();
+      callback: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
+        live.push(this);
+      }
+      observe(target: Element, options?: ResizeObserverOptions) {
+        this.observations.delete(target);
+        this.observations.set(target, {
+          box: options?.box === 'border-box' ? 'border-box' : 'content-box',
+          last: null,
+        });
+      }
+      unobserve(target: Element) {
+        this.observations.delete(target);
+      }
+      disconnect() {
+        this.observations.clear();
+      }
+    }
+
+    /** What the engine does after a layout: deliver an entry to every observation whose own box changed. */
+    const layout = (target: HTMLElement, sizes: Sizes) => {
+      for (const observer of live) {
+        const observation = observer.observations.get(target);
+        if (!observation) continue;
+        const size = observation.box === 'border-box' ? sizes.border : sizes.content;
+        if (observation.last && observation.last[0] === size[0] && observation.last[1] === size[1]) continue;
+        observation.last = size;
+        observer.callback(
+          [
+            {
+              target,
+              borderBoxSize: [{ inlineSize: sizes.border[0], blockSize: sizes.border[1] }],
+              contentBoxSize: [{ inlineSize: sizes.content[0], blockSize: sizes.content[1] }],
+              contentRect: {} as DOMRectReadOnly,
+              devicePixelContentBoxSize: [],
+            },
+          ],
+          observer as unknown as ResizeObserver
+        );
+      }
+    };
+
+    const mountObserved = () => {
+      live.length = 0;
+      vi.spyOn(globalThis, 'ResizeObserver').mockImplementation(SpecResizeObserver as unknown as typeof ResizeObserver);
+      const el = makeElement({ left: 5, top: 6, width: 100, height: 100 });
+      const ref = { current: el } as RefObject<HTMLElement | null>;
+      const onResize = vi.fn();
+      renderHook(() => useResizeObserverRAF(ref, onResize));
+      layout(el, { border: [100, 100], content: [100, 100] });
+      vi.advanceTimersByTime(16);
+      onResize.mockClear();
+      return { el, onResize };
+    };
+
+    it('does not notify when neither box changed (the model is not a notify-always stub)', () => {
+      const { el, onResize } = mountObserved();
+
+      layout(el, { border: [100, 100], content: [100, 100] });
+      vi.advanceTimersByTime(16);
+
+      expect(onResize).not.toHaveBeenCalled();
+    });
+
+    // OPEN DEFECT (PEWORK-570): the hook calls observe(el, border-box) and then observe(el, content-box) on the SAME
+    // observer, and the second call replaces the first, so a border or padding added to a fixed content width is not
+    // delivered. Confirmed in a real engine (Chromium 156, one observer, one element 100x50 content-box gaining a 10px
+    // border: border-box 100x50 -> 120x70, content box unchanged): one observer with both calls got 0 notifications, two
+    // observers (one per box) got 1 on the border observer, one border-box-only observer got 1, the default got 0. A fix
+    // is two observers sharing the one frame throttle; flip this to `it` when it lands.
+    it.fails('notifies when only the border box changes: padding or border added to a fixed CONTENT width', () => {
+      const { el, onResize } = mountObserved();
+
+      layout(el, { border: [108, 108], content: [100, 100] });
+      vi.advanceTimersByTime(16);
+
+      expect(onResize).toHaveBeenCalledTimes(1);
+    });
+
+    it('notifies when only the content box changes: a border added inside a fixed BORDER box', () => {
+      const { el, onResize } = mountObserved();
+
+      layout(el, { border: [100, 100], content: [92, 92] });
+      vi.advanceTimersByTime(16);
+
+      expect(onResize).toHaveBeenCalledTimes(1);
+    });
   });
 });
