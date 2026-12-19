@@ -130,17 +130,47 @@ describe('Canvas screenshot helper', () => {
       expect(screenshot).toHaveBeenCalledWith({ clip: BOX, scale: 'device', type: 'png' });
     });
 
-    it.each([
-      ['partial clip', { x: 10 }, { x: 10, y: BOX.y, width: BOX.width, height: BOX.height }],
-      ['zero values', { x: 0, y: 0, width: 0, height: 0 }, { x: 0, y: 0, width: 0, height: 0 }],
-    ] as const)('forwards %s without changing the requested clip', async (_label, clip, expectedClip) => {
+    it('resolves partial clips against the canvas box', async () => {
       const outputDir = await makeOutputDir('clip-options');
       const { page, screenshot } = createScreenshotHarness();
       const { testInfo } = createTestInfoMock(outputDir);
 
-      await captureCanvasScreenshot(page, BOX, testInfo, 'clip', clip);
+      await captureCanvasScreenshot(page, BOX, testInfo, 'clip', { x: 10 });
 
-      expect(screenshot).toHaveBeenCalledWith({ clip: expectedClip, scale: 'device', type: 'png' });
+      expect(screenshot).toHaveBeenCalledWith({ clip: { ...BOX, x: 10 }, scale: 'device', type: 'png' });
+    });
+
+    it.each([
+      ['NaN x', { ...BOX, x: NaN }],
+      ['NaN y', { ...BOX, y: NaN }],
+      ['infinite x', { ...BOX, x: Infinity }],
+      ['infinite y', { ...BOX, y: -Infinity }],
+      ['NaN width', { ...BOX, width: NaN }],
+      ['NaN height', { ...BOX, height: NaN }],
+      ['infinite width', { ...BOX, width: Infinity }],
+      ['infinite height', { ...BOX, height: Infinity }],
+      ['zero width', { ...BOX, width: 0 }],
+      ['zero height', { ...BOX, height: 0 }],
+      ['negative width', { ...BOX, width: -1 }],
+      ['negative height', { ...BOX, height: -1 }],
+      ['overflowing right edge', { ...BOX, x: Number.MAX_VALUE, width: Number.MAX_VALUE }],
+      ['overflowing bottom edge', { ...BOX, y: Number.MAX_VALUE, height: Number.MAX_VALUE }],
+    ] as const)('rejects %s before capture or artifact writes', async (_label, clip) => {
+      const outputDir = await makeOutputDir('invalid-clip');
+      const { page, screenshot } = createScreenshotHarness();
+      const { testInfo, attach } = createTestInfoMock(outputDir);
+      const write = vi.spyOn(fs, 'writeFile');
+      const mkdir = vi.spyOn(fs, 'mkdir');
+
+      await expect(captureCanvasScreenshot(page, BOX, testInfo, 'invalid', clip)).rejects.toThrow(
+        'invalid viewport clip'
+      );
+
+      expect(screenshot).not.toHaveBeenCalled();
+      expect(write).not.toHaveBeenCalled();
+      expect(mkdir).not.toHaveBeenCalled();
+      expect(attach).not.toHaveBeenCalled();
+      expect(existsSync(path.join(outputDir, 'invalid.png'))).toBe(false);
     });
 
     it.each([
@@ -167,7 +197,7 @@ describe('Canvas screenshot helper', () => {
       const outputDir = await makeOutputDir('fractional-clip');
       const { page, screenshot } = createScreenshotHarness();
       const { testInfo } = createTestInfoMock(outputDir);
-      const clip = { x: 40.25, y: 60.5, width: 119.75, height: 79.5 };
+      const clip = { x: 40.25, y: 60.5, width: 1239.75, height: 659.5 };
 
       await captureCanvasScreenshot(page, BOX, testInfo, 'fractional', clip);
 
