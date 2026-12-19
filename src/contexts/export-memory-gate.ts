@@ -327,6 +327,7 @@ export function reserveExportMemory(
     },
     ensure(w, h, o = options) {
       if (released) throw new Error('the export memory lease was already released');
+      if (cancelled) throw new Error('the export memory lease was cancelled');
       if (!isCount(w, 1) || !isCount(h, 1)) refuseSize(w, h);
       checkCanvasLimits(policy, w, h);
       const wanted = estimateExportPeakBytes(w, h, policy, { ...options, ...o });
