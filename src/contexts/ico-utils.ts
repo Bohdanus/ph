@@ -82,7 +82,8 @@ function decodeBmpIcon(data: Uint8Array): ReturnType<typeof decodeBmp> {
   const paletteCount = bitsPerPixel <= 8 ? colorsUsed || 1 << bitsPerPixel : 0;
   const rowStride = Math.ceil((width * bitsPerPixel) / 32) * 4;
   const xorSize = rowStride * height;
-  const maskStride = Math.ceil(width / 8) * 4;
+  // The AND mask is 1 bpp and, like the XOR rows, padded to a DWORD per row (PEWORK-1069).
+  const maskStride = Math.ceil(width / 32) * 4;
   const payloadSize = xorSize + maskStride * height;
   // A 40-byte BI_BITFIELDS DIB is followed by the three RGB mask DWORDs, and the alpha DWORD
   // that grows the block to 16 bytes is an optional extension the format does not require. In

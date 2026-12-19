@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { encodeIco, loadIcoFile } from '../ico-utils.ts';
+import { icoFixture, type IcoFixtureName } from './fixtures/ico-dib-fixtures.ts';
 
 const PNG_SIGNATURE = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
@@ -132,7 +133,10 @@ function buildDib(options: {
   const trailingBytes = options.trailingBytes ?? 0;
   const pixelDataOffset = dibSize + maskBytes + colorsUsed * 4;
   const rowStride = Math.ceil((width * bitsPerPixel) / 32) * 4;
-  const maskStride = Math.ceil(width / 8) * 4;
+  // A 1-bpp row padded to a DWORD (PEWORK-1069). This helper used to share the decoder's old
+  // `Math.ceil(width / 8) * 4`, so every fixture wider than 8 pixels confirmed the bug rather than the
+  // format; the pinned files in `fixtures/ico-dib-fixtures.ts` check this layout from outside the repo.
+  const maskStride = Math.ceil(width / 32) * 4;
   const buffer = new ArrayBuffer(pixelDataOffset + rowStride * height + maskStride * height + trailingBytes);
   const view = new DataView(buffer);
   const bytes = new Uint8Array(buffer);
@@ -1348,5 +1352,274 @@ describe('ICO palette edge cases', () => {
     });
 
     expect(Array.from((await decodeIco(icon(dib, 2, 1))).data)).toEqual([0, 0, 0, 255, 1, 0, 0, 255]);
+  });
+});
+
+/**
+ * PEWORK-1069. A DIB entry's AND mask is 1 bpp with every row padded to a DWORD, so a row is
+ * ((width + 31) >> 5) * 4 bytes. The decoder budgeted Math.ceil(width / 8) * 4, four times the 1-bit
+ * bytes, so every valid entry wider than 8 pixels looked truncated and was refused as 'Invalid ICO file'.
+ * The files come from `sips` and from an independent generator (see `fixtures/ico-dib-fixtures.ts`), and
+ * the expected pixels below are restated from the generators' closed-form patterns, not decoded.
+ */
+describe('ICO decoding of DIB entries with a DWORD-aligned AND mask', () => {
+  type Rgba = [number, number, number, number];
+
+  /** The independent generator's colour and AND-mask pattern, in top-down image coordinates. */
+  const generatedRgb = (x: number, y: number) => [(3 * x + 1) & 255, (40 * y + 5) & 255, (11 * x * y + 17) & 255];
+  const generatedHole = (x: number, y: number, width: number) =>
+    (x * x + 3 * y) % 7 === 0 || (x === width - 1 && y === 0) || (x === 32 && y === 1);
+  const explicitAlpha = (x: number, y: number) => (17 * x + 50 * y + 9) & 255;
+
+  /** What this decoder makes of a generated BI_RGB or 24-bpp entry: opaque, except where the AND bit is set. */
+  const maskedPixel = (x: number, y: number, width: number): Rgba => [
+    ...(generatedRgb(x, y) as [number, number, number]),
+    generatedHole(x, y, width) ? 0 : 255,
+  ];
+
+  function expectedImage(width: number, height: number, pixel: (x: number, y: number) => Rgba) {
+    const data: number[] = [];
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) data.push(...pixel(x, y));
+    return data;
+  }
+
+  /**
+   * `decodeIco`, but a decoder refusal surfaces as its own error ('Invalid ICO file') instead of a
+   * wait for an `Image` that never comes, so a failing run names the actual refusal.
+   */
+  async function decodeDib(ico: Uint8Array<ArrayBuffer>): Promise<ImageData> {
+    const pending = loadIcoFile(new Blob([ico]));
+    let refusal: unknown = null;
+    pending.catch((error: unknown) => {
+      refusal = error;
+    });
+    await vi.waitFor(() => expect(refusal ?? imageStub).not.toBeNull());
+    if (refusal) throw refusal;
+    imageStub!.onload!.call(imageStub!, new Event('load'));
+    await pending;
+    expect(putImageData).toHaveBeenCalledTimes(1);
+    return putImageData.mock.calls[0][0];
+  }
+
+  function entrySize(ico: Uint8Array<ArrayBuffer>) {
+    return new DataView(ico.buffer).getUint32(ICO_HEADER_SIZE + 8, true);
+  }
+
+  /** Drops the last `count` bytes of a one-entry file and declares the shorter payload in its directory. */
+  function shortenEntry(ico: Uint8Array<ArrayBuffer>, count: number) {
+    const short = new Uint8Array(ico.buffer.slice(0, ico.length - count));
+    new DataView(short.buffer).setUint32(ICO_HEADER_SIZE + 8, entrySize(ico) - count, true);
+    return short;
+  }
+
+  const sipsCases = [
+    { name: 'sips-16x16' as const, edge: 16, entry: 1128, file: 1150 },
+    { name: 'sips-32x32' as const, edge: 32, entry: 4392, file: 4414 },
+  ];
+  /** The source PNG's pattern; sips keeps this colour under every pixel, alpha 0 or not. */
+  const sipsRgb = (x: number, y: number) => [(37 * x + 11) & 255, (53 * y + 7) & 255, (x * y + 101) & 255];
+  const sipsTransparent = (x: number, y: number, edge: number) => (x + 2 * y) % 5 === 0 || (x === edge - 1 && y < 3);
+  const channels = (data: ArrayLike<number>, from: number, count: number) =>
+    Array.from(data).filter((_value, index) => index % 4 >= from && index % 4 < from + count);
+
+  it.each(sipsCases)(
+    'opens the $edge x $edge 32-bpp DIB icon sips writes ($entry-byte entry) with exact colours',
+    async ({ name, edge, entry, file }) => {
+      installImageHarness();
+      const ico = icoFixture(name);
+      // 22 bytes of ICONDIR + one ICONDIRENTRY, then a 40-byte BITMAPINFOHEADER, edge rows of 4 * edge
+      // XOR bytes, and the AND mask. sips writes w * h / 4 mask bytes: at 16 that is the 16 rows x 4
+      // a DWORD-aligned reader needs (1128 exactly), at 32 it is 256 for the 128 needed (4264 + 128).
+      expect([ico.length, entrySize(ico)]).toEqual([file, entry]);
+      expect(entry - 40 - edge * edge * 4).toBe(edge === 16 ? 16 * 4 : 2 * 32 * 4);
+
+      const image = await decodeDib(ico);
+
+      expect([image.width, image.height]).toEqual([edge, edge]);
+      expect(channels(image.data, 0, 3)).toEqual(
+        channels(
+          expectedImage(edge, edge, (x, y) => [...(sipsRgb(x, y) as [number, number, number]), 0]),
+          0,
+          3
+        )
+      );
+    }
+  );
+
+  it.each(sipsCases)(
+    'alpha is currently 255 for the 32-bpp BI_RGB $name (PEWORK-490 will flip this to the XOR alpha)',
+    async ({ name }) => {
+      installImageHarness();
+
+      const image = await decodeDib(icoFixture(name));
+
+      // PEWORK-490: sips, Windows and Pillow carry a 32-bpp BI_RGB icon's alpha in the 4th XOR byte (pinned
+      // in the next test), and sips' AND mask is all zero. `decodeBmp` forces that channel to 255, so these
+      // icons open with their transparency dropped. This line is the pin PEWORK-490 is meant to change.
+      expect(new Set(channels(image.data, 3, 1))).toEqual(new Set([255]));
+    }
+  );
+
+  it.each(sipsCases)('$name carries its transparency only in the 4th XOR byte of each pixel', ({ name, edge }) => {
+    const entry = icoFixture(name).subarray(ICO_HEADER_SIZE + 16);
+    const view = new DataView(entry.buffer, entry.byteOffset, entry.byteLength);
+    expect([view.getUint32(16, true), view.getUint16(14, true)]).toEqual([0, 32]); // BI_RGB, 32 bpp
+    const xorAlpha: number[] = [];
+    for (let y = 0; y < edge; y++) {
+      for (let x = 0; x < edge; x++) xorAlpha.push(entry[40 + ((edge - 1 - y) * edge + x) * 4 + 3]);
+    }
+    expect(xorAlpha).toEqual(
+      Array.from({ length: edge * edge }, (_pixel, at) =>
+        sipsTransparent(at % edge, Math.floor(at / edge), edge) ? 0 : 255
+      )
+    );
+    expect(Array.from(entry.subarray(40 + edge * edge * 4)).every((byte) => byte === 0)).toBe(true);
+  });
+
+  it.each([1, 2, 7, 8, 9, 16, 31, 32, 33, 40, 48, 63, 64, 65])(
+    'opens a generated %i x 3 BI_RGB icon with an asymmetric AND mask, pixel for pixel',
+    async (width) => {
+      installImageHarness();
+      const ico = icoFixture(`rgb-${width}x3` as IcoFixtureName);
+      expect(entrySize(ico)).toBe(40 + width * 3 * 4 + Math.ceil(width / 32) * 4 * 3);
+
+      const image = await decodeDib(ico);
+
+      expect([image.width, image.height]).toEqual([width, 3]);
+      expect(Array.from(image.data)).toEqual(expectedImage(width, 3, (x, y) => maskedPixel(x, y, width)));
+    }
+  );
+
+  it.each([16, 32])('opens a generated %i-pixel square BI_RGB icon with an asymmetric AND mask', async (edge) => {
+    installImageHarness();
+    const ico = icoFixture(`rgb-${edge}x${edge}` as IcoFixtureName);
+    expect(entrySize(ico)).toBe(40 + edge * edge * 4 + edge * 4);
+
+    const image = await decodeDib(ico);
+
+    expect([image.width, image.height]).toEqual([edge, edge]);
+    expect(Array.from(image.data)).toEqual(expectedImage(edge, edge, (x, y) => maskedPixel(x, y, edge)));
+    // Row placement, spelled out: the top row has its last column punched, the second row does not.
+    expect(image.data[(edge - 1) * 4 + 3]).toBe(0);
+    expect(image.data[(edge + edge - 1) * 4 + 3]).toBe(255);
+  });
+
+  it.each([9, 33])('ignores set padding bits after the last column of each %i-pixel AND row', async (width) => {
+    installImageHarness();
+
+    const image = await decodeDib(icoFixture(`rgb-pad1-${width}x3` as IcoFixtureName));
+
+    expect(Array.from(image.data)).toEqual(expectedImage(width, 3, (x, y) => maskedPixel(x, y, width)));
+  });
+
+  it.each([1, 9, 33, 65])(
+    'opens a generated %i x 3 24-bpp icon whose only transparency is the AND mask',
+    async (width) => {
+      installImageHarness();
+      const ico = icoFixture(`rgb24-${width}x3` as IcoFixtureName);
+      expect(entrySize(ico)).toBe(40 + Math.ceil((width * 24) / 32) * 4 * 3 + Math.ceil(width / 32) * 4 * 3);
+
+      const image = await decodeDib(ico);
+
+      expect(Array.from(image.data)).toEqual(expectedImage(width, 3, (x, y) => maskedPixel(x, y, width)));
+    }
+  );
+
+  it('opens a generated 33 x 3 8-bpp palette icon with the same DWORD-aligned AND mask', async () => {
+    installImageHarness();
+    const ico = icoFixture('rgb8-33x3');
+    // 40 header bytes, a 16-entry palette, three 36-byte XOR rows (33 indices padded), three 8-byte AND rows.
+    expect(entrySize(ico)).toBe(40 + 16 * 4 + 3 * 36 + 3 * 8);
+    const paletteColour = (index: number) => [(16 * index) & 255, (255 - 16 * index) & 255, (37 * index) & 255];
+
+    const image = await decodeDib(ico);
+
+    expect(Array.from(image.data)).toEqual(
+      expectedImage(33, 3, (x, y) => [
+        ...(paletteColour((x + 3 * y) % 16) as [number, number, number]),
+        generatedHole(x, y, 33) ? 0 : 255,
+      ])
+    );
+  });
+
+  it('keeps explicit 32-bit alpha across a 33-pixel row, with the AND mask punching through it', async () => {
+    installImageHarness();
+    const ico = icoFixture('alpha-33x3');
+    // 40 header bytes, the 16-byte mask block, 33 * 3 XOR pixels, three 8-byte AND rows: exact, so the
+    // wide block reading is the only one that fits.
+    expect(entrySize(ico)).toBe(40 + 16 + 33 * 3 * 4 + 3 * 8);
+
+    const image = await decodeDib(ico);
+
+    expect(Array.from(image.data)).toEqual(
+      expectedImage(33, 3, (x, y) => [
+        ...(generatedRgb(x, y) as [number, number, number]),
+        generatedHole(x, y, 33) ? 0 : explicitAlpha(x, y),
+      ])
+    );
+  });
+
+  it.each([
+    { name: 'rgb-16x16' as const, count: 1 },
+    { name: 'rgb-33x3' as const, count: 1 },
+    { name: 'rgb24-33x3' as const, count: 1 },
+    { name: 'rgb8-33x3' as const, count: 1 },
+    // A writer that left the mask rows unpadded (5 bytes for 33 pixels, not 8) is short by 3 per row.
+    { name: 'rgb-33x3' as const, count: 9 },
+    { name: 'sips-16x16' as const, count: 1 },
+  ])('still refuses $name when its AND mask is $count byte(s) short', async ({ name, count }) => {
+    installImageHarness();
+
+    await expect(loadIcoFile(new Blob([shortenEntry(icoFixture(name), count)]))).rejects.toThrow('Invalid ICO file');
+    expect(putImageData).not.toHaveBeenCalled();
+  });
+
+  /** The test helper, given the generator's pattern: the sweep below relies on it matching the format. */
+  const patternDib = (width: number, height: number) =>
+    buildDib({
+      width,
+      height,
+      rows: Array.from({ length: height }, (_row, y) => ({
+        rgba: Array.from({ length: width }, (_column, x) => [
+          ...generatedRgb(x, y),
+          generatedHole(x, y, width) ? 0 : 255,
+        ]).flat(),
+        transparent: Array.from({ length: width }, (_column, x) => generatedHole(x, y, width)),
+      })),
+    });
+
+  it.each([1, 2, 7, 8, 9, 16, 31, 32, 33, 40, 48, 63, 64, 65])(
+    'builds the same %i x 3 XOR and AND bytes in buildDib as the independent generator',
+    (width) => {
+      const generated = icoFixture(`rgb-${width}x3` as IcoFixtureName).subarray(ICO_HEADER_SIZE + 16);
+      const built = patternDib(width, 3);
+      expect(built.length).toBe(generated.length);
+      expect(Array.from(built.subarray(40))).toEqual(Array.from(generated.subarray(40)));
+    }
+  );
+
+  it('opens every width from 1 to 65 with exact pixels and row placement', async () => {
+    for (let width = 1; width <= 65; width++) {
+      installImageHarness();
+      const image = await decodeDib(icon(patternDib(width, 3), width, 3));
+      expect([width, image.width, image.height]).toEqual([width, width, 3]);
+      expect(Array.from(image.data)).toEqual(expectedImage(width, 3, (x, y) => maskedPixel(x, y, width)));
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('reopens a PNG-backed ICO written by encodeIco with the same PNG bytes', async () => {
+    installImageHarness();
+    const png = new Uint8Array([...pngOf(4, 4), 1, 2, 3, 4]);
+    const encoded = new Uint8Array(await (await encodeIco(canvasOf(4, 4, new Blob([png])))).arrayBuffer());
+    expect(entrySize(encoded)).toBe(png.length);
+
+    const image = await resolvePngIco(encoded, 4, 4);
+
+    expect(image).toBe(imageStub);
+    expect(putImageData).not.toHaveBeenCalled();
+    const [source] = vi.mocked(URL.createObjectURL).mock.calls[0] as [Blob];
+    expect(source.type).toBe('image/png');
+    expect(new Uint8Array(await source.arrayBuffer())).toEqual(png);
   });
 });
