@@ -289,6 +289,33 @@ describe('useSelectionClipboard', () => {
     expect(bitmap.close).not.toHaveBeenCalled();
   });
 
+  it('centres a system image in the frame that is live AFTER the clipboard read resolves', async () => {
+    storeState.documentFrame = { x: 0, y: 0, width: 100, height: 100 };
+    const bitmap = createMockImageBitmap(20, 10);
+    let resolveRead!: (value: { bitmap: ImageBitmap; mimeType: string } | null) => void;
+    readImageFromClipboardMock.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveRead = resolve;
+        })
+    );
+    render(<ClipboardProbe />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Paste System Image' }));
+    // The same document and revision, but the frame moved while the read was pending.
+    storeState.documentFrame = { x: -30, y: 15, width: 80, height: 60 };
+    storeState.totalSize = { width: 80, height: 60 };
+    resolveRead({ bitmap, mimeType: 'image/png' });
+
+    await expect(lastPaste).resolves.toBe(true);
+    // Canvas (30, 25) in the live 80x60 frame, plus the live origin (-30, 15).
+    expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith({
+      bitmap,
+      name: 'Layer 1',
+      pos: { x: 0, y: 40, width: 20, height: 10 },
+    });
+  });
+
   it('closes a clipboard image decoded for a document that was replaced during the read', async () => {
     const bitmap = createMockImageBitmap(20, 10);
     let resolveRead!: (value: { bitmap: ImageBitmap; mimeType: string } | null) => void;
@@ -533,7 +560,7 @@ describe('pasteSelectionClipboard', () => {
     expect(createLayerFromBitmapMock).toHaveBeenCalledOnce();
   });
 
-  it('clones the clipboard bitmap and centers the new layer in document space', async () => {
+  it('clones the clipboard bitmap and centers the new layer in the visible frame', async () => {
     vi.stubGlobal('OffscreenCanvas', RecordingOffscreenCanvas);
     storeState.documentFrame = { x: 12, y: 7, width: 100, height: 100 };
     const clipboardBitmap = createMockImageBitmap(30, 40);
@@ -546,16 +573,17 @@ describe('pasteSelectionClipboard', () => {
     expect(clonedCanvases[0].drawImage).toHaveBeenCalledExactlyOnceWith(clipboardBitmap, 0, 0);
     expect(clonedCanvases[0].width).toBe(30);
     expect(clonedCanvases[0].height).toBe(40);
-    // The frame origin must not enter the centre: `createLayerFromBitmap` hands this `pos`
-    // to `createLayerSource`, whose non-bedrock arm copies it onto the layer verbatim.
+    // Canvas centre (35, 30) in the 100x100 visible frame, plus the frame origin (12, 7) once:
+    // `createLayerSource` copies this DOCUMENT `pos` onto the layer verbatim, and the renderer
+    // draws it at `pos - origin`, back at the canvas centre (PEWORK-1072).
     expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith({
       bitmap: clonedCanvases[0],
       name: 'Layer 1',
-      pos: { x: 35, y: 30, width: 30, height: 40 },
+      pos: { x: 47, y: 37, width: 30, height: 40 },
     });
   });
 
-  it('clamps a clipboard larger than the document to the document origin', async () => {
+  it('clamps a clipboard larger than the visible frame to the frame origin', async () => {
     storeState.documentFrame = { x: 12, y: 7, width: 100, height: 100 };
     storeState.selectionClipboard = createClipboard({
       bitmap: createMockImageBitmap(300, 400),
@@ -565,10 +593,10 @@ describe('pasteSelectionClipboard', () => {
 
     await expect(paste()).resolves.toBe(true);
 
-    // The floor is DOCUMENT (0, 0), not the frame origin.
+    // The floor is the VISIBLE top-left, canvas (0, 0), which is document (12, 7).
     expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
-        pos: { x: 0, y: 0, width: 300, height: 400 },
+        pos: { x: 12, y: 7, width: 300, height: 400 },
       })
     );
   });
@@ -583,16 +611,16 @@ describe('pasteSelectionClipboard', () => {
 
     await expect(paste()).resolves.toBe(true);
 
-    // A non-zero frame origin, so the size preference is asserted in document space rather
-    // than passing by accident: the 99x99 bitmap would centre at {1, 1} with itself.
+    // Canvas (35, 30) plus origin (40, 25). The 99x99 bitmap would centre at canvas (1, 1),
+    // document (41, 26), so the size preference cannot pass by accident.
     expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
-        pos: { x: 35, y: 30, width: 30, height: 40 },
+        pos: { x: 75, y: 55, width: 30, height: 40 },
       })
     );
   });
 
-  it('does not shift the pasted layer by a non-zero document frame origin', async () => {
+  it('shifts the pasted layer by exactly the document frame origin, once', async () => {
     storeState.documentFrame = { x: 12, y: 7, width: 100, height: 100 };
     storeState.selectionClipboard = createClipboard();
     const { rerender } = render(<ClipboardProbe />);
@@ -608,8 +636,24 @@ describe('pasteSelectionClipboard', () => {
     await expect(paste()).resolves.toBe(true);
     const withoutFrameOrigin = createLayerFromBitmapMock.mock.calls[0][0].pos;
 
-    expect(withFrameOrigin).toEqual({ x: 35, y: 30, width: 30, height: 40 });
-    expect(withFrameOrigin).toEqual(withoutFrameOrigin);
+    expect(withoutFrameOrigin).toEqual({ x: 35, y: 30, width: 30, height: 40 });
+    expect(withFrameOrigin).toEqual({ x: 35 + 12, y: 30 + 7, width: 30, height: 40 });
+  });
+
+  it('centres against the LIVE frame, not the frame of the last render', async () => {
+    storeState.documentFrame = { x: 0, y: 0, width: 100, height: 100 };
+    storeState.selectionClipboard = createClipboard();
+    render(<ClipboardProbe />);
+    // A crop published after the last render: the hook's render-time frame is stale.
+    storeState.documentFrame = { x: -20, y: -10, width: 60, height: 50 };
+    storeState.totalSize = { width: 60, height: 50 };
+
+    await expect(paste()).resolves.toBe(true);
+
+    // Canvas (15, 5) in the live 60x50 frame, plus the live origin (-20, -10).
+    expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ pos: { x: -5, y: -5, width: 30, height: 40 } })
+    );
   });
 
   it('falls back to the bitmap size when the clipboard position size is zero on both axes', async () => {

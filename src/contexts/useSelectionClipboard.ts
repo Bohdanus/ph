@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from 'react';
-import type { Selection } from './general-types.ts';
+import type { Pos, Selection, Size } from './general-types.ts';
 import { useStore } from './StoreContext.tsx';
 import { useLayers } from './useLayer.ts';
 import { cloneBitmapToCanvas, copySelectionToCanvas, getActiveSelection } from '../util/selection.ts';
@@ -8,6 +8,8 @@ import {
   documentFrameFromSize,
   documentFrameSize,
   documentToCanvasPos,
+  resolveDocumentFrame,
+  type DocumentFrame,
 } from './document-frame.ts';
 import { assertWithinDocumentPixelBudget } from './raster-utils.ts';
 import { loadDocumentFile } from './image-load-save-utils.ts';
@@ -65,6 +67,36 @@ async function decodePreflightedClipboardImage(blob: Blob, mimeType: string): Pr
   );
   return createBitmap(decoded.image);
 }
+
+/**
+ * Where a `width` x `height` paste goes: centred in the VISIBLE frame, returned in DOCUMENT space.
+ *
+ * The centre is a canvas-space fact: the user sees `totalSize`, a window onto document space whose
+ * top-left is the frame origin, and the renderer draws a layer at `layer.pos - frame.origin`. So
+ * the centred canvas top-left (floored at the visible edge, so an oversize paste stays pinned
+ * there, unscaled) is converted to document space exactly ONCE, here, by adding the origin: the
+ * `pos` handed to `createLayerFromBitmap` is copied verbatim onto the layer by `createLayerSource`.
+ * Leaving the origin out is not "avoiding a double offset": the renderer's subtraction is the
+ * inverse of this addition, so without it the layer is drawn `-origin` away from the centre
+ * (PEWORK-1072). Callers pass the LIVE state, read after any await, never a render closure.
+ */
+const centredPastePos = (
+  state: { totalSize: Size; documentFrame?: DocumentFrame },
+  width: number,
+  height: number
+): Pos => {
+  const { totalSize } = state;
+  const frame = resolveDocumentFrame(totalSize, state.documentFrame);
+  return canvasToDocumentPos(
+    {
+      x: Math.max(0, Math.round((totalSize.width - width) / 2)),
+      y: Math.max(0, Math.round((totalSize.height - height) / 2)),
+      width,
+      height,
+    },
+    frame
+  );
+};
 
 /**
  * The next automatic "Layer N" label. Ordinary names number after the highest existing "Layer N".
@@ -188,16 +220,7 @@ export const useSelectionClipboard = () => {
       const width = currentClipboard.pos.width || currentClipboard.bitmap.width;
       const height = currentClipboard.pos.height || currentClipboard.bitmap.height;
       assertWithinDocumentPixelBudget({ width, height }, 'Clipboard image');
-      // `createLayerFromBitmap` reaches `createLayerSource` with a non-bedrock source, which
-      // copies `pos` onto the layer verbatim — so `pos` is DOCUMENT space and the centre must
-      // be computed there. Adding the frame origin here would offset the layer twice, since
-      // the renderer already translates document space onto the frame.
-      const centerPos = {
-        x: Math.max(0, Math.round((currentState.totalSize.width - width) / 2)),
-        y: Math.max(0, Math.round((currentState.totalSize.height - height) / 2)),
-        width,
-        height,
-      };
+      const centerPos = centredPastePos(currentState, width, height);
       const created = await createLayerFromBitmapRef.current({
         bitmap: cloneBitmapToCanvas(currentClipboard.bitmap),
         name: getNextLayerName(Object.values(currentState.layers ?? {})),
@@ -229,13 +252,7 @@ export const useSelectionClipboard = () => {
     try {
       const { bitmap } = image;
       assertWithinDocumentPixelBudget({ width: bitmap.width, height: bitmap.height }, 'Clipboard image');
-      const currentSize = getCurrentState().totalSize;
-      const pos = {
-        x: Math.max(0, Math.round((currentSize.width - bitmap.width) / 2)),
-        y: Math.max(0, Math.round((currentSize.height - bitmap.height) / 2)),
-        width: bitmap.width,
-        height: bitmap.height,
-      };
+      const pos = centredPastePos(getCurrentState(), bitmap.width, bitmap.height);
       const created = await createLayerFromBitmapRef.current({
         bitmap,
         name: getNextLayerName(Object.values(getCurrentState().layers ?? {})),
