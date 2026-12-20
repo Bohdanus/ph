@@ -436,3 +436,67 @@ test('the shared connector cannot rewrite the transition policy', async () => {
     await db.query('reset role');
   }
 });
+
+test('intake decisions deny missing, held, unverified and stale approvals', async () => {
+  await reset();
+  await db.query(sql('../../supabase/migrations/20261220120000_require_dispatch_intake_decision.sql'));
+  await item('INTAKE');
+  await fails(claim('INTAKE'), /reviewed intake approval/);
+  const id = (await db.query("select id from work_items where code='INTAKE'")).rows[0].id;
+  await db.query(
+    "insert into dispatch_intake_decisions(work_item_id,reviewed_title,prior_attempt,dependencies,disposition,reason) values ($1,'fixture',0,'{}','held','review pending')",
+    [id]
+  );
+  await fails(claim('INTAKE'), /reviewed intake approval/);
+  await fails(
+    db.query("update dispatch_intake_decisions set disposition='approved' where work_item_id=$1", [id]),
+    /check constraint/
+  );
+  await db.query(
+    "update dispatch_intake_decisions set disposition='approved',source_verified=true where work_item_id=$1",
+    [id]
+  );
+  await db.query("update work_items set evidence='changed' where id=$1", [id]);
+  await fails(claim('INTAKE'), /reviewed intake approval/);
+  await db.query("update dispatch_intake_decisions set evidence='changed' where work_item_id=$1", [id]);
+  await db.query("update work_items set title='changed' where id=$1", [id]);
+  await fails(claim('INTAKE'), /reviewed intake approval/);
+  await db.query("update work_items set title='fixture' where id=$1", [id]);
+  assert.equal((await claim('INTAKE')).rows[0].state, 'Claimed');
+});
+
+test('a same-statement hold cannot admit a previously approved item', async () => {
+  await item('HELD');
+  const id = (await db.query("select id from work_items where code='HELD'")).rows[0].id;
+  await db.query(
+    "insert into dispatch_intake_decisions(work_item_id,reviewed_title,prior_attempt,dependencies,disposition,source_verified,reason) values ($1,'fixture',0,'{}','approved',true,'reviewed')",
+    [id]
+  );
+  await fails(
+    db.query(
+      "with held as (update dispatch_intake_decisions set disposition='held' where work_item_id=$1 returning work_item_id) update work_items set state='Claimed',owner_agent_id=$2,claimed_until=now()+interval '1 hour',attempt=attempt+1 from held where id=held.work_item_id",
+      [id, actor]
+    ),
+    /reviewed intake approval/
+  );
+  assert.equal((await claim('HELD')).rows[0].state, 'Claimed');
+});
+
+test('shared roles cannot approve intake decisions', async () => {
+  await db.query('set role service_role');
+  try {
+    await assert.rejects(
+      db.query(
+        "insert into dispatch_intake_decisions(work_item_id,reviewed_title,prior_attempt,dependencies,disposition,reason) values (1,'x',0,'{}','held','x')"
+      ),
+      (e) => e.code === '42501'
+    );
+    await assert.rejects(
+      db.query("update dispatch_intake_decisions set disposition='held'"),
+      (e) => e.code === '42501'
+    );
+    await assert.rejects(db.query('delete from dispatch_intake_decisions'), (e) => e.code === '42501');
+  } finally {
+    await db.query('reset role');
+  }
+});
