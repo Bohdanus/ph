@@ -35,7 +35,7 @@ export function humanProvisioningAllowed(env = process.env) {
 // Opt-outs may omit only the managed validation scripts. Review these hashes
 // when changing the tracked Husky scripts so custom checks cannot be skipped.
 const VALIDATION_HOOK_HASHES = {
-  'pre-commit': '5bcfc1c8a39dcaa7adb8c8fc2dddf4027adc86100b533a83a6b3a65c4ee7216c',
+  'pre-commit': '5d313cfa0117f5311cac6387f9818cf592adb1a11a4f3bf9e1bf6a31ba77258a',
   'pre-push': '31cc0a531ba405ee0ba8d7c7214d8b977eb12582e7267e7f4bacc9b6d359206c',
 };
 

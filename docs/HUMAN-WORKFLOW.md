@@ -1,5 +1,20 @@
 # Local protection profiles
 
+## Agent commits
+
+In a linked `task/` worktree with a matching recorded Codex session, ordinary commits
+run structural checks and staged lint. Citation and feature merge loss findings are
+warnings. The commit hook adds the verified `Chat` trailer if absent and rejects a
+conflicting one. Other hosts need a verified session integration; without one,
+or with an explicit strict profile,
+the full commit gate remains active. Run `npm run gate:commit` for the full gate
+on demand. Resolve the host ID using [CHAT-ID.md](CHAT-ID.md); never invent one.
+
+Feature merges may commit normally in the verified task worktree. Review the
+result for lost work: the warning does not establish semantic correctness. Main
+landings still require the protected workflow and exact reviewed pins. The main
+ref and publication guards remain active.
+
 Use a separate clone on the human machine and run `npm run human` in it from
 your own terminal. No administrator step is needed: there is no machine marker
 and no sudo. The command only refuses when its environment shows an agent

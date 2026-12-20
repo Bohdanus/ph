@@ -3,4 +3,5 @@
 # landing. Git runs this after prepare-commit-msg, which may rewrite the message
 # after pre-commit.
 set -e
+node scripts/lib/agent-commit-profile.mjs message "$1"
 node scripts/commit-reviewed-landing-message-guard.mjs "$1"

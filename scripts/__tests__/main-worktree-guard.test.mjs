@@ -1307,16 +1307,19 @@ describe('the guard is actually installed', () => {
 
   it('rechecks a prepared merge after lint-staged can rewrite the index', () => {
     const hook = readFileSync(join(REPO_ROOT, '.husky', 'pre-commit'), 'utf8');
-    const gateAt = hook.indexOf('gate:commit');
+    const gates = [...hook.matchAll(/npm run --silent gate:commit(?::light)?$/gm)].map((match) => match.index);
     const takeoverChecks = [...hook.matchAll(/node scripts\/merge-takeover-guard\.mjs/g)].map((match) => match.index);
     const mainGuardChecks = [...hook.matchAll(/node scripts\/main-worktree-guard\.mjs/g)].map((match) => match.index);
 
-    expect(takeoverChecks).toHaveLength(2);
+    expect(gates).toHaveLength(2);
+    expect(takeoverChecks).toHaveLength(4);
     expect(mainGuardChecks).toHaveLength(2);
-    expect(takeoverChecks[0]).toBeLessThan(gateAt);
-    expect(mainGuardChecks[0]).toBeLessThan(gateAt);
-    expect(takeoverChecks[1]).toBeGreaterThan(gateAt);
-    expect(mainGuardChecks[1]).toBeGreaterThan(gateAt);
+    for (const gateAt of gates) {
+      expect(takeoverChecks[1]).toBeLessThan(gateAt);
+      expect(mainGuardChecks[0]).toBeLessThan(gateAt);
+      expect(takeoverChecks[2]).toBeGreaterThan(gateAt);
+      expect(mainGuardChecks[1]).toBeGreaterThan(gateAt);
+    }
   });
 
   it('has a shared entry point for git to find, so the gate is not skipped in a worktree', () => {
