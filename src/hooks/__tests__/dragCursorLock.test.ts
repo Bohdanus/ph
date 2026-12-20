@@ -224,6 +224,55 @@ describe('dragCursorLock', () => {
     });
   });
 
+  describe('inline selection style ownership', () => {
+    it.each([
+      ['', ''],
+      ['text', ''],
+      ['text', 'important'],
+    ])('restores %s with priority %s after the final release', (value, priority) => {
+      if (value) document.body.style.setProperty('user-select', value, priority);
+      else document.body.style.removeProperty('user-select');
+      lockDragCursor();
+      lockDragCursor();
+      unlockDragCursor();
+      expect(document.body.style.getPropertyValue('user-select')).toBe('none');
+      unlockDragCursor();
+      expect(document.body.style.getPropertyValue('user-select')).toBe(value);
+      expect(document.body.style.getPropertyPriority('user-select')).toBe(priority);
+    });
+
+    it('does not erase an external inline change during a drag', () => {
+      document.body.style.setProperty('user-select', 'text');
+      lockDragCursor();
+      document.body.style.setProperty('user-select', 'all', 'important');
+      unlockDragCursor();
+      expect(document.body.style.getPropertyValue('user-select')).toBe('all');
+      expect(document.body.style.getPropertyPriority('user-select')).toBe('important');
+      unlockDragCursor();
+      expect(document.body.style.getPropertyValue('user-select')).toBe('all');
+      expect(document.body.style.getPropertyPriority('user-select')).toBe('important');
+    });
+
+    it('leaves unrelated inline style and class alone on an unmatched release', () => {
+      document.body.style.setProperty('user-select', 'text', 'important');
+      document.body.classList.add('cursor-grabbing');
+      unlockDragCursor();
+      expect(document.body.style.getPropertyValue('user-select')).toBe('text');
+      expect(document.body.style.getPropertyPriority('user-select')).toBe('important');
+      expect(document.body).toHaveClass('cursor-grabbing');
+    });
+
+    it('captures a fresh value for a second independent drag', () => {
+      document.body.style.setProperty('user-select', 'text');
+      lockDragCursor();
+      unlockDragCursor();
+      document.body.style.setProperty('user-select', 'all');
+      lockDragCursor();
+      unlockDragCursor();
+      expect(document.body.style.getPropertyValue('user-select')).toBe('all');
+    });
+  });
+
   /**
    * Tripwires: each pins a desired guard that the current module does NOT yet
    * deliver. `it.fails` is green while the gap is open; the moment the guard lands
@@ -239,18 +288,6 @@ describe('dragCursorLock', () => {
       // becomes a throw.
       expect(liveDragCursorCount()).toBe(0);
       expect(() => unlockDragCursor()).toThrow();
-    });
-
-    it.fails('restores a pre-existing inline user-select value on the final release', () => {
-      // `unlockDragCursor` calls `removeProperty('user-select')`, which discards
-      // whatever inline value the page had already set. A pre-existing `user-select`
-      // should be restored (or at least not erased) on the final release. Pinned:
-      // remove `it.fails` once the module snapshots and restores the prior value.
-      document.body.style.userSelect = 'text';
-      lockDragCursor();
-      expect(document.body.style.userSelect).toBe('none');
-      unlockDragCursor();
-      expect(document.body.style.userSelect).toBe('text');
     });
   });
 });

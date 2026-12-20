@@ -13,6 +13,7 @@
  */
 
 let liveLocks = 0;
+let previousUserSelect: { value: string; priority: string } | null = null;
 
 export const lockDragCursor = () => {
   liveLocks += 1;
@@ -20,16 +21,34 @@ export const lockDragCursor = () => {
   // `cursor-grabbing` is already a rule in `index.scss:69-71` and is applied to the whole tree
   // by `*`, which is what keeps the cursor steady once the pointer is off the handle.
   document.body.classList.add('cursor-grabbing');
-  document.body.style.setProperty('user-select', 'none');
+  const style = document.body.style;
+  previousUserSelect = {
+    value: style.getPropertyValue('user-select'),
+    priority: style.getPropertyPriority('user-select'),
+  };
+  style.setProperty('user-select', 'none');
 };
 
 export const unlockDragCursor = () => {
-  // `Math.max` because a double release must not drive the count negative and hand the lock to
-  // the next gesture before its own release.
-  liveLocks = Math.max(0, liveLocks - 1);
+  // An unmatched release does not own any DOM changes.
+  if (liveLocks === 0) return;
+  liveLocks -= 1;
   if (liveLocks > 0) return;
   document.body.classList.remove('cursor-grabbing');
-  document.body.style.removeProperty('user-select');
+  const style = document.body.style;
+  // Preserve a distinguishable change made by another writer during the drag.
+  if (
+    previousUserSelect &&
+    style.getPropertyValue('user-select') === 'none' &&
+    style.getPropertyPriority('user-select') === ''
+  ) {
+    if (previousUserSelect.value) {
+      style.setProperty('user-select', previousUserSelect.value, previousUserSelect.priority);
+    } else {
+      style.removeProperty('user-select');
+    }
+  }
+  previousUserSelect = null;
 };
 
 /** The lock's live depth. Exported for the tests that pin the counting, not for callers. */
