@@ -43,6 +43,7 @@ function replay(journal) {
     efforts: [],
     deferred: new Set(),
     cooldowns: new Map(),
+    rejectedIntakes: new Set(),
     auditReviews: new Map(),
   };
   for (const entry of journal.events()) {
@@ -201,6 +202,11 @@ function replay(journal) {
           throw new Error('invalid-evidence-effort-history');
         state.efforts.push(c);
         break;
+      case 'rejected-intake':
+        if (!digest(c.key) || state.rejectedIntakes.has(c.key) || c.reason !== 'unverified-or-incomplete-evidence')
+          throw new Error('invalid-evidence-rejection-history');
+        state.rejectedIntakes.add(c.key);
+        break;
       case 'defer':
         if (
           !bounded(c.reason) ||
@@ -253,6 +259,18 @@ export function createEvidenceAdmission(journal, { authority, clock = Date.now }
     if (request.status === 'reserved' && request.epoch !== journal.epoch)
       append({ kind: 'unknown', requestId: request.requestId, reason: 'controller-restarted' });
   }
+  const rejectIntake = (identity) => {
+    const safeIdentity = [
+      bounded(identity?.taskId) ? identity.taskId : null,
+      integer(identity?.attempt, 1, Number.MAX_SAFE_INTEGER) ? identity.attempt : null,
+      bounded(identity?.incidentId) ? identity.incidentId : null,
+      digest(identity?.manifestSha256) ? identity.manifestSha256 : null,
+    ];
+    const key = hash(['rejected-intake', ...safeIdentity]);
+    if (!replay(journal).rejectedIntakes.has(key))
+      append({ kind: 'rejected-intake', key, reason: 'unverified-or-incomplete-evidence' });
+    return { status: 'rejected', reason: 'unverified-or-incomplete-evidence', key };
+  };
   const defer = (reason, subject, nextEligibleAt = null) => {
     if (
       !bounded(reason) ||
@@ -585,6 +603,7 @@ export function createEvidenceAdmission(journal, { authority, clock = Date.now }
   };
   return {
     setPolicy,
+    rejectIntake,
     intake,
     observe,
     reserve,
@@ -740,7 +759,23 @@ export async function runCiEvidenceBatch({ admission, items, invoke = null }) {
   const results = [];
   let invocations = 0;
   for (const entry of items) {
-    const item = admission.intake(entry.packet, entry.identity);
+    let item;
+    try {
+      if (!entry || !entry.identity || typeof entry.identity !== 'object') throw new Error('invalid-intake-identity');
+      item = admission.intake(entry.packet, entry.identity);
+    } catch (error) {
+      if (
+        ![
+          'invalid-intake-identity',
+          'unverified-or-mismatched-evidence-scope',
+          'incomplete-evidence-scope',
+          'missing-or-oversized-failure-ledger',
+        ].includes(error?.message)
+      )
+        throw error;
+      results.push(admission.rejectIntake(entry?.identity));
+      continue;
+    }
     admission.observe(item);
     if (!entry.question || typeof invoke !== 'function') {
       results.push({ status: 'observed', key: item.key });

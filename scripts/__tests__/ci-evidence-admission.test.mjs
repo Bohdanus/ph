@@ -12,6 +12,7 @@ import {
 } from '../lib/ci-evidence/admission.mjs';
 import { validateWorkerEvidence, workerBinding } from '../lib/ci-evidence/validate.mjs';
 import { runController } from '../lib/review-controller.mjs';
+import { buildPacket } from '../lib/review-packet.mjs';
 import { ReviewJournal } from '../lib/review-journal.mjs';
 import { evidenceFixture, workerResponse } from './fixtures/ci-evidence-h2-fixture.mjs';
 
@@ -440,6 +441,43 @@ describe('single-controller CI evidence admission', () => {
     });
     expect((await invoke({ prompt: 'synthetic', deadlineMs: Date.now() + 1000 })).outcome).toBe('not-started');
     expect(adapter).not.toHaveBeenCalled();
+  });
+  it('records invalid intake and continues to later valid evidence', async () => {
+    const { admission } = setup();
+    const f = evidenceFixture();
+    const results = await runCiEvidenceBatch({
+      admission,
+      items: [{ packet: structuredClone(f.packet), identity: f.identity }, { ...f }],
+    });
+    expect(results.map((result) => result.status)).toEqual(['rejected', 'observed']);
+    expect(admission.status().rejectedIntakes.size).toBe(1);
+    expect(admission.status().observations.size).toBe(1);
+  });
+  it('drains existing review work before optional evidence inference', async () => {
+    const { admission, journal } = setup();
+    const packet = buildPacket({
+      code: 'PEWORK-9500',
+      attempt: 1,
+      candidate: 'a'.repeat(40),
+      material: 'diff --git a/a b/a\n+synthetic',
+      authors: ['human:synthetic'],
+    });
+    journal.enqueue(packet);
+    const f = evidenceFixture();
+    const invoke = async ({ binding, failureLedger }) => {
+      expect(journal.packet(packet.id).status).toBe('PARKED');
+      return { outcome: 'completed', response: workerResponse(binding, failureLedger) };
+    };
+    const result = await runController({
+      journal,
+      dir: journal.dir,
+      routes: [{ name: 'fake' }],
+      reviewChunk: async () => {
+        throw new Error('missing packet must be parked');
+      },
+      ciEvidence: { admission, items: [{ ...f, question: questionFor(f), checks }], invoke },
+    });
+    expect(result.ciEvidence[0].status).toBe('accepted');
   });
   it('keeps the existing controller running when optional evidence fails', async () => {
     const { admission, journal } = setup();

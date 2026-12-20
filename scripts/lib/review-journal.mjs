@@ -417,6 +417,7 @@ export class ReviewJournal {
         'effort',
         'defer',
         'audit-review',
+        'rejected-intake',
       ].includes(control.kind) ||
       Buffer.byteLength(JSON.stringify(control)) > 65536
     )
