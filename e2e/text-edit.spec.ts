@@ -149,7 +149,7 @@ async function readWorkspacePixels(page: Page) {
 /** Pin the point-text fixture through user-visible controls before building its Canvas reference. */
 async function pinPointTextFixtureStyle(page: Page): Promise<void> {
   await page.locator('#font-family-select').click();
-  await page.locator('#font-family-list').getByRole('button', { name: 'Arial', exact: true }).click();
+  await page.locator('#font-family-list').getByRole('option', { name: 'Arial', exact: true }).click();
 
   const fontSize = page.locator('#font-size-input');
   await fontSize.fill('64');
