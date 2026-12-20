@@ -484,6 +484,16 @@ const REVIEWED = {
       'Linux procfs and platform command fixtures are mocked except for the current-process identity smoke test, which uses read-only procfs or one bounded ps/PowerShell query; no files or databases are written.',
     patterns: '',
   },
+  'ci-evidence-admission.test.mjs': {
+    scope:
+      'Creates unique OS temporary directories for the controller journal and removes them after each test; provider calls are injected and no repository, network or database is touched.',
+    patterns: 'filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1',
+  },
+  'ci-evidence-validator.test.mjs': {
+    scope:
+      'Validates synthetic in-memory evidence packets and worker responses without filesystem, subprocess, network or database access.',
+    patterns: '',
+  },
   'ci-evidence-collector.test.mjs': {
     scope:
       'Collector/model tests use synthetic in-memory reports and injected provider/journal adapters; unique OS temporary directories hold the durable-journal, replay, and CLI path regression files and are removed after each test. The CLI regression invokes one isolated bounded parser child, and the non-Windows special-file regression creates a FIFO only inside its temporary artifact root; no repository, network or database is touched.',

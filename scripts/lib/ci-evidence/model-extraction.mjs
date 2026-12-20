@@ -117,7 +117,7 @@ function replayableAttempt(attempt, question, packet, route) {
   return validation.value;
 }
 
-function evidenceForFailures(failures, failureIds) {
+export function evidenceForFailures(failures, failureIds) {
   const byId = new Map(failures.map((failure) => [failure?.id, failure]));
   const lines = [];
   let bytes = 0;
