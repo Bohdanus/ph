@@ -8,6 +8,7 @@ import { isEntryPoint } from './lib/entrypoint.mjs';
 import { redactEvidence } from './lib/evidence-redaction.mjs';
 
 const MAX_JSON = 2 * 1024 * 1024;
+const MAX_RECEIPT_BYTES = 4096;
 const MAX_LOG = 4 * 1024 * 1024;
 const MAX_LOGS = 12;
 const MAX_JOBS = 100;
@@ -69,8 +70,60 @@ function statusOf(job) {
   return 'other-nonpassing';
 }
 
+function readTestedSource(receipt, run, jobs) {
+  if (receipt === null) return { status: 'unknown', testedSourceSha: null, workflowSha: null };
+  const job = jobs.find((entry) => entry.id === receipt?.jobId);
+  if (
+    !job ||
+    receipt.repository !== run.repository.full_name ||
+    receipt.runId !== run.id ||
+    receipt.attempt !== run.run_attempt ||
+    !['checkout-log', 'artifact-manifest'].includes(receipt.source) ||
+    !sha(receipt.testedSourceSha) ||
+    (receipt.workflowSha != null && !sha(receipt.workflowSha))
+  ) {
+    throw new Error('tested receipt does not identify this repository, run, attempt and listed job');
+  }
+  return {
+    status: 'operator-supplied',
+    scope: 'job-only',
+    ref: 'TESTED-RUN-' + run.id + '-A' + run.run_attempt + '-JOB-' + job.id,
+    jobRef: 'JOB-' + job.id,
+    jobId: job.id,
+    jobName: short(job.name),
+    testedSourceSha: receipt.testedSourceSha,
+    workflowSha: receipt.workflowSha ?? null,
+    source: receipt.source,
+  };
+}
+
+function coverageSummary(value) {
+  if (!value || !['bounded', 'partial'].includes(value.status)) return { status: 'unknown' };
+  const result = { status: value.status };
+  for (const key of [
+    'listedJobs',
+    'reportedJobs',
+    'pendingOrIncompleteJobs',
+    'inspectedLogs',
+    'unavailableLogs',
+    'unattributedLogs',
+    'omittedSignatures',
+  ]) {
+    if (!Number.isSafeInteger(value[key]) || value[key] < 0) return { status: 'unknown' };
+    result[key] = value[key];
+  }
+  return result;
+}
+
 // Files are supplied by the operator. This collector never fetches a run or follows log text.
-export function gather({ run, jobs: exportedJobs, jobsAttempt = null, readLog = () => null, baseline = null }) {
+export function gather({
+  run,
+  jobs: exportedJobs,
+  jobsAttempt = null,
+  readLog = () => null,
+  baseline = null,
+  testedReceipt = null,
+}) {
   if (
     !runId(run?.id) ||
     !runId(run.run_attempt) ||
@@ -104,6 +157,7 @@ export function gather({ run, jobs: exportedJobs, jobsAttempt = null, readLog = 
     seen.add(job.id);
   }
   const runRef = 'RUN-' + run.id + '-A' + run.run_attempt;
+  const testedSource = readTestedSource(testedReceipt, run, jobs);
   const ticketHints = [
     ...new Set(
       [run.head_branch, run.display_title]
@@ -127,6 +181,7 @@ export function gather({ run, jobs: exportedJobs, jobsAttempt = null, readLog = 
       conclusion: typeof run.conclusion === 'string' ? short(run.conclusion) : null,
     },
     ticketHints,
+    testedSource,
     inventory: {
       listedJobs: jobs.length,
       reportedJobs: count,
@@ -139,6 +194,15 @@ export function gather({ run, jobs: exportedJobs, jobsAttempt = null, readLog = 
       'Logs are operator-supplied; no artifact completeness or root-cause inference. Pull-request head SHA is not necessarily the tested merge SHA.',
     ],
   };
+  if (testedSource.status === 'operator-supplied') {
+    packet.citations.push(testedSource.ref);
+    if (!packet.citations.includes(testedSource.jobRef)) packet.citations.push(testedSource.jobRef);
+    packet.gaps.push(
+      'The tested-source receipt covers one listed job, not every job; its contents were operator supplied.'
+    );
+  } else {
+    packet.gaps.push('Tested source SHA not verified: no job-scoped receipt supplied.');
+  }
   packet.inventory.byStatus = Object.fromEntries(
     [...new Set(jobs.map(statusOf))]
       .sort()
@@ -167,7 +231,7 @@ export function gather({ run, jobs: exportedJobs, jobsAttempt = null, readLog = 
         : null;
       if (step) evidence.firstNonpassingStep = { name: short(step.name), conclusion: step.conclusion };
       packet.jobs.push(evidence);
-      packet.citations.push(ref);
+      if (!packet.citations.includes(ref)) packet.citations.push(ref);
       if (!complete(job) || job.conclusion === 'cancelled') continue;
       if (reads >= MAX_LOGS) {
         evidence.log = 'budget-limit';
@@ -214,6 +278,29 @@ export function gather({ run, jobs: exportedJobs, jobsAttempt = null, readLog = 
       byName(a.signature, b.signature) ||
       byName(a.signatureId, b.signatureId)
   );
+  const unavailableLogs = unread;
+  const inspectedLogs = packet.jobs.filter((job) => ['parsed', 'unattributed'].includes(job.log)).length;
+  const unattributedLogs = packet.jobs.filter((job) => job.log === 'unattributed').length;
+  const pendingOrIncompleteJobs = candidates.filter((job) => ['pending', 'incomplete'].includes(statusOf(job))).length;
+  const omittedSignatures = Math.max(0, ordered.length - MAX_SIGNATURES);
+  packet.coverage = {
+    status:
+      run.status !== 'completed' ||
+      jobs.length < count ||
+      pendingOrIncompleteJobs ||
+      unavailableLogs ||
+      unattributedLogs ||
+      omittedSignatures
+        ? 'partial'
+        : 'bounded',
+    listedJobs: jobs.length,
+    reportedJobs: count,
+    pendingOrIncompleteJobs,
+    inspectedLogs,
+    unavailableLogs,
+    unattributedLogs,
+    omittedSignatures,
+  };
   if (ordered.length > MAX_SIGNATURES) packet.gaps.push('Signature output capped; absence is not evidence.');
   packet.signatures = ordered.slice(0, MAX_SIGNATURES).map(({ jobRefs, ...entry }) => ({
     ...entry,
@@ -249,7 +336,9 @@ export function gather({ run, jobs: exportedJobs, jobsAttempt = null, readLog = 
     packet.baseline = {
       ref: base.ref,
       headSha: base.headSha,
-      note: 'Observed signature comparison only; not a new-regression or fixed verdict.',
+      note: 'Observed signature comparison only; even bounded evidence does not prove a signature absent or fixed.',
+      currentCoverage: coverageSummary(packet.coverage),
+      baselineCoverage: coverageSummary(baseline.coverage),
       common: packet.signatures.filter((s) => known.has(s.signatureId)).length,
       currentOnlyObserved: packet.signatures.filter((s) => !known.has(s.signatureId)).length,
     };
@@ -265,20 +354,31 @@ export function main(argv) {
       jobs: { type: 'string' },
       'logs-dir': { type: 'string' },
       'jobs-attempt': { type: 'string' },
+      'tested-receipt': { type: 'string' },
       baseline: { type: 'string' },
       help: { type: 'boolean' },
     },
   });
   const usage =
-    'Usage: node scripts/red-ci-triage.mjs --run RUN.json --jobs JOBS.json [--logs-dir LOG_DIR] [--baseline TRIAGE.json] [--jobs-attempt N]';
+    'Usage: node scripts/red-ci-triage.mjs --run RUN.json --jobs JOBS.json [--logs-dir LOG_DIR] [--baseline TRIAGE.json] [--jobs-attempt N] [--tested-receipt RECEIPT.json]';
   if (values.help) return console.log(usage);
   if (!values.run || !values.jobs) throw new Error(usage);
   const load = (path) => JSON.parse(boundedRead(path, MAX_JSON));
+  const testedReceipt = values['tested-receipt']
+    ? JSON.parse(boundedRead(values['tested-receipt'], MAX_RECEIPT_BYTES))
+    : null;
+  if (
+    values['tested-receipt'] &&
+    (!testedReceipt || typeof testedReceipt !== 'object' || Array.isArray(testedReceipt))
+  ) {
+    throw new Error('tested receipt must be a JSON object');
+  }
   const result = gather({
     run: load(values.run),
     jobs: load(values.jobs),
     jobsAttempt: values['jobs-attempt'] === undefined ? null : Number(values['jobs-attempt']),
     baseline: values.baseline ? load(values.baseline) : null,
+    testedReceipt,
     readLog: values['logs-dir']
       ? (id) => boundedRead(join(values['logs-dir'], String(id) + '.log'), MAX_LOG)
       : undefined,

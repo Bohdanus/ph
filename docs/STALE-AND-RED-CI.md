@@ -26,6 +26,13 @@ node scripts/red-ci-triage.mjs --run run.json --jobs jobs.json --jobs-attempt "$
 
 Use `--jobs-attempt` only for an export you captured from that exact attempt URL; GitHub can omit the attempt number on individual jobs. Omit `--logs-dir` to see job conclusions without asserting test signatures. Preserve run, attempt and SHA together: a pull request's test merge is not a main push. Distinguish a hard failure, a flaky retry and an absent log or job. Do not retry CI, change assertions or assign root cause based on the summary. Pass `--baseline earlier-triage.json` to compare observed signatures with an earlier report from the same workflow and comparable platforms. A signature absent from incomplete evidence is not proof of a fix.
 
+For a separate tested checkout receipt, add `--tested-receipt receipt.json` only after inspecting
+the checkout log or source artifact of the named job. Record `repository`, `runId`, `attempt`, `jobId`,
+the full `testedSourceSha`, optional full `workflowSha`, and `source` (`checkout-log` or `artifact-manifest`).
+The tool binds the operator-supplied receipt to that job and retains the API head SHA separately.
+A missing receipt means the tested checkout is unknown; one job receipt is not a run-wide assertion.
+The baseline comparison carries evidence coverage from both runs; unread or missing logs leave absence unverified.
+
 ## Optional free-model summary
 
 ```sh

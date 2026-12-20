@@ -85,6 +85,63 @@ test('accepts documentation-shaped job rows only with explicit matching attempt 
   assert.ok(asserted.gaps.some((gap) => /operator asserted/.test(gap)));
 });
 
+test('keeps API PR head, job-scoped tested source and workflow SHA separate', () => {
+  const withTitle = { ...run, display_title: 'CI 565 @ ' + 'c'.repeat(40) };
+  const without = packetFor([job(8)], { run: withTitle });
+  assert.equal(without.testedSource.status, 'unknown');
+  assert.equal(without.testedSource.testedSourceSha, null);
+  const testedReceipt = {
+    repository: 'Bohdanus/ph',
+    runId: run.id,
+    attempt: run.run_attempt,
+    jobId: 8,
+    testedSourceSha: 'b'.repeat(40),
+    workflowSha: 'c'.repeat(40),
+    source: 'checkout-log',
+  };
+  const withReceipt = packetFor([job(8)], { run: withTitle, testedReceipt });
+  assert.equal(withReceipt.run.headSha, 'a'.repeat(40));
+  assert.equal(withReceipt.testedSource.testedSourceSha, 'b'.repeat(40));
+  assert.equal(withReceipt.testedSource.workflowSha, 'c'.repeat(40));
+  assert.equal(withReceipt.testedSource.scope, 'job-only');
+  assert.ok(withReceipt.citations.includes(withReceipt.testedSource.ref));
+  assert.equal(
+    packetFor([job(8)], { testedReceipt: { ...testedReceipt, workflowSha: null } }).testedSource.workflowSha,
+    null
+  );
+  for (const mismatch of [
+    { attempt: 9 },
+    { jobId: 9 },
+    { runId: 9 },
+    { repository: 'Other/ph' },
+    { workflowSha: 'abc' },
+  ]) {
+    assert.throws(
+      () => packetFor([job(8)], { testedReceipt: { ...testedReceipt, ...mismatch } }),
+      /receipt does not identify/
+    );
+  }
+});
+
+test('exposes current and baseline partial evidence independently', () => {
+  const baseRun = { ...run, id: 100, head_sha: 'b'.repeat(40) };
+  const baseline = gather({
+    run: baseRun,
+    jobs: { total_count: 2, jobs: [job(100, { run_id: 100, head_sha: baseRun.head_sha })] },
+  });
+  const result = packetFor([job(8)], { baseline, readLog: () => 'no summary present' });
+  assert.equal(result.coverage.status, 'partial');
+  assert.equal(result.coverage.inspectedLogs, 1);
+  assert.equal(result.coverage.unattributedLogs, 1);
+  assert.equal(result.baseline.currentCoverage.status, 'partial');
+  assert.equal(result.baseline.baselineCoverage.unavailableLogs, 1);
+  assert.equal(result.baseline.baselineCoverage.listedJobs, 1);
+  assert.equal(result.baseline.baselineCoverage.reportedJobs, 2);
+  assert.match(result.baseline.note, /does not prove .* fixed/);
+  const { coverage: missing, ...legacy } = baseline;
+  assert.equal(packetFor([job(8)], { baseline: legacy }).baseline.baselineCoverage.status, 'unknown');
+});
+
 test('compares observed signatures only against a different comparable attempt', () => {
   const currentJobs = [job(8)];
   const baseRun = { ...run, id: 100, head_sha: 'b'.repeat(40) };
@@ -110,6 +167,18 @@ test('CLI reads bounded local fixtures and runs without credentials or network',
   const runPath = join(dir, 'run.json');
   const jobsPath = join(dir, 'jobs.json');
   const logsDir = join(dir, 'logs');
+  const testedPath = join(dir, 'tested.json');
+  writeFileSync(
+    testedPath,
+    JSON.stringify({
+      repository: 'Bohdanus/ph',
+      runId: run.id,
+      attempt: run.run_attempt,
+      jobId: 8,
+      testedSourceSha: 'b'.repeat(40),
+      source: 'checkout-log',
+    })
+  );
   mkdirSync(logsDir);
   writeFileSync(runPath, JSON.stringify(run));
   writeFileSync(jobsPath, JSON.stringify({ total_count: 2, jobs: [job(8), job(9)] }));
@@ -129,11 +198,14 @@ test('CLI reads bounded local fixtures and runs without credentials or network',
       jobsPath,
       '--logs-dir',
       logsDir,
+      '--tested-receipt',
+      testedPath,
     ],
     { encoding: 'utf8', env: { PATH: process.env.PATH } }
   );
   assert.equal(proc.status, 0, proc.stderr);
   const result = JSON.parse(proc.stdout);
+  assert.equal(result.testedSource.testedSourceSha, 'b'.repeat(40));
   assert.equal(result.jobs[0].log, 'parsed');
   assert.ok(result.jobs.slice(1).every((j) => j.log === 'missing-or-unreadable'));
   assert.equal(result.signatures[0].kind, 'test-flaky');
