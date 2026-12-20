@@ -158,7 +158,7 @@ async function auditGroup(
       const more = page.getByRole('button', { name: 'More options' });
       if ((await more.count()) > 0 && (await more.first().isVisible())) {
         await more.first().click();
-        audits.push(await auditCurrentBar(page, `${label} with More open`, false));
+        audits.push(await auditCurrentBar(page, `${label} with More open`, true));
         await page.keyboard.press('Escape');
       }
     } catch (error) {
