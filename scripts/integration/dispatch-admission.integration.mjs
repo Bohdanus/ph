@@ -500,3 +500,105 @@ test('shared roles cannot approve intake decisions', async () => {
     await db.query('reset role');
   }
 });
+
+test('pickup skip fences the exact live attempt and preserves newer claims', async () => {
+  await db.query(sql('../../supabase/migrations/20261220130000_fence_dispatch_pickup_skip.sql'));
+  await item('SKIP');
+  const id = (await db.query("select id from work_items where code='SKIP'")).rows[0].id;
+  await db.query(
+    "insert into dispatch_intake_decisions(work_item_id,reviewed_title,prior_attempt,dependencies,disposition,source_verified,reason) values ($1,'fixture',0,'{}','approved',true,'reviewed')",
+    [id]
+  );
+  assert.equal((await claim('SKIP')).rows[0].attempt, 1);
+  const skip = async (agent, attempt) =>
+    (await db.query('select skip_dispatch_pickup($1,$2,$3) as ok', ['SKIP', agent, attempt])).rows[0].ok;
+  assert.equal(await skip(actor, null), false);
+  assert.equal(await skip(null, 1), false);
+  assert.equal(await skip(actor, 0), false);
+  await fails(
+    db.query("update work_items set state='Proposed',owner_agent_id=null,claimed_until=null where id=$1", [id]),
+    /pickup skip fence/
+  );
+  assert.equal(await skip(actor, 1), true);
+  assert.equal(await skip(actor, 1), false);
+  await db.query('update dispatch_intake_decisions set prior_attempt=1 where work_item_id=$1', [id]);
+  await db.query(
+    "insert into dispatch_retry_receipts(work_item_id,prior_attempt,dependencies,evidence,approved_by,reason) values ($1,1,'{}',null,$2,'reviewed retry')",
+    [id, actor]
+  );
+  assert.equal((await claim('SKIP')).rows[0].attempt, 2);
+  assert.equal(await skip(actor, 1), false);
+  assert.equal(await skip('22222222-2222-4222-8222-222222222222', 2), false);
+  const current = (await db.query('select state,owner_agent_id,attempt from work_items where id=$1', [id])).rows[0];
+  assert.deepEqual(current, { state: 'Claimed', owner_agent_id: actor, attempt: 2 });
+  assert.equal(await skip(actor, 2), true);
+});
+
+test('concurrent pickup skips serialize and the second is a no-op', async () => {
+  await item('RACE');
+  const id = (await db.query("select id from work_items where code='RACE'")).rows[0].id;
+  await db.query(
+    "insert into dispatch_intake_decisions(work_item_id,reviewed_title,prior_attempt,dependencies,disposition,source_verified,reason) values ($1,'fixture',0,'{}','approved',true,'reviewed')",
+    [id]
+  );
+  await claim('RACE');
+  const a = await connect();
+  const b = await connect();
+  try {
+    await a.query('begin');
+    assert.equal((await a.query('select skip_dispatch_pickup($1,$2,1) as ok', ['RACE', actor])).rows[0].ok, true);
+    const pending = b.query('select skip_dispatch_pickup($1,$2,1) as ok', ['RACE', actor]);
+    let waiting = false;
+    for (let i = 0; i < 200; i++) {
+      waiting = (
+        await db.query(
+          "select exists(select 1 from pg_stat_activity where pid=$1 and wait_event='advisory') as waiting",
+          [b.processID]
+        )
+      ).rows[0].waiting;
+      if (waiting) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(waiting, true);
+    await a.query('commit');
+    assert.equal((await pending).rows[0].ok, false);
+  } finally {
+    await a.query('rollback').catch(() => {});
+    await a.end();
+    await b.end();
+  }
+});
+
+test('skip RPC permissions and actor context remain bounded', async () => {
+  await db.query('create role anon; create role authenticated');
+  for (const role of ['anon', 'authenticated']) {
+    await db.query('set role ' + role);
+    try {
+      await assert.rejects(db.query('select skip_dispatch_pickup(null,null,null)'), (e) => e.code === '42501');
+    } finally {
+      await db.query('reset role');
+    }
+  }
+  await db.query('set role service_role');
+  try {
+    assert.equal((await db.query('select skip_dispatch_pickup(null,null,null) as ok')).rows[0].ok, false);
+    await assert.rejects(db.query('delete from dispatch_skip_fences'), (e) => e.code === '42501');
+  } finally {
+    await db.query('reset role');
+  }
+  await item('ACTOR');
+  const id = (await db.query("select id from work_items where code='ACTOR'")).rows[0].id;
+  await db.query(
+    "insert into dispatch_intake_decisions(work_item_id,reviewed_title,prior_attempt,dependencies,disposition,source_verified,reason) values ($1,'fixture',0,'{}','approved',true,'reviewed')",
+    [id]
+  );
+  await claim('ACTOR');
+  await db.query('begin');
+  try {
+    await db.query("select set_config('app.actor','previous-actor',true)");
+    assert.equal((await db.query("select skip_dispatch_pickup('ACTOR',$1,1) as ok", [actor])).rows[0].ok, true);
+    assert.equal((await db.query("select current_setting('app.actor') as actor")).rows[0].actor, 'previous-actor');
+  } finally {
+    await db.query('rollback');
+  }
+});
