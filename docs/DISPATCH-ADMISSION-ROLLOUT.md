@@ -51,3 +51,17 @@ For retries, insert into `dispatch_retry_receipts` with the same exact-input pre
 After an approved deployment, verify trigger presence and grants, then run a controlled eligible and ineligible claim through the supported client. Verify the receipt and rejection, and monitor claim failures, lock waits and deadlocks. Stop rollout on unexpected failures. The migration intentionally rejects legacy resumptions without a reviewed receipt and may hold previously claimable work.
 
 If rollback is approved, pause dispatch, preserve the receipt tables and export their contents, and revert the new triggers and functions in a reviewed transaction in dependency order. Keep the receipt data until the owners have reconciled all attempts made under the new controls. Verify the prior claim behavior and grants on the rehearsal copy first. Removing enforcement reopens the dispatch race, so keep dispatch paused or require an explicit temporary owner procedure until a corrected migration is deployed.
+
+## Intake decisions
+
+The follow-up migration `20261220120000_require_dispatch_intake_decision.sql`
+requires a protected owner-reviewed decision for each new claim. Missing,
+held, unverified and stale decisions deny pickup. Decisions bind the work
+item, title, prior attempt, dependencies and exact evidence. The existing admission
+checks still apply. Shared connector roles cannot issue decisions.
+
+Before rollout, the database and dispatch owners must reconcile the intake
+inventory, verify imported sources and holds, and record explicit decisions
+for the exact inputs. Do not blanket-approve existing rows. Rehearse both
+migrations and the operational approval and revocation procedure on an
+isolated copy. No migration is deployed by merging this change.
