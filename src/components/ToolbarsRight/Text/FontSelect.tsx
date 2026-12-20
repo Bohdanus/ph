@@ -4,6 +4,7 @@ import { useKeyDownShortcut } from '../../../hooks/useKeyboardEvents.tsx';
 import { FONT_FAMILIES } from '../../../tools/text.ts';
 
 const LIST_ID = 'font-family-list';
+const OPTIONS_ID = 'font-family-options';
 /** Matches the popup's `max-h-60`, so the flip decision uses the height it will occupy. */
 const LIST_MAX_HEIGHT = 240;
 const VIEWPORT_MARGIN = 8;
@@ -30,6 +31,7 @@ const FontSelect: React.FC<FontSelectProps> = ({ value, onChange, onCommit }) =>
   const [initialValue, setInitialValue] = useState(value);
   const [position, setPosition] = useState<ListPosition | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [highlightedIndex, setHighlightedIndex] = useState<number | null>(null);
 
   // The popup mounts only once it is open AND measured, so the trigger's `aria-controls` reads the
   // same expression the render does rather than `isOpen` alone.
@@ -48,6 +50,7 @@ const FontSelect: React.FC<FontSelectProps> = ({ value, onChange, onCommit }) =>
   const listRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const hasPreviewRef = useRef(false);
+  const keyboardNavigationRef = useRef(false);
 
   /**
    * The popup is about to unmount. If keyboard focus is inside it (the search field or an option),
@@ -62,6 +65,13 @@ const FontSelect: React.FC<FontSelectProps> = ({ value, onChange, onCommit }) =>
   const filteredFonts = !searchQuery
     ? FONT_FAMILIES
     : FONT_FAMILIES.filter((font) => font.toLowerCase().includes(searchQuery.toLowerCase()));
+
+  const activeOptionId =
+    highlightedIndex !== null && filteredFonts[highlightedIndex] ? `font-family-option-${highlightedIndex}` : undefined;
+
+  useLayoutEffect(() => {
+    if (activeOptionId) document.getElementById(activeOptionId)?.scrollIntoView?.({ block: 'nearest' });
+  }, [activeOptionId]);
 
   // Focus search input when dropdown opens
   useLayoutEffect(() => {
@@ -164,7 +174,35 @@ const FontSelect: React.FC<FontSelectProps> = ({ value, onChange, onCommit }) =>
     };
   }, [isOpen, initialValue, onChange]);
 
+  const handleSearchKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'Enter') {
+      // The editor must never interpret a search Enter as a text commit.
+      event.stopPropagation();
+      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      if (highlightedIndex !== null && filteredFonts[highlightedIndex]) handleSelect(filteredFonts[highlightedIndex]);
+      return;
+    }
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!filteredFonts.length) return;
+    const direction = event.key === 'ArrowDown' ? 1 : -1;
+    const next =
+      highlightedIndex === null
+        ? direction === 1
+          ? 0
+          : filteredFonts.length - 1
+        : Math.max(0, Math.min(filteredFonts.length - 1, highlightedIndex + direction));
+    keyboardNavigationRef.current = true;
+    setHighlightedIndex(next);
+    handleHover(filteredFonts[next]);
+  };
+
   const handleToggle = () => {
+    setHighlightedIndex(null);
+    keyboardNavigationRef.current = false;
     if (!isOpen) {
       hasPreviewRef.current = false;
       setInitialValue(value);
@@ -184,6 +222,7 @@ const FontSelect: React.FC<FontSelectProps> = ({ value, onChange, onCommit }) =>
   };
 
   const handleSelect = (font: string) => {
+    setHighlightedIndex(null);
     setInitialValue(font);
     onChange(font, { preview: false });
     hasPreviewRef.current = false;
@@ -205,9 +244,14 @@ const FontSelect: React.FC<FontSelectProps> = ({ value, onChange, onCommit }) =>
         ref={triggerRef}
         type="button"
         onClick={handleToggle}
-        aria-haspopup="true"
+        onMouseDown={(event) => {
+          // Keep focus in the popup until click handles the close. Otherwise blur
+          // closes it before click, and the same click opens it again.
+          if (isOpen) event.preventDefault();
+        }}
+        aria-haspopup="listbox"
         aria-expanded={isOpen}
-        aria-controls={listIsMounted ? LIST_ID : undefined}
+        aria-controls={listIsMounted ? OPTIONS_ID : undefined}
         className="flex w-full items-center justify-between rounded border border-gray-300 bg-white px-2 h-7 text-xs text-gray-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-700 dark:text-white"
         style={{ fontFamily: value }}
       >
@@ -229,6 +273,15 @@ const FontSelect: React.FC<FontSelectProps> = ({ value, onChange, onCommit }) =>
           <div
             id={LIST_ID}
             ref={listRef}
+            onBlur={(event) => {
+              if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+              if (hasPreviewRef.current) onChange(initialValue, { preview: false });
+              hasPreviewRef.current = false;
+              keyboardNavigationRef.current = false;
+              setHighlightedIndex(null);
+              setSearchQuery('');
+              setIsOpen(false);
+            }}
             className="fixed z-[9999] overflow-auto rounded-md border border-gray-200 bg-white shadow-lg dark:border-gray-600 dark:bg-gray-700"
             style={{
               left: position.left,
@@ -244,27 +297,52 @@ const FontSelect: React.FC<FontSelectProps> = ({ value, onChange, onCommit }) =>
                 type="text"
                 placeholder="Search fonts..."
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setHighlightedIndex(null);
+                }}
+                onKeyDown={handleSearchKeyDown}
+                role="combobox"
+                aria-autocomplete="list"
+                aria-expanded="true"
+                aria-controls={OPTIONS_ID}
+                aria-activedescendant={activeOptionId}
                 className="w-full px-2 py-1 text-sm rounded border border-gray-300 bg-white text-gray-900 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-700 dark:text-white"
                 aria-label="Search fonts"
               />
             </div>
-            {filteredFonts.map((font) => (
-              <button
-                key={font}
-                type="button"
-                className={`w-full px-3 py-2 text-left text-sm transition-colors ${
-                  font === value
-                    ? 'bg-blue-600 font-bold text-white dark:bg-blue-700 dark:text-white'
-                    : 'text-gray-900 hover:bg-gray-100 dark:text-white dark:hover:bg-gray-600'
-                }`}
-                style={{ fontFamily: font }}
-                onClick={() => handleSelect(font)}
-                onMouseEnter={() => handleHover(font)}
-              >
-                {font}
-              </button>
-            ))}
+            <div id={OPTIONS_ID} role="listbox" aria-label="Fonts">
+              {filteredFonts.map((font, index) => (
+                <button
+                  key={font}
+                  id={`font-family-option-${index}`}
+                  role="option"
+                  aria-selected={font === initialValue}
+                  tabIndex={-1}
+                  type="button"
+                  className={`w-full px-3 py-2 text-left text-sm transition-colors ${
+                    index === highlightedIndex || font === value
+                      ? 'bg-blue-600 font-bold text-white dark:bg-blue-700 dark:text-white'
+                      : 'text-gray-900 hover:bg-gray-100 dark:text-white dark:hover:bg-gray-600'
+                  }`}
+                  style={{ fontFamily: font }}
+                  onClick={() => handleSelect(font)}
+                  onMouseEnter={() => {
+                    if (keyboardNavigationRef.current) return;
+                    setHighlightedIndex(null);
+                    handleHover(font);
+                  }}
+                  onMouseMove={() => {
+                    if (!keyboardNavigationRef.current) return;
+                    keyboardNavigationRef.current = false;
+                    setHighlightedIndex(null);
+                    handleHover(font);
+                  }}
+                >
+                  {font}
+                </button>
+              ))}
+            </div>
           </div>,
           document.body
         )}
