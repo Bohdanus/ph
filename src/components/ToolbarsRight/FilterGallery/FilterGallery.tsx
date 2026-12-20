@@ -1,4 +1,4 @@
-import React, { useId, useRef, useState } from 'react';
+import React, { useId, useLayoutEffect, useRef, useState } from 'react';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { useFilterGallery } from '../../../hooks/useFilterGallery.ts';
 import { FILTER_CATALOG } from '../../../filters/filter-gallery-catalog.ts';
@@ -38,7 +38,20 @@ const labelOf = (type: string): string => FILTER_CATALOG.find((entry) => entry.t
  */
 const FilterGallery: React.FC<{}> = () => {
   const { toolArgs, setToolArgs } = useCurrentTool();
-  const reset = () => setToolArgs({ toolName: 'filter', stack: EMPTY_FILTER_STACK } satisfies FilterToolArgs);
+  const mountedRef = useRef(true);
+  const draftEpochRef = useRef(0);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      draftEpochRef.current += 1;
+    };
+  }, []);
+  const reset = () => {
+    if (!mountedRef.current) return;
+    draftEpochRef.current += 1;
+    setToolArgs({ toolName: 'filter', stack: EMPTY_FILTER_STACK } satisfies FilterToolArgs);
+  };
   const { previewStack, applyStack, cancelPreview, refusal, status } = useFilterGallery({ onDraftDiscarded: reset });
   const statusId = useId();
 
@@ -46,7 +59,12 @@ const FilterGallery: React.FC<{}> = () => {
   const hasActive = activeFilters(stack).length > 0;
   const full = stack.filters.length >= MAX_FILTER_STACK_LENGTH;
 
+  // The ref fences handlers already queued before React renders the disabled controls.
+  const applyingRef = useRef(false);
+  const [applying, setApplying] = useState(false);
+
   const update = (next: FilterStack) => {
+    if (applyingRef.current) return;
     setToolArgs({ toolName: 'filter', stack: next } satisfies FilterToolArgs);
     previewStack(next);
   };
@@ -59,21 +77,21 @@ const FilterGallery: React.FC<{}> = () => {
   };
 
   // Apply is async; a second click before it settles would commit the same stack twice.
-  const applyingRef = useRef(false);
-  const [applying, setApplying] = useState(false);
   const handleApply = async () => {
     if (applyingRef.current) return;
     applyingRef.current = true;
+    const draftEpoch = draftEpochRef.current;
     setApplying(true);
     try {
-      if ((await applyStack(stack)).ok) reset();
+      if ((await applyStack(stack)).ok && mountedRef.current && draftEpochRef.current === draftEpoch) reset();
     } finally {
       applyingRef.current = false;
-      setApplying(false);
+      if (mountedRef.current) setApplying(false);
     }
   };
 
   const handleCancel = () => {
+    if (applyingRef.current) return;
     cancelPreview();
     reset();
   };
@@ -86,7 +104,7 @@ const FilterGallery: React.FC<{}> = () => {
             key={entry.type}
             type="button"
             className={`${SECONDARY_BUTTON} h-7 px-2 text-[11px] disabled:opacity-50`}
-            disabled={!entry.available || full}
+            disabled={!entry.available || full || applying}
             title={entry.available ? `Add ${entry.label}` : entry.unavailableReason}
             aria-label={entry.available ? `Add ${entry.label}` : `${entry.label} (unavailable)`}
             onClick={entry.available ? () => handleAdd(entry.type as FilterType) : undefined}
@@ -113,6 +131,7 @@ const FilterGallery: React.FC<{}> = () => {
               <input
                 type="checkbox"
                 checked={entry.enabled}
+                disabled={applying}
                 onChange={(event) => update(setFilterEnabled(stack, entry.id, event.target.checked))}
                 aria-label={`Show ${labelOf(entry.type)}`}
               />
@@ -121,7 +140,7 @@ const FilterGallery: React.FC<{}> = () => {
             <button
               type="button"
               className={`${SECONDARY_BUTTON} h-6 px-1 disabled:opacity-50`}
-              disabled={index === 0}
+              disabled={applying || index === 0}
               onClick={() => update(moveFilter(stack, index, index - 1))}
               aria-label={`Move ${labelOf(entry.type)} up`}
             >
@@ -130,7 +149,7 @@ const FilterGallery: React.FC<{}> = () => {
             <button
               type="button"
               className={`${SECONDARY_BUTTON} h-6 px-1 disabled:opacity-50`}
-              disabled={index === stack.filters.length - 1}
+              disabled={applying || index === stack.filters.length - 1}
               onClick={() => update(moveFilter(stack, index, index + 1))}
               aria-label={`Move ${labelOf(entry.type)} down`}
             >
@@ -139,6 +158,7 @@ const FilterGallery: React.FC<{}> = () => {
             <button
               type="button"
               className={`${SECONDARY_BUTTON} h-6 px-1`}
+              disabled={applying}
               onClick={() => update(removeFilter(stack, entry.id))}
               aria-label={`Delete ${labelOf(entry.type)}`}
             >
@@ -164,12 +184,13 @@ const FilterGallery: React.FC<{}> = () => {
           type="button"
           className={SECONDARY_BUTTON}
           onClick={handleCancel}
-          disabled={stack.filters.length === 0}
+          disabled={applying || stack.filters.length === 0}
           data-testid="filter-gallery-cancel"
         >
           Cancel
         </button>
       </div>
+      {applying && <span role="status">Applying filters. Editing is unavailable until application finishes.</span>}
       <RasterCommandNotice id={statusId} refusal={status} />
     </div>
   );
