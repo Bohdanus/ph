@@ -42,6 +42,21 @@ node scripts/summarize-project-evidence.mjs --model YOUR_LOCAL_TAG < red-ci.json
 
 Use an already installed Ollama model on loopback. Disable cloud inference on the Ollama server with `OLLAMA_NO_CLOUD=1` and restrict its network egress. This CLI uses one bounded local request, has no hosted or paid fallback, and never gives the model tools. Do not run a forwarding proxy for private evidence. The report checks citation membership, not whether a claim follows from a citation; confirm material facts in Git, Actions and King. Treat both input and output as private and untrusted.
 
+Keep the full deterministic report even if the optional model refuses it. The CLI has separate
+48,000-byte caps for the input packet and the final model request (which also includes prompt
+and request overhead). A large valid report can exceed either cap; that is a skipped summary,
+not a triage failure. To remove only formatting overhead without losing any rows or coverage:
+
+```sh
+node -e 'const fs = require("node:fs"); process.stdout.write(JSON.stringify(JSON.parse(fs.readFileSync(process.argv[1], "utf8"))));' red-ci.json > red-ci.compact.json
+wc -c < red-ci.compact.json
+node scripts/summarize-project-evidence.mjs --model YOUR_LOCAL_TAG < red-ci.compact.json
+```
+
+If either cap is exceeded, use `red-ci.json` directly; do not truncate the JSON or treat omitted
+jobs as passed. For a smaller second pass, supply logs only for the selected jobs while still
+exporting the complete exact-attempt job list; absent logs remain unknown, not clean.
+
 Try PR CI #565 as a calibration case: a Mac File Open test saw the wrong canvas backing width once and passed on retry. Its test source was unchanged while the PR changed the FilterDialog. A useful summary flags the flake and calls for base-versus-candidate evidence; it does not declare the filter fix responsible or the PR green.
 
 Run the focused checks from the branch:
