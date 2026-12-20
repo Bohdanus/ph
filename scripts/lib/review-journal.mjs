@@ -398,6 +398,32 @@ export class ReviewJournal {
     return [...this.#events];
   }
 
+  // Evidence controls share the existing controller lock and fsynced journal.
+  appendEvidenceControl(control) {
+    if (!this.#held || this.#fd === null) throw new Error('an open controller journal is required');
+    if (
+      !control ||
+      ![
+        'policy',
+        'intake',
+        'reserve',
+        'launch',
+        'unknown',
+        'terminal',
+        'observation',
+        'card',
+        'pull',
+        'close',
+        'effort',
+        'defer',
+        'audit-review',
+      ].includes(control.kind) ||
+      Buffer.byteLength(JSON.stringify(control)) > 65536
+    )
+      throw new Error('invalid evidence control');
+    return this.#append({ event: 'ci-evidence-control', control });
+  }
+
   packets() {
     return reduceEvents(this.#events);
   }
