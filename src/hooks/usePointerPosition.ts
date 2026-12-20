@@ -7,6 +7,13 @@ import { inverseViewPoint, viewStateRef, viewportCenter } from '../contexts/view
 
 export type { ContainDimensions } from '../util/contain-fit.ts';
 
+function usablePointerViewport(rect: Pos | null, image: Size): boolean {
+  if (!rect || !Number.isFinite(rect.width) || !Number.isFinite(rect.height) || rect.width <= 0 || rect.height <= 0)
+    return false;
+  const { scale } = containFit(rect, image);
+  return Number.isFinite(scale) && scale > 0;
+}
+
 function sameContainDimensions(left: ContainDimensions, right: ContainDimensions): boolean {
   return (
     left.innerWidth === right.innerWidth &&
@@ -119,6 +126,13 @@ export function usePointerPosition<T extends HTMLElement>(
   const containerScrollTargetRef = useRef<T | null>(null);
   const pointerCancelTargetRef = useRef<T | null>(null);
   const activePointerId = useRef<number | null>(null);
+  const cancelCollapsedPointerRef = useRef<(() => void) | null>(null);
+  const validatedPointRef = useRef<{
+    event: React.PointerEvent<T>;
+    rect: Pos;
+    dimensions: ContainDimensions;
+    scroll: { left: number; top: number };
+  } | null>(null);
   /** The element the capture was taken on, so a release without an event can name it. */
   const captureTargetRef = useRef<{ releasePointerCapture?: (id: number) => void } | null>(null);
   const isMouseDown = useRef(false);
@@ -179,10 +193,49 @@ export function usePointerPosition<T extends HTMLElement>(
    * means the caller's own finish routine finds the hook idle, and the loss watch is already down, so
    * the same loss cannot be reported twice.
    */
-  const endLostPointer = useCallback((outcome: PointerLossOutcome) => {
+  const endLostPointer = useCallback(
+    (outcome: PointerLossOutcome) => {
+      // Capture loss may arrive before the resize observer reports a collapsed viewport.
+      // Re-measure before treating the loss as a completed stroke.
+      const rect = ref.current ? readClientViewportRect(ref.current) : null;
+      const finalOutcome = outcome === 'ended' && !usablePointerViewport(rect, imageSize) ? 'cancelled' : outcome;
+      clearEvent();
+      onPointerLostRef.current?.(finalOutcome);
+    },
+    [ref, imageSize]
+  );
+
+  // A collapsed viewport cannot map a pointer to a document point. Cancel its owner
+  // before a later release can commit invalid coordinates. Tools with loss recovery
+  // receive the same cancellation as a browser loss. Other tools already handle
+  // pointercancel on their capture target or container.
+  cancelCollapsedPointerRef.current = () => {
+    const pointerId = activePointerId.current;
+    if (pointerId === null) return;
+    if (onPointerLostRef.current) {
+      endLostPointer('cancelled');
+      return;
+    }
+    const target = captureTargetRef.current as HTMLElement | null;
     clearEvent();
-    onPointerLostRef.current?.(outcome);
-  }, []);
+    if (target) {
+      const cancellation = new Event('pointercancel', { bubbles: true });
+      Object.defineProperty(cancellation, 'pointerId', { value: pointerId });
+      target.dispatchEvent(cancellation);
+    }
+  };
+
+  const hasUsableViewport = (event: React.PointerEvent<T>) => {
+    const rect = ref.current ? calculateDimensions() : null;
+    const { scale } = dimensionsRef.current;
+    const usable = usablePointerViewport(rect, imageSize) && Number.isFinite(scale) && scale > 0;
+    if (!usable) cancelCollapsedPointerRef.current?.();
+    validatedPointRef.current =
+      usable && rect
+        ? { event, rect, dimensions: dimensionsRef.current, scroll: { ...containerScrollRef.current } }
+        : null;
+    return usable;
+  };
 
   // Window-level events after the capture was lost with the button still down. Gated by the tracked
   // pointer id, so no other pointer's `pointerup`, `pointermove` or `pointercancel` can end the press.
@@ -417,6 +470,10 @@ export function usePointerPosition<T extends HTMLElement>(
 
     publishFit(dimensionsRef.current, rect, imageSize);
     if (dimensionsChanged) onResizeRef.current?.(dimensionsRef.current);
+    const { scale } = dimensionsRef.current;
+    if (!Number.isFinite(scale) || scale <= 0 || !Number.isFinite(rect.width) || !Number.isFinite(rect.height)) {
+      cancelCollapsedPointerRef.current?.();
+    }
     return rect;
   }, [imageSize, publishFit, readContainerRect]);
 
@@ -477,6 +534,7 @@ export function usePointerPosition<T extends HTMLElement>(
       endLostPointer('ended');
     }
 
+    if (!hasUsableViewport(e)) return false;
     syncPointerCancelListener();
     isMouseDown.current = true;
     pointerTypeRef.current = e.pointerType;
@@ -526,6 +584,7 @@ export function usePointerPosition<T extends HTMLElement>(
 
   const isPointerMoveValid = (e: React.PointerEvent<T>) => {
     if (activePointerId.current !== e.pointerId) return false;
+    if (!hasUsableViewport(e)) return false;
 
     return true;
   };
@@ -541,24 +600,33 @@ export function usePointerPosition<T extends HTMLElement>(
     if (e.button !== 0) return false; // Only handle left click
 
     if (activePointerId.current !== e.pointerId) return false;
+    if (!hasUsableViewport(e)) return false;
 
     clearEvent(e.currentTarget as unknown as { releasePointerCapture?: (id: number) => void });
 
     return true;
   };
 
-  const getLocalCoordsFromClientPoint = useCallback(
-    (clientX: number, clientY: number): Point => {
-      const rect = calculateDimensions() ?? containerRectRef.current;
+  const mapClientPoint = useCallback(
+    (
+      clientX: number,
+      clientY: number,
+      measured?: {
+        rect: Pos;
+        dimensions: ContainDimensions;
+        scroll: { left: number; top: number };
+      }
+    ): Point => {
+      const rect = measured?.rect ?? calculateDimensions() ?? containerRectRef.current;
       if (!rect) return { x: 0, y: 0 };
 
-      const { offsetX, offsetY, scale } = dimensionsRef.current;
+      const { offsetX, offsetY, scale } = measured?.dimensions ?? dimensionsRef.current;
 
       // Client coordinates and getBoundingClientRect() are both viewport-relative, so page
       // scrolling is already accounted for. This element's own scroll is different: it moves
       // the transformed canvas inside the stationary scrollport, so restore that content-space
       // offset before inverting the view transform.
-      const containerScroll = containerScrollRef.current;
+      const containerScroll = measured?.scroll ?? containerScrollRef.current;
       const contentPoint = {
         x: clientX - rect.x + containerScroll.left,
         y: clientY - rect.y + containerScroll.top,
@@ -579,7 +647,15 @@ export function usePointerPosition<T extends HTMLElement>(
     [calculateDimensions]
   );
 
-  const getLocalCoords = (e: React.PointerEvent<T>): Point => getLocalCoordsFromClientPoint(e.clientX, e.clientY);
+  const getLocalCoordsFromClientPoint = useCallback(
+    (clientX: number, clientY: number): Point => mapClientPoint(clientX, clientY),
+    [mapClientPoint]
+  );
+  const getLocalCoords = (e: React.PointerEvent<T>): Point => {
+    const measured = validatedPointRef.current;
+    validatedPointRef.current = null;
+    return mapClientPoint(e.clientX, e.clientY, measured?.event === e ? measured : undefined);
+  };
 
   return {
     pointerIdRef: activePointerId,
