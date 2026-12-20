@@ -9,8 +9,13 @@ import { useHistory } from '../../contexts/useHistory.ts';
 import { RectangularSelectionToolArea } from '../../components/Main/RectangularSelectionToolArea.tsx';
 import { createCommittedRectangleSelection } from '../../util/selection.ts';
 import type { ToolName } from '../../contexts/tool-types.ts';
-import { readDocumentGesture, resetDocumentGestures } from '../document-gesture.ts';
+import { claimDocumentGesture, readDocumentGesture, resetDocumentGestures } from '../document-gesture.ts';
 import { useApp } from '../useApp.ts';
+import {
+  publishSelectionDragPreview,
+  readSelectionDragPreview,
+  clearSelectionDragPreview,
+} from '../selection-drag-preview.ts';
 
 vi.hoisted(() => {
   vi.stubEnv('VITE_EXPERIMENTAL_TOOLS', 'true');
@@ -23,6 +28,7 @@ vi.mock('../../contexts/layer-renderer.ts', async (importOriginal) => {
 
 type Probe = {
   store: ReturnType<typeof useStore>[0];
+  dispatch: ReturnType<typeof useStore>[1];
   layers: ReturnType<typeof useLayers>;
   selection: ReturnType<typeof useSelectionHistory>;
   history: ReturnType<typeof useHistory>;
@@ -30,19 +36,28 @@ type Probe = {
 };
 
 function Editor({ probeRef }: { probeRef: { current: Probe } }) {
-  const [store] = useStore();
+  const [store, dispatch] = useStore();
   const { containerRef, toolOverlayRef } = store;
   const layers = useLayers();
   const selection = useSelectionHistory();
   const history = useHistory();
   const app = useApp();
   useLayoutEffect(() => {
-    probeRef.current = { store, layers, selection, history, app };
+    probeRef.current = { store, dispatch, layers, selection, history, app };
   });
   return (
     <div
       ref={(node) => {
         containerRef.current = node;
+        if (node) {
+          // The real pointer hook measures the client viewport, which jsdom does not lay out.
+          Object.defineProperties(node, {
+            clientWidth: { configurable: true, value: 100 },
+            clientHeight: { configurable: true, value: 80 },
+            offsetWidth: { configurable: true, value: 100 },
+            offsetHeight: { configurable: true, value: 80 },
+          });
+        }
       }}
     >
       <canvas
@@ -118,6 +133,7 @@ function cancelMarquee(view: ReturnType<typeof render>) {
 
 afterEach(() => {
   resetDocumentGestures();
+  clearSelectionDragPreview();
   vi.restoreAllMocks();
 });
 
@@ -133,6 +149,7 @@ describe('selection switch during a real marquee gesture', () => {
     expect(state.activeSelectionId).toBe(selection.id);
     expect(state.history).toHaveLength(historyLength);
     cancelMarquee(view);
+    expect(probe.current.store.getCurrentState().selectionDraft.status).toBe('idle');
     fireEvent.click(screen.getByText('blur'));
     expect(probe.current.store.getCurrentState().toolName).toBe('blur');
     expect(probe.current.store.getCurrentState().activeSelectionId).toBeNull();
@@ -173,6 +190,31 @@ describe('selection switch during a real marquee gesture', () => {
     expect(state.history).toHaveLength(historyLength);
     await act(async () => {
       await Promise.resolve();
+    });
+  });
+
+  it('does not clear a replacement owner draft when the old marquee unmounts', () => {
+    const { probe, view } = setup();
+    pressMarquee(view);
+    resetDocumentGestures();
+    const replacementPreview = { kind: 'marquee' } as const;
+    publishSelectionDragPreview(replacementPreview);
+    expect(claimDocumentGesture('freehand-lasso', 8)).toBe(true);
+    act(() => {
+      probe.current.dispatch({ type: 'START_SELECTION_DRAFT', payload: { sourceTool: 'freehand-lasso' } });
+    });
+    view.rerender(
+      <StoreProvider>
+        <CurrentToolProvider>
+          <div />
+        </CurrentToolProvider>
+      </StoreProvider>
+    );
+    expect(readSelectionDragPreview()).toBe(replacementPreview);
+    expect(readDocumentGesture()).toEqual({ kind: 'freehand-lasso', pointerId: 8 });
+    expect(probe.current.store.getCurrentState().selectionDraft).toEqual({
+      status: 'draft',
+      sourceTool: 'freehand-lasso',
     });
   });
 
