@@ -145,13 +145,15 @@ describe('single-controller CI evidence admission', () => {
     const { admission } = setup({ enabled: false });
     const fixture = evidenceFixture();
     const invoke = vi.fn();
+    const check = vi.fn(checks);
     const results = await runCiEvidenceBatch({
       admission,
-      items: [{ ...fixture, question: questionFor(fixture), checks }],
+      items: [{ ...fixture, question: questionFor(fixture), checks: check }],
       invoke,
     });
     expect(results[0]).toMatchObject({ status: 'deferred', reason: 'inference-disabled' });
     expect(invoke).not.toHaveBeenCalled();
+    expect(check).not.toHaveBeenCalled();
     expect(admission.status().observations.size).toBe(1);
     expect(admission.intake(fixture.packet, fixture.identity).duplicate).toBe(true);
     admission.observe(admission.intake(fixture.packet, fixture.identity));
@@ -295,8 +297,10 @@ describe('single-controller CI evidence admission', () => {
     const item = admission.intake(f.packet, f.identity);
     expect(reserve(admission, item, 'q', checks(item.scope)).reason).toBe('review-queue-full');
     expect(admission.pull(3)).toHaveLength(3);
+    expect(admission.pull(3)).toHaveLength(0);
     expect(() => admission.pull(4)).toThrow('limit');
     admission.close(first.result.id, 'obsolete');
+    expect(admission.pull(3)).toHaveLength(1);
     expect(reserve(admission, item, 'q', checks(item.scope)).status).toBe('reserved');
   });
   it('does not coalesce different setup diagnostics under the same label', () => {
@@ -441,6 +445,31 @@ describe('single-controller CI evidence admission', () => {
     });
     expect((await invoke({ prompt: 'synthetic', deadlineMs: Date.now() + 1000 })).outcome).toBe('not-started');
     expect(adapter).not.toHaveBeenCalled();
+  });
+  it('bounds hung ownership checks before and after invocation', async () => {
+    const { admission } = setup({ maxCallMs: 200 });
+    const f = evidenceFixture();
+    const invoke = vi.fn(async ({ binding, failureLedger }) => ({
+      outcome: 'completed',
+      response: workerResponse(binding, failureLedger),
+    }));
+    const hung = () => new Promise(() => {});
+    const [before] = await runCiEvidenceBatch({
+      admission,
+      items: [{ ...f, question: questionFor(f), checks: hung }],
+      invoke,
+    });
+    expect(before.status).toBe('deferred');
+    expect(invoke).not.toHaveBeenCalled();
+    const [after] = await runCiEvidenceBatch({
+      admission,
+      items: [
+        { ...f, question: questionFor(f), checks: (scope, phase) => (phase === 'accept' ? hung() : checks(scope)) },
+      ],
+      invoke,
+    });
+    expect(after.status).toBe('stale');
+    expect(invoke).toHaveBeenCalledTimes(1);
   });
   it('records invalid intake and continues to later valid evidence', async () => {
     const { admission } = setup();

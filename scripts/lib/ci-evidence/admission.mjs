@@ -161,7 +161,12 @@ function replay(journal) {
         break;
       }
       case 'pull':
-        if (!Array.isArray(c.ids) || !integer(c.ids.length, 1, MAX_PULL_BATCH) || new Set(c.ids).size !== c.ids.length)
+        if (
+          !Array.isArray(c.ids) ||
+          !integer(c.ids.length, 1, MAX_PULL_BATCH) ||
+          new Set(c.ids).size !== c.ids.length ||
+          [...state.cards.values()].filter((card) => card.status === 'pulled').length + c.ids.length > MAX_PULL_BATCH
+        )
           throw new Error('invalid-evidence-pull-history');
         for (const id of c.ids) {
           const card = state.cards.get(id);
@@ -575,9 +580,11 @@ export function createEvidenceAdmission(journal, { authority, clock = Date.now }
   };
   const pull = (limit = MAX_PULL_BATCH) => {
     if (!integer(limit, 1, MAX_PULL_BATCH)) throw new Error('invalid-pull-limit');
-    const ids = [...replay(journal).cards]
+    const cards = [...replay(journal).cards];
+    const available = MAX_PULL_BATCH - cards.filter(([, c]) => c.status === 'pulled').length;
+    const ids = cards
       .filter(([, c]) => c.status === 'pending')
-      .slice(0, limit)
+      .slice(0, Math.min(limit, available))
       .map(([id]) => id);
     if (ids.length) append({ kind: 'pull', ids });
     return ids.map((id) => replay(journal).cards.get(id).card);
@@ -752,6 +759,30 @@ export function describeExecutionRequest(scope, { recipeId, testId, comparisonId
   });
 }
 
+// Ownership checks are read-only and bounded as well. A hung check cannot hold
+// the controller indefinitely or authorize a late result.
+async function checkWithDeadline(admission, entry, scope, phase, deadlineMs) {
+  const remaining = Math.min(5000, deadlineMs - admission.now());
+  if (!integer(remaining, 1, 5000)) return null;
+  const controller = new AbortController();
+  let timer;
+  try {
+    return await Promise.race([
+      new Promise((resolveTimeout) => {
+        timer = setTimeout(() => {
+          controller.abort();
+          resolveTimeout(null);
+        }, remaining);
+      }),
+      Promise.resolve().then(() => entry.checks(scope, phase, controller.signal)),
+    ]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // One bounded invocation at a time. An interrupted or timed-out call keeps its reservation until
 // a trusted terminal receipt resolves it. Late promises are ignored and cannot publish a card.
 export async function runCiEvidenceBatch({ admission, items, invoke = null }) {
@@ -796,12 +827,18 @@ export async function runCiEvidenceBatch({ admission, items, invoke = null }) {
       results.push(admission.defer('ownership-receipt-unavailable', item.key));
       continue;
     }
-    let checks;
-    try {
-      checks = await entry.checks(item.scope, 'reserve');
-    } catch {
-      checks = null;
+    const policy = admission.status().policy;
+    if (!policy.enabled || admission.now() >= policy.deadlineMs) {
+      results.push(admission.defer(!policy.enabled ? 'inference-disabled' : 'deadline-exhausted', item.key));
+      continue;
     }
+    const checks = await checkWithDeadline(
+      admission,
+      entry,
+      item.scope,
+      'reserve',
+      Math.min(policy.deadlineMs, admission.now() + policy.maxCallMs)
+    );
     const questionSha256 = hash([
       entry.question.id,
       entry.question.text,
@@ -914,12 +951,7 @@ export async function runCiEvidenceBatch({ admission, items, invoke = null }) {
       results.push({ status: 'unusable', requestId });
       continue;
     }
-    let finalChecks;
-    try {
-      finalChecks = await entry.checks(item.scope, 'accept');
-    } catch {
-      finalChecks = null;
-    }
+    const finalChecks = await checkWithDeadline(admission, entry, item.scope, 'accept', deadlineMs);
     results.push({
       ...admission.accept(requestId, validated, finalChecks, answer.telemetry ?? null),
       requestId,
