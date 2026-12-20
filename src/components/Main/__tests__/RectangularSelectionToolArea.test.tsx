@@ -52,6 +52,7 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
       history: [],
       historyIndex: 0,
       getCurrentState: () => ({
+        selectionDraft: { status: 'idle' },
         selections: storeState.selections,
         activeSelectionId: storeState.activeSelectionId,
         totalSize: { width: 800, height: 600 },

@@ -3,8 +3,12 @@ import { v4 as uuidv4 } from 'uuid';
 import { useRect } from '../../hooks/useRect.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useSelectionHistory } from '../../contexts/useSelectionHistory.ts';
-import { claimDocumentGesture, releaseDocumentGesture } from '../../hooks/document-gesture.ts';
-import { clearSelectionDragPreview } from '../../hooks/selection-drag-preview.ts';
+import { claimDocumentGesture, readDocumentGesture, releaseDocumentGesture } from '../../hooks/document-gesture.ts';
+import {
+  clearSelectionDragPreview,
+  readSelectionDragPreview,
+  type SelectionDragPreview,
+} from '../../hooks/selection-drag-preview.ts';
 import type { RectXYSorted } from '../../contexts/general-types.ts';
 import {
   createCommittedRectangleSelection,
@@ -22,7 +26,15 @@ type rectangularSelectionToolAreaProps = {
 
 export const RectangularSelectionToolArea = ({ className }: rectangularSelectionToolAreaProps) => {
   const [
-    { containerRef, toolOverlayRef, totalSize, documentFrame: currentFrame, selections, activeSelectionId },
+    {
+      containerRef,
+      toolOverlayRef,
+      totalSize,
+      documentFrame: currentFrame,
+      selections,
+      activeSelectionId,
+      getCurrentState,
+    },
     dispatch,
   ] = useStore();
   const documentFrame = currentFrame ?? documentFrameFromSize(totalSize);
@@ -40,10 +52,25 @@ export const RectangularSelectionToolArea = ({ className }: rectangularSelection
    * claim it is releasing.
    */
   const claimedPointerIdRef = useRef<number | null>(null);
+  const hasClaimRef = useRef(false);
   const { commitSelection } = useSelectionHistory();
 
   function getPointerId(event: PointerEvent<HTMLDivElement>): number | null {
     return typeof event.pointerId === 'number' ? event.pointerId : null;
+  }
+
+  function ownsDocumentClaim() {
+    const claim = readDocumentGesture();
+    return (
+      hasClaimRef.current && claim?.kind === 'rectangular-selection' && claim.pointerId === claimedPointerIdRef.current
+    );
+  }
+
+  function cancelOwnedDraft() {
+    const draft = getCurrentState().selectionDraft;
+    if (draft.status === 'draft' && draft.sourceTool === 'rectangular-selection') {
+      dispatch({ type: 'CANCEL_SELECTION_DRAFT' });
+    }
   }
 
   /**
@@ -57,6 +84,7 @@ export const RectangularSelectionToolArea = ({ className }: rectangularSelection
   function releaseDocumentClaim() {
     releaseDocumentGesture('rectangular-selection', claimedPointerIdRef.current);
     claimedPointerIdRef.current = null;
+    hasClaimRef.current = false;
   }
 
   const activeRectangleSelection = getActiveRectangularSelection(selections, activeSelectionId);
@@ -138,9 +166,15 @@ export const RectangularSelectionToolArea = ({ className }: rectangularSelection
       commitSelection(selection, existingSelection ? 'move' : 'create');
     },
     onCancel: () => {
-      dispatch({ type: 'CANCEL_SELECTION_DRAFT' });
+      if (ownsDocumentClaim()) cancelOwnedDraft();
     },
   });
+
+  const ownedPreviewRef = useRef<SelectionDragPreview | null>(null);
+  const clearOwnedPreview = () => {
+    if (ownedPreviewRef.current && readSelectionDragPreview() === ownedPreviewRef.current) clearSelectionDragPreview();
+    ownedPreviewRef.current = null;
+  };
 
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     // `useRect` refuses a second pointer, but its return value cannot distinguish
@@ -168,9 +202,11 @@ export const RectangularSelectionToolArea = ({ className }: rectangularSelection
     if (startsGesture) {
       if (!claimDocumentGesture('rectangular-selection', pointerId)) return;
       claimedPointerIdRef.current = pointerId;
+      hasClaimRef.current = true;
     }
 
     const isEditingCommittedSelection = pointerHandlers.onPointerDown(event);
+    if (startsGesture && pointerState.isMouseDown.current) ownedPreviewRef.current = readSelectionDragPreview();
 
     // The hook leaves `isMouseDown` clear when it refuses a press (pointer capture can throw), and
     // no `onChangeEnd` will ever come for it, so give back the claim just taken and draft nothing.
@@ -192,7 +228,7 @@ export const RectangularSelectionToolArea = ({ className }: rectangularSelection
    * drag preview owned by the same pointer. A foreign cancel reaches neither cleanup route.
    */
   const handlePointerCancel = (event: PointerEvent<HTMLDivElement>) => {
-    const ownsDocumentGesture = claimedPointerIdRef.current === event.pointerId;
+    const ownsDocumentGesture = claimedPointerIdRef.current === event.pointerId && ownsDocumentClaim();
 
     // useRect owns the pointer-scoped drag state and must see the cancellation it owns. Its handler
     // rejects foreign pointer IDs before touching the rect, frame request, or overlay.
@@ -200,7 +236,8 @@ export const RectangularSelectionToolArea = ({ className }: rectangularSelection
     if (!ownsDocumentGesture) return;
 
     releaseDocumentClaim();
-    clearSelectionDragPreview();
+    clearOwnedPreview();
+    cancelOwnedDraft();
   };
 
   useEffect(() => {
@@ -208,11 +245,13 @@ export const RectangularSelectionToolArea = ({ className }: rectangularSelection
       // An unmount between claim and commit is an abort like any other. Paired
       // with the provider-level `resetDocumentGestures`, this is what bounds a
       // leaked claim to the mount that leaked it.
+      const owned = ownsDocumentClaim();
+      if (owned) cancelOwnedDraft();
       releaseDocumentClaim();
       // Same reasoning for the preview entry, and the same bound: the slot is a
       // module-level variable that outlives this mount. `useRect`'s own teardown
       // clears it too, and on this tool the two run in the same commit.
-      clearSelectionDragPreview();
+      if (owned) clearOwnedPreview();
     };
   }, []);
 
