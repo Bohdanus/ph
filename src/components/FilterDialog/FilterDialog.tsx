@@ -52,6 +52,18 @@ const LONG_ESTIMATE_MS = 60_000;
 const formatParam = (value: number, schema: FilterParamSchema) =>
   schema.type === 'decimal' ? value.toFixed(schema.decimals) : String(value);
 
+/** Parse only ordinary finite decimal notation that the field visibly accepts. */
+const parseParamDraft = (text: string): number | null => {
+  const trimmed = text.trim();
+  // Integer schemas still accept decimal input and let clampFilterParam round it, matching the
+  // existing control contract. The syntax is decimal notation; JS-only forms such as 0x10/1e2
+  // must not silently become values users did not type as ordinary numbers.
+  const pattern = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
+  if (!pattern.test(trimmed)) return null;
+  const value = Number(trimmed);
+  return Number.isFinite(value) ? value : null;
+};
+
 /** Whether the slider maps logarithmically: asked for, and possible (a positive range). */
 const isLogSlider = (schema: FilterParamSchema) => schema.slider === 'log' && schema.min > 0;
 
@@ -81,6 +93,7 @@ type ParamControlProps = {
 function ParamControl({ schema, value, disabled, hint, onChange }: ParamControlProps) {
   const id = useId();
   const [draft, setDraft] = useState<string | null>(null);
+  const invalid = draft !== null && parseParamDraft(draft) === null;
   const unit = UNIT_LABELS[schema.unit];
   const log = isLogSlider(schema);
 
@@ -118,18 +131,40 @@ function ParamControl({ schema, value, disabled, hint, onChange }: ParamControlP
           autoComplete="off"
           disabled={disabled}
           value={draft ?? formatParam(value, schema)}
+          aria-invalid={invalid || undefined}
+          aria-describedby={invalid ? `${id}-error` : undefined}
           onChange={(event) => {
             const text = event.target.value;
             setDraft(text);
-            const parsed = Number(text.trim());
-            if (text.trim() !== '' && Number.isFinite(parsed)) onChange(parsed);
+            const parsed = parseParamDraft(text);
+            if (parsed !== null) onChange(parsed);
           }}
-          onBlur={() => setDraft(null)}
+          onBlur={() => {
+            if (!invalid) setDraft(null);
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== 'Enter' || draft === null) return;
+            if (invalid) {
+              event.preventDefault();
+              event.stopPropagation();
+              event.currentTarget.focus();
+              return;
+            }
+            // Enter submits without the browser blurring a text field. Drop the raw draft first
+            // and normalize the live DOM value before the dialog's bubbling submit handler runs.
+            event.currentTarget.value = formatParam(value, schema);
+            setDraft(null);
+          }}
           className="h-10 w-24 rounded border px-2 text-right text-gray-700 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200"
           data-testid={`filter-dialog-param-${schema.key}-input`}
         />
         {unit && <span className="text-sm text-gray-600 dark:text-gray-300">{unit}</span>}
       </div>
+      {invalid && (
+        <p id={`${id}-error`} className="m-0 mb-1 text-sm text-red-700 dark:text-red-300">
+          Enter a finite decimal number.
+        </p>
+      )}
       <input
         type="range"
         aria-label={schema.label}
@@ -193,6 +228,11 @@ export default function FilterDialog({ type, onClose, schedulePreview }: FilterD
 
   const submit = async () => {
     if (busy) return;
+    const invalidField = panelRef.current?.querySelector<HTMLInputElement>('input[aria-invalid="true"]');
+    if (invalidField) {
+      invalidField.focus();
+      return;
+    }
     setBusy(true);
     // The fields are disabled while a sliced run goes on; keep the keyboard on the one control that works.
     if (sliced) cancelRef.current?.focus();
