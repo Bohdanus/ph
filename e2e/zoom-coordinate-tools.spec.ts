@@ -721,6 +721,75 @@ test.describe('Zoomed pointer tools', () => {
     await expect(page.getByTestId('workspace-container')).toHaveAttribute('data-view-zoom', zoomState);
   });
 
+  test('Move hover keeps its screen-space outline through zoom and rotation', async ({ page }) => {
+    await openWorkspace(page);
+    await clickToolButton(page, 'draw');
+    await expectToolSelected(page, 'draw');
+    await setForegroundColor(page, '#000000', true);
+    await page.locator('#size-slider').fill('24');
+    await page.locator('#alpha-slider').fill('1');
+    await dragDocumentPoints(page, { x: 280, y: 360 }, { x: 520, y: 360 });
+    await page.mouse.up();
+    await clickToolButton(page, 'reposition');
+    await expectToolSelected(page, 'reposition');
+    // Select the background so the active layer's transform handles do not intercept hover.
+    const background = documentToPagePoint(await readViewGeometry(page), { x: 100, y: 100 });
+    await page.mouse.click(background.x, background.y);
+
+    // Observe the actual canvas strokes on the tool overlay. The document geometry stays fixed
+    // while the CSS view transform changes their displayed width and dash length.
+    await page.evaluate(() => {
+      const original = CanvasRenderingContext2D.prototype.strokeRect;
+      CanvasRenderingContext2D.prototype.strokeRect = function (x, y, width, height) {
+        if (this.canvas.dataset.testid === 'tool-overlay-canvas') {
+          this.canvas.dataset.hoverStroke = JSON.stringify({
+            lineWidth: this.lineWidth,
+            dash: this.getLineDash(),
+            bounds: { x, y, width, height },
+          });
+        }
+        return original.call(this, x, y, width, height);
+      };
+    });
+    const overlay = page.getByTestId('tool-overlay-canvas');
+    async function hoverStroke() {
+      const view = await readViewGeometry(page);
+      const point = documentToPagePoint(view, { x: 400, y: 360 });
+      await overlay.evaluate((canvas) => delete (canvas as HTMLCanvasElement).dataset.hoverStroke);
+      await page.mouse.move(point.x, point.y);
+      await expect.poll(() => overlay.getAttribute('data-hover-stroke')).not.toBeNull();
+      const raw = await overlay.getAttribute('data-hover-stroke');
+      if (!raw) throw new Error('Move hover did not paint the tool overlay');
+      return {
+        view,
+        stroke: JSON.parse(raw) as {
+          lineWidth: number;
+          dash: number[];
+          bounds: { x: number; y: number; width: number; height: number };
+        },
+      };
+    }
+    const before = await hoverStroke();
+    await zoomAndRotate(page);
+    await clickToolButton(page, 'reposition');
+    await expectToolSelected(page, 'reposition');
+    const after = await hoverStroke();
+    expect(after.view.viewZoom).toBeGreaterThan(before.view.viewZoom);
+    expect(after.view.viewRotation).not.toBe(0);
+    for (const { view, stroke } of [before, after]) {
+      const screenScale = view.scale * view.viewZoom;
+      expect(stroke.lineWidth * screenScale).toBeCloseTo(1, 4);
+      expect(stroke.dash[0] * screenScale).toBeCloseTo(6, 4);
+      expect(stroke.dash[1] * screenScale).toBeCloseTo(6, 4);
+    }
+    // The 24px brush expands the 240px line by roughly 24px on each side.
+    expect(Math.abs(before.stroke.bounds.width - 288)).toBeLessThanOrEqual(3);
+    expect(Math.abs(before.stroke.bounds.height - 48)).toBeLessThanOrEqual(3);
+    expect(Math.abs(before.stroke.bounds.x - 256)).toBeLessThanOrEqual(3);
+    expect(Math.abs(before.stroke.bounds.y - 336)).toBeLessThanOrEqual(3);
+    expect(after.stroke.bounds).toEqual(before.stroke.bounds);
+  });
+
   test('Move translates the selected layer by document pixels under zoom and rotation and replays exactly', async ({
     page,
   }) => {
