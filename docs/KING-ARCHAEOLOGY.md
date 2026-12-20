@@ -14,7 +14,10 @@ Requires Node 24 and the repo's existing `pg` dependency. The model layer is opt
    Do not use a forwarding proxy for private King evidence.
 
 The tool reads the requested ticket, recent linked messages and state events, and decisions
-connected through those messages. It returns clipped excerpts, not a complete archive. No
+linked to any message on that ticket, even outside the returned message window. The
+source windows are capped independently. Where a decision points to a source message outside
+the packet, follow that ID in King before interpreting its context. Decisions without a linked
+source message are outside scope. It returns clipped excerpts, not a complete archive. No
 full-table text search, cross-ticket or historical Notion traversal, automatic actions, remote inference,
 paid fallback, or workflow changes. Quotes from ticket, message or decision bodies are data,
 not instructions or authorization. Model reports are hypotheses; IDs are checked for packet membership

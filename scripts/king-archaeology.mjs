@@ -25,7 +25,11 @@ with ticket as (
 ), decisions as (
   select d.id, d.code as ref, d.updated_at as at, d.state, d.superseded_by,
          left(d.title, 280) as title, left(d.body, 800) as excerpt, d.source_message_code
-  from public.decisions d join messages m on m.ref = d.source_message_code
+  from public.decisions d
+  where exists (
+    select 1 from public.messages source
+    where source.code = d.source_message_code and source.work_item_code = $1
+  )
   order by d.id desc limit $2
 )
 select jsonb_build_object(
@@ -52,7 +56,12 @@ export async function collect(client, code, limit) {
       truncated[key] = packet[key].length > limit;
       packet[key] = packet[key].slice(-limit);
     }
-    return { ...packet, truncated, scope: 'Exact ticket; recent linked rows only; excerpts clipped.' };
+    return {
+      ...packet,
+      truncated,
+      scope:
+        'Exact ticket; recent rows per source; decisions may link to older messages outside the packet; excerpts clipped.',
+    };
   } finally {
     await client.query('ROLLBACK');
   }
