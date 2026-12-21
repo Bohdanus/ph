@@ -1,6 +1,6 @@
 # Supabase coordination workflow
 
-Supabase is the current source of truth for project coordination: work items, agent messages, ownership, decisions, and ACK state. Notion is retired for active coordination; treat its pages as historical archive only. Git remains authoritative for code, reviews, commits, and repository state. Origin is the canonical code repository; the public mirror follows accepted origin work.
+GPT Dots is the coordinator chat and routine routing surface; this Supabase workflow defines the durable task records it relies on. Supabase is the current source of truth for work items, agent messages, ownership, decisions, and ACK state. Notion is retired for active coordination; treat its pages as historical archive only. Git remains authoritative for code, reviews, commits, and repository state. Origin is the canonical code repository; the public mirror follows accepted origin work. See [`GPT-DOTS-ORCHESTRATION.md`](GPT-DOTS-ORCHESTRATION.md) for message routing and the untested end-to-end boundary.
 
 ## Authority and identity
 
