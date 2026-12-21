@@ -38,6 +38,7 @@ import {
   watch,
 } from '../main-landing.mjs';
 import { registerMainWorktree } from '../main-worktree-guard.mjs';
+import { freezeStatus, thawCheckout } from '../lib/landing/converge.mjs';
 import { processRuntimeScopeToken, processStartToken } from '../lib/process-identity.mjs';
 
 vi.setConfig({ testTimeout: 90_000 });
@@ -52,7 +53,18 @@ const fixtures = [];
 
 afterEach(() => {
   vi.restoreAllMocks();
-  for (const dir of fixtures.splice(0)) rmSync(dir, { recursive: true, force: true });
+  for (const dir of fixtures.splice(0)) {
+    // Recovery freezes clean replacements. Restore their recorded modes before
+    // removing this test-owned fixture, including when an assertion failed.
+    const managed = join(dir, '.kilo', 'worktrees');
+    for (const entry of readdirSync(managed, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !entry.name.startsWith('main-landing-recovery-')) continue;
+      const cwd = join(managed, entry.name);
+      const gitDir = git(cwd, ['rev-parse', '--absolute-git-dir']);
+      thawCheckout({ cwd, gitDir });
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 function git(cwd, args, { allowFailure = false } = {}) {
@@ -1129,5 +1141,95 @@ describe('recover-blocked attestation and time-of-check races', () => {
     expect(lease.owner.pid).toBe(0x7fffffff);
     expect(lease).not.toHaveProperty('blockedRecoveryStartedAt');
     expect(git(f.fixture, ['worktree', 'list']).split('\n')).toHaveLength(2);
+  });
+});
+
+describe('recovery checkout refreezing', () => {
+  it.each([
+    ['confirmed', 'success'],
+    ['confirmed', 'clean failure'],
+    ['confirmed', 'dirty failure'],
+    ['confirmed', 'operation failure'],
+    ['watcher', 'success'],
+    ['watcher', 'clean failure'],
+    ['watcher', 'dirty failure'],
+    ['watcher', 'operation failure'],
+  ])('%s recovery preserves the correct permissions on %s', async (entry, outcome) => {
+    const f = makeFixture({ kind: entry === 'watcher' ? 'none' : 'clean' });
+    const base = Date.now();
+    let replacement;
+    let gitDir;
+    if (entry === 'watcher') {
+      const tree = git(f.mainPath, ['rev-parse', 'HEAD^{tree}']);
+      writeFileSync(join(f.paths.mainGitDir, 'AUTO_MERGE'), tree + '\n');
+      f.writeOwner(
+        {
+          autoMergeRecoveryReady: true,
+          autoMergeSignature: f.mainSha + ':' + tree,
+          autoMergeObservedSince: iso(base - 20 * MIN),
+          autoMergeLastObservedAt: iso(base - 10_000),
+        },
+        base
+      );
+    } else {
+      f.writeOwner(observing(f, base, 20), base);
+    }
+    const before = snapshot(f.mainPath, f.paths.mainGitDir);
+    const landing = async (paths) => {
+      replacement = paths.mainPath;
+      gitDir = paths.mainGitDir;
+      expect(freezeStatus({ cwd: replacement, gitDir })).toBe('thawed');
+      if (outcome === 'dirty failure') writeFileSync(join(replacement, 'unresolved.txt'), 'preserve me\n');
+      if (outcome === 'operation failure') {
+        const tree = git(replacement, ['rev-parse', 'HEAD^{tree}']);
+        writeFileSync(join(gitDir, 'AUTO_MERGE'), tree + '\n');
+      }
+      if (outcome !== 'success') throw new Error('injected landing failure');
+    };
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    if (entry === 'confirmed') {
+      const { deps } = recoveryDeps(f, base, { runLanding: landing });
+      const result = recoverBlocked(f.paths, confirmed, deps);
+      if (outcome === 'success') await expect(result).resolves.toBe(0);
+      else await expect(result).rejects.toThrow(/failed after creating replacement/);
+    } else {
+      let polls = 0;
+      const result = watch(f.paths, LEASE, {
+        sleep: async () => {
+          if (++polls > 1) throw new Error('stop watcher fixture');
+        },
+        now: () => base,
+        notifyIfDueImpl: () => {},
+        recoveryOptions: {
+          isDetachedWatcher: () => true,
+          acquireLandLock: async () => ({
+            protected: true,
+            registerGroup: async () => true,
+            release: async () => {},
+          }),
+          startHeartbeat: () => null,
+          note: () => true,
+          run: recoveryDeps(f, base).deps.run,
+          runLanding: landing,
+        },
+      });
+      if (outcome === 'success') await expect(result).resolves.toBe(0);
+      else await expect(result).rejects.toThrow('stop watcher fixture');
+    }
+    expect(replacement).toBeTruthy();
+    expect(snapshot(f.mainPath, f.paths.mainGitDir)).toEqual(before);
+    expect(freezeStatus({ cwd: replacement, gitDir })).toBe(
+      outcome.endsWith('failure') && outcome !== 'clean failure' ? 'thawed' : 'frozen'
+    );
+    expect(existsSync(f.paths.lockDir)).toBe(outcome !== 'success');
+    if (outcome === 'dirty failure')
+      expect(readFileSync(join(replacement, 'unresolved.txt'), 'utf8')).toBe('preserve me\n');
+    if (outcome === 'operation failure') {
+      expect(git(replacement, ['status', '--porcelain'])).toBe('');
+      expect(readFileSync(join(gitDir, 'AUTO_MERGE'), 'utf8').trim()).toBe(
+        git(replacement, ['rev-parse', 'HEAD^{tree}'])
+      );
+    }
+    thawCheckout({ cwd: replacement, gitDir });
   });
 });

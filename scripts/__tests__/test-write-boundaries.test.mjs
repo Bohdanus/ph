@@ -435,11 +435,6 @@ const REVIEWED = {
       'Pure analysis tests over in-memory snapshot objects, plus one case that runs the king-context CLI in a child process with JSON fed on stdin; no filesystem writes, network or database access.',
     patterns: `subprocess:spawnSync=1`,
   },
-  'king-stale-handoff-receipt.test.mjs': {
-    scope:
-      'Pure read-only handoff receipt tests over synthetic in-memory snapshots; no filesystem, subprocess, network or database access.',
-    patterns: '',
-  },
   'king-message-contract.test.mjs': {
     scope:
       'Pure validator tests over in-memory King message request objects; no filesystem, subprocess, network or database access.',
@@ -895,8 +890,8 @@ const REVIEWED = {
   },
   'main-landing-blocked-recovery.test.mjs': {
     scope:
-      'Blocked-landing recovery tests create temporary Git repositories with fabricated lease records and run git and the hook installer under unique OS temporary directories (mkdtempSync); cleaned up in afterEach.',
-    patterns: `filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=2 filesystem-write:writeFileSync=15 subprocess:spawnSync=3`,
+      'Blocked-landing recovery tests create temporary Git repositories with fabricated lease records under unique OS temporary directories (mkdtempSync). afterEach thaws their recovery replacements before removing the fixtures.',
+    patterns: `filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=2 filesystem-write:writeFileSync=18 subprocess:spawnSync=3`,
   },
   'kilo-project-boundary.test.mjs': {
     scope:
