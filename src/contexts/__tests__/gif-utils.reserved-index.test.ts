@@ -114,4 +114,41 @@ describe('GIF reserved transparent index', () => {
     expect(options.transparent).toBe(false);
     expect([...indexHandedToEncoder()]).toEqual([0, 1]);
   });
+
+  it('bounds opaque palette training but assigns indices for the complete periodic frame', async () => {
+    const pixels = Array.from({ length: 16 }, (_, index) => (index % 2 === 0 ? [255, 0, 0, 255] : [0, 0, 255, 255]));
+    quantizeStub.mockReturnValue([
+      [255, 0, 0, 255],
+      [0, 0, 255, 255],
+    ]);
+
+    await encodeGif(canvasOf(pixels), 8);
+
+    expect(quantizeStub).toHaveBeenCalledOnce();
+    const trainingPixels = quantizeStub.mock.calls[0][0];
+    expect(trainingPixels).toHaveLength(8 * 4);
+    expect(
+      new Set(
+        Array.from({ length: trainingPixels.length / 4 }, (_, index) =>
+          trainingPixels.slice(index * 4, index * 4 + 3).join(',')
+        )
+      )
+    ).toEqual(new Set(['255,0,0', '0,0,255']));
+    expect([...indexHandedToEncoder()]).toEqual(pixels.map((pixel) => (pixel[0] === 255 ? 0 : 1)));
+  });
+
+  it('keeps partial-alpha frames on full-raster palette training', async () => {
+    quantizeStub.mockReturnValue([[128, 128, 128, 255]]);
+    const pixels = [
+      [16, 16, 16, 128],
+      [48, 48, 48, 192],
+      [96, 96, 96, 254],
+    ];
+
+    await encodeGif(canvasOf(pixels), 1);
+
+    expect(quantizeStub).toHaveBeenCalledOnce();
+    expect(quantizeStub.mock.calls[0][0]).toHaveLength(pixels.length * 4);
+    expect(quantizeStub.mock.calls[0][2]).toMatchObject({ format: 'rgba4444', oneBitAlpha: true });
+  });
 });

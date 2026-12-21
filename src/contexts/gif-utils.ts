@@ -13,11 +13,11 @@ const TRANSPARENT_ALPHA_THRESHOLD = 127;
 const MAX_AXIS = 65535;
 
 /**
- * Pixels the quantiser may be shown when the frame has discarded (at or below the cutoff) pixels. Their colour never
- * reaches the output, but left in the histogram they take palette entries away from the visible pixels (PEWORK-633).
- * The sample holds visible pixels only, in raster order: every one of them up to VISIBLE_SAMPLE_PIXELS, so the extra
- * memory is bounded by 16 MiB instead of a second raster. A frame with no visible pixel is returned as is: its palette
- * is never used.
+ * Pixels shown to the palette quantiser. Discarded (at or below the cutoff) pixels cannot reach the output, so a
+ * translucent frame is reduced to visible pixels only (PEWORK-633). An opaque frame has no discarded pixels, but a
+ * large one can still use the same deterministic sampler to bound palette training (PEWORK-1118). The sample is in
+ * raster order and holds at most VISIBLE_SAMPLE_PIXELS, so its extra memory is bounded by 16 MiB instead of another
+ * raster. A frame with no visible pixel is returned as is: its palette is never used.
  */
 const VISIBLE_SAMPLE_PIXELS = 4_194_304;
 
@@ -58,7 +58,7 @@ export function visiblePixelSample(data: Uint8ClampedArray, cap = VISIBLE_SAMPLE
   for (let offset = 3; offset < data.length; offset += 4) {
     if (data[offset] > TRANSPARENT_ALPHA_THRESHOLD) visible += 1;
   }
-  if (visible === 0 || visible === total) return data;
+  if (visible === 0 || (visible === total && visible <= cap)) return data;
   const blockLength = Math.ceil(visible / cap);
   const blocks = Math.ceil(visible / blockLength);
   // gifenc's quantize reads the whole backing buffer, so the sample is allocated at exactly its final length.
@@ -180,7 +180,10 @@ export async function encodeGif(canvas: HTMLCanvasElement, sampleCap?: number): 
       }
     }
   } else {
-    palette = quantize(data, 256, { format: paletteFormat, oneBitAlpha: hasTransparency });
+    // Keep partial-alpha frames on their existing full-raster path. Only fully opaque palette training is sampled;
+    // index assignment below still sees every source pixel so omitted colours map through the learned palette.
+    const paletteInput = hasTransparency ? data : visiblePixelSample(data, sampleCap);
+    palette = quantize(paletteInput, 256, { format: paletteFormat, oneBitAlpha: hasTransparency });
     index = applyPalette(data, palette, paletteFormat);
   }
 
