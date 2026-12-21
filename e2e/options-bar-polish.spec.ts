@@ -153,13 +153,17 @@ async function auditGroup(
     const label = `${tool.name} (${theme}, ${width}px)`;
     try {
       await selectTool(page, group, tool);
-      await expect(page.locator(BAR)).toBeVisible();
+      // The workspace fixture creates a starter document. A generic bar can be empty or stale.
+      await expect(page.getByRole('region', { name: `${tool.name} tool options`, exact: true })).toBeVisible();
       audits.push(await auditCurrentBar(page, label, true));
-      const more = page.getByRole('button', { name: 'More options' });
+      const more = page.locator(BAR).getByRole('button', { name: 'More options', exact: true });
       if ((await more.count()) > 0 && (await more.first().isVisible())) {
         await more.first().click();
-        audits.push(await auditCurrentBar(page, `${label} with More open`, false));
+        await expect(more.first()).toHaveAttribute('aria-expanded', 'true');
+        await expect(page.locator(`${BAR} [data-bar-overflow]:visible`).first()).toBeVisible();
+        audits.push(await auditCurrentBar(page, `${label} with More open`, true));
         await page.keyboard.press('Escape');
+        await expect(page.locator(`${BAR} [data-more-open]`)).toHaveCount(0);
       }
     } catch (error) {
       audits.push({ tool: label, issues: [`could not be audited: ${(error as Error).message.split('\n')[0]}`] });
@@ -187,9 +191,44 @@ test.describe('every options bar, against the UI polish rules', () => {
     for (const group of GROUPS) {
       test(`${theme} ${width}px: ${group.map((t) => t.name).join(', ')}`, async ({ page }) => {
         const audits = await auditGroup(page, group, theme, width);
-        expect(audits.length, 'bars audited').toBeGreaterThanOrEqual(group.length);
         expect(report(audits), 'no scrolling, no overlap, labels before controls, readable text').toBe('');
+        // More-open records must not count toward the expected base tool audits.
+        expect(
+          audits.filter((audit) => !audit.tool.endsWith(' with More open')).map((audit) => audit.tool),
+          'one base audit per requested tool'
+        ).toEqual(group.map((tool) => `${tool.name} (${theme}, ${width}px)`));
       });
     }
   }
+});
+
+test('options bar audit detects an inaccessible control only when More is open', async ({ page }) => {
+  // Isolated fixture exercises the same audit used for the real toolbar without changing app state.
+  await page.setContent(`
+    <div data-chrome="options" style="position:relative;width:600px;height:50px;background:white;color:black">
+      <button type="button" aria-expanded="false">More options</button>
+      <div id="more-panel" hidden><input id="unlabelled" type="text"></div>
+    </div>
+  `);
+  const more = page.getByRole('button', { name: 'More options' });
+  await more.evaluate((button) => {
+    button.addEventListener('click', () => {
+      const panel = document.getElementById('more-panel')!;
+      panel.hidden = !panel.hidden;
+      button.setAttribute('aria-expanded', String(!panel.hidden));
+    });
+  });
+  const closed = await auditCurrentBar(page, 'closed fixture', true);
+  expect(closed.issues).toEqual([]);
+
+  await more.click();
+  await expect(more).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.locator('#unlabelled')).toBeVisible();
+  const open = await auditCurrentBar(page, 'open fixture', true);
+  expect(open.issues.some((issue) => issue.startsWith('axe label:') && issue.includes('#unlabelled'))).toBe(true);
+
+  // The same fixture must pass after giving the input an accessible name.
+  await page.locator('#unlabelled').evaluate((input) => input.setAttribute('aria-label', 'Example value'));
+  const repaired = await auditCurrentBar(page, 'repaired fixture', true);
+  expect(repaired.issues).toEqual([]);
 });
