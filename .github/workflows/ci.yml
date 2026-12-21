@@ -830,9 +830,7 @@ jobs:
       - name: Download Playwright reports
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          # Partial reruns retain successful shards from earlier attempts. The checker
-          # selects the newest report per shard and validates its run and SHA receipts.
-          pattern: playwright-report-*-shard-*-${{ github.run_id }}-attempt-*
+          pattern: playwright-report-*-shard-*-${{ github.run_id }}-attempt-${{ github.run_attempt }}
           path: playwright-artifacts
           merge-multiple: false
 

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { cp, mkdtemp, mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -601,64 +601,12 @@ describe('E2E skipped-test baseline', () => {
           env: { ...process.env, ...wrongWorkflow },
         })
       ).rejects.toMatchObject({
-        stderr: expect.stringContaining('does not match the expected source/workflow/run/attempt'),
-      });
-
-      const latest = join(artifactsDirectory, 'playwright-report-linux-shard-1-123456789-attempt-2');
-      const earlier = join(artifactsDirectory, 'playwright-report-linux-shard-1-123456789-attempt-1');
-      await rename(latest, earlier);
-      const receiptPath = join(earlier, 'e2e-provenance.json');
-      const receipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
-      await writeFile(receiptPath, JSON.stringify({ ...receipt, runAttempt: 1 }));
-      const check = () =>
-        execFileAsync(process.execPath, [scriptPath, '--artifacts-dir', artifactsDirectory, baselinePath], {
-          env: { ...process.env, ...expected },
-        });
-      // A partial rerun may retain a successful shard from the same run and SHA.
-      await expect(check()).resolves.toMatchObject({ stdout: expect.stringContaining('across 24 reports') });
-      const outsideArtifacts = join(tempDirectory, 'removed-shard');
-      await rename(earlier, outsideArtifacts);
-      await expect(check()).rejects.toMatchObject({
-        stderr: expect.stringContaining('Missing E2E shard report(s): linux shard 1'),
-      });
-      await rename(outsideArtifacts, earlier);
-      // A newer report supersedes the older one, even when it is invalid.
-      await cp(earlier, latest, { recursive: true });
-      const latestReceipt = join(latest, 'e2e-provenance.json');
-      await writeFile(latestReceipt, JSON.stringify({ ...receipt, runAttempt: 2 }));
-      await expect(check()).resolves.toMatchObject({ stdout: expect.stringContaining('across 24 reports') });
-      const inventory = join(latest, 'test-inventory', 'results.json');
-      await rm(inventory);
-      await expect(check()).rejects.toMatchObject({
-        stderr: expect.stringContaining('linux test inventory is unreadable'),
-      });
-      await writeFile(inventory, JSON.stringify({ suites: [] }));
-      await writeFile(latestReceipt, JSON.stringify({ ...receipt, runAttempt: '2' }));
-      await expect(check()).rejects.toMatchObject({
-        stderr: expect.stringContaining('provenance runAttempt is invalid'),
-      });
-      await writeFile(latestReceipt, JSON.stringify({ ...receipt, runAttempt: 1 }));
-      await expect(check()).rejects.toMatchObject({
-        stderr: expect.stringContaining('provenance run/attempt does not match the artifact name'),
-      });
-      await writeFile(latestReceipt, JSON.stringify({ ...receipt, runAttempt: 2, sourceSha: 'c'.repeat(40) }));
-      await expect(check()).rejects.toMatchObject({
-        stderr: expect.stringContaining('does not match the expected source/workflow/run/attempt'),
-      });
-      await writeFile(latestReceipt, JSON.stringify({ ...receipt, runAttempt: 2 }));
-      await writeFile(join(latest, 'test-results', 'results.json'), '{');
-      await expect(check()).rejects.toMatchObject({
-        stderr: expect.stringContaining('linux shard 1 report is unreadable'),
-      });
-      const future = join(artifactsDirectory, 'playwright-report-linux-shard-1-123456789-attempt-3');
-      await cp(earlier, future, { recursive: true });
-      await expect(check()).rejects.toMatchObject({
-        stderr: expect.stringContaining('artifact name does not match the expected run/attempt'),
+        stderr: expect.stringContaining('does not match the exact expected source/workflow/run/attempt'),
       });
     } finally {
       await rm(tempDirectory, { recursive: true, force: true });
     }
-  }, 30_000);
+  }, 15_000);
 
   it('checks a single-platform report against platform-scoped baseline entries', async () => {
     const tempDirectory = await mkdtemp(join(tmpdir(), 'e2e-skip-baseline-'));

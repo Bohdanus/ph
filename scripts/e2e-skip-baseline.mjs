@@ -761,9 +761,9 @@ function validateArtifactProvenance(receiptValue, { platform, shard, provenanceN
     (receipt.sourceSha !== expected.sourceSha ||
       receipt.workflowSha !== expected.workflowSha ||
       receipt.runId !== expected.runId ||
-      receipt.runAttempt > expected.runAttempt)
+      receipt.runAttempt !== expected.runAttempt)
   ) {
-    throw new Error('E2E shard provenance does not match the expected source/workflow/run/attempt');
+    throw new Error('E2E shard provenance does not match the exact expected source/workflow/run/attempt');
   }
   return receipt;
 }
@@ -780,43 +780,11 @@ async function readShardReports(
   const provenanceKeys = new Set();
   const sourceShas = new Set();
   const workflowShas = new Set();
-  const latest = new Map();
-  const selected = [];
 
   for (const entry of entries) {
     if (!entry.isDirectory()) throw new Error(`Unexpected non-directory in E2E artifacts: ${entry.name}`);
     const match = SHARD_ARTIFACT_NAME.exec(entry.name);
     if (!match) throw new Error(`Unexpected E2E report artifact name: ${entry.name}`);
-    const platform = match[1];
-    const shard = Number(match[2]);
-    if (requireProvenance && expectedProvenance) {
-      const attempt = Number(match[3].split('-attempt-')[1]);
-      if (
-        !Number.isSafeInteger(attempt) ||
-        attempt < 1 ||
-        attempt > expectedProvenance.runAttempt ||
-        match[3] !== `${expectedProvenance.runId}-attempt-${attempt}`
-      ) {
-        throw new Error('E2E artifact name does not match the expected run/attempt');
-      }
-      if (!shardPlan[platform].includes(shard)) {
-        throw new Error(`Shard report ${entry.name}.shard is not in the e2e matrix: ${shard}`);
-      }
-      const key = `${platform}:${shard}`;
-      const previous = latest.get(key);
-      if (previous?.attempt === attempt) throw new Error(`Duplicate E2E artifact for ${key} attempt ${attempt}`);
-      if (!previous || previous.attempt < attempt) latest.set(key, { entry, attempt });
-    } else {
-      selected.push(entry);
-    }
-  }
-  // A partial GitHub rerun retains successful shards from earlier attempts of the same run.
-  // Use only the newest artifact per shard, and validate its receipt below. Never fall back
-  // from an invalid newer artifact. The final CI gate also requires the E2E matrix to succeed.
-  if (requireProvenance && expectedProvenance) selected.push(...[...latest.values()].map(({ entry }) => entry));
-
-  for (const entry of selected) {
-    const match = SHARD_ARTIFACT_NAME.exec(entry.name);
     const platform = match[1];
     const shard = Number(match[2]);
     const provenanceName = match[3];
@@ -867,9 +835,8 @@ async function readShardReports(
     reports.push(result);
   }
 
-  // Without an expected run, mixed attempts cannot be attributed safely. With one,
-  // every selected receipt was checked against its exact source, workflow and run above.
-  if (!(requireProvenance && expectedProvenance) && provenanceKeys.size > 1) {
+  // Coverage from another run or attempt is not evidence for this one.
+  if (provenanceKeys.size > 1) {
     throw new Error(
       `E2E report artifacts come from more than one run/attempt: ${[...provenanceKeys].sort().join(', ')}`
     );
