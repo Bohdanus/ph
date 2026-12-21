@@ -1,5 +1,6 @@
 import { expect, test, type Page } from './fixtures/extended-test';
 import {
+  documentToCanvasOffset,
   drawLine,
   getDarkPixelBounds,
   getWorkspaceCanvas,
@@ -122,13 +123,46 @@ test.describe('Device pixel ratio', () => {
     await expectCanvasBackingStoresMatchDocument(page, 2);
 
     const workspace = getWorkspaceCanvas(page);
+    const openingBox = await workspace.boundingBox();
+    if (!openingBox) throw new Error('canvas not found before crop');
+
+    // Crop to a nonzero document origin before drawing. The current public Crop UI rounds
+    // committed edges to whole document pixels; the fractional-origin conversion contract is
+    // pinned separately at DrawToolArea level, where such a frame can be represented directly.
+    await clickToolButton(page, 'crop');
+    const cropFrom = documentToCanvasOffset(openingBox, 40, 30, { width: 800, height: 600 });
+    const cropTo = documentToCanvasOffset(openingBox, 740, 550, { width: 800, height: 600 });
+    await page.mouse.move(openingBox.x + cropFrom.x, openingBox.y + cropFrom.y);
+    await page.mouse.down();
+    await page.mouse.move(openingBox.x + cropTo.x, openingBox.y + cropTo.y, { steps: 8 });
+    await page.mouse.up();
+    await page.getByRole('button', { name: 'Apply', exact: true }).click();
+    await expect(page.getByTestId('workspace-container')).toHaveAttribute('data-fit-document-width', '700');
+    await expect(page.getByTestId('workspace-container')).toHaveAttribute('data-fit-document-height', '520');
+    await expectCanvasBackingStoresMatchDocument(page, 2);
+
     const box = await workspace.boundingBox();
-    if (!box) throw new Error('canvas not found');
+    if (!box) throw new Error('canvas not found after crop');
     const initialCursor = await workspace.getAttribute('data-presentation-paint-cursor');
 
     await clickToolButton(page, 'draw');
-    const start = { x: box.x + box.width * 0.25, y: box.y + box.height * 0.3 };
-    const end = { x: box.x + box.width * 0.7, y: box.y + box.height * 0.63 };
+    const frameOrigin = { x: 40, y: 30 };
+    const startOffset = documentToCanvasOffset(
+      box,
+      frameOrigin.x + 150,
+      frameOrigin.y + 120,
+      { width: 700, height: 520 },
+      frameOrigin
+    );
+    const endOffset = documentToCanvasOffset(
+      box,
+      frameOrigin.x + 500,
+      frameOrigin.y + 360,
+      { width: 700, height: 520 },
+      frameOrigin
+    );
+    const start = { x: box.x + startOffset.x, y: box.y + startOffset.y };
+    const end = { x: box.x + endOffset.x, y: box.y + endOffset.y };
     await page.mouse.move(start.x, start.y);
     await page.mouse.down();
     await page.mouse.move(end.x, end.y, { steps: 3 });
