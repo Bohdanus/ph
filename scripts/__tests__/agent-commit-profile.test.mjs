@@ -1,10 +1,13 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { dispatcher } from '../lib/hook-dispatcher.mjs';
 import { HOOK_NAMES } from '../lib/protection-profile.mjs';
+
+// Every case drives real Git commits and hooks in a temporary worktree; leave room for slower hosts.
+vi.setConfig({ testTimeout: 30_000 });
 
 const source = join(import.meta.dirname, '..', '..');
 const roots = [];

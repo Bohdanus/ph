@@ -372,6 +372,11 @@ const REVIEWED = {
       'Git and hook fixtures use temporary repositories; review child cwd and any environment passed to subprocesses.',
     patterns: `filesystem-write:mkdtempSync=15 filesystem-write:mkdirSync=6 filesystem-write:rmSync=19 filesystem-write:writeFileSync=39 subprocess:execFileSync=1 subprocess:spawnSync=50`,
   },
+  'agent-commit-profile.test.mjs': {
+    scope:
+      'Each case creates and removes a disposable Git repository and linked task worktree under a unique OS temporary directory, copies scripts and hooks there, and runs real Git commits, merges and ref updates only in that fixture. Its node_modules link points to installed dependencies for module resolution; no production refs, network or database are touched.',
+    patterns: `filesystem-write:chmodSync=1 filesystem-write:cpSync=2 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:symlinkSync=1 filesystem-write:writeFileSync=11 subprocess:spawnSync=1`,
+  },
   'merge-release.test.mjs': {
     scope: 'Git and filesystem fixtures use a unique temporary repository.',
     patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=4 subprocess:execFileSync=3 subprocess:spawnSync=1`,
