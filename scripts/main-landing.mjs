@@ -2947,7 +2947,9 @@ export async function recoverBlocked(
         heartbeat(paths, activeOwner, step, childPid);
       },
     });
-    await runLanding(replacement, activeOwner, pinsFromOwner(activeOwner), { run });
+    await withWritableMainMirror(replacement, () =>
+      runLanding(replacement, activeOwner, pinsFromOwner(activeOwner), { run })
+    );
     clearInterval(timer);
     releaseLock(replacement, token);
     try {
@@ -3184,7 +3186,9 @@ async function recoverPersistentOrphanAutoMergeLocked(
         heartbeat(paths, activeOwner, step, childPid);
       },
     });
-    await runLanding(replacement, activeOwner, pinsFromOwner(activeOwner), { run });
+    await withWritableMainMirror(replacement, () =>
+      runLanding(replacement, activeOwner, pinsFromOwner(activeOwner), { run })
+    );
     releaseLock(replacement, leaseId);
     try {
       note(
