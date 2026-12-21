@@ -279,6 +279,12 @@ const REVIEWED = {
       'Board, run-record, and filesystem fixtures are temporary; the live run record and sentinel are read-only tripwires.',
     patterns: `filesystem-write:mkdtempSync=4 filesystem-write:rmSync=4 filesystem-write:writeFileSync=3 subprocess:spawn=2 subprocess:spawnSync=3`,
   },
+  'e2e-rerun-completeness.test.mjs': {
+    scope:
+      'Creates and removes unique OS temporary directories containing synthetic E2E reports and provenance. The CLI subprocess reads only those fixtures and the repository collector.',
+    patterns:
+      'filesystem-write:mkdir=5 filesystem-write:writeFile=7 filesystem-write:mkdtemp=1 filesystem-write:rm=2 filesystem-write:rename=2',
+  },
   'e2e-skip-baseline.test.mjs': {
     scope: 'Baseline, report, provenance, and inventory fixtures use unique OS temporary directories.',
     patterns: `filesystem-write:mkdtemp=5 filesystem-write:mkdir=8 filesystem-write:writeFile=11 filesystem-write:rm=5`,
