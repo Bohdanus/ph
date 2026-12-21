@@ -1,4 +1,5 @@
-import { expect, test, type Page, type TestInfo } from './fixtures/extended-test';
+import AxeBuilder from '@axe-core/playwright';
+import { expect, test, type Page, type TestInfo, useAppDefaultTheme } from './fixtures/extended-test';
 import { getWorkspaceCanvas, readWorkspaceDocumentSize } from './helpers/canvas-helpers';
 import { expectNoDiscardPrompt } from './helpers/discard-prompt';
 import { getRedoButton, getUndoButton } from './helpers/history-helpers';
@@ -655,4 +656,36 @@ test.describe('12 MP: the page stays responsive while a filter runs', () => {
     }
     await expect(historyRows(page), 'one state each').toHaveCount(before + 2);
   });
+});
+
+test.describe('filter dialog accessibility', () => {
+  for (const theme of ['light', 'dark'] as const) {
+    test(`${theme}: Median, Dust & Scratches and Surface Blur`, async ({ page }) => {
+      test.setTimeout(DEFAULT_TEST_TIMEOUT_MS * 3);
+      if (theme === 'dark') {
+        await page.goto('/');
+        await useAppDefaultTheme(page);
+      }
+      // A tiny generated photo enables the commands without running any filter.
+      await openPhoto(page, { width: 300, height: 200 });
+      if (theme === 'dark') await expect(page.locator('html')).toHaveClass(/\bdark\b/);
+      else await expect(page.locator('html')).not.toHaveClass(/\bdark\b/);
+
+      for (const filter of ['median', 'dust', 'surface'] as const) {
+        await openFilter(page, filter);
+        const dialog = dialogOf(page, filter);
+        await expect(dialog.getByTestId('filter-dialog-param-radius-input')).toBeVisible();
+        const results = await new AxeBuilder({ page })
+          .include('[data-testid="filter-dialog"]')
+          .withRules(['color-contrast', 'label', 'button-name', 'select-name', 'aria-allowed-attr', 'aria-valid-attr-value'])
+          .analyze();
+        expect(
+          results.violations.map(({ id, nodes }) => ({ id, targets: nodes.map((node) => node.target) })),
+          `${MENU_ITEMS[filter].title} accessibility in ${theme}`
+        ).toEqual([]);
+        await dialog.getByTestId('filter-dialog-cancel').click();
+        await expect(dialog).toBeHidden();
+      }
+    });
+  }
 });
