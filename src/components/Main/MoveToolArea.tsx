@@ -25,6 +25,7 @@ import {
   getLayerPresentationCorners,
 } from '../../contexts/affine-transform.ts';
 import { textLayerEditTarget } from '../../contexts/text-layer-edit.ts';
+import { DEFAULT_VIEW_STATE, effectiveViewZoom } from '../../contexts/view-state.ts';
 
 const ROTATABLE_SHAPE_TOOL_NAMES: ReadonlySet<string> = new Set([
   'shape',
@@ -112,14 +113,28 @@ type moveToolAreaProps = {
 
 export const MoveToolArea = ({ className }: moveToolAreaProps) => {
   const [
-    { containerRef, toolOverlayRef, rectOverlayRef, activeLayerId, layers, totalSize, documentFrame: currentFrame },
+    {
+      containerRef,
+      toolOverlayRef,
+      rectOverlayRef,
+      activeLayerId,
+      layers,
+      totalSize,
+      documentFrame: currentFrame,
+      viewState,
+    },
   ] = useStore();
   const documentFrame = currentFrame ?? documentFrameFromSize(totalSize);
   const { tempUpdateLayer, cancelLayerPreview, setActiveLayer, updateLayerByTool, beginTextLayerEdit } = useLayers();
   const { setToolArgs } = useCurrentTool();
   const { goToTool } = useApp();
   const containScale = useContainScale(containerRef, totalSize);
-  const ants = useMarchingAnts({ overlayRef: toolOverlayRef, containerRef, scaleRef: containScale });
+  const viewZoomRef = useRef(1);
+  const viewZoom = effectiveViewZoom(viewState ?? DEFAULT_VIEW_STATE);
+  useLayoutEffect(() => {
+    viewZoomRef.current = viewZoom;
+  }, [viewZoom]);
+  const ants = useMarchingAnts({ overlayRef: toolOverlayRef, containerRef, scaleRef: containScale, viewZoomRef });
 
   const activeLayer = activeLayerId ? layers[activeLayerId] : null;
   const activeLayerSupportsRotation = isRotatableShapeLayer(activeLayer);

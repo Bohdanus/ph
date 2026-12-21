@@ -45,16 +45,16 @@ const questionFor = (fixture) => ({
 const receipt = 'b'.repeat(64);
 const reserve = (admission, item, question, checks, options = {}) =>
   admission.reserve(item, question, checks, { questionSha256: receipt, ...options });
-function open(dir) {
+function open(dir, clock = Date.now) {
   const journal = new ReviewJournal({ dir, host: 'test-host', agent: 'test-agent' }).open();
   opened.push(journal);
   const authority = { exclusive: true, dir, host: 'test-host', agent: 'test-agent' };
-  return { journal, authority, admission: createEvidenceAdmission(journal, { authority }) };
+  return { journal, authority, admission: createEvidenceAdmission(journal, { authority, clock }) };
 }
-function setup(overrides = {}) {
+function setup(overrides = {}, clock = Date.now) {
   const dir = mkdtempSync(join(tmpdir(), 'ci-evidence-admission-'));
   dirs.push(dir);
-  const context = open(dir);
+  const context = open(dir, clock);
   context.admission.setPolicy({
     generation: 1,
     enabled: true,
@@ -193,7 +193,9 @@ describe('single-controller CI evidence admission', () => {
     expect(admission.status().cards.size).toBe(0);
   });
   it('retains unknown reservations and budget across restart', async () => {
-    const { admission, journal, dir } = setup({ maxCallMs: 5 });
+    // Keep the reservation clock stable while the real timeout fires under CI load.
+    const now = Date.now() + 1000;
+    const { admission, journal, dir } = setup({ maxCallMs: 5 }, () => now);
     const f = evidenceFixture();
     const [result] = await runCiEvidenceBatch({
       admission,

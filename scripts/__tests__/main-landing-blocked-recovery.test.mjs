@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
-import { join, relative, resolve, sep } from 'node:path';
+import { basename, join, relative, resolve } from 'node:path';
 
 import {
   BLOCK_KINDS,
@@ -493,7 +493,9 @@ describe('detection and reporting on a real prepared merge', () => {
     };
     const before = snapshot(f.mainPath, f.paths.mainGitDir);
 
-    const first = reportBlockedRecovery(f.paths, { now: base, post });
+    const report = (options) =>
+      reportBlockedRecovery(f.paths, { ...options, selfProcessStartTokenImpl: () => 'fixture-token' });
+    const first = report({ now: base, post });
     expect(first).toMatchObject({ kind: BLOCK_KINDS.CLEAN_MERGE_HEAD, recoverable: true, eligible: true, fast: false });
     expect(first.command).toBe(recoveryCommand(LEASE));
     expect(posted).toHaveLength(1);
@@ -506,8 +508,8 @@ describe('detection and reporting on a real prepared merge', () => {
     expect(f.read().mergeHeadLastObservedAt).toBe(iso(base));
     expect(f.read().mergeHeadObservedSince).toBe(iso(base - 20 * MIN));
 
-    reportBlockedRecovery(f.paths, { now: base + 30_000, post });
-    reportBlockedRecovery(f.paths, { now: base + RECOVERABLE_NOTE_INTERVAL_MS - 1000, post });
+    report({ now: base + 30_000, post });
+    report({ now: base + RECOVERABLE_NOTE_INTERVAL_MS - 1000, post });
     expect(posted).toHaveLength(1);
     // Keep the observation continuous across the interval, as the watcher's polling does.
     const later = base + RECOVERABLE_NOTE_INTERVAL_MS;
@@ -519,7 +521,7 @@ describe('detection and reporting on a real prepared merge', () => {
         mergeHeadLastObservedAt: iso(later - 10_000),
       })
     );
-    reportBlockedRecovery(f.paths, { now: later, post });
+    report({ now: later, post });
     expect(posted).toHaveLength(2);
     // Detection is read only: the damaged checkout and its Git administration are untouched.
     expect(snapshot(f.mainPath, f.paths.mainGitDir)).toEqual(before);
@@ -833,8 +835,11 @@ describe('recover-blocked (paid, confirmed actor)', () => {
     expect(existsSync(replacementPath)).toBe(true);
     // Compare real paths: on Windows git reports forward slashes, another drive-letter case or an 8.3 short name,
     // so a raw string prefix of the fixture path is not a portable test of "inside the managed worktrees directory".
-    const insideFixture = relative(realpathSync(f.fixture), realpathSync(replacementPath)).split(sep).join('/');
-    expect(insideFixture.startsWith('.kilo/worktrees/main-landing-recovery-')).toBe(true);
+    const managed = realpathSync.native(join(f.fixture, '.kilo', 'worktrees'));
+    const replacement = realpathSync.native(replacementPath);
+    const insideManaged = relative(managed, replacement);
+    expect(insideManaged).toBe(basename(replacement));
+    expect(insideManaged).toMatch(/^main-landing-recovery-/);
     expect(git(replacementPath, ['status', '--porcelain'])).toBe('');
     expect(git(replacementPath, ['rev-parse', 'HEAD'])).toBe(f.mainSha);
     expect(landed[0].pins).toEqual({

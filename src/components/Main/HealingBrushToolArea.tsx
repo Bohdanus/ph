@@ -1,4 +1,4 @@
-import { useEffect, useRef, type PointerEvent, type RefObject } from 'react';
+import { useLayoutEffect, useRef, type PointerEvent, type RefObject } from 'react';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
@@ -25,7 +25,7 @@ type HealingBrushStrokeSampling = {
 };
 
 export const HealingBrushToolArea = ({ className }: HealingBrushToolAreaProps) => {
-  const [{ containerRef, activeLayerId, layers, totalSize, documentFrame: currentFrame }] = useStore();
+  const [{ containerRef, activeLayerId, layers, totalSize, documentId, documentFrame: currentFrame }] = useStore();
   const { tempUpdateLayer, updateLayerByTool, cancelLayerPreview } = useLayers();
   const { toolArgs, patchToolArgs } = useCurrentTool();
   const args = toolArgs as HealingBrushToolArgs;
@@ -38,11 +38,23 @@ export const HealingBrushToolArea = ({ className }: HealingBrushToolAreaProps) =
   const previewLayerIdRef = useRef<typeof activeLayerId>(null);
   const alignedSourceRef = useRef<Point | null>(args.alignedSource ?? args.source);
   const strokeSamplingRef = useRef<HealingBrushStrokeSampling | null>(null);
+  const samplingGeneration = useRef(0);
+  const previewDocumentIdRef = useRef(documentId);
+  const latestPatchRef = useRef({ patchToolArgs, toolName: toolArgs.toolName });
+  useLayoutEffect(() => {
+    latestPatchRef.current = { patchToolArgs, toolName: toolArgs.toolName };
+  }, [patchToolArgs, toolArgs.toolName]);
   const { getLocalCoords } = usePointerPosition({ ref: containerRef, imageSize: totalSize });
 
-  useEffect(() => {
+  // A pending write may outlive this document, source or component. Invalidate its
+  // permission to advance the aligned source as soon as any of those changes.
+  useLayoutEffect(() => {
+    samplingGeneration.current++;
     alignedSourceRef.current = args.alignedSource ?? args.source;
-  }, [args.alignedSource, args.source]);
+    return () => {
+      samplingGeneration.current++;
+    };
+  }, [documentId, activeLayerId, args.source?.x, args.source?.y, args.alignedSource?.x, args.alignedSource?.y]);
 
   const beginStrokeSampling = (points: Point[]): HealingBrushStrokeSampling | null => {
     const source = args.source;
@@ -75,10 +87,12 @@ export const HealingBrushToolArea = ({ className }: HealingBrushToolAreaProps) =
   };
 
   const { onPointerDown, onPointerMove, onPointerUp, onPointerLeave } = usePaintStroke(
-    { imageSize: totalSize, containerRef, enabled: isEnabled, gestureKey: activeLayerId },
+    { imageSize: totalSize, containerRef, enabled: isEnabled, gestureKey: JSON.stringify([documentId, activeLayerId]) },
     {
       onStart: (points) => {
+        samplingGeneration.current++;
         previewLayerIdRef.current = activeLayerId;
+        previewDocumentIdRef.current = documentId;
         strokeSamplingRef.current = beginStrokeSampling(points);
       },
       onMove: (points) => {
@@ -89,33 +103,41 @@ export const HealingBrushToolArea = ({ className }: HealingBrushToolAreaProps) =
       onCommit: async (points) => {
         if (!activeLayerId) return;
         const sampling = strokeSamplingRef.current;
+        const generation = samplingGeneration.current;
         const layerArgs = buildLayerArgs(points, sampling);
         strokeSamplingRef.current = null;
-        if (layerArgs && sampling?.aligned) {
-          const end = points[points.length - 1];
-          if (end) {
-            const alignedSource = {
-              x: sampling.samplingSource.x + end.x - sampling.start.x,
-              y: sampling.samplingSource.y + end.y - sampling.start.y,
-            };
-            alignedSourceRef.current = alignedSource;
-            patchToolArgs('healing-brush', { alignedSource });
-          }
-        }
-        if (layerArgs) await updateLayerByTool({ id: activeLayerId, toolArgs: layerArgs });
+        // The next stroke owns its own preview, even while this write is pending.
         previewLayerIdRef.current = null;
+        if (!layerArgs) return;
+        const accepted = await updateLayerByTool({ id: activeLayerId, toolArgs: layerArgs });
+        if (
+          !accepted ||
+          generation !== samplingGeneration.current ||
+          latestPatchRef.current.toolName !== 'healing-brush' ||
+          !sampling?.aligned
+        )
+          return;
+        const end = points[points.length - 1];
+        if (!end) return;
+        const alignedSource = {
+          x: sampling.samplingSource.x + end.x - sampling.start.x,
+          y: sampling.samplingSource.y + end.y - sampling.start.y,
+        };
+        alignedSourceRef.current = alignedSource;
+        latestPatchRef.current.patchToolArgs('healing-brush', { alignedSource });
       },
       onCancel: () => {
         strokeSamplingRef.current = null;
         const layerId = previewLayerIdRef.current;
         previewLayerIdRef.current = null;
-        if (layerId) cancelLayerPreview(layerId);
+        if (layerId && previewDocumentIdRef.current === documentId) cancelLayerPreview(layerId);
       },
     }
   );
 
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (event.altKey) {
+      samplingGeneration.current++;
       event.preventDefault();
       const source = canvasToDocumentPoint(getLocalCoords(event), frame);
       alignedSourceRef.current = source;

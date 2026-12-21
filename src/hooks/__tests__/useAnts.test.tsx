@@ -47,14 +47,14 @@ describe('useMarchingAnts', () => {
     act(() => pending.forEach((callback) => callback(0)));
   }
 
-  function setup(scale?: number) {
+  function setup(scale?: number, viewZoomRef?: { current: number }) {
     const canvas = document.createElement('canvas');
     const ctx = createMockCanvasContext(canvas);
     vi.spyOn(canvas, 'getContext').mockReturnValue(ctx);
     const overlayRef = { current: canvas as HTMLCanvasElement | null };
     const containerRef = { current: document.createElement('div') };
     const scaleRef = scale === undefined ? undefined : { current: scale };
-    const hook = renderHook(() => useMarchingAnts({ overlayRef, containerRef, scaleRef }));
+    const hook = renderHook(() => useMarchingAnts({ overlayRef, containerRef, scaleRef, viewZoomRef }));
     return { ...hook, ctx, overlayRef, containerRef, scaleRef };
   }
 
@@ -78,6 +78,59 @@ describe('useMarchingAnts', () => {
     // At scale 0.5 the document is drawn at half size, so a 6 CSS px dash is 12 document px.
     expect(ctx.setLineDash).toHaveBeenCalledWith([12, 12]);
     expect(ctx.lineWidth).toBe(2);
+  });
+
+  it.each([0.5, 1, 2])('uses contain fit and %sx view zoom for the outline and crawl', (zoom) => {
+    const { result, ctx, unmount } = setup(0.5, { current: zoom });
+    const offsets: number[] = [];
+    vi.mocked(ctx.stroke).mockImplementation(() => offsets.push(ctx.lineDashOffset));
+    act(() =>
+      result.current.drawPoints([
+        { x: 10, y: 20 },
+        { x: 40, y: 50 },
+      ])
+    );
+    frame();
+    frame();
+    const scale = 0.5 * zoom;
+    expect(ctx.setLineDash).toHaveBeenLastCalledWith([6 / scale, 6 / scale]);
+    expect(ctx.lineWidth).toBe(1 / scale);
+    expect(offsets).toEqual([0, 6 / scale, -SPEED / scale, 6 / scale - SPEED / scale]);
+    expect(ctx.clearRect).toHaveBeenCalledWith(10 - 1 / scale, 20 - 1 / scale, 30 + 2 / scale, 30 + 2 / scale);
+    unmount();
+  });
+
+  it('reads live zoom on the next frame and erases with the previously painted width', () => {
+    const viewZoomRef = { current: 1 };
+    const { result, ctx, unmount } = setup(0.5, viewZoomRef);
+    act(() =>
+      result.current.drawPoints([
+        { x: 10, y: 20 },
+        { x: 40, y: 50 },
+      ])
+    );
+    frame();
+    expect(ctx.lineWidth).toBe(2);
+    viewZoomRef.current = 2;
+    frame();
+    expect(ctx.clearRect).toHaveBeenCalledWith(8, 18, 34, 34);
+    expect(ctx.lineWidth).toBe(1);
+    expect(ctx.setLineDash).toHaveBeenLastCalledWith([6, 6]);
+    unmount();
+  });
+
+  it.each([0, -1, NaN, Infinity])('falls back to fit for invalid zoom %s', (zoom) => {
+    const { result, ctx, unmount } = setup(0.5, { current: zoom });
+    act(() =>
+      result.current.drawPoints([
+        { x: 10, y: 20 },
+        { x: 40, y: 50 },
+      ])
+    );
+    frame();
+    expect(ctx.lineWidth).toBe(2);
+    expect(ctx.setLineDash).toHaveBeenLastCalledWith([12, 12]);
+    unmount();
   });
 
   it('keeps the crawl rate a screen speed, so the ants do not slow down when zoomed out', () => {

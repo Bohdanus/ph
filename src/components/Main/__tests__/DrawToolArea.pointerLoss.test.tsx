@@ -172,6 +172,47 @@ describe('DrawToolArea: a stroke whose end the application never hears about', (
     resetDocumentGestures();
   });
 
+  it('aborts a stroke on viewport collapse and accepts a new stroke after expansion', () => {
+    const { area, overlayCtx } = renderArea();
+    const container = containerRef.current!;
+    strokeFourDabs(area, 50);
+    expect(isDocumentGestureOpen()).toBe(true);
+    setViewport(0);
+    vi.mocked(overlayCtx.clearRect).mockClear();
+    release(area, 220, 50);
+    expect(createLayerFromToolMock).not.toHaveBeenCalled();
+    expect(isDocumentGestureOpen()).toBe(false);
+    expect(overlayCtx.clearRect).toHaveBeenCalled();
+    expect(area.releasePointerCapture).toHaveBeenCalledWith(1);
+
+    setViewport(300);
+    press(area, 40, 150);
+    release(area, 140, 150);
+    expect(createLayerFromToolMock).toHaveBeenCalledTimes(1);
+    expect(isDocumentGestureOpen()).toBe(false);
+
+    function setViewport(width: number) {
+      Object.defineProperties(container, {
+        clientWidth: { configurable: true, value: width },
+        offsetWidth: { configurable: true, value: width },
+      });
+      container.getBoundingClientRect = () =>
+        ({ left: 0, top: 0, width, height: 200, right: width, bottom: 200, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+    }
+  });
+
+  it('cancels a collapsed viewport even when capture loss arrives before a resize notification', () => {
+    const { area } = renderArea();
+    strokeFourDabs(area, 50);
+    const container = containerRef.current!;
+    Object.defineProperty(container, 'clientHeight', { configurable: true, value: 0 });
+    container.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, width: 300, height: 0, right: 300, bottom: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+    captureLost(area, 0);
+    expect(createLayerFromToolMock).not.toHaveBeenCalled();
+    expect(isDocumentGestureOpen()).toBe(false);
+  });
+
   it('commits the drawn stroke once when the capture is lost with no button down (a swallowed pointerup)', () => {
     const { area, overlayCtx } = renderArea();
     strokeFourDabs(area, 50);

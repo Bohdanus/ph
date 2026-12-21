@@ -12,25 +12,54 @@
  * the dock gesture.
  */
 
-let liveLocks = 0;
+let liveLocks: { count: number; previousUserSelect: { value: string; priority: string } | null } = {
+  count: 0,
+  previousUserSelect: null,
+};
 
 export const lockDragCursor = () => {
-  liveLocks += 1;
-  if (liveLocks > 1) return;
+  if (liveLocks.count > 0) {
+    liveLocks = { ...liveLocks, count: liveLocks.count + 1 };
+    return;
+  }
   // `cursor-grabbing` is already a rule in `index.scss:69-71` and is applied to the whole tree
   // by `*`, which is what keeps the cursor steady once the pointer is off the handle.
   document.body.classList.add('cursor-grabbing');
-  document.body.style.setProperty('user-select', 'none');
+  const style = document.body.style;
+  liveLocks = {
+    count: 1,
+    previousUserSelect: {
+      value: style.getPropertyValue('user-select'),
+      priority: style.getPropertyPriority('user-select'),
+    },
+  };
+  style.setProperty('user-select', 'none');
 };
 
 export const unlockDragCursor = () => {
-  // `Math.max` because a double release must not drive the count negative and hand the lock to
-  // the next gesture before its own release.
-  liveLocks = Math.max(0, liveLocks - 1);
-  if (liveLocks > 0) return;
+  // An unmatched release does not own any DOM changes.
+  if (liveLocks.count === 0) return;
+  if (liveLocks.count > 1) {
+    liveLocks = { ...liveLocks, count: liveLocks.count - 1 };
+    return;
+  }
+  const { previousUserSelect } = liveLocks;
   document.body.classList.remove('cursor-grabbing');
-  document.body.style.removeProperty('user-select');
+  const style = document.body.style;
+  // Preserve a distinguishable change made by another writer during the drag.
+  if (
+    previousUserSelect &&
+    style.getPropertyValue('user-select') === 'none' &&
+    style.getPropertyPriority('user-select') === ''
+  ) {
+    if (previousUserSelect.value) {
+      style.setProperty('user-select', previousUserSelect.value, previousUserSelect.priority);
+    } else {
+      style.removeProperty('user-select');
+    }
+  }
+  liveLocks = { count: 0, previousUserSelect: null };
 };
 
 /** The lock's live depth. Exported for the tests that pin the counting, not for callers. */
-export const liveDragCursorCount = () => liveLocks;
+export const liveDragCursorCount = () => liveLocks.count;

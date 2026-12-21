@@ -1,11 +1,12 @@
 import { fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HealingBrushToolArea } from '../HealingBrushToolArea.tsx';
-import { resetDocumentGestures } from '../../../hooks/document-gesture.ts';
+import { isDocumentGestureOpen, resetDocumentGestures } from '../../../hooks/document-gesture.ts';
 import { usePaintStroke } from '../../../hooks/usePaintStroke.ts';
 
 const state = vi.hoisted(() => ({
   activeLayerId: 'base' as string | null,
+  documentId: 'doc-1',
   containerRef: { current: null as HTMLDivElement | null },
   layers: {
     base: { id: 'base', isBedrock: false, pos: { x: 0, y: 0, width: 300, height: 200 } },
@@ -60,6 +61,7 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
   useStore: () => [
     {
       activeLayerId: state.activeLayerId,
+      documentId: state.documentId,
       containerRef: state.containerRef,
       layers: state.layers,
       totalSize: state.totalSize,
@@ -130,6 +132,7 @@ const strokeCallbacks = () => {
 describe('HealingBrushToolArea', () => {
   beforeEach(() => {
     state.activeLayerId = 'base';
+    state.documentId = 'doc-1';
     state.layers = { base: { id: 'base', isBedrock: false, pos: { x: 0, y: 0, width: 300, height: 200 } } };
     state.toolArgs = {
       toolName: 'healing-brush',
@@ -147,7 +150,7 @@ describe('HealingBrushToolArea', () => {
     state.isPointerUpValid.mockClear();
     state.releasePointer.mockClear();
     state.tempUpdateLayer.mockClear();
-    state.updateLayerByTool.mockClear();
+    state.updateLayerByTool.mockReset().mockResolvedValue(true);
     state.cancelLayerPreview.mockClear();
     state.patchToolArgs.mockClear();
     vi.mocked(usePaintStroke).mockClear();
@@ -288,6 +291,132 @@ describe('HealingBrushToolArea', () => {
         samplingOffset: { x: -140, y: -130 },
         aligned: true,
       });
+    });
+
+    it('advances the aligned source only after an accepted write', async () => {
+      renderArea();
+      const callbacks = strokeCallbacks();
+      const points = [
+        { x: 100, y: 100 },
+        { x: 110, y: 120 },
+      ];
+      let settle!: (accepted: boolean) => void;
+      state.updateLayerByTool.mockReturnValueOnce(
+        new Promise<boolean>((resolve) => {
+          settle = resolve;
+        })
+      );
+      callbacks.onStart?.(points);
+      callbacks.onMove(points);
+      const pending = callbacks.onCommit(points);
+      expect(state.patchToolArgs).not.toHaveBeenCalled();
+      settle(false);
+      await pending;
+      expect(state.patchToolArgs).not.toHaveBeenCalled();
+      const next = [
+        { x: 200, y: 200 },
+        { x: 210, y: 205 },
+      ];
+      callbacks.onStart?.(next);
+      callbacks.onMove(next);
+      expect(state.tempUpdateLayer.mock.calls.at(-1)?.[0].toolArgs).toMatchObject({
+        samplingOffset: { x: -150, y: -150 },
+      });
+      await callbacks.onCommit(next);
+      expect(state.patchToolArgs).toHaveBeenCalledExactlyOnceWith('healing-brush', { alignedSource: { x: 60, y: 55 } });
+    });
+
+    it.each(['source', 'stroke', 'layer'] as const)(
+      'does not overwrite a newer %s after a pending write',
+      async (change) => {
+        const view = renderArea();
+        const callbacks = strokeCallbacks();
+        const points = [
+          { x: 100, y: 100 },
+          { x: 110, y: 120 },
+        ];
+        let settle!: (accepted: boolean) => void;
+        state.updateLayerByTool.mockReturnValueOnce(
+          new Promise<boolean>((resolve) => {
+            settle = resolve;
+          })
+        );
+        callbacks.onStart?.(points);
+        callbacks.onMove(points);
+        const pending = callbacks.onCommit(points);
+        expect(state.patchToolArgs).not.toHaveBeenCalled();
+        if (change === 'source') {
+          fireEvent.pointerDown(view.toolArea, { altKey: true, button: 0, pointerId: 2, clientX: 80, clientY: 90 });
+        } else if (change === 'stroke') {
+          callbacks.onStart?.([{ x: 200, y: 200 }]);
+          callbacks.onMove([{ x: 200, y: 200 }]);
+        } else {
+          state.activeLayerId = null;
+          view.rerender(<HealingBrushToolArea className="test-healing-brush" overlayCtxRef={{ current: null }} />);
+        }
+        const calls = state.patchToolArgs.mock.calls.length;
+        settle(true);
+        await pending;
+        expect(state.patchToolArgs).toHaveBeenCalledTimes(calls);
+        expect(state.cancelLayerPreview).not.toHaveBeenCalled();
+      }
+    );
+
+    it('uses the latest tool patch callback after a pending write', async () => {
+      const view = renderArea();
+      const callbacks = strokeCallbacks();
+      let settle!: (accepted: boolean) => void;
+      state.updateLayerByTool.mockReturnValueOnce(
+        new Promise<boolean>((resolve) => {
+          settle = resolve;
+        })
+      );
+      const points = [
+        { x: 100, y: 100 },
+        { x: 110, y: 120 },
+      ];
+      callbacks.onStart?.(points);
+      const pending = callbacks.onCommit(points);
+      const oldPatch = state.patchToolArgs;
+      state.patchToolArgs = vi.fn();
+      try {
+        state.toolArgs = { ...state.toolArgs, size: 42 };
+        view.rerender(<HealingBrushToolArea className="test-healing-brush" overlayCtxRef={{ current: null }} />);
+        settle(true);
+        await pending;
+        expect(oldPatch).not.toHaveBeenCalled();
+        expect(state.patchToolArgs).toHaveBeenCalledExactlyOnceWith('healing-brush', {
+          alignedSource: { x: 60, y: 70 },
+        });
+      } finally {
+        state.patchToolArgs = oldPatch;
+      }
+    });
+
+    it('abandons a live stroke when a replacement document reuses the layer id', async () => {
+      const actual = await vi.importActual<typeof import('../../../hooks/usePaintStroke.ts')>(
+        '../../../hooks/usePaintStroke.ts'
+      );
+      const previousImplementation = vi.mocked(usePaintStroke).getMockImplementation()!;
+      vi.mocked(usePaintStroke).mockImplementation(actual.usePaintStroke);
+      try {
+        const view = renderArea();
+        fireEvent.pointerDown(view.toolArea, { button: 0, pointerId: 1, clientX: 100, clientY: 100 });
+        expect(isDocumentGestureOpen()).toBe(true);
+        fireEvent.pointerMove(view.toolArea, { pointerId: 1, clientX: 110, clientY: 120 });
+        state.documentId = 'doc-2';
+        view.rerender(<HealingBrushToolArea className="test-healing-brush" overlayCtxRef={{ current: null }} />);
+        expect(isDocumentGestureOpen()).toBe(false);
+        fireEvent.pointerMove(view.toolArea, { pointerId: 1, clientX: 120, clientY: 130 });
+        fireEvent.pointerUp(view.toolArea, { button: 0, pointerId: 1, clientX: 120, clientY: 130 });
+        expect(state.updateLayerByTool).not.toHaveBeenCalled();
+        expect(state.cancelLayerPreview).not.toHaveBeenCalled();
+        fireEvent.pointerDown(view.toolArea, { button: 0, pointerId: 2, clientX: 100, clientY: 100 });
+        fireEvent.pointerUp(view.toolArea, { button: 0, pointerId: 2, clientX: 110, clientY: 120 });
+        expect(state.updateLayerByTool).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.mocked(usePaintStroke).mockImplementation(previousImplementation);
+      }
     });
 
     it('starts unaligned strokes from the original Alt-click source', () => {

@@ -392,7 +392,7 @@ test.describe('Tool option popovers are not clipped', () => {
     expect(listBox!.y + listBox!.height, 'the font list must fit in the window').toBeLessThanOrEqual(DESKTOP.height);
 
     // Every option is inside the list's own box, i.e. actually rendered.
-    const options = list.locator('> button');
+    const options = list.getByRole('option');
     await expect(options).toHaveCount(FONT_FAMILIES.length);
 
     // Exercise every source entry so a present-but-clipped button cannot satisfy the contract.

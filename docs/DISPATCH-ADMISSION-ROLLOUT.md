@@ -65,3 +65,16 @@ inventory, verify imported sources and holds, and record explicit decisions
 for the exact inputs. Do not blanket-approve existing rows. Rehearse both
 migrations and the operational approval and revocation procedure on an
 isolated copy. No migration is deployed by merging this change.
+
+## Pickup skip fencing
+
+The follow-up migration `20261220130000_fence_dispatch_pickup_skip.sql`
+requires callers to use `skip_dispatch_pickup(code, agent, attempt)` for a
+live Claimed-to-Proposed release. The RPC compares the current owner and
+attempt under the admission lock. A stale or repeated request returns false.
+Expired-lease recovery remains a separate path. Shared roles cannot write
+the transaction-local fence records directly.
+
+Before deployment, update the pickup client to retain the claim attempt and
+call the fenced RPC. Rehearse concurrent skips and verify role grants with
+the actual connector. The database and dispatch owners must approve rollout.

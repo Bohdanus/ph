@@ -93,6 +93,89 @@ describe('FilterGallery', () => {
     expect(apply).not.toBeDisabled();
   });
 
+  it.each([true, false])('keeps draft controls fenced until Apply settles (success=%s)', async (success) => {
+    let finish: (result: RasterCommandResult) => void = () => {};
+    hooks.applyStack.mockImplementation(
+      () =>
+        new Promise<RasterCommandResult>((resolve) => {
+          finish = resolve;
+        })
+    );
+    render(<FilterGallery />);
+    const apply = screen.getByTestId('filter-gallery-apply');
+    const cancel = screen.getByTestId('filter-gallery-cancel');
+    const toggle = screen.getByRole('checkbox', { name: 'Show Invert' });
+    const add = screen.getByRole('button', { name: 'Add Invert' });
+    const remove = screen.getByRole('button', { name: 'Delete Invert' });
+    fireEvent.click(apply);
+    expect(screen.getByText('Applying filters. Editing is unavailable until application finishes.')).toHaveAttribute(
+      'role',
+      'status'
+    );
+    for (const control of [
+      apply,
+      cancel,
+      toggle,
+      add,
+      remove,
+      screen.getByRole('button', { name: 'Move Invert up' }),
+      screen.getByRole('button', { name: 'Move Invert down' }),
+    ]) {
+      expect(control).toBeDisabled();
+      fireEvent.click(control);
+      fireEvent.keyDown(control, { key: 'Enter' });
+      fireEvent.keyDown(control, { key: ' ' });
+    }
+    expect(hooks.applyStack).toHaveBeenCalledTimes(1);
+    expect(hooks.setToolArgs).not.toHaveBeenCalled();
+    expect(hooks.previewStack).not.toHaveBeenCalled();
+    expect(hooks.cancelPreview).not.toHaveBeenCalled();
+
+    const result = success
+      ? { ok: true as const }
+      : { ok: false as const, refusal: rasterCommandFailure('filter', 'commit-refused') };
+    await act(async () => finish(result));
+    expect(hooks.setToolArgs).toHaveBeenCalledTimes(success ? 1 : 0);
+    expect(toggle).not.toBeDisabled();
+    expect(add).not.toBeDisabled();
+    expect(cancel).not.toBeDisabled();
+    fireEvent.click(toggle);
+    expect(hooks.previewStack).toHaveBeenCalledTimes(1);
+    expect(hooks.setToolArgs).toHaveBeenCalledTimes(success ? 2 : 1);
+  });
+
+  it('does not reset a replacement draft when an older Apply settles', async () => {
+    let finish: (result: RasterCommandResult) => void = () => {};
+    hooks.applyStack.mockImplementation(
+      () =>
+        new Promise<RasterCommandResult>((resolve) => {
+          finish = resolve;
+        })
+    );
+    render(<FilterGallery />);
+    fireEvent.click(screen.getByTestId('filter-gallery-apply'));
+    act(() => hooks.options?.onDraftDiscarded?.());
+    expect(hooks.setToolArgs).toHaveBeenCalledTimes(1);
+    await act(async () => finish({ ok: true }));
+    expect(hooks.setToolArgs).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not reset tool arguments after the panel unmounts during Apply', async () => {
+    let finish: (result: RasterCommandResult) => void = () => {};
+    hooks.applyStack.mockImplementation(
+      () =>
+        new Promise<RasterCommandResult>((resolve) => {
+          finish = resolve;
+        })
+    );
+    const { unmount } = render(<FilterGallery />);
+    fireEvent.click(screen.getByTestId('filter-gallery-apply'));
+    unmount();
+    act(() => hooks.options?.onDraftDiscarded?.());
+    await act(async () => finish({ ok: true }));
+    expect(hooks.setToolArgs).not.toHaveBeenCalled();
+  });
+
   it('re-enables Apply when the commit is refused, and says why', async () => {
     const refused = rasterCommandFailure('filter', 'commit-refused');
     hooks.applyStack.mockImplementation(async () => {

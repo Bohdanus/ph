@@ -715,17 +715,109 @@ describe('a single-point stroke (click behaviour)', () => {
   });
 });
 
-describe('known limitations (it.fails tripwires)', () => {
-  it.fails('sanitises a non-finite Opacity in Pencil mode, as Brush mode does', () => {
-    erasedAlpha(eraserArgs({ mode: 'pencil', alpha: Number.NaN, lineWidth: 21 }));
-    const ctx = RecordingOffscreenCanvas.instances.at(-1)!.ctx as unknown as { globalAlpha: number };
+describe('legacy Pencil opacity', () => {
+  // Canvas ignores invalid globalAlpha assignments, leaving the previous value in place.
+  // Model that setter and the horizontal round-capped stroke used by these fixtures.
+  class LegacyPencilCanvas extends RecordingOffscreenCanvas {
+    constructor(width: number, height: number) {
+      super(width, height);
+      const ctx = this.ctx;
+      let alpha = 1;
+      Object.defineProperty(ctx, 'globalAlpha', {
+        get: () => alpha,
+        set: (value: number) => {
+          if (Number.isFinite(value) && value >= 0 && value <= 1) alpha = value;
+        },
+        configurable: true,
+      });
+      let start = { x: 0, y: 0 };
+      let end = start;
+      vi.mocked(ctx.moveTo).mockImplementation((x, y) => {
+        start = { x, y };
+        end = start;
+      });
+      vi.mocked(ctx.lineTo).mockImplementation((x, y) => {
+        end = { x, y };
+      });
+      vi.mocked(ctx.bezierCurveTo).mockImplementation((_a, _b, _c, _d, x, y) => {
+        end = { x, y };
+      });
+      vi.mocked(ctx.stroke).mockImplementation(() => {
+        if (ctx.globalCompositeOperation !== 'destination-out') return;
+        const radius = ctx.lineWidth / 2;
+        for (let y = 0; y < this.height; y++) {
+          for (let x = 0; x < this.width; x++) {
+            const nearestX = Math.max(Math.min(start.x, end.x), Math.min(Math.max(start.x, end.x), x));
+            if (Math.hypot(x - nearestX, y - start.y) > radius) continue;
+            const offset = (y * this.width + x) * 4 + 3;
+            this.pixels[offset] = Math.round(this.pixels[offset] * (1 - alpha));
+          }
+        }
+      });
+    }
+  }
 
-    // Brush mode clamps opacity through `clampBrushTipSettings` before any multiplier runs; Pencil
-    // mode forwards it straight to `ctx.globalAlpha`, where a real canvas clamps NaN to 0 and the
-    // stroke vanishes. It should fall back to a finite opacity instead.
-    expect(Number.isFinite(ctx.globalAlpha)).toBe(true);
+  it('refuses invalid opacity without erasing and preserves valid replay and selection bytes', () => {
+    vi.stubGlobal('OffscreenCanvas', LegacyPencilCanvas as unknown as typeof OffscreenCanvas);
+    const source = sourceRaster(SIZE.width, SIZE.height);
+    const pixels = (source as unknown as { pixels: Uint8ClampedArray }).pixels;
+    for (let i = 0; i < pixels.length; i += 4) {
+      pixels[i] = (i / 4) % 251;
+      pixels[i + 1] = Math.floor(i / 4 / SIZE.width);
+    }
+    const args = (alpha: number) =>
+      eraserArgs({
+        mode: 'pencil',
+        alpha,
+        lineWidth: 7,
+        points: [
+          { x: 10, y: 20 },
+          { x: 30, y: 20 },
+        ],
+      });
+    for (const invalid of [NaN, Infinity, -Infinity, -0.1, 1.1]) {
+      expect(erasedPixels(args(invalid), source)).toEqual(pixels);
+    }
+    const valid = erasedPixels(args(0.4), source);
+    expect(valid).not.toEqual(pixels);
+    expect(valid[(20 * SIZE.width + 20) * 4 + 3]).toBe(153);
+    expect(valid[(2 * SIZE.width + 2) * 4 + 3]).toBe(255);
+    expect(erasedPixels(args(0.4), source)).toEqual(valid);
+    const clipped = erasedPixels(
+      eraserArgs({
+        mode: 'pencil',
+        alpha: 0.4,
+        lineWidth: 7,
+        points: [
+          { x: 10, y: 20 },
+          { x: 30, y: 20 },
+        ],
+        selection: {
+          points: [],
+          rasterMask: {
+            ...encodeRasterSelectionMask(new Uint8Array(11 * 10).fill(1), 11, 10, {
+              x: 0,
+              y: 0,
+              width: 11,
+              height: 10,
+            })!,
+            x: 8,
+            y: 15,
+          },
+          featherRadius: 0,
+          antiAlias: false,
+        },
+      }),
+      source
+    );
+    expect(clipped[(20 * SIZE.width + 12) * 4 + 3]).toBe(153);
+    expect(clipped.slice((20 * SIZE.width + 25) * 4, (20 * SIZE.width + 26) * 4)).toEqual(
+      pixels.slice((20 * SIZE.width + 25) * 4, (20 * SIZE.width + 26) * 4)
+    );
   });
+});
 
+describe('known limitations (it.fails tripwires)', () => {
   it('clamps a non-finite Size in Block mode to a 1px stamp', () => {
     erasedAlpha(eraserArgs({ mode: 'block', alpha: 1, lineWidth: Number.NaN }));
     const ctx = RecordingOffscreenCanvas.instances.at(-1)!.ctx as unknown as { fillRect: ReturnType<typeof vi.fn> };

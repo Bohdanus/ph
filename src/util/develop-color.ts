@@ -464,32 +464,89 @@ export function buildCameraToAp1(profile: DualIlluminantProfile, temperatureK: n
 
 /**
  * Finds the scene white point implied by a camera neutral (DNG AsShotNeutral reciprocal convention is the
- * caller's job: pass the camera RGB of a neutral object). Fixed-point iteration on the interpolated matrix.
+ * caller's job: pass the camera RGB of a neutral object). Uses fixed-point iteration with a bounded
+ * mired-domain search when the iteration does not converge.
  */
 export function estimateWhiteFromNeutral(profile: DualIlluminantProfile, cameraNeutral: Vec3): TemperatureTint {
-  if (cameraNeutral.some((value) => !(value > 0))) {
-    throw new RangeError('A camera neutral needs three positive components');
+  if (cameraNeutral.some((value) => !(Number.isFinite(value) && value > 0))) {
+    throw new RangeError('A camera neutral needs three finite positive components');
   }
-  let temperatureK = 5000;
-  let tint = 0;
-  let whiteXy: Vec2 = temperatureTintToXy(temperatureK, tint);
-  for (let i = 0; i < 100; i += 1) {
-    const matrix = interpolateXyzToCamera(profile, clamp(temperatureK, MIN_TEMPERATURE_K, MAX_TEMPERATURE_K));
+
+  // Validate profile configuration before searching so configuration errors remain actionable.
+  interpolateXyzToCamera(profile, 5000);
+
+  const whiteAt = (temperatureK: number): Vec2 => {
+    const matrix = interpolateXyzToCamera(profile, temperatureK);
     const xyz = mat3Apply(mat3Inverse(matrix), cameraNeutral);
     if (!(xyz[1] > 0) || !(xyz[0] + xyz[1] + xyz[2] > 0) || !xyz.every(Number.isFinite)) {
-      // The profile maps this neutral to non-positive luminance: no physical white produces it. Say
-      // so, rather than failing later with an xy error or reporting an arbitrary end of the locus.
       throw new RangeError('This camera neutral corresponds to no physical white under the profile');
     }
-    const next = xyzToXy(xyz);
-    const converged = Math.hypot(next[0] - whiteXy[0], next[1] - whiteXy[1]) < 1e-10;
-    whiteXy = next;
-    ({ temperatureK, tint } = xyToTemperatureTint(next[0], next[1]));
-    if (converged) {
+    return xyzToXy(xyz);
+  };
+
+  let temperatureK = 5000;
+  let whiteXy: Vec2 = temperatureTintToXy(temperatureK, 0);
+  for (let i = 0; i < 100; i += 1) {
+    try {
+      const next = whiteAt(temperatureK);
+      const converged = Math.hypot(next[0] - whiteXy[0], next[1] - whiteXy[1]) < 1e-10;
+      whiteXy = next;
+      const result = xyToTemperatureTint(next[0], next[1]);
+      temperatureK = result.temperatureK;
+      if (converged) return result;
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
       break;
     }
   }
-  return { temperatureK, tint };
+
+  // The fixed-point iteration can oscillate for strongly different calibration matrices.
+  // Search in mireds, where the interpolation weights are linear. Skip invalid intervals
+  // instead of treating a singular matrix or an unphysical white as a root.
+  const evaluate = (mired: number): { residual: number; white: TemperatureTint } | null => {
+    try {
+      const [x, y] = whiteAt(1e6 / mired);
+      const white = xyToTemperatureTint(x, y);
+      return { residual: 1e6 / white.temperatureK - mired, white };
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      return null;
+    }
+  };
+  const min = 1e6 / MAX_TEMPERATURE_K;
+  const max = 1e6 / MIN_TEMPERATURE_K;
+  // The locus search has a finite numerical resolution; a 1e-5 mired
+  // residual is below that resolution for ordinary camera whites.
+  const acceptable = (value: { residual: number; white: TemperatureTint }) => Math.abs(value.residual) < 1e-5;
+  let previous: ReturnType<typeof evaluate> = null;
+  let previousMired = min;
+  for (let i = 0; i <= 512; i += 1) {
+    const mired = min + ((max - min) * i) / 512;
+    const value = evaluate(mired);
+    if (value && acceptable(value)) return value.white;
+    if (value && previous && Math.sign(value.residual) !== Math.sign(previous.residual)) {
+      let low = previousMired;
+      let high = mired;
+      let lowValue = previous;
+      for (let step = 0; step < 64; step += 1) {
+        const mid = (low + high) / 2;
+        const middle = evaluate(mid);
+        if (!middle) break;
+        if (acceptable(middle)) return middle.white;
+        if (Math.sign(middle.residual) === Math.sign(lowValue.residual)) {
+          low = mid;
+          lowValue = middle;
+        } else {
+          high = mid;
+        }
+      }
+    }
+    previous = value;
+    previousMired = mired;
+  }
+  throw new RangeError(
+    'This camera neutral corresponds to no physical white with a converged estimate under the profile'
+  );
 }
 
 // ---------------------------------------------------------------------------------------------------

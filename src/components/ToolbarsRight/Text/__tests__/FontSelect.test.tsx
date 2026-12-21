@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { KeyboardEventsProvider } from '../../../../hooks/useKeyboardEvents.tsx';
@@ -88,7 +88,7 @@ const trigger = () => document.getElementById('font-family-select') as HTMLButto
  */
 const popupList = () => document.getElementById('font-family-list');
 
-const options = () => Array.from(document.querySelectorAll<HTMLButtonElement>('#font-family-list > button'));
+const options = () => Array.from(document.querySelectorAll<HTMLButtonElement>('#font-family-list [role="option"]'));
 
 const hasOption = (font: string) => options().some((el) => el.textContent === font);
 
@@ -138,16 +138,16 @@ describe('FontSelect closed state', () => {
     renderFontSelect('Arial');
 
     expect(trigger()).toHaveAttribute('aria-expanded', 'false');
-    expect(trigger()).toHaveAttribute('aria-haspopup', 'true');
+    expect(trigger()).toHaveAttribute('aria-haspopup', 'listbox');
     expect(trigger()).not.toHaveAttribute('aria-controls');
 
     fireEvent.click(trigger());
 
     expect(trigger()).toHaveAttribute('aria-expanded', 'true');
-    expect(trigger()).toHaveAttribute('aria-controls', 'font-family-list');
+    expect(trigger()).toHaveAttribute('aria-controls', 'font-family-options');
   });
 
-  it.fails('exposes the popup as a listbox (FontSelect.tsx, the portalled popup)', () => {
+  it('exposes the popup as a listbox (FontSelect.tsx, the portalled popup)', () => {
     renderFontSelect('Arial');
     fireEvent.click(trigger());
 
@@ -192,7 +192,7 @@ describe('FontSelect popup rendering', () => {
     expect(trigger().querySelector('svg')).toHaveClass('rotate-180');
   });
 
-  it.fails('marks the active font with aria-selected (the portalled popup options)', () => {
+  it('marks the active font with aria-selected (the portalled popup options)', () => {
     renderFontSelect('Georgia');
     fireEvent.click(trigger());
 
@@ -503,14 +503,86 @@ describe('FontSelect dismissals', () => {
 });
 
 describe('FontSelect keyboard interaction', () => {
-  it('does not move the selection with arrow keys (no roving focus in the portalled popup)', () => {
-    const { onChange } = renderFontSelect('Arial');
+  it('selects the highlighted search result once using the focused input', () => {
+    const { onChange, onCommit } = renderFontSelect('Arial');
     fireEvent.click(trigger());
+    const input = searchInput()!;
+    expect(document.activeElement).toBe(input);
+    fireEvent.change(input, { target: { value: 'Roboto' } });
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(input.getAttribute('aria-activedescendant')).toBe(option('Roboto').id);
+    const editorKey = vi.fn();
+    document.addEventListener('keydown', editorKey);
+    try {
+      fireEvent.keyDown(input, { key: 'Enter', bubbles: true, cancelable: true });
+    } finally {
+      document.removeEventListener('keydown', editorKey);
+    }
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith('Roboto');
+    expect(onChange).toHaveBeenLastCalledWith('Roboto', { preview: false });
+    expect(editorKey).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(trigger());
+    expect(popupList()).toBeNull();
+  });
 
-    fireEvent.keyDown(searchInput()!, { key: 'ArrowDown' });
-    press('ArrowDown');
+  it('does not commit on empty results or composing Enter and restores previews on Escape', () => {
+    const { onChange, onCommit } = renderFontSelect('Arial');
+    fireEvent.click(trigger());
+    const input = searchInput()!;
+    fireEvent.change(input, { target: { value: 'no-such-font' } });
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.change(input, { target: { value: 'Roboto' } });
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    expect(onCommit).not.toHaveBeenCalled();
+    fireEvent.mouseEnter(option('Roboto'));
+    press('Escape');
+    expect(onChange).toHaveBeenLastCalledWith('Arial', { preview: false });
+    expect(onCommit).not.toHaveBeenCalled();
+  });
 
-    expect(onChange).not.toHaveBeenCalled();
+  it('restores a keyboard preview when focus leaves without committing or stealing focus', () => {
+    const { onChange, onCommit } = renderFontSelect('Arial');
+    fireEvent.click(trigger());
+    const input = searchInput()!;
+    fireEvent.change(input, { target: { value: 'Roboto' } });
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(onChange).toHaveBeenLastCalledWith('Roboto', { preview: true });
+    const outside = document.createElement('button');
+    document.body.append(outside);
+    act(() => outside.focus());
+    expect(popupList()).toBeNull();
+    expect(document.activeElement).toBe(outside);
+    expect(onChange).toHaveBeenLastCalledWith('Arial', { preview: false });
+    expect(onCommit).not.toHaveBeenCalled();
+    outside.remove();
+  });
+
+  it('closes on a trigger click after a keyboard preview without reopening', () => {
+    const { onChange, onCommit } = renderFontSelect('Arial');
+    fireEvent.click(trigger());
+    const input = searchInput()!;
+    fireEvent.change(input, { target: { value: 'Roboto' } });
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    // The trigger must keep the input focused through mousedown until its click closes.
+    expect(fireEvent.mouseDown(trigger(), { cancelable: true })).toBe(false);
+    fireEvent.click(trigger());
+    expect(popupList()).toBeNull();
+    expect(onChange).toHaveBeenLastCalledWith('Arial', { preview: false });
+    expect(onCommit).not.toHaveBeenCalled();
+  });
+
+  it('keeps keyboard highlighting when scrolling moves an option under the pointer', () => {
+    const { onCommit } = renderFontSelect('Arial');
+    fireEvent.click(trigger());
+    const input = searchInput()!;
+    fireEvent.keyDown(input, { key: 'ArrowUp' });
+    const last = option(FONT_FAMILIES[FONT_FAMILIES.length - 1]);
+    expect(input.getAttribute('aria-activedescendant')).toBe(last.id);
+    fireEvent.mouseEnter(option('Arial'));
+    expect(input.getAttribute('aria-activedescendant')).toBe(last.id);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith(FONT_FAMILIES[FONT_FAMILIES.length - 1]);
   });
 
   it('keeps the popup open for unrelated keys', () => {
@@ -528,18 +600,6 @@ describe('FontSelect keyboard interaction', () => {
     fireEvent.click(trigger(), { detail: 0 });
 
     expect(hasOption('Impact')).toBe(true);
-  });
-
-  it.fails('closes the popup and commits the highlighted font on Enter (the portalled popup)', () => {
-    const { onChange } = renderFontSelect('Arial');
-    fireEvent.click(trigger());
-    fireEvent.mouseEnter(option('Tahoma'));
-    onChange.mockClear();
-
-    press('Enter');
-
-    expect(onChange).not.toHaveBeenCalled();
-    expect(hasOption('Tahoma')).toBe(false);
   });
 });
 

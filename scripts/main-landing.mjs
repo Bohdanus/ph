@@ -2676,7 +2676,13 @@ function recoverableNoteText(report, leaseId) {
  */
 export function reportBlockedRecovery(
   paths,
-  { owner: given = null, state: givenState = null, now = Date.now(), post = boardNote } = {}
+  {
+    owner: given = null,
+    state: givenState = null,
+    now = Date.now(),
+    post = boardNote,
+    selfProcessStartTokenImpl = processStartToken,
+  } = {}
 ) {
   let owner = given ?? readOwner(paths);
   if (!owner || owner.mode !== 'landing' || typeof owner.leaseId !== 'string' || owner.leaseId === '') return null;
@@ -2688,8 +2694,11 @@ export function reportBlockedRecovery(
   if (state.operations.length === 0 && !state.dirty && state.unmerged.length === 0) {
     if (owner.mergeHeadSignature && mayWrite) {
       try {
-        updateOwnedRecord(paths, owner.leaseId, (current) =>
-          observeMergeHeadOnRecord(current, { kind: BLOCK_KINDS.OTHER, signature: null }, now)
+        updateOwnedRecord(
+          paths,
+          owner.leaseId,
+          (current) => observeMergeHeadOnRecord(current, { kind: BLOCK_KINDS.OTHER, signature: null }, now),
+          { selfProcessStartTokenImpl }
         );
       } catch {
         // Best effort: a stale observation cannot satisfy a window for a different state anyway.
@@ -2700,7 +2709,9 @@ export function reportBlockedRecovery(
   const block = inspectMainBlock(paths, state, owner);
   if (mayWrite && (block.kind === BLOCK_KINDS.CLEAN_MERGE_HEAD || owner.mergeHeadSignature)) {
     try {
-      owner = updateOwnedRecord(paths, owner.leaseId, (current) => observeMergeHeadOnRecord(current, block, now));
+      owner = updateOwnedRecord(paths, owner.leaseId, (current) => observeMergeHeadOnRecord(current, block, now), {
+        selfProcessStartTokenImpl,
+      });
     } catch {
       // The owner-control lock is busy: report from what is already recorded.
     }
@@ -2738,10 +2749,15 @@ export function reportBlockedRecovery(
   if (mayWrite && noteWanted && mayPostRecoverableNote(owner, noteKey, now)) {
     if (post(paths, recoverableNoteText(report, owner.leaseId)) !== false) {
       try {
-        updateOwnedRecord(paths, owner.leaseId, (current) => ({
-          ...current,
-          recoverableNote: { signature: noteKey, at: new Date(now).toISOString() },
-        }));
+        updateOwnedRecord(
+          paths,
+          owner.leaseId,
+          (current) => ({
+            ...current,
+            recoverableNote: { signature: noteKey, at: new Date(now).toISOString() },
+          }),
+          { selfProcessStartTokenImpl }
+        );
       } catch {
         // The note was posted; failing to remember it only risks one duplicate.
       }

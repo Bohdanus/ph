@@ -853,14 +853,14 @@ describe('Text toolbar', () => {
 
       fireEvent.click(screen.getByLabelText('Font'));
 
-      expect(screen.getByRole('button', { name: 'Impact' })).toBeInTheDocument();
+      expect(screen.getByRole('option', { name: 'Impact' })).toBeInTheDocument();
     });
 
     it('publishes the chosen family and recomputes the text rect (publishStyle)', () => {
       renderWithProvider(<Text />);
 
       fireEvent.click(screen.getByLabelText('Font'));
-      fireEvent.click(screen.getByRole('button', { name: 'Impact' }));
+      fireEvent.click(screen.getByRole('option', { name: 'Impact' }));
 
       expect(mockSetToolArgs).toHaveBeenCalledTimes(1);
       expect(lastToolArgs()).toMatchObject({ fontFamily: 'Impact', text: 'Hello', fontSize: 64, lineHeight: 1.1 });
@@ -882,7 +882,7 @@ describe('Text toolbar', () => {
       const view = renderWithProvider(<Text />);
 
       fireEvent.click(screen.getByLabelText('Font'));
-      fireEvent.mouseEnter(screen.getByRole('button', { name: 'Impact' }));
+      fireEvent.mouseEnter(screen.getByRole('option', { name: 'Impact' }));
       expect(mockSetToolArgs).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ fontFamily: 'Impact' }), {
         persistSettings: false,
         transientPreview: true,
@@ -910,7 +910,7 @@ describe('Text toolbar', () => {
       const view = renderWithProvider(<Text />);
 
       fireEvent.click(screen.getByLabelText('Font'));
-      fireEvent.mouseEnter(screen.getByRole('button', { name: 'Impact' }));
+      fireEvent.mouseEnter(screen.getByRole('option', { name: 'Impact' }));
       expect(mockSetToolArgs).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ fontFamily: 'Impact' }), {
         persistSettings: false,
         transientPreview: true,
@@ -938,7 +938,7 @@ describe('Text toolbar', () => {
       const view = renderWithProvider(<Text />);
 
       fireEvent.click(screen.getByLabelText('Font'));
-      fireEvent.mouseEnter(screen.getByRole('button', { name: 'Impact' }));
+      fireEvent.mouseEnter(screen.getByRole('option', { name: 'Impact' }));
       expect(mockSetToolArgs).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ fontFamily: 'Impact' }), {
         persistSettings: false,
         transientPreview: true,
@@ -950,7 +950,7 @@ describe('Text toolbar', () => {
           <Text />
         </KeyboardEventsProvider>
       );
-      expect(screen.getByRole('button', { name: 'Impact' })).toBeInTheDocument();
+      expect(screen.getByRole('option', { name: 'Impact' })).toBeInTheDocument();
 
       // Undo rehydrates the same selected layer while document and layer IDs remain unchanged.
       toolArgsSourceRevision.value += 1;
@@ -975,7 +975,7 @@ describe('Text toolbar', () => {
       renderWithProvider(<Text />);
 
       fireEvent.click(screen.getByLabelText('Font'));
-      const fontOption = screen.getByRole('button', { name: 'Impact' });
+      const fontOption = screen.getByRole('option', { name: 'Impact' });
       fireEvent.mouseEnter(fontOption);
 
       expect(mockSetToolArgs).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ fontFamily: 'Impact' }), {
@@ -995,7 +995,7 @@ describe('Text toolbar', () => {
       renderWithProvider(<Text />);
 
       fireEvent.click(screen.getByLabelText('Font'));
-      fireEvent.click(screen.getByRole('button', { name: 'Georgia' }));
+      fireEvent.click(screen.getByRole('option', { name: 'Georgia' }));
 
       expect(lastToolArgs()).toMatchObject({ align: 'right', fontFamily: 'Georgia' });
     });
@@ -1005,7 +1005,7 @@ describe('Text toolbar', () => {
       renderWithProvider(<Text />);
 
       fireEvent.click(screen.getByLabelText('Font'));
-      fireEvent.click(screen.getByRole('button', { name: 'Georgia' }));
+      fireEvent.click(screen.getByRole('option', { name: 'Georgia' }));
 
       // A non-null rect with no text is a drag made before anything was typed, and
       // `TextToolArea` hits it on every such drag. `calculateNewRect` widens the degenerate

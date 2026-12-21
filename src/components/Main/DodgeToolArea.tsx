@@ -58,7 +58,7 @@ export const DodgeToolArea = ({ className }: DodgeToolAreaProps) => {
   const activeLayer = activeLayerId ? layers[activeLayerId] : null;
   // Bedrock is the document's background and is not addressable by a raster tool: there
   // is no layer to commit onto, so a stroke over it would have nowhere to go.
-  const enabled = Boolean(args && activeLayerId && activeLayer && !activeLayer.isBedrock);
+  const enabled = Boolean(args && activeLayerId && activeLayer && !activeLayer.isBedrock && !activeLayer.locked);
   // The origin of the raster the processor is handed, which is `pos` for a layer that
   // presents nothing and its EVALUATED extent for one carrying a transform or a filter.
   const rasterBounds = activeLayer ? processorPresentationBounds(activeLayer) : null;
@@ -73,7 +73,7 @@ export const DodgeToolArea = ({ className }: DodgeToolAreaProps) => {
   });
 
   const { onPointerDown, onPointerMove, onPointerUp, onPointerLeave } = usePaintStroke(
-    { imageSize: totalSize, containerRef, enabled, gestureKey: activeLayerId },
+    { imageSize: totalSize, containerRef, enabled, gestureKey: enabled ? activeLayerId : null },
     {
       onStart: () => {
         previewLayerIdRef.current = activeLayerId;
@@ -117,7 +117,7 @@ export const DodgeToolArea = ({ className }: DodgeToolAreaProps) => {
 
   return (
     <div
-      className={`${className} cursor-crosshair`}
+      className={`${className} ${enabled ? 'cursor-crosshair' : 'cursor-not-allowed'}`}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}

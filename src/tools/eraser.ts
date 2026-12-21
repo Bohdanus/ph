@@ -360,6 +360,12 @@ export const eraser =
           buildPencilTipSettings(args),
           eraserArgs.flow
         );
+      } else if (
+        mode === 'pencil' &&
+        (!Number.isFinite(eraserArgs.alpha) || eraserArgs.alpha < 0 || eraserArgs.alpha > 1)
+      ) {
+        // Canvas ignores invalid globalAlpha assignments, leaving its previous value in place.
+        // A fresh context would otherwise erase at full opacity for a malformed legacy stroke.
       } else {
         const strokeArgs = buildEraseArgs(args);
         setupDrawCtx(ctx, strokeArgs);

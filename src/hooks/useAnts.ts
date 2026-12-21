@@ -40,12 +40,14 @@ export type AntsProps = {
    * exactly what this hook did before the divisor existed: correct at scale 1, sub-pixel below it.
    */
   scaleRef?: RefObject<number>;
+  /** Live view magnification applied on top of the contain fit. */
+  viewZoomRef?: RefObject<number>;
 };
 
 type Outline = { bounds: Pos; path?: Path2D };
 
 // Use an overlay owned by this hook: clearing an outline also clears its interior.
-export function useMarchingAnts({ overlayRef, containerRef, scaleRef }: AntsProps) {
+export function useMarchingAnts({ overlayRef, containerRef, scaleRef, viewZoomRef }: AntsProps) {
   const animationIdRef = useRef<number | null>(null);
   const dashOffsetRef = useRef(0);
   const outlineRef = useRef<Outline | null>(null);
@@ -77,7 +79,10 @@ export function useMarchingAnts({ overlayRef, containerRef, scaleRef }: AntsProp
     erase();
     if (!outline || !ctx) return;
 
-    const scale = scaleRef?.current ?? 1;
+    const viewZoom = viewZoomRef?.current;
+    const scale =
+      (scaleRef?.current ?? 1) *
+      (typeof viewZoom === 'number' && Number.isFinite(viewZoom) && viewZoom > 0 ? viewZoom : 1);
     const lineWidth = LINE_WIDTH / scale;
     const dashLength = DASH_LENGTH / scale;
     const gapLength = GAP_LENGTH / scale;

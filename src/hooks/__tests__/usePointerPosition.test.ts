@@ -454,6 +454,66 @@ describe('usePointerPosition', () => {
   });
 
   describe('pointer capture lifecycle', () => {
+    it.each([
+      { width: 0, height: 200 },
+      { width: 200, height: 0 },
+    ])('refuses a collapsed viewport $width × $height and accepts a fresh press after expansion', (size) => {
+      const { el, getBoundingClientRect } = createContainer({ left: 10, top: 20, ...size });
+      const { result } = renderHook(() => usePointerPosition({ ref: createRef(el), imageSize: IMAGE }));
+      expect(result.current.isPointerDownValid(pointerEvent(el, { button: 0, pointerId: 7 }))).toBe(false);
+      expect(el.setPointerCapture).not.toHaveBeenCalled();
+      setClientViewport(el, { width: 200, height: 200 });
+      getBoundingClientRect.mockReturnValue(toDomRect({ left: 10, top: 20, width: 200, height: 200 }));
+      expect(result.current.isPointerDownValid(pointerEvent(el, { button: 0, pointerId: 8 }))).toBe(true);
+      expect(result.current.getLocalCoords(pointerEvent(el, { clientX: 30, clientY: 40 }))).toEqual({ x: 10, y: 10 });
+      result.current.releasePointer();
+    });
+
+    it('cancels only the owning pointer on collapse and never commits a fabricated release', () => {
+      const { el, getBoundingClientRect } = createContainer({ left: 0, top: 0, width: 200, height: 200 });
+      const lost = vi.fn();
+      const { result } = renderHook(() =>
+        usePointerPosition({ ref: createRef(el), imageSize: IMAGE, onPointerLost: lost })
+      );
+      expect(result.current.isPointerDownValid(pointerEvent(el, { button: 0, pointerId: 7 }))).toBe(true);
+      setClientViewport(el, { width: 0, height: 200 });
+      getBoundingClientRect.mockReturnValue(toDomRect({ left: 0, top: 0, width: 0, height: 200 }));
+      expect(result.current.isPointerMoveValid(pointerEvent(el, { pointerId: 8 }))).toBe(false);
+      expect(result.current.isPointerDownValid(pointerEvent(el, { button: 0, pointerId: 8 }))).toBe(false);
+      expect(lost).not.toHaveBeenCalled();
+      expect(result.current.isPointerUpValid(pointerEvent(el, { button: 0, pointerId: 7 }))).toBe(false);
+      expect(lost).toHaveBeenCalledExactlyOnceWith('cancelled');
+      expect(el.releasePointerCapture).toHaveBeenCalledWith(7);
+      expect(result.current.pointerIdRef.current).toBeNull();
+      expect(result.current.isPointerUpValid(pointerEvent(el, { button: 0, pointerId: 7 }))).toBe(false);
+    });
+
+    it('reuses the validated event measurement when mapping its coordinates', () => {
+      const { el, getBoundingClientRect } = createContainer({ left: 0, top: 0, width: 200, height: 200 });
+      const { result } = renderHook(() => usePointerPosition({ ref: createRef(el), imageSize: IMAGE }));
+      const event = pointerEvent(el, { button: 0, pointerId: 7, clientX: 40, clientY: 60 });
+      expect(result.current.isPointerDownValid(event)).toBe(true);
+      getBoundingClientRect.mockClear();
+      expect(result.current.getLocalCoords(event)).toEqual({ x: 20, y: 30 });
+      expect(getBoundingClientRect).not.toHaveBeenCalled();
+      result.current.releasePointer();
+    });
+
+    it('notifies the captured element of cancellation for tools using pointercancel', () => {
+      const { el, getBoundingClientRect } = createContainer({ left: 0, top: 0, width: 200, height: 200 });
+      const cancelled = vi.fn();
+      el.addEventListener('pointercancel', cancelled);
+      const { result } = renderHook(() => usePointerPosition({ ref: createRef(el), imageSize: IMAGE }));
+      expect(result.current.isPointerDownValid(pointerEvent(el, { button: 0, pointerId: 7 }))).toBe(true);
+      setClientViewport(el, { width: 0, height: 200 });
+      getBoundingClientRect.mockReturnValue(toDomRect({ left: 0, top: 0, width: 0, height: 200 }));
+      expect(result.current.isPointerMoveValid(pointerEvent(el, { pointerId: 7 }))).toBe(false);
+      expect(cancelled).toHaveBeenCalledTimes(1);
+      expect(cancelled.mock.calls[0][0].pointerId).toBe(7);
+      expect(result.current.pointerIdRef.current).toBeNull();
+      expect(el.releasePointerCapture).toHaveBeenCalledWith(7);
+    });
+
     it('rejects non-primary buttons without capturing', () => {
       const { el } = createContainer({ left: 0, top: 0, width: 200, height: 200 });
       const { result } = renderHook(() => usePointerPosition({ ref: createRef(el), imageSize: IMAGE }));
@@ -1542,19 +1602,6 @@ describe('usePointerPosition', () => {
       const coords = result.current.getLocalCoords(pointerEvent(el, { clientX: NaN, clientY: NaN }));
 
       expect(coords).toEqual({ x: 0, y: 0 });
-    });
-
-    // Desired behaviour: a zero-size container must not divide through a zero scale and emit
-    // NaN; it should fall back to finite coordinates. The hook currently produces a zero
-    // scale, so this tripwire is expected to fail until the zero-scale guard lands.
-    it.fails('returns finite coordinates for a zero-size container', () => {
-      const { el } = createContainer({ left: 0, top: 0, width: 0, height: 0 });
-      const { result } = renderHook(() => usePointerPosition({ ref: createRef(el), imageSize: IMAGE }));
-
-      const coords = result.current.getLocalCoords(pointerEvent(el, { clientX: 0, clientY: 0 }));
-
-      expect(Number.isFinite(coords.x)).toBe(true);
-      expect(Number.isFinite(coords.y)).toBe(true);
     });
   });
 });
