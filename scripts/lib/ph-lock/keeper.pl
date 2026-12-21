@@ -2,6 +2,7 @@
 use strict;
 use warnings;
 use Fcntl qw(:flock);
+use Errno qw(ESRCH);
 use IO::Select;
 use IO::Handle;
 use JSON::PP qw(decode_json encode_json);
@@ -68,6 +69,7 @@ sub group_identity_matches {
 }
 sub stop_group {
   if ($pgid && $pgid > 1) {
+    return 1 if !kill(0, -$pgid) && $! == ESRCH;
     return 0 unless group_identity_matches();
     kill 'TERM', -$pgid;
     my $until = time() + 5;

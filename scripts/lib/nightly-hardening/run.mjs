@@ -73,18 +73,9 @@ function defaultGroupAlive(pgid) {
   }
 }
 
-function defaultSignalGroup(pgid, signal) {
-  try {
-    process.kill(-pgid, signal);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /** The heavy-slot holder records that belong to this wrapper process (they carry the guarded command's pgid). */
 function defaultHolders({ cwd, env, pid }) {
-  return listHolders({ className: 'heavy', cwd, env }).filter((holder) => holder?.pid === pid);
+  return listHolders({ className: 'heavy', cwd, env, strict: true }).filter((holder) => holder?.pid === pid);
 }
 
 /**
@@ -114,7 +105,6 @@ export function runThroughHeavySlot(label, command, options = {}) {
     spawnFn = spawn,
     holders = defaultHolders,
     groupAlive = defaultGroupAlive,
-    signalGroup = defaultSignalGroup,
     platform = process.platform,
   } = options;
   return new Promise((resolve) => {
@@ -166,10 +156,33 @@ export function runThroughHeavySlot(label, command, options = {}) {
       spawnError = String(error?.message ?? error);
       exited();
     });
-    child.once('close', (code) => {
+    child.once('close', (code, signalName) => {
       exitCode = code;
+      if (!stopping && !spawnError && (signalName || code !== 0) && platform !== 'win32') {
+        // A killed wrapper cannot attest to drainage. Its keeper may still be cleaning up.
+        void verifyAbnormalExit();
+        return;
+      }
       exited();
     });
+
+    const verifyAbnormalExit = async () => {
+      closed = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      let drained = false;
+      try {
+        drained = await waitFor(() => holders({ cwd, env, pid: child.pid }).length === 0, drainGraceMs, pollMs);
+      } catch {
+        // Unreadable holder state cannot prove drainage.
+      }
+      done({
+        exitCode: exitCode ?? 1,
+        drained,
+        ...(drained ? {} : { drainReason: 'abnormal wrapper exit; holder drainage unproven' }),
+        tail: tail(),
+      });
+    };
 
     const stop = async (kind) => {
       if (stopping || closed) return;
@@ -188,7 +201,8 @@ export function runThroughHeavySlot(label, command, options = {}) {
         }
       };
       const hit = (sig) => {
-        if (platform === 'win32' || !signalGroup(child.pid, sig)) child.kill(sig);
+        // The wrapper owns its verified group. Never signal a stored numeric group after it may have exited.
+        if (!closed && child.exitCode == null && child.signalCode == null) child.kill(sig);
       };
       note();
       hit('SIGTERM');
@@ -206,7 +220,6 @@ export function runThroughHeavySlot(label, command, options = {}) {
         if (unreadable) drainReason = `heavy-slot holder state unreadable: ${unreadable}`;
         else {
           const deadline = Date.now() + drainGraceMs;
-          let escalated = false;
           for (;;) {
             const alive = [...new Set([child.pid, ...groups])].filter((pgid) => groupAlive(pgid));
             let held = [];
@@ -223,13 +236,8 @@ export function runThroughHeavySlot(label, command, options = {}) {
               drained = true;
               break;
             }
-            // BEFORE the deadline check, so a poll that was delayed past the deadline (a loaded runner) still sends
-            // the SIGKILL once before giving up. With the order the other way round such a poll reported the group
-            // as alive without ever trying to end it (CI run 49386006944: expected 'group:777:SIGKILL').
-            if (!escalated && Date.now() >= deadline - drainGraceMs / 2) {
-              escalated = true;
-              for (const pgid of alive) signalGroup(pgid, 'SIGKILL');
-            }
+            // Observe remaining groups only. A numeric PGID may have been reused after the wrapper exited.
+            // The keeper performs identity-checked escalation; an unproven group keeps this run quarantined.
             if (Date.now() >= deadline) {
               drainReason = [
                 alive.length ? `process group(s) still alive: ${alive.join(', ')}` : null,
@@ -569,16 +577,16 @@ export async function executePlan(plan, deps) {
       } catch (error) {
         run = { exitCode: null, spawnError: String(error?.message ?? error) };
       }
-      const deferred = run.exitCode === DEFERRED_EXIT_CODE && /DEFERRED:/.test(run.tail ?? '');
       const stoppedEarly = Boolean(run.timedOut || run.cancelled);
-      const drainUnproven = stoppedEarly && run.drained !== true;
+      const drainUnproven = run.drained === false || (stoppedEarly && run.drained !== true);
+      const deferred = !drainUnproven && run.exitCode === DEFERRED_EXIT_CODE && /DEFERRED:/.test(run.tail ?? '');
       const status = deferred
         ? STATUS.NOT_RUN
         : run.cancelled
           ? STATUS.CANCELLED
           : run.timedOut
             ? STATUS.TIMEOUT
-            : run.exitCode === 0
+            : run.exitCode === 0 && !drainUnproven
               ? STATUS.PASS
               : STATUS.FAIL;
       if (status === STATUS.CANCELLED) cancelled = true;
@@ -590,8 +598,8 @@ export async function executePlan(plan, deps) {
         durationMs: run.durationMs ?? null,
         ...(run.exitCode !== undefined && run.exitCode !== null ? { exitCode: run.exitCode } : {}),
         ...(deferred ? { reason: 'heavy-slot protection unavailable (deferred, exit 75); nothing was started' } : {}),
-        ...(stoppedEarly ? { drained: run.drained === true } : {}),
-        ...(stoppedEarly && run.drained !== true
+        ...(stoppedEarly || drainUnproven ? { drained: run.drained === true } : {}),
+        ...(drainUnproven
           ? { drainReason: run.drainReason ?? 'the runner did not report that the process tree exited' }
           : {}),
         ...(status === STATUS.PASS ? {} : { tail: run.tail ?? run.spawnError ?? null }),
@@ -602,7 +610,7 @@ export async function executePlan(plan, deps) {
       } else if (drainUnproven) {
         const why = run.drainReason ?? 'the runner did not report that the process tree exited';
         halted = { reason: 'drain unproven: protection retained, no further heavy task' };
-        haltOutcomeReason = `quarantined: ${item.id} timed out or was cancelled and its exit could not be proven (${why})`;
+        haltOutcomeReason = `quarantined: ${item.id} process exit could not be proven (${why})`;
         await mkdir(receiptRoot, { recursive: true });
         await writeFile(
           path.join(receiptRoot, QUARANTINE_FILE),

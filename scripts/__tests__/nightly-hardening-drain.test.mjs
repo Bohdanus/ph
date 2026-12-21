@@ -203,6 +203,35 @@ live('nightly runner through the real heavy-slot wrapper', () => {
     expect(holders()).toEqual([]);
   });
 
+  it('keeps an ambiguous record when the gated leader is killed before its command exits', async () => {
+    const marker = path.join(lockDir, 'leader-kill-started');
+    const command = `require('node:fs').writeFileSync(${JSON.stringify(marker)}, String(process.pid)); setTimeout(() => {}, 4000);`;
+    const pending = runThroughHeavySlot('nightly:leader-kill-test', [process.execPath, '-e', command], {
+      cwd: repoRoot,
+      env,
+      timeoutMs: 15000,
+      drainGraceMs: 1000,
+    });
+    let record;
+    for (let i = 0; i < 160 && !record; i++) {
+      try {
+        await readFile(marker);
+        record = holders().find((entry) => entry.cmd === 'nightly:leader-kill-test' && entry.pgid);
+      } catch {}
+      if (!record) await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    expect(record?.groupIdentityToken).toBeTruthy();
+    // This is the identity-bearing leader of the isolated fixture, not a numeric group signal.
+    process.kill(record.pgid, 'SIGKILL');
+    const result = await pending;
+    expect(result.drained).toBe(false);
+    expect(holders().some((entry) => entry.id === record.id)).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 4500));
+    const contender = await acquire('heavy', { env, cwd: repoRoot, command: 'contender', log: () => {} });
+    expect(contender.protected).toBe(true);
+    await contender.release();
+  });
+
   it('with the slot busy the wrapper defers and the command never starts, even if the caller asked for unprotected', async () => {
     const holder = await acquire('heavy', { env, cwd: repoRoot, command: 'someone else', log: () => {} });
     expect(holder.protected).toBe(true);

@@ -200,19 +200,21 @@ function writeProbe(root) {
   }
 }
 
-function readHolderFiles(root, className) {
+function readHolderFiles(root, className, strict = false) {
   const directory = path.join(root, 'holders', className);
   let names;
   try {
     names = readdirSync(directory);
-  } catch {
+  } catch (error) {
+    if (strict && error?.code !== 'ENOENT') throw error;
     return [];
   }
   return names.flatMap((name) => {
     if (!name.endsWith('.json')) return [];
     try {
       return [JSON.parse(readFileSync(path.join(directory, name), 'utf8'))];
-    } catch {
+    } catch (error) {
+      if (strict) throw error;
       return [];
     }
   });
@@ -808,6 +810,17 @@ async function acquireAtQueued(className, options, rootOverride, queue) {
     get reason() {
       return lostReason;
     },
+    // Closing without RELEASE asks the keeper to drain the registered group. If its identity is lost,
+    // the keeper preserves the stale record so the next acquirer cannot assume the group is safe.
+    abandon: async () => {
+      if (!acquired || released || closed) return;
+      released = true;
+      child.stdin.end();
+      await Promise.race([
+        new Promise((resolve) => child.once('close', resolve)),
+        new Promise((resolve) => setTimeout(resolve, 7_000)),
+      ]);
+    },
     release: async () => {
       if (!acquired || released || closed) return;
       released = true;
@@ -1049,6 +1062,11 @@ export async function acquire(className, options = {}) {
       released = true;
       for (const part of [...parts].reverse()) await part.release();
     },
+    abandon: async () => {
+      if (released) return;
+      released = true;
+      for (const part of [...parts].reverse()) await part.abandon();
+    },
     registerGroup: async (pgid, groupIdentityToken = null) => {
       const results = await Promise.all(parts.map((part) => part.registerGroup(pgid, groupIdentityToken)));
       return results.every(Boolean);
@@ -1129,6 +1147,11 @@ export async function acquireMany(classes, options = {}) {
     registerGroup: async (pgid, groupIdentityToken) =>
       Promise.all(handles.map((handle) => handle.registerGroup(pgid, groupIdentityToken))),
     onLost: (callback) => handles.map((handle) => handle.onLost(callback)),
+    abandon: async () => {
+      if (released) return;
+      released = true;
+      for (const handle of [...handles].reverse()) await handle.abandon?.();
+    },
     release: async () => {
       if (released) return;
       released = true;
@@ -1137,7 +1160,7 @@ export async function acquireMany(classes, options = {}) {
   };
 }
 
-export function listHolders({ className, cwd = process.cwd(), env = process.env } = {}) {
+export function listHolders({ className, cwd = process.cwd(), env = process.env, strict = false } = {}) {
   const names = className ? [className] : ['e2e', 'heavy', 'land', 'suite'];
   const seen = new Set();
   const found = [];
@@ -1146,7 +1169,7 @@ export function listHolders({ className, cwd = process.cwd(), env = process.env 
     for (const { root, machine } of lockRoots(cwd, env, name, { probe: false })) {
       // Records from a directory this user does not own exclusively could be forged (suite-exclusion trusts them), so skip it.
       if (machine && inspectMachineRoot(root)) continue;
-      for (const holder of readHolderFiles(root, name)) {
+      for (const holder of readHolderFiles(root, name, strict)) {
         if (seen.has(holder.id)) continue;
         seen.add(holder.id);
         found.push(holder);

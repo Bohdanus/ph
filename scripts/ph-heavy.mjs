@@ -55,6 +55,7 @@ if (separator < 1 || separator === args.length - 1) {
       : process.env;
   let lock = null;
   let deferred = null;
+  let abandonProtection = false;
   // An opt-in pipe is held open only by the caller. EOF also works when that caller is killed.
   const watchCaller = process.env.PH_CALLER_LIFETIME_FD === '3' && process.platform !== 'win32';
   let callerGone = false;
@@ -183,7 +184,9 @@ if (separator < 1 || separator === args.length - 1) {
         cleanup();
         reject(error);
       });
-      child.once('exit', () => {
+      child.once('exit', (code, signal) => {
+        // A killed leader cannot certify its descendants. Let the keeper inspect the registered group.
+        if (watchCaller && (signal || code == null || code !== 0)) abandonProtection = true;
         if (terminationRequested && process.platform !== 'win32') signalOwnedGroup('SIGKILL');
       });
       child.once('close', (status, signal) => {
@@ -242,6 +245,7 @@ if (separator < 1 || separator === args.length - 1) {
     }
   } finally {
     callerPipe?.destroy();
-    await lock?.release?.();
+    if (abandonProtection) await lock?.abandon?.();
+    else await lock?.release?.();
   }
 }
