@@ -12,6 +12,7 @@ const {
   loadBmpFile,
   loadIcoFile,
   loadPsd,
+  validatePsdHeader,
   loadTiffFile,
 } = vi.hoisted(() => ({
   encodeAvif: vi.fn(),
@@ -24,13 +25,14 @@ const {
   loadBmpFile: vi.fn(),
   loadIcoFile: vi.fn(),
   loadPsd: vi.fn(),
+  validatePsdHeader: vi.fn(),
   loadTiffFile: vi.fn(),
 }));
 const TINY_PNG_BYTES = Uint8Array.from(
   atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='),
   (character) => character.charCodeAt(0)
 );
-vi.mock('../psd-utils.ts', () => ({ loadPsd }));
+vi.mock('../psd-utils.ts', () => ({ loadPsd, validatePsdHeader }));
 vi.mock('../tiff-utils.ts', () => ({ encodeTiff, loadTiffFile }));
 vi.mock('../bmp-utils.ts', () => ({ encodeBmp, loadBmpFile }));
 vi.mock('../gif-utils.ts', () => ({ encodeGif }));
@@ -50,6 +52,7 @@ describe('document file routing', () => {
     loadBmpFile.mockReset();
     loadIcoFile.mockReset();
     loadPsd.mockReset();
+    validatePsdHeader.mockReset();
     loadTiffFile.mockReset();
   });
   afterEach(() => {
@@ -77,6 +80,7 @@ describe('document file routing', () => {
       } as unknown as typeof FileReader
     );
     await expect(loadDocumentFile(file)).resolves.toEqual({ fileName: name, document });
+    expect(validatePsdHeader).toHaveBeenCalledExactlyOnceWith(await file.arrayBuffer());
     expect(loadPsd).toHaveBeenCalledExactlyOnceWith(await file.arrayBuffer());
     expect(readAsArrayBuffer).not.toHaveBeenCalled();
   });
