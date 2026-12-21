@@ -5,13 +5,15 @@
  * directory with one slot. They need process groups and the slot keeper, so they run on macOS and Linux only; the
  * injected-fake coverage of the same logic (including win32 failing closed) is in nightly-hardening.test.mjs.
  */
-import { mkdtemp, rm } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { acquire, listHolders } from '../lib/ph-lock/index.mjs';
 import { DEFERRED_EXIT_CODE, runThroughHeavySlot } from '../lib/nightly-hardening/run.mjs';
+import { processStartToken } from '../lib/process-identity.mjs';
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -76,6 +78,128 @@ live('nightly runner through the real heavy-slot wrapper', () => {
     expect(result).toMatchObject({ exitCode: 0, drained: true });
     expect(result.timedOut).toBeUndefined();
     expect(result.tail).toContain('fine');
+    expect(holders()).toEqual([]);
+  });
+
+  it('drains the guarded command when the caller is killed without cleanup', async () => {
+    const marker = path.join(lockDir, 'started');
+    // Both descendants ignore TERM so the wrapper must escalate against its verified group.
+    const grandchild = `process.on('SIGTERM', () => {});
+      require('node:fs').writeFileSync(${JSON.stringify(marker)}, JSON.stringify([process.ppid, process.pid]));
+      setTimeout(() => {}, 25000);`;
+    const command = `process.on('SIGTERM', () => {});
+      require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(grandchild)}], { stdio: 'ignore' });
+      setTimeout(() => {}, 25000);`;
+    const callerScript = `import { runThroughHeavySlot } from './scripts/lib/nightly-hardening/run.mjs';
+      await runThroughHeavySlot('nightly:caller-exit-test', [process.execPath, '-e', ${JSON.stringify(command)}],
+        { cwd: process.cwd(), env: process.env, timeoutMs: 20000 });`;
+    const caller = spawn(process.execPath, ['--input-type=module', '-e', callerScript], {
+      cwd: repoRoot,
+      env,
+      stdio: 'ignore',
+    });
+    let holder;
+    let commandPids;
+    const until = async (predicate, ms) => {
+      const deadline = Date.now() + ms;
+      while (Date.now() < deadline) {
+        if (await predicate()) return true;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      return false;
+    };
+    try {
+      expect(
+        await until(async () => {
+          try {
+            const records = await readdir(path.join(lockDir, 'holders', 'heavy'));
+            for (const record of records) {
+              const value = JSON.parse(await readFile(path.join(lockDir, 'holders', 'heavy', record), 'utf8'));
+              if (value.cmd === 'nightly:caller-exit-test' && value.pgid) holder = value;
+            }
+            commandPids = JSON.parse(await readFile(marker, 'utf8'));
+            return Boolean(commandPids?.length === 2 && holder);
+          } catch {
+            return false;
+          }
+        }, 8000)
+      ).toBe(true);
+      caller.kill('SIGKILL');
+      expect(
+        await until(
+          () => !alive(holder.pid) && commandPids.every((pid) => !alive(pid)) && holders().length === 0,
+          14000
+        )
+      ).toBe(true);
+      const contender = await acquire('heavy', { env, cwd: repoRoot, command: 'contender', log: () => {} });
+      expect(contender.protected).toBe(true);
+      await contender.release();
+    } finally {
+      if (caller.exitCode === null && caller.signalCode === null) caller.kill('SIGKILL');
+      // Only stop the wrapper we observed in this isolated directory and whose start token still matches.
+      if (holder?.startToken && processStartToken(holder.pid) === holder.startToken) {
+        try {
+          process.kill(holder.pid, 'SIGTERM');
+        } catch {
+          /* already exited */
+        }
+      }
+    }
+  });
+
+  it('abandons a queued keeper when its caller pipe closes without releasing the other holder', async () => {
+    const holder = await acquire('heavy', { env, cwd: repoRoot, command: 'other holder', log: () => {} });
+    expect(holder.protected).toBe(true);
+    let keeper;
+    try {
+      const slot = holders()[0].slot;
+      keeper = spawn(
+        'perl',
+        [
+          path.join(repoRoot, 'scripts/lib/ph-lock/keeper.pl'),
+          JSON.stringify([slot]),
+          path.join(lockDir, 'unused-record.json'),
+          JSON.stringify({}),
+          '3600000',
+        ],
+        { stdio: ['pipe', 'pipe', 'pipe'] }
+      );
+      const closed = new Promise((resolve) => keeper.once('close', resolve));
+      const queued = await new Promise((resolve) => {
+        let output = '';
+        keeper.stdout.on('data', (chunk) => {
+          output += chunk;
+          if (output.includes('QUEUED')) resolve(true);
+        });
+        keeper.once('close', () => resolve(false));
+      });
+      expect(queued).toBe(true);
+      keeper.stdin.end();
+      const exited = await Promise.race([
+        closed.then(() => true),
+        new Promise((resolve) => setTimeout(() => resolve(false), 3000)),
+      ]);
+      expect(exited).toBe(true);
+      expect(holders().map((entry) => entry.cmd)).toContain('other holder');
+    } finally {
+      if (keeper && keeper.exitCode === null && keeper.signalCode === null) keeper.kill('SIGTERM');
+      await holder.release();
+    }
+  });
+
+  it('does not report success when the direct command exits with an in-group descendant alive', async () => {
+    const marker = path.join(lockDir, 'descendant');
+    const descendant = `process.on('SIGTERM', () => {}); require('node:fs').writeFileSync(${JSON.stringify(marker)}, String(process.pid)); setTimeout(() => {}, 25000);`;
+    const command = `const child = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(descendant)}], { stdio: 'ignore' });
+      const fs = require('node:fs'); const timer = setInterval(() => { if (fs.existsSync(${JSON.stringify(marker)})) { clearInterval(timer); child.unref(); } }, 20);`;
+    const result = await runThroughHeavySlot('nightly:descendant-exit', [process.execPath, '-e', command], {
+      cwd: repoRoot,
+      env,
+      timeoutMs: 20000,
+    });
+    const pid = Number(await readFile(marker, 'utf8'));
+    expect(result.exitCode).not.toBe(0);
+    expect(alive(pid)).toBe(false);
     expect(holders()).toEqual([]);
   });
 

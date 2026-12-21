@@ -16,7 +16,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { processStartToken } from '../process-identity.mjs';
 import { faultPoint } from '../fault-injection.mjs';
-import { isProcessGroupIdentity, processTitleMatchesGroupIdentity } from './group-identity.mjs';
+import { isProcessGroupIdentity, processGroupIdentityMatches } from './group-identity.mjs';
 import { createTicket, parseTicketStaleMs, queuePosition, removeTicket, touchTicket, waitForTurn } from './queue.mjs';
 
 const KEEPER = path.join(import.meta.dirname, 'keeper.pl');
@@ -270,22 +270,6 @@ async function waitForProcessGroupExit(pgid, timeoutMs) {
   }
 }
 
-function processGroupIdentityMatches(pgid, identity, timeoutMs = 5_000) {
-  if (!isProcessGroupIdentity(identity)) return false;
-  let result;
-  try {
-    result = spawnSync('ps', ['-ww', '-p', String(pgid), '-o', 'pid=,pgid=,command='], {
-      encoding: 'utf8',
-      timeout: timeoutMs,
-      windowsHide: true,
-      env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
-    });
-  } catch {
-    return false;
-  }
-  return result?.status === 0 && !result.error && processTitleMatchesGroupIdentity(result.stdout, pgid, pgid, identity);
-}
-
 function darwinGroupIdentityRequiredError(
   message = 'Darwin process-group registration requires its title identity UUID'
 ) {
@@ -406,7 +390,8 @@ async function reapStaleUnlocked(root, className, perlPath = 'perl') {
     }
     const pgid = Number(record.pgid);
     let darwinIdentityProven = false;
-    if (process.platform === 'darwin') {
+    const identityProtected = process.platform === 'darwin' || isProcessGroupIdentity(record.groupIdentityToken);
+    if (identityProtected) {
       // Darwin's `ps lstart` token has only one-second resolution. A random
       // title assigned to our gated group leader gives the reaper a separate,
       // non-secret identity marker that is not inherited by the target command.
@@ -455,7 +440,7 @@ async function reapStaleUnlocked(root, className, perlPath = 'perl') {
         continue;
       }
     }
-    if (process.platform === 'darwin') {
+    if (identityProtected) {
       try {
         process.kill(-pgid, 'SIGTERM');
       } catch (error) {
@@ -839,7 +824,7 @@ async function acquireAtQueued(className, options, rootOverride, queue) {
     },
     registerGroup: async (pgid, groupIdentityToken = null) => {
       if (!handle.protected || !Number.isInteger(pgid) || pgid <= 1) return false;
-      if (process.platform === 'darwin') {
+      if (process.platform === 'darwin' || groupIdentityToken !== null) {
         if (!isProcessGroupIdentity(groupIdentityToken)) throw darwinGroupIdentityRequiredError();
         const identityDeadline = Date.now() + 2_000;
         let identityReady = false;

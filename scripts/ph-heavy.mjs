@@ -1,11 +1,16 @@
 import { spawn } from 'node:child_process';
+import { Socket } from 'node:net';
 import { constants } from 'node:os';
 import path from 'node:path';
 
 import { acquire, acquireMany, DARWIN_GROUP_IDENTITY_REQUIRED } from './lib/ph-lock/index.mjs';
 import { formatQueuePlace } from './lib/ph-lock/queue.mjs';
 import { SUITE_LABELS, suiteExclusionRequired, suiteHeldByAncestor } from './lib/ph-lock/suite-exclusion.mjs';
-import { createProcessGroupIdentity, processGroupIdentityArgument } from './lib/ph-lock/group-identity.mjs';
+import {
+  createProcessGroupIdentity,
+  processGroupIdentityArgument,
+  processGroupIdentityMatches,
+} from './lib/ph-lock/group-identity.mjs';
 import { signalProcessTree } from './e2e-run/process-tree.mjs';
 import { faultPoint } from './lib/fault-injection.mjs';
 import { protectionFailureAction } from './lib/protection-policy.mjs';
@@ -50,6 +55,20 @@ if (separator < 1 || separator === args.length - 1) {
       : process.env;
   let lock = null;
   let deferred = null;
+  // An opt-in pipe is held open only by the caller. EOF also works when that caller is killed.
+  const watchCaller = process.env.PH_CALLER_LIFETIME_FD === '3' && process.platform !== 'win32';
+  let callerGone = false;
+  // Before a command starts, exiting closes the keeper pipe and releases any queued/held slot.
+  let onCallerGone = () => process.exit(DEFERRED_EXIT_CODE);
+  const callerPipe = watchCaller ? new Socket({ fd: 3, readable: true, writable: false }) : null;
+  const callerLost = () => {
+    if (callerGone) return;
+    callerGone = true;
+    onCallerGone();
+  };
+  callerPipe?.on('end', callerLost);
+  callerPipe?.on('error', callerLost);
+  callerPipe?.resume();
   try {
     if (!inheritedSlot) {
       const acquireSlots = suiteRequired ? (_, options) => acquireMany(['suite', 'heavy'], options) : acquire;
@@ -75,14 +94,18 @@ if (separator < 1 || separator === args.length - 1) {
       console.log(PREFIX + ' ' + label + ': reusing the caller’s heavy slot');
     }
 
+    if (watchCaller && inheritedSlot) deferNow(label, 'caller-lifetime protection requires a separately held slot');
+    if (callerGone) deferNow(label, 'caller exited before the command started');
     if (deferred) deferNow(label, deferred);
 
     const childEnv = {
       ...process.env,
       PH_HEAVY_HELD: inheritedSlot || lock?.protected ? '1' : '0',
     };
+    delete childEnv.PH_CALLER_LIFETIME_FD;
     const detached = !inheritedSlot && Boolean(lock?.protected);
-    const groupIdentityToken = detached && process.platform === 'darwin' ? createProcessGroupIdentity() : null;
+    const groupIdentityToken =
+      detached && (process.platform === 'darwin' || watchCaller) ? createProcessGroupIdentity() : null;
     let startProtected = inheritedSlot || Boolean(lock?.protected);
     const child = spawn(
       process.execPath,
@@ -94,7 +117,7 @@ if (separator < 1 || separator === args.length - 1) {
       ],
       {
         cwd: process.cwd(),
-        env: childEnv,
+        env: { ...childEnv, ...(watchCaller ? { PH_DRAIN_GROUP_ON_EXIT: '1' } : {}) },
         stdio: ['pipe', 'inherit', 'inherit'],
         detached,
         windowsHide: true,
@@ -106,17 +129,29 @@ if (separator < 1 || separator === args.length - 1) {
     let terminationRequested = false;
     let terminationSignal = null;
     let killTimer = null;
+    const signalOwnedGroup = (signal) => {
+      if (!watchCaller) return signalProcessTree(child, signal);
+      // The leader may have exited or its numeric PID may have been reused. Never signal without its identity.
+      if (!processGroupIdentityMatches(child.pid, groupIdentityToken)) return false;
+      try {
+        process.kill(-child.pid, signal);
+        return true;
+      } catch {
+        return false;
+      }
+    };
     const forward = (signal) => () => {
       signalCount += 1;
       terminationRequested = true;
       if (signalCount === 1) {
         terminationSignal = signal;
-        signalProcessTree(child, signal);
-        killTimer = setTimeout(() => signalProcessTree(child, 'SIGKILL'), 5_000);
+        // The identity-bearing leader handles TERM while descendants drain.
+        signalOwnedGroup(watchCaller ? 'SIGTERM' : signal);
+        killTimer = setTimeout(() => signalOwnedGroup('SIGKILL'), 5_000);
         killTimer.unref?.();
       } else {
         clearTimeout(killTimer);
-        signalProcessTree(child, 'SIGKILL');
+        signalOwnedGroup('SIGKILL');
       }
     };
     const onInt = forward('SIGINT');
@@ -124,6 +159,8 @@ if (separator < 1 || separator === args.length - 1) {
     const onHup = forward('SIGHUP');
     const cleanup = () => {
       clearTimeout(killTimer);
+      callerPipe?.destroy();
+      onCallerGone = () => {};
       process.off('SIGINT', onInt);
       process.off('SIGTERM', onTerm);
       process.off('SIGHUP', onHup);
@@ -131,6 +168,8 @@ if (separator < 1 || separator === args.length - 1) {
     process.on('SIGINT', onInt);
     process.on('SIGTERM', onTerm);
     process.on('SIGHUP', onHup);
+    onCallerGone = () => forward('SIGTERM')();
+    if (callerGone) onCallerGone();
 
     let lockLost = false;
     lock?.onLost?.((reason) => {
@@ -145,7 +184,7 @@ if (separator < 1 || separator === args.length - 1) {
         reject(error);
       });
       child.once('exit', () => {
-        if (terminationRequested && process.platform !== 'win32') signalProcessTree(child, 'SIGKILL');
+        if (terminationRequested && process.platform !== 'win32') signalOwnedGroup('SIGKILL');
       });
       child.once('close', (status, signal) => {
         cleanup();
@@ -202,6 +241,7 @@ if (separator < 1 || separator === args.length - 1) {
       process.exitCode = 1;
     }
   } finally {
+    callerPipe?.destroy();
     await lock?.release?.();
   }
 }

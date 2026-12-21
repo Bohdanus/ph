@@ -45,8 +45,30 @@ sub write_record {
   seek($fh, 0, 0); truncate($fh, 0);
   print {$fh} encode_json($data), "\n"; $fh->flush();
 }
+sub caller_closed {
+  return 0 unless $selector->can_read(0);
+  my $read = sysread(STDIN, my $discard, 4096);
+  return !defined($read) || $read == 0;
+}
+sub wait_for_lock {
+  my ($fh) = @_;
+  while (!$stop) {
+    return 0 if caller_closed();
+    return 1 if flock($fh, LOCK_EX | LOCK_NB);
+    sleep 0.1;
+  }
+  return 0;
+}
+sub group_identity_matches {
+  my $identity = $meta->{groupIdentityToken};
+  return 1 unless defined $identity; # Preserve the existing non-identity path.
+  return 0 unless $identity =~ /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  my $line = `LC_ALL=C ps -ww -p $pgid -o pid=,pgid=,command= 2>/dev/null`;
+  return $? == 0 && $line =~ /^\s*\Q$pgid\E\s+\Q$pgid\E\s+ph-lock-group-\Q$identity\E\s*$/;
+}
 sub stop_group {
   if ($pgid && $pgid > 1) {
+    return 0 unless group_identity_matches();
     kill 'TERM', -$pgid;
     my $until = time() + 5;
     while (time() < $until) {
@@ -54,8 +76,11 @@ sub stop_group {
       last unless $alive;
       sleep 0.1;
     }
-    kill 'KILL', -$pgid if kill 0, -$pgid;
-    return;
+    if (kill 0, -$pgid) {
+      return 0 unless group_identity_matches();
+      kill 'KILL', -$pgid;
+    }
+    return 1;
   }
   return unless $hold_expired;
   my $owner_pid = $meta->{pid};
@@ -78,7 +103,7 @@ if (@$locks == 1) {
   open my $try, '>>', $candidate or do { print "UNAVAILABLE: cannot open lock file\n"; exit 2; };
   if (!flock($try, LOCK_EX | LOCK_NB)) {
     print "QUEUED\n";
-    if (flock($try, LOCK_EX)) {
+    if (wait_for_lock($try)) {
       $lock_fh = $try; $slot = $candidate; $acquired_at = time();
     } elsif (!$stop) {
       print "UNAVAILABLE: cannot acquire lock file\n"; exit 2;
@@ -93,9 +118,7 @@ if (@$locks == 1) {
   if ($admission_path) {
     open $admission_fh, '>>', $admission_path or do { print "UNAVAILABLE: cannot open admission lock\n"; exit 2; };
     print "QUEUED\n";
-    if (!flock($admission_fh, LOCK_EX) && !$stop) {
-      print "UNAVAILABLE: cannot acquire admission lock\n"; exit 2;
-    }
+    $stop = 1 unless wait_for_lock($admission_fh);
   }
   while (!$lock_fh && !$stop) {
     for my $offset (0 .. $#$locks) {
@@ -147,7 +170,9 @@ while (!$stop && !$released) {
     }
   }
 }
-stop_group() if $stop && !$released;
+my $safe_to_remove = 1;
+$safe_to_remove = stop_group() if $stop && !$released && $pgid && $pgid > 1;
+stop_group() if $stop && !$released && !$pgid;
 close $record_fh if $record_fh;
-unlink $record_path if -e $record_path;
+unlink $record_path if $safe_to_remove && -e $record_path;
 exit 0;

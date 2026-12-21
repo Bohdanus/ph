@@ -32,10 +32,12 @@ if (process.exitCode === 2) {
   let groupTerminationRequested = false;
   let groupSignalTimer = null;
   let groupSignalPoll = null;
+  let groupKillTimer = null;
   let childClosed = false;
   const clearGroupSignalWait = () => {
     clearTimeout(groupSignalTimer);
     clearInterval(groupSignalPoll);
+    clearTimeout(groupKillTimer);
     process.off('SIGTERM', onGroupTerm);
   };
   const onGroupTerm = () => {
@@ -51,7 +53,7 @@ if (process.exitCode === 2) {
     if (childClosed && !groupSignalPoll) waitForDescendants();
   };
   const groupHasOtherMembers = () => {
-    const result = spawnSync('ps', ['-axo', 'pid=,pgid='], {
+    const result = spawnSync('ps', ['-axo', 'pid=,pgid=,stat='], {
       encoding: 'utf8',
       timeout: 5_000,
       windowsHide: true,
@@ -59,12 +61,18 @@ if (process.exitCode === 2) {
     });
     if (result.error || result.status !== 0) return null;
     return result.stdout.split(/\r?\n/).some((line) => {
-      const match = line.trim().match(/^(\d+)\s+(\d+)$/);
-      return match && Number(match[1]) !== process.pid && Number(match[2]) === process.pid;
+      const match = line.trim().match(/^(\d+)\s+(\d+)\s+(\S+)/);
+      return (
+        match &&
+        Number(match[1]) !== process.pid &&
+        Number(match[1]) !== result.pid &&
+        Number(match[2]) === process.pid &&
+        !/^[ZX]/.test(match[3])
+      );
     });
   };
   const waitForDescendants = () => {
-    if (!groupTerminationRequested || process.platform !== 'darwin') return;
+    if (!groupTerminationRequested || process.platform === 'win32') return;
     const deadline = Date.now() + 15_000;
     groupSignalPoll = setInterval(() => {
       const hasOthers = groupHasOtherMembers();
@@ -75,7 +83,7 @@ if (process.exitCode === 2) {
     groupSignalTimer = setTimeout(clearGroupSignalWait, 15_000);
     groupSignalTimer.unref?.();
   };
-  if (groupIdentityToken && process.platform === 'darwin') {
+  if (groupIdentityToken && process.platform !== 'win32') {
     process.on('SIGTERM', onGroupTerm);
     // Publish the identity only after the leader can safely handle TERM. The
     // reaper treats this title as proof that the group may be signalled.
@@ -90,7 +98,7 @@ if (process.exitCode === 2) {
     started = true;
     const child = spawn(command, args, {
       cwd: process.cwd(),
-      env: process.env,
+      env: Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== 'PH_DRAIN_GROUP_ON_EXIT')),
       stdio: ['ignore', 'inherit', 'inherit'],
       windowsHide: true,
     });
@@ -100,9 +108,21 @@ if (process.exitCode === 2) {
     });
     child.once('close', (code, signal) => {
       childClosed = true;
-      if (groupTerminationRequested && process.platform === 'darwin') waitForDescendants();
+      // Keep the leader identifiable until in-group descendants have stopped, even if the direct command exits first.
+      if (
+        groupIdentityToken &&
+        process.env.PH_DRAIN_GROUP_ON_EXIT === '1' &&
+        !groupTerminationRequested &&
+        groupHasOtherMembers() !== false
+      ) {
+        groupTerminationRequested = true;
+        process.exitCode = 1;
+        process.kill(-process.pid, 'SIGTERM');
+        groupKillTimer = setTimeout(() => process.kill(-process.pid, 'SIGKILL'), 4_000);
+      }
+      if (groupTerminationRequested && process.platform !== 'win32') waitForDescendants();
       else clearGroupSignalWait();
-      process.exitCode = signal ? 128 + (constants.signals[signal] ?? 1) : (code ?? 1);
+      if (!process.exitCode) process.exitCode = signal ? 128 + (constants.signals[signal] ?? 1) : (code ?? 1);
     });
   };
 

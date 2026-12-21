@@ -127,10 +127,12 @@ export function runThroughHeavySlot(label, command, options = {}) {
 
     let child;
     try {
+      const watchCaller = platform !== 'win32';
       child = spawnFn(wrapper[0], [...wrapper.slice(1), label, '--', ...command], {
         cwd,
-        env: { ...env, PH_HEAVY_REQUIRE_PROTECTION: '1' },
-        stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...env, PH_HEAVY_REQUIRE_PROTECTION: '1', ...(watchCaller ? { PH_CALLER_LIFETIME_FD: '3' } : {}) },
+        // The extra pipe closes even if this process is killed without running cleanup.
+        stdio: watchCaller ? ['ignore', 'pipe', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe'],
         // Its own process group, so the wrapper and whatever it leaves can be signalled and probed as one unit.
         detached: platform !== 'win32',
       });
@@ -143,6 +145,7 @@ export function runThroughHeavySlot(label, command, options = {}) {
     };
     child.stdout?.on('data', keep);
     child.stderr?.on('data', keep);
+    child.stdio?.[3]?.on('error', () => {});
 
     let closed = false;
     let exitCode = null;
