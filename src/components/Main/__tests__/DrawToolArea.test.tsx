@@ -401,18 +401,50 @@ describe('DrawToolArea', () => {
     expect(overlayCtx.translate).toHaveBeenLastCalledWith(0, 10);
   });
 
-  it('renders fractional-frame previews in the committed crop coordinate system', () => {
-    storeState.documentFrame = { x: 5.25, y: -3.5, width: 300, height: 200 };
+  it('keeps a fractional-frame preview on the same crop-local path and canvas origin as commit', () => {
+    const documentFrame = { x: 5.25, y: -3.5, width: 300, height: 200 };
+    storeState.documentFrame = documentFrame;
     const overlayCtx = makeMockContext() as unknown as CanvasRenderingContext2D;
     const { container } = render(<DrawToolArea className="test-draw-area" overlayCtxRef={{ current: overlayCtx }} />);
     const toolArea = container.firstElementChild as HTMLDivElement;
+    const inputPoints = [
+      { x: 40, y: 50 },
+      { x: 70, y: 72 },
+      { x: 85, y: 95 },
+    ];
 
-    fireEvent.pointerDown(toolArea, { button: 0, clientX: 40, clientY: 50 });
+    fireEvent.pointerDown(toolArea, { button: 0, clientX: inputPoints[0]!.x, clientY: inputPoints[0]!.y });
+    fireEvent.pointerMove(toolArea, { button: 0, clientX: inputPoints[1]!.x, clientY: inputPoints[1]!.y });
+    fireEvent.pointerUp(toolArea, { button: 0, clientX: inputPoints[2]!.x, clientY: inputPoints[2]!.y });
 
-    expect(drawLine).toHaveBeenCalledWith(
-      expect.objectContaining({ args: expect.objectContaining({ points: [{ x: 10.25, y: 10.5 }] }) })
-    );
-    expect(overlayCtx.translate).toHaveBeenLastCalledWith(29.75, 39.5);
+    const committed = createLayerFromToolMock.mock.calls[0]?.[0];
+    const finalPreview = vi.mocked(drawLine).mock.calls.at(-1)?.[0];
+    expect(committed, 'pointer-up commits the fractional-frame stroke').toBeDefined();
+    expect(finalPreview, 'the committed stroke has a final live preview').toBeDefined();
+    if (!committed || !finalPreview) throw new Error('Draw did not produce both a preview and a commit');
+    const previewPoints = finalPreview.args.points;
+    if (!previewPoints) throw new Error('Draw preview did not contain stroke points');
+
+    // Both renderers must use the exact same crop-local path. The preview places that path at
+    // the frame-local raster origin; commit places it at the document raster origin. Rebuilding
+    // each output coordinate must land on the same canvas point, including fractional frame
+    // origins, or fractional transforms can shift antialiased edge pixels.
+    expect(previewPoints).toEqual(committed.args.points);
+    const previewOrigin = {
+      x: committed.pos.x - documentFrame.x,
+      y: committed.pos.y - documentFrame.y,
+    };
+    expect(overlayCtx.translate).toHaveBeenLastCalledWith(previewOrigin.x, previewOrigin.y);
+    const previewCanvasPoints = previewPoints.map((point: { x: number; y: number }) => ({
+      x: point.x + previewOrigin.x,
+      y: point.y + previewOrigin.y,
+    }));
+    const committedCanvasPoints = committed.args.points.map((point: { x: number; y: number }) => ({
+      x: point.x + committed.pos.x - documentFrame.x,
+      y: point.y + committed.pos.y - documentFrame.y,
+    }));
+    expect(previewCanvasPoints).toEqual(inputPoints);
+    expect(committedCanvasPoints).toEqual(inputPoints);
   });
 
   it('keeps a stationary Spray stroke building and records its elapsed samples', () => {
