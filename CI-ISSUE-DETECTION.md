@@ -37,7 +37,7 @@ before checkout, cache setup, or dependency install.
 
 ## Independent evidence reconciliation
 
-The same workflow runs a read-only reconciliation every 30 minutes and supports a manual run on
+The same workflow schedules read-only reconciliation at minutes 7 and 37 and supports a manual run on
 `main`. It inspects the last 28 days of same-repository push runs to `main`, including failed,
 cancelled, and timed-out attempts hidden by a later rerun. It uses the first-parent commit that
 introduced the versioned push-boundary marker as the rollout boundary; older runs are reported as
