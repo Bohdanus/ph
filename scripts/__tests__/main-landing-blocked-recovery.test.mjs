@@ -38,6 +38,7 @@ import {
   watch,
 } from '../main-landing.mjs';
 import { registerMainWorktree } from '../main-worktree-guard.mjs';
+import { samePath } from '../lib/path-identity.mjs';
 import { freezeStatus, thawCheckout } from '../lib/landing/converge.mjs';
 import { processRuntimeScopeToken, processStartToken } from '../lib/process-identity.mjs';
 
@@ -59,9 +60,7 @@ afterEach(() => {
     const managed = join(dir, '.kilo', 'worktrees');
     for (const entry of readdirSync(managed, { withFileTypes: true })) {
       if (!entry.isDirectory() || !entry.name.startsWith('main-landing-recovery-')) continue;
-      const cwd = join(managed, entry.name);
-      const gitDir = git(cwd, ['rev-parse', '--absolute-git-dir']);
-      thawCheckout({ cwd, gitDir });
+      thawFixtureReplacement(join(managed, entry.name), dir);
     }
     rmSync(dir, { recursive: true, force: true });
   }
@@ -71,6 +70,22 @@ function git(cwd, args, { allowFailure = false } = {}) {
   const result = spawnSync('git', args, { cwd, encoding: 'utf8' });
   if (result.status !== 0 && !allowFailure) throw new Error('git ' + args.join(' ') + ': ' + result.stderr);
   return result.stdout.trim();
+}
+
+function thawFixtureReplacement(cwd, fixture) {
+  const gitDir = git(cwd, ['rev-parse', '--absolute-git-dir']);
+  if (!samePath(resolve(gitDir, '..'), join(fixture, '.git', 'worktrees'))) {
+    throw new Error('replacement Git directory is outside the temporary fixture');
+  }
+  const manifestPath = join(gitDir, 'ph-freeze.json');
+  if (!existsSync(manifestPath)) return;
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  if (!samePath(cwd, manifest.worktreePath)) {
+    throw new Error('replacement freeze manifest identifies a different checkout');
+  }
+  // Git and Node can spell the same Windows path differently. Pass the
+  // verified recorded spelling to thawCheckout, which checks its own manifest.
+  thawCheckout({ cwd: manifest.worktreePath, gitDir });
 }
 
 /**
@@ -1230,6 +1245,13 @@ describe('recovery checkout refreezing', () => {
         git(replacement, ['rev-parse', 'HEAD^{tree}'])
       );
     }
-    thawCheckout({ cwd: replacement, gitDir });
+    // Windows paths are case-insensitive, while Git and Node can preserve
+    // different spellings. Exercise the cleanup with an alternate spelling.
+    const cleanupPath =
+      process.platform === 'win32'
+        ? join(resolve(replacement, '..'), basename(replacement).toUpperCase())
+        : replacement;
+    thawFixtureReplacement(cleanupPath, f.fixture);
+    expect(freezeStatus({ cwd: replacement, gitDir })).toBe('thawed');
   });
 });
