@@ -435,11 +435,6 @@ const REVIEWED = {
       'Pure analysis tests over in-memory snapshot objects, plus one case that runs the king-context CLI in a child process with JSON fed on stdin; no filesystem writes, network or database access.',
     patterns: `subprocess:spawnSync=1`,
   },
-  'king-stale-handoff-receipt.test.mjs': {
-    scope:
-      'Pure read-only handoff receipt tests over synthetic in-memory snapshots; no filesystem, subprocess, network or database access.',
-    patterns: '',
-  },
   'king-message-contract.test.mjs': {
     scope:
       'Pure validator tests over in-memory King message request objects; no filesystem, subprocess, network or database access.',
@@ -812,6 +807,11 @@ const REVIEWED = {
   'king-agent-client.test.mjs': {
     scope:
       'Unit tests drive the client through in-memory fake runtime and transport objects (vi.fn); no filesystem, subprocess, network or database access. Classified here by PEWORK-268 because PEWORK-388 landed the file on main without an entry.',
+    patterns: '',
+  },
+  'king-stale-handoff-receipt.test.mjs': {
+    scope:
+      'Pure in-memory receipt-builder tests over synthetic owner, candidate, hold and host evidence; no filesystem, subprocess, network, database or live coordination access.',
     patterns: '',
   },
   'king-obligation-reconciliation.test.mjs': {
