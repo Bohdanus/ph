@@ -15,6 +15,7 @@ import {
   REORDER_ACTION,
   SELECTION_ACTION,
   SET_DOCUMENT_FRAME_ACTION,
+  SET_LAYER_FILL_OPACITY_ACTION,
   SET_LAYER_OPACITY_ACTION,
   SHOW_LAYER_ACTION,
   TOOL_ACTION,
@@ -629,6 +630,31 @@ describe('replayHistory layer bookkeeping actions', () => {
     expect(result.diagnostics[0].historyId).toBe('bad-opacity');
     expect(result.diagnostics[0].actionName).toBe(SET_LAYER_OPACITY_ACTION);
     expect(result.layers['layer-1'].opacity).toBe(1);
+  });
+
+  it.each([
+    { label: 'a value below zero', fillOpacity: -0.1 },
+    { label: 'a value above one', fillOpacity: 1.5 },
+    { label: 'NaN', fillOpacity: NaN },
+    { label: 'infinity', fillOpacity: Infinity },
+    { label: 'a non-number', fillOpacity: 'half' },
+  ])('reports a diagnostic and preserves fill opacity for $label', ({ fillOpacity }) => {
+    const history: HistoryItem[] = [
+      { id: 'new', actionName: NEW_LAYER_ACTION, layerId: 'layer-1', layerSource: blankSource },
+      { id: 'fill', actionName: SET_LAYER_FILL_OPACITY_ACTION, layerId: 'layer-1', args: { fillOpacity: 0.4 } },
+      { id: 'bad-fill', actionName: SET_LAYER_FILL_OPACITY_ACTION, layerId: 'layer-1', args: { fillOpacity } },
+    ];
+
+    const result = replayHistory(history, 2, initialSize, createDependencies());
+
+    expect(result.layers['layer-1'].fillOpacity).toBe(0.4);
+    expect(result.diagnostics).toEqual([
+      expect.objectContaining({
+        historyId: 'bad-fill',
+        actionName: SET_LAYER_FILL_OPACITY_ACTION,
+        code: 'invalid-layer-fill-opacity',
+      }),
+    ]);
   });
 
   it('applies a valid opacity to a present layer and ignores it for a missing one', () => {
