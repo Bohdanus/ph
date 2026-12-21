@@ -1,9 +1,10 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, useAppDefaultTheme, type Page } from './fixtures/extended-test';
-import { getWorkspaceCanvas } from './helpers/canvas-helpers';
+import { documentToCanvasOffset, getWorkspaceCanvas, readWorkspaceDocumentSize } from './helpers/canvas-helpers';
+import { waitForCommittedAnts, waitForNoCommittedAnts } from './helpers/selection-ants';
 import { isVisibleTool } from './helpers/experimental-tools';
 import { OPTIONS_BAR_AUDIT_TEST_TIMEOUT_MS } from './helpers/timeouts';
-import { clickToolButton, openToolFlyout, selectFromFlyout } from './helpers/toolbar-helpers';
+import { clickToolButton, expectToolSelected, openToolFlyout, selectFromFlyout } from './helpers/toolbar-helpers';
 import { toolbarMap, type ToolbarTool } from '../toolbar-mapping.ts';
 
 /**
@@ -259,6 +260,50 @@ test.describe('options bar at normal window height', () => {
       }
       expect(audits).toHaveLength(2);
       expect(report(audits), 'representative options at normal height').toBe('');
+    });
+  }
+});
+
+test.describe('options bar with a committed selection', () => {
+  test.describe.configure({ timeout: OPTIONS_BAR_AUDIT_TEST_TIMEOUT_MS });
+
+  for (const theme of ['dark', 'light'] as const) {
+    test(`${theme}: rectangular selection controls`, async ({ page }) => {
+      await openBlankDocument(page, theme, 1280, 768);
+      await clickToolButton(page, 'rectangular-selection');
+      await expectToolSelected(page, 'rectangular-selection');
+      const bar = page.getByRole('region', { name: 'rectangular-selection tool options', exact: true });
+      await expect(bar).toBeVisible();
+      const deselect = bar.getByRole('button', { name: 'Deselect', exact: true, includeHidden: true });
+      await expect(deselect).toBeDisabled();
+
+      const size = await readWorkspaceDocumentSize(page, 'options-bar-selection');
+      const box = await getWorkspaceCanvas(page).boundingBox();
+      if (!box) throw new Error('The workspace canvas has no visible bounds');
+      const from = documentToCanvasOffset(box, size.width * 0.3, size.height * 0.3, size);
+      const to = documentToCanvasOffset(box, size.width * 0.6, size.height * 0.6, size);
+      await page.mouse.move(box.x + from.x, box.y + from.y);
+      await page.mouse.down();
+      try {
+        await page.mouse.move(box.x + to.x, box.y + to.y, { steps: 12 });
+      } finally {
+        await page.mouse.up();
+      }
+      await waitForCommittedAnts(page, 'options bar selection');
+      await expect(deselect).toBeEnabled();
+      const audits = [await auditCurrentBar(page, `selection (${theme})`, true)];
+      const more = bar.getByRole('button', { name: 'More options', exact: true });
+      if (await more.isVisible()) {
+        await more.click();
+        await expect(more).toHaveAttribute('aria-expanded', 'true');
+        await expect(page.locator(`${BAR} [data-bar-overflow]:visible`).first()).toBeVisible();
+        audits.push(await auditCurrentBar(page, `selection with More open (${theme})`, true));
+      }
+      // Deselect can itself be inside More on a narrow bar.
+      await deselect.click();
+      await waitForNoCommittedAnts(page, 'selection cleared');
+      await expect(deselect).toBeDisabled();
+      expect(report(audits), 'selection options remain legible and fit').toBe('');
     });
   }
 });
