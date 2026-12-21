@@ -368,9 +368,35 @@ test.describe('Options-bar More browser contract', () => {
     await expect(more).toBeFocused();
     horizontalOverflowFindings.push(...(await measureHorizontalOverflow(page, '1600px, More closed after Escape')));
 
-    // A wide desktop puts the same single control inline and removes the disclosure entirely.
+    // At 1920px the measured control widths vary by browser and fonts. Both layouts
+    // must keep the same control reachable; a larger viewport must put it inline.
     await stableStart.focus();
     await page.setViewportSize(WIDE_VIEWPORT);
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      });
+    });
+    await expect(smooth).toHaveCount(1);
+    await expect(smooth).toHaveValue(String(afterArrow));
+    horizontalOverflowFindings.push(...(await measureHorizontalOverflow(page, 'wide measured options')));
+    if (await more.count()) {
+      await expect(more).toHaveAttribute('aria-expanded', 'false');
+      await expect(smooth).toBeHidden();
+      expect(await smooth.evaluate((element) => element.closest('[data-bar-overflow]') !== null)).toBe(true);
+      await more.click();
+      await expectMoreOpen(page);
+      await expect(smooth).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(more).toHaveAttribute('aria-expanded', 'false');
+      await expect(smooth).toBeHidden();
+    } else {
+      await expect(smooth).toBeVisible();
+      expect(await smooth.evaluate((element) => element.closest('[data-bar-overflow]') !== null)).toBe(false);
+    }
+    await stableStart.focus();
+    await page.setViewportSize({ width: 2560, height: 1000 });
     await expect(more, 'there is no More button when all actions fit').toHaveCount(0);
     await expect(smooth).toHaveCount(1);
     await expect(smooth).toBeVisible();
