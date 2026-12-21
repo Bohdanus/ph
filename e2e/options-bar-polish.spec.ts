@@ -43,8 +43,13 @@ const GROUPS: readonly (readonly ToolbarTool[])[] = toolbarMap.flatMap((section)
   section.map((group) => (group as readonly ToolbarTool[]).filter(isVisibleTool)).filter((group) => group.length > 0)
 );
 
-async function openBlankDocument(page: Page, theme: 'light' | 'dark', width: number): Promise<void> {
-  await page.setViewportSize({ width, height: TALL });
+async function openBlankDocument(
+  page: Page,
+  theme: 'light' | 'dark',
+  width: number,
+  height = TALL
+): Promise<void> {
+  await page.setViewportSize({ width, height });
   await page.goto('/', { waitUntil: 'domcontentloaded' });
   if (theme === 'dark') {
     await useAppDefaultTheme(page);
@@ -231,4 +236,29 @@ test('options bar audit detects an inaccessible control only when More is open',
   await page.locator('#unlabelled').evaluate((input) => input.setAttribute('aria-label', 'Example value'));
   const repaired = await auditCurrentBar(page, 'repaired fixture', true);
   expect(repaired.issues).toEqual([]);
+});
+
+test.describe('options bar at normal window height', () => {
+  test.describe.configure({ timeout: OPTIONS_BAR_AUDIT_TEST_TIMEOUT_MS });
+
+  for (const [theme, width] of [
+    ['dark', 1024],
+    ['light', 1024],
+    ['dark', 1280],
+    ['light', 1280],
+  ] as const) {
+    test(`${theme} ${width}x768: rail overflow and representative options`, async ({ page }) => {
+      await openBlankDocument(page, theme, width, 768);
+      // The short rail collapses tools into its overflow menu. The shared helper handles either route.
+      await expect(page.getByTestId('tool-overflow-tile')).toBeVisible();
+      const audits: Audit[] = [];
+      for (const tool of ['brush', 'text'] as const) {
+        await clickToolButton(page, tool);
+        await expect(page.getByRole('region', { name: `${tool} tool options`, exact: true })).toBeVisible();
+        audits.push(await auditCurrentBar(page, `${tool} (${theme}, ${width}x768)`, true));
+      }
+      expect(audits).toHaveLength(2);
+      expect(report(audits), 'representative options at normal height').toBe('');
+    });
+  }
 });
