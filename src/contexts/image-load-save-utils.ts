@@ -2143,9 +2143,11 @@ function isSvgFile(file: File, signature: Uint8Array): boolean {
 }
 
 export async function loadDocumentFile(file: File): Promise<ImageUploadResponse> {
-  const signature = new Uint8Array(await file.slice(0, 64).arrayBuffer());
+  const signatureBuffer = await file.slice(0, 64).arrayBuffer();
+  const signature = new Uint8Array(signatureBuffer);
   if (/\.psd$/i.test(file.name) || asciiAt(signature, 0, 4) === '8BPS' || file.type === 'image/vnd.adobe.photoshop') {
-    const { loadPsd } = await import('./psd-utils.ts');
+    const { loadPsd, validatePsdHeader } = await import('./psd-utils.ts');
+    validatePsdHeader(signatureBuffer);
     return { fileName: file.name, document: await loadPsd(await file.arrayBuffer()) };
   }
   if (isTiffFile(file, signature)) {

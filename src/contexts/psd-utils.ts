@@ -73,7 +73,7 @@ function markedBackgroundLayer(children: PsdLayer[], marker: PsdBackgroundMarker
   return coversDocument && plain ? layer : undefined;
 }
 
-export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {}): Promise<PsdDocument> {
+export function validatePsdHeader(buffer: ArrayBuffer): Size {
   if (buffer.byteLength < 26) throw new Error('Invalid PSD header');
   const header = new DataView(buffer);
   if (header.getUint32(0) !== 0x38425053 || header.getUint16(4) !== 1) {
@@ -83,6 +83,11 @@ export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {})
   if (![1, 3].includes(header.getUint16(24))) throw new Error('Only RGB and grayscale PSD documents are supported');
   const size = { width: header.getUint32(18), height: header.getUint32(14) };
   validateSize(size);
+  return size;
+}
+
+export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {}): Promise<PsdDocument> {
+  const size = validatePsdHeader(buffer);
   const { readPsd, getLayerImageData, getCompositeImageData } = await import('ag-psd');
   const layers: LayersRecord = {};
   const warnings: string[] = [];
