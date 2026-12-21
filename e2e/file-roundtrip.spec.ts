@@ -87,6 +87,32 @@ const SVG_FORMAT: ExportFormat = { label: 'SVG (flattened)', extension: '.svg', 
 /** The stroke colour the round trip puts on the canvas and reads back. */
 const STROKE_HEX = '#ff0000';
 
+function expectedTransparentGifFirstFrame(): ImageDataResult {
+  const width = 64;
+  const height = 64;
+  const quadrantColors = [
+    [255, 0, 0],
+    [0, 0, 255],
+    [0, 255, 0],
+    [255, 255, 0],
+  ] as const;
+  const transparentPixels = new Set(['5,7', '42,11', '23,51', '55,38']);
+  const data = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const offset = (y * width + x) * 4;
+      if (transparentPixels.has(`${x},${y}`)) continue;
+      const quadrant = (x < width / 2 ? 0 : 1) + (y < height / 2 ? 0 : 2);
+      const [red, green, blue] = quadrantColors[quadrant]!;
+      data[offset] = red;
+      data[offset + 1] = green;
+      data[offset + 2] = blue;
+      data[offset + 3] = 255;
+    }
+  }
+  return { width, height, data };
+}
+
 interface Rgb {
   red: number;
   green: number;
@@ -535,21 +561,117 @@ async function hidePixelGrid(page: Page): Promise<void> {
   ).toBeHidden();
 }
 
-async function openDocumentFromCleanState(page: Page, filePath: string): Promise<void> {
-  const chooser = page.waitForEvent('filechooser');
-  await page.getByTestId('header-file-menu-button').click();
-  await page.getByTestId('header-file-open-button').click();
-  await expectNoDiscardPrompt(page);
-  const fileChooser = await chooser;
-  await fileChooser.setFiles(filePath);
-}
-
 test.describe('File round trip', () => {
   test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS });
 
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
     await expect(getWorkspaceCanvas(page)).toBeVisible();
+  });
+
+  test('opens a transparent two-frame GIF with the previous first-frame pixels after Blob URL revocation', async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(ROUNDTRIP_TEST_TIMEOUT_MS);
+
+    const fixturePath = path.join(testInfo.config.rootDir, 'fixtures/transparent-two-frame.gif');
+    const gifBytes = await readFile(fixturePath);
+    const dataUrlRaster = await page.evaluate(async (base64) => {
+      const image = new Image();
+      image.src = `data:image/gif;base64,${base64}`;
+      await image.decode();
+
+      const canvas = document.createElement('canvas');
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('Could not create the GIF baseline canvas');
+      context.drawImage(image, 0, 0);
+      const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
+      return { width: canvas.width, height: canvas.height, data: Array.from(pixels.data) };
+    }, gifBytes.toString('base64'));
+    const firstFrame = expectedTransparentGifFirstFrame();
+    const previousPathPixels: ImageDataResult = {
+      width: dataUrlRaster.width,
+      height: dataUrlRaster.height,
+      data: new Uint8ClampedArray(dataUrlRaster.data),
+    };
+    expectRasterPixelsEqual(previousPathPixels, firstFrame, 'the GIF data-URL control should decode its first frame');
+
+    await page.evaluate(() => {
+      const probe = {
+        gifCreated: [] as Array<{ url: string; size: number }>,
+        gifRevoked: [] as string[],
+        dataUrlReads: 0,
+      };
+      const gifUrls = new Set<string>();
+      const createObjectURL = URL.createObjectURL.bind(URL);
+      const revokeObjectURL = URL.revokeObjectURL.bind(URL);
+      URL.createObjectURL = (source) => {
+        const url = createObjectURL(source);
+        if (source instanceof Blob && source.type.toLowerCase() === 'image/gif') {
+          gifUrls.add(url);
+          probe.gifCreated.push({ url, size: source.size });
+        }
+        return url;
+      };
+      URL.revokeObjectURL = (url) => {
+        if (gifUrls.has(url)) probe.gifRevoked.push(url);
+        revokeObjectURL(url);
+      };
+      const readAsDataURL = FileReader.prototype.readAsDataURL;
+      FileReader.prototype.readAsDataURL = function (blob) {
+        if (blob.type.toLowerCase() === 'image/gif') probe.dataUrlReads += 1;
+        return readAsDataURL.call(this, blob);
+      };
+      Object.assign(window, { __gifImportProbe: probe });
+    });
+
+    await openDocumentViaFileMenu(page, fixturePath);
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (
+              window as Window & {
+                __gifImportProbe?: { gifCreated: Array<{ url: string; size: number }> };
+              }
+            ).__gifImportProbe?.gifCreated.length ?? 0
+        )
+      )
+      .toBe(1);
+    await expect(page.getByTestId('workspace-container')).toHaveAttribute('data-fit-document-width', '64');
+    await expect(page.getByTestId('workspace-container')).toHaveAttribute('data-fit-document-height', '64');
+
+    const importedRaster = await readWorkspaceDocumentRaster(page, await page.evaluate(() => window.devicePixelRatio));
+    expectRasterPixelsEqual(
+      importedRaster,
+      firstFrame,
+      'the imported document should match the independently specified GIF first-frame pixels'
+    );
+    expectRasterPixelsEqual(
+      importedRaster,
+      previousPathPixels,
+      'the object-URL importer should preserve the old data-URL pixels and the first-frame contract'
+    );
+
+    const probe = await page.evaluate(
+      () =>
+        (
+          window as Window & {
+            __gifImportProbe?: {
+              gifCreated: Array<{ url: string; size: number }>;
+              gifRevoked: string[];
+              dataUrlReads: number;
+            };
+          }
+        ).__gifImportProbe
+    );
+    expect(probe, 'the GIF URL lifecycle probe should be installed').toBeDefined();
+    expect(probe?.gifCreated).toHaveLength(1);
+    expect(probe?.gifCreated.at(0)?.size).toBe(gifBytes.byteLength);
+    expect(probe?.gifRevoked).toEqual([probe?.gifCreated.at(0)?.url]);
+    expect(probe?.dataUrlReads).toBe(0);
   });
 
   test("opening a file puts that file's own pixels on the canvas", async ({ page }, testInfo) => {
@@ -647,7 +769,7 @@ test.describe('File round trip', () => {
       ],
     });
     await writeFile(psdPath, psd);
-    await openDocumentFromCleanState(page, psdPath);
+    await openDocumentViaFileMenu(page, psdPath);
 
     const importedBox = await canvas.boundingBox();
     if (!importedBox) throw new Error('Canvas not found after importing the layered PSD');

@@ -8,9 +8,12 @@
  * mocked exactly as the gold file mocks them, so a routing assertion is about dispatch only.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath, URL as NodeURL } from 'node:url';
 
 import { loadDocumentFile, loadImageFile } from '../image-load-save-utils.ts';
 import { encodeSvg } from '../svg-utils.ts';
+import { parseGif } from './fixtures/gif-reader.ts';
 
 const { loadAvifFile, loadBmpFile, loadIcoFile, loadPsd, loadTiffFile } = vi.hoisted(() => ({
   loadAvifFile: vi.fn(),
@@ -28,6 +31,10 @@ vi.mock('../ico-utils.ts', () => ({ loadIcoFile }));
 
 const bytes = (...values: number[]) => new Uint8Array(values);
 const ascii = (text: string) => new TextEncoder().encode(text);
+const TWO_FRAME_GIF_FIXTURE = fileURLToPath(
+  new NodeURL('../../../e2e/fixtures/transparent-two-frame.gif', import.meta.url)
+);
+const readTwoFrameGif = async () => new Uint8Array(await readFile(TWO_FRAME_GIF_FIXTURE));
 const gifHeader = (width: number, height: number) =>
   bytes(
     0x47,
@@ -384,10 +391,14 @@ describe('loadImageFile rejection paths', () => {
     const result = await loadDocumentFile(file);
 
     expect(result).toMatchObject({ fileName: 'maximum.gif', image: decoders.image });
-    expect(decoders.readerInput?.type).toBe('image/gif');
+    expect(decoders.reader).toBeUndefined();
+    expect(decoders.objectUrls).toHaveLength(1);
+    expect(decoders.objectUrls[0].source).toMatchObject({ type: 'image/gif', size: file.size });
+    expect(decoders.imageSrc).toBe('blob:decoded-1');
+    expect(decoders.revokedObjectUrls).toEqual(['blob:decoded-1']);
   });
 
-  it('rejects an oversized GIF from its logical screen descriptor before creating a FileReader', async () => {
+  it('rejects an oversized GIF from its logical screen descriptor before native decoding', async () => {
     const decoders = installBrowserDecoders();
     const file = new File([gifHeader(10_001, 10_000)], 'oversized.gif', { type: 'image/gif' });
 
@@ -395,6 +406,68 @@ describe('loadImageFile rejection paths', () => {
       'GIF image is too large to open (10001×10000). Maximum is 100000000 pixels.'
     );
     expect(decoders.reader).toBeUndefined();
+    expect(decoders.image).toBeUndefined();
+    expect(decoders.objectUrls).toHaveLength(0);
+    expect(decoders.revokedObjectUrls).toHaveLength(0);
+  });
+
+  it('passes actual two-frame GIF bytes through one Blob URL and releases it after native decode', async () => {
+    const gifBytes = await readTwoFrameGif();
+    const gif = parseGif(gifBytes);
+    expect(gif.blocks.filter((block) => block.kind === 'image')).toHaveLength(2);
+    const firstControl = gif.blocks.find((block) => block.kind === 'graphic-control');
+    if (!firstControl || firstControl.kind !== 'graphic-control') {
+      throw new Error('The first GIF frame must declare its transparent palette index');
+    }
+    expect(firstControl.packed & 0x01).toBe(0x01);
+    expect(firstControl.transparentIndex).toBe(0);
+
+    const decoders = installBrowserDecoders({ width: 64, height: 64 });
+    const file = new File([gifBytes], 'transparent-two-frame.gif', { type: 'image/gif' });
+
+    const result = await loadDocumentFile(file);
+    expect(result).toMatchObject({ fileName: file.name, image: decoders.image });
+
+    expect(decoders.reader).toBeUndefined();
+    expect(decoders.objectUrls).toHaveLength(1);
+    expect(decoders.objectUrls[0].source).toMatchObject({ type: 'image/gif', size: gifBytes.byteLength });
+    expect(decoders.revokedObjectUrls).toEqual(['blob:decoded-1']);
+  });
+
+  it('revokes an admitted GIF Blob URL once when native decode fails', async () => {
+    const decoders = installBrowserDecoders();
+    decoders.imageMode = 'error';
+    const file = new File([gifHeader(2, 1)], 'corrupt.gif', { type: 'image/gif' });
+
+    await expect(loadDocumentFile(file)).rejects.toThrow('Failed to load image');
+
+    expect(decoders.reader).toBeUndefined();
+    expect(decoders.objectUrls).toHaveLength(1);
+    expect(decoders.revokedObjectUrls).toEqual(['blob:decoded-1']);
+  });
+
+  it('revokes an admitted GIF Blob URL once when decoded dimensions fail validation', async () => {
+    const decoders = installBrowserDecoders({ width: 10_001, height: 10_000 });
+    const file = new File([gifHeader(1, 1)], 'oversized-after-decode.gif', { type: 'image/gif' });
+
+    await expect(loadImageFile(file)).rejects.toThrow(
+      'Image is too large to open (10001×10000). Maximum is 100000000 pixels.'
+    );
+
+    expect(decoders.reader).toBeUndefined();
+    expect(decoders.objectUrls).toHaveLength(1);
+    expect(decoders.revokedObjectUrls).toEqual(['blob:decoded-1']);
+  });
+
+  it('rejects a non-image before creating either browser decoder', async () => {
+    const decoders = installBrowserDecoders();
+    const file = new File(['not an image'], 'notes.bin', { type: '' });
+
+    await expect(loadImageFile(file)).rejects.toThrow('Not an image file');
+
+    expect(decoders.reader).toBeUndefined();
+    expect(decoders.image).toBeUndefined();
+    expect(decoders.objectUrls).toHaveLength(0);
   });
 
   it.each([
@@ -2125,7 +2198,7 @@ describe('loadImageFile rejection paths', () => {
     });
   });
 
-  it.each(['photo.jpg', 'photo.jpeg', 'photo.webp', 'photo.avif', 'photo.svg', 'PHOTO.PNG'])(
+  it.each(['photo.jpg', 'photo.jpeg', 'photo.webp', 'photo.gif', 'photo.avif', 'photo.svg', 'PHOTO.PNG'])(
     'accepts %s on its extension alone, with no media type',
     async (name) => {
       const decoders = installBrowserDecoders();
@@ -2148,7 +2221,8 @@ describe('loadImageFile rejection paths', () => {
         lowerName.endsWith('.jpg') ||
         lowerName.endsWith('.jpeg') ||
         lowerName.endsWith('.webp') ||
-        lowerName.endsWith('.png')
+        lowerName.endsWith('.png') ||
+        lowerName.endsWith('.gif')
       ) {
         expect(decoders.reader).toBeUndefined();
         expect(decoders.objectUrls).toMatchObject([{ source: file, url: 'blob:decoded-1' }]);
@@ -2167,8 +2241,10 @@ describe('loadImageFile rejection paths', () => {
 
     await loadImageFile(file, 'image/gif');
 
-    expect(decoders.readerInput).not.toBe(file);
-    expect(decoders.readerInput?.type).toBe('image/gif');
-    expect(decoders.readerInput?.size).toBe(file.size);
+    expect(decoders.reader).toBeUndefined();
+    expect(decoders.objectUrls).toHaveLength(1);
+    expect(decoders.objectUrls[0].source).not.toBe(file);
+    expect(decoders.objectUrls[0].source).toMatchObject({ type: 'image/gif', size: file.size });
+    expect(decoders.revokedObjectUrls).toEqual(['blob:decoded-1']);
   });
 });
