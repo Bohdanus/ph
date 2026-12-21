@@ -205,6 +205,41 @@ function pixels(...values: number[]): PixelData {
 }
 
 describe('PSD codec binary roundtrip', () => {
+  it('rejects unsupported PSD headers before reading the whole file', async () => {
+    const header = () => {
+      const bytes = new ArrayBuffer(26);
+      const view = new DataView(bytes);
+      view.setUint32(0, 0x38425053);
+      view.setUint16(4, 1);
+      view.setUint32(14, 2);
+      view.setUint32(18, 3);
+      view.setUint16(22, 8);
+      view.setUint16(24, 3);
+      return bytes;
+    };
+    const psb = header();
+    new DataView(psb).setUint16(4, 2);
+    const depth = header();
+    new DataView(depth).setUint16(22, 16);
+    const mode = header();
+    new DataView(mode).setUint16(24, 4);
+    const oversized = header();
+    new DataView(oversized).setUint32(14, 8193);
+    new DataView(oversized).setUint32(18, 8192);
+    for (const [bytes, error] of [
+      [header().slice(0, 25), 'Invalid PSD header'],
+      [psb, 'Only PSD files are supported (not PSB)'],
+      [depth, 'Only 8-bit PSD documents are supported'],
+      [mode, 'Only RGB and grayscale PSD documents are supported'],
+      [oversized, 'Unsupported PSD dimensions'],
+    ] as const) {
+      const file = new File([bytes], 'test.psd');
+      const wholeRead = vi.spyOn(file, 'arrayBuffer');
+      await expect(loadDocumentFile(file)).rejects.toThrow(error);
+      expect(wholeRead).not.toHaveBeenCalled();
+    }
+  });
+
   it('runs the optional snapshot guard after loading the encoder and before rasterizing', async () => {
     const stale = new Error('export snapshot is stale');
     const beforeRasterize = vi.fn(() => {
@@ -258,8 +293,10 @@ describe('PSD codec binary roundtrip', () => {
       { noBackground: true }
     );
     const file = new File([buffer], 'layered.PSD', { type: 'application/octet-stream' });
+    const wholeRead = vi.spyOn(file, 'arrayBuffer');
 
     const imported = await loadDocumentFile(file);
+    expect(wholeRead).toHaveBeenCalledOnce();
 
     expect(imported).toMatchObject({ fileName: 'layered.PSD' });
     expect('document' in imported).toBe(true);
