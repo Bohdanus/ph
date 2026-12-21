@@ -2201,12 +2201,13 @@ export const loadImageFile = async (file: File, detectedMimeType?: string): Prom
   const svgMimeType = detectedMimeType ?? file.type;
   const isSvg = mimeEssence(svgMimeType) === 'image/svg+xml' || /\.svg$/i.test(file.name);
   const flattenedPng = isSvg ? await rejectOversizedSvg(file, svgMimeType) : undefined;
+  let isPng = false;
   let isWebp = false;
   let isJpeg = false;
   if (!isSvg) {
     const pngHeader = new Uint8Array(await file.slice(0, 33).arrayBuffer());
     const hasPngSignature = PNG_SIGNATURE.every((byte, index) => pngHeader[index] === byte);
-    const isPng = mimeEssence(svgMimeType) === 'image/png' || /\.png$/i.test(file.name) || hasPngSignature;
+    isPng = mimeEssence(svgMimeType) === 'image/png' || /\.png$/i.test(file.name) || hasPngSignature;
     if (isPng) await rejectOversizedPng(file, pngHeader);
     const hasJpegSignature = pngHeader[0] === 0xff && pngHeader[1] === 0xd8;
     const hasWebpSignature =
@@ -2224,7 +2225,8 @@ export const loadImageFile = async (file: File, detectedMimeType?: string): Prom
 
   const source = flattenedPng ?? (detectedMimeType ? new Blob([file], { type: detectedMimeType }) : file);
 
-  if (isWebp || isJpeg) {
+  // PNG admission rejects animated and malformed files before the shared URL lifetime begins.
+  if (isPng || isWebp || isJpeg) {
     const loadImage = (url: string): Promise<HTMLImageElement> =>
       new Promise((resolve, reject) => {
         const img = new Image();

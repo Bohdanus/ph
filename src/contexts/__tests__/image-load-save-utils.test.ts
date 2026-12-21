@@ -81,20 +81,12 @@ describe('document file routing', () => {
     expect(readAsArrayBuffer).not.toHaveBeenCalled();
   });
 
-  it('routes a raster through FileReader and waits for image decoding', async () => {
+  it('keeps the PNG URL alive until decoding settles without reading a data URL', async () => {
     const file = new File([TINY_PNG_BYTES], 'photo.png', { type: 'image/png' });
-    const readAsDataURL = vi.fn();
-    let reader!: { onload: (event: { target: { result: string } }) => void };
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:png');
+    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const reader = vi.spyOn(globalThis, 'FileReader');
     let image!: HTMLImageElement;
-    vi.spyOn(globalThis, 'FileReader').mockImplementation(
-      class {
-        onload = () => {};
-        readAsDataURL = readAsDataURL;
-        constructor() {
-          reader = this;
-        }
-      } as unknown as typeof FileReader
-    );
     vi.spyOn(globalThis, 'Image').mockImplementation(function (this: HTMLImageElement) {
       this.onload = () => {};
       this.width = 1;
@@ -108,12 +100,14 @@ describe('document file routing', () => {
       loaded(value);
       return value;
     });
-    await vi.waitFor(() => expect(readAsDataURL).toHaveBeenCalledWith(file));
-    reader.onload({ target: { result: 'data:image/png;base64,test' } });
-    expect(image.src).toBe('data:image/png;base64,test');
+    await vi.waitFor(() => expect(image?.src).toBe('blob:png'));
+    expect(createUrl).toHaveBeenCalledExactlyOnceWith(file);
+    expect(reader).not.toHaveBeenCalled();
+    expect(revokeUrl).not.toHaveBeenCalled();
     expect(loaded).not.toHaveBeenCalled();
     image.onload!(new Event('load'));
     await expect(promise).resolves.toEqual({ fileName: 'photo.png', image });
+    expect(revokeUrl).toHaveBeenCalledExactlyOnceWith('blob:png');
     expect(loadPsd).not.toHaveBeenCalled();
   });
 
