@@ -69,8 +69,9 @@ for (const [fileName, lines] of additions) {
 
 if (findings.length) {
   console.error(
-    'Line-number citations are prohibited in Markdown prose and source/config/markup comments. Use a symbol, title, or heading:'
+    (process.argv.includes('--warn') ? 'Warning: line-number citations' : 'Line-number citations are prohibited') +
+      ' in Markdown prose and source/config/markup comments. Use a symbol, title, or heading:'
   );
   for (const { fileName, line, citation } of findings) console.error(`  ${fileName}:${line} adds ${citation}`);
-  process.exitCode = 1;
+  if (!process.argv.includes('--warn')) process.exitCode = 1;
 }

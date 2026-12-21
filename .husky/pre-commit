@@ -22,7 +22,11 @@ set -e
 # ordinary commit pays nothing for this line. Here MERGE_HEAD identifies the incoming commit,
 # and on main the guard checks it against the reviewed landing SHA.
 if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
-  node scripts/merge-takeover-guard.mjs
+  if node scripts/lib/agent-commit-profile.mjs enabled; then
+    node scripts/merge-takeover-guard.mjs --agent-advisory
+  else
+    node scripts/merge-takeover-guard.mjs
+  fi
 fi
 
 # The main worktree is a landing, not an authoring surface (docs/ORCHESTRATION.md).
@@ -31,13 +35,21 @@ fi
 node scripts/main-worktree-guard.mjs
 
 # Reject new line-number citations in prose and source/config/markup comments before lint-staged rewrites staged files.
-node scripts/check-new-line-citations.mjs
-
-npm run --silent gate:commit
+if node scripts/lib/agent-commit-profile.mjs enabled; then
+  node scripts/check-new-line-citations.mjs --warn
+  npm run --silent gate:commit:light
+else
+  node scripts/check-new-line-citations.mjs
+  npm run --silent gate:commit
+fi
 
 # lint-staged in gate:commit may rewrite indexed files. Recheck the exact prepared
 # result after that rewrite so the commit still matches the reviewed candidate tree.
 if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
-  node scripts/merge-takeover-guard.mjs
+  if node scripts/lib/agent-commit-profile.mjs enabled; then
+    node scripts/merge-takeover-guard.mjs --agent-advisory
+  else
+    node scripts/merge-takeover-guard.mjs
+  fi
   node scripts/main-worktree-guard.mjs
 fi

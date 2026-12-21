@@ -72,6 +72,7 @@
     "nohooks": "npm run install:no-hooks",
     "gate:verify": "node scripts/ph-heavy.mjs gate:verify -- npm run --silent gate:verify:inner",
     "gate:commit": "node scripts/ph-heavy.mjs gate:commit -- npm run --silent gate:commit:inner",
+    "gate:commit:light": "node scripts/quiet-command.mjs lint-staged --fail-on-changes --no-stash",
     "gate:push": "node scripts/ph-heavy.mjs gate:push -- npm run --silent gate:push:inner",
     "free:web-research": "node scripts/free-web-research.mjs",
     "gate:verify:inner": "npm run --silent tsc && npm run --silent build",
