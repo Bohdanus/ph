@@ -454,8 +454,8 @@ function mayNeedNoGate(target, sha, cwd, deps) {
 }
 
 /**
- * The single protected publication entrypoint (PEDEC-21 publisher only). Every path goes through the same
- * decision before any CI poll or ref write:
+ * The single protected publication entrypoint. Under PEDEC-43, one paid model may act as publisher.
+ * Every path goes through the same decision before any CI poll or ref write:
  *   lease (a duplicate request is BUSY) -> fresh live refs -> ALREADY-DELIVERED (zero CI poll, zero push)
  *   -> lineage checks -> bounded CI wait (two quiet registered snapshots; a wait ending is never permission)
  *   -> re-read the live refs after the wait (moved: start over, bounded) -> the pinned pushes.
