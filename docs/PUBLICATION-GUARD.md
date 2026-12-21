@@ -1,4 +1,6 @@
-# Publication guard (PEWORK-268/410, PEDEC-21/23/30)
+# Publication guard (PEWORK-268/410, PEDEC-23/30/43)
+
+PEDEC-43 supersedes PEDEC-21: one paid model, regardless of provider, may act as the sole publisher for canonical `origin/main` and normal `mirror/main` through the existing protected process. Other sessions may prepare/review and hand off; no other session merges or pushes either main. Every publication still follows the guard below.
 
 One decision, reached by every supported way of publishing `main`, **before** any expensive check or ref write.
 Mirror CI cancels the previous `main` push run when a new push lands, so an unguarded push while CI is busy,
