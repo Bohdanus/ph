@@ -533,6 +533,17 @@ describe('GIF visible-only palette (PEWORK-633)', () => {
     expect(pickMismatches(third, 2 * limit + 1, limit)).toBe(0);
   });
 
+  it('bounds a fully opaque sample at the production cap', () => {
+    const cap = 4_194_304;
+    const opaque = new Uint8ClampedArray((cap + 1) * 4).fill(255);
+    const sample = visiblePixelSample(opaque);
+
+    expect(sample.length).toBe(Math.ceil((cap + 1) / 2) * 4);
+    expect(sample.buffer.byteLength).toBe(sample.length);
+    expect(sample[3]).toBe(255);
+    expect(sample[sample.length - 1]).toBe(255);
+  });
+
   it('keeps all 256 colours of a frame without discarded pixels', async () => {
     // rgb565 bins: red steps of 16, green steps of 16, so each of the 256 colours is its own bin.
     const pixels = Array.from({ length: 256 }, (_, index) => [(index & 15) * 16, (index >> 4) * 16, 64, 255]);
