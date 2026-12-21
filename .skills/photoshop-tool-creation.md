@@ -1261,7 +1261,7 @@ vocabulary lives. The house patterns, all verified in-tree:
 | Checkbox            | `type="checkbox" className="h-3.5 w-3.5 rounded border-gray-300 text-blue-600 focus:ring-blue-500"`                                                                                                                                      | the `filled-toggle` checkbox in `Shape.tsx`              |
 | Crowded row         | root becomes `flex h-full flex-row items-center gap-5 overflow-x-auto`                                                                                                                                                                   | the root row of `MagicWand.tsx`                          |
 | Hint / live readout | `text-[10px] text-blue-800 dark:text-blue-300 bg-blue-50 dark:bg-blue-900/20 px-2 py-1 rounded border border-blue-200 dark:border-blue-800`, holding a value from live state such as `selectedPixelCount.toLocaleString()`               | the hint readout in `MagicWand.tsx`                      |
-| Preview swatch      | a fixed 96×48 `<canvas>` over a `chessboard-*` class, fed by the tool's own renderer                                                                                                                                                     | the preview swatch in `Draw.tsx`                         |
+| Preview swatch      | a fixed 96×40 `<canvas>` over a `chessboard-*` class, fed by the tool's own renderer                                                                                                                                                     | the preview swatch in `Draw.tsx`                         |
 
 **No i18n exists.** Every label is a hardcoded English literal. Do not introduce keys.
 
@@ -1272,7 +1272,7 @@ swatch is a hand-positioned `div` plus a hidden `input type="color"`
 those you are building it for the first time: factor it into `buttonStyles.ts`-style
 constants rather than inlining a third copy of `SLIDER_CLASS`. The preview canvas
 carries no `aria-label` and no `title`, pinned on purpose by the
-`it('renders a 96x48 preview surface with no accessible role')` case in
+`it('renders a 96x40 preview surface with no accessible role')` case in
 `src/components/ToolbarsRight/Draw/__tests__/Draw.test.tsx`.
 
 #### The accessible-name contract
