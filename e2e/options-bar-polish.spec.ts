@@ -307,3 +307,50 @@ test.describe('options bar with a committed selection', () => {
     });
   }
 });
+
+test.describe('options bar with a text draft', () => {
+  test.describe.configure({ timeout: OPTIONS_BAR_AUDIT_TEST_TIMEOUT_MS });
+
+  for (const theme of ['dark', 'light'] as const) {
+    test(`${theme}: text editing controls`, async ({ page }) => {
+      await openBlankDocument(page, theme, 1280, 768);
+      const layers = page.getByTitle('Drag to reorder');
+      const initialLayers = await layers.count();
+      await clickToolButton(page, 'text');
+      await expectToolSelected(page, 'text');
+      const bar = page.getByRole('region', { name: 'text tool options', exact: true });
+      await expect(bar).toBeVisible();
+
+      const box = await getWorkspaceCanvas(page).boundingBox();
+      if (!box) throw new Error('The workspace canvas has no visible bounds');
+      await page.mouse.move(box.x + box.width * 0.25, box.y + box.height * 0.25);
+      await page.mouse.down();
+      try {
+        await page.mouse.move(box.x + box.width * 0.65, box.y + box.height * 0.45, { steps: 12 });
+      } finally {
+        await page.mouse.up();
+      }
+      const draft = page.getByTestId('text-edit-overlay');
+      await expect(draft).toBeVisible();
+      await page.keyboard.press('ControlOrMeta+a');
+      await page.keyboard.type('Options audit');
+      await expect(draft).toContainText('Options audit');
+      const commit = bar.getByRole('button', { name: 'Commit', exact: true, includeHidden: true });
+      const cancel = bar.getByRole('button', { name: 'Cancel', exact: true, includeHidden: true });
+      await expect(commit).toBeEnabled();
+      await expect(cancel).toBeEnabled();
+      const audits = [await auditCurrentBar(page, `text draft (${theme})`, true)];
+      const more = bar.getByRole('button', { name: 'More options', exact: true });
+      if (await more.isVisible()) {
+        await more.click();
+        await expect(more).toHaveAttribute('aria-expanded', 'true');
+        await expect(page.locator(`${BAR} [data-bar-overflow]:visible`).first()).toBeVisible();
+        audits.push(await auditCurrentBar(page, `text draft with More open (${theme})`, true));
+      }
+      await cancel.click();
+      await expect(draft).toHaveCount(0);
+      await expect(layers).toHaveCount(initialLayers);
+      expect(report(audits), 'text draft options remain legible and fit').toBe('');
+    });
+  }
+});
