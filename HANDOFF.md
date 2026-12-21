@@ -347,15 +347,15 @@ cap without changing any other codec ceiling.
 
 **The GIF and SVG loaders preflight intrinsic dimensions against the document ceiling.**
 
-| codec | loader budget          | encoder budget         | check before the allocation it bounds?        |
-| ----- | ---------------------- | ---------------------- | --------------------------------------------- |
-| avif  | yes                    | yes                    | yes                                           |
-| tiff  | yes                    | yes                    | yes                                           |
-| bmp   | 100 MP                 | 100 MP                 | yes — before pixel readback and allocation    |
-| gif   | 100 MP                 | 65535/axis             | yes — before data-URL encoding and decode     |
-| ico   | 256/axis               | 1..256/axis            | yes, on both                                  |
-| svg   | 100 MP / 64 MiB source | 100 MP / 64 MiB source | yes — before data URL and native image decode |
-| psd   | yes                    | yes                    | yes — the reference implementation            |
+| codec | loader budget          | encoder budget         | check before the allocation it bounds?           |
+| ----- | ---------------------- | ---------------------- | ------------------------------------------------ |
+| avif  | yes                    | yes                    | yes                                              |
+| tiff  | yes                    | yes                    | yes                                              |
+| bmp   | 100 MP                 | 100 MP                 | yes — before pixel readback and allocation       |
+| gif   | 100 MP                 | 65535/axis             | yes — before Blob URL creation and native decode |
+| ico   | 256/axis               | 1..256/axis            | yes, on both                                     |
+| svg   | 100 MP / 64 MiB source | 100 MP / 64 MiB source | yes — before data URL and native image decode    |
+| psd   | yes                    | yes                    | yes — the reference implementation               |
 
 `psd-utils.ts` — `validateSize()` runs ahead of the decoder, the same ordering `tiff-utils.ts` —
 `assertIfdWithinBudget()` has, so the PSD column is the shape the others were measured against,
@@ -415,7 +415,8 @@ previously needed 100 MB on disk and allocated **3.2 GB** is now rejected from i
 `encodeBmp()` rejects canvases above the same limit before reading back pixels or allocating its
 output buffer. `encodeSvg()` applies the same cap before `canvas.toDataURL('image/png')` reads back
 and base64-encodes the raster embedded in the SVG. The GIF loader checks its 13-byte header and
-logical screen descriptor before wrapping the file in a data URL or invoking the browser decoder.
+logical screen descriptor before creating a Blob URL or invoking the browser decoder. GIF import keeps the
+browser's existing first-frame behavior and releases the temporary URL after decode.
 
 **Files.** `src/contexts/bmp-utils.ts`, `src/contexts/image-load-save-utils.ts`,
 `src/contexts/avif-utils.ts`, `src/contexts/tiff-utils.ts`,
