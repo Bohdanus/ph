@@ -2,11 +2,10 @@ import { render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
- * The three option-bar thumbnails — Paint, Draw and Shape — all set a backing store of exactly
- * `96 x 48` from hardcoded constants and laid out at exactly `96 x 48` CSS px, so the bitmap the
- * browser upscales on a 2x display is 96 px wide no matter what. They are also the only canvases in
- * the app whose bitmap is resampled rather than merely scaled, which is why they read as the softest
- * thing on screen.
+ * The three option-bar thumbnails — Paint, Draw and Shape — use fixed CSS boxes and matching
+ * backing-store geometry. Draw is 96 x 40; Paint and Shape are 96 x 48. They are also the only
+ * canvases in the app whose bitmap is resampled rather than merely scaled, which is why they read
+ * as the softest thing on screen.
  *
  * What must NOT change is the apparent size. `brushScale` is the workspace contain fit, so the
  * thumbnail is a miniature of the stroke at the size it will actually have on the canvas; a dpr
@@ -166,61 +165,71 @@ describe('option-bar thumbnail resolution', () => {
    * is rendered and each is asserted.
    */
   const BARS = [
-    { name: 'Paint', load: async () => (await import('../Paint/Paint.tsx')).createPaintToolbar('brush') },
-    { name: 'Draw', load: async () => (await import('../Draw/Draw.tsx')).default },
-    { name: 'Shape', load: async () => (await import('../Figures/Shape.tsx')).default },
+    {
+      name: 'Paint',
+      height: PREVIEW_HEIGHT,
+      load: async () => (await import('../Paint/Paint.tsx')).createPaintToolbar('brush'),
+    },
+    { name: 'Draw', height: 40, load: async () => (await import('../Draw/Draw.tsx')).default },
+    { name: 'Shape', height: PREVIEW_HEIGHT, load: async () => (await import('../Figures/Shape.tsx')).default },
   ] as const;
 
-  it.each(BARS)('$name keeps a 1:1 store at dpr 1, which is the behaviour that already worked', async ({ load }) => {
-    await withDpr(1, async () => {
-      const Bar = await load();
-      const { container } = render(<Bar />);
-      await vi.waitFor(() => expect(drawMock.size).not.toBeNull());
+  it.each(BARS)(
+    '$name keeps a 1:1 store at dpr 1, which is the behaviour that already worked',
+    async ({ load, height }) => {
+      await withDpr(1, async () => {
+        const Bar = await load();
+        const { container } = render(<Bar />);
+        await vi.waitFor(() => expect(drawMock.size).not.toBeNull());
 
-      expect(previewCanvas(container).width).toBe(PREVIEW_WIDTH);
-      expect(previewCanvas(container).height).toBe(PREVIEW_HEIGHT);
-    });
-  });
+        expect(previewCanvas(container).width).toBe(PREVIEW_WIDTH);
+        expect(previewCanvas(container).height).toBe(height);
+      });
+    }
+  );
 
-  it.each(BARS)('$name multiplies the backing store by the ratio at dpr 2', async ({ load }) => {
+  it.each(BARS)('$name multiplies the backing store by the ratio at dpr 2', async ({ load, height }) => {
     await withDpr(2, async () => {
       const Bar = await load();
       const { container } = render(<Bar />);
       await vi.waitFor(() => expect(drawMock.size).not.toBeNull());
 
       expect(previewCanvas(container).width).toBe(PREVIEW_WIDTH * 2);
-      expect(previewCanvas(container).height).toBe(PREVIEW_HEIGHT * 2);
+      expect(previewCanvas(container).height).toBe(height * 2);
     });
   });
 
   it.each(BARS)(
     '$name pins the CSS box with a class, so a larger store does not enlarge the control',
-    async ({ load }) => {
+    async ({ load, height }) => {
       await withDpr(2, async () => {
         const Bar = await load();
         const { container } = render(<Bar />);
         await vi.waitFor(() => expect(drawMock.size).not.toBeNull());
 
-        // `h-12 w-24` is 48px x 96px — PREVIEW_HEIGHT x PREVIEW_WIDTH. Without it the element would
+        // The fixed height class matches this bar's CSS preview height. Without it the element would
         // take its intrinsic size, which is now the DEVICE size, and the control would double.
-        expect(previewCanvas(container).className).toContain('h-12');
+        expect(previewCanvas(container).className).toContain(height === 40 ? 'h-10' : 'h-12');
         expect(previewCanvas(container).className).toContain('w-24');
       });
     }
   );
 
-  it.each(BARS)('$name renders the stroke at device resolution rather than upscaling a 1x raster', async ({ load }) => {
-    await withDpr(2, async () => {
-      const Bar = await load();
-      await render(<Bar />);
-      await vi.waitFor(() => expect(drawMock.size).not.toBeNull());
+  it.each(BARS)(
+    '$name renders the stroke at device resolution rather than upscaling a 1x raster',
+    async ({ load, height }) => {
+      await withDpr(2, async () => {
+        const Bar = await load();
+        await render(<Bar />);
+        await vi.waitFor(() => expect(drawMock.size).not.toBeNull());
 
-      // The render target is the DEVICE size, so `drawImage` is 1:1. Had the geometry been left at
-      // 1x and only the destination grown, the stroke would have been a doubled bitmap — the same
-      // softness the change exists to remove.
-      expect(drawMock.size).toEqual({ width: PREVIEW_WIDTH * 2, height: PREVIEW_HEIGHT * 2 });
-    });
-  });
+        // The render target is the DEVICE size, so `drawImage` is 1:1. Had the geometry been left at
+        // 1x and only the destination grown, the stroke would have been a doubled bitmap — the same
+        // softness the change exists to remove.
+        expect(drawMock.size).toEqual({ width: PREVIEW_WIDTH * 2, height: height * 2 });
+      });
+    }
+  );
 
   it('scales the stroke width with the store, so the preview is the same apparent weight', async () => {
     // Only `Paint` and `Draw` read a width off the tool args, and only `Paint`'s is the one the
