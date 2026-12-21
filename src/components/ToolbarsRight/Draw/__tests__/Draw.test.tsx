@@ -597,7 +597,7 @@ describe('Draw toolbar', () => {
   });
 
   describe('preview canvas', () => {
-    it('renders a 96x48 preview surface with no accessible role', () => {
+    it('renders a 96x40 preview surface with no accessible role', () => {
       const { spy } = capturePreviewContext();
       try {
         render(<Draw />);
@@ -606,6 +606,7 @@ describe('Draw toolbar', () => {
         expect(canvas).not.toBeNull();
         expect(canvas.width).toBe(PREVIEW_WIDTH);
         expect(canvas.height).toBe(PREVIEW_HEIGHT);
+        expect(canvas).toHaveClass('h-10');
         expect(canvas).not.toHaveAttribute('aria-label');
         expect(canvas).not.toHaveAttribute('title');
       } finally {
