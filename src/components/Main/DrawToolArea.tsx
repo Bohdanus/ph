@@ -203,11 +203,6 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
 
     clearCanvasBackingStore(ctx);
 
-    const drawArgs = {
-      ...args,
-      points: pointsRef.current,
-      ...(args.penType === 'spray' ? { pointTimes: pointTimesRef.current } : {}),
-    };
     const documentPoints = pointsRef.current.map((point) => canvasToDocumentPoint(point, documentFrame));
     const rasterPosition = pointsBoundingPosOutward({ points: documentPoints, lineWidth: args.lineWidth });
     const canvasOrigin = {
@@ -215,11 +210,12 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
       y: rasterPosition.y - documentFrame.y,
     };
     const previewArgs = {
-      ...drawArgs,
+      ...args,
       points: documentPoints.map((point) => ({
         x: point.x - rasterPosition.x,
         y: point.y - rasterPosition.y,
       })),
+      ...(args.penType === 'spray' ? { pointTimes: pointTimesRef.current } : {}),
     };
     ctx.save();
     try {
@@ -235,6 +231,7 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
     } finally {
       ctx.restore();
     }
+
     clipPreviewToSelection(ctx);
 
     if (sprayStrokeActiveRef.current) {

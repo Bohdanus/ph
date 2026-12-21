@@ -395,6 +395,64 @@ describe('GIF transparent palette slot', () => {
   });
 });
 
+describe('GIF opaque palette sampling (PEWORK-1118)', () => {
+  it('keeps both colours in a periodic two-colour frame and decodes every source pixel', async () => {
+    const pixels = Array.from({ length: 16 }, (_, index) => (index % 2 === 0 ? [255, 0, 0, 255] : [0, 0, 255, 255]));
+    const gif = await encode(pixels.length, 1, new Uint8ClampedArray(pixels.flat()), 8);
+    const indices = decodeIndices(imageBlock(gif));
+
+    expect(indices.map((index) => gif.globalColorTable[index]).map((color) => color.join(','))).toEqual(
+      pixels.map((pixel) => pixel.slice(0, 3).join(','))
+    );
+  });
+
+  it('quantifies decoded error on a deterministic high-colour adjacent-bin sample', async () => {
+    const pixels: number[][] = [];
+    // Each pair is distinct in RGBA but shares an RGB565 bin. The 512 bins span 32 red by 16 green values;
+    // a cap of 512 picks one member of each pair. The unsampled training baseline has both members of each bin.
+    for (let redBin = 0; redBin < 32; redBin += 1) {
+      for (let greenBin = 0; greenBin < 16; greenBin += 1) {
+        const red = redBin * 8 + 3;
+        const green = greenBin * 4 + 1;
+        pixels.push([red, green, 23, 255], [red + 1, green, 23, 255]);
+      }
+    }
+    const data = new Uint8ClampedArray(pixels.flat());
+    const fullTraining = await encode(pixels.length, 1, data);
+    const sampledTraining = await encode(pixels.length, 1, new Uint8ClampedArray(data), 512);
+    const decode = (gif: ReturnType<typeof parseGif>) =>
+      decodeIndices(imageBlock(gif)).map((index) => gif.globalColorTable[index]);
+    const fullPixels = decode(fullTraining);
+    const sampledPixels = decode(sampledTraining);
+    let differingPixels = 0;
+    let totalAbsoluteChannelError = 0;
+    let maxChannelError = 0;
+
+    for (let pixel = 0; pixel < fullPixels.length; pixel += 1) {
+      let differs = false;
+      for (let channel = 0; channel < 3; channel += 1) {
+        const error = Math.abs(fullPixels[pixel][channel] - sampledPixels[pixel][channel]);
+        totalAbsoluteChannelError += error;
+        maxChannelError = Math.max(maxChannelError, error);
+        differs ||= error !== 0;
+      }
+      if (differs) differingPixels += 1;
+    }
+
+    // 1,024 distinct RGBA source colours are reduced to 512 training pixels. Against full training, at most 272
+    // decoded pixels differ, with a total RGB delta of at most 272 and no channel moving by more than one step.
+    expect(differingPixels).toBeLessThanOrEqual(272);
+    expect(totalAbsoluteChannelError).toBeLessThanOrEqual(272);
+    expect(maxChannelError).toBeLessThanOrEqual(1);
+  });
+
+  it('preserves byte-identical output for fully opaque frames within the cap', async () => {
+    const data = new Uint8ClampedArray([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255]);
+
+    expect(Array.from(await encodeBytes(4, 1, data))).toEqual(Array.from(await encodeBytes(4, 1, data, 4)));
+  });
+});
+
 describe('GIF visible-only palette (PEWORK-633)', () => {
   it('does not let discarded pixels take palette entries from the visible colours', async () => {
     const visibleColors = Array.from({ length: 16 }, (_, index) => [index * 17, (15 - index) * 17, 85]);
@@ -473,6 +531,17 @@ describe('GIF visible-only palette (PEWORK-633)', () => {
     expect(third.length).toBeLessThanOrEqual(limit * 4);
     expect(third.buffer.byteLength).toBe(third.length);
     expect(pickMismatches(third, 2 * limit + 1, limit)).toBe(0);
+  });
+
+  it('bounds a fully opaque sample at the production cap', () => {
+    const cap = 4_194_304;
+    const opaque = new Uint8ClampedArray((cap + 1) * 4).fill(255);
+    const sample = visiblePixelSample(opaque);
+
+    expect(sample.length).toBe(Math.ceil((cap + 1) / 2) * 4);
+    expect(sample.buffer.byteLength).toBe(sample.length);
+    expect(sample[3]).toBe(255);
+    expect(sample[sample.length - 1]).toBe(255);
   });
 
   it('keeps all 256 colours of a frame without discarded pixels', async () => {

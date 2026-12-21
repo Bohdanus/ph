@@ -22,7 +22,7 @@ import {
 import { TouchSlider } from '../../Common/TouchSlider.tsx';
 
 const PREVIEW_WIDTH = 96;
-const PREVIEW_HEIGHT = 48;
+const PREVIEW_HEIGHT = 40;
 
 const Draw: React.FC<{}> = () => {
   const [{ color, containerRef, totalSize }] = useStore();
@@ -323,11 +323,11 @@ const Draw: React.FC<{}> = () => {
       )}
 
       <div
-        className={`flex h-12 w-24 items-center justify-center flex-shrink-0 ${
+        className={`flex h-10 w-24 items-center justify-center flex-shrink-0 ${
           isLightColor(color) ? 'chessboard-dark' : 'chessboard-light'
         }`}
       >
-        <canvas ref={previewRef} width={PREVIEW_WIDTH * dpr} height={PREVIEW_HEIGHT * dpr} className="h-12 w-24" />
+        <canvas ref={previewRef} width={PREVIEW_WIDTH * dpr} height={PREVIEW_HEIGHT * dpr} className="h-10 w-24" />
       </div>
     </div>
   );
