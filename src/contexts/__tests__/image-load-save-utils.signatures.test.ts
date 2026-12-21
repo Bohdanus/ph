@@ -1105,7 +1105,9 @@ describe('loadImageFile rejection paths', () => {
     const result = await loadDocumentFile(file);
     expect(result).toMatchObject({ fileName: 'maximum.png', image: decoders.image });
 
-    expect(decoders.readerInput?.type).toBe('image/png');
+    expect(decoders.reader).toBeUndefined();
+    expect(decoders.objectUrls).toMatchObject([{ source: file, url: 'blob:decoded-1' }]);
+    expect(decoders.revokedObjectUrls).toEqual(['blob:decoded-1']);
   });
 
   it('rejects APNG animation chunks before opening a standalone PNG', async () => {
@@ -1527,9 +1529,11 @@ describe('loadImageFile rejection paths', () => {
     const decoders = installBrowserDecoders();
     decoders.readerMode = 'error';
 
-    await expect(loadImageFile(new File([pngFileBytes(1, 1)], 'photo.png', { type: 'image/png' }))).rejects.toThrow(
+    await expect(loadImageFile(new File(['<svg/>'], 'photo.svg', { type: 'image/svg+xml' }))).rejects.toThrow(
       'Failed to read file'
     );
+    expect(decoders.reader).toBeDefined();
+    expect(decoders.objectUrls).toHaveLength(0);
   });
 
   it('rejects when the browser cannot decode the bytes', async () => {
@@ -1539,6 +1543,9 @@ describe('loadImageFile rejection paths', () => {
     await expect(loadImageFile(new File([pngFileBytes(1, 1)], 'photo.png', { type: 'image/png' }))).rejects.toThrow(
       'Failed to load image'
     );
+    expect(decoders.reader).toBeUndefined();
+    expect(decoders.objectUrls).toHaveLength(1);
+    expect(decoders.revokedObjectUrls).toEqual(['blob:decoded-1']);
   });
 
   it('rejects a native-decoded image above the shared document pixel budget', async () => {
@@ -2137,7 +2144,12 @@ describe('loadImageFile rejection paths', () => {
       const image = await loadImageFile(file);
 
       expect(image).toBe(decoders.image);
-      if (lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg') || lowerName.endsWith('.webp')) {
+      if (
+        lowerName.endsWith('.jpg') ||
+        lowerName.endsWith('.jpeg') ||
+        lowerName.endsWith('.webp') ||
+        lowerName.endsWith('.png')
+      ) {
         expect(decoders.reader).toBeUndefined();
         expect(decoders.objectUrls).toMatchObject([{ source: file, url: 'blob:decoded-1' }]);
         expect(decoders.imageSrc).toBe('blob:decoded-1');

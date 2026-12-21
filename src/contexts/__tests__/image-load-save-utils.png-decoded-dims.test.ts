@@ -111,6 +111,35 @@ const outcome = async (promise: Promise<HTMLImageElement>) =>
 
 afterEach(() => vi.restoreAllMocks());
 
+describe('PNG Blob URL lifetime', () => {
+  it.each([
+    ['success', { naturalWidth: 7, naturalHeight: 5 }, 'load', undefined],
+    ['decode failure', { naturalWidth: 7, naturalHeight: 5 }, 'error', 'Failed to load image'],
+    [
+      'geometry refusal',
+      { naturalWidth: 10_001, naturalHeight: 10_000 },
+      'load',
+      'Image is too large to open (10001×10000). Maximum is 100000000 pixels.',
+    ],
+  ] as const)('revokes exactly once after %s without a data URL', async (_label, dimensions, mode, error) => {
+    const state = installDecoder(dimensions, mode);
+    const file = pngFile(7, 5);
+    const result = await outcome(loadImageFile(file));
+    expect(state.readerStarted).toBe(0);
+    expect(URL.createObjectURL).toHaveBeenCalledExactlyOnceWith(file);
+    expect(URL.revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:t-1');
+    if (error) expect(result).toMatchObject({ ok: false, message: error });
+    else expect(result.ok).toBe(true);
+  });
+
+  it('creates no URL or reader when preflight refuses the header', async () => {
+    const state = installDecoder({ naturalWidth: 1, naturalHeight: 1 });
+    expect((await outcome(loadImageFile(pngFile(10_001, 10_000)))).ok).toBe(false);
+    expect(state.images + state.readerStarted + state.objectUrls).toBe(0);
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+  });
+});
+
 describe('controls: what holds today', () => {
   it('a PNG whose decoded size equals its header opens', async () => {
     installDecoder({ naturalWidth: 7, naturalHeight: 5 });
