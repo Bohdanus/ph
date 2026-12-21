@@ -9,7 +9,7 @@ const TOOLBAR_BASE_CLASS =
 const ToolbarHorizontal = () => {
   const [{ hasImage, toolName }] = useStore();
   const wrapperRef = useRef<HTMLDivElement>(null);
-  const { overflowing, open, setOpen } = useBarOverflow(
+  const { overflowing, open, setOpen, moreButtonRef } = useBarOverflow(
     wrapperRef,
     `${hasImage ? 'image' : 'empty'}:${toolName ?? ''}`
   );
@@ -67,6 +67,7 @@ const ToolbarHorizontal = () => {
       </div>
       {overflowing && (
         <button
+          ref={moreButtonRef}
           type="button"
           aria-expanded={open}
           aria-label="More options"

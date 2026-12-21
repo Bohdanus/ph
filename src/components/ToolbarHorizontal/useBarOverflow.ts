@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 
 /**
  * Mouse-and-desktop overflow policy for the options bar (UI-POLISH epic): when a tool's controls do not fit
@@ -40,6 +40,7 @@ const tagHelp = (row: HTMLElement) => {
 export function useBarOverflow(wrapperRef: RefObject<HTMLElement | null>, toolKey: string) {
   const [overflowing, setOverflowing] = useState(false);
   const [open, setOpen] = useState(false);
+  const moreButtonRef = useRef<HTMLButtonElement>(null);
 
   const measure = useCallback(() => {
     const wrapper = wrapperRef.current;
@@ -116,11 +117,16 @@ export function useBarOverflow(wrapperRef: RefObject<HTMLElement | null>, toolKe
   useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false);
+      if (event.key !== 'Escape') return;
+      const active = document.activeElement;
+      if (active && wrapperRef.current?.contains(active) && active.closest('[data-bar-overflow]')) {
+        moreButtonRef.current?.focus();
+      }
+      setOpen(false);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open]);
+  }, [open, wrapperRef]);
 
-  return { overflowing: overflowing, open: open && overflowing, setOpen };
+  return { overflowing, open: open && overflowing, setOpen, moreButtonRef };
 }
