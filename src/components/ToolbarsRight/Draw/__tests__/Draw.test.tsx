@@ -7,7 +7,7 @@ import type { DrawToolArgs, PenType } from '../../../../tools/draw.ts';
 import { PAINT_FLOW_DEFAULT } from '../../../../util/brush-airbrush.ts';
 
 const PREVIEW_WIDTH = 96;
-const PREVIEW_HEIGHT = 48;
+const PREVIEW_HEIGHT = 40;
 
 const storeState = vi.hoisted(() => ({
   color: '#000000',
