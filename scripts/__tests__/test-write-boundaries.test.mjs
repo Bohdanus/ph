@@ -501,8 +501,8 @@ const REVIEWED = {
   },
   'ci-evidence-collector.test.mjs': {
     scope:
-      'Collector/model tests use synthetic in-memory reports and injected provider/journal adapters; unique OS temporary directories hold the durable-journal, replay, and CLI path regression files and are removed after each test. The CLI regression invokes one isolated bounded parser child, and the non-Windows special-file regression creates a FIFO only inside its temporary artifact root; no repository, network or database is touched.',
-    patterns: `filesystem-write:mkdtemp=11 filesystem-write:mkdir=3 filesystem-write:rm=1 filesystem-write:writeFile=17 filesystem-write:symlink=2 subprocess:execFileSync=1`,
+      'Collector/model tests use synthetic in-memory reports and injected provider/journal adapters; one helper creates unique OS temporary directories under the real path of the system temp root for the durable-journal, replay, and CLI path regression files, and afterEach removes those directories. The CLI regression invokes one isolated bounded parser child, and the non-Windows special-file regression creates a FIFO only inside its temporary artifact root; no repository, network or database is touched.',
+    patterns: `filesystem-write:mkdtemp=1 filesystem-write:mkdir=3 filesystem-write:rm=1 filesystem-write:writeFile=17 filesystem-write:symlink=2 subprocess:execFileSync=1`,
   },
   'ci-brief.test.mjs': {
     scope:

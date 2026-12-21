@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -27,6 +27,7 @@ vi.setConfig({ testTimeout: 15_000 });
 
 const temporaryDirectories = [];
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const makeTempDirectory = async (prefix) => mkdtemp(join(await realpath(tmpdir()), prefix));
 const taskId = 'PEWORK-146';
 const h0CaseManifest = JSON.parse(readFileSync('scripts/__tests__/fixtures/ci-evidence-h0-cases.json', 'utf8'));
 const h0Projection = JSON.parse(readFileSync('scripts/__tests__/fixtures/ci-evidence-h0-reports.json', 'utf8'));
@@ -1231,7 +1232,7 @@ describe('offline artifact CLI arguments', () => {
 
 describe('offline artifact CLI input', () => {
   it('accepts a trusted local manifest and rejects symlinks escaping the artifact root', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'ci-evidence-cli-'));
+    const directory = await makeTempDirectory('ci-evidence-cli-');
     temporaryDirectories.push(directory);
     const artifactRoot = join(directory, 'artifacts');
     await mkdir(artifactRoot);
@@ -1362,7 +1363,7 @@ describe('offline artifact CLI input', () => {
 
   it('rejects special files without blocking while opening them', async () => {
     if (process.platform === 'win32') return;
-    const directory = await mkdtemp(join(tmpdir(), 'ci-evidence-special-file-'));
+    const directory = await makeTempDirectory('ci-evidence-special-file-');
     temporaryDirectories.push(directory);
     const artifactRoot = join(directory, 'artifacts');
     await mkdir(artifactRoot);
@@ -1395,7 +1396,7 @@ describe('controller-bound CLI model integration', () => {
   it.skipIf(process.platform === 'win32')(
     'keeps deterministic collection model-free and replays only the manifest-bound persisted question result',
     async () => {
-      const directory = await mkdtemp(join(tmpdir(), 'ci-evidence-controller-cli-'));
+      const directory = await makeTempDirectory('ci-evidence-controller-cli-');
       temporaryDirectories.push(directory);
       const artifactRoot = join(directory, 'artifacts');
       await mkdir(artifactRoot);
@@ -1679,7 +1680,7 @@ describe('conditional one-shot free interpretation', () => {
         text: 'Is this named synthetic failure independently explained?',
       };
       const cache = new Map();
-      const directory = await mkdtemp(join(tmpdir(), 'ci-evidence-task-budget-'));
+      const directory = await makeTempDirectory('ci-evidence-task-budget-');
       temporaryDirectories.push(directory);
       const journal = createFileAttemptJournal(directory);
       let calls = 0;
@@ -1728,7 +1729,7 @@ describe('conditional one-shot free interpretation', () => {
     async () => {
       const packet = packetFixture();
       const question = questionFor(packet);
-      const directory = await mkdtemp(join(tmpdir(), 'ci-evidence-journal-replay-'));
+      const directory = await makeTempDirectory('ci-evidence-journal-replay-');
       temporaryDirectories.push(directory);
       let calls = 0;
       const shared = {
@@ -1815,7 +1816,7 @@ describe('conditional one-shot free interpretation', () => {
     async () => {
       const packet = packetFixture();
       const question = questionFor(packet);
-      const directory = await mkdtemp(join(tmpdir(), 'ci-evidence-journal-interrupted-'));
+      const directory = await makeTempDirectory('ci-evidence-journal-interrupted-');
       temporaryDirectories.push(directory);
       const journal = createFileAttemptJournal(directory);
       const cacheKey = modelCacheKey({
@@ -2557,7 +2558,7 @@ describe('Windows journal durability boundary', () => {
   it('refuses model extraction before a provider call when directory fsync is unavailable', async () => {
     const packet = packetFixture();
     const question = questionFor(packet);
-    const directory = await mkdtemp(join(tmpdir(), 'ci-evidence-journal-windows-'));
+    const directory = await makeTempDirectory('ci-evidence-journal-windows-');
     temporaryDirectories.push(directory);
     const platform = Object.getOwnPropertyDescriptor(process, 'platform');
     let calls = 0;
@@ -2593,7 +2594,7 @@ describe('Windows journal durability boundary', () => {
 
 describe.skipIf(process.platform === 'win32')('durable call allowance file journal', () => {
   it('fails closed when a result record exists without its reservation record', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'ci-evidence-journal-orphan-'));
+    const directory = await makeTempDirectory('ci-evidence-journal-orphan-');
     temporaryDirectories.push(directory);
     const reservationKey = sha256(Buffer.from(JSON.stringify({ taskId, attempt: 1, budget: 'h1-one-shot' })));
     const cacheKey = 'c'.repeat(64);
@@ -2616,7 +2617,7 @@ describe.skipIf(process.platform === 'win32')('durable call allowance file journ
     });
     expect(lookup).toEqual({ status: 'blocked' });
 
-    const nullDirectory = await mkdtemp(join(tmpdir(), 'ci-evidence-journal-null-orphan-'));
+    const nullDirectory = await makeTempDirectory('ci-evidence-journal-null-orphan-');
     temporaryDirectories.push(nullDirectory);
     await writeFile(join(nullDirectory, reservationKey + '.result.json'), 'null', { mode: 0o600 });
     const nullLookup = await createFileAttemptJournal(nullDirectory).lookup({
@@ -2629,7 +2630,7 @@ describe.skipIf(process.platform === 'win32')('durable call allowance file journ
     });
     expect(nullLookup).toEqual({ status: 'blocked' });
 
-    const nullReservationDirectory = await mkdtemp(join(tmpdir(), 'ci-evidence-journal-null-reservation-'));
+    const nullReservationDirectory = await makeTempDirectory('ci-evidence-journal-null-reservation-');
     temporaryDirectories.push(nullReservationDirectory);
     await writeFile(join(nullReservationDirectory, reservationKey + '.reserved.json'), 'null', { mode: 0o600 });
     const nullReservationLookup = await createFileAttemptJournal(nullReservationDirectory).lookup({
@@ -2644,7 +2645,7 @@ describe.skipIf(process.platform === 'win32')('durable call allowance file journ
   });
 
   it('atomically reserves each allowance once and stores a separate fsynced outcome', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'ci-evidence-journal-'));
+    const directory = await makeTempDirectory('ci-evidence-journal-');
     temporaryDirectories.push(directory);
     const syncedDirectories = [];
     const journal = createFileAttemptJournal(directory, {
