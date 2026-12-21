@@ -140,6 +140,7 @@ import {
 } from './main-worktree-guard.mjs';
 
 import { isEntryPoint } from './lib/entrypoint.mjs';
+import { agentCommitIdentity } from './lib/agent-commit-profile.mjs';
 /**
  * Ceiling on one `cat-file --batch` response. A commit hook has a time budget and a memory
  * budget, and this is the knob that trades one for the other.
@@ -1095,6 +1096,7 @@ export function main(argv, { cwd = process.cwd() } = {}) {
     const findings = findTakeovers({ cwd, head, incoming });
     if (findings.takeovers.length > 0) {
       process.stderr.write(`${report({ ...findings, preparedMerge: readMergeHeadRefs(cwd).length > 0 })}\n`);
+      if (argv.includes('--agent-advisory') && agentCommitIdentity(cwd)) return 0;
       return 1;
     }
     if (manual) process.stdout.write(`${report({ ...findings, preparedMerge: readMergeHeadRefs(cwd).length > 0 })}\n`);

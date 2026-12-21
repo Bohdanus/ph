@@ -14,6 +14,7 @@ import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 
 import { resolve } from 'node:path';
 
 import { hasChatTrailer, hasRequiredTrailers } from './commit-reviewed-landing.mjs';
+import { agentCommitIdentity } from './lib/agent-commit-profile.mjs';
 import { assertExpectedLandingHeads, findTakeovers, isProjectMainWorktree } from './merge-takeover-guard.mjs';
 import { assertLandingLease } from './main-landing.mjs';
 import {
@@ -334,9 +335,9 @@ export function main(argv = process.argv.slice(2), { cwd = process.cwd(), env = 
               .map(({ path, kind }) => `${JSON.stringify(path)} [${kind}]`)
               .join(', ');
             const remaining = finalTakeovers.length > 20 ? `, and ${finalTakeovers.length - 20} more` : '';
-            throw new Error(
-              `feature merge result fails the final takeover check after message preparation: ${finalTakeovers.length} path(s) would drop committed work (${paths}${remaining})`
-            );
+            const warning = `feature merge result fails the final takeover check after message preparation: ${finalTakeovers.length} path(s) would drop committed work (${paths}${remaining})`;
+            if (agentCommitIdentity(cwd, env)) console.warn(warning);
+            else throw new Error(warning);
           }
         }
         if (

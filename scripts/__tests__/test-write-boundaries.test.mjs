@@ -372,6 +372,11 @@ const REVIEWED = {
       'Git and hook fixtures use temporary repositories; review child cwd and any environment passed to subprocesses.',
     patterns: `filesystem-write:mkdtempSync=15 filesystem-write:mkdirSync=6 filesystem-write:rmSync=19 filesystem-write:writeFileSync=39 subprocess:execFileSync=1 subprocess:spawnSync=50`,
   },
+  'agent-commit-profile.test.mjs': {
+    scope:
+      'Each case creates and removes a disposable Git repository and linked task worktree under a unique OS temporary directory, copies scripts and hooks there, and runs real Git commits, merges and ref updates only in that fixture. Its node_modules link points to installed dependencies for module resolution; no production refs, network or database are touched.',
+    patterns: `filesystem-write:chmodSync=1 filesystem-write:cpSync=2 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:symlinkSync=1 filesystem-write:writeFileSync=11 subprocess:spawnSync=1`,
+  },
   'merge-release.test.mjs': {
     scope: 'Git and filesystem fixtures use a unique temporary repository.',
     patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=4 subprocess:execFileSync=3 subprocess:spawnSync=1`,
@@ -497,8 +502,8 @@ const REVIEWED = {
   },
   'ci-evidence-collector.test.mjs': {
     scope:
-      'Collector/model tests use synthetic in-memory reports and injected provider/journal adapters; unique OS temporary directories hold the durable-journal, replay, and CLI path regression files and are removed after each test. The CLI regression invokes one isolated bounded parser child, and the non-Windows special-file regression creates a FIFO only inside its temporary artifact root; no repository, network or database is touched.',
-    patterns: `filesystem-write:mkdtemp=11 filesystem-write:mkdir=3 filesystem-write:rm=1 filesystem-write:writeFile=17 filesystem-write:symlink=2 subprocess:execFileSync=1`,
+      'Collector/model tests use synthetic in-memory reports and injected provider/journal adapters; one helper creates unique OS temporary directories under the real path of the system temp root for the durable-journal, replay, and CLI path regression files, and afterEach removes those directories. The CLI regression invokes one isolated bounded parser child, and the non-Windows special-file regression creates a FIFO only inside its temporary artifact root; no repository, network or database is touched.',
+    patterns: `filesystem-write:mkdtemp=1 filesystem-write:mkdir=3 filesystem-write:rm=1 filesystem-write:writeFile=17 filesystem-write:symlink=2 subprocess:execFileSync=1`,
   },
   'ci-brief.test.mjs': {
     scope:
