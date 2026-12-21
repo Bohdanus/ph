@@ -110,7 +110,7 @@ const ALLOWED_SITES: readonly Entry[] = [
     triggers: ['open', 'drop', 'paste'],
     sees16Bit: 'yes',
     reason:
-      'PNG, GIF, SVG and any type without its own loader: FileReader data URL into new Image(). rejectOversizedPng reads a PNG header bit depth only to validate it, then the browser decodes a 16-bit PNG to 8 bits.',
+      'PNG and GIF: format preflight, then a scoped blob URL into new Image(); GIF retains the first-frame behavior. SVG and types without their own loader use a FileReader data URL. rejectOversizedPng reads a PNG header bit depth only to validate it, then the browser decodes a 16-bit PNG to 8 bits.',
   },
   {
     file: 'src/contexts/image-load-save-utils.ts',

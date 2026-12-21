@@ -33,9 +33,8 @@ of its own and fails the run with "no tests found".
 
 ## `split-half-red-blue.png`
 
-The only fixture. 64x64 RGBA, 181 bytes, two solid halves and no anti-aliased
-edge, so a spec can assert exact RGB values instead of sampling a colour and
-hoping:
+64x64 RGBA, 181 bytes, two solid halves and no anti-aliased edge, so a spec can
+assert exact RGB values instead of sampling a colour and hoping:
 
 | columns           | rgba             | hex       |
 | ----------------- | ---------------- | --------- |
@@ -82,6 +81,34 @@ sharp('e2e/fixtures/split-half-red-blue.png').ensureAlpha().raw().toBuffer({reso
 ```
 
 It must print `64x64 mismatching pixels: 0`.
+
+## `transparent-two-frame.gif`
+
+745 bytes, generated locally with the existing `gifenc` dependency at 64x64. Frame one has
+four solid-color quadrants with four asymmetric transparent pixels; frame two
+has a green-and-magenta checker pattern. Its long first-frame delay keeps the
+browser's initial decoded frame deterministic while the importer snapshots it.
+`e2e/file-roundtrip.spec.ts` compares the imported pixels with the old data-URL
+decode path, then checks that the imported raster remains intact after its Blob
+URL has been revoked.
+
+The first-frame quadrant colors are red, blue, green, and yellow from
+top-left to bottom-right. Transparent pixels are at `(5,7)`, `(42,11)`,
+`(23,51)`, and `(55,38)`. The generator and E2E test independently encode
+these exact pixels. Its SHA-256 is
+`6ece5e240b5f4f4ec7c6783177c9c79d024bb016a70634f7e5b87f8096735112`.
+
+### Regenerate
+
+```bash
+node e2e/fixtures/generate-transparent-two-frame-gif.mjs
+```
+
+The generator writes both indexed frames and the transparent palette entry
+directly. It downloads no input and does not rely on an external image editor.
+The signature, dimensions and two frame blocks are pinned by
+`image-load-save-utils.signatures.test.ts`; browser import pixels are checked by
+`e2e/file-roundtrip.spec.ts`.
 
 ## `landscape-photo.jpg`
 

@@ -2227,8 +2227,9 @@ export const loadImageFile = async (file: File, detectedMimeType?: string): Prom
 
   const source = flattenedPng ?? (detectedMimeType ? new Blob([file], { type: detectedMimeType }) : file);
 
-  // PNG admission rejects animated and malformed files before the shared URL lifetime begins.
-  if (isPng || isWebp || isJpeg) {
+  // These formats stay on the native decoder path after their existing admission checks, so
+  // opening a GIF does not create a base64 copy of the complete source.
+  if (isGif || isPng || isWebp || isJpeg) {
     const loadImage = (url: string): Promise<HTMLImageElement> =>
       new Promise((resolve, reject) => {
         const img = new Image();

@@ -118,8 +118,10 @@ describe('document file routing', () => {
   it.each([
     ['renamed.gif', new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]), 'image/gif'],
     ['renamed.bin', '<svg xmlns="http://www.w3.org/2000/svg"></svg>', 'image/svg+xml'],
-  ])('loads signature-detected %s through the native image decoder', async (name, content, mimeType) => {
+  ])('loads format-detected %s through the native image decoder', async (name, content, mimeType) => {
     const file = new File([content], name, { type: '' });
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:signature-image');
+    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
     let reader!: { onload: (event: { target: { result: string } }) => void; readAsDataURL: (value: Blob) => void };
     let readerInput!: Blob;
     let image!: HTMLImageElement;
@@ -144,11 +146,24 @@ describe('document file routing', () => {
     } as unknown as typeof Image);
 
     const promise = loadDocumentFile(file);
-    await vi.waitFor(() => expect(readerInput).toBeInstanceOf(Blob));
-    expect(readerInput.type).toBe(mimeType);
-    reader.onload({ target: { result: `data:${mimeType};base64,test` } });
+    if (mimeType === 'image/gif') {
+      await vi.waitFor(() => expect(image?.src).toBe('blob:signature-image'));
+      expect(createUrl).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: 'image/gif' }));
+      expect(readerInput).toBeUndefined();
+      expect(revokeUrl).not.toHaveBeenCalled();
+    } else {
+      await vi.waitFor(() => expect(readerInput).toBeInstanceOf(Blob));
+      expect(readerInput.type).toBe(mimeType);
+      reader.onload({ target: { result: `data:${mimeType};base64,test` } });
+    }
     image.onload!(new Event('load'));
     await expect(promise).resolves.toEqual({ fileName: name, image });
+    if (mimeType === 'image/gif') {
+      expect(revokeUrl).toHaveBeenCalledExactlyOnceWith('blob:signature-image');
+    } else {
+      expect(createUrl).not.toHaveBeenCalled();
+      expect(revokeUrl).not.toHaveBeenCalled();
+    }
   });
 
   it.each([
