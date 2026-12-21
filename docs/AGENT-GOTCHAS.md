@@ -29,7 +29,7 @@ An agent's context is the scarcest thing in a session. In one long orchestration
 - New cards: `insert into work_items (title, body, lane, created_by, dependencies)` with `dependencies` as an array literal such as `'{PEWORK-188}'` or `'{}'`; the code is allocated by a sequence. A duplicate-key error on the code means another agent took that number in the same moment: retry the same insert. A claimed card cannot go straight to Review: go through In progress.
 - Report problems, contradictions and findings to Dot through King messages, not as owner tasks. The owner does not micromanage. (documents id 10)
 - Label each fact OBSERVED-GITHUB, REPORTED-AGENT, EXECUTED-TEST, INDEPENDENT-REVIEW, HYPOTHESIS or UNKNOWN, with date, SHA and browser. Review is not approval; Done is not released.
-- Free Claude or Sonnet without push authority delivers results in Supabase and never pushes or opens a PR. Paid Claude is the main publisher (decisions 3 and 6) unless the owner directs otherwise in the current chat.
+- Free Claude or Sonnet without push authority delivers results in Supabase and never pushes or opens a PR. Under PEDEC-43, one paid model, regardless of provider, may act as the sole publisher for canonical `origin/main` and normal `mirror/main`; other sessions may prepare/review and hand off, and no other session merges or pushes either main.
 - Notion is a read-only archive. Check the message cursor and changed rows with overlap before concluding anything about the queue.
 
 ## Landing, push, mirror
