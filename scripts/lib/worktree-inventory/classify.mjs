@@ -145,8 +145,10 @@ export const LIVE_WINDOW_MS = 30 * 60 * 1000;
  * demonstrably happen here".
  *
  * The two-hour width is the operator's stale-candidate threshold. A worktree
- * with a command recorded inside this window is not a deletion candidate; the
- * full session/family and overlay checks still decide whether it is dead.
+ * with a command inside it is normally not a deletion candidate. The cost of being wrong
+ * is a live agent's work, while the cost of being right is one worktree retained
+ * a few hours longer. The separate 30-minute live-session signal and the full
+ * session/family and overlay checks still matter.
  */
 export const RECENT_IO_WINDOW_MS = 2 * 60 * 60 * 1000;
 

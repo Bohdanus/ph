@@ -1,3 +1,5 @@
+import { publishDocumentSurfaces, registerDocumentSurface } from '../../util/document-surfaces.ts';
+import { createMockCanvasContext } from '../../test/setup.ts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useApp } from '../useApp.ts';
 import { createMockImageBitmap } from '@/__tests__/fixtures/canvas.ts';
@@ -20,6 +22,7 @@ import type { ToolName } from '../../contexts/tool-types.ts';
 
 const harness = vi.hoisted(() => ({
   state: {
+    documentId: 'old-document',
     canvasRef: { current: null as HTMLCanvasElement | null },
     toolOverlayRef: { current: null as HTMLCanvasElement | null },
     rectOverlayRef: { current: null as HTMLCanvasElement | null },
@@ -96,6 +99,23 @@ function createCanvas(width = 640, height = 480) {
 describe('useApp document import', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement) {
+      return createMockCanvasContext(this);
+    });
+    for (const ref of [harness.state.canvasRef, harness.state.toolOverlayRef, harness.state.rectOverlayRef]) {
+      registerDocumentSurface(ref, {
+        current: () => ref.current,
+        replace: (next) => {
+          ref.current = next;
+        },
+      });
+    }
+    harness.dispatch.mockImplementation((action) => {
+      if (action.type === 'REPLACE_DOCUMENT') {
+        harness.state.documentId = action.payload.documentId;
+        publishDocumentSurfaces(harness.state.canvasRef, action.payload.documentId);
+      }
+    });
     harness.state.canvasRef.current = createCanvas();
     harness.state.toolOverlayRef.current = createCanvas();
     harness.state.rectOverlayRef.current = createCanvas();
@@ -179,7 +199,9 @@ describe('useApp document import', () => {
       true
     );
 
-    expect([canvas.width, canvas.height]).toEqual([20, 30]);
+    expect([harness.state.canvasRef.current!.width, harness.state.canvasRef.current!.height]).toEqual([20, 30]);
+    expect(harness.state.canvasRef.current).not.toBe(canvas);
+    expect([canvas.width, canvas.height]).toEqual([640, 480]);
   });
 
   it('snapshots the baseline layers with copied positions', async () => {

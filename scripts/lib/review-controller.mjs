@@ -17,6 +17,7 @@
  *  - concurrency adapts: +1 after `growAfter` clean completions, halved on a rate limit, bounded by `maxConcurrency`.
  */
 
+import { runCiEvidenceBatch } from './ci-evidence/admission.mjs';
 import {
   authorConflict,
   chunkTag,
@@ -84,6 +85,7 @@ export async function runController({
   allowRoute = (resolved) => DEFAULT_ROUTE_PATTERN.test(String(resolved ?? '')),
   canary = null,
   callTimeoutMs = DEFAULT_CALL_TIMEOUT_MS,
+  ciEvidence = null,
 }) {
   if (!Array.isArray(routes) || routes.length === 0) throw new RangeError('runController needs at least one route');
   if (!Number.isInteger(maxConcurrency) || maxConcurrency < MIN_CONCURRENCY || maxConcurrency > MAX_CONCURRENCY) {
@@ -321,6 +323,17 @@ export async function runController({
     drainInbox();
   }
 
+  // Existing critical review work drains before optional evidence inference starts.
+  if (ciEvidence !== null) {
+    try {
+      if (!ciEvidence.admission?.owns(journal)) throw new Error('evidence-controller-journal-mismatch');
+      const results = await runCiEvidenceBatch(ciEvidence);
+      summary.ciEvidence = results.map(({ status, requestId, key, reason }) => ({ status, requestId, key, reason }));
+    } catch {
+      // Optional evidence failures must not suppress the existing review/CI controller.
+      summary.ciEvidence = [{ status: 'unavailable' }];
+    }
+  }
   const packets = [...journal.packets().values()];
   const count = (status) => packets.filter((p) => p.status === status).length;
   const parked = {};

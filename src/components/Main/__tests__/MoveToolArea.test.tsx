@@ -37,6 +37,7 @@ const h = vi.hoisted(() => {
     setActiveLayer: vi.fn(),
     clearSelection: vi.fn(),
     dispatch: vi.fn(),
+    antsProps: { current: null as { viewZoomRef?: { current: number } } | null },
     antsDraw: vi.fn(),
     antsClear: vi.fn(),
     getLayerIdByPoint: vi.fn<(layers: unknown, point: { x: number; y: number }) => string | null>(() => null),
@@ -83,6 +84,7 @@ const storeState = {
   activeLayerId: 'layer-1' as LayerId | null,
   layers,
   totalSize: { width: 800, height: 600 },
+  viewState: { zoom: 1, fitScaleCompensation: 1 },
   documentFrame: null as { x: number; y: number; width: number; height: number } | null,
 };
 
@@ -109,10 +111,10 @@ vi.mock('../../../hooks/useApp.ts', () => ({
 }));
 
 vi.mock('../../../hooks/useAnts.ts', () => ({
-  useMarchingAnts: () => ({
-    draw: h.antsDraw,
-    clear: h.antsClear,
-  }),
+  useMarchingAnts: (props: { viewZoomRef?: { current: number } }) => {
+    h.antsProps.current = props;
+    return { draw: h.antsDraw, clear: h.antsClear };
+  },
 }));
 
 vi.mock('../../../contexts/layer-utils.ts', () => ({
@@ -155,6 +157,19 @@ function pressOn(layerId: LayerId | null, point = { x: 5, y: 5 }) {
 }
 
 describe('MoveToolArea', () => {
+  it('updates the live hover zoom ref when view magnification changes', () => {
+    storeState.viewState = { zoom: 2, fitScaleCompensation: 1.5 };
+    const { rerender, unmount } = renderArea();
+    const ref = h.antsProps.current?.viewZoomRef;
+    expect(ref?.current).toBe(3);
+    storeState.viewState = { zoom: 0.5, fitScaleCompensation: 1 };
+    rerender(<MoveToolArea className="test" />);
+    expect(h.antsProps.current?.viewZoomRef).toBe(ref);
+    expect(ref?.current).toBe(0.5);
+    unmount();
+    storeState.viewState = { zoom: 1, fitScaleCompensation: 1 };
+  });
+
   beforeEach(() => {
     h.tempUpdateLayer.mockReset();
     h.cancelLayerPreview.mockReset();

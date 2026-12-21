@@ -1,3 +1,5 @@
+import { DocumentSurface } from './DocumentSurface.tsx';
+import { publishDocumentSurfaces } from '../../util/document-surfaces.ts';
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Ref } from 'react';
 import { ImageChooserOptions } from '../ImageChooser/ImageChooser.tsx';
 import { useImageChooser } from '../ImageChooser/useImageChooser.ts';
@@ -261,7 +263,11 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
   const dpr = useDevicePixelRatio();
   const fitScale = useWorkspaceFitScale();
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    publishDocumentSurfaces(canvasRef, documentId);
+  }, [canvasRef, documentId]);
+
+  useLayoutEffect(() => {
     drawAllLayers();
   }, [documentFrame, drawAllLayers, layers]);
 
@@ -288,7 +294,7 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
     if (selectionAntsOverlayRef.current) {
       resizeCanvas(selectionAntsOverlayRef.current, width, height, dpr);
     }
-  }, [rectOverlayRef, toolOverlayRef, totalSize, dpr]);
+  }, [rectOverlayRef, toolOverlayRef, totalSize, dpr, documentId]);
 
   const handleDragOver = (event: React.DragEvent) => {
     if (event.dataTransfer.types.includes('Files')) {
@@ -427,8 +433,8 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
         style={{ display: hasImage ? undefined : 'none' }}
       >
         <div className="zoom-container relative h-full w-full" style={{ transform: viewTransform }}>
-          <canvas
-            ref={canvasRef}
+          <DocumentSurface
+            surfaceRef={canvasRef}
             data-testid="workspace-canvas"
             className="h-full w-full object-contain pointer-events-none"
           />
@@ -449,8 +455,8 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
             }}
           />
         </div>
-        <canvas
-          ref={toolOverlayRef}
+        <DocumentSurface
+          surfaceRef={toolOverlayRef}
           data-testid="tool-overlay-canvas"
           className="h-full w-full object-contain absolute pointer-events-none"
           style={{
@@ -502,8 +508,8 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
               : 'none',
           }}
         />
-        <canvas
-          ref={rectOverlayRef}
+        <DocumentSurface
+          surfaceRef={rectOverlayRef}
           data-testid="rect-overlay-canvas"
           className="h-full w-full object-contain absolute pointer-events-none"
           style={{

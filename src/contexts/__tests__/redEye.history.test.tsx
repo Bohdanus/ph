@@ -5,6 +5,8 @@ import { StoreProvider, useStore } from '../StoreContext.tsx';
 import { useLayers } from '../useLayer.ts';
 import { useHistory } from '../useHistory.ts';
 import { replayDurableDocument } from '../durable-replay.ts';
+import { AssetRegistry } from '../asset-registry.ts';
+import { materializeDocument } from '../materialization.ts';
 import type { Layer } from '../layer-types.ts';
 import type { ToolArgs } from '../tool-types.ts';
 import { RED_EYE_DARKEN_ALGORITHM } from '../../tools/redEye.ts';
@@ -278,4 +280,34 @@ describe('red-eye algorithm discriminator through the real writer, undo/redo and
       ]).toEqual(expected);
     }
   });
+});
+
+it('recovers both recorded variants through real document materialization', async () => {
+  for (const [extra, expected] of [
+    [{ algorithm: RED_EYE_DARKEN_ALGORITHM }, [0, 0, 0, 255]],
+    [{}, [80, 0, 0, 255]],
+  ] as const) {
+    const { result, redLayerId } = seedDocument();
+    await dispatch(result, redLayerId, redEyeArgs(extra));
+    const replay = replayDurableDocument(result.current.store.durableDocument!);
+    const registry = new AssetRegistry();
+    try {
+      const recovered = await materializeDocument(replay, {
+        documentId: replay.documentId,
+        baselineAssetGeneration: registry.getDocumentGeneration(replay.documentId),
+        operationSetRevision: 0,
+        assetRegistry: registry,
+      });
+      try {
+        const bitmap = recovered.layers[redLayerId]!.bitmap as unknown as PixelSource;
+        const offset = (CLICK.y * bitmap.width + CLICK.x) * 4;
+        expect([...bitmap.pixels.subarray(offset, offset + 4)]).toEqual(expected);
+        expect([...bitmap.pixels.subarray(0, 4)]).toEqual(PIXEL);
+      } finally {
+        recovered.release();
+      }
+    } finally {
+      registry.shutdown();
+    }
+  }
 });

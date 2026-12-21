@@ -6,6 +6,8 @@ import type { Layer } from '../../contexts/layer-types.ts';
 import type { PsdDocument } from '../../contexts/psd-utils.ts';
 import type { ImageUploadResponse } from '../../contexts/useFile.tsx';
 
+// Surface staging is covered by document-surfaces and the real-browser PSD matrix.
+vi.mock('../../util/document-surfaces.ts', () => ({ prepareDocumentSurfaces: () => ({ cancel: vi.fn() }) }));
 const harness = vi.hoisted(() => {
   const events: string[] = [];
   const listeners = new Set<() => void>();
@@ -29,6 +31,7 @@ const harness = vi.hoisted(() => {
   };
 
   return {
+    documentId: 'old-document',
     canvas,
     canvasSize,
     currentArgs: { current: {} as Record<string, unknown> },
@@ -55,6 +58,7 @@ const layerMocks = vi.hoisted(() => ({
 vi.mock('../../contexts/StoreContext.tsx', () => ({
   useStore: () => [
     {
+      getCurrentState: () => ({ documentId: harness.documentId }),
       canvasRef: { current: harness.canvas },
       clearPreviewLayers: vi.fn(),
       currentArgs: harness.currentArgs,
@@ -128,6 +132,9 @@ describe('useApp setImageFromUpload', () => {
     harness.fileName.current = 'untitled.png';
     harness.dispatch.mockImplementation((action: { type: string; payload?: unknown }) => {
       harness.events.push(action.type);
+      if (action.type === 'REPLACE_DOCUMENT') {
+        harness.documentId = (action.payload as { documentId: string }).documentId;
+      }
       if (action.type === 'SET_FILE_NAME' && typeof action.payload === 'string') {
         harness.fileName.current = action.payload;
         for (const listener of [...harness.listeners]) listener();
@@ -400,12 +407,7 @@ describe('useApp setImageFromUpload', () => {
 
     // The adoption lands after the replacement: the presentation scope is keyed by the owning
     // document, so a registration published first would be filed under the outgoing one.
-    expect(harness.events).toEqual([
-      'resizeCanvas:320x480',
-      'resizeCanvas:320x180',
-      'REPLACE_DOCUMENT',
-      'ADOPT_LAYER_BITMAPS',
-    ]);
+    expect(harness.events).toEqual(['REPLACE_DOCUMENT', 'ADOPT_LAYER_BITMAPS']);
     expect(harness.dispatch).toHaveBeenCalledWith(
       expect.objectContaining({
         type: 'REPLACE_DOCUMENT',

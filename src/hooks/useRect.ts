@@ -1,7 +1,12 @@
 import { type PointerEvent, type RefObject, useCallback, useEffect, useRef } from 'react';
 import type { Point, Pos, RectXY, RectXYSorted, Size } from '../contexts/general-types.ts';
 import { usePointerPosition } from './usePointerPosition.ts';
-import { clearSelectionDragPreview, publishSelectionDragPreview } from './selection-drag-preview.ts';
+import {
+  clearSelectionDragPreview,
+  publishSelectionDragPreview,
+  readSelectionDragPreview,
+  type SelectionDragPreview,
+} from './selection-drag-preview.ts';
 import {
   angleFromCenter,
   posToSortedRect,
@@ -531,9 +536,15 @@ export function useRect({
    * would stand the ants down for a selection the user is not touching, and crop and Text have no
    * selection to stand them down for at all.
    */
+  const ownedPreviewRef = useRef<SelectionDragPreview | null>(null);
+
   function beginGesture() {
     isGestureActiveRef.current = true;
-    if (borderMode === 'while-dragging') publishSelectionDragPreview({ kind: 'marquee' });
+    if (borderMode === 'while-dragging') {
+      const preview: SelectionDragPreview = { kind: 'marquee' };
+      ownedPreviewRef.current = preview;
+      publishSelectionDragPreview(preview);
+    }
   }
 
   const endGesture = useCallback(() => {
@@ -542,7 +553,10 @@ export function useRect({
       cancelAnimationFrame(borderAnimationFrameRef.current);
       borderAnimationFrameRef.current = null;
     }
-    if (borderMode === 'while-dragging') clearSelectionDragPreview();
+    if (borderMode === 'while-dragging' && ownedPreviewRef.current) {
+      if (readSelectionDragPreview() === ownedPreviewRef.current) clearSelectionDragPreview();
+      ownedPreviewRef.current = null;
+    }
     // `borderMode` is the only dependency because it is the only thing here that is not a ref or a
     // module function, and no consumer of this hook ever changes it — three pass nothing and the
     // fourth passes a literal. That is what lets the unmount effect below list this without

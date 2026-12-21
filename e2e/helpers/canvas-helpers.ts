@@ -1181,9 +1181,12 @@ export async function waitForCanvasPixels(
     try {
       const screenshot = await page.screenshot({ clip: onScreen.clip });
       const canvasBox = await getWorkspaceCanvas(page).boundingBox();
-      if (!canvasBox) throw new Error('waitForCanvasPixels: workspace canvas has no measurable bounding box');
-      const mask = await workspaceDocumentPixelMask(page, canvasBox, onScreen.clip);
-      if (await predicate(screenshot, mask)) return;
+      // A staged document surface can replace the canvas during a screenshot.
+      // Discard that capture and retry with the same deadline and pixel predicate.
+      if (canvasBox) {
+        const mask = await workspaceDocumentPixelMask(page, canvasBox, onScreen.clip);
+        if (await predicate(screenshot, mask)) return;
+      }
     } finally {
       await onScreen.restore();
     }

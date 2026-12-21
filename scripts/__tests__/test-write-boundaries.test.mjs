@@ -456,7 +456,9 @@ const REVIEWED = {
   },
   'install-hook.test.mjs': {
     scope: 'Hook files live in a unique temporary directory that is removed afterwards; the spawned reader only reads.',
+    scopeExtension: 'The fixture also contains a decoy victim and a planted symlink.',
     patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 subprocess:spawn=1`,
+    patternExtension: `filesystem-write:symlinkSync=1 filesystem-write:writeFileSync=1`,
   },
   'orphan-branches.test.mjs': {
     scope:
@@ -482,6 +484,21 @@ const REVIEWED = {
     scope:
       'Linux procfs and platform command fixtures are mocked except for the current-process identity smoke test, which uses read-only procfs or one bounded ps/PowerShell query; no files or databases are written.',
     patterns: '',
+  },
+  'ci-evidence-admission.test.mjs': {
+    scope:
+      'Creates unique OS temporary directories for the controller journal and removes them after each test; provider calls are injected and no repository, network or database is touched.',
+    patterns: 'filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1',
+  },
+  'ci-evidence-validator.test.mjs': {
+    scope:
+      'Validates synthetic in-memory evidence packets and worker responses without filesystem, subprocess, network or database access.',
+    patterns: '',
+  },
+  'ci-evidence-collector.test.mjs': {
+    scope:
+      'Collector/model tests use synthetic in-memory reports and injected provider/journal adapters; unique OS temporary directories hold the durable-journal, replay, and CLI path regression files and are removed after each test. The CLI regression invokes one isolated bounded parser child, and the non-Windows special-file regression creates a FIFO only inside its temporary artifact root; no repository, network or database is touched.',
+    patterns: `filesystem-write:mkdtemp=11 filesystem-write:mkdir=3 filesystem-write:rm=1 filesystem-write:writeFile=17 filesystem-write:symlink=2 subprocess:execFileSync=1`,
   },
   'ci-brief.test.mjs': {
     scope:
@@ -1078,9 +1095,15 @@ describe('script-test resource boundary audit', () => {
       }
       if (!expected) continue;
 
-      expect(expected.scope, `${name} needs a reviewed resource scope`).toBeTruthy();
+      expect(
+        [expected.scope, expected.scopeExtension].filter(Boolean).join(' '),
+        `${name} needs a reviewed resource scope`
+      ).toBeTruthy();
       const actualPatterns = summarize(findings);
-      const expectedPatterns = expected.patterns.trim() ? expected.patterns.trim().split(/\s+/).sort() : [];
+      const expectedPatterns = [expected.patterns, expected.patternExtension]
+        .filter((patterns) => patterns?.trim())
+        .flatMap((patterns) => patterns.trim().split(/\s+/))
+        .sort();
       if (JSON.stringify(actualPatterns) !== JSON.stringify(expectedPatterns)) {
         stale.push(`${name}: expected [${expectedPatterns.join(', ')}], found [${findingsWithLines(findings)}]`);
       }

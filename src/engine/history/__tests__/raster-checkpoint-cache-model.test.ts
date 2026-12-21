@@ -348,7 +348,8 @@ describe('raster checkpoint cache against a reference model', () => {
     ]) {
       expect(seen.get(outcome) ?? 0, outcome).toBeGreaterThan(0);
     }
-  });
+    // 120 s: 20,000 operations take a few seconds alone but exceeded the 30 s default under a loaded push gate.
+  }, 120_000);
 
   it('is deterministic: the same seed gives the same run', () => {
     expect(runSequence(42, 500)).toEqual(runSequence(42, 500));
