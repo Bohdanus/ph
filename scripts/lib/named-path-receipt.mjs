@@ -16,7 +16,7 @@ function validPath(path) {
     path.length > 0 &&
     Buffer.byteLength(path) <= MAX_PATH_BYTES &&
     Buffer.from(path).toString('utf8') === path &&
-    !/[\\\x00-\x1f\x7f]/.test(path) &&
+    !/[\\\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(path) &&
     path.split('/').length <= MAX_DEPTH &&
     path.split('/').every((part) => part !== '' && part !== '.' && part !== '..')
   );

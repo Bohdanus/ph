@@ -136,7 +136,20 @@ describe('named path receipts', () => {
   });
 
   it('rejects mutable endpoints, ambiguous paths and duplicate or excessive requests', () => {
-    for (const path of ['', '/absolute', '../file', 'a//b', './file', 'a/', 'a\\b', 'a\0b', 'a\nb']) {
+    for (const path of [
+      '',
+      '/absolute',
+      '../file',
+      'a//b',
+      './file',
+      'a/',
+      'a\\b',
+      'a\0b',
+      'a\nb',
+      'a\u0085b',
+      'a\u202eb',
+      'a\u2066b',
+    ]) {
       expect(() => inspect([path])).toThrow(TypeError);
     }
     expect(() => inspect(['a', 'a'])).toThrow(TypeError);
