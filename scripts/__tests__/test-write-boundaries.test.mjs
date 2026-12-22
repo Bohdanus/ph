@@ -18,6 +18,11 @@ const REVIEWED = {
     patterns:
       'subprocess:execFileSync=2 filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=23 filesystem-write:rmSync=2 filesystem-write:mkdirSync=2 filesystem-write:utimesSync=4 filesystem-write:chmodSync=1 filesystem-write:symlinkSync=2',
   },
+  'named-unit-proof.test.mjs': {
+    scope:
+      'Uses synthetic in-memory flatted Vitest reports and provenance; no filesystem, subprocess, network or database access.',
+    patterns: '',
+  },
   'audit-merge-loss.test.mjs': {
     scope:
       'Creates and removes disposable OS temporary Git repositories for merge history fixtures. Git and the audit CLI run against those repositories; no project refs or files are written.',
