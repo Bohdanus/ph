@@ -2,8 +2,11 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { inspectNamedPaths } from '../lib/named-path-receipt.mjs';
+
+// Each receipt invokes Git against a disposable repository; allow for process contention in the full gate.
+vi.setConfig({ testTimeout: 30_000 });
 
 let temp;
 let repo;
@@ -77,7 +80,7 @@ beforeAll(() => {
   );
   // A local replacement must never change the immutable object evidence.
   git(['update-ref', `refs/replace/${baseSha}`, headSha]);
-});
+}, 30_000);
 
 afterAll(() => {
   if (temp) rmSync(temp, { recursive: true, force: true });

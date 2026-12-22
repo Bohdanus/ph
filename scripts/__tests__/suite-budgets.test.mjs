@@ -126,6 +126,7 @@ const BUDGETED = [
   'merge-takeover-guard-install.test.mjs',
   'landing-attempt-fence.test.mjs',
   'mutation-fixture.test.mjs',
+  'named-path-receipt.test.mjs',
   'nightly-hardening-drain.test.mjs',
   'orphan-branches.test.mjs',
   'ownership-orchestration.test.mjs',
