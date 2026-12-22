@@ -698,6 +698,8 @@ async function rejectOversizedGif(file: File): Promise<void> {
   const descriptor = await readHeader(0, GIF_HEADER_BYTES);
   let offset = GIF_HEADER_BYTES;
   let blockCount = 0;
+  let canvasWidth = width;
+  let canvasHeight = height;
   const consumeBlock = () => {
     if (++blockCount > MAX_GIF_BLOCKS) throw new Error('GIF has too many blocks to inspect');
   };
@@ -740,6 +742,8 @@ async function rejectOversizedGif(file: File): Promise<void> {
     if (introducer !== 0x2c) throw new Error('GIF has an invalid block introducer');
 
     const imageDescriptor = await readHeader(offset, 9);
+    const frameX = imageDescriptor[0]! | (imageDescriptor[1]! << 8);
+    const frameY = imageDescriptor[2]! | (imageDescriptor[3]! << 8);
     const frameWidth = imageDescriptor[4]! | (imageDescriptor[5]! << 8);
     const frameHeight = imageDescriptor[6]! | (imageDescriptor[7]! << 8);
     if (frameWidth < 1 || frameHeight < 1) throw new Error('GIF image has invalid frame dimensions');
@@ -747,6 +751,15 @@ async function rejectOversizedGif(file: File): Promise<void> {
     if (framePixels > MAX_CREATABLE_DOCUMENT_PIXELS) {
       throw new Error(
         `GIF frame is too large to open (${frameWidth}×${frameHeight}). Maximum is ${MAX_CREATABLE_DOCUMENT_PIXELS} pixels.`
+      );
+    }
+    // Decoders can expand the logical screen to include an offset frame. Track the
+    // union across frames as well as each frame's own allocation.
+    canvasWidth = Math.max(canvasWidth, frameX + frameWidth);
+    canvasHeight = Math.max(canvasHeight, frameY + frameHeight);
+    if (canvasWidth * canvasHeight > MAX_CREATABLE_DOCUMENT_PIXELS) {
+      throw new Error(
+        `GIF canvas is too large to open (${canvasWidth}×${canvasHeight}). Maximum is ${MAX_CREATABLE_DOCUMENT_PIXELS} pixels.`
       );
     }
 

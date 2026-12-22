@@ -175,6 +175,38 @@ describe('GIF frame geometry admission', () => {
     expect(slice.mock.calls.map(([start, end]) => [Number(start), Number(end)])).not.toContainEqual([0, file.size]);
   });
 
+  it.each([
+    ['one offset frame', [imageFrame(10_000, 10_000, 1, 1)]],
+    ['the union of separate offset frames', [imageFrame(10_000, 0, 1, 1), imageFrame(0, 10_000, 1, 1)]],
+  ])('refuses an oversized canvas from %s before native decode', async (_label, frames) => {
+    const file = gif(1, 1, frames);
+    const createUrl = vi.spyOn(URL, 'createObjectURL');
+    const image = vi.spyOn(globalThis, 'Image');
+
+    await expect(loadImageFile(file)).rejects.toThrow('GIF canvas is too large to open (10001×10001)');
+    expect(createUrl).not.toHaveBeenCalled();
+    expect(image).not.toHaveBeenCalled();
+  });
+
+  it('accepts offset frame extents at the existing canvas pixel ceiling', async () => {
+    const file = gif(1, 1, [imageFrame(9_999, 9_999, 1, 1)]);
+    const image = mockImageLoad();
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:limit-offset-gif');
+
+    await expect(loadImageFile(file)).resolves.toMatchObject({ width: 8, height: 8 });
+    expect(image).toHaveBeenCalledOnce();
+  });
+
+  it('includes the logical screen when an offset frame expands the other axis', async () => {
+    const file = gif(10_000, 1, [imageFrame(0, 10_000, 1, 1)]);
+    const createUrl = vi.spyOn(URL, 'createObjectURL');
+    const image = vi.spyOn(globalThis, 'Image');
+
+    await expect(loadImageFile(file)).rejects.toThrow('GIF canvas is too large to open (10000×10001)');
+    expect(createUrl).not.toHaveBeenCalled();
+    expect(image).not.toHaveBeenCalled();
+  });
+
   it('refuses a truncated global color table before native decode', async () => {
     const file = new File([join(ascii('GIF89a'), [...u16le(8), ...u16le(8), 0x80, 0, 0], [0x3b])], 'truncated.gif', {
       type: 'image/gif',
