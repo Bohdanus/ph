@@ -1,3 +1,4 @@
+import WorkspaceCarousel from './components/PhotoCarousel/WorkspaceCarousel.tsx';
 import { useEffect, useRef, useState } from 'react';
 import Menu from './components/Menu/Menu';
 import Footer from './components/Footer/Footer';
@@ -8,6 +9,7 @@ import { MobileShell } from './components/Mobile/MobileShell.tsx';
 
 import { ThemeProvider } from './contexts/ThemeContext';
 import { StoreProvider, useStore } from './contexts/StoreContext.tsx';
+import { WorkspaceProvider, useEditorWorkspace } from './contexts/WorkspaceContext.tsx';
 import { UnsavedChangesProvider } from './contexts/UnsavedChangesContext.tsx';
 import { AutoSaveProvider, useAutoSave } from './contexts/AutoSaveContext.tsx';
 import { CurrentToolProvider } from './contexts/useCurrentTool.tsx';
@@ -188,7 +190,10 @@ function AppContainer({ firstRun }: { firstRun: boolean }) {
         >
           <SidebarRight />
         </ErrorBoundary>
-        <Footer />
+        <div data-chrome="footer" className="[grid-area:footer] min-w-0">
+          <WorkspaceCarousel />
+          <Footer />
+        </div>
 
         {/* Mounted unconditionally and hidden with `md:hidden`, rather than swapped in by a
           `isMobile` ternary.
@@ -218,6 +223,11 @@ function AppContainer({ firstRun }: { firstRun: boolean }) {
   );
 }
 
+function WorkspaceUnsavedChangesProvider({ children }: { children: React.ReactNode }) {
+  const { workspace } = useEditorWorkspace();
+  return <UnsavedChangesProvider workspace={workspace}>{children}</UnsavedChangesProvider>;
+}
+
 function EditorApp({ firstRun }: { firstRun: boolean }) {
   return (
     <FileProvider>
@@ -230,23 +240,25 @@ function EditorApp({ firstRun }: { firstRun: boolean }) {
               `currentArgs` and `previewLayers` from it. Above every component that can
               replace the document — the desktop header, the mobile drawer, `Main`'s drop
               handler — and below nothing that needs it. */}
-          <UnsavedChangesProvider>
-            <KeyboardEventsProvider>
-              <CurrentToolProvider>
-                <AutoSaveProvider>
-                  {/* Above `RightPanelVisibilityProvider` and beside it: both are shell state, and
+          <WorkspaceProvider>
+            <WorkspaceUnsavedChangesProvider>
+              <KeyboardEventsProvider>
+                <CurrentToolProvider>
+                  <AutoSaveProvider>
+                    {/* Above `RightPanelVisibilityProvider` and beside it: both are shell state, and
                        neither reads the store. Order between them does not matter. */}
-                  <PanelLayoutProvider>
-                    <ScreenModeProvider>
-                      <RightPanelVisibilityProvider>
-                        <AppContainer firstRun={firstRun} />
-                      </RightPanelVisibilityProvider>
-                    </ScreenModeProvider>
-                  </PanelLayoutProvider>
-                </AutoSaveProvider>
-              </CurrentToolProvider>
-            </KeyboardEventsProvider>
-          </UnsavedChangesProvider>
+                    <PanelLayoutProvider>
+                      <ScreenModeProvider>
+                        <RightPanelVisibilityProvider>
+                          <AppContainer firstRun={firstRun} />
+                        </RightPanelVisibilityProvider>
+                      </ScreenModeProvider>
+                    </PanelLayoutProvider>
+                  </AutoSaveProvider>
+                </CurrentToolProvider>
+              </KeyboardEventsProvider>
+            </WorkspaceUnsavedChangesProvider>
+          </WorkspaceProvider>
         </StoreProvider>
       </ThemeProvider>
     </FileProvider>

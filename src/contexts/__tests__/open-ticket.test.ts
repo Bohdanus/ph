@@ -148,11 +148,12 @@ describe('open ticket', () => {
 
   it('a ledger-side size mismatch against a live identity of another size returns the reservation', () => {
     const { ledger, registry, open } = setup();
-    const bitmap = fakeBitmap();
+    const bitmap = { width: 20, height: 20, close: () => undefined } as unknown as ImageBitmap;
     const other = reserveForHolder(ledger, 4 * 100 * 4, 0);
     if (!other.ok) throw new Error('reserve refused');
     expect(createOpenTicket(other.pending, registry).adopt('a', bitmap, 20, 20).ok).toBe(true);
     const live = ledger.snapshot().liveBytes;
+    Object.defineProperties(bitmap, { width: { value: 10 }, height: { value: 10 } });
     const ticket = open();
     const result = ticket.adopt('b', bitmap, 10, 10);
     expect(result).toMatchObject({ ok: false, code: 'size-mismatch' });
