@@ -235,6 +235,37 @@ function buildIco(
   return bytes;
 }
 
+function trackedBlob(bytes: Uint8Array<ArrayBuffer>) {
+  const reads: { start: number; end: number }[] = [];
+
+  function instrument(blob: Blob, start: number, end: number): Blob {
+    const nativeSlice = blob.slice.bind(blob);
+    const nativeArrayBuffer = blob.arrayBuffer.bind(blob);
+    Object.defineProperty(blob, 'slice', {
+      configurable: true,
+      value: (sliceStart = 0, sliceEnd = blob.size, contentType = '') => {
+        const from = sliceStart < 0 ? Math.max(blob.size + sliceStart, 0) : Math.min(sliceStart, blob.size);
+        const to = sliceEnd < 0 ? Math.max(blob.size + sliceEnd, 0) : Math.min(sliceEnd, blob.size);
+        const boundedEnd = Math.max(from, to);
+        return instrument(nativeSlice(sliceStart, sliceEnd, contentType), start + from, start + boundedEnd);
+      },
+    });
+    Object.defineProperty(blob, 'arrayBuffer', {
+      configurable: true,
+      value: async () => {
+        reads.push({ start, end });
+        return nativeArrayBuffer();
+      },
+    });
+    return blob;
+  }
+
+  return {
+    blob: instrument(new Blob([bytes]), 0, bytes.byteLength),
+    reads,
+  };
+}
+
 function icon(dib: Uint8Array<ArrayBuffer>, width: number, height: number) {
   return buildIco([{ width, height, data: dib }]);
 }
@@ -764,6 +795,94 @@ describe('ICO directory selection over entries whose payload range is unusable',
     const view = new DataView(ico.buffer);
     return { size: view.getUint32(entryAt(index) + 8, true), offset: view.getUint32(entryAt(index) + 12, true) };
   }
+
+  it('reads only the selected DIB payload and preserves its decoded pixels', async () => {
+    installImageHarness();
+    const unselected = buildDib({ width: 1, height: 1, rows: [{ rgba: [220, 1, 2, 255] }] });
+    const selected = buildDib({
+      width: 2,
+      height: 2,
+      bitsPerPixel: 32,
+      compression: 3,
+      maskBytes: 16,
+      rows: [{ rgba: [10, 20, 30, 255, 40, 50, 60, 255] }, { rgba: [70, 80, 90, 255, 100, 110, 120, 255] }],
+    });
+    const ico = buildIco([
+      { width: 1, height: 1, data: unselected },
+      { width: 2, height: 2, data: selected },
+    ]);
+    const chosen = entryRange(ico, 1);
+    const skipped = entryRange(ico, 0);
+    const input = trackedBlob(ico);
+
+    const pending = loadIcoFile(input.blob);
+    await vi.waitFor(() => expect(imageStub).not.toBeNull());
+    imageStub!.onload!.call(imageStub!, new Event('load'));
+    await pending;
+
+    expect(putImageData).toHaveBeenCalledOnce();
+    const decoded = putImageData.mock.calls[0][0];
+    expect([decoded.width, decoded.height]).toEqual([2, 2]);
+    expect(Array.from(decoded.data)).toEqual([10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255]);
+    expect(input.reads).toEqual([
+      { start: 0, end: ICO_HEADER_SIZE },
+      { start: ICO_HEADER_SIZE, end: ICO_HEADER_SIZE + 2 * ICO_DIRECTORY_ENTRY_SIZE },
+      { start: chosen.offset, end: chosen.offset + 24 },
+      { start: chosen.offset, end: chosen.offset + chosen.size },
+    ]);
+    expect(input.reads.some(({ start, end }) => start < skipped.offset + skipped.size && end > skipped.offset)).toBe(
+      false
+    );
+  });
+
+  it('passes only the chosen PNG frame to the browser and reads its bounded header', async () => {
+    installImageHarness();
+    const unselected = buildDib({ width: 1, height: 1, rows: [{ rgba: [220, 1, 2, 255] }] });
+    const png = pngOf(2, 2);
+    const ico = buildIco([
+      { width: 1, height: 1, data: unselected },
+      { width: 2, height: 2, data: png },
+    ]);
+    const chosen = entryRange(ico, 1);
+    const skipped = entryRange(ico, 0);
+    const input = trackedBlob(ico);
+    const pending = loadIcoFile(input.blob);
+    await vi.waitFor(() => expect(imageStub).not.toBeNull());
+    Object.assign(imageStub!, { naturalWidth: 2, naturalHeight: 2 });
+    imageStub!.onload!.call(imageStub!, new Event('load'));
+    const image = await pending;
+
+    expect(image).toBe(imageStub);
+    const [source] = vi.mocked(URL.createObjectURL).mock.calls[0] as [Blob];
+    expect(source.type).toBe('image/png');
+    expect(new Uint8Array(await Blob.prototype.arrayBuffer.call(source))).toEqual(png);
+    expect(input.reads).toEqual([
+      { start: 0, end: ICO_HEADER_SIZE },
+      { start: ICO_HEADER_SIZE, end: ICO_HEADER_SIZE + 2 * ICO_DIRECTORY_ENTRY_SIZE },
+      { start: chosen.offset, end: chosen.offset + 24 },
+    ]);
+    expect(input.reads.some(({ start, end }) => start < skipped.offset + skipped.size && end > skipped.offset)).toBe(
+      false
+    );
+  });
+
+  it('refuses a truncated directory before reading any frame payload', async () => {
+    installImageHarness();
+    const payload = buildDib({ width: 1, height: 1, rows: [{ rgba: [1, 2, 3, 255] }] });
+    const complete = buildIco([
+      { width: 1, height: 1, data: payload },
+      { width: 2, height: 2, data: payload },
+    ]);
+    const truncated = new Uint8Array(complete.buffer.slice(0, ICO_HEADER_SIZE + 2 * ICO_DIRECTORY_ENTRY_SIZE - 1));
+    const input = trackedBlob(truncated);
+
+    await expect(loadIcoFile(input.blob)).rejects.toThrow('Invalid ICO file');
+
+    expect(input.reads).toEqual([{ start: 0, end: ICO_HEADER_SIZE }]);
+    expect(imageStub).toBeNull();
+    expect(putImageData).not.toHaveBeenCalled();
+    expect(vi.mocked(URL.createObjectURL)).not.toHaveBeenCalled();
+  });
 
   /** Declares the entry's payload one byte longer than what is left of the file after its offset. */
   function overrunEntry(ico: Uint8Array<ArrayBuffer>, index: number) {

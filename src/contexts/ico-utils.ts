@@ -2,6 +2,8 @@ import { decodeBmp } from './bmp-utils.ts';
 import { canvasToPngBlob, imageDataToImage } from './raster-utils.ts';
 
 const PNG_SIGNATURE = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const ICO_HEADER_SIZE = 6;
+const ICO_DIRECTORY_ENTRY_SIZE = 16;
 
 /**
  * The largest edge an ICO can express. A directory entry stores each axis in one byte, where a
@@ -127,15 +129,19 @@ function decodeBmpIcon(data: Uint8Array): ReturnType<typeof decodeBmp> {
 }
 
 export async function loadIcoFile(file: Blob): Promise<HTMLImageElement> {
-  const buffer = await file.arrayBuffer();
-  const view = new DataView(buffer);
-  ensureRange(view, 0, 22);
-  if (view.getUint16(0, true) !== 0 || view.getUint16(2, true) !== 1 || view.getUint16(4, true) < 1) {
+  if (file.size < ICO_HEADER_SIZE + ICO_DIRECTORY_ENTRY_SIZE) throw new Error('Invalid ICO file');
+  const header = new DataView(await file.slice(0, ICO_HEADER_SIZE).arrayBuffer());
+  ensureRange(header, 0, ICO_HEADER_SIZE);
+  if (header.getUint16(0, true) !== 0 || header.getUint16(2, true) !== 1 || header.getUint16(4, true) < 1) {
     throw new Error('Invalid ICO header');
   }
 
-  const imageCount = view.getUint16(4, true);
-  ensureRange(view, 6, imageCount * 16);
+  const imageCount = header.getUint16(4, true);
+  const directorySize = imageCount * ICO_DIRECTORY_ENTRY_SIZE;
+  const directoryEnd = ICO_HEADER_SIZE + directorySize;
+  if (!Number.isSafeInteger(directoryEnd) || directoryEnd > file.size) throw new Error('Invalid ICO file');
+  const directory = new DataView(await file.slice(ICO_HEADER_SIZE, directoryEnd).arrayBuffer());
+  ensureRange(directory, 0, directorySize);
   // Only entries whose payload is a nonempty range inside the file take part in the ranking. A file
   // cut short breaks the directory's promise for the entries at its tail and for nothing else, so
   // ranking first and validating only the winner turned one truncated frame into a refused file.
@@ -144,12 +150,12 @@ export async function loadIcoFile(file: Blob): Promise<HTMLImageElement> {
   let bestEntryOffset = -1;
   let bestArea = 0;
   for (let index = 0; index < imageCount; index++) {
-    const entryOffset = 6 + index * 16;
-    const size = view.getUint32(entryOffset + 8, true);
-    const offset = view.getUint32(entryOffset + 12, true);
-    if (size === 0 || offset + size > view.byteLength) continue;
-    const width = view.getUint8(entryOffset) || 256;
-    const height = view.getUint8(entryOffset + 1) || 256;
+    const entryOffset = index * ICO_DIRECTORY_ENTRY_SIZE;
+    const size = directory.getUint32(entryOffset + 8, true);
+    const offset = directory.getUint32(entryOffset + 12, true);
+    if (size === 0 || offset + size > file.size) continue;
+    const width = directory.getUint8(entryOffset) || 256;
+    const height = directory.getUint8(entryOffset + 1) || 256;
     const area = width * height;
     // Strictly greater, so among equal areas the first listed entry keeps winning.
     if (area > bestArea) {
@@ -159,19 +165,23 @@ export async function loadIcoFile(file: Blob): Promise<HTMLImageElement> {
   }
   if (bestEntryOffset < 0) throw new Error('Invalid ICO file');
 
-  const imageSize = view.getUint32(bestEntryOffset + 8, true);
-  const imageOffset = view.getUint32(bestEntryOffset + 12, true);
-  const image = new Uint8Array(buffer, imageOffset, imageSize);
-  if (!isPng(image)) return imageDataToImage(decodeBmpIcon(image), 'Failed to decode ICO image');
+  const imageSize = directory.getUint32(bestEntryOffset + 8, true);
+  const imageOffset = directory.getUint32(bestEntryOffset + 12, true);
+  const selected = file.slice(imageOffset, imageOffset + imageSize);
+  const prefix = new Uint8Array(await selected.slice(0, 24).arrayBuffer());
+  if (!isPng(prefix)) {
+    const image = new Uint8Array(await selected.arrayBuffer());
+    return imageDataToImage(decodeBmpIcon(image), 'Failed to decode ICO image');
+  }
 
   // Before the blob URL, so before the browser's decode. A 4096×4096 PNG entry is a ~2-6 MB file
   // that rasterises to 67 MB, and the ceiling has to be able to see that without paying for it.
-  const declared = pngDimensions(image);
+  const declared = pngDimensions(prefix);
   if (declared) {
     assertWithinMaxEdge(declared[0], declared[1], 'open');
   }
 
-  const png = new Blob([image], { type: 'image/png' });
+  const png = selected.slice(0, selected.size, 'image/png');
   const url = URL.createObjectURL(png);
   try {
     const decoded = await new Promise<HTMLImageElement>((resolve, reject) => {
