@@ -215,10 +215,20 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       const taken = new Set([before.documentId, ...snapshot.sessions.map((session) => session.data.documentId)]);
       if (taken.has(request.payload.documentId)) return { ok: false, reason: 'duplicate-document' };
       const outgoing = captureDocumentSlice(before);
-      // REPLACE_DOCUMENT spreads `updates` over the live state, so a payload that omits the flag would inherit the OUTGOING photo's.
-      // A new photo is clean unless the payload says otherwise; the outgoing photo keeps its own flag in `outgoing`, captured above.
-      // This is a metadata default, not a document edit: no history entry is created or altered.
+      // REPLACE_DOCUMENT spreads updates over the live state. Start document-owned fields empty before applying the new
+      // photo's explicit payload, so omitted fields cannot leak from the outgoing photo. Shared workspace state stays intact.
       const updates = {
+        hasImage: false,
+        fileName: '',
+        totalSize: { width: 0, height: 0 },
+        documentFrame: { x: 0, y: 0, width: 0, height: 0 },
+        layers: {},
+        deletedLayers: {},
+        activeLayerId: null,
+        selections: [],
+        activeSelectionId: null,
+        selectionDraft: { status: 'idle' } as const,
+        selectionCleared: null,
         ...request.payload.updates,
         hasUnsavedChanges: request.payload.updates.hasUnsavedChanges ?? false,
       };
