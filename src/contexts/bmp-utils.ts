@@ -72,7 +72,8 @@ export async function preflightBmpFile(
   }
 
   let metadataEnd = dibEnd;
-  if (compression === BI_BITFIELDS && dibSize === 40) metadataEnd += 12;
+  // Match decodeBmp: headers shorter than 52 bytes carry three trailing masks.
+  if (compression === BI_BITFIELDS && dibSize < 52) metadataEnd += 12;
   if (compression === BI_ALPHABITFIELDS) {
     if (dibSize === 40) metadataEnd += 16;
     else if (dibSize === 52) metadataEnd += 4;
