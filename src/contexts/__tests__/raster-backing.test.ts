@@ -1,0 +1,125 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type { BitmapSource } from '../general-types.ts';
+import { captureRasterBacking, restoreRasterBacking } from '../raster-backing.ts';
+
+class PixelCanvas {
+  readonly data: Uint8ClampedArray;
+  readonly width: number;
+  readonly height: number;
+  constructor(width: number, height: number) {
+    this.width = width;
+    this.height = height;
+    this.data = new Uint8ClampedArray(width * height * 4);
+  }
+  getContext() {
+    const canvas = this;
+    return {
+      drawImage(source: PixelCanvas, x: number, y: number) {
+        for (let row = 0; row < source.height; row++) {
+          const start = row * source.width * 4;
+          canvas.data.set(source.data.subarray(start, start + source.width * 4), ((row + y) * canvas.width + x) * 4);
+        }
+      },
+      getImageData(x: number, y: number, width: number, height: number) {
+        const data = new Uint8ClampedArray(width * height * 4);
+        for (let row = 0; row < height; row++) {
+          const start = ((row + y) * canvas.width + x) * 4;
+          data.set(canvas.data.subarray(start, start + width * 4), row * width * 4);
+        }
+        return { width, height, data };
+      },
+      putImageData(image: { width: number; height: number; data: Uint8ClampedArray }, x: number, y: number) {
+        for (let row = 0; row < image.height; row++) {
+          const start = row * image.width * 4;
+          canvas.data.set(image.data.subarray(start, start + image.width * 4), ((row + y) * canvas.width + x) * 4);
+        }
+      },
+    };
+  }
+  pixel(x: number, y: number, red: number) {
+    this.data.set([red, 0, 0, 255], (y * this.width + x) * 4);
+    return this;
+  }
+}
+const bitmap = (canvas: PixelCanvas) => canvas as unknown as BitmapSource;
+const red = (canvas: PixelCanvas) => Array.from(canvas.data).filter((_, i) => i % 4 === 0);
+beforeEach(() => vi.stubGlobal('OffscreenCanvas', PixelCanvas));
+afterEach(() => vi.unstubAllGlobals());
+
+describe('raster backing preservation', () => {
+  it('keeps unchanged backing pixels and does not mutate the source', () => {
+    const original = new PixelCanvas(4, 2);
+    for (let y = 0; y < 2; y++) for (let x = 0; x < 4; x++) original.pixel(x, y, 10 + y * 4 + x);
+    const logical = new PixelCanvas(2, 1).pixel(0, 0, 12).pixel(1, 0, 14);
+    const output = new PixelCanvas(2, 1).pixel(0, 0, 99).pixel(1, 0, 14);
+    const backing = captureRasterBacking(bitmap(original), bitmap(logical), { width: 2, height: 1 });
+    const result = restoreRasterBacking(backing, bitmap(output), {
+      x: 0,
+      y: 0,
+      width: 2,
+      height: 1,
+    }) as unknown as PixelCanvas;
+    expect(red(result)).toEqual([99, 99, 12, 13, 99, 99, 16, 17]);
+    expect(red(original)).toEqual([10, 11, 12, 13, 14, 15, 16, 17]);
+  });
+
+  it('preserves the original grid when a processor grows on the left', () => {
+    const original = new PixelCanvas(4, 1);
+    for (let x = 0; x < 4; x++) original.pixel(x, 0, 10 + x);
+    const logical = new PixelCanvas(2, 1).pixel(0, 0, 10).pixel(1, 0, 12);
+    const output = new PixelCanvas(3, 1).pixel(0, 0, 80).pixel(1, 0, 10).pixel(2, 0, 12);
+    const backing = captureRasterBacking(bitmap(original), bitmap(logical), { width: 2, height: 1 });
+    const result = restoreRasterBacking(
+      backing,
+      bitmap(output),
+      { x: 5, y: 0, width: 2, height: 1 },
+      { x: 4, width: 3 }
+    ) as unknown as PixelCanvas;
+    expect(red(result)).toEqual([80, 80, 10, 11, 12, 13]);
+  });
+
+  it('anchors fractional backing cells when growing on the left', () => {
+    const original = new PixelCanvas(5, 1);
+    for (let x = 0; x < 5; x++) original.pixel(x, 0, 10 + x);
+    const logical = new PixelCanvas(3, 1).pixel(0, 0, 10).pixel(1, 0, 12).pixel(2, 0, 14);
+    const output = new PixelCanvas(4, 1).pixel(0, 0, 80).pixel(1, 0, 10).pixel(2, 0, 99).pixel(3, 0, 14);
+    const backing = captureRasterBacking(bitmap(original), bitmap(logical), { width: 3, height: 1 });
+    const result = restoreRasterBacking(
+      backing,
+      bitmap(output),
+      { x: 5, y: 0, width: 3, height: 1 },
+      { x: 4, width: 4 }
+    ) as unknown as PixelCanvas;
+    expect(red(result)).toEqual([80, 80, 10, 11, 99, 13, 14]);
+  });
+
+  it('keeps every physical pixel when the logical result is unchanged', () => {
+    const original = new PixelCanvas(3, 2).pixel(2, 1, 77);
+    const logical = new PixelCanvas(2, 1).pixel(0, 0, 5);
+    const backing = captureRasterBacking(bitmap(original), bitmap(logical), { width: 2, height: 1 });
+    const result = restoreRasterBacking(backing, bitmap(logical), {
+      x: 0,
+      y: 0,
+      width: 2,
+      height: 1,
+    }) as unknown as PixelCanvas;
+    expect(red(result)).toEqual(red(original));
+  });
+
+  it('rejects an unstaged backing with a smaller axis', () => {
+    expect(() =>
+      captureRasterBacking(bitmap(new PixelCanvas(6, 1)), bitmap(new PixelCanvas(3, 2)), { width: 3, height: 2 })
+    ).toThrow('cover the logical pixel grid');
+  });
+
+  it('rejects excessive backing allocations and invalid placement', () => {
+    const original = new PixelCanvas(4, 2);
+    const logical = new PixelCanvas(2, 1);
+    expect(() => captureRasterBacking(bitmap(original), bitmap(logical), { width: 2, height: 1 }, 7)).toThrow('budget');
+    const backing = captureRasterBacking(bitmap(original), bitmap(logical), { width: 2, height: 1 });
+    expect(() => restoreRasterBacking(backing, bitmap(logical), { x: 0, y: 0, width: 2, height: 1 }, { x: 1 })).toThrow(
+      'placement'
+    );
+  });
+});

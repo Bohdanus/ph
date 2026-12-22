@@ -1,3 +1,4 @@
+import { restoreRasterBacking } from './raster-backing.ts';
 import { captureDataToken, checkDataToken } from '../engine/workspace/session-identity.ts';
 import { useCallback, useEffect, useRef } from 'react';
 import { v4 as uuidv4 } from 'uuid';
@@ -1919,7 +1920,9 @@ export const useLayers = () => {
     let result: ToolResult;
     let input: ReturnType<typeof stageProcessorInputForTool> | null;
     try {
-      input = bitmap ? stageProcessorInputForTool(layer, bitmap, processor) : null;
+      input = bitmap
+        ? stageProcessorInputForTool(layer, bitmap, processor, commit === 'raster' && !isTransformArgs(toolArgs))
+        : null;
       // Sample All Layers reads the COMMITTED document (previews live outside state), so every
       // preview of a stroke and its commit see the same stroke-start composite.
       const documentSample =
@@ -1937,6 +1940,9 @@ export const useLayers = () => {
           } as ProcessorToolParams)
         : ({ size: layer.pos } as CreatorToolParams);
       result = processor.imageProcessor(processorParams)(toolArgs);
+      if (input?.backing) {
+        result[0] = restoreRasterBacking(input.backing, result[0], input.bounds, result[1]);
+      }
     } catch (error) {
       console.error(error);
       return false;

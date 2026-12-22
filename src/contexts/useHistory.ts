@@ -1,3 +1,4 @@
+import { restoreRasterBacking } from './raster-backing.ts';
 import { useStore } from './StoreContext.tsx';
 import { useLayers } from './useLayer.ts';
 import type { LayersRecord } from './layer-types.ts';
@@ -407,7 +408,7 @@ export const useHistory = () => {
             // the screen showed. An evaluator throw here fails the navigation closed through the
             // `catch` below, exactly as one from the publication does — `drawReplay` runs the same
             // evaluation over the same layer — so it adds no failure class, only an earlier failure.
-            const staged = stageProcessorInputForTool(layer, bitmap, processor);
+            const staged = stageProcessorInputForTool(layer, bitmap, processor, args.toolName !== 'transform');
             // Sample All Layers: the document as replayed up to this stroke, which is what the
             // live preview composited from the committed layers when the stroke was made.
             const documentSample = requiresDocumentSample(args as unknown as Record<string, unknown>)
@@ -429,7 +430,7 @@ export const useHistory = () => {
               pos: patch ? { ...staged.bounds, ...patch } : { ...staged.bounds },
               operations: operationsRetainedAfterBake(layer),
               source: undefined,
-              tmpCanvas: canvas,
+              tmpCanvas: restoreRasterBacking(staged.backing, canvas, staged.bounds, patch),
               presentationBounds: null,
             };
           },

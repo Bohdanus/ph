@@ -527,7 +527,15 @@ function convertToolSource(source: ToolLayerSource, layer: Layer): DurableLayerS
   if (kind === 'text') {
     return Object.freeze({ kind, toolName: source.args.toolName, args, size, sourcePos, isBedrock });
   }
-  return Object.freeze({ kind, toolName: source.args.toolName, args, size, sourcePos, isBedrock });
+  return Object.freeze({
+    kind,
+    toolName: source.args.toolName,
+    args,
+    size,
+    sourcePos,
+    isBedrock,
+    ...(source.backingScale === undefined ? {} : { backingScale: source.backingScale }),
+  });
 }
 
 function convertSource(
