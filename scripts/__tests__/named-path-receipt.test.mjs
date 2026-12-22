@@ -61,6 +61,11 @@ beforeAll(() => {
       ['100644', 'blob', firstBlob, 'old-name'],
       ['100644', 'blob', firstBlob, 'executable'],
       ['100644', 'blob', firstBlob, 'literal[1]*'],
+      ['100644', 'blob', firstBlob, '-dash'],
+      ['100644', 'blob', firstBlob, ' spaced '],
+      ['100644', 'blob', firstBlob, 'Case'],
+      ['100644', 'blob', firstBlob, 'case'],
+      ['120000', 'blob', firstBlob, 'link'],
       ['040000', 'tree', nested, 'directory'],
       ['100644', 'blob', 'f'.repeat(40), 'missing-object'],
     ])
@@ -72,6 +77,11 @@ beforeAll(() => {
       ['100644', 'blob', firstBlob, 'new-name'],
       ['100755', 'blob', firstBlob, 'executable'],
       ['100644', 'blob', secondBlob, 'literal[1]*'],
+      ['100644', 'blob', firstBlob, '-dash'],
+      ['100644', 'blob', firstBlob, ' spaced '],
+      ['100644', 'blob', secondBlob, 'Case'],
+      ['100644', 'blob', firstBlob, 'case'],
+      ['120000', 'blob', firstBlob, 'link'],
       ['040000', 'tree', nested, 'directory'],
       ['160000', 'commit', baseSha, 'submodule'],
       ['100644', 'blob', 'f'.repeat(40), 'missing-object'],
@@ -127,6 +137,21 @@ describe('named path receipts', () => {
     expect(absent.status).toBe('absent-both');
     expect(directory).toMatchObject({ status: 'unknown', reason: 'not-a-file', base: { type: 'tree' } });
     expect(submodule).toMatchObject({ status: 'unknown', reason: 'not-a-file', head: { type: 'commit' } });
+  });
+
+  it('preserves literal names, case, whitespace and symlink identity', () => {
+    const [dash, spaced, upper, lower, link] = inspect(['-dash', ' spaced ', 'Case', 'case', 'link']);
+    expect(dash.status).toBe('same');
+    expect(spaced.status).toBe('same');
+    expect(upper).toMatchObject({ status: 'changed', changes: ['content'] });
+    expect(lower.status).toBe('same');
+    expect(link).toMatchObject({ status: 'same', base: { mode: '120000', type: 'blob', oid: firstBlob } });
+  });
+
+  it('reports endpoint identity after a change and revert without claiming no intervening edits', () => {
+    const originalTree = git(['--no-replace-objects', 'rev-parse', `${baseSha}^{tree}`]);
+    const reverted = commit(originalTree, headSha);
+    expect(inspect(['file-304'], { headSha: reverted })[0]).toMatchObject({ status: 'same', changes: [] });
   });
 
   it('never converts missing objects or endpoints into unchanged or absent', () => {
