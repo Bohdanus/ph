@@ -161,6 +161,33 @@ describe('session switch: prepare, then publish synchronously', () => {
     expect(h.discarded).toEqual(['B-canvas']);
   });
 
+  it('cancels a pending switch and discards a late preparation without publishing', async () => {
+    const h = harness();
+    const [a, b] = h.ids;
+    const pending = h.switcher.switchTo(b);
+    h.switcher.cancelPending();
+    expect(h.signals[0]!.aborted).toBe(true);
+    h.gateFor(b).resolve('late');
+    await expect(pending).resolves.toEqual({ ok: false, reason: 'superseded' });
+    expect(h.registry().activeId).toBe(a);
+    expect(h.publish).not.toHaveBeenCalled();
+    expect(h.discarded).toEqual(['late']);
+  });
+
+  it('permits a later switch after cancellation and handles a rejected preparation', async () => {
+    const h = harness();
+    const [, b] = h.ids;
+    const first = h.switcher.switchTo(b);
+    h.switcher.cancelPending();
+    h.switcher.cancelPending();
+    h.gateFor(b).reject(new Error('aborted'));
+    await expect(first).resolves.toEqual({ ok: false, reason: 'superseded' });
+    const second = h.switcher.switchTo(b);
+    h.gateFor(b, 1).resolve('fresh');
+    await expect(second).resolves.toEqual({ ok: true });
+    expect(h.published).toEqual([{ id: b, prepared: 'fresh' }]);
+  });
+
   it('rapid selections: only the last request may publish, the earlier one is superseded', async () => {
     const h = harness(3);
     const [, b, c] = h.ids;

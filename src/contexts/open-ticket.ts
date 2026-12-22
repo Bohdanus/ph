@@ -69,8 +69,17 @@ export function createOpenTicket(
       return refuse('cancelled', 'the open was cancelled; the decoded bitmap is not charged');
     }
     if (current !== 'pending') return refuse('settled', `the open is already ${current}`);
-    const decodedBytes = width * height * 4;
-    if (!Number.isFinite(decodedBytes) || decodedBytes !== pending.finalBytes) {
+    const decodedBytes = identity.width * identity.height * 4;
+    if (
+      !Number.isSafeInteger(identity.width) ||
+      identity.width <= 0 ||
+      !Number.isSafeInteger(identity.height) ||
+      identity.height <= 0 ||
+      !Number.isSafeInteger(decodedBytes) ||
+      decodedBytes !== pending.finalBytes ||
+      width !== identity.width ||
+      height !== identity.height
+    ) {
       pending.fail();
       return {
         ...refuse(

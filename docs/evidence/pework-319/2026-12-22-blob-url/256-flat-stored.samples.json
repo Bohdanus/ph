@@ -1,0 +1,181 @@
+{
+  "measured": [
+    {
+      "page": {
+        "boundaries": [
+          {
+            "marker": "fixture-ready",
+            "heapBytes": 8740197,
+            "epochMs": 1797952531897.4001
+          },
+          {
+            "marker": "load-start",
+            "heapBytes": 8874177,
+            "epochMs": 1797952531922.6
+          },
+          {
+            "marker": "source-start",
+            "heapBytes": 8893240,
+            "epochMs": 1797952531925.9001
+          },
+          {
+            "marker": "image-src",
+            "heapBytes": 8902871,
+            "epochMs": 1797952531926.3
+          },
+          {
+            "marker": "image-loaded",
+            "heapBytes": 8910607,
+            "epochMs": 1797952531927.5
+          },
+          {
+            "marker": "release",
+            "heapBytes": 8957295,
+            "epochMs": 1797952531948.4001
+          }
+        ],
+        "elapsedMs": 4.900000095367432,
+        "width": 256,
+        "height": 256,
+        "loaderPath": "blob-url"
+      },
+      "samples": [
+        {
+          "startMs": 1797952531898,
+          "endMs": 1797952531917,
+          "bytes": 685113344
+        },
+        {
+          "startMs": 1797952531917,
+          "endMs": 1797952531940,
+          "bytes": 685359104
+        },
+        {
+          "startMs": 1797952531928,
+          "endMs": 1797952531946,
+          "bytes": 687407104
+        }
+      ]
+    },
+    {
+      "page": {
+        "boundaries": [
+          {
+            "marker": "fixture-ready",
+            "heapBytes": 8741329,
+            "epochMs": 1797952532164.0999
+          },
+          {
+            "marker": "load-start",
+            "heapBytes": 8874189,
+            "epochMs": 1797952532188.4
+          },
+          {
+            "marker": "source-start",
+            "heapBytes": 8893264,
+            "epochMs": 1797952532189.5
+          },
+          {
+            "marker": "image-src",
+            "heapBytes": 8902895,
+            "epochMs": 1797952532189.9
+          },
+          {
+            "marker": "image-loaded",
+            "heapBytes": 8910631,
+            "epochMs": 1797952532190.9
+          },
+          {
+            "marker": "release",
+            "heapBytes": 8957319,
+            "epochMs": 1797952532213.5
+          }
+        ],
+        "elapsedMs": 2.6000001430511475,
+        "width": 256,
+        "height": 256,
+        "loaderPath": "blob-url"
+      },
+      "samples": [
+        {
+          "startMs": 1797952532164,
+          "endMs": 1797952532184,
+          "bytes": 686440448
+        },
+        {
+          "startMs": 1797952532184,
+          "endMs": 1797952532204,
+          "bytes": 687276032
+        },
+        {
+          "startMs": 1797952532192,
+          "endMs": 1797952532211,
+          "bytes": 688750592
+        }
+      ]
+    },
+    {
+      "page": {
+        "boundaries": [
+          {
+            "marker": "fixture-ready",
+            "heapBytes": 8741329,
+            "epochMs": 1797952532408.4
+          },
+          {
+            "marker": "load-start",
+            "heapBytes": 8874189,
+            "epochMs": 1797952532448.2
+          },
+          {
+            "marker": "source-start",
+            "heapBytes": 8893264,
+            "epochMs": 1797952532449.5999
+          },
+          {
+            "marker": "image-src",
+            "heapBytes": 8902895,
+            "epochMs": 1797952532450
+          },
+          {
+            "marker": "image-loaded",
+            "heapBytes": 8910631,
+            "epochMs": 1797952532451.0999
+          },
+          {
+            "marker": "release",
+            "heapBytes": 8957319,
+            "epochMs": 1797952532483.3
+          }
+        ],
+        "elapsedMs": 2.9000000953674316,
+        "width": 256,
+        "height": 256,
+        "loaderPath": "blob-url"
+      },
+      "samples": [
+        {
+          "startMs": 1797952532409,
+          "endMs": 1797952532442,
+          "bytes": 681443328
+        },
+        {
+          "startMs": 1797952532442,
+          "endMs": 1797952532473,
+          "bytes": 681443328
+        },
+        {
+          "startMs": 1797952532452,
+          "endMs": 1797952532481,
+          "bytes": 677724160
+        },
+        {
+          "startMs": 1797952532483,
+          "endMs": 1797952532515,
+          "bytes": 677068800
+        }
+      ]
+    }
+  ],
+  "malformedRejected": true
+}

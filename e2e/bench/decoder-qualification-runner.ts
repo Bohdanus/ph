@@ -12,6 +12,15 @@ import { DECODER_PHASES, type PageRun } from './decoder-qualification-contract';
 export type ProcessSample = { startMs: number; endMs: number; bytes: number | null; reason?: string };
 export type MeasuredRun = { page: PageRun; samples: ProcessSample[] };
 
+/** A receipt may name only the loader path observed in every repetition. */
+export function observedLoaderPath(runs: readonly MeasuredRun[]): PageRun['loaderPath'] {
+  const first = runs[0]?.page.loaderPath;
+  if (!first || runs.some((run) => run.page.loaderPath !== first)) {
+    throw new Error('Decoder loader path was missing or changed across repetitions');
+  }
+  return first;
+}
+
 export function phaseObservations(run: MeasuredRun): ReceiptObservation[] {
   const { boundaries } = run.page;
   const markers = [DECODER_PHASES[0].startMarker, ...DECODER_PHASES.map((phase) => phase.endMarker)];
