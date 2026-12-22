@@ -923,6 +923,19 @@ describe('ensureReportReceipt', () => {
 });
 
 describe('CI Failure Analysis workflow artifact contract', () => {
+  it('keeps failure analysis event-driven without a scheduled trigger', () => {
+    const workflow = parseYaml(
+      readFileSync(join(import.meta.dirname, '..', '..', '.github', 'workflows', 'ci-failure-analysis.yml'), 'utf8')
+    );
+
+    expect(Object.keys(workflow.on).sort()).toEqual(['workflow_dispatch', 'workflow_run']);
+    expect(workflow.on.workflow_run).toEqual({ workflows: ['CI'], types: ['completed'], branches: ['main'] });
+    expect(workflow.on).not.toHaveProperty('schedule');
+    expect(workflow.jobs['reconcile-evidence'].if).toBe(
+      "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'"
+    );
+  });
+
   it('keeps refused shadow plans for diagnosis and rejects malformed output', () => {
     const workflow = parseYaml(
       readFileSync(join(import.meta.dirname, '..', '..', '.github', 'workflows', 'ci-failure-analysis.yml'), 'utf8')

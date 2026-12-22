@@ -1091,6 +1091,8 @@ describe('H1 behavior against the five bounded H0 fixture cases', () => {
     const events = [];
     let prompt = '';
     let calls = 0;
+    let routeValidations = 0;
+    let validatedRoute;
     const interpretation = await interpretUnresolvedQuestion({
       packet: result.packet,
       question: {
@@ -1103,6 +1105,11 @@ describe('H1 behavior against the five bounded H0 fixture cases', () => {
       },
       route: { provider: 'kilo', model },
       validatorReceipt,
+      validateRoute: async (requestedRoute) => {
+        routeValidations += 1;
+        validatedRoute = requestedRoute;
+        return validatorReceipt;
+      },
       journal: makeJournal(events),
       policy: { maximumCalls: 1 },
       environment: { fixture: 'synthetic-h0' },
@@ -1141,6 +1148,8 @@ describe('H1 behavior against the five bounded H0 fixture cases', () => {
     expect(prompt).toContain('Expected available; received no-adapter.');
     expect(prompt).not.toContain('UNSELECTED_ONLY_SENTINEL');
     expect(calls).toBe(1);
+    expect(routeValidations).toBe(1);
+    expect(validatedRoute).toEqual({ provider: 'kilo', model });
     expect(events.map(([name]) => name)).toEqual(['reserve', 'record']);
   });
 });
