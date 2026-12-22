@@ -110,6 +110,58 @@ baselines are already committed, and WSL uses those Linux baselines. Do not
 update them locally; baseline updates go through the documented mirror workflow
 in [`E2E-MIRROR.md`](E2E-MIRROR.md).
 
+## Native WSL clone and recovery
+
+For an agent fleet, create a separate clone under the Linux filesystem. Its Git
+common directory, worktree registration, hooks, and landing designation belong
+to that clone. A Windows clone may finish its existing work, but must not add or
+adopt WSL worktrees or share Git metadata or `node_modules` with them. Repository
+locks are clone-local. Host-wide resource queues can still coordinate checks
+across clones.
+
+1. Clone the canonical origin using the WSL credential manager or SSH setup.
+   Add the approved mirror as a separate remote. Do not copy an old `.git`
+   directory, hooks, or credentials into the clone.
+2. Run `npm ci` in the fresh clone. Its prepare step installs the repository
+   hooks. Verify the common directory and registration before starting work.
+
+   ```bash
+   git rev-parse --show-toplevel --git-dir --git-common-dir
+   git worktree list --porcelain
+   npm run main:landing -- status --json
+   git ls-remote origin refs/heads/main
+   git ls-remote mirror refs/heads/main
+   ```
+
+3. Start a named task with the host's real native chat ID. The task-start
+   receipt must identify the new worktree and owner. Run `npm ci` inside that
+   worktree and verify that the landing and task locks are released after setup.
+   For Codex, with the current native chat ID supplied in `PH_NATIVE_CHAT_ID`, use
+
+   ```bash
+   npm run --silent task:start -- wsl-native-smoke --host codex --chat "$PH_NATIVE_CHAT_ID" --deps none --json
+   ```
+
+   Use the returned absolute worktree path for `npm ci`, and the returned
+   branch for `npm run repo:state -- --for-landing "$TASK_BRANCH"`. Choose the
+   actual host for other clients. See the [orchestration guide](ORCHESTRATION.md).
+   Never invent a chat ID or reuse another agent's owner record.
+
+If a checkout or operation is stuck, first record its exact path, branch, HEAD,
+index and working-tree status, operation markers, owner, and lock receipt.
+Preserve dirty files and refs. Stop only an operation you own when it is safe
+to do so. Use the [Git metadata recovery guide](ORCHESTRATION.md#recovering-git-metadata)
+and the [landing guard](PUBLICATION-GUARD.md) for the specific marker and owner; do not prune, reset, or move old worktrees as a shortcut. If the Linux
+filesystem is unavailable, stop retrying through `/mnt/c` and route the exact
+command, host, and path class to the coordinator. Keep one authorized
+publisher and verify the candidate SHA and both remote main refs after the
+[guarded publication](PUBLICATION-GUARD.md) completes.
+
+The separate clone reduces shared-metadata failures. It does not by itself
+enforce fleet-wide ownership or prevent every incorrect registration. Follow
+the current landing guard. PEWORK-1187 tracks additional executable barriers.
+Check its current status before relying on them.
+
 ## Notes
 
 - Keep the WSL checkout, `node_modules`, and Git operations inside the Linux
