@@ -30,6 +30,7 @@
  *  the S01 nesting count and the pixels are computed by the same expressions.
  */
 import { accept, refusal, refuse, validateTopology, type ValidatedTopology } from './validate.ts';
+import { describeTopologyError } from './diagnostics.ts';
 import type {
   TopologyContentRef,
   TopologyDocument,
@@ -258,7 +259,7 @@ export function pinTopologySnapshot(input: PinInput): TopologyResult<TopologySna
   try {
     return pinUnsafe(input);
   } catch (error) {
-    return refuse([refusal('malformed', null, `pin input could not be read: ${String(error)}`)]);
+    return refuse([refusal('malformed', null, `pin input could not be read: ${describeTopologyError(error)}`)]);
   }
 }
 
@@ -600,6 +601,6 @@ export function evaluateTopology(
   try {
     return evaluateUnsafe(snapshot, options);
   } catch (error) {
-    return refuse([refusal('malformed', null, `snapshot could not be evaluated: ${String(error)}`)]);
+    return refuse([refusal('malformed', null, `snapshot could not be evaluated: ${describeTopologyError(error)}`)]);
   }
 }
