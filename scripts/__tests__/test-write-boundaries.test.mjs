@@ -259,8 +259,8 @@ const REVIEWED = {
   },
   'ci-bisect-hardening.test.mjs': {
     scope:
-      'Throwaway git repositories and a bisect wrapper script are written only inside unique OS temporary directories created by the shared fixture and removed afterwards; spawned children are the bisect CLI with fixed arguments and bash running that temporary wrapper.',
-    patterns: `filesystem-write:writeFileSync=4 filesystem-write:chmodSync=1 subprocess:spawnSync=2`,
+      'Throwaway git repositories (a shared fixture builds them in unique OS temporary directories, removed afterwards), a bisect wrapper script, counter files and a symlinked or junctioned directory are created only inside unique OS temporary directories that the test removes. The file writes into those repositories are fixture commits, a tracked-file edit, untracked files such as a note in the runner state directory or a file a bisected commit would overwrite, entries in the repository exclude file, the recorded bisect log (rewritten to tamper with it or to look like an older runner wrote it) and a stale Git index lock that the test removes itself. The tests also create a directory beside the state directory and a link to a second temporary directory to check that the runner refuses to write through links. Spawned children are the bisect CLI and the safety guard with fixed arguments, and bash running a temporary wrapper inside a throwaway repository; the bisected test scripts are shell snippets that run only in those repositories or write to counter files in a temporary directory.',
+    patterns: `filesystem-write:writeFileSync=15 filesystem-write:chmodSync=1 filesystem-write:rmSync=2 filesystem-write:symlinkSync=4 filesystem-write:mkdirSync=1 subprocess:spawnSync=6`,
   },
   'ci-issue-detect.test.mjs': {
     scope:
