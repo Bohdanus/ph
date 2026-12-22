@@ -953,6 +953,15 @@ async function main() {
 if (isEntryPoint(import.meta.url)) {
   main().catch((error) => {
     process.stderr.write(`E2E skip baseline failed: ${error.message}\n`);
+    if (
+      process.argv.includes('--artifacts-dir') &&
+      !process.argv.includes('--plan') &&
+      error.message.startsWith(INCOMPLETE_COVERAGE)
+    ) {
+      process.stderr.write(
+        'If this followed a failed-jobs rerun, run the entire workflow to collect all E2E reports in one attempt.\n'
+      );
+    }
     process.exitCode = 1;
   });
 }

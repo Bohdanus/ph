@@ -484,6 +484,91 @@ test.describe('Smudge acceptance (PEMSG-830)', () => {
   // document; the suite's default budget is not enough on a cold module graph.
   test.describe.configure({ timeout: PAINT_TOOLS_TEST_TIMEOUT_MS });
 
+  test.describe('HiDPI backing preservation', () => {
+    test.use({ deviceScaleFactor: 2 });
+    test('HiDPI smudge leaves distant Draw backing pixels unchanged through history', async ({ page }, testInfo) => {
+      await openBlankDocument(page);
+      await clickToolButton(page, 'draw');
+      const size = page.getByRole('slider', { name: 'Size' });
+      await size.fill('10');
+      await expect(size).toHaveValue('10');
+      await pressAndDrag(
+        page,
+        [
+          { x: 300, y: 300 },
+          { x: 500, y: 300 },
+        ],
+        30
+      );
+      await page.mouse.up();
+      await readStableDocument(page);
+
+      async function backing(): Promise<ImageDataResult> {
+        const url = await getWorkspaceCanvas(page).evaluate((node) =>
+          (node as HTMLCanvasElement).toDataURL('image/png')
+        );
+        const raster = await loadImageData(Buffer.from(url.split(',')[1]!, 'base64'));
+        expect(raster.width).toBe(DOCUMENT.width * 2);
+        expect(raster.height).toBe(DOCUMENT.height * 2);
+        return raster;
+      }
+      function region(raster: ImageDataResult, x: number, y: number, width: number, height: number): number[] {
+        const bytes: number[] = [];
+        for (let row = y * 2; row < (y + height) * 2; row++) {
+          const start = (row * raster.width + x * 2) * 4;
+          bytes.push(...raster.data.subarray(start, start + width * 2 * 4));
+        }
+        return bytes;
+      }
+      const before = await backing();
+      await selectSmudge(page, { size: 40, hardness: 100, strength: 50 });
+      await pressAndDrag(
+        page,
+        [
+          { x: 400, y: 260 },
+          { x: 400, y: 340 },
+        ],
+        30
+      );
+      await readStableDocument(page);
+      const preview = await backing();
+      await page.mouse.up();
+      await readStableDocument(page);
+      const committed = await backing();
+      expect(sameRaster(preview, committed), 'preview matches committed backing pixels').toBe(true);
+      expect(region(committed, 380, 290, 40, 20), 'the stroke changes pixels near the crossing').not.toEqual(
+        region(before, 380, 290, 40, 20)
+      );
+      for (const x of [295, 490]) {
+        expect(region(committed, x, 290, 15, 20), 'distant Draw caps retain their backing pixels').toEqual(
+          region(before, x, 290, 15, 20)
+        );
+      }
+      await undo(page);
+      await readStableDocument(page);
+      expect(sameRaster(await backing(), before), 'undo restores the exact backing').toBe(true);
+      await redo(page);
+      await readStableDocument(page);
+      expect(sameRaster(await backing(), committed), 'redo restores the exact backing').toBe(true);
+      const logicalCommit = await readStableDocument(page);
+      await openSaveDialog(page);
+      await fillSaveDialog(page, 'hidpi-smudge', 'Photoshop PSD (layers)');
+      const download = await submitSaveDialogForDownload(page, {
+        label: 'Photoshop PSD (layers)',
+        extension: '.psd',
+        verification: 'container',
+      });
+      const saved = path.join(testInfo.outputDir, 'hidpi-smudge.psd');
+      await download.saveAs(saved);
+      const chooser = page.waitForEvent('filechooser');
+      await page.getByTestId('header-file-menu-button').click();
+      await page.getByTestId('header-file-open-button').click();
+      await acceptDiscardPromptIfPresent(page);
+      await (await chooser).setFiles(saved);
+      await expectDocument(page, logicalCommit, 'PSD reopens with the same document-resolution pixels');
+    });
+  });
+
   test('a stroke carries the colour it picks up as one continuous streak, and preview equals commit', async ({
     page,
   }, testInfo) => {

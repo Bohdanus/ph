@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_TOPOLOGY_DEPTH, MAX_TOPOLOGY_NODES, type TopologyRefusalCode, type TopologyResult } from '../types.ts';
-import { validateTopology, type ValidatedTopology } from '../validate.ts';
+import {
+  MAX_TOPOLOGY_DEPTH,
+  MAX_TOPOLOGY_NODES,
+  type TopologyGroupNode,
+  type TopologyRefusalCode,
+  type TopologyResult,
+} from '../types.ts';
+import { validateTopology, walkParents, type ValidatedTopology } from '../validate.ts';
 import { doc, group, leaf, type RawNode } from './fixtures.ts';
 
 const mustOk = (result: TopologyResult<ValidatedTopology>): ValidatedTopology => {
@@ -287,7 +293,7 @@ describe('topology validation: size, linear cost and refusal order', () => {
     expect(codes(validateTopology(doc(Nodes.from([leaf('a')]))))).toEqual([['malformed', null]]);
   });
 
-  it('validates a 20k-node chain in linear time', () => {
+  it('validates the depth refusals of a 20k-node chain', () => {
     const chain: RawNode[] = [];
     const length = 20_000;
     // Listed leaf-first so that every walk starts at the bottom: the quadratic worst case of a naive walk.
@@ -298,26 +304,74 @@ describe('topology validation: size, linear cost and refusal order', () => {
           : group(`n${index}`, { parentId: index === 0 ? null : `n${index - 1}` })
       );
     }
-    const started = performance.now();
     const result = validateTopology(doc(chain));
-    const elapsed = performance.now() - started;
     expect(result.ok).toBe(false);
     expect(result.ok ? 0 : result.refusals.length).toBe(length - MAX_TOPOLOGY_DEPTH);
-    expect(elapsed).toBeLessThan(1500);
   });
 
-  it('finds a cycle at the top of a 20k-node chain in linear time', () => {
+  it('finds a cycle at the top of a 20k-node chain', () => {
     const chain: RawNode[] = [];
     const length = 20_000;
     for (let index = length - 1; index >= 0; index -= 1) {
       // n0's parent is n1: n0 and n1 form a cycle above everything else.
       chain.push(group(`n${index}`, { parentId: index === 0 ? 'n1' : `n${index - 1}`, order: index === 0 ? 1 : 0 }));
     }
-    const started = performance.now();
     const result = validateTopology(doc(chain));
-    const elapsed = performance.now() - started;
     expect(codes(result)).toEqual([['cycle', 'n1']]);
-    expect(elapsed).toBeLessThan(1500);
+  });
+
+  it.each(['chain', 'cycle', 'missing parent'] as const)('settles a reverse %s with linear parent lookups', (shape) => {
+    const length = 2_000;
+    const nodes: TopologyGroupNode[] = [];
+    const nodesById: Record<string, TopologyGroupNode> = Object.create(null);
+    const indexOf: Record<string, number> = Object.create(null);
+    for (let index = length - 1; index >= 0; index -= 1) {
+      const node: TopologyGroupNode = {
+        id: `n${index}`,
+        kind: 'group',
+        isolation: 'isolated',
+        parentId:
+          index === 0 ? (shape === 'cycle' ? 'n1' : shape === 'missing parent' ? 'missing' : null) : `n${index - 1}`,
+        order: 0,
+        visible: true,
+        opacity: 1,
+        fill: 1,
+        blendMode: 'source-over',
+        offset: { x: 0, y: 0 },
+        mask: null,
+      };
+      indexOf[node.id] = nodes.length;
+      nodesById[node.id] = node;
+      nodes.push(node);
+    }
+
+    let lookups = 0;
+    const counted = new Proxy(nodesById, {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && ++lookups > 2 * length) {
+          throw new Error('Parent lookup budget exceeded for ' + shape);
+        }
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const { depthOf, cycles } = walkParents(nodes, counted, indexOf);
+    expect(lookups).toBeGreaterThan(0);
+    expect(lookups).toBeLessThanOrEqual(2 * length);
+    if (shape === 'cycle') {
+      expect(cycles).toHaveLength(1);
+      expect(cycles[0].reportedOn).toBe('n1');
+      expect(new Set(cycles[0].members)).toEqual(new Set(['n0', 'n1']));
+      expect(depthOf[`n${length - 1}`]).toBe(Infinity);
+    } else {
+      expect(cycles).toEqual([]);
+      if (shape === 'missing parent') {
+        expect(Number.isNaN(depthOf.n0)).toBe(true);
+        expect(Number.isNaN(depthOf[`n${length - 1}`])).toBe(true);
+      } else {
+        expect(depthOf.n0).toBe(1);
+        expect(depthOf[`n${length - 1}`]).toBe(length);
+      }
+    }
   });
 
   it('names a cycle by its member that comes first in input order, not by the node that led to it', () => {

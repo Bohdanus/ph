@@ -55,6 +55,7 @@ export type DurableLayerSource =
       args: PlainObject;
       size: Size;
       sourcePos: Readonly<{ x: number; y: number; width: number; height: number }>;
+      backingScale?: number;
       isBedrock?: boolean;
     }>
   /** Bounded compatibility input. New writers must use a typed source. */
