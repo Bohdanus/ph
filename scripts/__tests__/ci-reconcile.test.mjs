@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -435,6 +436,33 @@ describe('offline reconciliation window coverage proof', () => {
     expect(second.watermark).toEqual(first.watermark);
   });
 
+  it('binds each watermark digest to its normalized inventory or report snapshot', () => {
+    const attempt = coverageAttempt(100);
+    const report = coverageReport(9046, [inspected(attempt)]);
+    const baseline = reconcileWindowCoverage(coverageInput([attempt], [report]));
+    const changedAttempt = coverageAttempt(100, { completedAt: '2026-01-03T00:00:00.000Z' });
+    const changedInventory = reconcileWindowCoverage(coverageInput([changedAttempt], [report]));
+    const changedReport = coverageReport(9046, [inspected(attempt), inspected(coverageAttempt(99))]);
+    const changedReports = reconcileWindowCoverage(coverageInput([attempt], [changedReport]));
+
+    expect(baseline).toMatchObject({
+      coverageComplete: true,
+      watermark: { eligibleAttempts: 1, coveredAttempts: 1 },
+    });
+    expect(changedInventory).toMatchObject({
+      coverageComplete: true,
+      watermark: { eligibleAttempts: 1, coveredAttempts: 1 },
+    });
+    expect(changedReports).toMatchObject({
+      coverageComplete: true,
+      watermark: { eligibleAttempts: 1, coveredAttempts: 1 },
+    });
+    expect(changedInventory.watermark.inventorySha256).not.toBe(baseline.watermark.inventorySha256);
+    expect(changedInventory.watermark.reportsSha256).toBe(baseline.watermark.reportsSha256);
+    expect(changedReports.watermark.inventorySha256).toBe(baseline.watermark.inventorySha256);
+    expect(changedReports.watermark.reportsSha256).not.toBe(baseline.watermark.reportsSha256);
+  });
+
   it('rejects conflicting SHA snapshots for the same source run and attempt', () => {
     const original = coverageAttempt(100);
     const changed = coverageAttempt(100, { headSha: 'f'.repeat(40) });
@@ -848,6 +876,26 @@ describe('offline reconciliation window coverage proof', () => {
       { limits: { ...RECONCILE_WINDOW_LIMITS, receipts: 1 } }
     );
     expect(receiptLimited).toEqual({ ok: false, reason: 'fixture-receipt-limit' });
+  });
+
+  it('rejects oversized strings before an unbounded UTF-8 byte-length scan', () => {
+    const oversizedAscii = 'a'.repeat(RECONCILE_WINDOW_LIMITS.reportBytes + 1);
+    const byteLengthSpy = vi.spyOn(Buffer, 'byteLength');
+    try {
+      expect(parseReconciliationWindowFixture(oversizedAscii)).toEqual({ ok: false, reason: 'fixture-byte-limit' });
+      expect(byteLengthSpy).not.toHaveBeenCalled();
+
+      const multibyteText = 'é'.repeat(6);
+      byteLengthSpy.mockClear();
+      expect(
+        parseReconciliationWindowFixture(multibyteText, {
+          limits: { ...RECONCILE_WINDOW_LIMITS, reportBytes: 10 },
+        })
+      ).toEqual({ ok: false, reason: 'fixture-byte-limit' });
+      expect(byteLengthSpy).toHaveBeenCalledWith(multibyteText, 'utf8');
+    } finally {
+      byteLengthSpy.mockRestore();
+    }
   });
 });
 

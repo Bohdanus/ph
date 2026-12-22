@@ -87,6 +87,8 @@ export function parseReconciliationWindowFixture(text, { limits = RECONCILE_WIND
   if (typeof text !== 'string') return { ok: false, reason: 'fixture-not-text' };
   const bounded = boundedLimits(limits);
   if (!bounded) return { ok: false, reason: 'fixture-limits-invalid' };
+  // UTF-8 encoding of a JavaScript string is at least its UTF-16 code-unit length.
+  if (text.length > bounded.reportBytes) return { ok: false, reason: 'fixture-byte-limit' };
   if (Buffer.byteLength(text, 'utf8') > bounded.reportBytes) return { ok: false, reason: 'fixture-byte-limit' };
   let value;
   try {
