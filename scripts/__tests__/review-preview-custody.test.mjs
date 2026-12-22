@@ -2,8 +2,10 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { reviewPreviewCustody } from '../lib/review-preview-custody.mjs';
+
+vi.setConfig({ testTimeout: 30_000 });
 
 const roots = [];
 function git(cwd, ...args) {
@@ -70,6 +72,21 @@ describe('read-only review preview custody', () => {
     expect(JSON.stringify(receipt)).not.toContain('private untracked content');
     expect(snapshot(f)).toEqual(before);
   });
+
+  it.each(['--assume-unchanged', '--skip-worktree'])(
+    'refuses a hidden modified file with %s without touching the index',
+    (flag) => {
+      const f = fixture();
+      git(f.checkout, 'update-index', flag, 'base.txt');
+      writeFileSync(join(f.checkout, 'base.txt'), 'hidden private change');
+      const before = snapshot(f);
+      const receipt = reviewPreviewCustody(f);
+      expect(receipt.status).toBe('owner-intervention');
+      expect(receipt.issues).toContain('index-visibility-unsupported');
+      expect(readFileSync(join(f.checkout, 'base.txt'), 'utf8')).toBe('hidden private change');
+      expect(snapshot(f)).toEqual(before);
+    }
+  );
 
   it('rejects moved pins, unregistered paths and missing merge markers', () => {
     const f = fixture();

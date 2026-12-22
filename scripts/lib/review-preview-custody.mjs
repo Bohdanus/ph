@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { closeSync, constants, lstatSync, openSync, readFileSync, readSync, readlinkSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { samePath } from './path-identity.mjs';
+import { assertNativeWslCaller, assertNativeWslFleet } from './wsl-task-fleet.mjs';
 
 const MAX_OUTPUT = 32 * 1024 * 1024;
 const hash = (value) => createHash('sha256').update(value).digest('hex');
@@ -180,25 +182,39 @@ export function reviewPreviewCustody({ checkout, sourceRef, sourceSha, mainRef =
   const result = { version: 1, status: 'unknown', issues: [] };
   try {
     if (typeof checkout !== 'string' || !isAbsolute(checkout)) throw new Error('explicit-absolute-checkout-required');
+    // Check native WSL paths before Git or realpath can probe a mounted worktree.
+    assertNativeWslCaller(checkout);
     const root = realpathSync(checkout);
     const top = realpathSync(line(root, ['rev-parse', '--show-toplevel']));
-    if (root !== top) throw new Error('checkout-is-not-root');
+    if (!samePath(root, top)) throw new Error('checkout-is-not-root');
     const common = realpathSync(resolve(root, line(root, ['rev-parse', '--git-common-dir'])));
     const privateDir = realpathSync(line(root, ['rev-parse', '--absolute-git-dir']));
-    const worktrees = splitNul(git(root, ['worktree', 'list', '--porcelain', '-z']))
-      .filter((entry) => entry.startsWith('worktree '))
-      .map((entry) => entry.slice(9));
-    const matches = worktrees.filter((path) => {
-      try {
-        return realpathSync(path) === root;
-      } catch {
-        return false;
-      }
-    });
-    if (matches.length !== 1) throw new Error('checkout-not-uniquely-registered');
+    assertNativeWslFleet({ repoRoot: root, commonDir: common, mainPath: root, mainGitDir: privateDir });
+    // Prove this checkout using its own Git metadata without probing every other checkout.
+    if (samePath(common, privateDir)) {
+      if (basename(common).toLowerCase() !== '.git' || !samePath(dirname(common), root))
+        throw new Error('checkout-not-uniquely-registered');
+    } else {
+      if (!samePath(dirname(privateDir), join(common, 'worktrees')))
+        throw new Error('checkout-not-uniquely-registered');
+      const backlink = join(privateDir, 'gitdir');
+      const stat = lstatSync(backlink);
+      if (!stat.isFile() || stat.size > 4096) throw new Error('checkout-not-uniquely-registered');
+      const target = readFileSync(backlink, 'utf8').trim();
+      if (
+        !target ||
+        target.includes('\n') ||
+        target.includes('\0') ||
+        !samePath(resolve(privateDir, target), join(root, '.git'))
+      )
+        throw new Error('checkout-not-uniquely-registered');
+    }
     const head = line(root, ['rev-parse', '--verify', 'HEAD^{commit}']);
     const merge = marker(gitPath(root, 'MERGE_HEAD'));
     const index = git(root, ['ls-files', '--stage', '-z']);
+    const flags = git(root, ['ls-files', '-v', '-z']);
+    const hiddenIndex = splitNul(flags).some((entry) => !entry.startsWith('H '));
+    const sparse = line(root, ['config', '--type=bool', '--default=false', '--get', 'core.sparseCheckout']) !== 'false';
     let tree = indexTree(index, line(root, ['rev-parse', '--show-object-format']));
     // Intent-to-add entries are omitted from a real written tree.
     const visible = git(root, ['diff', '--cached', '--raw', '--no-renames', '--ita-visible-in-index', '--no-ext-diff']);
@@ -240,6 +256,7 @@ export function reviewPreviewCustody({ checkout, sourceRef, sourceSha, mainRef =
     if (merge.status !== 'present') issues.push('merge-head-' + merge.status);
     else if (merge.heads.length !== 1 || merge.heads[0] !== sourceSha) issues.push('merge-target-mismatch');
     if (head !== mainSha) issues.push('head-not-pinned-main');
+    if (hiddenIndex || sparse) issues.push('index-visibility-unsupported');
     if (!tree) issues.push('index-tree-unavailable');
     if (paths.some((p) => p.kind === 'conflict')) issues.push('index-conflicted');
     if (paths.some((p) => p.kind === 'untracked' || (p.xy && p.xy[1] !== '.'))) issues.push('worktree-not-clean');
@@ -263,6 +280,12 @@ export function reviewPreviewCustody({ checkout, sourceRef, sourceSha, mainRef =
     const finalMerge = marker(gitPath(root, 'MERGE_HEAD'));
     if (
       !index.equals(finalIndex) ||
+      !flags.equals(git(root, ['ls-files', '-v', '-z'])) ||
+      !staged.equals(git(root, ['diff', '--cached', '--binary', '--no-ext-diff', '--no-textconv', '--no-renames'])) ||
+      !unstaged.equals(git(root, ['diff', '--binary', '--no-ext-diff', '--no-textconv', '--no-renames'])) ||
+      untrackedHash !== untrackedDigest(root, paths) ||
+      !refMatches(root, sourceRef, sourceSha) ||
+      !refMatches(root, mainRef, mainSha) ||
       head !== finalHead ||
       JSON.stringify(merge) !== JSON.stringify(finalMerge) ||
       !status.equals(git(root, ['status', '--porcelain=v2', '-z', '--untracked-files=all']))
