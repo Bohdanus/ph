@@ -12,6 +12,11 @@ function scriptTests() {
 }
 
 const REVIEWED = {
+  'named-unit-proof.test.mjs': {
+    scope:
+      'Uses synthetic in-memory flatted Vitest reports and provenance; no filesystem, subprocess, network or database access.',
+    patterns: '',
+  },
   'audit-merge-loss.test.mjs': {
     scope:
       'Creates and removes disposable OS temporary Git repositories for merge history fixtures. Git and the audit CLI run against those repositories; no project refs or files are written.',
