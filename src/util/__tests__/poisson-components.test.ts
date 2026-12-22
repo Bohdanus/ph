@@ -149,6 +149,24 @@ describe('Poisson connected components', () => {
     expect(correctionAt(result, 2, 1, 0)).toBe(0);
   });
 
+  it('keeps canvas-edge neighbours out while honoring an anchored border on the same component', () => {
+    const result = solve(
+      3,
+      2,
+      [
+        [0, 0],
+        [1, 0],
+      ],
+      [[2, 0, 100, 90, 80]]
+    )!;
+    expect(result.converged).toBe(true);
+    for (const [x, y] of [
+      [0, 0],
+      [1, 0],
+    ])
+      expect([0, 1, 2].map((c) => correctionAt(result, x, y, c))).toEqual([50, 40, 30]);
+  });
+
   it('reports an exhausted work budget for an anchored component even with a neutral island', () => {
     const points: Point[] = [
       [1, 1],
