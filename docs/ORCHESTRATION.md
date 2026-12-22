@@ -839,7 +839,6 @@ repo:state` is what reports an operation in progress, and it separates the two s
   VERIFY_SLUG="verify-main-$(date +%Y%m%d-%H%M%S)"
   VERIFY="$(cd "$TASK_WORKTREE" && npm run --silent task:start -- "$VERIFY_SLUG" --base main --deps ci --json \
     | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).worktreePath))')"
-  VERIFY_NAME="$(git -C "$VERIFY" rev-parse --abbrev-ref HEAD)"
   VERIFY_SHA="$(git -C "$VERIFY" rev-parse HEAD)"
   test "$VERIFY_SHA" = "$BASE_SHA"
   (cd "$VERIFY" && npm run tsc && npm run build && npm run test -- "<same failing suite>")
@@ -850,8 +849,8 @@ repo:state` is what reports an operation in progress, and it separates the two s
   (cd "$TASK_WORKTREE" && npm run branches:orphan)
   (cd "$TASK_WORKTREE" && npm run swarm -- status)
   (cd "$TASK_WORKTREE" && npm run swarm -- doctor --dry-run)
-  (cd "$TASK_WORKTREE" && npm run dispose -- "$VERIFY_NAME" --codex-owner-audit-complete --dry-run)
-  (cd "$TASK_WORKTREE" && npm run dispose -- "$VERIFY_NAME" --codex-owner-audit-complete)
+  (cd "$TASK_WORKTREE" && npm run dispose -- "$VERIFY" --codex-owner-audit-complete --dry-run)
+  (cd "$TASK_WORKTREE" && npm run dispose -- "$VERIFY" --codex-owner-audit-complete)
   ```
   This checks a recorded committed-main snapshot; if `main` moved during the run, repeat from its
   new SHA before calling the result current. The scratch branch and worktree are named and live
