@@ -645,3 +645,83 @@ describe('StoreContext REORDER_LAYERS through the append boundary', () => {
     expect(published.durableRevision).toBe(base.durableRevision + 1);
   });
 });
+
+describe('reorder history intent boundary', () => {
+  function suppliedReorder(
+    dispatch: StoreDispatch,
+    mover: string,
+    anchor: string,
+    itemMover: string,
+    itemAnchor: string
+  ) {
+    // Simulate an untyped caller. The public intent type excludes historyItem.
+    const action = {
+      type: 'REORDER_LAYERS',
+      payload: { layerToMoveId: mover, afterWhichLayerId: anchor },
+      historyItem: {
+        id: 'supplied-reorder',
+        actionName: REORDER_ACTION,
+        layerId: itemMover,
+        args: { layerToMoveId: itemMover, afterWhichLayerId: itemAnchor },
+      },
+    };
+    act(() => dispatch(action as unknown as Parameters<StoreDispatch>[0]));
+  }
+
+  it('keeps ordinary and matching supplied moves aligned with replay', () => {
+    const ordinary = setupWithDocument();
+    reorder(ordinary.current.dispatch, 'bottom', 'top');
+    expect(sequence(ordinary.current.store.layers)).toEqual(durableSequence(ordinary.current.store));
+    const matching = setupWithDocument();
+    suppliedReorder(matching.current.dispatch, 'bottom', 'top', 'bottom', 'top');
+    expect(sequence(matching.current.store.layers)).toEqual(sequence(ordinary.current.store.layers));
+    expect(durableSequence(matching.current.store)).toEqual(sequence(matching.current.store.layers));
+    expect(matching.current.store.history).toHaveLength(2);
+  });
+
+  it('refuses a locked mover before appending supplied history', () => {
+    const layers = makeLayers();
+    layers.bottom = { ...layers.bottom, locked: true };
+    const result = setupWithDocument(layers);
+    const before = result.current.store;
+    suppliedReorder(result.current.dispatch, 'bottom', 'top', 'top', 'bottom');
+    expect(result.current.store.history).toEqual(before.history);
+    expect(result.current.store.durableDocument).toEqual(before.durableDocument);
+    expect(sequence(result.current.store.layers)).toEqual(sequence(layers));
+  });
+
+  it('characterizes the contradictory live and durable orders', () => {
+    const result = setupWithDocument();
+    suppliedReorder(result.current.dispatch, 'bottom', 'top', 'top', 'bottom');
+    expect(sequence(result.current.store.layers)).not.toEqual(durableSequence(result.current.store));
+    expect(result.current.store.history.at(-1)?.args).toEqual({ layerToMoveId: 'top', afterWhichLayerId: 'bottom' });
+  });
+
+  // Known defensive-boundary gap. Remove .fails when the store rejects contradictory metadata.
+  // Production useLayer dispatches intent alone. This exercises an untyped caller.
+  it.fails('rejects contradictory supplied history atomically', () => {
+    const result = setupWithDocument();
+    const before = result.current.store;
+    const beforeOrder = sequence(result.current.store.layers);
+    const baseline = {
+      history: before.history,
+      historyIndex: before.historyIndex,
+      branchRevision: before.branchRevision,
+      documentRevision: before.documentRevision,
+      hasUnsavedChanges: before.hasUnsavedChanges,
+      durableDocument: before.durableDocument,
+    };
+    suppliedReorder(result.current.dispatch, 'bottom', 'top', 'top', 'bottom');
+    const after = result.current.store;
+    expect({
+      history: after.history,
+      historyIndex: after.historyIndex,
+      branchRevision: after.branchRevision,
+      documentRevision: after.documentRevision,
+      hasUnsavedChanges: after.hasUnsavedChanges,
+      durableDocument: after.durableDocument,
+    }).toEqual(baseline);
+    expect(sequence(result.current.store.layers)).toEqual(beforeOrder);
+    expect(durableSequence(after)).toEqual(beforeOrder);
+  });
+});
