@@ -516,6 +516,28 @@ describe('closing one photo (PEWORK-579)', () => {
     expect(binding.workspace.getSnapshot().sessions.map((s) => s.id)).toEqual([b, c]);
   });
 
+  it('invalidates an outstanding close decision without closing either photo', async () => {
+    const { result, binding, a, b } = twoPhotos();
+    const before = binding.workspace.getSnapshot();
+    let answer!: (value: 'discard') => void;
+    const decision = new Promise<'discard'>((resolve) => {
+      answer = resolve;
+    });
+    const pending = binding.closePhoto(a, () => decision);
+    binding.cancelPendingOperations();
+    answer('discard');
+    await expect(pending).resolves.toEqual({ ok: false, reason: 'cancelled' });
+    expect(binding.workspace.getSnapshot()).toBe(before);
+    expect(live(result).documentId).toBe('photo-b');
+    await act(async () => {
+      await expect(binding.closePhoto(a, async () => 'discard')).resolves.toEqual({
+        ok: true,
+        closedId: a,
+        activeId: b,
+      });
+    });
+  });
+
   it('Cancel changes nothing at all', async () => {
     const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
     const { result, binding, a } = twoPhotos();
@@ -680,6 +702,56 @@ describe('closing one photo (PEWORK-579)', () => {
     expect(snapshot.activeId).toBe(a);
     expect(snapshot.sessions.map((s) => s.id)).toEqual([a, b]);
     expect(snapshot.sessions.find((s) => s.id === b)!.data.layers.target).toBeUndefined();
+    expect(dispose).not.toHaveBeenCalledWith('photo-b');
+  });
+
+  it('cancels a close while the neighboring photo is preparing', async () => {
+    let release!: () => void;
+    const env = setup((host) => ({
+      ...host,
+      prepare: async (target) => {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return target.data;
+      },
+    }));
+    act(() => env.result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: replacePayload('photo-a', 'A') }));
+    const a = env.binding.adoptLive('A')!;
+    let b = '';
+    act(() => {
+      const added = env.binding.addPhoto({ label: 'B', payload: replacePayload('photo-b', 'B') });
+      if (added.ok) b = added.sessionId;
+    });
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    let pending!: Promise<unknown>;
+    await act(async () => {
+      pending = env.binding.closePhoto(b, async () => 'discard');
+      await Promise.resolve();
+    });
+    expect(release).toBeTypeOf('function');
+    env.binding.cancelPendingOperations();
+    await act(async () => {
+      release();
+      await expect(pending).resolves.toEqual({ ok: false, reason: 'cancelled' });
+    });
+    expect(live(env.result).documentId).toBe('photo-b');
+    expect(env.binding.workspace.getSnapshot().sessions.map((s) => s.id)).toEqual([a, b]);
+    expect(dispose).not.toHaveBeenCalledWith('photo-b');
+  });
+
+  it('does not close the target if cleanup occurs after the neighbor switch commits', async () => {
+    const { result, binding, a, b } = twoPhotos();
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const unsubscribe = binding.workspace.subscribe(() => {
+      if (binding.workspace.getSnapshot().activeId === a) binding.cancelPendingOperations();
+    });
+    await act(async () => {
+      await expect(binding.closePhoto(b, async () => 'discard')).resolves.toEqual({ ok: false, reason: 'cancelled' });
+    });
+    unsubscribe();
+    expect(live(result).documentId).toBe('photo-a');
+    expect(binding.workspace.getSnapshot().sessions.map((session) => session.id)).toEqual([a, b]);
     expect(dispose).not.toHaveBeenCalledWith('photo-b');
   });
 

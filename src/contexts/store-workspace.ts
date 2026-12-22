@@ -79,6 +79,7 @@ export type ClosePhotoOutcome =
     }>;
 
 export function createStoreWorkspace(host: StoreWorkspaceHost) {
+  let operationEpoch = 0;
   const workspace = createWorkspaceStore<DocumentSlice, DocumentSlice>({
     onListenerError: host.onListenerError,
     prepare: host.prepare ?? (async (target) => target.data),
@@ -108,6 +109,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     sessionId: unknown,
     decide: (record: SessionRecord<DocumentSlice>) => Promise<CloseDecision>
   ): Promise<ClosePhotoOutcome> {
+    const requestEpoch = operationEpoch;
     const start = workspace.getSnapshot();
     const record = getSession(start, sessionId);
     if (!record) {
@@ -122,6 +124,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     const liveToken = wasActive ? captureStoreDataToken(live) : null;
     const parkedToken = wasActive ? null : dataTokenFor(start, record.id);
     const answer = await decide(record);
+    if (requestEpoch !== operationEpoch) return { ok: false, reason: 'cancelled' };
     if (answer !== 'discard') return { ok: false, reason: 'cancelled' };
 
     const now = workspace.getSnapshot();
@@ -154,6 +157,9 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       return { ok: true, closedId: record.id, activeId: null };
     }
     const switched = await workspace.switchTo(neighbor);
+    // A listener can cancel as the switch commits. In that case the neighbor is already live, but the requested
+    // photo must remain parked and open; cancellation cannot undo the completed switch.
+    if (requestEpoch !== operationEpoch) return { ok: false, reason: 'cancelled' };
     if (!switched.ok) return { ok: false, reason: switched.reason === 'superseded' ? 'superseded' : 'neighbor-failed' };
     const after = workspace.getSnapshot();
     // The user may have moved again while the neighbour was preparing; only close this photo if it is still a parked one.
@@ -182,6 +188,11 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
 
   return {
     workspace,
+    /** Invalidate pending close decisions and abort in-flight switches during owner cleanup. */
+    cancelPendingOperations(): void {
+      operationEpoch++;
+      workspace.cancelPendingSwitch();
+    },
     observeLive,
     /** A presentation token for the live photo at the registry's current activation epoch; check it with `observeLive()`. */
     captureLivePresentationToken(): PresentationToken | null {
