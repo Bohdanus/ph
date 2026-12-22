@@ -8,7 +8,7 @@ import { MobileShell } from './components/Mobile/MobileShell.tsx';
 
 import { ThemeProvider } from './contexts/ThemeContext';
 import { StoreProvider, useStore } from './contexts/StoreContext.tsx';
-import { WorkspaceProvider } from './contexts/WorkspaceContext.tsx';
+import { WorkspaceProvider, useEditorWorkspace } from './contexts/WorkspaceContext.tsx';
 import { UnsavedChangesProvider } from './contexts/UnsavedChangesContext.tsx';
 import { AutoSaveProvider, useAutoSave } from './contexts/AutoSaveContext.tsx';
 import { CurrentToolProvider } from './contexts/useCurrentTool.tsx';
@@ -219,6 +219,11 @@ function AppContainer({ firstRun }: { firstRun: boolean }) {
   );
 }
 
+function WorkspaceUnsavedChangesProvider({ children }: { children: React.ReactNode }) {
+  const { workspace } = useEditorWorkspace();
+  return <UnsavedChangesProvider workspace={workspace}>{children}</UnsavedChangesProvider>;
+}
+
 function EditorApp({ firstRun }: { firstRun: boolean }) {
   return (
     <FileProvider>
@@ -232,7 +237,7 @@ function EditorApp({ firstRun }: { firstRun: boolean }) {
               replace the document — the desktop header, the mobile drawer, `Main`'s drop
               handler — and below nothing that needs it. */}
           <WorkspaceProvider>
-            <UnsavedChangesProvider>
+            <WorkspaceUnsavedChangesProvider>
               <KeyboardEventsProvider>
                 <CurrentToolProvider>
                   <AutoSaveProvider>
@@ -248,7 +253,7 @@ function EditorApp({ firstRun }: { firstRun: boolean }) {
                   </AutoSaveProvider>
                 </CurrentToolProvider>
               </KeyboardEventsProvider>
-            </UnsavedChangesProvider>
+            </WorkspaceUnsavedChangesProvider>
           </WorkspaceProvider>
         </StoreProvider>
       </ThemeProvider>

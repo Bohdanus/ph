@@ -71,9 +71,9 @@ const UnsavedChangesContext = createContext<UnsavedChangesContextType | undefine
  * having been missed once already, a way it still does: a live tool transaction.
  */
 /**
- * Optional source of the multi-photo workspace (PEWORK-622). Absent, which is every production
- * mount today, the provider behaves exactly as a single-document app. Read at call time, so a
- * photo parked or closed without a render is still seen by the one unload listener.
+ * Optional source of the multi-photo workspace (PEWORK-622). Without one, the provider behaves as a
+ * single-document app. Read at call time, so a photo parked or closed without a render is still seen
+ * by the one unload listener.
  */
 export interface UnsavedChangesWorkspaceSource {
   getSnapshot: () => WorkspaceDirtinessSnapshot;
@@ -103,7 +103,7 @@ export const UnsavedChangesProvider = ({
   );
 
   // Replacement prompts (File > New / Open) stay about the LIVE photo only, with or without a workspace:
-  // a parked photo survives a replacement, so it is not a reason to ask.
+  // parked-photo handling is a separate workspace concern.
   const isDocumentDirty = useCallback(() => hasDiscardableWork(readLive()), [readLive]);
 
   // Leaving the page loses every photo, so only this guard also reads the workspace, at call time.
