@@ -187,5 +187,11 @@ export function createSessionSwitcher<T, P>(deps: SessionSwitcherDeps<T, P>) {
     return Object.freeze({ ok: true });
   }
 
-  return { switchTo };
+  function cancelPending(): void {
+    latestRequest++;
+    inFlight?.abort();
+    inFlight = null;
+  }
+
+  return { switchTo, cancelPending };
 }
