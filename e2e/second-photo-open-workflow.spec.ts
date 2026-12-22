@@ -1,11 +1,17 @@
-import { copyFile, mkdir } from 'node:fs/promises';
+import { copyFile, mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
 import { expect, test, type Page, type TestInfo } from './fixtures/extended-test';
 import { getWorkspaceCanvas } from './helpers/canvas-helpers';
 import { setForegroundColor } from './helpers/color-helpers';
 import { getRedoButton, getUndoButton } from './helpers/history-helpers';
-import { INTEGRATION_TEST_TIMEOUT_MS } from './export/helpers';
+import {
+  fillSaveDialog,
+  INTEGRATION_TEST_TIMEOUT_MS,
+  openSaveDialog,
+  submitSaveDialogForDownload,
+  type ExportFormat,
+} from './export/helpers';
 import { clickToolButton } from './helpers/toolbar-helpers';
 
 type TestWindow = Window & {
@@ -193,6 +199,26 @@ async function documentPixels(page: Page): Promise<{ width: number; height: numb
   });
 }
 
+const PNG_EXPORT: ExportFormat = { label: 'PNG', extension: '.png', verification: 'browser-pixels' };
+const TEST_OPEN_LEDGER_BUDGET_BYTES = 64 * 64 * 4;
+const TEST_SAVE_LEDGER_BUDGET_BYTES = 2 * 1024 * 1024;
+
+async function setTestWorkspaceLedger(page: Page, budgetBytes: number): Promise<void> {
+  await page.evaluate(async (bytes) => {
+    const moduleUrl = (modulePath: string) => new URL(modulePath, window.location.origin).href;
+    const [{ setExportMemoryPolicy }, { WorkspaceMemoryLedger }] = await Promise.all([
+      import(moduleUrl('/src/contexts/export-memory-gate.ts')),
+      import(moduleUrl('/src/engine/memory/architecture-workspace-memory-ledger.ts')),
+    ]);
+    setExportMemoryPolicy({
+      ledger: new WorkspaceMemoryLedger(bytes),
+      canvasCopies: 1,
+      encoderCopies: 0,
+      qualified: true,
+    });
+  }, budgetBytes);
+}
+
 test.describe('real editor second-photo opening and closing', () => {
   test.describe.configure({ timeout: INTEGRATION_TEST_TIMEOUT_MS });
 
@@ -202,19 +228,7 @@ test.describe('real editor second-photo opening and closing', () => {
     );
     await page.goto('/?secondPhotoTest=enabled');
     await expect(getWorkspaceCanvas(page)).toBeVisible();
-    await page.evaluate(async () => {
-      const moduleUrl = (modulePath: string) => new URL(modulePath, window.location.origin).href;
-      const [{ setExportMemoryPolicy }, { WorkspaceMemoryLedger }] = await Promise.all([
-        import(moduleUrl('/src/contexts/export-memory-gate.ts')),
-        import(moduleUrl('/src/engine/memory/architecture-workspace-memory-ledger.ts')),
-      ]);
-      setExportMemoryPolicy({
-        ledger: new WorkspaceMemoryLedger(64 * 64 * 4),
-        canvasCopies: 1,
-        encoderCopies: 0,
-        qualified: true,
-      });
-    });
+    await setTestWorkspaceLedger(page, TEST_OPEN_LEDGER_BUDGET_BYTES);
   });
 
   test('hides Add Photo when the feature flag is off', async ({ page }) => {
@@ -314,6 +328,7 @@ test.describe('real editor second-photo opening and closing', () => {
   }, testInfo) => {
     const { pngA, pngB } = await createSameNamePhotos(testInfo);
     await openFirstPhoto(page, pngA);
+    const baselineBytes = await ledgerAvailableBytes(page);
     await drawStroke(page, '#ff0000', 0.4);
     const dirtyA = await settledCanvasDataUrl(page);
 
@@ -321,7 +336,7 @@ test.describe('real editor second-photo opening and closing', () => {
     await drawStroke(page, '#00ff00', 0.7);
     const dirtyB = await settledCanvasDataUrl(page);
     await expect(getUndoButton(page)).toBeEnabled();
-    await expect.poll(() => ledgerAvailableBytes(page)).toBe(0);
+    await expect.poll(() => ledgerAvailableBytes(page)).toBe(baselineBytes - 64 * 64 * 4);
 
     await page.getByRole('tab', { name: 'photo.png (1) unsaved changes' }).hover();
     await page.getByRole('button', { name: 'Close photo.png (1) and discard unsaved changes' }).click();
@@ -330,5 +345,39 @@ test.describe('real editor second-photo opening and closing', () => {
     await expect(getUndoButton(page)).toBeEnabled();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     expect(dirtyA, 'the parked photo was independently edited before it was discarded').not.toBe(dirtyB);
+  });
+
+  test('manual Save exports the active photo and leaves the parked photo unchanged', async ({ page }, testInfo) => {
+    const { pngA, pngB } = await createSameNamePhotos(testInfo);
+    await openFirstPhoto(page, pngA);
+    await setTestWorkspaceLedger(page, TEST_SAVE_LEDGER_BUDGET_BYTES);
+    await drawStroke(page, '#ff0000', 0.4);
+    const dirtyA = await documentPixels(page);
+    const dirtyAUrl = await settledCanvasDataUrl(page);
+
+    await addSecondPhoto(page, pngB);
+    await drawStroke(page, '#00ff00', 0.7);
+    const dirtyB = await documentPixels(page);
+    const dirtyBUrl = await settledCanvasDataUrl(page);
+
+    await openSaveDialog(page);
+    await fillSaveDialog(page, 'saved-photo-b', PNG_EXPORT.label);
+    const download = await submitSaveDialogForDownload(page, PNG_EXPORT);
+    const savedPath = testInfo.outputPath('saved-photo-b.png');
+    await download.saveAs(savedPath);
+    const savedB = await sharp(await readFile(savedPath))
+      .ensureAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    expect(savedB.info).toMatchObject({ width: dirtyB.width, height: dirtyB.height, channels: 4 });
+    expect(Array.from(savedB.data), 'manual Save must export the active photo B exactly').toEqual(dirtyB.rgba);
+
+    const tabs = page.getByRole('tab');
+    await tabs.nth(0).click();
+    await expect.poll(() => canvasDataUrl(page)).toBe(dirtyAUrl);
+    expect(await documentPixels(page), 'saving B must not change parked photo A').toEqual(dirtyA);
+    await tabs.nth(1).click();
+    await expect.poll(() => canvasDataUrl(page)).toBe(dirtyBUrl);
+    expect(await documentPixels(page), 'switching back must preserve B after Save').toEqual(dirtyB);
   });
 });
