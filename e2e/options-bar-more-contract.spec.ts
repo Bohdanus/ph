@@ -345,6 +345,13 @@ test.describe('Options-bar More browser contract', () => {
     await page.keyboard.press('ArrowRight');
     await expect(smooth).toHaveValue(String(afterArrow));
     await expect(smooth).toHaveAccessibleName('Smooth ' + afterArrow + 'px');
+    await expect(smooth).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(more).toHaveAttribute('aria-expanded', 'false');
+    await expect(smooth).toBeHidden();
+    await expect(more, 'Escape from Smooth restores focus to More').toBeFocused();
+    await more.press('Space');
+    await expectMoreOpen(page);
     await more.click();
     await expect(more).toHaveAttribute('aria-expanded', 'false');
     await expect(smooth).toBeHidden();

@@ -835,6 +835,60 @@ describe('materialization operation loop guards', () => {
     registry.shutdown();
   });
 
+  it('retains the paint backing grid through a durable raster processor', async () => {
+    const registry = new AssetRegistry();
+    const getContext = RecordingOffscreenCanvas.prototype.getContext;
+    vi.spyOn(RecordingOffscreenCanvas.prototype, 'getContext').mockImplementation(function (
+      this: RecordingOffscreenCanvas
+    ) {
+      const ctx = getContext.call(this);
+      if (ctx) {
+        vi.mocked(ctx.getImageData).mockImplementation(
+          (_x, _y, width, height) =>
+            ({
+              width,
+              height,
+              data: new Uint8ClampedArray(width * height * 4),
+            }) as ImageData
+        );
+      }
+      return ctx;
+    });
+    const creator = vi
+      .spyOn(toolProcessors.draw, 'imageProcessor')
+      .mockImplementation(() => () => [new OffscreenCanvas(20, 20)]);
+    const processor = vi
+      .spyOn(toolProcessors.smudge, 'imageProcessor')
+      .mockImplementation(() => () => [new OffscreenCanvas(10, 10)]);
+    const layer = makeLayer(
+      'layer-1',
+      {
+        kind: 'paint',
+        toolName: 'draw',
+        args: { toolName: 'draw' },
+        size: { width: 10, height: 10 },
+        sourcePos: { x: 0, y: 0, width: 10, height: 10 },
+        backingScale: 2,
+      },
+      { x: 0, y: 0, width: 10, height: 10 },
+      [
+        {
+          kind: 'apply-raster-processor',
+          layerId: 'layer-1',
+          processorId: 'smudge',
+          version: 1,
+          args: { toolName: 'smudge' },
+        },
+      ]
+    );
+    const result = await materializeLayer(layer, makeRequest(registry));
+    expect(creator).toHaveBeenCalledWith({ size: { width: 10, height: 10 }, backingScale: 2 });
+    expect(processor.mock.calls[0]?.[0]).toMatchObject({ size: { width: 10, height: 10 } });
+    expect({ width: result.bitmap.width, height: result.bitmap.height }).toEqual({ width: 20, height: 20 });
+    result.lease.release();
+    registry.shutdown();
+  });
+
   it('passes the generated base canvas into a Brush replay before drawing the stroke', async () => {
     const registry = new AssetRegistry();
     const brushProcessor = vi.spyOn(toolProcessors.brush, 'imageProcessor');
