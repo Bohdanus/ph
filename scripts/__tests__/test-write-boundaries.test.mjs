@@ -67,6 +67,11 @@ const REVIEWED = {
       'Pure in-memory board and planner tests with an injected clock and timers; the CLI tests pass a fake reader and writer, so nothing touches the filesystem or the environment.',
     patterns: ``,
   },
+  'named-path-receipt.test.mjs': {
+    scope:
+      'Creates and removes a disposable Git repository in a unique OS temporary directory. Git fixture commands and file writes target that directory only; the receipt reader is exercised without network access or writes to the project repository.',
+    patterns: `subprocess:execFileSync=2 filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=1 filesystem-write:rmSync=1`,
+  },
   'review-dossier.test.mjs': {
     scope:
       'Disposable bare and working git repositories under unique OS temporary directories, removed after each test (one is a shallow clone of another); the module under test only reads them, which the tests prove by comparing a snapshot of every file before and after; every git child runs with an explicit repository path; spy, helper, marker and stand-in git programs (small shell scripts and a node wrapper that sleep, print, fail, are killed or cut or garble diff-tree output, to prove timeouts, output caps and failures are reported as holds) live in their own temporary directories; the object files that three tests delete belong to fixture repositories created by the same test; the output-directory test creates its new, empty and one-file directories inside its own temporary directory; one test sets and restores a few process.env variables around a single call.',
