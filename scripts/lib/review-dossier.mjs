@@ -85,6 +85,7 @@ export const READ_ONLY_GIT_COMMANDS = Object.freeze([
   'config',
   'diff-tree',
   'for-each-ref',
+  'ls-tree',
   'merge-base',
   'rev-list',
   'rev-parse',
