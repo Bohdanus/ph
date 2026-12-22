@@ -204,6 +204,7 @@ test.describe('real editor second-photo opening and closing', () => {
     await expect.poll(() => ledgerAvailableBytes(page)).toBe(baselineBytes);
 
     await addSecondPhoto(page, pngB);
+    expect(await bitmapDecodeCalls(page), 'an admitted second photo should reach browser decode').toBeGreaterThan(0);
     const tabs = page.getByRole('tab');
     await expect(tabs.nth(1)).toHaveAttribute('aria-selected', 'true');
     await expect.poll(() => canvasDataUrl(page)).toBe(cleanA);
