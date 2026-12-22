@@ -2,8 +2,8 @@
  * PEWORK-1024 (R1B-CAROUSEL): the photo carousel. It replaces the tab-style strip of PEWORK-583. Switching between open
  * photos uses a row of thumbnails along the bottom of the page, not tabs: one of the few deliberate differences from
  * Photoshop. WorkspaceCarousel mounts it once the workspace has multiple sessions and routes switching and explicit
- * close requests through the workspace owner. The current File > Open path still does not add a session, so this UI
- * does not yet provide a second-image picker or enable multi-image opening.
+ * close requests through the workspace owner. File > Add Photo is the separate, default-off route that creates those
+ * sessions; this component still reads no files and performs no decoding.
  *
  * CONTRACT.
  *  - Plain props only: no store, registry or context. The caller owns every decision.

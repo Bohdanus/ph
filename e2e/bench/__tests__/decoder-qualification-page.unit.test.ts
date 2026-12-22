@@ -29,6 +29,12 @@ class ImageElement {
 function installBrowser() {
   vi.stubGlobal('FileReader', Reader);
   vi.stubGlobal('HTMLImageElement', ImageElement);
+  vi.stubGlobal('createImageBitmap', async (image: ImageElement) => ({
+    width: 2,
+    height: 2,
+    close: vi.fn(),
+    source: image,
+  }));
   class BrowserURL {
     private static next = 0;
     static createObjectURL() {
@@ -66,6 +72,7 @@ describe('isolated decoder page', () => {
       'source-start',
       'image-src',
       'image-loaded',
+      'bitmap-adopted',
     ]);
     expect(result.loaderPath).toBe('data-url');
     expect(Object.getOwnPropertyDescriptor(Reader.prototype, 'readAsDataURL')).toEqual(read);
@@ -94,6 +101,7 @@ describe('isolated decoder page', () => {
       'source-start',
       'image-src',
       'image-loaded',
+      'bitmap-adopted',
     ]);
   });
   it('restores hooks after rejection and refuses mismatched dimensions', async () => {

@@ -2,7 +2,7 @@
 
 Record for PEWORK-573 (R1B, multi-image editing), refreshed under PEWORK-1166 on 2026-12-22. The original census was
 based on `63565ce63`; current route claims were rechecked against paired origin and mirror main at
-`1bbbf65b5ac815c126456c45f97a5799623a1d70`. This was source and existing-test inspection only: no browser run or
+`a5ff5de2ac8c694bccb0af55f5e62013cd8c5ad9`. This was source and existing-test inspection only: no browser run or
 memory measurement was performed, and tests named below are not claimed as executed in this refresh. Feeds the session
 design in [MULTI-DOCUMENT-SESSION.md](MULTI-DOCUMENT-SESSION.md). Paths are under `src/`; functions are named.
 
@@ -26,16 +26,17 @@ up.
 
 ## Routes
 
-| Route                 | Entry                                                                     | First whole-file read, decode, allocation                                                            | Current document                                                                        | Overlap guard                                     |
-| --------------------- | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------- |
-| File > Open (desktop) | `DesktopHeader` then `confirmDiscard`, `useFile.openLoadImageDialog`      | `handleFileInputChange` calls `loadDocumentFile` before the caller gets data; the bitmap comes later | prompt first if dirty, silent replace                                                   | per-request resolver and `startedAtRevision`      |
-| Start-page Open       | `components/ImageChooser/useImageChooser.ts`, only when there is no image | same hidden picker and loader as File > Open                                                         | none to protect                                                                         | caller captures `startedAtRevision` before picker |
-| Mobile menu Open      | `MobileMenuDrawer` `handleOpen`                                           | same as File > Open                                                                                  | as File > Open                                                                          | same; reachability unverified                     |
-| Native picker input   | one hidden input in `contexts/useFile.tsx`, shared by the three above     | as above; e2e `setInputFiles` skips `confirmDiscard`                                                 | as above                                                                                | as above                                          |
-| Drag and drop         | `Main.tsx` `handleDrop`, first file only, not gated on an image           | calls `loadDocumentFile` itself, then `setImageFromUpload`                                           | `confirmDiscard`, then silent replace                                                   | `startedAtRevision`; latest approved drop wins    |
-| Paste                 | Mod+V, `useSelectionClipboard.ts` `pasteSystemClipboardImage`             | `loadDocumentFile` (PSD refused), then `createLayerFromBitmap(false)`                                | adds a layer, no replacement                                                            | scoped by document id and revision                |
-| New document          | File menu, start-page presets, custom size, mobile, dev-only default      | no file read; `createBlankLayer` builds a canvas synchronously                                       | `confirmDiscard` from the File menu and the mobile menu; the start-page presets skip it | bumps the revision, silently supersedes imports   |
-| Autosave recovery     | `contexts/AutoSaveContext.tsx` `recoverFromAutosave`                      | `loadAutosave` whole buffer, `loadPsd`, `setImageFromUpload`                                         | `confirmDiscard`, then replace                                                          | `recoveringRef` and `startedAtRevision`           |
+| Route                 | Entry                                                                     | First whole-file read, decode, allocation                                                                | Current document                                                                        | Overlap guard                                     |
+| --------------------- | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| File > Open (desktop) | `DesktopHeader` then `confirmDiscard`, `useFile.openLoadImageDialog`      | `handleFileInputChange` calls `loadDocumentFile` before the caller gets data; the bitmap comes later     | prompt first if dirty, silent replace                                                   | per-request resolver and `startedAtRevision`      |
+| File > Add Photo      | `DesktopHeader` or `MobileMenuDrawer`, `SecondPhotoProvider`              | bounded PNG header reservation, full static-PNG preflight, then native decode and bitmap materialization | candidate calls `workspace.addPhoto`; the existing photo remains parked                 | active-session/activation check and open ticket   |
+| Start-page Open       | `components/ImageChooser/useImageChooser.ts`, only when there is no image | same hidden picker and loader as File > Open                                                             | none to protect                                                                         | caller captures `startedAtRevision` before picker |
+| Mobile menu Open      | `MobileMenuDrawer` `handleOpen`                                           | same as File > Open                                                                                      | as File > Open                                                                          | same; reachability unverified                     |
+| Native picker input   | one hidden input in `contexts/useFile.tsx`, shared by the three above     | as above; e2e `setInputFiles` skips `confirmDiscard`                                                     | as above                                                                                | as above                                          |
+| Drag and drop         | `Main.tsx` `handleDrop`, first file only, not gated on an image           | calls `loadDocumentFile` itself, then `setImageFromUpload`                                               | `confirmDiscard`, then silent replace                                                   | `startedAtRevision`; latest approved drop wins    |
+| Paste                 | Mod+V, `useSelectionClipboard.ts` `pasteSystemClipboardImage`             | `loadDocumentFile` (PSD refused), then `createLayerFromBitmap(false)`                                    | adds a layer, no replacement                                                            | scoped by document id and revision                |
+| New document          | File menu, start-page presets, custom size, mobile, dev-only default      | no file read; `createBlankLayer` builds a canvas synchronously                                           | `confirmDiscard` from the File menu and the mobile menu; the start-page presets skip it | bumps the revision, silently supersedes imports   |
+| Autosave recovery     | `contexts/AutoSaveContext.tsx` `recoverFromAutosave`                      | `loadAutosave` whole buffer, `loadPsd`, `setImageFromUpload`                                             | `confirmDiscard`, then replace                                                          | `recoveringRef` and `startedAtRevision`           |
 
 Startup never restores automatically; it only reads metadata and shows a banner. The autosave write is not an open
 route.
@@ -55,13 +56,16 @@ The first whole-file read is the decode entry; the `ImageBitmap` is always alloc
 
 ## Findings that matter for a second open
 
-> **Current status at `1bbbf65b5`.** The original PEWORK-573 resolver finding below is historical; current source no
-> longer overwrites a resolver while its decode is running. `App` now mounts `WorkspaceProvider` and
-> `WorkspaceCarousel`. The carousel returns no UI until the workspace has at least two sessions. The provider adopts or
-> refreshes the active session, but a production-source search finds no call to `addPhoto`, `reserveFileOpen` or
-> `createOpenTicket`. The mounted workspace therefore still has no production second-image open route. No multi-image
-> feature flag guards the workspace provider or carousel, and no flag-gated second-open route is present. The helpers,
-> session provider and carousel tests do not establish a complete user-facing second-open flow.
+> **Current public status at `a5ff5de2a`; PEWORK-628 integration candidate is separate.** The original PEWORK-573
+> resolver finding below is historical; current source no longer overwrites a resolver while its decode is running.
+> Public main mounts `WorkspaceProvider` and `WorkspaceCarousel`, but still has no production caller of `addPhoto`,
+> `reserveFileOpen` or `createOpenTicket`. The current PEWORK-628 candidate adds a separate static-PNG `Add Photo`
+> route in `SecondPhotoProvider`, backed by `workspace.addPhoto`, and keeps File > Open/New unchanged. Its admission
+> requires the explicit `VITE_ENABLE_SECOND_PHOTO_OPEN=true` build flag, a reviewed decoder qualification and the active
+> shared memory ledger; the latter two are not installed by application startup, so the picker remains disabled by
+> default. Candidate unit coverage is not a browser run, a
+> measured memory bound, or proof that the route can safely be enabled. Existing E2E behavior still does not prove a
+> production Add Photo workflow.
 >
 > `e2e/two-photo-isolation.spec.ts` remains sequential: it generates same-name, same-size PSDs with distinct pixels; its
 > first behavior test opens A, edits and undoes A, then replaces A with B, while the other behavior tests open B alone
@@ -99,12 +103,11 @@ The first whole-file read is the decode entry; the `ImageBitmap` is always alloc
    `latestDropRef` only for an approved drop. After decode it drops a superseded sequence before calling
    `setImageFromUpload`; the later approved drop wins regardless of decode completion order. This is a source-level
    observation in this census, not a browser race result.
-4. **Routes still needing multi-photo wiring under the requested flag:** File > Open (desktop/mobile/empty-state), drop,
-   New and autosave recovery. They currently follow single-document replacement behavior. The user-selected static-PNG
-   pilot and default-off flag are not wired. Paste adds a layer and is not a replace route. The workspace provider and
-   switch owner are mounted, but the shared picker resolver/import revision, memory reservation and decode ownership,
-   and autosave recovery are not wired as per-session flows. Current autosave still uses one `current` IndexedDB key;
-   per-photo recovery is not implemented.
+4. **Routes still needing multi-photo wiring:** File > Open (desktop/mobile/empty-state), drop, New and autosave recovery
+   retain single-document replacement semantics. The PEWORK-628 candidate covers only a separate static-PNG Add Photo
+   path; it does not reuse the existing Open resolver, accept other formats, or alter one-photo replacement behavior.
+   Paste adds a layer and is not a replace route. Current autosave still uses one `current` IndexedDB key; per-photo
+   recovery is not implemented.
 
 ## Not found
 

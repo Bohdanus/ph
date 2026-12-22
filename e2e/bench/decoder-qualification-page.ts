@@ -17,7 +17,7 @@ function heapBytes(): number | null {
 
 // Prepare separately so transport buffers are outside the measured loader interval.
 let prepared: File | null = null;
-let retainedImage: HTMLImageElement | null = null;
+let retainedBitmap: ImageBitmap | null = null;
 let readyBoundary: Boundary | null = null;
 const boundary = (marker: string): Boundary => ({
   marker,
@@ -32,13 +32,14 @@ export function prepareFile(base64: string): void {
 }
 export function clearFile(): void {
   prepared = null;
-  retainedImage = null;
+  retainedBitmap?.close();
+  retainedBitmap = null;
   readyBoundary = null;
 }
 
 // Scope all prototype hooks to this isolated page and the exact synthetic file.
 export function finishFile(): Boundary {
-  if (!retainedImage) throw new Error('No retained image');
+  if (!retainedBitmap) throw new Error('No retained bitmap');
   return boundary('release');
 }
 
@@ -134,7 +135,12 @@ export async function measureFile(
       throw new Error('PNG loader did not follow an observed data URL or Blob URL path');
     if (expected && (image.naturalWidth !== expected.width || image.naturalHeight !== expected.height))
       throw new Error('Decoded dimensions differ from the fixture');
-    retainedImage = image;
+    // The application converts the loader's mutable HTMLImageElement to an immutable ImageBitmap before adopting
+    // it into a document layer. Exercise that real allocation boundary too: onload alone does not prove pixel residency.
+    retainedBitmap = await createImageBitmap(image);
+    mark('bitmap-adopted');
+    if (retainedBitmap.width !== image.naturalWidth || retainedBitmap.height !== image.naturalHeight)
+      throw new Error('Materialized bitmap dimensions differ from the decoded image');
     return {
       boundaries,
       elapsedMs: performance.now() - start,
