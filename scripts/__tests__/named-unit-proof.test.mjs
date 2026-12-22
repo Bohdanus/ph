@@ -10,9 +10,11 @@ const leaf = (name, overrides = {}) => ({
   result: { state: 'pass', retryCount: 0 },
   ...overrides,
 });
-const suite = (name, tasks) => ({ type: 'suite', name, mode: 'run', tasks });
+const suite = (name, tasks) => ({ type: 'suite', name, mode: 'run', containsOnly: false, tasks });
 const module = (tasks) => ({
   type: 'suite',
+  mode: 'run',
+  containsOnly: false,
   name: 'src/example.test.ts',
   filepath: '/checkout/src/example.test.ts',
   tasks,
@@ -100,5 +102,34 @@ describe('named Vitest proof', () => {
     expect(readNamedUnitProof(request([{ ...file([leaf('contract')]), containsOnly: true }])).status).toBe('invalid');
     const windows = { ...file([leaf('contract')]), filepath: 'C:\\repo\\src\\example.test.ts' };
     expect(readNamedUnitProof(request([windows], { root: 'C:\\repo' })).status).toBe('ordinary-pass');
+  });
+
+  it('refuses contradictory module and ancestor execution flags', () => {
+    const valid = file([leaf('contract')]);
+    for (const mode of [undefined, 'bogus']) {
+      expect(readNamedUnitProof(request([{ ...valid, mode }]))).toMatchObject({ status: 'invalid' });
+    }
+    for (const mode of ['skip', 'todo']) {
+      expect(readNamedUnitProof(request([{ ...valid, mode }])).status).toBe('not-executed');
+    }
+    expect(readNamedUnitProof(request([{ ...valid, mode: 'only' }]))).toMatchObject({ reason: 'focused-run' });
+    const nested = { ...suite('outer', [leaf('contract')]), containsOnly: true };
+    expect(readNamedUnitProof(request([module([nested])]))).toMatchObject({ reason: 'focused-run' });
+    expect(readNamedUnitProof(request([{ ...valid, containsOnly: 'false' }])).status).toBe('invalid');
+    expect(
+      readNamedUnitProof(request([valid, { ...valid, filepath: '/checkout/other.ts', containsOnly: true }]))
+    ).toMatchObject({
+      reason: 'focused-run',
+    });
+  });
+
+  it('accepts a bounded flat table above the old node limit', () => {
+    const table = JSON.parse(blob([file([leaf('contract')])]));
+    // Representative node and field counts from real CI shards, without committing CI artifacts.
+    while (table.length < 625_000) table.push('padding');
+    table.push(Array(1_550_000).fill('0'));
+    expect(readNamedUnitProof(request([], { blob: JSON.stringify(table) })).status).toBe('ordinary-pass');
+    table.push(...Array(125_001).fill('padding'));
+    expect(readNamedUnitProof(request([], { blob: JSON.stringify(table) }))).toMatchObject({ status: 'invalid' });
   });
 });
