@@ -313,8 +313,10 @@ type CycleFound = { members: TopologyNodeId[]; reportedOn: TopologyNodeId };
  * whole walk is linear in the number of nodes even for a 100k-node chain. A chain that ends at a missing parent
  * settles as depth NaN; one that reaches a node already on the current path has found a cycle, and every node on that
  * path settles as depth Infinity, so later walks that reach them stop at once and the cycle is reported only once.
+ *
+ * @internal Exported for deterministic traversal-cost tests.
  */
-function walkParents(
+export function walkParents(
   nodes: readonly TopologyNode[],
   nodesById: Readonly<Record<TopologyNodeId, TopologyNode>>,
   indexOf: Readonly<Record<TopologyNodeId, number>>

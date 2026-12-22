@@ -161,10 +161,18 @@ export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {})
       const height = (source.bottom ?? 0) - (source.top ?? 0);
       if (width < 0 || height < 0) throw new Error(`Invalid PSD layer dimensions: ${name}`);
       validateSize({ width: Math.max(1, width), height: Math.max(1, height) });
-      pixels += Math.max(1, width) * Math.max(1, height);
+      const declaredPixels = Math.max(1, width) * Math.max(1, height);
+      pixels += declaredPixels;
       if (pixels > MAX_PSD_PIXELS) throw new Error('PSD exceeds the 64 megapixel total raster budget');
       const image = getLayerImageData(source);
-      const { canvas, ctx } = canvas2d(image?.width || 1, image?.height || 1);
+      if (image) {
+        validateSize(image);
+        // Keep the declared charge even if the decoder returns a smaller raster.
+        // Charge any growth before creating the application canvas.
+        pixels += Math.max(0, image.width * image.height - declaredPixels);
+        if (pixels > MAX_PSD_PIXELS) throw new Error('PSD exceeds the 64 megapixel total raster budget');
+      }
+      const { canvas, ctx } = canvas2d(image ? image.width : 1, image ? image.height : 1);
       if (image) {
         const data = ctx.createImageData(image.width, image.height);
         data.data.set(image.data);

@@ -115,6 +115,7 @@ const BUDGETED = [
   'king-pickup-report.test.mjs',
   'install-no-hooks.test.mjs',
   'landing-cas.test.mjs',
+  'landing-converge-identity.test.mjs',
   'landing-crash.test.mjs',
   'main-landing-alert.test.mjs',
   'main-landing-blocked-recovery.test.mjs',

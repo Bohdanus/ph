@@ -279,6 +279,12 @@ const REVIEWED = {
       'Board, run-record, and filesystem fixtures are temporary; the live run record and sentinel are read-only tripwires.',
     patterns: `filesystem-write:mkdtempSync=4 filesystem-write:rmSync=4 filesystem-write:writeFileSync=3 subprocess:spawn=2 subprocess:spawnSync=3`,
   },
+  'e2e-rerun-completeness.test.mjs': {
+    scope:
+      'Creates and removes unique OS temporary directories containing synthetic E2E reports and provenance. The CLI subprocess reads only those fixtures and the repository collector.',
+    patterns:
+      'filesystem-write:mkdir=5 filesystem-write:writeFile=7 filesystem-write:mkdtemp=1 filesystem-write:rm=2 filesystem-write:rename=2',
+  },
   'e2e-skip-baseline.test.mjs': {
     scope: 'Baseline, report, provenance, and inventory fixtures use unique OS temporary directories.',
     patterns: `filesystem-write:mkdtemp=5 filesystem-write:mkdir=8 filesystem-write:writeFile=11 filesystem-write:rm=5`,
@@ -434,11 +440,6 @@ const REVIEWED = {
     scope:
       'Pure analysis tests over in-memory snapshot objects, plus one case that runs the king-context CLI in a child process with JSON fed on stdin; no filesystem writes, network or database access.',
     patterns: `subprocess:spawnSync=1`,
-  },
-  'king-stale-handoff-receipt.test.mjs': {
-    scope:
-      'Pure read-only handoff receipt tests over synthetic in-memory snapshots; no filesystem, subprocess, network or database access.',
-    patterns: '',
   },
   'king-message-contract.test.mjs': {
     scope:
@@ -878,6 +879,11 @@ const REVIEWED = {
       'Filesystem fixtures create temporary directories under unique OS temporary directories; skipped on non-Linux for symlink tests; cleaned up in afterEach.',
     patterns: `filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=3 filesystem-write:rmSync=1 filesystem-write:symlinkSync=3 filesystem-write:writeFileSync=1 subprocess:execFileSync=1`,
   },
+  'landing-converge-identity.test.mjs': {
+    scope:
+      'Creates a disposable Git checkout under a unique OS temporary directory to test freeze manifest identity. Teardown restores permissions and removes the fixture.',
+    patterns: `filesystem-write:chmodSync=2 filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=4 subprocess:execFileSync=2`,
+  },
   'landing-crash.test.mjs': {
     scope:
       'Landing fault-injection tests create temporary Git repositories and spawn child processes under unique OS temporary directories; cleaned up in afterEach.',
@@ -895,8 +901,8 @@ const REVIEWED = {
   },
   'main-landing-blocked-recovery.test.mjs': {
     scope:
-      'Blocked-landing recovery tests create temporary Git repositories with fabricated lease records and run git and the hook installer under unique OS temporary directories (mkdtempSync); cleaned up in afterEach.',
-    patterns: `filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=2 filesystem-write:writeFileSync=15 subprocess:spawnSync=3`,
+      'Blocked-landing recovery tests create temporary Git repositories with fabricated lease records under unique OS temporary directories (mkdtempSync). afterEach thaws their recovery replacements before removing the fixtures.',
+    patterns: `filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=2 filesystem-write:writeFileSync=18 subprocess:spawnSync=3`,
   },
   'kilo-project-boundary.test.mjs': {
     scope:

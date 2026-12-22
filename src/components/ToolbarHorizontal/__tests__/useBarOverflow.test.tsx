@@ -1,4 +1,4 @@
-import { render } from '@testing-library/react';
+import { fireEvent, render } from '@testing-library/react';
 import { useRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useBarOverflow } from '../useBarOverflow.ts';
@@ -13,34 +13,41 @@ type Part = { id: string; w: number; kind?: 'slider' | 'help' | 'button' | 'sele
 
 function Bar({ width, parts }: { width: number; parts: Part[] }) {
   const ref = useRef<HTMLDivElement>(null);
-  const { overflowing } = useBarOverflow(ref, 'tool');
+  const { overflowing, open, setOpen, moreButtonRef } = useBarOverflow(ref, 'tool');
   return (
-    <div ref={ref} data-w={width} data-testid="wrapper" data-overflowing={String(overflowing)}>
-      <div data-testid="row" style={{ columnGap: '16px' }}>
-        {parts.map((part) => {
-          if (part.kind === 'help') {
+    <>
+      <div ref={ref} data-w={width} data-testid="wrapper" data-overflowing={String(overflowing)}>
+        <div data-testid="row" style={{ columnGap: '16px' }}>
+          {parts.map((part) => {
+            if (part.kind === 'help') {
+              return (
+                <div key={part.id} data-id={part.id} data-w={part.w} className="bg-blue-50">
+                  <div>{part.text ?? 'Click to start'}</div>
+                </div>
+              );
+            }
+            if (part.kind === 'button') {
+              return (
+                <div key={part.id} data-id={part.id} data-w={part.w}>
+                  <button type="button">{part.text ?? 'Copy'}</button>
+                </div>
+              );
+            }
             return (
-              <div key={part.id} data-id={part.id} data-w={part.w} className="bg-blue-50">
-                <div>{part.text ?? 'Click to start'}</div>
-              </div>
+              <label key={part.id} data-id={part.id} data-w={part.w}>
+                {part.id}
+                {part.kind === 'slider' ? <input type="range" /> : <select />}
+              </label>
             );
-          }
-          if (part.kind === 'button') {
-            return (
-              <div key={part.id} data-id={part.id} data-w={part.w}>
-                <button type="button">{part.text ?? 'Copy'}</button>
-              </div>
-            );
-          }
-          return (
-            <label key={part.id} data-id={part.id} data-w={part.w}>
-              {part.id}
-              {part.kind === 'slider' ? <input type="range" /> : <select />}
-            </label>
-          );
-        })}
+          })}
+        </div>
       </div>
-    </div>
+      {overflowing && (
+        <button ref={moreButtonRef} type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+          More
+        </button>
+      )}
+    </>
   );
 }
 
@@ -76,6 +83,34 @@ describe('useBarOverflow', () => {
     vi.unstubAllGlobals();
     Reflect.deleteProperty(HTMLElement.prototype, 'offsetWidth');
     Reflect.deleteProperty(HTMLElement.prototype, 'clientWidth');
+  });
+
+  it('returns focus to More on Escape only when closing a focused overflow control', () => {
+    const { container, getByRole } = render(
+      <Bar
+        width={300}
+        parts={[
+          { id: 'visible', w: 120, kind: 'select' },
+          { id: 'hidden', w: 240, kind: 'slider' },
+        ]}
+      />
+    );
+    const more = getByRole('button', { name: 'More' });
+    const slider = container.querySelector<HTMLInputElement>('input[type="range"]');
+    const select = container.querySelector('select');
+    expect(slider?.closest('[data-bar-overflow]')).not.toBeNull();
+    expect(select?.closest('[data-bar-overflow]')).toBeNull();
+    fireEvent.click(more);
+    slider?.focus();
+    expect(document.activeElement).toBe(slider);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(more.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(more);
+    fireEvent.click(more);
+    select?.focus();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(more.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(select);
   });
 
   it('moves nothing when the row fits', () => {

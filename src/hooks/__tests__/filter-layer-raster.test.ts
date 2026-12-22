@@ -7,11 +7,13 @@ const WIDTH = 7;
 const HEIGHT = 11;
 const SOURCE = Uint8ClampedArray.from({ length: WIDTH * HEIGHT * 4 }, (_, i) => (i * 37 + 11) % 256);
 
+const stage = vi.hoisted(() => vi.fn(() => ({ bitmap: {}, rasterSize: { width: 7, height: 11 } })));
+
 const reads: { y: number; height: number }[] = [];
 
 vi.mock('../../tools/toolProcessors.ts', () => ({ findToolProcessor: () => ({}) }));
 vi.mock('../../contexts/presentation-evaluator.ts', () => ({
-  stageProcessorInputForTool: () => ({ bitmap: {}, rasterSize: { width: 7, height: 11 } }),
+  stageProcessorInputForTool: stage,
 }));
 
 class FakeContext {
@@ -37,6 +39,7 @@ const layer = { id: 'a', bitmap: {} } as unknown as Layer;
 
 beforeEach(() => {
   reads.length = 0;
+  stage.mockClear();
   vi.stubGlobal('OffscreenCanvas', FakeOffscreenCanvas);
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -76,6 +79,24 @@ describe('readLayerFilterRasterInBands', () => {
       { y: 8, height: 3 },
     ]);
     expect(yields).toBe(2);
+  });
+
+  it.each([NaN, Infinity, -Infinity])('rejects nonfinite budget %s before staging', async (budget) => {
+    const yieldBetween = vi.fn(() => Promise.resolve());
+    await expect(readLayerFilterRasterInBands(layer, yieldBetween, budget)).rejects.toThrow('bandPixels');
+    expect(stage).not.toHaveBeenCalled();
+    expect(reads).toEqual([]);
+    expect(yieldBetween).not.toHaveBeenCalled();
+  });
+
+  it('preserves default and tiny budget bytes and yield behavior', async () => {
+    const yieldBetween = vi.fn(() => Promise.resolve());
+    expect((await readLayerFilterRasterInBands(layer, yieldBetween)).data).toEqual(SOURCE);
+    expect(yieldBetween).not.toHaveBeenCalled();
+    reads.length = 0;
+    expect((await readLayerFilterRasterInBands(layer, yieldBetween, 0.5)).data).toEqual(SOURCE);
+    expect(reads).toHaveLength(HEIGHT);
+    expect(yieldBetween).toHaveBeenCalledTimes(HEIGHT - 1);
   });
 
   it('reads at least one row per band however small the budget is', async () => {
