@@ -347,8 +347,8 @@ Help. Adobe says Photoshop's legacy 3D features were removed as of July 2024
 **This app:** six menu hosts — `file`, `tools`, `image`, `edit`, `view`, `window`
 (`DesktopHeader.tsx` — the six hosts `menuHostRefs` addresses). File has New, Open,
 Save. Tools lists every rail tool. Image carries one submenu, `Adjustments`, holding
-Adobe's item list with **three enabled** — `Brightness/Contrast`, `Desaturate` and
-`Invert` — and nineteen **disabled** (`DesktopHeader.tsx` — `ADJUSTMENTS_ITEMS`); a disabled item
+Adobe's item list with **four enabled** — `Brightness/Contrast`, `Curves`, `Desaturate` and
+`Invert` — and eighteen **disabled** (`DesktopHeader.tsx` — `ADJUSTMENTS_ITEMS`); a disabled item
 records a capability
 the app does not have rather than faking it. `Invert` is also disabled while the active layer
 cannot be inverted, and then names the reason under the item and in its tooltip. Edit holds one item, `Free Transform`,

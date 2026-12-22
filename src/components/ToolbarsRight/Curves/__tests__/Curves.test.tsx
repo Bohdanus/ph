@@ -1,8 +1,12 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import Curves from '../Curves.tsx';
 import { IDENTITY_CURVES, type CurvesAdjustment } from '../../../../util/curves-adjust.ts';
-import { rasterCommandFailure, type RasterCommandRefusal } from '../../../../hooks/raster-command-refusal.ts';
+import {
+  rasterCommandFailure,
+  type RasterCommandRefusal,
+  type RasterCommandResult,
+} from '../../../../hooks/raster-command-refusal.ts';
 
 const state = vi.hoisted(() => ({
   toolArgs: { toolName: 'curves' } as Record<string, unknown>,
@@ -10,7 +14,9 @@ const state = vi.hoisted(() => ({
   status: null as RasterCommandRefusal | null,
 }));
 const mockSetToolArgs = vi.hoisted(() => vi.fn());
-const mockApplyCurves = vi.hoisted(() => vi.fn(async () => ({ ok: true }) as const));
+const mockApplyCurves = vi.hoisted(() =>
+  vi.fn(async (_curves: unknown): Promise<RasterCommandResult> => ({ ok: true }))
+);
 
 vi.mock('../../../../contexts/useCurrentTool.tsx', () => ({
   useCurrentTool: () => ({ toolArgs: state.toolArgs, setToolArgs: mockSetToolArgs }),
@@ -31,6 +37,7 @@ const lifted: CurvesAdjustment = {
 beforeEach(() => {
   vi.restoreAllMocks();
   vi.clearAllMocks();
+  mockApplyCurves.mockResolvedValue({ ok: true });
   state.toolArgs = { toolName: 'curves', curves: IDENTITY_CURVES };
   state.refusal = null;
   state.status = null;
@@ -89,13 +96,127 @@ describe('Curves panel', () => {
     expect((mockSetToolArgs.mock.calls[0]![0] as { curves: CurvesAdjustment }).curves.rgb).toHaveLength(3);
   });
 
-  it('applies the edited curves once when Apply is pressed', () => {
+  it('applies the edited curves once when Apply is pressed, then empties the panel', async () => {
     state.toolArgs = { toolName: 'curves', curves: lifted };
     render(<Curves />);
 
-    fireEvent.click(screen.getByTestId('curves-apply'));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('curves-apply'));
+    });
 
     expect(mockApplyCurves).toHaveBeenCalledExactlyOnceWith(lifted);
+    // One reset to the identity, and no restore: the edit was accepted.
+    expect(mockSetToolArgs).toHaveBeenCalledExactlyOnceWith({ toolName: 'curves', curves: IDENTITY_CURVES });
+  });
+
+  it('puts the curve back when the commit is refused, so edits are not lost', async () => {
+    state.toolArgs = { toolName: 'curves', curves: lifted };
+    const view = render(<Curves />);
+    // Behave like the real store: the optimistic reset is published before the commit resolves.
+    mockApplyCurves.mockImplementationOnce(async () => {
+      state.toolArgs = { toolName: 'curves', curves: IDENTITY_CURVES };
+      view.rerender(<Curves />);
+      return { ok: false, refusal: rasterCommandFailure('curves', 'commit-refused') };
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('curves-apply'));
+    });
+
+    expect(mockSetToolArgs).toHaveBeenCalledTimes(2);
+    expect(mockSetToolArgs.mock.calls[0]![0]).toEqual({ toolName: 'curves', curves: IDENTITY_CURVES });
+    expect(mockSetToolArgs.mock.calls[1]![0]).toEqual({ toolName: 'curves', curves: lifted });
+  });
+
+  it('does not overwrite edits made while a refused commit was pending', async () => {
+    state.toolArgs = { toolName: 'curves', curves: lifted };
+    let finish: (result: RasterCommandResult) => void = () => undefined;
+    mockApplyCurves.mockImplementationOnce(
+      () =>
+        new Promise<RasterCommandResult>((resolve) => {
+          finish = resolve;
+        })
+    );
+    const view = render(<Curves />);
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('curves-apply'));
+    });
+    // The user draws a new curve while the commit is in flight.
+    state.toolArgs = { toolName: 'curves', curves: { ...IDENTITY_CURVES, green: lifted.rgb } };
+    view.rerender(<Curves />);
+    mockSetToolArgs.mockClear();
+    await act(async () => finish({ ok: false, refusal: rasterCommandFailure('curves', 'commit-refused') }));
+
+    expect(mockSetToolArgs).not.toHaveBeenCalled();
+  });
+
+  it('applies once however many times Apply is pressed while the commit is in flight', async () => {
+    state.toolArgs = { toolName: 'curves', curves: lifted };
+    let finish: (result: RasterCommandResult) => void = () => undefined;
+    mockApplyCurves.mockImplementationOnce(
+      () =>
+        new Promise<RasterCommandResult>((resolve) => {
+          finish = resolve;
+        })
+    );
+    render(<Curves />);
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('curves-apply'));
+      fireEvent.click(screen.getByTestId('curves-apply'));
+      fireEvent.click(screen.getByTestId('curves-apply'));
+    });
+    await act(async () => finish({ ok: true }));
+
+    expect(mockApplyCurves).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not restore into a panel that has gone away', async () => {
+    state.toolArgs = { toolName: 'curves', curves: lifted };
+    let finish: (result: RasterCommandResult) => void = () => undefined;
+    mockApplyCurves.mockImplementationOnce(
+      () =>
+        new Promise<RasterCommandResult>((resolve) => {
+          finish = resolve;
+        })
+    );
+    const view = render(<Curves />);
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('curves-apply'));
+    });
+    view.unmount();
+    mockSetToolArgs.mockClear();
+    await act(async () => finish({ ok: false, refusal: rasterCommandFailure('curves', 'commit-refused') }));
+
+    expect(mockSetToolArgs).not.toHaveBeenCalled();
+  });
+
+  it('does not apply at all while a refusal is known in advance, even if the button is driven directly', async () => {
+    state.toolArgs = { toolName: 'curves', curves: lifted };
+    state.refusal = {
+      code: 'locked',
+      message: 'Curves cannot change a locked layer. Unlock it in the Layers panel first.',
+    };
+    render(<Curves />);
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('curves-apply'));
+    });
+
+    expect(mockApplyCurves).not.toHaveBeenCalled();
+    expect(mockSetToolArgs).not.toHaveBeenCalled();
+  });
+
+  it('survives stored args whose channels are missing or corrupt', () => {
+    state.toolArgs = { toolName: 'curves', curves: { rgb: 'x', red: [[0, 'a']], green: null } };
+
+    render(<Curves />);
+    fireEvent.click(screen.getByRole('radio', { name: 'Blue' }));
+
+    expect(screen.getAllByTestId('curve-knot')).toHaveLength(2);
+    expect((screen.getByTestId('curves-apply') as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('disables Apply with the reason when the layer is refused in advance', () => {
@@ -169,10 +290,25 @@ describe('Curves panel', () => {
       });
     });
 
+    it('ignores a right-click and a non-primary pointer', () => {
+      render(<Curves />);
+      const plot = screen.getByTestId('curve-editor');
+
+      fireEvent.pointerDown(plot, { clientX: 50, clientY: 30, pointerId: 1, isPrimary: true, button: 2 });
+      fireEvent.pointerDown(plot, { clientX: 50, clientY: 30, pointerId: 2, isPrimary: false, button: 0 });
+
+      expect(mockSetToolArgs).not.toHaveBeenCalled();
+    });
+
     it('adds a knot where the empty plot is pressed', () => {
       render(<Curves />);
 
-      fireEvent.pointerDown(screen.getByTestId('curve-editor'), { clientX: 50, clientY: 30, pointerId: 1 });
+      fireEvent.pointerDown(screen.getByTestId('curve-editor'), {
+        clientX: 50,
+        clientY: 30,
+        pointerId: 1,
+        isPrimary: true,
+      });
 
       const rgb = (mockSetToolArgs.mock.calls[0]![0] as { curves: CurvesAdjustment }).curves.rgb;
       expect(rgb).toHaveLength(3);
@@ -185,9 +321,9 @@ describe('Curves panel', () => {
       render(<Curves />);
       const plot = screen.getByTestId('curve-editor');
 
-      fireEvent.pointerDown(plot, { clientX: 50, clientY: 30, pointerId: 1 });
+      fireEvent.pointerDown(plot, { clientX: 50, clientY: 30, pointerId: 1, isPrimary: true });
       expect(mockSetToolArgs).not.toHaveBeenCalled();
-      fireEvent.pointerMove(plot, { clientX: 55, clientY: 20, pointerId: 1 });
+      fireEvent.pointerMove(plot, { clientX: 55, clientY: 20, pointerId: 1, isPrimary: true });
 
       const moved = (mockSetToolArgs.mock.calls[0]![0] as { curves: CurvesAdjustment }).curves.rgb;
       expect(moved[1]![0]).toBeCloseTo(0.55, 6);

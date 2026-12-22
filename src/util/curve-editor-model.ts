@@ -1,5 +1,5 @@
-import { MAX_CURVE_KNOTS } from './curves-adjust.ts';
-import { normalizeCurveKnots, type CurveKnot } from './pchip-curve.ts';
+import { MAX_CURVE_KNOTS, normalizeChannelKnots } from './curves-adjust.ts';
+import type { CurveKnot } from './pchip-curve.ts';
 
 /**
  * Pure edit operations behind the Curves panel, kept apart from the pointer handling so the rules
@@ -14,9 +14,9 @@ export const MIN_KNOT_GAP = 1 / 255;
 
 const clamp01 = (value: number): number => Math.min(1, Math.max(0, Number.isFinite(value) ? value : 0));
 
-/** Start from valid, sorted, bounded knots, whatever the stored data held. */
-export function editableKnots(knots: ReadonlyArray<CurveKnot>): CurveKnot[] {
-  return normalizeCurveKnots(knots).slice(0, MAX_CURVE_KNOTS);
+/** Start from valid, sorted, bounded knots that keep both ends, whatever the stored data held. */
+export function editableKnots(knots: unknown): CurveKnot[] {
+  return normalizeChannelKnots(knots);
 }
 
 export function moveKnot(knots: ReadonlyArray<CurveKnot>, index: number, x: number, y: number): CurveKnot[] {
