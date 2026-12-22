@@ -66,6 +66,20 @@ function attemptOrder(a, b) {
   return Date.parse(a.completedAt) - Date.parse(b.completedAt) || identityOrder(a, b);
 }
 
+function normalizedCompletedAt(value, maximumChars) {
+  if (
+    typeof value !== 'string' ||
+    value.length > maximumChars ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value)
+  ) {
+    return null;
+  }
+  const parsed = Date.parse(value);
+  if (!Number.isFinite(parsed)) return null;
+  const normalized = new Date(parsed).toISOString();
+  return normalized === value || normalized.replace('.000Z', 'Z') === value ? normalized : null;
+}
+
 function incomplete(reason, detail = {}) {
   return {
     complete: false,
@@ -188,20 +202,19 @@ export function reconcileWindowCoverage(input, { limits = RECONCILE_WINDOW_LIMIT
       !CONCLUSIONS.has(conclusion) ||
       typeof eligibility !== 'string' ||
       eligibility.length > bounded.eligibilityChars ||
-      !ELIGIBILITY.has(eligibility) ||
-      typeof completedAt !== 'string' ||
-      completedAt.length > bounded.completedAtChars ||
-      !Number.isFinite(Date.parse(completedAt))
+      !ELIGIBILITY.has(eligibility)
     ) {
       return incomplete('attempt-identity-or-status-invalid');
     }
+    const normalizedCompletedAtValue = normalizedCompletedAt(completedAt, bounded.completedAtChars);
+    if (normalizedCompletedAtValue === null) return incomplete('attempt-identity-or-status-invalid');
     const slot = attemptSlot(id);
     const existing = currentBySlot.get(slot);
     const normalized = {
       ...id,
       conclusion,
       eligibility,
-      completedAt: new Date(completedAt).toISOString(),
+      completedAt: normalizedCompletedAtValue,
     };
     if (existing) {
       if (

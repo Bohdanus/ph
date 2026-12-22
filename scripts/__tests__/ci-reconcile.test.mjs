@@ -493,6 +493,42 @@ describe('offline reconciliation window coverage proof', () => {
     expect(invalidReport.findings[0].kind).toBe('report-identity-invalid');
   });
 
+  it('accepts canonical UTC completion times with and without milliseconds', () => {
+    const wholeSecond = coverageAttempt(100, { completedAt: '2026-01-02T03:04:05Z' });
+    const fractional = coverageAttempt(101, { completedAt: '2026-01-02T03:04:05.123Z' });
+    const report = coverageReport(9077, [inspected(wholeSecond), inspected(fractional)]);
+    const result = reconcileWindowCoverage(coverageInput([wholeSecond, fractional], [report]));
+
+    expect(result).toMatchObject({
+      complete: true,
+      coverageComplete: true,
+      watermark: { eligibleAttempts: 2, coveredAttempts: 2 },
+    });
+    expect(result.watermark.inventorySha256).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it.each([
+    ['calendar rollover', '2026-02-30T00:00:00.000Z'],
+    ['non-padded date', '2026-1-2T03:04:05Z'],
+    ['timezone omitted', '2026-01-02T03:04:05'],
+    ['offset instead of UTC Z', '2026-01-02T03:04:05.000+00:00'],
+    ['fraction has non-canonical precision', '2026-01-02T03:04:05.1Z'],
+    ['hour rollover', '2026-01-02T24:00:00.000Z'],
+    ['trailing line break', '2026-01-02T03:04:05.000Z\n'],
+  ])('rejects completion timestamps with %s before they affect ordering or watermarking', (_label, completedAt) => {
+    const attempt = coverageAttempt(100, { completedAt });
+    const report = coverageReport(9078, [inspected(attempt)]);
+    const result = reconcileWindowCoverage(coverageInput([attempt], [report]));
+
+    expect(result).toMatchObject({
+      complete: false,
+      coverageComplete: false,
+      nextUncovered: null,
+      watermark: null,
+    });
+    expect(result.findings[0].kind).toBe('attempt-identity-or-status-invalid');
+  });
+
   it('bounds direct object timestamps before parsing or producing coverage', () => {
     const validOversizedTimestamp = '2026-01-01T00:00:00.' + '0'.repeat(RECONCILE_WINDOW_LIMITS.completedAtChars) + 'Z';
     expect(Number.isFinite(Date.parse(validOversizedTimestamp))).toBe(true);
