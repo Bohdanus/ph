@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { BitmapSource } from '../general-types.ts';
+import { restoreToolRasterBacking } from '../raster-processor-backing.ts';
+import type { ToolProcessorDefinition } from '../../tools/toolProcessors.ts';
+import type { ToolArgs } from '../tool-types.ts';
 import { captureRasterBacking, restoreRasterBacking } from '../raster-backing.ts';
 
 class PixelCanvas {
@@ -15,6 +18,9 @@ class PixelCanvas {
   getContext() {
     const canvas = this;
     return {
+      fillRect() {
+        canvas.data.fill(255);
+      },
       drawImage(source: PixelCanvas, x: number, y: number) {
         for (let row = 0; row < source.height; row++) {
           const start = row * source.width * 4;
@@ -105,6 +111,52 @@ describe('raster backing preservation', () => {
       height: 1,
     }) as unknown as PixelCanvas;
     expect(red(result)).toEqual(red(original));
+  });
+
+  it('applies eraser coverage even when the sampled logical pixel was already transparent', () => {
+    const original = new PixelCanvas(4, 1).pixel(1, 0, 40).pixel(2, 0, 60).pixel(3, 0, 80);
+    const logical = new PixelCanvas(2, 1).pixel(1, 0, 60);
+    const output = new PixelCanvas(2, 1).pixel(1, 0, 60);
+    const coverage = new PixelCanvas(2, 1).pixel(0, 0, 255).pixel(1, 0, 255);
+    coverage.data[3] = 0;
+    const backing = captureRasterBacking(bitmap(original), bitmap(logical), { width: 2, height: 1 });
+    const result = restoreRasterBacking(
+      backing,
+      bitmap(output),
+      { x: 0, y: 0, width: 2, height: 1 },
+      undefined,
+      bitmap(coverage)
+    ) as unknown as PixelCanvas;
+    expect(Array.from(result.data)).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 60, 0, 0, 255, 80, 0, 0, 255]);
+    expect(original.data[7]).toBe(255);
+  });
+
+  it('dispatches the same eraser settings to an opaque coverage surface', () => {
+    const original = new PixelCanvas(4, 1).pixel(1, 0, 40).pixel(2, 0, 60).pixel(3, 0, 80);
+    const logical = new PixelCanvas(2, 1).pixel(1, 0, 60);
+    const backing = captureRasterBacking(bitmap(original), bitmap(logical), { width: 2, height: 1 });
+    const coverage = new PixelCanvas(2, 1).pixel(0, 0, 255).pixel(1, 0, 255);
+    coverage.data[3] = 128;
+    const args = { toolName: 'eraser', flow: 50, selection: { points: [] } } as unknown as ToolArgs;
+    const apply = vi.fn(() => [bitmap(coverage)]);
+    const create = vi.fn((params: { bitmap: PixelCanvas }) => {
+      expect(Array.from(params.bitmap.data)).toEqual(Array(8).fill(255));
+      return apply;
+    });
+    const processor = { imageProcessor: create } as unknown as ToolProcessorDefinition;
+    const result = restoreToolRasterBacking(
+      backing,
+      bitmap(logical),
+      { x: 0, y: 0, width: 2, height: 1 },
+      undefined,
+      processor,
+      args,
+      { width: 2, height: 1 }
+    ) as unknown as PixelCanvas;
+    expect(apply).toHaveBeenCalledWith(args);
+    expect(result.data[7]).toBe(128);
+    expect(result.data[11]).toBe(255);
+    expect(result.data[15]).toBe(255);
   });
 
   it('rejects an unstaged backing with a smaller axis', () => {

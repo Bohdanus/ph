@@ -78,7 +78,8 @@ export function restoreRasterBacking(
   backing: Backing | undefined,
   processed: BitmapSource,
   bounds: Pos,
-  patch?: Partial<Pos>
+  patch?: Partial<Pos>,
+  eraserCoverage?: BitmapSource
 ): BitmapSource {
   if (!backing) return processed;
   const { baseline, scaleX, scaleY } = backing;
@@ -109,7 +110,12 @@ export function restoreRasterBacking(
     canvas = expanded;
   }
   const result = readPixels(processed).data;
+  const coverage = eraserCoverage ? readPixels(eraserCoverage) : undefined;
+  if (coverage && (coverage.width !== processed.width || coverage.height !== processed.height || offsetX || offsetY)) {
+    throw new Error('Invalid eraser coverage placement');
+  }
   const changedAt = (x: number, y: number) => {
+    if (coverage) return coverage.data[(y * processed.width + x) * 4 + 3] !== 255;
     const originalX = x - offsetX;
     const originalY = y - offsetY;
     const inside = originalX >= 0 && originalX < baseline.width && originalY >= 0 && originalY < baseline.height;
@@ -152,6 +158,12 @@ export function restoreRasterBacking(
         if (!changedAt(logicalX, logicalY)) continue;
         const source = (logicalY * processed.width + logicalX) * 4;
         const dest = (y * bandWidth + x) * 4;
+        if (coverage) {
+          const alpha = Math.round((band.data[dest + 3]! * coverage.data[source + 3]!) / 255);
+          band.data[dest + 3] = alpha;
+          if (!alpha) band.data.fill(0, dest, dest + 4);
+          continue;
+        }
         band.data[dest] = result[source]!;
         band.data[dest + 1] = result[source + 1]!;
         band.data[dest + 2] = result[source + 2]!;

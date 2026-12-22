@@ -1,4 +1,4 @@
-import { restoreRasterBacking } from './raster-backing.ts';
+import { restoreToolRasterBacking } from './raster-processor-backing.ts';
 import { useStore } from './StoreContext.tsx';
 import { useLayers } from './useLayer.ts';
 import type { LayersRecord } from './layer-types.ts';
@@ -430,7 +430,15 @@ export const useHistory = () => {
               pos: patch ? { ...staged.bounds, ...patch } : { ...staged.bounds },
               operations: operationsRetainedAfterBake(layer),
               source: undefined,
-              tmpCanvas: restoreRasterBacking(staged.backing, canvas, staged.bounds, patch),
+              tmpCanvas: restoreToolRasterBacking(
+                staged.backing,
+                canvas,
+                staged.bounds,
+                patch,
+                processor,
+                args,
+                staged.rasterSize
+              ),
               presentationBounds: null,
             };
           },

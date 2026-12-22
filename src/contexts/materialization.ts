@@ -1,4 +1,5 @@
-import { assertBackingBudget, captureRasterBacking, restoreRasterBacking } from './raster-backing.ts';
+import { restoreToolRasterBacking } from './raster-processor-backing.ts';
+import { assertBackingBudget, captureRasterBacking } from './raster-backing.ts';
 import type { BitmapSource, Pos, Size } from './general-types.ts';
 import type { DocumentFrame } from './document-frame.ts';
 import type { DurableOperation } from './history-model.ts';
@@ -553,16 +554,24 @@ export async function materializeLayer(
           // its durable processor/version first, then skip full-frame staging.
           if (isNoOpColorReplacement(operation)) continue;
           const logicalRasterSize = getProcessorRasterSize(size);
-          const backingEvaluation = evaluatePresentation({
-            position: { x: origin.x, y: origin.y, ...size },
-            sourceSize: size,
-            operations: presentationOperations(retainedOperations),
-            mode: 'layer-bounds',
-          });
-          const physicalBacking =
-            operation.processorId === 'transform'
-              ? undefined
-              : renderRasterBacking(bitmap, size, backingEvaluation, processor.maxStagingPixelCount);
+          // Only an oversampled source needs a backing presentation. Matching
+          // rasters can be reused without imposing the affine allocation cap.
+          const needsBacking =
+            operation.processorId !== 'transform' &&
+            (bitmap.width > logicalRasterSize.width || bitmap.height > logicalRasterSize.height);
+          const physicalBacking = needsBacking
+            ? renderRasterBacking(
+                bitmap,
+                size,
+                evaluatePresentation({
+                  position: { x: origin.x, y: origin.y, ...size },
+                  sourceSize: size,
+                  operations: presentationOperations(retainedOperations),
+                  mode: 'layer-bounds',
+                }),
+                processor.maxStagingPixelCount
+              )
+            : undefined;
           const bitmapMatchesLogicalRaster =
             bitmap.width === logicalRasterSize.width && bitmap.height === logicalRasterSize.height;
           // A borrowed source can be reused without resampling only when its pixel
@@ -612,7 +621,15 @@ export async function materializeLayer(
             composite?.release();
           }
           if (!processed) throw new Error(`Raster processor ${operation.processorId} produced no raster`);
-          const restored = restoreRasterBacking(backing, processed, { ...origin, ...size }, patch);
+          const restored = restoreToolRasterBacking(
+            backing,
+            processed,
+            { ...origin, ...size },
+            patch,
+            processor,
+            operation.args as ToolArgs,
+            rasterSize
+          );
           replaceOwnedBitmap(restored);
           if (restored !== processed && processed !== bitmap) closeOwnedBitmap(processed);
           origin = {

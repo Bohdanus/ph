@@ -1,4 +1,4 @@
-import { restoreRasterBacking } from './raster-backing.ts';
+import { restoreToolRasterBacking } from './raster-processor-backing.ts';
 import { captureDataToken, checkDataToken } from '../engine/workspace/session-identity.ts';
 import { useCallback, useEffect, useRef } from 'react';
 import { v4 as uuidv4 } from 'uuid';
@@ -1941,7 +1941,15 @@ export const useLayers = () => {
         : ({ size: layer.pos } as CreatorToolParams);
       result = processor.imageProcessor(processorParams)(toolArgs);
       if (input?.backing) {
-        result[0] = restoreRasterBacking(input.backing, result[0], input.bounds, result[1]);
+        result[0] = restoreToolRasterBacking(
+          input.backing,
+          result[0],
+          input.bounds,
+          result[1],
+          processor,
+          toolArgs,
+          input.rasterSize
+        );
       }
     } catch (error) {
       console.error(error);
