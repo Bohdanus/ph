@@ -72,7 +72,7 @@ const toleranceFor = (longSide: number): number => 0.2 / Math.max(1, longSide * 
 const solveChannel = (
   inside: Uint8Array,
   index: Int32Array,
-  count: number,
+  members: Int32Array,
   boxWidth: number,
   degree: Uint8Array,
   rhs: Float64Array,
@@ -80,12 +80,11 @@ const solveChannel = (
   maxIterations: number,
   start: number
 ): { solution: Float64Array; converged: boolean } => {
+  const count = members.length;
   const x = new Float64Array(count).fill(start);
   const z = new Float64Array(count);
   const p = new Float64Array(count);
   const ap = new Float64Array(count);
-  const members = new Int32Array(count);
-  for (let local = 0; local < inside.length; local += 1) if (inside[local]) members[index[local]] = local;
 
   // r = b - A x0 for the constant start value: A x0 at a node is start * (its border-neighbour count).
   const r = Float64Array.from(rhs);
@@ -93,7 +92,10 @@ const solveChannel = (
     for (let i = 0; i < count; i += 1) {
       const local = members[i];
       const insideNeighbours =
-        inside[local - 1] + inside[local + 1] + inside[local - boxWidth] + inside[local + boxWidth];
+        Number(inside[local - 1] !== 0) +
+        Number(inside[local + 1] !== 0) +
+        Number(inside[local - boxWidth] !== 0) +
+        Number(inside[local + boxWidth] !== 0);
       r[i] -= start * (degree[local] - insideNeighbours);
     }
   }
@@ -218,19 +220,121 @@ export const solvePoissonCorrection = (input: PoissonCorrectionInput): PoissonCo
     1,
     Math.min(10 * Math.max(boxWidth, boxHeight) + 200, Math.floor((input.workBudget ?? DEFAULT_WORK_BUDGET) / count))
   );
-  let converged = true;
-  for (let c = 0; c < 3; c += 1) {
-    let borderSum = 0;
-    for (let i = 0; i < count; i += 1) borderSum += rhs[c][i];
-    const start = borderSum / borderNodes;
-    const result = solveChannel(inside, index, count, stride, degree, rhs[c], tolerance, maxIterations, start);
-    converged &&= result.converged;
-    for (let y = spanTop; y <= spanBottom; y += 1) {
-      for (let x = spanLeft; x <= spanRight; x += 1) {
-        const local = (y - box.top + 1) * stride + (x - box.left + 1);
-        if (!inside[local]) continue;
-        data[((y - box.top) * boxWidth + (x - box.left)) * 3 + c] = result.solution[index[local]];
+  // A mask can contain disconnected islands. An island without a usable border has no
+  // Dirichlet constraint: its neutral correction is zero, and including it in CG makes
+  // the system singular. Discover four-connected components using the existing mask;
+  // 2 means visited, while any nonzero value still denotes an inside pixel.
+  const members = new Int32Array(count);
+  // Brush masks usually have one overlapping run per row. Prove connectivity with a
+  // linear scan in that case, avoiding a flood fill on every interactive stroke.
+  const connectedRows = (): boolean => {
+    let previousStart = -1;
+    let previousEnd = -1;
+    let sawRow = false;
+    for (let y = 1; y <= boxHeight; y += 1) {
+      let start = -1;
+      let end = -1;
+      for (let x = 1; x <= boxWidth; x += 1) {
+        if (!inside[y * stride + x]) continue;
+        if (start < 0) start = x;
+        else if (x !== end + 1) return false;
+        end = x;
       }
+      if (start >= 0) {
+        if (sawRow && (previousStart < 0 || start > previousEnd || end < previousStart)) return false;
+        sawRow = true;
+      }
+      previousStart = start;
+      previousEnd = end;
+    }
+    return true;
+  };
+  const visit = (seed: number): number => {
+    let tail = 0;
+    const enqueue = (local: number) => {
+      if (inside[local] !== 1) return;
+      inside[local] = 2;
+      members[tail++] = local;
+    };
+    enqueue(seed);
+    for (let head = 0; head < tail; head += 1) {
+      const local = members[head];
+      enqueue(local - 1);
+      enqueue(local + 1);
+      enqueue(local - stride);
+      enqueue(local + stride);
+    }
+    return tail;
+  };
+  let first = 0;
+  while (inside[first] !== 1) first += 1;
+  const firstCount = connectedRows() ? count : visit(first);
+  let converged = true;
+  if (firstCount === count) {
+    // Keep the original row-major ordering and arithmetic for the common connected case.
+    for (let local = 0; local < inside.length; local += 1) if (inside[local]) members[index[local]] = local;
+    for (let c = 0; c < 3; c += 1) {
+      let borderSum = 0;
+      for (let i = 0; i < count; i += 1) borderSum += rhs[c][i];
+      const result = solveChannel(
+        inside,
+        index,
+        members,
+        stride,
+        degree,
+        rhs[c],
+        tolerance,
+        maxIterations,
+        borderSum / borderNodes
+      );
+      converged &&= result.converged;
+      for (let i = 0; i < count; i += 1) {
+        const local = members[i];
+        const pixel = (Math.floor(local / stride) - 1) * boxWidth + (local % stride) - 1;
+        data[pixel * 3 + c] = result.solution[i];
+      }
+    }
+  } else {
+    const solveComponent = (size: number) => {
+      const component = members.subarray(0, size).sort();
+      let edges = 0;
+      for (const local of component) {
+        const neighbours =
+          Number(inside[local - 1] !== 0) +
+          Number(inside[local + 1] !== 0) +
+          Number(inside[local - stride] !== 0) +
+          Number(inside[local + stride] !== 0);
+        edges += degree[local] - neighbours;
+      }
+      if (edges === 0) return;
+      // Gather the original right-hand sides before remapping indices for this component.
+      const componentRhs = rhs.map((channel) => Float64Array.from(component, (local) => channel[index[local]]));
+      for (let i = 0; i < size; i += 1) index[component[i]] = i;
+      for (let c = 0; c < 3; c += 1) {
+        let sum = 0;
+        for (const value of componentRhs[c]) sum += value;
+        const result = solveChannel(
+          inside,
+          index,
+          component,
+          stride,
+          degree,
+          componentRhs[c],
+          tolerance,
+          maxIterations,
+          sum / edges
+        );
+        converged &&= result.converged;
+        for (let i = 0; i < size; i += 1) {
+          const local = component[i];
+          const pixel = (Math.floor(local / stride) - 1) * boxWidth + (local % stride) - 1;
+          data[pixel * 3 + c] = result.solution[i];
+        }
+      }
+    };
+    solveComponent(firstCount);
+    for (let local = first + 1; local < inside.length; local += 1) {
+      if (inside[local] === 1) solveComponent(visit(local));
     }
   }
   return { box, data, boxWidth, converged };
