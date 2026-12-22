@@ -9,6 +9,7 @@ import { clickToolButton } from './helpers/toolbar-helpers';
 
 type TestWindow = Window & {
   __secondPhotoBitmapCalls?: number;
+  __secondPhotoObjectUrlCalls?: number;
   __secondPhotoExportRelease?: () => void;
   __secondPhotoExportDone?: Promise<void>;
 };
@@ -69,14 +70,26 @@ async function bitmapDecodeCalls(page: Page): Promise<number> {
   return page.evaluate(() => (window as TestWindow).__secondPhotoBitmapCalls ?? 0);
 }
 
-async function watchBitmapDecodes(page: Page): Promise<void> {
+async function imageObjectUrlCalls(page: Page): Promise<number> {
+  return page.evaluate(() => (window as TestWindow).__secondPhotoObjectUrlCalls ?? 0);
+}
+
+async function watchImageDecodeBoundaries(page: Page): Promise<void> {
   await page.evaluate(() => {
     const state = window as TestWindow;
-    const original = globalThis.createImageBitmap;
     state.__secondPhotoBitmapCalls = 0;
-    globalThis.createImageBitmap = new Proxy(original, {
+    state.__secondPhotoObjectUrlCalls = 0;
+    const originalBitmap = globalThis.createImageBitmap;
+    const originalCreateUrl = URL.createObjectURL;
+    globalThis.createImageBitmap = new Proxy(originalBitmap, {
       apply(target, thisArg, args) {
         state.__secondPhotoBitmapCalls = (state.__secondPhotoBitmapCalls ?? 0) + 1;
+        return Reflect.apply(target, thisArg, args);
+      },
+    });
+    URL.createObjectURL = new Proxy(originalCreateUrl, {
+      apply(target, thisArg, args) {
+        state.__secondPhotoObjectUrlCalls = (state.__secondPhotoObjectUrlCalls ?? 0) + 1;
         return Reflect.apply(target, thisArg, args);
       },
     });
@@ -185,7 +198,7 @@ test.describe('real editor second-photo opening and closing', () => {
     const dirtyA = await settledCanvasDataUrl(page);
     expect(dirtyA, 'drawing on A must change its canvas').not.toBe(cleanA);
 
-    await watchBitmapDecodes(page);
+    await watchImageDecodeBoundaries(page);
     expect(await holdPngExport(page)).toBe(0);
     const refusedChooser = page.waitForEvent('filechooser');
     await page.getByTestId('header-file-menu-button').click();
@@ -197,7 +210,8 @@ test.describe('real editor second-photo opening and closing', () => {
     await expect(page.getByRole('tablist', { name: 'Open photos' })).toHaveCount(0);
     await expect.poll(() => canvasDataUrl(page)).toBe(dirtyA);
     await expect(getUndoButton(page)).toBeEnabled();
-    expect(await bitmapDecodeCalls(page), 'refusal should happen before ImageBitmap decode').toBe(0);
+    expect(await imageObjectUrlCalls(page), 'refusal should happen before the native Image loader starts').toBe(0);
+    expect(await bitmapDecodeCalls(page), 'refusal should happen before ImageBitmap conversion').toBe(0);
     expect(await ledgerAvailableBytes(page)).toBe(0);
 
     await drainPngExport(page);
@@ -205,6 +219,10 @@ test.describe('real editor second-photo opening and closing', () => {
 
     await addSecondPhoto(page, pngB);
     expect(await bitmapDecodeCalls(page), 'an admitted second photo should reach browser decode').toBeGreaterThan(0);
+    expect(
+      await imageObjectUrlCalls(page),
+      'an admitted photo should use the existing native PNG loader'
+    ).toBeGreaterThan(0);
     const tabs = page.getByRole('tab');
     await expect(tabs.nth(1)).toHaveAttribute('aria-selected', 'true');
     await expect.poll(() => canvasDataUrl(page)).toBe(cleanA);
