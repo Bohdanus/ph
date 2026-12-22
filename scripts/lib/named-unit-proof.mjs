@@ -1,10 +1,10 @@
 import { Buffer } from 'node:buffer';
 import { posix } from 'node:path';
-import { parse } from 'flatted';
 
 export const NAMED_UNIT_PROOF_VERSION = 1;
 const MAX_BYTES = 32 * 1024 * 1024;
-const MAX_NODES = 500_000;
+// Real four-shard Vitest 5 reports reach about 623k nodes and 1.55M fields.
+const MAX_NODES = 750_000;
 const MAX_FIELDS = 2_000_000;
 const MAX_TASKS = 100_000;
 const MAX_DEPTH = 64;
@@ -72,7 +72,15 @@ function decodeBlob(blob) {
       }
     }
   }
-  return parse(blob);
+  // Flatted stores strings inside containers as table references. Resolve the
+  // validated table in place so the full JSON payload is parsed only once.
+  for (const node of table) {
+    if (node === null || typeof node !== 'object') continue;
+    for (const key of Object.keys(node)) {
+      if (typeof node[key] === 'string') node[key] = table[Number(node[key])];
+    }
+  }
+  return table[0];
 }
 
 /**
@@ -118,11 +126,14 @@ export function readNamedUnitProof({ blob, expected, observed, root, file, suite
   if (decoded[2].length) return invalid('unhandled-errors');
 
   const matches = [];
+  let focused = false;
   let visited = 0;
   const ancestors = new Set();
   function visit(task, names, depth, executable = true) {
     if (!record(task) || depth > MAX_DEPTH || ++visited > MAX_TASKS || ancestors.has(task))
       throw new Error('task-tree');
+    if (task.containsOnly != null && typeof task.containsOnly !== 'boolean') throw new Error('task-mode');
+    if (task.containsOnly === true || task.mode === 'only') focused = true;
     if (task.type === 'test') {
       if (task.name === test && names.length === suite.length && names.every((name, i) => name === suite[i])) {
         matches.push({ task, executable });
@@ -131,6 +142,7 @@ export function readNamedUnitProof({ blob, expected, observed, root, file, suite
     }
     if (task.type !== 'suite' || typeof task.name !== 'string' || !Array.isArray(task.tasks))
       throw new Error('task-tree');
+    if (!['run', 'skip', 'todo', 'only'].includes(task.mode)) throw new Error('task-mode');
     ancestors.add(task);
     for (const child of task.tasks) visit(child, [...names, task.name], depth + 1, executable && task.mode === 'run');
     ancestors.delete(task);
@@ -139,16 +151,19 @@ export function readNamedUnitProof({ blob, expected, observed, root, file, suite
     let fileMatches = 0;
     for (const module of decoded[1]) {
       if (!record(module) || module.type !== 'suite' || !Array.isArray(module.tasks)) throw new Error('file');
+      if (module.containsOnly != null && typeof module.containsOnly !== 'boolean') return invalid('module-mode');
+      if (module.containsOnly === true || module.mode === 'only') return invalid('focused-run');
+      if (!['run', 'skip', 'todo'].includes(module.mode)) return invalid('module-mode');
       if (absolute(module.filepath) !== posix.join(base, file)) continue;
       if (++fileMatches > 1) return { version: 1, status: 'ambiguous' };
-      if (module.containsOnly === true) return invalid('focused-run');
       ancestors.add(module);
-      for (const child of module.tasks) visit(child, [], 0);
+      for (const child of module.tasks) visit(child, [], 0, module.mode === 'run');
       ancestors.delete(module);
     }
   } catch {
     return invalid('task-tree');
   }
+  if (focused) return invalid('focused-run');
   if (!matches.length) return { version: 1, status: 'missing' };
   if (matches.length !== 1) return { version: 1, status: 'ambiguous' };
   const { task, executable } = matches[0];
