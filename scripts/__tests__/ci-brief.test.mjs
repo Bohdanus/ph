@@ -310,6 +310,15 @@ describe('assess: one condition at a time', () => {
       expect(assess(same, base)).toEqual({ acceptable: true, reasons: [] });
     });
 
+    it.each(['in_progress', 'queued', undefined])(
+      'refuses a base with status %s even when failures match',
+      (status) => {
+        const unfinished = { ...base, run: { ...base.run, status, conclusion: null } };
+        expect(assess(same, unfinished).acceptable).toBe(false);
+        expect(formatBrief({ head: same, base: unfinished })).toContain('not completed');
+      }
+    );
+
     it('refuses a new failing test when every red job was already red', () => {
       const verdict = assess({ ...same, head: failures(['t1', 't2']) }, base);
       expect(verdict.acceptable).toBe(false);
@@ -1083,6 +1092,20 @@ describe('main', () => {
     );
     expect(result.code).toBe(1);
     expect(result.out).toContain('NOT ACCEPTABLE');
+  });
+
+  it('returns 1 when matching failures come from an unfinished base', () => {
+    const unfinishedView = viewOf(run(8, 'e'.repeat(40), null, 'in_progress'), redJob);
+    const result = run1(
+      ['123456789', '--base', '987654321'],
+      [
+        [isLog, JOB_API_LOG],
+        [isView, (args) => ({ status: 0, stderr: '', stdout: args.includes('123456789') ? redView : unfinishedView })],
+      ]
+    );
+    expect(result.code).toBe(1);
+    expect(result.out).toContain('NOT ACCEPTABLE');
+    expect(result.out).toContain('not completed');
   });
 
   it('returns 2 for a usage error and for a lookup error', () => {
