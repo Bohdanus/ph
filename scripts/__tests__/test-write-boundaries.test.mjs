@@ -12,6 +12,12 @@ function scriptTests() {
 }
 
 const REVIEWED = {
+  'review-preview-custody.test.mjs': {
+    scope:
+      'Creates and removes unique OS temporary Git repositories and linked worktrees for read-only custody fixtures. All Git commands, including commits and merges, are confined to those fixtures.',
+    patterns:
+      'subprocess:execFileSync=1 filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=6 filesystem-write:rmSync=1',
+  },
   'audit-merge-loss.test.mjs': {
     scope:
       'Creates and removes disposable OS temporary Git repositories for merge history fixtures. Git and the audit CLI run against those repositories; no project refs or files are written.',
