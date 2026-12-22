@@ -1,7 +1,9 @@
 /**
  * PEWORK-1024 (R1B-CAROUSEL): the photo carousel. It replaces the tab-style strip of PEWORK-583. Switching between open
  * photos uses a row of thumbnails along the bottom of the page, not tabs: one of the few deliberate differences from
- * Photoshop. It is exported only; nothing mounts it and no flag reads it.
+ * Photoshop. WorkspaceCarousel mounts it once the workspace has multiple sessions and routes switching and explicit
+ * close requests through the workspace owner. The current File > Open path still does not add a session, so this UI
+ * does not yet provide a second-image picker or enable multi-image opening.
  *
  * CONTRACT.
  *  - Plain props only: no store, registry or context. The caller owns every decision.
@@ -9,9 +11,8 @@
  *    disambiguating ordinal is computed from position at render time and never used to find anything.
  *  - Zero or one photo renders nothing; two or more render the carousel, sized for one to thirty photos: fixed square
  *    cells, a horizontal scroller (wheel, scrollbar, chevron buttons) and the active photo scrolled into view.
- *  - Thumbnails are supplied by the caller as `thumbnailUrl` (see ./photoThumbnail.ts, which makes them small, serially
- *    and without touching the originals). The carousel never reads pixels, allocates a canvas or decodes anything; a
- *    cell whose thumbnail is not ready yet shows a neutral placeholder, never the file name.
+ *  - Thumbnails are optional caller-supplied `thumbnailUrl` values. The carousel never reads pixels, allocates a canvas
+ *    or decodes anything; a cell without a thumbnail shows a neutral placeholder, never the file name.
  *  - Closing calls `onRequestClose(id)` for exactly that photo and never activates it. It is a REQUEST: the carousel
  *    removes nothing, and the caller decides whether a dirty photo goes through its Save/Discard flow before it leaves
  *    the list. A dirty photo's close control explicitly names the discard; the unsaved state is announced on
