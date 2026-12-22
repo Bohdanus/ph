@@ -8,6 +8,11 @@ import {
   RECONCILE_LIMITS,
   selectFailureAttemptWindow,
 } from '../ci-reconcile.mjs';
+import {
+  parseReconciliationWindowFixture,
+  reconcileWindowCoverage,
+  RECONCILE_WINDOW_LIMITS,
+} from '../lib/ci-reconcile-window-coverage.mjs';
 
 const REPO = 'Bohdanus/ph';
 const ROLLOUT = '1'.repeat(40);
@@ -286,6 +291,334 @@ describe('ci evidence reconciliation', () => {
     expect(markdown).toContain('source-boundary-missing');
     expect(markdown).toContain('run 10, attempt 1');
     expect(markdown).not.toContain('archive_download_url');
+  });
+});
+
+const coverageSha = (value) => String(value).padStart(40, '0');
+const coverageAttempt = (runId, overrides = {}) => ({
+  runId: String(runId),
+  attempt: 1,
+  headSha: coverageSha(runId),
+  conclusion: 'failure',
+  eligibility: 'eligible',
+  completedAt: new Date(Date.parse('2026-01-01T00:00:00.000Z') + Number(runId) * 60_000).toISOString(),
+  ...overrides,
+});
+const reportIdentity = (runId, overrides = {}) => ({
+  runId: String(runId),
+  attempt: 1,
+  headSha: String(runId).padStart(40, 'b'),
+  ...overrides,
+});
+const inspected = (attempt, status = 'present', overrides = {}) => ({
+  identity: { runId: attempt.runId, attempt: attempt.attempt, headSha: attempt.headSha },
+  status,
+  ...overrides,
+});
+const coverageReport = (runId, rows = [], overrides = {}) => ({
+  identity: reportIdentity(runId),
+  complete: true,
+  inspected: rows,
+  ...overrides,
+});
+const coverageInput = (attempts, reports, overrides = {}) => ({
+  inventoryComplete: true,
+  reportScanComplete: true,
+  attempts,
+  expectedReports: reports.map(({ identity: reportId }) => reportId),
+  reports,
+  limit: 20,
+  ...overrides,
+});
+
+describe('offline reconciliation window coverage proof', () => {
+  it('covers forty exact attempts from two complete disjoint twenty-attempt reports', () => {
+    const attempts = Array.from({ length: 40 }, (_, index) => coverageAttempt(index + 100));
+    const firstWindow = selectFailureAttemptWindow(attempts, { nowMs: 0, limit: 20 });
+    const secondWindow = selectFailureAttemptWindow(attempts, { nowMs: 30 * 60_000, limit: 20 });
+    expect(firstWindow.offset).toBe(0);
+    expect(secondWindow.offset).toBe(20);
+    const first = coverageReport(
+      9001,
+      firstWindow.attempts.map((attempt) => inspected(attempt))
+    );
+    const second = coverageReport(
+      9002,
+      secondWindow.attempts.map((attempt) => inspected(attempt))
+    );
+
+    const result = reconcileWindowCoverage(coverageInput(attempts, [first, second]));
+
+    expect(result).toMatchObject({ complete: true, coverageComplete: true, uncoveredCount: 0, nextUncovered: [] });
+    expect(result.watermark).toMatchObject({ version: 1, eligibleAttempts: 40, coveredAttempts: 40 });
+    expect(result.dispositions).toHaveLength(40);
+  });
+
+  it('does not count a skipped slot or a repeated window as new coverage', () => {
+    const attempts = Array.from({ length: 40 }, (_, index) => coverageAttempt(index + 100));
+    // The existing N=40 selector repeats slot 0's half at slot 2; slot 1 was skipped.
+    const slot0 = selectFailureAttemptWindow(attempts, { nowMs: 0, limit: 20 });
+    const slot2 = selectFailureAttemptWindow(attempts, { nowMs: 60 * 60_000, limit: 20 });
+    expect(slot0.offset).toBe(0);
+    expect(slot2.offset).toBe(0);
+    const slot0Receipts = slot0.attempts.map((attempt) => inspected(attempt));
+    const slot2Receipts = slot2.attempts.map((attempt) => inspected(attempt));
+    const result = reconcileWindowCoverage(
+      coverageInput(attempts, [coverageReport(9010, slot0Receipts), coverageReport(9012, slot2Receipts)])
+    );
+
+    expect(result.complete).toBe(true);
+    expect(result.coverageComplete).toBe(false);
+    expect(result.uncoveredCount).toBe(20);
+    expect(result.nextUncovered).toHaveLength(20);
+    expect(result.watermark).toBeNull();
+  });
+
+  it('fails closed when an expected report for a reconciliation window is missing', () => {
+    const attempt = coverageAttempt(100);
+    const first = coverageReport(9020, [inspected(attempt)]);
+    const missingIdentity = reportIdentity(9021);
+    const result = reconcileWindowCoverage(
+      coverageInput([attempt], [first], { expectedReports: [first.identity, missingIdentity] })
+    );
+
+    expect(result).toMatchObject({ complete: false, nextUncovered: null, watermark: null });
+    expect(result.findings[0]).toMatchObject({ kind: 'expected-report-missing', identity: missingIdentity });
+  });
+
+  it('keeps new older, newer, and rerun attempts uncovered by run id and attempt, not list position', () => {
+    const covered = [coverageAttempt(100), coverageAttempt(101)];
+    const newerRerun = coverageAttempt(100, { attempt: 2 });
+    const inventory = [coverageAttempt(102), ...covered, newerRerun, coverageAttempt(99)];
+    const report = coverageReport(
+      9030,
+      covered.map((attempt) => inspected(attempt))
+    );
+    const result = reconcileWindowCoverage(coverageInput(inventory, [report], { limit: 4 }));
+
+    expect(result.nextUncovered.map(({ identity: id }) => `${id.runId}/${id.attempt}`)).toEqual([
+      '99/1',
+      '100/2',
+      '102/1',
+    ]);
+    expect(result.watermark).toBeNull();
+  });
+
+  it('deduplicates byte-equivalent attempt and report receipts without double-counting', () => {
+    const attempt = coverageAttempt(100);
+    const report = coverageReport(9040, [inspected(attempt)]);
+    const result = reconcileWindowCoverage(coverageInput([attempt, { ...attempt }], [report, structuredClone(report)]));
+
+    expect(result).toMatchObject({ complete: true, coverageComplete: true, uncoveredCount: 0 });
+    expect(result.dispositions).toHaveLength(1);
+    expect(result.findings.map(({ kind }) => kind)).toContain('duplicate-identical-attempt-ignored');
+    expect(result.findings.map(({ kind }) => kind)).toContain('duplicate-identical-report-ignored');
+  });
+
+  it('produces the same watermark when equivalent complete snapshots arrive in a different order', () => {
+    const attempts = [coverageAttempt(100), coverageAttempt(101)];
+    const reportId = reportIdentity(9045);
+    const forward = coverageReport(
+      9045,
+      attempts.map((attempt) => inspected(attempt))
+    );
+    const reversed = {
+      identity: reportId,
+      complete: true,
+      inspected: [...attempts].reverse().map((attempt) => inspected(attempt)),
+    };
+    const first = reconcileWindowCoverage(coverageInput(attempts, [forward]));
+    const second = reconcileWindowCoverage(coverageInput([...attempts].reverse(), [reversed]));
+
+    expect(first.coverageComplete).toBe(true);
+    expect(second.coverageComplete).toBe(true);
+    expect(second.watermark).toEqual(first.watermark);
+  });
+
+  it('rejects conflicting SHA snapshots for the same source run and attempt', () => {
+    const original = coverageAttempt(100);
+    const changed = coverageAttempt(100, { headSha: 'f'.repeat(40) });
+    const report = coverageReport(9050, [inspected(original)]);
+    const result = reconcileWindowCoverage(coverageInput([original, changed], [report]));
+
+    expect(result).toMatchObject({ complete: false, nextUncovered: null, watermark: null });
+    expect(result.findings[0].kind).toBe('inconsistent-inventory-snapshot');
+  });
+
+  it('rejects a receipt whose SHA conflicts with the current exact attempt identity', () => {
+    const current = coverageAttempt(100);
+    const stale = { ...current, headSha: 'f'.repeat(40) };
+    const report = coverageReport(9060, [inspected(stale)]);
+    const result = reconcileWindowCoverage(coverageInput([current], [report]));
+
+    expect(result).toMatchObject({ complete: false, nextUncovered: null, watermark: null });
+    expect(result.findings[0].kind).toBe('attempt-sha-conflict');
+  });
+
+  it('distinguishes canceled sources, pre-rollout rows, unavailable, incomplete, and missing trusted records', () => {
+    const present = coverageAttempt(100);
+    const canceled = coverageAttempt(101, { conclusion: 'cancelled' });
+    const unavailable = coverageAttempt(102);
+    const incomplete = coverageAttempt(103);
+    const explicitlyMissing = coverageAttempt(104);
+    const preRollout = coverageAttempt(99, { eligibility: 'pre-rollout' });
+    const report = coverageReport(9070, [
+      inspected(present),
+      inspected(canceled),
+      inspected(unavailable, 'unavailable'),
+      inspected(incomplete, 'incomplete'),
+      inspected(explicitlyMissing, 'missing-trusted-record'),
+    ]);
+    const result = reconcileWindowCoverage(
+      coverageInput([present, canceled, unavailable, incomplete, explicitlyMissing, preRollout], [report])
+    );
+
+    expect(result.dispositions.map(({ status }) => status)).toEqual([
+      'pre-rollout',
+      'present',
+      'canceled',
+      'unavailable',
+      'incomplete',
+      'missing-trusted-record',
+    ]);
+    expect(result.nextUncovered.map(({ identity: id, status }) => `${id.runId}:${status}`)).toEqual([
+      '102:unavailable',
+      '103:incomplete',
+      '104:missing-trusted-record',
+    ]);
+    expect(result.dispositions[0]).toMatchObject({ status: 'pre-rollout', eligible: false, covered: false });
+    expect(result.watermark).toBeNull();
+  });
+
+  it('accounts for a canceled CI source only when its exact trusted report is present', () => {
+    const canceled = coverageAttempt(100, { conclusion: 'cancelled' });
+    const report = coverageReport(9075, [inspected(canceled)]);
+    const result = reconcileWindowCoverage(coverageInput([canceled], [report]));
+
+    expect(result).toMatchObject({ complete: true, coverageComplete: true, uncoveredCount: 0 });
+    expect(result.dispositions).toEqual([
+      {
+        identity: { runId: '100', attempt: 1, headSha: coverageSha(100) },
+        status: 'canceled',
+        eligible: true,
+        covered: true,
+      },
+    ]);
+    expect(result.watermark).toMatchObject({ eligibleAttempts: 1, coveredAttempts: 1 });
+  });
+
+  it('reports an absent exact receipt as missing-trusted-record when the report scan is complete', () => {
+    const attempt = coverageAttempt(100);
+    const result = reconcileWindowCoverage(coverageInput([attempt], [coverageReport(9080)]));
+
+    expect(result).toMatchObject({ complete: true, coverageComplete: false, uncoveredCount: 1, watermark: null });
+    expect(result.nextUncovered).toEqual([
+      { identity: expect.objectContaining({ runId: '100' }), status: 'missing-trusted-record' },
+    ]);
+  });
+
+  it('withholds partial coverage when the report scan or a required report is incomplete', () => {
+    const attempt = coverageAttempt(100);
+    const report = coverageReport(9090, [inspected(attempt)], { complete: false });
+    const reportResult = reconcileWindowCoverage(coverageInput([attempt], [report]));
+    const scanResult = reconcileWindowCoverage(coverageInput([attempt], [], { reportScanComplete: false }));
+
+    expect(reportResult).toMatchObject({ complete: false, nextUncovered: null, watermark: null });
+    expect(scanResult).toMatchObject({ complete: false, nextUncovered: null, watermark: null });
+  });
+
+  it('rejects changing receipt content under one report identity and contradictory duplicate rows', () => {
+    const attempt = coverageAttempt(100);
+    const id = reportIdentity(9100);
+    const a = { identity: id, complete: true, inspected: [inspected(attempt)] };
+    const b = { identity: id, complete: true, inspected: [inspected(attempt, 'unavailable')] };
+    const reportConflict = reconcileWindowCoverage(coverageInput([attempt], [a, b]));
+    const rowConflict = reconcileWindowCoverage(
+      coverageInput(
+        [attempt],
+        [
+          {
+            identity: reportIdentity(9101),
+            complete: true,
+            inspected: [inspected(attempt), inspected(attempt, 'unavailable')],
+          },
+        ]
+      )
+    );
+
+    expect(reportConflict.findings[0].kind).toBe('inconsistent-duplicate-report');
+    expect(rowConflict.findings[0].kind).toBe('conflicting-attempt-receipts');
+    expect(reportConflict.watermark).toBeNull();
+    expect(rowConflict.watermark).toBeNull();
+  });
+
+  it('bounds attempt, report and receipt counts before returning any coverage', () => {
+    const attempt = coverageAttempt(100);
+    const report = coverageReport(9110, [inspected(attempt), inspected(coverageAttempt(101))]);
+    const limits = { ...RECONCILE_WINDOW_LIMITS, attempts: 1, receipts: 1 };
+    const overInventory = reconcileWindowCoverage(coverageInput([attempt, coverageAttempt(101)], [report]), { limits });
+    const overReceipts = reconcileWindowCoverage(coverageInput([attempt, coverageAttempt(101)], [report]), {
+      limits: { ...RECONCILE_WINDOW_LIMITS, receipts: 1 },
+    });
+
+    expect(overInventory).toMatchObject({ complete: false, nextUncovered: null, watermark: null });
+    expect(overReceipts).toMatchObject({ complete: false, nextUncovered: null, watermark: null });
+  });
+
+  it('does not allow fixture callers to raise or disable the hard safety limits', () => {
+    const emptyFixture = JSON.stringify({ attempts: [], expectedReports: [], reports: [] });
+    const parserResult = parseReconciliationWindowFixture(emptyFixture, {
+      limits: { ...RECONCILE_WINDOW_LIMITS, attempts: RECONCILE_WINDOW_LIMITS.attempts + 1 },
+    });
+    const reducerResult = reconcileWindowCoverage(coverageInput([], []), { limits: null });
+
+    expect(parserResult).toEqual({ ok: false, reason: 'fixture-limits-invalid' });
+    expect(reducerResult).toMatchObject({ complete: false, nextUncovered: null, watermark: null });
+    expect(reducerResult.findings[0].kind).toBe('fixture-limits-invalid');
+  });
+
+  it('returns a stable bounded oldest-first uncovered page with an explicit truncation count', () => {
+    const attempts = Array.from({ length: 60 }, (_, index) => coverageAttempt(index + 100));
+    const result = reconcileWindowCoverage(coverageInput(attempts, [], { limit: 50 }));
+
+    expect(result).toMatchObject({
+      complete: true,
+      coverageComplete: false,
+      uncoveredCount: 60,
+      nextUncoveredTruncated: true,
+    });
+    expect(result.nextUncovered).toHaveLength(50);
+    expect(result.nextUncovered[0].identity.runId).toBe('100');
+    expect(result.nextUncovered.at(-1).identity.runId).toBe('149');
+    expect(result.watermark).toBeNull();
+  });
+
+  it('bounds fixture parsing and reports malformed JSON without partial data', () => {
+    expect(parseReconciliationWindowFixture('{')).toEqual({ ok: false, reason: 'fixture-invalid-json' });
+    expect(
+      parseReconciliationWindowFixture(' '.repeat(11), { limits: { ...RECONCILE_WINDOW_LIMITS, reportBytes: 10 } })
+    ).toEqual({ ok: false, reason: 'fixture-byte-limit' });
+    const parsed = parseReconciliationWindowFixture(JSON.stringify({ attempts: [], expectedReports: [], reports: [] }));
+    expect(parsed.ok).toBe(true);
+    expect(reconcileWindowCoverage(parsed.value)).toMatchObject({
+      complete: false,
+      nextUncovered: null,
+      watermark: null,
+    });
+    const countLimited = parseReconciliationWindowFixture(
+      JSON.stringify({ attempts: [coverageAttempt(100), coverageAttempt(101)], expectedReports: [], reports: [] }),
+      { limits: { ...RECONCILE_WINDOW_LIMITS, attempts: 1 } }
+    );
+    expect(countLimited).toEqual({ ok: false, reason: 'fixture-count-limit' });
+    const receiptLimited = parseReconciliationWindowFixture(
+      JSON.stringify({
+        attempts: [],
+        expectedReports: [reportIdentity(9120)],
+        reports: [coverageReport(9120, [inspected(coverageAttempt(100)), inspected(coverageAttempt(101))])],
+      }),
+      { limits: { ...RECONCILE_WINDOW_LIMITS, receipts: 1 } }
+    );
+    expect(receiptLimited).toEqual({ ok: false, reason: 'fixture-receipt-limit' });
   });
 });
 
