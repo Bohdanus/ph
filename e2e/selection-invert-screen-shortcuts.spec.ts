@@ -71,7 +71,7 @@ test.describe('Selection, Invert and screen-mode shortcuts', () => {
     const options = page.locator('[data-chrome="options"]');
     const panels = page.locator('#right-panel');
     const header = page.locator('[data-chrome="header"]');
-    const footer = page.locator('[data-chrome="footer"]');
+    const footer = page.locator('footer[data-chrome="footer"]');
 
     await page.keyboard.press('Tab');
     await expect(toolbar).toBeHidden();
@@ -114,7 +114,7 @@ test.describe('Selection, Invert and screen-mode shortcuts', () => {
   test('F enters Full Screen Mode With Menu Bar, which hides only the status bar, and Shift+F returns', async ({
     page,
   }) => {
-    const footer = page.locator('[data-chrome="footer"]');
+    const footer = page.locator('footer[data-chrome="footer"]');
 
     await page.keyboard.press('f');
     await expect(footer).toBeHidden();

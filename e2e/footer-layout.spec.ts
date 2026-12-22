@@ -27,7 +27,7 @@ const settle = (page: Page) =>
   );
 
 const measure = async (page: Page) => ({
-  footer: await page.locator('[data-chrome="footer"]').boundingBox(),
+  footer: await page.locator('footer[data-chrome="footer"]').boundingBox(),
   workspace: await getWorkspaceCanvas(page).boundingBox(),
 });
 
