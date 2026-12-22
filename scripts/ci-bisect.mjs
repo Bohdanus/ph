@@ -15,11 +15,12 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync, unlinkSync, rmdirSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { isEntryPoint } from './lib/entrypoint.mjs';
+import { assertBisectCheckoutSafe } from './lib/bisect-safety.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..');
@@ -86,7 +87,7 @@ export function runCommand(cmd, args, options = {}) {
     throw new Error(`${cmd} ${args.join(' ')} failed: ${result.error.message}`);
   }
   return {
-    status: result.status ?? 1,
+    status: result.status ?? BISECT_ABORT_MIN_EXIT_CODE,
     stdout: String(result.stdout ?? '').trim(),
     stderr: String(result.stderr ?? '').trim(),
   };
@@ -316,15 +317,20 @@ export function assertCleanTree(ctx = DEFAULT_CONTEXT) {
 }
 
 function checkoutDetached(sha, ctx) {
-  const result = runCommand('git', ['checkout', '--quiet', '--force', '--detach', sha], { cwd: ctx.root });
+  const result = runCommand('git', ['checkout', '--quiet', '--no-overwrite-ignore', '--detach', sha], {
+    cwd: ctx.root,
+  });
   if (result.status !== 0) throw new Error(`git checkout ${sha} failed (exit ${result.status}): ${result.stderr}`);
 }
 
 function restoreCheckout(originalCommit, originalBranch, ctx) {
+  if (originalBranch && originalBranch !== 'detached' && resolveCommit(originalBranch, ctx.root) !== originalCommit) {
+    throw new Error('Original branch moved; refusing to restore it automatically');
+  }
   const args =
     originalBranch && originalBranch !== 'detached'
-      ? ['checkout', '--quiet', '--force', originalBranch]
-      : ['checkout', '--quiet', '--force', '--detach', originalCommit];
+      ? ['checkout', '--quiet', '--no-overwrite-ignore', originalBranch]
+      : ['checkout', '--quiet', '--no-overwrite-ignore', '--detach', originalCommit];
   const result = runCommand('git', args, { cwd: ctx.root });
   if (result.status !== 0) {
     throw new Error(
@@ -343,6 +349,8 @@ export function verifyEndpoints({ good, bad, testScript, repeat = 1 }, ctx = DEF
   assertCleanTree(ctx);
   const originalCommit = getCurrentCommit(ctx);
   const originalBranch = getCurrentBranch(ctx);
+  const range = { good: goodSha, bad: badSha, originalCommit };
+  assertBisectCheckoutSafe(ctx.root, range);
   const outcomes = {};
   let failure = null;
   try {
@@ -350,6 +358,8 @@ export function verifyEndpoints({ good, bad, testScript, repeat = 1 }, ctx = DEF
       ['good', goodSha],
       ['bad', badSha],
     ]) {
+      assertCleanTree(ctx);
+      assertBisectCheckoutSafe(ctx.root, range);
       checkoutDetached(sha, ctx);
       const counts = { good: 0, bad: 0 };
       for (let i = 0; i < repeat; i++) {
@@ -368,9 +378,10 @@ export function verifyEndpoints({ good, bad, testScript, repeat = 1 }, ctx = DEF
     failure = error;
     throw error;
   } finally {
-    // The tree was verified clean, so forcing discards only what the test script itself changed. A restore failure
-    // must not hide the error that ended the verification.
+    // Never discard changes made by the test. A failed restore leaves the checkout for inspection.
     try {
+      assertCleanTree(ctx);
+      assertBisectCheckoutSafe(ctx.root, range);
       restoreCheckout(originalCommit, originalBranch, ctx);
     } catch (restoreError) {
       if (!failure) throw restoreError;
@@ -400,6 +411,7 @@ export function classifyBisectExitCode(status) {
   if (!Number.isInteger(status) || status < 0) return 'abort';
   if (status === 0) return 'good';
   if (status === BISECT_SKIP_EXIT_CODE) return 'skip';
+  if ([124, 126, 127].includes(status)) return 'abort';
   if (status >= BISECT_ABORT_MIN_EXIT_CODE) return 'abort';
   return 'bad';
 }
@@ -437,7 +449,9 @@ export function bisectStart(
   if (!testScript) throw new Error('--test-script is required');
   const runs = normalizeRepeat(repeat);
   assertNoBisectInProgress(ctx);
-  assertBisectRange(good, bad, { cwd: ctx.root });
+  const range = assertBisectRange(good, bad, { cwd: ctx.root });
+  good = range.good;
+  bad = range.bad;
   assertCleanTree(ctx);
   const endpointEvidence = verify ? verifyEndpoints({ good, bad, testScript, repeat: runs }, ctx) : null;
 
@@ -448,6 +462,16 @@ export function bisectStart(
 
   const originalCommit = getCurrentCommit(ctx);
   const originalBranch = getCurrentBranch(ctx);
+  assertBisectCheckoutSafe(ctx.root, { good, bad, originalCommit });
+  // The commits being inspected may predate this runner. Keep its implementation
+  // outside the checkout so subsequent commands use the same safety checks.
+  mkdirSync(ctx.stateDir);
+  mkdirSync(join(ctx.stateDir, 'lib'));
+  writeFileSync(join(ctx.stateDir, 'ci-bisect.mjs'), readFileSync(join(__dirname, 'ci-bisect.mjs')));
+  for (const file of ['entrypoint.mjs', 'bisect-safety.mjs']) {
+    writeFileSync(join(ctx.stateDir, 'lib', file), readFileSync(join(__dirname, 'lib', file)));
+  }
+  assertBisectCheckoutSafe(ctx.root, { good, bad, originalCommit });
 
   let bisectStarted = false;
   try {
@@ -492,7 +516,7 @@ export function bisectStart(
   saveConfig(config, ctx);
   appendLog({ action: 'start', good, bad, testScript, config }, ctx);
 
-  console.log('Bisect started. Run the test script and then use "continue --good|--bad|--skip"');
+  console.log(`Bisect started. Use node "${join(ctx.stateDir, 'ci-bisect.mjs')}" for run, continue, and reset.`);
   console.log(`Current commit: ${getCurrentCommit(ctx)}`);
 
   // Auto-run first test if configured
@@ -508,8 +532,13 @@ export function bisectContinue(result, ctx = DEFAULT_CONTEXT) {
   if (!['good', 'bad', 'skip'].includes(result)) {
     throw new Error('Result must be one of: good, bad, skip');
   }
+  assertCleanTree(ctx);
+  assertBisectCheckoutSafe(ctx.root, config);
 
   const step = runCommand('git', ['bisect', result], { cwd: ctx.root });
+  if (step.status !== 0 && !parseOnlySkippedLeft(step.stdout)) {
+    throw new Error(`git bisect ${result} failed: ${step.stderr || step.stdout}`);
+  }
   appendLog({ action: 'continue', result, commit: getCurrentCommit(ctx) }, ctx);
 
   const statusResult = runCommand('git', ['bisect', 'log'], { cwd: ctx.root });
@@ -553,6 +582,8 @@ export function bisectAutoRun(ctx = DEFAULT_CONTEXT) {
         `Auto-run aborted without classifying ${currentCommit} (exit ${testResult.status}): ${testResult.error || 'test requested abort'}. The bisect is left in place for inspection or explicit reset.`
       );
     }
+    assertCleanTree(ctx);
+    assertBisectCheckoutSafe(ctx.root, config);
     const step = runCommand('git', ['bisect', result], { cwd: ctx.root });
     appendLog({ action: 'continue', result, exitCode: testResult.status, commit: currentCommit }, ctx);
     if (result === 'skip')
@@ -595,7 +626,30 @@ export function bisectRun(ctx = DEFAULT_CONTEXT) {
   writeFileSync(scriptPath, buildBisectScript(config.testScript, { repeat: config.repeat || 1 }));
   chmodSync(scriptPath, 0o755);
 
-  const result = runCommand('git', ['bisect', 'run', scriptPath], { timeout: 3600000, cwd: ctx.root });
+  // Keep the guard outside the changing checkout. Git runs it after the test and before
+  // its next automatic checkout, including when the test returns a failure.
+  const guardPath = join(ctx.stateDir, 'bisect-safety.mjs');
+  const guardedPath = join(ctx.stateDir, 'bisect-guarded.sh');
+  writeFileSync(guardPath, readFileSync(join(ctx.stateDir, 'lib', 'bisect-safety.mjs')));
+  const quote = (value) => "'" + String(value).replaceAll("'", "'\\''") + "'";
+  const guard = [process.execPath, guardPath, ctx.root, config.good, config.bad, config.originalCommit]
+    .map(quote)
+    .join(' ');
+  writeFileSync(
+    guardedPath,
+    `#!/bin/bash
+bash ${quote(scriptPath)}
+rc=$?
+${guard} || exit 128
+case "$rc" in
+  124|126|127) echo "ci-bisect: infrastructure exit $rc; aborting" >&2; exit 128 ;;
+esac
+exit "$rc"
+`
+  );
+  chmodSync(guardedPath, 0o755);
+  assertBisectCheckoutSafe(ctx.root, config);
+  const result = runCommand('git', ['bisect', 'run', guardedPath], { timeout: 3600000, cwd: ctx.root });
   console.log(result.stdout);
   if (result.stderr) console.error(result.stderr);
 
@@ -614,9 +668,38 @@ export function bisectRun(ctx = DEFAULT_CONTEXT) {
 }
 
 export function bisectReset(ctx = DEFAULT_CONTEXT) {
-  runCommand('git', ['bisect', 'reset'], { cwd: ctx.root });
-  rmSync(ctx.stateDir, { recursive: true, force: true });
-  console.log('Bisect reset and state cleaned up.');
+  const config = loadConfig(ctx);
+  if (!config) throw new Error('No recorded bisect session; refusing to reset an unknown checkout');
+  assertBisectCheckoutSafe(ctx.root, config);
+  if (
+    config.originalBranch !== 'detached' &&
+    resolveCommit(config.originalBranch, ctx.root) !== config.originalCommit
+  ) {
+    throw new Error('Original branch moved; refusing to reset the checkout');
+  }
+  const reset = runCommand('git', ['bisect', 'reset'], { cwd: ctx.root });
+  if (reset.status !== 0) throw new Error(`git bisect reset failed: ${reset.stderr}`);
+  for (const file of [
+    'bisect-test.sh',
+    'bisect-guarded.sh',
+    'bisect-safety.mjs',
+    'ci-bisect.mjs',
+    'config.json',
+    'bisect-log.json',
+    'lib/entrypoint.mjs',
+    'lib/bisect-safety.mjs',
+  ]) {
+    const path = join(ctx.stateDir, file);
+    if (existsSync(path)) unlinkSync(path);
+  }
+  for (const dir of [join(ctx.stateDir, 'lib'), ctx.stateDir]) {
+    try {
+      rmdirSync(dir);
+    } catch (error) {
+      if (error.code !== 'ENOTEMPTY' && error.code !== 'ENOENT') throw error;
+    }
+  }
+  console.log('Bisect reset; generated state files removed.');
 }
 
 function bisectStatus(ctx = DEFAULT_CONTEXT) {
@@ -648,17 +731,29 @@ function bisectLog(ctx = DEFAULT_CONTEXT) {
 export function bisectReplay(ctx = DEFAULT_CONTEXT) {
   const config = loadConfig(ctx);
   if (!config) throw new Error('No active bisect session.');
+  assertBisectCheckoutSafe(ctx.root, config);
+  if (
+    config.originalBranch !== 'detached' &&
+    resolveCommit(config.originalBranch, ctx.root) !== config.originalCommit
+  ) {
+    throw new Error('Original branch moved; refusing to replay the checkout');
+  }
 
   const log = loadLog(ctx);
-  runCommand('git', ['bisect', 'reset'], { cwd: ctx.root });
+  const step = (args) => {
+    assertBisectCheckoutSafe(ctx.root, config);
+    const result = runCommand('git', ['bisect', ...args], { cwd: ctx.root });
+    if (result.status !== 0) throw new Error(`git bisect ${args.join(' ')} failed: ${result.stderr || result.stdout}`);
+  };
+  step(['reset']);
   // A session started with --first-parent must replay over the same commit sequence, or its answers hit other commits.
-  runCommand('git', ['bisect', 'start', ...(config.firstParent ? ['--first-parent'] : [])], { cwd: ctx.root });
-  runCommand('git', ['bisect', 'bad', config.bad], { cwd: ctx.root });
-  runCommand('git', ['bisect', 'good', config.good], { cwd: ctx.root });
+  step(['start', ...(config.firstParent ? ['--first-parent'] : [])]);
+  step(['bad', config.bad]);
+  step(['good', config.good]);
 
   for (const entry of log) {
     if (entry.action === 'continue' && entry.result) {
-      runCommand('git', ['bisect', entry.result], { cwd: ctx.root });
+      step([entry.result]);
     }
   }
   console.log(`Replayed to commit: ${getCurrentCommit(ctx)}`);

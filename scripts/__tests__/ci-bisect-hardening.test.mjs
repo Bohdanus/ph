@@ -274,18 +274,18 @@ describe('flaky tests', () => {
 });
 
 describe('restoring the checkout', () => {
-  it('a test that dirties a tracked file does not strand HEAD on an endpoint: the checkout is restored', () => {
+  it('preserves tracked changes made by a test and refuses an unsafe restore', () => {
     const repo = makeRepo({ commits: 5, badFrom: 3 });
     track(repo.dir);
-    const before = head(repo.dir);
-    const outcomes = verifyEndpoints(
-      { good: repo.shas[0], bad: repo.shas[4], testScript: 'echo dirty >> step.txt; test ! -f broken' },
-      makeContext(repo.dir)
-    );
-    expect(outcomes.bad.bad).toBe(1);
-    expect(head(repo.dir)).toBe(before);
-    expect(branch(repo.dir)).toBe('main');
-    expect(git(repo.dir, ['status', '--porcelain', '--untracked-files=no']).stdout).toBe('');
+    expect(() =>
+      verifyEndpoints(
+        { good: repo.shas[0], bad: repo.shas[4], testScript: 'echo dirty >> step.txt; test ! -f broken' },
+        makeContext(repo.dir)
+      )
+    ).toThrow(/uncommitted changes/);
+    expect(head(repo.dir)).toBe(repo.shas[0]);
+    expect(readFileSync(join(repo.dir, 'step.txt'), 'utf8')).toContain('dirty');
+    expect(git(repo.dir, ['status', '--porcelain', '--untracked-files=no']).stdout).not.toBe('');
   });
 
   it('a refused endpoint after a dirtying test still restores and still reports the real reason', () => {
@@ -296,19 +296,16 @@ describe('restoring the checkout', () => {
         { good: repo.shas[3], bad: repo.shas[4], testScript: 'echo dirty >> step.txt; test ! -f broken' },
         makeContext(repo.dir)
       )
-    ).toThrow(/already fails/);
-    expect(branch(repo.dir)).toBe('main');
-    expect(git(repo.dir, ['status', '--porcelain', '--untracked-files=no']).stdout).toBe('');
+    ).toThrow(/uncommitted changes/);
+    expect(head(repo.dir)).toBe(repo.shas[3]);
+    expect(readFileSync(join(repo.dir, 'step.txt'), 'utf8')).toContain('dirty');
   });
 
   it('works from a detached HEAD', () => {
     const repo = makeRepo({ commits: 5, badFrom: 3 });
     track(repo.dir);
     git(repo.dir, ['checkout', '-q', '--detach', repo.shas[1]]);
-    verifyEndpoints(
-      { good: repo.shas[0], bad: repo.shas[4], testScript: 'echo dirty >> step.txt; test ! -f broken' },
-      makeContext(repo.dir)
-    );
+    verifyEndpoints({ good: repo.shas[0], bad: repo.shas[4], testScript: 'test ! -f broken' }, makeContext(repo.dir));
     expect(head(repo.dir)).toBe(repo.shas[1]);
     expect(branch(repo.dir)).toBe('HEAD');
   });
@@ -482,6 +479,70 @@ describe('buildBisectScript', () => {
 });
 
 describe('guards', () => {
+  it('runs the pinned safety runner after checkout removes the original scripts', () => {
+    const repo = makeRepo({ commits: 5, badFrom: 3 });
+    track(repo.dir);
+    const ctx = makeContext(repo.dir);
+    bisectStart({ good: repo.shas[0], bad: repo.shas[4], testScript: 'test ! -f broken' }, ctx);
+    const runner = join(ctx.stateDir, 'ci-bisect.mjs');
+    const run = spawnSync(process.execPath, [runner, 'run'], { cwd: repo.dir, encoding: 'utf8' });
+    expect(run.status).toBe(0);
+    expect(readConfig(ctx).firstBadCommit).toBe(repo.shas[2]);
+    const reset = spawnSync(process.execPath, [runner, 'reset'], { cwd: repo.dir, encoding: 'utf8' });
+    expect(reset.status).toBe(0);
+    expect(existsSync(ctx.stateDir)).toBe(false);
+  });
+
+  it('pins range refs and refuses to reset to a moved original branch', () => {
+    const repo = makeRepo({ commits: 5, badFrom: 5 });
+    track(repo.dir);
+    const ctx = makeContext(repo.dir);
+    bisectStart({ good: repo.shas[0], bad: 'main', testScript: 'true' }, ctx);
+    expect(readConfig(ctx).bad).toBe(repo.shas[4]);
+    git(repo.dir, ['update-ref', 'refs/heads/main', repo.shas[3]]);
+    expect(() => bisectReset(ctx)).toThrow(/Original branch moved/);
+    expect(existsSync(ctx.configPath)).toBe(true);
+    expect(isBisecting(repo.dir)).toBe(true);
+  });
+
+  it.each([false, true])('refuses a colliding untracked or ignored file before checkout (ignored=%s)', (ignored) => {
+    const repo = makeRepo({ commits: 5, badFrom: 5 });
+    track(repo.dir);
+    git(repo.dir, ['checkout', '-q', '--detach', repo.shas[0]]);
+    if (ignored) writeFileSync(join(repo.dir, '.git', 'info', 'exclude'), 'broken\n');
+    writeFileSync(join(repo.dir, 'broken'), 'private bytes');
+    expect(() =>
+      bisectStart({ good: repo.shas[0], bad: repo.shas[4], testScript: 'true' }, makeContext(repo.dir))
+    ).toThrow(/overwrite untracked or ignored/);
+    expect(head(repo.dir)).toBe(repo.shas[0]);
+    expect(readFileSync(join(repo.dir, 'broken'), 'utf8')).toBe('private bytes');
+    expect(isBisecting(repo.dir)).toBe(false);
+  });
+
+  it('aborts automatic bisect before checkout when the test creates a colliding ignored file', () => {
+    const repo = makeRepo({ commits: 5, badFrom: 5 });
+    track(repo.dir);
+    git(repo.dir, ['checkout', '-q', '--detach', repo.shas[0]]);
+    writeFileSync(join(repo.dir, '.git', 'info', 'exclude'), 'broken\n');
+    const ctx = makeContext(repo.dir);
+    bisectStart({ good: repo.shas[0], bad: repo.shas[4], testScript: 'printf private > broken; exit 1' }, ctx);
+    expect(() => bisectRun(ctx)).toThrow(/without a result/);
+    expect(readFileSync(join(repo.dir, 'broken'), 'utf8')).toBe('private');
+    expect(() => bisectReset(ctx)).toThrow(/overwrite untracked or ignored/);
+    expect(existsSync(ctx.configPath)).toBe(true);
+    expect(isBisecting(repo.dir)).toBe(true);
+  });
+
+  it.each([124, 126, 127])('aborts hosted-style run for infrastructure exit %s', (code) => {
+    const repo = makeRepo({ commits: 5, badFrom: 5 });
+    track(repo.dir);
+    const ctx = makeContext(repo.dir);
+    bisectStart({ good: repo.shas[0], bad: repo.shas[4], testScript: `exit ${code}` }, ctx);
+    expect(() => bisectRun(ctx)).toThrow(/without a result/);
+    expect(readConfig(ctx).firstBadCommit).toBeUndefined();
+    bisectReset(ctx);
+  });
+
   it('refuses to start over uncommitted changes to tracked files and starts nothing', () => {
     const repo = makeRepo({ commits: 5, badFrom: 3 });
     track(repo.dir);
