@@ -1,0 +1,88 @@
+import { createContext, useContext, useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
+import { useStore } from './StoreContext.tsx';
+import { createStoreWorkspace } from './store-workspace.ts';
+import { isDocumentGestureOpen } from '../hooks/document-gesture.ts';
+import { hasFilterGalleryDraftOwners } from '../hooks/filter-gallery-draft.ts';
+import { hasPendingText } from '../util/typeGuards.ts';
+import { captureDocumentSlice } from './document-slice.ts';
+
+export type EditorWorkspace = ReturnType<typeof createStoreWorkspace>;
+const WorkspaceContext = createContext<EditorWorkspace | null>(null);
+
+type StoreHost = { store: ReturnType<typeof useStore>[0]; dispatch: ReturnType<typeof useStore>[1] };
+function makeOwner(initial: StoreHost) {
+  let current = initial;
+  let composing = false;
+  return {
+    setComposing(value: boolean) {
+      composing = value;
+    },
+    update(next: StoreHost) {
+      current = next;
+    },
+    workspace: createStoreWorkspace({
+      canTransition: () => {
+        const live = current.store.getCurrentState();
+        return (
+          !composing &&
+          !isDocumentGestureOpen() &&
+          !hasFilterGalleryDraftOwners() &&
+          !hasPendingText(live.currentArgs.current) &&
+          Object.keys(live.previewLayers.current).length === 0 &&
+          live.selectionDraft.status === 'idle'
+        );
+      },
+      getCurrentState: () => current.store.getCurrentState(),
+      dispatch: (action) => current.dispatch(action),
+    }),
+  };
+}
+
+/** A single workspace binding for the lifetime of the enclosing StoreProvider. */
+export function WorkspaceProvider({ children }: { children: ReactNode }) {
+  const [store, dispatch] = useStore();
+  const [owner] = useState(() => makeOwner({ store, dispatch }));
+  const { workspace } = owner;
+  useLayoutEffect(() => {
+    owner.update({ store, dispatch });
+    const live = store.getCurrentState();
+    if (!live.hasImage || live.documentId === 'uninitialized') return;
+
+    const snapshot = workspace.workspace.getSnapshot();
+    if (snapshot.activeId === null) {
+      // The first real document may be restored or opened before the carousel is ever used. Register it before
+      // paint so the workspace and the editor never expose a document without its owning session.
+      if (snapshot.sessions.length === 0) workspace.adoptLive(live.fileName || 'Untitled');
+      return;
+    }
+
+    const active = snapshot.sessions.find((session) => session.id === snapshot.activeId);
+    if (active && active.data.documentId !== live.documentId) {
+      // Legacy File > Open / New routes replace just the live document. Keep their longstanding one-photo semantics,
+      // but refresh the active slot before the next browser event can switch or close using its old document id.
+      workspace.workspace.update(active.id, {
+        label: live.fileName || 'Untitled',
+        data: captureDocumentSlice(live),
+      });
+    }
+  }, [owner, store, dispatch, workspace]);
+  useEffect(() => {
+    const start = () => owner.setComposing(true);
+    const end = () => owner.setComposing(false);
+    document.addEventListener('compositionstart', start, true);
+    document.addEventListener('compositionend', end, true);
+    return () => {
+      document.removeEventListener('compositionstart', start, true);
+      document.removeEventListener('compositionend', end, true);
+      owner.setComposing(false);
+      workspace.cancelPendingOperations();
+    };
+  }, [owner, workspace]);
+  return <WorkspaceContext.Provider value={workspace}>{children}</WorkspaceContext.Provider>;
+}
+
+export function useEditorWorkspace(): EditorWorkspace {
+  const workspace = useContext(WorkspaceContext);
+  if (!workspace) throw new Error('useEditorWorkspace must be used within WorkspaceProvider');
+  return workspace;
+}

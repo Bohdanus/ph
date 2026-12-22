@@ -164,6 +164,8 @@ export function createWorkspaceStore<T, P>(options: WorkspaceStoreOptions<T, P>)
     update: (target: unknown, patch: Parameters<typeof updateSessionData<T>>[2]) =>
       apply(updateSessionData(registry, target, patch)),
     switchTo: (target: unknown): Promise<SwitchOutcome> => switcher.switchTo(target),
+    /** Invalidate and abort preparation before the workspace owner is torn down. */
+    cancelPendingSwitch: (): void => switcher.cancelPending(),
     /**
      * Groups writes made through this store's own writers into one atomic step: all stand or, if `step` throws, none do, and
      * listeners hear once at the end. Steps may nest; only the outermost one notifies. `step` must be synchronous: a step that

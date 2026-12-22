@@ -1,7 +1,9 @@
 /**
  * PEWORK-1024 (R1B-CAROUSEL): the photo carousel. It replaces the tab-style strip of PEWORK-583. Switching between open
  * photos uses a row of thumbnails along the bottom of the page, not tabs: one of the few deliberate differences from
- * Photoshop. It is exported only; nothing mounts it and no flag reads it.
+ * Photoshop. WorkspaceCarousel mounts it once the workspace has multiple sessions and routes switching and explicit
+ * close requests through the workspace owner. The current File > Open path still does not add a session, so this UI
+ * does not yet provide a second-image picker or enable multi-image opening.
  *
  * CONTRACT.
  *  - Plain props only: no store, registry or context. The caller owns every decision.
@@ -9,12 +11,11 @@
  *    disambiguating ordinal is computed from position at render time and never used to find anything.
  *  - Zero or one photo renders nothing; two or more render the carousel, sized for one to thirty photos: fixed square
  *    cells, a horizontal scroller (wheel, scrollbar, chevron buttons) and the active photo scrolled into view.
- *  - Thumbnails are supplied by the caller as `thumbnailUrl` (see ./photoThumbnail.ts, which makes them small, serially
- *    and without touching the originals). The carousel never reads pixels, allocates a canvas or decodes anything; a
- *    cell whose thumbnail is not ready yet shows a neutral placeholder, never the file name.
+ *  - Thumbnails are optional caller-supplied `thumbnailUrl` values. The carousel never reads pixels, allocates a canvas
+ *    or decodes anything; a cell without a thumbnail shows a neutral placeholder, never the file name.
  *  - Closing calls `onRequestClose(id)` for exactly that photo and never activates it. It is a REQUEST: the carousel
  *    removes nothing, and the caller decides whether a dirty photo goes through its Save/Discard flow before it leaves
- *    the list. A dirty photo's close control is named like any other ("Close X"); the unsaved state is announced on
+ *    the list. A dirty photo's close control explicitly names the discard; the unsaved state is announced on
  *    the cell. The close control appears on hover and on focus and does not take pointer events before then, so a tap
  *    on the corner of a cell that shows no close control activates the cell instead of closing it unseen.
  *  - Moving focus never activates or closes anything. Arrow keys, Home and End move focus (roving tabindex);
@@ -319,13 +320,13 @@ const PhotoCarousel = ({ photos, activeId, onActivate, onRequestClose }: PhotoCa
                   type="button"
                   tabIndex={photo.id === stopId ? 0 : -1}
                   data-testid="photo-carousel-close"
-                  aria-label={`Close ${name}`}
-                  title={`Close ${name}`}
-                  className={CLOSE_BUTTON}
+                  aria-label={photo.dirty ? `Close ${name} and discard unsaved changes` : `Close ${name}`}
+                  title={photo.dirty ? `Close ${name} and discard unsaved changes` : `Close ${name}`}
+                  className={`${CLOSE_BUTTON} ${photo.dirty ? 'w-auto px-2' : ''}`}
                   onFocus={() => setFocusId(photo.id)}
                   onClick={handleClose}
                 >
-                  <span aria-hidden="true">{'×'}</span>
+                  <span aria-hidden="true">{photo.dirty ? 'Discard' : '×'}</span>
                 </button>
               </div>
             );
@@ -371,13 +372,13 @@ const PhotoCarousel = ({ photos, activeId, onActivate, onRequestClose }: PhotoCa
                 </div>
                 <div
                   data-testid="photo-carousel-lens-close"
-                  className={`${CLOSE_BUTTON} cursor-pointer`}
+                  className={`${CLOSE_BUTTON} cursor-pointer ${photo.dirty ? 'w-auto px-2' : ''}`}
                   onClick={(event) => {
                     event.stopPropagation();
                     onRequestClose(photo.id);
                   }}
                 >
-                  <span aria-hidden="true">{'×'}</span>
+                  <span aria-hidden="true">{photo.dirty ? 'Discard' : '×'}</span>
                 </div>
               </div>
             );

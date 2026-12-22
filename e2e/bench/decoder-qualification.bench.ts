@@ -9,7 +9,7 @@ import { deflateSync } from 'node:zlib';
 import { chromium, test } from '@playwright/test';
 import { makeSyntheticPng } from '../../src/engine/memory/decoder-qualification-fixture';
 import { serializeReceipt } from '../../src/engine/memory/decoder-measurement-receipt';
-import { buildDecoderReceipt, type ProcessSample } from './decoder-qualification-runner';
+import { buildDecoderReceipt, observedLoaderPath, type ProcessSample } from './decoder-qualification-runner';
 import type * as PageModule from './decoder-qualification-page';
 
 const run = promisify(execFile);
@@ -73,6 +73,10 @@ test('bounded PNG loader measurement (PEWORK-319)', async ({ baseURL }) => {
   const build = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   const permitted = new Set([
     'docs/evidence/pework-319/README.md',
+    ...['256-flat-stored', '256-flat-compressed', '1024-noise-compressed'].flatMap((name) => [
+      `docs/evidence/pework-319/2026-12-22-blob-url/${name}.json`,
+      `docs/evidence/pework-319/2026-12-22-blob-url/${name}.samples.json`,
+    ]),
     ...['256-flat-stored', '256-flat-compressed', '1024-noise-compressed'].flatMap((name) => [
       `docs/evidence/pework-319/${name}.json`,
       `docs/evidence/pework-319/${name}.samples.json`,
@@ -197,6 +201,7 @@ test('bounded PNG loader measurement (PEWORK-319)', async ({ baseURL }) => {
         }
         if (!(await malformed())) throw new Error('Malformed PNG was not refused');
         const now = new Date().toISOString();
+        const loaderPath = observedLoaderPath(measured);
         const receipt = buildDecoderReceipt(
           {
             fixtureId: fixture.fixtureId,
@@ -211,7 +216,10 @@ test('bounded PNG loader measurement (PEWORK-319)', async ({ baseURL }) => {
             browser: { name: 'Chrome', version: browser.version() },
             build: build + ' source-sha256:' + sourceDigest.copy().digest('hex'),
             backend: 'Chrome headless, browser-default; GPU state unobserved',
-            decoderPath: 'loadImageFile PNG FileReader/DataURL HTMLImageElement',
+            decoderPath:
+              loaderPath === 'blob-url'
+                ? 'loadImageFile PNG Blob URL HTMLImageElement'
+                : 'loadImageFile PNG FileReader/DataURL HTMLImageElement',
           },
           measured,
           { tool: 'PEWORK-319 bounded pilot', runId: now + ':' + spec.pattern + ':' + spec.packing, collectedAt: now }

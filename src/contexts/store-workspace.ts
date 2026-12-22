@@ -13,7 +13,11 @@
  *    here: that is the close slice (PEWORK-579), which has to prepare a neighbour first.
  *
  * Gestures, IME and drafts must be settled by the caller before any of these run; this module does not defer them.
- * Nothing constructs a binding in production yet: no feature flag exists and no UI calls it, so default behavior is unchanged.
+ * PEWORK-628 production integration: WorkspaceProvider constructs one binding for the StoreProvider lifetime, and the
+ * WorkspaceCarousel routes session switching and explicit close requests through it. The existing File > Open/New
+ * routes still replace the live document; no picker calls addPhoto and no second-open admission route or feature flag
+ * exists yet. Single-photo opening therefore keeps its existing behavior, and this binding alone does not enable
+ * multiple-image opening.
  */
 import { captureDocumentSlice, isDocumentSlice, type DocumentSlice } from './document-slice.ts';
 import type { Action, StoreData } from './StoreContext.tsx';
@@ -44,6 +48,8 @@ export type StoreWorkspaceHost = Readonly<{
    * as it is. The live photo may still be edited while this runs.
    */
   prepare?: (target: SessionRecord<DocumentSlice>, signal: AbortSignal) => Promise<DocumentSlice>;
+  /** Read live gesture and draft state. False refuses a document transition. */
+  canTransition?: () => boolean;
 }>;
 
 export type AddPhotoRequest = Readonly<{
@@ -53,7 +59,10 @@ export type AddPhotoRequest = Readonly<{
 
 export type AddPhotoOutcome =
   | Readonly<{ ok: true; sessionId: string }>
-  | Readonly<{ ok: false; reason: 'no-active-photo' | 'live-mismatch' | 'duplicate-document' | 'store-refused' }>;
+  | Readonly<{
+      ok: false;
+      reason: 'busy' | 'no-active-photo' | 'live-mismatch' | 'duplicate-document' | 'store-refused';
+    }>;
 
 /** The user's answer for ONE photo (the app's Save/Discard/Cancel meaning is the caller's). Anything but 'discard' keeps it. */
 export type CloseDecision = 'discard' | 'cancel';
@@ -66,9 +75,14 @@ export type ClosePhotoOutcome =
         | 'missing-target'
         | 'closed'
         | 'cancelled'
+        /** The neighbor became active before cancellation; the requested photo remains open. */
+        | 'cancelled-after-switch'
+        | 'busy'
+        /** The neighbor became active, but new work prevents closing the requested photo. */
+        | 'busy-after-switch'
         | 'stale-target'
         /**
-         * The photo was edited while its neighbour was preparing. Unlike every other refusal the workspace HAS moved: the
+         * The photo was edited while its neighbour was preparing. The workspace has moved: the
          * neighbour is now active and live, and the photo is still open, parked, with the edit. Nothing was discarded.
          */
         | 'edited-while-switching'
@@ -79,10 +93,16 @@ export type ClosePhotoOutcome =
     }>;
 
 export function createStoreWorkspace(host: StoreWorkspaceHost) {
+  let operationEpoch = 0;
+  const canTransition = () => host.canTransition?.() ?? true;
   const workspace = createWorkspaceStore<DocumentSlice, DocumentSlice>({
     onListenerError: host.onListenerError,
-    prepare: host.prepare ?? (async (target) => target.data),
+    prepare: async (target, signal) => {
+      if (!canTransition()) throw new Error('document transition is busy');
+      return host.prepare ? host.prepare(target, signal) : target.data;
+    },
     publish: (incoming, target, outgoing) => {
+      if (!canTransition()) throw new Error('document transition is busy');
       const live = host.getCurrentState();
       if (live.documentId !== outgoing.data.documentId) throw new Error('the live photo is not the active session');
       // Save the slice the outgoing photo leaves with BEFORE the store switches, so nothing that can throw runs after it has.
@@ -108,6 +128,8 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     sessionId: unknown,
     decide: (record: SessionRecord<DocumentSlice>) => Promise<CloseDecision>
   ): Promise<ClosePhotoOutcome> {
+    const requestEpoch = operationEpoch;
+    if (!canTransition()) return { ok: false, reason: 'busy' };
     const start = workspace.getSnapshot();
     const record = getSession(start, sessionId);
     if (!record) {
@@ -122,6 +144,8 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     const liveToken = wasActive ? captureStoreDataToken(live) : null;
     const parkedToken = wasActive ? null : dataTokenFor(start, record.id);
     const answer = await decide(record);
+    if (requestEpoch !== operationEpoch) return { ok: false, reason: 'cancelled' };
+    if (!canTransition()) return { ok: false, reason: 'busy' };
     if (answer !== 'discard') return { ok: false, reason: 'cancelled' };
 
     const now = workspace.getSnapshot();
@@ -154,7 +178,12 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       return { ok: true, closedId: record.id, activeId: null };
     }
     const switched = await workspace.switchTo(neighbor);
+    // A listener can cancel as the switch commits. In that case the neighbor is already live, but the requested
+    // photo must remain parked and open; cancellation cannot undo the completed switch.
+    if (requestEpoch !== operationEpoch)
+      return { ok: false, reason: switched.ok ? 'cancelled-after-switch' : 'cancelled' };
     if (!switched.ok) return { ok: false, reason: switched.reason === 'superseded' ? 'superseded' : 'neighbor-failed' };
+    if (!canTransition()) return { ok: false, reason: 'busy-after-switch' };
     const after = workspace.getSnapshot();
     // The user may have moved again while the neighbour was preparing; only close this photo if it is still a parked one.
     if (after.activeId === record.id || !getSession(after, record.id)) return { ok: false, reason: 'superseded' };
@@ -182,6 +211,11 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
 
   return {
     workspace,
+    /** Invalidate pending close decisions and abort in-flight switches during owner cleanup. */
+    cancelPendingOperations(): void {
+      operationEpoch++;
+      workspace.cancelPendingSwitch();
+    },
     observeLive,
     /** A presentation token for the live photo at the registry's current activation epoch; check it with `observeLive()`. */
     captureLivePresentationToken(): PresentationToken | null {
@@ -205,6 +239,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     },
     /** Makes a new photo live, parking the active one, and registers it as the active session. */
     addPhoto(request: AddPhotoRequest): AddPhotoOutcome {
+      if (!canTransition()) return { ok: false, reason: 'busy' };
       const snapshot = workspace.getSnapshot();
       const active = snapshot.sessions.find((session) => session.id === snapshot.activeId);
       if (!active) return { ok: false, reason: 'no-active-photo' };
@@ -215,10 +250,20 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       const taken = new Set([before.documentId, ...snapshot.sessions.map((session) => session.data.documentId)]);
       if (taken.has(request.payload.documentId)) return { ok: false, reason: 'duplicate-document' };
       const outgoing = captureDocumentSlice(before);
-      // REPLACE_DOCUMENT spreads `updates` over the live state, so a payload that omits the flag would inherit the OUTGOING photo's.
-      // A new photo is clean unless the payload says otherwise; the outgoing photo keeps its own flag in `outgoing`, captured above.
-      // This is a metadata default, not a document edit: no history entry is created or altered.
+      // REPLACE_DOCUMENT spreads updates over the live state. Start document-owned fields empty before applying the new
+      // photo's explicit payload, so omitted fields cannot leak from the outgoing photo. Shared workspace state stays intact.
       const updates = {
+        hasImage: false,
+        fileName: '',
+        totalSize: { width: 0, height: 0 },
+        documentFrame: { x: 0, y: 0, width: 0, height: 0 },
+        layers: {},
+        deletedLayers: {},
+        activeLayerId: null,
+        selections: [],
+        activeSelectionId: null,
+        selectionDraft: { status: 'idle' } as const,
+        selectionCleared: null,
         ...request.payload.updates,
         hasUnsavedChanges: request.payload.updates.hasUnsavedChanges ?? false,
       };
