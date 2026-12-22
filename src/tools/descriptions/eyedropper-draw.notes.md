@@ -513,7 +513,7 @@ that settles it, in order:
    `handlePointerUp()` — with the points accumulated in `handlePointerDown()` and
    `handlePointerMove()` and the bounding box computed by `pointsBoundingPos()`.
 6. `src/components/ToolbarsRight/Draw/Draw.tsx` — `Draw`, the options bar. In bar order it renders
-   **Pen Type** (the `#pen-type` `<select>` with its three `<option>`s), **Size** (the `#size-slider`
+   **Stroke** (the `#pen-type` `<select>` with its three `<option>`s), **Size** (the `#size-slider`
    range, 0.5–500 px, step 0.5), **Dash** and **Gap** (the `#dash-size` and `#gap-size` ranges,
    1–100 px each, rendered only when the pen is `pen-dashed`), and **Opacity** (the `#alpha-slider`
    range, 0–100%), then a live 96×48 stroke preview (the `<canvas ref={previewRef}>` at the end of
@@ -623,7 +623,7 @@ behavior", never "Photoshop's Draw tool has this".
 | 3   | `Mode`                | `inert`   | declared `src/tools/draw.ts` — `DrawToolArgs.blendMode`                                                 | Declared on the args, set by no Draw-bar control, absent from `defaultSettings.draw` (`src/tools/settings.ts`) — **and refused even if set**: `src/contexts/layer-utils.ts` — `toolLayerBlendMode()` — returns `source-over` for any `toolName` other than `brush`/`pencil`/`color-replacement`, so a draw stroke's layer is forced to Normal.                                                                                                                                                                                                                                                                                                      |
 | 4   | `Opacity`             | `partial` | `src/components/ToolbarsRight/Draw/Draw.tsx` — the `#alpha-slider` range, handler `handleAlphaChange()` | 0–100% on `args.alpha`, applied to the pen renderers. Default 90% for `pen`/`pen-dashed`, 50% for `spray` (`savedDrawPerPen` in `src/tools/settings.ts`). Spray keeps a tap visible, then combines later deposits with Flow; unlike Photoshop, those deposits can exceed the per-stroke Opacity level.                                                                                                                                                                                                                                                                                                                                              |
 | 5   | `Flow`                | `partial` | `src/components/ToolbarsRight/Draw/Draw.tsx` — the `#flow-slider` range, handler `handleFlowChange()`   | The Spray-only 1–100% setting scales time-based deposits independently of Opacity, including while the pointer is stationary. Its app default is 50%; Adobe states no default.                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| 6   | `Airbrush`            | `missing` | —                                                                                                       | The bar has no dedicated Airbrush toggle. The Spray pen is reached from a Pen Type dropdown rather than a toggle, but its Flow setting does build deposits during a stationary hold. The old `partial` here carried an `appRef` into the Pen Type `<select>`'s `<option>`s in `src/components/ToolbarsRight/Draw/Draw.tsx`, not an airbrush control — a citation to a site that does not contain the control the row is about.                                                                                                                                                                                                                      |
+| 6   | `Airbrush`            | `missing` | —                                                                                                       | The bar has no dedicated Airbrush toggle. The Spray pen is reached from the Stroke dropdown rather than a toggle, but its Flow setting does build deposits during a stationary hold. The old `partial` here carried an `appRef` into the Stroke `<select>`'s `<option>`s in `src/components/ToolbarsRight/Draw/Draw.tsx`, not an airbrush control — a citation to a site that does not contain the control the row is about.                                                                                                                                                                                                                        |
 | 7   | `Smoothing`           | `inert`   | declared `src/tools/draw.ts` — `DrawToolArgs.smoothing`                                                 | The seventh row, and the one this table was missing. Adobe's stroke-smoothing page puts the control on the options bar for "the Brush, Pencil, Mixer Brush, and Eraser" and gives its range: "Smoothing amount: Set a value between 0 and 100"; higher values "may slightly delay the stroke preview". Declared on the draw args, written by no Draw-bar control, absent from `defaultSettings.draw` (`src/tools/settings.ts`), and `PaintToolArgs` in `src/tools/draw.ts` exists precisely by `Omit`-ing `smoothing` out — so the field is the paint family's and this bar never exposes it. `inert` for the same reason as `Mode`, one row above. |
 
 **Counts: present 0 · partial 3 · inert 2 · missing 2.**
@@ -633,7 +633,7 @@ nearby". Neither is that any more. `Size` is `partial` because `src/tools/descri
 "its behaviour **or range** diverges", and both of this control's bounds diverge from Photoshop's
 1–5000; the sibling paint family files the same control `partial` for the same class of reason. The
 airbrush toggle is `missing` because the Draw bar has no dedicated toggle. The Spray pen is a
-different control reached through Pen Type, although its separate Flow setting now builds deposits
+different control reached through Stroke, although its separate Flow setting now builds deposits
 while the pointer is held still. Its old `detail` was the sharper defect: it ended "Click the button
 to toggle it", which would have told a user to click a control that does not exist.
 
@@ -704,7 +704,7 @@ page that was opened does not name them, so a row asserting them would be an uns
 are in `Unverified`.
 
 App-only controls with no Photoshop counterpart in the paint bar, listed here because they are part
-of what the bar actually renders: **Pen Type** (three pens), **Dash** and **Gap**, and the live stroke
+of what the bar actually renders: **Stroke** (three pens), **Dash** and **Gap**, and the live stroke
 preview — all in the `Draw` options bar in `src/components/ToolbarsRight/Draw/Draw.tsx`.
 
 ### The `B` badge — and what the `shortcut` field actually does
@@ -1546,7 +1546,7 @@ opened the code rather than re-running `grep`.
 | `toolbar-mapping.ts` — the tonal group's closing bracket  | `toolbar-mapping.ts` — the Draw tile                                                             | the Draw tile (the stale site closes the tonal group)          |
 | `src/tools/brush.ts` — an earlier smoothing helper        | `src/tools/brush.ts` — `smoothStrokePoints`                                                      | `smoothStrokePoints`                                           |
 | `src/util/draw.ts` — a doc comment                        | `src/util/draw.ts` — `drawSpray`                                                                 | `drawSpray` (the stale site is a doc comment)                  |
-| `Draw.tsx` — the Pen Type label                           | `src/components/ToolbarsRight/Draw/Draw.tsx` — the `#pen-type` select                            | the Pen Type select                                            |
+| `Draw.tsx` — the Stroke label                             | `src/components/ToolbarsRight/Draw/Draw.tsx` — the `#pen-type` select                            | the Stroke select                                              |
 | `Draw.tsx` — the top of the Dash/Gap region               | `src/components/ToolbarsRight/Draw/Draw.tsx` — the `#dash-size` and `#gap-size` ranges           | the Dash and Gap sliders                                       |
 | `Draw.tsx` — the Opacity label                            | `src/components/ToolbarsRight/Draw/Draw.tsx` — the `#alpha-slider` range                         | the Opacity control                                            |
 | `Draw.tsx` — the start of the preview block               | `src/components/ToolbarsRight/Draw/Draw.tsx` — the `<canvas ref={previewRef}>`                   | the live preview (the file's last lines)                       |
