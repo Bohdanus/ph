@@ -510,32 +510,57 @@ type SnapshotSurface = OffscreenCanvas | HTMLCanvasElement;
 function createSnapshotSurface(backingSize: Size): SnapshotSurface {
   if (typeof OffscreenCanvas !== 'undefined') return new OffscreenCanvas(backingSize.width, backingSize.height);
   const snapshot = document.createElement('canvas');
-  snapshot.width = backingSize.width;
-  snapshot.height = backingSize.height;
-  return snapshot;
+  try {
+    snapshot.width = backingSize.width;
+    snapshot.height = backingSize.height;
+    return snapshot;
+  } catch (error) {
+    releaseRenderScratch(snapshot);
+    throw error;
+  }
+}
+
+/** Release only owned temporary surfaces. Cleanup must never mask a render or restore outcome. */
+function releaseRenderScratch(surface: SnapshotSurface | null): void {
+  if (!surface) return;
+  try {
+    surface.width = 0;
+  } catch {
+    // A failed dimension setter must not prevent attempting the other dimension.
+  }
+  try {
+    surface.height = 0;
+  } catch {
+    // Canvas implementations can refuse resizing. Preserve the original outcome.
+  }
 }
 
 function snapshotVisibleCanvas(canvas: HTMLCanvasElement, backingSize: Size): SnapshotSurface | null {
+  let snapshot: SnapshotSurface | null = null;
+  let transferred = false;
   try {
-    let snapshot = createSnapshotSurface(backingSize);
+    snapshot = createSnapshotSurface(backingSize);
     let context = snapshot.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
     if (!context || typeof context.drawImage !== 'function') {
+      releaseRenderScratch(snapshot);
+      snapshot = null;
       const fallback = document.createElement('canvas');
+      snapshot = fallback;
       fallback.width = backingSize.width;
       fallback.height = backingSize.height;
-      snapshot = fallback;
       context = fallback.getContext('2d') as CanvasRenderingContext2D | null;
     }
     if (!context) return null;
-    // `backingSize` and both surfaces are measured in backing pixels, at any DPR. Copy those
-    // pixels 1:1 into the snapshot; the source canvas transform is irrelevant to drawImage and
-    // must not be mutated.
+    // Copy backing pixels 1:1 without changing the source canvas transform.
     context.setTransform(1, 0, 0, 1, 0, 0);
     context.drawImage(canvas, 0, 0);
+    transferred = true;
     return snapshot;
   } catch (error) {
     console.error('Unable to snapshot the visible runtime layer presentation', error);
     return null;
+  } finally {
+    if (!transferred) releaseRenderScratch(snapshot);
   }
 }
 
@@ -603,105 +628,111 @@ function drawLayersToCanvasAttempt(
     telemetry.documentHeight = size.height;
   }
   const stagingCanvas = document.createElement('canvas');
-  resizeCanvas(stagingCanvas, size.width, size.height, backingScale);
-  const stagingContext = stagingCanvas.getContext('2d');
-  if (!stagingContext) {
-    if (telemetry) telemetry.outcome = 'staging-context-missing';
-    return false;
-  }
-
-  try {
-    for (const layer of layers) {
-      if (!layer.visible) continue;
-      if (telemetry) telemetry.visibleLayerCount += 1;
-      // A filter unsupported by this browser, or arguments that cannot be rendered, only skips
-      // this layer. The staging canvas is discarded on failure, preserving the current display.
-      try {
-        const isPreview = previewLayerIds?.has(layer.id) ?? false;
-        if (isPreview && layer.tmpCanvas) rasterPreviewCanvases.add(layer.tmpCanvas as object);
-        const hasRasterPreview = layer.tmpCanvas !== null && rasterPreviewCanvases.has(layer.tmpCanvas as object);
-        if (!drawLayer(stagingContext, layer, documentFrame, isPreview || hasRasterPreview, backingScale)) {
-          if (requireVisibleLayerBitmaps) {
-            if (telemetry) {
-              telemetry.failedLayerId = layer.id;
-              telemetry.outcome = 'required-layer-bitmap-missing';
-            }
-            return false;
-          }
-          if (telemetry) telemetry.skippedLayerCount += 1;
-          if (!isPreview) {
-            console.error('skipped layer without bitmap', layer.id);
-          }
-        }
-      } catch (error) {
-        if (error instanceof FilterArgumentUnrenderableError) {
-          if (telemetry) telemetry.skippedLayerCount += 1;
-          console.error('skipped layer whose filter arguments cannot be rendered', layer.id, error);
-          continue;
-        }
-        if (!(error instanceof CanvasFilterUnsupportedError)) {
-          if (telemetry) telemetry.failedLayerId = layer.id;
-          throw error;
-        }
-        if (telemetry) telemetry.skippedLayerCount += 1;
-        console.error('skipped layer whose filter this browser cannot apply', layer.id, error);
-      }
-    }
-  } catch (error) {
-    if (telemetry) telemetry.outcome = 'composition-failed';
-    console.error('Unable to compose runtime layer presentation', error);
-    return false;
-  }
-
-  const previousSize = { width: canvas.width, height: canvas.height };
-  const previousBackingScale = Number(canvas.getAttribute('data-hidpi-ratio')) || 1;
-  // Publish resizes and clears the target before blitting. Keep the old pixels aside in every
-  // case so a failure midway through the write can restore the last complete presentation.
-  // The canvas publication sequence is covered by the publish and restore expectations in
-  // useHistory.test.tsx; changing it belongs with that owning contract.
   let snapshot: SnapshotSurface | null = null;
-  let needsRestore = false;
-  let targetPhase: 'validate' | 'snapshot' = 'validate';
   try {
-    // Validate the target before any work so a missing context fails without resizing it.
-    const validationContext = canvas.getContext('2d');
-    if (!validationContext) {
-      if (telemetry) telemetry.outcome = 'target-context-missing';
+    resizeCanvas(stagingCanvas, size.width, size.height, backingScale);
+    const stagingContext = stagingCanvas.getContext('2d');
+    if (!stagingContext) {
+      if (telemetry) telemetry.outcome = 'staging-context-missing';
       return false;
     }
-    targetPhase = 'snapshot';
-    snapshot = snapshotVisibleCanvas(canvas, previousSize);
-    if (!snapshot) {
-      if (telemetry) telemetry.outcome = 'snapshot-failed';
+
+    try {
+      for (const layer of layers) {
+        if (!layer.visible) continue;
+        if (telemetry) telemetry.visibleLayerCount += 1;
+        // A filter unsupported by this browser, or arguments that cannot be rendered, only skips
+        // this layer. The staging canvas is discarded on failure, preserving the current display.
+        try {
+          const isPreview = previewLayerIds?.has(layer.id) ?? false;
+          if (isPreview && layer.tmpCanvas) rasterPreviewCanvases.add(layer.tmpCanvas as object);
+          const hasRasterPreview = layer.tmpCanvas !== null && rasterPreviewCanvases.has(layer.tmpCanvas as object);
+          if (!drawLayer(stagingContext, layer, documentFrame, isPreview || hasRasterPreview, backingScale)) {
+            if (requireVisibleLayerBitmaps) {
+              if (telemetry) {
+                telemetry.failedLayerId = layer.id;
+                telemetry.outcome = 'required-layer-bitmap-missing';
+              }
+              return false;
+            }
+            if (telemetry) telemetry.skippedLayerCount += 1;
+            if (!isPreview) {
+              console.error('skipped layer without bitmap', layer.id);
+            }
+          }
+        } catch (error) {
+          if (error instanceof FilterArgumentUnrenderableError) {
+            if (telemetry) telemetry.skippedLayerCount += 1;
+            console.error('skipped layer whose filter arguments cannot be rendered', layer.id, error);
+            continue;
+          }
+          if (!(error instanceof CanvasFilterUnsupportedError)) {
+            if (telemetry) telemetry.failedLayerId = layer.id;
+            throw error;
+          }
+          if (telemetry) telemetry.skippedLayerCount += 1;
+          console.error('skipped layer whose filter this browser cannot apply', layer.id, error);
+        }
+      }
+    } catch (error) {
+      if (telemetry) telemetry.outcome = 'composition-failed';
+      console.error('Unable to compose runtime layer presentation', error);
       return false;
     }
-    needsRestore = true;
-    resizeCanvas(canvas, size.width, size.height, backingScale);
-    const context = canvas.getContext('2d');
-    if (!context) {
-      // Resizing reset the old pixels, so attempt to restore them even though publish cannot proceed.
-      const restored = restoreVisibleCanvas(canvas, previousSize, previousBackingScale, snapshot);
-      if (telemetry) telemetry.outcome = restored ? 'target-context-missing-restored' : 'restore-failed';
+
+    const previousSize = { width: canvas.width, height: canvas.height };
+    const previousBackingScale = Number(canvas.getAttribute('data-hidpi-ratio')) || 1;
+    // Publish resizes and clears the target before blitting. Keep the old pixels aside in every
+    // case so a failure midway through the write can restore the last complete presentation.
+    // The canvas publication sequence is covered by the publish and restore expectations in
+    // useHistory.test.tsx; changing it belongs with that owning contract.
+    let needsRestore = false;
+    let targetPhase: 'validate' | 'snapshot' = 'validate';
+    try {
+      // Validate the target before any work so a missing context fails without resizing it.
+      const validationContext = canvas.getContext('2d');
+      if (!validationContext) {
+        if (telemetry) telemetry.outcome = 'target-context-missing';
+        return false;
+      }
+      targetPhase = 'snapshot';
+      snapshot = snapshotVisibleCanvas(canvas, previousSize);
+      if (!snapshot) {
+        if (telemetry) telemetry.outcome = 'snapshot-failed';
+        return false;
+      }
+      needsRestore = true;
+      resizeCanvas(canvas, size.width, size.height, backingScale);
+      const context = canvas.getContext('2d');
+      if (!context) {
+        // Resizing reset the old pixels, so attempt to restore them even though publish cannot proceed.
+        const restored = restoreVisibleCanvas(canvas, previousSize, previousBackingScale, snapshot);
+        if (telemetry) telemetry.outcome = restored ? 'target-context-missing-restored' : 'restore-failed';
+        return false;
+      }
+      clearCanvasBackingStore(context);
+      // Staging already contains device pixels. Reset the target transform so the blit copies them
+      // 1:1 instead of applying backingScale a second time.
+      context.setTransform(1, 0, 0, 1, 0, 0);
+      context.drawImage(stagingCanvas, 0, 0);
+      if (telemetry) {
+        telemetry.outcome = telemetry.skippedLayerCount > 0 ? 'published-with-skips' : 'published';
+      }
+      return true;
+    } catch (error) {
+      if (needsRestore) {
+        const restored = restoreVisibleCanvas(canvas, previousSize, previousBackingScale, snapshot);
+        if (telemetry) telemetry.outcome = restored ? 'publish-failed-restored' : 'restore-failed';
+      } else if (telemetry) {
+        telemetry.outcome = targetPhase === 'snapshot' ? 'snapshot-failed' : 'target-context-missing';
+      }
+      console.error('Unable to publish runtime layer presentation', error);
       return false;
     }
-    clearCanvasBackingStore(context);
-    // Staging already contains device pixels. Reset the target transform so the blit copies them
-    // 1:1 instead of applying backingScale a second time.
-    context.setTransform(1, 0, 0, 1, 0, 0);
-    context.drawImage(stagingCanvas, 0, 0);
-    if (telemetry) {
-      telemetry.outcome = telemetry.skippedLayerCount > 0 ? 'published-with-skips' : 'published';
-    }
-    return true;
-  } catch (error) {
-    if (needsRestore) {
-      const restored = restoreVisibleCanvas(canvas, previousSize, previousBackingScale, snapshot);
-      if (telemetry) telemetry.outcome = restored ? 'publish-failed-restored' : 'restore-failed';
-    } else if (telemetry) {
-      telemetry.outcome = targetPhase === 'snapshot' ? 'snapshot-failed' : 'target-context-missing';
-    }
-    console.error('Unable to publish runtime layer presentation', error);
-    return false;
+  } finally {
+    // The target and layer sources are borrowed. Only these two local surfaces are owned.
+    releaseRenderScratch(snapshot);
+    releaseRenderScratch(stagingCanvas);
   }
 }
 
