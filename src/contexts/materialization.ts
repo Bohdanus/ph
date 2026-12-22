@@ -1,3 +1,5 @@
+import { restoreToolRasterBacking } from './raster-processor-backing.ts';
+import { assertBackingBudget, captureRasterBacking } from './raster-backing.ts';
 import type { BitmapSource, Pos, Size } from './general-types.ts';
 import type { DocumentFrame } from './document-frame.ts';
 import type { DurableOperation } from './history-model.ts';
@@ -13,6 +15,7 @@ import {
   drawEvaluatedPresentation,
   evaluatePresentation,
   getProcessorRasterSize,
+  renderRasterBacking,
   scaleTextArgs,
   scaleVectorArgs,
   type PresentationOperation,
@@ -248,7 +251,17 @@ export async function resolveLayerSourceBitmap(
               ...renderSize,
             }) as unknown as ToolArgs)
           : (source.args as ToolArgs);
-    const [created] = processor.imageProcessor({ size: sourceRenderSize })(args);
+    const backingScale = source.kind === 'paint' ? source.backingScale : undefined;
+    if (backingScale !== undefined && (!Number.isFinite(backingScale) || backingScale <= 0)) {
+      throw new Error('Invalid durable paint backing scale');
+    }
+    if (backingScale !== undefined && backingScale > 1) {
+      assertBackingBudget(
+        Math.floor(sourceRenderSize.width * backingScale),
+        Math.floor(sourceRenderSize.height * backingScale)
+      );
+    }
+    const [created] = processor.imageProcessor({ size: sourceRenderSize, backingScale })(args);
     if (!created) throw new Error(`Source tool ${toolName} produced no raster`);
     return {
       bitmap: created,
@@ -541,6 +554,24 @@ export async function materializeLayer(
           // its durable processor/version first, then skip full-frame staging.
           if (isNoOpColorReplacement(operation)) continue;
           const logicalRasterSize = getProcessorRasterSize(size);
+          // Only an oversampled source needs a backing presentation. Matching
+          // rasters can be reused without imposing the affine allocation cap.
+          const needsBacking =
+            operation.processorId !== 'transform' &&
+            (bitmap.width > logicalRasterSize.width || bitmap.height > logicalRasterSize.height);
+          const physicalBacking = needsBacking
+            ? renderRasterBacking(
+                bitmap,
+                size,
+                evaluatePresentation({
+                  position: { x: origin.x, y: origin.y, ...size },
+                  sourceSize: size,
+                  operations: presentationOperations(retainedOperations),
+                  mode: 'layer-bounds',
+                }),
+                processor.maxStagingPixelCount
+              )
+            : undefined;
           const bitmapMatchesLogicalRaster =
             bitmap.width === logicalRasterSize.width && bitmap.height === logicalRasterSize.height;
           // A borrowed source can be reused without resampling only when its pixel
@@ -560,6 +591,9 @@ export async function materializeLayer(
           }
           retainedOperations = [];
           const rasterSize = { width: bitmap.width, height: bitmap.height };
+          const backing = physicalBacking
+            ? captureRasterBacking(physicalBacking, bitmap, rasterSize, processor.maxStagingPixelCount, true)
+            : undefined;
           // Check every processor against the raster it actually receives. An
           // empty retained segment can reuse an owned bitmap without allocating,
           // so the pre-allocation check above alone cannot cover that path.
@@ -587,7 +621,17 @@ export async function materializeLayer(
             composite?.release();
           }
           if (!processed) throw new Error(`Raster processor ${operation.processorId} produced no raster`);
-          replaceOwnedBitmap(processed);
+          const restored = restoreToolRasterBacking(
+            backing,
+            processed,
+            { ...origin, ...size },
+            patch,
+            processor,
+            operation.args as ToolArgs,
+            rasterSize
+          );
+          replaceOwnedBitmap(restored);
+          if (restored !== processed && processed !== bitmap) closeOwnedBitmap(processed);
           origin = {
             x: patch?.x ?? origin.x,
             y: patch?.y ?? origin.y,

@@ -14,6 +14,7 @@ import {
   operationsRetainedAfterBake,
   processorPresentationBounds,
   retainedPresentationOperations,
+  renderRasterBacking,
   stageProcessorInput,
   stageProcessorInputForTool,
 } from '../presentation-evaluator.ts';
@@ -464,5 +465,57 @@ describe('drawEvaluatedPresentation compositing', () => {
     drawEvaluatedPresentation(ctx, bitmap, evaluation, documentTarget);
 
     expect(smoothingAtBlit).toEqual([false]);
+  });
+});
+
+describe('raster backing density', () => {
+  it('covers both logical axes when only one source axis is HiDPI', () => {
+    class Surface {
+      width: number;
+      height: number;
+      constructor(width: number, height: number) {
+        this.width = width;
+        this.height = height;
+      }
+      getContext() {
+        return { setTransform: vi.fn(), drawImage: vi.fn(), translate: vi.fn(), transform: vi.fn() };
+      }
+    }
+    vi.stubGlobal('OffscreenCanvas', Surface);
+    try {
+      const size = { width: 3, height: 2 };
+      const evaluation = evaluatePresentation({ position: { x: 0, y: 0, ...size }, sourceSize: size, operations: [] });
+      const result = renderRasterBacking({ width: 6, height: 1 } as ImageBitmap, size, evaluation);
+      expect([result?.width, result?.height]).toEqual([6, 2]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('uses the higher density on both axes for rotated anisotropic backing', () => {
+    class Surface {
+      width: number;
+      height: number;
+      constructor(width: number, height: number) {
+        this.width = width;
+        this.height = height;
+      }
+      getContext() {
+        return { setTransform: vi.fn(), drawImage: vi.fn(), translate: vi.fn(), transform: vi.fn() };
+      }
+    }
+    vi.stubGlobal('OffscreenCanvas', Surface);
+    try {
+      const size = { width: 3, height: 2 };
+      const evaluation = evaluatePresentation({
+        position: { x: 0, y: 0, ...size },
+        sourceSize: size,
+        operations: [{ kind: 'affine-transform', transform: { a: 0, b: 1, c: -1, d: 0, e: 2, f: 0 } }],
+      });
+      const result = renderRasterBacking({ width: 6, height: 2 } as ImageBitmap, size, evaluation);
+      expect([result?.width, result?.height]).toEqual([4, 6]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

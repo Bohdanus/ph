@@ -59,6 +59,7 @@ export async function readLayerFilterRasterInBands(
   signal?: AbortSignal
 ): Promise<FilterRaster> {
   signal?.throwIfAborted();
+  if (!Number.isFinite(bandPixels)) throw new RangeError('bandPixels must be finite');
   const { context, width, height } = drawLayerForFilter(layer);
   const data = new Uint8ClampedArray(width * height * 4);
   const rows = Math.max(1, Math.floor(bandPixels / Math.max(1, width)));
