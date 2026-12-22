@@ -314,10 +314,15 @@ export class RenderClient {
       );
       this.startWaiter = { resolve, timer };
       const budget = this.tileStoreBytes === undefined ? {} : { tileStoreBytes: this.tileStoreBytes };
-      worker.postMessage(
-        { ...this.identity(), type: 'initialize', protocolVersion: WORKER_PROTOCOL_VERSION, ...budget },
-        []
-      );
+      try {
+        worker.postMessage(
+          { ...this.identity(), type: 'initialize', protocolVersion: WORKER_PROTOCOL_VERSION, ...budget },
+          []
+        );
+      } catch {
+        // A start that cannot even post its first message has failed now: end the worker, answer false, no timeout wait.
+        this.fail(generation, 'could not post initialize to the worker');
+      }
     });
   }
 
@@ -356,17 +361,23 @@ export class RenderClient {
         resolve,
       });
     });
-    this.worker.postMessage(
-      {
-        ...this.identity(),
-        type: 'execute',
-        operationId,
-        algorithmVersion,
-        operation,
-        input: { width: tile.width, height: tile.height, pixels: copy },
-      },
-      [copy.buffer]
-    );
+    try {
+      this.worker.postMessage(
+        {
+          ...this.identity(),
+          type: 'execute',
+          operationId,
+          algorithmVersion,
+          operation,
+          input: { width: tile.width, height: tile.height, pixels: copy },
+        },
+        [copy.buffer]
+      );
+    } catch (e) {
+      // Nothing can ever settle this entry: remove it, like `composite` does, and let the caller see the failure.
+      this.pending.delete(operationId);
+      throw e;
+    }
     return { operationId, done };
   }
 
@@ -459,6 +470,9 @@ export class RenderClient {
       this.sentTiles.clear();
       this.sentGrid = p.grid;
     }
+    // What `postComposite` records before the post, so a post that throws can undo the revision and traffic counts.
+    const priorRevision = this.lastSentRevision;
+    const priorTraffic = { ...this.tileTraffic };
     const transfer: ArrayBuffer[] = [];
     const uploaded = new Map<TileId, number>();
     const wire = (tiles: readonly CompositeTile[]): CompositeTile[] =>
@@ -484,31 +498,47 @@ export class RenderClient {
         transfer.push(copy.buffer);
         return { tx: t.tx, ty: t.ty, content: copy };
       });
-    const spec: CompositeSpec =
-      p.full.mode === 'translate'
-        ? { ...p.full, tiles: wire(p.full.tiles) }
-        : { mode: 'normal', layers: p.full.layers.map((l) => ({ opacity: l.opacity, tiles: wire(l.tiles) })) };
-    // Recorded as soon as it is posted: the worker stores uploads from every composite it reads.
-    for (const [tileId, tileVersion] of uploaded) {
-      this.sentTiles.delete(tileId);
-      this.sentTiles.set(tileId, tileVersion);
-      if (this.sentTiles.size > this.maxTrackedTileIds) {
-        this.sentTiles.delete(this.sentTiles.keys().next().value as TileId);
+    this.lastPostFailed = false;
+    try {
+      const spec: CompositeSpec =
+        p.full.mode === 'translate'
+          ? { ...p.full, tiles: wire(p.full.tiles) }
+          : { mode: 'normal', layers: p.full.layers.map((l) => ({ opacity: l.opacity, tiles: wire(l.tiles) })) };
+      // Recorded as soon as it is posted: the worker stores uploads from every composite it reads.
+      for (const [tileId, tileVersion] of uploaded) {
+        this.sentTiles.delete(tileId);
+        this.sentTiles.set(tileId, tileVersion);
+        if (this.sentTiles.size > this.maxTrackedTileIds) {
+          this.sentTiles.delete(this.sentTiles.keys().next().value as TileId);
+        }
       }
+      this.lastSentRevision = Math.max(this.lastSentRevision, p.revision);
+      try {
+        this.worker?.postMessage(
+          {
+            ...this.identity(),
+            type: 'composite',
+            operationId: p.operationId,
+            revision: p.revision,
+            grid: p.grid,
+            spec,
+            output: p.output,
+          },
+          transfer
+        );
+      } catch (e) {
+        this.lastPostFailed = true; // the transport failed, as opposed to the caller's content (a detached array)
+        throw e;
+      }
+    } catch (e) {
+      // Nothing reached the worker: it must not be remembered as sent. Forgetting the grid is a deliberate invalidation
+      // of the whole sent-tile cache (the next composite sees a changed grid, clears it and uploads content, never a
+      // reference to something unconfirmed; it costs a re-upload after a failure). Put back the revision and traffic.
+      this.sentGrid = null;
+      this.lastSentRevision = priorRevision;
+      Object.assign(this.tileTraffic, priorTraffic);
+      throw e;
     }
-    this.lastSentRevision = Math.max(this.lastSentRevision, p.revision);
-    this.worker?.postMessage(
-      {
-        ...this.identity(),
-        type: 'composite',
-        operationId: p.operationId,
-        revision: p.revision,
-        grid: p.grid,
-        spec,
-        output: p.output,
-      },
-      transfer
-    );
   }
 
   /** Answers an `unknown-tile` refusal: one resend with content for the named tiles, else an ending. */
@@ -537,8 +567,17 @@ export class RenderClient {
     try {
       this.postComposite(p);
     } catch (e) {
-      // Content first scanned now (it went as a reference before) breaks the colour policy.
-      this.settle(p, { status: 'error', code: 'invalid-request', message: e instanceof Error ? e.message : String(e) });
+      const message = e instanceof Error ? e.message : String(e);
+      this.tileTraffic.resends--; // nothing was resent
+      if (this.lastPostFailed) {
+        // The post itself failed: not the caller's malformed request, and the worker is in an unknown state. End this
+        // generation as a failure (every pending operation settles `failed`; call restart() before trying again).
+        this.fail(this.generation, `could not post the resend: ${message}`);
+      } else {
+        // Content first scanned now (it went as a reference before) breaks the colour policy, or a caller array was
+        // detached meanwhile: the caller's request, not the transport.
+        this.settle(p, { status: 'error', code: 'invalid-request', message });
+      }
     }
   }
 
@@ -567,7 +606,15 @@ export class RenderClient {
     this.canvasPosted = true;
     return new Promise((resolve) => {
       this.attaches.set(requestId, resolve);
-      this.worker?.postMessage({ ...this.identity(), type: 'attach-canvas', requestId, canvas }, [canvas]);
+      try {
+        this.worker?.postMessage({ ...this.identity(), type: 'attach-canvas', requestId, canvas }, [canvas]);
+      } catch {
+        // The worker holds no canvas. Whether `canvas` is still usable after a thrown transfer is the browser's call:
+        // nothing here promises it; attach a fresh one.
+        this.attaches.delete(requestId);
+        this.canvasPosted = false;
+        resolve(false);
+      }
     });
   }
 
@@ -577,13 +624,22 @@ export class RenderClient {
     const requestId = `probe-${this.generation}-${this.nextId++}`;
     return new Promise((resolve) => {
       this.probes.set(requestId, resolve);
-      this.worker?.postMessage({ ...this.identity(), type: 'probe-capabilities', requestId }, []);
+      try {
+        this.worker?.postMessage({ ...this.identity(), type: 'probe-capabilities', requestId }, []);
+      } catch {
+        this.probes.delete(requestId);
+        resolve(null);
+      }
     });
   }
 
   dispose(): void {
     if (this.state === 'disposed') return;
-    this.worker?.postMessage({ ...this.identity(), type: 'dispose' }, []);
+    try {
+      this.worker?.postMessage({ ...this.identity(), type: 'dispose' }, []);
+    } catch {
+      // Best effort: the worker is terminated below either way. Disposal is terminal.
+    }
     this.teardown('restarted');
     this.state = 'disposed';
   }
@@ -620,6 +676,9 @@ export class RenderClient {
     // The canvas lived in the worker that just ended.
     this.canvasPosted = false;
   }
+
+  /** Whether the last `postComposite` threw from `postMessage` itself rather than from preparing its content. */
+  private lastPostFailed = false;
 
   private fail(generation: number, message: string): void {
     if (generation !== this.generation || this.state === 'disposed') return;
