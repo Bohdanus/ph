@@ -64,14 +64,16 @@ function isEditableTarget(target: EventTarget | null): boolean {
  * Display names by position: a label shared by several photos gets " (n)" in order of appearance. Generated names
  * skip any name already shown, so a photo literally called "IMG (2)" can never collide with the second "IMG".
  */
-function displayLabels(photos: readonly PhotoCarouselPhoto[]): string[] {
+type DisplayLabel = Readonly<{ text: string; ordinal?: number }>;
+
+function displayLabels(photos: readonly PhotoCarouselPhoto[]): DisplayLabel[] {
   const totals = new Map<string, number>();
   for (const p of photos) totals.set(p.label, (totals.get(p.label) ?? 0) + 1);
   const used = new Set<string>();
   for (const [label, count] of totals) if (count < 2) used.add(label);
   const seen = new Map<string, number>();
   return photos.map((p) => {
-    if ((totals.get(p.label) ?? 0) < 2) return p.label;
+    if ((totals.get(p.label) ?? 0) < 2) return { text: p.label };
     let n = seen.get(p.label) ?? 0;
     let candidate: string;
     do {
@@ -80,7 +82,7 @@ function displayLabels(photos: readonly PhotoCarouselPhoto[]): string[] {
     } while (used.has(candidate));
     seen.set(p.label, n);
     used.add(candidate);
-    return candidate;
+    return { text: candidate, ordinal: n };
   });
 }
 
@@ -278,7 +280,8 @@ const PhotoCarousel = ({ photos, activeId, onActivate, onRequestClose }: PhotoCa
           onBlur={() => setInside(false)}
         >
           {photos.map((photo, i) => {
-            const name = labels[i];
+            const label = labels[i];
+            const name = label.text;
             const active = photo.id === activeId;
             const handleClose = (event: MouseEvent<HTMLButtonElement>) => {
               event.stopPropagation();
@@ -308,6 +311,15 @@ const PhotoCarousel = ({ photos, activeId, onActivate, onRequestClose }: PhotoCa
                   onClick={() => onActivate(photo.id)}
                 >
                   <CellFace photo={photo} name={name} />
+                  {label.ordinal !== undefined ? (
+                    <span
+                      aria-hidden="true"
+                      data-testid="photo-carousel-ordinal"
+                      className="absolute bottom-1 right-1 rounded bg-black/80 px-1 text-[10px] font-semibold leading-4 text-white shadow"
+                    >
+                      ({label.ordinal})
+                    </span>
+                  ) : null}
                   <span className="sr-only">{name}</span>
                   {photo.dirty ? (
                     <>
@@ -341,7 +353,8 @@ const PhotoCarousel = ({ photos, activeId, onActivate, onRequestClose }: PhotoCa
           style={{ height: THUMB_SIZE, clipPath: 'inset(-1000px 0 0 0)' }}
         >
           {photos.map((photo, i) => {
-            const name = labels[i];
+            const label = labels[i];
+            const name = label.text;
             const active = photo.id === activeId;
             const scale = scaleAt(magnification.center, i);
             const shown = scale > 1;
@@ -368,6 +381,14 @@ const PhotoCarousel = ({ photos, activeId, onActivate, onRequestClose }: PhotoCa
               >
                 <div className={`${CELL_BASE} ${active ? CELL_ACTIVE : CELL_IDLE}`}>
                   <CellFace photo={photo} name={name} />
+                  {label.ordinal !== undefined ? (
+                    <span
+                      aria-hidden="true"
+                      className="absolute bottom-1 right-1 rounded bg-black/80 px-1 text-[10px] font-semibold leading-4 text-white shadow"
+                    >
+                      ({label.ordinal})
+                    </span>
+                  ) : null}
                   {photo.dirty ? <DirtyDot /> : null}
                 </div>
                 <div

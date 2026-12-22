@@ -38,6 +38,19 @@ describe('second-photo admission gate', () => {
     expect(result).toMatchObject({ ok: false, reason: 'unqualified' });
   });
 
+  it('does not open from the feature flag alone when reviewed evidence is absent', async () => {
+    const ledger = new WorkspaceMemoryLedger(1024);
+    vi.stubEnv('VITE_ENABLE_SECOND_PHOTO_OPEN', 'true');
+    setExportMemoryPolicy({ ledger, canvasCopies: 1, encoderCopies: 0, qualified: true });
+    const slice = vi.fn(() => ({ arrayBuffer: vi.fn(async () => new ArrayBuffer(33)) }));
+    const file = { name: 'photo.png', size: 33, slice } as unknown as File;
+
+    expect(hasSecondPhotoOpenAdmission()).toBe(false);
+    await expect(reserveSecondPhotoOpen(file)).resolves.toMatchObject({ ok: false, reason: 'unqualified' });
+    expect(slice).not.toHaveBeenCalled();
+    expect(ledger.snapshot()).toMatchObject({ availableBytes: 1024, openReservations: 0 });
+  });
+
   it('turns a short or non-PNG header into one refusal without reserving bytes', async () => {
     const ledger = new WorkspaceMemoryLedger(1024);
     enableTestGate(ledger);

@@ -1,10 +1,10 @@
-import { mkdir } from 'node:fs/promises';
+import { copyFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
-import { expect, test, type Page } from './fixtures/extended-test';
+import { expect, test, type Page, type TestInfo } from './fixtures/extended-test';
 import { getWorkspaceCanvas } from './helpers/canvas-helpers';
 import { setForegroundColor } from './helpers/color-helpers';
-import { getUndoButton } from './helpers/history-helpers';
+import { getRedoButton, getUndoButton } from './helpers/history-helpers';
 import { INTEGRATION_TEST_TIMEOUT_MS } from './export/helpers';
 import { clickToolButton } from './helpers/toolbar-helpers';
 
@@ -17,10 +17,11 @@ type TestWindow = Window & {
 
 /**
  * This test supplies an in-memory ledger and replaces the production admission module, bypassing its feature flag and
- * reviewed-decoder qualification. It uses the real editor, PNG header admission, static-file loader, browser decoder,
- * workspace, StoreProvider, carousel, bitmap registry and close path. The test ledger charges the final RGBA8 bitmap
- * only, so this is integration evidence, not proof of a safe decoder peak or a production qualification. The
- * production route remains default-off until that qualification exists.
+ * reviewed-decoder qualification. Photo A enters through ordinary File > Open and is not charged to this injected
+ * ledger. The test uses the real editor, PNG header admission, static-file loader, browser decoder, workspace,
+ * StoreProvider, carousel, bitmap registry and close path. The test ledger charges B's final RGBA8 bitmap only, so
+ * this is integration evidence, not proof of total A+B residency, a safe decoder peak or a production qualification.
+ * The production route remains default-off until that qualification exists.
  */
 const TEST_ADMISSION_MODULE = `
 import { admitPngOpen } from '/src/engine/memory/open-admission.ts';
@@ -153,6 +154,45 @@ async function addSecondPhoto(page: Page, filePath: string): Promise<void> {
   await expect(page.getByRole('tab')).toHaveCount(2);
 }
 
+async function createSameNamePhotos(testInfo: TestInfo): Promise<{ pngA: string; pngB: string }> {
+  const root = testInfo.outputPath('same-name-photos');
+  const pngA = path.join(root, 'a', 'photo.png');
+  const pngB = path.join(root, 'b', 'photo.png');
+  await Promise.all([mkdir(path.dirname(pngA), { recursive: true }), mkdir(path.dirname(pngB), { recursive: true })]);
+  await copyFile(path.join(testInfo.config.rootDir, 'fixtures/split-half-red-blue.png'), pngA);
+  await sharp(pngA).negate({ alpha: false }).png().toFile(pngB);
+  return { pngA, pngB };
+}
+
+async function drawStroke(page: Page, color: string, verticalPosition: number): Promise<void> {
+  const canvas = getWorkspaceCanvas(page);
+  const box = await canvas.boundingBox();
+  if (!box) throw new Error('The active photo canvas has no visible bounds');
+  await clickToolButton(page, 'draw');
+  await setForegroundColor(page, color, true);
+  await canvas.evaluate((element) => {
+    const target = element as HTMLCanvasElement;
+    if (target.width === 0 || target.height === 0) throw new Error('The active photo canvas is empty');
+  });
+  await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * verticalPosition);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.7, box.y + box.height * verticalPosition, { steps: 8 });
+  await page.mouse.up();
+}
+
+async function documentPixels(page: Page): Promise<{ width: number; height: number; rgba: number[] }> {
+  return getWorkspaceCanvas(page).evaluate((element) => {
+    const canvas = element as HTMLCanvasElement;
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('The active document canvas has no 2D context');
+    return {
+      width: canvas.width,
+      height: canvas.height,
+      rgba: Array.from(context.getImageData(0, 0, canvas.width, canvas.height).data),
+    };
+  });
+}
+
 test.describe('real editor second-photo opening and closing', () => {
   test.describe.configure({ timeout: INTEGRATION_TEST_TIMEOUT_MS });
 
@@ -186,28 +226,13 @@ test.describe('real editor second-photo opening and closing', () => {
   test('opens B in the mounted editor, switches back to dirty A, then closes B and releases its charge', async ({
     page,
   }, testInfo) => {
-    const pngA = path.join(testInfo.config.rootDir, 'fixtures/split-half-red-blue.png');
-    const pngB = testInfo.outputPath('second-photo.png');
-    await mkdir(path.dirname(pngB), { recursive: true });
-    await sharp(pngA).negate({ alpha: false }).png().toFile(pngB);
+    const { pngA, pngB } = await createSameNamePhotos(testInfo);
 
     await openFirstPhoto(page, pngA);
     const cleanA = await settledCanvasDataUrl(page);
     const baselineBytes = await ledgerAvailableBytes(page);
 
-    const canvas = getWorkspaceCanvas(page);
-    const box = await canvas.boundingBox();
-    if (!box) throw new Error('The first photo canvas has no visible bounds');
-    await clickToolButton(page, 'draw');
-    await setForegroundColor(page, '#ff0000', true);
-    await canvas.evaluate((element) => {
-      const target = element as HTMLCanvasElement;
-      if (target.width === 0 || target.height === 0) throw new Error('The first photo canvas is empty');
-    });
-    await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.5);
-    await page.mouse.down();
-    await page.mouse.move(box.x + box.width * 0.7, box.y + box.height * 0.5, { steps: 8 });
-    await page.mouse.up();
+    await drawStroke(page, '#ff0000', 0.5);
     await expect(getUndoButton(page)).toBeEnabled();
     const dirtyA = await settledCanvasDataUrl(page);
     expect(dirtyA, 'drawing on A must change its canvas').not.toBe(cleanA);
@@ -238,24 +263,72 @@ test.describe('real editor second-photo opening and closing', () => {
       'an admitted photo should use the existing native PNG loader'
     ).toBeGreaterThan(0);
     const tabs = page.getByRole('tab');
+    await expect(tabs.nth(0)).toHaveAccessibleName('photo.png (1) unsaved changes');
+    await expect(tabs.nth(1)).toHaveAccessibleName('photo.png (2)');
+    await expect(tabs.nth(0).getByTestId('photo-carousel-ordinal')).toHaveText('(1)');
+    await expect(tabs.nth(1).getByTestId('photo-carousel-ordinal')).toHaveText('(2)');
     const photoBPixels = await settledCanvasDataUrl(page);
     expect(photoBPixels, 'the second PNG must show its own distinct pixels').not.toBe(cleanA);
+    const expectedB = await sharp(pngB).ensureAlpha().raw().toBuffer();
+    const actualB = await documentPixels(page);
+    expect(actualB).toMatchObject({ width: 64, height: 64 });
+    expect(actualB.rgba, 'the opened document pixels must equal the selected PNG exactly').toEqual(
+      Array.from(expectedB)
+    );
+    const expectedCharge = actualB.width * actualB.height * 4;
+    expect(await ledgerAvailableBytes(page)).toBe(baselineBytes - expectedCharge);
     await expect(tabs.nth(1)).toHaveAttribute('aria-selected', 'true');
     await expect.poll(() => canvasDataUrl(page)).toBe(photoBPixels);
-    expect(await ledgerAvailableBytes(page)).toBeLessThan(baselineBytes);
+    await expect(getUndoButton(page)).toBeDisabled();
+
+    await drawStroke(page, '#00ff00', 0.65);
+    await expect(getUndoButton(page)).toBeEnabled();
+    const dirtyB = await settledCanvasDataUrl(page);
+    expect(dirtyB, 'an edit to B must change B').not.toBe(photoBPixels);
+    await getUndoButton(page).click();
+    await expect.poll(() => canvasDataUrl(page)).toBe(photoBPixels);
+    await expect(getRedoButton(page)).toBeEnabled();
+    await getRedoButton(page).click();
+    await expect.poll(() => canvasDataUrl(page)).toBe(dirtyB);
 
     await tabs.nth(0).click();
     await expect(tabs.nth(0)).toHaveAttribute('aria-selected', 'true');
     await expect.poll(() => canvasDataUrl(page)).toBe(dirtyA);
+    await expect(getUndoButton(page)).toBeEnabled();
 
     await tabs.nth(1).click();
     await expect(tabs.nth(1)).toHaveAttribute('aria-selected', 'true');
-    await expect.poll(() => canvasDataUrl(page)).toBe(photoBPixels);
-    await page.getByRole('button', { name: 'Close second-photo.png' }).click();
+    await expect.poll(() => canvasDataUrl(page)).toBe(dirtyB);
+    await expect(getUndoButton(page)).toBeEnabled();
+    await page.getByRole('button', { name: 'Close photo.png (2) and discard unsaved changes' }).click();
 
     await expect(page.getByRole('tablist', { name: 'Open photos' })).toHaveCount(0);
     await expect.poll(() => canvasDataUrl(page)).toBe(dirtyA);
     await expect(getUndoButton(page)).toBeEnabled();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect.poll(() => ledgerAvailableBytes(page)).toBe(baselineBytes);
+  });
+
+  test('closing a dirty parked photo leaves the dirty active photo and its history intact', async ({
+    page,
+  }, testInfo) => {
+    const { pngA, pngB } = await createSameNamePhotos(testInfo);
+    await openFirstPhoto(page, pngA);
+    await drawStroke(page, '#ff0000', 0.4);
+    const dirtyA = await settledCanvasDataUrl(page);
+
+    await addSecondPhoto(page, pngB);
+    await drawStroke(page, '#00ff00', 0.7);
+    const dirtyB = await settledCanvasDataUrl(page);
+    await expect(getUndoButton(page)).toBeEnabled();
+    await expect.poll(() => ledgerAvailableBytes(page)).toBe(0);
+
+    await page.getByRole('tab', { name: 'photo.png (1) unsaved changes' }).hover();
+    await page.getByRole('button', { name: 'Close photo.png (1) and discard unsaved changes' }).click();
+    await expect(page.getByRole('tablist', { name: 'Open photos' })).toHaveCount(0);
+    await expect.poll(() => canvasDataUrl(page)).toBe(dirtyB);
+    await expect(getUndoButton(page)).toBeEnabled();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    expect(dirtyA, 'the parked photo was independently edited before it was discarded').not.toBe(dirtyB);
   });
 });
