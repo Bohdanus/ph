@@ -7,6 +7,9 @@ export const RECONCILE_WINDOW_LIMITS = Object.freeze({
   receipts: 2000,
   reportBytes: 1024 * 1024,
   nextUncovered: 50,
+  conclusionChars: 9,
+  eligibilityChars: 11,
+  receiptStatusChars: 22,
   completedAtChars: 128,
 });
 
@@ -31,20 +34,23 @@ const object = (value) => value !== null && typeof value === 'object' && !Array.
 const sha256 = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 function identity(value) {
+  if (!object(value)) return null;
+  const runId = value.runId;
+  const attempt = value.attempt;
+  const headSha = value.headSha;
   if (
-    !object(value) ||
-    typeof value.runId !== 'string' ||
-    value.runId.length > 20 ||
-    RUN_ID.exec(value.runId)?.[0] !== value.runId ||
-    !Number.isSafeInteger(value.attempt) ||
-    value.attempt < 1 ||
-    typeof value.headSha !== 'string' ||
-    (value.headSha.length !== 40 && value.headSha.length !== 64) ||
-    !SHA.test(value.headSha)
+    typeof runId !== 'string' ||
+    runId.length > 20 ||
+    RUN_ID.exec(runId)?.[0] !== runId ||
+    !Number.isSafeInteger(attempt) ||
+    attempt < 1 ||
+    typeof headSha !== 'string' ||
+    (headSha.length !== 40 && headSha.length !== 64) ||
+    !SHA.test(headSha)
   ) {
     return null;
   }
-  return { runId: value.runId, attempt: value.attempt, headSha: value.headSha.toLowerCase() };
+  return { runId, attempt, headSha: headSha.toLowerCase() };
 }
 
 const attemptSlot = (value) => `${value.runId}/${value.attempt}`;
@@ -104,7 +110,8 @@ export function parseReconciliationWindowFixture(text, { limits = RECONCILE_WIND
     return { ok: false, reason: 'fixture-count-limit' };
   }
   let receiptCount = 0;
-  for (const report of value.reports) {
+  for (let reportIndex = 0; reportIndex < value.reports.length; reportIndex += 1) {
+    const report = value.reports[reportIndex];
     if (!object(report) || !Array.isArray(report.inspected))
       return { ok: false, reason: 'fixture-report-shape-invalid' };
     receiptCount += report.inspected.length;
@@ -127,32 +134,34 @@ export function parseReconciliationWindowFixture(text, { limits = RECONCILE_WIND
  * A cancelled CI source with a present trusted report is accounted for, never labelled as a pass.
  * Missing, unavailable, or incomplete records stay uncovered. All normalized report rows,
  * including stale identities, participate in report consistency and the report watermark; only
- * current eligible attempts participate in coverage. Direct object callers are subject to the
- * same per-field and collection bounds as parsed fixtures. This pure helper does not verify that
- * a caller's `complete` flags or report identities came from GitHub.
+ * current eligible attempts participate in coverage. Direct object calls apply the same bounds to
+ * ordinary, stable JSON-shaped values; this is not a sandbox for hostile Proxy traps or
+ * side-effecting accessors. Untrusted serialized fixtures must enter through the byte-bounded
+ * parser. This pure helper does not verify that a caller's `complete` flags or report identities
+ * came from GitHub.
  */
 export function reconcileWindowCoverage(input, { limits = RECONCILE_WINDOW_LIMITS } = {}) {
-  if (
-    !object(input) ||
-    !Array.isArray(input.attempts) ||
-    !Array.isArray(input.expectedReports) ||
-    !Array.isArray(input.reports)
-  ) {
+  if (!object(input)) return incomplete('fixture-shape-invalid');
+  const attempts = input.attempts;
+  const expectedReports = input.expectedReports;
+  const reports = input.reports;
+  if (!Array.isArray(attempts) || !Array.isArray(expectedReports) || !Array.isArray(reports)) {
     return incomplete('fixture-shape-invalid');
   }
+  const attemptsLength = attempts.length;
+  const expectedReportsLength = expectedReports.length;
+  const reportsLength = reports.length;
   const bounded = boundedLimits(limits);
   if (!bounded) return incomplete('fixture-limits-invalid');
-  if (
-    input.attempts.length > bounded.attempts ||
-    input.expectedReports.length > bounded.reports ||
-    input.reports.length > bounded.reports
-  ) {
+  if (attemptsLength > bounded.attempts || expectedReportsLength > bounded.reports || reportsLength > bounded.reports) {
     return incomplete('fixture-count-limit');
   }
-  if (input.inventoryComplete !== true || input.reportScanComplete !== true) {
+  const inventoryComplete = input.inventoryComplete;
+  const reportScanComplete = input.reportScanComplete;
+  if (inventoryComplete !== true || reportScanComplete !== true) {
     return incomplete('snapshot-incomplete', {
-      inventoryComplete: input.inventoryComplete === true,
-      reportScanComplete: input.reportScanComplete === true,
+      inventoryComplete: inventoryComplete === true,
+      reportScanComplete: reportScanComplete === true,
     });
   }
 
@@ -164,15 +173,23 @@ export function reconcileWindowCoverage(input, { limits = RECONCILE_WINDOW_LIMIT
   const findings = [];
   const currentBySlot = new Map();
   let eligibleCount = 0;
-  for (const row of input.attempts) {
+  for (let rowIndex = 0; rowIndex < attemptsLength; rowIndex += 1) {
+    const row = attempts[rowIndex];
     const id = identity(row);
+    const conclusion = row?.conclusion;
+    const eligibility = row?.eligibility;
+    const completedAt = row?.completedAt;
     if (
       !id ||
-      !CONCLUSIONS.has(row.conclusion) ||
-      !ELIGIBILITY.has(row.eligibility) ||
-      typeof row.completedAt !== 'string' ||
-      row.completedAt.length > bounded.completedAtChars ||
-      !Number.isFinite(Date.parse(row.completedAt))
+      typeof conclusion !== 'string' ||
+      conclusion.length > bounded.conclusionChars ||
+      !CONCLUSIONS.has(conclusion) ||
+      typeof eligibility !== 'string' ||
+      eligibility.length > bounded.eligibilityChars ||
+      !ELIGIBILITY.has(eligibility) ||
+      typeof completedAt !== 'string' ||
+      completedAt.length > bounded.completedAtChars ||
+      !Number.isFinite(Date.parse(completedAt))
     ) {
       return incomplete('attempt-identity-or-status-invalid');
     }
@@ -180,9 +197,9 @@ export function reconcileWindowCoverage(input, { limits = RECONCILE_WINDOW_LIMIT
     const existing = currentBySlot.get(slot);
     const normalized = {
       ...id,
-      conclusion: row.conclusion,
-      eligibility: row.eligibility,
-      completedAt: new Date(row.completedAt).toISOString(),
+      conclusion,
+      eligibility,
+      completedAt: new Date(completedAt).toISOString(),
     };
     if (existing) {
       if (
@@ -201,7 +218,8 @@ export function reconcileWindowCoverage(input, { limits = RECONCILE_WINDOW_LIMIT
   }
 
   const expectedBySlot = new Map();
-  for (const row of input.expectedReports) {
+  for (let rowIndex = 0; rowIndex < expectedReportsLength; rowIndex += 1) {
+    const row = expectedReports[rowIndex];
     const id = identity(row);
     if (!id) return incomplete('report-identity-invalid');
     const slot = attemptSlot(id);
@@ -215,13 +233,21 @@ export function reconcileWindowCoverage(input, { limits = RECONCILE_WINDOW_LIMIT
   let totalReceipts = 0;
   const reportsBySlot = new Map();
   const reportedAttemptIdentityBySlot = new Map();
-  for (const report of input.reports) {
-    if (!object(report) || typeof report.complete !== 'boolean' || !Array.isArray(report.inspected)) {
+  for (let reportIndex = 0; reportIndex < reportsLength; reportIndex += 1) {
+    const report = reports[reportIndex];
+    if (!object(report)) {
       return incomplete('report-shape-invalid');
     }
-    const id = identity(report.identity);
+    const reportComplete = report.complete;
+    const inspectedRows = report.inspected;
+    const reportIdentity = report.identity;
+    if (typeof reportComplete !== 'boolean' || !Array.isArray(inspectedRows)) {
+      return incomplete('report-shape-invalid');
+    }
+    const id = identity(reportIdentity);
     if (!id) return incomplete('report-identity-invalid');
-    totalReceipts += report.inspected.length;
+    const inspectedRowsLength = inspectedRows.length;
+    totalReceipts += inspectedRowsLength;
     if (totalReceipts > bounded.receipts) return incomplete('fixture-receipt-limit');
     const slot = attemptSlot(id);
     const expected = expectedBySlot.get(slot);
@@ -230,9 +256,17 @@ export function reconcileWindowCoverage(input, { limits = RECONCILE_WINDOW_LIMIT
     }
 
     const seenInReport = new Map();
-    for (const receipt of report.inspected) {
-      const attemptId = identity(receipt?.identity);
-      if (!attemptId || !RECEIPT_STATUSES.has(receipt.status))
+    for (let receiptIndex = 0; receiptIndex < inspectedRowsLength; receiptIndex += 1) {
+      const receipt = inspectedRows[receiptIndex];
+      const receiptIdentity = receipt?.identity;
+      const receiptStatus = receipt?.status;
+      const attemptId = identity(receiptIdentity);
+      if (
+        !attemptId ||
+        typeof receiptStatus !== 'string' ||
+        receiptStatus.length > bounded.receiptStatusChars ||
+        !RECEIPT_STATUSES.has(receiptStatus)
+      )
         return incomplete('receipt-shape-invalid', { report: id });
       const attemptSlotKey = attemptSlot(attemptId);
       const key = attemptKey(attemptId);
@@ -242,10 +276,10 @@ export function reconcileWindowCoverage(input, { limits = RECONCILE_WINDOW_LIMIT
       }
       if (!priorIdentity) reportedAttemptIdentityBySlot.set(attemptSlotKey, key);
       const prior = seenInReport.get(key);
-      if (prior && prior !== receipt.status) {
+      if (prior && prior !== receiptStatus) {
         return incomplete('conflicting-attempt-receipts', { identity: attemptId, report: id });
       }
-      if (!prior) seenInReport.set(key, receipt.status);
+      if (!prior) seenInReport.set(key, receiptStatus);
 
       const current = currentBySlot.get(attemptSlotKey);
       if (current && current.headSha !== attemptId.headSha) {
@@ -261,7 +295,7 @@ export function reconcileWindowCoverage(input, { limits = RECONCILE_WINDOW_LIMIT
     }
 
     const normalizedInspected = [...seenInReport.entries()].sort(([a], [b]) => a.localeCompare(b));
-    const normalizedReport = { identity: id, complete: report.complete, inspected: normalizedInspected };
+    const normalizedReport = { identity: id, complete: reportComplete, inspected: normalizedInspected };
     const priorReport = reportsBySlot.get(slot);
     if (priorReport) {
       if (
@@ -275,7 +309,7 @@ export function reconcileWindowCoverage(input, { limits = RECONCILE_WINDOW_LIMIT
     }
     reportsBySlot.set(slot, {
       identity: id,
-      complete: report.complete,
+      complete: reportComplete,
       inspected: seenInReport,
       normalized: normalizedReport,
     });

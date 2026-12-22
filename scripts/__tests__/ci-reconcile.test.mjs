@@ -466,8 +466,10 @@ describe('offline reconciliation window coverage proof', () => {
   });
 
   it('bounds direct object timestamps before parsing or producing coverage', () => {
+    const validOversizedTimestamp = '2026-01-01T00:00:00.' + '0'.repeat(RECONCILE_WINDOW_LIMITS.completedAtChars) + 'Z';
+    expect(Number.isFinite(Date.parse(validOversizedTimestamp))).toBe(true);
     const oversizedTimestamp = coverageAttempt(100, {
-      completedAt: '2'.repeat(RECONCILE_WINDOW_LIMITS.completedAtChars + 1),
+      completedAt: validOversizedTimestamp,
     });
     const defaultLimitResult = reconcileWindowCoverage(coverageInput([oversizedTimestamp], []));
     const loweredLimitResult = reconcileWindowCoverage(coverageInput([coverageAttempt(100)], []), {
@@ -478,6 +480,27 @@ describe('offline reconciliation window coverage proof', () => {
     expect(defaultLimitResult.findings[0].kind).toBe('attempt-identity-or-status-invalid');
     expect(loweredLimitResult).toMatchObject({ complete: false, nextUncovered: null, watermark: null });
     expect(loweredLimitResult.findings[0].kind).toBe('attempt-identity-or-status-invalid');
+  });
+
+  it('bounds direct object status strings before enum checks', () => {
+    const attempt = coverageAttempt(100);
+    const report = coverageReport(9076, [inspected(attempt)]);
+    const conclusionResult = reconcileWindowCoverage(coverageInput([attempt], []), {
+      limits: { ...RECONCILE_WINDOW_LIMITS, conclusionChars: 6 },
+    });
+    const eligibilityResult = reconcileWindowCoverage(coverageInput([attempt], []), {
+      limits: { ...RECONCILE_WINDOW_LIMITS, eligibilityChars: 7 },
+    });
+    const receiptStatusResult = reconcileWindowCoverage(coverageInput([attempt], [report]), {
+      limits: { ...RECONCILE_WINDOW_LIMITS, receiptStatusChars: 6 },
+    });
+
+    expect(conclusionResult.findings[0].kind).toBe('attempt-identity-or-status-invalid');
+    expect(eligibilityResult.findings[0].kind).toBe('attempt-identity-or-status-invalid');
+    expect(receiptStatusResult.findings[0].kind).toBe('receipt-shape-invalid');
+    expect(conclusionResult.watermark).toBeNull();
+    expect(eligibilityResult.watermark).toBeNull();
+    expect(receiptStatusResult.watermark).toBeNull();
   });
 
   it('rejects a receipt whose SHA conflicts with the current exact attempt identity', () => {
@@ -559,6 +582,76 @@ describe('offline reconciliation window coverage proof', () => {
     expect(result.nextUncovered).toEqual([
       { identity: expect.objectContaining({ runId: '100' }), status: 'missing-trusted-record' },
     ]);
+  });
+
+  it('rejects a report identity that was not in the independently supplied expected report set', () => {
+    const attempt = coverageAttempt(100);
+    const expected = coverageReport(9080, [inspected(attempt)]);
+    const unexpected = coverageReport(9081);
+    const result = reconcileWindowCoverage(
+      coverageInput([attempt], [expected, unexpected], { expectedReports: [expected.identity] })
+    );
+
+    expect(result).toMatchObject({
+      complete: false,
+      coverageComplete: false,
+      nextUncovered: null,
+      watermark: null,
+    });
+    expect(result.findings[0].kind).toBe('unexpected-report-identity');
+  });
+
+  it('snapshots direct fields and bounds traversal across every input collection', () => {
+    const attempt = coverageAttempt(100);
+    let conclusionReads = 0;
+    Object.defineProperty(attempt, 'conclusion', {
+      enumerable: true,
+      get() {
+        conclusionReads += 1;
+        return conclusionReads === 1 ? 'failure' : 'x'.repeat(1_000_000);
+      },
+    });
+
+    const makeArrayWithExtraIterator = (items, extraItem) => {
+      let iteratorCalls = 0;
+      const value = [...items];
+      value[Symbol.iterator] = function* () {
+        iteratorCalls += 1;
+        yield* items;
+        yield extraItem;
+      };
+      return { value, getIteratorCalls: () => iteratorCalls };
+    };
+
+    const report = coverageReport(9082, [inspected(attempt)]);
+    const extraReport = coverageReport(9083);
+    const attempts = makeArrayWithExtraIterator([attempt], coverageAttempt(101));
+    const expectedReports = makeArrayWithExtraIterator([report.identity], extraReport.identity);
+    const reports = makeArrayWithExtraIterator([report], extraReport);
+    const inspectedRows = makeArrayWithExtraIterator([inspected(attempt)], inspected(attempt, 'unavailable'));
+    report.inspected = inspectedRows.value;
+    const input = coverageInput([attempt], [report]);
+    input.attempts = attempts.value;
+    input.expectedReports = expectedReports.value;
+    input.reports = reports.value;
+
+    const result = reconcileWindowCoverage(input, {
+      limits: { ...RECONCILE_WINDOW_LIMITS, attempts: 1, reports: 1, receipts: 1 },
+    });
+
+    expect(conclusionReads).toBe(1);
+    expect(attempts.getIteratorCalls()).toBe(0);
+    expect(expectedReports.getIteratorCalls()).toBe(0);
+    expect(reports.getIteratorCalls()).toBe(0);
+    expect(inspectedRows.getIteratorCalls()).toBe(0);
+    expect(result).toMatchObject({ complete: true, coverageComplete: true, uncoveredCount: 0 });
+    expect(result.dispositions).toHaveLength(1);
+    expect(result.dispositions[0]).toMatchObject({
+      identity: { runId: '100' },
+      status: 'present',
+      covered: true,
+    });
+    expect(result.watermark).toMatchObject({ eligibleAttempts: 1, coveredAttempts: 1 });
   });
 
   it('treats an exact present receipt as coverage even when another complete report could not retrieve it', () => {
