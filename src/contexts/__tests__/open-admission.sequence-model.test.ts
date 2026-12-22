@@ -330,7 +330,7 @@ class World {
     } else if (o.status !== 'pending') {
       expect(result, where).toMatchObject({ ok: false, code: 'settled' });
       bump(this.stats, 'adopt:refused-settled');
-    } else if (w * h * 4 !== o.final) {
+    } else if (bitmap.width !== w || bitmap.height !== h || w * h * 4 !== o.final) {
       expect(result, where).toMatchObject({ ok: false, code: 'size-mismatch' });
       o.status = 'failed';
       bump(this.stats, 'adopt:size-mismatch');
@@ -651,7 +651,6 @@ describe('PEWORK-628 sequence model (independent oracle)', () => {
       'adopt:immediate-release:stale-generation',
       'adopt:shared-holder',
       'adopt:size-mismatch',
-      'adopt:ledger-size-mismatch',
       'adopt:refused-cancelled',
       'cancel',
       'settle',
