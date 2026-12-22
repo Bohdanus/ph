@@ -6,19 +6,23 @@ import { setViewportWidth } from './test/setup.ts';
 import type { useScreenMode } from './contexts/ScreenMode.tsx';
 
 const dispatch = vi.hoisted(() => vi.fn());
-const storeState = vi.hoisted(() => ({
-  canvasRef: { current: null },
-  containerRef: { current: null },
-  toolOverlayRef: { current: null },
-  rectOverlayRef: { current: null },
-  hasImage: false,
-  hasUnsavedChanges: false,
-  currentArgs: { current: {} },
-  toolArgs: { toolName: 'reposition' },
-  layers: {},
-  toolName: 'reposition',
-  totalSize: { width: 800, height: 600 },
-}));
+const storeState = vi.hoisted(() => {
+  const state = {
+    canvasRef: { current: null },
+    containerRef: { current: null },
+    toolOverlayRef: { current: null },
+    rectOverlayRef: { current: null },
+    hasImage: false,
+    hasUnsavedChanges: false,
+    currentArgs: { current: {} },
+    toolArgs: { toolName: 'reposition' },
+    layers: {},
+    toolName: 'reposition',
+    totalSize: { width: 800, height: 600 },
+    documentId: 'uninitialized',
+  };
+  return Object.assign(state, { getCurrentState: () => state });
+});
 
 const useStoreMock = vi.hoisted(() => vi.fn());
 const screenModeHandle = vi.hoisted(() => ({ current: null as null | ReturnType<typeof useScreenMode> }));
