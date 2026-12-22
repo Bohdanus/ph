@@ -16,6 +16,9 @@ import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
  */
 const MOD = 'Control';
 
+const chromeRegion = (page: Page, name: string) =>
+  page.locator(name === 'footer' ? 'footer[data-chrome="footer"]' : `[data-chrome="${name}"]`);
+
 /** Well inside the 800x600 document, so the sample never reaches the letterbox. */
 const SAMPLE_X = 400;
 const SAMPLE_Y = 300;
@@ -98,9 +101,7 @@ test.describe('Selection, Invert and screen-mode shortcuts', () => {
   });
 
   test('F twice reaches Full Screen, which hides every region, and a third F restores them', async ({ page }) => {
-    const regions = ['header', 'options', 'tools', 'panels', 'footer'].map((name) =>
-      page.locator(`[data-chrome="${name}"]`)
-    );
+    const regions = ['header', 'options', 'tools', 'panels', 'footer'].map((name) => chromeRegion(page, name));
 
     await page.keyboard.press('f');
     await page.keyboard.press('f');
@@ -149,7 +150,7 @@ test.describe('Selection, Invert and screen-mode shortcuts', () => {
 
     await page.keyboard.press('Escape');
     for (const name of ['header', 'options', 'tools', 'panels', 'footer']) {
-      await expect(page.locator(`[data-chrome="${name}"]`)).toBeHidden();
+      await expect(chromeRegion(page, name)).toBeHidden();
     }
     await expect.poll(readDraft, { message: 'Escape removed the polygonal lasso draft' }).toBeNull();
 
@@ -160,7 +161,7 @@ test.describe('Selection, Invert and screen-mode shortcuts', () => {
 
     await page.keyboard.press('Escape');
     for (const name of ['header', 'options', 'tools', 'panels', 'footer']) {
-      await expect(page.locator(`[data-chrome="${name}"]`)).toBeVisible();
+      await expect(chromeRegion(page, name)).toBeVisible();
     }
   });
 });
