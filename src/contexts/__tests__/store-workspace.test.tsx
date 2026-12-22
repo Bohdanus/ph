@@ -747,12 +747,72 @@ describe('closing one photo (PEWORK-579)', () => {
       if (binding.workspace.getSnapshot().activeId === a) binding.cancelPendingOperations();
     });
     await act(async () => {
-      await expect(binding.closePhoto(b, async () => 'discard')).resolves.toEqual({ ok: false, reason: 'cancelled' });
+      await expect(binding.closePhoto(b, async () => 'discard')).resolves.toEqual({
+        ok: false,
+        reason: 'cancelled-after-switch',
+      });
     });
     unsubscribe();
     expect(live(result).documentId).toBe('photo-a');
     expect(binding.workspace.getSnapshot().sessions.map((session) => session.id)).toEqual([a, b]);
     expect(dispose).not.toHaveBeenCalledWith('photo-b');
+  });
+
+  it('refuses a switch when a gesture begins during neighbor preparation', async () => {
+    let release!: () => void;
+    let busy = false;
+    const env = setup((host) => ({
+      ...host,
+      canTransition: () => !busy,
+      prepare: async (target) => {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return target.data;
+      },
+    }));
+    act(() => env.result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: replacePayload('photo-a', 'A') }));
+    const a = env.binding.adoptLive('A')!;
+    act(() => {
+      env.binding.addPhoto({ label: 'B', payload: replacePayload('photo-b', 'B') });
+    });
+    let pending!: Promise<unknown>;
+    await act(async () => {
+      pending = env.binding.workspace.switchTo(a);
+      await Promise.resolve();
+    });
+    busy = true;
+    await act(async () => {
+      release();
+      await expect(pending).resolves.toMatchObject({ ok: false, reason: 'publish-failed' });
+    });
+    expect(live(env.result).documentId).toBe('photo-b');
+    expect(env.binding.workspace.getSnapshot().activeId).not.toBe(a);
+    await expect(env.binding.closePhoto(a, async () => 'discard')).resolves.toEqual({ ok: false, reason: 'busy' });
+  });
+
+  it('reports a completed switch when new work makes the close busy', async () => {
+    let busy = false;
+    const env = setup((host) => ({ ...host, canTransition: () => !busy }));
+    act(() => env.result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: replacePayload('photo-a', 'A') }));
+    const a = env.binding.adoptLive('A')!;
+    let b = '';
+    act(() => {
+      const added = env.binding.addPhoto({ label: 'B', payload: replacePayload('photo-b', 'B') });
+      if (added.ok) b = added.sessionId;
+    });
+    const stop = env.binding.workspace.subscribe(() => {
+      if (env.binding.workspace.getSnapshot().activeId === a) busy = true;
+    });
+    await act(async () => {
+      await expect(env.binding.closePhoto(b, async () => 'discard')).resolves.toEqual({
+        ok: false,
+        reason: 'busy-after-switch',
+      });
+    });
+    stop();
+    expect(live(env.result).documentId).toBe('photo-a');
+    expect(env.binding.workspace.getSnapshot().sessions.map((s) => s.id)).toEqual([a, b]);
   });
 
   it('closing the active photo prefers the NEXT photo, and the previous one when it is last', async () => {

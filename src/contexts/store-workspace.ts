@@ -44,6 +44,8 @@ export type StoreWorkspaceHost = Readonly<{
    * as it is. The live photo may still be edited while this runs.
    */
   prepare?: (target: SessionRecord<DocumentSlice>, signal: AbortSignal) => Promise<DocumentSlice>;
+  /** Read live gesture and draft state. False refuses a document transition. */
+  canTransition?: () => boolean;
 }>;
 
 export type AddPhotoRequest = Readonly<{
@@ -53,7 +55,10 @@ export type AddPhotoRequest = Readonly<{
 
 export type AddPhotoOutcome =
   | Readonly<{ ok: true; sessionId: string }>
-  | Readonly<{ ok: false; reason: 'no-active-photo' | 'live-mismatch' | 'duplicate-document' | 'store-refused' }>;
+  | Readonly<{
+      ok: false;
+      reason: 'busy' | 'no-active-photo' | 'live-mismatch' | 'duplicate-document' | 'store-refused';
+    }>;
 
 /** The user's answer for ONE photo (the app's Save/Discard/Cancel meaning is the caller's). Anything but 'discard' keeps it. */
 export type CloseDecision = 'discard' | 'cancel';
@@ -66,9 +71,14 @@ export type ClosePhotoOutcome =
         | 'missing-target'
         | 'closed'
         | 'cancelled'
+        /** The neighbor became active before cancellation; the requested photo remains open. */
+        | 'cancelled-after-switch'
+        | 'busy'
+        /** The neighbor became active, but new work prevents closing the requested photo. */
+        | 'busy-after-switch'
         | 'stale-target'
         /**
-         * The photo was edited while its neighbour was preparing. Unlike every other refusal the workspace HAS moved: the
+         * The photo was edited while its neighbour was preparing. The workspace has moved: the
          * neighbour is now active and live, and the photo is still open, parked, with the edit. Nothing was discarded.
          */
         | 'edited-while-switching'
@@ -80,10 +90,15 @@ export type ClosePhotoOutcome =
 
 export function createStoreWorkspace(host: StoreWorkspaceHost) {
   let operationEpoch = 0;
+  const canTransition = () => host.canTransition?.() ?? true;
   const workspace = createWorkspaceStore<DocumentSlice, DocumentSlice>({
     onListenerError: host.onListenerError,
-    prepare: host.prepare ?? (async (target) => target.data),
+    prepare: async (target, signal) => {
+      if (!canTransition()) throw new Error('document transition is busy');
+      return host.prepare ? host.prepare(target, signal) : target.data;
+    },
     publish: (incoming, target, outgoing) => {
+      if (!canTransition()) throw new Error('document transition is busy');
       const live = host.getCurrentState();
       if (live.documentId !== outgoing.data.documentId) throw new Error('the live photo is not the active session');
       // Save the slice the outgoing photo leaves with BEFORE the store switches, so nothing that can throw runs after it has.
@@ -110,6 +125,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     decide: (record: SessionRecord<DocumentSlice>) => Promise<CloseDecision>
   ): Promise<ClosePhotoOutcome> {
     const requestEpoch = operationEpoch;
+    if (!canTransition()) return { ok: false, reason: 'busy' };
     const start = workspace.getSnapshot();
     const record = getSession(start, sessionId);
     if (!record) {
@@ -125,6 +141,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     const parkedToken = wasActive ? null : dataTokenFor(start, record.id);
     const answer = await decide(record);
     if (requestEpoch !== operationEpoch) return { ok: false, reason: 'cancelled' };
+    if (!canTransition()) return { ok: false, reason: 'busy' };
     if (answer !== 'discard') return { ok: false, reason: 'cancelled' };
 
     const now = workspace.getSnapshot();
@@ -159,8 +176,10 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     const switched = await workspace.switchTo(neighbor);
     // A listener can cancel as the switch commits. In that case the neighbor is already live, but the requested
     // photo must remain parked and open; cancellation cannot undo the completed switch.
-    if (requestEpoch !== operationEpoch) return { ok: false, reason: 'cancelled' };
+    if (requestEpoch !== operationEpoch)
+      return { ok: false, reason: switched.ok ? 'cancelled-after-switch' : 'cancelled' };
     if (!switched.ok) return { ok: false, reason: switched.reason === 'superseded' ? 'superseded' : 'neighbor-failed' };
+    if (!canTransition()) return { ok: false, reason: 'busy-after-switch' };
     const after = workspace.getSnapshot();
     // The user may have moved again while the neighbour was preparing; only close this photo if it is still a parked one.
     if (after.activeId === record.id || !getSession(after, record.id)) return { ok: false, reason: 'superseded' };
@@ -216,6 +235,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     },
     /** Makes a new photo live, parking the active one, and registers it as the active session. */
     addPhoto(request: AddPhotoRequest): AddPhotoOutcome {
+      if (!canTransition()) return { ok: false, reason: 'busy' };
       const snapshot = workspace.getSnapshot();
       const active = snapshot.sessions.find((session) => session.id === snapshot.activeId);
       if (!active) return { ok: false, reason: 'no-active-photo' };
