@@ -7,6 +7,7 @@ export const RECONCILE_WINDOW_LIMITS = Object.freeze({
   receipts: 2000,
   reportBytes: 1024 * 1024,
   nextUncovered: 50,
+  completedAtChars: 128,
 });
 
 const boundedLimits = (limits) => {
@@ -21,7 +22,7 @@ const boundedLimits = (limits) => {
 };
 
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
-const RUN_ID = /^\d{1,20}$/;
+const RUN_ID = /^[1-9]\d{0,19}$/;
 const CONCLUSIONS = new Set(['failure', 'cancelled', 'timed_out']);
 const ELIGIBILITY = new Set(['eligible', 'pre-rollout']);
 const RECEIPT_STATUSES = new Set(['present', 'missing-trusted-record', 'unavailable', 'incomplete']);
@@ -33,10 +34,12 @@ function identity(value) {
   if (
     !object(value) ||
     typeof value.runId !== 'string' ||
-    !RUN_ID.test(value.runId) ||
+    value.runId.length > 20 ||
+    RUN_ID.exec(value.runId)?.[0] !== value.runId ||
     !Number.isSafeInteger(value.attempt) ||
     value.attempt < 1 ||
     typeof value.headSha !== 'string' ||
+    (value.headSha.length !== 40 && value.headSha.length !== 64) ||
     !SHA.test(value.headSha)
   ) {
     return null;
@@ -124,8 +127,9 @@ export function parseReconciliationWindowFixture(text, { limits = RECONCILE_WIND
  * A cancelled CI source with a present trusted report is accounted for, never labelled as a pass.
  * Missing, unavailable, or incomplete records stay uncovered. All normalized report rows,
  * including stale identities, participate in report consistency and the report watermark; only
- * current eligible attempts participate in coverage. This pure helper does not verify that a
- * caller's `complete` flags or report identities came from GitHub.
+ * current eligible attempts participate in coverage. Direct object callers are subject to the
+ * same per-field and collection bounds as parsed fixtures. This pure helper does not verify that
+ * a caller's `complete` flags or report identities came from GitHub.
  */
 export function reconcileWindowCoverage(input, { limits = RECONCILE_WINDOW_LIMITS } = {}) {
   if (
@@ -167,6 +171,7 @@ export function reconcileWindowCoverage(input, { limits = RECONCILE_WINDOW_LIMIT
       !CONCLUSIONS.has(row.conclusion) ||
       !ELIGIBILITY.has(row.eligibility) ||
       typeof row.completedAt !== 'string' ||
+      row.completedAt.length > bounded.completedAtChars ||
       !Number.isFinite(Date.parse(row.completedAt))
     ) {
       return incomplete('attempt-identity-or-status-invalid');
