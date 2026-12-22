@@ -46,7 +46,7 @@ import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
  * | Magic Eraser / Bucket   | Opacity         | `<input type=range>`          | `<tool>-opacity`                | `Opacity 100%`    | `Opacity 100%`  | 0..100, step 1                     |
  * | Eyedropper              | Sample Size     | `<select>`                    | `eyedropper-sample-size`        | `Sample Size`     | `Sample Size`   | 1 / 3 / 5                          |
  * | Eyedropper              | Sample All Layers | `<input type=checkbox>` DISABLED | `eyedropper-sample-all-layers` | `Sample All Layers` | `Sample All Layers` | unchecked, always disabled    |
- * | Draw (test fixture)     | Pen Type        | `<select>`                    | `pen-type`                      | `Pen Type`        | `Pen Type`      | pen / pen-dashed / spray            |
+ * | Draw (test fixture)     | Stroke           | `<select>`                    | `pen-type`                      | `Stroke`        | `Stroke`      | pen / pen-dashed / spray            |
  * | Draw (test fixture)     | Size            | `<input type=range>`          | `size-slider`                   | `Size 10px`       | `Size 10px`     | 0.5..500, step 0.5                  |
  * | Draw (test fixture)     | Opacity         | `<input type=range>`          | `alpha-slider`                  | `Opacity 90%`     | `Opacity 90%`   | 0..1, step 0.01                    |
  *
