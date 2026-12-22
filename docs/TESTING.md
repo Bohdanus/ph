@@ -476,6 +476,27 @@ defaults and does not apply to Photoshop references, colour-accuracy, tool-outpu
 or visual-regression baseline tests. Report the measured delta on each passing
 parity assertion. See [`adr/0002-everyday-parity-bar.md`](adr/0002-everyday-parity-bar.md).
 
+## Linux E2E memory boundary
+
+Linux and WSL Playwright runs use a cgroup v2 memory boundary with an 8 GiB
+maximum and swap disabled. The boundary includes the test process and its
+descendants, including Vite and browser processes. The runner requires a
+working systemd user manager with the memory controller delegated. Check
+`systemctl --user status` if startup is refused. Unsupported enforcement
+fails the run. Windows and macOS retain their existing execution path and do
+not qualify as Linux memory evidence.
+
+Use `npm run test:e2e -- <spec>` for local runs. The raw npm route and the
+benchmark route also enter the boundary. A bare Playwright test invocation on
+Linux requires the boundary and is refused when it is absent. Test inventory
+using `--list` remains available.
+
+The supervisor prints an `E2E_MEMORY_CAP_RECEIPT` with the effective limit,
+swap limit, peak, event deltas and exit classification. To save a receipt
+explicitly, use `node scripts/e2e-memory-cap.mjs --receipt <path> -- <command>`.
+Linux CI uploads the receipt with the shard or focused-run artifacts. A
+missing or unsupported receipt cannot establish memory qualification.
+
 ## E2E failures
 
 - Read `e2e/OPEN_PROBLEMS.md` first. A new failure is a new defect.

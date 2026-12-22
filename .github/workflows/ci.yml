@@ -669,19 +669,25 @@ jobs:
             exit 1
           fi
 
-      - name: Checkout trusted pinned-browser patcher
+      - name: Checkout trusted E2E helpers
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           path: trusted-workflow
-          sparse-checkout: scripts/pin-playwright-browser-config.mjs
+          sparse-checkout: |
+            scripts/pin-playwright-browser-config.mjs
+            scripts/e2e-memory-cap.mjs
+            scripts/lib/e2e-memory-cap.mjs
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
-      - name: Preserve trusted pinned-browser patcher
+      - name: Preserve trusted E2E helpers
         shell: bash
         run: |
           cp trusted-workflow/scripts/pin-playwright-browser-config.mjs "$RUNNER_TEMP/pin-playwright-browser-config.mjs"
+          mkdir -p "$RUNNER_TEMP/e2e-cap/lib"
+          cp trusted-workflow/scripts/e2e-memory-cap.mjs "$RUNNER_TEMP/e2e-cap/e2e-memory-cap.mjs"
+          cp trusted-workflow/scripts/lib/e2e-memory-cap.mjs "$RUNNER_TEMP/e2e-cap/lib/e2e-memory-cap.mjs"
           rm -rf -- trusted-workflow
 
       - name: Setup Node
@@ -732,8 +738,23 @@ jobs:
           mkdir -p test-inventory
           npx playwright test --list --reporter=json > test-inventory/results.json
 
+      - name: Prepare Linux E2E memory boundary
+        if: ${{ runner.os == 'Linux' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          uid=$(id -u)
+          sudo systemctl start "user@${uid}.service"
+          export XDG_RUNTIME_DIR="/run/user/${uid}"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
+          systemctl --user start dbus.socket
+          systemd-run --user --wait --pipe --collect --property=MemoryMax=8589934592 --property=MemorySwapMax=0 /usr/bin/true
+          echo "XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR}" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=${DBUS_SESSION_BUS_ADDRESS}" >> "$GITHUB_ENV"
+
       - name: Run Playwright specs
-        # `npx playwright test` directly, NOT `npm run test:e2e`. That script is
+        # Run Playwright directly under the trusted memory supervisor, avoiding
+        # `npm run test:e2e`. That script is
         # `scripts/e2e-run.mjs`, which takes an advisory swarm lock and gives each
         # run a private port and output directory — correct for a machine where
         # several agents run suites at once, and wrong here: this job owns its
@@ -753,7 +774,8 @@ jobs:
         # give.
         env:
           PLAYWRIGHT_CHANNEL: chrome
-        run: npx playwright test --shard=${{ matrix.shard }}/${{ matrix.shards }}
+        shell: bash
+        run: node "$RUNNER_TEMP/e2e-cap/e2e-memory-cap.mjs" --receipt e2e-memory-receipt.json -- node node_modules/@playwright/test/cli.js test --shard=${{ matrix.shard }}/${{ matrix.shards }}
 
       - name: Restore checked-out Playwright config
         if: ${{ always() }}
@@ -793,6 +815,7 @@ jobs:
         with:
           name: playwright-report-${{ matrix.platform }}-shard-${{ matrix.shard }}-${{ github.run_id }}-attempt-${{ github.run_attempt }}
           path: |
+            e2e-memory-receipt.json
             e2e-provenance.json
             playwright-report/
             test-results/
