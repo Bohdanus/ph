@@ -879,6 +879,11 @@ const REVIEWED = {
       'Filesystem fixtures create temporary directories under unique OS temporary directories; skipped on non-Linux for symlink tests; cleaned up in afterEach.',
     patterns: `filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=3 filesystem-write:rmSync=1 filesystem-write:symlinkSync=3 filesystem-write:writeFileSync=1 subprocess:execFileSync=1`,
   },
+  'landing-converge-identity.test.mjs': {
+    scope:
+      'Creates a disposable Git checkout under a unique OS temporary directory to test freeze manifest identity. Teardown restores permissions and removes the fixture.',
+    patterns: `filesystem-write:chmodSync=2 filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=4 subprocess:execFileSync=2`,
+  },
   'landing-crash.test.mjs': {
     scope:
       'Landing fault-injection tests create temporary Git repositories and spawn child processes under unique OS temporary directories; cleaned up in afterEach.',
