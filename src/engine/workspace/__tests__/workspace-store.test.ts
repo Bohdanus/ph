@@ -20,6 +20,18 @@ function make() {
 }
 
 describe('workspace store: the single owner of the session registry', () => {
+  it('forwards cancellation of a pending switch without changing the active session', async () => {
+    const h = make();
+    const a = h.store.open({ label: 'a', data: { name: 'a' } });
+    const b = h.store.open({ label: 'b', data: { name: 'b' } });
+    const pending = h.store.switchTo(b);
+    h.store.cancelPendingSwitch();
+    h.release('late');
+    await expect(pending).resolves.toEqual({ ok: false, reason: 'superseded' });
+    expect(h.store.getSnapshot().activeId).toBe(a);
+    expect(h.publish).not.toHaveBeenCalled();
+  });
+
   it('open registers a session and notifies subscribers once with a new snapshot', () => {
     const { store } = make();
     const listener = vi.fn();

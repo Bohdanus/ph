@@ -63,6 +63,15 @@ describe('session registry: identity and partition', () => {
     expect(getSession(next, b)).toBe(before);
   });
 
+  it('refreshes display text only when an update supplies a new label', () => {
+    const { registry, a } = twoPhotos();
+    const next = mustOk(updateSessionData(registry, a, { data: doc('A2'), label: 'renamed.png' }));
+
+    expect(getSession(next, a)).toMatchObject({ label: 'renamed.png', revision: 1 });
+    const unchanged = mustOk(updateSessionData(next, a, { data: doc('A3') }));
+    expect(getSession(unchanged, a)).toMatchObject({ label: 'renamed.png', revision: 2 });
+  });
+
   it('keeps one authoritative record per id: updating replaces the payload, it does not add a second', () => {
     const { registry, a } = twoPhotos();
     const next = mustOk(updateSessionData(registry, a, { data: doc('A2') }));

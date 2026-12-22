@@ -143,9 +143,9 @@ describe('PhotoCarousel dirty state and close', () => {
     expect(parentClick).not.toHaveBeenCalled();
   });
 
-  it('names every close control "Close <name>", dirty or not, and announces the dirty state on the cell', () => {
+  it('warns that closing a dirty photo discards unsaved changes', () => {
     mount([{ ...A, dirty: true }, B]);
-    expect(closers()[0]).toHaveAccessibleName('Close cat.jpg');
+    expect(closers()[0]).toHaveAccessibleName('Close cat.jpg and discard unsaved changes');
     expect(closers()[1]).toHaveAccessibleName('Close dog.jpg');
     expect(within(tabs()[0]).getByText('unsaved changes')).toBeInTheDocument();
   });

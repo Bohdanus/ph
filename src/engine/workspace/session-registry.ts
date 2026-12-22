@@ -167,13 +167,14 @@ export function closeSession<T>(registry: SessionRegistry<T>, target: unknown): 
 export function updateSessionData<T>(
   registry: SessionRegistry<T>,
   target: unknown,
-  update: { data: T; branchChanged?: boolean }
+  update: { data: T; label?: string; branchChanged?: boolean }
 ): RegistryResult<T> {
   const found = locate(registry, target);
   if ('reason' in found) return refused(registry, found.reason);
   const current = registry.sessions[found.index];
   const next: SessionRecord<T> = Object.freeze({
     ...current,
+    label: update.label ?? current.label,
     data: update.data,
     revision: current.revision + 1,
     branchRevision: update.branchChanged ? current.branchRevision + 1 : current.branchRevision,
