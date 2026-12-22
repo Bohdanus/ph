@@ -471,7 +471,14 @@ describe('offline reconciliation window coverage proof', () => {
     const oversizedTimestamp = coverageAttempt(100, {
       completedAt: validOversizedTimestamp,
     });
-    const defaultLimitResult = reconcileWindowCoverage(coverageInput([oversizedTimestamp], []));
+    const parseSpy = vi.spyOn(Date, 'parse');
+    let defaultLimitResult;
+    try {
+      defaultLimitResult = reconcileWindowCoverage(coverageInput([oversizedTimestamp], []));
+      expect(parseSpy).not.toHaveBeenCalled();
+    } finally {
+      parseSpy.mockRestore();
+    }
     const loweredLimitResult = reconcileWindowCoverage(coverageInput([coverageAttempt(100)], []), {
       limits: { ...RECONCILE_WINDOW_LIMITS, completedAtChars: 10 },
     });
@@ -502,6 +509,19 @@ describe('offline reconciliation window coverage proof', () => {
     expect(eligibilityResult.watermark).toBeNull();
     expect(receiptStatusResult.watermark).toBeNull();
   });
+
+  it.each(['failure', 'cancelled', 'timed_out'])(
+    'accepts supported %s source conclusions at the default limit',
+    (conclusion) => {
+      const attempt = coverageAttempt(100, { conclusion });
+      const report = coverageReport(9077, [inspected(attempt)]);
+      const result = reconcileWindowCoverage(coverageInput([attempt], [report]));
+
+      expect(result).toMatchObject({ complete: true, coverageComplete: true, uncoveredCount: 0 });
+      expect(result.dispositions[0]).toMatchObject({ eligible: true, covered: true });
+      expect(result.watermark).toMatchObject({ eligibleAttempts: 1, coveredAttempts: 1 });
+    }
+  );
 
   it('rejects a receipt whose SHA conflicts with the current exact attempt identity', () => {
     const current = coverageAttempt(100);
