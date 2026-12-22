@@ -6,6 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MobileMenuDrawer } from '../MobileMenuDrawer.tsx';
 import { UnsavedChangesProvider } from '../../../contexts/UnsavedChangesContext.tsx';
 import { KeyboardEventsProvider, useKeyDownShortcut } from '../../../hooks/useKeyboardEvents.tsx';
+import {
+  SECOND_PHOTO_UNAVAILABLE_REASON,
+  SecondPhotoOpenContext,
+} from '../../../contexts/second-photo-open-context.ts';
 
 const openNewImageDialogMock = vi.hoisted(() => vi.fn());
 const openLoadImageDialogMock = vi.hoisted(() => vi.fn());
@@ -364,6 +368,45 @@ describe('MobileMenuDrawer', () => {
 
       expect(consoleError).toHaveBeenCalledExactlyOnceWith('Failed to open file:', { code: 42 });
       expect(setImageFromUploadMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Add Photo', () => {
+    it('stays unavailable until the second-photo admission is installed', () => {
+      renderDrawer(true);
+
+      const addPhoto = screen.getByTestId('mobile-menu-add-photo-button');
+      expect(addPhoto).toBeDisabled();
+      expect(addPhoto).toHaveAttribute('title', SECOND_PHOTO_UNAVAILABLE_REASON);
+    });
+
+    it('closes the drawer before opening the second-photo picker when admission is available', async () => {
+      const user = userEvent.setup();
+      const calls: string[] = [];
+      const onClose = vi.fn(() => calls.push('close'));
+      const openPicker = vi.fn(() => calls.push('open-picker'));
+
+      render(
+        <SecondPhotoOpenContext.Provider
+          value={{
+            available: true,
+            busy: false,
+            unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
+            openPicker,
+          }}
+        >
+          <UnsavedChangesProvider>
+            <MobileMenuDrawer isOpen onClose={onClose} />
+          </UnsavedChangesProvider>
+        </SecondPhotoOpenContext.Provider>
+      );
+
+      const addPhoto = screen.getByTestId('mobile-menu-add-photo-button');
+      expect(addPhoto).toBeEnabled();
+      await user.click(addPhoto);
+
+      expect(calls).toEqual(['close', 'open-picker']);
+      expect(openPicker).toHaveBeenCalledOnce();
     });
   });
 
