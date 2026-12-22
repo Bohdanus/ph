@@ -8,6 +8,7 @@ import { MobileShell } from './components/Mobile/MobileShell.tsx';
 
 import { ThemeProvider } from './contexts/ThemeContext';
 import { StoreProvider, useStore } from './contexts/StoreContext.tsx';
+import { WorkspaceProvider } from './contexts/WorkspaceContext.tsx';
 import { UnsavedChangesProvider } from './contexts/UnsavedChangesContext.tsx';
 import { AutoSaveProvider, useAutoSave } from './contexts/AutoSaveContext.tsx';
 import { CurrentToolProvider } from './contexts/useCurrentTool.tsx';
@@ -230,23 +231,25 @@ function EditorApp({ firstRun }: { firstRun: boolean }) {
               `currentArgs` and `previewLayers` from it. Above every component that can
               replace the document — the desktop header, the mobile drawer, `Main`'s drop
               handler — and below nothing that needs it. */}
-          <UnsavedChangesProvider>
-            <KeyboardEventsProvider>
-              <CurrentToolProvider>
-                <AutoSaveProvider>
-                  {/* Above `RightPanelVisibilityProvider` and beside it: both are shell state, and
+          <WorkspaceProvider>
+            <UnsavedChangesProvider>
+              <KeyboardEventsProvider>
+                <CurrentToolProvider>
+                  <AutoSaveProvider>
+                    {/* Above `RightPanelVisibilityProvider` and beside it: both are shell state, and
                        neither reads the store. Order between them does not matter. */}
-                  <PanelLayoutProvider>
-                    <ScreenModeProvider>
-                      <RightPanelVisibilityProvider>
-                        <AppContainer firstRun={firstRun} />
-                      </RightPanelVisibilityProvider>
-                    </ScreenModeProvider>
-                  </PanelLayoutProvider>
-                </AutoSaveProvider>
-              </CurrentToolProvider>
-            </KeyboardEventsProvider>
-          </UnsavedChangesProvider>
+                    <PanelLayoutProvider>
+                      <ScreenModeProvider>
+                        <RightPanelVisibilityProvider>
+                          <AppContainer firstRun={firstRun} />
+                        </RightPanelVisibilityProvider>
+                      </ScreenModeProvider>
+                    </PanelLayoutProvider>
+                  </AutoSaveProvider>
+                </CurrentToolProvider>
+              </KeyboardEventsProvider>
+            </UnsavedChangesProvider>
+          </WorkspaceProvider>
         </StoreProvider>
       </ThemeProvider>
     </FileProvider>
