@@ -44,8 +44,13 @@ export function installSecondPhotoDecodeEvidence(evidence: SecondPhotoDecodeEvid
   installedEvidence = evidence;
 }
 
+/** Whether the operator explicitly enabled the pilot, independent of runtime qualification. */
+export function isSecondPhotoOpenFeatureEnabled(): boolean {
+  return secondPhotoOpenEnabled();
+}
+
 export function hasSecondPhotoOpenAdmission(): boolean {
-  return secondPhotoOpenEnabled() && installedEvidence !== null && getWorkspaceLedger() !== null;
+  return isSecondPhotoOpenFeatureEnabled() && installedEvidence !== null && getWorkspaceLedger() !== null;
 }
 
 function unqualified(message: string): SecondPhotoAdmissionRefusal {

@@ -10,7 +10,11 @@ import { loadDocumentFile } from './image-load-save-utils.ts';
 import { useStore } from './StoreContext.tsx';
 import { useEditorWorkspace } from './WorkspaceContext.tsx';
 import { createOpenTicket } from './open-ticket.ts';
-import { hasSecondPhotoOpenAdmission, reserveSecondPhotoOpen } from './second-photo-open-admission.ts';
+import {
+  hasSecondPhotoOpenAdmission,
+  isSecondPhotoOpenFeatureEnabled,
+  reserveSecondPhotoOpen,
+} from './second-photo-open-admission.ts';
 import { currentDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 import {
   SECOND_PHOTO_UNAVAILABLE_REASON,
@@ -73,6 +77,7 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
   const busyRef = useRef(false);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
+  const enabled = isSecondPhotoOpenFeatureEnabled();
   const available = hasSecondPhotoOpenAdmission();
 
   const finish = useCallback((operation: number, message = '') => {
@@ -308,8 +313,8 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
   );
 
   const value = useMemo<SecondPhotoOpenContextValue>(
-    () => ({ available, busy, unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON, openPicker }),
-    [available, busy, openPicker]
+    () => ({ enabled, available, busy, unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON, openPicker }),
+    [enabled, available, busy, openPicker]
   );
 
   return (

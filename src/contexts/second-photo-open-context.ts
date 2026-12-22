@@ -1,6 +1,8 @@
 import { createContext, useContext } from 'react';
 
 export type SecondPhotoOpenContextValue = Readonly<{
+  /** The default-off product flag; distinct from qualification/readiness. */
+  enabled: boolean;
   available: boolean;
   busy: boolean;
   unavailableReason: string;
@@ -12,6 +14,7 @@ export const SECOND_PHOTO_UNAVAILABLE_REASON =
 
 export const SecondPhotoOpenContext = createContext<SecondPhotoOpenContextValue>(
   Object.freeze({
+    enabled: false,
     available: false,
     busy: false,
     unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,

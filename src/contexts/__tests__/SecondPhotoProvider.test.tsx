@@ -2,11 +2,13 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const admissionMock = vi.hoisted(() => ({
+  enabled: true,
   available: true,
   reserve: vi.fn(),
 }));
 
 vi.mock('../second-photo-open-admission.ts', () => ({
+  isSecondPhotoOpenFeatureEnabled: () => admissionMock.enabled,
   hasSecondPhotoOpenAdmission: () => admissionMock.available,
   reserveSecondPhotoOpen: (...args: unknown[]) => admissionMock.reserve(...args),
 }));
@@ -103,6 +105,7 @@ describe('second-photo picker integration', () => {
   let pending: PendingHolder | undefined;
 
   beforeEach(() => {
+    admissionMock.enabled = true;
     admissionMock.available = true;
     admissionMock.reserve.mockReset();
     vi.mocked(loadDocumentFile).mockReset();

@@ -1,5 +1,6 @@
-import { copyFile, mkdir } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
+import sharp from 'sharp';
 import { expect, test, type Page } from './fixtures/extended-test';
 import { getWorkspaceCanvas } from './helpers/canvas-helpers';
 import { setForegroundColor } from './helpers/color-helpers';
@@ -27,10 +28,17 @@ import { getWorkspaceLedger, openRefusalMessage } from '/src/contexts/open-admis
 import { PNG_HEADER_BYTES } from '/src/engine/memory/png-open-preflight.ts';
 
 export function hasSecondPhotoOpenAdmission() {
-  return getWorkspaceLedger() !== null;
+  return isSecondPhotoOpenFeatureEnabled() && getWorkspaceLedger() !== null;
+}
+
+export function isSecondPhotoOpenFeatureEnabled() {
+  return new URL(window.location.href).searchParams.get('secondPhotoTest') === 'enabled';
 }
 
 export async function reserveSecondPhotoOpen(file) {
+  if (!isSecondPhotoOpenFeatureEnabled()) {
+    return { ok: false, reason: 'unqualified', message: 'The test feature flag is disabled.' };
+  }
   const ledger = getWorkspaceLedger();
   if (!ledger) return { ok: false, reason: 'unqualified', message: 'The test workspace ledger is unavailable.' };
   const header = new Uint8Array(await file.slice(0, PNG_HEADER_BYTES).arrayBuffer());
@@ -152,7 +160,7 @@ test.describe('real editor second-photo opening and closing', () => {
     await page.route('**/src/contexts/second-photo-open-admission.ts*', (route) =>
       route.fulfill({ status: 200, contentType: 'text/javascript', body: TEST_ADMISSION_MODULE })
     );
-    await page.goto('/');
+    await page.goto('/?secondPhotoTest=enabled');
     await expect(getWorkspaceCanvas(page)).toBeVisible();
     await page.evaluate(async () => {
       const moduleUrl = (modulePath: string) => new URL(modulePath, window.location.origin).href;
@@ -169,13 +177,19 @@ test.describe('real editor second-photo opening and closing', () => {
     });
   });
 
+  test('hides Add Photo when the feature flag is off', async ({ page }) => {
+    await page.goto('/');
+    await page.getByTestId('header-file-menu-button').click();
+    await expect(page.getByTestId('header-file-add-photo-button')).toHaveCount(0);
+  });
+
   test('opens B in the mounted editor, switches back to dirty A, then closes B and releases its charge', async ({
     page,
   }, testInfo) => {
     const pngA = path.join(testInfo.config.rootDir, 'fixtures/split-half-red-blue.png');
     const pngB = testInfo.outputPath('second-photo.png');
     await mkdir(path.dirname(pngB), { recursive: true });
-    await copyFile(pngA, pngB);
+    await sharp(pngA).negate({ alpha: false }).png().toFile(pngB);
 
     await openFirstPhoto(page, pngA);
     const cleanA = await settledCanvasDataUrl(page);
@@ -224,8 +238,10 @@ test.describe('real editor second-photo opening and closing', () => {
       'an admitted photo should use the existing native PNG loader'
     ).toBeGreaterThan(0);
     const tabs = page.getByRole('tab');
+    const photoBPixels = await settledCanvasDataUrl(page);
+    expect(photoBPixels, 'the second PNG must show its own distinct pixels').not.toBe(cleanA);
     await expect(tabs.nth(1)).toHaveAttribute('aria-selected', 'true');
-    await expect.poll(() => canvasDataUrl(page)).toBe(cleanA);
+    await expect.poll(() => canvasDataUrl(page)).toBe(photoBPixels);
     expect(await ledgerAvailableBytes(page)).toBeLessThan(baselineBytes);
 
     await tabs.nth(0).click();
@@ -234,7 +250,7 @@ test.describe('real editor second-photo opening and closing', () => {
 
     await tabs.nth(1).click();
     await expect(tabs.nth(1)).toHaveAttribute('aria-selected', 'true');
-    await expect.poll(() => canvasDataUrl(page)).toBe(cleanA);
+    await expect.poll(() => canvasDataUrl(page)).toBe(photoBPixels);
     await page.getByRole('button', { name: 'Close second-photo.png' }).click();
 
     await expect(page.getByRole('tablist', { name: 'Open photos' })).toHaveCount(0);

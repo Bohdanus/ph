@@ -372,8 +372,28 @@ describe('MobileMenuDrawer', () => {
   });
 
   describe('Add Photo', () => {
-    it('stays unavailable until the second-photo admission is installed', () => {
+    it('hides Add Photo when the default-off feature flag is disabled', () => {
       renderDrawer(true);
+
+      expect(screen.queryByTestId('mobile-menu-add-photo-button')).not.toBeInTheDocument();
+    });
+
+    it('shows Add Photo as unavailable when the flag is on but admission is not installed', () => {
+      render(
+        <SecondPhotoOpenContext.Provider
+          value={{
+            enabled: true,
+            available: false,
+            busy: false,
+            unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
+            openPicker: vi.fn(),
+          }}
+        >
+          <UnsavedChangesProvider>
+            <MobileMenuDrawer isOpen onClose={vi.fn()} />
+          </UnsavedChangesProvider>
+        </SecondPhotoOpenContext.Provider>
+      );
 
       const addPhoto = screen.getByTestId('mobile-menu-add-photo-button');
       expect(addPhoto).toBeDisabled();
@@ -389,6 +409,7 @@ describe('MobileMenuDrawer', () => {
       render(
         <SecondPhotoOpenContext.Provider
           value={{
+            enabled: true,
             available: true,
             busy: false,
             unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,

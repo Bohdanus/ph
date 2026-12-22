@@ -141,22 +141,24 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
             <span>Open Image...</span>
           </button>
 
-          <button
-            type="button"
-            disabled={!hasImage || !secondPhoto.available || secondPhoto.busy}
-            title={!secondPhoto.available ? secondPhoto.unavailableReason : undefined}
-            onClick={() => {
-              onClose();
-              secondPhoto.openPicker();
-            }}
-            data-testid="mobile-menu-add-photo-button"
-            className={ITEM_CLASS}
-          >
-            <span aria-hidden="true" className="text-lg">
-              🖼️
-            </span>
-            <span>Add Photo...</span>
-          </button>
+          {secondPhoto.enabled && (
+            <button
+              type="button"
+              disabled={!hasImage || !secondPhoto.available || secondPhoto.busy}
+              title={!secondPhoto.available ? secondPhoto.unavailableReason : undefined}
+              onClick={() => {
+                onClose();
+                secondPhoto.openPicker();
+              }}
+              data-testid="mobile-menu-add-photo-button"
+              className={ITEM_CLASS}
+            >
+              <span aria-hidden="true" className="text-lg">
+                🖼️
+              </span>
+              <span>Add Photo...</span>
+            </button>
+          )}
 
           <button
             type="button"

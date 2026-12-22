@@ -552,21 +552,23 @@ const DesktopHeader = () => {
                   Open
                 </button>
               </li>
-              <li>
-                <button
-                  className="w-full bg-transparent px-4 py-1 text-left text-gray-800 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50 dark:text-gray-200 dark:hover:bg-gray-700"
-                  type="button"
-                  disabled={!hasImage || !secondPhoto.available || secondPhoto.busy}
-                  title={!secondPhoto.available ? secondPhoto.unavailableReason : undefined}
-                  onClick={() => {
-                    setOpenMenu(null);
-                    secondPhoto.openPicker();
-                  }}
-                  data-testid="header-file-add-photo-button"
-                >
-                  Add Photo…
-                </button>
-              </li>
+              {secondPhoto.enabled && (
+                <li>
+                  <button
+                    className="w-full bg-transparent px-4 py-1 text-left text-gray-800 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50 dark:text-gray-200 dark:hover:bg-gray-700"
+                    type="button"
+                    disabled={!hasImage || !secondPhoto.available || secondPhoto.busy}
+                    title={!secondPhoto.available ? secondPhoto.unavailableReason : undefined}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      secondPhoto.openPicker();
+                    }}
+                    data-testid="header-file-add-photo-button"
+                  >
+                    Add Photo…
+                  </button>
+                </li>
+              )}
               <li>
                 <button
                   className="w-full bg-transparent px-4 py-1 text-left text-gray-800 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-700"
