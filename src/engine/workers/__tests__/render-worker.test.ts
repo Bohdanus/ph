@@ -330,6 +330,39 @@ describe('render worker core rules', () => {
     ...extra,
   });
 
+  it('bounds accepted IDs without evicting completed, cancelled or released operations', async () => {
+    const { posted, handle } = core({ maxAcceptedOperations: 3 });
+    await handle(init);
+    await handle(exec('completed'));
+    for (let i = 0; i < 50 && !posted.some((m) => m.type === 'result' && m.operationId === 'completed'); i++) {
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 1);
+      });
+    }
+    expect(posted.some((m) => m.type === 'result' && m.operationId === 'completed')).toBe(true);
+    await handle(exec('cancelled'));
+    await handle({ ...ID, type: 'cancel', operationId: 'cancelled' });
+    await handle(exec('released'));
+    await handle({ ...ID, type: 'release', operationId: 'released' });
+    await handle(exec('overflow'));
+    expect(posted.at(-1)).toMatchObject({ type: 'error', code: 'operation-limit', operationId: 'overflow' });
+    for (const id of ['completed', 'cancelled', 'released']) {
+      await handle(exec(id));
+      expect(posted.at(-1)).toMatchObject({ type: 'error', code: 'duplicate-operation', operationId: id });
+    }
+  });
+
+  it('does not retain refused IDs and rejects oversized IDs', async () => {
+    const { posted, handle } = core({ maxAcceptedOperations: 1 });
+    await handle(init);
+    await handle(exec('retry', { algorithmVersion: 9 }));
+    expect(posted.at(-1)).toMatchObject({ code: 'algorithm-mismatch' });
+    await handle(exec('x'.repeat(257)));
+    expect(posted.at(-1)).toMatchObject({ code: 'invalid-request' });
+    await handle(exec('retry'));
+    expect(posted.some((m) => m.type === 'accepted' && m.operationId === 'retry')).toBe(true);
+  });
+
   it('refuses work before initialize and a second identity after it', async () => {
     const { posted, handle } = core();
     await handle(exec('a'));

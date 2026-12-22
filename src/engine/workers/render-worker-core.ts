@@ -131,6 +131,8 @@ export type CompositeWorkerOptions = {
 export type RenderWorkerCoreOptions = {
   /** Most operations waiting or running at once; further executes get `queue-full`. */
   maxQueued?: number;
+  /** Accepted IDs retained until this worker generation is disposed. */
+  maxAcceptedOperations?: number;
   bandRows?: number;
   /** Lets queued messages (such as cancel) arrive between bands. Defaults to a macrotask. */
   yieldToEvents?: () => Promise<void>;
@@ -189,6 +191,10 @@ function ownedBuffer(pixels: Float32Array): Float32Array {
 
 export function createRenderWorkerCore(post: PostResponse, options: RenderWorkerCoreOptions = {}) {
   const maxQueued = options.maxQueued ?? 8;
+  const maxAcceptedOperations = options.maxAcceptedOperations ?? 65_536;
+  if (!Number.isSafeInteger(maxAcceptedOperations) || maxAcceptedOperations < 1) {
+    throw new Error('maxAcceptedOperations must be a positive safe integer');
+  }
   const yieldToEvents = options.yieldToEvents ?? defaultYield;
   const compositeOptions = options.composite ?? {};
   let identity: MessageIdentity | null = null;
@@ -223,6 +229,23 @@ export function createRenderWorkerCore(post: PostResponse, options: RenderWorker
 
   function error(id: MessageIdentity, operationId: string | null, code: WorkerErrorCode, message: string) {
     post({ ...id, type: 'error', operationId, code, message }, []);
+  }
+
+  function canAcceptOperation(id: MessageIdentity, operationId: string): boolean {
+    if (seenOperations.has(operationId)) {
+      error(id, operationId, 'duplicate-operation', 'operation ID already used');
+      return false;
+    }
+    if (operationId.length > 256) {
+      error(id, operationId, 'invalid-request', 'operation ID exceeds 256 characters');
+      return false;
+    }
+    if (seenOperations.size >= maxAcceptedOperations) {
+      // The owner may restart the worker after settling live work and reacquiring inputs.
+      error(id, operationId, 'operation-limit', 'worker generation operation limit reached');
+      return false;
+    }
+    return true;
   }
 
   async function pump(): Promise<void> {
@@ -521,11 +544,8 @@ export function createRenderWorkerCore(post: PostResponse, options: RenderWorker
   }
 
   function acceptComposite(id: MessageIdentity, req: CompositeRequest): void {
+    if (!canAcceptOperation(id, req.operationId)) return;
     const { job, unknown, misfit } = resolveComposite(req);
-    if (seenOperations.has(req.operationId)) {
-      error(id, req.operationId, 'duplicate-operation', 'operation ID already used');
-      return;
-    }
     if (req.revision <= lastRevision) {
       error(id, req.operationId, 'revision-order', `revision must be greater than ${lastRevision}`);
       return;
@@ -616,10 +636,7 @@ export function createRenderWorkerCore(post: PostResponse, options: RenderWorker
 
     switch (req.type) {
       case 'execute': {
-        if (seenOperations.has(req.operationId)) {
-          error(id, req.operationId, 'duplicate-operation', 'operation ID already used');
-          return;
-        }
+        if (!canAcceptOperation(id, req.operationId)) return;
         if (req.algorithmVersion !== ALGORITHM_VERSIONS[req.operation.kind]) {
           error(
             id,

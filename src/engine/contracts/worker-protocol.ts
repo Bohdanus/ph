@@ -179,6 +179,7 @@ export type WorkerErrorCode =
   | 'invalid-request'
   | 'queue-full'
   | 'duplicate-operation'
+  | 'operation-limit'
   | 'unsupported-operation'
   | 'algorithm-mismatch'
   | 'non-finite-output'
@@ -684,6 +685,7 @@ const ERROR_CODES: readonly WorkerErrorCode[] = [
   'invalid-request',
   'queue-full',
   'duplicate-operation',
+  'operation-limit',
   'unsupported-operation',
   'algorithm-mismatch',
   'non-finite-output',
