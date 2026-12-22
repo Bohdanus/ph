@@ -1,3 +1,4 @@
+import WorkspaceCarousel from './components/PhotoCarousel/WorkspaceCarousel.tsx';
 import { useEffect, useRef, useState } from 'react';
 import Menu from './components/Menu/Menu';
 import Footer from './components/Footer/Footer';
@@ -189,7 +190,10 @@ function AppContainer({ firstRun }: { firstRun: boolean }) {
         >
           <SidebarRight />
         </ErrorBoundary>
-        <Footer />
+        <div data-chrome="footer" className="[grid-area:footer] min-w-0">
+          <WorkspaceCarousel />
+          <Footer />
+        </div>
 
         {/* Mounted unconditionally and hidden with `md:hidden`, rather than swapped in by a
           `isMobile` ternary.

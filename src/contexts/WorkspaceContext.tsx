@@ -4,6 +4,7 @@ import { createStoreWorkspace } from './store-workspace.ts';
 import { isDocumentGestureOpen } from '../hooks/document-gesture.ts';
 import { hasFilterGalleryDraftOwners } from '../hooks/filter-gallery-draft.ts';
 import { hasPendingText } from '../util/typeGuards.ts';
+import { captureDocumentSlice } from './document-slice.ts';
 
 export type EditorWorkspace = ReturnType<typeof createStoreWorkspace>;
 const WorkspaceContext = createContext<EditorWorkspace | null>(null);
@@ -41,10 +42,30 @@ function makeOwner(initial: StoreHost) {
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [store, dispatch] = useStore();
   const [owner] = useState(() => makeOwner({ store, dispatch }));
+  const { workspace } = owner;
   useLayoutEffect(() => {
     owner.update({ store, dispatch });
-  }, [owner, store, dispatch]);
-  const { workspace } = owner;
+    const live = store.getCurrentState();
+    if (!live.hasImage || live.documentId === 'uninitialized') return;
+
+    const snapshot = workspace.workspace.getSnapshot();
+    if (snapshot.activeId === null) {
+      // The first real document may be restored or opened before the carousel is ever used. Register it before
+      // paint so the workspace and the editor never expose a document without its owning session.
+      if (snapshot.sessions.length === 0) workspace.adoptLive(live.fileName || 'Untitled');
+      return;
+    }
+
+    const active = snapshot.sessions.find((session) => session.id === snapshot.activeId);
+    if (active && active.data.documentId !== live.documentId) {
+      // Legacy File > Open / New routes replace just the live document. Keep their longstanding one-photo semantics,
+      // but refresh the active slot before the next browser event can switch or close using its old document id.
+      workspace.workspace.update(active.id, {
+        label: live.fileName || 'Untitled',
+        data: captureDocumentSlice(live),
+      });
+    }
+  }, [owner, store, dispatch, workspace]);
   useEffect(() => {
     const start = () => owner.setComposing(true);
     const end = () => owner.setComposing(false);

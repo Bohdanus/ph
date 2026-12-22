@@ -41,17 +41,54 @@ describe('editor workspace owner', () => {
     const owner = result.current.workspace;
     act(() => result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: payload('a') }));
     expect(result.current.workspace).toBe(owner);
-    expect(owner.adoptLive('a')).toBeTruthy();
+    expect(owner.workspace.getSnapshot().sessions).toHaveLength(1);
+    expect(owner.workspace.getSnapshot().sessions[0]?.data.documentId).toBe('a');
     rerender();
     expect(result.current.workspace).toBe(owner);
     expect(owner.workspace.getSnapshot().sessions).toHaveLength(1);
+  });
+
+  it('does not replace registry state after a workspace-owned switch', async () => {
+    const { result } = renderHook(useHarness, { wrapper: Wrapper });
+    const owner = result.current.workspace;
+    act(() => result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: payload('a') }));
+    const aId = owner.workspace.getSnapshot().activeId!;
+    act(() => expect(owner.addPhoto({ label: 'b', payload: payload('b') }).ok).toBe(true));
+    const bId = owner.workspace.getSnapshot().activeId!;
+
+    await act(async () => {
+      await owner.workspace.switchTo(aId);
+    });
+
+    const snapshot = owner.workspace.getSnapshot();
+    expect(snapshot.activeId).toBe(aId);
+    expect(snapshot.sessions.map((session) => session.data.documentId)).toEqual(['a', 'b']);
+    expect(snapshot.sessions.find((session) => session.id === bId)?.data.documentId).toBe('b');
+    expect(result.current.store.getCurrentState().documentId).toBe('a');
+  });
+
+  it('refreshes the one active registry slot after a legacy replacement', () => {
+    const { result } = renderHook(useHarness, { wrapper: Wrapper });
+    const owner = result.current.workspace;
+    act(() => result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: payload('a') }));
+    const sessionId = owner.workspace.getSnapshot().activeId!;
+
+    act(() => result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: payload('b') }));
+
+    const snapshot = owner.workspace.getSnapshot();
+    expect(snapshot.activeId).toBe(sessionId);
+    expect(snapshot.sessions).toHaveLength(1);
+    expect(snapshot.sessions[0]?.id).toBe(sessionId);
+    expect(snapshot.sessions[0]?.label).toBe('b');
+    expect(snapshot.sessions[0]?.data.documentId).toBe('b');
+    expect(result.current.store.getCurrentState().documentId).toBe('b');
   });
 
   it('invalidates an outstanding close decision on owner unmount', async () => {
     const { result, unmount } = renderHook(useHarness, { wrapper: Wrapper });
     act(() => result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: payload('a') }));
     const owner = result.current.workspace;
-    const id = owner.adoptLive('a')!;
+    const id = owner.workspace.getSnapshot().activeId!;
     let answer!: (answer: 'discard') => void;
     const pending = owner.closePhoto(
       id,
@@ -69,7 +106,6 @@ describe('editor workspace owner', () => {
     const { result } = renderHook(useHarness, { wrapper: Wrapper });
     act(() => result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: payload('a') }));
     const owner = result.current.workspace;
-    owner.adoptLive('a');
     const attempt = () => owner.addPhoto({ label: 'b', payload: payload('b') });
     document.dispatchEvent(new Event('compositionstart', { bubbles: true }));
     expect(attempt()).toEqual({ ok: false, reason: 'busy' });
