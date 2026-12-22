@@ -545,11 +545,67 @@ describe('offline reconciliation window coverage proof', () => {
         ]
       )
     );
+    const stale = coverageAttempt(99);
+    const staleReportIdentity = reportIdentity(9102);
+    const staleDuplicateConflict = reconcileWindowCoverage(
+      coverageInput(
+        [attempt],
+        [
+          { identity: staleReportIdentity, complete: true, inspected: [inspected(attempt), inspected(stale)] },
+          {
+            identity: staleReportIdentity,
+            complete: true,
+            inspected: [inspected(attempt), inspected(stale, 'unavailable')],
+          },
+        ]
+      )
+    );
+    const staleRowConflict = reconcileWindowCoverage(
+      coverageInput(
+        [attempt],
+        [
+          {
+            identity: reportIdentity(9103),
+            complete: true,
+            inspected: [inspected(stale), inspected(stale, 'unavailable')],
+          },
+        ]
+      )
+    );
+    const staleWithDifferentSha = coverageAttempt(99, { headSha: 'f'.repeat(40) });
+    const crossReportStaleShaConflict = reconcileWindowCoverage(
+      coverageInput(
+        [attempt],
+        [
+          coverageReport(9105, [inspected(attempt), inspected(stale)]),
+          coverageReport(9106, [inspected(attempt), inspected(staleWithDifferentSha)]),
+        ]
+      )
+    );
 
     expect(reportConflict.findings[0].kind).toBe('inconsistent-duplicate-report');
     expect(rowConflict.findings[0].kind).toBe('conflicting-attempt-receipts');
+    expect(staleDuplicateConflict.findings[0].kind).toBe('inconsistent-duplicate-report');
+    expect(staleRowConflict.findings[0].kind).toBe('conflicting-attempt-receipts');
+    expect(crossReportStaleShaConflict.findings[0].kind).toBe('attempt-sha-conflict');
     expect(reportConflict.watermark).toBeNull();
     expect(rowConflict.watermark).toBeNull();
+    expect(staleDuplicateConflict.watermark).toBeNull();
+    expect(staleRowConflict.watermark).toBeNull();
+    expect(crossReportStaleShaConflict.watermark).toBeNull();
+  });
+
+  it('does not let a stale present receipt satisfy a current source attempt', () => {
+    const current = coverageAttempt(100);
+    const stale = coverageAttempt(99);
+    const report = coverageReport(9104, [inspected(stale)]);
+    const result = reconcileWindowCoverage(coverageInput([current], [report]));
+
+    expect(result).toMatchObject({ complete: true, coverageComplete: false, uncoveredCount: 1, watermark: null });
+    expect(result.nextUncovered).toEqual([
+      { identity: expect.objectContaining({ runId: current.runId }), status: 'missing-trusted-record' },
+    ]);
+    expect(result.findings.map(({ kind }) => kind)).toContain('stale-attempt-receipt-ignored');
   });
 
   it('bounds attempt, report and receipt counts before returning any coverage', () => {

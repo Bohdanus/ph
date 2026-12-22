@@ -122,8 +122,10 @@ export function parseReconciliationWindowFixture(text, { limits = RECONCILE_WIND
  * `complete` describes whether the supplied snapshots are internally complete and consistent;
  * `coverageComplete` separately says every current eligible attempt has a positive report receipt.
  * A cancelled CI source with a present trusted report is accounted for, never labelled as a pass.
- * Missing, unavailable, or incomplete records stay uncovered. This pure helper does not verify
- * that a caller's `complete` flags or report identities came from GitHub.
+ * Missing, unavailable, or incomplete records stay uncovered. All normalized report rows,
+ * including stale identities, participate in report consistency and the report watermark; only
+ * current eligible attempts participate in coverage. This pure helper does not verify that a
+ * caller's `complete` flags or report identities came from GitHub.
  */
 export function reconcileWindowCoverage(input, { limits = RECONCILE_WINDOW_LIMITS } = {}) {
   if (
@@ -207,6 +209,7 @@ export function reconcileWindowCoverage(input, { limits = RECONCILE_WINDOW_LIMIT
 
   let totalReceipts = 0;
   const reportsBySlot = new Map();
+  const reportedAttemptIdentityBySlot = new Map();
   for (const report of input.reports) {
     if (!object(report) || typeof report.complete !== 'boolean' || !Array.isArray(report.inspected)) {
       return incomplete('report-shape-invalid');
@@ -227,6 +230,18 @@ export function reconcileWindowCoverage(input, { limits = RECONCILE_WINDOW_LIMIT
       if (!attemptId || !RECEIPT_STATUSES.has(receipt.status))
         return incomplete('receipt-shape-invalid', { report: id });
       const attemptSlotKey = attemptSlot(attemptId);
+      const key = attemptKey(attemptId);
+      const priorIdentity = reportedAttemptIdentityBySlot.get(attemptSlotKey);
+      if (priorIdentity && priorIdentity !== key) {
+        return incomplete('attempt-sha-conflict', { slot: attemptSlotKey, report: id });
+      }
+      if (!priorIdentity) reportedAttemptIdentityBySlot.set(attemptSlotKey, key);
+      const prior = seenInReport.get(key);
+      if (prior && prior !== receipt.status) {
+        return incomplete('conflicting-attempt-receipts', { identity: attemptId, report: id });
+      }
+      if (!prior) seenInReport.set(key, receipt.status);
+
       const current = currentBySlot.get(attemptSlotKey);
       if (current && current.headSha !== attemptId.headSha) {
         return incomplete('attempt-sha-conflict', { slot: attemptSlotKey, report: id });
@@ -238,12 +253,6 @@ export function reconcileWindowCoverage(input, { limits = RECONCILE_WINDOW_LIMIT
       if (current.eligibility === 'pre-rollout') {
         return incomplete('pre-rollout-attempt-has-report', { identity: attemptId, report: id });
       }
-      const key = attemptKey(attemptId);
-      const prior = seenInReport.get(key);
-      if (prior && prior !== receipt.status) {
-        return incomplete('conflicting-attempt-receipts', { identity: attemptId, report: id });
-      }
-      if (!prior) seenInReport.set(key, receipt.status);
     }
 
     const normalizedInspected = [...seenInReport.entries()].sort(([a], [b]) => a.localeCompare(b));
