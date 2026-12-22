@@ -12,6 +12,7 @@ const BMP_MIME_TYPES = new Set(['image/bmp', 'image/x-bmp', 'image/x-ms-bmp']);
 const ICO_MIME_TYPES = new Set(['image/ico', 'image/x-icon', 'image/vnd.microsoft.icon']);
 const BROWSER_IMAGE_EXTENSIONS = /\.(?:avif|bmp|gif|ico|jpe?g|png|svg|webp)$/i;
 const GIF_HEADER_BYTES = 13;
+const MAX_GIF_BLOCKS = 65_536;
 const SVG_DEFAULT_WIDTH = 300;
 const SVG_DEFAULT_HEIGHT = 150;
 const MAX_PNG_CHUNKS = 65_536;
@@ -236,7 +237,7 @@ function mimeEssence(value: string): string {
   return value.split(';', 1)[0].trim().toLowerCase();
 }
 
-function createBlobHeaderReader(blob: Blob, boundary: number) {
+function createBlobHeaderReader(blob: Blob, boundary: number, pageBytes = BLOB_HEADER_PAGE_BYTES) {
   let pageStart = -1;
   let page = new Uint8Array();
 
@@ -255,9 +256,7 @@ function createBlobHeaderReader(blob: Blob, boundary: number) {
     }
     if (offset < pageStart || end > pageStart + page.length) {
       pageStart = offset;
-      page = new Uint8Array(
-        await blob.slice(offset, Math.min(boundary, offset + BLOB_HEADER_PAGE_BYTES)).arrayBuffer()
-      );
+      page = new Uint8Array(await blob.slice(offset, Math.min(boundary, offset + pageBytes)).arrayBuffer());
     }
     const pageOffset = offset - pageStart;
     if (pageOffset + length > page.length) throw new Error('Image header is truncated');
@@ -694,6 +693,73 @@ async function rejectOversizedGif(file: File): Promise<void> {
       `GIF image is too large to open (${width}×${height}). Maximum is ${MAX_CREATABLE_DOCUMENT_PIXELS} pixels.`
     );
   }
+
+  const readHeader = createBlobHeaderReader(file, file.size, 4 * 1024);
+  const descriptor = await readHeader(0, GIF_HEADER_BYTES);
+  let offset = GIF_HEADER_BYTES;
+  let blockCount = 0;
+  const consumeBlock = () => {
+    if (++blockCount > MAX_GIF_BLOCKS) throw new Error('GIF has too many blocks to inspect');
+  };
+
+  const skipSubBlocks = async (start: number): Promise<number> => {
+    let cursor = start;
+    while (true) {
+      consumeBlock();
+      const length = (await readHeader(cursor, 1))[0]!;
+      cursor += 1;
+      if (length === 0) return cursor;
+      const end = cursor + length;
+      if (!Number.isSafeInteger(end) || end > file.size) throw new Error('GIF has a truncated data sub-block');
+      cursor = end;
+    }
+  };
+
+  // Color tables and sub-block payloads are skipped by checked lengths. Only fixed-size block
+  // headers and sub-block length bytes are read, through the existing bounded Blob header cursor.
+  if ((descriptor[10]! & 0x80) !== 0) {
+    offset += 3 * 2 ** ((descriptor[10]! & 0x07) + 1);
+    if (offset > file.size) throw new Error('GIF has a truncated global color table');
+  }
+
+  let sawTrailer = false;
+  while (offset < file.size) {
+    consumeBlock();
+    const introducer = (await readHeader(offset, 1))[0]!;
+    offset += 1;
+    if (introducer === 0x3b) {
+      sawTrailer = true;
+      break;
+    }
+    if (introducer === 0x21) {
+      // Extensions all contain a label followed by size-prefixed data sub-blocks.
+      await readHeader(offset, 1);
+      offset = await skipSubBlocks(offset + 1);
+      continue;
+    }
+    if (introducer !== 0x2c) throw new Error('GIF has an invalid block introducer');
+
+    const imageDescriptor = await readHeader(offset, 9);
+    const frameWidth = imageDescriptor[4]! | (imageDescriptor[5]! << 8);
+    const frameHeight = imageDescriptor[6]! | (imageDescriptor[7]! << 8);
+    if (frameWidth < 1 || frameHeight < 1) throw new Error('GIF image has invalid frame dimensions');
+    const framePixels = frameWidth * frameHeight;
+    if (framePixels > MAX_CREATABLE_DOCUMENT_PIXELS) {
+      throw new Error(
+        `GIF frame is too large to open (${frameWidth}×${frameHeight}). Maximum is ${MAX_CREATABLE_DOCUMENT_PIXELS} pixels.`
+      );
+    }
+
+    offset += 9;
+    const imageFlags = imageDescriptor[8]!;
+    if ((imageFlags & 0x80) !== 0) {
+      offset += 3 * 2 ** ((imageFlags & 0x07) + 1);
+      if (offset > file.size) throw new Error('GIF has a truncated local color table');
+    }
+    await readHeader(offset, 1); // LZW minimum code size
+    offset = await skipSubBlocks(offset + 1);
+  }
+  if (!sawTrailer) throw new Error('GIF is missing its trailer');
 }
 
 function svgLengthInPixels(value: string | null): number | undefined {
