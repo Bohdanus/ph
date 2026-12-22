@@ -968,6 +968,50 @@ describe('loadBmpFile', () => {
   });
 });
 
+describe('BI_BITFIELDS preflight metadata bounds', () => {
+  it.each([41, 51])('rejects a %i-byte header whose pixel offset overlaps trailing masks', async (dibSize) => {
+    const bytes = buildBmp({ width: 1, height: 1, bitsPerPixel: 16, compression: 3, dibSize, rows: [[0]] });
+    const blob = new Blob([bytes], { type: 'image/bmp' });
+    const slice = vi.spyOn(blob, 'slice');
+    const read = vi.spyOn(blob, 'arrayBuffer');
+    await expect(preflightBmpFile(blob)).rejects.toThrow('Invalid BMP pixel data offset');
+    expect(slice).toHaveBeenCalledTimes(1);
+    expect(slice).toHaveBeenCalledWith(0, 54);
+    expect(read).not.toHaveBeenCalled();
+    expect(() => decodeBmp(bytes)).toThrow('Invalid BMP pixel data offset');
+  });
+
+  it.each([40, 52, 56])('accepts a valid %i-byte header with RGB masks', async (dibSize) => {
+    const bytes = buildBmp({
+      width: 1,
+      height: 1,
+      bitsPerPixel: 16,
+      compression: 3,
+      dibSize,
+      masks: [0xf800, 0x07e0, 0x001f, 0],
+      rows: [[0xf800]],
+    });
+    await expect(preflightBmpFile(new Blob([bytes]))).resolves.toBeInstanceOf(Blob);
+    expect(Array.from(decodeBmp(bytes).data)).toEqual([255, 0, 0, 255]);
+  });
+
+  it.each([41, 51])('preserves decoder support for a %i-byte header with trailing masks', async (dibSize) => {
+    const header = buildBmp({ width: 1, height: 1, bitsPerPixel: 16, compression: 3, dibSize, rows: [[0]] });
+    const bytes = new Uint8Array(header.byteLength + 12);
+    bytes.set(new Uint8Array(header));
+    const view = new DataView(bytes.buffer);
+    const maskOffset = 14 + dibSize;
+    view.setUint32(2, bytes.length, true);
+    view.setUint32(10, maskOffset + 12, true);
+    view.setUint32(maskOffset, 0xf800, true);
+    view.setUint32(maskOffset + 4, 0x07e0, true);
+    view.setUint32(maskOffset + 8, 0x001f, true);
+    view.setUint16(maskOffset + 12, 0xf800, true);
+    await expect(preflightBmpFile(new Blob([bytes]))).resolves.toBeInstanceOf(Blob);
+    expect(Array.from(decodeBmp(bytes.buffer).data)).toEqual([255, 0, 0, 255]);
+  });
+});
+
 describe('preflightBmpFile RLE8/RLE4 rejection and size bounding', () => {
   it('rejects RLE8 compression when native compression is not allowed', async () => {
     const bmp = buildBmp({
