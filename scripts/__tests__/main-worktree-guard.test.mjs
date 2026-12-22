@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { hostname, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { samePath } from '../lib/path-identity.mjs';
+import { thawCheckout } from '../lib/landing/converge.mjs';
 
 import {
   canRecoverOrphanAutoMerge,
@@ -425,6 +426,7 @@ describe('the guard tells a main worktree from a linked one on a real repository
   // This exercises 30 real ownership polls; on Windows the full-suite run can exceed the file budget.
   it('retries replacement creation after a fresh 15-minute orphan AUTO_MERGE observation', async () => {
     const fixture = realpathSync(mkdtempSync(join(tmpdir(), 'main-landing-watch-retry-')));
+    let replacementPath = null;
     try {
       mkdirSync(join(fixture, '.kilo', 'worktrees'), { recursive: true });
       writeFileSync(join(fixture, 'AGENTS.md'), '# test project\n');
@@ -490,7 +492,6 @@ describe('the guard tells a main worktree from a linked one on a real repository
       let worktreeCreationAttempts = 0;
       let landLockReleases = 0;
       const attemptedRecoveryPaths = [];
-      let replacementPath = null;
       let landedPins = null;
       let resetHeartbeatAt = null;
       const result = await watch(paths, owner.leaseId, {
@@ -591,6 +592,17 @@ describe('the guard tells a main worktree from a linked one on a real repository
       expect(git(replacementPath, ['branch', '--show-current'])).toBe('main');
       expect(existsSync(ownerPath)).toBe(false);
     } finally {
+      // The recovery wrapper freezes the replacement checkout after a clean landing.
+      // Restore its recorded permissions before removing this temporary repository.
+      if (
+        replacementPath &&
+        samePath(resolve(replacementPath, '..'), join(fixture, '.kilo', 'worktrees')) &&
+        existsSync(join(replacementPath, '.git'))
+      ) {
+        const gitDir = git(replacementPath, ['rev-parse', '--absolute-git-dir']);
+        if (!gitDir) throw new Error('cannot identify temporary replacement Git directory for thaw');
+        if (existsSync(join(gitDir, 'ph-freeze.json'))) thawCheckout({ cwd: replacementPath, gitDir });
+      }
       rmSync(fixture, { recursive: true, force: true });
     }
   }, 240_000);

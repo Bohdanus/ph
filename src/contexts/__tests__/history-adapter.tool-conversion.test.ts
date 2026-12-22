@@ -194,6 +194,20 @@ describe('tool layer source conversion', () => {
     expect(replayDurableDocument(document).layers['tool-pencil']?.snapshot.source.kind).toBe('paint');
   });
 
+  it('retains the authored backing scale of a paint source for durable replay', () => {
+    const registry = new AssetRegistry();
+    const { document, diagnostics } = convert(registry, {
+      id: 'create-hidpi-paint',
+      actionName: NEW_LAYER_ACTION,
+      layerId: 'tool-paint',
+      layerSource: { ...toolSource('draw'), backingScale: 2 },
+    });
+    expect(diagnostics).toEqual([]);
+    const created = document.history[0]?.operation;
+    if (created?.kind !== 'create-layer') throw new Error('expected a create-layer operation');
+    expect(created.layer.source).toMatchObject({ kind: 'paint', backingScale: 2 });
+  });
+
   it('derives a bedrock tool source size from the recorded size instead of the position', () => {
     const registry = new AssetRegistry();
 

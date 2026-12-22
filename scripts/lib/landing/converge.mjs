@@ -1,5 +1,6 @@
 import { faultPoint } from '../fault-injection.mjs';
 import { abortCommand, readOperations } from '../git-operation-state.mjs';
+import { samePath } from '../path-identity.mjs';
 import { processStartToken, recordedProcessIsAlive } from '../process-identity.mjs';
 import { TOOL_CACHE_DIRNAME } from '../tool-cache.mjs';
 import { spawnSync } from 'node:child_process';
@@ -87,7 +88,9 @@ function gitPath(cwd, filePath) {
 function identifiesCheckout(recordedPath, root) {
   if (typeof recordedPath !== 'string' || !recordedPath || !isAbsolute(recordedPath)) return false;
   try {
-    return realpathSync(recordedPath) === root;
+    // Path spellings can differ on Windows even when they identify the same checkout.
+    // Require existing directories before comparing identity so missing aliases fail closed.
+    return statSync(recordedPath).isDirectory() && statSync(root).isDirectory() && samePath(recordedPath, root);
   } catch {
     return false;
   }

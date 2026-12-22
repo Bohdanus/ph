@@ -484,9 +484,12 @@ function hasCanonicalDurableSourceKeys(source: unknown): source is DurableLayerS
       sourceKeys = ['assetId', 'width', 'height'];
       optionalKeys = ['name', 'isBedrock'];
       break;
+    case 'paint':
+      optionalKeys = ['isBedrock', 'backingScale'];
+      sourceKeys = ['toolName', 'args', 'size', 'sourcePos'];
+      break;
     case 'vector':
     case 'text':
-    case 'paint':
       sourceKeys = ['toolName', 'args', 'size', 'sourcePos'];
       break;
     case 'legacy-tool':
@@ -495,7 +498,12 @@ function hasCanonicalDurableSourceKeys(source: unknown): source is DurableLayerS
     default:
       return false;
   }
-  return hasCanonicalDataKeys(source, ['kind', ...sourceKeys], optionalKeys);
+  if (!hasCanonicalDataKeys(source, ['kind', ...sourceKeys], optionalKeys)) return false;
+  if (kindDescriptor.value === 'paint' && Object.hasOwn(source, 'backingScale')) {
+    const scale = Object.getOwnPropertyDescriptor(source, 'backingScale')?.value;
+    if (typeof scale !== 'number' || !Number.isFinite(scale) || scale <= 0) return false;
+  }
+  return true;
 }
 
 function compareRuntimeLayerToSnapshot(runtime: Layer, snapshot: DurableLayerSnapshot): string | null {
@@ -572,6 +580,9 @@ function compareDurableSourceToLegacy(source: LayerSource, durable: DurableLayer
   const sourcePos = source.isBedrock ? { x: 0, y: 0, ...source.size } : source.pos;
   if (!sameJsonValue(durableSource.sourcePos, sourcePos)) {
     return 'the durable tool layer position does not match the legacy source';
+  }
+  if (durableSource.kind === 'paint' && durableSource.backingScale !== source.backingScale) {
+    return 'the durable paint backing scale does not match the legacy source';
   }
   return null;
 }
