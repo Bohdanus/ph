@@ -393,6 +393,32 @@ describe('PEDEC-27 admission profile', () => {
     expect(p.ledger.snapshot()).toMatchObject({ cancelledBytes: 0, openReservations: 0, availableBytes: 20_000_000 });
   });
 
+  it('refuses all admission after cancellation and holds its bytes until release', () => {
+    const p = policy(7_000_000);
+    const lease = reserveExportMemory(p, 1000, 500);
+    lease.cancel();
+    lease.cancel();
+    expect(p.ledger.snapshot()).toMatchObject({
+      cancelledBytes: 6_000_000,
+      availableBytes: 1_000_000,
+      openReservations: 1,
+    });
+    expect(() => lease.ensure(1000, 500)).toThrow(/cancelled/);
+    expect(() => lease.ensure(1100, 500)).toThrow(/cancelled/);
+    expect(p.ledger.snapshot()).toMatchObject({
+      cancelledBytes: 6_000_000,
+      availableBytes: 1_000_000,
+      openReservations: 1,
+    });
+    expect(() => reserveExportMemory(p, 1000, 500)).toThrow(ExportMemoryRefusal);
+    lease.release();
+    lease.release();
+    expect(p.ledger.snapshot()).toMatchObject({ cancelledBytes: 0, availableBytes: 7_000_000, openReservations: 0 });
+    const next = reserveExportMemory(p, 1000, 500);
+    next.release();
+    p.ledger.assertConsistent();
+  });
+
   it('canvas dimension and area limits refuse before the ledger is touched, exactly at the boundary', () => {
     const p = policy(1e12, { maxCanvasDimension: 16_384, maxCanvasPixels: 268_435_456 });
     expect(() => reserveExportMemory(p, 16_385, 10)).toThrow(/wider or taller/);

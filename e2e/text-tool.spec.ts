@@ -1994,20 +1994,62 @@ test.describe('Text tool', () => {
     expect(clickPoint.y).toBeGreaterThanOrEqual(overlayBox!.y - 2);
     expect(clickPoint.y).toBeLessThanOrEqual(overlayBox!.y + overlayBox!.height + 2);
 
-    // No Small Caps preview canvas has been cached yet. Hiding OffscreenCanvas now forces the
-    // transformed edit preview to allocate the HTML canvas fallback; restore it for commit, whose
-    // text source materialization still uses OffscreenCanvas.
-    await setOffscreenCanvasAvailable(page, false);
-    expect(await page.evaluate(() => typeof OffscreenCanvas)).toBe('undefined');
-    await styleToggle(page, 'Small Caps').click();
+    // Observe the detached HTML canvas actually painting the fallback preview before restoring
+    // the capability. The preview retains that canvas for the rest of the edit.
+    await page.evaluate(() => {
+      const state = window as Window & { __smallCapsPreviewProbe?: { painted: boolean; restore: () => void } };
+      if (state.__smallCapsPreviewProbe) throw new Error('Small Caps preview probe already installed');
+      const original = CanvasRenderingContext2D.prototype.fillText;
+      const probe = {
+        painted: false,
+        restore: () => {
+          CanvasRenderingContext2D.prototype.fillText = original;
+          delete state.__smallCapsPreviewProbe;
+        },
+      };
+      state.__smallCapsPreviewProbe = probe;
+      CanvasRenderingContext2D.prototype.fillText = function (
+        this: CanvasRenderingContext2D,
+        ...args: Parameters<typeof original>
+      ) {
+        const result = original.apply(this, args);
+        if (typeof OffscreenCanvas === 'undefined' && !this.canvas.isConnected && this.fillStyle === '#ff0000') {
+          probe.painted = true;
+        }
+        return result;
+      };
+    });
+    let hidden = false;
+    try {
+      await setOffscreenCanvasAvailable(page, false);
+      hidden = true;
+      expect(await page.evaluate(() => typeof OffscreenCanvas)).toBe('undefined');
+      await styleToggle(page, 'Small Caps').click();
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () =>
+              (window as Window & { __smallCapsPreviewProbe?: { painted: boolean } }).__smallCapsPreviewProbe?.painted
+          )
+        )
+        .toBe(true);
+    } finally {
+      try {
+        if (hidden) await setOffscreenCanvasAvailable(page, true);
+      } finally {
+        await page.evaluate(() => {
+          const state = window as Window & { __smallCapsPreviewProbe?: { restore: () => void } };
+          state.__smallCapsPreviewProbe?.restore();
+        });
+      }
+    }
     await replaceDraftText(page, 'i');
-    await hideDraftCaret(page);
     await expect(commitButton(page)).toBeEnabled();
+    await hideDraftCaret(page);
     const editPreviewCapture = await captureCanvasScreenshot(page, box, testInfo, 'small-caps-affine-edit-preview');
     const editPreviewImage = await loadImageData(editPreviewCapture);
     const editPreviewMask = inkMask(editPreviewImage, isRedInk);
     const expectedEditedPixels = redInkPixels(editPreviewImage);
-    await setOffscreenCanvasAvailable(page, true);
     await commitDraft(page);
     await expect(draftOverlay(page), 'the committed re-entry left a second draft overlay').toHaveCount(0);
     await expect(layerRows, 'editing transformed Type created a duplicate layer').toHaveCount(layerCountBeforeEdit);

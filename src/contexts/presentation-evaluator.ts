@@ -9,6 +9,7 @@ import {
 import type { DocumentFrame } from './document-frame.ts';
 import type { BitmapSource, Pos, Size } from './general-types.ts';
 import type { Layer, LayerOperation } from './layer-types.ts';
+import { assertBackingBudget, captureRasterBacking } from './raster-backing.ts';
 import type { ToolProcessorDefinition } from '../tools/toolProcessors.ts';
 import { FilterArgumentUnrenderableError } from '../util/canvas-filter.ts';
 import { buildBlurFilter, buildColorsFilter, buildLevelsFilter } from '../tools/functions.ts';
@@ -444,11 +445,14 @@ export type ProcessorStaging = Readonly<{
   presentationIsBaked: boolean;
   /** The retained operations baked into `bitmap`; an empty list may still have resized it to the logical bounds. */
   operations: readonly PresentationOperation[];
+  backing?: ReturnType<typeof captureRasterBacking>;
 }>;
 
 export type ProcessorStagingOptions = Readonly<{
   /** Refuse staged input above a caller-specific pixel budget before handing it to a processor. */
   maxPixelCount?: number;
+  /** Preserve subpixel backing data when publishing a raster edit. */
+  preserveBacking?: boolean;
 }>;
 
 /** The integer pixel grid used to rasterize a layer's logical bounds. */
@@ -556,21 +560,65 @@ export function stageProcessorInput(
     context.restore();
   }
 
+  const physical = options.preserveBacking
+    ? renderRasterBacking(bitmap, untransformedRasterSize, evaluation, options.maxPixelCount)
+    : undefined;
+  const backing = physical && captureRasterBacking(physical, surface, rasterSize, options.maxPixelCount, true);
   return {
     bitmap: surface as BitmapSource,
     rasterSize,
     bounds: { ...evaluation.bounds },
     presentationIsBaked: bakedBounds !== null || operations.length > 0,
     operations: retainedOperations,
+    ...(backing ? { backing } : {}),
   };
+}
+
+/** Render the same presentation on its source's backing grid before a raster edit. */
+export function renderRasterBacking(
+  bitmap: BitmapSource,
+  sourceSize: Size,
+  evaluation: PresentationEvaluation,
+  limit?: number
+): OffscreenCanvas | undefined {
+  const logical = getProcessorRasterSize(sourceSize);
+  if (!logical.width || !logical.height || (bitmap.width <= logical.width && bitmap.height <= logical.height)) return;
+  const target = getProcessorRasterSize(evaluation.localBounds);
+  const scaleX = Math.max(1, bitmap.width / logical.width);
+  const scaleY = Math.max(1, bitmap.height / logical.height);
+  // A rotated or skewed anisotropic grid cannot keep its original axis
+  // scales. Stage at the higher density on both axes to avoid downsampling.
+  const transformed = evaluation.affine !== IDENTITY_AFFINE_TRANSFORM;
+  const width = Math.round(target.width * (transformed ? Math.max(scaleX, scaleY) : scaleX));
+  const height = Math.round(target.height * (transformed ? Math.max(scaleX, scaleY) : scaleY));
+  assertBackingBudget(width, height, limit);
+  const physical = new OffscreenCanvas(width, height);
+  const ctx = physical.getContext('2d');
+  if (!ctx) throw new Error('A 2D canvas context is required to stage a raster backing');
+  if (
+    evaluation.affine === IDENTITY_AFFINE_TRANSFORM &&
+    evaluation.filter === 'none' &&
+    width === bitmap.width &&
+    height === bitmap.height
+  ) {
+    ctx.drawImage(bitmap, 0, 0, width, height);
+  } else {
+    ctx.setTransform(width / target.width, 0, 0, height / target.height, 0, 0);
+    drawEvaluatedPresentation(ctx, bitmap, evaluation, { kind: 'bounds' });
+  }
+  return physical;
 }
 
 /** Apply a processor's pre-allocation raster budget to every shared staging path. */
 export function stageProcessorInputForTool(
   layer: Layer,
   bitmap: BitmapSource,
-  processor: Pick<ToolProcessorDefinition, 'maxStagingPixelCount'>
+  processor: Pick<ToolProcessorDefinition, 'maxStagingPixelCount'>,
+  preserveBacking = false
 ): ProcessorStaging {
-  const options = processor.maxStagingPixelCount === undefined ? {} : { maxPixelCount: processor.maxStagingPixelCount };
+  const options = {
+    preserveBacking,
+    ...(processor.maxStagingPixelCount === undefined ? {} : { maxPixelCount: processor.maxStagingPixelCount }),
+  };
   return stageProcessorInput(layer, bitmap, options);
 }

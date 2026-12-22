@@ -29,7 +29,8 @@ const publishMain = (sha, options = {}) =>
 // Each test's beforeEach builds a real repository with two bare remotes (six git processes). On the hosted Windows runner
 // that took longer than vitest's default 10 s hook limit once (the "control: a lease held by a live process" test, run
 // 50213919188), which failed the whole Windows job although no test body had run. A hook that hangs still fails, at 120 s.
-vi.setConfig({ testTimeout: 30_000 });
+// Real Git publication tests exceeded 30 s in the full gate under load. Use the repository's 90 s ceiling.
+vi.setConfig({ testTimeout: 90_000 });
 vi.setConfig({ hookTimeout: 120_000 });
 
 const git = (cwd, ...args) =>

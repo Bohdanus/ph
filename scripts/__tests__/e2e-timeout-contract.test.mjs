@@ -309,6 +309,7 @@ describe('E2E timeout contract', () => {
     expect(readConditionalTestSkipCounts(['scripts/__tests__'], WINDOWS_ONLY_SKIP_PATTERN)).toEqual({
       'scripts/__tests__/free-model-kilo.test.mjs': 2,
       'scripts/__tests__/free-model-pool.test.mjs': 5,
+      'scripts/__tests__/landing-converge-identity.test.mjs': 1,
       'scripts/__tests__/path-identity.test.mjs': 1,
       'scripts/__tests__/quiet-command.test.mjs': 2,
       'scripts/__tests__/windows-command-shim.test.mjs': 9,

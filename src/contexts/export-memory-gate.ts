@@ -243,6 +243,7 @@ export type ExportMemoryLease = Readonly<{
   /**
    * Make sure the lease covers a `width x height` export too, reserving only the difference. Throws
    * {@link ExportMemoryRefusal} (and holds exactly what it held before) when that does not fit.
+   * A cancelled or released lease cannot admit further work, even at its existing size.
    */
   ensure(width: number, height: number, options?: ExportAdmissionOptions): void;
   /** Stop wanting the result but keep the bytes: an encode that is already running still holds the memory. */
@@ -327,6 +328,7 @@ export function reserveExportMemory(
     },
     ensure(w, h, o = options) {
       if (released) throw new Error('the export memory lease was already released');
+      if (cancelled) throw new Error('the export memory lease was cancelled');
       if (!isCount(w, 1) || !isCount(h, 1)) refuseSize(w, h);
       checkCanvasLimits(policy, w, h);
       const wanted = estimateExportPeakBytes(w, h, policy, { ...options, ...o });
