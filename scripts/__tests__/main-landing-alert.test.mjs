@@ -1050,8 +1050,11 @@ describe('main landing alert claims', () => {
         process.stdout.write('ready');
         process.stdin.once('data', () => {
           process.stdin.pause();
-          process.stderr.write('watcher diagnostic\\n');
-          setTimeout(() => process.stdout.write('survived'), 750);
+          // Wait for the write result. An unhandled EPIPE is emitted before
+          // the next turn, while the guarded child can report survival.
+          process.stderr.write('watcher diagnostic\\n', () => {
+            setImmediate(() => process.stdout.write('survived'));
+          });
         });
       `;
       const child = spawn(process.execPath, ['--input-type=module', '-e', source], {
