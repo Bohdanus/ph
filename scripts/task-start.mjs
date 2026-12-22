@@ -15,6 +15,7 @@ import {
 import { readOperations, unmergedPaths } from './lib/git-operation-state.mjs';
 import { acquire as acquirePhLock } from './lib/ph-lock/index.mjs';
 import { assertSupportedPlatform } from './lib/platform.mjs';
+import { assertNativeWslCaller, assertNativeWslFleet, isWslRuntime } from './lib/wsl-task-fleet.mjs';
 import { resolvePaths } from './main-landing.mjs';
 
 import { isEntryPoint } from './lib/entrypoint.mjs';
@@ -530,6 +531,17 @@ export class TaskProvisionError extends Error {
   }
 }
 
+// Read only the invoking repository's native Git configuration and private
+// metadata. resolvePaths verifies the designation later, after the land lock;
+// it runs Git in the designated checkout and therefore cannot be the first probe.
+function checkTaskFleet(repoRoot) {
+  if (!isWslRuntime()) return;
+  const commonDir = git(repoRoot, 'rev-parse', '--path-format=absolute', '--git-common-dir');
+  const mainPath = git(repoRoot, 'config', '--local', '--get', 'ph.mainWorktreePath');
+  const mainGitDir = git(repoRoot, 'config', '--local', '--get', 'ph.mainWorktreeGitDir');
+  assertNativeWslFleet({ repoRoot, commonDir, mainPath, mainGitDir });
+}
+
 export async function provisionTask({
   cwd = process.cwd(),
   slug = null,
@@ -544,16 +556,23 @@ export async function provisionTask({
   acquireLock = acquirePhLock,
   verifyRelease = confirmLandReleased,
   resolveDesignation = resolvePaths,
+  checkFleet = checkTaskFleet,
 } = {}) {
   assertSupportedPlatform({ commandName: 'task:start' });
   if (!['kilo', 'codex', 'copilot'].includes(host)) throw new Error('host must be kilo, codex, or copilot');
   if (!['ci', 'none'].includes(deps)) throw new Error('deps must be ci or none');
   if (adopt === null) validateSlug(slug);
 
-  const repoRoot = realpathSync(git(cwd, 'rev-parse', '--show-toplevel'));
+  assertNativeWslCaller(cwd);
+  const topLevel = git(cwd, 'rev-parse', '--show-toplevel');
+  assertNativeWslCaller(topLevel);
+  const repoRoot = realpathSync(topLevel);
   if (readProfile(repoRoot).mode === 'human') {
     throw new Error('standalone human clones cannot provision agent worktrees; use the agent clone');
   }
+  // Reject known foreign mounts before acquiring the lock or running Git in
+  // any registered checkout. Repeat under the lock in case the fleet rotated.
+  checkFleet(repoRoot);
   const lock = await acquireLock('land', {
     cwd: repoRoot,
     command: 'task:start',
@@ -584,6 +603,7 @@ export async function provisionTask({
         'task:start was started from a checkout that no longer exists (the designated main may have rotated while it waited for the land lock). Re-run task:start from a live worktree.'
       );
     }
+    checkFleet(repoRoot);
     const paths = resolveDesignation(repoRoot);
     const designation = designationOf(paths);
     // In a bare clone, every checkout is a linked worktree, so none has its

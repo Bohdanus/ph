@@ -206,6 +206,11 @@ const REVIEWED = {
       'Pure in-memory tests of the King compact-context formatter over invented, anonymised inbox rows; no filesystem, subprocess, environment, network or database access, and no King call.',
     patterns: '',
   },
+  'wsl-task-fleet.test.mjs': {
+    scope:
+      'Pure in-memory WSL mount, symlink and Git backlink fixtures; the filesystem interface is simulated and no real paths, processes or environment are accessed.',
+    patterns: '',
+  },
   'task-start.sanitiser-gaps.test.mjs': {
     scope:
       'Pure string tests of the failure-text sanitiser exported by task-start.mjs over invented strings and a fixed fake 40-hex id; no filesystem, subprocess, network or database access, and the environment is passed in as an empty object.',
