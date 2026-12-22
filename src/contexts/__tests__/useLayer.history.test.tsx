@@ -996,6 +996,53 @@ describe('useLayers removeLayer', () => {
 });
 
 describe('useLayers layer-property writers', () => {
+  it('refuses mismatched, structural and invalid property patches before planning or drawing', () => {
+    const result = setupWithEditableLayer();
+    const before = result.current.store;
+    const id = Object.keys(before.layers)[0]!;
+    const draws = drawLayersToCanvas.mock.calls.length;
+    act(() => {
+      result.current.layers.updateLayer(id, { opacity: 0.5, id: 'other' }, SET_LAYER_OPACITY_ACTION);
+      result.current.layers.updateLayer(id, { name: 'wrong' }, SET_LAYER_OPACITY_ACTION);
+      result.current.layers.updateLayer(id, { opacity: NaN }, SET_LAYER_OPACITY_ACTION);
+      result.current.layers.updateLayer(id, { opacity: 2 }, SET_LAYER_OPACITY_ACTION);
+      result.current.layers.updateLayer(id, { visible: true }, HIDE_LAYER_ACTION);
+      result.current.layers.updateLayer(id, { locked: false }, LOCK_LAYER_ACTION);
+      result.current.layers.updateLayer('constructor', { name: 'wrong' }, RENAME_LAYER_ACTION);
+      result.current.layers.updateLayer(id, { name: 'wrong' }, NEW_LAYER_ACTION);
+    });
+    expect(result.current.store.layers).toBe(before.layers);
+    expect(result.current.store.history).toBe(before.history);
+    expect(result.current.store.documentRevision).toBe(before.documentRevision);
+    expect(result.current.store.hasUnsavedChanges).toBe(before.hasUnsavedChanges);
+    expect(planHistoryAppend).not.toHaveBeenCalled();
+    expect(drawLayersToCanvas).toHaveBeenCalledTimes(draws);
+  });
+
+  it('keeps valid property fallback replayable when planning throws', async () => {
+    const result = setupWithEditableLayer();
+    const id = Object.keys(result.current.store.layers)[0]!;
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    planHistoryAppend.mockImplementationOnce(() => {
+      throw new Error('planner unavailable');
+    });
+    act(() => result.current.layers.updateLayer(id, { name: 'Renamed' }, RENAME_LAYER_ACTION));
+    expect(result.current.store.layers[id]?.name).toBe('Renamed');
+    expect(result.current.store.history.at(-1)).toMatchObject({
+      actionName: RENAME_LAYER_ACTION,
+      args: { name: 'Renamed' },
+    });
+    expect(error).toHaveBeenCalled();
+    await act(async () => {
+      await result.current.history.undo();
+    });
+    expect(result.current.store.layers[id]?.name).toBe('editable');
+    await act(async () => {
+      await result.current.history.redo();
+    });
+    expect(result.current.store.layers[id]?.name).toBe('Renamed');
+  });
+
   it('routes opacity through the append boundary and publishes one canonical entry', () => {
     const result = setupWithEditableLayer();
     const id = Object.keys(result.current.store.layers)[0]!;
@@ -1350,9 +1397,10 @@ describe('useLayers layer-property writers', () => {
     expect(replayDurableDocument(store.durableDocument!).layers[id]?.snapshot.visible).toBe(true);
   });
 
-  it('applies only the derived property to the runtime layer, not every field the caller passed', () => {
+  it('refuses a rename containing unrelated properties', () => {
     const result = setupWithDocument();
-    const id = Object.keys(result.current.store.layers)[0]!;
+    const before = result.current.store;
+    const id = Object.keys(before.layers)[0]!;
 
     act(() => {
       result.current.layers.updateLayer(
@@ -1363,41 +1411,26 @@ describe('useLayers layer-property writers', () => {
     });
 
     const store = result.current.store;
-    // A rename's durable operation is the name and nothing else, so the runtime
-    // record is patched with the derived property rather than the caller's
-    // `Partial<Layer>`. Otherwise an unrelated field in the patch would reach
-    // the layer with no durable entry to replay it from.
-    expect(store.layers[id].name).toBe('Renamed');
+    expect(store.layers).toBe(before.layers);
     expect(store.layers[id].visible).toBe(true);
     expect(store.layers[id].opacity).toBe(1);
-    // The legacy record keeps the caller's arguments verbatim: the timeline stays
-    // the replay authority, and only the runtime layer and the shadow are
-    // narrowed to the derived property.
-    expect(store.history[1]!.args).toEqual({ name: 'Renamed', visible: false, opacity: 0.5 });
-    expect(store.durableDocument!.history[0]).toMatchObject({
-      operation: { kind: 'set-layer-properties', layerId: id, patch: { name: 'Renamed' } },
-    });
+    expect(store.history).toBe(before.history);
+    expect(store.durableDocument).toBe(before.durableDocument);
   });
 
-  it('keeps the caller patch and drops the durable branch when the rename value is unreadable', () => {
+  it('refuses an unreadable rename before changing the timeline', () => {
     const result = setupWithDocument();
-    const id = Object.keys(result.current.store.layers)[0]!;
+    const before = result.current.store;
+    const id = Object.keys(before.layers)[0]!;
 
     act(() => {
       result.current.layers.updateLayer(id, { name: 42 as unknown as string }, RENAME_LAYER_ACTION);
     });
 
     const store = result.current.store;
-    // A boundary that cannot read the value plans no entry, so the writer keeps
-    // the caller's patch: refusing the durable branch never rejects the edit.
-    expect(store.layers[id].name).toBe(42);
-    expect(store.history).toHaveLength(2);
-    expect(store.history[1]).toMatchObject({ actionName: RENAME_LAYER_ACTION, layerId: id, args: { name: 42 } });
-    // Nothing is manufactured to satisfy the cursor: the shadow stays on the
-    // baseline while the legacy timeline keeps the entry.
-    expect(store.durableStatus).toBe('current');
-    expect(store.durableDocument!.history).toHaveLength(0);
-    expect(store.durableDocument!.cursor).toBe(-1);
+    expect(store.layers).toBe(before.layers);
+    expect(store.history).toBe(before.history);
+    expect(store.durableDocument).toBe(before.durableDocument);
   });
 
   it('publishes the boundary plan instead of letting the store reconvert it', () => {

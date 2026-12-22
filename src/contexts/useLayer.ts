@@ -82,7 +82,7 @@ import type { TransformToolArgs } from '../tools/transform.ts';
 import type { HistoryItem, NewHistoryItem } from './history-types.ts';
 import { createHistoryItem } from './history-utils.ts';
 import { planHistoryAppend } from './history-append.ts';
-import { derivedLayerPropertyPatch, isSetLayerPropertiesAction } from './history-adapter.ts';
+import { derivedLayerPropertyPatch, isSetLayerPropertiesAction, layerPropertyKeyFor } from './history-adapter.ts';
 import type { LayerPresentationRequest } from './layer-presentation.ts';
 import {
   drawEvaluatedPresentation,
@@ -1661,8 +1661,25 @@ export const useLayers = () => {
   const updateLayer = (id: LayerId, patch: Partial<Layer>, actionName: ActionType) => {
     const current = getCurrentLayerWriteState();
     if (!current) return;
+    if (!Object.hasOwn(current.layers, id)) return;
     const layer = current.layers[id];
     if (!layer) return;
+    const key = layerPropertyKeyFor(actionName);
+    if (!key || !patch || typeof patch !== 'object') return;
+    const keys = Reflect.ownKeys(patch);
+    const property = Object.getOwnPropertyDescriptor(patch, key);
+    if (keys.length !== 1 || keys[0] !== key || !property?.enumerable || !('value' in property)) return;
+    const value: unknown = property.value;
+    if (
+      (key === 'name' && typeof value !== 'string') ||
+      ((key === 'opacity' || key === 'fillOpacity') &&
+        (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1)) ||
+      (key === 'blendMode' && !isLayerBlendMode(value)) ||
+      (key === 'visible' && value !== (actionName === SHOW_LAYER_ACTION)) ||
+      (key === 'locked' && value !== (actionName === LOCK_LAYER_ACTION))
+    ) {
+      return;
+    }
     if (
       (actionName === SET_LAYER_OPACITY_ACTION ||
         actionName === SET_LAYER_FILL_OPACITY_ACTION ||
