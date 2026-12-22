@@ -243,11 +243,12 @@ export type ExportMemoryLease = Readonly<{
   /**
    * Make sure the lease covers a `width x height` export too, reserving only the difference. Throws
    * {@link ExportMemoryRefusal} (and holds exactly what it held before) when that does not fit.
+   * A cancelled or released lease cannot admit further work, even at its existing size.
    */
   ensure(width: number, height: number, options?: ExportAdmissionOptions): void;
   /** Stop wanting the result but keep the bytes: an encode that is already running still holds the memory. */
   cancel(): void;
-  /** Give the bytes back (after a cancel this is the drain). Safe to call more than once. */
+  /** Give the bytes back (after a cancel this is the drain). Retry after a settlement error to finish. */
   release(): void;
 }>;
 
@@ -323,29 +324,55 @@ export function reserveExportMemory(
   take(estimateExportPeakBytes(width, height, policy, options), width, height);
   return {
     get bytes() {
-      return held;
+      // Report the still-open reservations, including a partially settled release.
+      return reservations.reduce(
+        (total, reservation) =>
+          total +
+          (reservation.state === 'pending' || reservation.state === 'cancelled'
+            ? reservation.finalBytes + reservation.peakExtraBytes
+            : 0),
+        0
+      );
     },
     ensure(w, h, o = options) {
       if (released) throw new Error('the export memory lease was already released');
+      if (cancelled) throw new Error('the export memory lease was cancelled');
       if (!isCount(w, 1) || !isCount(h, 1)) refuseSize(w, h);
       checkCanvasLimits(policy, w, h);
       const wanted = estimateExportPeakBytes(w, h, policy, { ...options, ...o });
       if (wanted > held) take(wanted - held, w, h);
     },
     cancel() {
-      if (released || cancelled) return;
+      if (released) return;
       cancelled = true;
-      for (const reservation of reservations) reservation.cancel();
+      let failed = false;
+      let firstError: unknown;
+      for (const reservation of reservations) {
+        try {
+          if (reservation.state === 'pending') reservation.cancel();
+        } catch (error) {
+          if (!failed) firstError = error;
+          failed = true;
+        }
+      }
+      if (failed) throw firstError;
     },
     release() {
-      if (released) return;
       released = true;
       // The export allocated nothing the ledger keeps, so every reservation is given back whole: a failed
       // one directly, a cancelled one by draining it (the encode has stopped by the time this runs).
+      let failed = false;
+      let firstError: unknown;
       for (const reservation of reservations) {
-        if (reservation.state === 'cancelled') reservation.drain();
-        else reservation.fail();
+        try {
+          if (reservation.state === 'cancelled') reservation.drain();
+          else if (reservation.state === 'pending') reservation.fail();
+        } catch (error) {
+          if (!failed) firstError = error;
+          failed = true;
+        }
       }
+      if (failed) throw firstError;
     },
   };
 }

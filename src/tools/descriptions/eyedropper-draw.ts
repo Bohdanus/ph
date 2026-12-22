@@ -161,7 +161,7 @@ export const eyedropperDrawDescriptions: Record<'eyedropper' | 'color-sampler' |
     summary:
       "This app's own freehand stroke tool (OVR-2 override): a drag becomes a new layer of ink, drawn with Pen, Dashed Pen, or Spray renderers.",
     purpose:
-      'Draw is the app-only OVR-2 override: Photoshop has no Draw tool, but this app deliberately keeps one. This bar documents its local behavior rather than claiming Photoshop parity. A drag accumulates pointer samples into a stroke; the stroke is drawn in the foreground color; the finished stroke is committed as a new layer (each mark is a separately undoable, separately deletable object). A Pen Type dropdown picks one of three renderers — Pen (solid round-capped stroke), Dashed Pen (dashed stroke with configurable Dash and Gap), Spray (soft radial gradients with Flow controlling deposit rate). Size, Opacity, and Spray Flow shape all three; Dash and Gap are Dashed Pen only. A live preview at the end of the bar draws the current settings. A user coming from Photoshop should reach for the Brush tool for the solid stroke. This app has no dedicated Airbrush toggle; Spray Flow builds deposits while the pointer is held. There is no Photoshop equivalent to a dashed freehand ink stroke. No keyboard shortcut is declared (OVR-2); the tool is reachable by pointer only.',
+      'Draw is the app-only OVR-2 override: Photoshop has no Draw tool, but this app deliberately keeps one. This bar documents its local behavior rather than claiming Photoshop parity. A drag accumulates pointer samples into a stroke; the stroke is drawn in the foreground color; the finished stroke is committed as a new layer (each mark is a separately undoable, separately deletable object). A Stroke dropdown picks one of three renderers — Pen (solid round-capped stroke), Dashed Pen (dashed stroke with configurable Dash and Gap), Spray (soft radial gradients with Flow controlling deposit rate). Size, Opacity, and Spray Flow shape all three; Dash and Gap are Dashed Pen only. A live preview at the end of the bar draws the current settings. A user coming from Photoshop should reach for the Brush tool for the solid stroke. This app has no dedicated Airbrush toggle; Spray Flow builds deposits while the pointer is held. There is no Photoshop equivalent to a dashed freehand ink stroke. No keyboard shortcut is declared (OVR-2); the tool is reachable by pointer only.',
     options: [
       {
         control: 'Brush Preset picker',
@@ -199,7 +199,7 @@ export const eyedropperDrawDescriptions: Record<'eyedropper' | 'color-sampler' |
       {
         control: 'Airbrush',
         detail:
-          'A toggle that keeps the brush laying down color while the pointer is held still. The Draw bar has no dedicated Airbrush toggle; its Spray Flow control does build deposits during a stationary hold, but Spray is selected from the Pen Type dropdown.',
+          'A toggle that keeps the brush laying down color while the pointer is held still. The Draw bar has no dedicated Airbrush toggle; its Spray Flow control does build deposits during a stationary hold, but Spray is selected from the Stroke dropdown.',
         status: 'missing',
       },
       {
@@ -209,7 +209,7 @@ export const eyedropperDrawDescriptions: Record<'eyedropper' | 'color-sampler' |
         status: 'missing',
       },
       {
-        control: 'Pen Type',
+        control: 'Stroke',
         detail:
           'App-only dropdown with three renderers: Pen (solid round-capped), Dashed Pen (dashed with Dash/Gap), Spray (soft radial gradients). Not a Photoshop control.',
         status: 'present',

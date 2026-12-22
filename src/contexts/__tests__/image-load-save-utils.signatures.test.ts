@@ -49,7 +49,23 @@ const gifHeader = (width: number, height: number) =>
     (height >> 8) & 0xff,
     0,
     0,
-    0
+    0,
+    // Keep dimension-only fixtures structurally complete for the GIF block preflight.
+    0x2c,
+    0,
+    0,
+    0,
+    0,
+    1,
+    0,
+    1,
+    0,
+    0,
+    2,
+    1,
+    0x44,
+    0,
+    0x3b
   );
 const pngCrc32 = (data: Uint8Array) => {
   let crc = 0xffffffff;

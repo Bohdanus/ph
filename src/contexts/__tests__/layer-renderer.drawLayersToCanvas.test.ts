@@ -60,6 +60,7 @@ function expectNoContextCalls(mock: DrawContextMock) {
 const createConsoleErrorSpy = () => vi.spyOn(console, 'error').mockImplementation(() => {});
 
 let contextRequests: HTMLCanvasElement[] = [];
+let requestedSizes = new Map<object, { width: number; height: number }>();
 let contextOverrides = new Map<HTMLCanvasElement, CanvasRenderingContext2D | null>();
 let nullContextCallIndex: number | null = null;
 /** Every context request on a canvas that has no pre-registered recording context (the staging canvas) answers null. */
@@ -69,6 +70,7 @@ let consoleError = createConsoleErrorSpy();
 
 const getContextImplementation = function (this: HTMLCanvasElement) {
   contextRequests.push(this);
+  requestedSizes.set(this, { width: this.width, height: this.height });
   const shouldReturnNull =
     nullContextCallIndex === contextRequests.length ||
     (nullContextForUnregisteredCanvases && !contextOverrides.has(this));
@@ -232,6 +234,17 @@ const throwing = (failure: Error) =>
 describe('drawLayersToCanvas', () => {
   beforeEach(() => {
     contextRequests = [];
+    requestedSizes = new Map();
+    const OriginalOffscreenCanvas = globalThis.OffscreenCanvas;
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class extends OriginalOffscreenCanvas {
+        constructor(width: number, height: number) {
+          super(width, height);
+          requestedSizes.set(this, { width, height });
+        }
+      }
+    );
     contextOverrides = new Map();
     nullContextCallIndex = null;
     nullContextForUnregisteredCanvases = false;
@@ -264,8 +277,8 @@ describe('drawLayersToCanvas', () => {
 
     const stagingCanvas = stagingCanvasFor(target.canvas);
     expect(stagingCanvas).not.toBe(target.canvas);
-    expect(stagingCanvas.width).toBe(640);
-    expect(stagingCanvas.height).toBe(480);
+    expect(requestedSizes.get(stagingCanvas)).toEqual({ width: 640, height: 480 });
+    expect([stagingCanvas.width, stagingCanvas.height]).toEqual([0, 0]);
 
     expect(target.context.drawImage).toHaveBeenCalledTimes(1);
     expect(target.context.drawImage).toHaveBeenCalledWith(stagingCanvas, 0, 0);
@@ -376,7 +389,8 @@ describe('drawLayersToCanvas', () => {
     expectNoContextCalls(target.context);
 
     const stagingCanvas = contextRequests[0];
-    expect(stagingCanvas.width).toBe(640);
+    expect(requestedSizes.get(stagingCanvas)).toMatchObject({ width: 640 });
+    expect(stagingCanvas.width).toBe(0);
     const staging = contextMockFor(stagingCanvas);
     expect(staging.drawImage.mock.calls.map(([bitmap]) => bitmap)).toEqual([drawn.bitmap]);
   });
@@ -561,7 +575,7 @@ describe('drawLayersToCanvas', () => {
     expect(drawLayersToCanvas(target.canvas, [layer], frame(0, 0, 640, 480))).toBe(true);
 
     expect(createElement).toHaveBeenCalledWith('canvas');
-    expect(stagingCanvasFor(target.canvas).width).toBe(640);
+    expect(requestedSizes.get(stagingCanvasFor(target.canvas))).toEqual({ width: 640, height: 480 });
     expect(target.context.drawImage).toHaveBeenCalledWith(stagingCanvasFor(target.canvas), 0, 0);
   });
 
@@ -607,8 +621,8 @@ describe('drawLayersToCanvas', () => {
     expect(target.canvas.height).toBe(64);
     expect(target.context.clearRect).toHaveBeenCalledWith(0, 0, 128, 64);
     const stagingCanvas = stagingCanvasFor(target.canvas);
-    expect(stagingCanvas.width).toBe(128);
-    expect(stagingCanvas.height).toBe(64);
+    expect(requestedSizes.get(stagingCanvas)).toEqual({ width: 128, height: 64 });
+    expect([stagingCanvas.width, stagingCanvas.height]).toEqual([0, 0]);
     expect(target.context.drawImage).toHaveBeenCalledWith(stagingCanvas, 0, 0);
     expectNoContextCalls(contextMockFor(stagingCanvas));
   });
@@ -849,8 +863,8 @@ describe('drawLayersToCanvas', () => {
     const [blit, restore] = target.context.drawImage.mock.calls as Array<[unknown, number, number]>;
     expect(blit[0]).toBe(stagingCanvas);
     expect(restore[0]).not.toBe(stagingCanvas);
-    expect((restore[0] as HTMLCanvasElement).width).toBe(640);
-    expect((restore[0] as HTMLCanvasElement).height).toBe(480);
+    expect(requestedSizes.get(restore[0] as HTMLCanvasElement)).toEqual({ width: 640, height: 480 });
+    expect([(restore[0] as HTMLCanvasElement).width, (restore[0] as HTMLCanvasElement).height]).toEqual([0, 0]);
     expect(target.canvas.width).toBe(640);
     expect(target.canvas.height).toBe(480);
   });
@@ -910,6 +924,8 @@ describe('drawLayersToCanvas', () => {
     expect(stagingResizes).toEqual([
       ['width', 640],
       ['height', 480],
+      ['width', 0],
+      ['height', 0],
     ]);
     expect(targetResizes).toEqual([
       ['width', 640],
@@ -958,8 +974,8 @@ describe('drawLayersToCanvas', () => {
       ]);
       expect(target.context.drawImage).toHaveBeenCalledTimes(2);
       const snapshot = target.context.drawImage.mock.calls[1][0] as HTMLCanvasElement;
-      expect(snapshot.width).toBe(backingWidth);
-      expect(snapshot.height).toBe(backingHeight);
+      expect(requestedSizes.get(snapshot)).toEqual({ width: backingWidth, height: backingHeight });
+      expect([snapshot.width, snapshot.height]).toEqual([0, 0]);
       expect(consoleError).toHaveBeenCalledTimes(1);
       expect(consoleError).toHaveBeenCalledWith('Unable to publish runtime layer presentation', failure);
     }
@@ -986,10 +1002,137 @@ describe('drawLayersToCanvas', () => {
     expect(stagingResizes).toEqual([
       ['width', 640],
       ['height', 480],
+      ['width', 0],
+      ['height', 0],
     ]);
     expect(targetResizes).toEqual([]);
     expect(target.canvas.width).toBe(300);
     expect(target.canvas.height).toBe(150);
+    expectNoContextCalls(target.context);
+  });
+  it.each(['staging-context', 'required-bitmap', 'target-context'] as const)(
+    'releases the owned staging canvas on %s refusal',
+    (failure) => {
+      const target = createTargetCanvas(8, 6);
+      if (failure === 'staging-context') nullContextCallIndex = 2;
+      if (failure === 'target-context') contextOverrides.set(target.canvas, null);
+      const layers =
+        failure === 'required-bitmap'
+          ? [createImageLayer('missing', { x: 0, y: 0, width: 4, height: 3 }, { bitmap: null })]
+          : [];
+      expect(drawLayersToCanvas(target.canvas, layers, frame(0, 0, 4, 3), undefined, 2, true)).toBe(false);
+      const stage = contextRequests[0];
+      expect(requestedSizes.get(stage)).toEqual({ width: 8, height: 6 });
+      expect([stage.width, stage.height]).toEqual([0, 0]);
+      expect([target.canvas.width, target.canvas.height]).toEqual([8, 6]);
+      expectNoContextCalls(target.context);
+    }
+  );
+
+  it('releases the abandoned offscreen snapshot and the HTML fallback after publishing', () => {
+    const target = createTargetCanvas(8, 6);
+    vi.spyOn(OffscreenCanvas.prototype, 'getContext').mockReturnValue(null);
+    expect(drawLayersToCanvas(target.canvas, [], frame(0, 0, 4, 3), undefined, 2)).toBe(true);
+    const offscreen = [...requestedSizes.keys()].find(
+      (surface) => surface instanceof OffscreenCanvas
+    ) as OffscreenCanvas;
+    const fallback = contextRequests.find((surface) => surface !== target.canvas && surface !== contextRequests[0])!;
+    expect(requestedSizes.get(offscreen)).toEqual({ width: 8, height: 6 });
+    expect(requestedSizes.get(fallback)).toEqual({ width: 8, height: 6 });
+    expect([offscreen.width, offscreen.height, fallback.width, fallback.height]).toEqual([0, 0, 0, 0]);
+    expect([target.canvas.width, target.canvas.height]).toEqual([8, 6]);
+  });
+
+  it('releases a failed snapshot without changing the target', () => {
+    const target = createTargetCanvas(8, 6);
+    const failure = new Error('snapshot copy failed');
+    vi.spyOn(OffscreenCanvas.prototype, 'getContext').mockReturnValue({
+      setTransform: vi.fn(),
+      drawImage: throwing(failure),
+    } as never);
+    expect(drawLayersToCanvas(target.canvas, [], frame(0, 0, 4, 3), undefined, 2)).toBe(false);
+    const snapshot = [...requestedSizes.keys()].find(
+      (surface) => surface instanceof OffscreenCanvas
+    ) as OffscreenCanvas;
+    expect([snapshot.width, snapshot.height]).toEqual([0, 0]);
+    expect([contextRequests[0].width, contextRequests[0].height]).toEqual([0, 0]);
+    expect([target.canvas.width, target.canvas.height]).toEqual([8, 6]);
+    expectNoContextCalls(target.context);
+    expect(consoleError).toHaveBeenCalledWith('Unable to snapshot the visible runtime layer presentation', failure);
+  });
+
+  it('keeps the snapshot live through restoration and releases it afterwards', () => {
+    const target = createTargetCanvas(8, 6);
+    const failure = new Error('publish failed');
+    let restoredSize: number[] | undefined;
+    target.context.drawImage.mockImplementationOnce(throwing(failure)).mockImplementationOnce((source: unknown) => {
+      const snapshot = source as OffscreenCanvas;
+      restoredSize = [snapshot.width, snapshot.height];
+    });
+    expect(drawLayersToCanvas(target.canvas, [], frame(0, 0, 4, 3), undefined, 2)).toBe(false);
+    const snapshot = target.context.drawImage.mock.calls[1][0] as OffscreenCanvas;
+    expect(restoredSize).toEqual([8, 6]);
+    expect([snapshot.width, snapshot.height]).toEqual([0, 0]);
+    expect([target.canvas.width, target.canvas.height]).toEqual([8, 6]);
+    expect(consoleError).toHaveBeenCalledWith('Unable to publish runtime layer presentation', failure);
+  });
+
+  it('does not let a scratch cleanup failure mask publication or skip the other dimension', () => {
+    const target = createTargetCanvas(8, 6);
+    const createElement = document.createElement.bind(document);
+    let stage: HTMLCanvasElement | undefined;
+    vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
+      const element = createElement(tag);
+      if (tag !== 'canvas' || stage) return element;
+      stage = element as HTMLCanvasElement;
+      const descriptor = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'width')!;
+      Object.defineProperty(stage, 'width', {
+        configurable: true,
+        get() {
+          return descriptor.get!.call(this);
+        },
+        set(value: number) {
+          if (value === 0) throw new Error('width cleanup refused');
+          descriptor.set!.call(this, value);
+        },
+      });
+      return stage;
+    }) as typeof document.createElement);
+    expect(drawLayersToCanvas(target.canvas, [], frame(0, 0, 4, 3), undefined, 2)).toBe(true);
+    expect(stage?.width).toBe(8);
+    expect(stage?.height).toBe(0);
+    expect([target.canvas.width, target.canvas.height]).toEqual([8, 6]);
+    expect(consoleError).not.toHaveBeenCalled();
+  });
+
+  it('releases a DOM snapshot if sizing throws before ownership transfers', () => {
+    const target = createTargetCanvas(8, 6);
+    vi.stubGlobal('OffscreenCanvas', undefined);
+    const createElement = document.createElement.bind(document);
+    let count = 0;
+    let snapshot: HTMLCanvasElement | undefined;
+    vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
+      const element = createElement(tag);
+      if (tag === 'canvas' && ++count === 2) {
+        snapshot = element as HTMLCanvasElement;
+        const descriptor = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'height')!;
+        Object.defineProperty(snapshot, 'height', {
+          configurable: true,
+          get() {
+            return descriptor.get!.call(this);
+          },
+          set(value: number) {
+            if (value !== 0) throw new Error('allocation refused');
+            descriptor.set!.call(this, value);
+          },
+        });
+      }
+      return element;
+    }) as typeof document.createElement);
+    expect(drawLayersToCanvas(target.canvas, [], frame(0, 0, 4, 3), undefined, 2)).toBe(false);
+    expect(snapshot).toBeDefined();
+    expect([snapshot!.width, snapshot!.height]).toEqual([0, 0]);
+    expect([target.canvas.width, target.canvas.height]).toEqual([8, 6]);
     expectNoContextCalls(target.context);
   });
 });

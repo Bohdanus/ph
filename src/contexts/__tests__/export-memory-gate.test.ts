@@ -381,6 +381,7 @@ describe('PEDEC-27 admission profile', () => {
     });
     expect(lease.bytes).toBe(7_200_000);
     lease.release();
+    expect(lease.bytes).toBe(0);
     expect(p.ledger.snapshot()).toMatchObject({ cancelledBytes: 0, headroomBytes: 0, openReservations: 0 });
     p.ledger.assertConsistent();
   });
@@ -389,8 +390,100 @@ describe('PEDEC-27 admission profile', () => {
     const p = policy(20_000_000);
     const lease = reserveExportMemory(p, 1000, 500);
     lease.release();
+    expect(lease.bytes).toBe(0);
     expect(() => lease.cancel()).not.toThrow();
     expect(p.ledger.snapshot()).toMatchObject({ cancelledBytes: 0, openReservations: 0, availableBytes: 20_000_000 });
+  });
+
+  it('reports the remaining reservation when release stops after a partial settlement', () => {
+    const p = policy(20_000_000);
+    const reserve = vi.spyOn(p.ledger, 'tryReserve');
+    const lease = reserveExportMemory(p, 1000, 500);
+    lease.ensure(1200, 500);
+    const second = reserve.mock.results[1]?.value;
+    if (!second?.ok) throw new Error('expected a second reservation');
+    const fail = vi.spyOn(second.reservation, 'fail').mockImplementationOnce(() => {
+      throw new Error('injected settlement failure');
+    });
+    expect(() => lease.release()).toThrow('injected settlement failure');
+    expect(lease.bytes).toBe(1_200_000);
+    expect(p.ledger.snapshot()).toMatchObject({ availableBytes: 18_800_000, openReservations: 1 });
+    expect(() => lease.ensure(1000, 500)).toThrow(/released/);
+    fail.mockRestore();
+    lease.release();
+    expect(lease.bytes).toBe(0);
+    expect(p.ledger.snapshot()).toMatchObject({ availableBytes: 20_000_000, openReservations: 0 });
+    p.ledger.assertConsistent();
+  });
+
+  it('retries cancellation after a partial failure and drains both reservations', () => {
+    const p = policy(20_000_000);
+    const reserve = vi.spyOn(p.ledger, 'tryReserve');
+    const lease = reserveExportMemory(p, 1000, 500);
+    lease.ensure(1200, 500);
+    const second = reserve.mock.results[1]?.value;
+    if (!second?.ok) throw new Error('expected a second reservation');
+    const cancel = vi.spyOn(second.reservation, 'cancel').mockImplementationOnce(() => {
+      throw new Error('injected cancellation failure');
+    });
+    expect(() => lease.cancel()).toThrow('injected cancellation failure');
+    expect(() => lease.ensure(1000, 500)).toThrow(/cancelled/);
+    expect(lease.bytes).toBe(7_200_000);
+    expect(p.ledger.snapshot()).toMatchObject({ cancelledBytes: 6_000_000, openReservations: 2 });
+    cancel.mockRestore();
+    lease.cancel();
+    expect(p.ledger.snapshot()).toMatchObject({ cancelledBytes: 7_200_000, openReservations: 2 });
+    lease.release();
+    expect(lease.bytes).toBe(0);
+    expect(p.ledger.snapshot()).toMatchObject({ availableBytes: 20_000_000, openReservations: 0 });
+    p.ledger.assertConsistent();
+  });
+
+  it('settles later reservations when an earlier drain fails and retries the remaining drain', () => {
+    const p = policy(20_000_000);
+    const reserve = vi.spyOn(p.ledger, 'tryReserve');
+    const lease = reserveExportMemory(p, 1000, 500);
+    lease.ensure(1200, 500);
+    const first = reserve.mock.results[0]?.value;
+    if (!first?.ok) throw new Error('expected a first reservation');
+    lease.cancel();
+    const drain = vi.spyOn(first.reservation, 'drain').mockImplementationOnce(() => {
+      throw new Error('injected drain failure');
+    });
+    expect(() => lease.release()).toThrow('injected drain failure');
+    expect(lease.bytes).toBe(6_000_000);
+    expect(p.ledger.snapshot()).toMatchObject({ cancelledBytes: 6_000_000, openReservations: 1 });
+    drain.mockRestore();
+    lease.release();
+    expect(lease.bytes).toBe(0);
+    expect(p.ledger.snapshot()).toMatchObject({ availableBytes: 20_000_000, openReservations: 0 });
+    p.ledger.assertConsistent();
+  });
+
+  it('refuses all admission after cancellation and holds its bytes until release', () => {
+    const p = policy(7_000_000);
+    const lease = reserveExportMemory(p, 1000, 500);
+    lease.cancel();
+    lease.cancel();
+    expect(p.ledger.snapshot()).toMatchObject({
+      cancelledBytes: 6_000_000,
+      availableBytes: 1_000_000,
+      openReservations: 1,
+    });
+    expect(() => lease.ensure(1000, 500)).toThrow(/cancelled/);
+    expect(() => lease.ensure(1100, 500)).toThrow(/cancelled/);
+    expect(p.ledger.snapshot()).toMatchObject({
+      cancelledBytes: 6_000_000,
+      availableBytes: 1_000_000,
+      openReservations: 1,
+    });
+    expect(() => reserveExportMemory(p, 1000, 500)).toThrow(ExportMemoryRefusal);
+    lease.release();
+    lease.release();
+    expect(p.ledger.snapshot()).toMatchObject({ cancelledBytes: 0, availableBytes: 7_000_000, openReservations: 0 });
+    const next = reserveExportMemory(p, 1000, 500);
+    next.release();
+    p.ledger.assertConsistent();
   });
 
   it('canvas dimension and area limits refuse before the ledger is touched, exactly at the boundary', () => {
