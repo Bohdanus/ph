@@ -7,7 +7,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { saveImageToDisk } from '../image-load-save-utils.ts';
+import { downloadBlob, saveImageToDisk } from '../image-load-save-utils.ts';
 
 const { encodeAvif, encodeBmp, encodeGif, encodeIco, encodeSvg, encodeTiff } = vi.hoisted(() => ({
   encodeAvif: vi.fn(),
@@ -82,7 +82,7 @@ describe('saveImageToDisk failure paths', () => {
     expect(downloads).toEqual([]);
   });
 
-  it('rejects when the download itself throws, and still revokes the object URL', async () => {
+  it('rejects when the download itself throws, and still schedules object URL revocation', async () => {
     const blob = new Blob(['raster'], { type: 'image/png' });
     const canvas = document.createElement('canvas');
     vi.spyOn(canvas, 'toBlob').mockImplementation((callback) => callback(blob));
@@ -92,7 +92,7 @@ describe('saveImageToDisk failure paths', () => {
 
     await expect(saveImageToDisk(canvas, 'design', 'image/png')).rejects.toThrow('download blocked');
 
-    // `downloadBlob` revokes in a `finally`, so a failed click cannot leak the blob URL.
+    // `downloadBlob` schedules revocation even when the click fails.
     expect(createObjectURL).toHaveBeenCalledExactlyOnceWith(blob);
     expect(revokeObjectURL).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1000);
@@ -115,6 +115,191 @@ describe('saveImageToDisk failure paths', () => {
     expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:export');
     vi.advanceTimersByTime(10_000);
     expect(revokeObjectURL).toHaveBeenCalledTimes(1);
+  });
+
+  it('schedules object URL revocation and preserves the error when anchor creation fails', () => {
+    const failure = new Error('anchor creation failed');
+    vi.spyOn(document, 'createElement').mockImplementationOnce(() => {
+      throw failure;
+    });
+
+    let thrown: unknown;
+    try {
+      downloadBlob(new Blob(['raster']), 'design', 'png');
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBe(failure);
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(downloads).toEqual([]);
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(999);
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:export');
+  });
+
+  it('removes a partially appended anchor and schedules revocation when append fails', () => {
+    const failure = new Error('append failed after insertion');
+    const append = document.body.appendChild.bind(document.body);
+    vi.spyOn(document.body, 'appendChild').mockImplementation((node) => {
+      append(node);
+      throw failure;
+    });
+
+    let thrown: unknown;
+    try {
+      downloadBlob(new Blob(['raster']), 'design', 'png');
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBe(failure);
+    expect(downloads).toEqual([]);
+    expect(document.querySelector('a[download]')).toBeNull();
+    vi.advanceTimersByTime(1000);
+    expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:export');
+  });
+
+  it('keeps a setup error primary and still schedules URL retirement', () => {
+    const failure = new Error('anchor setup failed');
+    const link = document.createElement('a');
+    Object.defineProperty(link, 'href', {
+      configurable: true,
+      set() {
+        throw failure;
+      },
+    });
+    vi.spyOn(document, 'createElement').mockImplementationOnce(() => link);
+
+    let thrown: unknown;
+    try {
+      downloadBlob(new Blob(['raster']), 'design', 'png');
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBe(failure);
+    expect(downloads).toEqual([]);
+    expect(document.querySelector('a[download]')).toBeNull();
+    vi.advanceTimersByTime(1000);
+    expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:export');
+  });
+
+  it('preserves the click error when link removal throws but its parent can remove it', () => {
+    const clickFailure = new Error('download blocked');
+    vi.mocked(HTMLAnchorElement.prototype.click).mockImplementation(() => {
+      throw clickFailure;
+    });
+    vi.spyOn(HTMLAnchorElement.prototype, 'remove').mockImplementation(() => {
+      throw new Error('remove method failed');
+    });
+    const cleanupDiagnostic = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    let thrown: unknown;
+    try {
+      downloadBlob(new Blob(['raster']), 'design', 'png');
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBe(clickFailure);
+    expect(downloads).toEqual([]);
+    expect(document.querySelector('a[download]')).toBeNull();
+    expect(cleanupDiagnostic).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1000);
+    expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:export');
+  });
+
+  it('reports an unremovable anchor without turning a successful click into a failed save', () => {
+    const removeFailure = new Error('remove failed');
+    const fallbackFailure = new Error('removeChild failed');
+    const nativeRemoveChild = document.body.removeChild.bind(document.body);
+    vi.spyOn(HTMLAnchorElement.prototype, 'remove').mockImplementation(() => {
+      throw removeFailure;
+    });
+    vi.spyOn(document.body, 'removeChild').mockImplementation((node) => {
+      if (node instanceof HTMLAnchorElement) throw fallbackFailure;
+      return nativeRemoveChild(node);
+    });
+    const cleanupDiagnostic = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    expect(() => downloadBlob(new Blob(['raster']), 'design', 'png')).not.toThrow();
+
+    expect(downloads).toEqual([{ name: 'design.png' }]);
+    expect(cleanupDiagnostic).toHaveBeenCalledWith('downloadBlob: anchor removal failed', removeFailure);
+    expect(cleanupDiagnostic).toHaveBeenCalledWith('downloadBlob: anchor removal fallback failed', fallbackFailure);
+    vi.advanceTimersByTime(1000);
+    expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:export');
+
+    const remainingLink = document.querySelector('a[download]');
+    if (remainingLink) nativeRemoveChild(remainingLink);
+  });
+
+  it('reports a failed delayed revocation without throwing from the timer callback', () => {
+    const failure = new Error('revoke failed');
+    revokeObjectURL.mockImplementation(() => {
+      throw failure;
+    });
+    const cleanupDiagnostic = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    expect(() => downloadBlob(new Blob(['raster']), 'design', 'png')).not.toThrow();
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+
+    expect(() => vi.advanceTimersByTime(1000)).not.toThrow();
+    expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:export');
+    expect(cleanupDiagnostic).toHaveBeenCalledWith('downloadBlob: object URL revocation failed', failure);
+  });
+});
+
+describe('downloadBlob cleanup when delayed scheduling fails', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('keeps a successful download intact when the host timer throws', () => {
+    const schedulingFailure = new Error('timer unavailable');
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:export');
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    vi.spyOn(globalThis, 'setTimeout').mockImplementationOnce(() => {
+      throw schedulingFailure;
+    });
+
+    expect(() => downloadBlob(new Blob(['raster']), 'design', 'png')).not.toThrow();
+
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(click).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+    expect(report).toHaveBeenCalledWith('downloadBlob: object URL revocation scheduling failed', schedulingFailure);
+  });
+
+  it('attempts immediate URL revocation when scheduling fails before a click', () => {
+    const setupFailure = new Error('anchor creation failed');
+    const schedulingFailure = new Error('timer unavailable');
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:export');
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(document, 'createElement').mockImplementationOnce(() => {
+      throw setupFailure;
+    });
+    vi.spyOn(globalThis, 'setTimeout').mockImplementationOnce(() => {
+      throw schedulingFailure;
+    });
+
+    let thrown: unknown;
+    try {
+      downloadBlob(new Blob(['raster']), 'design', 'png');
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBe(setupFailure);
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:export');
+    expect(report).toHaveBeenCalledWith('downloadBlob: object URL revocation scheduling failed', schedulingFailure);
   });
 });
 

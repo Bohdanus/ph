@@ -2255,18 +2255,69 @@ export async function loadDocumentFile(file: File): Promise<ImageUploadResponse>
   return { fileName: file.name, image: await loadImageFile(file) };
 }
 
+function reportDownloadCleanupFailure(action: string, error: unknown) {
+  try {
+    console.error(`downloadBlob: ${action} failed`, error);
+  } catch {
+    // Diagnostics must not replace the operation result.
+  }
+}
+
+function removeDownloadLink(link: HTMLAnchorElement) {
+  try {
+    link.remove();
+  } catch (removeError) {
+    try {
+      const parent = link.parentNode;
+      if (!parent) return;
+      parent.removeChild(link);
+    } catch (fallbackError) {
+      reportDownloadCleanupFailure('anchor removal', removeError);
+      reportDownloadCleanupFailure('anchor removal fallback', fallbackError);
+    }
+  }
+}
+
 export function downloadBlob(blob: Blob, fileName: string, extension: string) {
   const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = withFileExtension(fileName, extension);
-  document.body.appendChild(link);
+  let link: HTMLAnchorElement | null = null;
+  let clickCompleted = false;
+  let primaryFailure: { error: unknown } | null = null;
+
   try {
+    link = document.createElement('a');
+    link.href = url;
+    link.download = withFileExtension(fileName, extension);
+    document.body.appendChild(link);
     link.click();
+    clickCompleted = true;
+  } catch (error) {
+    primaryFailure = { error };
   } finally {
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    if (link) removeDownloadLink(link);
+    try {
+      setTimeout(() => {
+        try {
+          URL.revokeObjectURL(url);
+        } catch (error) {
+          reportDownloadCleanupFailure('object URL revocation', error);
+        }
+      }, 1000);
+    } catch (error) {
+      reportDownloadCleanupFailure('object URL revocation scheduling', error);
+      // Never revoke early after a successful click: the browser may still need the URL.
+      // Before a completed click, make a final immediate release attempt instead of leaking it.
+      if (!clickCompleted) {
+        try {
+          URL.revokeObjectURL(url);
+        } catch (revokeError) {
+          reportDownloadCleanupFailure('object URL revocation', revokeError);
+        }
+      }
+    }
   }
+
+  if (primaryFailure) throw primaryFailure.error;
 }
 
 export const loadImageFile = async (file: File, detectedMimeType?: string): Promise<HTMLImageElement> => {
