@@ -499,6 +499,48 @@ describe('PatchToolArea', () => {
       expect(isDocumentGestureOpen()).toBe(false);
     });
 
+    it('releases the claim even when refused-preview cleanup throws', async () => {
+      const error = new Error('injected preview cleanup failure');
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      state.updateLayerByTool.mockResolvedValueOnce(false);
+      state.cancelLayerPreview.mockImplementationOnce(() => {
+        throw error;
+      });
+      const { area } = renderArea();
+      try {
+        fireEvent.pointerDown(area, { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
+        fireEvent.pointerUp(area, { button: 0, pointerId: 1, clientX: 70, clientY: 70 });
+        await act(async () => {
+          await Promise.resolve();
+        });
+        expect(state.cancelLayerPreview).toHaveBeenCalledWith('layer-1');
+        expect(log).toHaveBeenCalledWith(error);
+        expect(isDocumentGestureOpen()).toBe(false);
+      } finally {
+        log.mockRestore();
+      }
+    });
+
+    it('uses the final pointer position after a burst of preview moves', async () => {
+      const { area } = renderArea();
+      fireEvent.pointerDown(area, { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
+      for (let i = 0; i < 1000; i += 1) {
+        fireEvent.pointerMove(area, { pointerId: 1, clientX: 61 + i, clientY: 62 });
+      }
+      expect(state.tempUpdateLayer).toHaveBeenCalledTimes(1000);
+      expect(state.updateLayerByTool).not.toHaveBeenCalled();
+      fireEvent.pointerUp(area, { button: 0, pointerId: 1, clientX: 93, clientY: 89 });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(state.updateLayerByTool).toHaveBeenCalledOnce();
+      expect(state.updateLayerByTool).toHaveBeenCalledWith({
+        id: 'layer-1',
+        toolArgs: expect.objectContaining({ donorPoint: { x: 83, y: 79 } }),
+      });
+      expect(isDocumentGestureOpen()).toBe(false);
+    });
+
     it('still commits the patch when pointer capture was already lost', async () => {
       state.releasePointerCapture.mockImplementationOnce(() => {
         throw new Error('pointer capture already released');

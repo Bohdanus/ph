@@ -1,11 +1,3 @@
-import { patchWorkingBytes } from '../tools/patch-memory.ts';
-import { getWorkspaceLedger } from './open-admission-gate.ts';
-import {
-  checkedAdd,
-  checkedMul,
-  rgba8Bytes,
-  type Reservation,
-} from '../engine/memory/architecture-workspace-memory-ledger.ts';
 import { restoreToolRasterBacking } from './raster-processor-backing.ts';
 import { captureDataToken, checkDataToken } from '../engine/workspace/session-identity.ts';
 import { useCallback, useEffect, useRef } from 'react';
@@ -95,8 +87,6 @@ import type { LayerPresentationRequest } from './layer-presentation.ts';
 import {
   drawEvaluatedPresentation,
   evaluatePresentation,
-  getProcessorRasterSize,
-  processorPresentationBounds,
   operationsRetainedAfterBake,
   retainedPresentationOperations,
   stageProcessorInputForTool,
@@ -1944,49 +1934,7 @@ export const useLayers = () => {
     // guard the throw escapes `tempUpdateLayer` into a React event handler.
     let result: ToolResult;
     let input: ReturnType<typeof stageProcessorInputForTool> | null;
-    let patchReservation: Reservation | undefined;
     try {
-      // Patch's solver allocates dense arrays before returning a preview. Admit the entire
-      // synchronous staging/processing peak before the first presentation surface is created.
-      const ledger = toolArgs.toolName === 'patch' ? getWorkspaceLedger() : null;
-      if (ledger && bitmap && toolArgs.toolName === 'patch') {
-        const size = getProcessorRasterSize(processorPresentationBounds(layer));
-        const logicalBytes = rgba8Bytes(size.width, size.height);
-        const position = layer.presentationBounds ?? layer.pos;
-        const originalSize = getProcessorRasterSize(position);
-        const operations = layer.presentationBounds ? [] : retainedPresentationOperations(layer);
-        const needsSurface =
-          operations.length > 0 || bitmap.width !== originalSize.width || bitmap.height !== originalSize.height;
-        let stagingBytes = needsSurface ? logicalBytes : 0;
-        if (needsSurface && (bitmap.width > originalSize.width || bitmap.height > originalSize.height)) {
-          // Raster backing uses separate axis scales unless an affine operation was baked.
-          const scaleX = Math.max(1, bitmap.width / originalSize.width);
-          const scaleY = Math.max(1, bitmap.height / originalSize.height);
-          const transformed = operations.some((operation) => operation.kind === 'affine-transform');
-          const scale = Math.max(scaleX, scaleY);
-          const physicalBytes = rgba8Bytes(
-            Math.ceil(size.width * (transformed ? scale : scaleX)),
-            Math.ceil(size.height * (transformed ? scale : scaleY))
-          );
-          // Physical staging, baseline/readback and a restoration band can coexist.
-          stagingBytes = checkedAdd(
-            stagingBytes,
-            checkedAdd(checkedMul(2, logicalBytes), checkedMul(2, physicalBytes))
-          );
-        }
-        const previous = preview?.layer.tmpCanvas;
-        const previousBytes =
-          previous && previous !== bitmap && previous.width > 0 && previous.height > 0
-            ? rgba8Bytes(previous.width, previous.height)
-            : 0;
-        const peak = patchWorkingBytes(size, toolArgs.sourceRect, stagingBytes, previousBytes);
-        const grant = ledger.tryReserve(0, peak);
-        if (!grant.ok) {
-          console.error('Not enough workspace memory for this Patch preview.', grant.message);
-          return false;
-        }
-        patchReservation = grant.reservation;
-      }
       input = bitmap
         ? stageProcessorInputForTool(layer, bitmap, processor, commit === 'raster' && !isTransformArgs(toolArgs))
         : null;
@@ -2021,10 +1969,6 @@ export const useLayers = () => {
     } catch (error) {
       console.error(error);
       return false;
-    } finally {
-      // Release the transient peak on success or failure. A subsequent Patch includes
-      // the previous preview raster in its own peak estimate.
-      patchReservation?.fail();
     }
 
     const [canvas, positionPatch] = result;
