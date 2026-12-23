@@ -43,11 +43,12 @@ const validHeadRef = (ref) => ref.startsWith('refs/heads/') && ref.length > 11 &
 const pad = (value, width) => String(value).padEnd(width);
 
 function parseWorktrees(output) {
-  if (!Buffer.isBuffer(output) || !isUtf8(output) || !output.toString().endsWith('\0\0')) {
+  if (!Buffer.isBuffer(output) || !output.toString('latin1').endsWith('\0\0')) {
     throw new Error('Malformed worktree roster');
   }
   const branches = new Set();
-  for (const record of output.toString().slice(0, -2).split('\0\0')) {
+  // Worktree paths are arbitrary filesystem bytes. Only branch names need UTF-8.
+  for (const record of output.toString('latin1').slice(0, -2).split('\0\0')) {
     const fields = record.split('\0');
     if (!fields[0]?.startsWith('worktree ') || fields[0].length === 9) throw new Error('Malformed worktree roster');
     const refs = fields.filter((f) => f.startsWith('branch '));
@@ -64,7 +65,9 @@ function parseWorktrees(output) {
       throw new Error('Ambiguous worktree roster');
     }
     if (refs.length) {
-      const ref = refs[0].slice(7);
+      const bytes = Buffer.from(refs[0].slice(7), 'latin1');
+      if (!isUtf8(bytes)) throw new Error('Malformed worktree branch');
+      const ref = bytes.toString('utf8');
       if (!validHeadRef(ref)) throw new Error('Malformed worktree branch');
       branches.add(ref);
     }
@@ -224,7 +227,7 @@ export function scanOrphanBranches({
     unknown,
     incomplete,
     stopReason,
-    ranking: incomplete ? 'inspected-only' : 'complete',
+    ranking: inspected < candidates.length ? 'inspected-only' : unknown ? 'unknown-first' : 'complete',
     branches: limit === null ? rows : rows.slice(0, limit),
   };
 }
@@ -232,7 +235,7 @@ export function scanOrphanBranches({
 // Legacy array callers cannot see scan metadata. Refuse a truncated roster
 // rather than silently returning an incomplete list.
 export function collectOrphanBranches(options = {}) {
-  const scan = scanOrphanBranches(options);
+  const scan = scanOrphanBranches({ ...options, limit: null });
   if (scan.inspected < scan.count) {
     throw new Error('Incomplete orphan scan; use scanOrphanBranches for partial results');
   }
@@ -276,7 +279,7 @@ export function report(rows, { base = 'main', total = rows.length, scan } = {}) 
         scan.unknown +
         ' unknown (' +
         scan.stopReason +
-        '). Ranking covers inspected branches only.'
+        (scan.inspected < total ? '). Ranking covers inspected branches only.' : '). Unknown details are ranked first.')
     );
   }
   lines.push('');
