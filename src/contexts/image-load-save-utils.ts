@@ -2281,7 +2281,7 @@ function removeDownloadLink(link: HTMLAnchorElement) {
 export function downloadBlob(blob: Blob, fileName: string, extension: string) {
   const url = URL.createObjectURL(blob);
   let link: HTMLAnchorElement | null = null;
-  let clickCompleted = false;
+  let clickAttempted = false;
   let primaryFailure: { error: unknown } | null = null;
 
   try {
@@ -2289,8 +2289,8 @@ export function downloadBlob(blob: Blob, fileName: string, extension: string) {
     link.href = url;
     link.download = withFileExtension(fileName, extension);
     document.body.appendChild(link);
+    clickAttempted = true;
     link.click();
-    clickCompleted = true;
   } catch (error) {
     primaryFailure = { error };
   } finally {
@@ -2305,13 +2305,40 @@ export function downloadBlob(blob: Blob, fileName: string, extension: string) {
       }, 1000);
     } catch (error) {
       reportDownloadCleanupFailure('object URL revocation scheduling', error);
-      // Never revoke early after a successful click: the browser may still need the URL.
-      // Before a completed click, make a final immediate release attempt instead of leaking it.
-      if (!clickCompleted) {
+      // Never revoke early after attempting the click: the browser may still need the URL.
+      // Use the independent interval API as a delayed fallback after any click attempt.
+      // If every asynchronous scheduler is unavailable, retaining the URL is safer than
+      // revoking it while the browser may still be consuming the download.
+      if (!clickAttempted) {
         try {
           URL.revokeObjectURL(url);
         } catch (revokeError) {
           reportDownloadCleanupFailure('object URL revocation', revokeError);
+        }
+      } else {
+        try {
+          let revocationAttempted = false;
+          const fallbackTimer = setInterval(() => {
+            if (revocationAttempted) return;
+            revocationAttempted = true;
+            try {
+              clearInterval(fallbackTimer);
+            } catch (clearError) {
+              reportDownloadCleanupFailure('object URL revocation fallback timer cleanup', clearError);
+              try {
+                clearTimeout(fallbackTimer);
+              } catch (fallbackClearError) {
+                reportDownloadCleanupFailure('object URL revocation fallback timeout cleanup', fallbackClearError);
+              }
+            }
+            try {
+              URL.revokeObjectURL(url);
+            } catch (revokeError) {
+              reportDownloadCleanupFailure('object URL revocation', revokeError);
+            }
+          }, 1000);
+        } catch (fallbackError) {
+          reportDownloadCleanupFailure('object URL revocation fallback scheduling', fallbackError);
         }
       }
     }

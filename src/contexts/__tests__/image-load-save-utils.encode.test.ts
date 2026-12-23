@@ -258,12 +258,18 @@ describe('downloadBlob cleanup when delayed scheduling fails', () => {
     vi.restoreAllMocks();
   });
 
-  it('keeps a successful download intact when the host timer throws', () => {
+  it('uses a delayed interval fallback when the host timeout throws after a successful click', () => {
     const schedulingFailure = new Error('timer unavailable');
     const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:export');
     const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
     const report = vi.spyOn(console, 'error').mockImplementation(() => {});
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    let intervalCallback: (() => void) | undefined;
+    const intervalId = {} as ReturnType<typeof globalThis.setInterval>;
+    const setInterval = vi.spyOn(globalThis, 'setInterval').mockImplementationOnce((callback) => {
+      intervalCallback = callback as () => void;
+      return intervalId;
+    });
     vi.spyOn(globalThis, 'setTimeout').mockImplementationOnce(() => {
       throw schedulingFailure;
     });
@@ -273,7 +279,107 @@ describe('downloadBlob cleanup when delayed scheduling fails', () => {
     expect(createObjectURL).toHaveBeenCalledTimes(1);
     expect(click).toHaveBeenCalledTimes(1);
     expect(revokeObjectURL).not.toHaveBeenCalled();
+    expect(setInterval).toHaveBeenCalledWith(expect.any(Function), 1000);
     expect(report).toHaveBeenCalledWith('downloadBlob: object URL revocation scheduling failed', schedulingFailure);
+
+    expect(intervalCallback).toBeDefined();
+    intervalCallback?.();
+    expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:export');
+    intervalCallback?.();
+    expect(revokeObjectURL).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the URL alive when the click attempt throws and timeout scheduling also fails', () => {
+    const clickFailure = new Error('click handler failed');
+    const timeoutFailure = new Error('timeout unavailable');
+    const intervalId = {} as ReturnType<typeof globalThis.setInterval>;
+    let intervalCallback: (() => void) | undefined;
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:export');
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {
+      throw clickFailure;
+    });
+    vi.spyOn(globalThis, 'setTimeout').mockImplementationOnce(() => {
+      throw timeoutFailure;
+    });
+    vi.spyOn(globalThis, 'setInterval').mockImplementationOnce((callback) => {
+      intervalCallback = callback as () => void;
+      return intervalId;
+    });
+
+    let thrown: unknown;
+    try {
+      downloadBlob(new Blob(['raster']), 'design', 'png');
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBe(clickFailure);
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+    expect(intervalCallback).toBeDefined();
+    expect(report).toHaveBeenCalledWith('downloadBlob: object URL revocation scheduling failed', timeoutFailure);
+    intervalCallback?.();
+    expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:export');
+  });
+
+  it('does not revoke early when both delayed schedulers fail after a successful click', () => {
+    const timeoutFailure = new Error('timeout unavailable');
+    const intervalFailure = new Error('interval unavailable');
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    vi.spyOn(globalThis, 'setTimeout').mockImplementationOnce(() => {
+      throw timeoutFailure;
+    });
+    vi.spyOn(globalThis, 'setInterval').mockImplementationOnce(() => {
+      throw intervalFailure;
+    });
+
+    expect(() => downloadBlob(new Blob(['raster']), 'design', 'png')).not.toThrow();
+
+    expect(click).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+    expect(report).toHaveBeenCalledWith('downloadBlob: object URL revocation scheduling failed', timeoutFailure);
+    expect(report).toHaveBeenCalledWith(
+      'downloadBlob: object URL revocation fallback scheduling failed',
+      intervalFailure
+    );
+  });
+
+  it('cancels the interval through clearTimeout if clearInterval throws', () => {
+    const timeoutFailure = new Error('timeout unavailable');
+    const clearFailure = new Error('interval cleanup unavailable');
+    const intervalId = {} as ReturnType<typeof globalThis.setInterval>;
+    let intervalCallback: (() => void) | undefined;
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:export');
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    vi.spyOn(globalThis, 'setTimeout').mockImplementationOnce(() => {
+      throw timeoutFailure;
+    });
+    vi.spyOn(globalThis, 'setInterval').mockImplementationOnce((callback) => {
+      intervalCallback = callback as () => void;
+      return intervalId;
+    });
+    vi.spyOn(globalThis, 'clearInterval').mockImplementationOnce(() => {
+      throw clearFailure;
+    });
+    const clearTimeout = vi.spyOn(globalThis, 'clearTimeout');
+
+    expect(() => downloadBlob(new Blob(['raster']), 'design', 'png')).not.toThrow();
+    expect(intervalCallback).toBeDefined();
+    intervalCallback?.();
+
+    expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:export');
+    expect(clearTimeout).toHaveBeenCalledExactlyOnceWith(intervalId);
+    expect(report).toHaveBeenCalledWith(
+      'downloadBlob: object URL revocation fallback timer cleanup failed',
+      clearFailure
+    );
+    intervalCallback?.();
+    expect(revokeObjectURL).toHaveBeenCalledTimes(1);
   });
 
   it('attempts immediate URL revocation when scheduling fails before a click', () => {
