@@ -1,5 +1,6 @@
+import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 
 export const E2E_MEMORY_LIMIT = 8589934592;
 const ROOT = '/sys/fs/cgroup';
@@ -25,9 +26,53 @@ export function readMemoryEvents(path) {
   );
 }
 export function verifyE2eMemoryCap({ limitBytes = E2E_MEMORY_LIMIT } = {}) {
-  if (process.platform !== 'linux') throw new Error('Linux cgroup v2 is required');
   if (!Number.isSafeInteger(limitBytes) || limitBytes < 1 || limitBytes > E2E_MEMORY_LIMIT)
     throw new Error('Invalid E2E memory limit');
+  if (process.platform === 'darwin') return { backend: 'not-applicable' };
+  if (process.platform === 'win32') {
+    const helper = process.env.PH_E2E_WINDOWS_JOB_HELPER;
+    if (!helper || !isAbsolute(helper)) throw new Error('A Windows job supervisor is required');
+    let result;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      // libuv normally adds its own immediate job to spawned processes.
+      // Detached spawning avoids that extra job without requesting breakaway
+      // from the enclosing memory boundary.
+      try {
+        result = spawnSync(helper, ['--verify-job', String(limitBytes)], {
+          encoding: 'utf8',
+          detached: true,
+          windowsHide: true,
+          timeout: 10000,
+        });
+      } catch (error) {
+        result = { error };
+      }
+      if (!result.error || result.pid || !['UNKNOWN', 'EBUSY', 'EACCES', 'EPERM'].includes(result.error.code)) break;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100 * (attempt + 1));
+    }
+    if (result.error || result.status !== 0)
+      throw new Error(
+        'Windows job memory boundary could not be verified: ' +
+          (result.error?.message || result.stderr || result.status)
+      );
+    let receipt;
+    try {
+      receipt = JSON.parse(result.stdout);
+    } catch {
+      throw new Error('Invalid Windows job verification receipt');
+    }
+    if (
+      receipt.backend !== 'windows-job-object' ||
+      receipt.metric !== 'job-committed-bytes' ||
+      !Number.isSafeInteger(receipt.memoryMaxBytes) ||
+      receipt.memoryMaxBytes < 1 ||
+      receipt.memoryMaxBytes > limitBytes
+    )
+      throw new Error('Invalid Windows job verification receipt');
+    return { ...receipt, swapMaxBytes: null };
+  }
+  if (process.platform !== 'linux') throw new Error('Unsupported E2E memory boundary platform');
+
   const entry = read('/proc/self/cgroup')
     .split('\n')
     .find((line) => line.startsWith('0::/'));

@@ -15,6 +15,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { E2E_MEMORY_LIMIT, readMemoryEvents, readMemoryPeak, verifyE2eMemoryCap } from './lib/e2e-memory-cap.mjs';
+import { superviseWindowsMemory } from './e2e-run/windows-memory-cap.mjs';
 
 const self = fileURLToPath(import.meta.url);
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -168,6 +169,11 @@ async function supervise(argv) {
     if (receiptPath) writeFileSync(receiptPath, line + '\n', { mode: 0o600 });
     console.error('E2E_MEMORY_CAP_RECEIPT ' + line);
   };
+  if (process.platform === 'win32') {
+    Object.assign(receipt, await superviseWindowsMemory(argv, limitBytes));
+    emit();
+    return receipt.exitCode;
+  }
   if (process.platform !== 'linux') {
     receipt.classification = 'not-applicable';
     const child = spawn(argv[0], argv.slice(1), { stdio: 'inherit', env: process.env });
