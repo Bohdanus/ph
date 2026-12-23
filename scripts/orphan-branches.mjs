@@ -29,84 +29,233 @@
  * `npm run repo:state`, because a report that answered "it could not read the worktree list" with
  * exit 0 is the surface a person trusts most.
  */
-import { execFileSync, spawnSync } from 'node:child_process';
-
+import { spawnSync } from 'node:child_process';
+import { isUtf8 } from 'node:buffer';
+import { performance } from 'node:perf_hooks';
 import { isEntryPoint } from './lib/entrypoint.mjs';
-const git = (args, cwd) =>
-  execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
 
+const DEFAULT_SCAN_LIMIT = 100;
+const DEFAULT_TIMEOUT_MS = 30_000;
+const COMMAND_TIMEOUT_MS = 5_000;
+const MAX_OUTPUT = 16 * 1024 * 1024;
+const OID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+const validHeadRef = (ref) => ref.startsWith('refs/heads/') && ref.length > 11 && !/[\x00-\x20\x7f]/.test(ref);
 const pad = (value, width) => String(value).padEnd(width);
 
-/**
- * Branches whose tip `base` does not contain, with no worktree holding them.
- *
- * `--no-merged` is the definition of unmerged: git itself decides, so this cannot drift from
- * `git branch --merged` the way a merge-base comparison written by hand would.
- *
- * A branch WITH a worktree is excluded, because `worktree-inventory.mjs` already reports it with
- * an action attached, and printing it here too would be two homes for one branch.
- */
-export function collectOrphanBranches({ cwd, base = 'main' } = {}) {
-  const root = cwd ?? process.cwd();
-  // Prefer a local branch for short names. Git otherwise prefers a same-named
-  // tag, which can silently turn a real orphan into an apparently merged one.
-  const localRef = 'refs/heads/' + base;
-  const lookup = base.startsWith('refs/')
-    ? null
-    : spawnSync('git', ['show-ref', '--verify', '--quiet', localRef], { cwd: root });
-  if (lookup && (lookup.error || lookup.signal || ![0, 1].includes(lookup.status))) {
-    throw new Error('Could not inspect local base reference');
+function parseWorktrees(output) {
+  if (!Buffer.isBuffer(output) || !output.toString('latin1').endsWith('\0\0')) {
+    throw new Error('Malformed worktree roster');
   }
-  const baseCommit = git(
-    ['rev-parse', '--verify', '--end-of-options', (lookup?.status === 0 ? localRef : base) + '^{commit}'],
-    root
-  ).trim();
-  const merged = new Set();
-  for (const line of git(['worktree', 'list', '--porcelain'], root).split('\n')) {
-    if (!line.startsWith('branch refs/heads/')) continue;
-    merged.add(line.slice('branch refs/heads/'.length).trim());
+  const branches = new Set();
+  // Worktree paths are arbitrary filesystem bytes. Only branch names need UTF-8.
+  for (const record of output.toString('latin1').slice(0, -2).split('\0\0')) {
+    const fields = record.split('\0');
+    if (!fields[0]?.startsWith('worktree ') || fields[0].length === 9) throw new Error('Malformed worktree roster');
+    const refs = fields.filter((f) => f.startsWith('branch '));
+    const detached = fields.includes('detached');
+    const bare = fields.includes('bare');
+    const heads = fields.filter((f) => f.startsWith('HEAD '));
+    if (
+      (!bare && (heads.length !== 1 || !OID.test(heads[0].slice(5)))) ||
+      fields.slice(1).some((f) => !/^(HEAD |branch |detached$|bare$|locked(?: |$)|prunable(?: |$))/.test(f))
+    ) {
+      throw new Error('Malformed worktree roster');
+    }
+    if (refs.length > 1 || Number(refs.length > 0) + Number(detached) + Number(bare) !== 1) {
+      throw new Error('Ambiguous worktree roster');
+    }
+    if (refs.length) {
+      const bytes = Buffer.from(refs[0].slice(7), 'latin1');
+      if (!isUtf8(bytes)) throw new Error('Malformed worktree branch');
+      const ref = bytes.toString('utf8');
+      if (!validHeadRef(ref)) throw new Error('Malformed worktree branch');
+      branches.add(ref);
+    }
   }
+  return branches;
+}
 
-  const listing = git(
-    ['branch', '--no-merged', baseCommit, '--format=%(refname)%09%(objectname)%09%(committerdate:iso-strict)'],
-    root
-  )
-    .split('\n')
-    .filter(Boolean);
-
-  const rows = [];
-  for (const line of listing) {
-    const [ref, tip, date] = line.split('\t');
-    if (!ref?.startsWith('refs/heads/')) continue;
-    const name = ref.slice('refs/heads/'.length);
-    if (!name || merged.has(name)) continue;
-    rows.push(describeBranch(root, { name, tip, date, base, baseCommit }));
+function parseRoster(output, held) {
+  if (!Buffer.isBuffer(output) || !isUtf8(output)) throw new Error('Malformed branch roster');
+  const raw = output.toString();
+  if (raw && !raw.endsWith('\n')) throw new Error('Truncated branch roster');
+  const seen = new Set();
+  const candidates = [];
+  for (const line of raw ? raw.slice(0, -1).split('\n') : []) {
+    const fields = line.split('\t');
+    const [ref, tip, date] = fields;
+    if (
+      fields.length !== 3 ||
+      !validHeadRef(ref) ||
+      !OID.test(tip) ||
+      !/^\d{4}-\d\d-\d\dT/.test(date) ||
+      seen.has(ref)
+    ) {
+      throw new Error('Malformed branch roster');
+    }
+    seen.add(ref);
+    if (!held.has(ref)) candidates.push({ name: ref.slice(11), tip, date });
   }
-  // Unknown results first, then conflicts, because a branch nobody can merge differs from a branch
-  // nobody has looked at; then how far behind, because that is the cost of looking late.
-  rows.sort((a, b) => {
-    if (a.conflicts < 0 !== b.conflicts < 0) return a.conflicts < 0 ? -1 : 1;
-    return b.conflicts - a.conflicts || b.behind - a.behind || (a.name < b.name ? -1 : 1);
-  });
-  return rows;
+  // Git's output order may be affected by configuration. Pin our own order for partial scans.
+  return candidates.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
 /**
- * Count distinct unmerged index paths from Git's NUL-delimited output.
- * A conflicted result without paths is unknown, including failures for which
- * Git also returns status 1. Never interpret diagnostic prose as a clean merge.
+ * Enumerate pinned candidates first, then inspect a bounded, deterministic prefix.
+ * Git may write merge-tree objects to the object database. No ref, index or
+ * worktree is changed. The roster is a point-in-time observation, not a lock.
+ * A negative detail means unknown. The injected runner and clock support
+ * deterministic failure and deadline tests.
+ */
+export function scanOrphanBranches({
+  cwd,
+  base = 'main',
+  limit = null,
+  scanLimit = DEFAULT_SCAN_LIMIT,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  run = spawnSync,
+  now = () => performance.now(),
+} = {}) {
+  if (
+    !Number.isSafeInteger(scanLimit) ||
+    scanLimit < 0 ||
+    scanLimit > 1000 ||
+    !Number.isSafeInteger(timeoutMs) ||
+    timeoutMs < 1 ||
+    timeoutMs > 120_000 ||
+    (limit !== null && (!Number.isSafeInteger(limit) || limit < 0 || limit > 10_000))
+  ) {
+    throw new Error('Invalid scan limits');
+  }
+  const root = cwd ?? process.cwd();
+  const deadline = now() + timeoutMs;
+  const invoke = (args) => {
+    const remaining = Math.floor(deadline - now());
+    if (remaining < 1) return null;
+    return run('git', args, {
+      cwd: root,
+      encoding: 'buffer',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      maxBuffer: MAX_OUTPUT,
+      timeout: Math.min(COMMAND_TIMEOUT_MS, remaining),
+      killSignal: 'SIGKILL',
+      windowsHide: true,
+    });
+  };
+  const requireOutput = (args) => {
+    const r = invoke(args);
+    if (!r || r.error || r.signal || r.status !== 0 || !Buffer.isBuffer(r.stdout)) {
+      throw new Error('Could not read repository roster or base');
+    }
+    return r.stdout;
+  };
+  let baseRef = base;
+  if (!base.startsWith('refs/')) {
+    const lookup = invoke(['show-ref', '--verify', '--quiet', 'refs/heads/' + base]);
+    if (!lookup || lookup.error || lookup.signal || ![0, 1].includes(lookup.status)) {
+      throw new Error('Could not inspect local base reference');
+    }
+    if (lookup.status === 0) baseRef = 'refs/heads/' + base;
+  }
+  const baseCommit = requireOutput(['rev-parse', '--verify', '--end-of-options', baseRef + '^{commit}'])
+    .toString()
+    .trim();
+  if (!OID.test(baseCommit)) throw new Error('Malformed base commit');
+  const held = parseWorktrees(requireOutput(['worktree', 'list', '--porcelain', '-z']));
+  const candidates = parseRoster(
+    requireOutput([
+      'branch',
+      '--no-merged',
+      baseCommit,
+      '--format=%(refname)%09%(objectname)%09%(committerdate:iso-strict)',
+    ]),
+    held
+  );
+  const count = (args) => {
+    const r = invoke(args);
+    if (!r || r.error || r.signal || r.status !== 0 || !Buffer.isBuffer(r.stdout)) return -1;
+    const value = r.stdout.toString('latin1').trim();
+    if (!/^(0|[1-9]\d*)$/.test(value) || !Number.isSafeInteger(Number(value))) return -1;
+    return Number(value);
+  };
+  const conflicts = (tip) => {
+    const r = invoke(['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', baseCommit, tip]);
+    if (!r || r.error || r.signal || (Buffer.isBuffer(r.stderr) && r.stderr.length)) return -1;
+    return parseMergeTreeResult(r.status, r.stdout);
+  };
+  const rows = [];
+  const cap = limit === 0 ? 0 : scanLimit;
+  for (const { name, tip, date } of candidates) {
+    if (rows.length >= cap || now() >= deadline) break;
+    rows.push({
+      name,
+      base,
+      tip,
+      lastCommit: date.slice(0, 10),
+      behind: count(['rev-list', '--count', tip + '..' + baseCommit]),
+      ahead: count(['rev-list', '--count', baseCommit + '..' + tip]),
+      conflicts: conflicts(tip),
+    });
+  }
+  const unknown = rows.filter((r) => r.behind < 0 || r.ahead < 0 || r.conflicts < 0).length;
+  rows.sort((a, b) => {
+    const au = a.behind < 0 || a.ahead < 0 || a.conflicts < 0;
+    const bu = b.behind < 0 || b.ahead < 0 || b.conflicts < 0;
+    if (au !== bu) return au ? -1 : 1;
+    return b.conflicts - a.conflicts || b.behind - a.behind || (a.name < b.name ? -1 : 1);
+  });
+  const inspected = rows.length;
+  const incomplete = inspected < candidates.length || unknown > 0;
+  const stopReason =
+    inspected < candidates.length
+      ? limit === 0
+        ? 'limit-zero'
+        : now() >= deadline
+          ? 'deadline'
+          : 'scan-limit'
+      : unknown
+        ? 'unknown-results'
+        : null;
+  return {
+    base,
+    baseCommit,
+    count: candidates.length,
+    total: candidates.length,
+    scanLimit,
+    timeoutMs,
+    inspected,
+    unknown,
+    incomplete,
+    stopReason,
+    ranking: inspected < candidates.length ? 'inspected-only' : unknown ? 'unknown-first' : 'complete',
+    branches: limit === null ? rows : rows.slice(0, limit),
+  };
+}
+
+// Legacy array callers cannot see scan metadata. Refuse a truncated roster
+// rather than silently returning an incomplete list.
+export function collectOrphanBranches(options = {}) {
+  const scan = scanOrphanBranches({ ...options, limit: null });
+  if (scan.inspected < scan.count) {
+    throw new Error('Incomplete orphan scan; use scanOrphanBranches for partial results');
+  }
+  return scan.branches;
+}
+
+/**
+ * Count distinct unmerged paths from Git's NUL-delimited output.
+ * A conflicted result without paths is unknown.
  */
 export function parseMergeTreeResult(status, output) {
   if ((status !== 0 && status !== 1) || !Buffer.isBuffer(output) || output.at(-1) !== 0) return -1;
   const firstEnd = output.indexOf(0);
   if (firstEnd < 0) return -1;
-  const tree = output.subarray(0, firstEnd).toString('ascii');
-  if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(tree)) return -1;
+  const tree = output.subarray(0, firstEnd).toString('latin1');
+  if (!OID.test(tree)) return -1;
   const paths = new Set();
   for (let start = firstEnd + 1; start < output.length;) {
     const end = output.indexOf(0, start);
     if (end <= start) return -1;
-    // Keep distinct byte sequences distinct even for non-UTF-8 Git paths.
     paths.add(output.subarray(start, end).toString('hex'));
     start = end + 1;
   }
@@ -114,86 +263,88 @@ export function parseMergeTreeResult(status, output) {
   return paths.size || -1;
 }
 
-function describeBranch(root, { name, tip, date, base, baseCommit }) {
-  const behind = count(root, ['rev-list', '--count', `${tip}..${baseCommit}`]);
-  const ahead = count(root, ['rev-list', '--count', `${baseCommit}..${tip}`]);
-  return {
-    name,
-    base,
-    lastCommit: (date ?? '').slice(0, 10),
-    behind,
-    ahead,
-    conflicts: conflicts(root, tip, baseCommit),
-  };
-}
-
-function conflicts(root, name, base) {
-  const result = spawnSync('git', ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', base, name], {
-    cwd: root,
-    maxBuffer: 64 * 1024 * 1024,
-    windowsHide: true,
-  });
-  if (result.error || result.signal) return -1;
-  return parseMergeTreeResult(result.status, result.stdout);
-}
-
-function count(root, args) {
-  return Number(git(args, root).trim() || 0);
-}
-
-export function report(rows, { base = 'main', total = rows.length } = {}) {
-  if (total === 0) return `orphan-branches: none. Every branch \`${base}\` does not contain has a worktree.`;
+export function report(rows, { base = 'main', total = rows.length, scan } = {}) {
+  if (total === 0) return 'orphan-branches: none. Every branch not contained by ' + base + ' has a worktree.';
   const lines = [
-    `orphan-branches — ${total} branch(es) \`${base}\` does not contain, with no worktree holding them.`,
-    `Behind is how far \`${base}\` has moved; ahead is how many commits it lacks; conflicts counts unmerged paths (? = unknown).`,
-    '',
+    'orphan-branches — ' + total + ' branch(es) ' + base + ' does not contain, with no worktree holding them.',
+    'Behind is how far the base has moved; ahead is how many commits it lacks; ? = unknown.',
   ];
-  if (rows.length === 0) lines.push('  No branches shown.');
-  for (const r of rows) {
-    const conflicts = r.conflicts < 0 ? '?' : String(r.conflicts);
+  if (scan && scan.incomplete) {
     lines.push(
-      `  ${pad(r.name, 46)} ${pad(conflicts, 4)} conflicts  ${pad(r.behind, 6)} behind  ` +
-        `${pad(r.ahead, 4)} ahead  last commit ${r.lastCommit}`
+      'Incomplete scan: ' +
+        scan.inspected +
+        '/' +
+        total +
+        ' inspected, ' +
+        scan.unknown +
+        ' unknown (' +
+        scan.stopReason +
+        (scan.inspected < total ? '). Ranking covers inspected branches only.' : '). Unknown details are ranked first.')
     );
   }
   lines.push('');
+  if (rows.length === 0) lines.push('  No branches shown.');
+  for (const r of rows) {
+    const value = (n) => (n < 0 ? '?' : String(n));
+    lines.push(
+      '  ' +
+        pad(r.name, 46) +
+        ' ' +
+        pad(value(r.conflicts), 4) +
+        ' conflicts  ' +
+        pad(value(r.behind), 6) +
+        ' behind  ' +
+        pad(value(r.ahead), 4) +
+        ' ahead  last commit ' +
+        r.lastCommit
+    );
+  }
   lines.push(
-    '  Nothing here is retired by this command. Read `docs/ORCHESTRATION.md#landing` before landing or disposing one.'
+    '',
+    '  Nothing here is retired by this command. Read docs/ORCHESTRATION.md#landing before landing or disposing one.'
   );
   return lines.join('\n');
 }
 
-export function main(argv, { cwd = process.cwd() } = {}) {
-  const base = valueOf(argv, '--base') ?? 'main';
-  const limits = argv.filter((arg) => arg === '--limit' || arg.startsWith('--limit='));
-  const max = valueOf(argv, '--limit');
+function integerOption(argv, flag, max, min = 0) {
+  const occurrences = argv.filter((arg) => arg === flag || arg.startsWith(flag + '='));
+  if (!occurrences.length) return null;
+  const at = argv.indexOf(flag);
+  const value = at < 0 ? null : argv[at + 1];
   if (
-    limits.length > 1 ||
-    limits.some((arg) => arg !== '--limit') ||
-    (limits.length && (max === null || !/^(0|[1-9]\d*)$/.test(max) || Number(max) > 10_000))
+    occurrences.length !== 1 ||
+    value === null ||
+    !/^(0|[1-9]\d*)$/.test(value) ||
+    !Number.isSafeInteger(Number(value)) ||
+    Number(value) < min ||
+    Number(value) > max
   ) {
-    throw new Error('--limit must be an integer from 0 to 10000');
+    throw new Error(flag + ' must be an integer from ' + min + ' to ' + max);
   }
-  const rows = collectOrphanBranches({ cwd, base });
-  const json = argv.includes('--json');
-  const shown = max !== null ? rows.slice(0, Number(max)) : rows;
-  const payload = json
-    ? { base, count: rows.length, branches: shown }
-    : `${report(shown, { base, total: rows.length })}\n\n  ${rows.length} total.`;
-  process.stdout.write(`${json ? JSON.stringify(payload) : payload}\n`);
-  return 0;
+  return Number(value);
 }
 
-function valueOf(argv, flag) {
-  const at = argv.indexOf(flag);
-  return at === -1 ? null : (argv[at + 1] ?? null);
+export function main(argv, { cwd = process.cwd() } = {}) {
+  const baseAt = argv.indexOf('--base');
+  const base = baseAt < 0 ? 'main' : argv[baseAt + 1];
+  if (!base || base.startsWith('--')) throw new Error('--base requires a reference');
+  const limit = integerOption(argv, '--limit', 10_000);
+  const scanLimit = integerOption(argv, '--scan-limit', 1000) ?? DEFAULT_SCAN_LIMIT;
+  const timeoutMs = integerOption(argv, '--timeout-ms', 120_000, 1) ?? DEFAULT_TIMEOUT_MS;
+  const scan = scanOrphanBranches({ cwd, base, limit, scanLimit, timeoutMs });
+  const json = argv.includes('--json');
+  const payload = json
+    ? scan
+    : report(scan.branches, { base, total: scan.count, scan }) + '\n\n  ' + scan.count + ' total.';
+  process.stdout.write((json ? JSON.stringify(payload) : payload) + '\n');
+  return 0;
 }
 
 if (isEntryPoint(import.meta.url)) {
   try {
     process.exit(main(process.argv.slice(2)));
   } catch (err) {
-    process.stderr.write(`orphan-branches: could not read this repository — ${err.message}\n`);
+    process.stderr.write('orphan-branches: could not read this repository — ' + err.message + '\n');
     process.exit(1);
   }
 }
