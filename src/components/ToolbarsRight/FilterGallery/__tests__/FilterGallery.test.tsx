@@ -53,6 +53,18 @@ const heldHandlers = (element: Element) => {
   return (element as unknown as Record<string, Record<string, (...args: unknown[]) => void>>)[key]!;
 };
 
+const captureQueuedHandlers = () => {
+  return {
+    change: heldHandlers(screen.getAllByRole('checkbox', { name: 'Show Invert' })[0]!).onChange!,
+    remove: heldHandlers(screen.getAllByRole('button', { name: 'Delete Invert' })[0]!).onClick!,
+    down: heldHandlers(screen.getAllByRole('button', { name: 'Move Invert down' })[0]!).onClick!,
+    up: heldHandlers(screen.getAllByRole('button', { name: 'Move Invert up' })[1]!).onClick!,
+    add: heldHandlers(screen.getByRole('button', { name: 'Add Invert' })).onClick!,
+    cancel: heldHandlers(screen.getByTestId('filter-gallery-cancel')).onClick!,
+    apply: heldHandlers(screen.getByTestId('filter-gallery-apply')).onClick!,
+  };
+};
+
 describe('FilterGallery', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -188,6 +200,33 @@ describe('FilterGallery', () => {
     expect(hooks.setToolArgs).not.toHaveBeenCalled();
   });
 
+  it('captures live handlers with observable effects before Apply', async () => {
+    hooks.toolArgs = { toolName: 'filter', stack: stackOf('f1', 'f2') };
+    hooks.applyStack.mockResolvedValueOnce({ ok: false, refusal: rasterCommandFailure('filter', 'commit-refused') });
+    render(<FilterGallery />);
+    const queued = captureQueuedHandlers();
+    const changes = [
+      () => queued.change({ target: { checked: false } }),
+      () => queued.remove(),
+      () => queued.down(),
+      () => queued.up(),
+      () => queued.add(),
+    ];
+    for (const change of changes) {
+      vi.clearAllMocks();
+      await act(async () => change());
+      expect(hooks.setToolArgs).toHaveBeenCalledTimes(1);
+      expect(hooks.previewStack).toHaveBeenCalledTimes(1);
+    }
+    vi.clearAllMocks();
+    await act(async () => queued.cancel());
+    expect(hooks.cancelPreview).toHaveBeenCalledTimes(1);
+    expect(hooks.setToolArgs).toHaveBeenCalledTimes(1);
+    vi.clearAllMocks();
+    await act(async () => queued.apply());
+    expect(hooks.applyStack).toHaveBeenCalledTimes(1);
+  });
+
   it('ignores stale handlers captured before Apply starts', async () => {
     // Two entries, so Down is live on the first and Up on the second.
     hooks.toolArgs = { toolName: 'filter', stack: stackOf('f1', 'f2') };
@@ -200,18 +239,10 @@ describe('FilterGallery', () => {
     );
     render(<FilterGallery />);
     // Disabled controls stop new clicks only once React has rendered them; these were captured before.
-    const queued = {
-      change: heldHandlers(screen.getAllByRole('checkbox', { name: 'Show Invert' })[0]!).onChange!,
-      remove: heldHandlers(screen.getAllByRole('button', { name: 'Delete Invert' })[0]!).onClick!,
-      down: heldHandlers(screen.getAllByRole('button', { name: 'Move Invert down' })[0]!).onClick!,
-      up: heldHandlers(screen.getAllByRole('button', { name: 'Move Invert up' })[1]!).onClick!,
-      add: heldHandlers(screen.getByRole('button', { name: 'Add Invert' })).onClick!,
-      cancel: heldHandlers(screen.getByTestId('filter-gallery-cancel')).onClick!,
-      apply: heldHandlers(screen.getByTestId('filter-gallery-apply')).onClick!,
-    };
+    const queued = captureQueuedHandlers();
     fireEvent.click(screen.getByTestId('filter-gallery-apply'));
 
-    act(() => {
+    await act(async () => {
       queued.change({ target: { checked: false } });
       queued.remove();
       queued.down();
@@ -219,6 +250,7 @@ describe('FilterGallery', () => {
       queued.add();
       queued.cancel();
       queued.apply();
+      await Promise.resolve();
     });
 
     expect(hooks.applyStack).toHaveBeenCalledTimes(1);
