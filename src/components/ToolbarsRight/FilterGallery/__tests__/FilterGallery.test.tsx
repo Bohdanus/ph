@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import { StrictMode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import FilterGallery from '../FilterGallery.tsx';
 import type { FilterStack } from '../../../../filters/filter-stack.ts';
@@ -41,6 +42,17 @@ const stackOf = (...ids: string[]): FilterStack => ({
   filters: ids.map((id) => ({ id, type: 'adjustment.invert', enabled: true })) as FilterStack['filters'],
 });
 
+/**
+ * Capture stale closures from React DOM's private props field for this regression test.
+ * This deliberately exercises the handler fence directly; live disabled controls are tested separately.
+ * If React changes the field, fail explicitly so the test seam can be updated.
+ */
+const heldHandlers = (element: Element) => {
+  const key = Object.keys(element).find((name) => name.startsWith('__reactProps$'));
+  if (!key) throw new Error('React attached no props to the element: its __reactProps$ key may have been renamed');
+  return (element as unknown as Record<string, Record<string, (...args: unknown[]) => void>>)[key]!;
+};
+
 describe('FilterGallery', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -66,8 +78,8 @@ describe('FilterGallery', () => {
   });
 
   it('puts Up before Down and disables each at its end of the list', () => {
-    // The stack normaliser drops duplicate filter types, so order wiring is checked on the first
-    // and only entry: Up is disabled at the top and Down at the bottom.
+    // A single entry is at both ends of the list, so Up and Down are both disabled on it. The
+    // fenced tests below use two entries, where each is live on one of them.
     render(<FilterGallery />);
     expect(screen.getByRole('button', { name: 'Move Invert up' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Move Invert down' })).toBeDisabled();
@@ -174,6 +186,111 @@ describe('FilterGallery', () => {
     act(() => hooks.options?.onDraftDiscarded?.());
     await act(async () => finish({ ok: true }));
     expect(hooks.setToolArgs).not.toHaveBeenCalled();
+  });
+
+  it('ignores stale handlers captured before Apply starts', async () => {
+    // Two entries, so Down is live on the first and Up on the second.
+    hooks.toolArgs = { toolName: 'filter', stack: stackOf('f1', 'f2') };
+    let finish: (result: RasterCommandResult) => void = () => {};
+    hooks.applyStack.mockImplementation(
+      () =>
+        new Promise<RasterCommandResult>((resolve) => {
+          finish = resolve;
+        })
+    );
+    render(<FilterGallery />);
+    // Disabled controls stop new clicks only once React has rendered them; these were captured before.
+    const queued = {
+      change: heldHandlers(screen.getAllByRole('checkbox', { name: 'Show Invert' })[0]!).onChange!,
+      remove: heldHandlers(screen.getAllByRole('button', { name: 'Delete Invert' })[0]!).onClick!,
+      down: heldHandlers(screen.getAllByRole('button', { name: 'Move Invert down' })[0]!).onClick!,
+      up: heldHandlers(screen.getAllByRole('button', { name: 'Move Invert up' })[1]!).onClick!,
+      add: heldHandlers(screen.getByRole('button', { name: 'Add Invert' })).onClick!,
+      cancel: heldHandlers(screen.getByTestId('filter-gallery-cancel')).onClick!,
+      apply: heldHandlers(screen.getByTestId('filter-gallery-apply')).onClick!,
+    };
+    fireEvent.click(screen.getByTestId('filter-gallery-apply'));
+
+    act(() => {
+      queued.change({ target: { checked: false } });
+      queued.remove();
+      queued.down();
+      queued.up();
+      queued.add();
+      queued.cancel();
+      queued.apply();
+    });
+
+    expect(hooks.applyStack).toHaveBeenCalledTimes(1);
+    expect(hooks.setToolArgs).not.toHaveBeenCalled();
+    expect(hooks.previewStack).not.toHaveBeenCalled();
+    expect(hooks.cancelPreview).not.toHaveBeenCalled();
+    await act(async () => finish({ ok: false, refusal: rasterCommandFailure('filter', 'commit-refused') }));
+  });
+
+  it('fences reordering while Apply is pending, and reorders again once it settles', async () => {
+    // With one entry both Move buttons are disabled anyway; two entries make Down live on the first
+    // and Up on the second, so the fence is what disables them.
+    hooks.toolArgs = { toolName: 'filter', stack: stackOf('f1', 'f2') };
+    let finish: (result: RasterCommandResult) => void = () => {};
+    hooks.applyStack.mockImplementation(
+      () =>
+        new Promise<RasterCommandResult>((resolve) => {
+          finish = resolve;
+        })
+    );
+    const { rerender } = render(<FilterGallery />);
+    const down = screen.getAllByRole('button', { name: 'Move Invert down' })[0]!;
+    const up = screen.getAllByRole('button', { name: 'Move Invert up' })[1]!;
+    expect(down).not.toBeDisabled();
+    expect(up).not.toBeDisabled();
+
+    fireEvent.click(screen.getByTestId('filter-gallery-apply'));
+    for (const control of [down, up]) {
+      expect(control).toBeDisabled();
+      fireEvent.click(control);
+    }
+    expect(hooks.setToolArgs).not.toHaveBeenCalled();
+    expect(hooks.previewStack).not.toHaveBeenCalled();
+
+    await act(async () => finish({ ok: false, refusal: rasterCommandFailure('filter', 'commit-refused') }));
+    expect(down).not.toBeDisabled();
+    expect(up).not.toBeDisabled();
+    fireEvent.click(down);
+    expect(hooks.setToolArgs).toHaveBeenNthCalledWith(1, { toolName: 'filter', stack: stackOf('f2', 'f1') });
+    hooks.toolArgs = hooks.setToolArgs.mock.calls[0]![0];
+    rerender(<FilterGallery />);
+    const liveUp = screen.getAllByRole('button', { name: 'Move Invert up' })[1]!;
+    expect(liveUp).not.toBeDisabled();
+    fireEvent.click(liveUp);
+    expect(hooks.setToolArgs).toHaveBeenNthCalledWith(2, { toolName: 'filter', stack: stackOf('f1', 'f2') });
+    expect(hooks.previewStack).toHaveBeenNthCalledWith(1, stackOf('f2', 'f1'));
+    expect(hooks.previewStack).toHaveBeenNthCalledWith(2, stackOf('f1', 'f2'));
+  });
+
+  it('resets the active stack once after Apply succeeds under StrictMode', async () => {
+    hooks.toolArgs = { toolName: 'filter', stack: stackOf('f1') };
+    let finish: (result: RasterCommandResult) => void = () => {};
+    hooks.applyStack.mockImplementation(
+      () =>
+        new Promise<RasterCommandResult>((resolve) => {
+          finish = resolve;
+        })
+    );
+    render(
+      <StrictMode>
+        <FilterGallery />
+      </StrictMode>
+    );
+    fireEvent.click(screen.getByTestId('filter-gallery-apply'));
+
+    expect(hooks.applyStack).toHaveBeenCalledExactlyOnceWith(stackOf('f1'));
+    await act(async () => finish({ ok: true }));
+
+    expect(hooks.setToolArgs).toHaveBeenCalledExactlyOnceWith({
+      toolName: 'filter',
+      stack: { version: 1, filters: [] },
+    });
   });
 
   it('re-enables Apply when the commit is refused, and says why', async () => {
