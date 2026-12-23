@@ -1,6 +1,9 @@
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+
+// These tests may launch native processes or wait for an installer.
+vi.setConfig({ testTimeout: 30_000 });
 
 function runNative(file) {
   let result;
