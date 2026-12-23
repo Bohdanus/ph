@@ -335,6 +335,8 @@ export function assess(head, base) {
   if (!base) {
     if (head.run.conclusion !== 'success') reasons.push(`the run concluded ${head.run.conclusion ?? 'unknown'}`);
   } else {
+    if (base.run.status !== 'completed')
+      reasons.push(`the base run is ${base.run.status ?? 'unknown'}, not completed; comparison is incomplete`);
     if (unreadLog(base)) reasons.push(`the base's failed log was ${base.logStatus}: the comparison is unreliable`);
     const cancelledBaseJobs = base.jobs.bad.filter(isCancelledJob);
     if (cancelledBaseJobs.length)

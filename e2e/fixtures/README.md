@@ -120,3 +120,29 @@ history, and PNG export coverage. The fixture is checked into the repository so
 the E2E run is deterministic and does not depend on network access.
 
 `sha256 b22b6cdeb8425f0c2f2f19b54e521361638c6a0093c9ee7948f3cc165cae7ca4`
+
+## Staged photo lifecycle qualification (PEWORK-1250)
+
+The lifecycle spec resizes the licensed landscape photograph above with Sharp,
+checks its source checksum, and records the generated JPEG checksum and decoded
+dimensions. The enlargement provides photographic variation for a deterministic
+lifecycle test. It does not reproduce the detail of a native 24 MP photograph.
+
+Run the independent stages through the normal browser wrapper.
+
+    PH_PHOTO_LIFECYCLE_STAGE=poc npm run test:e2e -- e2e/photo-lifecycle.spec.ts --project="Google Chrome"
+    PH_PHOTO_LIFECYCLE_STAGE=initial npm run test:e2e -- e2e/photo-lifecycle.spec.ts --project="Google Chrome"
+
+The POC uses 4000 x 3000 pixels. Initial uses 6000 x 4000 pixels and five
+edit, history, layer and export cycles. Both reopen the export and then open a
+different document. Small controls exercise the same paths with low resource
+cost. The spec writes a JSON receipt alongside the test artifacts. It records
+the actual source revision, dirty state, browser, platform, sample coordinates,
+generated image checksum and history depth.
+
+These runs are uncapped until the aggregate browser memory enforcement is
+connected. They provide no aggregate peak measurement or capped qualification.
+Use the separate small failure-injection tests in layer-materialization-peak
+and merge-raster-peak for allocation and cleanup behavior. Capped Linux and
+Windows qualification requires the corresponding supervisor's effective-limit,
+peak and event receipts for the exact revision. macOS remains exempt.

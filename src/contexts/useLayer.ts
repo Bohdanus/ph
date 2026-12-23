@@ -417,6 +417,23 @@ export const useLayers = () => {
     clearCanvasBackingStore(overlayCtx);
   }
 
+  // Dispatch can publish the edit and then throw during retirement. In that
+  // case the history entry already owns the raster and it must remain live.
+  const isPublishedImage = (
+    layerId: LayerId,
+    bitmap: ImageLayerSource['bitmap'],
+    previousHistory: ReturnType<typeof getCurrentState>['history']
+  ) => {
+    const current = getCurrentState();
+    const entry = current.history[current.historyIndex];
+    return (
+      current.history !== previousHistory &&
+      entry?.layerId === layerId &&
+      entry.layerSource?.kind === 'image' &&
+      entry.layerSource.bitmap === bitmap
+    );
+  };
+
   const _addLayer = (
     layer: Layer,
     historyItem: NewHistoryItem,
@@ -599,53 +616,51 @@ export const useLayers = () => {
 
     const ownsMaterializedBitmap = typeof (params.bitmap as { close?: unknown }).close !== 'function';
     const bitmap = await immutableRaster(params.bitmap);
-    const latestState = getCurrentState();
-    const requestIsCurrent =
-      latestState.documentId === requestDocumentId && latestState.documentRevision === requestDocumentRevision;
-    if (
-      !isStoreMounted() ||
-      (isCurrentRequest && !isCurrentRequest()) ||
-      (!replaceDocument && (!requestIsCurrent || isDocumentGestureOpen()))
-    ) {
-      if (ownsMaterializedBitmap) (bitmap as ImageBitmap).close();
-      return false;
+    let publication: { layerId: LayerId; history: ReturnType<typeof getCurrentState>['history'] } | null = null;
+    let transferred = false;
+    try {
+      const latestState = getCurrentState();
+      const requestIsCurrent =
+        latestState.documentId === requestDocumentId && latestState.documentRevision === requestDocumentRevision;
+      if (
+        !isStoreMounted() ||
+        (isCurrentRequest && !isCurrentRequest()) ||
+        (!replaceDocument && (!requestIsCurrent || isDocumentGestureOpen()))
+      ) {
+        return false;
+      }
+
+      // Rebase concurrent valid appends onto the live layer record.
+      const currentLayers = replaceDocument ? {} : latestState.layers;
+      const source: ImageLayerSource = { kind: 'image', ...params, bitmap };
+      const newLayer = createLayerSource({ layers: currentLayers, source });
+      publication = { layerId: newLayer.id, history: latestState.history };
+      _addLayer(
+        newLayer,
+        { layerId: newLayer.id, actionName: NEW_LAYER_ACTION, layerSource: source },
+        replaceDocument
+          ? {
+              size: params.isBedrock ? params.size : { width: params.pos.width, height: params.pos.height },
+              hasUnsavedChanges: false,
+              fileName: params.name ?? '',
+            }
+          : undefined,
+        currentLayers
+      );
+      transferred = true;
+      // The layer, source and history aliases name the same raster.
+      adoptLayerBitmaps([bitmap]);
+      return true;
+    } finally {
+      if (!transferred) {
+        if (publication && isPublishedImage(publication.layerId, bitmap, publication.history)) {
+          // A post-publication failure leaves the new layer and history live.
+          adoptLayerBitmaps([bitmap]);
+        } else if (ownsMaterializedBitmap) {
+          (bitmap as ImageBitmap).close();
+        }
+      }
     }
-
-    // Bitmap preparation yields, so the render snapshot captured when the request
-    // started may no longer be the document's layer set. Rebase the create against
-    // the dispatcher's synchronous state immediately before publishing its history
-    // row; otherwise two successful imports can append both entries while the
-    // second full layer-map update erases the first layer.
-    const currentLayers = replaceDocument ? {} : latestState.layers;
-    const source: ImageLayerSource = {
-      kind: 'image',
-      ...params,
-      bitmap,
-    };
-    const newLayer = createLayerSource({ layers: currentLayers, source });
-
-    _addLayer(
-      newLayer,
-      {
-        layerId: newLayer.id,
-        actionName: NEW_LAYER_ACTION,
-        layerSource: source,
-      },
-      replaceDocument
-        ? {
-            size: params.isBedrock ? params.size : { width: params.pos.width, height: params.pos.height },
-            hasUnsavedChanges: false,
-            fileName: params.name ?? '',
-          }
-        : undefined,
-      currentLayers
-    );
-    // One registration covers all three aliases the raster now has: `layer.bitmap`,
-    // `layer.source.bitmap` (the `source` object is stored verbatim on the layer) and
-    // the live history entry's `layerSource.bitmap`. They are the same object, and
-    // `trackPublished` keys on a `Set`.
-    adoptLayerBitmaps([source.bitmap]);
-    return true;
   };
   const buildLayerFromTool = (
     sourceArgs: Optional<FullArgs, 'pos'>,
@@ -2578,8 +2593,9 @@ export const useLayers = () => {
     let bitmap: ImageLayerSource['bitmap'] | null = null;
     let ownsBitmap = false;
     let adopted = false;
+    let publicationHistory: ReturnType<typeof getCurrentState>['history'] | null = null;
     let rasterCanvas: OffscreenCanvas | HTMLCanvasElement | null = null;
-    let sourcePosition: Layer['pos'] | null = null;
+    let sourcePosition: Layer['pos'];
     try {
       // Flush a completed preview before capturing the source pixels. An open
       // gesture was refused above because its draft still belongs to its owner, and a
@@ -2716,12 +2732,13 @@ export const useLayers = () => {
         kind: 'image',
         bitmap,
         name: latestBedrock.name,
-        pos: { ...sourcePosition! },
+        pos: { ...sourcePosition },
         isBedrock: false,
       };
 
       const converted = createLayerSource({ layerId: bedrockId, layers: latestState.layers, source });
 
+      publicationHistory = latestState.history;
       _addLayer(
         converted,
         { layerId: bedrockId, actionName: NEW_LAYER_ACTION, layerSource: source },
@@ -2730,8 +2747,8 @@ export const useLayers = () => {
       );
       // One registration covers all three aliases the raster now has:
       // `layer.bitmap`, `layer.source.bitmap` and the entry's `layerSource.bitmap`.
-      adoptLayerBitmaps([bitmap]);
       adopted = true;
+      adoptLayerBitmaps([bitmap]);
       drawAllLayers();
       return converted;
     } finally {
@@ -2740,7 +2757,13 @@ export const useLayers = () => {
         rasterCanvas.width = 0;
         rasterCanvas.height = 0;
       }
-      if (bitmap && ownsBitmap && !adopted) (bitmap as ImageBitmap).close();
+      if (bitmap && !adopted) {
+        if (publicationHistory && isPublishedImage(bedrockId, bitmap, publicationHistory)) {
+          adoptLayerBitmaps([bitmap]);
+        } else if (ownsBitmap) {
+          (bitmap as ImageBitmap).close();
+        }
+      }
     }
   }
 

@@ -110,6 +110,82 @@ baselines are already committed, and WSL uses those Linux baselines. Do not
 update them locally; baseline updates go through the documented mirror workflow
 in [`E2E-MIRROR.md`](E2E-MIRROR.md).
 
+## Native WSL clone and recovery
+
+For an agent fleet, create a separate clone under the Linux filesystem. Its Git
+common directory, worktree registration, hooks, and landing designation belong
+to that clone. A Windows clone may finish its existing work, but must not add or
+adopt WSL worktrees or share Git metadata or `node_modules` with them. Repository
+locks are clone-local. Host-wide resource queues can still coordinate checks
+across clones.
+
+1. Use a clean WSL shell on the Linux filesystem. Check for inherited Git
+   overrides such as `GIT_DIR`, `GIT_COMMON_DIR`, `GIT_WORK_TREE`,
+   `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, and
+   `GIT_ALTERNATE_OBJECT_DIRECTORIES`. Remove unintended overrides before
+   cloning. Check for injected Git configuration and hook paths that point
+   at an older checkout. Use the existing WSL credential manager or SSH setup.
+2. Clone the canonical origin with `main` checked out, then add the approved
+   mirror as a separate remote. Do not copy an old `.git` directory, hooks,
+   credentials, or object alternates. Before running setup, `npm ci`, or any
+   command that enumerates worktrees, verify the paths below from the new clone.
+
+   ```bash
+   pwd -P
+   git branch --show-current
+   git rev-parse --path-format=absolute --show-toplevel
+   git rev-parse --path-format=absolute --git-dir
+   git rev-parse --path-format=absolute --git-common-dir
+   findmnt -T "$PWD" -n -o FSTYPE,TARGET
+   findmnt -T "$(git rev-parse --path-format=absolute --git-common-dir)" -n -o FSTYPE,TARGET
+   test ! -s "$(git rev-parse --git-path objects/info/alternates)"
+   ```
+
+   The checkout and common Git directory must belong to this fresh Linux
+   clone, on a native Linux filesystem. The branch must be `main`, and the
+   alternates file must be absent or empty. Stop if any path points to an old
+   clone, a Windows mount, or shared object storage. Only then inspect the
+   roster with `git worktree list --porcelain` and confirm both remote tips
+   with `git ls-remote origin refs/heads/main` and
+   `git ls-remote mirror refs/heads/main`.
+
+3. Run `npm ci` in the verified clone. Its prepare step installs the repository
+   hooks. Check `npm run main:landing -- status --json`, then start a named
+   task with the host's real native chat ID. The task-start receipt must
+   identify the new worktree and owner. For Codex, with the current native
+   chat ID supplied in `PH_NATIVE_CHAT_ID`, use
+
+   ```bash
+   npm run --silent task:start -- wsl-native-smoke --host codex --chat "$PH_NATIVE_CHAT_ID" --deps none --json
+   ```
+
+   Change to the returned absolute worktree path before running `npm ci`, and use the returned
+   branch for `npm run repo:state -- --for-landing "$TASK_BRANCH"`. Verify
+   the task and landing locks are released after setup. Choose the actual host
+   for other clients. See the [orchestration guide](ORCHESTRATION.md).
+   Never invent a chat ID or reuse another agent's owner record.
+
+Before any cutover, inventory the old checkout's refs, staged, unstaged and
+untracked work, index, journals, active owners and publication operation.
+Preserve that custody and obtain explicit acknowledgment that the old publisher
+has retired before authorizing one new publisher. Separate clone locks cannot
+enforce fleet-wide publisher exclusivity.
+
+If a checkout or operation is stuck, record its exact path, branch, HEAD, index
+and working-tree status, operation markers, owner, and lock receipt. Preserve
+dirty files and refs. Stop only an operation you own when it is safe to do so.
+Use the [Git metadata recovery guide](ORCHESTRATION.md#recovering-git-metadata)
+and the [landing guard](PUBLICATION-GUARD.md) for the specific marker and owner.
+Do not prune, reset, or move old worktrees as a shortcut. If the Linux filesystem
+is unavailable, stop retrying through `/mnt/c` and route the exact command, host,
+and path class to the coordinator. Verify the candidate SHA and both remote main
+refs after the [guarded publication](PUBLICATION-GUARD.md) completes.
+
+The separate clone reduces shared-metadata failures. It does not by itself
+enforce fleet-wide ownership or prevent every incorrect registration. Follow
+the current landing guard. PEWORK-1187 tracks additional executable barriers.
+Check its current status before relying on them.
+
 ## Notes
 
 - Keep the WSL checkout, `node_modules`, and Git operations inside the Linux
