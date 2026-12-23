@@ -421,9 +421,32 @@ describe('bounded orphan inspection', () => {
     ]);
   });
 
+  it('accepts arbitrary worktree path bytes while matching UTF-8 branch names', () => {
+    const { run } = fixtureRunner({
+      failure: (args) => {
+        if (args[0] === 'worktree')
+          return {
+            status: 0,
+            stdout: Buffer.concat([
+              Buffer.from('worktree /'),
+              Buffer.from([0xff]),
+              Buffer.from('\0HEAD ' + oid(1) + '\0branch refs/heads/a\0\0'),
+            ]),
+          };
+      },
+    });
+    expect(scanOrphanBranches({ run })).toMatchObject({ count: 2, inspected: 2 });
+    expect(
+      scanOrphanBranches({ run })
+        .branches.map((r) => r.name)
+        .sort()
+    ).toEqual(['b', 'c']);
+  });
+
   it('refuses to hide a partial scan from legacy array callers', () => {
     const { run } = fixtureRunner();
     expect(() => collectOrphanBranches({ run, scanLimit: 2 })).toThrow(/incomplete/i);
+    expect(collectOrphanBranches({ run, limit: 1 })).toHaveLength(3);
   });
 
   it('uses a deterministic prefix and labels partial ranking', () => {
@@ -450,6 +473,8 @@ describe('bounded orphan inspection', () => {
     });
     const scan = scanOrphanBranches({ run });
     expect(scan).toMatchObject({ count: 3, inspected: 3, unknown: 3, incomplete: true, stopReason: 'unknown-results' });
+    expect(scan.ranking).toBe('unknown-first');
+    expect(report(scan.branches, { total: scan.count, scan })).toContain('Unknown details are ranked first');
     expect(scan.branches.every((r) => r.ahead === -1 && r.behind === -1 && r.conflicts === -1)).toBe(true);
     expect(report(scan.branches, { total: scan.count, scan })).toContain('?    conflicts');
   });
@@ -468,6 +493,8 @@ describe('bounded orphan inspection', () => {
     });
     const scan = scanOrphanBranches({ run });
     expect(scan.unknown).toBe(3);
+    expect(scan.ranking).toBe('unknown-first');
+    expect(report(scan.branches, { total: scan.count, scan })).toContain('Unknown details are ranked first');
     expect(scan.branches.every((r) => r.ahead === -1 && r.behind === -1 && r.conflicts === -1)).toBe(true);
     const badTree = Buffer.concat([Buffer.alloc(40, 0xe1), Buffer.from('\0')]);
     expect(parseMergeTreeResult(0, badTree)).toBe(-1);
