@@ -1057,7 +1057,10 @@ describe('main landing alert claims', () => {
             process.stderr.write('watcher diagnostic\\n', error => {
               if (!error) { setImmediate(write); return; }
               writeSync(1, 'error:' + error.code + '\\n');
-              setImmediate(() => writeSync(1, 'survived\\n'));
+              if (${guarded}) {
+                process.stdin.destroy();
+                setImmediate(() => writeSync(1, 'survived\\n'));
+              }
             });
           }
           write();
@@ -1069,6 +1072,8 @@ describe('main landing alert claims', () => {
       let output = '';
       child.stdout.setEncoding('utf8');
       child.stdout.on('data', (chunk) => (output += chunk));
+      let pipeError;
+      child.stderr.on('error', (error) => (pipeError = error));
       child.stderr.on('data', () => {});
       child.stdin.on('error', () => {}); // The close result still fails the test if the child exits early.
       const closed = new Promise((resolve) => {
@@ -1092,7 +1097,8 @@ describe('main landing alert claims', () => {
         child.stdin.end('go');
         const result = await closed;
         expect(result).toEqual({ code: guarded ? 0 : 1, signal: null });
-        expect(output).toContain('error:EPIPE\n');
+        expect(pipeError).toBeUndefined();
+        expect(output).toContain(guarded ? 'error:EPIPE\n' : 'uncaught:EPIPE\n');
         expect(output.includes('uncaught:EPIPE\n')).toBe(!guarded);
         expect(output.includes('survived\n')).toBe(guarded);
         expect(output).not.toContain('no-epipe');
@@ -1100,7 +1106,17 @@ describe('main landing alert claims', () => {
         clearTimeout(watchdog);
         if (child.exitCode === null && child.signalCode === null) {
           child.kill('SIGKILL');
-          await closed;
+          let cleanupTimer;
+          try {
+            await Promise.race([
+              closed,
+              new Promise((_, reject) => {
+                cleanupTimer = setTimeout(() => reject(new Error('watcher did not exit after SIGKILL')), 2000);
+              }),
+            ]);
+          } finally {
+            clearTimeout(cleanupTimer);
+          }
         }
       }
     }
@@ -1112,6 +1128,9 @@ describe('main landing alert claims', () => {
     expect(() => stream.emit('error', Object.assign(new Error('closed'), { code: 'EPIPE' }))).not.toThrow();
     const other = Object.assign(new Error('other failure'), { code: 'EIO' });
     expect(() => stream.emit('error', other)).toThrow(other);
+    const unprotected = new EventEmitter();
+    const pipe = Object.assign(new Error('unprotected'), { code: 'EPIPE' });
+    expect(() => unprotected.emit('error', pipe)).toThrow('unprotected');
   });
 
   it('waits for the detached watcher readiness token before returning', async () => {
