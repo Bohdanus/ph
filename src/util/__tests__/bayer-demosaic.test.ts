@@ -876,12 +876,12 @@ describe('representable Bayer output', () => {
     expect(() => linearizeMosaic([1], 1, 1, { blackLevels: [0, 0, 0, 0], whiteLevel: Number.MIN_VALUE })).toThrow(
       RangeError
     );
-    expect(() =>
-      linearizeMosaic([0], 1, 1, {
-        blackLevels: [-Number.MAX_VALUE, -Number.MAX_VALUE, -Number.MAX_VALUE, -Number.MAX_VALUE],
-        whiteLevel: Number.MAX_VALUE,
-      })
-    ).toThrow(RangeError);
+  });
+
+  it('normalizes finite extreme black and white levels without intermediate overflow', () => {
+    const blackLevels = [-Number.MAX_VALUE, -Number.MAX_VALUE, -Number.MAX_VALUE, -Number.MAX_VALUE] as const;
+    expect(linearizeMosaic([0], 1, 1, { blackLevels, whiteLevel: Number.MAX_VALUE }).mosaic.data[0]).toBe(0.5);
+    expect(linearizeMosaic([Number.MAX_VALUE], 1, 1, { blackLevels, whiteLevel: 0 }).mosaic.data[0]).toBe(2);
   });
 
   it('refuses a demosaic whose interpolated channels overflow Float32', () => {

@@ -133,10 +133,8 @@ export function linearizeMosaic(
     throw new RangeError(`bayer: clipThreshold must be a positive number, got ${threshold}`);
   }
   for (let q = 0; q < 4; q++) {
-    if (!(whiteLevel > blackLevels[q]!) || !Number.isFinite(whiteLevel - blackLevels[q]!)) {
-      throw new RangeError(
-        `bayer: whiteLevel ${whiteLevel} must have a finite positive range above black level ${blackLevels[q]} of quad ${q}`
-      );
+    if (!(whiteLevel > blackLevels[q]!)) {
+      throw new RangeError(`bayer: whiteLevel ${whiteLevel} must exceed black level ${blackLevels[q]} of quad ${q}`);
     }
   }
   const data = new Float32Array(width * height);
@@ -146,7 +144,17 @@ export function linearizeMosaic(
       const i = y * width + x;
       const black = blackLevels[((y & 1) << 1) | (x & 1)]!;
       const v = raw[i]!;
-      const lin = Number.isFinite(v) ? Math.max(0, (v - black) / (whiteLevel - black)) : 0;
+      let lin = 0;
+      if (Number.isFinite(v)) {
+        const difference = v - black;
+        const range = whiteLevel - black;
+        // Halving first keeps subtraction finite for extreme finite inputs.
+        const ratio =
+          Number.isFinite(difference) && Number.isFinite(range)
+            ? difference / range
+            : (v / 2 - black / 2) / (whiteLevel / 2 - black / 2);
+        lin = Math.max(0, ratio);
+      }
       if (!Number.isFinite(lin) || lin > FLOAT32_MAX) {
         throw new RangeError('bayer: linearized sample exceeds the Float32 range');
       }
