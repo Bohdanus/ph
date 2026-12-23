@@ -6,8 +6,6 @@ on:
     workflows: ['CI']
     types: [completed]
     branches: [main]
-  schedule:
-    - cron: '7,37 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -17,8 +15,7 @@ permissions:
 jobs:
   reconcile-evidence:
     if: >-
-      github.event_name == 'schedule' ||
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     concurrency:

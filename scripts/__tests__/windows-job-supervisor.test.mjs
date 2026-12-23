@@ -1,6 +1,9 @@
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+
+// These tests may launch native processes or wait for an installer.
+vi.setConfig({ testTimeout: 30_000 });
 
 function runNative(file) {
   let result;
@@ -26,7 +29,11 @@ function runNative(file) {
 it.skipIf(process.platform !== 'win32')(
   'qualifies the native Windows job supervisor',
   () => {
-    for (const name of ['windows-job-supervisor.native.mjs', 'windows-memory-cap.native.mjs']) {
+    for (const name of [
+      'windows-job-supervisor.native.mjs',
+      'windows-memory-cap.native.mjs',
+      'e2e-memory-cap-dispatch.native.mjs',
+    ]) {
       const file = fileURLToPath(new URL(name, import.meta.url));
       const result = runNative(file);
       expect(result.error, result.stderr).toBeUndefined();
