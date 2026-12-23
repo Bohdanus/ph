@@ -3,7 +3,10 @@ import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+// These tests may launch native processes or wait for an installer.
+vi.setConfig({ testTimeout: 30_000 });
 
 const cli = resolve('scripts/e2e-memory-cap.mjs');
 const probe =

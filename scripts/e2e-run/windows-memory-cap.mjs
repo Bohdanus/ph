@@ -111,7 +111,7 @@ export async function superviseWindowsMemory(command, limitBytes) {
     return receipt;
   } catch (error) {
     console.error('Windows memory cap unavailable:', error.message);
-    return receipt;
+    return cancelled ? Object.assign(receipt, { classification: 'cancelled', exitCode: cancelled }) : receipt;
   } finally {
     process.off('SIGINT', onInt);
     process.off('SIGTERM', onTerm);
