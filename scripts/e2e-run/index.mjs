@@ -487,7 +487,7 @@ function invokedAsThisFile() {
       return path.resolve(value);
     }
   };
-  return resolve(process.argv[1]) === resolve(path.join(import.meta.dirname, '..', 'e2e-run.mjs'));
+  return resolve(process.argv[1]) === resolve(path.join(import.meta.dirname, 'cli.mjs'));
 }
 
 if (invokedAsThisFile()) {
