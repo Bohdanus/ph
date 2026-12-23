@@ -254,38 +254,32 @@ describe('FilterGallery', () => {
     }
   );
 
-  it('ignores stale handlers while Apply is pending', async () => {
-    // Two entries, so Down is live on the first and Up on the second.
-    hooks.toolArgs = { toolName: 'filter', stack: stackOf('f1', 'f2') };
-    let finish: (result: RasterCommandResult) => void = () => {};
-    hooks.applyStack.mockImplementation(
-      () =>
-        new Promise<RasterCommandResult>((resolve) => {
-          finish = resolve;
-        })
-    );
-    render(<FilterGallery />);
-    // Disabled controls stop new clicks only once React has rendered them; these were captured before.
-    const queued = captureQueuedHandlers();
-    fireEvent.click(screen.getByTestId('filter-gallery-apply'));
-
-    await act(async () => {
-      queued.change({ target: { checked: false } });
-      queued.remove();
-      queued.down();
-      queued.up();
-      queued.add();
-      queued.cancel();
-      queued.apply();
-      await Promise.resolve();
-    });
-
-    expect(hooks.applyStack).toHaveBeenCalledTimes(1);
-    expect(hooks.setToolArgs).not.toHaveBeenCalled();
-    expect(hooks.previewStack).not.toHaveBeenCalled();
-    expect(hooks.cancelPreview).not.toHaveBeenCalled();
-    await act(async () => finish({ ok: false, refusal: rasterCommandFailure('filter', 'commit-refused') }));
-  });
+  it.each(['change', 'remove', 'down', 'up', 'add', 'cancel', 'apply'] as const)(
+    'fences the captured %s handler while Apply is pending',
+    async (action) => {
+      hooks.toolArgs = { toolName: 'filter', stack: stackOf('f1', 'f2') };
+      let finish: (result: RasterCommandResult) => void = () => {};
+      hooks.applyStack.mockImplementation(
+        () =>
+          new Promise<RasterCommandResult>((resolve) => {
+            finish = resolve;
+          })
+      );
+      render(<FilterGallery />);
+      const queued = captureQueuedHandlers();
+      fireEvent.click(screen.getByTestId('filter-gallery-apply'));
+      await act(async () => {
+        if (action === 'change') queued.change({ target: { checked: false } });
+        else if (action === 'apply') queued.apply();
+        else queued[action]();
+      });
+      expect(hooks.applyStack).toHaveBeenCalledExactlyOnceWith(stackOf('f1', 'f2'));
+      expect(hooks.setToolArgs).not.toHaveBeenCalled();
+      expect(hooks.previewStack).not.toHaveBeenCalled();
+      expect(hooks.cancelPreview).not.toHaveBeenCalled();
+      await act(async () => finish({ ok: false, refusal: rasterCommandFailure('filter', 'commit-refused') }));
+    }
+  );
 
   it('fences reordering while Apply is pending, and reorders again once it settles', async () => {
     // With one entry both Move buttons are disabled anyway; two entries make Down live on the first
