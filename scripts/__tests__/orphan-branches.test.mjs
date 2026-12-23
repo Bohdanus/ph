@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { collectOrphanBranches, main, parseMergeTreeResult, report } from '../orphan-branches.mjs';
+import { collectOrphanBranches, main, parseMergeTreeResult, report, scanOrphanBranches } from '../orphan-branches.mjs';
 
 vi.setConfig({ testTimeout: 20_000 });
 const rmOptions = { recursive: true, force: true, maxRetries: 5, retryDelay: 100 };
@@ -153,7 +153,7 @@ describe('a branch nobody holds', () => {
       const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
       try {
         expect(main(['--json', '--limit', '1'], { cwd: root })).toBe(0);
-        expect(JSON.parse(String(write.mock.calls[0][0]))).toEqual({
+        expect(JSON.parse(String(write.mock.calls[0][0]))).toMatchObject({
           base: 'main',
           count: rows.length,
           branches: rows.slice(0, 1),
@@ -319,4 +319,199 @@ describe('merge-tree result validation', () => {
     'rejects malformed limit arguments %s',
     (...args) => expect(() => main(args, { cwd: '/nonexistent' })).toThrow(/limit/i)
   );
+});
+
+describe('bounded orphan inspection', () => {
+  const oid = (n) => String(n).padStart(40, 'a');
+  const ok = (out) => ({ status: 0, stdout: Buffer.from(out) });
+  function fixtureRunner({ failure, tick = () => {} } = {}) {
+    const calls = [];
+    const run = (command, args, options) => {
+      calls.push({ command, args, options });
+      tick(args);
+      const failed = failure?.(args);
+      if (failed) return failed;
+      if (args[0] === 'show-ref') return ok('');
+      if (args[0] === 'rev-parse') return ok(oid(1) + '\n');
+      if (args[0] === 'worktree') return ok('worktree /repo\0HEAD ' + oid(1) + '\0branch refs/heads/main\0\0');
+      if (args[0] === 'branch')
+        return ok(
+          ['c', 'a', 'b']
+            .map((name, i) => 'refs/heads/' + name + '\t' + oid(i + 2) + '\t2026-01-02T00:00:00Z\n')
+            .join('')
+        );
+      if (args[0] === 'rev-list') return ok('2\n');
+      if (args[0] === 'merge-tree') return ok(oid(9) + '\0');
+      throw new Error('Unexpected Git command');
+    };
+    return { run, calls };
+  }
+
+  it('counts all candidates with zero detail calls for limit zero', () => {
+    const { run, calls } = fixtureRunner();
+    const scan = scanOrphanBranches({ run, limit: 0 });
+    expect(scan).toMatchObject({
+      count: 3,
+      inspected: 0,
+      unknown: 0,
+      incomplete: true,
+      stopReason: 'limit-zero',
+      ranking: 'inspected-only',
+      branches: [],
+    });
+    expect(calls.map((c) => c.args[0])).toEqual(['show-ref', 'rev-parse', 'worktree', 'branch']);
+  });
+
+  it('ranks the full roster before applying the output limit when the scan completes', () => {
+    const { run, calls } = fixtureRunner({
+      failure: (args) =>
+        args[0] === 'merge-tree' && args.at(-1) === oid(2)
+          ? { status: 1, stdout: Buffer.from(oid(9) + '\0conflict\0') }
+          : null,
+    });
+    const scan = scanOrphanBranches({ run, limit: 1 });
+    expect(scan).toMatchObject({ count: 3, inspected: 3, unknown: 0, incomplete: false, ranking: 'complete' });
+    expect(scan.branches.map((r) => r.name)).toEqual(['c']);
+    expect(calls.filter((c) => c.args[0] === 'merge-tree')).toHaveLength(3);
+    for (const { command, options } of calls) {
+      expect(command).toBe('git');
+      expect(options.timeout).toBeGreaterThan(0);
+      expect(options.timeout).toBeLessThanOrEqual(5000);
+      expect(options.maxBuffer).toBeGreaterThan(0);
+    }
+    const detail = calls.filter((c) => c.args[0] === 'rev-list' || c.args[0] === 'merge-tree');
+    expect(detail.every(({ args }) => args.some((arg) => arg.includes(oid(1))))).toBe(true);
+  });
+
+  it('excludes every held branch in a multi-worktree roster', () => {
+    const { run } = fixtureRunner({
+      failure: (args) => {
+        if (args[0] === 'worktree')
+          return ok(
+            'worktree /repo\0HEAD ' +
+              oid(1) +
+              '\0branch refs/heads/main\0\0' +
+              'worktree /other path\0HEAD ' +
+              oid(2) +
+              '\0branch refs/heads/a\0\0' +
+              'worktree /detached\0HEAD ' +
+              oid(3) +
+              '\0detached\0\0'
+          );
+      },
+    });
+    const scan = scanOrphanBranches({ run });
+    expect(scan).toMatchObject({ count: 2, inspected: 2 });
+    expect(scan.branches.map((r) => r.name).sort()).toEqual(['b', 'c']);
+  });
+
+  it('ranks unknown and conflicting branches before clean ones', () => {
+    const { run } = fixtureRunner({
+      failure: (args) => {
+        if (args[0] !== 'merge-tree') return;
+        if (args.at(-1) === oid(4)) return { status: 1, stdout: Buffer.from('broken') };
+        if (args.at(-1) === oid(2)) return { status: 1, stdout: Buffer.from(oid(9) + '\0file\0') };
+      },
+    });
+    const scan = scanOrphanBranches({ run, limit: 2 });
+    expect(scan).toMatchObject({ count: 3, inspected: 3, unknown: 1, incomplete: true });
+    expect(scan.branches.map((r) => [r.name, r.conflicts])).toEqual([
+      ['b', -1],
+      ['c', 1],
+    ]);
+  });
+
+  it('refuses to hide a partial scan from legacy array callers', () => {
+    const { run } = fixtureRunner();
+    expect(() => collectOrphanBranches({ run, scanLimit: 2 })).toThrow(/incomplete/i);
+  });
+
+  it('uses a deterministic prefix and labels partial ranking', () => {
+    const { run, calls } = fixtureRunner();
+    const scan = scanOrphanBranches({ run, scanLimit: 2 });
+    expect(scan).toMatchObject({
+      count: 3,
+      inspected: 2,
+      incomplete: true,
+      stopReason: 'scan-limit',
+      ranking: 'inspected-only',
+    });
+    expect(scan.branches.map((r) => r.name)).toEqual(['a', 'b']);
+    expect(calls.filter((c) => c.args[0] === 'merge-tree')).toHaveLength(2);
+    expect(report(scan.branches, { total: scan.count, scan })).toContain('Ranking covers inspected branches only');
+  });
+
+  it('keeps failed or malformed detail unknown and never invents a clean result', () => {
+    const { run } = fixtureRunner({
+      failure: (args) => {
+        if (args[0] === 'rev-list') return { status: null, error: new Error('timeout') };
+        if (args[0] === 'merge-tree') return ok('truncated');
+      },
+    });
+    const scan = scanOrphanBranches({ run });
+    expect(scan).toMatchObject({ count: 3, inspected: 3, unknown: 3, incomplete: true, stopReason: 'unknown-results' });
+    expect(scan.branches.every((r) => r.ahead === -1 && r.behind === -1 && r.conflicts === -1)).toBe(true);
+    expect(report(scan.branches, { total: scan.count, scan })).toContain('?    conflicts');
+  });
+
+  it('rejects suspicious detail output even when it resembles a valid result', () => {
+    const { run } = fixtureRunner({
+      failure: (args) => {
+        if (args[0] === 'rev-list') return { status: 0, stdout: Buffer.from([0xb1, 0x0a]) };
+        if (args[0] === 'merge-tree')
+          return {
+            status: 1,
+            stdout: Buffer.from(oid(9) + '\0file\0'),
+            stderr: Buffer.from('error: partial output'),
+          };
+      },
+    });
+    const scan = scanOrphanBranches({ run });
+    expect(scan.unknown).toBe(3);
+    expect(scan.branches.every((r) => r.ahead === -1 && r.behind === -1 && r.conflicts === -1)).toBe(true);
+    const badTree = Buffer.concat([Buffer.alloc(40, 0xe1), Buffer.from('\0')]);
+    expect(parseMergeTreeResult(0, badTree)).toBe(-1);
+  });
+
+  it('stops issuing commands after the deadline and marks unfinished detail unknown', () => {
+    let clock = 0;
+    const { run, calls } = fixtureRunner({
+      tick: () => {
+        clock += 1;
+      },
+    });
+    const scan = scanOrphanBranches({ run, now: () => clock, timeoutMs: 5 });
+    expect(scan).toMatchObject({ count: 3, inspected: 1, unknown: 1, incomplete: true, stopReason: 'deadline' });
+    expect(scan.branches[0]).toMatchObject({ behind: 2, ahead: -1, conflicts: -1 });
+    expect(calls).toHaveLength(5);
+    expect(calls.at(-1).options.timeout).toBe(1);
+  });
+
+  it.each(['worktree', 'branch', 'rev-parse'])('fails closed on unreadable %s enumeration', (command) => {
+    const { run } = fixtureRunner({
+      failure: (args) => (args[0] === command ? { status: null, error: new Error('timeout') } : null),
+    });
+    expect(() => scanOrphanBranches({ run })).toThrow(/repository roster or base/);
+  });
+
+  it('rejects malformed or truncated rosters rather than claiming no orphans', () => {
+    for (const [command, output] of [
+      ['worktree', 'worktree /repo\0branch refs/heads/main\0'],
+      ['branch', 'refs/heads/bad\tinvalid\t2026-01-02T00:00:00Z\n'],
+      ['branch', 'refs/heads/a\t' + oid(2) + '\t2026-01-02T00:00:00Z'],
+    ]) {
+      const { run } = fixtureRunner({ failure: (args) => (args[0] === command ? ok(output) : null) });
+      expect(() => scanOrphanBranches({ run })).toThrow(/roster/i);
+    }
+  });
+
+  it.each([
+    ['--scan-limit', '-1'],
+    ['--scan-limit', '1001'],
+    ['--timeout-ms', '0'],
+    ['--timeout-ms', '120001'],
+    ['--scan-limit=1'],
+  ])('rejects invalid bounded options %s %s', (...args) => {
+    expect(() => main(args, { cwd: '/nonexistent' })).toThrow(/scan-limit|timeout-ms/);
+  });
 });
