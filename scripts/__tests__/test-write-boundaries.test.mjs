@@ -279,6 +279,28 @@ const REVIEWED = {
     scope: 'Subprocess invocation is part of the docs-index contract; review its command and cwd.',
     patterns: `subprocess:execFileSync=1`,
   },
+  'e2e-memory-cap.test.mjs': {
+    scope:
+      'Linux systemd-run probes and bounded child processes use unique temporary fixtures and clean up their own services.',
+    patterns: `subprocess:spawnSync=4 filesystem-write:mkdtempSync=3 filesystem-write:rmSync=3 subprocess:spawn=2`,
+  },
+  'e2e-memory-platforms.test.mjs': {
+    scope: 'Spawns a Node process with synthetic platform settings to inspect the memory configuration; no writes.',
+    patterns: `subprocess:spawnSync=1`,
+  },
+  'e2e-memory-routes.test.mjs': {
+    scope: 'Pure mocked memory-guard and read-only workflow routing assertions; no writes or subprocesses.',
+    patterns: ``,
+  },
+  'install-e2e-browser.test.mjs': {
+    scope:
+      'Creates synthetic browser installs and lock files in unique OS temporary directories, using local fake download children and cleanup.',
+    patterns: `filesystem-write:mkdtemp=1 subprocess:spawn=1 filesystem-write:rm=1 filesystem-write:writeFile=10 filesystem-write:mkdir=4`,
+  },
+  'windows-job-supervisor.test.mjs': {
+    scope: 'Runs the native Windows supervisor checks in a bounded child process, with no direct writes by this test.',
+    patterns: `subprocess:spawnSync=1`,
+  },
   'e2e-run-grace.test.mjs': {
     scope:
       'Fake Playwright and wrapper scripts live in a unique temporary directory; the spawned runner is always killed in cleanup.',
@@ -483,8 +505,8 @@ const REVIEWED = {
   },
   'orphan-branches.test.mjs': {
     scope:
-      'Git fixtures use a unique temporary repository; the Windows direct-entrypoint check reports from that fixture.',
-    patterns: `filesystem-write:mkdtempSync=1 subprocess:execFileSync=12 filesystem-write:writeFileSync=3 filesystem-write:rmSync=6`,
+      'Git fixtures use unique temporary repositories for merge conflicts, renames, ambiguous refs and read-only reporting; all writes and Git commands stay inside those fixtures.',
+    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=5 filesystem-write:rmSync=11 filesystem-write:writeFileSync=12 subprocess:execFileSync=16`,
   },
   'ownership-orchestration.test.mjs': {
     scope:

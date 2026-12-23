@@ -5,7 +5,10 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+// These tests may launch native processes or wait for an installer.
+vi.setConfig({ testTimeout: 30_000 });
 
 import { installChromeForTesting } from '../install-e2e-browser.mjs';
 
