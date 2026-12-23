@@ -29,10 +29,11 @@
  * `npm run repo:state`, because a report that answered "it could not read the worktree list" with
  * exit 0 is the surface a person trusts most.
  */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 
 import { isEntryPoint } from './lib/entrypoint.mjs';
-const git = (args, cwd) => execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+const git = (args, cwd) =>
+  execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
 
 const pad = (value, width) => String(value).padEnd(width);
 
@@ -47,76 +48,107 @@ const pad = (value, width) => String(value).padEnd(width);
  */
 export function collectOrphanBranches({ cwd, base = 'main' } = {}) {
   const root = cwd ?? process.cwd();
+  // Prefer a local branch for short names. Git otherwise prefers a same-named
+  // tag, which can silently turn a real orphan into an apparently merged one.
+  const localRef = 'refs/heads/' + base;
+  const lookup = base.startsWith('refs/')
+    ? null
+    : spawnSync('git', ['show-ref', '--verify', '--quiet', localRef], { cwd: root });
+  if (lookup && (lookup.error || lookup.signal || ![0, 1].includes(lookup.status))) {
+    throw new Error('Could not inspect local base reference');
+  }
+  const baseCommit = git(
+    ['rev-parse', '--verify', '--end-of-options', (lookup?.status === 0 ? localRef : base) + '^{commit}'],
+    root
+  ).trim();
   const merged = new Set();
   for (const line of git(['worktree', 'list', '--porcelain'], root).split('\n')) {
     if (!line.startsWith('branch refs/heads/')) continue;
     merged.add(line.slice('branch refs/heads/'.length).trim());
   }
 
-  const listing = git(['branch', '--no-merged', base, '--format=%(refname:short)%09%(committerdate:iso-strict)'], root)
+  const listing = git(
+    ['branch', '--no-merged', baseCommit, '--format=%(refname)%09%(objectname)%09%(committerdate:iso-strict)'],
+    root
+  )
     .split('\n')
     .filter(Boolean);
 
   const rows = [];
   for (const line of listing) {
-    const [name, date] = line.split('\t');
+    const [ref, tip, date] = line.split('\t');
+    if (!ref?.startsWith('refs/heads/')) continue;
+    const name = ref.slice('refs/heads/'.length);
     if (!name || merged.has(name)) continue;
-    rows.push(describeBranch(root, { name, date, base }));
+    rows.push(describeBranch(root, { name, tip, date, base, baseCommit }));
   }
-  // Conflicts first, because a branch nobody can merge is a different problem from a branch
+  // Unknown results first, then conflicts, because a branch nobody can merge differs from a branch
   // nobody has looked at; then how far behind, because that is the cost of looking late.
-  rows.sort((a, b) => b.conflicts - a.conflicts || b.behind - a.behind || (a.name < b.name ? -1 : 1));
+  rows.sort((a, b) => {
+    if (a.conflicts < 0 !== b.conflicts < 0) return a.conflicts < 0 ? -1 : 1;
+    return b.conflicts - a.conflicts || b.behind - a.behind || (a.name < b.name ? -1 : 1);
+  });
   return rows;
 }
 
 /**
- * Three numbers, each one command, each one the number an agent would otherwise compute by hand.
- *
- * `conflicts` counts the paths git says it cannot merge, from BOTH of its conflict phrasings —
- * `Merge conflict in <path>` and the `deleted in <x> and modified in <y>` form. Reading only the
- * first undercounts, which is the mistake that made a whole class of merge damage look smaller
- * than it was until an independent reviewer re-measured it.
+ * Count distinct unmerged index paths from Git's NUL-delimited output.
+ * A conflicted result without paths is unknown, including failures for which
+ * Git also returns status 1. Never interpret diagnostic prose as a clean merge.
  */
-function describeBranch(root, { name, date, base }) {
-  const behind = count(root, ['rev-list', '--count', `${name}..${base}`]);
-  const ahead = count(root, ['rev-list', '--count', `${base}..${name}`]);
-  return { name, base, lastCommit: (date ?? '').slice(0, 10), behind, ahead, conflicts: conflicts(root, name, base) };
+export function parseMergeTreeResult(status, output) {
+  if ((status !== 0 && status !== 1) || !Buffer.isBuffer(output) || output.at(-1) !== 0) return -1;
+  const firstEnd = output.indexOf(0);
+  if (firstEnd < 0) return -1;
+  const tree = output.subarray(0, firstEnd).toString('ascii');
+  if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(tree)) return -1;
+  const paths = new Set();
+  for (let start = firstEnd + 1; start < output.length;) {
+    const end = output.indexOf(0, start);
+    if (end <= start) return -1;
+    // Keep distinct byte sequences distinct even for non-UTF-8 Git paths.
+    paths.add(output.subarray(start, end).toString('hex'));
+    start = end + 1;
+  }
+  if (status === 0) return paths.size === 0 ? 0 : -1;
+  return paths.size || -1;
+}
+
+function describeBranch(root, { name, tip, date, base, baseCommit }) {
+  const behind = count(root, ['rev-list', '--count', `${tip}..${baseCommit}`]);
+  const ahead = count(root, ['rev-list', '--count', `${baseCommit}..${tip}`]);
+  return {
+    name,
+    base,
+    lastCommit: (date ?? '').slice(0, 10),
+    behind,
+    ahead,
+    conflicts: conflicts(root, tip, baseCommit),
+  };
 }
 
 function conflicts(root, name, base) {
-  let out = '';
-  try {
-    out = git(['merge-tree', '--write-tree', base, name], root);
-  } catch (err) {
-    // Exit 1 means "conflicted", and git still prints the tree and the messages.
-    out = String(err?.stdout ?? '');
-    if (out === '') return -1; // could not compute, and -1 must not be mistaken for zero
-  }
-  const lines = out.split('\n').filter((l) => l.startsWith('CONFLICT ('));
-  const paths = new Set();
-  for (const line of lines) {
-    const merge = /: Merge conflict in (.+)$/.exec(line);
-    if (merge) {
-      paths.add(merge[1].trim());
-      continue;
-    }
-    const deleteConflict = /: (.+?) (?:deleted in|added in) /.exec(line);
-    if (deleteConflict) paths.add(deleteConflict[1].trim());
-  }
-  return paths.size;
+  const result = spawnSync('git', ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', base, name], {
+    cwd: root,
+    maxBuffer: 64 * 1024 * 1024,
+    windowsHide: true,
+  });
+  if (result.error || result.signal) return -1;
+  return parseMergeTreeResult(result.status, result.stdout);
 }
 
 function count(root, args) {
   return Number(git(args, root).trim() || 0);
 }
 
-export function report(rows, { base = 'main' } = {}) {
-  if (rows.length === 0) return `orphan-branches: none. Every branch \`${base}\` does not contain has a worktree.`;
+export function report(rows, { base = 'main', total = rows.length } = {}) {
+  if (total === 0) return `orphan-branches: none. Every branch \`${base}\` does not contain has a worktree.`;
   const lines = [
-    `orphan-branches — ${rows.length} branch(es) \`${base}\` does not contain, with no worktree holding them.`,
-    'Behind is how far main has moved; ahead is how many commits main lacks; conflicts is what git cannot merge.',
+    `orphan-branches — ${total} branch(es) \`${base}\` does not contain, with no worktree holding them.`,
+    `Behind is how far \`${base}\` has moved; ahead is how many commits it lacks; conflicts counts unmerged paths (? = unknown).`,
     '',
   ];
+  if (rows.length === 0) lines.push('  No branches shown.');
   for (const r of rows) {
     const conflicts = r.conflicts < 0 ? '?' : String(r.conflicts);
     lines.push(
@@ -133,13 +165,21 @@ export function report(rows, { base = 'main' } = {}) {
 
 export function main(argv, { cwd = process.cwd() } = {}) {
   const base = valueOf(argv, '--base') ?? 'main';
+  const limits = argv.filter((arg) => arg === '--limit' || arg.startsWith('--limit='));
+  const max = valueOf(argv, '--limit');
+  if (
+    limits.length > 1 ||
+    limits.some((arg) => arg !== '--limit') ||
+    (limits.length && (max === null || !/^(0|[1-9]\d*)$/.test(max) || Number(max) > 10_000))
+  ) {
+    throw new Error('--limit must be an integer from 0 to 10000');
+  }
   const rows = collectOrphanBranches({ cwd, base });
   const json = argv.includes('--json');
-  const max = valueOf(argv, '--limit');
-  const shown = max ? rows.slice(0, Number(max)) : rows;
+  const shown = max !== null ? rows.slice(0, Number(max)) : rows;
   const payload = json
     ? { base, count: rows.length, branches: shown }
-    : `${report(shown, { base })}\n\n  ${rows.length} total.`;
+    : `${report(shown, { base, total: rows.length })}\n\n  ${rows.length} total.`;
   process.stdout.write(`${json ? JSON.stringify(payload) : payload}\n`);
   return 0;
 }

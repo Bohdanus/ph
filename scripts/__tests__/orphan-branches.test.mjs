@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, realpathSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { collectOrphanBranches, main, report } from '../orphan-branches.mjs';
+import { collectOrphanBranches, main, parseMergeTreeResult, report } from '../orphan-branches.mjs';
 
 vi.setConfig({ testTimeout: 20_000 });
 const rmOptions = { recursive: true, force: true, maxRetries: 5, retryDelay: 100 };
@@ -165,4 +165,158 @@ describe('a branch nobody holds', () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+});
+
+describe('structured conflict inventory', () => {
+  it('does not report a rename/rename conflict as clean', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'orphan-rename-')));
+    const g = (...args) => execFileSync('git', args, { cwd: root, stdio: 'ignore' });
+    try {
+      g('init', '--initial-branch=main', '--quiet');
+      g('config', 'user.email', 't@t');
+      g('config', 'user.name', 't');
+      writeFileSync(join(root, 'old.txt'), 'unchanged content\n'.repeat(30));
+      g('add', '-A');
+      g('commit', '--quiet', '-m', 'base');
+      g('switch', '--quiet', '-c', 'side');
+      g('mv', 'old.txt', 'side.txt');
+      g('commit', '--quiet', '-m', 'side rename');
+      g('switch', '--quiet', 'main');
+      g('mv', 'old.txt', 'main.txt');
+      g('commit', '--quiet', '-m', 'main rename');
+      const rows = collectOrphanBranches({ cwd: root });
+      expect(rows.find((row) => row.name === 'side').conflicts).toBeGreaterThan(0);
+    } finally {
+      rmSync(root, rmOptions);
+    }
+  });
+
+  it.each(['-1', '1.5', '1e3', '10001', '--json', ''])(
+    'rejects invalid limits before reading a repository: %s',
+    (limit) => {
+      expect(() => main(['--limit', limit], { cwd: '/nonexistent' })).toThrow(/limit/i);
+    }
+  );
+});
+
+describe('merge-tree result validation', () => {
+  const tree = 'a'.repeat(40) + '\0';
+  it('distinguishes a clean tree, conflict paths, and an unknown result', () => {
+    expect(parseMergeTreeResult(0, Buffer.from(tree))).toBe(0);
+    expect(parseMergeTreeResult(1, Buffer.from(tree + 'old\0new\0old\0'))).toBe(2);
+    expect(parseMergeTreeResult(1, Buffer.from(tree))).toBe(-1);
+    expect(parseMergeTreeResult(1, Buffer.from(''))).toBe(-1);
+    expect(parseMergeTreeResult(2, Buffer.from(tree + 'file\0'))).toBe(-1);
+    expect(parseMergeTreeResult(0, Buffer.from(tree + 'file\0'))).toBe(-1);
+    expect(parseMergeTreeResult(1, Buffer.from(tree + 'unterminated'))).toBe(-1);
+    expect(parseMergeTreeResult(1, Buffer.from(tree + '\0'))).toBe(-1);
+  });
+
+  it('keeps distinct non-UTF-8 paths distinct', () => {
+    const output = Buffer.concat([Buffer.from(tree), Buffer.from([0xfe, 0, 0xff, 0])]);
+    expect(parseMergeTreeResult(1, output)).toBe(2);
+  });
+
+  it('reports binary conflicts without changing refs, the index tree, or working files', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'orphan-binary-')));
+    const g = (...args) =>
+      execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    try {
+      g('init', '--initial-branch=main', '--quiet');
+      g('config', 'user.email', 't@t');
+      g('config', 'user.name', 't');
+      writeFileSync(join(root, 'caf\u00e9 file.bin'), Buffer.from([0, 1, 2]));
+      g('add', '-A');
+      g('commit', '--quiet', '-m', 'base');
+      g('switch', '--quiet', '-c', 'side');
+      writeFileSync(join(root, 'caf\u00e9 file.bin'), Buffer.from([0, 3, 4]));
+      g('commit', '--quiet', '-am', 'side');
+      g('switch', '--quiet', 'main');
+      writeFileSync(join(root, 'caf\u00e9 file.bin'), Buffer.from([0, 5, 6]));
+      g('commit', '--quiet', '-am', 'main');
+      // A tag with the branch name must not change which tip is inspected.
+      g('tag', 'side', 'main');
+      g('tag', 'main', 'refs/heads/side');
+      const refs = g('show-ref');
+      const index = g('write-tree');
+      const status = g('status', '--porcelain=v1');
+      expect(collectOrphanBranches({ cwd: root }).find((row) => row.name === 'side').conflicts).toBe(1);
+      expect(g('show-ref')).toBe(refs);
+      expect(g('write-tree')).toBe(index);
+      expect(g('status', '--porcelain=v1')).toBe(status);
+    } finally {
+      rmSync(root, rmOptions);
+    }
+  });
+
+  it('reports a directory/file conflict from Git inventory', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'orphan-directory-')));
+    const g = (...args) => execFileSync('git', args, { cwd: root, stdio: 'ignore' });
+    try {
+      g('init', '--initial-branch=main', '--quiet');
+      g('config', 'user.email', 't@t');
+      g('config', 'user.name', 't');
+      writeFileSync(join(root, 'base'), 'base');
+      g('add', '-A');
+      g('commit', '--quiet', '-m', 'base');
+      g('switch', '--quiet', '-c', 'side');
+      mkdirSync(join(root, 'collision'));
+      writeFileSync(join(root, 'collision', 'child'), 'side');
+      g('add', '-A');
+      g('commit', '--quiet', '-m', 'directory');
+      g('switch', '--quiet', 'main');
+      writeFileSync(join(root, 'collision'), 'main');
+      g('add', '-A');
+      g('commit', '--quiet', '-m', 'file');
+      expect(collectOrphanBranches({ cwd: root }).find((row) => row.name === 'side').conflicts).toBeGreaterThan(0);
+    } finally {
+      rmSync(root, rmOptions);
+    }
+  });
+
+  it('reports an unrelated history as unknown rather than clean', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'orphan-unrelated-')));
+    const g = (...args) => execFileSync('git', args, { cwd: root, stdio: 'ignore' });
+    try {
+      g('init', '--initial-branch=main', '--quiet');
+      g('config', 'user.email', 't@t');
+      g('config', 'user.name', 't');
+      writeFileSync(join(root, 'base'), 'base');
+      g('add', '-A');
+      g('commit', '--quiet', '-m', 'base');
+      g('switch', '--quiet', '--orphan', 'unrelated');
+      writeFileSync(join(root, 'other'), 'other');
+      g('add', '-A');
+      g('commit', '--quiet', '-m', 'unrelated');
+      g('switch', '--quiet', 'main');
+      const row = collectOrphanBranches({ cwd: root }).find((item) => item.name === 'unrelated');
+      expect(row.conflicts).toBe(-1);
+      expect(report([row])).toContain('?    conflicts');
+      expect(() => collectOrphanBranches({ cwd: root, base: 'missing-ref' })).toThrow();
+    } finally {
+      rmSync(root, rmOptions);
+    }
+  });
+
+  it('does not claim there are no orphan branches when the limit is zero', () => {
+    const root = fixture();
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    try {
+      expect(main(['--limit', '0'], { cwd: root })).toBe(0);
+      const text = String(write.mock.calls[0][0]);
+      expect(text).toContain('1 branch(es)');
+      expect(text).toContain('No branches shown');
+      expect(text).not.toContain('orphan-branches: none');
+      expect(main(['--json', '--limit', '0'], { cwd: root })).toBe(0);
+      expect(JSON.parse(String(write.mock.calls[1][0]))).toMatchObject({ count: 1, branches: [] });
+    } finally {
+      write.mockRestore();
+      rmSync(root, rmOptions);
+    }
+  });
+
+  it.each([['--limit'], ['--limit', '1', '--limit', '2'], ['--limit=2']])(
+    'rejects malformed limit arguments %s',
+    (...args) => expect(() => main(args, { cwd: '/nonexistent' })).toThrow(/limit/i)
+  );
 });
