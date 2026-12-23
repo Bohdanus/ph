@@ -11,6 +11,7 @@ import {
 import { getUndoButton, getRedoButton } from './helpers/history-helpers';
 import { clickToolButton, openToolFlyout, selectFromFlyout } from './helpers/toolbar-helpers';
 import { makePhoto } from './helpers/photo-lifecycle';
+import { PATCH_PHOTO_POC_TEST_TIMEOUT_MS } from './helpers/timeouts';
 import { PHOTO_SIZES } from './global-setup/photo-stage';
 
 const size = PHOTO_SIZES.poc;
@@ -38,7 +39,7 @@ function difference(a: number[][], b: number[][]): number {
 
 test('12 MP photo Patch preview, commit, undo and redo', async ({ page }, info) => {
   test.skip(process.env.PH_PATCH_PHOTO_POC !== '1', 'Opt-in 12 MP qualification');
-  test.setTimeout(300_000);
+  test.setTimeout(PATCH_PHOTO_POC_TEST_TIMEOUT_MS);
   const jpeg = await makePhoto(path.join(info.config.rootDir, 'fixtures/landscape-photo.jpg'), size);
   const file = info.outputPath('patch-source.jpg');
   await writeFile(file, jpeg);
