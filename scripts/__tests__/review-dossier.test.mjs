@@ -1263,6 +1263,7 @@ describe('D02: names, modes, binaries and unusual repositories give exact covera
       'config',
       'diff-tree',
       'for-each-ref',
+      'ls-tree',
       'merge-base',
       'rev-list',
       'rev-parse',

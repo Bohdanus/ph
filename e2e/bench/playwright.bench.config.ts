@@ -1,3 +1,4 @@
+import { guardPlaywrightExecution } from '../../scripts/lib/e2e-memory-config-guard.mjs';
 import { defineConfig } from '@playwright/test';
 
 /**
@@ -10,6 +11,8 @@ import { defineConfig } from '@playwright/test';
  */
 const port = process.env.PH_BENCH_PORT ?? '5199';
 const baseURL = `http://127.0.0.1:${port}`;
+
+guardPlaywrightExecution();
 
 export default defineConfig({
   testDir: '.',

@@ -1,3 +1,5 @@
+import { PHOTO_STAGE_ENV, PHOTO_SPEC_GLOB, photoStage } from './photo-stage';
+
 /**
  * Specs that a default `playwright test` does not collect, because they are not ready to run on every platform
  * and every shard.
@@ -41,6 +43,7 @@ export const REAL_PHOTO_SPEC_GLOB = '**/filter-real-photo.spec.ts';
  */
 export function optInSpecIgnores(env: Readonly<Record<string, string | undefined>>): string[] {
   const ignores: string[] = [];
+  if (!photoStage(env[PHOTO_STAGE_ENV])) ignores.push(PHOTO_SPEC_GLOB);
   if (env[LEAK_AUDIT_ENV] !== '1') ignores.push(LEAK_AUDIT_SPEC_GLOB);
   if ((env[REAL_PHOTO_ENV] ?? '') === '') ignores.push(REAL_PHOTO_SPEC_GLOB);
   return ignores;

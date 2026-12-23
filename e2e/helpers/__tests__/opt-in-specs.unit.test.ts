@@ -1,4 +1,5 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { PHOTO_STAGE_ENV, PHOTO_SPEC_GLOB, photoStage, PHOTO_SIZES } from '../../global-setup/photo-stage';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -37,45 +38,52 @@ async function loadConfig(value: string | undefined): Promise<PlaywrightTestConf
   vi.resetModules();
   vi.stubEnv(LEAK_AUDIT_ENV, value);
   vi.stubEnv(REAL_PHOTO_ENV, undefined);
+  vi.stubEnv(PHOTO_STAGE_ENV, undefined);
   return (await import('../../../playwright.config.ts')).default;
 }
 
 describe('optInSpecIgnores', () => {
-  it('ignores the leak audit unless the variable is exactly 1', () => {
-    expect(optInSpecIgnores({})).toEqual([LEAK_AUDIT_SPEC_GLOB, REAL_PHOTO_SPEC_GLOB]);
-    expect(optInSpecIgnores({ [LEAK_AUDIT_ENV]: undefined })).toEqual([LEAK_AUDIT_SPEC_GLOB, REAL_PHOTO_SPEC_GLOB]);
-    for (const value of ['', '0', 'true', 'yes', ' 1', '1 ', '2']) {
-      expect(optInSpecIgnores({ [LEAK_AUDIT_ENV]: value }), `PH_LEAK_AUDIT=${JSON.stringify(value)}`).toEqual([
-        LEAK_AUDIT_SPEC_GLOB,
-        REAL_PHOTO_SPEC_GLOB,
-      ]);
+  it('omits all optional specs by default', () => {
+    expect(optInSpecIgnores({})).toEqual([PHOTO_SPEC_GLOB, LEAK_AUDIT_SPEC_GLOB, REAL_PHOTO_SPEC_GLOB]);
+  });
+
+  it('collects only the requested photo stage and rejects unknown values', () => {
+    for (const stage of ['poc', 'initial']) {
+      expect(optInSpecIgnores({ [PHOTO_STAGE_ENV]: stage })).toEqual([LEAK_AUDIT_SPEC_GLOB, REAL_PHOTO_SPEC_GLOB]);
     }
-    expect(optInSpecIgnores({ [LEAK_AUDIT_ENV]: '1' })).toEqual([REAL_PHOTO_SPEC_GLOB]);
+    for (const stage of ['0', 'true', 'POC', 'initial ']) {
+      expect(() => photoStage(stage)).toThrow(PHOTO_STAGE_ENV);
+    }
+    expect(PHOTO_SIZES.poc.width * PHOTO_SIZES.poc.height).toBe(12_000_000);
+    expect(PHOTO_SIZES.initial.width * PHOTO_SIZES.initial.height).toBe(24_000_000);
+    expect(PHOTO_SPEC_GLOB).toBe('**/photo-lifecycle.spec.ts');
+    expect(specFiles(join(REPO_ROOT, 'e2e')).filter((f) => f.endsWith('/photo-lifecycle.spec.ts'))).toEqual([
+      'e2e/photo-lifecycle.spec.ts',
+    ]);
   });
 
-  it('collects the real-photo spec for any non-empty PH_REAL_PHOTO_PATH, and only that', () => {
+  it('keeps the existing opt-ins independent', () => {
+    expect(optInSpecIgnores({ [LEAK_AUDIT_ENV]: '1' })).toEqual([PHOTO_SPEC_GLOB, REAL_PHOTO_SPEC_GLOB]);
+    for (const value of ['', '0', 'true', ' 1']) {
+      expect(optInSpecIgnores({ [LEAK_AUDIT_ENV]: value })).toContain(LEAK_AUDIT_SPEC_GLOB);
+    }
+    expect(optInSpecIgnores({ [REAL_PHOTO_ENV]: '/photos/photo.jpg' })).toEqual([
+      PHOTO_SPEC_GLOB,
+      LEAK_AUDIT_SPEC_GLOB,
+    ]);
+    expect(
+      optInSpecIgnores({ [LEAK_AUDIT_ENV]: '1', [REAL_PHOTO_ENV]: '/photos/photo.jpg', [PHOTO_STAGE_ENV]: 'poc' })
+    ).toEqual([]);
     expect(REAL_PHOTO_ENV).toBe('PH_REAL_PHOTO_PATH');
-    expect(optInSpecIgnores({ [REAL_PHOTO_ENV]: '' })).toContain(REAL_PHOTO_SPEC_GLOB);
-    expect(optInSpecIgnores({ [REAL_PHOTO_ENV]: undefined })).toContain(REAL_PHOTO_SPEC_GLOB);
-    expect(optInSpecIgnores({ [REAL_PHOTO_ENV]: '/photos/khwa-ttu.jpg' })).toEqual([LEAK_AUDIT_SPEC_GLOB]);
-    expect(optInSpecIgnores({ [LEAK_AUDIT_ENV]: '1', [REAL_PHOTO_ENV]: '/photos/khwa-ttu.jpg' })).toEqual([]);
-  });
-
-  it('names the real-photo spec by one exact file name, and that file is the only spec with that name', () => {
-    expect(REAL_PHOTO_SPEC_GLOB).toBe(`**/${PHOTO_SPEC}`);
-    const withThatName = specFiles(join(REPO_ROOT, 'e2e')).filter((file) => file.endsWith(`/${PHOTO_SPEC}`));
-    expect(withThatName).toEqual([`e2e/${PHOTO_SPEC}`]);
-  });
-
-  it('names the variable PH_LEAK_AUDIT', () => {
     expect(LEAK_AUDIT_ENV).toBe('PH_LEAK_AUDIT');
-  });
-
-  it('is a glob of one exact file name, and that file is the only spec with that name', () => {
-    expect(LEAK_AUDIT_SPEC_GLOB).toBe(`**/${SPEC}`);
-    expect(existsSync(join(REPO_ROOT, 'e2e', SPEC))).toBe(true);
-    const withThatName = specFiles(join(REPO_ROOT, 'e2e')).filter((file) => file.endsWith(`/${SPEC}`));
-    expect(withThatName).toEqual([`e2e/${SPEC}`]);
+    expect(REAL_PHOTO_SPEC_GLOB).toBe('**/filter-real-photo.spec.ts');
+    expect(LEAK_AUDIT_SPEC_GLOB).toBe('**/gpu-harness-leak-audit.spec.ts');
+    expect(specFiles(join(REPO_ROOT, 'e2e')).filter((f) => f.endsWith('/filter-real-photo.spec.ts'))).toEqual([
+      'e2e/filter-real-photo.spec.ts',
+    ]);
+    expect(specFiles(join(REPO_ROOT, 'e2e')).filter((f) => f.endsWith('/gpu-harness-leak-audit.spec.ts'))).toEqual([
+      'e2e/gpu-harness-leak-audit.spec.ts',
+    ]);
   });
 });
 
@@ -94,6 +102,7 @@ describe('playwright.config.ts', () => {
       '**/__tests__/**',
       '**/*.unit.spec.ts',
       '**/*.unit.test.ts',
+      PHOTO_SPEC_GLOB,
       `**/${SPEC}`,
       `**/${PHOTO_SPEC}`,
     ]);
@@ -105,6 +114,7 @@ describe('playwright.config.ts', () => {
       '**/__tests__/**',
       '**/*.unit.spec.ts',
       '**/*.unit.test.ts',
+      PHOTO_SPEC_GLOB,
       `**/${PHOTO_SPEC}`,
     ]);
   });

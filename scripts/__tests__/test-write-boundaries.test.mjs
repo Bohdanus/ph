@@ -67,6 +67,11 @@ const REVIEWED = {
       'Pure in-memory board and planner tests with an injected clock and timers; the CLI tests pass a fake reader and writer, so nothing touches the filesystem or the environment.',
     patterns: ``,
   },
+  'named-path-receipt.test.mjs': {
+    scope:
+      'Creates and removes a disposable Git repository in a unique OS temporary directory. Git fixture commands and file writes target that directory only; the receipt reader is exercised without network access or writes to the project repository.',
+    patterns: `subprocess:execFileSync=2 filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=1 filesystem-write:rmSync=1`,
+  },
   'review-dossier.test.mjs': {
     scope:
       'Disposable bare and working git repositories under unique OS temporary directories, removed after each test (one is a shallow clone of another); the module under test only reads them, which the tests prove by comparing a snapshot of every file before and after; every git child runs with an explicit repository path; spy, helper, marker and stand-in git programs (small shell scripts and a node wrapper that sleep, print, fail, are killed or cut or garble diff-tree output, to prove timeouts, output caps and failures are reported as holds) live in their own temporary directories; the object files that three tests delete belong to fixture repositories created by the same test; the output-directory test creates its new, empty and one-file directories inside its own temporary directory; one test sets and restores a few process.env variables around a single call.',
@@ -133,6 +138,11 @@ const REVIEWED = {
   },
   'chrome-for-testing.test.mjs': {
     scope: 'Pure platform-to-download-path mapping; the test performs no filesystem, network or subprocess operations.',
+    patterns: ``,
+  },
+  'probe-console.test.mjs': {
+    scope:
+      'Pure browser lifecycle tests over injected Chromium, context, page, listener and output fakes; the test performs no filesystem, network or subprocess operations.',
     patterns: ``,
   },
   'agent-board.test.mjs': {
@@ -273,6 +283,28 @@ const REVIEWED = {
   'docs-index.test.mjs': {
     scope: 'Subprocess invocation is part of the docs-index contract; review its command and cwd.',
     patterns: `subprocess:execFileSync=1`,
+  },
+  'e2e-memory-cap.test.mjs': {
+    scope:
+      'Linux systemd-run probes and bounded child processes use unique temporary fixtures and clean up their own services.',
+    patterns: `subprocess:spawnSync=4 filesystem-write:mkdtempSync=3 filesystem-write:rmSync=3 subprocess:spawn=2`,
+  },
+  'e2e-memory-platforms.test.mjs': {
+    scope: 'Spawns a Node process with synthetic platform settings to inspect the memory configuration; no writes.',
+    patterns: `subprocess:spawnSync=1`,
+  },
+  'e2e-memory-routes.test.mjs': {
+    scope: 'Pure mocked memory-guard and read-only workflow routing assertions; no writes or subprocesses.',
+    patterns: ``,
+  },
+  'install-e2e-browser.test.mjs': {
+    scope:
+      'Creates synthetic browser installs and lock files in unique OS temporary directories, using local fake download children and cleanup.',
+    patterns: `filesystem-write:mkdtemp=1 subprocess:spawn=1 filesystem-write:rm=1 filesystem-write:writeFile=10 filesystem-write:mkdir=4`,
+  },
+  'windows-job-supervisor.test.mjs': {
+    scope: 'Runs the native Windows supervisor checks in a bounded child process, with no direct writes by this test.',
+    patterns: `subprocess:spawnSync=1`,
   },
   'e2e-run-grace.test.mjs': {
     scope:
@@ -478,8 +510,8 @@ const REVIEWED = {
   },
   'orphan-branches.test.mjs': {
     scope:
-      'Git fixtures use a unique temporary repository; the Windows direct-entrypoint check reports from that fixture.',
-    patterns: `filesystem-write:mkdtempSync=1 subprocess:execFileSync=12 filesystem-write:writeFileSync=3 filesystem-write:rmSync=6`,
+      'Git fixtures use unique temporary repositories for merge conflicts, renames, ambiguous refs and read-only reporting; all writes and Git commands stay inside those fixtures.',
+    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=5 filesystem-write:rmSync=11 filesystem-write:writeFileSync=12 subprocess:execFileSync=16`,
   },
   'ownership-orchestration.test.mjs': {
     scope:

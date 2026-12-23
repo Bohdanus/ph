@@ -173,10 +173,13 @@ export class AssetRegistry {
       rollback: () => {
         if (settled) return;
         settled = true;
+        // Detach every baseline before invoking any potentially throwing close callback.
+        const steps: Array<() => void> = [];
         for (const [assetId, entry] of this.assets) {
           if (existingAssets.has(assetId) || !entry.baselineDocuments.delete(documentId)) continue;
-          this.release(assetId);
+          steps.push(() => this.release(assetId));
         }
+        finishDisposals(steps);
       },
     };
   }
@@ -532,14 +535,16 @@ export class AssetRegistry {
    */
   reconcileDocumentAssets(documentId: string, reachableAssetIds: ReadonlySet<AssetId>): void {
     this.documentInvalidationEpochs.set(documentId, (this.documentInvalidationEpochs.get(documentId) ?? 0) + 1);
-    let changed = false;
+    const steps: Array<() => void> = [];
     for (const entry of this.assets.values()) {
       if (!entry.baselineDocuments.has(documentId) || reachableAssetIds.has(entry.record.id)) continue;
       entry.baselineDocuments.delete(documentId);
-      this.release(entry.record.id);
-      changed = true;
+      const assetId = entry.record.id;
+      steps.push(() => this.release(assetId));
     }
-    if (changed) this.nextGeneration(documentId);
+    // Publish the new generation before callbacks can throw or re-enter the registry.
+    if (steps.length) this.nextGeneration(documentId);
+    finishDisposals(steps);
   }
 
   /** Releases every document baseline while respecting active leases. */
