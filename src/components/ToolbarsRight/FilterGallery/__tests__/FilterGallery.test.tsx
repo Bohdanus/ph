@@ -54,6 +54,16 @@ const heldHandlers = (element: Element) => {
 };
 
 const captureQueuedHandlers = () => {
+  const controls = [
+    screen.getAllByRole('checkbox', { name: 'Show Invert' })[0]!,
+    screen.getAllByRole('button', { name: 'Delete Invert' })[0]!,
+    screen.getAllByRole('button', { name: 'Move Invert down' })[0]!,
+    screen.getAllByRole('button', { name: 'Move Invert up' })[1]!,
+    screen.getByRole('button', { name: 'Add Invert' }),
+    screen.getByTestId('filter-gallery-cancel'),
+    screen.getByTestId('filter-gallery-apply'),
+  ];
+  for (const control of controls) expect(control).toBeEnabled();
   return {
     change: heldHandlers(screen.getAllByRole('checkbox', { name: 'Show Invert' })[0]!).onChange!,
     remove: heldHandlers(screen.getAllByRole('button', { name: 'Delete Invert' })[0]!).onClick!,
@@ -200,34 +210,51 @@ describe('FilterGallery', () => {
     expect(hooks.setToolArgs).not.toHaveBeenCalled();
   });
 
-  it('captures live handlers with observable effects before Apply', async () => {
-    hooks.toolArgs = { toolName: 'filter', stack: stackOf('f1', 'f2') };
-    hooks.applyStack.mockResolvedValueOnce({ ok: false, refusal: rasterCommandFailure('filter', 'commit-refused') });
-    render(<FilterGallery />);
-    const queued = captureQueuedHandlers();
-    const changes = [
-      () => queued.change({ target: { checked: false } }),
-      () => queued.remove(),
-      () => queued.down(),
-      () => queued.up(),
-      () => queued.add(),
-    ];
-    for (const change of changes) {
-      vi.clearAllMocks();
-      await act(async () => change());
-      expect(hooks.setToolArgs).toHaveBeenCalledTimes(1);
-      expect(hooks.previewStack).toHaveBeenCalledTimes(1);
+  it.each(['change', 'remove', 'down', 'up', 'add', 'cancel', 'apply'] as const)(
+    'proves the %s handler is live before Apply',
+    async (action) => {
+      hooks.toolArgs = { toolName: 'filter', stack: stackOf('f1', 'f2') };
+      if (action === 'apply') {
+        hooks.applyStack.mockResolvedValueOnce({
+          ok: false,
+          refusal: rasterCommandFailure('filter', 'commit-refused'),
+        });
+      }
+      render(<FilterGallery />);
+      const queued = captureQueuedHandlers();
+      await act(async () => {
+        if (action === 'change') queued.change({ target: { checked: false } });
+        else if (action === 'apply') queued.apply();
+        else queued[action]();
+      });
+      if (action === 'apply') {
+        expect(hooks.applyStack).toHaveBeenCalledExactlyOnceWith(stackOf('f1', 'f2'));
+        expect(hooks.setToolArgs).not.toHaveBeenCalled();
+      } else if (action === 'cancel') {
+        expect(hooks.cancelPreview).toHaveBeenCalledTimes(1);
+        expect(hooks.setToolArgs).toHaveBeenCalledExactlyOnceWith({
+          toolName: 'filter',
+          stack: { version: 1, filters: [] },
+        });
+        expect(hooks.applyStack).not.toHaveBeenCalled();
+      } else {
+        const original = stackOf('f1', 'f2');
+        const expected =
+          action === 'change'
+            ? { ...original, filters: original.filters.map((f, i) => (i === 0 ? { ...f, enabled: false } : f)) }
+            : action === 'remove'
+              ? stackOf('f2')
+              : action === 'add'
+                ? stackOf('f1', 'f2', 'f3')
+                : stackOf('f2', 'f1');
+        expect(hooks.setToolArgs).toHaveBeenCalledExactlyOnceWith({ toolName: 'filter', stack: expected });
+        expect(hooks.previewStack).toHaveBeenCalledExactlyOnceWith(expected);
+        expect(hooks.applyStack).not.toHaveBeenCalled();
+      }
     }
-    vi.clearAllMocks();
-    await act(async () => queued.cancel());
-    expect(hooks.cancelPreview).toHaveBeenCalledTimes(1);
-    expect(hooks.setToolArgs).toHaveBeenCalledTimes(1);
-    vi.clearAllMocks();
-    await act(async () => queued.apply());
-    expect(hooks.applyStack).toHaveBeenCalledTimes(1);
-  });
+  );
 
-  it('ignores stale handlers captured before Apply starts', async () => {
+  it('ignores stale handlers while Apply is pending', async () => {
     // Two entries, so Down is live on the first and Up on the second.
     hooks.toolArgs = { toolName: 'filter', stack: stackOf('f1', 'f2') };
     let finish: (result: RasterCommandResult) => void = () => {};
