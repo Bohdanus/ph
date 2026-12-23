@@ -5,7 +5,8 @@ function firstLine(error) {
   } catch {
     text = 'unprintable failure';
   }
-  return text.split(/\r?\n/, 1)[0].slice(0, 300);
+  const line = text.split(/\r?\n/, 1)[0].slice(0, 300);
+  return line.trim() === '' ? 'unprintable failure' : line;
 }
 
 function unique(entries) {

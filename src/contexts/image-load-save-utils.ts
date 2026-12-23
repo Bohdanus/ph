@@ -2255,18 +2255,96 @@ export async function loadDocumentFile(file: File): Promise<ImageUploadResponse>
   return { fileName: file.name, image: await loadImageFile(file) };
 }
 
+function reportDownloadCleanupFailure(action: string, error: unknown) {
+  try {
+    console.error(`downloadBlob: ${action} failed`, error);
+  } catch {
+    // Diagnostics must not replace the operation result.
+  }
+}
+
+function removeDownloadLink(link: HTMLAnchorElement) {
+  try {
+    link.remove();
+  } catch (removeError) {
+    try {
+      const parent = link.parentNode;
+      if (!parent) return;
+      parent.removeChild(link);
+    } catch (fallbackError) {
+      reportDownloadCleanupFailure('anchor removal', removeError);
+      reportDownloadCleanupFailure('anchor removal fallback', fallbackError);
+    }
+  }
+}
+
 export function downloadBlob(blob: Blob, fileName: string, extension: string) {
   const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = withFileExtension(fileName, extension);
-  document.body.appendChild(link);
+  let link: HTMLAnchorElement | null = null;
+  let clickAttempted = false;
+  let primaryFailure: { error: unknown } | null = null;
+
   try {
+    link = document.createElement('a');
+    link.href = url;
+    link.download = withFileExtension(fileName, extension);
+    document.body.appendChild(link);
+    clickAttempted = true;
     link.click();
+  } catch (error) {
+    primaryFailure = { error };
   } finally {
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    if (link) removeDownloadLink(link);
+    try {
+      setTimeout(() => {
+        try {
+          URL.revokeObjectURL(url);
+        } catch (error) {
+          reportDownloadCleanupFailure('object URL revocation', error);
+        }
+      }, 1000);
+    } catch (error) {
+      reportDownloadCleanupFailure('object URL revocation scheduling', error);
+      // Never revoke early after attempting the click: the browser may still need the URL.
+      // Use the independent interval API as a delayed fallback after any click attempt.
+      // If every asynchronous scheduler is unavailable, retaining the URL is safer than
+      // revoking it while the browser may still be consuming the download.
+      if (!clickAttempted) {
+        try {
+          URL.revokeObjectURL(url);
+        } catch (revokeError) {
+          reportDownloadCleanupFailure('object URL revocation', revokeError);
+        }
+      } else {
+        try {
+          let revocationAttempted = false;
+          const fallbackTimer = setInterval(() => {
+            if (revocationAttempted) return;
+            revocationAttempted = true;
+            try {
+              clearInterval(fallbackTimer);
+            } catch (clearError) {
+              reportDownloadCleanupFailure('object URL revocation fallback timer cleanup', clearError);
+              try {
+                clearTimeout(fallbackTimer);
+              } catch (fallbackClearError) {
+                reportDownloadCleanupFailure('object URL revocation fallback timeout cleanup', fallbackClearError);
+              }
+            }
+            try {
+              URL.revokeObjectURL(url);
+            } catch (revokeError) {
+              reportDownloadCleanupFailure('object URL revocation', revokeError);
+            }
+          }, 1000);
+        } catch (fallbackError) {
+          reportDownloadCleanupFailure('object URL revocation fallback scheduling', fallbackError);
+        }
+      }
+    }
   }
+
+  if (primaryFailure) throw primaryFailure.error;
 }
 
 export const loadImageFile = async (file: File, detectedMimeType?: string): Promise<HTMLImageElement> => {

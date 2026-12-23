@@ -1113,8 +1113,8 @@ describe('harness configuration guards (the AGENTS.md test traps)', () => {
   });
 
   it('keeps every e2e helper test out of the browser', () => {
-    // The three rules that hide helper tests, plus the opt-in photo lifecycle, leak audit, and real-photo
-    // filter specs that a default run leaves out. The opt-in helper tests pin their environment switches.
+    // The helper-test rules and opt-in photo, leak audit, and filter specs are pinned here.
+    // The opt-in helper tests check their environment switches.
     expect(
       playwrightConfig.testIgnore,
       "Playwright's testIgnore changed, so an e2e helper test is collected as a browser-driven spec and fails in a way that looks like a product bug"
@@ -1125,6 +1125,7 @@ describe('harness configuration guards (the AGENTS.md test traps)', () => {
       '**/photo-lifecycle.spec.ts',
       '**/gpu-harness-leak-audit.spec.ts',
       '**/filter-real-photo.spec.ts',
+      '**/patch-photo-poc.spec.ts',
     ]);
 
     // Safe because of the equality assertion immediately above: the only way to
