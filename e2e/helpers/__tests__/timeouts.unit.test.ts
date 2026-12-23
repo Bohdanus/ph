@@ -151,6 +151,10 @@ describe('per-test timeouts are named, not inlined', () => {
     expect(offenders).toEqual([]);
   });
 
+  it('uses the named budget for the 12 MP Patch photo qualification', () => {
+    expect(specSources.get('patch-photo-poc.spec.ts')).toContain('test.setTimeout(PATCH_PHOTO_POC_TEST_TIMEOUT_MS)');
+  });
+
   it('scans the whole spec set, not an empty one', () => {
     // Every arm below passes trivially on an empty file list, so the scan itself is pinned:
     // two files that are unambiguously in it, one of which carries a named budget and one of

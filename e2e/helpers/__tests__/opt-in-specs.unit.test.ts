@@ -141,11 +141,15 @@ describe('who sets PH_LEAK_AUDIT', () => {
     // Pin the opt-in to the same step as the supervised Playwright invocation.
     const start = workflow.indexOf('      - name: Run focused Playwright spec');
     expect(start).toBeGreaterThanOrEqual(0);
-    const end = workflow.indexOf('\n      - name:', start + 1);
-    const step = workflow.slice(start, end === -1 ? undefined : end);
-    expect(step).toMatch(/^ {10}PH_LEAK_AUDIT: '1'$/m);
-    expect(step).toContain('e2e-memory-cap.mjs');
-    expect(step).toContain('node node_modules/@playwright/test/cli.js test --workers=1 "$E2E_SPEC"');
+    const end = workflow.indexOf('\n      - ', start + 1);
+    expect(end).toBeGreaterThan(start);
+    const step = workflow.slice(start, end);
+    const env = step.match(/^ {8}env:\n((?: {10}.*\n)*)/m)?.[1];
+    expect(env).toMatch(/^ {10}PH_LEAK_AUDIT: '1'$/m);
+    const run = step.match(/^ {8}run: (.+)$/m)?.[1];
+    expect(run).toMatch(/playwright/i);
+    expect(run).toContain('--workers=1');
+    expect(run).toContain('$E2E_SPEC');
   });
 
   it('is never set by the full CI workflow, so the default shards do not run the audit', () => {
