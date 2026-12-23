@@ -59,6 +59,9 @@ jobs:
             scripts/pin-playwright-browser-config.mjs
             scripts/e2e-memory-cap.mjs
             scripts/lib/e2e-memory-cap.mjs
+            scripts/e2e-run/windows-job.mjs
+            scripts/e2e-run/windows-memory-cap.mjs
+            scripts/e2e-run/windows-job-supervisor.cs
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -69,6 +72,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/e2e-cap/lib"
           cp trusted-workflow/scripts/e2e-memory-cap.mjs "$RUNNER_TEMP/e2e-cap/e2e-memory-cap.mjs"
           cp trusted-workflow/scripts/lib/e2e-memory-cap.mjs "$RUNNER_TEMP/e2e-cap/lib/e2e-memory-cap.mjs"
+          mkdir -p "$RUNNER_TEMP/e2e-cap/e2e-run"
+          cp trusted-workflow/scripts/e2e-run/windows-job.mjs trusted-workflow/scripts/e2e-run/windows-memory-cap.mjs trusted-workflow/scripts/e2e-run/windows-job-supervisor.cs "$RUNNER_TEMP/e2e-cap/e2e-run/"
           rm -rf -- trusted-workflow
 
       - name: Setup Node

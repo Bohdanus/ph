@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -29,4 +30,16 @@ describe('E2E memory platform policy', () => {
     expect(result.status).toBe(1);
     expect(result.stderr).toMatch(/Windows job supervisor is required/);
   });
+});
+
+it('copies every trusted memory helper for both CI entrypoints', () => {
+  for (const workflow of ['ci.yml', 'focused-e2e.yml']) {
+    const text = readFileSync(resolve('.github/workflows', workflow), 'utf8');
+    for (const helper of ['windows-job.mjs', 'windows-memory-cap.mjs', 'windows-job-supervisor.cs']) {
+      const source = 'trusted-workflow/scripts/e2e-run/' + helper;
+      expect(text).toContain('scripts/e2e-run/' + helper);
+      expect(text).toContain(source);
+    }
+    expect(text).toContain('mkdir -p "$RUNNER_TEMP/e2e-cap/e2e-run"');
+  }
 });
