@@ -13,6 +13,7 @@ import { clickToolButton, openToolFlyout, selectFromFlyout } from './helpers/too
 import { makePhoto } from './helpers/photo-lifecycle';
 import { PATCH_PHOTO_POC_TEST_TIMEOUT_MS } from './helpers/timeouts';
 import { PHOTO_SIZES } from './global-setup/photo-stage';
+import { PATCH_PHOTO_POC_ENV } from './global-setup/opt-in-specs';
 
 const size = PHOTO_SIZES.poc;
 const points = [0.25, 0.5, 0.75].flatMap((fy) => [0.25, 0.5, 0.75].map((fx) => ({ fx, fy })));
@@ -38,7 +39,7 @@ function difference(a: number[][], b: number[][]): number {
 }
 
 test('12 MP photo Patch preview, commit, undo and redo', async ({ page }, info) => {
-  test.skip(process.env.PH_PATCH_PHOTO_POC !== '1', 'Opt-in 12 MP qualification');
+  test.skip(process.env[PATCH_PHOTO_POC_ENV] !== '1', 'Opt-in 12 MP qualification');
   test.setTimeout(PATCH_PHOTO_POC_TEST_TIMEOUT_MS);
   const jpeg = await makePhoto(path.join(info.config.rootDir, 'fixtures/landscape-photo.jpg'), size);
   const file = info.outputPath('patch-source.jpg');

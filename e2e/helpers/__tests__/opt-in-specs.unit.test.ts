@@ -8,6 +8,8 @@ import type { PlaywrightTestConfig } from '@playwright/test';
 import {
   LEAK_AUDIT_ENV,
   LEAK_AUDIT_SPEC_GLOB,
+  PATCH_PHOTO_POC_ENV,
+  PATCH_PHOTO_POC_SPEC_GLOB,
   REAL_PHOTO_ENV,
   REAL_PHOTO_SPEC_GLOB,
   optInSpecIgnores,
@@ -34,22 +36,32 @@ function specFiles(directory: string): string[] {
   });
 }
 
-async function loadConfig(value: string | undefined): Promise<PlaywrightTestConfig> {
+async function loadConfig(value: string | undefined, patch?: string): Promise<PlaywrightTestConfig> {
   vi.resetModules();
   vi.stubEnv(LEAK_AUDIT_ENV, value);
   vi.stubEnv(REAL_PHOTO_ENV, undefined);
   vi.stubEnv(PHOTO_STAGE_ENV, undefined);
+  vi.stubEnv(PATCH_PHOTO_POC_ENV, patch);
   return (await import('../../../playwright.config.ts')).default;
 }
 
 describe('optInSpecIgnores', () => {
   it('omits all optional specs by default', () => {
-    expect(optInSpecIgnores({})).toEqual([PHOTO_SPEC_GLOB, LEAK_AUDIT_SPEC_GLOB, REAL_PHOTO_SPEC_GLOB]);
+    expect(optInSpecIgnores({})).toEqual([
+      PHOTO_SPEC_GLOB,
+      LEAK_AUDIT_SPEC_GLOB,
+      REAL_PHOTO_SPEC_GLOB,
+      PATCH_PHOTO_POC_SPEC_GLOB,
+    ]);
   });
 
   it('collects only the requested photo stage and rejects unknown values', () => {
     for (const stage of ['poc', 'initial']) {
-      expect(optInSpecIgnores({ [PHOTO_STAGE_ENV]: stage })).toEqual([LEAK_AUDIT_SPEC_GLOB, REAL_PHOTO_SPEC_GLOB]);
+      expect(optInSpecIgnores({ [PHOTO_STAGE_ENV]: stage })).toEqual([
+        LEAK_AUDIT_SPEC_GLOB,
+        REAL_PHOTO_SPEC_GLOB,
+        PATCH_PHOTO_POC_SPEC_GLOB,
+      ]);
     }
     for (const stage of ['0', 'true', 'POC', 'initial ']) {
       expect(() => photoStage(stage)).toThrow(PHOTO_STAGE_ENV);
@@ -62,17 +74,41 @@ describe('optInSpecIgnores', () => {
     ]);
   });
 
+  it('collects the Patch qualification only on an explicit opt-in', async () => {
+    expect(PATCH_PHOTO_POC_SPEC_GLOB).toBe('**/patch-photo-poc.spec.ts');
+    for (const value of ['', '0', 'true', ' 1']) {
+      expect(optInSpecIgnores({ [PATCH_PHOTO_POC_ENV]: value })).toContain(PATCH_PHOTO_POC_SPEC_GLOB);
+    }
+    const config = await loadConfig(undefined, '1');
+    expect(config.testIgnore).not.toContain(PATCH_PHOTO_POC_SPEC_GLOB);
+    expect(config.testIgnore).toContain(PHOTO_SPEC_GLOB);
+    expect(config.testIgnore).toContain(LEAK_AUDIT_SPEC_GLOB);
+    expect(specFiles(join(REPO_ROOT, 'e2e')).filter((f) => f.endsWith('/patch-photo-poc.spec.ts'))).toEqual([
+      'e2e/patch-photo-poc.spec.ts',
+    ]);
+  });
+
   it('keeps the existing opt-ins independent', () => {
-    expect(optInSpecIgnores({ [LEAK_AUDIT_ENV]: '1' })).toEqual([PHOTO_SPEC_GLOB, REAL_PHOTO_SPEC_GLOB]);
+    expect(optInSpecIgnores({ [LEAK_AUDIT_ENV]: '1' })).toEqual([
+      PHOTO_SPEC_GLOB,
+      REAL_PHOTO_SPEC_GLOB,
+      PATCH_PHOTO_POC_SPEC_GLOB,
+    ]);
     for (const value of ['', '0', 'true', ' 1']) {
       expect(optInSpecIgnores({ [LEAK_AUDIT_ENV]: value })).toContain(LEAK_AUDIT_SPEC_GLOB);
     }
     expect(optInSpecIgnores({ [REAL_PHOTO_ENV]: '/photos/photo.jpg' })).toEqual([
       PHOTO_SPEC_GLOB,
       LEAK_AUDIT_SPEC_GLOB,
+      PATCH_PHOTO_POC_SPEC_GLOB,
     ]);
     expect(
-      optInSpecIgnores({ [LEAK_AUDIT_ENV]: '1', [REAL_PHOTO_ENV]: '/photos/photo.jpg', [PHOTO_STAGE_ENV]: 'poc' })
+      optInSpecIgnores({
+        [LEAK_AUDIT_ENV]: '1',
+        [REAL_PHOTO_ENV]: '/photos/photo.jpg',
+        [PHOTO_STAGE_ENV]: 'poc',
+        [PATCH_PHOTO_POC_ENV]: '1',
+      })
     ).toEqual([]);
     expect(REAL_PHOTO_ENV).toBe('PH_REAL_PHOTO_PATH');
     expect(LEAK_AUDIT_ENV).toBe('PH_LEAK_AUDIT');
@@ -105,6 +141,7 @@ describe('playwright.config.ts', () => {
       PHOTO_SPEC_GLOB,
       `**/${SPEC}`,
       `**/${PHOTO_SPEC}`,
+      PATCH_PHOTO_POC_SPEC_GLOB,
     ]);
   });
 
@@ -116,6 +153,7 @@ describe('playwright.config.ts', () => {
       '**/*.unit.test.ts',
       PHOTO_SPEC_GLOB,
       `**/${PHOTO_SPEC}`,
+      PATCH_PHOTO_POC_SPEC_GLOB,
     ]);
   });
 
