@@ -26,7 +26,11 @@ function runNative(file) {
 it.skipIf(process.platform !== 'win32')(
   'qualifies the native Windows job supervisor',
   () => {
-    for (const name of ['windows-job-supervisor.native.mjs', 'windows-memory-cap.native.mjs']) {
+    for (const name of [
+      'windows-job-supervisor.native.mjs',
+      'windows-memory-cap.native.mjs',
+      'e2e-memory-cap-dispatch.native.mjs',
+    ]) {
       const file = fileURLToPath(new URL(name, import.meta.url));
       const result = runNative(file);
       expect(result.error, result.stderr).toBeUndefined();

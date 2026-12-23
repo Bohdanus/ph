@@ -33,13 +33,25 @@ test('Windows cap refuses missing commands and excessive limits', windows, async
 });
 
 test('Windows cap cancels the supervised tree', windows, async () => {
-  const timer = setTimeout(() => process.emit('SIGTERM'), 2000);
+  const directory = mkdtempSync(path.join(tmpdir(), 'ph-job-cancel-test-'));
+  const marker = path.join(directory, 'pid');
+  const fixture = fileURLToPath(new URL('./fixtures/windows-job-worker.mjs', import.meta.url));
+  let finished = false;
+  const running = superviseWindowsMemory([process.execPath, fixture, 'hold', marker], limit).finally(() => {
+    finished = true;
+  });
   try {
-    const result = await superviseWindowsMemory([process.execPath, '-e', 'setInterval(() => {}, 1000)'], limit);
+    for (let i = 0; i < 400 && !finished && !existsSync(marker); i++) await delay(50);
+    assert.ok(existsSync(marker), 'contained process did not start');
+    process.emit('SIGTERM');
+    const result = await running;
     assert.equal(result.classification, 'cancelled');
     assert.equal(result.exitCode, 143);
+    await assertProcessGone(Number(readFileSync(marker, 'utf8')));
   } finally {
-    clearTimeout(timer);
+    if (!finished) process.emit('SIGTERM');
+    await running;
+    rmSync(directory, { recursive: true, force: true });
   }
 });
 
