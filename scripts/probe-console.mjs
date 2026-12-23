@@ -20,11 +20,12 @@
  *   denies window-opening commands with `permission.bash` globs, which match
  *   shell commands, and `e2e/global-setup.ts` refuses them from inside
  *   Playwright. An `mcp_*_navigate_page` call is neither, so any browser MCP
- *   would reopen exactly the window `AGENTS.md` forbids. A file in `scripts/` is
- *   version-controlled, reviewable, and visible in the Commands table agents read.
+ *   would reopen exactly the window `AGENTS.md` forbids. A file in `scripts/`
+ *   is version-controlled, reviewable, and visible in the Commands table agents
+ *   read.
  *
  * HEADLESS IS NOT NEGOTIABLE
- *   `headless` is hardcoded below and is NOT read from the environment. An
+ *   `headless` is hardcoded and is NOT read from the environment. An
  *   env-read flag is one refactor away from an operator's terminal opening a
  *   window mid-run, and every input that reaches a headed run also reaches the
  *   test as real input. The invocation guard exists so the failure is an
@@ -37,11 +38,12 @@
  *   npm run probe:console -- --allow "Failed to load resource"
  *
  * EXIT CODE
- *   1 when any console error or page error survived the allowlist, so it can be
- *   used in a script. 0 otherwise.
+ *   1 when any console error or page error survived the allowlist, or when the
+ *   probe could not complete its browser inspection or cleanup. 0 otherwise.
  */
 import { createRequire } from 'node:module';
 import { getChromeForTestingExecutablePath } from './chrome-for-testing.ts';
+import { runConsoleProbe } from './lib/console-probe.mjs';
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('@playwright/test');
@@ -69,92 +71,14 @@ const viewportArg = flag('viewport') ?? '1280x800';
 const [width, height] = viewportArg.split('x').map(Number);
 const allow = [flag('allow')].filter(Boolean);
 
-const CAPTURED = { consoleErrors: [], consoleWarnings: [], pageErrors: [], requestFailures: [] };
-
-const browser = await chromium.launch({ executablePath: getChromeForTestingExecutablePath(), headless: true });
-const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: dsf });
-const page = await context.newPage();
-
-page.on('console', (message) => {
-  const entry = { text: message.text().slice(0, 300), location: message.location() };
-  if (message.type() === 'error') CAPTURED.consoleErrors.push(entry);
-  if (message.type() === 'warning') CAPTURED.consoleWarnings.push(entry);
+const result = await runConsoleProbe({
+  chromium,
+  resolveExecutablePath: getChromeForTestingExecutablePath,
+  url,
+  viewport: { width, height },
+  deviceScaleFactor: dsf,
+  allow,
+  outputPath: flag('out') ?? 'test-results/probe-console.png',
+  write: (line) => console.log(line),
 });
-page.on('pageerror', (error) => CAPTURED.pageErrors.push({ text: String(error).slice(0, 300) }));
-page.on('requestfailed', (request) =>
-  CAPTURED.requestFailures.push({
-    text: `${request.url().slice(0, 140)} :: ${request.failure()?.errorText}`,
-  })
-);
-
-let loadFailure = null;
-try {
-  await page.goto(url, { waitUntil: 'load', timeout: 45_000 });
-} catch (error) {
-  loadFailure = String(error).split('\n')[0];
-}
-
-await page.waitForTimeout(2500);
-
-const page_state = await page
-  .evaluate(() => {
-    const canvas = document.querySelector('[data-testid="workspace-canvas"]');
-    const result = { dpr: window.devicePixelRatio, fonts: document.fonts.size, canvas: null };
-    if (canvas instanceof HTMLCanvasElement) {
-      const box = canvas.getBoundingClientRect();
-      result.canvas = {
-        attribute: `${canvas.width}x${canvas.height}`,
-        css: `${Math.round(box.width)}x${Math.round(box.height)}`,
-        expectedAtThisDpr: `${Math.round(box.width * window.devicePixelRatio)}x${Math.round(
-          box.height * window.devicePixelRatio
-        )}`,
-      };
-    }
-    return result;
-  })
-  .catch((error) => ({ evaluateError: String(error).slice(0, 200) }));
-
-await page.screenshot({ path: flag('out') ?? 'test-results/probe-console.png' });
-await context.close();
-await browser.close();
-
-const allowed = (entries) => entries.filter((entry) => !allow.some((a) => entry.text.includes(a)));
-const uniq = (entries) => {
-  const seen = new Map();
-  for (const entry of entries) {
-    if (!seen.has(entry.text)) seen.set(entry.text, { ...entry, count: 0 });
-    seen.get(entry.text).count += 1;
-  }
-  return [...seen.values()];
-};
-
-const errors = uniq(allowed(CAPTURED.consoleErrors));
-const pageErrors = uniq(allowed(CAPTURED.pageErrors));
-const warnings = uniq(CAPTURED.consoleWarnings);
-const failures = uniq(CAPTURED.requestFailures);
-
-console.log(`probe:console  ${url}  ${viewportArg} @${dsf}x`);
-if (loadFailure) console.log(`  LOAD FAILED: ${loadFailure}`);
-console.log(`  page: ${JSON.stringify(page_state)}`);
-console.log(`  console errors: ${errors.length}   page errors: ${pageErrors.length}`);
-console.log(`  console warnings: ${warnings.length}   failed requests: ${failures.length}`);
-for (const [label, group] of [
-  ['CONSOLE ERROR', errors],
-  ['PAGE ERROR', pageErrors],
-  ['CONSOLE WARNING', warnings],
-  ['FAILED REQUEST', failures],
-]) {
-  if (!group.length) continue;
-  console.log(`\n  ${label}`);
-  for (const entry of group) {
-    console.log(`    x${entry.count}  ${entry.text}`);
-    if (entry.location?.url) console.log(`          ${entry.location.url}:${entry.location.lineNumber}`);
-  }
-}
-console.log('');
-
-if (loadFailure || errors.length || pageErrors.length) {
-  console.log('probe:console FAILED — the page reported errors.');
-  process.exit(1);
-}
-console.log('probe:console clean — no console errors, no page errors.');
+process.exitCode = result.exitCode;

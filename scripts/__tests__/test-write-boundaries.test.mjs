@@ -140,6 +140,11 @@ const REVIEWED = {
     scope: 'Pure platform-to-download-path mapping; the test performs no filesystem, network or subprocess operations.',
     patterns: ``,
   },
+  'probe-console.test.mjs': {
+    scope:
+      'Pure browser lifecycle tests over injected Chromium, context, page, listener and output fakes; the test performs no filesystem, network or subprocess operations.',
+    patterns: ``,
+  },
   'agent-board.test.mjs': {
     scope: 'Temporary board directories and in-memory/test-owned databases; CLI children use the test board.',
     patterns: `database-open:DatabaseSync:write-capable=9 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=13 filesystem-write:mkdirSync=29 filesystem-write:writeFileSync=2 subprocess:execFileSync=7 filesystem-write:symlinkSync=1 subprocess:spawn=2`,
