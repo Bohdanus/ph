@@ -2,7 +2,10 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+// These tests may launch native processes or wait for an installer.
+vi.setConfig({ testTimeout: 30_000 });
 
 const moduleUrl = pathToFileURL(resolve('scripts/lib/e2e-memory-cap.mjs')).href;
 

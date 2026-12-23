@@ -192,7 +192,11 @@ function readFixedJobTimeoutMinutes(jobBlock, jobName) {
 function readPlaywrightRunCommands(jobBlock) {
   return [...jobBlock.matchAll(/^[ \t]+run:[ \t]+([^\r\n]*)$/gm)]
     .map((match) => match[1])
-    .filter((command) => /(?:npx playwright test|scripts\/e2e-run\.mjs|test:e2e)/.test(command));
+    .filter(
+      (command) =>
+        /(?:npx playwright test|scripts\/e2e-run\.mjs|e2e-cap\/e2e-memory-cap\.mjs|test:e2e)/.test(command) ||
+        command.includes('@playwright/test/cli.js')
+    );
 }
 
 function readConditionalTestSkipCounts(testRoots, pattern, testFilePattern = /\.(?:test|spec)\.(?:[cm]?[jt]sx?)$/) {
@@ -218,6 +222,15 @@ function readConditionalTestSkipCounts(testRoots, pattern, testFilePattern = /\.
 }
 
 describe('E2E timeout contract', () => {
+  it('detects an unguarded direct Playwright invocation alongside a supervised one', () => {
+    const direct = 'node node_modules/@playwright/test/cli.js test --workers=1';
+    const guarded = 'node "$RUNNER_TEMP/e2e-cap/e2e-memory-cap.mjs" --receipt receipt.json -- ' + direct;
+    expect(readPlaywrightRunCommands('        run: ' + guarded + '\n        run: ' + direct)).toEqual([
+      guarded,
+      direct,
+    ]);
+  });
+
   it('recognizes Windows-only conditional suite skips and aliases', () => {
     const condition = ['process.platform', '!==', "'win32'"].join(' ');
     const suiteSkips = ['describe', 'suite'].map(
@@ -313,6 +326,7 @@ describe('E2E timeout contract', () => {
       'scripts/__tests__/path-identity.test.mjs': 1,
       'scripts/__tests__/quiet-command.test.mjs': 2,
       'scripts/__tests__/windows-command-shim.test.mjs': 9,
+      'scripts/__tests__/windows-job-supervisor.test.mjs': 1,
       'scripts/__tests__/worktree-inventory.test.mjs': 1,
     });
     expect(readConditionalTestSkipCounts(['scripts/__tests__'], WINDOWS_EXCLUDED_SKIP_PATTERN)).toEqual({
@@ -462,7 +476,7 @@ describe('E2E timeout contract', () => {
     );
     expect(matrix.map(({ platform, shard }) => `${platform}/shard-${shard}`).sort()).toEqual(expectedMatrix.sort());
     expect(readPlaywrightRunCommands(job)).toEqual([
-      'npx playwright test --shard=${{ matrix.shard }}/${{ matrix.shards }}',
+      'node "$RUNNER_TEMP/e2e-cap/e2e-memory-cap.mjs" --receipt e2e-memory-receipt.json -- node node_modules/@playwright/test/cli.js test --shard=${{ matrix.shard }}/${{ matrix.shards }}',
     ]);
 
     for (const entry of matrix) {
@@ -513,8 +527,17 @@ describe('E2E timeout contract', () => {
     for (const [workflow, jobName] of workflows) {
       const job = readJobBlock(workflow, jobName);
       const validateTrustedPath = job.indexOf('- name: Validate trusted checkout path');
-      const trustedCheckout = job.indexOf('- name: Checkout trusted pinned-browser patcher');
-      const preservePatcher = job.indexOf('- name: Preserve trusted pinned-browser patcher');
+      const usesMemorySupervisor = job.includes('- name: Checkout trusted E2E helpers');
+      const trustedCheckout = job.indexOf(
+        usesMemorySupervisor
+          ? '- name: Checkout trusted E2E helpers'
+          : '- name: Checkout trusted pinned-browser patcher'
+      );
+      const preservePatcher = job.indexOf(
+        usesMemorySupervisor
+          ? '- name: Preserve trusted E2E helpers'
+          : '- name: Preserve trusted pinned-browser patcher'
+      );
       const applyOverride = job.indexOf('run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" apply');
       const verifyResolvedBrowser = job.indexOf('run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" verify');
       const verifyBrowserStep = job.indexOf('- name: Verify resolved pinned browser');
@@ -535,7 +558,23 @@ describe('E2E timeout contract', () => {
       );
       expect(preservePatcher).toBeGreaterThan(trustedCheckout);
       expect(checkoutBlock).toContain('ref: ${{ github.sha }}');
-      expect(checkoutBlock).toContain('sparse-checkout: scripts/pin-playwright-browser-config.mjs');
+      if (usesMemorySupervisor) {
+        expect(checkoutBlock).toContain('sparse-checkout: |');
+        for (const helper of [
+          'scripts/pin-playwright-browser-config.mjs',
+          'scripts/e2e-memory-cap.mjs',
+          'scripts/lib/e2e-memory-cap.mjs',
+          'scripts/e2e-run/windows-job.mjs',
+          'scripts/e2e-run/windows-memory-cap.mjs',
+          'scripts/e2e-run/windows-job-supervisor.cs',
+        ]) {
+          expect(checkoutBlock).toContain(helper);
+          expect(preserveBlock).toContain('trusted-workflow/' + helper);
+        }
+        expect(preserveBlock).toContain('"$RUNNER_TEMP/e2e-cap/');
+      } else {
+        expect(checkoutBlock).toContain('sparse-checkout: scripts/pin-playwright-browser-config.mjs');
+      }
       expect(preserveBlock).toContain('cp trusted-workflow/scripts/pin-playwright-browser-config.mjs');
       expect(preserveBlock).toContain('rm -rf -- trusted-workflow');
       expect(applyOverride).toBeGreaterThan(setupVerification);
@@ -574,7 +613,9 @@ describe('E2E timeout contract', () => {
     const job = readJobBlock(focusedE2EWorkflow, 'focused-e2e');
     const jobTimeoutMinutes = readFixedJobTimeoutMinutes(job, 'focused-e2e');
     const playwrightTimeouts = readPlaywrightCiTimeouts();
-    expect(readPlaywrightRunCommands(job)).toEqual(['npx playwright test --workers=1 "$E2E_SPEC"']);
+    expect(readPlaywrightRunCommands(job)).toEqual([
+      'node "$RUNNER_TEMP/e2e-cap/e2e-memory-cap.mjs" --receipt e2e-memory-receipt.json -- node node_modules/@playwright/test/cli.js test --workers=1 "$E2E_SPEC"',
+    ]);
     expect(readWorkflowScalar(job, 'runs-on').trim()).toBe(focusedRunnerExpression);
     const browserSetupMinutes = 5;
     for (const platform of ['linux', 'windows', 'macos']) {
