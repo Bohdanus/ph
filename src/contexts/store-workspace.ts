@@ -177,7 +177,8 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     // The active photo's content token includes its history cursor, so an Undo or Redo while the user decides is a change.
     const liveToken = wasActive ? captureStoreDataToken(live) : null;
     const parkedToken = wasActive ? null : dataTokenFor(start, record.id);
-    const answer = await decide(record);
+    // The active slot's flags date from when the photo became live: ask about the live ones.
+    const answer = await decide(wasActive ? { ...record, data: livePhotoSlot(live) } : record);
     if (requestEpoch !== operationEpoch) return { ok: false, reason: 'cancelled' };
     if (!canTransition()) return { ok: false, reason: 'busy' };
     if (answer !== 'discard') return { ok: false, reason: 'cancelled' };

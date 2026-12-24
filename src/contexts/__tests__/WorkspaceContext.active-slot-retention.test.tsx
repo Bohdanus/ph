@@ -139,6 +139,24 @@ describe('the active session slot does not retain superseded document state', ()
     expect(env.registry()).toBe(registry);
   });
 
+  it('asks about closing the active photo with its current unsaved flag, not the one it became live with', async () => {
+    const env = setup();
+    act(() => env.result.current.dispatch({ type: 'BATCH_UPDATES', payload: { hasUnsavedChanges: false } }));
+    env.addB();
+    const [a] = env.registry().sessions.map((session) => session.id);
+    await env.switchTo(a!);
+    env.opacity(0.5);
+    expect(env.live().hasUnsavedChanges).toBe(true);
+    let asked: unknown;
+    await act(async () => {
+      await env.result.current.owner.closePhoto(a, async (record) => {
+        asked = record.data.hasUnsavedChanges;
+        return 'cancel';
+      });
+    });
+    expect(asked).toBe(true);
+  });
+
   it('after A to B to A, releases a redo row that a new edit pruned, and leaves parked B untouched', async () => {
     const env = setup();
     const a = env.registry().activeId!;
