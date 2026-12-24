@@ -1137,6 +1137,148 @@ describe('blocked-question detection', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  /** Audit one disposable session whose parts are `[id, msBeforeNow, data]`. */
+  function auditParts(parts, { tokensOutput = 100, idleMs = 7200_000, exists = true } = {}) {
+    const dir = mkdtempSync(join(tmpdir(), 'wtinv-question-'));
+    const dbPath = join(dir, 'kilo.db');
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec(`CREATE TABLE session (id TEXT, directory TEXT, title TEXT, parent_id TEXT, agent TEXT,
+                 slug TEXT, tokens_output INTEGER, tokens_input INTEGER, time_created INTEGER,
+                 time_updated INTEGER, time_archived INTEGER);
+               CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_created INTEGER,
+                 time_updated INTEGER, data TEXT);`);
+      const at = NOW - idleMs;
+      db.prepare('INSERT INTO session VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(
+        ...['ses_caller', '/wt', 'caller', null, 'code', 's', tokensOutput, 10, at, at, null]
+      );
+      const insert = db.prepare('INSERT INTO part VALUES (?,?,?,?,?,?)');
+      for (const [id, ago, data] of parts) {
+        insert.run(id, 'm', 'ses_caller', NOW - ago, NOW - ago, JSON.stringify(data));
+      }
+      db.close();
+      const { auditChats } = await_import();
+      return auditChats({
+        dbPath,
+        sinceMs: NOW - 4 * 3600_000,
+        nowMs: NOW,
+        existingPaths: new Set(exists ? ['/wt'] : []),
+      }).byDirectory.get('/wt')[0];
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  const waiting = (...ids) => ({
+    type: 'tool',
+    tool: 'agent_manager',
+    state: {
+      status: 'error',
+      input: { questionID: '/' },
+      error: `The managed session ses_x ("t") is waiting for input. Pending question requests: ${ids
+        .map((id) => `questionID "${id}"`)
+        .join(', ')}`,
+    },
+  });
+  const answer = (questionID, status = 'completed') => ({
+    type: 'tool',
+    tool: 'agent_manager',
+    state: { status, input: { questionID } },
+  });
+  const finish = (reason) => ({ type: 'step-finish', reason });
+
+  it('keeps an unanswered question blocked when the turn that met it merely stopped', () => {
+    // The caller reads the error, reports it, and stops. That is what a chat
+    // waiting on an answer looks like, so the stop resolves nothing.
+    const s = auditParts([
+      ['p1', 900, waiting('que_a')],
+      ['p2', 800, finish('tool-calls')],
+      ['p3', 700, finish('stop')],
+    ]);
+    expect(s).toMatchObject({ state: 'blocked', blockedOn: 'que_a' });
+  });
+
+  it('is not blocked once a later call answered that exact question', () => {
+    const s = auditParts([
+      ['p1', 900, waiting('que_a')],
+      ['p2', 800, answer('que_a')],
+      ['p3', 700, finish('stop')],
+    ]);
+    expect(s.state).toBe('finished');
+    expect(s.blockedOn).toBeUndefined();
+    expect(s.reasons.join(' ')).not.toContain('que_a');
+  });
+
+  it('does not accept a failed answer, or an answer to another question', () => {
+    const s = auditParts([
+      ['p1', 900, waiting('que_a')],
+      ['p2', 800, answer('que_a', 'error')],
+      ['p3', 700, answer('que_b')],
+      ['p4', 600, finish('stop')],
+    ]);
+    expect(s).toMatchObject({ state: 'blocked', blockedOn: 'que_a' });
+  });
+
+  it('reports a question left behind by a later turn as unverified, not as blocked', () => {
+    const s = auditParts([
+      ['p1', 900, waiting('que_a')],
+      ['p2', 800, finish('stop')],
+      ['p3', 700, { type: 'tool', tool: 'read', state: { status: 'completed', input: {} } }],
+      ['p4', 600, finish('stop')],
+    ]);
+    expect(s.state).toBe('finished');
+    expect(s.blockedOn).toBeUndefined();
+    expect(s.reasons.join(' ')).toMatch(/que_a.*not verified/);
+  });
+
+  it('reports the newer distinct question after an older one was answered or left behind', () => {
+    for (const between of [answer('que_a'), finish('stop')]) {
+      const s = auditParts([
+        ['p1', 900, waiting('que_a')],
+        ['p2', 800, between],
+        ['p3', 700, waiting('que_b')],
+        ['p4', 600, finish('stop')],
+      ]);
+      expect(s).toMatchObject({ state: 'blocked', blockedOn: 'que_b' });
+    }
+  });
+
+  it('stays blocked on whichever question of the current turn is still unanswered', () => {
+    expect(auditParts([['p1', 900, waiting('que_a', 'que_b')]]).blockedOn).toBe('que_a');
+    for (const asked of [[waiting('que_a', 'que_b')], [waiting('que_b'), waiting('que_a')]]) {
+      const s = auditParts([
+        ...asked.map((data, i) => [`p${i}`, 900 - i, data]),
+        ['p8', 800, answer('que_a')],
+        ['p9', 700, finish('stop')],
+      ]);
+      expect(s).toMatchObject({ state: 'blocked', blockedOn: 'que_b' });
+    }
+  });
+
+  it('orders equal timestamps by part id, whatever order the rows were stored in', () => {
+    const answeredLast = [
+      ['p3', 900, finish('stop')],
+      ['p2', 900, answer('que_a')],
+      ['p1', 900, waiting('que_a')],
+    ];
+    const askedLast = [
+      ['p3', 900, finish('tool-calls')],
+      ['p2', 900, waiting('que_a')],
+      ['p1', 900, answer('que_a')],
+    ];
+    for (const order of [(rows) => rows, (rows) => rows.toReversed()]) {
+      expect(auditParts(order(answeredLast)).state).toBe('finished');
+      expect(auditParts(order(askedLast))).toMatchObject({ state: 'blocked', lastTurnReason: 'tool-calls' });
+    }
+  });
+
+  it('never replaces active, orphaned or died evidence with blocked', () => {
+    const parts = [['p1', 900, waiting('que_a')]];
+    expect(auditParts(parts, { idleMs: 1000 }).state).toBe('active');
+    expect(auditParts(parts, { exists: false }).state).toBe('orphaned');
+    expect(auditParts(parts, { tokensOutput: 0 }).state).toBe('died-at-birth');
+  });
 });
 
 describe('argument parsing', () => {
