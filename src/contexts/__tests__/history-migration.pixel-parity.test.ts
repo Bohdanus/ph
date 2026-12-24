@@ -13,6 +13,7 @@ import { durablePresentationIsRendererIdentical } from '../StoreContext.tsx';
 import { durableEntryTitle } from '../history-provenance.ts';
 import { selectHistoryPanelProjection, useHistory } from '../useHistory.ts';
 import { overrideCanvasFilterSupport } from '../../util/canvas-filter.ts';
+import { applyCurvesLuts, buildCurvesLuts } from '../../util/curves-adjust.ts';
 import { HIDE_LAYER_ACTION, RENAME_LAYER_ACTION, SHOW_LAYER_ACTION } from '../../util/constants.ts';
 import {
   installPixelCanvasElement,
@@ -29,9 +30,11 @@ import {
 import {
   parityFrame,
   paritySize,
+  curvesArgs,
   historyItem,
   layerA,
   rasterProcessorScenarios,
+  rasterScenarioLayerPos,
   replayParityScenarios,
   type ReplayParityScenario,
 } from './history-replay.scenarios.ts';
@@ -670,6 +673,189 @@ describe('legacy/durable pixel parity', () => {
  * document row, which is absorbed into the durable baseline and therefore forces the complete
  * legacy projection.
  */
+/**
+ * # Curves, replayed on real pixels
+ *
+ * The three `curves …` scenarios in `rasterProcessorScenarios` already run through the
+ * parity loop above, which proves the legacy and durable authorities AGREE. Agreement alone is
+ * weak evidence for a new processor: two authorities that both leave the pixels untouched also
+ * agree. So each test here also computes the answer independently, by applying
+ * `buildCurvesLuts()` / `applyCurvesLuts()` to the baseline raster the same harness rendered, and
+ * requires every byte of all four rendered surfaces — runtime and export, legacy and durable — to
+ * equal it. No tolerance. (The durable runtime surface is the legacy presentation for a layer the
+ * mount declines, which is every processed layer today; the durable export is the surface built from
+ * the durable replay alone, so it is the one that proves the durable authority ran Curves.) A processor that was never entered, was entered with the wrong args, or
+ * whose args were damaged by the durable round trip cannot produce those bytes.
+ */
+describe('Curves on real pixels, replayed by both authorities', () => {
+  const layer = rasterScenarioLayerPos;
+  const lutsOf = buildCurvesLuts(curvesArgs.curves);
+  const scenarioNamed = (name: string): ReplayParityScenario =>
+    rasterProcessorScenarios.find((entry) => entry.name === name)!;
+  const tipOf = (scenario: ReplayParityScenario) => renderPair(scenario, scenario.history.length - 1);
+  const baselineOf = (scenario: ReplayParityScenario) =>
+    renderPair({ name: `${scenario.name} baseline`, history: scenario.history.slice(0, 1) }, 0);
+  const byteIndex = (lx: number, ly: number) => ((layer.y + ly) * paritySize.width + (layer.x + lx)) * 4;
+  const copyOf = (raster: Raster): Raster => ({ ...raster, data: new Uint8ClampedArray(raster.data) });
+
+  const expectCleanReplay = (pair: Awaited<ReturnType<typeof renderPair>>) => {
+    expect(drainRefusals(), `${pair.label}: console.error refusals`).toEqual([]);
+    expect(unresolvableDraws(), `${pair.label}: unresolvable draws`).toEqual([]);
+    // `pair.declined` is deliberately NOT asserted empty. The durable mount refuses any layer that
+    // carries a retained operation, Sharpen's included, and that is already pinned by the
+    // `it.fails('mounts every composed layer …')` test. For a declined layer the durable RUNTIME
+    // surface is the legacy presentation again, so the independent durable evidence is
+    // `durableExport`, which `durableExportRecords()` builds from the durable replay alone.
+  };
+  const expectAllSurfaces = (pair: Awaited<ReturnType<typeof renderPair>>, expected: Raster) => {
+    assertIdentical(expected, pair.legacyExport, `${pair.label}: legacy export against the independent answer`);
+    assertIdentical(expected, pair.durableExport, `${pair.label}: durable export against the independent answer`);
+    assertIdentical(expected, pair.legacyRuntime, `${pair.label}: legacy runtime against the independent answer`);
+    assertIdentical(expected, pair.durableRuntime, `${pair.label}: durable runtime against the independent answer`);
+  };
+
+  it('replays a whole-layer Curves apply to exactly the independently computed pixels', async () => {
+    const scenario = scenarioNamed('curves on a non-flat baseline');
+    const before = await baselineOf(scenario);
+    const pair = await tipOf(scenario);
+    expectCleanReplay(pair);
+
+    const expected = copyOf(before.legacyExport);
+    applyCurvesLuts(expected.data, lutsOf, null);
+
+    // Non-vacuous: the answer is not the baseline, and about every byte of the layer moved.
+    expect(compareRasters(before.legacyExport, expected).differing).toBeGreaterThan(layer.width * layer.height);
+    expectAllSurfaces(pair, expected);
+  });
+
+  // A PIN, not a pass, and the reason is the environment's. `createSelectionAlphaMask()` fills the
+  // selection polygon through `ctx.fill()`, and `PixelContext` records path calls without drawing
+  // them (the same limit that pins the filter, text and vector scenarios above), so here every
+  // selection mask is empty and a clipped apply adjusts nothing. The `curves clipped by a selection`
+  // scenario therefore agrees between the authorities by comparing two untouched layers, which proves
+  // nothing about selections. This assertion is the real expectation; it passes the day the host
+  // rasterises paths, and the pin goes with it. Selection clipping is covered where the mask does
+  // build: `src/tools/__tests__/curves.test.ts`. Not covered anywhere yet: a selection-clipped Curves
+  // apply replayed through the durable path on a host that rasterises paths.
+  it.fails(
+    'sees the pixels a selection-clipped Curves apply produces — PixelContext fills no path, so the selection mask is empty and nothing is adjusted',
+    async () => {
+      const scenario = scenarioNamed('curves clipped by a selection');
+      const before = await baselineOf(scenario);
+      const pair = await tipOf(scenario);
+      expectCleanReplay(pair);
+
+      // Mapped inside the polygon (x < 60), baseline outside. The band around the polygon edge is not
+      // asserted here: where a pixel centre falls relative to the edge is the selection rasteriser's
+      // business and has its own tests. Everything else is exact.
+      const edgeBand = { from: 56, to: 64 };
+      const expected = copyOf(before.legacyExport);
+      for (let ly = 0; ly < layer.height; ly += 1) {
+        for (let lx = 0; lx < layer.width; lx += 1) {
+          const index = byteIndex(lx, ly);
+          if (lx >= edgeBand.from && lx <= edgeBand.to) {
+            for (let channel = 0; channel < 4; channel += 1) {
+              expected.data[index + channel] = pair.legacyExport.data[index + channel]!;
+            }
+          } else if (lx < edgeBand.from) {
+            const pixel = expected.data.subarray(index, index + 4);
+            applyCurvesLuts(pixel, lutsOf, null);
+          }
+        }
+      }
+
+      const moved = compareRasters(before.legacyExport, expected).differing;
+      expect(moved, 'the clipped half must really have changed').toBeGreaterThan((edgeBand.from * layer.height) / 2);
+      expect(moved, 'and the other half must not have').toBeLessThan(layer.width * layer.height * 4);
+      expectAllSurfaces(pair, expected);
+    },
+    120_000
+  );
+
+  it('replays a raster-selection-clipped Curves apply: left half adjusted, right half and the rest untouched', async () => {
+    const scenario = scenarioNamed('curves clipped by a raster selection');
+    const before = await baselineOf(scenario);
+    const pair = await tipOf(scenario);
+    expectCleanReplay(pair);
+
+    // A packed raster mask has hard 0/1 coverage, so the split is exact: no edge band is exempted.
+    const expected = copyOf(before.legacyExport);
+    for (let ly = 0; ly < layer.height; ly += 1) {
+      for (let lx = 0; lx < layer.width / 2; lx += 1) {
+        const index = byteIndex(lx, ly);
+        applyCurvesLuts(expected.data.subarray(index, index + 4), lutsOf, null);
+      }
+    }
+
+    const moved = compareRasters(before.legacyExport, expected).differing;
+    expect(moved, 'the selected half must really have changed').toBeGreaterThan((layer.width * layer.height) / 2);
+    expect(moved, 'and the unselected half must not have').toBeLessThan(layer.width * layer.height * 4);
+    expectAllSurfaces(pair, expected);
+  });
+
+  it('replays Curves on the second layer only, leaving the first layer untouched', async () => {
+    const scenario = scenarioNamed('curves on the second layer only');
+    const before = await baselineOf(scenario);
+    const pair = await tipOf(scenario);
+    expectCleanReplay(pair);
+
+    const secondLayerX = 220;
+    const expected = copyOf(before.legacyExport);
+    for (let ly = 0; ly < layer.height; ly += 1) {
+      for (let lx = 0; lx < layer.width; lx += 1) {
+        const index = ((layer.y + ly) * paritySize.width + (secondLayerX + lx)) * 4;
+        applyCurvesLuts(expected.data.subarray(index, index + 4), lutsOf, null);
+      }
+    }
+
+    // The first layer's whole rectangle is identical to the baseline; the second layer's is mapped.
+    for (let ly = 0; ly < layer.height; ly += 1) {
+      const row = byteIndex(0, ly);
+      const stride = layer.width * 4;
+      expect([...pair.legacyExport.data.subarray(row, row + stride)]).toEqual([
+        ...before.legacyExport.data.subarray(row, row + stride),
+      ]);
+      expect([...pair.durableExport.data.subarray(row, row + stride)]).toEqual([
+        ...before.durableExport.data.subarray(row, row + stride),
+      ]);
+    }
+    expect(compareRasters(before.legacyExport, expected).differing).toBeGreaterThan(layer.width * layer.height);
+    expectAllSurfaces(pair, expected);
+  });
+
+  it('replays two Curves applies as the adjustment applied twice, each re-quantised to 8 bits', async () => {
+    const scenario = scenarioNamed('curves applied twice');
+    const before = await baselineOf(scenario);
+    const pair = await tipOf(scenario);
+    expectCleanReplay(pair);
+
+    const expected = copyOf(before.legacyExport);
+    applyCurvesLuts(expected.data, lutsOf, null);
+    applyCurvesLuts(expected.data, lutsOf, null);
+
+    const once = copyOf(before.legacyExport);
+    applyCurvesLuts(once.data, lutsOf, null);
+    expect(compareRasters(once, expected).differing, 'the second apply must change something').toBeGreaterThan(0);
+    expectAllSurfaces(pair, expected);
+  });
+
+  it('the independent answer is not the baseline, so a never-entered processor would fail these tests', async () => {
+    const scenario = scenarioNamed('curves on a non-flat baseline');
+    const before = await baselineOf(scenario);
+    const pair = await tipOf(scenario);
+
+    expect(compareRasters(before.legacyExport, pair.legacyExport).differing).toBeGreaterThan(
+      layer.width * layer.height
+    );
+    expect(compareRasters(before.durableExport, pair.durableExport).differing).toBeGreaterThan(
+      layer.width * layer.height
+    );
+    expect(() => assertIdentical(before.legacyExport, pair.durableExport, 'baseline against curves')).toThrow(
+      /first difference at/
+    );
+  });
+});
+
 describe('history-panel state', () => {
   it('preserves converted provenance but falls back for the opening baseline row', () => {
     const legacyHistory = replayParityScenarios[0]!.history;

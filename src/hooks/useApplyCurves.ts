@@ -88,7 +88,15 @@ export const useApplyCurves = () => {
       }
 
       const toolArgs: CurvesToolArgs = { toolName: 'curves', curves: normalized, ...(selection ? { selection } : {}) };
-      const committed = await updateLayerByTool({ id: target.id, toolArgs });
+      let committed: boolean;
+      try {
+        committed = await updateLayerByTool({ id: target.id, toolArgs });
+      } catch (error) {
+        // A throw from the store would otherwise reject the promise the panel does not await, so
+        // neither the user nor the panel's restore of the curve would ever see it.
+        console.error(`Curves could not be applied to layer ${target.id}`, error);
+        return { ok: false, refusal: rasterCommandFailure('curves', 'commit-refused') };
+      }
       return committed ? RASTER_COMMAND_OK : { ok: false, refusal: rasterCommandFailure('curves', 'commit-refused') };
     },
     [activeLayerId, activeSelectionId, layers, previewLayers, selections, updateLayerByTool]

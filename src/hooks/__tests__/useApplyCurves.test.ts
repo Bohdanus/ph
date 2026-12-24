@@ -1,7 +1,7 @@
 import { renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useApplyCurves } from '../useApplyCurves.ts';
-import { IDENTITY_CURVES, type CurvesAdjustment } from '../../util/curves-adjust.ts';
+import { MAX_CURVE_KNOTS, IDENTITY_CURVES, type CurvesAdjustment } from '../../util/curves-adjust.ts';
 
 const updateLayerByTool = vi.hoisted(() => vi.fn(async (): Promise<boolean> => true));
 const stageProcessorInput = vi.hoisted(() => vi.fn());
@@ -162,5 +162,28 @@ describe('useApplyCurves', () => {
     expect(updateLayerByTool).not.toHaveBeenCalled();
     expect(error).toHaveBeenCalled();
     error.mockRestore();
+  });
+
+  it('turns a throwing layer edit into a commit-refused result and logs it, instead of rejecting', async () => {
+    updateLayerByTool.mockRejectedValueOnce(new Error('store unmounted'));
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    expect(codeOf(await run(lift))).toBe('commit-refused');
+    expect(error).toHaveBeenCalled();
+    error.mockRestore();
+  });
+
+  it('can never store more knots than a curve may hold, so saved history never needs thinning on replay', async () => {
+    const many = Array.from({ length: 60 }, (_, i): [number, number] => [i / 59, (i / 59) ** 2]);
+
+    await run({ ...IDENTITY_CURVES, rgb: many, red: many });
+
+    const stored = (updateLayerByTool.mock.calls[0] as unknown as [{ toolArgs: { curves: CurvesAdjustment } }])[0]
+      .toolArgs.curves;
+    for (const channel of [stored.rgb, stored.red, stored.green, stored.blue]) {
+      expect(channel.length).toBeLessThanOrEqual(MAX_CURVE_KNOTS);
+    }
+    expect(stored.rgb[0]).toEqual([0, 0]);
+    expect(stored.rgb.at(-1)).toEqual([1, 1]);
   });
 });
