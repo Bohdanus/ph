@@ -173,6 +173,18 @@ describe('AssetRegistry held releases', () => {
     expect(other).toHaveBeenCalledTimes(1);
   });
 
+  it('stops holding once settled', () => {
+    const registry = new AssetRegistry();
+    registry.holdDocumentReleases('doc');
+    registry.settleDocumentReleases('doc');
+    const release = vi.fn();
+    registry.attachDocumentRelease('doc', release);
+
+    registry.disposeDocument('doc');
+
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
   it('runs a held release on shutdown, once', () => {
     const registry = new AssetRegistry();
     const release = vi.fn();

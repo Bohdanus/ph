@@ -502,6 +502,7 @@ describe('closing the last document (PEWORK-581)', () => {
     const canvas = probe.store.canvasRef.current!;
     expect([canvas.width, canvas.height]).toEqual([200, 100]);
 
+    const errors = vi.spyOn(console, 'error');
     const widths = vi.spyOn(HTMLCanvasElement.prototype, 'width', 'set');
     const heights = vi.spyOn(HTMLCanvasElement.prototype, 'height', 'set');
     // The renderer builds its copy of the old pixels as an OffscreenCanvas, which the setters above never see.
@@ -525,6 +526,7 @@ describe('closing the last document (PEWORK-581)', () => {
     expect([canvas.width, canvas.height]).toEqual([1, 1]);
     const sized = [...offscreen, ...[...widths.mock.calls, ...heights.mock.calls].map(([value]) => value)];
     expect(Math.max(...sized)).toBeLessThanOrEqual(1);
+    expect(errors).not.toHaveBeenCalled();
 
     newBlank('#0000ff', 60, 45);
     await flush();
