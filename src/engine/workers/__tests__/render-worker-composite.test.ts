@@ -416,6 +416,21 @@ describe('composite rules in the worker core', () => {
     expect(posted.at(-1)).toMatchObject({ type: 'error', code: 'operation-limit' });
   });
 
+  it('finishes the composite in flight when the generation is exhausted (PEWORK-1170)', async () => {
+    const posted: WorkerResponse[] = [];
+    const gpu = fakeGpu();
+    const worker = createRenderWorkerCore((m) => posted.push(m), { maxAcceptedOperations: 1, composite: gpu.options });
+    await worker.handle(init);
+    gpu.hold(1);
+    await worker.handle(composite('live', 1));
+    await flush();
+    await worker.handle(composite('over', 2));
+    expect(posted.at(-1)).toMatchObject({ type: 'error', code: 'operation-limit', operationId: 'over' });
+    gpu.release();
+    await flush();
+    expect(posted.filter((m) => m.type === 'frame').map((m) => m.operationId)).toEqual(['live']);
+  });
+
   it('dispose destroys the session device and posts nothing for the render in flight', async () => {
     const { posted, handle, gpu } = core();
     gpu.hold(1);

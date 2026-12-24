@@ -83,6 +83,7 @@ import {
   type MessageIdentity,
   parseWorkerRequest,
   sameIdentity,
+  MAX_ID_LENGTH,
   WORKER_PROTOCOL_VERSION,
   type TileId,
   type UnknownTile,
@@ -180,8 +181,9 @@ function gpuCounts(result: unknown): CompositeFrameStats['gpu'] {
   return { uploaded: r.uploaded, reused: r.reused, evicted: typeof r.evicted === 'number' ? r.evicted : 0 };
 }
 
-/** Longest operation ID accepted or echoed, and longest error message posted. */
-const MAX_OPERATION_ID_LENGTH = 256;
+/** Accepted IDs a worker generation retains unless its options say otherwise. */
+const DEFAULT_MAX_ACCEPTED_OPERATIONS = 65_536;
+/** Longest error message posted; some quote the request. */
 const MAX_ERROR_MESSAGE_LENGTH = 512;
 
 function sameGrid(a: CompositeGrid, b: CompositeGrid): boolean {
@@ -195,7 +197,7 @@ function ownedBuffer(pixels: Float32Array): Float32Array {
 
 export function createRenderWorkerCore(post: PostResponse, options: RenderWorkerCoreOptions = {}) {
   const maxQueued = options.maxQueued ?? 8;
-  const maxAcceptedOperations = options.maxAcceptedOperations ?? 65_536;
+  const maxAcceptedOperations = options.maxAcceptedOperations ?? DEFAULT_MAX_ACCEPTED_OPERATIONS;
   if (!Number.isSafeInteger(maxAcceptedOperations) || maxAcceptedOperations < 1) {
     throw new Error('maxAcceptedOperations must be a positive safe integer');
   }
@@ -232,15 +234,15 @@ export function createRenderWorkerCore(post: PostResponse, options: RenderWorker
   };
 
   function error(id: MessageIdentity, operationId: string | null, code: WorkerErrorCode, message: string) {
-    // Every refusal passes here, so none of them echoes input of unbounded size.
-    const echoed = operationId !== null && operationId.length > MAX_OPERATION_ID_LENGTH ? null : operationId;
+    // Every refusal passes here. The parser bounds the identity; the operation ID is bounded here.
+    const echoed = operationId !== null && operationId.length > MAX_ID_LENGTH ? null : operationId;
     post({ ...id, type: 'error', operationId: echoed, code, message: message.slice(0, MAX_ERROR_MESSAGE_LENGTH) }, []);
   }
 
   function canAcceptOperation(id: MessageIdentity, operationId: string): boolean {
     // Length first: an oversized ID is neither hashed nor sent back. This client's IDs are short.
-    if (operationId.length > MAX_OPERATION_ID_LENGTH) {
-      error(id, null, 'invalid-request', `operation ID exceeds ${MAX_OPERATION_ID_LENGTH} characters`);
+    if (operationId.length > MAX_ID_LENGTH) {
+      error(id, null, 'invalid-request', `operation ID exceeds ${MAX_ID_LENGTH} characters`);
       return false;
     }
     if (seenOperations.has(operationId)) {

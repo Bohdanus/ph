@@ -60,6 +60,8 @@ Every message carries `sessionId`, `documentId` and `generation`. Operation mess
 - **One identity:** one worker serves one identity, which `initialize` fixes.
 - **Other identities:** a message with another identity gets `wrong-identity` and is otherwise ignored.
 - **Operation IDs:** each operation ID is accepted once per worker, even after it finishes.
+- **Generation limit:** a worker retains every accepted ID, at most 65,536 (`maxAcceptedOperations`), and evicts none. Beyond that it replies `operation-limit`. Work already accepted still finishes. The owner renews by calling `restart()` once no operation or presentation is pending; nothing restarts by itself.
+- **Identifier size:** session, document, request and operation IDs are at most `MAX_ID_LENGTH` (256) characters. These limits bound what the worker retains and sends back. They do not bound what arrives: `postMessage` has cloned a message before the worker can refuse it, so the sender has to bound its own requests.
 - **Algorithm version:** an `execute` whose algorithm version differs from the worker's gets `algorithm-mismatch`.
 - **Queue bound:** at most `maxQueued` operations (default 8) are waiting or running. Beyond that the worker replies `queue-full`.
 

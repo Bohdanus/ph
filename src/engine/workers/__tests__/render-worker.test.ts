@@ -344,6 +344,13 @@ describe('render worker core rules', () => {
     await handle({ ...ID, type: 'cancel', operationId: 'cancelled' });
     await handle(exec('released'));
     await handle({ ...ID, type: 'release', operationId: 'released' });
+    const cancelled = () => posted.some((m) => m.type === 'cancelled' && m.operationId === 'cancelled');
+    for (let i = 0; i < 50 && !cancelled(); i++) {
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 1);
+      });
+    }
+    expect(cancelled()).toBe(true);
     await handle(exec('overflow'));
     expect(posted.at(-1)).toMatchObject({ type: 'error', code: 'operation-limit', operationId: 'overflow' });
     for (const id of ['completed', 'cancelled', 'released']) {
@@ -381,6 +388,39 @@ describe('render worker core rules', () => {
     expect(posted.at(-1)).toMatchObject({ code: 'wrong-identity', operationId: null });
     await handle({ ...ID, type: huge });
     expect(posted.at(-1)).toMatchObject({ code: 'invalid-request' });
+    for (const message of posted) expect(JSON.stringify(message).length).toBeLessThan(1_000);
+  });
+
+  it('retains 65,536 accepted IDs by default and then refuses (PEWORK-1170)', async () => {
+    const { posted, handle } = core();
+    await handle(init);
+    for (let n = 1; n <= 65_536; n++) {
+      await handle(exec(`op-${n}`));
+      await handle({ ...ID, type: 'cancel', operationId: `op-${n}` });
+    }
+    expect(posted.some((m) => m.type === 'error')).toBe(false);
+    await handle(exec('one-over'));
+    expect(posted.at(-1)).toMatchObject({ type: 'error', code: 'operation-limit' });
+  });
+
+  it.each([0, -1, 1.5, Number.POSITIVE_INFINITY])('rejects a generation limit of %s', (maxAcceptedOperations) => {
+    expect(() => core({ maxAcceptedOperations })).toThrow('maxAcceptedOperations');
+  });
+
+  it.each(['sessionId', 'documentId'])('never repeats an oversized %s (PEWORK-1170)', async (field) => {
+    const huge = { [field]: 'x'.repeat(100_000) };
+    const { posted, handle } = core();
+    await handle(exec('before', huge));
+    await handle({ ...init, ...huge });
+    // Without an identity of its own the worker has nothing to answer as.
+    expect(posted).toEqual([]);
+    await handle(init);
+    await handle(exec('after', huge));
+    await handle({ ...ID, type: 'probe-capabilities', requestId: 'x'.repeat(100_000) });
+    expect(posted.slice(1)).toEqual([
+      expect.objectContaining({ code: 'invalid-request' }),
+      expect.objectContaining({ code: 'invalid-request' }),
+    ]);
     for (const message of posted) expect(JSON.stringify(message).length).toBeLessThan(1_000);
   });
 
