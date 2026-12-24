@@ -58,6 +58,7 @@ vi.mock('../TextEditOverlay.tsx', () => ({ TextEditOverlay: nullArea }));
 
 type Probe = {
   store: ReturnType<typeof useStore>[0];
+  dispatch: ReturnType<typeof useStore>[1];
   app: ReturnType<typeof useApp>;
   files: ReturnType<typeof useFile>;
   layers: ReturnType<typeof useLayers>;
@@ -65,13 +66,13 @@ type Probe = {
 };
 const probe = {} as Probe;
 function Probe() {
-  const [store] = useStore();
+  const [store, dispatch] = useStore();
   const app = useApp();
   const files = useFile();
   const layers = useLayers();
   const unsaved = useUnsavedChanges();
   useLayoutEffect(() => {
-    Object.assign(probe, { store, app, files, layers, unsaved });
+    Object.assign(probe, { store, dispatch, app, files, layers, unsaved });
   });
   return null;
 }
@@ -489,5 +490,44 @@ describe('even more 600/601 scenarios', () => {
     await flush();
     expect(logged).not.toHaveBeenCalled();
     for (const b of bitmaps.slice(n0)) expect(b.close).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('closing the last document (PEWORK-581)', () => {
+  it('gives the display backing back without building another document-sized canvas, and draws again after', async () => {
+    mountApp();
+    await flush();
+    newBlank('#ff0000', 200, 100);
+    await flush();
+    const canvas = probe.store.canvasRef.current!;
+    expect([canvas.width, canvas.height]).toEqual([200, 100]);
+
+    const widths = vi.spyOn(HTMLCanvasElement.prototype, 'width', 'set');
+    const heights = vi.spyOn(HTMLCanvasElement.prototype, 'height', 'set');
+    // The renderer builds its copy of the old pixels as an OffscreenCanvas, which the setters above never see.
+    const offscreen: number[] = [];
+    const Offscreen = globalThis.OffscreenCanvas;
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class extends Offscreen {
+        constructor(width: number, height: number) {
+          offscreen.push(width, height);
+          super(width, height);
+        }
+      }
+    );
+    act(() => {
+      probe.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' });
+    });
+    await flush();
+
+    expect(live().hasImage).toBe(false);
+    expect([canvas.width, canvas.height]).toEqual([1, 1]);
+    const sized = [...offscreen, ...[...widths.mock.calls, ...heights.mock.calls].map(([value]) => value)];
+    expect(Math.max(...sized)).toBeLessThanOrEqual(1);
+
+    newBlank('#0000ff', 60, 45);
+    await flush();
+    expect([canvas.width, canvas.height]).toEqual([60, 45]);
   });
 });
