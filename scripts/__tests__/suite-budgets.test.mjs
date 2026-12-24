@@ -98,6 +98,7 @@ const BUDGETED = [
   'ci-push-guard.test.mjs',
   'ci-issue-detect.test.mjs',
   'ci-prompts.test.mjs',
+  'ci-regression-boundary.test.mjs',
   'docs-index.test.mjs',
   'dispose-worktree.test.mjs',
   'dispose-worktree-salvage-bytes.test.mjs',
