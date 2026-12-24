@@ -40,15 +40,15 @@ class RecordingOffscreenCanvas {
       const drawn = source as { pixels: Uint8ClampedArray };
       this.pixels.set(drawn.pixels.subarray(0, this.pixels.length));
     }) as unknown as MockCtx['drawImage']);
-    vi.mocked(ctx.getImageData).mockImplementation(
-      () =>
-        ({
-          data: new Uint8ClampedArray(this.pixels),
-          width: this.width,
-          height: this.height,
-          colorSpace: 'srgb',
-        }) as ImageData
-    );
+    // Honours the requested rectangle, as a browser does: the smudge reads back only its stroke region.
+    vi.mocked(ctx.getImageData).mockImplementation((x: number, y: number, w: number, h: number) => {
+      const data = new Uint8ClampedArray(w * h * 4);
+      for (let row = 0; row < h; row++) {
+        const from = ((y + row) * this.width + x) * 4;
+        data.set(this.pixels.subarray(from, from + w * 4), row * w * 4);
+      }
+      return { data, width: w, height: h, colorSpace: 'srgb' } as ImageData;
+    });
     vi.mocked(ctx.putImageData).mockImplementation(((image: ImageData, x: number, y: number) => {
       for (let row = 0; row < image.height; row++) {
         const from = row * image.width * 4;
