@@ -685,7 +685,7 @@ const REVIEWED = {
   'worktree-inventory.test.mjs': {
     scope:
       'Writable databases are test fixtures; the machine session database is explicitly opened read-only. The Git wrapper moves a test ref during conflict analysis to verify commit pinning.',
-    patterns: `database-open:DatabaseSync:readOnly=3 database-open:DatabaseSync:write-capable=9 filesystem-write:chmodSync=3 filesystem-write:mkdirSync=4 filesystem-write:mkdtempSync=16 filesystem-write:rmSync=62 filesystem-write:writeFileSync=30 process-env-write:assignment:<computed>=2 process-env-write:delete:<computed>=2 process-env-write:assignment:PATH=2 subprocess:execFileSync=91`,
+    patterns: `database-open:DatabaseSync:readOnly=3 database-open:DatabaseSync:write-capable=10 filesystem-write:chmodSync=3 filesystem-write:mkdirSync=4 filesystem-write:mkdtempSync=17 filesystem-write:rmSync=63 filesystem-write:writeFileSync=30 process-env-write:assignment:<computed>=2 process-env-write:delete:<computed>=2 process-env-write:assignment:PATH=2 subprocess:execFileSync=91`,
   },
   'board-post-cap.test.mjs': {
     scope: 'Read-only document checks; no filesystem mutations, subprocesses, or database access.',
