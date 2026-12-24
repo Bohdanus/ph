@@ -35,6 +35,12 @@ const AUTOSAVE_MIN_INTERVAL_MS = 10_000;
 // store state is provisional: autosave neither captures nor writes it. The end of that navigation is a ref flip
 // in the store with no render, so autosave asks again at this interval until it has ended.
 const AUTOSAVE_PROVISIONAL_RECHECK_MS = 500;
+// A navigation that never settles (an error path in the store that leaves its attempt pending) must not make autosave
+// ask every 500 ms forever without a word. After this long on one document revision the provider says so once and
+// asks at the slower interval; the last accepted state stays stored, and the end of the navigation, a newer revision
+// or a replaced document ends the wait.
+const AUTOSAVE_PROVISIONAL_ADVISORY_AFTER_MS = 60_000;
+const AUTOSAVE_PROVISIONAL_SLOW_RECHECK_MS = 5000;
 // Backoff for retrying a failed startup read of the stored slot (PEWORK-66): doubles from the base up
 // to the cap, for as long as the provider is mounted.
 const STARTUP_READ_RETRY_BASE_MS = 500;
@@ -197,6 +203,12 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
   const lastSaveTimeRef = useRef(0);
   const savingRef = useRef(false);
   const unmountedRef = useRef(false);
+  const provisionalWaitRef = useRef<{
+    documentId: string;
+    documentRevision: number;
+    since: number;
+    advised: boolean;
+  } | null>(null);
   const saveAgainRef = useRef(false);
   const recoveringRef = useRef(false);
   const prevHadUnsavedWorkRef = useRef(hasUnsavedWork);
@@ -511,21 +523,39 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
   /** Ask again shortly: the end of a navigation changes a ref, not the store state, so nothing re-renders. */
   const recheckAfterProvisional = useCallback(() => {
     if (unmountedRef.current) return;
+    const { documentId: waitingDocumentId, documentRevision: waitingRevision } = storeRef.current;
+    const now = Date.now();
+    let wait = provisionalWaitRef.current;
+    if (wait?.documentId !== waitingDocumentId || wait.documentRevision !== waitingRevision) {
+      wait = { documentId: waitingDocumentId, documentRevision: waitingRevision, since: now, advised: false };
+      provisionalWaitRef.current = wait;
+    }
+    if (!wait.advised && now - wait.since >= AUTOSAVE_PROVISIONAL_ADVISORY_AFTER_MS) {
+      wait.advised = true;
+      console.warn(
+        'AutoSave: a History navigation of this document has not settled for over a minute. The last accepted state stays stored; nothing newer is saved until it settles or the document changes.'
+      );
+    }
     setPendingAutosave(true);
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = setTimeout(() => {
-      saveTimerRef.current = null;
-      performAutosaveRef.current?.();
-    }, AUTOSAVE_PROVISIONAL_RECHECK_MS);
+    saveTimerRef.current = setTimeout(
+      () => {
+        saveTimerRef.current = null;
+        performAutosaveRef.current?.();
+      },
+      wait.advised ? AUTOSAVE_PROVISIONAL_SLOW_RECHECK_MS : AUTOSAVE_PROVISIONAL_RECHECK_MS
+    );
   }, []);
 
   const performAutosave = useCallback(() => {
     if (recoveringRef.current || recoveryHoldRef.current) return;
     if (!hasUnsavedWorkRef.current) {
+      provisionalWaitRef.current = null;
       setPendingAutosave(false);
       return;
     }
     if (dirtyKeyRef.current === storedVersionRef.current) {
+      provisionalWaitRef.current = null;
       setPendingAutosave(false);
       return;
     }
@@ -538,6 +568,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       recheckAfterProvisional();
       return;
     }
+    provisionalWaitRef.current = null;
     savingRef.current = true;
     setPendingAutosave(true);
 
