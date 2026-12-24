@@ -2291,6 +2291,39 @@ describe('summariseChats', () => {
 });
 
 describe('auditChats against a real session database', () => {
+  it('counts the subagent sessions each top-level session spawned (PEWORK-1437)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'wtinv-subagents-'));
+    const dbPath = join(dir, 'kilo.db');
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec(`CREATE TABLE session (id TEXT, directory TEXT, title TEXT, parent_id TEXT, agent TEXT,
+                 slug TEXT, tokens_output INTEGER, tokens_input INTEGER, time_created INTEGER,
+                 time_updated INTEGER, time_archived INTEGER)`);
+      db.exec(`CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_created INTEGER,
+                 time_updated INTEGER, data TEXT)`);
+      const ins = db.prepare('INSERT INTO session VALUES (?,?,?,?,?,?,?,?,?,?,?)');
+      ins.run('ses_parent', '/wt', 'parent', null, 'code', 's', 100, 10, NOW - 7200_000, NOW - 7200_000, null);
+      ins.run('ses_sub_1', '/wt', 'sub', 'ses_parent', 'code', 's', 1, 1, NOW - 7000_000, NOW - 7000_000, null);
+      ins.run('ses_sub_2', '/wt', 'sub', 'ses_parent', 'code', 's', 1, 1, NOW - 6900_000, NOW - 6900_000, null);
+      db.close();
+      chmodSync(dbPath, 0o444);
+
+      const { auditChats } = await_import();
+      const audit = auditChats({
+        dbPath,
+        sinceMs: NOW - 4 * 3600_000,
+        nowMs: NOW,
+        existingPaths: new Set(['/wt']),
+      });
+      const sessions = audit.byDirectory.get('/wt');
+      expect(sessions).toHaveLength(1);
+      expect(sessions[0].id).toBe('ses_parent');
+      expect(sessions[0].subagentCount).toBe(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('reads the LAST step-finish per session from a read-only database', () => {
     const dir = mkdtempSync(join(tmpdir(), 'wtinv-'));
     const dbPath = join(dir, 'kilo.db');
