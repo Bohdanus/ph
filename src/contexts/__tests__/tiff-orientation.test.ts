@@ -268,3 +268,73 @@ describe('loadTiffFile orientation across file layouts', () => {
     expect({ width: decoded.width, height: decoded.height }).toEqual({ width: rows[0].length, height: rows.length });
   });
 });
+describe('loadTiffFile orientation when the platform wraps ImageData', () => {
+  const wrapped: object[] = [];
+
+  /** The browsers' ImageData constructor in miniature: views the array it is given, refuses a size that does not fit it. */
+  class WrappingImageData {
+    readonly data: Uint8ClampedArray;
+    readonly width: number;
+    readonly height: number;
+    constructor(data: Uint8ClampedArray, width: number, height: number) {
+      if (!(data instanceof Uint8ClampedArray) || data.length === 0 || data.length !== width * height * 4) {
+        throw new RangeError('The array does not fit the size.');
+      }
+      this.data = data;
+      this.width = width;
+      this.height = height;
+      wrapped.push(this);
+    }
+  }
+
+  const expected: Record<number, [number, number, string[]]> = {
+    1: [2, 3, ['AB', 'CD', 'EF']],
+    2: [2, 3, ['BA', 'DC', 'FE']],
+    3: [2, 3, ['FE', 'DC', 'BA']],
+    4: [2, 3, ['EF', 'CD', 'AB']],
+    5: [3, 2, ['ACE', 'BDF']],
+    6: [3, 2, ['ECA', 'FDB']],
+    7: [3, 2, ['FDB', 'ECA']],
+    8: [3, 2, ['BDF', 'ACE']],
+  };
+
+  const decodeWrapped = async (blob: Blob) => {
+    wrapped.length = 0;
+    vi.stubGlobal('ImageData', WrappingImageData);
+    const decoded = await decodedGrid(blob);
+    return { decoded, put: putImageData.mock.calls[0] };
+  };
+
+  it('views only an unrotated raster in place; every quarter turn and mirror still gets its own oriented raster', async () => {
+    for (const value of [1, 2, 3, 4, 5, 6, 7, 8]) {
+      const [width, height, rows] = expected[value];
+      const { decoded, put } = await decodeWrapped(rgbaTiff(WIDTH, HEIGHT, STORED, { count: 1, value }));
+      expect({ value, width: decoded.width, height: decoded.height, rows: decoded.rows }).toEqual({
+        value,
+        width,
+        height,
+        rows,
+      });
+      expect({ value, viewed: put[0] instanceof WrappingImageData, built: wrapped.length }).toEqual({
+        value,
+        viewed: value === 1,
+        built: value === 1 ? 1 : 0,
+      });
+      expect(put.slice(1)).toEqual([0, 0]);
+    }
+  });
+
+  it.each([
+    ['no Orientation tag', undefined],
+    ['zero', { count: 1, value: 0 }],
+    ['nine', { count: 1, value: 9 }],
+    ['65535', { count: 1, value: 65535 }],
+    ['two values (6 and 6)', { count: 2, value: 6 | (6 << 16) }],
+  ])('%s reads as the stored orientation and is viewed in place', async (_name, tag) => {
+    const { decoded, put } = await decodeWrapped(rgbaTiff(WIDTH, HEIGHT, STORED, tag));
+    expect(decoded).toEqual({ width: 2, height: 3, rows: ['AB', 'CD', 'EF'] });
+    expect(put[0]).toBeInstanceOf(WrappingImageData);
+    expect(wrapped).toHaveLength(1);
+    expect(put.slice(1)).toEqual([0, 0]);
+  });
+});
