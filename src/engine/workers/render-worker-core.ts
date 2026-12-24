@@ -232,12 +232,13 @@ export function createRenderWorkerCore(post: PostResponse, options: RenderWorker
   }
 
   function canAcceptOperation(id: MessageIdentity, operationId: string): boolean {
-    if (seenOperations.has(operationId)) {
-      error(id, operationId, 'duplicate-operation', 'operation ID already used');
+    // Length first: an oversized ID is neither hashed nor sent back. This client's IDs are short.
+    if (operationId.length > 256) {
+      error(id, null, 'invalid-request', 'operation ID exceeds 256 characters');
       return false;
     }
-    if (operationId.length > 256) {
-      error(id, operationId, 'invalid-request', 'operation ID exceeds 256 characters');
+    if (seenOperations.has(operationId)) {
+      error(id, operationId, 'duplicate-operation', 'operation ID already used');
       return false;
     }
     if (seenOperations.size >= maxAcceptedOperations) {

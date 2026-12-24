@@ -37,7 +37,7 @@
  * the tile store's occupancy in every frame's stats.
  */
 
-export const WORKER_PROTOCOL_VERSION = 5;
+export const WORKER_PROTOCOL_VERSION = 6;
 
 /** The CPU tile operations the prototype worker can run. */
 export type TileOperationKind = 'invert-rgb' | 'gain-rgb';

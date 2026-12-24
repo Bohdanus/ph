@@ -358,7 +358,9 @@ describe('render worker core rules', () => {
     await handle(exec('retry', { algorithmVersion: 9 }));
     expect(posted.at(-1)).toMatchObject({ code: 'algorithm-mismatch' });
     await handle(exec('x'.repeat(257)));
-    expect(posted.at(-1)).toMatchObject({ code: 'invalid-request' });
+    // Refused before it is hashed or echoed back.
+    expect(posted.at(-1)).toMatchObject({ code: 'invalid-request', operationId: null });
+    expect(JSON.stringify(posted.at(-1))).not.toContain('xxxx');
     await handle(exec('retry'));
     expect(posted.some((m) => m.type === 'accepted' && m.operationId === 'retry')).toBe(true);
   });
