@@ -109,16 +109,37 @@ const sanitizePoints = (points: readonly StrokePoint[]): StrokePoint[] => {
 export const emitStrokeDabs = (points: readonly StrokePoint[], options: DabWalkOptions): Dab[] =>
   collectStrokeDabs(points, options);
 
+export type ResumableDabs = {
+  /** Exactly what `emitStrokeDabs` returns. */
+  dabs: Dab[];
+  /**
+   * How many leading dabs a later point is expected to leave alone: the ones before the last segment,
+   * whose shape depends on a phantom end point. 0 once `maxDabs` widens the step, because the step then
+   * follows the total length and every further point moves EVERY dab. A hint for where to checkpoint, not
+   * a licence to reuse: a caller must still compare the dabs it consumed with the new list.
+   */
+  stableCount: number;
+};
+
+/** `emitStrokeDabs`, plus the length of the prefix that appending points should not change. */
+export const emitResumableStrokeDabs = (points: readonly StrokePoint[], options: DabWalkOptions): ResumableDabs => {
+  const mark = { stableCount: 0 };
+  const dabs = collectStrokeDabs(points, options, undefined, undefined, mark);
+  return { dabs, stableCount: mark.stableCount };
+};
+
 const collectStrokeDabs = (
   points: readonly StrokePoint[],
   options: DabWalkOptions,
   visit?: (x: number, y: number) => void,
-  stop?: () => boolean
+  stop?: () => boolean,
+  mark?: { stableCount: number }
 ): Dab[] => {
   const control = sanitizePoints(points);
   if (control.length === 0) return [];
   if (control.length === 1) {
     visit?.(control[0].x, control[0].y);
+    if (mark) mark.stableCount = 1;
     return visit ? [] : [{ x: control[0].x, y: control[0].y, step: 0 }];
   }
 
@@ -137,10 +158,11 @@ const collectStrokeDabs = (
   for (let index = 1; index < control.length; index++) {
     estimatedLength += Math.hypot(control[index].x - control[index - 1].x, control[index].y - control[index - 1].y);
   }
-  const dabStep = Math.max(minStep, diameter * spacing, estimatedLength / (maxDabs - 1));
+  const baseStep = Math.max(minStep, diameter * spacing);
+  const dabStep = Math.max(baseStep, estimatedLength / (maxDabs - 1));
 
   // The historical walk: no cap on the emitted list beyond the spacing estimate above, no finiteness checks.
-  return walkDabs(control, dabStep, minStep, null, visit, stop);
+  return walkDabs(control, dabStep, minStep, null, visit, stop, dabStep === baseStep ? mark : undefined);
 };
 
 /** Visit the same historical dab centres without retaining a dab array. */
@@ -166,7 +188,8 @@ function walkDabs(
   minStep: number,
   strict: null,
   visit?: (x: number, y: number) => void,
-  stop?: () => boolean
+  stop?: () => boolean,
+  mark?: { stableCount: number }
 ): Dab[];
 function walkDabs(
   control: readonly StrokePoint[],
@@ -180,7 +203,8 @@ function walkDabs(
   minStep: number,
   strict: { cap: number } | null,
   visit?: (x: number, y: number) => void,
-  stop?: () => boolean
+  stop?: () => boolean,
+  mark?: { stableCount: number }
 ): Dab[] | WalkFailure {
   const first = control[0];
   const second = control[1];
@@ -202,6 +226,7 @@ function walkDabs(
   let previousY = first.y;
 
   for (let segment = 1; segment < extended.length - 2; segment++) {
+    if (mark) mark.stableCount = dabs.length;
     const q0 = extended[segment - 1];
     const q1 = extended[segment];
     const q2 = extended[segment + 1];
