@@ -1,15 +1,14 @@
 import { expect, test, type Page } from './fixtures/extended-test';
 import { E2E_DEFAULT_DOCUMENT_STORAGE_KEY } from '../src/testing/e2e-startup.ts';
+import { drawLine, getWorkspaceCanvas, type BoundingBox } from './helpers/canvas-helpers';
 import {
-  drawLine,
-  getWorkspaceCanvas,
-  LINE_END_X,
-  LINE_END_Y,
-  LINE_START_X,
-  LINE_START_Y,
-  waitForCanvasRedraw,
-} from './helpers/canvas-helpers';
-import { getUndoButton } from './helpers/history-helpers';
+  bandCentreY,
+  canvasBands,
+  getUndoButton,
+  visibleCanvasBox,
+  waitForBands,
+  type CanvasBand,
+} from './helpers/history-helpers';
 import { clickToolButton } from './helpers/toolbar-helpers';
 import { AUTOSAVE_RECOVERY_TEST_TIMEOUT_MS } from './helpers/timeouts';
 
@@ -26,13 +25,23 @@ import { AUTOSAVE_RECOVERY_TEST_TIMEOUT_MS } from './helpers/timeouts';
  *
  * The committed copy is read back through the same database and key the app uses (`autosave-storage.ts`). The
  * oracle is independent of the app's own bookkeeping: the history index and the SHA-256 of the stored PSD bytes
- * as IndexedDB holds them.
+ * as IndexedDB holds them, read in ONE observation, plus the recovered canvas itself.
+ *
+ * The PIXELS are checked with asymmetric sentinels, not with PSD byte equality (a re-encode may legitimately change
+ * the bytes): the two strokes sit in different horizontal bands of the canvas, so the undone state is "the first
+ * band inked, the second and third clean" and the second-stroke state is "the second band inked". A stored record that
+ * is fresh and has the right cursor but the wrong image (the blank boot document, the second stroke) fails the band
+ * assertion after the recovery. A third image that happens to ink only the first band would still pass; nothing in
+ * this app produces one.
  *
  * NOT COVERED: a power-loss flush (an IndexedDB commit is logical, not a disk sync), a transaction abort after a
  * successful request (`autosave-storage-native-abort.spec.ts` does that for the storage module; a provider-level
- * run needs an accepted console error for the logged failure), pixel comparison of the recovered canvas, and two
- * tabs on one origin.
+ * run needs an accepted console error for the logged failure), pixel-exact comparison of the recovered canvas with
+ * the pre-reload canvas, and two tabs on one origin.
  */
+const BAND_COUNT = 3;
+/** Horizontal extent of both strokes, as fractions of the canvas box width. */
+const STROKE_SPAN = { start: 0.2, end: 0.6 };
 
 interface StoredCopy {
   digest: string;
@@ -84,17 +93,38 @@ async function reload(page: Page) {
 
 const banner = (page: Page) => page.getByTestId('autosave-recovery-banner');
 
-/** The committed copy has reached `historyIndex`; returns it. */
+/**
+ * The committed copy has reached `historyIndex`; returns THAT observation. The index, digest, save time and
+ * document id come from one read, so a later write cannot be paired with an earlier index.
+ */
 async function storedAt(page: Page, historyIndex: number): Promise<StoredCopy> {
+  const seen: { copy: StoredCopy | null } = { copy: null };
   await expect
-    .poll(async () => (await readStoredCopy(page))?.historyIndex ?? -1, {
-      message: `the committed copy reaches history index ${historyIndex}`,
-      timeout: 30_000,
-    })
+    .poll(
+      async () => {
+        seen.copy = await readStoredCopy(page);
+        return seen.copy?.historyIndex ?? -1;
+      },
+      { message: `the committed copy reaches history index ${historyIndex}`, timeout: 30_000 }
+    )
     .toBe(historyIndex);
-  const copy = await readStoredCopy(page);
-  if (!copy) throw new Error('the committed copy vanished');
-  return copy;
+  if (seen.copy?.historyIndex !== historyIndex) throw new Error('the committed copy changed under the poll');
+  return seen.copy;
+}
+
+/** The canvas box reduced to what a clipped screenshot can read, and its three bands. */
+async function canvasBandsOf(page: Page): Promise<{ box: BoundingBox; bands: CanvasBand[] }> {
+  const raw = await getWorkspaceCanvas(page).boundingBox();
+  const viewport = page.viewportSize();
+  if (!raw || !viewport) throw new Error('Workspace canvas has no visible coordinates');
+  const box = visibleCanvasBox(raw, viewport);
+  return { box, bands: canvasBands(box, BAND_COUNT) };
+}
+
+/** One horizontal stroke through the centre of a band. */
+async function strokeInBand(page: Page, box: BoundingBox, bands: readonly CanvasBand[], band: number) {
+  const y = bandCentreY(box, band, bands.length);
+  await drawLine(page, box, box.width * STROKE_SPAN.start, y, box.width * STROKE_SPAN.end, y, { steps: 12 });
 }
 
 test.describe('accepted-state autosave on the real stack', () => {
@@ -104,18 +134,16 @@ test.describe('accepted-state autosave on the real stack', () => {
     // Two committed strokes and an Undo each wait out the 10 s minimum interval between writes.
     test.setTimeout(AUTOSAVE_RECOVERY_TEST_TIMEOUT_MS);
     await page.goto('/');
-    const canvas = getWorkspaceCanvas(page);
-    await expect(canvas).toBeVisible();
-    const box = await canvas.boundingBox();
-    if (!box) throw new Error('Workspace canvas has no visible coordinates');
+    await expect(getWorkspaceCanvas(page)).toBeVisible();
+    const { box, bands } = await canvasBandsOf(page);
 
     // History: boot document (0), first stroke (1), second stroke (2); each state is committed in turn.
     await clickToolButton(page, 'draw');
-    await drawLine(page, box, LINE_START_X, LINE_START_Y, LINE_END_X, LINE_END_Y);
-    await waitForCanvasRedraw(page, box);
+    await strokeInBand(page, box, bands, 0);
+    await waitForBands(page, bands, [true, false, false], { description: 'the first stroke to reach the canvas' });
     const afterFirstStroke = await storedAt(page, 1);
-    await drawLine(page, box, LINE_START_X, LINE_START_Y + 80, LINE_END_X, LINE_END_Y + 80);
-    await waitForCanvasRedraw(page, box);
+    await strokeInBand(page, box, bands, 1);
+    await waitForBands(page, bands, [true, true, false], { description: 'the second stroke to reach the canvas' });
     const afterSecondStroke = await storedAt(page, 2);
     expect(afterSecondStroke.digest, 'the second stroke changed the stored bytes').not.toBe(afterFirstStroke.digest);
 
@@ -130,6 +158,7 @@ test.describe('accepted-state autosave on the real stack', () => {
 
     // The Undo's paint is accepted, the cursor is back at the first stroke, and nothing else is touched.
     await getUndoButton(page).click();
+    await waitForBands(page, bands, [true, false, false], { description: 'the second stroke to be undone' });
     const afterUndo = await storedAt(page, 1);
     expect(afterUndo.documentId).toBe(afterSecondStroke.documentId);
     expect(afterUndo.digest, 'the stored bytes are the undone state, not the second stroke').not.toBe(
@@ -144,10 +173,21 @@ test.describe('accepted-state autosave on the real stack', () => {
 
     await page.getByTestId('autosave-recovery-recover-button').click();
     await expect(banner(page)).toBeHidden();
+    const recovered = await canvasBandsOf(page);
+    await waitForBands(page, recovered.bands, [true, false, false], {
+      description: 'the recovered canvas to carry the first stroke only',
+    });
 
     // Before any later autosave of the recovered document can commit.
     await reload(page);
     await expect(banner(page), 'the copy is offered again after the second reload').toBeVisible();
     expect(await readStoredCopy(page), 'the stored bytes are still the undone state').toEqual(afterUndo);
+
+    await page.getByTestId('autosave-recovery-recover-button').click();
+    await expect(banner(page)).toBeHidden();
+    const recoveredAgain = await canvasBandsOf(page);
+    await waitForBands(page, recoveredAgain.bands, [true, false, false], {
+      description: 'the copy recovered a second time to carry the first stroke only',
+    });
   });
 });
