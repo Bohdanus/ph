@@ -74,10 +74,11 @@ describe('publishMain reads the floor override from the env it was given [kills 
     },
   };
 
-  it('a floor no disk can meet refuses with exit 73 before the lease, whatever the host has free', async () => {
+  it('an out-of-range floor refuses before the lease, whatever the host has free', async () => {
     calls.length = 0;
-    const result = await publishMain(sha, { env: { [TMP_SPACE_FLOOR_ENV]: '9'.repeat(30) }, dependencies: base });
-    expect(result.outcome).toBe(OUTCOME.TMP_SPACE_LOW);
+    await expect(
+      publishMain(sha, { env: { [TMP_SPACE_FLOOR_ENV]: '9'.repeat(30) }, dependencies: base })
+    ).rejects.toThrow(/non-negative integer/);
     expect(calls).toEqual([]);
   });
 
