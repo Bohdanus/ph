@@ -46,11 +46,14 @@ export type StoreSessionView = Readonly<{
 /** The live document's content identity: the session data token plus the history cursor. */
 export type StoreDataToken = Readonly<{ kind: 'store-data'; data: DataToken; historyIndex: number }>;
 
-/** What a canvas result was computed for: the live content (cursor included) in one activation. */
+/**
+ * What a canvas result was computed for: the live content (cursor included) in one activation. It holds no generic
+ * `PresentationToken`, which `publishIfCurrent` would accept without looking at the cursor.
+ */
 export type StorePresentationToken = Readonly<{
   kind: 'store-presentation';
   content: StoreDataToken;
-  presentation: PresentationToken;
+  activationEpoch: number;
 }>;
 
 /** The epoch for a store with NO workspace binding (see the module comment). Never pass it when a workspace owns activation. */
@@ -117,7 +120,7 @@ export function checkStoreDataToken(token: StoreDataToken | null | undefined, st
 
 /**
  * A presentation token for the store's live document at `activationEpoch`, or null before any document exists. Check it with
- * `checkStorePresentationToken`; its two halves are not to be checked on their own.
+ * `checkStorePresentationToken`.
  */
 export function captureStorePresentationToken(
   state: StoreSessionView,
@@ -128,12 +131,7 @@ export function captureStorePresentationToken(
   return Object.freeze({
     kind: 'store-presentation',
     content,
-    presentation: capturePresentationToken({
-      sessionId: state.documentId,
-      revision: state.documentRevision,
-      branchRevision: state.branchRevision,
-      activationEpoch,
-    }),
+    activationEpoch: capturePresentationToken({ ...content.data, activationEpoch }).activationEpoch,
   });
 }
 
@@ -147,13 +145,22 @@ export function checkStorePresentationToken(
   observation: SessionObservation | null
 ): TokenCheck {
   let content: StoreDataToken;
-  let presentation: PresentationToken;
+  let activationEpoch: number;
   try {
     if (typeof token !== 'object' || token === null || token.kind !== 'store-presentation') return refuseMalformed();
-    ({ content, presentation } = token);
+    ({ content, activationEpoch } = token);
   } catch {
     return refuseMalformed();
   }
   const check = checkStoreDataToken(content, state);
-  return check.ok ? checkPresentationToken(presentation, observation) : check;
+  if (!check.ok) return check;
+  // The content check proved that the token names this state, so only the activation is left to judge.
+  const presentation: PresentationToken = {
+    kind: 'presentation',
+    sessionId: state.documentId,
+    revision: state.documentRevision,
+    branchRevision: state.branchRevision,
+    activationEpoch,
+  };
+  return checkPresentationToken(presentation, observation);
 }

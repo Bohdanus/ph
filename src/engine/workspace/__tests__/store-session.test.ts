@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { checkPresentationToken, type PresentationToken } from '../session-identity.ts';
+import { describe, expect, it, vi } from 'vitest';
+import { capturePresentationToken, publishIfCurrent, type PresentationToken } from '../session-identity.ts';
 import {
   captureStoreDataToken,
   captureStorePresentationToken,
@@ -100,18 +100,25 @@ describe('store session view', () => {
     expect(checkStorePresentationToken(fresh, later, observeStoreSession(later, 7))).toEqual({ ok: true });
   });
 
-  it('a store presentation token cannot be judged by the generic check, which knows no cursor', () => {
-    const state = doc('doc-a', 4, 2, 3);
-    const token = captureStorePresentationToken(state, 7) as unknown as PresentationToken;
+  it('no part of a store presentation token can publish through the generic check, which knows no cursor', () => {
+    const token = captureStorePresentationToken(doc('doc-a', 4, 2, 3), 7)!;
+    const afterUndo = observeStoreSession(doc('doc-a', 4, 2, 2), 7);
+    const paint = vi.fn();
 
-    expect(checkPresentationToken(token, observeStoreSession(state, 7))).toEqual({ ok: false, reason: 'malformed' });
+    for (const part of [token, ...Object.values(token), ...Object.values(token.content)]) {
+      expect(publishIfCurrent(part as unknown as PresentationToken, afterUndo, () => void paint()).ok).toBe(false);
+    }
+    expect(paint).not.toHaveBeenCalled();
   });
 
   it.each([
     ['null', null],
-    ['a generic presentation token', captureStorePresentationToken(doc('doc-a'), 1)!.presentation],
+    [
+      'a generic presentation token',
+      capturePresentationToken({ sessionId: 'doc-a', revision: 1, branchRevision: 0, activationEpoch: 1 }),
+    ],
     ['a missing content half', { ...captureStorePresentationToken(doc('doc-a'), 1)!, content: undefined }],
-    ['a missing presentation half', { ...captureStorePresentationToken(doc('doc-a'), 1)!, presentation: undefined }],
+    ['a missing activation epoch', { ...captureStorePresentationToken(doc('doc-a'), 1)!, activationEpoch: undefined }],
   ])('refuses %s as a store presentation token', (_name, token) => {
     const state = doc('doc-a');
     expect(
