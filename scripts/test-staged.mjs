@@ -48,7 +48,8 @@ export function runStagedTests({ cwd = process.cwd(), spawn = spawnSync, log = c
 
   // A path starting with a dash would be read as an option.
   const paths = files.map((file) => (file.startsWith('-') ? `./${file}` : file));
-  const length = paths.reduce((total, file) => total + file.length + 1, 0);
+  // Each argument costs a separator and, on Windows, possibly two quotes.
+  const length = paths.reduce((total, file) => total + file.length + 3, 0);
   if (length > MAX_PATH_CHARS) {
     log(`test:staged: ${files.length} staged files do not fit one command line; run \`npm test\` instead`);
     return 1;

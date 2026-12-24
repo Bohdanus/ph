@@ -68,14 +68,17 @@ describe('test:staged', () => {
   it('reads added, copied-or-renamed and modified paths from a real index, and not deleted ones', () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'ph-test-staged-'));
     roots.push(root);
+    // Under a git hook GIT_DIR and GIT_INDEX_FILE are set and would aim these commands at the real repository.
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')));
     const git = (...args) => {
-      const result = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+      const result = spawnSync('git', args, { cwd: root, encoding: 'utf8', env });
       expect(result.status, result.stderr).toBe(0);
     };
     const write = (name, body) => writeFileSync(path.join(root, name), body);
     git('init', '-q');
     git('config', 'user.email', 'fixture@example.invalid');
     git('config', 'user.name', 'fixture');
+    git('config', 'commit.gpgsign', 'false');
     write('kept.ts', 'a\n');
     write('renamed.ts', 'b\nb\nb\n');
     write('deleted.ts', 'c\n');
@@ -90,12 +93,13 @@ describe('test:staged', () => {
     const diff = spawnSync('git', ['diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z'], {
       cwd: root,
       encoding: 'utf8',
+      env,
     });
     expect(parseInventory(diff.stdout).sort()).toEqual(['-dash.ts', 'kept.ts', 'new name ü.ts']);
 
     const calls = [];
     const spawn = (command, args, options) => {
-      if (command === 'git') return spawnSync(command, args, options);
+      if (command === 'git') return spawnSync(command, args, { ...options, env });
       calls.push(args.slice(3).sort());
       return { status: 0 };
     };
