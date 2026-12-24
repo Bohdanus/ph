@@ -481,6 +481,69 @@ describe('sampleColorAt', () => {
   });
 });
 
+describe('sampleColorAt averaging, transparency and the footprint ladder (PEWORK-1361, current behaviour)', () => {
+  /** A 101 by 101 gradient: red is the column, green is the row, blue is 0, everything opaque. */
+  const gradient = (): Uint8ClampedArray => {
+    const data = new Uint8ClampedArray(101 * 101 * 4);
+    for (let y = 0; y < 101; y++) {
+      for (let x = 0; x < 101; x++) {
+        data.set([x, y, 0, 255], (y * 101 + x) * 4);
+      }
+    }
+    return data;
+  };
+
+  it('averages straight RGB over the footprint, ignoring each pixel’s alpha (the card fixture)', () => {
+    // Opaque red, half-alpha green (the centre), fully transparent black, in one row. The current rule is the
+    // plain mean of the three RGB triples: (255+0+0)/3 = 85, (0+255+0)/3 = 85, 0. An alpha-weighted mean would
+    // give about 170, 85, 0 instead; whether Photoshop weights by alpha is NOT measured here, so this pins what
+    // the code does today and nothing about Adobe.
+    const data = new Uint8ClampedArray([255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 0, 0]);
+
+    expect(sampleColorAt(data, 3, 1, { x: 1, y: 0 }, 3)).toBe('#555500');
+    expect(sampleColorAt(data, 3, 1, { x: 1, y: 0 }, 1)).toBe('#00ff00');
+  });
+
+  it('refuses a transparent centre even when every neighbour is opaque', () => {
+    const data = bitmap(3, 3, [200, 100, 50, 255]);
+    data[(1 * 3 + 1) * 4 + 3] = 0;
+
+    expect(sampleColorAt(data, 3, 3, { x: 1, y: 1 }, 3)).toBeNull();
+    expect(sampleColorAt(data, 3, 3, { x: 1, y: 1 }, 1)).toBeNull();
+    // A merely translucent centre is not refused: only alpha 0 is.
+    data[(1 * 3 + 1) * 4 + 3] = 1;
+    expect(sampleColorAt(data, 3, 3, { x: 1, y: 1 }, 3)).toBe('#c86432');
+  });
+
+  it.each([
+    // [sample size, half-width, mean of the columns 0..half, rounded]. The footprint at a corner is clipped to
+    // 0..half in both axes, so the red and green means are the same number.
+    [1, 0, 0],
+    [3, 1, 1],
+    [5, 2, 1],
+    [11, 5, 3],
+    [31, 15, 8],
+    [51, 25, 13],
+    [101, 50, 25],
+  ])('at the corner a %i-pixel sample is clipped to half %i and reads %i', (size, _half, expected) => {
+    const channel = expected.toString(16).padStart(2, '0');
+
+    expect(sampleColorAt(gradient(), 101, 101, { x: 0, y: 0 }, size)).toBe(`#${channel}${channel}00`);
+  });
+
+  it.each([1, 3, 5, 11, 31, 51, 101])(
+    'in the middle a %i-pixel sample is symmetric and reads the centre value',
+    (size) => {
+      expect(sampleColorAt(gradient(), 101, 101, { x: 50, y: 50 }, size)).toBe('#323200');
+    }
+  );
+
+  it('clips one axis only when the click is on a single edge', () => {
+    // On the top edge at column 50 a 5-pixel block keeps columns 48..52 (mean 50) but only rows 0..2 (mean 1).
+    expect(sampleColorAt(gradient(), 101, 101, { x: 50, y: 0 }, 5)).toBe('#320100');
+  });
+});
+
 describe('samplerCapReached', () => {
   it('admits a placement while there is room', () => {
     expect(samplerCapReached(0)).toEqual({ ok: true });
