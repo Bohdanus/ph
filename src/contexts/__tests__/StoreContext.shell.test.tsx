@@ -301,7 +301,7 @@ describe('leaving the shell', () => {
   });
 
   it('a failed release keeps that photo fenced and the shell closed to new documents until a retry succeeds', () => {
-    const { result, tag, a, idB, b } = shell();
+    const { result, unmount, tag, a, idB, b } = shell();
     const charge = vi.fn();
     getAssetRegistry().attachDocumentRelease(idB, charge);
     vi.spyOn(DocumentPresentationScope.prototype, 'releaseDocument').mockImplementationOnce(() => {
@@ -319,9 +319,12 @@ describe('leaving the shell', () => {
 
     release();
     release();
-    expect(charge).toHaveBeenCalledTimes(1);
+    // The retry frees the way out, but proves nothing was closed, so the charge stays until teardown.
+    expect(charge).not.toHaveBeenCalled();
     send(result, { type: 'SWITCH_DOCUMENT', payload: { incoming: a } });
     expect(live(result).documentId).toBe(a.documentId);
+    unmount();
+    expect(charge).toHaveBeenCalledTimes(1);
   });
 
   it('releasing the last parked photo leaves an ordinary empty workspace that can open a document', () => {
