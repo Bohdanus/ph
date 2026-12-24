@@ -4,6 +4,10 @@ import { canvasToPngBlob, imageDataToImage } from './raster-utils.ts';
 const PNG_SIGNATURE = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const ICO_HEADER_SIZE = 6;
 const ICO_DIRECTORY_ENTRY_SIZE = 16;
+// Match the existing BMP import preflight's 1 MiB pixel-offset ceiling. DIB headers are metadata,
+// not payload; this keeps even an otherwise in-range ICO entry from making us read an unbounded
+// header before the pixel geometry and required ranges can be checked.
+const MAX_DIB_HEADER_SIZE = 1024 * 1024;
 
 /**
  * The largest edge an ICO can express. A directory entry stores each axis in one byte, where a
@@ -62,8 +66,25 @@ function ensureRange(view: DataView, offset: number, length: number) {
   if (offset < 0 || offset + length > view.byteLength) throw new Error('Invalid ICO file');
 }
 
-function decodeBmpIcon(data: Uint8Array): ReturnType<typeof decodeBmp> {
-  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+type IcoDibLayout = {
+  dibSize: number;
+  width: number;
+  height: number;
+  bitsPerPixel: number;
+  compression: number;
+  paletteCount: number;
+  rowStride: number;
+  xorSize: number;
+  maskStride: number;
+  payloadSize: number;
+  auxiliarySize: number;
+  pixelDataOffset: number;
+  requiredEntrySize: number;
+};
+
+/** Compute every byte range decodeBmpIcon can touch from the fixed-size metadata prefix. */
+function inspectDibLayout(header: Uint8Array, entrySize: number): IcoDibLayout {
+  const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
   ensureRange(view, 0, 40);
   const dibSize = view.getUint32(0, true);
   const width = view.getInt32(4, true);
@@ -71,7 +92,9 @@ function decodeBmpIcon(data: Uint8Array): ReturnType<typeof decodeBmp> {
   const bitsPerPixel = view.getUint16(14, true);
   const compression = view.getUint32(16, true);
   const colorsUsed = view.getUint32(32, true);
-  if (dibSize < 40 || width <= 0 || rawHeight <= 0 || rawHeight % 2 !== 0) {
+  if (dibSize < 40) throw new Error('Invalid ICO bitmap dimensions');
+  if (dibSize > MAX_DIB_HEADER_SIZE || dibSize > entrySize) throw new Error('Invalid ICO file');
+  if (width <= 0 || rawHeight <= 0 || rawHeight % 2 !== 0) {
     throw new Error('Invalid ICO bitmap dimensions');
   }
   // The geometry a BMP-shaped DIB decodes to, against the same ceiling `encodeIco` enforces on
@@ -81,7 +104,17 @@ function decodeBmpIcon(data: Uint8Array): ReturnType<typeof decodeBmp> {
   assertWithinMaxEdge(width, rawHeight / 2, 'open');
   const height = rawHeight / 2;
 
+  if (![1, 4, 8, 16, 24, 32].includes(bitsPerPixel)) throw new Error('Invalid ICO file');
+  if (compression !== 0 && !(compression === 3 && (bitsPerPixel === 16 || bitsPerPixel === 32))) {
+    throw new Error('Invalid ICO file');
+  }
+  // decodeBmp can read a 40-byte BITMAPINFOHEADER plus its external masks, or masks embedded in
+  // headers of at least 52 bytes. The ICO adapter has no supported layout for sizes 41–51, so
+  // reject them here instead of letting decodeBmp's pixel-offset check reject them after a read.
+  if (compression === 3 && dibSize > 40 && dibSize < 52) throw new Error('Invalid ICO file');
   const paletteCount = bitsPerPixel <= 8 ? colorsUsed || 1 << bitsPerPixel : 0;
+  if (paletteCount > 1 << bitsPerPixel) throw new Error('Invalid ICO file');
+  const paletteSize = paletteCount * 4;
   const rowStride = Math.ceil((width * bitsPerPixel) / 32) * 4;
   const xorSize = rowStride * height;
   // The AND mask is 1 bpp and, like the XOR rows, padded to a DWORD per row (PEWORK-1069).
@@ -92,13 +125,48 @@ function decodeBmpIcon(data: Uint8Array): ReturnType<typeof decodeBmp> {
   // an ICO the masks sit outside the header, so `dibSize` is 40 in both forms and cannot tell
   // them apart: the only discriminator is whether the entry still holds the XOR rows and the
   // AND mask that follow the wider block. Where both fit, the 4-byte difference is
-  // unobservable, so the wider reading is the default and the narrower one the fallback.
+  // unobservable, so the wider reading is the default and the narrower one the fallback. Preserve
+  // that existing rule here; trailing bytes that make the two layouts ambiguous remain a named
+  // compatibility issue in ico-utils.bitfields12-trailing.open-defect.test.ts.
   let auxiliarySize = 0;
   if (compression === 3 && dibSize === 40) {
-    const wideBlockSize = dibSize + 16 + paletteCount * 4;
-    auxiliarySize = bitsPerPixel === 32 && wideBlockSize + payloadSize <= view.byteLength ? 16 : 12;
+    const wideBlockSize = dibSize + 16 + paletteSize;
+    auxiliarySize = bitsPerPixel === 32 && wideBlockSize + payloadSize <= entrySize ? 16 : 12;
   }
-  const pixelDataOffset = dibSize + auxiliarySize + paletteCount * 4;
+  const pixelDataOffset = dibSize + auxiliarySize + paletteSize;
+  const requiredEntrySize = pixelDataOffset + payloadSize;
+  if (
+    !Number.isSafeInteger(rowStride) ||
+    !Number.isSafeInteger(xorSize) ||
+    !Number.isSafeInteger(maskStride) ||
+    !Number.isSafeInteger(payloadSize) ||
+    !Number.isSafeInteger(requiredEntrySize) ||
+    requiredEntrySize > entrySize
+  ) {
+    throw new Error('Invalid ICO file');
+  }
+
+  return {
+    dibSize,
+    width,
+    height,
+    bitsPerPixel,
+    compression,
+    paletteCount,
+    rowStride,
+    xorSize,
+    maskStride,
+    payloadSize,
+    auxiliarySize,
+    pixelDataOffset,
+    requiredEntrySize,
+  };
+}
+
+function decodeBmpIcon(data: Uint8Array): ReturnType<typeof decodeBmp> {
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const layout = inspectDibLayout(data, data.byteLength);
+  const { width, height, xorSize, maskStride, payloadSize, auxiliarySize, pixelDataOffset } = layout;
   ensureRange(view, pixelDataOffset, payloadSize);
 
   const synthetic = new ArrayBuffer(14 + pixelDataOffset + xorSize);
@@ -170,7 +238,13 @@ export async function loadIcoFile(file: Blob): Promise<HTMLImageElement> {
   const selected = file.slice(imageOffset, imageOffset + imageSize);
   const prefix = new Uint8Array(await selected.slice(0, 24).arrayBuffer());
   if (!isPng(prefix)) {
-    const image = new Uint8Array(await selected.arrayBuffer());
+    // Refuse malformed metadata before reading pixels or allocating a BMP/canvas buffer. A valid
+    // ICO DIB is at most 256×256 and uses one of BMP's supported colour depths, so the checked
+    // header + palette + XOR + AND range is bounded independently of the directory's file size.
+    const dibHeader = new Uint8Array(await selected.slice(0, 40).arrayBuffer());
+    const layout = inspectDibLayout(dibHeader, imageSize);
+    const image = new Uint8Array(await selected.slice(0, layout.requiredEntrySize).arrayBuffer());
+    if (image.byteLength !== layout.requiredEntrySize) throw new Error('Invalid ICO file');
     return imageDataToImage(decodeBmpIcon(image), 'Failed to decode ICO image');
   }
 
