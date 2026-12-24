@@ -9,7 +9,8 @@ import { saveLastSettings } from '../util/settings.ts';
  * A Filter Gallery stack is a DRAFT bound to the layer it was first previewed on (PEWORK-240), and
  * so is a filter command's dialog session, `Filter ▸ Blur ▸ Gaussian Blur…` (PEWORK-245,
  * `useFilterDialog`). Both register here as draft owners, so the tool switch, the layer commands,
- * export and autosave treat a dialog's preview exactly as they treat the gallery's.
+ * export and autosave treat a dialog's preview exactly as they treat the gallery's. A large Smudge
+ * held for the user's answer (`SmudgeToolArea`, PEWORK-1375) registers its frozen partial preview too.
  *
  * Every other preview in the app is committed when the user moves on: `goToTool` runs an unscoped
  * `commitDirtyTool()`, which records Brightness/Contrast, Levels or Free Transform as a history

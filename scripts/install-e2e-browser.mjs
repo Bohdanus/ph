@@ -101,6 +101,11 @@ async function processScope() {
   }
 }
 
+// Windows can briefly answer EPERM or EACCES while another contender holds or
+// deletes the same marker. Tolerate this many consecutive failures, about one
+// second at the lock poll interval, before treating the error as persistent.
+const MAX_TRANSIENT_PERMISSION_FAILURES = 4;
+
 // Publish a nonempty directory atomically. Each owner has a unique marker, so a
 // delayed release or stale-owner cleanup cannot unlink a successor's marker.
 async function acquireInstallLock(installDirectory, waitMs) {
@@ -112,6 +117,7 @@ async function acquireInstallLock(installDirectory, waitMs) {
   const deadline = Date.now() + waitMs;
   const scope = await processScope();
   let missingPermissionFailures = 0;
+  let observedPermissionFailures = 0;
   try {
     await writeFile(join(candidate, marker), JSON.stringify({ pid: process.pid, host: hostname(), scope }), {
       flag: 'wx',
@@ -122,7 +128,19 @@ async function acquireInstallLock(installDirectory, waitMs) {
         return () => removeMarker(lock, marker);
       } catch (error) {
         if (!['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES'].includes(error.code)) throw error;
-        if (!(await exists(lock))) {
+        let present;
+        try {
+          present = await exists(lock);
+        } catch (inspection) {
+          // The holder may be removing the directory while we look at it.
+          if (!['EPERM', 'EACCES'].includes(inspection.code)) throw inspection;
+          if (++observedPermissionFailures > MAX_TRANSIENT_PERMISSION_FAILURES || Date.now() >= deadline) {
+            throw inspection;
+          }
+          await delay(10);
+          continue;
+        }
+        if (!present) {
           // A holder can release between rename and inspection. Retry that
           // race, while surfacing persistent permission failures promptly.
           if (['EPERM', 'EACCES'].includes(error.code) && ++missingPermissionFailures > 2) throw error;
@@ -171,9 +189,17 @@ async function acquireInstallLock(installDirectory, waitMs) {
             if (dead) await removeMarker(lock, name);
           }
         }
+        observedPermissionFailures = 0;
       } catch (error) {
-        // A concurrent release can remove the directory or its marker.
-        if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
+        if (['EPERM', 'EACCES'].includes(error.code)) {
+          // Never retry the removal itself: the next pass reads the lock again
+          // and must prove afresh that whichever owner it finds is dead.
+          if (++observedPermissionFailures > MAX_TRANSIENT_PERMISSION_FAILURES || Date.now() >= deadline) throw error;
+        } else if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) {
+          // ENOENT and partial JSON mean a concurrent release removed the
+          // directory or its marker.
+          throw error;
+        }
       }
       if (Date.now() >= deadline) throw new Error('Timed out waiting for Chrome install lock: ' + lock);
       await delay(Math.min(250, Math.max(1, deadline - Date.now())));

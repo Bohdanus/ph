@@ -41,7 +41,7 @@
     "test:e2e:unit:coverage": "node scripts/ph-heavy.mjs test:e2e:unit:coverage -- vitest --run --coverage --config vitest.e2e.config.ts",
     "test:e2e:update-baselines": "node scripts/e2e-run.mjs e2e/export/visual-regression.spec.ts --update-snapshots=all",
     "test:e2e:report": "playwright show-report",
-    "test:e2e:clean": "node -e \"const fs=require('fs'); const path=require('path'); const results=path.join('test-results'); if(fs.existsSync(results)){ fs.readdirSync(results).forEach(f=>{ const p=path.join(results,f); if(f!=='.last-run.json' && f!=='results.json'){ fs.rmSync(p,{recursive:true,force:true}) } }); if(fs.existsSync(path.join(results,'.last-run.json'))) fs.rmSync(path.join(results,'.last-run.json')) } if(fs.existsSync('playwright-report')) fs.rmSync('playwright-report',{recursive:true,force:true})\"",
+    "test:e2e:clean": "node scripts/e2e-clean.mjs",
     "test:e2e:install": "node scripts/install-e2e-browser.mjs",
     "qualify:filters:local": "node scripts/qualify-filters.mjs local",
     "qualify:filters:check": "node scripts/qualify-filters.mjs check",

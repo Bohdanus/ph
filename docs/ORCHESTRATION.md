@@ -1507,6 +1507,10 @@ nothing to salvage or redo. `active` is never reported abandoned: recency is
 checked before the shape of the last turn, because a live machine's most recent
 turn always ends in a tool call.
 
+`chats.unverifiedQuestions` lists chats that met a waiting question and then moved on
+to a later turn with no recorded answer. They are not `blocked`: check the question
+before acting on it.
+
 ### Who wrote here, who read it, and who is writing now
 
 `chats` is keyed on `session.directory` and is windowed, so it answers "who was

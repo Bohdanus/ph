@@ -570,7 +570,10 @@ receipt cannot establish memory qualification.
   mismatch green.
 - `npm run test:e2e:clean` deletes the per-test output directories under
   `test-results/` and `playwright-report/`, and keeps `test-results/results.json`,
-  so a run's machine-readable result survives it. A run through the wrapper writes
+  so a run's machine-readable result survives it. It refuses, exits 1 and says why
+  when a run holds the `suite` or `e2e` slot or may still be active, when either
+  directory is a link or contains one, or when something changes while it works;
+  whatever it had not removed yet stays. A run through the wrapper writes
   under `test-results/runs/<run-id>/` and prints that path before the suite starts.
 - **The latest recorded local full headless run (2026-11-18) reported 695 passed
   and 9 failed.** See the machine-specific observations in

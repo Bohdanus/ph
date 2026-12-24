@@ -8,6 +8,8 @@ import {
   DEFAULT_PATCH_SIZE,
   MIN_ATMOSPHERE,
   T_FLOOR,
+  type DehazeBake,
+  type Rgb,
   applyDehaze,
   bakeDehaze,
   darkChannel,
@@ -504,5 +506,58 @@ describe('applyDehaze rejects a corrupt bake atmosphere', () => {
       expect(() => applyDehaze(src, { ...bake, atmosphere: bad }, 1)).toThrow(RangeError);
     }
     expect(() => applyDehaze(src, bake, 1)).not.toThrow();
+  });
+});
+
+describe('applyDehaze rejects a malformed bake', () => {
+  const px = () => Uint8ClampedArray.from([80, 100, 120, 255]);
+  const bakeOf = (transmission: number[], atmosphere: readonly number[] = [0.5, 0.5, 0.5]): DehazeBake => ({
+    width: transmission.length,
+    height: 1,
+    transmission: Float32Array.from(transmission),
+    atmosphere: atmosphere as Rgb,
+  });
+
+  it.each([NaN, Infinity, -Infinity, -0.01, 1.01, 2])('throws for transmission %s at a non-zero strength', (t) => {
+    expect(() => applyDehaze(px(), bakeOf([t]), 1)).toThrow(RangeError);
+    expect(() => applyDehaze(px(), bakeOf([t]), 0.01)).toThrow(/transmission/);
+  });
+
+  it('finds an invalid transmission in the last pixel and leaves the inputs alone', () => {
+    const rgba = Uint8ClampedArray.from([80, 100, 120, 255, 10, 20, 30, 0, 200, 210, 220, 9]);
+    const before = Array.from(rgba);
+    const bake = bakeOf([0.5, 1, NaN]);
+    expect(() => applyDehaze(rgba, bake, 1)).toThrow(/transmission\[2\]/);
+    expect(Array.from(rgba)).toEqual(before);
+    expect(Array.from(bake.transmission)).toEqual([0.5, 1, NaN]);
+  });
+
+  it.each([[[]], [[0.5, 0.5]], [[0.5, 0.5, 0.5, 0.5]]])('throws for atmosphere %j at every strength', (atmosphere) => {
+    for (const s of [1, 0, -1]) expect(() => applyDehaze(px(), bakeOf([1], atmosphere), s)).toThrow(/atmosphere/);
+  });
+
+  it('zero and negative strength never read the transmission and copy hidden RGB exactly', () => {
+    const rgba = Uint8ClampedArray.from([80, 100, 120, 255, 13, 77, 201, 0]);
+    for (const s of [0, -0, -3]) {
+      const out = applyDehaze(rgba, bakeOf([NaN, 2]), s);
+      expect(out).not.toBe(rgba);
+      expect(Array.from(out)).toEqual([80, 100, 120, 255, 13, 77, 201, 0]);
+    }
+  });
+
+  it('accepts the inclusive bounds 0 and 1 for transmission', () => {
+    const grey = Uint8ClampedArray.from([80, 100, 120, 255, 130, 130, 130, 40]);
+    const a = 127.5;
+    const floored = Math.round(a + (130 - a) / T_FLOOR);
+    expect(Array.from(applyDehaze(grey, bakeOf([1, 0]), 1))).toEqual([
+      80,
+      100,
+      120,
+      255,
+      floored,
+      floored,
+      floored,
+      40,
+    ]);
   });
 });
