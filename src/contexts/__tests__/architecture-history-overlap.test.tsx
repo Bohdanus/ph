@@ -854,10 +854,10 @@ describe('an edit on top of a failed rollback is never a verified rollback targe
     });
 
   /**
-   * C accepted, the Undo to B refused, its rollback throws, then edit E is committed on the unpainted B. With
-   * `parkNext`, the publication after that one is held for the test to release.
+   * C accepted, the Undo to B refused, its rollback throws: the store stays on the unpainted B. With `parkNext`, the
+   * publication after that one is held for the test to release.
    */
-  async function editedOnStuckB(parkNext = false) {
+  async function stuckOnB(parkNext = false) {
     const control = failDispatches(parkNext ? 2 : 0);
     const holds = control.parked;
     const p = mount();
@@ -871,8 +871,14 @@ describe('an edit on top of a failed rollback is never a verified rollback targe
     };
     expect(await rejection(stuck)).toEqual(new Error('rollback dispatch failed'));
     control.replaysAllowed = Number.POSITIVE_INFINITY;
-    commitEdit(p, 'E', 0.4);
-    return { p, holds, edited: logicalState(p) };
+    return { p, holds };
+  }
+
+  /** The same, then edit E is committed on the unpainted B. */
+  async function editedOnStuckB(parkNext = false) {
+    const stuck = await stuckOnB(parkNext);
+    commitEdit(stuck.p, 'E', 0.4);
+    return { ...stuck, edited: logicalState(stuck.p) };
   }
 
   it.each(['false', 'throw'] as const)(
@@ -923,6 +929,35 @@ describe('an edit on top of a failed rollback is never a verified rollback targe
     ]);
     expect(pending(p)).toBe(true);
   });
+
+  it.each(['it resumes', 'a third Undo is refused'] as const)(
+    'a second Undo parked over the stuck state keeps the thrown rollback: an edit lands, then %s, stays pending',
+    async (next) => {
+      const { p, holds } = await stuckOnB(true);
+      draw('ok');
+      let parked!: Promise<void>;
+      await act(async () => {
+        parked = p().b.undo(); // A, parked on a new anchor
+      });
+      expect(holds).toHaveLength(2);
+      commitEdit(p, 'F', 0.3); // on the unpainted A
+      const edited = logicalState(p);
+      if (next === 'a third Undo is refused') {
+        draw('false');
+        await act(async () => {
+          await p().c.undo();
+        });
+        expect(pending(p)).toBe(true);
+      }
+      await act(async () => {
+        holds[1].release();
+        await parked;
+      });
+      expect(logicalState(p).history).toEqual(edited.history);
+      expect(p().store.getCurrentState().layers.L.opacity).toBe(0.3);
+      expect(pending(p)).toBe(true);
+    }
+  );
 
   it('control: an edit superseding a healthy parked replay is settled by that replay ending, not by the edit', async () => {
     const held = holdPublishes(1);

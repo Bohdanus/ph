@@ -358,6 +358,9 @@ export const useHistory = () => {
           (anchor?.rollbackThrew || anchor?.unverified) &&
           hasPendingHistoryReplayPresentation?.(current.documentId, current.documentRevision)
         );
+    // A navigation that reuses the anchor takes the thrown rollback with it: the store it starts from is still
+    // unpainted. Its own restore of the anchor's target is verified and settles; ending without one does not.
+    const rollbackThrew = Boolean(reusableAnchor?.rollbackThrew);
     const previousReplay = reusableAnchor
       ? reusableAnchor.rollback
       : {
@@ -381,9 +384,9 @@ export const useHistory = () => {
     let replayDispatched = false;
     let attemptId: number | null = null;
     const isCurrentAttempt = (id: number) => isHistoryReplayPresentationCurrent?.(id) ?? true;
-    // Ends an attempt that painted nothing. Over an unverified state it stays pending instead.
+    // Ends an attempt that painted and restored nothing. Over an unpainted state it stays pending instead.
     const release = (id: number) => {
-      if (!unverified) cancelHistoryReplayPresentation?.(id);
+      if (!unverified && !rollbackThrew) cancelHistoryReplayPresentation?.(id);
     };
     const isReplayTimelineCurrent = () => {
       const latest = getCurrentState();
@@ -494,6 +497,7 @@ export const useHistory = () => {
           branch: replayBranchRevision,
           entries: replayEntries,
           unverified,
+          rollbackThrew,
         };
       }
       const outcome = publishDurableNavigationPresentation
