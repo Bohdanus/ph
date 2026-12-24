@@ -40,6 +40,8 @@ describe('judgeSmoke', () => {
     ['no results', {}, /no test results/],
     ['a missing file', { testResults: good().testResults.slice(1) }, /a\.test\.ts: not in the report/],
     ['a file with nothing passed', withTests(0, [test('one', 'skipped')]), /a\.test\.ts: nothing passed/],
+    ['a skip in a whole file', withTests(0, [test('one'), test('two', 'skipped')]), /every test must run/],
+    ['a todo in a whole file', withTests(0, [test('one'), test('two', 'todo')]), /every test must run/],
     ['a failed test', withTests(0, [test('one'), test('broken', 'failed')]), /failed: broken/],
     ['a failed file', { testResults: [file('a.test.ts', [test('one')], 'failed')] }, /the file failed/],
     ['a skipped listed title', withTests(1, [test('keeps (the) pixels', 'skipped'), test('x')]), /exactly once/],

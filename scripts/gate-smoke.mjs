@@ -100,6 +100,10 @@ export function judgeSmoke(report, group, { platform = process.platform, root } 
     for (const test of failed) problems.push(`${file}: failed: ${test.title}`);
     if (result.status === 'failed' && failed.length === 0) problems.push(`${file}: the file failed`);
     if (!skipsAllowed && !tests.some((test) => test.status === 'passed')) problems.push(`${file}: nothing passed`);
+    // A whole-file entry proves every test: a stray `.only` or `.skip` must not pass on the others.
+    if (titles.length === 0 && describe === undefined && !tests.every(accepted)) {
+      problems.push(`${file}: every test must run and pass`);
+    }
     for (const title of titles) {
       const found = tests.filter((test) => test.title === title);
       if (found.length !== 1 || !accepted(found[0])) {
