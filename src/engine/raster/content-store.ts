@@ -53,7 +53,7 @@ export interface ContentBacking {
   save(id: ContentId, payload: Uint8Array): void;
   /** Must not wait on this store for the same id: that restore is waiting for it. */
   load(id: ContentId): Promise<Uint8Array>;
-  /** Takes effect before it returns. */
+  /** Takes effect before it returns. Also called for content the backing does not hold. */
   delete?(id: ContentId): void;
 }
 
@@ -104,6 +104,28 @@ const unavailable = (message: string, cause: unknown): RasterStoreError => {
   error.cause = cause;
   return error;
 };
+
+/** Runs `release` for every item even if one throws, then throws the first error. */
+export function releaseEach<T>(items: Iterable<T>, release: (item: T) => void): void {
+  let first: { error: unknown } | null = null;
+  for (const item of items) {
+    try {
+      release(item);
+    } catch (error) {
+      first ??= { error };
+    }
+  }
+  if (first) throw first.error;
+}
+
+/** Cleanup on the way out of a failure: the first error is the one to report, not this one's. */
+export function cleanUp(run: () => void): void {
+  try {
+    run();
+  } catch {
+    // the caller is already throwing
+  }
+}
 
 const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => {
   if (a.length !== b.length) return false;
@@ -381,11 +403,16 @@ export class ContentStore {
     if (!this.#backing?.delete || this.#busy.has(id) || this.#records.has(id)) return;
     this.#busy.add(id);
     try {
-      this.#backing.delete(id);
-      this.#unproven.delete(id); // the copy the failed save may have left is gone
+      this.#delete(id);
     } finally {
       this.#busy.delete(id);
     }
+  }
+
+  /** `id` must be busy, so that nothing it calls back into can evict or delete the same content. */
+  #delete(id: ContentId): void {
+    this.#backing!.delete!(id);
+    this.#unproven.delete(id); // whatever a failed save may have left is gone
   }
 
   #canEvict(record: Record): boolean {
@@ -396,14 +423,21 @@ export class ContentStore {
   #evictRecord(record: Record): boolean {
     const bytes = record.bytes!;
     this.#busy.add(record.id);
+    let failed = true;
     try {
       if (this.#unproven.has(record.id) || !this.#backing!.has(record.id)) {
-        if (record.bytes !== bytes || record.pins > 0) return false;
+        if (record.bytes !== bytes || record.pins > 0) {
+          failed = false;
+          return false;
+        }
         this.#save(record, bytes);
       }
+      failed = false;
     } finally {
       this.#busy.delete(record.id);
-      this.#forget(record.id); // only if it was freed during the calls above
+      // Deletes only if the content was freed during the calls above.
+      if (failed) cleanUp(() => this.#forget(record.id));
+      else this.#forget(record.id);
     }
     if (record.bytes !== bytes || record.pins > 0) return false;
     this.#resident -= record.byteLength;
@@ -418,16 +452,25 @@ export class ContentStore {
     const handed = bytes.slice();
     this.#unproven.add(id);
     try {
-      this.#backing!.save(id, handed);
+      try {
+        this.#backing!.save(id, handed);
+      } catch (error) {
+        throw unavailable(`could not save ${id} to its backing`, error);
+      }
+      // Compared rather than hashed again: `bytes` is what was accepted, and it is still here.
+      if (!sameBytes(handed, bytes)) {
+        throw new RasterStoreError('corrupt', `the backing changed the bytes of ${id} while saving them`);
+      }
+      if (!this.#backing!.has(id)) {
+        throw new RasterStoreError('unavailable', `the backing does not hold ${id} after saving it`);
+      }
     } catch (error) {
-      throw unavailable(`could not save ${id} to its backing`, error);
-    }
-    // Compared rather than hashed again: `bytes` is what was accepted, and it is still here.
-    if (!sameBytes(handed, bytes)) {
-      throw new RasterStoreError('corrupt', `the backing changed the bytes of ${id} while saving them`);
-    }
-    if (!this.#backing!.has(id)) {
-      throw new RasterStoreError('unavailable', `the backing does not hold ${id} after saving it`);
+      // Nothing was acknowledged, so a copy the backing now claims to hold is not one to keep: a later
+      // save that did nothing would be taken at its word. Content freed meanwhile is left to `#forget`.
+      cleanUp(() => {
+        if (this.#backing!.delete && this.#records.has(id) && this.#backing!.has(id)) this.#delete(id);
+      });
+      throw error;
     }
     this.#unproven.delete(id);
   }

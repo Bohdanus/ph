@@ -180,6 +180,36 @@ describe('preparing and releasing', () => {
     expect(store.pinsByOwner().size).toBe(0);
   };
 
+  it('release lets go of every pin even if the backing fails to delete one', async () => {
+    const { store, map, backing } = build(3);
+    const set = await prepareReadSet(map, { rects: [VALID] }, 'op');
+    map.retire(); // the pins are now all that keep the content
+    const remove = backing!.delete.bind(backing);
+    backing!.delete = () => {
+      backing!.delete = remove;
+      throw new Error('delete failed');
+    };
+    expect(() => set.release()).toThrow('delete failed');
+    nothingHeld(store);
+    expect(store.stats().contents).toBe(0);
+  });
+
+  it('a preparation that fails reports that failure and keeps no reference', async () => {
+    const { store, map, backing, ids } = build(3);
+    store.evict(ids[2]);
+    backing!.failIds.add(ids[2]);
+    const remove = backing!.delete.bind(backing);
+    backing!.delete = () => {
+      backing!.delete = remove;
+      throw new Error('delete failed');
+    };
+    const preparing = codeOf(() => prepareReadSet(map, { rects: [VALID] }, 'op'));
+    map.retire(); // the preparation's own references are now the last ones
+    expect(await preparing).toBe('unavailable');
+    nothingHeld(store);
+    expect(store.stats().contents).toBe(0);
+  });
+
   it('pins what it reads and lets go on success', async () => {
     const { store, map } = build(3);
     const set = await prepareReadSet(map, { rects: [VALID] }, 'op');

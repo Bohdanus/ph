@@ -20,7 +20,7 @@
  * `withReadSet` is the normal way in: it releases the pins on success, error and cancellation.
  */
 import { type ContentId, RasterStoreError, bytesPerPixel } from './content';
-import type { ReadLease } from './content-store';
+import { type ReadLease, cleanUp, releaseEach } from './content-store';
 import {
   type PixelRect,
   type TileCoord,
@@ -137,7 +137,7 @@ export class ReadSet {
   release(): void {
     if (this.#released) return;
     this.#released = true;
-    for (const lease of this.#leases.values()) lease.release();
+    releaseEach(this.#leases.values(), (lease) => lease.release());
   }
 }
 
@@ -161,7 +161,9 @@ export async function prepareReadSet(
     if (id !== null) ids.add(id);
   }
   for (const id of ids) store.retain(id);
+  const letGo = () => releaseEach(ids, (id) => store.release(id));
   const leases = new Map<ContentId, ReadLease>();
+  let readSet: ReadSet;
   try {
     const settled = await Promise.allSettled(
       [...ids].map(async (id) => {
@@ -172,13 +174,14 @@ export async function prepareReadSet(
     const failed = settled.find((result): result is PromiseRejectedResult => result.status === 'rejected');
     if (failed) throw failed.reason;
     if (options.signal?.aborted) throw new RasterStoreError('aborted', 'the read set was cancelled');
-    return new ReadSet(map, owner, tiles, leases);
+    readSet = new ReadSet(map, owner, tiles, leases);
   } catch (error) {
-    for (const lease of leases.values()) lease.release();
+    cleanUp(() => releaseEach(leases.values(), (lease) => lease.release()));
+    cleanUp(letGo);
     throw error;
-  } finally {
-    for (const id of ids) store.release(id);
   }
+  letGo(); // every id is pinned now, so this frees nothing
+  return readSet;
 }
 
 /** Prepares a read set, runs `run` on it, and releases the pins however `run` ends. */
