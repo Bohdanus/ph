@@ -2465,6 +2465,9 @@ describe('identity defaults to the branch, which is the unit of work', () => {
       expect(named(id)).toBe(id);
       expect(resolveIdentity({ cwd: dir, env: { AGENT_BOARD_AGENT: id } }).agentId).toBe(id);
     }
+    // Only the exact shown form passes through; a lookalike is still sanitised.
+    expect(named('a%b~123456789012')).toMatch(/^a_b_123456789012~[0-9a-f]{12}$/);
+    expect(named('a~12')).toMatch(/^a_12~[0-9a-f]{12}$/);
     // The same name is the same agent on every invocation, from any source.
     expect(named('task/review%a')).toBe(ids[0]);
     expect(resolveIdentity({ cwd: dir, env: { AGENT_BOARD_AGENT: 'task/review%a' } }).agentId).toBe(ids[0]);
