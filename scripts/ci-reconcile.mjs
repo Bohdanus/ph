@@ -12,6 +12,11 @@ import { runCommand } from './ci-bisect.mjs';
 import { runGhApi } from './ci-issue-detect.mjs';
 import { redactEvidence } from './lib/evidence-redaction.mjs';
 import { isEntryPoint } from './lib/entrypoint.mjs';
+import {
+  parseReceiptReport,
+  planReceiptSelection,
+  RECEIPTS_SCHEMA_VERSION,
+} from './lib/ci-reconcile-window-coverage.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..');
@@ -30,6 +35,7 @@ export const RECONCILE_LIMITS = Object.freeze({
   priorAttempts: 100,
   failureAttempts: 20,
   observerAttempts: 20,
+  priorReports: 100,
 });
 
 function validId(value) {
@@ -222,7 +228,11 @@ function sortOldestFirst(a, b) {
   return aTime - bTime || Number(a.runId) - Number(b.runId) || a.attempt - b.attempt;
 }
 
-/** Rotate a bounded batch through a stable oldest-first attempt list on each half-hour slot. */
+/**
+ * Rotate a bounded batch through a stable oldest-first attempt list on each half-hour slot. This is only the
+ * fallback when no earlier report can be verified: repeated runs in one slot, or in every second slot, can choose
+ * the same batch again.
+ */
 export function selectFailureAttemptWindow(attempts, { nowMs, limit, intervalMs = 30 * 60_000 }) {
   const sorted = [...attempts].sort(sortOldestFirst);
   if (sorted.length <= limit) return { attempts: sorted, offset: 0, unprocessed: 0 };
@@ -314,7 +324,7 @@ function hasObserverReport({ repo, attempt, observer, getJson, maxObserverAttemp
       continue;
     }
     if (exactArtifact(inventory.exact, name, observer.id, attempt.headSha)) {
-      return { present: true, incomplete: false };
+      return { present: true, incomplete: false, observerAttempt };
     }
   }
   if (unresolved) return { present: false, incomplete: true, reason: unresolved };
@@ -327,6 +337,115 @@ function observerIncompleteDetail(reason, observerId) {
     return `Observer run ${observerId} lists more than one artifact with one exact attempt name.`;
   }
   return `Observer run ${observerId} returned an artifact inventory that could not be trusted (${reason}).`;
+}
+
+/**
+ * Read earlier manual reconciliation reports whose run and artifact identities GitHub itself confirms.
+ * `readPriorReport({ runId, attempt, artifactId, artifactName })` returns the report JSON text. Anything that
+ * cannot be verified is listed in `rejected` and leaves the history incomplete; it never earns coverage.
+ */
+function collectPriorReceiptReports({ repo, workflowId, since, nowMs, getJson, readPriorReport, reconciler, limits }) {
+  const maxReports = limits.priorReports ?? RECONCILE_LIMITS.priorReports;
+  const list = listWorkflowRuns({
+    repo,
+    workflow: workflowId,
+    event: 'workflow_dispatch',
+    since,
+    getJson,
+    maxRuns: maxReports,
+    maxPages: limits.apiPages,
+  });
+  const reports = [];
+  const rejected = [];
+  let scanComplete = !list.truncated && !list.inconsistent;
+  let lookups = 0;
+  for (const run of list.runs) {
+    const runId = String(run.id);
+    const attempts = attemptNumber(run.run_attempt);
+    const headSha = typeof run.head_sha === 'string' ? run.head_sha.toLowerCase() : '';
+    if (
+      !attempts ||
+      !SHA_PATTERN.test(headSha) ||
+      String(run.workflow_id) !== workflowId ||
+      !runIdentityMatches(run, repo, { runId, attempt: attempts, headSha, event: 'workflow_dispatch' })
+    ) {
+      rejected.push({ runId, attempt: attempts, reason: 'report-run-identity-unverified' });
+      continue;
+    }
+    for (let attempt = attempts; attempt >= 1; attempt -= 1) {
+      // The pass that is running now has not uploaded its own report yet.
+      if (runId === reconciler?.runId && attempt >= reconciler.attempt) continue;
+      if (lookups >= maxReports) {
+        scanComplete = false;
+        break;
+      }
+      lookups += 1;
+      const artifactName = `ci-evidence-reconciliation-${runId}-attempt-${attempt}`;
+      let result;
+      try {
+        const inventory = readNamedArtifacts({
+          repo,
+          runId,
+          name: artifactName,
+          getJson,
+          subject: `reconciliation run ${runId}`,
+        });
+        const usable =
+          inventory.state === 'complete' ? exactArtifact(inventory.exact, artifactName, runId, headSha) : undefined;
+        result = usable
+          ? parseReceiptReport(readPriorReport({ runId, attempt, artifactId: usable.id, artifactName }), {
+              repository: repo,
+              workflowId,
+              runId,
+              attempt,
+              headSha,
+              nowMs,
+            })
+          : { ok: false, reason: 'report-artifact-unusable' };
+      } catch {
+        result = { ok: false, reason: 'report-read-failed' };
+      }
+      if (result.ok) reports.push(result.report);
+      else rejected.push({ runId, attempt, reason: result.reason });
+    }
+  }
+  return { reports, rejected, historyComplete: scanComplete && rejected.length === 0 };
+}
+
+/** Select this pass's attempts, and describe what the choice was based on. */
+function selectAttempts(attempts, { nowMs, limit, inventoryComplete, readHistory }) {
+  const basis = { mode: 'all', verifiedReports: 0, verifiedCovered: 0, rejectedReports: [], historicalCoverage: null };
+  const rotation = selectFailureAttemptWindow(attempts, { nowMs, limit });
+  if (attempts.length <= limit) return { ...rotation, basis };
+  basis.mode = 'clock-rotation';
+  if (!readHistory) return { ...rotation, basis };
+
+  let history;
+  try {
+    history = readHistory();
+  } catch (error) {
+    basis.historyError = redactEvidence(error instanceof Error ? error.message : String(error)).slice(0, 1000);
+    return { ...rotation, basis };
+  }
+  const plan = planReceiptSelection([...attempts].sort(sortOldestFirst), {
+    reports: history.reports,
+    limit,
+    inventoryComplete,
+    historyComplete: history.historyComplete,
+  });
+  basis.verifiedReports = plan.verifiedReports;
+  basis.verifiedCovered = plan.verifiedCovered;
+  basis.rejectedReports = [...history.rejected, ...plan.rejected];
+  basis.historicalCoverage = {
+    complete: plan.coverage.complete,
+    coverageComplete: plan.coverage.coverageComplete,
+    uncoveredCount: plan.coverage.uncoveredCount,
+    watermark: plan.coverage.watermark,
+    reason: plan.coverage.complete ? null : plan.coverage.findings[0].kind,
+  };
+  if (plan.verifiedReports === 0) return { ...rotation, basis };
+  basis.mode = 'verified-receipts';
+  return { attempts: plan.attempts, offset: null, unprocessed: attempts.length - plan.attempts.length, basis };
 }
 
 function addDeferred(report, attempt, reason) {
@@ -348,6 +467,8 @@ function finalizeReport(report) {
 /**
  * Reconcile exact source and observer artifacts for recent post-rollout main push attempts.
  * `getJson`, `isAncestor`, and the clock are injectable so all policy is fixture-testable.
+ * `reconciler` is this workflow run's own identity, written into the receipts. `readPriorReport` enables selection
+ * from earlier verified receipts; without it a backlog larger than one pass falls back to clock rotation.
  */
 export function reconcileCiEvidence({
   repo,
@@ -358,6 +479,8 @@ export function reconcileCiEvidence({
   getJson = (endpoint) => runGhApi(endpoint, repo),
   ancestorCheck = (ancestor, descendant) => isAncestor(ancestor, descendant, { cwd, run }),
   limits = RECONCILE_LIMITS,
+  reconciler = null,
+  readPriorReport = null,
 } = {}) {
   if (typeof repo !== 'string' || !REPOSITORY_PATTERN.test(repo))
     throw new Error('Provide a valid owner/repository name.');
@@ -386,6 +509,15 @@ export function reconcileCiEvidence({
     eligibleFailureAttempts: 0,
     failureAttemptSelectionOffset: 0,
     unprocessedFailureAttempts: 0,
+    selection: null,
+    attemptReceipts: {
+      schemaVersion: RECEIPTS_SCHEMA_VERSION,
+      repository: repo,
+      workflowId: null,
+      reconciler,
+      selected: [],
+      inspected: [],
+    },
     skippedPreRolloutRuns: 0,
     deferred: [],
     issues: [],
@@ -401,6 +533,7 @@ export function reconcileCiEvidence({
 
     const ciWorkflowId = getWorkflowId(repo, 'ci.yml', getJson);
     const analysisWorkflowId = getWorkflowId(repo, 'ci-failure-analysis.yml', getJson);
+    report.attemptReceipts.workflowId = analysisWorkflowId;
     const sourceList = listWorkflowRuns({
       repo,
       workflow: ciWorkflowId,
@@ -498,10 +631,25 @@ export function reconcileCiEvidence({
       }
     }
 
-    const selection = selectFailureAttemptWindow(failureAttempts, {
+    const selection = selectAttempts(failureAttempts, {
       nowMs,
       limit: limits.failureAttempts,
+      inventoryComplete: !report.incomplete,
+      readHistory:
+        readPriorReport &&
+        (() =>
+          collectPriorReceiptReports({
+            repo,
+            workflowId: analysisWorkflowId,
+            since,
+            nowMs,
+            getJson,
+            readPriorReport,
+            reconciler,
+            limits,
+          })),
     });
+    report.selection = selection.basis;
     const checkedAttempts = selection.attempts;
     report.eligibleFailureAttempts = failureAttempts.length;
     report.failureAttemptSelectionOffset = selection.offset;
@@ -515,8 +663,14 @@ export function reconcileCiEvidence({
       });
     }
     report.checkedFailureAttempts = checkedAttempts.length;
+    report.attemptReceipts.selected = checkedAttempts.map(({ runId, attempt, headSha }) => ({
+      runId,
+      attempt,
+      headSha,
+    }));
 
-    for (const attempt of checkedAttempts) {
+    /** Inspect one attempt, record its findings, and return the status for its receipt row. */
+    const inspectAttempt = (attempt, receipt) => {
       const age = ageMinutes(attempt.completedAt, nowMs);
       if (age === null || age < 0) {
         report.incomplete = true;
@@ -526,17 +680,20 @@ export function reconcileCiEvidence({
           attempt,
           'Could not verify the source attempt completion time.'
         );
-        continue;
+        return 'incomplete';
       }
       if (age < limits.graceMinutes) {
         addDeferred(report, attempt, 'observer-delivery-grace');
-        continue;
+        return 'deferred';
       }
 
       const { boundary, reason: boundaryReason } = findSourceBoundary({ repo, attempt, getJson });
+      receipt.boundary = boundary;
+      const boundaryUnresolved = boundary === 'ambiguous' || boundary === 'incomplete';
+      const absentStatus = boundaryUnresolved ? 'incomplete' : 'missing-trusted-record';
       if (boundary !== 'present') {
         // An ambiguous or unreadable inventory is unresolved evidence, not an absent artifact: the run is incomplete.
-        if (boundary === 'ambiguous' || boundary === 'incomplete') report.incomplete = true;
+        if (boundaryUnresolved) report.incomplete = true;
         appendIssue(
           report,
           `source-boundary-${boundary}`,
@@ -562,7 +719,7 @@ export function reconcileCiEvidence({
           attempt,
           'No matching trusted observer run exists after the delivery grace period.'
         );
-        continue;
+        return absentStatus;
       }
 
       let reportPresent = false;
@@ -587,12 +744,20 @@ export function reconcileCiEvidence({
           report.incomplete = true;
           appendIssue(report, artifact.reason, attempt, observerIncompleteDetail(artifact.reason, observer.id));
         }
-        if (artifact.present) reportPresent = true;
+        if (artifact.present) {
+          reportPresent = true;
+          receipt.observer ??= { runId: String(observer.id), attempt: artifact.observerAttempt };
+        }
       }
-      if (reportPresent) continue;
+      if (reportPresent) {
+        // A positive receipt needs both exact artifacts and no unresolved inventory.
+        if (observerIncomplete) return 'incomplete';
+        if (boundary === 'present') return 'present';
+        return boundary === 'expired' ? 'unavailable' : absentStatus;
+      }
       if (observerActive) {
         addDeferred(report, attempt, 'observer-running');
-        continue;
+        return 'deferred';
       }
       if (observerTooOld) {
         appendIssue(
@@ -601,16 +766,31 @@ export function reconcileCiEvidence({
           attempt,
           'The matching observer has remained active beyond its bounded wait.'
         );
-        continue;
+        return observerIncomplete ? 'incomplete' : absentStatus;
       }
       // An observer whose inventory could not be read may hold the report, so no plain missing finding is added.
-      if (observerIncomplete) continue;
+      if (observerIncomplete) return 'incomplete';
       appendIssue(
         report,
         'analysis-artifact-missing',
         attempt,
         'The matching observer completed without a usable exact-attempt report artifact.'
       );
+      return absentStatus;
+    };
+
+    for (const attempt of checkedAttempts) {
+      // The row is stored before the lookups: if one throws, the attempt stays on record as tried but unknown.
+      const receipt = {
+        runId: attempt.runId,
+        attempt: attempt.attempt,
+        headSha: attempt.headSha,
+        status: 'unknown',
+        boundary: null,
+        observer: null,
+      };
+      report.attemptReceipts.inspected.push(receipt);
+      receipt.status = inspectAttempt(attempt, receipt);
     }
   } catch (error) {
     const message = redactEvidence(error instanceof Error ? error.message : String(error)).slice(0, 1000);
@@ -618,6 +798,14 @@ export function reconcileCiEvidence({
   }
 
   return finalizeReport(report);
+}
+
+function describeSelection({ mode, verifiedCovered, rejectedReports, historicalCoverage, historyError }) {
+  if (historyError) return `${mode} (earlier reports could not be listed)`;
+  if (!historicalCoverage) return mode;
+  const coverage = historicalCoverage.coverageComplete ? 'complete' : 'incomplete';
+  const rejected = rejectedReports.length ? `; ${rejectedReports.length} earlier reports not usable` : '';
+  return `${mode} (${verifiedCovered} attempts covered by verified earlier reports; historical coverage ${coverage}${rejected})`;
 }
 
 export function renderReconciliationMarkdown(report) {
@@ -633,6 +821,7 @@ export function renderReconciliationMarkdown(report) {
     `- Failed attempts checked: ${report.checkedFailureAttempts}`,
     `- Eligible failed attempts: ${report.eligibleFailureAttempts ?? report.checkedFailureAttempts}`,
     `- Unprocessed attempts this pass: ${report.unprocessedFailureAttempts ?? 0}`,
+    ...(report.selection ? [`- Attempt selection: ${describeSelection(report.selection)}`] : []),
     `- Pre-rollout runs skipped: ${report.skippedPreRolloutRuns}`,
     '',
   ];
@@ -686,6 +875,13 @@ function parseArgs(argv) {
   return args;
 }
 
+/** This workflow run's own identity from the default Actions environment, or null outside a matching run. */
+export function reconcilerFromEnvironment(runId, env = process.env) {
+  const attempt = attemptNumber(env.GITHUB_RUN_ATTEMPT);
+  if (env.GITHUB_RUN_ID !== runId || !attempt || !SHA_PATTERN.test(env.GITHUB_SHA ?? '')) return null;
+  return { runId, attempt, headSha: env.GITHUB_SHA.toLowerCase() };
+}
+
 function main(argv = process.argv.slice(2)) {
   let args;
   try {
@@ -696,7 +892,7 @@ function main(argv = process.argv.slice(2)) {
   }
   let report;
   try {
-    report = reconcileCiEvidence({ repo: args.repo });
+    report = reconcileCiEvidence({ repo: args.repo, reconciler: reconcilerFromEnvironment(args.runId) });
   } catch (error) {
     report = finalizeReport({
       schemaVersion: 1,
