@@ -641,8 +641,8 @@ const REVIEWED = {
   },
   'drive-fetch.test.mjs': {
     scope:
-      'The Drive client and the destination are both injected fakes (an in-memory file map and a stub fetch); nothing touches the network, the filesystem or a subprocess.',
-    patterns: '',
+      'The Drive client is always an injected fake, so nothing touches the network or a subprocess. Most tests use an in-memory file map as the destination; the main tests copy into a unique OS temporary directory, where one also writes an unrelated file, and remove it after each test.',
+    patterns: 'filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=1',
   },
   'ph-lock.test.mjs': {
     scope:

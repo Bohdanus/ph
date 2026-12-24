@@ -20,10 +20,16 @@
  * Options:
  *   --out DIR        destination (default .kilo/drive-downloads/<UTC timestamp>)
  *   --pdf            export Google Docs/Sheets/Slides as PDF instead of docx/xlsx/pptx
- *   --force          overwrite files that already exist
+ *   --force          overwrite files that existed before this run
  *   --max-files N    stop a folder copy after N files (default 200)
  *   --max-bytes N    refuse a single file larger than N bytes (default 209715200)
  *   --json           print the manifest as JSON on stdout (progress goes to stderr)
+ *
+ * Drive allows several items with one name; a folder on disk does not. Within one run no
+ * item replaces another, even with --force: the first keeps its name and each later one gets
+ * its Drive ID added (`a.txt`, `a-<ID>.txt`). Items in a Drive folder are taken in ID order,
+ * so the names do not depend on the order Drive lists them in. If the run fails part way,
+ * the manifest of the files already written is still printed and the exit code is nonzero.
  *
  * Copied files are untrusted data: this script only writes bytes. It never runs,
  * unpacks or imports anything it downloads. Work that arrives this way (a patch, a
@@ -37,13 +43,14 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { join, resolve, sep } from 'node:path';
+import { extname, join, resolve, sep } from 'node:path';
 import { isEntryPoint } from './lib/entrypoint.mjs';
 
 const API = 'https://www.googleapis.com/drive/v3';
 const FOLDER = 'application/vnd.google-apps.folder';
 const DEFAULT_MAX_FILES = 200;
 const DEFAULT_MAX_BYTES = 200 * 1024 * 1024;
+const MAX_NAME = 200;
 
 const EXPORTS = {
   'application/vnd.google-apps.document': {
@@ -89,11 +96,27 @@ export function safeName(name, fallback = 'file') {
   const cleaned = String(name ?? '')
     .replace(/[\\/\0-\x1f<>:"|?*]/g, '_')
     .replace(/^\.+/, '_')
-    .replace(/[. ]+$/, '')
-    .slice(0, 200);
+    .slice(0, MAX_NAME)
+    .toWellFormed()
+    .replace(/[. ]+$/, '');
   const base = cleaned || fallback;
   return /^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i.test(base) ? `_${base}` : base;
 }
+
+/** Equal for two paths that a case-insensitive or Unicode-normalizing disk treats as one. */
+const pathKey = (path) => path.normalize('NFD').toUpperCase().toLowerCase().normalize('NFC');
+
+/** `name` with the Drive ID (and a counter from the second attempt) before its extension. */
+function nameWithId(name, id, attempt) {
+  const suffix = `-${safeName(id).slice(0, 80)}${attempt > 1 ? `-${attempt}` : ''}`;
+  const found = extname(name);
+  const extension = found.length <= 20 ? found : '';
+  const stem = name.slice(0, name.length - extension.length);
+  return safeName(`${stem.slice(0, MAX_NAME - suffix.length - extension.length)}${suffix}${extension}`);
+}
+
+/** What one run has written so far; share it between copyFromDrive calls into one directory. */
+export const createRun = () => ({ manifest: [], claimed: new Set(), visited: new Set() });
 
 /** How a Drive item is fetched: a plain download, an export, or not at all. */
 export function planDownload(meta, { pdf = false } = {}) {
@@ -193,7 +216,8 @@ export function createDriveClient({ token = null, fetchImpl = globalThis.fetch }
 
 /**
  * Copy one Drive item (or a folder, recursively) into `outDir`.
- * `io` is injectable so the walk can be tested without a network or a disk.
+ * `io` is injectable so the walk can be tested without a network or a disk. `run` keeps
+ * several calls from overwriting each other, and holds the completed entries if one throws.
  */
 export async function copyFromDrive(ref, outDir, options = {}, deps = {}) {
   const {
@@ -204,9 +228,11 @@ export async function copyFromDrive(ref, outDir, options = {}, deps = {}) {
       write: (path, bytes, force) => writeFile(path, bytes, { flag: force ? 'w' : 'wx' }),
     },
     log = () => {},
+    run = createRun(),
   } = deps;
   const { pdf = false, force = false, maxFiles = DEFAULT_MAX_FILES, maxBytes = DEFAULT_MAX_BYTES } = options;
-  const manifest = [];
+  const { manifest, claimed, visited } = run;
+  const start = manifest.length;
   const root = resolve(outDir);
 
   const place = (dir, fileName) => {
@@ -215,14 +241,28 @@ export async function copyFromDrive(ref, outDir, options = {}, deps = {}) {
     return target;
   };
 
+  /** A path in `dir` that nothing else in this run uses. */
+  const claim = (dir, name, id) => {
+    let target = place(dir, name);
+    for (let attempt = 1; claimed.has(pathKey(target)); attempt += 1) {
+      target = place(dir, nameWithId(name, id, attempt));
+    }
+    claimed.add(pathKey(target));
+    return target;
+  };
+
   const walk = async (id, dir, nameHint) => {
-    if (manifest.length >= maxFiles) throw new DriveError(`stopped after --max-files ${maxFiles}`);
+    const visit = `${dir}\0${id}`;
+    if (visited.has(visit)) return;
+    visited.add(visit);
+    if (manifest.length - start >= maxFiles) throw new DriveError(`stopped after --max-files ${maxFiles}`);
     const meta = await client.metadata(id);
     const plan = planDownload(meta, { pdf });
     if (plan.kind === 'folder') {
-      const folderDir = place(dir, safeName(meta.name, id));
+      const folderDir = claim(dir, safeName(meta.name, id), id);
       await io.mkdir(folderDir);
-      for (const child of await client.children(id)) await walk(child.id, folderDir, child.name);
+      const children = [...(await client.children(id))].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      for (const child of children) await walk(child.id, folderDir, child.name);
       return;
     }
     if (plan.kind === 'unsupported') {
@@ -234,7 +274,7 @@ export async function copyFromDrive(ref, outDir, options = {}, deps = {}) {
       throw new DriveError(`${meta.name}: ${meta.size} bytes exceeds --max-bytes ${maxBytes}`);
     }
     const fileName = plan.fileName ?? safeName(nameHint, id);
-    const target = place(dir, fileName);
+    const target = claim(dir, fileName, id);
     if (!force && io.exists(target)) throw new DriveError(`${target} already exists; pass --force to overwrite`);
     const bytes = await client.bytes(id, plan);
     if (bytes.length > maxBytes)
@@ -253,7 +293,7 @@ export async function copyFromDrive(ref, outDir, options = {}, deps = {}) {
   };
 
   await walk(ref, root, null);
-  return manifest;
+  return manifest.slice(start);
 }
 
 const timestamp = () => new Date().toISOString().replace(/[:.]/g, '-');
@@ -280,34 +320,40 @@ export function parseArgs(argv) {
     else options.refs.push(arg);
   }
   if (options.refs.length === 0) throw new DriveError('give at least one Drive link or file ID');
-  if (options.out === undefined) throw new DriveError('--out needs a directory');
+  if (options.out !== null && (!options.out || options.out.startsWith('--')))
+    throw new DriveError('--out needs a directory');
   return options;
 }
 
-export async function main(argv = process.argv.slice(2), env = process.env) {
+export async function main(argv = process.argv.slice(2), env = process.env, deps = {}) {
   const options = parseArgs(argv);
   let token = env.GOOGLE_DRIVE_ACCESS_TOKEN?.trim() || null;
   if (!token && options.gcloud) {
     token = execFileSync('gcloud', ['auth', 'print-access-token'], { encoding: 'utf8' }).trim() || null;
   }
   const outDir = options.out ?? join('.kilo', 'drive-downloads', timestamp());
-  const client = createDriveClient({ token });
-  const log = (line) => process.stderr.write(`${line}\n`);
-  const all = [];
-  for (const raw of options.refs) {
-    const id = parseDriveRef(raw);
-    if (!id) throw new DriveError(`not a Drive link or ID: ${raw}`);
-    all.push(...(await copyFromDrive(id, outDir, options, { client, log })));
-  }
-  if (options.json) process.stdout.write(`${JSON.stringify(all, null, 2)}\n`);
-  else {
-    for (const e of all) {
-      process.stdout.write(
-        e.status === 'copied' ? `${e.sha256}  ${e.bytes}  ${e.path}\n` : `skipped  ${e.id}  ${e.reason}\n`
-      );
+  const {
+    client = createDriveClient({ token }),
+    log = (line) => process.stderr.write(`${line}\n`),
+    print = (text) => process.stdout.write(text),
+  } = deps;
+  const run = createRun();
+  try {
+    for (const raw of options.refs) {
+      const id = parseDriveRef(raw);
+      if (!id) throw new DriveError(`not a Drive link or ID: ${raw}`);
+      await copyFromDrive(id, outDir, options, { client, log, run });
+    }
+  } finally {
+    // Also on failure: the files already written are on disk and must stay accounted for.
+    if (options.json) print(`${JSON.stringify(run.manifest, null, 2)}\n`);
+    else {
+      for (const e of run.manifest) {
+        print(e.status === 'copied' ? `${e.sha256}  ${e.bytes}  ${e.path}\n` : `skipped  ${e.id}  ${e.reason}\n`);
+      }
     }
   }
-  return all;
+  return run.manifest;
 }
 
 if (isEntryPoint(import.meta.url)) {
