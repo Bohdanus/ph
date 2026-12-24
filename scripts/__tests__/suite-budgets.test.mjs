@@ -101,6 +101,7 @@ const BUDGETED = [
   'docs-index.test.mjs',
   'dispose-worktree.test.mjs',
   'dispose-worktree-salvage-bytes.test.mjs',
+  'e2e-clean.test.mjs',
   'e2e-memory-cap.test.mjs',
   'e2e-memory-platforms.test.mjs',
   'e2e-run-grace.test.mjs',

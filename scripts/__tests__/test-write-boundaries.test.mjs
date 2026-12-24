@@ -317,6 +317,11 @@ const REVIEWED = {
     scope: 'Runs the native Windows supervisor checks in a bounded child process, with no direct writes by this test.',
     patterns: `subprocess:spawnSync=1`,
   },
+  'e2e-clean.test.mjs': {
+    scope:
+      'Every checkout, link target and lock directory is inside a unique OS temporary directory; the cleanup command runs from a copy there, so the real test-results is never its root.',
+    patterns: `filesystem-write:rmSync=6 filesystem-write:mkdirSync=2 filesystem-write:writeFileSync=1 filesystem-write:mkdtempSync=1 filesystem-write:cpSync=2 filesystem-write:symlinkSync=5 filesystem-write:renameSync=2 subprocess:spawnSync=1`,
+  },
   'e2e-run-grace.test.mjs': {
     scope:
       'Fake Playwright and wrapper scripts live in a unique temporary directory; the spawned runner is always killed in cleanup.',

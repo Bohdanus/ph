@@ -1,9 +1,6 @@
 import { expect, test, type TestInfo } from '../fixtures/extended-test';
-import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { execSync } from 'node:child_process';
 import { compareScreenshots } from '../helpers/image-comparison';
 import { containFit, DEFAULT_DOCUMENT_SIZE, getWorkspaceCanvas } from '../helpers/canvas-helpers';
 import { openToolFlyout, selectFromFlyout } from '../helpers/toolbar-helpers';
@@ -573,21 +570,19 @@ test.describe('Export visual regression', () => {
 });
 
 /**
- * The two npm scripts that operate on this oracle.
+ * The npm script that re-records this oracle.
  *
- * They live here rather than in a spec of their own because there is nothing else in
- * the suite they could belong to: `package.json` is not importable from a
- * Playwright spec's type-checked project without a cast, and the only way to pin a
- * shell command is to read the command and run it. Both tests are hermetic - no
- * browser, no dev server, and the `clean` one works inside a temporary directory it
- * creates and removes itself.
+ * It is pinned here rather than in a spec of its own because there is nothing else in
+ * the suite it could belong to. The test is hermetic: no browser and no dev server.
+ * `test:e2e:clean` is tested in `scripts/__tests__/e2e-clean.test.mjs`, because it
+ * refuses to run while a Playwright run, such as this one, holds the e2e queue.
  */
 test.describe('Export harness commands', () => {
   /**
    * The repository root, taken from the resolved Playwright config rather than from
    * `process.cwd()`. npm scripts run with the package directory as their cwd, but a
    * direct `playwright test` from a subdirectory would not, and reading the wrong
-   * `package.json` would make both tests below pass on nothing.
+   * `package.json` would make the test below pass on nothing.
    */
   function repositoryRoot(testInfo: TestInfo): string {
     const configFile = testInfo.config.configFile;
@@ -611,8 +606,8 @@ test.describe('Export harness commands', () => {
   test('the re-record command passes the snapshot mode the record branch requires', async () => {
     // `test.info()` rather than a `testInfo` fixture argument. Playwright requires the
     // FIRST test argument to be an object destructuring pattern, and the two shapes that
-    // satisfy it are `({ page }, testInfo)` -- which spins up a browser neither of these
-    // hermetic tests uses -- and `({}, testInfo)`, which ESLint's `no-empty-pattern`
+    // satisfy it are `({ page }, testInfo)` -- which spins up a browser this
+    // hermetic test does not use -- and `({}, testInfo)`, which ESLint's `no-empty-pattern`
     // rejects. `test.info()` is the same object with no fixture declared at all, so the
     // test keeps taking no browser and neither linter objects. The previous spelling
     // (`async (_fixtures, testInfo)`) was rejected by Playwright before the first test
@@ -626,51 +621,5 @@ test.describe('Export harness commands', () => {
         "resolves to 'changed' (preset in playwright/lib/program.js), which never reaches the " +
         'record branch, so the script re-recorded nothing and every baseline was only ever compared.'
     ).toContain(`--update-snapshots=${BASELINE_RECORD_MODE}`);
-  });
-
-  test('the clean command removes generated run output and keeps the reporter result', async () => {
-    const testInfo = test.info();
-    const root = repositoryRoot(testInfo);
-    const clean = await packageScript(testInfo, 'test:e2e:clean');
-
-    // Read the JSON reporter's output path out of the config rather than repeating it
-    // here, so a change to that path keeps this test pointed at the real file.
-    const configSource = await readFile(path.join(root, 'playwright.config.ts'), 'utf8');
-    const reporterOutput = /outputFile: '([^']+)'/.exec(configSource)?.[1];
-    expect(
-      reporterOutput,
-      'playwright.config.ts must name a JSON reporter output file, or this test has nothing to protect'
-    ).toBeTruthy();
-
-    // The fixture mirrors the repository root, because the reporter path is relative
-    // to it: the sandbox stands in for the root and `test-results` is the real
-    // outputDir. The script runs with the sandbox as its cwd, so the only paths it can
-    // touch are inside the fixture.
-    const sandbox = await mkdtemp(path.join(tmpdir(), 'e2e-clean-'));
-    try {
-      const runOutput = path.join(sandbox, 'test-results');
-      await mkdir(path.join(runOutput, 'exports-a-visual-regression-test'), { recursive: true });
-      await writeFile(path.join(sandbox, reporterOutput!), '{"suites":[]}', 'utf8');
-      await writeFile(path.join(runOutput, '.last-run.json'), '{"status":"passed"}', 'utf8');
-      await writeFile(path.join(runOutput, 'exports-a-visual-regression-test', 'drawing.png'), 'x', 'utf8');
-
-      execSync(clean, { cwd: sandbox, stdio: 'pipe' });
-
-      expect(
-        existsSync(path.join(sandbox, reporterOutput!)),
-        'test:e2e:clean must not delete the machine-readable run result; the whole suite is ' +
-          'readable from it without opening the HTML report'
-      ).toBe(true);
-      expect(
-        existsSync(path.join(runOutput, 'exports-a-visual-regression-test')),
-        'test:e2e:clean must delete the per-test output directories, which is what it is named for'
-      ).toBe(false);
-      expect(
-        existsSync(path.join(runOutput, '.last-run.json')),
-        'test:e2e:clean must delete the last-run marker, which describes a run whose output is gone'
-      ).toBe(false);
-    } finally {
-      await rm(sandbox, { recursive: true, force: true });
-    }
   });
 });
