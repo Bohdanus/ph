@@ -45,7 +45,12 @@ const harness = vi.hoisted(() => ({
 
 vi.mock('../../contexts/StoreContext.tsx', () => ({
   useStore: () => [
-    { ...harness.state, getCurrentState: () => harness.state, adoptLayerBitmaps: harness.adoptLayerBitmaps },
+    {
+      ...harness.state,
+      getCurrentState: () => harness.state,
+      adoptLayerBitmaps: harness.adoptLayerBitmaps,
+      isStoreMounted: () => true,
+    },
     harness.dispatch,
   ],
 }));
