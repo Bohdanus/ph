@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initializeCanvas, readPsd, writePsd, type Layer as PsdLayer, type PixelData } from 'ag-psd';
 
 import { loadPsd, savePsd } from '../psd-utils.ts';
@@ -24,6 +24,8 @@ beforeEach(() => {
       globalAlpha: 1,
       globalCompositeOperation: 'source-over',
       filter: 'none',
+      save: () => {},
+      restore: () => {},
       createImageData: (width: number, height: number) => ({
         width,
         height,
@@ -231,5 +233,131 @@ describe('loadPsd with a flattened-only document', () => {
     expect(Array.from((layers[0].bitmap as HTMLCanvasElement).getContext('2d')!.getImageData(0, 0, 1, 1).data)).toEqual(
       [0, 0, 0, 0]
     );
+  });
+});
+
+describe('savePsd scratch retirement', () => {
+  const spies: { mockRestore: () => void }[] = [];
+  afterEach(() => spies.splice(0).forEach((spy) => spy.mockRestore()));
+
+  const size = { width: 1, height: 1 };
+  const red = [255, 0, 0, 255];
+  const green = [0, 255, 0, 255];
+
+  /** A visible and a hidden layer, one on a draft canvas and one on its bitmap, with every borrowed canvas listed. */
+  function fixture() {
+    const dot = (rgba: number[]) => raster({ width: 1, height: 1, data: new Uint8ClampedArray(rgba) });
+    const [lowerBitmap, draft, upperBitmap] = [dot(red), dot(red), dot(green)];
+    const layers = {
+      lower: layer({ id: 'lower', name: 'Lower', bitmap: lowerBitmap, tmpCanvas: draft }),
+      upper: layer({
+        id: 'upper',
+        name: 'Upper',
+        bitmap: upperBitmap,
+        order: 1,
+        visible: false,
+      }),
+    };
+    return { layers, borrowed: [lowerBitmap, draft, upperBitmap] };
+  }
+
+  /** Every canvas created from here on, and how often each canvas is reset. */
+  function watchCanvases() {
+    const owned: HTMLCanvasElement[] = [];
+    const create = document.createElement.bind(document);
+    const created = vi.spyOn(document, 'createElement');
+    created.mockImplementation((tag: string, options?: ElementCreationOptions) => {
+      const element = create(tag, options);
+      if (element instanceof HTMLCanvasElement) owned.push(element);
+      return element;
+    });
+    const widths = vi.spyOn(HTMLCanvasElement.prototype, 'width', 'set');
+    spies.push(created, widths);
+    const resets = (canvas: HTMLCanvasElement) =>
+      widths.mock.calls.filter(([value], index) => value === 0 && widths.mock.contexts[index] === canvas).length;
+    return { owned, resets };
+  }
+
+  function expectRetired(
+    { owned, resets }: ReturnType<typeof watchCanvases>,
+    count: number,
+    borrowed: HTMLCanvasElement[]
+  ) {
+    expect(owned).toHaveLength(count);
+    for (const canvas of owned) expect([canvas.width, canvas.height, resets(canvas)]).toEqual([0, 0, 1]);
+    for (const canvas of borrowed) expect([canvas.width, canvas.height, resets(canvas)]).toEqual([1, 1, 0]);
+  }
+
+  /** Runs `fail` on the context of the nth canvas this export creates: 0 is the composite. */
+  function onContext(nth: number, owned: HTMLCanvasElement[], fail: (context: CanvasRenderingContext2D) => unknown) {
+    const getContext = vi.mocked(HTMLCanvasElement.prototype.getContext);
+    const real = getContext.getMockImplementation()!;
+    getContext.mockImplementation(function (this: HTMLCanvasElement, ...args) {
+      const context = real.apply(this, args) as CanvasRenderingContext2D;
+      return (this === owned[nth] ? fail(context) : context) as never;
+    });
+  }
+
+  it('retires its canvases after each export and leaves the output decodable', async () => {
+    const { layers, borrowed } = fixture();
+    const watch = watchCanvases();
+
+    const first = await savePsd(layers, size);
+    expectRetired(watch, 3, borrowed);
+    const second = await savePsd(layers, size);
+    expectRetired(watch, 6, borrowed);
+
+    expect(new Uint8Array(second)).toEqual(new Uint8Array(first));
+    const decoded = readPsd(first, { useImageData: true });
+    expect(Array.from(decoded.imageData!.data)).toEqual(red);
+    expect(decoded.children!.map(({ name, hidden, imageData }) => [name, hidden, [...imageData!.data]])).toEqual([
+      ['Lower', false, red],
+      ['Upper', true, green],
+    ]);
+  });
+
+  it.each([
+    ['has no 2d context', () => null, 'PSD requires a 2D canvas context'],
+    [
+      'fails to draw',
+      (context: CanvasRenderingContext2D) =>
+        Object.assign(context, {
+          drawImage: () => {
+            throw new Error('draw failed');
+          },
+        }),
+      'draw failed',
+    ],
+  ])('retires what it acquired when the second layer canvas %s', async (_label, fail, message) => {
+    const { layers, borrowed } = fixture();
+    const watch = watchCanvases();
+    onContext(2, watch.owned, fail);
+
+    await expect(savePsd(layers, size)).rejects.toThrow(message);
+
+    expectRetired(watch, 3, borrowed);
+  });
+
+  it('keeps the writer error when resetting a canvas also fails', async () => {
+    const { layers, borrowed } = fixture();
+    const watch = watchCanvases();
+    onContext(0, watch.owned, (context) =>
+      Object.assign(context, {
+        getImageData: () => {
+          Object.defineProperty(context.canvas, 'width', {
+            set: () => {
+              throw new Error('reset refused');
+            },
+          });
+          throw new Error('writer failed');
+        },
+      })
+    );
+
+    await expect(savePsd(layers, size)).rejects.toThrow('writer failed');
+
+    const [composite, ...rasters] = watch.owned;
+    expect(composite!.height).toBe(0);
+    expectRetired({ ...watch, owned: rasters }, 2, borrowed);
   });
 });
