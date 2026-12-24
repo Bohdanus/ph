@@ -48,8 +48,8 @@ declares one rectangle per level.
 resident content). `residentBytes + reservedBytes` never exceeds the budget: space is checked, and
 least recently used unpinned content is evicted, before the bytes it is for are allocated. The one
 allocation outside the budget is the copy handed to `ContentBacking.save`, one content's bytes for as
-long as that call runs. A budget refusal comes before any eviction and changes nothing; when the
-backing fails part-way, contents already evicted stay evicted and restorable. A restore reserves its
+long as that call runs. A budget refusal comes before any eviction and changes nothing, unless a
+backing callback took the room during an earlier one; when the backing fails part-way, contents already evicted stay evicted and restorable. A restore reserves its
 space before it asks the backing for bytes and verifies the hash of what comes back. A backing
 callback may call back into the store, so nothing decided before a callback is trusted after it.
 

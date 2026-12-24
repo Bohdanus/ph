@@ -24,7 +24,7 @@
  * bytes for as long as that call runs.
  *
  * Refusals. When too little can be freed the refusal comes before any eviction and changes
- * nothing. When the backing fails part-way, contents already evicted stay evicted: each was saved
+ * nothing, unless a callback took the room during an earlier one. When the backing fails part-way, contents already evicted stay evicted: each was saved
  * first, so it is restorable, and its saved copy is not deleted. The content that failed stays
  * resident.
  *
@@ -51,6 +51,7 @@ export interface ContentBacking {
    * detached) on return, and `has` must then be true; otherwise the save is refused.
    */
   save(id: ContentId, payload: Uint8Array): void;
+  /** Must not wait on this store for the same id: that restore is waiting for it. */
   load(id: ContentId): Promise<Uint8Array>;
   /** Takes effect before it returns. */
   delete?(id: ContentId): void;
@@ -102,6 +103,12 @@ const unavailable = (message: string, cause: unknown): RasterStoreError => {
   const error = new RasterStoreError('unavailable', `${message}: ${String(cause)}`);
   error.cause = cause;
   return error;
+};
+
+const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
 };
 
 class Lease implements ReadLease {
@@ -375,6 +382,7 @@ export class ContentStore {
     this.#busy.add(id);
     try {
       this.#backing.delete(id);
+      this.#unproven.delete(id); // the copy the failed save may have left is gone
     } finally {
       this.#busy.delete(id);
     }
@@ -406,7 +414,7 @@ export class ContentStore {
 
   /** Saves a copy of `bytes` and checks that the backing took it. Throws, leaving the content resident, if not. */
   #save(record: Record, bytes: Uint8Array): void {
-    const { id, meta, byteLength } = record;
+    const { id } = record;
     const handed = bytes.slice();
     this.#unproven.add(id);
     try {
@@ -414,7 +422,8 @@ export class ContentStore {
     } catch (error) {
       throw unavailable(`could not save ${id} to its backing`, error);
     }
-    if (handed.length !== byteLength || contentIdOf(meta, handed) !== id) {
+    // Compared rather than hashed again: `bytes` is what was accepted, and it is still here.
+    if (!sameBytes(handed, bytes)) {
       throw new RasterStoreError('corrupt', `the backing changed the bytes of ${id} while saving them`);
     }
     if (!this.#backing!.has(id)) {
@@ -430,8 +439,9 @@ export class ContentStore {
    * longer wanted. True if the backing was called, so the caller must check its own state again.
    */
   #makeRoom(needed: number, moot: () => boolean): boolean {
-    // One eviction per record held now is always enough, unless the backing keeps refilling the store.
-    const limit = this.#records.size;
+    // Bounded, with slack for callbacks that store something meanwhile: only a backing that keeps
+    // refilling the store reaches this.
+    const limit = 2 * this.#records.size + 4;
     for (let tries = 0; ; tries++) {
       const free = this.budgetBytes - this.#resident - this.#reserved;
       if (needed <= free || moot()) return tries > 0;
@@ -480,7 +490,9 @@ export class ContentStore {
       reserved = byteLength;
       let loaded: Uint8Array;
       try {
-        loaded = new Uint8Array(await backing.load(id));
+        const raw = await backing.load(id);
+        // A bare ArrayBuffer would be viewed, not copied, so it counts as nothing loaded.
+        loaded = ArrayBuffer.isView(raw) ? new Uint8Array(raw) : new Uint8Array(0);
       } catch (error) {
         throw unavailable(`could not load ${id}`, error);
       }

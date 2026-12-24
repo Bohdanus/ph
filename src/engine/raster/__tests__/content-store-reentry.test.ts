@@ -309,7 +309,17 @@ describe('put: the room is planned again after each callback', () => {
       'budget'
     );
     expect(refills).toBeGreaterThan(0);
-    expect(refills).toBeLessThanOrEqual(3);
+    expect(refills).toBeLessThanOrEqual(2 * 3 + 4 + 1);
+    s.audit();
+  });
+
+  it('a nested put into free space does not use up the evictions allowed', () => {
+    const s = setup(2);
+    const a = s.add(tile(1));
+    let nested: ContentId | null = null;
+    s.backing.once('after', 'save', a, () => (nested = s.add(tile(2))));
+    const d = s.add(big(), BIG);
+    expect([a, nested!, d].map((id) => s.store.isResident(id))).toEqual([false, false, true]);
     s.audit();
   });
 });
@@ -425,6 +435,14 @@ describe('restore: one load, one reservation', () => {
     lease.release();
     s.audit();
   });
+
+  it('an ArrayBuffer from load is refused: it would be viewed, not copied', async () => {
+    const s = setup(1);
+    const a = evicted(s);
+    s.backing.load = async () => tile(1).slice().buffer as unknown as Uint8Array;
+    expect(await codeOf(() => s.store.acquire(a, 'reader'))).toBe('corrupt');
+    s.audit();
+  });
 });
 
 describe('delete: a freed content that comes back during its own deletion', () => {
@@ -532,6 +550,21 @@ describe('save: what counts as saved', () => {
     kept!.fill(0);
     expect(lease!.copy()).toEqual(tile(1));
     s.audit(1);
+  });
+
+  it('a failed save is forgotten once its copy has been deleted', async () => {
+    const s = setup(1);
+    const a = s.add(tile(1));
+    s.backing.once('after', 'save', a, () => {
+      throw new Error('disk full');
+    });
+    expect(await codeOf(() => s.store.evict(a))).toBe('unavailable');
+    s.store.release(a);
+    s.backing.saved.set(a, tile(1)); // the backing now vouches for a good copy
+    s.add(tile(1));
+    expect(s.store.evict(a)).toBe(true);
+    expect(s.backing.count('save', a)).toBe(1);
+    s.audit();
   });
 
   it('a save that returns without storing is refused, not acknowledged', async () => {
