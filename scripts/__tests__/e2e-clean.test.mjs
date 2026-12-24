@@ -260,6 +260,18 @@ describe('cleanup path checks', () => {
     expect(existsSync(path.join(f.base, 'other', 'drawing.png'))).toBe(true);
   });
 
+  it('deletes nothing outside when a parent is moved out and linked back after planning', async () => {
+    const f = fixture();
+    const stopped = path.join(f.results, 'runs', 'stopped');
+    const moved = path.join(f.base, 'moved-stopped');
+    const onPlanned = () => {
+      renameSync(stopped, moved);
+      symlinkSync(moved, stopped, 'junction');
+    };
+    expect(await clean(f, { onPlanned })).toMatchObject({ status: 'refused' });
+    expect(existsSync(path.join(moved, 'a-test', 'drawing.png'))).toBe(true);
+  });
+
   it('keeps a file written to, or created, after planning', async () => {
     const f = fixture();
     expect((await clean(f, { onPlanned: () => write(f.artifact, 'still being written') })).status).toBe('refused');

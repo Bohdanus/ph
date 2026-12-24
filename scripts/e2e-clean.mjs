@@ -71,7 +71,9 @@ function assertRunsStopped({ repoRoot, env, holdersOf, exists }) {
     const file = path.join(directory, name);
     const raw = readRecord(file);
     if (raw && exists(raw.pid) !== false)
-      throw new Refusal(`${file} records a raw Playwright run (pid ${raw.pid}) that may still be active`);
+      throw new Refusal(
+        `${file} records a raw Playwright run (pid ${raw.pid}) that may still be active; delete the file if it has ended`
+      );
   }
 }
 
@@ -130,7 +132,10 @@ export async function cleanE2EOutput({
     // Before queueing, because acquiring a slot stops the process group of a stale holder, and a cleanup must not.
     for (const className of RUN_CLASSES) {
       const [holder] = holdersOf({ className, cwd: repoRoot, env });
-      if (holder) throw new Refusal(`the ${className} slot is recorded as held by ${holder.cmd ?? holder.id}`);
+      if (holder)
+        throw new Refusal(
+          `the ${className} slot is recorded as held by ${holder.cmd ?? holder.id}; if that job has ended, the next e2e run clears the record`
+        );
     }
     assertRunsStopped(activity);
 
@@ -161,7 +166,9 @@ export async function cleanE2EOutput({
       // Once per directory, not per file: reading the holders starts a Git process.
       if (path.dirname(target) !== checkedDirectory) assertRunsStopped(activity);
       checkedDirectory = path.dirname(target);
-      if (identity(root).key !== rootKey || identity(target).key !== key)
+      // A parent swapped for a link keeps the files' identities, so the path itself must still resolve to itself.
+      const parent = path.dirname(target);
+      if (realpathSync(parent) !== parent || identity(root).key !== rootKey || identity(target).key !== key)
         throw new Refusal(`${target} changed while it was being cleaned`);
       if (kind === 'directory') rmdirSync(target);
       else unlink(target);
