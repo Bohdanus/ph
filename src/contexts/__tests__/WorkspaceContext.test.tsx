@@ -110,7 +110,7 @@ describe('editor workspace owner', () => {
     document.dispatchEvent(new Event('compositionstart', { bubbles: true }));
     expect(attempt()).toEqual({ ok: false, reason: 'busy' });
     document.dispatchEvent(new Event('compositionend', { bubbles: true }));
-    const previews = result.current.store.getCurrentState().previewLayers.current;
+    const previews = result.current.store.previewLayers.current;
     previews.test = {} as (typeof previews)[string];
     expect(attempt()).toEqual({ ok: false, reason: 'busy' });
     delete previews.test;

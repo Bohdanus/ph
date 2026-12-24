@@ -1,13 +1,12 @@
-// OPEN DEFECT (independent review of PEWORK-1072, the card's own KNOWN FOLLOW-UP): the two tests that expect the live frame are
-// `it.fails` tripwires; flip them to `it` when the paste re-centres after the raster materialisation or refuses on a frame change.
-// The test gates createImageBitmap, commits a crop while the INTERNAL paste's raster materialisation is pending, releases it,
-// and checks where the layer lands. The control passes.
+// A crop committed while an internal paste's raster materialisation is pending moves the frame. The paste centres
+// in the frame that is live when the layer is published (PEWORK-1373). createImageBitmap is gated to hold the paste open.
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { StoreProvider, useStore } from '../StoreContext.tsx';
 import { useLayers } from '../useLayer.ts';
 import { useSelectionClipboard } from '../useSelectionClipboard.ts';
+import { useHistory } from '../useHistory.ts';
 import type { SelectionClipboard } from '../general-types.ts';
 import type { Layer } from '../layer-types.ts';
 import {
@@ -21,7 +20,7 @@ const NEGATIVE_CROP = { x1: -120, y1: -80, x2: 500, y2: 400 }; // frame (-120, -
 
 function useHarness() {
   const [store, dispatch] = useStore();
-  return { store, dispatch, layers: useLayers(), clip: useSelectionClipboard() };
+  return { store, dispatch, layers: useLayers(), clip: useSelectionClipboard(), history: useHistory() };
 }
 type Harness = { current: ReturnType<typeof useHarness> };
 
@@ -93,7 +92,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('FOLLOWUP: an internal paste centres in the frame that is live when the layer is published', () => {
+describe('an internal paste centres in the frame that is live when the layer is published', () => {
   async function pasteWithCropWhilePending(result: Harness) {
     act(() => {
       result.current.dispatch({ type: 'SET_SELECTION_CLIPBOARD', payload: clipboardOf(40, 20) });
@@ -115,32 +114,32 @@ describe('FOLLOWUP: an internal paste centres in the frame that is live when the
     return pending;
   }
 
-  it('control (passes at HEAD): the paste is published at all, not refused, because a crop does not bump the revision', async () => {
+  it('the paste is published at all, not refused, because a crop does not bump the revision', async () => {
     const result = setup();
     await expect(pasteWithCropWhilePending(result)).resolves.toBe(true);
     expect(pasted(result)).toHaveLength(1);
   });
 
-  it.fails(
-    'centres in the NEW frame: canvas (290, 230) = document (170, 150)  (FAILS AT HEAD: the pre-crop centre (380, 290) is kept)',
-    async () => {
-      const result = setup();
-      await pasteWithCropWhilePending(result);
-      const [layer] = pasted(result);
-      expect({ x: layer!.pos.x, y: layer!.pos.y }).toEqual({ x: 170, y: 150 });
-      expect(canvasTopLeft(result, layer!)).toEqual({ x: 290, y: 230 });
-    }
-  );
+  it('centres in the NEW frame: canvas (290, 230) = document (170, 150), not at the pre-crop centre', async () => {
+    const result = setup();
+    await pasteWithCropWhilePending(result);
+    const [layer] = pasted(result);
+    expect({ x: layer!.pos.x, y: layer!.pos.y }).toEqual({ x: 170, y: 150 });
+    expect(canvasTopLeft(result, layer!)).toEqual({ x: 290, y: 230 });
+  });
 
-  it.fails(
-    'or the paste is refused: it is never published at the stale pre-crop placement (FAILS AT HEAD)',
-    async () => {
-      const result = setup();
-      const outcome = await pasteWithCropWhilePending(result);
-      const [layer] = pasted(result);
-      // Acceptable fixes: re-centre after materialisation (layer at canvas (290, 230)) or refuse (no layer, outcome false).
-      const centred = layer ? canvasTopLeft(result, layer).x === 290 && canvasTopLeft(result, layer).y === 230 : false;
-      expect(outcome === false || centred).toBe(true);
-    }
-  );
+  it('records the final placement, so undo and redo restore exactly it', async () => {
+    const result = setup();
+    await pasteWithCropWhilePending(result);
+    const [layer] = pasted(result);
+    act(() => {
+      result.current.history.undo();
+    });
+    expect(pasted(result)).toHaveLength(0);
+    expect(result.current.store.documentFrame).toEqual({ x: -120, y: -80, width: 620, height: 480 });
+    act(() => {
+      result.current.history.redo();
+    });
+    expect(pasted(result).map((redone) => redone.pos)).toEqual([layer!.pos]);
+  });
 });

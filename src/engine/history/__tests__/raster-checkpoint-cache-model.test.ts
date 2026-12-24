@@ -10,7 +10,7 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { LedgerError } from '../../memory/architecture-workspace-memory-ledger.ts';
+import { LedgerError, type HolderCapability } from '../../memory/architecture-workspace-memory-ledger.ts';
 import type { HolderLedger } from '../../memory/workspace-holder-lease.ts';
 import {
   createRasterCheckpointCache,
@@ -143,15 +143,24 @@ const runSequence = (seed: number, steps: number) => {
 
   let ledgerFull = false;
   const adopted = new Map<unknown, number>();
+  const holderIdentity = new Map<HolderCapability, unknown>();
   const releaseCount = new Map<unknown, number>();
   const ledger: HolderLedger = {
     adopt(identity, bytes) {
       if (ledgerFull) throw new LedgerError('over-budget', 'full', { needed: bytes, available: 0 });
       if (adopted.has(identity)) throw new Error('identity reused');
       adopted.set(identity, bytes);
-    },
-    release(identity) {
-      releaseCount.set(identity, (releaseCount.get(identity) ?? 0) + 1);
+      const capability: HolderCapability = Object.freeze({
+        release: () => {
+          const heldIdentity = holderIdentity.get(capability);
+          if (heldIdentity === undefined) return false;
+          holderIdentity.delete(capability);
+          releaseCount.set(heldIdentity, (releaseCount.get(heldIdentity) ?? 0) + 1);
+          return true;
+        },
+      }) as HolderCapability;
+      holderIdentity.set(capability, identity);
+      return capability;
     },
   };
   const log: string[] = [];

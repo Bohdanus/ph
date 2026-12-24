@@ -147,7 +147,7 @@ const REVIEWED = {
   },
   'agent-board.test.mjs': {
     scope: 'Temporary board directories and in-memory/test-owned databases; CLI children use the test board.',
-    patterns: `database-open:DatabaseSync:write-capable=9 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=13 filesystem-write:mkdirSync=29 filesystem-write:writeFileSync=2 subprocess:execFileSync=7 filesystem-write:symlinkSync=1 subprocess:spawn=2`,
+    patterns: `database-open:DatabaseSync:write-capable=9 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=13 filesystem-write:mkdirSync=30 filesystem-write:writeFileSync=2 subprocess:execFileSync=8 filesystem-write:symlinkSync=1 subprocess:spawn=2`,
   },
   'agents-citations.test.mjs': {
     scope: 'Subprocess invocation is part of the citation/tooling contract; review its command and cwd.',
@@ -215,6 +215,11 @@ const REVIEWED = {
     scope:
       'Pure in-memory tests of the King compact-context formatter over invented, anonymised inbox rows; no filesystem, subprocess, environment, network or database access, and no King call.',
     patterns: '',
+  },
+  'test-staged.test.mjs': {
+    scope:
+      'One disposable git repository with a few one-line files is written only inside a unique OS temporary directory removed afterwards; spawned children are git with fixed arguments. The CLI under test is otherwise driven with an injected spawn, so no Vitest process starts.',
+    patterns: `filesystem-write:rmSync=2 filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=1 filesystem-write:renameSync=1 subprocess:spawnSync=3`,
   },
   'wsl-task-fleet.test.mjs': {
     scope:
@@ -353,7 +358,7 @@ const REVIEWED = {
   },
   'find-session-id.test.mjs': {
     scope: 'Database and file fixtures live under unique OS temporary directories.',
-    patterns: `database-open:DatabaseSync:write-capable=2 filesystem-write:mkdtempSync=18 filesystem-write:rmSync=18`,
+    patterns: `database-open:DatabaseSync:write-capable=2 filesystem-write:mkdtempSync=19 filesystem-write:rmSync=19`,
   },
   'free-chat-search-agent.test.mjs': {
     scope: 'Subprocess invocation is part of the agent-runner contract; review its command and cwd.',
@@ -637,6 +642,11 @@ const REVIEWED = {
     scope: 'Pure platform, version, and mount parsing predicates; no filesystem writes or subprocesses.',
     patterns: '',
   },
+  'qualify-filters-source-identity.test.mjs': {
+    scope:
+      'Disposable git repositories under unique OS temporary directories, removed after each test; git is run only inside them and the GPU run is an injected stand-in.',
+    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=2 filesystem-write:writeFileSync=1 subprocess:execFileSync=1`,
+  },
   'quiet-command.test.mjs': {
     scope: 'Subprocess invocation is the command-wrapper behavior under test; review command and cwd.',
     patterns: `filesystem-write:mkdtempSync=2 filesystem-write:rmSync=2 filesystem-write:writeFileSync=3 subprocess:spawnSync=2`,
@@ -708,8 +718,8 @@ const REVIEWED = {
   },
   'sync-agent-skills.test.mjs': {
     scope:
-      'Each case creates a disposable project and home under a unique OS temporary directory, copies the sync entrypoint and its lock helper into that fixture, writes canonical skills and generated mirrors only there, probes symlink and drift refusal, and removes the entire fixture after each test; the child Node process uses the fixture home and never reaches the real checkout or network.',
-    patterns: `filesystem-write:mkdirSync=12 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=3 filesystem-write:symlinkSync=5 filesystem-write:writeFileSync=22 subprocess:spawnSync=1`,
+      'Each case creates a disposable project and home under a unique OS temporary directory, copies the sync entrypoint and its lock helper into that fixture, writes canonical skills and generated mirrors only there, probes symlink and drift refusal, and removes the entire fixture after each test; late-edit cases preload a module into the child that applies one write or junction inside the same fixture; the child Node process uses the fixture home and never reaches the real checkout or network.',
+    patterns: `filesystem-write:mkdirSync=14 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=3 filesystem-write:symlinkSync=5 filesystem-write:writeFileSync=24 subprocess:spawnSync=1`,
   },
   'test-write-boundaries.test.mjs': {
     scope: 'Self-test of the boundary scanner; test fixtures are inline strings, no external side effects.',
@@ -939,7 +949,7 @@ const REVIEWED = {
   'main-landing-blocked-recovery.test.mjs': {
     scope:
       'Blocked-landing recovery tests create temporary Git repositories with fabricated lease records under unique OS temporary directories (mkdtempSync). afterEach thaws their recovery replacements before removing the fixtures.',
-    patterns: `filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=2 filesystem-write:writeFileSync=18 subprocess:spawnSync=3`,
+    patterns: `filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=5 filesystem-write:writeFileSync=20 subprocess:spawnSync=3`,
   },
   'kilo-project-boundary.test.mjs': {
     scope:

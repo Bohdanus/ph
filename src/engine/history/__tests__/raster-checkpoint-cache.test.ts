@@ -4,7 +4,11 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { LedgerError, WorkspaceMemoryLedger } from '../../memory/architecture-workspace-memory-ledger.ts';
+import {
+  LedgerError,
+  WorkspaceMemoryLedger,
+  type HolderCapability,
+} from '../../memory/architecture-workspace-memory-ledger.ts';
 import type { HolderLedger } from '../../memory/workspace-holder-lease.ts';
 import {
   DEFAULT_CHECKPOINT_BUDGET_BYTES,
@@ -20,6 +24,7 @@ type FakeLedger = HolderLedger & {
   adopts: Array<{ identity: unknown; bytes: number }>;
   releases: unknown[];
   live: Map<unknown, number>;
+  holders: Map<HolderCapability, unknown>;
   failAdopt?: 'over-budget' | 'fault';
   failRelease?: boolean;
   onAdopt?: () => void;
@@ -30,6 +35,7 @@ const fakeLedger = (): FakeLedger => {
     adopts: [],
     releases: [],
     live: new Map(),
+    holders: new Map(),
     adopt(identity, bytes) {
       ledger.onAdopt?.();
       if (ledger.failAdopt === 'over-budget') {
@@ -38,11 +44,19 @@ const fakeLedger = (): FakeLedger => {
       if (ledger.failAdopt === 'fault') throw new TypeError('ledger bug');
       ledger.adopts.push({ identity, bytes });
       ledger.live.set(identity, bytes);
-    },
-    release(identity) {
-      ledger.releases.push(identity);
-      if (ledger.failRelease) throw new TypeError('release bug');
-      ledger.live.delete(identity);
+      const capability: HolderCapability = Object.freeze({
+        release: () => {
+          const heldIdentity = ledger.holders.get(capability);
+          if (heldIdentity === undefined) return false;
+          ledger.releases.push(heldIdentity);
+          if (ledger.failRelease) throw new TypeError('release bug');
+          ledger.holders.delete(capability);
+          ledger.live.delete(heldIdentity);
+          return true;
+        },
+      }) as HolderCapability;
+      ledger.holders.set(capability, identity);
+      return capability;
     },
   };
   return ledger;
@@ -108,7 +122,7 @@ describe('createRasterCheckpointCache', () => {
       1,
       {},
       { ledger: {} },
-      { ledger: { adopt: () => {} } },
+      { ledger: { release: () => undefined } },
       { ledger: revoked() },
       { ledger, budgetBytes: 0 },
       { ledger, budgetBytes: 1.5 },

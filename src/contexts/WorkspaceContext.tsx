@@ -27,8 +27,9 @@ function makeOwner(initial: StoreHost) {
           !composing &&
           !isDocumentGestureOpen() &&
           !hasFilterGalleryDraftOwners() &&
-          !hasPendingText(live.currentArgs.current) &&
-          Object.keys(live.previewLayers.current).length === 0 &&
+          // The provider's own refs, which tools write. getCurrentState() holds the reducer's placeholders.
+          !hasPendingText(current.store.currentArgs.current) &&
+          Object.keys(current.store.previewLayers.current).length === 0 &&
           live.selectionDraft.status === 'idle'
         );
       },

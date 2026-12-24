@@ -1587,3 +1587,237 @@ describe('document asset scope disposal', () => {
     registry.shutdown();
   });
 });
+
+// PROPOSED SNIPPET (reviewer batch R, must pass at HEAD 5c32082cd). Paste at the END of
+// src/contexts/__tests__/materialization.assets.test.ts (it uses that file's helpers: RecordingOffscreenCanvas,
+// makeOwnedBitmap, makeLayer, rasterSource, makeRequest, recordedBitmaps).
+// Kills mutants G1-53 (transform also gets a backing), G1-54 (one oversampled axis is not enough), G1-55 (backing
+// scale 0 accepted), G1-56 (backing budget only enforced above 1x boundary), G1-66/G1-67 (durable backing budget),
+// G3-08 (processor output never closed after restoration), G3-11 (owned input closed when returned unchanged).
+// Not killable (equivalent): G1-58, G1-59, G3-07, G3-09 (redundant clause), G3-12 (a borrowed bitmap never reaches a processor).
+// Also contains one `it.fails` tripwire for the confirmed LOW open defect described above it (double close).
+describe('durable raster backing restoration (reviewer proposals)', () => {
+  function zeroReads() {
+    const getContext = RecordingOffscreenCanvas.prototype.getContext;
+    vi.spyOn(RecordingOffscreenCanvas.prototype, 'getContext').mockImplementation(function (
+      this: RecordingOffscreenCanvas
+    ) {
+      const ctx = getContext.call(this);
+      if (ctx) {
+        vi.mocked(ctx.getImageData).mockImplementation(
+          (_x, _y, width, height) =>
+            ({
+              width,
+              height,
+              data: new Uint8ClampedArray(width * height * 4),
+            }) as ImageData
+        );
+      }
+      return ctx;
+    });
+  }
+  const paint = (width: number, height: number, backingScale: number): DurableLayerSource =>
+    Object.freeze({
+      kind: 'paint' as const,
+      toolName: 'draw' as const,
+      args: { toolName: 'draw' },
+      size: { width, height },
+      sourcePos: { x: 0, y: 0, width, height },
+      backingScale,
+    }) as unknown as DurableLayerSource;
+  const smudgeOperation = (processorId: string): DurableOperation => ({
+    kind: 'apply-raster-processor',
+    layerId: 'layer-1',
+    processorId,
+    version: 1,
+    args: { toolName: processorId },
+  });
+
+  const blurOperation: DurableOperation = {
+    kind: 'apply-raster-processor',
+    layerId: 'layer-1',
+    processorId: 'blur',
+    version: 1,
+    args: { toolName: 'blur', radius: 2 },
+  };
+
+  // OPEN DEFECT (LOW): `replaceOwnedBitmap(restored)` closes the staged input and reassigns `bitmap`, so the next
+  // line's `processed !== bitmap` is evaluated against the NEW bitmap and is always true when `restored !== processed`.
+  // A processor that returns its own (aliased) input therefore has that input closed a second time on the success path.
+  // ImageBitmap.close() is idempotent, so no pixel is lost, but the "retired exactly once" accounting is wrong, and
+  // the clause `processed !== bitmap` is redundant with `restored !== processed` (mutants G1-59/G3-07/G3-09 are
+  // equivalent). Replace `it.fails` with `it` when the condition compares against the pre-replacement bitmap.
+  it.fails('closes an aliased processor input exactly once when the backing restoration succeeds', async () => {
+    const registry = new AssetRegistry();
+    zeroReads();
+    const source = makeOwnedBitmap(20, 20);
+    const assetId = registry.registerBaseline('test-doc', source.bitmap, {
+      ownership: 'borrow',
+    });
+    const processor = vi
+      .spyOn(toolProcessors.blur, 'imageProcessor')
+      .mockImplementation((params) => () => [(params as { bitmap: BitmapSource }).bitmap]);
+    const layer = makeLayer('layer-1', rasterSource(assetId, 20, 20), { x: 0, y: 0, width: 10, height: 10 }, [
+      blurOperation,
+    ]);
+    const result = await materializeLayer(layer, makeRequest(registry));
+    expect(processor).toHaveBeenCalledTimes(1);
+    expect([result.bitmap.width, result.bitmap.height]).toEqual([20, 20]);
+    expect(recordedBitmaps[0]!.close).toHaveBeenCalledTimes(1);
+    result.lease.release();
+    registry.shutdown();
+    expect(source.close).not.toHaveBeenCalled();
+  });
+
+  it('closes the staged input once and keeps the aliased-input restoration published, whatever the close count', async () => {
+    const registry = new AssetRegistry();
+    zeroReads();
+    const source = makeOwnedBitmap(20, 20);
+    const assetId = registry.registerBaseline('test-doc', source.bitmap, {
+      ownership: 'borrow',
+    });
+    vi.spyOn(toolProcessors.blur, 'imageProcessor').mockImplementation((params) => () => [
+      (params as { bitmap: BitmapSource }).bitmap,
+    ]);
+    const layer = makeLayer('layer-1', rasterSource(assetId, 20, 20), { x: 0, y: 0, width: 10, height: 10 }, [
+      blurOperation,
+    ]);
+    const result = await materializeLayer(layer, makeRequest(registry));
+    expect([result.bitmap.width, result.bitmap.height]).toEqual([20, 20]);
+    expect(recordedBitmaps[0]!.close).toHaveBeenCalled();
+    expect(source.close).not.toHaveBeenCalled();
+    result.lease.release();
+    registry.shutdown();
+    expect(source.close).not.toHaveBeenCalled();
+  });
+
+  it('retires a distinct processor output exactly once when the backing restoration succeeds', async () => {
+    const registry = new AssetRegistry();
+    zeroReads();
+    const source = makeOwnedBitmap(20, 20);
+    const output = makeOwnedBitmap(10, 10);
+    const assetId = registry.registerBaseline('test-doc', source.bitmap, {
+      ownership: 'borrow',
+    });
+    vi.spyOn(toolProcessors.blur, 'imageProcessor').mockImplementation(() => () => [output.bitmap]);
+    const layer = makeLayer('layer-1', rasterSource(assetId, 20, 20), { x: 0, y: 0, width: 10, height: 10 }, [
+      blurOperation,
+    ]);
+    const result = await materializeLayer(layer, makeRequest(registry));
+    expect([result.bitmap.width, result.bitmap.height]).toEqual([20, 20]);
+    // The restored 20x20 raster replaces the processor output, which nothing else can retire.
+    expect(output.close).toHaveBeenCalledTimes(1);
+    expect(recordedBitmaps[0]!.close).toHaveBeenCalledTimes(1);
+    expect(result.bitmap).not.toBe(output.bitmap);
+    result.lease.release();
+    registry.shutdown();
+    expect(output.close).toHaveBeenCalledTimes(1);
+    expect(source.close).not.toHaveBeenCalled();
+  });
+
+  it('keeps an owned staged raster open when an unbacked processor returns it unchanged', async () => {
+    const registry = new AssetRegistry();
+    const source = makeOwnedBitmap(10, 10);
+    const assetId = registry.registerBaseline('test-doc', source.bitmap, {
+      ownership: 'borrow',
+    });
+    vi.spyOn(toolProcessors.blur, 'imageProcessor').mockImplementation((params) => () => [
+      (params as { bitmap: BitmapSource }).bitmap,
+    ]);
+    const layer = makeLayer('layer-1', rasterSource(assetId, 10, 10), { x: 0, y: 0, width: 10, height: 10 }, [
+      blurOperation,
+    ]);
+    const result = await materializeLayer(layer, makeRequest(registry));
+    // The staged raster is the borrowed source's owned copy; the processor handed it back, so it is the result.
+    expect(result.bitmap).toBe(recordedBitmaps[0]);
+    expect(recordedBitmaps[0]!.close).not.toHaveBeenCalled();
+    expect(source.close).not.toHaveBeenCalled();
+    result.lease.release();
+    registry.shutdown();
+    expect(recordedBitmaps[0]!.close).toHaveBeenCalledTimes(1);
+    expect(source.close).not.toHaveBeenCalled();
+  });
+
+  it('keeps the backing when only one axis of the source is oversampled', async () => {
+    const registry = new AssetRegistry();
+    zeroReads();
+    vi.spyOn(toolProcessors.draw, 'imageProcessor').mockImplementation(() => () => [new OffscreenCanvas(20, 10)]);
+    vi.spyOn(toolProcessors.smudge, 'imageProcessor').mockImplementation(() => () => [new OffscreenCanvas(10, 10)]);
+    const layer = makeLayer('layer-1', paint(10, 10, 2), { x: 0, y: 0, width: 10, height: 10 }, [
+      smudgeOperation('smudge'),
+    ]);
+    const result = await materializeLayer(layer, makeRequest(registry));
+    expect({
+      width: result.bitmap.width,
+      height: result.bitmap.height,
+    }).toEqual({ width: 20, height: 10 });
+    result.lease.release();
+    registry.shutdown();
+  });
+
+  it('stages a trapezoid transform at the logical grid without a backing', async () => {
+    const registry = new AssetRegistry();
+    zeroReads();
+    vi.spyOn(toolProcessors.draw, 'imageProcessor').mockImplementation(() => () => [new OffscreenCanvas(20, 20)]);
+    vi.spyOn(toolProcessors.transform, 'imageProcessor').mockImplementation(() => () => [new OffscreenCanvas(10, 10)]);
+    const layer = makeLayer('layer-1', paint(10, 10, 2), { x: 0, y: 0, width: 10, height: 10 }, [
+      smudgeOperation('transform'),
+    ]);
+    const result = await materializeLayer(layer, makeRequest(registry));
+    expect({
+      width: result.bitmap.width,
+      height: result.bitmap.height,
+    }).toEqual({ width: 10, height: 10 });
+    result.lease.release();
+    registry.shutdown();
+  });
+
+  it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY])('refuses a paint backing scale of %s', async (scale) => {
+    const registry = new AssetRegistry();
+    const creator = vi
+      .spyOn(toolProcessors.draw, 'imageProcessor')
+      .mockImplementation(() => () => [new OffscreenCanvas(10, 10)]);
+    const layer = makeLayer('layer-1', paint(10, 10, scale), {
+      x: 0,
+      y: 0,
+      width: 10,
+      height: 10,
+    });
+    await expect(materializeLayer(layer, makeRequest(registry))).rejects.toThrow('Invalid durable paint backing scale');
+    expect(creator).not.toHaveBeenCalled();
+    registry.shutdown();
+  });
+
+  it('refuses an oversized paint backing before the creator allocates it, at a fractional scale', async () => {
+    const registry = new AssetRegistry();
+    const creator = vi
+      .spyOn(toolProcessors.draw, 'imageProcessor')
+      .mockImplementation(() => () => [new OffscreenCanvas(10, 10)]);
+    // 10000 x 10000 logical at 1.5x is 15000 x 15000 = 225,000,000 pixels, above the 64 Mi backing budget.
+    const huge = makeLayer('layer-1', paint(10000, 10000, 1.5), {
+      x: 0,
+      y: 0,
+      width: 10000,
+      height: 10000,
+    });
+    await expect(materializeLayer(huge, makeRequest(registry))).rejects.toThrow(
+      'Raster backing exceeds the pixel budget'
+    );
+    expect(creator).not.toHaveBeenCalled();
+    // 4096 x 4096 at 1.5x is 37,748,736 pixels and is admitted.
+    const fits = makeLayer('layer-2', paint(4096, 4096, 1.5), {
+      x: 0,
+      y: 0,
+      width: 4096,
+      height: 4096,
+    });
+    const result = await materializeLayer(fits, makeRequest(registry));
+    expect(creator).toHaveBeenCalledTimes(1);
+    expect(creator).toHaveBeenCalledWith({
+      size: { width: 4096, height: 4096 },
+      backingScale: 1.5,
+    });
+    result.lease.release();
+    registry.shutdown();
+  });
+});

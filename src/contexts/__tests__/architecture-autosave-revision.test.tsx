@@ -24,6 +24,15 @@
  *   - BASELINE: behaviour that is real but is not what the ticket wants, asserted exactly.
  *   - DESIRED: `it.fails`, red today, so it turns green the day the behaviour arrives.
  *
+ * PEWORK-302 (H-I5) CHANGED THE PICTURE. The provider now asks the store whether a History navigation of the current
+ * document is still pending (`hasPendingHistoryReplayPresentation`: the cursor moved, the pixels are not accepted)
+ * and treats that state as provisional. Such a state is not captured, not encoded, not queued and not written, and
+ * autosave asks again every 500 ms until the navigation has ended (its end flips a store ref and renders nothing).
+ * The harness stands for that with `pendingFlag`. `AutoSaveContext.real-store-navigation.test.tsx` shows the real
+ * store reporting it. Checkpoint 4 below therefore splits: a state withdrawn BEFORE its paint was accepted never
+ * reaches a transaction (a normal assertion now); an ACCEPTED B whose transaction has started is committed even if
+ * the store then moves on, and is healed by the next save (BASELINE, intended: it was an accepted state).
+ *
  * FINDINGS (for the autosave owner; nothing here picks a fix):
  *   - Checkpoint 4. Once the transaction for B has started, nothing can stop B reaching the slot. The post-write
  *     checks only decide what to do next: the slot holds B (never accepted, or another document) until a later
@@ -49,6 +58,19 @@
  * check inside `performAutosave` (the hold is only ever set at mount, and while it is set the effect schedules
  * nothing).
  *
+ * FALSE ACKNOWLEDGEMENT (PEWORK-302, 24 Dec 2026). The outer continuation of `performAutosave` used to book the
+ * snapshot as saved (`lastSavedVersion`, `lastSaveTime`) whenever the dirty key still matched, whether or not the
+ * queued operation had written anything. The key can be B at queue entry (the queued write is skipped) and B again
+ * by the time the continuation checks, so a skipped write was booked as a save. The 'A, B, A before the outer
+ * continuation' sweep restores the key after 0..15 microtasks: 3 of the 16 land in that window (4, 5 and 6 in this
+ * harness) and fail without the `writeSucceeded` term, 13 do not and pass either way, so the sweep does not depend
+ * on how many microtasks the queue takes. What the false booking costs, as far as this harness can show: the 10 s
+ * minimum interval restarts, so the accepted state after it waits 10 s for nothing. It did NOT lose the state itself:
+ * the sweep with no further edit stores B exactly once with or without the term (an armed debounce timer or the
+ * saveAgain flag re-asks). The harness flushes a render's passive effects at the end of the synchronous `act`, which
+ * a browser does later, so the stricter reading (the scheduling effect of the restored key finding its key already
+ * booked and arming nothing) is not shown here; a mounted browser schedule would be needed for it.
+ *
  * NOT COVERED (each needs something this harness lacks): a real IndexedDB transaction and reload (browser test);
  * a real PSD encode (`psd-utils.test.ts`); the real store's provisional-state sequence (this file drives
  * `historyIndex` directly; the sequence itself is `architecture-history-overlap.test.tsx`); decline/retry and
@@ -69,6 +91,7 @@ const TOTAL_SIZE: Size = { width: 800, height: 600 };
 const DOCUMENT_FRAME: DocumentFrame = { x: 0, y: 0, width: 800, height: 600 };
 
 const {
+  pendingFlag,
   storeState,
   savePsdMock,
   loadPsdMock,
@@ -78,6 +101,10 @@ const {
   clearAutosaveIfCurrentMock,
   layersMock,
 } = vi.hoisted(() => ({
+  // The store's `hasPendingHistoryReplayPresentation`: true from the moment a navigation moved the cursor until its
+  // pixels were accepted (finalize) or the attempt was withdrawn (cancel or rollback). It is a ref read in the real
+  // store, so changing it re-renders nothing.
+  pendingFlag: { value: false, documentId: 'doc-1', documentRevision: 1, asked: 0 },
   storeState: {
     hasImage: true,
     hasUnsavedChanges: false,
@@ -92,6 +119,12 @@ const {
     color: '#000000',
     backgroundColor: '#ffffff',
     layers: {} as LayersRecord,
+    hasPendingHistoryReplayPresentation: (documentId: string, documentRevision: number) => {
+      pendingFlag.asked += 1;
+      return (
+        pendingFlag.value && pendingFlag.documentId === documentId && pendingFlag.documentRevision === documentRevision
+      );
+    },
   },
   savePsdMock: vi.fn(),
   loadPsdMock: vi.fn(),
@@ -185,6 +218,10 @@ function resetWorld() {
   world.encodeGates = [];
   world.writeGates = [];
   world.clearGates = [];
+  pendingFlag.value = false;
+  pendingFlag.asked = 0;
+  pendingFlag.documentId = 'doc-1';
+  pendingFlag.documentRevision = 1;
   Object.assign(storeState, {
     hasImage: true,
     hasUnsavedChanges: false,
@@ -255,11 +292,12 @@ async function mountDirty(tag: Tag = 'A') {
         },
       })
     );
-  const { rerender } = render(element());
+  const { rerender, unmount } = render(element());
   await flush();
   expect(api.isCheckingAutosave).toBe(false);
   return {
     api,
+    unmount,
     /** The store now shows `tag` (an accepted state, a provisional one, or a rollback; the provider cannot tell). */
     show: async (next: Tag, patch: Partial<typeof storeState> = {}) => {
       world.shown = next;
@@ -267,6 +305,12 @@ async function mountDirty(tag: Tag = 'A') {
       await act(async () => {
         rerender(element());
       });
+    },
+    /** As `show`, but synchronous: for a store change that must land between two microtasks of the provider. */
+    showNow: (next: Tag, patch: Partial<typeof storeState> = {}) => {
+      world.shown = next;
+      Object.assign(storeState, { historyIndex: INDEX[next], ...patch });
+      rerender(element());
     },
   };
 }
@@ -458,6 +502,16 @@ describe('contract: an accepted state is stored with no further input', () => {
     expect(slotState()).toEqual(['B', 2]);
   });
 
+  it('B accepted two seconds after A was stored is not written before the 10 s interval has passed (the write of A restarted it)', async () => {
+    const p = await storedAThenB();
+    await advance(2000);
+    await p.show('B');
+    await advance(5000); // far beyond the 1 s debounce, well inside the interval
+    expect(world.writes).toEqual(['A']);
+    await advance(4000);
+    expect(world.writes).toEqual(['A', 'B']);
+  });
+
   it('B accepted while the write of A is still in flight is written when A completes, without another edit', async () => {
     const write = gate();
     world.writeGates.push(write);
@@ -502,7 +556,7 @@ describe('checkpoint 4: the transaction for a withdrawn state has started', () =
     return { p, writeB, heal };
   }
 
-  it('BASELINE: the slot takes B (never accepted) when its transaction commits, and the next save replaces it with A', async () => {
+  it('BASELINE: an ACCEPTED B whose transaction has started is committed even if the store then moves back to A, and the next save replaces it with A', async () => {
     const { writeB, heal } = await withdrawnAfterTransactionStart();
     writeB.release();
     await flush();
@@ -515,12 +569,340 @@ describe('checkpoint 4: the transaction for a withdrawn state has started', () =
     expect(world.writes).toEqual(['A', 'B', 'A']);
   });
 
-  it.fails('DESIRED: the slot never holds a state the store withdrew', async () => {
-    const { writeB } = await withdrawnAfterTransactionStart();
+  it('a state the store withdrew before its paint was accepted never reaches a transaction, so the slot never holds it (PEWORK-302)', async () => {
+    const p = await storedAThenB();
+    const writeB = gate();
+    world.writeGates.push(writeB);
+    pendingFlag.value = true; // B is provisional: its navigation is still being painted
+    await p.show('B');
+    await advance(30_000);
+    expect(saveAutosaveMock).toHaveBeenCalledTimes(1); // only A: no transaction for B was ever opened
+    pendingFlag.value = false;
+    await p.show('A'); // the paint was refused and the store rolled back
     writeB.release();
     await flush();
+    await advance(30_000);
+    expect(slotState()).toEqual(['A', 1]);
+    expect(world.writes).toEqual(['A']);
+  });
+});
+
+describe('PEWORK-302: a provisional state is never captured, encoded, queued or written', () => {
+  /** The store moved to `tag` and a navigation to it is still being painted: provisional, not accepted. */
+  async function provisional(p: Awaited<ReturnType<typeof mountDirty>>, tag: Tag) {
+    pendingFlag.value = true;
+    await p.show(tag);
+  }
+  /** The navigation ended with no store change at all (accepted paint finalized, or an attempt cancelled). */
+  async function settle() {
+    pendingFlag.value = false;
+    await advance(0);
+  }
+
+  it('C accepted and stored, B provisional, the paint fails and C returns: B is never encoded and the slot keeps C', async () => {
+    const p = await mountDirty('C');
+    await advance(1000);
+    expect(world.writes).toEqual(['C']);
+    await provisional(p, 'B');
+    const encodesBefore = savePsdMock.mock.calls.length;
+    await advance(30_000);
+    expect(savePsdMock.mock.calls.length).toBe(encodesBefore); // not even captured for encoding
+    expect(world.writes).toEqual(['C']);
+    pendingFlag.value = false;
+    await p.show('C'); // the rollback
+    await advance(30_000);
+    expect(world.writes).toEqual(['C']);
+    expect(slotState()).toEqual(['C', 3]);
+  });
+
+  it('A stored, B provisional through the whole debounce and interval, then withdrawn to A: the slot never held B', async () => {
+    const p = await storedAThenB();
+    await provisional(p, 'B');
+    await advance(30_000);
+    expect(world.writes).toEqual(['A']);
+    pendingFlag.value = false;
+    await p.show('A');
+    await advance(30_000);
+    expect(world.writes).toEqual(['A']);
     expect(slotState()).toEqual(['A', 1]);
   });
+
+  it('B provisional then accepted with NO store change: it is stored without another edit', async () => {
+    const p = await storedAThenB();
+    await provisional(p, 'B');
+    await advance(11_000);
+    expect(world.writes).toEqual(['A']); // still provisional: nothing
+    await settle(); // finalize flips a ref; no render, the dirty key is unchanged
+    await advance(2_000);
+    expect(slotState()).toEqual(['B', 2]);
+    expect(world.writes).toEqual(['A', 'B']);
+  });
+
+  it('keeps asking while the navigation lasts, one timer at a time, and stops once it settles', async () => {
+    const p = await storedAThenB();
+    await provisional(p, 'B');
+    await advance(60_000);
+    expect(world.writes).toEqual(['A']);
+    expect(vi.getTimerCount()).toBeLessThanOrEqual(1);
+    await settle();
+    await advance(2_000);
+    expect(world.writes).toEqual(['A', 'B']);
+    await advance(60_000);
+    expect(world.writes).toEqual(['A', 'B']);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('a navigation that begins while B is being encoded: the encoded B is not queued, and B is stored after it settles', async () => {
+    const encode = gate();
+    const p = await storedAThenB();
+    world.encodeGates.push(encode);
+    await p.show('B');
+    await advance(11_000);
+    expect(savePsdMock).toHaveBeenCalledTimes(2); // B is being encoded (accepted at capture)
+    pendingFlag.value = true; // a replay attempt for this document begins; the dirty key does not change
+    encode.release();
+    await flush();
+    expect(world.writes).toEqual(['A']); // admission refused
+    await settle();
+    await advance(2_000);
+    expect(slotState()).toEqual(['B', 2]);
+  });
+
+  it('a navigation that begins while B waits behind a clear: the queued B is not written until it settles', async () => {
+    const p = await storedAThenB();
+    const clear = gate();
+    world.clearGates.push(clear);
+    await p.show('A', { hasUnsavedChanges: false }); // a Save: the slot is retired, the clear is still running
+    await p.show('B', { hasUnsavedChanges: true }); // Undo to B: dirty again, encoded, its write queues behind the clear
+    await advance(11_000);
+    expect(savePsdMock).toHaveBeenCalledTimes(2);
+    expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
+    pendingFlag.value = true; // a navigation begins while B is queued; the dirty key does not change
+    clear.release();
+    await flush();
+    await advance(2_000);
+    expect(world.writes).toEqual(['A']); // admission refused at the last point before the transaction
+    await settle();
+    await advance(2_000);
+    expect(slotState()).toEqual(['B', 2]);
+  });
+
+  it('a pending navigation that belongs to another document revision does not hold this one back', async () => {
+    const p = await storedAThenB();
+    pendingFlag.value = true;
+    pendingFlag.documentRevision = 7; // not the document the provider is showing
+    await p.show('B');
+    await advance(11_000);
+    expect(slotState()).toEqual(['B', 2]);
+  });
+
+  it('a write refused at the last point is not booked as a save: the accepted state after it is not held back by the 10 s interval', async () => {
+    const p = await storedAThenB();
+    const clear = gate();
+    world.clearGates.push(clear);
+    await p.show('A', { hasUnsavedChanges: false });
+    await p.show('B', { hasUnsavedChanges: true });
+    await advance(11_000); // B is encoded and queued behind the clear
+    pendingFlag.value = true;
+    clear.release();
+    await flush(); // the queued B is refused: nothing was written
+    expect(world.writes).toEqual(['A']);
+    await p.show('C'); // the render arrives with a newer state, still provisional
+    await settle();
+    await advance(2_000);
+    expect(slotState()).toEqual(['C', 3]); // within the debounce, not after a restarted 10 s interval
+  });
+
+  it('a navigation that never settles: autosave says so once after a minute and asks less often; the last accepted state stays stored', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const p = await storedAThenB();
+    await provisional(p, 'B');
+    await advance(30_000);
+    expect(warn).not.toHaveBeenCalled();
+    const askedInFirstHalf = pendingFlag.asked;
+    await advance(60_000); // past a minute on this revision (the first ask came after the 10 s interval)
+    expect(warn).toHaveBeenCalledTimes(1);
+    const askedBefore = pendingFlag.asked;
+    await advance(60_000);
+    expect(warn).toHaveBeenCalledTimes(1); // once, not on every ask
+    // 500 ms asks would be 120 in this minute; the slow interval is 12.
+    expect(pendingFlag.asked - askedBefore).toBeGreaterThan(5);
+    expect(pendingFlag.asked - askedBefore).toBeLessThan(20);
+    expect(askedInFirstHalf).toBeGreaterThan(40); // and before the advisory it did ask every 500 ms
+    expect(vi.getTimerCount()).toBe(1);
+    expect(world.writes).toEqual(['A']);
+    expect(slotState()).toEqual(['A', 1]);
+  });
+
+  it('after the advisory, a navigation that settles is still picked up, within the slow interval and with no edit', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const p = await storedAThenB();
+    await provisional(p, 'B');
+    await advance(90_000);
+    expect(world.writes).toEqual(['A']);
+    await settle();
+    await advance(6_000);
+    expect(slotState()).toEqual(['B', 2]);
+  });
+
+  it('after the advisory, a later genuinely accepted revision is stored while the old navigation is still pending', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const p = await storedAThenB();
+    await provisional(p, 'B'); // revision 1 stays pending for good
+    await advance(90_000);
+    await p.show('C', { documentRevision: 2 });
+    await advance(2_000);
+    expect(slotState()).toEqual(['C', 3]);
+  });
+
+  it('CONTRACT: a pending navigation holds back every state of its document revision, newer edits included (an edit does not change the revision)', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const p = await storedAThenB();
+    await provisional(p, 'B'); // an attempt that never ends: the provider cannot tell it from a live navigation
+    await p.show('C'); // a later edit on the same revision
+    await advance(120_000);
+    expect(world.writes).toEqual(['A']);
+    expect(slotState()).toEqual(['A', 1]);
+    await settle(); // only the end of the navigation (or a replaced document) releases it
+    await advance(6_000);
+    expect(slotState()).toEqual(['C', 3]);
+  });
+
+  it('the wait is counted per document revision: a new pending navigation starts a new minute, with no advisory yet', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const p = await storedAThenB();
+    await provisional(p, 'B');
+    await advance(50_000);
+    pendingFlag.documentRevision = 2;
+    await p.show('C', { documentRevision: 2 });
+    await advance(50_000); // 100 s since the first wait began, 50 s on this revision
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('the wait ends with the navigation: a second navigation on the same revision starts a new minute', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const p = await storedAThenB();
+    await provisional(p, 'B');
+    await advance(50_000);
+    await settle();
+    await advance(12_000);
+    expect(slotState()).toEqual(['B', 2]); // the first navigation ended and B was stored
+    await provisional(p, 'C');
+    await advance(50_000); // 112 s after the first wait began, 50 s into this one
+    expect(warn).not.toHaveBeenCalled();
+    expect(slotState()).toEqual(['B', 2]);
+  });
+
+  it('an unmounted provider stops asking: no timer is left running while a navigation stays pending', async () => {
+    const encode = gate();
+    const p = await storedAThenB();
+    world.encodeGates.push(encode);
+    await p.show('B');
+    await advance(11_000); // B is being encoded
+    pendingFlag.value = true;
+    p.unmount();
+    encode.release();
+    await flush();
+    await advance(30_000);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(world.writes).toEqual(['A']);
+  });
+
+  it('an accepted B whose transaction is open is not disturbed by a later provisional C: the slot ends with B, never C', async () => {
+    const p = await storedAThenB();
+    const writeB = gate();
+    world.writeGates.push(writeB);
+    await p.show('B');
+    await advance(11_000);
+    expect(saveAutosaveMock).toHaveBeenCalledTimes(2); // B is accepted and its transaction is open
+    await provisional(p, 'C');
+    writeB.release();
+    await flush();
+    await advance(30_000);
+    expect(slotState()).toEqual(['B', 2]);
+    expect(world.writes).toEqual(['A', 'B']);
+    pendingFlag.value = false;
+    await p.show('B'); // C failed and B returns
+    await advance(30_000);
+    expect(slotState()).toEqual(['B', 2]);
+  });
+
+  it('a provisional state on a document that is then replaced: the replacement is stored, the provisional state never is', async () => {
+    const p = await storedAThenB();
+    await provisional(p, 'B');
+    pendingFlag.value = false;
+    await p.show('X', { documentId: 'doc-2', documentRevision: 1 });
+    await advance(30_000);
+    expect(world.writes).not.toContain('B');
+    expect(world.writes.at(-1)).toBe('X');
+  });
+});
+
+describe('PEWORK-302: a write that was skipped is never acknowledged as saved (A, B, A before the outer continuation)', () => {
+  /**
+   * B is encoded and its write waits behind a held clear. The store then shows A (withdrawn, still dirty), the clear
+   * finishes, and the queued write of B is decided at queue entry: it sees A, so it writes nothing. The store goes
+   * back to B after `hops` microtasks. For some `hops` that lands before the queued operation starts (it then sees B
+   * and writes), for some after the provider has finished with it; for those in between, B is back by the time the
+   * outer continuation checks "is this still the snapshot's state?", although nothing was written. The sweep does not
+   * depend on how many microtasks the queue takes: it covers the whole range.
+   *
+   * Observable consequence of a false acknowledgement: it restarts the 10 s minimum interval, so the accepted C
+   * after it is held back for 10 s although nothing was written for 10 s.
+   */
+  const HOPS = Array.from({ length: 16 }, (_, hops) => hops);
+
+  it.each(HOPS)(
+    'B restored after %i microtasks: the slot ends with B, and a following C is not held back by a false save',
+    async (hops) => {
+      const p = await storedAThenB();
+      const clear = gate();
+      world.clearGates.push(clear);
+      await p.show('A', { hasUnsavedChanges: false }); // Save: the slot is being retired, the clear is held
+      await p.show('B', { hasUnsavedChanges: true });
+      await advance(11_000); // B is encoded; its write is queued behind the held clear
+      expect(savePsdMock).toHaveBeenCalledTimes(2);
+      expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
+      await p.show('A', { hasUnsavedChanges: true }); // withdrawn, still dirty: B is not the current state any more
+      clear.release();
+      let chain = Promise.resolve();
+      for (let i = 0; i < hops; i += 1) chain = chain.then(() => undefined);
+      await chain.then(() => p.showNow('B')); // B is the current state again, `hops` microtasks after the release
+      await flush();
+      const wroteB = world.writes.includes('B');
+      // Nothing is acknowledged that was not written: C, accepted right now, waits only for its own debounce
+      // when B was skipped. (When B was written the interval legitimately restarted, so C is not asserted.)
+      if (!wroteB) {
+        await p.show('C');
+        await advance(1_100);
+        expect(slotState()).toEqual(['C', 3]);
+      }
+      await advance(30_000);
+      expect(slotState()[0]).toBe(wroteB ? 'B' : 'C');
+      expect(world.writes.filter((tag) => tag === 'C').length).toBeLessThanOrEqual(1);
+    }
+  );
+
+  it.each(HOPS)(
+    'B restored after %i microtasks and no further edit: B is stored exactly once, never twice and never left out',
+    async (hops) => {
+      const p = await storedAThenB();
+      const clear = gate();
+      world.clearGates.push(clear);
+      await p.show('A', { hasUnsavedChanges: false });
+      await p.show('B', { hasUnsavedChanges: true });
+      await advance(11_000);
+      await p.show('A', { hasUnsavedChanges: true });
+      clear.release();
+      let chain = Promise.resolve();
+      for (let i = 0; i < hops; i += 1) chain = chain.then(() => undefined);
+      await chain.then(() => p.showNow('B'));
+      await flush();
+      await advance(60_000);
+      expect(slotState()).toEqual(['B', 2]);
+      expect(world.writes.filter((tag) => tag === 'B')).toHaveLength(1);
+    }
+  );
 });
 
 describe('checkpoint 4: the old document while a replacement is dirty', () => {

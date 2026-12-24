@@ -2444,6 +2444,58 @@ describe('identity defaults to the branch, which is the unit of work', () => {
     expect(resolveIdentity({ cwd: dir, env: { AGENT_BOARD_AGENT: 'from-env' } }).agentId).toBe('from-env');
   });
 
+  const named = (agent) => resolveIdentity({ agent, cwd: dir, env: {} }).agentId;
+
+  it('keeps a safe name exactly and never merges two different names (PEWORK-1295)', () => {
+    for (const safe of ['task/review_a', 'detached@1a2b3c4', 'a.b+c-d', 'from-env']) expect(named(safe)).toBe(safe);
+    const raw = [
+      'task/review%a',
+      'task/review_a',
+      'task/review a',
+      'task/review#a',
+      'task/r\u00e9view',
+      'task/r\u00e8view',
+    ];
+    const ids = raw.map(named);
+    expect(new Set(ids).size).toBe(raw.length);
+    for (const id of ids) expect(id).toMatch(/^[A-Za-z0-9._/@+~-]+$/);
+    for (const id of [ids[0], ids[2]]) expect(id).toMatch(/^task\/review_a~[0-9a-f]{12}$/);
+    // An identity as the board shows it, passed back in, is that same agent: holder recovery relies on it.
+    for (const id of ids) {
+      expect(named(id)).toBe(id);
+      expect(resolveIdentity({ cwd: dir, env: { AGENT_BOARD_AGENT: id } }).agentId).toBe(id);
+    }
+    // Only the exact shown form passes through; a lookalike is still sanitised.
+    expect(named('a%b~123456789012')).toMatch(/^a_b_123456789012~[0-9a-f]{12}$/);
+    expect(named('a~12')).toMatch(/^a_12~[0-9a-f]{12}$/);
+    // The same name is the same agent on every invocation, from any source.
+    expect(named('task/review%a')).toBe(ids[0]);
+    expect(resolveIdentity({ cwd: dir, env: { AGENT_BOARD_AGENT: 'task/review%a' } }).agentId).toBe(ids[0]);
+  });
+
+  it('does not let two real branches that once aliased share a claim or a lock (PEWORK-1295)', () => {
+    const repo = join(dir, 'alias-repo');
+    mkdirSync(repo);
+    const git = (...args) => execFileSync('git', args, { cwd: repo, stdio: 'ignore' });
+    git('init', '-q', '-b', 'task/review_a');
+    git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'x');
+    const first = resolveIdentity({ cwd: repo, env: {} });
+    git('checkout', '-q', '-b', 'task/review%a');
+    const second = resolveIdentity({ cwd: repo, env: {} });
+    expect(first.agentId).toBe('task/review_a');
+    expect(second.agentId).not.toBe(first.agentId);
+
+    const owner = boardFor(first.agentId);
+    const { id } = owner.createIssue({ title: 'owned' });
+    owner.claimIssue(id);
+    owner.holdFiles(['src/x.ts']);
+    const other = boardFor(second.agentId);
+    expect(() => other.claimIssue(id)).toThrow(/claimed by task\/review_a/);
+    expect(() => other.releaseClaim(id)).toThrow();
+    owner.claimIssue(id);
+    owner.releaseClaim(id);
+  });
+
   it('falls back to the session id when there is no repository at all', () => {
     const identity = resolveIdentity({ cwd: dir, env: { KILO_RUN_ID: '720a1945-a960-4ddc-ab57-5a5bc1b92960' } });
     expect(identity.agentId).toBe('session-720a1945');

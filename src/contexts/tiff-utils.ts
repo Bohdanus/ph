@@ -1206,6 +1206,19 @@ function copyOrientedRgba(
   }
 }
 
+/**
+ * View the decoded raster as ImageData without copying it; `putImageData` only reads it. Null where the
+ * platform cannot (no constructor, or a buffer it refuses), and the caller copies as before.
+ */
+function viewAsImageData(data: Uint8Array, width: number, height: number): ImageData | null {
+  try {
+    const view = new Uint8ClampedArray(data.buffer as ArrayBuffer, data.byteOffset, data.byteLength);
+    return new ImageData(view, width, height);
+  } catch {
+    return null;
+  }
+}
+
 function copyTiffRgbaToCanvas(
   context: CanvasRenderingContext2D,
   data: Uint8Array,
@@ -1214,9 +1227,12 @@ function copyTiffRgbaToCanvas(
   orientation: number
 ) {
   const swapped = swapsAxes(orientation);
-  const imageData = context.createImageData(swapped ? height : width, swapped ? width : height);
-  if (orientation === 1) imageData.data.set(data);
-  else copyOrientedRgba(imageData.data, data, width, height, orientation);
+  let imageData = orientation === 1 ? viewAsImageData(data, width, height) : null;
+  if (!imageData) {
+    imageData = context.createImageData(swapped ? height : width, swapped ? width : height);
+    if (orientation === 1) imageData.data.set(data);
+    else copyOrientedRgba(imageData.data, data, width, height, orientation);
+  }
   context.putImageData(imageData, 0, 0);
 }
 
