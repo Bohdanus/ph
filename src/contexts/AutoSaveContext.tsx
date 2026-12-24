@@ -31,6 +31,10 @@ import type { TextToolArgs } from '../tools/text.ts';
 
 const AUTOSAVE_DEBOUNCE_MS = 1000;
 const AUTOSAVE_MIN_INTERVAL_MS = 10_000;
+// While a History navigation has moved the logical state but its pixels are not accepted yet (PEWORK-302), the
+// store state is provisional: autosave neither captures nor writes it. The end of that navigation is a ref flip
+// in the store with no render, so autosave asks again at this interval until it has ended.
+const AUTOSAVE_PROVISIONAL_RECHECK_MS = 500;
 // Backoff for retrying a failed startup read of the stored slot (PEWORK-66): doubles from the base up
 // to the cap, for as long as the provider is mounted.
 const STARTUP_READ_RETRY_BASE_MS = 500;
@@ -106,6 +110,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       color,
       backgroundColor,
       layers,
+      hasPendingHistoryReplayPresentation,
     },
   ] = useStore();
   const { toolArgs, getToolArgsForCommit } = useCurrentTool();
@@ -149,6 +154,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     backgroundColor,
     layers,
   });
+  const hasPendingReplayRef = useRef(hasPendingHistoryReplayPresentation);
 
   const { getLayersForAutosave } = useLayers();
   const getLayersForAutosaveRef = useRef(getLayersForAutosave);
@@ -190,6 +196,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
   const storedVersionRef = useRef<string | null>(null);
   const lastSaveTimeRef = useRef(0);
   const savingRef = useRef(false);
+  const unmountedRef = useRef(false);
   const saveAgainRef = useRef(false);
   const recoveringRef = useRef(false);
   const prevHadUnsavedWorkRef = useRef(hasUnsavedWork);
@@ -245,6 +252,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       backgroundColor,
       layers,
     };
+    hasPendingReplayRef.current = hasPendingHistoryReplayPresentation;
     getLayersForAutosaveRef.current = getLayersForAutosave;
     setImageFromUploadRef.current = setImageFromUpload;
     confirmDiscardRef.current = confirmDiscard;
@@ -263,6 +271,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     color,
     backgroundColor,
     layers,
+    hasPendingHistoryReplayPresentation,
     getLayersForAutosave,
     setImageFromUpload,
     confirmDiscard,
@@ -493,6 +502,23 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     recoveryHold,
   ]);
 
+  /** True while a History navigation of the current document has moved the state but not yet had its pixels accepted. */
+  const isStateProvisional = useCallback(() => {
+    const current = storeRef.current;
+    return hasPendingReplayRef.current?.(current.documentId, current.documentRevision) === true;
+  }, []);
+
+  /** Ask again shortly: the end of a navigation changes a ref, not the store state, so nothing re-renders. */
+  const recheckAfterProvisional = useCallback(() => {
+    if (unmountedRef.current) return;
+    setPendingAutosave(true);
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(() => {
+      saveTimerRef.current = null;
+      performAutosaveRef.current?.();
+    }, AUTOSAVE_PROVISIONAL_RECHECK_MS);
+  }, []);
+
   const performAutosave = useCallback(() => {
     if (recoveringRef.current || recoveryHoldRef.current) return;
     if (!hasUnsavedWorkRef.current) {
@@ -505,6 +531,11 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     }
     if (savingRef.current) {
       saveAgainRef.current = true;
+      return;
+    }
+    // A provisional state is never captured: nothing is encoded, queued or written for it (PEWORK-302).
+    if (isStateProvisional()) {
+      recheckAfterProvisional();
       return;
     }
     savingRef.current = true;
@@ -541,6 +572,12 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         ) {
           return;
         }
+        // A navigation began while this accepted state was being encoded: do not queue it. The finally block
+        // asks again once the navigation has ended.
+        if (isStateProvisional()) {
+          saveAgainRef.current = true;
+          return;
+        }
         const metadata: AutosaveMetadata = {
           fileName: currentStore.fileName,
           documentId: currentStore.documentId,
@@ -563,6 +600,11 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
           ) {
             return;
           }
+          // Re-checked at the last point before the storage transaction starts.
+          if (isStateProvisional()) {
+            saveAgainRef.current = true;
+            return;
+          }
           await saveAutosave({ metadata, buffer });
           // Committed: this is now the copy in the slot, and it belongs to the document it was taken from. It also
           // superseded any copy whose retirement failed earlier: the slot holds one record.
@@ -573,7 +615,10 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
           }
           writeSucceeded = true;
         });
+        // Only a state that was really written counts as saved: a refused provisional state must neither mark
+        // itself saved nor restart the minimum interval, or the accepted state after it would wait for that.
         if (
+          writeSucceeded &&
           generation === autosaveGenerationRef.current &&
           currentDirtyKey === dirtyKeyRef.current &&
           hasUnsavedWorkRef.current
@@ -598,7 +643,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
           performAutosaveRef.current?.();
         }
       });
-  }, [enqueueStorageOperation]);
+  }, [enqueueStorageOperation, isStateProvisional, recheckAfterProvisional]);
 
   useEffect(() => {
     performAutosaveRef.current = performAutosave;
@@ -697,7 +742,9 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
   );
 
   useEffect(() => {
+    unmountedRef.current = false;
     return () => {
+      unmountedRef.current = true;
       if (saveTimerRef.current) {
         clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;

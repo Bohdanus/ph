@@ -24,6 +24,15 @@
  *   - BASELINE: behaviour that is real but is not what the ticket wants, asserted exactly.
  *   - DESIRED: `it.fails`, red today, so it turns green the day the behaviour arrives.
  *
+ * PEWORK-302 (H-I5) CHANGED THE PICTURE. The provider now asks the store whether a History navigation of the current
+ * document is still pending (`hasPendingHistoryReplayPresentation`: the cursor moved, the pixels are not accepted)
+ * and treats that state as provisional. Such a state is not captured, not encoded, not queued and not written, and
+ * autosave asks again every 500 ms until the navigation has ended (its end flips a store ref and renders nothing).
+ * The harness stands for that with `pendingFlag`. `AutoSaveContext.real-store-navigation.test.tsx` shows the real
+ * store reporting it. Checkpoint 4 below therefore splits: a state withdrawn BEFORE its paint was accepted never
+ * reaches a transaction (a normal assertion now); an ACCEPTED B whose transaction has started is committed even if
+ * the store then moves on, and is healed by the next save (BASELINE, intended: it was an accepted state).
+ *
  * FINDINGS (for the autosave owner; nothing here picks a fix):
  *   - Checkpoint 4. Once the transaction for B has started, nothing can stop B reaching the slot. The post-write
  *     checks only decide what to do next: the slot holds B (never accepted, or another document) until a later
@@ -69,6 +78,7 @@ const TOTAL_SIZE: Size = { width: 800, height: 600 };
 const DOCUMENT_FRAME: DocumentFrame = { x: 0, y: 0, width: 800, height: 600 };
 
 const {
+  pendingFlag,
   storeState,
   savePsdMock,
   loadPsdMock,
@@ -78,6 +88,10 @@ const {
   clearAutosaveIfCurrentMock,
   layersMock,
 } = vi.hoisted(() => ({
+  // The store's `hasPendingHistoryReplayPresentation`: true from the moment a navigation moved the cursor until its
+  // pixels were accepted (finalize) or the attempt was withdrawn (cancel or rollback). It is a ref read in the real
+  // store, so changing it re-renders nothing.
+  pendingFlag: { value: false, documentId: 'doc-1', documentRevision: 1 },
   storeState: {
     hasImage: true,
     hasUnsavedChanges: false,
@@ -92,6 +106,8 @@ const {
     color: '#000000',
     backgroundColor: '#ffffff',
     layers: {} as LayersRecord,
+    hasPendingHistoryReplayPresentation: (documentId: string, documentRevision: number) =>
+      pendingFlag.value && pendingFlag.documentId === documentId && pendingFlag.documentRevision === documentRevision,
   },
   savePsdMock: vi.fn(),
   loadPsdMock: vi.fn(),
@@ -185,6 +201,9 @@ function resetWorld() {
   world.encodeGates = [];
   world.writeGates = [];
   world.clearGates = [];
+  pendingFlag.value = false;
+  pendingFlag.documentId = 'doc-1';
+  pendingFlag.documentRevision = 1;
   Object.assign(storeState, {
     hasImage: true,
     hasUnsavedChanges: false,
@@ -255,11 +274,12 @@ async function mountDirty(tag: Tag = 'A') {
         },
       })
     );
-  const { rerender } = render(element());
+  const { rerender, unmount } = render(element());
   await flush();
   expect(api.isCheckingAutosave).toBe(false);
   return {
     api,
+    unmount,
     /** The store now shows `tag` (an accepted state, a provisional one, or a rollback; the provider cannot tell). */
     show: async (next: Tag, patch: Partial<typeof storeState> = {}) => {
       world.shown = next;
@@ -502,7 +522,7 @@ describe('checkpoint 4: the transaction for a withdrawn state has started', () =
     return { p, writeB, heal };
   }
 
-  it('BASELINE: the slot takes B (never accepted) when its transaction commits, and the next save replaces it with A', async () => {
+  it('BASELINE: an ACCEPTED B whose transaction has started is committed even if the store then moves back to A, and the next save replaces it with A', async () => {
     const { writeB, heal } = await withdrawnAfterTransactionStart();
     writeB.release();
     await flush();
@@ -515,11 +535,192 @@ describe('checkpoint 4: the transaction for a withdrawn state has started', () =
     expect(world.writes).toEqual(['A', 'B', 'A']);
   });
 
-  it.fails('DESIRED: the slot never holds a state the store withdrew', async () => {
-    const { writeB } = await withdrawnAfterTransactionStart();
+  it('a state the store withdrew before its paint was accepted never reaches a transaction, so the slot never holds it (PEWORK-302)', async () => {
+    const p = await storedAThenB();
+    const writeB = gate();
+    world.writeGates.push(writeB);
+    pendingFlag.value = true; // B is provisional: its navigation is still being painted
+    await p.show('B');
+    await advance(30_000);
+    expect(saveAutosaveMock).toHaveBeenCalledTimes(1); // only A: no transaction for B was ever opened
+    pendingFlag.value = false;
+    await p.show('A'); // the paint was refused and the store rolled back
     writeB.release();
     await flush();
+    await advance(30_000);
     expect(slotState()).toEqual(['A', 1]);
+    expect(world.writes).toEqual(['A']);
+  });
+});
+
+describe('PEWORK-302: a provisional state is never captured, encoded, queued or written', () => {
+  /** The store moved to `tag` and a navigation to it is still being painted: provisional, not accepted. */
+  async function provisional(p: Awaited<ReturnType<typeof mountDirty>>, tag: Tag) {
+    pendingFlag.value = true;
+    await p.show(tag);
+  }
+  /** The navigation ended with no store change at all (accepted paint finalized, or an attempt cancelled). */
+  async function settle() {
+    pendingFlag.value = false;
+    await advance(0);
+  }
+
+  it('C accepted and stored, B provisional, the paint fails and C returns: B is never encoded and the slot keeps C', async () => {
+    const p = await mountDirty('C');
+    await advance(1000);
+    expect(world.writes).toEqual(['C']);
+    await provisional(p, 'B');
+    const encodesBefore = savePsdMock.mock.calls.length;
+    await advance(30_000);
+    expect(savePsdMock.mock.calls.length).toBe(encodesBefore); // not even captured for encoding
+    expect(world.writes).toEqual(['C']);
+    pendingFlag.value = false;
+    await p.show('C'); // the rollback
+    await advance(30_000);
+    expect(world.writes).toEqual(['C']);
+    expect(slotState()).toEqual(['C', 3]);
+  });
+
+  it('A stored, B provisional through the whole debounce and interval, then withdrawn to A: the slot never held B', async () => {
+    const p = await storedAThenB();
+    await provisional(p, 'B');
+    await advance(30_000);
+    expect(world.writes).toEqual(['A']);
+    pendingFlag.value = false;
+    await p.show('A');
+    await advance(30_000);
+    expect(world.writes).toEqual(['A']);
+    expect(slotState()).toEqual(['A', 1]);
+  });
+
+  it('B provisional then accepted with NO store change: it is stored without another edit', async () => {
+    const p = await storedAThenB();
+    await provisional(p, 'B');
+    await advance(11_000);
+    expect(world.writes).toEqual(['A']); // still provisional: nothing
+    await settle(); // finalize flips a ref; no render, the dirty key is unchanged
+    await advance(2_000);
+    expect(slotState()).toEqual(['B', 2]);
+    expect(world.writes).toEqual(['A', 'B']);
+  });
+
+  it('keeps asking while the navigation lasts, one timer at a time, and stops once it settles', async () => {
+    const p = await storedAThenB();
+    await provisional(p, 'B');
+    await advance(60_000);
+    expect(world.writes).toEqual(['A']);
+    expect(vi.getTimerCount()).toBeLessThanOrEqual(1);
+    await settle();
+    await advance(2_000);
+    expect(world.writes).toEqual(['A', 'B']);
+    await advance(60_000);
+    expect(world.writes).toEqual(['A', 'B']);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('a navigation that begins while B is being encoded: the encoded B is not queued, and B is stored after it settles', async () => {
+    const encode = gate();
+    const p = await storedAThenB();
+    world.encodeGates.push(encode);
+    await p.show('B');
+    await advance(11_000);
+    expect(savePsdMock).toHaveBeenCalledTimes(2); // B is being encoded (accepted at capture)
+    pendingFlag.value = true; // a replay attempt for this document begins; the dirty key does not change
+    encode.release();
+    await flush();
+    expect(world.writes).toEqual(['A']); // admission refused
+    await settle();
+    await advance(2_000);
+    expect(slotState()).toEqual(['B', 2]);
+  });
+
+  it('a navigation that begins while B waits behind a clear: the queued B is not written until it settles', async () => {
+    const p = await storedAThenB();
+    const clear = gate();
+    world.clearGates.push(clear);
+    await p.show('A', { hasUnsavedChanges: false }); // a Save: the slot is retired, the clear is still running
+    await p.show('B', { hasUnsavedChanges: true }); // Undo to B: dirty again, encoded, its write queues behind the clear
+    await advance(11_000);
+    expect(savePsdMock).toHaveBeenCalledTimes(2);
+    expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
+    pendingFlag.value = true; // a navigation begins while B is queued; the dirty key does not change
+    clear.release();
+    await flush();
+    await advance(2_000);
+    expect(world.writes).toEqual(['A']); // admission refused at the last point before the transaction
+    await settle();
+    await advance(2_000);
+    expect(slotState()).toEqual(['B', 2]);
+  });
+
+  it('a pending navigation that belongs to another document revision does not hold this one back', async () => {
+    const p = await storedAThenB();
+    pendingFlag.value = true;
+    pendingFlag.documentRevision = 7; // not the document the provider is showing
+    await p.show('B');
+    await advance(11_000);
+    expect(slotState()).toEqual(['B', 2]);
+  });
+
+  it('a write refused at the last point is not booked as a save: the accepted state after it is not held back by the 10 s interval', async () => {
+    const p = await storedAThenB();
+    const clear = gate();
+    world.clearGates.push(clear);
+    await p.show('A', { hasUnsavedChanges: false });
+    await p.show('B', { hasUnsavedChanges: true });
+    await advance(11_000); // B is encoded and queued behind the clear
+    pendingFlag.value = true;
+    clear.release();
+    await flush(); // the queued B is refused: nothing was written
+    expect(world.writes).toEqual(['A']);
+    await p.show('C'); // the render arrives with a newer state, still provisional
+    await settle();
+    await advance(2_000);
+    expect(slotState()).toEqual(['C', 3]); // within the debounce, not after a restarted 10 s interval
+  });
+
+  it('an unmounted provider stops asking: no timer is left running while a navigation stays pending', async () => {
+    const encode = gate();
+    const p = await storedAThenB();
+    world.encodeGates.push(encode);
+    await p.show('B');
+    await advance(11_000); // B is being encoded
+    pendingFlag.value = true;
+    p.unmount();
+    encode.release();
+    await flush();
+    await advance(30_000);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(world.writes).toEqual(['A']);
+  });
+
+  it('an accepted B whose transaction is open is not disturbed by a later provisional C: the slot ends with B, never C', async () => {
+    const p = await storedAThenB();
+    const writeB = gate();
+    world.writeGates.push(writeB);
+    await p.show('B');
+    await advance(11_000);
+    expect(saveAutosaveMock).toHaveBeenCalledTimes(2); // B is accepted and its transaction is open
+    await provisional(p, 'C');
+    writeB.release();
+    await flush();
+    await advance(30_000);
+    expect(slotState()).toEqual(['B', 2]);
+    expect(world.writes).toEqual(['A', 'B']);
+    pendingFlag.value = false;
+    await p.show('B'); // C failed and B returns
+    await advance(30_000);
+    expect(slotState()).toEqual(['B', 2]);
+  });
+
+  it('a provisional state on a document that is then replaced: the replacement is stored, the provisional state never is', async () => {
+    const p = await storedAThenB();
+    await provisional(p, 'B');
+    pendingFlag.value = false;
+    await p.show('X', { documentId: 'doc-2', documentRevision: 1 });
+    await advance(30_000);
+    expect(world.writes).not.toContain('B');
+    expect(world.writes.at(-1)).toBe('X');
   });
 });
 
