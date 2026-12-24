@@ -614,15 +614,17 @@ function runDab(
 function paintFreeze(dab: LiquifyDab & { mode: 'freeze' | 'thaw' }, options: LiquifyDabOptions) {
   const mask = options.freeze;
   if (!mask) throw new Error('A FreezeMask is required for freeze and thaw dabs');
-  const density = dab.density ?? 1;
+  const density = clamp(dab.density ?? 1, 0, 1);
   const strength = clamp(dab.strength, 0, 1);
   const sign = dab.mode === 'freeze' ? 1 : -1;
   let written = 0;
   const box = dabBox(dab.center.x, dab.center.y, dab.radius, options.bounds);
   if (!box) return written;
   assertDabPosition(dab.center, dab.radius);
-  if (sign * strength > 0) reserveTiles(mask, new Set(), box, dab.center, dab.radius);
   const { x0, y0, x1, y1 } = box;
+  const maxRunPixels = lowered(LIQUIFY_MAX_RUN_PIXELS, options.limits?.maxRunPixels);
+  assertLiquifyBudget('work', (x1 - x0 + 1) * (y1 - y0 + 1), maxRunPixels);
+  if (sign * strength > 0) reserveTiles(mask, new Set(), box, dab.center, dab.radius);
   for (let iy = y0; iy <= y1; iy++) {
     for (let ix = x0; ix <= x1; ix++) {
       const w = liquifyWeight(Math.hypot(ix - dab.center.x, iy - dab.center.y) / dab.radius, density);

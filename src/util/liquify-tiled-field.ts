@@ -57,7 +57,11 @@ export function assertLiquifyBudget(resource: LiquifyBudgetResource, requested: 
 export type LiquifyTileLimits = { maxTiles?: number };
 
 function assertTilePosition(tileX: number, tileY: number): void {
-  const reach = Math.max(Math.abs(tileX), Math.abs(tileY)) * LIQUIFY_TILE_SIZE;
+  // Both ends of the tile: the last one above the limit starts on it and runs past it.
+  const last = LIQUIFY_TILE_SIZE - 1;
+  const reach = Math.max(
+    ...[tileX, tileY].flatMap((tile) => [Math.abs(tile * LIQUIFY_TILE_SIZE), Math.abs(tile * LIQUIFY_TILE_SIZE + last)])
+  );
   assertLiquifyBudget('geometry', reach, LIQUIFY_MAX_COORDINATE);
 }
 

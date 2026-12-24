@@ -355,3 +355,31 @@ describe('dense field', () => {
     expect(() => pushStroke(field, { x: 0, y: 0 }, corner, fine)).toThrow(/pixels/);
   });
 });
+
+describe('findings from the second review', () => {
+  const thaw: LiquifyDab = { mode: 'thaw', center: { x: 256, y: 256 }, radius: 20, strength: 1, density: -1 };
+  const freeze: LiquifyDab = { mode: 'freeze', center: { x: 0, y: 0 }, radius: 20, strength: 1 };
+
+  it('never allocates from a thaw dab, whatever its density', () => {
+    const mask = new FreezeMask({ maxTiles: 1 });
+    applyLiquifyDab(new SparseDisplacementField(), thaw, { freeze: mask });
+    expect(mask.tileCount).toBe(0);
+  });
+
+  it.each([1, Number.NaN])('holds a freeze dab to the lowered run limit %s', (maxRunPixels) => {
+    const mask = new FreezeMask();
+    const run = () =>
+      applyLiquifyDab(new SparseDisplacementField(), freeze, { freeze: mask, limits: { maxRunPixels } });
+    expect(run).toThrow(tiled.LiquifyBudgetError);
+    expect(mask.tileCount).toBe(0);
+  });
+
+  it('refuses the tile that would reach past the coordinate limit', () => {
+    const field = new SparseDisplacementField();
+    const last = 2 ** 24 / LIQUIFY_TILE_SIZE;
+    const tile = new Float32Array(LIQUIFY_TILE_SIZE * LIQUIFY_TILE_SIZE * 2);
+    expect(() => field.set(2 ** 24 + 255, 0, 1, 1)).toThrow(tiled.LiquifyBudgetError);
+    expect(() => field.importTiles(new Map([[`${last},0`, tile]]))).toThrow(tiled.LiquifyBudgetError);
+    expect(() => field.set(-(2 ** 24), 0, 1, 1)).not.toThrow();
+  });
+});
