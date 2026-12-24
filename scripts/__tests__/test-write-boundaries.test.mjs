@@ -216,6 +216,11 @@ const REVIEWED = {
       'Pure in-memory tests of the King compact-context formatter over invented, anonymised inbox rows; no filesystem, subprocess, environment, network or database access, and no King call.',
     patterns: '',
   },
+  'test-staged.test.mjs': {
+    scope:
+      'One disposable git repository with a few one-line files is written only inside a unique OS temporary directory removed afterwards; spawned children are git with fixed arguments. The CLI under test is otherwise driven with an injected spawn, so no Vitest process starts.',
+    patterns: `filesystem-write:rmSync=2 filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=1 filesystem-write:renameSync=1 subprocess:spawnSync=3`,
+  },
   'wsl-task-fleet.test.mjs': {
     scope:
       'Pure in-memory WSL mount, symlink and Git backlink fixtures; the filesystem interface is simulated and no real paths, processes or environment are accessed.',

@@ -366,7 +366,9 @@ of linked worktrees. Hook opt-out remains restricted to standalone clones.
 
 ### `test:staged` is a command, not a gate
 
-`npm run test:staged` runs the tests that transitively import the staged paths. It
+`npm run test:staged` (`scripts/test-staged.mjs`) runs the tests that transitively
+import the staged paths. It fails without running anything when the staged list cannot
+be read or is too long for one command line. It
 is **deliberately not in the commit gate**; `npm run test` is the whole-tree check.
 
 It was in the gate and was taken out, because its cost is a function of a file's
