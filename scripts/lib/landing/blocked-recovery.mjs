@@ -134,6 +134,14 @@ export function classifyMergeBlock(state, merge, pins) {
 }
 
 /**
+ * Whether persisted observation times can be believed at `now`: both readable, in order, and neither
+ * after the clock. A clock rollback or a damaged record fails this, so it never counts as elapsed time.
+ */
+export function isOrderedObservation(since, last, now) {
+  return Number.isFinite(since) && Number.isFinite(last) && since <= last && last <= now;
+}
+
+/**
  * Record one observation of a blocked-state signature on an owner record. The observation is
  * continuous only while the signature is unchanged and the previous observation is no older than
  * `gapMs`; anything else restarts the window. A null signature clears the observation.
@@ -149,7 +157,7 @@ export function observeSignature(owner, keys, signature, now, gapMs) {
   const since = Date.parse(owner[keys.since] ?? '');
   const last = Date.parse(owner[keys.last] ?? '');
   const continuous =
-    owner[keys.signature] === signature && Number.isFinite(since) && Number.isFinite(last) && now - last <= gapMs;
+    owner[keys.signature] === signature && isOrderedObservation(since, last, now) && now - last <= gapMs;
   next[keys.since] = new Date(continuous ? since : now).toISOString();
   next[keys.last] = new Date(now).toISOString();
   next[keys.signature] = signature;
@@ -255,8 +263,11 @@ export function evaluateRecoveryWindow(owner, kind, now, pids, { heartbeatMs, ob
   if (currentSignature !== undefined && owner[keys.signature] !== currentSignature) {
     return result('the recorded observation is for a different blocked state');
   }
+  if (!isOrderedObservation(since, last, now)) {
+    return result('the observation timestamps are inconsistent with the clock');
+  }
   if (now - last > observationGapMs) return result('the observation was not continuous', 0);
-  const observedMs = Math.max(0, now - since);
+  const observedMs = now - since;
   if (observedMs < windowMs) {
     return result(
       `observed ${Math.floor(observedMs / 1000)}s of the ${Math.floor(windowMs / 1000)}s window`,
