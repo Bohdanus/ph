@@ -113,6 +113,7 @@ export function ensureOwnerRecord({
   host = 'codex',
   nativeChatId = process.env.PH_NATIVE_CHAT_ID || null,
   now = new Date(),
+  link = linkSync,
 } = {}) {
   const realPath = realpathSync(worktreePath);
   if (!['kilo', 'codex', 'copilot'].includes(host)) throw new Error('host must be kilo, codex, or copilot');
@@ -122,14 +123,15 @@ export function ensureOwnerRecord({
   if (nativeChatId !== null && !nativeChatIdMatchesHost(host, nativeChatId)) {
     throw new Error('PH_NATIVE_CHAT_ID must match the declared host');
   }
-  const existing = readOwnerRecord(gitDir);
-  if (existing) {
-    const record = validateOwnerRecord(existing, { worktreePath: realPath, branch });
+  const requireRequestedOwner = (found) => {
+    const record = validateOwnerRecord(found, { worktreePath: realPath, branch });
     if (record.host !== host) throw new Error('owner record host does not match the requested host');
     if (record.nativeChatId !== nativeChatId)
       throw new Error('owner record nativeChatId does not match the requested chat');
     return record;
-  }
+  };
+  const existing = readOwnerRecord(gitDir);
+  if (existing) return requireRequestedOwner(existing);
   const record = {
     schema: OWNER_SCHEMA,
     id: randomBytes(16).toString('hex'),
@@ -147,13 +149,12 @@ export function ensureOwnerRecord({
   try {
     // A hard link publishes the complete private file atomically without
     // replacing an owner record written by a concurrent adopter.
-    linkSync(temporary, path);
+    link(temporary, path);
     unlinkSync(temporary);
   } catch (error) {
     rmSync(temporary, { force: true });
-    if (error?.code === 'EEXIST') {
-      return validateOwnerRecord(readOwnerRecord(gitDir), { worktreePath: realPath, branch });
-    }
+    // The concurrent winner may be another chat, so it gets the same identity check as an existing record.
+    if (error?.code === 'EEXIST') return requireRequestedOwner(readOwnerRecord(gitDir));
     throw error;
   }
   return record;

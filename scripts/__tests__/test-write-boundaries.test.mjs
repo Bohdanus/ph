@@ -934,8 +934,8 @@ const REVIEWED = {
   },
   'ownership-orchestration.test.mjs': {
     scope:
-      'Git and filesystem fixtures create temporary repositories and archives under unique OS temporary directories; cleaned up in afterEach. The process-scan cases make empty unique temporary directories and run a read-only node child (directly and under /bin/sh) with its cwd inside them.',
-    patterns: `filesystem-write:mkdtempSync=3 subprocess:execFileSync=5 filesystem-write:writeFileSync=10 filesystem-write:rmSync=1 filesystem-write:mkdirSync=6 subprocess:spawnSync=2 filesystem-write:utimesSync=2`,
+      'Git and filesystem fixtures create temporary repositories and archives under unique OS temporary directories; cleaned up in afterEach. The process-scan cases make empty unique temporary directories and run a read-only node child (directly and under /bin/sh) with its cwd inside them. The adoption-race cases hard-link an owner record inside the fixture Git directory.',
+    patterns: `filesystem-write:mkdtempSync=3 subprocess:execFileSync=5 filesystem-write:writeFileSync=11 filesystem-write:rmSync=1 filesystem-write:mkdirSync=7 subprocess:spawnSync=2 filesystem-write:utimesSync=2 filesystem-write:linkSync=1`,
   },
   'path-identity.test.mjs': {
     scope:
