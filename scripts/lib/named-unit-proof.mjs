@@ -32,6 +32,16 @@ function validProvenance(value) {
   );
 }
 
+// A suite or module with its own errors had a failing hook or setup. Its state is not usable on its own: Vitest also
+// marks a suite failed when only a sibling test failed, so the errors, not the state, carry the evidence.
+function hasErrors(task) {
+  if (task.result == null) return false;
+  if (!record(task.result) || (task.result.errors != null && !Array.isArray(task.result.errors))) {
+    throw new Error('task-tree');
+  }
+  return (task.result.errors?.length ?? 0) > 0;
+}
+
 function relativeFile(value) {
   return (
     typeof value === 'string' &&
@@ -46,8 +56,12 @@ function relativeFile(value) {
 
 function absolute(value) {
   if (typeof value !== 'string' || value.length > 4096 || value.includes('\0')) return null;
-  const normalized = value.replaceAll('\\', '/');
-  if (!normalized.startsWith('/') && !/^[A-Za-z]:\//.test(normalized)) return null;
+  // A backslash separates path parts only in a Windows drive path; in a POSIX path it is a filename character, so
+  // treating it as a separator would let a different file match.
+  const windows = /^[A-Za-z]:[\\/]/.test(value);
+  if (!windows && value.includes('\\')) return null;
+  const normalized = windows ? value.replaceAll('\\', '/') : value;
+  if (!normalized.startsWith('/') && !windows) return null;
   return posix.normalize(normalized);
 }
 
@@ -129,22 +143,33 @@ export function readNamedUnitProof({ blob, expected, observed, root, file, suite
   let focused = false;
   let visited = 0;
   const ancestors = new Set();
-  function visit(task, names, depth, executable = true) {
+  function visit(task, names, depth, executable, inRequestedFile, hookFailed) {
     if (!record(task) || depth > MAX_DEPTH || ++visited > MAX_TASKS || ancestors.has(task))
       throw new Error('task-tree');
     if (task.containsOnly != null && typeof task.containsOnly !== 'boolean') throw new Error('task-mode');
     if (task.containsOnly === true || task.mode === 'only') focused = true;
     if (task.type === 'test') {
-      if (task.name === test && names.length === suite.length && names.every((name, i) => name === suite[i])) {
-        matches.push({ task, executable });
+      if (typeof task.name !== 'string' || !['run', 'skip', 'todo', 'only'].includes(task.mode)) {
+        throw new Error('task-tree');
+      }
+      if (task.result != null && !record(task.result)) throw new Error('task-tree');
+      if (
+        inRequestedFile &&
+        task.name === test &&
+        names.length === suite.length &&
+        names.every((name, i) => name === suite[i])
+      ) {
+        matches.push({ task, executable, hookFailed });
       }
       return;
     }
     if (task.type !== 'suite' || typeof task.name !== 'string' || !Array.isArray(task.tasks))
       throw new Error('task-tree');
     if (!['run', 'skip', 'todo', 'only'].includes(task.mode)) throw new Error('task-mode');
+    const failedHere = hookFailed || hasErrors(task);
     ancestors.add(task);
-    for (const child of task.tasks) visit(child, [...names, task.name], depth + 1, executable && task.mode === 'run');
+    for (const child of task.tasks)
+      visit(child, [...names, task.name], depth + 1, executable && task.mode === 'run', inRequestedFile, failedHere);
     ancestors.delete(task);
   }
   try {
@@ -154,10 +179,13 @@ export function readNamedUnitProof({ blob, expected, observed, root, file, suite
       if (module.containsOnly != null && typeof module.containsOnly !== 'boolean') return invalid('module-mode');
       if (module.containsOnly === true || module.mode === 'only') return invalid('focused-run');
       if (!['run', 'skip', 'todo'].includes(module.mode)) return invalid('module-mode');
-      if (absolute(module.filepath) !== posix.join(base, file)) continue;
-      if (++fileMatches > 1) return { version: 1, status: 'ambiguous' };
+      // Every module is walked under the same bounds so a focused, malformed or cyclic task tree anywhere in the
+      // report is refused; only the requested file can supply the named test.
+      const inRequestedFile = absolute(module.filepath) === posix.join(base, file);
+      if (inRequestedFile && ++fileMatches > 1) return { version: 1, status: 'ambiguous' };
       ancestors.add(module);
-      for (const child of module.tasks) visit(child, [], 0, module.mode === 'run');
+      const moduleFailed = hasErrors(module);
+      for (const child of module.tasks) visit(child, [], 0, module.mode === 'run', inRequestedFile, moduleFailed);
       ancestors.delete(module);
     }
   } catch {
@@ -166,7 +194,7 @@ export function readNamedUnitProof({ blob, expected, observed, root, file, suite
   if (focused) return invalid('focused-run');
   if (!matches.length) return { version: 1, status: 'missing' };
   if (matches.length !== 1) return { version: 1, status: 'ambiguous' };
-  const { task, executable } = matches[0];
+  const { task, executable, hookFailed } = matches[0];
   if (!executable) return { version: 1, status: 'not-executed' };
   const state = task.result?.state;
   if (task.mode === 'skip' || task.mode === 'todo' || !state || state === 'skip' || state === 'todo') {
@@ -175,6 +203,10 @@ export function readNamedUnitProof({ blob, expected, observed, root, file, suite
   if (task.mode !== 'run') return invalid('task-mode');
   if (state === 'fail') return { version: 1, status: 'failure' };
   if (state !== 'pass') return { version: 1, status: 'not-executed' };
+  if (hookFailed) return { version: 1, status: 'failure', reason: 'ancestor-hook-failure' };
+  if (task.result.errors != null && (!Array.isArray(task.result.errors) || task.result.errors.length)) {
+    return invalid('leaf-errors');
+  }
   if (task.fails === true) return { version: 1, status: 'expected-failure' };
   if (task.fails != null && task.fails !== false) return invalid('fails-flag');
   for (const count of [task.result.retryCount, task.result.repeatCount]) {

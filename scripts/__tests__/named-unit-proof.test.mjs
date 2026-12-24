@@ -123,6 +123,145 @@ describe('named Vitest proof', () => {
     });
   });
 
+  describe('hook failures and shapes taken from a real Vitest 5.0.5 report', () => {
+    // Real shapes: a failing afterAll leaves its children `pass` but gives the suite `result.errors`; a failing
+    // sibling makes every ancestor `state: fail` with NO errors of its own; a failing beforeAll skips the children.
+    const withResult = (task, result) => ({ ...task, result });
+    const proof = (files, overrides) => readNamedUnitProof(request(files, overrides));
+
+    it('refuses a pass whose suite failed in a hook, but not one whose suite only failed because of a sibling', () => {
+      const afterFailed = withResult(suite('outer', [leaf('contract')]), {
+        state: 'fail',
+        errors: [{ message: 'boom' }],
+      });
+      expect(proof([module([afterFailed])])).toEqual({
+        version: 1,
+        status: 'failure',
+        reason: 'ancestor-hook-failure',
+      });
+      const siblingFailed = withResult(
+        suite('outer', [leaf('contract'), leaf('other', { result: { state: 'fail', errors: [{}] } })]),
+        { state: 'fail' }
+      );
+      expect(proof([withResult(module([siblingFailed]), { state: 'fail' })]).status).toBe('ordinary-pass');
+    });
+
+    it('applies a hook failure at any depth, on the module itself, and to expected failures', () => {
+      const deep = suite('outer', [withResult(suite('inner', [leaf('contract')]), { state: 'pass' })]);
+      const failedOuter = withResult(deep, { state: 'fail', errors: [{}] });
+      expect(proof([module([failedOuter])], { suite: ['outer', 'inner'] }).reason).toBe('ancestor-hook-failure');
+      expect(proof([withResult(file([leaf('contract')]), { state: 'fail', errors: [{}] })]).status).toBe('failure');
+      const known = withResult(suite('outer', [leaf('contract', { fails: true })]), { state: 'fail', errors: [{}] });
+      expect(proof([module([known])]).status).toBe('failure');
+    });
+
+    it('keeps a skipped child of a failed beforeAll as not executed', () => {
+      const beforeFailed = withResult(suite('outer', [leaf('contract', { mode: 'skip', result: { state: 'skip' } })]), {
+        state: 'fail',
+        errors: [{}],
+      });
+      expect(proof([module([beforeFailed])]).status).toBe('not-executed');
+    });
+
+    it('refuses malformed result and errors shapes, and a passing leaf that carries errors', () => {
+      for (const files of [
+        [module([withResult(suite('outer', [leaf('contract')]), { state: 'fail', errors: 'x' })])],
+        [module([withResult(suite('outer', [leaf('contract')]), 'garbage')])],
+        [withResult(file([leaf('contract')]), { errors: {} })],
+      ]) {
+        expect(proof(files)).toMatchObject({ status: 'invalid', reason: 'task-tree' });
+      }
+      expect(proof([file([leaf('contract', { result: { state: 'pass', errors: [{}] } })])])).toMatchObject({
+        status: 'invalid',
+        reason: 'leaf-errors',
+      });
+      expect(proof([file([leaf('contract', { result: { state: 'pass', errors: 'x' } })])])).toMatchObject({
+        reason: 'leaf-errors',
+      });
+      expect(proof([file([leaf('contract', { result: { state: 'pass', errors: [] } })])]).status).toBe('ordinary-pass');
+    });
+  });
+
+  describe('path identity and leaf shape', () => {
+    const proof = (files, overrides) => readNamedUnitProof(request(files, overrides));
+
+    it('does not read a backslash in a POSIX path as a separator', () => {
+      const backslashed = { ...file([leaf('contract')]), filepath: '/checkout/src\\example.test.ts' };
+      expect(proof([backslashed]).status).toBe('missing');
+      expect(proof([backslashed, file([leaf('contract')])]).status).toBe('ordinary-pass');
+      expect(proof([], { root: '/check\\out' })).toMatchObject({ status: 'invalid', reason: 'identity' });
+    });
+
+    it('still reads a Windows drive path with backslashes, and rejects a bare relative module path', () => {
+      const windows = { ...file([leaf('contract')]), filepath: 'C:\\repo\\src\\example.test.ts' };
+      expect(proof([windows], { root: 'C:\\repo' }).status).toBe('ordinary-pass');
+      expect(proof([{ ...file([leaf('contract')]), filepath: 'src/example.test.ts' }]).status).toBe('missing');
+    });
+
+    it('refuses a malformed leaf anywhere in the report', () => {
+      const other = (task) => ({ ...module([suite('outer', [task])]), filepath: '/checkout/src/other.test.ts' });
+      for (const bad of [
+        { type: 'test', name: 'x', mode: 'bogus', result: { state: 'pass' } },
+        { type: 'test', name: 7, mode: 'run', result: { state: 'pass' } },
+        { type: 'test', name: 'x', mode: 'run', result: 'garbage' },
+        { type: 'test', name: 'x', result: { state: 'pass' } },
+      ]) {
+        expect(proof([file([leaf('contract')]), other(bad)])).toMatchObject({ status: 'invalid', reason: 'task-tree' });
+      }
+    });
+  });
+
+  describe('other modules in the same report', () => {
+    const other = (tasks, extra = {}) => ({ ...module(tasks), filepath: '/checkout/src/other.test.ts', ...extra });
+    const target = () => file([leaf('contract')]);
+    const proof = (files) => readNamedUnitProof(request(files));
+
+    it('refuses a focused task nested anywhere in another module, by either focus flag', () => {
+      const onlySuite = { ...suite('outer', [leaf('x')]), mode: 'only' };
+      const onlyLeaf = { ...suite('outer', [leaf('x', { mode: 'only' })]) };
+      const containsOnly = { ...suite('outer', [leaf('x')]), containsOnly: true };
+      const deep = suite('a', [suite('b', [suite('c', [{ ...suite('d', [leaf('x')]), mode: 'only' }])])]);
+      for (const nested of [onlySuite, onlyLeaf, containsOnly, deep]) {
+        for (const files of [
+          [target(), other([nested])],
+          [other([nested]), target()],
+        ]) {
+          expect(proof(files)).toMatchObject({ status: 'invalid', reason: 'focused-run' });
+        }
+      }
+    });
+
+    it('refuses a malformed or cyclic task tree in another module instead of ignoring it', () => {
+      const cyclic = suite('outer', []);
+      cyclic.tasks.push(cyclic);
+      const badMode = { ...suite('outer', [leaf('x')]), mode: 'bogus' };
+      const badChild = suite('outer', [{ type: 'unknown', name: 'x' }]);
+      const badFlag = { ...suite('outer', [leaf('x')]), containsOnly: 'false' };
+      for (const nested of [cyclic, badMode, badChild, badFlag]) {
+        expect(proof([target(), other([nested])])).toMatchObject({ status: 'invalid', reason: 'task-tree' });
+      }
+    });
+
+    it('does not let another module supply, hide or duplicate the named test', () => {
+      const same = other([suite('outer', [leaf('contract')])]);
+      expect(proof([target(), same]).status).toBe('ordinary-pass');
+      expect(proof([same]).status).toBe('missing');
+      expect(proof([target(), other([suite('outer', [leaf('contract', { result: { state: 'fail' } })])])]).status).toBe(
+        'ordinary-pass'
+      );
+    });
+
+    it('counts other modules against the same task bound', () => {
+      const many = other([
+        suite(
+          'outer',
+          Array.from({ length: 100_001 }, (_, i) => leaf('t' + i))
+        ),
+      ]);
+      expect(proof([target(), many])).toMatchObject({ status: 'invalid', reason: 'task-tree' });
+    });
+  });
+
   it('accepts a bounded flat table above the old node limit', () => {
     const table = JSON.parse(blob([file([leaf('contract')])]));
     // Representative node and field counts from real CI shards, without committing CI artifacts.
