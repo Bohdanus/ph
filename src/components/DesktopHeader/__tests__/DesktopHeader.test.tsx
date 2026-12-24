@@ -1,3 +1,4 @@
+import { documentRequestCount } from '../../../hooks/document-requests.ts';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import DesktopHeader from '../DesktopHeader.tsx';
@@ -6,6 +7,11 @@ import { createMockLayer, createMockLayers } from '../../../__tests__/fixtures/l
 import { setViewportWidth } from '../../../test/setup.ts';
 import type { ToolArgs, ToolName } from '../../../contexts/tool-types.ts';
 import { DEFAULT_VIEW_STATE, type ViewState } from '../../../contexts/view-state.ts';
+import {
+  SECOND_PHOTO_UNAVAILABLE_REASON,
+  SecondPhotoOpenContext,
+  type SecondPhotoOpenContextValue,
+} from '../../../contexts/second-photo-open-context.ts';
 
 const committedLayers = createMockLayers(1);
 
@@ -155,17 +161,71 @@ const defaultStore = {
  * The real `UnsavedChangesProvider`, not a mock of it: the guard under test is the one the
  * provider owns, and it reads the same mocked `useStore` this file already installs.
  */
-function renderHeader() {
+function renderHeader(
+  secondPhoto: SecondPhotoOpenContextValue = {
+    enabled: false,
+    available: false,
+    busy: false,
+    unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
+    openPicker: vi.fn(),
+  }
+) {
   return render(
-    <UnsavedChangesProvider>
-      <DesktopHeader />
-    </UnsavedChangesProvider>
+    <SecondPhotoOpenContext.Provider value={secondPhoto}>
+      <UnsavedChangesProvider>
+        <DesktopHeader />
+      </UnsavedChangesProvider>
+    </SecondPhotoOpenContext.Provider>
   );
 }
 
 function openMenu(name: 'File' | 'Tools' | 'Image' | 'Select' | 'Edit' | 'View') {
   fireEvent.click(screen.getByRole('button', { name }));
 }
+
+describe('Add Photo', () => {
+  it.each([
+    ['another add is running', true, true],
+    ['there is no photo to add to', false, false],
+  ])('disables Add Photo while %s', (_when, busy, hasImage) => {
+    storeState.hasImage = hasImage;
+    try {
+      renderHeader({
+        enabled: true,
+        available: true,
+        busy,
+        unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
+        openPicker: vi.fn(),
+      });
+      openMenu('File');
+      expect(screen.getByTestId('header-file-add-photo-button')).toBeDisabled();
+    } finally {
+      storeState.hasImage = true;
+    }
+  });
+
+  it('hides Add Photo when the default-off feature flag is disabled', () => {
+    renderHeader();
+    openMenu('File');
+
+    expect(screen.queryByTestId('header-file-add-photo-button')).not.toBeInTheDocument();
+  });
+
+  it('shows Add Photo as unavailable when the flag is on but admission is not installed', () => {
+    renderHeader({
+      enabled: true,
+      available: false,
+      busy: false,
+      unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
+      openPicker: vi.fn(),
+    });
+    openMenu('File');
+
+    const addPhoto = screen.getByTestId('header-file-add-photo-button');
+    expect(addPhoto).toBeDisabled();
+    expect(addPhoto).toHaveAttribute('title', SECOND_PHOTO_UNAVAILABLE_REASON);
+  });
+});
 
 /**
  * `Image ▸ Adjustments` is a two-level menu, so reaching an item needs the host opened and
@@ -979,6 +1039,19 @@ describe('DesktopHeader', () => {
 
     await waitFor(() => expect(file.openLoadImageDialog).toHaveBeenCalledTimes(1));
   });
+
+  it.each(['header-file-new-button', 'header-file-open-button'])(
+    'counts %s as a request at the click, before the discard prompt is answered',
+    async (testId) => {
+      storeState.hasUnsavedChanges = true;
+      renderHeader();
+      const requests = documentRequestCount();
+      await openDiscardPrompt(testId);
+      // PEWORK-628: a photo still loading must give way to a choice made while this prompt is up.
+      expect(documentRequestCount()).toBe(requests + 1);
+      await declineDiscard();
+    }
+  );
 
   it('shows Confirm dialog when opening file with unsaved changes', async () => {
     storeState.hasUnsavedChanges = true;

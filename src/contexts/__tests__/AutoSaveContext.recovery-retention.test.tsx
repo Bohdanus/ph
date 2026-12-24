@@ -1,3 +1,4 @@
+import { documentRequestCount } from '../../hooks/document-requests.ts';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement, type ReactNode } from 'react';
@@ -201,9 +202,11 @@ describe('AutoSaveProvider recovery retention (real StoreProvider)', () => {
     let app = await reload();
     expect(app.autoSave.autosaveMetadata).toEqual(A_METADATA);
 
+    const requests = documentRequestCount();
     await act(async () => {
       await app.autoSave.recoverFromAutosave();
     });
+    expect(documentRequestCount()).toBe(requests + 1); // a recovery is a request (PEWORK-628)
     expect(Object.keys(app.store.layers).sort()).toEqual(['a-background', 'a-stroke']);
     // The recovered document is still unsaved work, not a clean open.
     expect(app.store.hasUnsavedChanges).toBe(true);

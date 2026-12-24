@@ -991,6 +991,10 @@ const MODULE_STATE: Readonly<Record<string, readonly [ModuleStateVerdict, string
   ],
   'src/contexts/materialization.ts nextNestedKeyId': ['app-global', 'a monotonic key counter'],
   'src/contexts/render-telemetry.ts lastNotificationAt': ['app-global', 'telemetry'],
+  'src/contexts/second-photo-open-admission.ts installedEvidence': [
+    'app-global',
+    'the reviewed decoder evidence for this browser, shared by every photo',
+  ],
   'src/contexts/render-telemetry.ts latestSummary': ['app-global', 'telemetry'],
   'src/contexts/render-telemetry.ts nextWriteIndex': ['app-global', 'telemetry'],
   'src/contexts/render-telemetry.ts pendingNotification': ['app-global', 'telemetry'],
@@ -1006,6 +1010,7 @@ const MODULE_STATE: Readonly<Record<string, readonly [ModuleStateVerdict, string
     'session-gated',
     'one document-committing gesture at a time: the model refuses activation, close and replace of the active session while it is open',
   ],
+  'src/hooks/document-requests.ts requestCount': ['app-global', 'a monotonic count of replacement requests'],
   'src/hooks/dragCursorLock.ts liveLocks': ['app-global', 'a cursor lock count'],
   'src/hooks/selection-drag-preview.ts preview': [
     'session-gated',
@@ -1342,7 +1347,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const lets = moduleLevelLets();
     expect(lets.filter((l) => !Object.hasOwn(MODULE_STATE, l))).toEqual([]);
     expect(Object.keys(MODULE_STATE).filter((l) => !lets.includes(l))).toEqual([]);
-    expect(lets.length).toBe(22);
+    expect(lets.length).toBe(24);
     expect(read('src/contexts/useFile.tsx')).not.toMatch(/lastExportMarker|getLastExportMarker|exportMarkerSeq/);
   });
 

@@ -19,10 +19,10 @@
  *
  * Gestures, IME and drafts must be settled by the caller before any of these run; this module does not defer them.
  * PEWORK-628 production integration: WorkspaceProvider constructs one binding for the StoreProvider lifetime, and the
- * WorkspaceCarousel routes session switching and explicit close requests through it. The existing File > Open/New
- * routes still replace the live document; no picker calls addPhoto and no second-open admission route or feature flag
- * exists yet. Single-photo opening therefore keeps its existing behavior, and this binding alone does not enable
- * multiple-image opening.
+ * WorkspaceCarousel routes session switching and explicit close requests through it. File > Add Photo uses a separate
+ * static-PNG admission route and this binding's addPhoto operation; File > Open/New retain their existing one-photo
+ * replacement behavior. The Add Photo route remains unavailable unless its reviewed decoder profile and shared memory
+ * ledger are active.
  */
 import { captureDocumentSlice, isDocumentSlice, type DocumentSlice } from './document-slice.ts';
 import type { Action, StoreData } from './StoreContext.tsx';
