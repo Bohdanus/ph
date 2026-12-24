@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { createMockCanvasContext as createFixtureContext } from './canvas.ts';
+import { PixelContext } from './pixelCanvas.ts';
 import { createMockCanvasContext as createSetupContext } from '../../test/setup.ts';
 
 describe('canvas fixture contract: both createMockCanvasContext exports share the same base API', () => {
@@ -117,5 +118,43 @@ describe('canvas fixture contract: both createMockCanvasContext exports share th
 
     expect(fixturePattern).toBeNull();
     expect(setupPattern).toBeNull();
+  });
+});
+
+describe('pixel canvas fixture: clearRect', () => {
+  const filled = () => {
+    const context = new PixelContext(3, 2);
+    context.fillStyle = '#c86432';
+    context.fillRect(0, 0, 3, 2);
+    return context;
+  };
+  /** The alpha of every pixel, row by row. */
+  const alphas = (context: PixelContext) =>
+    Array.from(context.getImageData(0, 0, 3, 2).data).filter((_, i) => i % 4 === 3);
+
+  it('zeroes every channel of the covered pixels and no others', () => {
+    const context = filled();
+    context.clearRect(1, 0, 1, 2);
+    expect(Array.from(context.getImageData(0, 0, 3, 1).data)).toEqual([
+      200, 100, 50, 255, 0, 0, 0, 0, 200, 100, 50, 255,
+    ]);
+    expect(alphas(context)).toEqual([255, 0, 255, 255, 0, 255]);
+  });
+
+  it('clips a rectangle that overhangs the surface', () => {
+    const context = filled();
+    context.clearRect(2, 1, 10, 10);
+    expect(alphas(context)).toEqual([255, 255, 255, 255, 255, 0]);
+  });
+
+  it.each([
+    ['left of the surface', [-5, 0, 2, 2]],
+    ['above the surface', [0, -5, 3, 2]],
+    ['of no width', [1, 0, 0, 2]],
+    ['at a non-number', [Number.NaN, 0, 3, 2]],
+  ] as const)('leaves everything for a rectangle %s', (_name, [x, y, width, height]) => {
+    const context = filled();
+    context.clearRect(x, y, width, height);
+    expect(alphas(context)).toEqual([255, 255, 255, 255, 255, 255]);
   });
 });
