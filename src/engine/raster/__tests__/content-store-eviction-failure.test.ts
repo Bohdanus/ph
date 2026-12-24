@@ -4,8 +4,8 @@
  * `#makeRoom` checks that enough can be freed before it evicts anything, so a BUDGET refusal changes nothing. It then evicts
  * its candidates one at a time, saving each to the backing first. If the backing fails on the second candidate, the first is
  * already evicted. The existing test 'when a save fails part-way, what was already evicted stays restorable and nothing is
- * lost' (content-store.test.ts) records that as intended, while the module header says "a refusal changes nothing". This file
- * pins the exact current behaviour so the contract is truthful whichever way the owner decides:
+ * lost' (content-store.test.ts) and the module header record that as intended. This file pins the exact current behaviour so
+ * the contract is truthful whichever way the owner decides:
  *
  *   - CURRENT (passing tests): a refusal caused by a backing failure may leave earlier candidates evicted. They were saved
  *     first, so no byte is lost, but residency, the eviction counter and the backing contents DO change, and content that was
@@ -296,9 +296,8 @@ describe('the restore path makes room the same way', () => {
 
 describe('a backing that re-enters the store from save()', () => {
   // `ContentBacking` does not forbid it, and a repair that separates saving from dropping must not turn it into corruption.
-  // CAUTION (PEMSG-1232/1279): this test passes only because MemoryBacking.save throws on `payload.slice()` of the released
-  // candidate's null bytes, which turns the put into a spurious refusal. It does NOT show the accounting is sound: see the
-  // non-throwing backing in the next describe block, where the same re-entrancy succeeds and the accounting is wrong.
+  // MemoryBacking.save throws on a null payload, which can hide a stale candidate behind a refusal (PEMSG-1232/1279). The
+  // next describe block repeats the release with a backing that does not throw. More re-entry: content-store-reentry.test.ts.
   it('releasing a later candidate while an earlier one is being saved keeps the accounting consistent', async () => {
     const s = setup();
     const save = s.backing.save.bind(s.backing);
@@ -320,23 +319,21 @@ describe('a backing that re-enters the store from save()', () => {
     s.pin.release();
   });
 
-  it.fails(
-    'pinning a later candidate while an earlier one is being saved keeps the pinned bytes resident',
-    async () => {
-      const s = setup();
-      const save = s.backing.save.bind(s.backing);
-      let lease: ReturnType<ContentStore['tryAcquire']> = null;
-      s.backing.save = (id, payload) => {
-        save(id, payload);
-        if (id === s.a) lease = s.store.tryAcquire(s.b, 'reentrant-reader'); // b is the next candidate
-      };
-      await codeOf(() => s.store.put(BIG, big()));
-      expect(lease).not.toBeNull();
-      // The candidate list was fixed before the save, so b is dropped although it is now pinned.
-      expect(() => lease!.copy()).not.toThrow();
-      s.pin.release();
-    }
-  );
+  it('pinning a later candidate while an earlier one is being saved keeps the pinned bytes resident', async () => {
+    const s = setup();
+    const save = s.backing.save.bind(s.backing);
+    let lease: ReturnType<ContentStore['tryAcquire']> = null;
+    s.backing.save = (id, payload) => {
+      save(id, payload);
+      if (id === s.a) lease = s.store.tryAcquire(s.b, 'reentrant-reader'); // b is the next candidate
+    };
+    // Only `a` can be freed once b is pinned, so the two-tile put is refused.
+    expect(await codeOf(() => s.store.put(BIG, big()))).toBe('budget');
+    expect(lease).not.toBeNull();
+    expect(lease!.copy()).toEqual(tile(2));
+    expect(s.store.stats()).toMatchObject({ evictions: 1, residentBytes: 2 * TILE, reservedBytes: 0 });
+    s.pin.release();
+  });
 });
 
 /**
@@ -367,44 +364,41 @@ function reentrantSetup() {
 }
 
 describe('re-entrant release with a backing that does not throw (PEMSG-1279, finding on PEWORK-316)', () => {
-  // The candidate list is fixed before the first save, and #evictRecord never re-checks whether a candidate was freed (or has
-  // lost its bytes) in the meantime. A backing that releases the next candidate from inside save() therefore gets that
-  // candidate evicted a second time: its bytes leave the resident count twice, and a null payload is saved under its id.
-  it('CURRENT: the put succeeds, b is counted out twice (residentBytes 128 while 192 bytes are resident) and null is saved under b', () => {
+  // A candidate list fixed before the first save evicted the released candidate a second time: its bytes left the resident
+  // count twice (128 counted while 192 were resident) and a null payload was saved under its id.
+  it('the put succeeds, b is counted out once (192 bytes resident and counted) and nothing is saved under b', () => {
     const s = reentrantSetup();
-    const bigId = s.store.put(BIG, big()); // does not throw: the refusal MemoryBacking produces is absent here
+    const bigId = s.store.put(BIG, big()); // the room b left is enough: no refusal and no second eviction
     expect(s.store.isResident(bigId)).toBe(true);
     expect(s.store.isResident(s.p)).toBe(true);
     expect(s.store.has(s.b)).toBe(false); // released by the backing
     const trulyResident = TILE /* p */ + 2 * TILE; /* the new two-tile content */
     expect(trulyResident).toBe(192);
-    expect(s.store.stats()).toMatchObject({ evictions: 2, residentBytes: 128, reservedBytes: 0 });
-    expect(s.backing.saved.get(s.b)).toBeNull(); // a null payload was handed to save() for the released candidate
+    expect(s.store.stats()).toMatchObject({ evictions: 1, residentBytes: trulyResident, reservedBytes: 0 });
+    expect([...s.backing.saved.keys()]).toEqual([s.a]);
+    expect(s.store.verify()).toEqual([]);
     s.pin.release();
   });
 
-  it.fails(
-    'residentBytes equals the bytes that are actually resident after a candidate was released during an earlier save',
-    () => {
-      const s = reentrantSetup();
-      let outcome = 'put';
-      let bigId: ContentId | null = null;
-      try {
-        bigId = s.store.put(BIG, big());
-      } catch {
-        outcome = 'refused'; // a safe refusal is also a correct repair
-      }
-      const actual =
-        [s.a, s.b, s.p].filter((id) => s.store.has(id) && s.store.isResident(id)).length * TILE +
-        (bigId !== null && s.store.isResident(bigId) ? 2 * TILE : 0);
-      expect(['put', 'refused']).toContain(outcome);
-      expect(s.store.stats().residentBytes).toBe(actual);
-      expect(s.store.stats().residentBytes).toBeLessThanOrEqual(s.store.budgetBytes);
-      s.pin.release();
+  it('residentBytes equals the bytes that are actually resident after a candidate was released during an earlier save', () => {
+    const s = reentrantSetup();
+    let outcome = 'put';
+    let bigId: ContentId | null = null;
+    try {
+      bigId = s.store.put(BIG, big());
+    } catch {
+      outcome = 'refused'; // a safe refusal is also a correct repair
     }
-  );
+    const actual =
+      [s.a, s.b, s.p].filter((id) => s.store.has(id) && s.store.isResident(id)).length * TILE +
+      (bigId !== null && s.store.isResident(bigId) ? 2 * TILE : 0);
+    expect(['put', 'refused']).toContain(outcome);
+    expect(s.store.stats().residentBytes).toBe(actual);
+    expect(s.store.stats().residentBytes).toBeLessThanOrEqual(s.store.budgetBytes);
+    s.pin.release();
+  });
 
-  it.fails('no payload is saved under an id whose bytes are gone', () => {
+  it('no payload is saved under an id whose bytes are gone', () => {
     const s = reentrantSetup();
     try {
       s.store.put(BIG, big());
