@@ -77,6 +77,22 @@ const DEFAULT_MAX_CACHE_BYTES = 64 * 1024 * 1024;
 const DEFAULT_MAX_CACHE_ENTRIES = 64;
 const MAX_RELEASE_FAILURES = 32;
 
+/**
+ * A cache byte count or limit must be a non-negative safe integer. `NaN` would poison `cacheBytes` permanently
+ * (every later comparison is false, so nothing is ever evicted), a negative size would under-count, and a value
+ * past `Number.MAX_SAFE_INTEGER` loses the exactness that eviction arithmetic relies on. Zero is valid: a zero
+ * byte budget evicts every released entry, and a zero-byte entry costs nothing.
+ */
+function isValidByteCount(value: number): boolean {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+function requireByteCount(name: string, value: number): void {
+  if (!isValidByteCount(value)) {
+    throw new RangeError(`${name} must be a non-negative safe integer, received ${String(value)}`);
+  }
+}
+
 function bitmapDimension(bitmap: BitmapSource, dimension: 'width' | 'height'): number {
   const value = bitmap[dimension];
   return typeof value === 'number' && Number.isFinite(value) ? Math.max(1, Math.ceil(value)) : 1;
@@ -142,6 +158,8 @@ export class AssetRegistry {
   constructor(options: AssetRegistryOptions = {}) {
     this.maxCacheBytes = options.maxCacheBytes ?? DEFAULT_MAX_CACHE_BYTES;
     this.maxCacheEntries = options.maxCacheEntries ?? DEFAULT_MAX_CACHE_ENTRIES;
+    requireByteCount('maxCacheBytes', this.maxCacheBytes);
+    requireByteCount('maxCacheEntries', this.maxCacheEntries);
     this.onReleaseError = options.onReleaseError;
   }
 
@@ -367,6 +385,8 @@ export class AssetRegistry {
     if (this.shutdownComplete) {
       throw new DOMException('Materialization refused after asset registry shutdown', 'AbortError');
     }
+    // Refuse an invalid explicit size before the producer runs or any document state is touched.
+    if (input.byteSize !== undefined) requireByteCount('byteSize', input.byteSize);
     const documentId = input.documentId;
     if (documentId !== undefined && !this.documentGenerations.has(documentId)) {
       this.documentGenerations.set(documentId, 0);
@@ -416,13 +436,21 @@ export class AssetRegistry {
           throw new DOMException('Materialization invalidated by document disposal', 'AbortError');
         }
 
+        const byteSize =
+          input.byteSize ?? bitmapDimension(result.bitmap, 'width') * bitmapDimension(result.bitmap, 'height') * 4;
+        // A computed size can overflow the safe range, and adding it to the running total can too. The produced
+        // bitmap was never adopted, so it is disposed exactly once here and nothing is inserted.
+        if (!isValidByteCount(byteSize) || !Number.isSafeInteger(this.cacheBytes + byteSize)) {
+          disposeOwnedBitmap(result.bitmap);
+          throw new RangeError(`Materialization byte size is not a safe cache size: ${String(byteSize)}`);
+        }
+
         const entry: CacheEntry = {
           cacheKey,
           key: input.key,
           documentId,
           bitmap: result.bitmap,
-          byteSize:
-            input.byteSize ?? bitmapDimension(result.bitmap, 'width') * bitmapDimension(result.bitmap, 'height') * 4,
+          byteSize,
           metadata: result.metadata,
           // Reserve the first lease before cache eviction. Concurrent waiters
           // retain below after the shared producer resolves.
