@@ -1,5 +1,5 @@
 /**
- * PEWORK-410: one full push gate for the pair of pushes that publish `main`.
+ * PEWORK-410: one publication gate for the pair of pushes that publish `main`.
  *
  * `publish-main` runs the gate once, before the first ref write, on a clean checkout of the exact candidate, and
  * records a proof bound to what it gated: the commit and tree, the two remote tips it started from, the push
@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { PUSH_GATE_COMMANDS } from '../gate-push.mjs';
+import { PUBLISH_GATE_COMMANDS } from '../gate-push.mjs';
 import { runQuiet } from '../quiet-command.mjs';
 import { processIsAlive } from './owned-lock.mjs';
 import {
@@ -40,7 +40,7 @@ const MAIN_REF = 'refs/heads/main';
 export const hashUrl = (url) => createHash('sha256').update(url).digest('hex');
 export const hashDestinations = (urls) => [...new Set(urls)].map(hashUrl).sort();
 
-export const currentGateHash = () => gateDefinitionHash(PUSH_GATE_COMMANDS);
+export const currentGateHash = () => gateDefinitionHash(PUBLISH_GATE_COMMANDS);
 
 /**
  * Every push URL of `remote` (`pushurl` and `pushInsteadOf` count). Throws when there is none to name.
@@ -109,7 +109,7 @@ export function fileProofStore(commonDir) {
 }
 
 /**
- * The one full gate of a publication. It tests the working tree, so the checkout must be the candidate, clean,
+ * The one gate of a publication. It tests the working tree, so the checkout must be the candidate, clean,
  * before and after.
  * @returns {Promise<{ status: number }>} 75 means the gate deferred (nothing ran); any other non-zero failed.
  */

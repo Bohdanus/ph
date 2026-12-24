@@ -60,7 +60,8 @@ node scripts/publish-main.mjs --sha <40hex>   # from a clean task worktree whose
    their objects from the same URLs. Refuse multiple URLs or further URL rewriting before any gate or push. Both
    legs must be ordinary fast-forwards. A candidate that merges a diverged origin and mirror qualifies. A mirror
    commit that is in neither origin nor the candidate refuses.
-2. Run the full gate (`npm run gate:push`) **once**, before the first ref write, on a checkout that is clean and at
+2. Run the publication gate (`npm run gate:push` with `PH_HEAVY_REQUIRE_PROTECTION=1`: `test:meta`, `tsc`,
+   `build`, `test:smoke`) **once**, before the first ref write, on a checkout that is clean and at
    the candidate both before and after. Record the proof (`ph-publication-batch.json` in the git common dir): commit,
    tree, both starting tips, digests of both push destinations, gate definition, environment and time.
 3. One bounded CI wait, then re-read the live tips. A remote that moved after the gate stops the publication.
@@ -110,23 +111,24 @@ node scripts/publish-main.mjs --sha <candidate> --until-delivered <landing-sha> 
   permission: that round takes no lease (or, under a won lease, gives it back) and is retried at the next poll; if it
   persists to the end of the budget the result is `DEFERRED` (75).
 - The wait sits outside the lease and only retries acquisition. It never gates, pushes or polls CI by itself, so the
-  lease, the full gate, the CI guard, the ancestry rules, the pre-push proof and every exit code are unchanged. It is
+  lease, the publication gate, the CI guard, the ancestry rules, the pre-push proof and every exit code are unchanged. It is
   bounded by the clock and by a pause count derived from the budget (at most 120), so it cannot run forever.
 
-## Preparing a candidate (what repeatedly costs a 20-minute gate run)
+## Preparing a candidate (what repeatedly costs a gate run or a red CI)
 
 The publisher refuses before the gate when `origin/main` is not an ancestor of the candidate ("origin/main is not an ancestor of
 the reviewed commit"): another agent published since your local `main` last merged. Cheap recipe, in a clean task worktree
 created from local `main` (`npm run task:start -- publish-<date> --deps ci --chat <chat> --json`; `--deps ci` gives a real
-`node_modules`, a symlinked one is fine for specs but not for the full gate):
+`node_modules`, a symlinked one is fine for specs but not for the gate's build):
 
 ```sh
 git fetch origin main && git merge --no-ff --no-commit origin/main   # resolve conflicts, then commit "Merge origin/main into local main for publication"
 npx tsc -b && node scripts/publish-main.mjs --sha "$(git rev-parse HEAD)"
 ```
 
-The commit gate only runs tests for the files you changed; the full gate also runs suites that read your change from the
-outside. Run these two before publishing, they have failed the full gate after otherwise green commits:
+The commit gate runs no unit test, the publication gate runs only the meta and smoke tests, and hosted CI runs the full
+suite after publication. Run the tests for what you changed, and these two, which have failed a gate after otherwise
+green commits:
 
 - `npm run docs:tools` when a tool description or note changed (`docs/TOOLS.md` is generated and compared byte for byte);
 - `npx vitest --run scripts/__tests__/test-write-boundaries.test.mjs` when a script test was added or gained subprocess/filesystem

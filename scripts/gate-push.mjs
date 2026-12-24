@@ -5,13 +5,21 @@ import { gateDefinitionHash, recordPass, snapshotWorktree, verifyGateCheckout } 
 import { pushGateEnvironment } from './lib/vitest-worker-policy.mjs';
 import { runQuiet } from './quiet-command.mjs';
 
-export const PUSH_GATE_COMMANDS = [
-  // Fail fast: the registration and census guards take seconds and caused most publish failures, so they run
-  // before the 20-minute suite. They run again inside it; nothing is removed from the gate.
-  ['npm', ['run', '--silent', 'test:meta']],
-  ['npm', ['run', '--silent', 'test', '--', '--silent']],
-  ['npm', ['run', '--silent', 'test:performance']],
+/**
+ * Any other push: the registration and census guards, which take seconds and caused most publish failures.
+ * The full unit suite and the performance guard run in hosted CI on the published SHA.
+ */
+export const PUSH_GATE_COMMANDS = [['npm', ['run', '--silent', 'test:meta']]];
+/** A push that updates `main`: the guards, then typecheck, build and the named smoke tests. */
+export const PUBLISH_GATE_COMMANDS = [
+  ...PUSH_GATE_COMMANDS,
+  ['npm', ['run', '--silent', 'tsc']],
+  ['npm', ['run', '--silent', 'build']],
+  ['npm', ['run', '--silent', 'test:smoke']],
 ];
+/** A push that updates `main` runs the publication list; the hook and publish-main set this variable. */
+export const gateCommandsFor = (env) =>
+  env.PH_HEAVY_REQUIRE_PROTECTION === '1' ? PUBLISH_GATE_COMMANDS : PUSH_GATE_COMMANDS;
 
 /**
  * Runs every gate command in order and stops at the first failure. Returns 0 when all passed, else the
@@ -21,12 +29,13 @@ export const PUSH_GATE_COMMANDS = [
  * (see scripts/lib/push-gate-stamp.mjs). Recording is best effort and never changes the result.
  */
 export async function runPushGate({
-  commands = PUSH_GATE_COMMANDS,
+  commands,
   env = pushGateEnvironment(),
   cwd = process.cwd(),
   run = runQuiet,
   write = (line) => process.stderr.write(`${line}\n`),
 } = {}) {
+  const gate = commands ?? gateCommandsFor(env);
   // The state the gate starts from: a pass is stamped only if the checkout was clean here and is at the end.
   const before = snapshotWorktree(cwd);
   // The hook supplies Git's pushed object IDs. A direct, on-demand gate has no push to verify.
@@ -38,7 +47,7 @@ export async function runPushGate({
       return 1;
     }
   }
-  for (const [command, args] of commands) {
+  for (const [command, args] of gate) {
     const status = await run(command, args, { env, cwd });
     if (status !== 0) return Number.isInteger(status) && status > 0 && status <= 255 ? status : 1;
   }
@@ -50,7 +59,7 @@ export async function runPushGate({
       return 1;
     }
   }
-  const stamp = recordPass({ cwd, before, gateHash: gateDefinitionHash(commands) });
+  const stamp = recordPass({ cwd, before, gateHash: gateDefinitionHash(gate) });
   write(
     stamp.recorded
       ? `push gate: pass recorded for tree ${stamp.treeSha.slice(0, 9)}; a push of the same tree reuses it for two hours.`
