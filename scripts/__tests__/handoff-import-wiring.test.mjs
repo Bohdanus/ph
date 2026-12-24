@@ -307,5 +307,5 @@ describe('the import of the handoff documents', () => {
     expect(board.issueFiles(id)).toEqual(['src/a.ts', 'src/b.ts']);
     // Opens a real SQLite board; under the full parallel suite on a loaded
     // machine it can exceed the default 5 s, so allow headroom.
-  }, 30_000);
+  }, 180_000);
 });

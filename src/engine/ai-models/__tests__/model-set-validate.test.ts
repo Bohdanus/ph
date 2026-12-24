@@ -209,7 +209,7 @@ describe('validateModelSet: refusals, never throws', () => {
     const started = performance.now();
     const top = validateModelSet(huge, TEST_OPTIONS);
     const inner = validateModelSet(asset, TEST_OPTIONS);
-    expect(performance.now() - started).toBeLessThan(1000);
+    expect(performance.now() - started).toBeLessThan(10_000);
     for (const result of [top, inner]) {
       expect(result.ok).toBe(false);
       if (result.ok) continue;

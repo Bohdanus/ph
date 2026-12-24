@@ -245,7 +245,7 @@ export const ShapeToolArea = ({ className, overlayCtxRef }: ShapeHandlerProps) =
    * dialog's radius describes the shape it is about to create, and committing it into
    * `args` would silently rewrite the bar's Radius slider behind the user's back.
    */
-  const commitShape = (start: Point, end: Point, cornerRadius?: number) => {
+  const commitShape = (start: Point, end: Point, cornerRadius?: number): boolean => {
     const renderArgs = { ...args, ...(cornerRadius === undefined ? {} : { cornerRadius }) };
     const pos = shapeGeometryBounds({ start, end }, args.lineWidth, renderArgs);
 
@@ -271,14 +271,16 @@ export const ShapeToolArea = ({ className, overlayCtxRef }: ShapeHandlerProps) =
       editsActiveLayer && activeLayer
         ? replaceLayerSource(activeLayer.id, { kind: 'tool', args: newArgs, pos })
         : createLayerFromTool(fullArgs);
-    if (committed === null) return;
+    if (committed === null) return false;
 
     // The committed layer is now the source of truth; remove the preview so it is not painted twice.
     clearPreview();
+    return true;
   };
 
-  const handleDialogCreate = ({ width, height, fromCenter, cornerRadius }: CreateShapeParams) => {
-    if (!pendingShape) return;
+  const handleDialogCreate = ({ width, height, fromCenter, cornerRadius }: CreateShapeParams): boolean => {
+    // No pending shape means there is nothing to keep open for; the dialog may close.
+    if (!pendingShape) return true;
     const { anchor } = pendingShape;
 
     // Adobe's From Center is the drag's Alt/Option, applied to a size the dialog supplied.
@@ -290,7 +292,8 @@ export const ShapeToolArea = ({ className, overlayCtxRef }: ShapeHandlerProps) =
       ? { x: anchor.x + width / 2, y: anchor.y + height / 2 }
       : { x: anchor.x + width, y: anchor.y + height };
 
-    commitShape(start, end, cornerRadius);
+    // A refused write keeps the dialog (and the typed size) so the user is not left with nothing and no message.
+    return commitShape(start, end, cornerRadius);
   };
 
   const handlePointerCancel = (event: PointerEvent<HTMLDivElement>) => {

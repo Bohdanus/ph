@@ -233,10 +233,10 @@ export function filterHotPixels(mosaic: Mosaic, cfa: CfaPattern, options: HotPix
         if (found === 0) continue;
       }
       if (rejected || !(v > ratio * maxSame) || !(v - maxSame >= minExcess)) continue;
-      const n0 = at(x - 1, y);
-      const n1 = at(x + 1, y);
-      const n2 = at(x, y - 1);
-      const n3 = at(x, y + 1);
+      const n0 = width === 1 ? at(x, y - 1) : at(x - 1, y);
+      const n1 = width === 1 ? at(x, y + 1) : at(x + 1, y);
+      const n2 = height === 1 || width === 1 ? n0 : at(x, y - 1);
+      const n3 = height === 1 || width === 1 ? n1 : at(x, y + 1);
       const mean = (n0 + n1 + n2 + n3) / 4;
       const spread = Math.max(n0, n1, n2, n3) - Math.min(n0, n1, n2, n3);
       // Flat cross-channel neighbourhood that does not itself rise toward the pixel: a real highlight is
@@ -282,6 +282,43 @@ export function demosaicBayer(mosaic: Mosaic, cfa: CfaPattern): RgbImage {
   const { width, height, data } = mosaic;
   assertSize(width, height, data.length);
   assertPattern(cfa);
+  // A single row or column contains only green and one primary. Interpolate
+  // along the observed axis and use neutral chroma for the unobserved primary.
+  // A lone photosite supplies the only available value for all three channels.
+  if (width === 1 || height === 1) {
+    const out = new Float32Array(width * height * 3);
+    const length = Math.max(width, height);
+    const colorAt = (i: number) => cfaColorAt(cfa, width === 1 ? 0 : i, width === 1 ? i : 0);
+    const sample = (i: number) => {
+      const v = data[i]!;
+      return v > 0 && v < Infinity ? v : 0;
+    };
+    for (let i = 0; i < length; i++) {
+      const color = colorAt(i);
+      const value = sample(i);
+      const adjacent =
+        length === 1
+          ? value
+          : ((i > 0 ? sample(i - 1) : sample(i + 1)) + (i + 1 < length ? sample(i + 1) : sample(i - 1))) / 2;
+      const green = color === 'G' ? value : adjacent;
+      const red =
+        color === 'R'
+          ? value
+          : color === 'G' && length > 1 && colorAt(i > 0 ? i - 1 : i + 1) === 'R'
+            ? adjacent
+            : green;
+      const blue =
+        color === 'B'
+          ? value
+          : color === 'G' && length > 1 && colorAt(i > 0 ? i - 1 : i + 1) === 'B'
+            ? adjacent
+            : green;
+      out[3 * i] = Math.max(0, red);
+      out[3 * i + 1] = Math.max(0, green);
+      out[3 * i + 2] = Math.max(0, blue);
+    }
+    return { width, height, data: out };
+  }
   const { data: p, stride } = pad(mosaic);
   const rows = height + 2 * PAD;
   const colorAt = (px: number, py: number): CfaColor => cfaColorAt(cfa, px - PAD, py - PAD);

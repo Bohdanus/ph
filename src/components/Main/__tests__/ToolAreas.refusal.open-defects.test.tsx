@@ -1,6 +1,6 @@
-// PEWORK-617 open defects (independent review, 19 Dec): a refused Create-dialog OK throws away the typed size (CreateShapeDialog
-// closes unconditionally after onCreate) and a refused Draw stroke is dropped without any visible refusal (DrawToolArea ignores the
-// null from createLayerFromTool). Real StoreProvider + useLayers + usePointerPosition; a refusal is produced the way production can
+// PEWORK-617 (independent review, 19 Dec) found two silent discards: a refused Create-dialog OK threw away the typed size
+// (CreateShapeDialog closed unconditionally after onCreate) and a refused Draw stroke was dropped without any visible refusal
+// (DrawToolArea ignored the null from createLayerFromTool). Both are fixed and pinned here. Real StoreProvider + useLayers + usePointerPosition; a refusal is produced the way production can
 // produce one. A refused Shape DRAG that leaves a ghost preview is a policy question and is deliberately not pinned here.
 import { act, fireEvent, render } from '@testing-library/react';
 import { useLayoutEffect } from 'react';
@@ -13,7 +13,13 @@ import {
   releaseDocumentGesture,
   resetDocumentGestures,
 } from '../../../hooks/document-gesture.ts';
-import { useCommandStatus } from '../../../hooks/command-status-store.ts';
+import {
+  clearCommandStatus,
+  commandStatusScope,
+  reportCommandRefusal,
+  setCommittedCommandScope,
+  useCommandStatus,
+} from '../../../hooks/command-status-store.ts';
 import { toolProcessors, type ToolResult } from '../../../tools/toolProcessors.ts';
 import { DrawToolArea } from '../DrawToolArea.tsx';
 import { ShapeToolArea } from '../ShapeToolArea.tsx';
@@ -133,9 +139,16 @@ const drag = (x: number, y: number, pointerId = 1) =>
 const release = (x: number, y: number, pointerId = 1) =>
   act(() => void fireEvent.pointerUp(area(), { button: 0, buttons: 0, pointerId, clientX: x, clientY: y }));
 /** A store write and the release in ONE task: the release handler still holds the previous render's writer. */
-const releaseBehindAStoreWrite = (x: number, y: number, pointerId = 1) =>
+const releaseBehindAStoreWrite = (
+  x: number,
+  y: number,
+  pointerId = 1,
+  payload: Extract<Parameters<Probe['dispatch']>[0], { type: 'BATCH_UPDATES' }>['payload'] = {
+    activeLayerId: 'other-layer',
+  }
+) =>
   act(() => {
-    live().dispatch({ type: 'BATCH_UPDATES', payload: { activeLayerId: 'other-layer' } });
+    live().dispatch({ type: 'BATCH_UPDATES', payload });
     fireEvent.pointerUp(area(), { button: 0, buttons: 0, pointerId, clientX: x, clientY: y });
   });
 
@@ -169,6 +182,8 @@ afterEach(() => {
     delete (HTMLElement.prototype as unknown as Record<string, unknown>)[name];
   }
   resetDocumentGestures();
+  setCommittedCommandScope(null);
+  act(() => clearCommandStatus());
   vi.restoreAllMocks();
   drawShapeMock.mockClear();
   drawLineMock.mockClear();
@@ -177,9 +192,10 @@ afterEach(() => {
 const visibleRefusal = (): boolean =>
   document.body.querySelector('[role="status"], [role="alert"]') !== null || live().status !== null;
 
-// OPEN DEFECTS (PEWORK-617, independent review): both tests state what the card requires and fail at ae0018a1e, so they are
-// `it.fails`; flip each to `it` when its fix lands.
-describe('OPEN DEFECT: a refused commit must not silently discard valid input', () => {
+// OPEN DEFECTS (PEWORK-617, independent review): both tests state what the card requires and failed at ae0018a1e, so they were
+// `it.fails`; each flipped to `it` when its fix landed: test 1 when CreateShapeDialog learned to stay open on a refusal, test 2
+// when DrawToolArea reported a refused stroke to the footer.
+describe('a refused commit must not silently discard valid input (PEWORK-617)', () => {
   const rectangle = () => ({
     toolName: 'shape',
     figure: 'rectangle',
@@ -194,36 +210,33 @@ describe('OPEN DEFECT: a refused commit must not silently discard valid input', 
   const dialog = () => document.body.querySelector('[data-testid="create-shape-dialog"]');
   const field = (testId: string) => document.body.querySelector(`[data-testid="${testId}"]`) as HTMLInputElement;
 
-  it.fails(
-    '1. the Create dialog stays open with the typed size after a refused OK, and a retry creates exactly one layer',
-    () => {
-      currentToolArgs.value = rectangle();
-      mount('shape');
-      press(10, 20);
-      release(10, 20);
-      expect(dialog()).not.toBeNull();
-      act(() => void fireEvent.change(field('create-shape-width-input'), { target: { value: '120' } }));
-      act(() => void fireEvent.change(field('create-shape-height-input'), { target: { value: '80' } }));
+  it('1. the Create dialog stays open with the typed size after a refused OK, and a retry creates exactly one layer', () => {
+    currentToolArgs.value = rectangle();
+    mount('shape');
+    press(10, 20);
+    release(10, 20);
+    expect(dialog()).not.toBeNull();
+    act(() => void fireEvent.change(field('create-shape-width-input'), { target: { value: '120' } }));
+    act(() => void fireEvent.change(field('create-shape-height-input'), { target: { value: '80' } }));
 
-      act(() => void claimDocumentGesture('patch-tool', 41));
-      submit();
+    act(() => void claimDocumentGesture('patch-tool', 41));
+    submit();
 
-      expect(layerIds()).toEqual([]);
-      expect(live().store.history).toEqual([]);
-      expect(dialog()).not.toBeNull();
-      expect(field('create-shape-width-input').value).toBe('120');
-      expect(field('create-shape-height-input').value).toBe('80');
+    expect(layerIds()).toEqual([]);
+    expect(live().store.history).toEqual([]);
+    expect(dialog()).not.toBeNull();
+    expect(field('create-shape-width-input').value).toBe('120');
+    expect(field('create-shape-height-input').value).toBe('80');
 
-      act(() => releaseDocumentGesture('patch-tool', 41));
-      submit();
+    act(() => releaseDocumentGesture('patch-tool', 41));
+    submit();
 
-      expect(layerIds()).toHaveLength(1);
-      expect(live().store.history).toHaveLength(1);
-      expect(dialog()).toBeNull();
-    }
-  );
+    expect(layerIds()).toHaveLength(1);
+    expect(live().store.history).toHaveLength(1);
+    expect(dialog()).toBeNull();
+  });
 
-  it.fails('2. a refused Draw stroke is announced to the user', () => {
+  it('2. a refused Draw stroke is announced to the user', () => {
     currentToolArgs.value = { toolName: 'draw', alpha: 1, color: '#000000', penType: 'pen', lineWidth: 10, points: [] };
     mount('draw');
     press(40, 50);
@@ -232,5 +245,56 @@ describe('OPEN DEFECT: a refused commit must not silently discard valid input', 
 
     expect(layerIds()).toEqual([]);
     expect(visibleRefusal()).toBe(true);
+  });
+
+  it('2b. a refusal whose footer scope has not moved is reported for that scope, so the footer shows it', () => {
+    currentToolArgs.value = { toolName: 'draw', alpha: 1, color: '#000000', penType: 'pen', lineWidth: 10, points: [] };
+    mount('draw');
+    press(40, 50);
+    drag(80, 50);
+    // The footer commits the scope of the state it rendered. A store write that the scope does not cover (the tool
+    // name) still makes the render stale, so createLayerFromTool refuses, but the document, history position and
+    // active layer are unchanged: this is a refusal the footer can and must show.
+    const at = live().store;
+    const scope = commandStatusScope({
+      documentId: at.documentId,
+      documentRevision: at.documentRevision,
+      branchRevision: at.branchRevision,
+      historyIndex: at.historyIndex,
+      activeLayerId: at.activeLayerId,
+    });
+    setCommittedCommandScope(scope);
+    releaseBehindAStoreWrite(120, 50, 1, { toolName: 'hand' });
+
+    expect(layerIds()).toEqual([]);
+    expect(live().status).toEqual({
+      refusal: { code: 'commit-refused', message: 'The stroke could not be added. Nothing was changed.' },
+      scope,
+    });
+  });
+
+  it('2c. an accepted stroke reports no refusal and clears an older one, so undo cannot bring it back', () => {
+    currentToolArgs.value = { toolName: 'draw', alpha: 1, color: '#000000', penType: 'pen', lineWidth: 10, points: [] };
+    mount('draw');
+    const at = live().store;
+    act(() =>
+      reportCommandRefusal(
+        { code: 'commit-refused', message: 'An older refusal.' },
+        commandStatusScope({
+          documentId: at.documentId,
+          documentRevision: at.documentRevision,
+          branchRevision: at.branchRevision,
+          historyIndex: at.historyIndex,
+          activeLayerId: at.activeLayerId,
+        })
+      )
+    );
+    expect(live().status?.refusal.message).toBe('An older refusal.');
+    press(40, 50);
+    drag(80, 50);
+    release(120, 50);
+
+    expect(layerIds()).toHaveLength(1);
+    expect(live().status).toBeNull();
   });
 });

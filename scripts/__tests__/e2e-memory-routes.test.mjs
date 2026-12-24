@@ -5,6 +5,8 @@ import { verifyE2eMemoryCap } from '../lib/e2e-memory-cap.mjs';
 
 vi.mock('../lib/e2e-memory-cap.mjs', () => ({ verifyE2eMemoryCap: vi.fn() }));
 
+const normalizeWorkflowText = (text) => text.replace(/\r\n/g, '\n');
+
 describe('E2E memory boundary integration', () => {
   it('checks test execution before config startup and permits inventory and inspection', () => {
     vi.mocked(verifyE2eMemoryCap).mockClear();
@@ -17,8 +19,14 @@ describe('E2E memory boundary integration', () => {
     expect(verifyE2eMemoryCap).toHaveBeenCalledTimes(2);
   });
 
+  it('reads Windows CRLF workflow fixtures without weakening routing assertions', () => {
+    const fixture = 'e2e-memory-receipt.json\r\nMemorySwapMax=0\r\n';
+    expect(normalizeWorkflowText(fixture)).toContain('e2e-memory-receipt.json\n');
+    expect(normalizeWorkflowText(fixture)).toContain('MemorySwapMax=0\n');
+  });
+
   it('routes local, raw, benchmark and hosted runs through the supervisor', () => {
-    const read = (file) => readFileSync(new URL('../../' + file, import.meta.url), 'utf8');
+    const read = (file) => normalizeWorkflowText(readFileSync(new URL('../../' + file, import.meta.url), 'utf8'));
     expect(read('scripts/e2e-run.mjs')).toContain('./e2e-memory-cap.mjs');
     expect(read('scripts/e2e-run.mjs')).toContain('./e2e-run/cli.mjs');
     expect(read('scripts/e2e-run/index.mjs')).not.toContain('e2e-memory-cap.mjs');

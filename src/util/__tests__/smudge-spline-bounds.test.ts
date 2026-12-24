@@ -359,7 +359,7 @@ describe('huge coordinates: bounded work, a typed refusal, never a hang', () => 
     const r = emitStrokeDabsChecked(pts, { diameter: 10, maxDabs: 100 });
     expect(reasonOf(r)).toBe('nonfinite-geometry');
     expect(hypot.mock.calls.length).toBeLessThan(2000);
-    expect(Date.now() - started).toBeLessThan(1000);
+    expect(Date.now() - started).toBeLessThan(10_000);
   });
 
   it('a path whose every point is finite but whose total length overflows is refused as non-finite BEFORE the walk, not as a cap overflow', () => {

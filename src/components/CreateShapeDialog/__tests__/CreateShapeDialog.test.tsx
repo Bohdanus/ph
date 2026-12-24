@@ -13,7 +13,7 @@ import CreateShapeDialog, { type CreateShapeParams } from '../CreateShapeDialog.
 
 const renderDialog = (props: Partial<React.ComponentProps<typeof CreateShapeDialog>> = {}) => {
   const onClose = vi.fn();
-  const onCreate = vi.fn<(params: CreateShapeParams) => void>();
+  const onCreate = vi.fn<(params: CreateShapeParams) => boolean | void>();
   const view = render(<CreateShapeDialog figure="rectangle" onClose={onClose} onCreate={onCreate} {...props} />);
   return { view, onClose, onCreate };
 };
@@ -78,6 +78,25 @@ describe('CreateShapeDialog', () => {
       renderDialog();
       expect(screen.getByTestId('create-shape-width-input')).toHaveValue(100);
       expect(screen.getByTestId('create-shape-height-input')).toHaveValue(100);
+    });
+
+    it('stays open with the typed size when the caller reports the write was refused (PEWORK-617)', () => {
+      const { onClose, onCreate } = renderDialog();
+      onCreate.mockReturnValueOnce(false);
+
+      setNumber('create-shape-width-input', '240');
+      setNumber('create-shape-height-input', '160');
+      submit();
+
+      expect(onCreate).toHaveBeenCalledTimes(1);
+      expect(onClose).not.toHaveBeenCalled();
+      expect(screen.getByTestId('create-shape-width-input')).toHaveValue(240);
+      expect(screen.getByTestId('create-shape-height-input')).toHaveValue(160);
+
+      // The same fields retry, and an accepted retry closes.
+      submit();
+      expect(onCreate).toHaveBeenCalledTimes(2);
+      expect(onClose).toHaveBeenCalledTimes(1);
     });
 
     it('reports the typed size and closes', () => {

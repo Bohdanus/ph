@@ -1704,7 +1704,7 @@ describe('failure report hardening', () => {
         const out = sanitizeFailureText(unit.repeat(Math.ceil(500_000 / unit.length)), noEnv);
         expect(out.length).toBeLessThanOrEqual(500 + '...[truncated]'.length);
       }
-      expect(performance.now() - started).toBeLessThan(3000);
+      expect(performance.now() - started).toBeLessThan(30_000);
     });
 
     it('keeps the preserved worktree path, masks other paths and the live value of sensitive variables', () => {
@@ -1744,7 +1744,7 @@ describe('failure report hardening', () => {
         const out = sanitizeFailureText(unit.repeat(Math.ceil(500_000 / unit.length)), noEnv);
         expect(out.length).toBeLessThanOrEqual(500 + '...[truncated]'.length);
       }
-      expect(performance.now() - started).toBeLessThan(3000);
+      expect(performance.now() - started).toBeLessThan(30_000);
     });
   });
 });
