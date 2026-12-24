@@ -18,13 +18,17 @@
  *   reserve(final, peakExtra)  -> a `Reservation` (or a typed refusal that changed nothing)
  *   reservation.materialize(identity)   decode finished: `unmaterialized` becomes `live` under an
  *                                       identity; `headroom` is given back; an identity already live
- *                                       is SHARED and costs nothing more
+ *                                       is SHARED and costs no additional bytes; one exact release capability is returned
  *   reservation.fail()                  decode failed: nothing was allocated, all bytes come back now
  *   reservation.cancel()                the user closed it: the bytes are KEPT, because a decode that
  *                                       is already running still holds the memory
  *   reservation.drain()                 the decode has actually stopped: now the bytes come back
  * A completion that arrives AFTER cancel is `materialize` on a cancelled reservation: refused with
  * `cancelled`, nothing changes, and the caller drops its result and drains.
+ *
+ * Metadata also has a finite logical ceiling, so zero-byte allocations, shared holders and pending reservations cannot
+ * grow without bound. Each open reservation reserves three metadata units: itself and the worst-case allocation + holder
+ * it may materialize.
  *
  * WHAT IT IS NOT. No device budget (the caller supplies one: a fixed number here would be a guess),
  * no disk swap, no eviction policy, no queue (a refusal is a refusal; whether to wait or to ask the
@@ -42,6 +46,9 @@
 /** The largest byte count this model will represent: counters stay exact safe integers. */
 export const MAX_LEDGER_BYTES = Number.MAX_SAFE_INTEGER;
 
+/** Maximum logical metadata units: allocation identities + holder tokens + 3 units per open reservation. */
+export const MAX_LEDGER_METADATA_UNITS = 16_384;
+
 export type LedgerErrorCode =
   | 'invalid-size'
   | 'invalid-budget'
@@ -51,7 +58,9 @@ export type LedgerErrorCode =
   | 'settled'
   | 'not-cancelled'
   | 'size-mismatch'
-  | 'unknown-identity';
+  | 'unknown-identity'
+  | 'ambiguous-release'
+  | 'metadata-limit';
 
 export class LedgerError extends Error {
   readonly code: LedgerErrorCode;
@@ -123,6 +132,14 @@ export const rgba8Bytes = (width: number, height: number): number => {
 /** An allocation's identity: any value two holders can agree is the same memory. */
 export type AllocationIdentity = string | object;
 
+const holderCapabilityBrand: unique symbol = Symbol('WorkspaceMemoryLedger.HolderCapability');
+
+/** Opaque, per-acquisition authority to release exactly one holder reference. */
+export type HolderCapability = Readonly<{
+  readonly [holderCapabilityBrand]: true;
+  release(): boolean;
+}>;
+
 export type LedgerSnapshot = Readonly<{
   budgetBytes: number;
   liveBytes: number;
@@ -153,7 +170,7 @@ export type TryReserveResult =
  * counter moves exactly once, through the reservation's own state machine.
  */
 type Settler = {
-  materialize(ledger: WorkspaceMemoryLedger, reservation: Reservation, identity: AllocationIdentity): void;
+  materialize(ledger: WorkspaceMemoryLedger, reservation: Reservation, identity: AllocationIdentity): HolderCapability;
   release(ledger: WorkspaceMemoryLedger, reservation: Reservation): void;
   cancel(ledger: WorkspaceMemoryLedger, reservation: Reservation): void;
 };
@@ -191,13 +208,14 @@ export class Reservation {
    * The decode finished. Refused with `cancelled` after `cancel` (nothing changes: the caller drops
    * its result and drains) and with `settled` once the reservation has ended another way.
    */
-  materialize(identity: AllocationIdentity): void {
+  materialize(identity: AllocationIdentity): HolderCapability {
     if (this.#state === 'cancelled') {
       throw new LedgerError('cancelled', 'the reservation was cancelled; discard the result and drain it');
     }
     if (this.#state !== 'pending') throw new LedgerError('settled', `the reservation is already ${this.#state}`);
-    settle.materialize(this.#ledger, this, identity);
+    const capability = settle.materialize(this.#ledger, this, identity);
     this.#state = 'materialized';
+    return capability;
   }
 
   /** The decode failed: nothing exists, so everything is given back at once. Also ends a cancelled one. */
@@ -227,15 +245,18 @@ export class Reservation {
   }
 }
 
-type LiveEntry = { bytes: number; holders: number };
+type LiveEntry = { bytes: number; holders: Set<HolderCapability> };
 
 export class WorkspaceMemoryLedger {
-  readonly budgetBytes: number;
+  readonly #budgetBytes: number;
   #live = 0;
   #unmaterialized = 0;
   #headroom = 0;
   #cancelled = 0;
   readonly #allocations = new Map<AllocationIdentity, LiveEntry>();
+  /** Holder tokens are indexed by their allocation; weak values are deleted when a token is released. */
+  readonly #holderIdentities = new WeakMap<HolderCapability, AllocationIdentity>();
+  #holderCount = 0;
   /**
    * Each open reservation with the sizes the LEDGER recorded when it granted it. Every settlement reads these, never
    * the reservation's public getters: those sit on a prototype and can be shadowed on an instance or patched, and a
@@ -252,17 +273,27 @@ export class WorkspaceMemoryLedger {
         `the budget must be a non-negative safe integer, got ${describeValue(budgetBytes)}`
       );
     }
-    this.budgetBytes = budgetBytes;
+    this.#budgetBytes = budgetBytes;
+    // Keep the readable public value non-shadowable; accounting uses the private slot regardless.
+    Object.defineProperty(this, 'budgetBytes', {
+      enumerable: true,
+      configurable: false,
+      get: () => this.#budgetBytes,
+    });
+  }
+
+  get budgetBytes(): number {
+    return this.#budgetBytes;
   }
 
   snapshot(): LedgerSnapshot {
     const committed = this.#live + this.#unmaterialized + this.#headroom;
     return Object.freeze({
-      budgetBytes: this.budgetBytes,
+      budgetBytes: this.#budgetBytes,
       liveBytes: this.#live,
       unmaterializedBytes: this.#unmaterialized,
       headroomBytes: this.#headroom,
-      availableBytes: this.budgetBytes - committed,
+      availableBytes: this.#budgetBytes - committed,
       cancelledBytes: this.#cancelled,
       liveAllocations: this.#allocations.size,
       openReservations: this.#open.size,
@@ -273,7 +304,8 @@ export class WorkspaceMemoryLedger {
   reserve(finalBytes: number, peakExtraBytes = 0): Reservation {
     checkedBytes(finalBytes, 'finalBytes');
     checkedBytes(peakExtraBytes, 'peakExtraBytes');
-    const available = this.budgetBytes - (this.#live + this.#unmaterialized + this.#headroom);
+    this.#requireMetadataCapacity(3, 'a reservation and its worst-case materialized holder');
+    const available = this.#budgetBytes - (this.#live + this.#unmaterialized + this.#headroom);
     // Both operands are safe integers, so their sum is exact below 2^53 and, above it, rounds to a
     // value no smaller than 2^53 - which is larger than any budget (itself a safe integer). The one
     // comparison is therefore correct for every input and no separate overflow check is needed.
@@ -293,8 +325,8 @@ export class WorkspaceMemoryLedger {
 
   /**
    * `reserve` for a caller that asks "may I open this?" and wants an answer, not an exception: the same
-   * grant, or `{ ok: false, code, message }` for a refusal. `code` is `invalid-size` for a bad size and `over-budget`
-   * for a request that does not fit, and only `over-budget` also carries `needed` and `available`. An over-large sum
+   * grant, or `{ ok: false, code, message }` for a refusal. Codes include `invalid-size`, `over-budget`, and
+   * `metadata-limit`; only `over-budget` also carries byte-valued `needed` and `available`. An over-large sum
    * is reported by `reserve` as `over-budget` (never `overflow`), so `overflow` is not an answer here.
    * Nothing else is swallowed: a defect in the ledger itself still throws.
    */
@@ -320,8 +352,14 @@ export class WorkspaceMemoryLedger {
    */
   assertConsistent(): void {
     let live = 0;
-    for (const entry of this.#allocations.values()) {
-      if (entry.holders < 1) throw new Error('ledger: a live allocation has no holder');
+    let holderCount = 0;
+    for (const [identity, entry] of this.#allocations) {
+      if (entry.holders.size < 1) throw new Error('ledger: a live allocation has no holder');
+      for (const holder of entry.holders) {
+        if (this.#holderIdentities.get(holder) !== identity)
+          throw new Error('ledger: a holder capability does not point back to its allocation');
+      }
+      holderCount += entry.holders.size;
       live += entry.bytes;
     }
     let unmaterialized = 0;
@@ -343,44 +381,84 @@ export class WorkspaceMemoryLedger {
     mismatch('unmaterialized', this.#unmaterialized, unmaterialized);
     mismatch('headroom', this.#headroom, headroom);
     mismatch('cancelled', this.#cancelled, cancelled);
-    if (live + unmaterialized + headroom > this.budgetBytes)
+    mismatch('holders', this.#holderCount, holderCount);
+    if (live + unmaterialized + headroom > this.#budgetBytes)
       throw new Error('ledger: committed bytes exceed the budget');
+    if (this.#metadataUnits() > MAX_LEDGER_METADATA_UNITS)
+      throw new Error('ledger: metadata entries exceed the configured ceiling');
   }
 
   /**
    * Allocations that already exist (an open session being brought under the ledger). Subject to the
-   * same budget: a refusal changes nothing. A known identity is shared and costs nothing.
+   * byte and metadata budgets: a refusal changes nothing. A known identity is shared and costs one holder token.
    */
-  adopt(identity: AllocationIdentity, bytes: number): void {
+  adopt(identity: AllocationIdentity, bytes: number): HolderCapability {
     checkedBytes(bytes, 'bytes');
     const known = this.#allocations.get(identity);
     if (known) {
       if (known.bytes !== bytes) {
         throw new LedgerError('size-mismatch', `the allocation is ${known.bytes} bytes, not ${bytes}`);
       }
-      known.holders += 1;
-      return;
+      this.#requireMetadataCapacity(1, 'a shared holder');
+      const capability = this.#newHolderCapability(identity);
+      known.holders.add(capability);
+      this.#holderCount += 1;
+      return capability;
     }
-    const available = this.budgetBytes - (this.#live + this.#unmaterialized + this.#headroom);
+    this.#requireMetadataCapacity(2, 'an allocation and its holder');
+    const available = this.#budgetBytes - (this.#live + this.#unmaterialized + this.#headroom);
     if (bytes > available) {
       throw new LedgerError('over-budget', `needs ${bytes} bytes, ${available} available`, {
         needed: bytes,
         available,
       });
     }
-    this.#allocations.set(identity, { bytes, holders: 1 });
+    const capability = this.#newHolderCapability(identity);
+    this.#allocations.set(identity, { bytes, holders: new Set([capability]) });
+    this.#holderCount += 1;
     this.#live += bytes;
+    return capability;
   }
 
-  /** One holder lets go of an identity; the bytes come back when the last holder has. */
+  /**
+   * Release by identity, for a direct caller that is the identity's ONLY holder. It retires that holder's capability.
+   * An identity does not say which holder is letting go, so with two or more it is refused with `ambiguous-release` and
+   * nothing changes: each holder must release the capability `adopt` or `Reservation.materialize` gave it.
+   *
+   * UNSUPPORTED: a second raw release by a holder that already let go, after someone else acquired the same identity.
+   * The new holder is then the only one, so the call cannot be told from its own and ends it. Only the capability can
+   * tell them apart; use it wherever an identity can be acquired again.
+   */
   release(identity: AllocationIdentity): void {
     const entry = this.#allocations.get(identity);
     if (!entry) throw new LedgerError('unknown-identity', 'no live allocation has that identity');
-    entry.holders -= 1;
-    if (entry.holders === 0) {
+    if (entry.holders.size > 1) {
+      throw new LedgerError(
+        'ambiguous-release',
+        `the identity has ${entry.holders.size} holders; release the capability each acquisition returned`
+      );
+    }
+    const capability = entry.holders.values().next().value as HolderCapability | undefined;
+    if (!capability) throw new Error('ledger: live allocation is missing its holder capability');
+    capability.release();
+  }
+
+  /** Release exactly the reference named by a capability; stale and foreign capabilities are harmless no-ops. */
+  #releaseHolderCapability(capability: HolderCapability): boolean {
+    const identity = this.#holderIdentities.get(capability);
+    if (identity === undefined) return false;
+    const entry = this.#allocations.get(identity);
+    if (!entry || !entry.holders.delete(capability)) {
+      this.#holderIdentities.delete(capability);
+      return false;
+    }
+    this.#holderIdentities.delete(capability);
+    this.#holderCount -= 1;
+    if (entry.holders.size === 0) {
       this.#allocations.delete(identity);
       this.#live -= entry.bytes;
     }
+    return true;
   }
 
   static {
@@ -408,7 +486,7 @@ export class WorkspaceMemoryLedger {
     return record;
   }
 
-  #materializeReservation(reservation: Reservation, identity: AllocationIdentity): void {
+  #materializeReservation(reservation: Reservation, identity: AllocationIdentity): HolderCapability {
     const { finalBytes, peakExtraBytes } = this.#requireOpen(reservation);
     const known = this.#allocations.get(identity);
     if (known && known.bytes !== finalBytes) {
@@ -418,15 +496,19 @@ export class WorkspaceMemoryLedger {
         `the identity is ${known.bytes} bytes live, the reservation was for ${finalBytes}`
       );
     }
+    const capability = this.#newHolderCapability(identity);
     this.#open.delete(reservation);
     this.#unmaterialized -= finalBytes;
     this.#headroom -= peakExtraBytes;
     if (known) {
-      known.holders += 1; // shared: the memory already exists and is already counted
-      return;
+      known.holders.add(capability); // shared: the memory already exists and is already counted
+      this.#holderCount += 1;
+      return capability;
     }
-    this.#allocations.set(identity, { bytes: finalBytes, holders: 1 });
+    this.#allocations.set(identity, { bytes: finalBytes, holders: new Set([capability]) });
+    this.#holderCount += 1;
     this.#live += finalBytes;
+    return capability;
   }
 
   #releaseReservation(reservation: Reservation): void {
@@ -443,5 +525,34 @@ export class WorkspaceMemoryLedger {
     const { finalBytes, peakExtraBytes } = this.#requireOpen(reservation);
     this.#cancelledReservations.add(reservation);
     this.#cancelled += finalBytes + peakExtraBytes;
+  }
+
+  #newHolderCapability(identity: AllocationIdentity): HolderCapability {
+    let spent = false;
+    const capability: HolderCapability = Object.freeze({
+      [holderCapabilityBrand]: true as const,
+      release: () => {
+        if (spent) return false;
+        spent = true;
+        return this.#releaseHolderCapability(capability);
+      },
+    });
+    this.#holderIdentities.set(capability, identity);
+    return capability;
+  }
+
+  #metadataUnits(): number {
+    // Each pending reservation reserves room for its record and the worst-case new allocation + holder.
+    return this.#allocations.size + this.#holderCount + this.#open.size * 3;
+  }
+
+  #requireMetadataCapacity(units: number, description: string): void {
+    const used = this.#metadataUnits();
+    if (units > MAX_LEDGER_METADATA_UNITS - used) {
+      throw new LedgerError(
+        'metadata-limit',
+        `cannot add ${description}: ledger metadata limit ${MAX_LEDGER_METADATA_UNITS} would be exceeded`
+      );
+    }
   }
 }

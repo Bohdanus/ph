@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   LedgerError,
+  MAX_LEDGER_METADATA_UNITS,
   MAX_LEDGER_BYTES,
   Reservation,
   WorkspaceMemoryLedger,
@@ -10,6 +11,7 @@ import {
   checkedMul,
   describeValue,
   rgba8Bytes,
+  type HolderCapability,
   type LedgerErrorCode,
   type LedgerSnapshot,
 } from '../architecture-workspace-memory-ledger.ts';
@@ -256,13 +258,13 @@ describe('shared allocations are counted once', () => {
 
   it('keeps the bytes until the LAST holder lets go, and never goes negative', () => {
     const ledger = new WorkspaceMemoryLedger(1000);
-    ledger.reserve(300).materialize('x');
-    ledger.reserve(300).materialize('x');
-    ledger.adopt('x', 300);
-    ledger.release('x');
-    ledger.release('x');
+    const a = ledger.reserve(300).materialize('x');
+    const b = ledger.reserve(300).materialize('x');
+    const c = ledger.adopt('x', 300);
+    b.release();
+    a.release();
     expect(ledger.snapshot().liveBytes).toBe(300);
-    ledger.release('x');
+    c.release();
     expect(ledger.snapshot()).toMatchObject({ liveBytes: 0, liveAllocations: 0, availableBytes: 1000 });
     expect(codeOf(() => ledger.release('x'))).toBe('unknown-identity');
     expect(ledger.snapshot().liveBytes).toBe(0);
@@ -524,11 +526,45 @@ describe('assertConsistent fires when a counter and the structure that owns the 
   });
 
   it('refuses a commitment above the budget, even when every counter matches its facts', () => {
+    const ledger = new WorkspaceMemoryLedger(100);
+    // A second adopt runs between the first one's budget check and its commit, so both pass the check.
+    withFirstCall(
+      Map.prototype,
+      'set',
+      function (original, args) {
+        ledger.adopt('nested', 100);
+        return original.apply(this, args);
+      },
+      () => ledger.adopt('outer', 100)
+    );
+    expect(ledger.snapshot()).toMatchObject({ liveBytes: 200, liveAllocations: 2 });
+    expect(() => ledger.assertConsistent()).toThrow(/committed bytes exceed the budget/);
+  });
+
+  it('the budget cannot be rewritten or shadowed, and the snapshot always reports the constructor value', () => {
     const ledger = new WorkspaceMemoryLedger(1000);
     ledger.reserve(500);
+    expect(Reflect.set(ledger, 'budgetBytes', 100)).toBe(false);
+    expect(() => Object.defineProperty(ledger, 'budgetBytes', { value: Number.NaN })).toThrow(TypeError);
+    expect(ledger.budgetBytes).toBe(1000);
+    expect(ledger.snapshot()).toMatchObject({ budgetBytes: 1000, unmaterializedBytes: 500, availableBytes: 500 });
     ledger.assertConsistent();
-    (ledger as unknown as { budgetBytes: number }).budgetBytes = 100;
-    expect(() => ledger.assertConsistent()).toThrow(/committed bytes exceed the budget/);
+    // Admission still uses the constructor value: one byte over is refused, the exact fit is granted, on both ways in.
+    expect(codeOf(() => ledger.reserve(501))).toBe('over-budget');
+    expect(codeOf(() => ledger.adopt('x', 501))).toBe('over-budget');
+    ledger.reserve(500).fail();
+    ledger.adopt('x', 500);
+    expect(ledger.snapshot().availableBytes).toBe(0);
+    ledger.assertConsistent();
+  });
+
+  it('a reservation cannot bypass the metadata cap on materialization', () => {
+    const ledger = new WorkspaceMemoryLedger(0);
+    const pending = ledger.reserve(0);
+    expect(ledger.snapshot().openReservations).toBe(1);
+    pending.materialize('zero-byte');
+    ledger.assertConsistent();
+    expect(ledger.snapshot()).toMatchObject({ openReservations: 0, liveAllocations: 1, liveBytes: 0 });
   });
 });
 
@@ -596,7 +632,7 @@ type ModelReservation = {
 
 class Model {
   readonly reservations: ModelReservation[] = [];
-  readonly live = new Map<string, { bytes: number; holders: number }>();
+  readonly live = new Map<string, { bytes: number; holders: HolderCapability[] }>();
   readonly budget: number;
   constructor(budget: number) {
     this.budget = budget;
@@ -666,8 +702,7 @@ const interleave = (seed: number, steps: number): string[] => {
       const known = model.live.get(id);
       if (known) {
         if (known.bytes === bytes) {
-          ledger.adopt(id, bytes);
-          known.holders += 1;
+          known.holders.push(ledger.adopt(id, bytes));
         } else {
           expect(
             codeOf(() => ledger.adopt(id, bytes)),
@@ -675,8 +710,7 @@ const interleave = (seed: number, steps: number): string[] => {
           ).toBe('size-mismatch');
         }
       } else if (bytes <= model.expected().availableBytes) {
-        ledger.adopt(id, bytes);
-        model.live.set(id, { bytes, holders: 1 });
+        model.live.set(id, { bytes, holders: [ledger.adopt(id, bytes)] });
       } else {
         expect(
           codeOf(() => ledger.adopt(id, bytes)),
@@ -692,9 +726,20 @@ const interleave = (seed: number, steps: number): string[] => {
           label
         ).toBe('unknown-identity');
       } else {
-        ledger.release(id);
-        known.holders -= 1;
-        if (known.holders === 0) model.live.delete(id);
+        const [gone] = known.holders.splice(Math.floor(random() * known.holders.length), 1);
+        if (known.holders.length > 0) {
+          // Shared: a release by identity cannot say whose reference it is, so only the capability may do it.
+          expect(
+            codeOf(() => ledger.release(id)),
+            label
+          ).toBe('ambiguous-release');
+          expect(ledger.snapshot(), label).toEqual(before);
+          expect(gone.release(), label).toBe(true);
+        } else {
+          ledger.release(id);
+          model.live.delete(id);
+        }
+        expect(gone.release(), label).toBe(false); // spent either way
       }
     } else if (model.reservations.length > 0) {
       const target = pick(model.reservations);
@@ -721,10 +766,10 @@ const interleave = (seed: number, steps: number): string[] => {
               label
             ).toBe('size-mismatch');
           } else {
-            r.materialize(id);
+            const capability = r.materialize(id);
             target.state = 'materialized';
-            if (known) known.holders += 1;
-            else model.live.set(id, { bytes: target.final, holders: 1 });
+            if (known) known.holders.push(capability);
+            else model.live.set(id, { bytes: target.final, holders: [capability] });
           }
         }
       } else if (op === 'cancel') {
@@ -787,7 +832,7 @@ const interleave = (seed: number, steps: number): string[] => {
     if (entry.state === 'pending') entry.reservation.fail();
     else if (entry.state === 'cancelled') entry.reservation.drain();
   }
-  for (const [id, entry] of [...model.live]) for (let i = 0; i < entry.holders; i++) ledger.release(id);
+  for (const entry of model.live.values()) for (const capability of entry.holders) capability.release();
   expect(ledger.snapshot(), `seed ${seed} wind-down`).toMatchObject({
     liveBytes: 0,
     unmaterializedBytes: 0,
@@ -813,5 +858,140 @@ describe('seeded interleavings of opens, cancels, drains, failures and releases'
     const joined = first.join('\n');
     expect(joined).toMatch(/"cancelledBytes":[1-9]/);
     expect(joined).toMatch(/"liveAllocations":[1-9]/);
+  });
+});
+
+describe('a release belongs to one acquisition (PEWORK-1172)', () => {
+  const ways: Array<[string, (ledger: WorkspaceMemoryLedger) => HolderCapability]> = [
+    ['adopt', (ledger) => ledger.adopt('X', 60)],
+    ['materialize', (ledger) => ledger.reserve(60).materialize('X')],
+  ];
+
+  it.each(ways)(
+    'budget 100, X = 60, through %s: a stale release after re-acquisition frees nothing, so a second 60 stays refused',
+    (_label, acquire) => {
+      const ledger = new WorkspaceMemoryLedger(100);
+      const stale = acquire(ledger);
+      ledger.release('X');
+      const fresh = acquire(ledger);
+      expect(stale.release()).toBe(false);
+      expect(ledger.snapshot()).toMatchObject({ liveBytes: 60, availableBytes: 40, liveAllocations: 1 });
+      expect(codeOf(() => ledger.reserve(60))).toBe('over-budget');
+      expect(codeOf(() => ledger.adopt('Y', 60))).toBe('over-budget');
+      ledger.assertConsistent();
+      expect(fresh.release()).toBe(true);
+      expect(ledger.snapshot()).toMatchObject({ liveBytes: 0, availableBytes: 100, liveAllocations: 0 });
+      expect(codeOf(() => ledger.reserve(60))).toBe('no-error');
+    }
+  );
+
+  it('a raw release of a shared identity is refused and changes nothing; the last holder may still use it', () => {
+    const ledger = new WorkspaceMemoryLedger(100);
+    const a = ledger.adopt('X', 60);
+    const b = ledger.adopt('X', 60);
+    const before = ledger.snapshot();
+    expect(codeOf(() => ledger.release('X'))).toBe('ambiguous-release');
+    expect(ledger.snapshot()).toEqual(before);
+    ledger.assertConsistent();
+    expect(a.release()).toBe(true); // the refusal spent neither capability
+    expect(ledger.snapshot().liveBytes).toBe(60);
+    ledger.release('X'); // B is the only holder now
+    expect(ledger.snapshot().liveBytes).toBe(0);
+    expect(b.release()).toBe(false);
+    ledger.assertConsistent();
+  });
+
+  it('a capability releases only in the ledger that issued it, and cannot be altered', () => {
+    const one = new WorkspaceMemoryLedger(100);
+    const two = new WorkspaceMemoryLedger(100);
+    const mine = one.adopt('X', 60);
+    two.adopt('X', 60);
+    expect(Object.isFrozen(mine)).toBe(true);
+    expect(mine.release.call(two)).toBe(true);
+    expect(one.snapshot().liveBytes).toBe(0);
+    expect(two.snapshot().liveBytes).toBe(60);
+  });
+});
+
+describe('finite metadata for zero-byte pressure', () => {
+  it('each adopted holder returns a one-shot release capability', () => {
+    const ledger = new WorkspaceMemoryLedger(0);
+    const capability = ledger.adopt('zero', 0);
+    expect(capability.release()).toBe(true);
+    expect(capability.release()).toBe(false);
+    expect(ledger.snapshot()).toMatchObject({ liveBytes: 0, liveAllocations: 0 });
+    ledger.assertConsistent();
+  });
+
+  it('marks a capability spent before releasing, so re-entry cannot decrement twice', () => {
+    const ledger = new WorkspaceMemoryLedger(0);
+    const capability = ledger.adopt('zero', 0);
+    let nested: boolean | undefined;
+    withFirstCall(
+      Set.prototype,
+      'delete',
+      function (original, args) {
+        nested = capability.release();
+        return original.apply(this, args);
+      },
+      () => expect(capability.release()).toBe(true)
+    );
+    expect(nested).toBe(false);
+    expect(ledger.snapshot()).toMatchObject({ liveBytes: 0, liveAllocations: 0 });
+    ledger.assertConsistent();
+  });
+
+  it('caps distinct zero-byte allocations at the exact logical metadata limit and recovers after release', () => {
+    const ledger = new WorkspaceMemoryLedger(0);
+    for (let index = 0; index < MAX_LEDGER_METADATA_UNITS / 2; index += 1) {
+      ledger.adopt(`zero-${index}`, 0);
+    }
+    expect(ledger.snapshot()).toMatchObject({ liveBytes: 0, liveAllocations: MAX_LEDGER_METADATA_UNITS / 2 });
+    expect(codeOf(() => ledger.adopt('one-too-many', 0))).toBe('metadata-limit');
+    expect(ledger.tryReserve(0)).toMatchObject({ ok: false, code: 'metadata-limit' });
+    ledger.release('zero-0');
+    ledger.adopt('replacement', 0);
+    ledger.assertConsistent();
+    expect(ledger.snapshot().liveAllocations).toBe(MAX_LEDGER_METADATA_UNITS / 2);
+  });
+
+  it('caps shared holders even when byte use is unchanged, and an exact capability frees one slot', () => {
+    const ledger = new WorkspaceMemoryLedger(0);
+    const first = ledger.adopt('shared-zero', 0);
+    for (let index = 1; index < MAX_LEDGER_METADATA_UNITS - 1; index += 1) ledger.adopt('shared-zero', 0);
+    expect(codeOf(() => ledger.adopt('shared-zero', 0))).toBe('metadata-limit');
+    expect(first.release()).toBe(true);
+    const replacement = ledger.adopt('shared-zero', 0);
+    expect(replacement.release()).toBe(true);
+    ledger.assertConsistent();
+  });
+
+  it('charges pending reservations for their worst-case materialized metadata and frees the charge on drain', () => {
+    const ledger = new WorkspaceMemoryLedger(0);
+    const reservations = Array.from({ length: Math.floor(MAX_LEDGER_METADATA_UNITS / 3) }, () => ledger.reserve(0));
+    expect(ledger.snapshot().openReservations).toBe(Math.floor(MAX_LEDGER_METADATA_UNITS / 3));
+    expect(codeOf(() => ledger.reserve(0))).toBe('metadata-limit');
+    reservations[0].cancel();
+    expect(codeOf(() => ledger.reserve(0))).toBe('metadata-limit');
+    reservations[0].drain();
+    const replacement = ledger.reserve(0);
+    replacement.fail();
+    for (const reservation of reservations.slice(1)) reservation.fail();
+    ledger.assertConsistent();
+    expect(ledger.snapshot()).toMatchObject({ openReservations: 0, unmaterializedBytes: 0, availableBytes: 0 });
+  });
+
+  it('reserves enough metadata for a pending decode to materialize at the limit', () => {
+    const ledger = new WorkspaceMemoryLedger(0);
+    const reservations = Array.from({ length: Math.floor(MAX_LEDGER_METADATA_UNITS / 3) }, () => ledger.reserve(0));
+    const capability = reservations[0].materialize('materialized-at-limit');
+    expect(ledger.snapshot()).toMatchObject({ openReservations: reservations.length - 1, liveAllocations: 1 });
+    ledger.adopt('exact-metadata-fit', 0);
+    expect(codeOf(() => ledger.adopt('metadata-overflow', 0))).toBe('metadata-limit');
+    capability.release();
+    ledger.release('exact-metadata-fit');
+    for (const reservation of reservations.slice(1)) reservation.fail();
+    ledger.assertConsistent();
+    expect(ledger.snapshot()).toMatchObject({ openReservations: 0, liveAllocations: 0, availableBytes: 0 });
   });
 });
