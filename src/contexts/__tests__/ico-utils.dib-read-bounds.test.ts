@@ -181,6 +181,27 @@ describe('ICO selected DIB read bounds (PEWORK-1389)', () => {
     expectNoDecodeStarted(sentinels);
   });
 
+  it.each([
+    ['a plane count other than one', 12, 0, 'Invalid BMP dimensions'],
+    ['an unsupported color depth', 14, 12, 'Unsupported BMP color depth'],
+    ['an unsupported compression', 16, 1, 'Unsupported BMP compression'],
+  ])('names %s and refuses it before reading pixel bytes', async (_label, fieldOffset, value, message) => {
+    const sentinels = installDecodeSentinels();
+    const dib = onePixelRgbDib();
+    new DataView(dib.buffer).setUint16(fieldOffset, value, true);
+    const input = virtualBlob(oneEntryIco(dib));
+
+    await expect(loadIcoFile(input.blob)).rejects.toThrow(message);
+
+    expect(input.reads).toEqual([
+      { start: 0, end: 6 },
+      { start: 6, end: 22 },
+      { start: 22, end: 46 },
+      { start: 22, end: 62 },
+    ]);
+    expectNoDecodeStarted(sentinels);
+  });
+
   it('refuses BI_BITFIELDS header sizes the BMP decoder rejects before reading pixel bytes', async () => {
     const sentinels = installDecodeSentinels();
     const dib = paddedBitfieldsDib();

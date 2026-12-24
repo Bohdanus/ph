@@ -93,7 +93,6 @@ function inspectDibLayout(header: Uint8Array, entrySize: number): IcoDibLayout {
   const compression = view.getUint32(16, true);
   const colorsUsed = view.getUint32(32, true);
   if (dibSize < 40) throw new Error('Invalid ICO bitmap dimensions');
-  if (dibSize > MAX_DIB_HEADER_SIZE || dibSize > entrySize) throw new Error('Invalid ICO file');
   if (width <= 0 || rawHeight <= 0 || rawHeight % 2 !== 0) {
     throw new Error('Invalid ICO bitmap dimensions');
   }
@@ -103,17 +102,9 @@ function inspectDibLayout(header: Uint8Array, entrySize: number): IcoDibLayout {
   // dimensions, and it is those that reach `decodeBmp`.
   assertWithinMaxEdge(width, rawHeight / 2, 'open');
   const height = rawHeight / 2;
+  if (dibSize > MAX_DIB_HEADER_SIZE) throw new Error('Invalid ICO file');
 
-  if (![1, 4, 8, 16, 24, 32].includes(bitsPerPixel)) throw new Error('Invalid ICO file');
-  if (compression !== 0 && !(compression === 3 && (bitsPerPixel === 16 || bitsPerPixel === 32))) {
-    throw new Error('Invalid ICO file');
-  }
-  // decodeBmp can read a 40-byte BITMAPINFOHEADER plus its external masks, or masks embedded in
-  // headers of at least 52 bytes. The ICO adapter has no supported layout for sizes 41–51, so
-  // reject them here instead of letting decodeBmp's pixel-offset check reject them after a read.
-  if (compression === 3 && dibSize > 40 && dibSize < 52) throw new Error('Invalid ICO file');
   const paletteCount = bitsPerPixel <= 8 ? colorsUsed || 1 << bitsPerPixel : 0;
-  if (paletteCount > 1 << bitsPerPixel) throw new Error('Invalid ICO file');
   const paletteSize = paletteCount * 4;
   const rowStride = Math.ceil((width * bitsPerPixel) / 32) * 4;
   const xorSize = rowStride * height;
@@ -145,6 +136,18 @@ function inspectDibLayout(header: Uint8Array, entrySize: number): IcoDibLayout {
   ) {
     throw new Error('Invalid ICO file');
   }
+
+  // decodeBmp's own header refusals, in its order and with its messages, raised before the pixel
+  // bytes are read. They follow the range check so a short entry is still reported as invalid.
+  if (view.getUint16(12, true) !== 1) throw new Error('Invalid BMP dimensions');
+  if (![1, 4, 8, 16, 24, 32].includes(bitsPerPixel)) throw new Error('Unsupported BMP color depth');
+  if (compression !== 0 && !(compression === 3 && (bitsPerPixel === 16 || bitsPerPixel === 32))) {
+    throw new Error('Unsupported BMP compression');
+  }
+  if (bitsPerPixel <= 8 && paletteCount > 1 << bitsPerPixel) throw new Error('Invalid BMP palette');
+  // decodeBmp reads external masks after a 40-byte header, or masks embedded in a header of at
+  // least 52 bytes. Sizes 41-51 have no supported mask layout.
+  if (compression === 3 && dibSize > 40 && dibSize < 52) throw new Error('Invalid BMP pixel data offset');
 
   return {
     dibSize,
