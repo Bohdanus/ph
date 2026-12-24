@@ -3,37 +3,40 @@ import { runConsoleProbe } from '../lib/console-probe.mjs';
 
 const PAGE_STATE = { dpr: 1, fonts: 2, canvas: null };
 
-function fakeBrowser({
-  resolveError,
-  launchError,
-  contextError,
-  pageError,
-  listenerErrorAt,
-  gotoError,
-  waitError,
-  evaluateError,
-  screenshotError,
-  contextCloseError,
-  browserCloseError,
-} = {}) {
+function fakeBrowser(options = {}) {
+  const {
+    resolveError,
+    launchError,
+    contextError,
+    pageError,
+    listenerErrorAt,
+    gotoError,
+    waitError,
+    evaluateError,
+    screenshotError,
+    contextCloseError,
+    browserCloseError,
+  } = options;
+  const hasFailure = (name) => Object.hasOwn(options, name);
   const listeners = new Map();
+  const closeOrder = [];
   const page = {
     on: vi.fn((event, listener) => {
       if (event === listenerErrorAt) throw new Error(`listener ${event} failed`);
       listeners.set(event, listener);
     }),
     goto: vi.fn(async () => {
-      if (gotoError) throw gotoError;
+      if (hasFailure('gotoError')) throw gotoError;
     }),
     waitForTimeout: vi.fn(async () => {
-      if (waitError) throw waitError;
+      if (hasFailure('waitError')) throw waitError;
     }),
     evaluate: vi.fn(async () => {
-      if (evaluateError) throw evaluateError;
+      if (hasFailure('evaluateError')) throw evaluateError;
       return PAGE_STATE;
     }),
     screenshot: vi.fn(async () => {
-      if (screenshotError) throw screenshotError;
+      if (hasFailure('screenshotError')) throw screenshotError;
     }),
   };
   const context = {
@@ -42,7 +45,8 @@ function fakeBrowser({
       return page;
     }),
     close: vi.fn(async () => {
-      if (contextCloseError) throw contextCloseError;
+      closeOrder.push('context');
+      if (hasFailure('contextCloseError')) throw contextCloseError;
     }),
   };
   const browser = {
@@ -51,12 +55,13 @@ function fakeBrowser({
       return context;
     }),
     close: vi.fn(async () => {
-      if (browserCloseError) throw browserCloseError;
+      closeOrder.push('browser');
+      if (hasFailure('browserCloseError')) throw browserCloseError;
     }),
   };
   const chromium = {
     launch: vi.fn(async () => {
-      if (launchError) throw launchError;
+      if (hasFailure('launchError')) throw launchError;
       return browser;
     }),
   };
@@ -67,8 +72,9 @@ function fakeBrowser({
     context,
     page,
     listeners,
+    closeOrder,
     resolveExecutablePath: vi.fn(async () => {
-      if (resolveError) throw resolveError;
+      if (hasFailure('resolveError')) throw resolveError;
       return '/pinned/chrome';
     }),
   };
@@ -118,6 +124,7 @@ describe('console probe lifecycle', () => {
     expect(harness.page.screenshot).toHaveBeenCalledWith({ path: 'probe.png' });
     expect(harness.context.close).toHaveBeenCalledTimes(1);
     expect(harness.browser.close).toHaveBeenCalledTimes(1);
+    expect(harness.closeOrder).toEqual(['context', 'browser']);
     expect(output).toContain('probe:console clean');
   });
 
@@ -186,7 +193,9 @@ describe('console probe lifecycle', () => {
       expect(value.probeFailure).toMatchObject({ phase });
       expect(output).toContain(`PROBE INCOMPLETE (${phase})`);
       expect(output).not.toContain('probe:console clean');
-      expect(harness.page.screenshot).toHaveBeenCalledTimes(failures.evaluateError || failures.screenshotError ? 1 : 0);
+      expect(harness.page.screenshot).toHaveBeenCalledTimes(
+        Object.hasOwn(failures, 'evaluateError') || Object.hasOwn(failures, 'screenshotError') ? 1 : 0
+      );
       expect(harness.context.close).toHaveBeenCalledTimes(contextCloses);
       expect(harness.browser.close).toHaveBeenCalledTimes(browserCloses);
     }
@@ -225,6 +234,26 @@ describe('console probe lifecycle', () => {
     expect(harness.browser.close).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['empty string', '', 'unprintable failure'],
+    ['undefined', undefined, 'undefined'],
+    ['null', null, 'null'],
+    ['zero', 0, '0'],
+  ])('treats a %s navigation rejection as failure and still captures diagnostics', async (_label, error, message) => {
+    const harness = fakeBrowser({ gotoError: error });
+    const { value, output } = await run(harness);
+
+    expect(value.exitCode).toBe(1);
+    expect(value.failed).toBe(true);
+    expect(value.loadFailure).toBe(message);
+    expect(output).toContain(`LOAD FAILED: ${message}`);
+    expect(output).toContain('probe:console FAILED');
+    expect(harness.page.screenshot).toHaveBeenCalledTimes(1);
+    expect(harness.context.close).toHaveBeenCalledTimes(1);
+    expect(harness.browser.close).toHaveBeenCalledTimes(1);
+    expect(harness.closeOrder).toEqual(['context', 'browser']);
+  });
+
   it('reports cleanup failures separately and still closes the browser after context failure', async () => {
     const harness = fakeBrowser({
       screenshotError: new Error('screenshot failed'),
@@ -244,6 +273,7 @@ describe('console probe lifecycle', () => {
     expect(output).toContain('CLEANUP FAILED (browser)');
     expect(harness.context.close).toHaveBeenCalledTimes(1);
     expect(harness.browser.close).toHaveBeenCalledTimes(1);
+    expect(harness.closeOrder).toEqual(['context', 'browser']);
   });
 
   it('keeps an inspection failure primary when cleanup also fails', async () => {
