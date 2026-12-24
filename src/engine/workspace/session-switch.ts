@@ -13,6 +13,8 @@
  *    active photo changed while B was preparing (a close, another switch, an A to B to A that finished first) the older result is
  *    `stale-active` and never paints. Only the outgoing session's IDENTITY, its being active and the epoch are compared, not its
  *    revisions: A is still the photo the user is editing while B prepares, and an edit of A must not cancel the switch.
+ * With NO photo active (the workspace shell, PEWORK-581) there is no outgoing session to compare: the switch is refused unless the
+ * caller supplies `publishFromEmpty`, and then it is published only if still nothing is active at the same epoch.
  * A throwing `prepare` is `prepare-failed` (or `superseded`, when a newer request already replaced it) and a throwing `publish` is
  * rolled back to the registry as it was (`publish-failed`): ordinary failure keeps accepted A and creates no history row, because
  * this module has no history to write.
@@ -71,6 +73,11 @@ export type SessionSwitcherDeps<T, P> = Readonly<{
    */
   publish: (prepared: P, target: SessionRecord<T>, outgoing: SessionRecord<T>) => void;
   /**
+   * `publish` for a switch that starts with no session active, so there is no outgoing photo to save. Same rules as `publish`.
+   * Without it such a switch is refused as `no-active-session`.
+   */
+  publishFromEmpty?: (prepared: P, target: SessionRecord<T>) => void;
+  /**
    * Releases a preparation that will never be published: superseded, stale, or `publish` threw (see its ownership rule). Never
    * called after a successful publish. Called at most once per preparation; its errors are swallowed.
    */
@@ -120,7 +127,8 @@ export function createSessionSwitcher<T, P>(deps: SessionSwitcherDeps<T, P>) {
       const probe = activateSession(registry, target);
       return refused(probe.ok ? 'missing-target' : probe.reason);
     }
-    if (registry.activeId === null) return refused('no-active-session');
+    const { publishFromEmpty } = deps;
+    if (registry.activeId === null && !publishFromEmpty) return refused('no-active-session');
     if (registry.activeId === record.id) return refused('already-active');
 
     const targetToken = dataTokenFor(registry, record.id)!;
@@ -152,6 +160,28 @@ export function createSessionSwitcher<T, P>(deps: SessionSwitcherDeps<T, P>) {
       release(prepared, record);
       return refused('stale-target');
     }
+    // Everything that can throw, including a listener reacting to the new registry, is inside the transaction.
+    const activate = (publish: () => void) => {
+      const activated = activateSession(now, record.id);
+      if (!activated.ok) throw new Error(`activation refused: ${activated.reason}`);
+      commit(() => {
+        deps.setRegistry(activated.registry);
+        publish();
+      });
+    };
+    if (outgoingId === null) {
+      if (now.activeId !== null || now.activationEpoch !== outgoingEpoch) {
+        release(prepared, record);
+        return refused('stale-active');
+      }
+      try {
+        activate(() => publishFromEmpty!(prepared, current));
+      } catch (error) {
+        release(prepared, record);
+        return refused('publish-failed', error);
+      }
+      return Object.freeze({ ok: true });
+    }
     const outgoing = getSession(now, outgoingId);
     if (!outgoing) {
       release(prepared, record);
@@ -168,13 +198,7 @@ export function createSessionSwitcher<T, P>(deps: SessionSwitcherDeps<T, P>) {
     let published: ReturnType<typeof publishIfCurrent<void>>;
     try {
       published = publishIfCurrent(outgoingToken, observeSession(now, outgoing.id), () => {
-        const activated = activateSession(now, record.id);
-        if (!activated.ok) throw new Error(`activation refused: ${activated.reason}`);
-        // Everything that can throw, including a listener reacting to the new registry, is inside the transaction.
-        commit(() => {
-          deps.setRegistry(activated.registry);
-          deps.publish(prepared, current, outgoing);
-        });
+        activate(() => deps.publish(prepared, current, outgoing));
       });
     } catch (error) {
       release(prepared, record);

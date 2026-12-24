@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { Action, PublicAction, StoreDispatch } from '../StoreContext.tsx';
+import { SHELL_ACTION_POLICY, type Action, type PublicAction, type StoreDispatch } from '../StoreContext.tsx';
 
 const srcDir = resolve(import.meta.dirname, '../..');
 const repoRoot = resolve(srcDir, '..');
@@ -256,6 +256,7 @@ const ALL_PUBLIC_ACTIONS: Record<PublicAction['type'], true> = {
   SWITCH_DOCUMENT: true,
   RELEASE_PARKED_DOCUMENT: true,
   CLOSE_LIVE_DOCUMENT: true,
+  PARK_LIVE_DOCUMENT: true,
   SET_DURABLE_STATUS: true,
   SET_COLOR: true,
   SET_BACKGROUND_COLOR: true,
@@ -429,7 +430,7 @@ describe('StoreContext boundary gates', () => {
 
   it('keeps the public action union exhaustive and rejects internal actions', () => {
     const actionTypes = Object.keys(ALL_PUBLIC_ACTIONS) as PublicAction['type'][];
-    expect(actionTypes).toHaveLength(34);
+    expect(actionTypes).toHaveLength(35);
     expect(new Set(actionTypes).size).toBe(actionTypes.length);
     expect(ALL_PUBLIC_ACTIONS as Record<Action['type'], true>).toEqual(ALL_PUBLIC_ACTIONS);
 
@@ -458,6 +459,12 @@ describe('StoreContext boundary gates', () => {
       dispatch(setDurablePresentationAction);
     };
     void typeProbe;
+  });
+
+  it('decides for every action type whether it may run while no photo is active', () => {
+    expect(Object.keys(SHELL_ACTION_POLICY).sort()).toEqual(
+      [...Object.keys(ALL_PUBLIC_ACTIONS), ...INTERNAL_ACTION_TYPES].sort()
+    );
   });
 
   it('names a reducer arm for every action type instead of relying on an untyped default', () => {

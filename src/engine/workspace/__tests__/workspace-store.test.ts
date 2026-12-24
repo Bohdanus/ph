@@ -386,3 +386,66 @@ describe('workspace store: the single owner of the session registry', () => {
     expect(h.publish).not.toHaveBeenCalled();
   });
 });
+
+describe('workspace store: parking the active session with nothing taking its place (PEWORK-581)', () => {
+  function shellStore() {
+    const publishFromEmpty = vi.fn();
+    const store = createWorkspaceStore<Doc, string>({
+      prepare: async (target) => `${target.data.name}-canvas`,
+      publish: vi.fn(),
+      publishFromEmpty,
+    });
+    const a = store.open({ label: 'a', data: { name: 'a' } });
+    const b = store.open({ label: 'b', data: { name: 'b' } });
+    return { store, publishFromEmpty, a, b };
+  }
+
+  it('parks the active session in one notified write, and a survivor can be activated from there', async () => {
+    const { store, publishFromEmpty, a, b } = shellStore();
+    const seen: (string | null)[] = [];
+    store.subscribe(() => seen.push(store.getSnapshot().activeId));
+
+    expect(store.parkActive(a, { name: 'a-left' })).toBe(true);
+    expect(seen).toEqual([null]);
+    expect(store.getSnapshot().sessions.map((s) => s.data.name)).toEqual(['a-left', 'b']);
+
+    await expect(store.switchTo(b)).resolves.toEqual({ ok: true });
+    expect(publishFromEmpty).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot().activeId).toBe(b);
+  });
+
+  it('a step that throws after parking restores the active session', () => {
+    const { store, a } = shellStore();
+    const before = store.getSnapshot();
+
+    expect(() =>
+      store.commit(() => {
+        store.parkActive(a, { name: 'a-left' });
+        throw new Error('the store refused');
+      })
+    ).toThrow('the store refused');
+
+    expect(store.getSnapshot()).toBe(before);
+  });
+
+  it('refuses a session that is not active, and the only open session', () => {
+    const { store, a, b } = shellStore();
+    expect(store.parkActive(b, { name: 'x' })).toBe(false);
+    store.close(b);
+    const alone = store.getSnapshot();
+
+    expect(store.parkActive(a, { name: 'x' })).toBe(false);
+
+    expect(store.getSnapshot()).toBe(alone);
+  });
+
+  it('with nothing active, any parked session can be closed, down to an empty workspace', () => {
+    const { store, a, b } = shellStore();
+    store.parkActive(a, { name: 'a' });
+
+    expect(store.close(a)).toBe(true);
+    expect(store.close(b)).toBe(true);
+
+    expect(store.getSnapshot()).toMatchObject({ sessions: [], activeId: null });
+  });
+});

@@ -898,6 +898,7 @@ const ACTION_OWNERSHIP = {
   SWITCH_DOCUMENT: 'session',
   RELEASE_PARKED_DOCUMENT: 'session',
   CLOSE_LIVE_DOCUMENT: 'session',
+  PARK_LIVE_DOCUMENT: 'session',
   SET_COLOR: 'app',
   SET_BACKGROUND_COLOR: 'app',
   SWAP_COLORS: 'app',
@@ -1275,12 +1276,12 @@ describe('census: the store actions, fields and module state, classified', () =>
     expect(new Set(actions).size).toBe(actions.length);
     expect(actions.filter((a) => !Object.hasOwn(ACTION_OWNERSHIP, a))).toEqual([]);
     expect(Object.keys(ACTION_OWNERSHIP).filter((a) => !actions.includes(a))).toEqual([]);
-    expect(actions.length).toBe(37);
+    expect(actions.length).toBe(38);
   });
 
-  it('30 actions are session-owned, six are app-owned, and one is a typed no-op', () => {
+  it('31 actions are session-owned, six are app-owned, and one is a typed no-op', () => {
     const count = (kind: string) => Object.values(ACTION_OWNERSHIP).filter((v) => v === kind).length;
-    expect(count('session')).toBe(30);
+    expect(count('session')).toBe(31);
     expect(count('app')).toBe(6);
     expect(count('no-op')).toBe(1);
   });

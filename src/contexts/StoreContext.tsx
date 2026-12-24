@@ -87,6 +87,7 @@ import {
   projectDurableRender,
   type DurableRenderProjection,
 } from './durable-render-projection.ts';
+import { UNINITIALIZED_DOCUMENT_ID } from '../engine/workspace/store-session.ts';
 import { getAssetRegistry, type DocumentAssetTransaction } from './asset-registry.ts';
 import { containFit } from '../util/contain-fit.ts';
 import { useResizeObserverRAF } from '../hooks/useResizeObserver.ts';
@@ -472,7 +473,7 @@ export type Action =
     }
   /**
    * Make a PARKED document the live one, reinstating its own id, revision and history (not minting a new one), and park the
-   * document that was live. Refused with no state change unless `incoming` is a parked document.
+   * document that was live, if there is one. Refused with no state change unless `incoming` is a parked document.
    */
   | { type: 'SWITCH_DOCUMENT'; payload: { incoming: DocumentSlice } }
   /**
@@ -481,6 +482,12 @@ export type Action =
    * Refused with no state change when there is no real live document or a history replay is unpublished.
    */
   | { type: 'CLOSE_LIVE_DOCUMENT' }
+  /**
+   * Park the LIVE document and leave the store with no live one: the workspace shell (PEWORK-581). It allocates and disposes
+   * nothing; the caller captures the slice first, then ends that document with RELEASE_PARKED_DOCUMENT or returns to one with
+   * SWITCH_DOCUMENT. Refused with no state change when there is no real live document or a history replay is unpublished.
+   */
+  | { type: 'PARK_LIVE_DOCUMENT' }
   /** End a parked document's lifetime: its assets and presentation caches are released. Refused for a live or unknown id. */
   | { type: 'RELEASE_PARKED_DOCUMENT'; payload: { documentId: string } }
   | {
@@ -526,6 +533,11 @@ type StoreContextState = StoreData & {
   replayAnchor?: { current: ReplayAnchor | null };
   getCurrentState: () => StoreData;
   isStoreMounted: () => boolean;
+  /**
+   * True while no document is live but others are parked, read from the dispatcher's own state. The store then refuses every
+   * action that `SHELL_ACTION_POLICY` does not allow.
+   */
+  isWorkspaceShell: () => boolean;
 };
 type StoreContextValue = [StoreContextState, StoreDispatch];
 
@@ -557,9 +569,62 @@ export const INTERCEPTED_STORE_ACTION_TYPES = [
   'SWITCH_DOCUMENT',
   'RELEASE_PARKED_DOCUMENT',
   'CLOSE_LIVE_DOCUMENT',
+  'PARK_LIVE_DOCUMENT',
 ] as const satisfies readonly StoreAction['type'][];
 
 const INTERCEPTED_STORE_ACTIONS: ReadonlySet<StoreAction['type']> = new Set(INTERCEPTED_STORE_ACTION_TYPES);
+
+/**
+ * What each action kind may do in the workspace shell, where no document is live but others are parked (PEWORK-581). There is
+ * nothing to edit there, and a document published there would be live beside parked photos without a session that owns it, so a
+ * kind is refused unless it is one of these:
+ *  - SWITCH_DOCUMENT and RELEASE_PARKED_DOCUMENT, the two ways out: make a parked photo live, or end one;
+ *  - the tool, the colours and the selection clipboard, which every photo shares and no document owns;
+ *  - PROMOTE_LAYER_PRESENTATIONS, which matches no layer here and so closes the late bitmap instead of leaking it;
+ *  - ADOPT_LAYER_BITMAPS, which changes no state but takes ownership of a raster whose edit was refused, so that it is closed
+ *    when a photo becomes live unless another document owns it too.
+ * The record is exhaustive, so a new kind does not compile until it is decided here.
+ */
+export const SHELL_ACTION_POLICY = {
+  SET_HAS_IMAGE: 'refused',
+  SET_HAS_UNSAVED_CHANGES: 'refused',
+  SET_FILE_NAME: 'refused',
+  SET_ORIGINAL_IMAGE: 'refused',
+  SET_SIZE: 'refused',
+  SET_TOOL_NAME: 'allowed',
+  SET_LAYERS: 'refused',
+  SET_ACTIVE_LAYER: 'refused',
+  ADD_LAYER: 'refused',
+  PROMOTE_LAYER_PRESENTATIONS: 'allowed',
+  REORDER_LAYERS: 'refused',
+  BATCH_UPDATES: 'refused',
+  COMMIT_DOCUMENT_EDIT: 'refused',
+  APPLY_HISTORY_REPLAY: 'refused',
+  REPLACE_DOCUMENT: 'refused',
+  SWITCH_DOCUMENT: 'allowed',
+  RELEASE_PARKED_DOCUMENT: 'allowed',
+  CLOSE_LIVE_DOCUMENT: 'refused',
+  PARK_LIVE_DOCUMENT: 'refused',
+  SET_DURABLE_STATUS: 'refused',
+  SET_COLOR: 'allowed',
+  SET_BACKGROUND_COLOR: 'allowed',
+  SWAP_COLORS: 'allowed',
+  RESET_COLORS: 'allowed',
+  SET_SELECTIONS: 'refused',
+  ADD_SELECTION: 'refused',
+  COMMIT_SELECTION: 'refused',
+  UPDATE_SELECTION: 'refused',
+  MOVE_SELECTION: 'refused',
+  SET_ACTIVE_SELECTION: 'refused',
+  START_SELECTION_DRAFT: 'refused',
+  CANCEL_SELECTION_DRAFT: 'refused',
+  SET_SELECTION_CLIPBOARD: 'allowed',
+  MARK_SELECTION_COPIED: 'refused',
+  CLEAR_SELECTIONS: 'refused',
+  PUBLISH_RUNTIME_PRESENTATION: 'refused',
+  ADOPT_LAYER_BITMAPS: 'allowed',
+  SET_DURABLE_PRESENTATION: 'refused',
+} as const satisfies Record<StoreAction['type'], 'allowed' | 'refused'>;
 
 type UninterceptedActionType = Exclude<StoreAction['type'], (typeof INTERCEPTED_STORE_ACTION_TYPES)[number]>;
 
@@ -1179,7 +1244,9 @@ function reducer(state: StoreData, action: StoreAction): StoreData {
     // A release only touches the asset registry and the presentation scope, which the dispatcher owns.
     case 'RELEASE_PARKED_DOCUMENT':
       return state;
+    // Both leave the store with no live document; what becomes of the departing one is the dispatcher's.
     case 'CLOSE_LIVE_DOCUMENT':
+    case 'PARK_LIVE_DOCUMENT':
       return {
         ...applyDocumentSlice(state, captureDocumentSlice(initialState)),
         documentRevision: state.documentRevision + 1,
@@ -1636,6 +1703,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       historyReplayAttemptDocumentRevisionRef.current = null;
     }
   };
+  const isWorkspaceShell = () =>
+    latestStateRef.current.documentId === UNINITIALIZED_DOCUMENT_ID && parkedDocumentIdsRef.current.size > 0;
+  // For the effect cleanups below, which run after the dispatcher has moved on: a document that left the render may be parked,
+  // or already live again (parked and reactivated before React flushed the cleanup). At unmount the live one goes too.
+  const isStillOpen = useCallback(
+    (documentId: string) =>
+      parkedDocumentIdsRef.current.has(documentId) ||
+      (isStoreMountedRef.current && latestStateRef.current.documentId === documentId),
+    []
+  );
   // Presentation ownership is provider-scoped, not document-scoped. A document
   // replacement commits in the same turn as a promotion requested just before
   // it, and imports can reuse a raster identity across documents. Promotion
@@ -1646,10 +1723,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const releasedDocumentId = storeState.documentId;
     return () => {
-      if (parkedDocumentIdsRef.current.has(releasedDocumentId)) return;
+      if (isStillOpen(releasedDocumentId)) return;
       presentationScope.releaseDocument(releasedDocumentId);
     };
-  }, [presentationScope, storeState.documentId]);
+  }, [presentationScope, storeState.documentId, isStillOpen]);
   // Provider teardown ends every parked document too: nothing else holds them.
   useEffect(() => {
     const parked = parkedDocumentIdsRef.current;
@@ -1905,6 +1982,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     // Legacy writers still submit HistoryItem; conversion and registry ownership
     // happen here so the reducer remains a pure atomic state transition.
     if (liveDisposalRef.current && action.type !== 'RELEASE_PARKED_DOCUMENT') return;
+    // Before anything else, so no route can edit, or publish a document, while no photo is active.
+    if (isWorkspaceShell() && SHELL_ACTION_POLICY[action.type] !== 'allowed') return;
     const currentState = latestStateRef.current;
     if (!INTERCEPTED_STORE_ACTIONS.has(action.type)) {
       // The default transition, stated rather than fallen into. Every kind in
@@ -2475,12 +2554,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       )
         return;
       // The live document is never in the parked set, so a switch to it is refused by the check above.
-      if (!canPark(currentState)) return;
+      // From the shell nothing departs: the placeholder has no replay to strand and must never be parked.
+      const departs = !isWorkspaceShell();
+      if (departs && !canPark(currentState)) return;
       // A replay that has not published yet belongs to the departing document; leaving would strand it.
-      if (hasPendingHistoryReplayPresentation(currentState.documentId, currentState.documentRevision)) return;
+      if (departs && hasPendingHistoryReplayPresentation(currentState.documentId, currentState.documentRevision))
+        return;
       // Compute first: a reducer that throws must leave the parked set and the live state exactly as they were.
       const next = reducer(currentState, action);
-      parked.add(currentState.documentId);
+      if (departs) parked.add(currentState.documentId);
       parked.delete(incoming.documentId);
       latestStateRef.current = next;
       // Transient drafts and the replay anchor belong to the document that left; the caller settles gestures before switching.
@@ -2491,7 +2573,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
     if (action.type === 'CLOSE_LIVE_DOCUMENT') {
       if (!canPark(currentState)) return;
-      // Closing the live document while others are parked would strand them (nothing could be switched to again).
+      // Only the last document closes this way. With others parked it leaves by a switch, or by PARK_LIVE_DOCUMENT, and is
+      // then released as a parked one.
       if (parkedDocumentIdsRef.current.size > 0) return;
       if (hasPendingHistoryReplayPresentation(currentState.documentId, currentState.documentRevision)) return;
       // The same departure as a replacement that does not retain: the document's assets and presentation caches end with it.
@@ -2520,6 +2603,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       rawDispatch(action);
       clearTextRasterCache();
       if (disposalFailed) throw disposalError;
+      return;
+    }
+    if (action.type === 'PARK_LIVE_DOCUMENT') {
+      if (!canPark(currentState)) return;
+      if (hasPendingHistoryReplayPresentation(currentState.documentId, currentState.documentRevision)) return;
+      // Compute first: a reducer that throws must leave the document live and not parked.
+      const next = reducer(currentState, action);
+      // Parked before React can run the cleanups keyed on the live id, so its assets and presentation caches stay.
+      parkedDocumentIdsRef.current.add(currentState.documentId);
+      latestStateRef.current = next;
+      previewLayersRef.current = {};
+      replayAnchor.current = null;
+      viewStateRef.current = resetViewTransformPreservingPreferences(viewStateRef.current);
+      rawDispatch(action);
       return;
     }
     if (action.type === 'RELEASE_PARKED_DOCUMENT') {
@@ -2660,10 +2757,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     () => () => {
       // The registry tombstones disposed document IDs, so this cleanup safely
       // backs up synchronous dispatch disposal and React development probes.
-      if (parkedDocumentIdsRef.current.has(storeState.documentId)) return;
+      if (isStillOpen(storeState.documentId)) return;
       getAssetRegistry().disposeDocument(storeState.documentId);
     },
-    [storeState.documentId]
+    [storeState.documentId, isStillOpen]
   );
   useLayoutEffect(() => {
     isStoreMountedRef.current = true;
@@ -2678,6 +2775,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     replayAnchor,
     getCurrentState: () => latestStateRef.current,
     isStoreMounted: () => isStoreMountedRef.current,
+    isWorkspaceShell,
     canvasRef,
     toolOverlayRef,
     rectOverlayRef,

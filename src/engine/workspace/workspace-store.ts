@@ -3,8 +3,8 @@
  *
  * The registry from session-registry.ts is a pure reducer; something has to hold the current value and be the only code that
  * writes it. This is that holder. It is a plain subscribe/getSnapshot store, so React reads it with useSyncExternalStore (the repo's
- * pattern for external state) and nothing else can replace the registry: the writers are `open`, `close`, `update` and `switchTo`,
- * and `switchTo` goes through the prepare-then-publish switcher so a stale preparation cannot activate anything.
+ * pattern for external state) and nothing else can replace the registry: the writers are `open`, `close`, `update`, `parkActive` and
+ * `switchTo`, and `switchTo` goes through the prepare-then-publish switcher so a stale preparation cannot activate anything.
  *
  * Not in this slice, and why: it is NOT yet attached to StoreContext. A background photo has to keep its own document state while
  * another one is active, and how that state is snapshotted and restored (REPLACE_DOCUMENT mints a fresh document id and drops
@@ -12,9 +12,10 @@
  * Until then nothing constructs this store outside tests, so default behavior cannot change.
  *
  * Rules this store keeps (PEWORK-578 review):
- *  - The active session cannot be closed while another session is open: there is no `activate` writer here, so closing it would
- *    leave `activeId` null with survivors that `switchTo` can never reach. Callers switch to a neighbour first (closePhoto does);
- *    closing the active session when it is the ONLY one empties the workspace.
+ *  - The active session cannot be closed while another session is open: callers switch to a neighbour first (closePhoto does), or
+ *    `parkActive` it and then close it. Closing the active session when it is the ONLY one empties the workspace.
+ *  - `parkActive` is the only way to leave nothing active while sessions are open (PEWORK-581). From there `switchTo` reaches a
+ *    survivor only if the owner supplied `publishFromEmpty`; without it the survivors would be stranded.
  *  - A switch is one transaction: activation and publication (including any write publish makes back into this store) happen
  *    with listeners silent and are undone if anything throws. Listeners are notified ONCE at the end of the outermost step,
  *    whenever the step wrote anything: after a success they see the new registry; after a rollback they see the restored one,
@@ -28,6 +29,7 @@ import {
   closeSession,
   createSessionRegistry,
   openSession,
+  parkActiveSession,
   updateSessionData,
   type RegistryResult,
   type SessionRecord,
@@ -38,6 +40,8 @@ import { createSessionSwitcher, type SwitchOutcome } from './session-switch.ts';
 export type WorkspaceStoreOptions<T, P> = Readonly<{
   prepare: (target: SessionRecord<T>, signal: AbortSignal) => Promise<P>;
   publish: (prepared: P, target: SessionRecord<T>, outgoing: SessionRecord<T>) => void;
+  /** `publish` for a switch from a workspace with nothing active (see `parkActive`). Without it such a switch is refused. */
+  publishFromEmpty?: (prepared: P, target: SessionRecord<T>) => void;
   /** Releases a preparation the switcher will not publish (superseded, stale, or publish failed). */
   discard?: (prepared: P, target: SessionRecord<T>) => void;
   /** Receives each error a listener throws. Default: rethrown on a microtask, so it surfaces but never breaks the write. */
@@ -117,6 +121,7 @@ export function createWorkspaceStore<T, P>(options: WorkspaceStoreOptions<T, P>)
     setRegistry,
     prepare: options.prepare,
     publish: options.publish,
+    publishFromEmpty: options.publishFromEmpty,
     discard: options.discard,
     commit,
   });
@@ -160,6 +165,16 @@ export function createWorkspaceStore<T, P>(options: WorkspaceStoreOptions<T, P>)
     close: (target: unknown): boolean => {
       if (typeof target === 'string' && target === registry.activeId && registry.sessions.length > 1) return false;
       return apply(closeSession(registry, target));
+    },
+    /**
+     * Saves `data` as the parked state of the ACTIVE session and leaves nothing active, in one registry step. Refused for any
+     * other session, and for the only open one, which has no survivor to park for: close that instead.
+     */
+    parkActive: (target: unknown, data: T): boolean => {
+      if (registry.sessions.length < 2) return false;
+      const parked = parkActiveSession(registry, target, data);
+      if (parked.ok) setRegistry(parked.registry);
+      return parked.ok;
     },
     update: (target: unknown, patch: Parameters<typeof updateSessionData<T>>[2]) =>
       apply(updateSessionData(registry, target, patch)),
