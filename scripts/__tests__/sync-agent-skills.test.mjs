@@ -494,6 +494,25 @@ it.each([
   assert.equal(exists(join(project.root, '.agents/skills/sample-skill/SKILL.md')), false);
 });
 
+it('claims no success when a matching target is edited while the others are written', () => {
+  const project = fixture();
+  put(join(project.root, LAST_PLANNED), readFileSync(join(project.root, '.skills', 'photoshop-tool-creation.md')));
+  const edited = join(project.root, LAST_PLANNED);
+
+  const result = runWithLateEdit(project, ['--sync'], {
+    call: 'renameSync',
+    match: '.skill-sync-',
+    path: edited,
+    text: 'late outside edit\n',
+  });
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /changed after preflight, preserved/);
+  assert.match(result.stderr, /partial sync/);
+  assert.doesNotMatch(result.stdout, /synchronized/);
+  assert.equal(readFileSync(edited, 'utf8'), 'late outside edit\n');
+});
+
 it('writes nothing when a later target directory becomes a symlink after preflight', () => {
   const project = fixture();
   put(join(project.root, LAST_PLANNED), readFileSync(join(project.root, '.skills', 'photoshop-tool-creation.md')));

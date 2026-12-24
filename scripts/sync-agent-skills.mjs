@@ -472,12 +472,14 @@ try {
     const written = [];
     let failure;
     try {
-      // Matching targets are rechecked too, so success is never claimed over a late edit.
+      // Matching targets are rechecked too, before the first write and after the last.
       for (const item of plan) assertUnchanged(item);
       for (const item of writes) {
         writeAtomically(item);
         written.push(item.target);
       }
+      // A matching target may have been edited while the others were being written.
+      for (const item of plan) assertUnchanged(writes.includes(item) ? { ...item, observed: item.bytes } : item);
     } catch (error) {
       failure = error;
     }
