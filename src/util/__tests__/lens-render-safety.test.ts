@@ -261,6 +261,36 @@ describe('work and memory limits', () => {
   });
 });
 
+describe('findings from the second review', () => {
+  it.each([Number.POSITIVE_INFINITY, DEFAULT_LENS_LIMITS.maxSamplesPerSide * 2])(
+    'does not let a caller raise the sample limit to %s',
+    (maxSamplesPerSide) => {
+      const over = DEFAULT_LENS_LIMITS.maxSamplesPerSide + 1;
+      expect(codeOf(() => computeInscribedAutoCrop(geometry(), over, { maxSamplesPerSide }))).toBe('over-budget');
+    }
+  );
+
+  it('does not let a caller raise the memory limit', () => {
+    const g = geometry({ width: 10000, height: 10000 });
+    const source = { width: 10000, height: 10000, data: { length: 3e8, byteLength: 1.2e9 } };
+    const limits = { maxWorkingBytes: Number.POSITIVE_INFINITY };
+    expect(codeOf(() => admitLensWarp(source, g, { limits }))).toBe('over-budget');
+  });
+
+  it.each([-1, Number.NaN, 11])('refuses a source that claims %s bytes for 12 values', (byteLength) => {
+    const source = { width: 2, height: 2, data: { length: 12, byteLength } };
+    expect(codeOf(() => admitLensWarp(source, geometry({ width: 2, height: 2 })))).toBe('invalid-source');
+  });
+
+  it('refuses a sensor whose sample count is past exact integers', () => {
+    const side = 2 ** 27;
+    const source = { width: side, height: side, data: { length: 3 * side * side, byteLength: 0 } };
+    const region = { x: 0, y: 0, width: 1, height: 1 };
+    const g = geometry({ width: side, height: side });
+    expect(codeOf(() => admitLensWarp(source, g, { region }))).toBe('invalid-geometry');
+  });
+});
+
 describe('conservative auto-crop', () => {
   /** Farthest any channel reads past the sensor along the crop boundary, in pixels. */
   function overshoot(g: LensGeometry, rect: { x: number; y: number; width: number; height: number }): number {

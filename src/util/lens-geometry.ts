@@ -74,6 +74,10 @@ export type LensLimits = Readonly<{
 /** 1 GiB is about 38 megapixels for a whole frame (28 bytes per pixel); a larger source needs a region. */
 export const DEFAULT_LENS_LIMITS: LensLimits = { maxSamplesPerSide: 4096, maxWorkingBytes: 2 ** 30 };
 
+/** A caller can lower a limit, never raise it; NaN refuses everything. */
+const lensLimit = (limits: Partial<LensLimits> | undefined, key: keyof LensLimits): number =>
+  Math.min(limits?.[key] ?? DEFAULT_LENS_LIMITS[key], DEFAULT_LENS_LIMITS[key]);
+
 const VIGNETTE_MIN_DENOMINATOR = 0.15;
 const NEWTON_MAX_ITERATIONS = 60;
 const NEWTON_TOLERANCE = 1e-13;
@@ -640,7 +644,7 @@ export function computeInscribedAutoCrop(
   if (!Number.isInteger(samplesPerSide) || samplesPerSide < 2) {
     throw new LensInputError('invalid-option', 'samplesPerSide must be an integer of at least 2');
   }
-  const maxSamplesPerSide = limits.maxSamplesPerSide ?? DEFAULT_LENS_LIMITS.maxSamplesPerSide;
+  const maxSamplesPerSide = lensLimit(limits, 'maxSamplesPerSide');
   if (!(samplesPerSide <= maxSamplesPerSide)) {
     throw new LensInputError('over-budget', `samplesPerSide ${samplesPerSide} exceeds the limit ${maxSamplesPerSide}`);
   }
@@ -916,10 +920,20 @@ export function admitLensWarp(
   options: LensWarpOptions = {}
 ): LensWarpAdmission {
   const frame = frameOf(g);
-  if (!Number.isSafeInteger(g.width) || !Number.isSafeInteger(g.height)) {
+  if (
+    !Number.isSafeInteger(g.width) ||
+    !Number.isSafeInteger(g.height) ||
+    !Number.isSafeInteger(g.width * g.height * 3)
+  ) {
     throw new LensInputError('invalid-geometry', 'The sensor size must be whole pixels to resample');
   }
-  if (source.width !== g.width || source.height !== g.height || source.data.length !== g.width * g.height * 3) {
+  const { length, byteLength } = source.data;
+  if (
+    source.width !== g.width ||
+    source.height !== g.height ||
+    length !== g.width * g.height * 3 ||
+    !(Number.isSafeInteger(byteLength) && byteLength >= length)
+  ) {
     throw new LensInputError('invalid-source', 'The source image must be RGB and match the lens geometry sensor size');
   }
   if (options.vignette) {
@@ -932,8 +946,8 @@ export function admitLensWarp(
   const method = options.method ?? 'per-channel';
   const region = options.region ?? { x: 0, y: 0, width: g.width, height: g.height };
   const budget = admitLensWarpRegion(region, g, method);
-  const workingBytes = budget.bytes + source.data.byteLength;
-  const maxWorkingBytes = options.limits?.maxWorkingBytes ?? DEFAULT_LENS_LIMITS.maxWorkingBytes;
+  const workingBytes = budget.bytes + byteLength;
+  const maxWorkingBytes = lensLimit(options.limits, 'maxWorkingBytes');
   if (!(workingBytes <= maxWorkingBytes)) {
     throw new LensInputError(
       'over-budget',
