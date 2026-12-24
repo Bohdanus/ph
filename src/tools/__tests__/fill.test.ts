@@ -579,6 +579,142 @@ describe('defaultSettings integration', () => {
   });
 });
 
+describe('magicEraser matching boundary (PEWORK-1364, current behaviour)', () => {
+  /**
+   * The Magic Eraser selects the pixels within `2 * tolerance` of the clicked pixel, measured as an RGBA
+   * Euclidean distance and compared inclusively (`createFloodFillMask`: the 0-255 tolerance scales onto the
+   * 0..510 distance range). These tests pin that mapping through the whole processor, one unit either side
+   * of the threshold, so a change to the scale, to `<=` versus `<`, or to the channels that count shows up here.
+   * They describe what the code does today; they make no claim about Adobe's native tolerance.
+   */
+  type Px = readonly [x: number, y: number, r: number, g: number, b: number, a: number];
+
+  const bitmapOf = (pixels: readonly Px[]): Uint8ClampedArray => {
+    const data = new Uint8ClampedArray(SIZE.width * SIZE.height * 4);
+    for (const [x, y, r, g, b, a] of pixels) data.set([r, g, b, a], (y * SIZE.width + x) * 4);
+    return data;
+  };
+  const erase = (data: Uint8ClampedArray, args: Partial<FillToolArgs> = {}) =>
+    writtenPixels(run(magicEraser, data, fillArgs({ toolName: 'magic-eraser', alpha: 1, ...args })));
+
+  /** Two touching pixels: the seed at (0,0) and a neighbour at (1,0) that differs by the given colour. */
+  const pair = (seed: [number, number, number, number], neighbour: [number, number, number, number]) =>
+    bitmapOf([
+      [0, 0, ...seed],
+      [1, 0, ...neighbour],
+    ]);
+
+  it.each([
+    // [tolerance, channel delta, neighbour is erased]. The distance limit is 2 * tolerance.
+    [0, 0, true],
+    [0, 1, false],
+    [1, 2, true],
+    [1, 3, false],
+    [32, 63, true],
+    [32, 64, true],
+    [32, 65, false],
+    [100, 200, true],
+    [100, 201, false],
+  ])('at tolerance %i a single-channel difference of %i is erased: %s', (tolerance, delta, erased) => {
+    const pixels = erase(pair([250, 60, 60, 255], [250 - delta, 60, 60, 255]), { tolerance });
+    expect(alphaAt(pixels, 1, 0)).toBe(erased ? 0 : 255);
+    expect(alphaAt(pixels, 0, 0)).toBe(0);
+  });
+
+  it.each([
+    [32, 64, true],
+    [32, 65, false],
+  ])('at tolerance %i an alpha-only difference of %i is erased: %s', (tolerance, delta, erased) => {
+    const pixels = erase(pair([10, 20, 30, 255], [10, 20, 30, 255 - delta]), { tolerance });
+    expect(alphaAt(pixels, 1, 0)).toBe(erased ? 0 : 255 - delta);
+  });
+
+  it.each([
+    // A grey ramp moves three channels at once, so its distance is delta * sqrt(3): 36 is 62.4, 37 is 64.1.
+    [36, true],
+    [37, false],
+  ])('at the default tolerance a grey step of %i is erased: %s', (step, erased) => {
+    const pixels = erase(pair([120, 120, 120, 255], [120 - step, 120 - step, 120 - step, 255]));
+    expect(alphaAt(pixels, 1, 0)).toBe(erased ? 0 : 255);
+  });
+
+  it.each([
+    [254, false],
+    [255, true],
+  ])('at tolerance %i the opposite corner of the RGBA cube is erased: %s', (tolerance, erased) => {
+    const pixels = erase(pair([0, 0, 0, 0], [255, 255, 255, 255]), { tolerance });
+    expect(alphaAt(pixels, 1, 0)).toBe(erased ? 0 : 255);
+  });
+
+  it.each([
+    [64, true],
+    [65, false],
+  ])('without contiguity a disconnected pixel %i away at tolerance 32 is erased: %s', (delta, erased) => {
+    // The global scan has its own comparison, so its inclusive limit is pinned separately from the flood's.
+    const data = bitmapOf([
+      [0, 0, 250, 60, 60, 255],
+      [3, 3, 250 - delta, 60, 60, 255],
+    ]);
+    expect(alphaAt(erase(data, { contiguous: false }), 3, 3)).toBe(erased ? 0 : 255);
+    expect(alphaAt(erase(data, { contiguous: true }), 3, 3)).toBe(255);
+  });
+
+  it('keeps diagonal and disconnected islands out of a contiguous erase, and reaches them when not contiguous', () => {
+    const data = bitmapOf([
+      [0, 0, 200, 0, 0, 255],
+      [1, 1, 200, 0, 0, 255],
+      [3, 3, 200, 0, 0, 255],
+    ]);
+    const contiguous = erase(data, { contiguous: true });
+    expect([alphaAt(contiguous, 0, 0), alphaAt(contiguous, 1, 1), alphaAt(contiguous, 3, 3)]).toEqual([0, 255, 255]);
+    const global = erase(data, { contiguous: false });
+    expect([alphaAt(global, 0, 0), alphaAt(global, 1, 1), alphaAt(global, 3, 3)]).toEqual([0, 0, 0]);
+  });
+
+  describe('repeated clicks at partial opacity', () => {
+    /** Feeds each result back in as the next click's source, as the document would after a commit. */
+    const click = (data: Uint8ClampedArray, alpha: number, pos = { x: 0, y: 0 }) =>
+      new Uint8ClampedArray(erase(data, { alpha, pos }));
+
+    it.each([
+      [0.25, [191, 143, 107]],
+      [0.5, [128, 64, 32]],
+      [1, [0, 0, 0]],
+    ])('opacity %s lowers alpha by rounding at every click: %j', (alpha, expected) => {
+      let data = bitmapOf([
+        [0, 0, 255, 0, 0, 255],
+        [1, 0, 255, 0, 0, 255],
+        [0, 1, 255, 0, 0, 255],
+      ]);
+      const seen: number[] = [];
+      for (let i = 0; i < expected.length; i++) {
+        data = click(data, alpha);
+        seen.push(alphaAt(data, 0, 0));
+        expect(alphaAt(data, 1, 0)).toBe(alphaAt(data, 0, 0));
+        expect(alphaAt(data, 0, 1)).toBe(alphaAt(data, 0, 0));
+        expect(rgbAt(data, 0, 0)).toEqual([255, 0, 0]);
+      }
+      expect(seen).toEqual(expected);
+    });
+
+    it('lets a second click reach a neighbour the first click could not, because alpha takes part in the match', () => {
+      // The neighbour at alpha 190 is 65 away from alpha 255 (out of reach at tolerance 32), but only 62 away
+      // from the 128 the first click leaves behind (within reach).
+      const first = click(
+        bitmapOf([
+          [0, 0, 255, 0, 0, 255],
+          [1, 0, 255, 0, 0, 190],
+        ]),
+        0.5
+      );
+      expect([alphaAt(first, 0, 0), alphaAt(first, 1, 0)]).toEqual([128, 190]);
+
+      const second = click(first, 0.5);
+      expect([alphaAt(second, 0, 0), alphaAt(second, 1, 0)]).toEqual([64, 95]);
+    });
+  });
+});
+
 describe('large canvas performance (bounds)', () => {
   it('flood fill bounds are clamped to canvas size on large canvas', () => {
     // This test verifies the fill algorithm doesn't overflow on large canvases.
