@@ -621,15 +621,23 @@ export async function materializeLayer(
             composite?.release();
           }
           if (!processed) throw new Error(`Raster processor ${operation.processorId} produced no raster`);
-          const restored = restoreToolRasterBacking(
-            backing,
-            processed,
-            { ...origin, ...size },
-            patch,
-            processor,
-            operation.args as ToolArgs,
-            rasterSize
-          );
+          let restored: BitmapSource;
+          try {
+            restored = restoreToolRasterBacking(
+              backing,
+              processed,
+              { ...origin, ...size },
+              patch,
+              processor,
+              operation.args as ToolArgs,
+              rasterSize
+            );
+          } catch (error) {
+            // The processor can return a distinct owned bitmap. Restoration has
+            // not adopted it yet, so the outer bitmap cleanup cannot retire it.
+            if (processed !== bitmap) closeOwnedBitmap(processed);
+            throw error;
+          }
           replaceOwnedBitmap(restored);
           if (restored !== processed && processed !== bitmap) closeOwnedBitmap(processed);
           origin = {

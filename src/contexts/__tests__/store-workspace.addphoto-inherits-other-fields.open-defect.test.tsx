@@ -1,21 +1,3 @@
-/**
- * WHERE: src/contexts/__tests__/store-workspace.addphoto-inherits-other-fields.open-defect.test.tsx
- * (new file; pure jsdom, real StoreProvider; no git, no hooks, no files).
- *
- * OPEN DEFECT, landed as `it.fails` tripwires (flip each to `it` when the defect is fixed). They fail at 77b23dff8. Not a PEWORK-1044 acceptance failure (that card is about
- * `hasUnsavedChanges` and is met); it is the same defect CLASS the card fixed for one field.
- *
- * REPLACE_DOCUMENT is `{ ...state, ...payload.updates, ... }`. PEWORK-1044 defaults ONE document-owned field
- * (`hasUnsavedChanges`) in addPhoto. Every other document-owned slice key (`DOCUMENT_SLICE_KEYS`: deletedLayers,
- * activeLayerId, selections, activeSelectionId, selectionDraft, selectionCleared, fileName, hasImage) is still
- * inherited from the OUTGOING photo when the payload omits it. The two production openers (useApp open file,
- * useLayer new/paste) name all of them explicitly, and addPhoto has no production caller yet, so nothing is
- * broken today; the first real addPhoto caller that builds its payload from the tests' shape (layers, totalSize,
- * documentFrame, hasImage, fileName) would open photo B with photo A's trash, active layer id and selection.
- *
- * Suggested fix when addPhoto gets a caller: default every document-owned key from `captureDocumentSlice(initialState)`
- * (or require the payload to name them in the type) instead of defaulting one flag.
- */
 import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -75,7 +57,7 @@ function useHarness() {
   return { store, dispatch, layers: useLayers() };
 }
 
-describe('OPEN DEFECT (it.fails): addPhoto and the other document-owned fields (PEWORK-1044 review)', () => {
+describe('addPhoto isolates document-owned fields', () => {
   function openA() {
     const { result } = renderHook(useHarness, { wrapper: StoreProvider });
     const binding = createStoreWorkspace({
@@ -95,7 +77,7 @@ describe('OPEN DEFECT (it.fails): addPhoto and the other document-owned fields (
   const addB = ({ binding }: ReturnType<typeof openA>) =>
     act(() => void binding.addPhoto({ label: 'B.jpg', payload: minimalPayload('photo-b', 'B', ['base']) }));
 
-  it.fails("B does not open with A's deleted layers (the trash is per document)", () => {
+  it("B does not open with A's deleted layers (the trash is per document)", () => {
     const env = openA();
     act(() => {
       env.result.current.layers.removeLayer('target');
@@ -107,7 +89,20 @@ describe('OPEN DEFECT (it.fails): addPhoto and the other document-owned fields (
     expect(state.deletedLayers).toEqual({});
   });
 
-  it.fails("B does not open with an active layer id that is not one of B's layers", () => {
+  it('restores the outgoing trash and active layer after switching back', async () => {
+    const env = openA();
+    const a = env.binding.workspace.getSnapshot().activeId!;
+    act(() => env.result.current.layers.removeLayer('target'));
+    const trash = env.result.current.store.getCurrentState().deletedLayers;
+    addB(env);
+    expect(env.result.current.store.getCurrentState().deletedLayers).toEqual({});
+    await act(async () => {
+      await expect(env.binding.workspace.switchTo(a)).resolves.toEqual({ ok: true });
+    });
+    expect(env.result.current.store.getCurrentState().deletedLayers).toEqual(trash);
+  });
+
+  it("B does not open with an active layer id that is not one of B's layers", () => {
     const env = openA();
     act(() => {
       env.result.current.dispatch({ type: 'SET_ACTIVE_LAYER', payload: 'target' });

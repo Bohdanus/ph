@@ -1,0 +1,68 @@
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEditorWorkspace } from '../../contexts/WorkspaceContext.tsx';
+import { useStore } from '../../contexts/StoreContext.tsx';
+import PhotoCarousel from './PhotoCarousel.tsx';
+
+export default function WorkspaceCarousel() {
+  const owner = useEditorWorkspace();
+  const [store] = useStore();
+  const snapshot = useSyncExternalStore(
+    owner.workspace.subscribe,
+    owner.workspace.getSnapshot,
+    owner.workspace.getSnapshot
+  );
+  const [error, setError] = useState('');
+  const request = useRef(0);
+  useEffect(
+    () => () => {
+      request.current++;
+    },
+    []
+  );
+  if (snapshot.sessions.length < 2) return null;
+  const live = store.getCurrentState();
+  const photos = snapshot.sessions.map((session) => ({
+    id: session.id,
+    label: session.label,
+    dirty:
+      session.id === snapshot.activeId && session.data.documentId === live.documentId
+        ? live.hasUnsavedChanges
+        : session.data.hasUnsavedChanges,
+  }));
+  return (
+    <>
+      <PhotoCarousel
+        photos={photos}
+        activeId={snapshot.activeId}
+        onActivate={(id) => {
+          const sequence = ++request.current;
+          setError('');
+          const fail = () => {
+            if (request.current === sequence)
+              setError('Could not switch photos. Finish the current edit and try again.');
+          };
+          void owner.workspace
+            .switchTo(id)
+            .then((outcome) => {
+              if (!outcome.ok && outcome.reason !== 'already-active' && outcome.reason !== 'superseded') fail();
+            })
+            .catch(fail);
+        }}
+        onRequestClose={(id) => {
+          const sequence = ++request.current;
+          setError('');
+          const fail = () => {
+            if (request.current === sequence) setError('Could not close photo. Finish the current edit and try again.');
+          };
+          void owner
+            .closePhoto(id, async () => 'discard')
+            .then((outcome) => {
+              if (!outcome.ok && outcome.reason !== 'cancelled' && outcome.reason !== 'superseded') fail();
+            })
+            .catch(fail);
+        }}
+      />
+      {error && <div role="alert">{error}</div>}
+    </>
+  );
+}

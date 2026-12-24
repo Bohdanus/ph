@@ -1040,48 +1040,97 @@ describe('main landing alert claims', () => {
     expect(existsSync(controlFile)).toBe(false);
   });
 
-  it.skipIf(process.platform === 'win32')('keeps the detached watcher alive when its ready pipe closes', async () => {
-    expect(protectDetachedWatcherStderr).toBeTypeOf('function');
+  it.skipIf(process.platform === 'win32')('protects the detached watcher only after a real EPIPE', async () => {
     const moduleUrl = pathToFileURL(resolve('scripts/main-landing.mjs')).href;
     for (const guarded of [false, true]) {
       const source = `
+        import { writeSync } from 'node:fs';
         import { protectDetachedWatcherStderr } from ${JSON.stringify(moduleUrl)};
         ${guarded ? 'protectDetachedWatcherStderr();' : ''}
-        process.stdout.write('ready');
+        process.on('uncaughtExceptionMonitor', error => writeSync(1, 'uncaught:' + error.code + '\\n'));
+        writeSync(1, 'ready\\n');
         process.stdin.once('data', () => {
           process.stdin.pause();
-          // Wait for the write result. An unhandled EPIPE is emitted before
-          // the next turn, while the guarded child can report survival.
-          process.stderr.write('watcher diagnostic\\n', () => {
-            setImmediate(() => process.stdout.write('survived'));
-          });
+          let attempts = 0;
+          function write() {
+            if (++attempts > 1000) { writeSync(1, 'no-epipe\\n'); process.exitCode = 2; return; }
+            process.stderr.write('watcher diagnostic\\n', error => {
+              if (!error) { setImmediate(write); return; }
+              writeSync(1, 'error:' + error.code + '\\n');
+              if (${guarded}) {
+                process.stdin.destroy();
+                setImmediate(() => writeSync(1, 'survived\\n'));
+              }
+            });
+          }
+          write();
         });
       `;
       const child = spawn(process.execPath, ['--input-type=module', '-e', source], {
         stdio: ['pipe', 'pipe', 'pipe'],
       });
       let output = '';
-      let diagnostics = '';
-      child.stderr.on('data', (chunk) => (diagnostics += chunk));
+      child.stdout.setEncoding('utf8');
       child.stdout.on('data', (chunk) => (output += chunk));
-      const closed = new Promise((resolve) => child.once('close', (code) => resolve(code)));
+      let pipeError;
+      child.stderr.on('error', (error) => (pipeError = error));
+      child.stderr.on('data', () => {});
+      child.stdin.on('error', () => {}); // The close result still fails the test if the child exits early.
+      const closed = new Promise((resolve) => {
+        child.once('error', (error) => resolve({ error }));
+        child.once('close', (code, signal) => resolve({ code, signal }));
+      });
+      const watchdog = setTimeout(() => child.kill('SIGKILL'), 8_000);
       try {
         await new Promise((resolve, reject) => {
-          child.stdout.once('data', resolve);
+          child.stdout.on('data', () => {
+            if (output.includes('ready\n')) resolve();
+          });
           child.once('error', reject);
-          child.once('exit', (code) => reject(new Error('watcher exited before ready: ' + code + ' ' + diagnostics)));
+          child.once('close', () => reject(new Error('watcher closed before ready: ' + output)));
         });
-        const pipeClosed = new Promise((resolve) => child.stderr.once('close', resolve));
+        const pipeClosed = child.stderr.closed
+          ? Promise.resolve()
+          : new Promise((resolve) => child.stderr.once('close', resolve));
         child.stderr.destroy();
         await pipeClosed;
         child.stdin.end('go');
-        const code = await closed;
-        expect(code === 0).toBe(guarded);
-        expect(output.includes('survived')).toBe(guarded);
+        const result = await closed;
+        expect(result).toEqual({ code: guarded ? 0 : 1, signal: null });
+        expect(pipeError).toBeUndefined();
+        expect(output).toContain(guarded ? 'error:EPIPE\n' : 'uncaught:EPIPE\n');
+        expect(output.includes('uncaught:EPIPE\n')).toBe(!guarded);
+        expect(output.includes('survived\n')).toBe(guarded);
+        expect(output).not.toContain('no-epipe');
       } finally {
-        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+        clearTimeout(watchdog);
+        if (child.exitCode === null && child.signalCode === null) {
+          child.kill('SIGKILL');
+          let cleanupTimer;
+          try {
+            await Promise.race([
+              closed,
+              new Promise((_, reject) => {
+                cleanupTimer = setTimeout(() => reject(new Error('watcher did not exit after SIGKILL')), 2000);
+              }),
+            ]);
+          } finally {
+            clearTimeout(cleanupTimer);
+          }
+        }
       }
     }
+  });
+
+  it('only suppresses EPIPE on the detached watcher stream', () => {
+    const stream = new EventEmitter();
+    protectDetachedWatcherStderr(stream);
+    expect(() => stream.emit('error', Object.assign(new Error('closed'), { code: 'EPIPE' }))).not.toThrow();
+    const other = Object.assign(new Error('other failure'), { code: 'EIO' });
+    expect(() => stream.emit('error', other)).toThrow(other);
+    const unprotected = new EventEmitter();
+    const pipe = Object.assign(new Error('unprotected'), { code: 'EPIPE' });
+    expect(() => unprotected.emit('error', pipe)).toThrow('unprotected');
   });
 
   it('waits for the detached watcher readiness token before returning', async () => {

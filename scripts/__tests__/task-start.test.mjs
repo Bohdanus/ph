@@ -75,6 +75,47 @@ describe('task worktree provisioning', () => {
   const chat = '01a21228-64ff-7793-bf7b-8c317cc72601';
   const otherChat = '01a21870-c1f5-7a21-b6a2-7230fe4b244a';
 
+  it('refuses a foreign fleet before acquiring the land lock', async () => {
+    const repo = createRepo();
+    const acquireLock = vi.fn();
+    const checkFleet = vi.fn(() => {
+      throw new Error('foreign fleet');
+    });
+    await expect(
+      provisionTask({ cwd: repo.root, slug: 'foreign', host: 'codex', nativeChatId: chat, acquireLock, checkFleet })
+    ).rejects.toThrow('foreign fleet');
+    expect(acquireLock).not.toHaveBeenCalled();
+    expect(checkFleet).toHaveBeenCalledTimes(1);
+  });
+
+  it('rechecks the fleet under the land lock and releases it after rotation', async () => {
+    const repo = createRepo();
+    const release = vi.fn();
+    const acquireLock = vi.fn(async () => ({ protected: true, release }));
+    const checkFleet = vi
+      .fn()
+      .mockImplementationOnce(() => {})
+      .mockImplementationOnce(() => {
+        throw new Error('rotated to foreign fleet');
+      });
+    const resolveDesignation = vi.fn();
+    await expect(
+      provisionTask({
+        cwd: repo.root,
+        slug: 'rotation',
+        host: 'codex',
+        nativeChatId: chat,
+        acquireLock,
+        checkFleet,
+        resolveDesignation,
+        verifyRelease: async () => true,
+      })
+    ).rejects.toThrow('rotated to foreign fleet');
+    expect(checkFleet).toHaveBeenCalledTimes(2);
+    expect(resolveDesignation).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
   it('receipts a hook failure and resumes only the exact owned worktree', async () => {
     const repo = createRepo();
     const options = { cwd: repo.root, slug: 'partial-hooks', host: 'codex', nativeChatId: chat };

@@ -1,0 +1,331 @@
+#!/usr/bin/env node
+import { spawn, spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  realpathSync,
+  rmSync,
+  rmdirSync,
+  writeFileSync,
+} from 'node:fs';
+import { constants, tmpdir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { randomUUID } from 'node:crypto';
+import { E2E_MEMORY_LIMIT, readMemoryEvents, readMemoryPeak, verifyE2eMemoryCap } from './lib/e2e-memory-cap.mjs';
+import { superviseWindowsMemory } from './e2e-run/windows-memory-cap.mjs';
+
+const self = fileURLToPath(import.meta.url);
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+const readJson = (path) => JSON.parse(readFileSync(path, 'utf8'));
+const writeJson = (path, value) => {
+  writeFileSync(path + '.tmp', JSON.stringify(value), { mode: 0o600 });
+  renameSync(path + '.tmp', path);
+};
+const signalCode = (signal) => 128 + (constants.signals[signal] || 1);
+
+// Linux process start time distinguishes a reused PID from the original supervisor.
+function processIdentity(pid) {
+  const stat = readFileSync('/proc/' + pid + '/stat', 'utf8');
+  const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+  return fields[0] === 'Z' ? null : fields[19];
+}
+
+function supervisorAlive(request) {
+  try {
+    return processIdentity(request.supervisorPid) === request.supervisorStart;
+  } catch {
+    return false;
+  }
+}
+
+function otherProcesses(cgroup) {
+  return readFileSync(join(cgroup, 'cgroup.procs'), 'utf8')
+    .trim()
+    .split(/\s+/)
+    .filter((pid) => pid && Number(pid) !== process.pid);
+}
+
+async function worker(dir) {
+  const name = basename(dir);
+  if (
+    !/^e2e-memory-cap-[A-Za-z0-9]{6}$/.test(name) ||
+    realpathSync(dir) !== join(realpathSync(tmpdir()), name) ||
+    realpathSync(dirname(dir)) !== realpathSync(tmpdir())
+  )
+    throw new Error('Invalid memory supervisor directory');
+  const request = readJson(join(dir, 'request.json'));
+  const cap = verifyE2eMemoryCap({ limitBytes: request.limitBytes });
+  // A killed supervisor cannot run its signal handler. Exit the service when its
+  // original supervisor disappears, letting systemd stop the entire cgroup.
+  const abandon = () => {
+    for (const file of [
+      'request.json',
+      'ready.json',
+      'done.json',
+      'ack',
+      'request.json.tmp',
+      'ready.json.tmp',
+      'done.json.tmp',
+    ])
+      rmSync(join(dir, file), { force: true });
+    try {
+      rmdirSync(dir);
+    } catch {
+      /* Leave unexpected files untouched. */
+    }
+    process.exit(1);
+  };
+  if (!supervisorAlive(request)) abandon();
+  const watchdog = setInterval(() => {
+    if (!supervisorAlive(request)) abandon();
+  }, 250);
+  watchdog.unref();
+  const events = readMemoryEvents(cap.cgroup);
+  writeJson(join(dir, 'ready.json'), { ...cap, events });
+  const child = spawn(request.command, request.args, {
+    cwd: request.cwd,
+    env: request.env,
+    stdio: 'inherit',
+  });
+  const outcome = await new Promise((done) => {
+    child.once('error', () => done({ exitCode: 1 }));
+    child.once('exit', (code, signal) => done({ exitCode: signal ? signalCode(signal) : (code ?? 1) }));
+  });
+  // A command may exit while its browser or server descendants are still alive.
+  // Allow a short shutdown grace, then refuse qualification if the group is not quiet.
+  let lingering = otherProcesses(cap.cgroup).length > 0;
+  for (let i = 0; lingering && i < 40; i++) {
+    await sleep(50);
+    lingering = otherProcesses(cap.cgroup).length > 0;
+  }
+  writeJson(join(dir, 'done.json'), { ...outcome, lingering, exitCode: lingering ? 1 : outcome.exitCode });
+  // Keep the cgroup alive until the outside supervisor has captured its counters.
+  for (let i = 0; i < 600 && !existsSync(join(dir, 'ack')); i++) await sleep(50);
+  process.exitCode = outcome.exitCode;
+}
+
+function allowedEnv() {
+  const exact = new Set([
+    'PATH',
+    'HOME',
+    'USER',
+    'SHELL',
+    'CI',
+    'LANG',
+    'TMPDIR',
+    'DISPLAY',
+    'CODEX_THREAD_ID',
+    'XDG_CACHE_HOME',
+    'HTTP_PROXY',
+    'HTTPS_PROXY',
+    'NO_PROXY',
+    'http_proxy',
+    'https_proxy',
+    'no_proxy',
+    'SSL_CERT_FILE',
+    'SSL_CERT_DIR',
+    'NODE_EXTRA_CA_CERTS',
+  ]);
+  const prefixes = /^(NODE_|npm_|NPM_|PLAYWRIGHT_|PW_|VITEST_|DEBUG$|E2E_|PH_|VITE_|GITHUB_|RUNNER_|LC_)/;
+  const sensitive = /(?:TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|AUTH|API_KEY|ACCESS_KEY)/i;
+  return Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => (exact.has(key) || prefixes.test(key)) && !sensitive.test(key))
+  );
+}
+
+async function supervise(argv) {
+  let limitBytes = E2E_MEMORY_LIMIT;
+  let receiptPath;
+  while (argv.length && argv[0] !== '--') {
+    const option = argv.shift();
+    const value = argv.shift();
+    if (option === '--limit-bytes') limitBytes = Number(value);
+    else if (option === '--receipt' && value) receiptPath = resolve(value);
+    else throw new Error('Usage: e2e-memory-cap.mjs [--limit-bytes N] [--receipt PATH] -- command [args]');
+  }
+  if (
+    argv.shift() !== '--' ||
+    !argv.length ||
+    !Number.isSafeInteger(limitBytes) ||
+    limitBytes < 1 ||
+    limitBytes > E2E_MEMORY_LIMIT
+  )
+    throw new Error('A command and a valid limit no larger than 8 GiB are required');
+  const receipt = {
+    version: 1,
+    classification: 'unsupported',
+    limitBytes,
+    memoryMaxBytes: null,
+    swapMaxBytes: null,
+    peakBytes: null,
+    eventsDelta: null,
+    exitCode: 1,
+  };
+  const emit = () => {
+    const line = JSON.stringify(receipt);
+    if (receiptPath) writeFileSync(receiptPath, line + '\n', { mode: 0o600 });
+    console.error('E2E_MEMORY_CAP_RECEIPT ' + line);
+  };
+  if (process.platform === 'win32') {
+    Object.assign(receipt, await superviseWindowsMemory(argv, limitBytes));
+    emit();
+    return receipt.exitCode;
+  }
+  if (process.platform !== 'linux') {
+    receipt.classification = 'not-applicable';
+    const child = spawn(argv[0], argv.slice(1), { stdio: 'inherit', env: process.env });
+    const forward = (signal) => {
+      child.kill(signal);
+    };
+    const onInt = () => forward('SIGINT');
+    const onTerm = () => forward('SIGTERM');
+    const onHup = () => forward('SIGHUP');
+    process.on('SIGINT', onInt);
+    process.on('SIGTERM', onTerm);
+    process.on('SIGHUP', onHup);
+    receipt.exitCode = await new Promise((done) => {
+      child.once('error', () => done(1));
+      child.once('exit', (code, signal) => done(signal ? signalCode(signal) : (code ?? 1)));
+    });
+    process.off('SIGINT', onInt);
+    process.off('SIGTERM', onTerm);
+    process.off('SIGHUP', onHup);
+    emit();
+    return receipt.exitCode;
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'e2e-memory-cap-'));
+  const unit = 'ph-e2e-cap-' + randomUUID() + '.service';
+  let cancelled = 0;
+  let service;
+  const stop = () => spawnSync('systemctl', ['--user', 'stop', unit], { timeout: 15000, stdio: 'ignore' });
+  const onSignal = (signal) => {
+    cancelled = signalCode(signal);
+    stop();
+    service?.kill('SIGTERM');
+  };
+  const onInt = () => onSignal('SIGINT');
+  const onTerm = () => onSignal('SIGTERM');
+  process.on('SIGINT', onInt);
+  const onHup = () => onSignal('SIGHUP');
+  process.on('SIGTERM', onTerm);
+  process.on('SIGHUP', onHup);
+  try {
+    writeJson(join(dir, 'request.json'), {
+      limitBytes,
+      command: argv[0],
+      args: argv.slice(1),
+      cwd: process.cwd(),
+      env: allowedEnv(),
+      supervisorPid: process.pid,
+      supervisorStart: processIdentity(process.pid),
+    });
+    service = spawn(
+      'systemd-run',
+      [
+        '--user',
+        '--quiet',
+        '--wait',
+        '--pipe',
+        '--unit=' + unit,
+        '--setenv=TMPDIR=' + tmpdir(),
+        '--property=MemoryMax=' + limitBytes,
+        '--property=MemorySwapMax=0',
+        '--property=KillMode=control-group',
+        '--property=OOMPolicy=continue',
+        process.execPath,
+        self,
+        '--worker',
+        dir,
+      ],
+      { stdio: 'inherit' }
+    );
+    let ended = false;
+    let serviceExit = 1;
+    service.once('error', () => {
+      ended = true;
+    });
+    service.once('exit', (code) => {
+      ended = true;
+      serviceExit = code ?? 1;
+    });
+    let ready;
+    let done;
+    let peak = 0;
+    let latestEvents;
+    while (!ended && !cancelled) {
+      if (!ready && existsSync(join(dir, 'ready.json'))) {
+        ready = readJson(join(dir, 'ready.json'));
+        receipt.memoryMaxBytes = ready.memoryMaxBytes;
+        receipt.swapMaxBytes = ready.swapMaxBytes;
+      }
+      if (ready) {
+        try {
+          peak = Math.max(peak, readMemoryPeak(ready.cgroup));
+          latestEvents = readMemoryEvents(ready.cgroup);
+        } catch {
+          /* The manager may remove a failed unit before the next poll. */
+        }
+        if (existsSync(join(dir, 'done.json'))) {
+          done = readJson(join(dir, 'done.json'));
+          // Capture final counters while the worker is still holding the service alive.
+          try {
+            peak = Math.max(peak, readMemoryPeak(ready.cgroup));
+            latestEvents = readMemoryEvents(ready.cgroup);
+          } catch {
+            latestEvents = undefined;
+          }
+          writeFileSync(join(dir, 'ack'), '', { mode: 0o600 });
+          break;
+        }
+      }
+      await sleep(25);
+    }
+    if (!ended)
+      await new Promise((doneWait) => {
+        service.once('exit', doneWait);
+        service.once('error', doneWait);
+      });
+    if (ready && latestEvents) {
+      receipt.peakBytes = peak;
+      receipt.eventsDelta = Object.fromEntries(
+        Object.entries(latestEvents).map(([k, v]) => [k, v - (ready.events[k] || 0)])
+      );
+    }
+    const oom = (receipt.eventsDelta?.oom_kill || 0) > 0 || (receipt.eventsDelta?.oom || 0) > 0;
+    const measured = Boolean(ready && latestEvents && Number.isSafeInteger(peak) && peak > 0);
+    receipt.exitCode = cancelled || (oom || !measured || !done ? 1 : done.exitCode || serviceExit || 0);
+    receipt.classification = cancelled
+      ? 'cancelled'
+      : oom
+        ? 'oom'
+        : !measured || !done
+          ? 'unsupported'
+          : done.lingering
+            ? 'lingering-descendants'
+            : receipt.exitCode === 0
+              ? 'success'
+              : 'failure';
+    return receipt.exitCode;
+  } finally {
+    stop();
+    process.off('SIGINT', onInt);
+    process.off('SIGTERM', onTerm);
+    process.off('SIGHUP', onHup);
+    emit();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+if (process.argv[2] === '--worker') {
+  await worker(process.argv[3]);
+} else {
+  try {
+    process.exitCode = await supervise(process.argv.slice(2));
+  } catch (error) {
+    console.error('E2E memory cap: ' + error.message);
+    process.exitCode = 1;
+  }
+}

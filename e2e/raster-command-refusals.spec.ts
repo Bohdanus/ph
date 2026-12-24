@@ -543,10 +543,12 @@ test.describe('Raster command refusals say why', () => {
 
     // Ctrl+I has no panel, so the reason goes to the footer, which keeps its height for it.
     await expect(footerStatus(page)).toHaveCount(0);
-    const footerHeight = (await page.locator('[data-chrome="footer"]').boundingBox())?.height;
+    const footerHeight = (await page.locator('footer[data-chrome="footer"]').boundingBox())?.height;
     await page.keyboard.press(`${MOD}+i`);
     await expect(footerStatus(page)).toHaveAttribute('data-code', 'locked');
-    expect((await page.locator('[data-chrome="footer"]').boundingBox())?.height, 'no layout shift').toBe(footerHeight);
+    expect((await page.locator('footer[data-chrome="footer"]').boundingBox())?.height, 'no layout shift').toBe(
+      footerHeight
+    );
     await expect(footerStatus(page)).toHaveText(`Invert ${lockedReason}`);
     await expect(historyRows(page), 'the refused Ctrl+I records nothing').toHaveCount(before);
     await expectRaster(page, original, 'the refused Ctrl+I changes no pixel');

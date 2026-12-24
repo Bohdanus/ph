@@ -159,6 +159,11 @@ export type FilterGalleryDraftOwner = Readonly<{
 /** The open galleries and filter dialogs, for the commands that must not commit a draft. */
 const draftOwners = new Set<FilterGalleryDraftOwner>();
 
+/** Whether a gallery or filter dialog currently owns an unsettled draft. */
+export function hasFilterGalleryDraftOwners(): boolean {
+  return draftOwners.size > 0;
+}
+
 /** Registers a mounted gallery or an open filter dialog; returns the unregister function. */
 export function registerFilterGalleryDraftOwner(owner: FilterGalleryDraftOwner): () => void {
   draftOwners.add(owner);

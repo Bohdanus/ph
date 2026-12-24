@@ -1,3 +1,5 @@
+import { PHOTO_STAGE_ENV, PHOTO_SPEC_GLOB, photoStage } from './photo-stage';
+
 /**
  * Specs that a default `playwright test` does not collect, because they are not ready to run on every platform
  * and every shard.
@@ -34,6 +36,10 @@ export const REAL_PHOTO_ENV = 'PH_REAL_PHOTO_PATH';
 /** The Playwright glob of the real-photo spec; a `**` prefix and the exact file name. */
 export const REAL_PHOTO_SPEC_GLOB = '**/filter-real-photo.spec.ts';
 
+/** The 12 MP Patch qualification is collected only when explicitly requested. */
+export const PATCH_PHOTO_POC_ENV = 'PH_PATCH_PHOTO_POC';
+export const PATCH_PHOTO_POC_SPEC_GLOB = '**/patch-photo-poc.spec.ts';
+
 /**
  * The `testIgnore` entries for the specs that are opt-in under `env`. The leak audit opts in only on the exact value
  * `1`: `0`, `true`, an empty string and an unset variable all leave it out. The real-photo spec opts in on any
@@ -41,7 +47,9 @@ export const REAL_PHOTO_SPEC_GLOB = '**/filter-real-photo.spec.ts';
  */
 export function optInSpecIgnores(env: Readonly<Record<string, string | undefined>>): string[] {
   const ignores: string[] = [];
+  if (!photoStage(env[PHOTO_STAGE_ENV])) ignores.push(PHOTO_SPEC_GLOB);
   if (env[LEAK_AUDIT_ENV] !== '1') ignores.push(LEAK_AUDIT_SPEC_GLOB);
   if ((env[REAL_PHOTO_ENV] ?? '') === '') ignores.push(REAL_PHOTO_SPEC_GLOB);
+  if (env[PATCH_PHOTO_POC_ENV] !== '1') ignores.push(PATCH_PHOTO_POC_SPEC_GLOB);
   return ignores;
 }

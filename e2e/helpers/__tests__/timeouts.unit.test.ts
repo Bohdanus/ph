@@ -7,6 +7,7 @@ import {
   DEFAULT_TEST_TIMEOUT_MS,
   HIDPI_PIXEL_COMPARISON_TEST_TIMEOUT_MS,
   PAINT_TOOLS_TEST_TIMEOUT_MS,
+  PATCH_PHOTO_POC_TEST_TIMEOUT_MS,
   RENDER_WORKER_COMPOSITE_TEST_TIMEOUT_MS,
   RENDER_WORKER_HARNESS_TEST_TIMEOUT_MS,
   RENDER_WORKER_PRESENT_LATENCY_TEST_TIMEOUT_MS,
@@ -150,6 +151,10 @@ describe('per-test timeouts are named, not inlined', () => {
     expect(offenders).toEqual([]);
   });
 
+  it('uses the named budget for the 12 MP Patch photo qualification', () => {
+    expect(specSources.get('patch-photo-poc.spec.ts')).toContain('test.setTimeout(PATCH_PHOTO_POC_TEST_TIMEOUT_MS)');
+  });
+
   it('scans the whole spec set, not an empty one', () => {
     // Every arm below passes trivially on an empty file list, so the scan itself is pinned:
     // two files that are unambiguously in it, one of which carries a named budget and one of
@@ -169,6 +174,7 @@ describe('per-test timeouts are named, not inlined', () => {
     // budgets resolve to the values the suite was using before extraction.
     expect(DEFAULT_TEST_TIMEOUT_MS).toBe(60_000);
     expect(PAINT_TOOLS_TEST_TIMEOUT_MS).toBe(120_000);
+    expect(PATCH_PHOTO_POC_TEST_TIMEOUT_MS).toBe(300_000);
     expect(SEARCH_TEST_TIMEOUT_MS).toBe(180_000);
     expect(HIDPI_PIXEL_COMPARISON_TEST_TIMEOUT_MS).toBe(90_000);
     expect(AUTOSAVE_RECOVERY_TEST_TIMEOUT_MS).toBe(90_000);
