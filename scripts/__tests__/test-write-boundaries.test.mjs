@@ -314,6 +314,11 @@ const REVIEWED = {
     scope: 'Spawns a Node process with synthetic platform settings to inspect the memory configuration; no writes.',
     patterns: `subprocess:spawnSync=1`,
   },
+  'e2e-memory-receipt.test.mjs': {
+    scope:
+      'Runs the supervisor on its uncapped route inside unique temporary directories and removes them; no other writes.',
+    patterns: `subprocess:spawnSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=1`,
+  },
   'e2e-memory-routes.test.mjs': {
     scope: 'Pure mocked memory-guard and read-only workflow routing assertions; no writes or subprocesses.',
     patterns: ``,

@@ -105,6 +105,7 @@ const BUDGETED = [
   'e2e-clean.test.mjs',
   'e2e-memory-cap.test.mjs',
   'e2e-memory-platforms.test.mjs',
+  'e2e-memory-receipt.test.mjs',
   'e2e-run-grace.test.mjs',
   'e2e-run.test.mjs',
   'hook-dispatcher.test.mjs',
