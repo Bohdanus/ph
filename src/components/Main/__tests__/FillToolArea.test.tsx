@@ -485,6 +485,34 @@ describe('FillToolArea', () => {
     expect(pos.y).toBeCloseTo(seed.y);
   });
 
+  it('judges the click against the staged raster, not the layer stored position', () => {
+    installPixelCanvases();
+    // Stored at the origin, presented 2 px to the right: (5,1) is off the stored box and on the raster.
+    storeState.layers = {
+      base: {
+        ...makeLayer('base', { x: 0, y: 0, width: 4, height: 4 }),
+        presentationBounds: { x: 2, y: 0, width: 4, height: 4 },
+      },
+    };
+
+    click(renderArea(), 5, 1);
+
+    expect(committed).toHaveLength(1);
+    expect(committed[0].toolArgs.pos).toEqual({ x: 3, y: 1 });
+  });
+
+  it('bounds each axis by its own raster side on a layer that is not square', () => {
+    installPixelCanvases();
+    storeState.layers = { base: makeLayer('base', { x: 0, y: 0, width: 4, height: 2 }) };
+    const toolArea = renderArea();
+
+    click(toolArea, 1, 2);
+    expect(getContextSpy).not.toHaveBeenCalled();
+
+    click(toolArea, 3, 1);
+    expect(committed).toHaveLength(1);
+  });
+
   it('ignores non-primary mouse buttons', () => {
     installPixelCanvases();
     const toolArea = renderArea();
