@@ -312,3 +312,80 @@ describe('redactEvidence', () => {
     }
   );
 });
+
+describe('redactEvidence for headers, URLs and private keys', () => {
+  const basic = Buffer.from('ci-user:SENTINEL-password').toString('base64');
+  const begin = (label) => `-----BEGIN ${label}PRIVATE KEY-----`;
+  const end = (label) => `-----END ${label}PRIVATE KEY-----`;
+
+  const expectClean = (input, expected) => {
+    const output = redactEvidence(input);
+    expect(output).toBe(expected);
+    expect(redactEvidence(output)).toBe(expected);
+  };
+
+  it('redacts every Cookie and Set-Cookie value, in header, quoted and array form', () => {
+    expectClean(
+      'Cookie: sid=SENTINEL1; csrf="SENTINEL2"\r\nError: request failed',
+      'Cookie: [REDACTED]\r\nError: request failed'
+    );
+    expectClean(
+      '< SET-COOKIE: session=SENTINEL3; Path=/; HttpOnly\nstatus 500',
+      '< SET-COOKIE: [REDACTED]\nstatus 500'
+    );
+    expectClean(
+      '{"set-cookie": "sid=SENTINEL4; Secure", "status": 500}',
+      '{"set-cookie": "[REDACTED]", "status": 500}'
+    );
+    expectClean(
+      '{"set-cookie": ["a=SENTINEL5", "b=SENTINEL6"], "status": 500}',
+      '{"set-cookie": [REDACTED], "status": 500}'
+    );
+  });
+
+  it('keeps prose that only mentions a cookie', () => {
+    expectClean('cookie: not found', 'cookie: not found');
+    expectClean('Failed to parse cookie: unexpected end of input', 'Failed to parse cookie: unexpected end of input');
+  });
+
+  it('redacts URL userinfo but keeps the host, path and ordinary URLs', () => {
+    expectClean(
+      'fetch https://ci:SENTINEL7@example.test:8443/a/b?c=1 failed',
+      'fetch https://[REDACTED]@example.test:8443/a/b?c=1 failed'
+    );
+    expectClean('postgres://admin:p@SENTINEL8@db.test/app', 'postgres://[REDACTED]@db.test/app');
+    expectClean('https://SENTINEL9@example.test/', 'https://[REDACTED]@example.test/');
+    expectClean('ssh://git@example.test/repo.git', 'ssh://git@example.test/repo.git');
+    expectClean('at http://localhost:5173/@vite/client:12:3', 'at http://localhost:5173/@vite/client:12:3');
+  });
+
+  it('redacts a standalone Basic credential and leaves the word basic alone', () => {
+    expectClean(`sent Basic ${basic} upstream`, 'sent Basic [REDACTED] upstream');
+    expectClean('basic rendering failed', 'basic rendering failed');
+    expectClean('Basic configuration loaded', 'Basic configuration loaded');
+  });
+
+  it('redacts complete and truncated PEM private keys without erasing the following error', () => {
+    for (const label of ['', 'RSA ', 'OPENSSH ', 'ENCRYPTED ']) {
+      expectClean(`${begin(label)}\nSENTINEL\nAbC=\n${end(label)}\nError: boom`, '[REDACTED]\nError: boom');
+    }
+    expectClean(`${begin('')}\\nSENTINEL\\n${end('')} trailing`, '[REDACTED] trailing');
+    expectClean(`${begin('')}\nProc-Type: 4,ENCRYPTED\n\nSENTINEL\nError: cut off`, '[REDACTED]\nError: cut off');
+    expectClean(
+      `2026-12-24T10:00:00Z ${begin('')}\n2026-12-24T10:00:00Z SENTINEL\n2026-12-24T10:00:01Z FAIL a test`,
+      '2026-12-24T10:00:00Z [REDACTED]\n2026-12-24T10:00:01Z FAIL a test'
+    );
+    expectClean(`${begin('')}\nSENTINEL`, '[REDACTED]');
+    expectClean(
+      `${begin('')}\nSENTINEL\nError: first\n${begin('')}\nSENTINEL\n${end('')}\nError: second`,
+      '[REDACTED]\nError: first\n[REDACTED]\nError: second'
+    );
+  });
+
+  it('stays linear on a long unbroken line', () => {
+    const long = 'a.'.repeat(100_000);
+    const started = performance.now();
+    redactEvidence(`cookie: ${long}`);
+    expect(performance.now() - started).toBeLessThan(5_000);
+  });
+});

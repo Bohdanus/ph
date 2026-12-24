@@ -240,9 +240,86 @@ function redactAuthorizationSuffix(suffix) {
   return output;
 }
 
+const PEM_PRIVATE_KEY_BEGIN = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/g;
+const PEM_PRIVATE_KEY_END = /-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/g;
+// A following line of a key with no END marker: base64 or a PEM header, possibly behind a CI log timestamp.
+const PEM_MATERIAL_LINE =
+  /^(?:\d{4}-\d\d-\d\dT\S+[ \t]+)?[ \t]*(?:[A-Za-z0-9+/=]*|(?:Proc-Type|DEK-Info|Version|Comment):.*)[ \t]*\r?$/;
+const COOKIE_PREFIX = /(?<![A-Za-z0-9_])(["']?(?:set-)?cookie["']?[ \t]*:[ \t]*)/gi;
+const COOKIE_PAIR = /[^\s;=,"'[\]{}]=/;
+const URL_USERINFO = /\b([a-z][a-z0-9+.-]{0,31}):\/\/([^\s/?#"'`<>]+)@/gi;
+const STANDALONE_BASIC = /\b(basic[ \t]+)([A-Za-z0-9+/]{4,}={0,2})(?![A-Za-z0-9+/=])/gi;
+
+function redactPrivateKeys(text) {
+  let output = '';
+  let cursor = 0;
+  let match;
+  PEM_PRIVATE_KEY_BEGIN.lastIndex = 0;
+
+  while ((match = PEM_PRIVATE_KEY_BEGIN.exec(text))) {
+    const bodyStart = PEM_PRIVATE_KEY_BEGIN.lastIndex;
+    PEM_PRIVATE_KEY_END.lastIndex = bodyStart;
+    const endMarker = PEM_PRIVATE_KEY_END.exec(text);
+    const nextBegin = PEM_PRIVATE_KEY_BEGIN.exec(text);
+    let end;
+    // An END past the next BEGIN closes that later key: this one is truncated.
+    if (endMarker && !(nextBegin && nextBegin.index < endMarker.index)) {
+      end = endMarker.index + endMarker[0].length;
+    } else {
+      end = text.indexOf('\n', match.index);
+      while (end >= 0) {
+        const nextBreak = text.indexOf('\n', end + 1);
+        if (!PEM_MATERIAL_LINE.test(text.slice(end + 1, nextBreak < 0 ? text.length : nextBreak))) break;
+        end = nextBreak;
+      }
+      if (end < 0) end = text.length;
+    }
+    output += `${text.slice(cursor, match.index)}[REDACTED]`;
+    cursor = end;
+    PEM_PRIVATE_KEY_BEGIN.lastIndex = end;
+  }
+
+  return cursor === 0 ? text : output + text.slice(cursor);
+}
+
+/** Cookie values are session credentials. Only a value holding a `name=` pair is one, not prose. */
+function redactCookieHeaders(text) {
+  let output = '';
+  let cursor = 0;
+  let match;
+  COOKIE_PREFIX.lastIndex = 0;
+
+  while ((match = COOKIE_PREFIX.exec(text))) {
+    const valueStart = match.index + match[0].length;
+    const opening = text[valueStart] ?? '';
+    const lineBreak = text.indexOf('\n', valueStart);
+    const lineEnd = lineBreak < 0 ? text.length : text[lineBreak - 1] === '\r' ? lineBreak - 1 : lineBreak;
+    let valueEnd = lineEnd;
+    if (opening === '"' || opening === "'") valueEnd = Math.min(quotedValueEnd(text, valueStart), lineEnd);
+    else if (opening === '[' || opening === '{') valueEnd = structuredValueEnd(text, valueStart);
+    if (!COOKIE_PAIR.test(text.slice(valueStart, valueEnd))) continue;
+
+    const quote = opening === '"' || opening === "'" ? opening : '';
+    output += `${text.slice(cursor, valueStart)}${quote}[REDACTED]${quote}`;
+    cursor = valueEnd;
+    COOKIE_PREFIX.lastIndex = valueEnd;
+  }
+
+  return cursor === 0 ? text : output + text.slice(cursor);
+}
+
+/** `ssh://git@host` names a user; a password, or any web-URL userinfo, is a credential. */
+const redactUrlUserinfo = (match, scheme, userinfo) =>
+  userinfo.includes(':') || /^(?:https?|ftp)$/i.test(scheme) ? `${scheme}://[REDACTED]@` : match;
+
+/** `Basic <x>` outside a header is a credential only when it decodes to printable `user:password`. */
+const redactStandaloneBasic = (match, prefix, encoded) =>
+  /^[\x20-\x7e]*:[\x20-\x7e]*$/.test(Buffer.from(encoded, 'base64').toString('latin1')) ? `${prefix}[REDACTED]` : match;
+
 /** Redact common credential forms before CI evidence is displayed or persisted. */
 export function redactEvidence(text) {
-  const source = redactMultilineBareSecretValues(redactStructuredSecrets(String(text)));
+  const headers = redactCookieHeaders(redactPrivateKeys(String(text)).replace(URL_USERINFO, redactUrlUserinfo));
+  const source = redactMultilineBareSecretValues(redactStructuredSecrets(headers));
   return source
     .replace(SECRET_TEXT, '[REDACTED_TOKEN]')
     .replace(JWE_TEXT, '[REDACTED_JWE]')
@@ -271,5 +348,6 @@ export function redactEvidence(text) {
       return `${prefix}${scheme}${separator}[REDACTED]`;
     })
     .replace(JWT_TEXT, '[REDACTED_JWT]')
-    .replace(SECRET_KEY_VALUE, redactKeyValue);
+    .replace(SECRET_KEY_VALUE, redactKeyValue)
+    .replace(STANDALONE_BASIC, redactStandaloneBasic);
 }
