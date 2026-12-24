@@ -10,7 +10,13 @@
  * The real StoreProvider, WorkspaceProvider and AutoSaveProvider are mounted. The IndexedDB slot and the PSD encoder
  * are replaced: the slot keeps the storage module's one-record compare-delete contract, and the bytes name the
  * layers, so they say whose copy is stored. This is not browser proof. Two photos share a file name. A second photo's
- * own write overwriting the shared slot is per-photo storage (PEWORK-582), so no case waits for it.
+ * own write overwriting the shared slot is per-photo storage (PEWORK-582), so no case states what should happen then.
+ *
+ * A pending write is pinned at the storage stage only. A photo parked while its write is still debouncing or encoding
+ * has that write dropped, which is also PEWORK-582's to decide.
+ *
+ * The plain `it` cases that pass today because the switch already deleted the copy are there for the fix: once a park
+ * keeps the copy, a close, a replacement and a late write still have to remove exactly that copy and nothing else.
  */
 import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -256,12 +262,45 @@ describe('the recovery copy across workspace transitions', () => {
     expect(stored()).toBe('a-pixels');
   });
 
-  // Passes today only because the switch already deleted it. A fix that stops retiring on a park must still retire
-  // here, where nothing changes `documentId`.
   it('keeps no copy of a parked photo once it is discarded', async () => {
     const h = await storedA();
     await addB(h, false);
     await discard(h, 'a');
+    expect(stored()).toBeNull();
+  });
+
+  it('leaves the other photo copy alone when a parked photo is discarded', async () => {
+    const h = await storedA();
+    await addB(h, true);
+    await advance(11_000);
+    expect(stored()).toBe('b-pixels');
+    await discard(h, 'a');
+    expect(stored()).toBe('b-pixels');
+  });
+
+  it('leaves a newer copy of a parked photo alone when that photo is discarded', async () => {
+    const h = await storedA();
+    const copy = storage.slot!;
+    await addB(h, false);
+    storage.slot = { ...copy, metadata: { ...copy.metadata, savedAt: 5 } };
+    await discard(h, 'a');
+    expect(stored()).toBe('a-pixels');
+  });
+
+  it('does not bring back a parked photo discarded while its write is held', async () => {
+    const { h, release } = await pendingA();
+    await addB(h, false);
+    await discard(h, 'a');
+    await release();
+    expect(stored()).toBeNull();
+  });
+
+  it('retires the copy when the live photo is replaced while another is parked', async () => {
+    const h = await storedA();
+    await addB(h, false);
+    await switchTo(h, 'a');
+    act(() => h.dispatch({ type: 'REPLACE_DOCUMENT', payload: payload('other', false) }));
+    await advance(0);
     expect(stored()).toBeNull();
   });
 
@@ -281,13 +320,37 @@ describe('the recovery copy across workspace transitions', () => {
     expect(stored()).toBe('a-pixels');
   });
 
-  it.fails('keeps the parked photo copy across an ordinary switch', async () => {
+  /** B stored, then back on A with A stored again: the next transition is a switch and nothing else. */
+  async function aboutToSwitchFromStoredA() {
+    const h = await storedA();
+    await addB(h, true);
+    await advance(11_000);
+    await switchTo(h, 'a');
+    await advance(11_000);
+    expect(stored()).toBe('a-pixels');
+    storage.log = [];
+    return h;
+  }
+
+  it('OPEN DEFECT witness: an ordinary switch deletes the outgoing photo copy', async () => {
+    const h = await aboutToSwitchFromStoredA();
+    await switchTo(h, 'b');
+    expect(storage.log).toEqual(['cmp:deleted']);
+    expect(stored()).toBeNull();
+  });
+
+  it.fails('keeps the outgoing photo copy across an ordinary switch', async () => {
+    const h = await aboutToSwitchFromStoredA();
+    await switchTo(h, 'b');
+    expect(stored()).toBe('a-pixels');
+  });
+
+  // Today A has no copy until it is edited again: its version still counts as stored, so nothing rewrites it.
+  it.fails('still has a copy of a dirty photo after switching back to it', async () => {
     const h = await storedA();
     await addB(h, false);
     await switchTo(h, 'a');
-    await advance(10_000);
-    expect(stored()).toBe('a-pixels');
-    await switchTo(h, 'b');
+    await advance(30_000);
     expect(stored()).toBe('a-pixels');
   });
 
