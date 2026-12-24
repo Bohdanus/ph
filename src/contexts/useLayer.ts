@@ -291,6 +291,13 @@ type KeyboardNudgeContinuation = {
   expectedLayers: LayersRecord;
 };
 
+/**
+ * Asks, per preview record, whether the render that staged it still matches the store. A refused
+ * edit uses it to tell a newer writer's preview from its own leftovers. A record that is not listed
+ * here is treated as leftover.
+ */
+const stagingRenderIsCurrent = new WeakMap<LayerPreviewRecord, () => boolean>();
+
 export const useLayers = () => {
   const [
     {
@@ -514,6 +521,11 @@ export const useLayers = () => {
       current.totalSize.height === totalSize.height &&
       documentFrameEquals(currentFrame, documentFrame)
     );
+  };
+
+  const installPreview = (layerId: LayerId, record: LayerPreviewRecord) => {
+    stagingRenderIsCurrent.set(record, () => renderSnapshotIsCurrent());
+    previewLayersRef.current[layerId] = record;
   };
 
   const createBlankLayer = (
@@ -855,12 +867,16 @@ export const useLayers = () => {
     let ownsStagedPreview = false;
     const refuse = () => {
       const current = getCurrentState();
+      const record = id ? previewLayersRef.current[id] : undefined;
+      // A writer the store has moved past may drop its leftovers, but not a preview that a render
+      // still matching the store staged since: that one belongs to a newer edit.
+      const replaced = record && !renderSnapshotIsCurrent(current) && stagingRenderIsCurrent.get(record)?.();
       if (
         !expectedPreview &&
         id &&
         current.documentId === documentId &&
         current.documentRevision === documentRevision &&
-        (ownsStagedPreview || previewLayersRef.current[id])
+        (ownsStagedPreview || (record && !replaced))
       ) {
         cancelLayerPreview(id);
       }
@@ -1895,7 +1911,7 @@ export const useLayers = () => {
           tmpCanvas: null,
           presentationBounds: null,
         };
-        previewLayersRef.current[id] = { layer: previewLayer, baseLayer: previewBaseLayer, toolArgs };
+        installPreview(id, { layer: previewLayer, baseLayer: previewBaseLayer, toolArgs });
         drawAllLayers();
         return true;
       } catch (error) {
@@ -1911,7 +1927,7 @@ export const useLayers = () => {
         tmpCanvas: null,
         presentationBounds: null,
       };
-      previewLayersRef.current[id] = { layer: previewLayer, baseLayer: previewBaseLayer, toolArgs };
+      installPreview(id, { layer: previewLayer, baseLayer: previewBaseLayer, toolArgs });
       drawAllLayers();
       return true;
     }
@@ -1926,7 +1942,7 @@ export const useLayers = () => {
         tmpCanvas: null,
         presentationBounds: null,
       };
-      previewLayersRef.current[id] = { layer: previewLayer, baseLayer: previewBaseLayer, toolArgs };
+      installPreview(id, { layer: previewLayer, baseLayer: previewBaseLayer, toolArgs });
       drawAllLayers();
       return true;
     }
@@ -2011,7 +2027,7 @@ export const useLayers = () => {
       tmpCanvas: canvas,
       presentationBounds: null,
     };
-    previewLayersRef.current[id] = { layer: previewLayer, baseLayer: previewBaseLayer, toolArgs };
+    installPreview(id, { layer: previewLayer, baseLayer: previewBaseLayer, toolArgs });
 
     drawAllLayers();
     return true;
@@ -2026,7 +2042,7 @@ export const useLayers = () => {
   const beginTextLayerEdit = (id: LayerId) => {
     const layer = layers[id];
     if (!layer || isLayerLocked(layer)) return;
-    previewLayersRef.current[id] = {
+    installPreview(id, {
       // Hide the committed source while its live editor preview is visible. Clearing only the
       // runtime raster lets drawLayerSource recreate retained text from its source args, which
       // leaves the old glyphs underneath newly typed text; the visibility override exists only in
@@ -2039,7 +2055,7 @@ export const useLayers = () => {
         presentationBounds: null,
       },
       toolArgs: undefined,
-    };
+    });
     drawAllLayers();
   };
 
@@ -2321,7 +2337,7 @@ export const useLayers = () => {
     if (!layerId || !layer) {
       return clearAndReportUnavailable();
     }
-    previewLayersRef.current[layerId] = {
+    installPreview(layerId, {
       layer: {
         ...layer,
         pos: { ...position },
@@ -2332,7 +2348,7 @@ export const useLayers = () => {
       },
       toolArgs: undefined,
       previewType: 'small-caps-text-draft',
-    };
+    });
     const drawResult = drawAllLayers();
     if (drawResult === 'failed') {
       const canvas = canvasRef.current;
