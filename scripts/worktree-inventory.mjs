@@ -745,6 +745,7 @@ export function describeDrift(currentText, nextText) {
             reasons,
             creditsFailures,
           })),
+          unverifiedQuestions: normalized?.unverifiedQuestions,
           readUnfinished: records(normalized?.readUnfinished, ({ id, readState, readRisk, workOnNoRef, note }) => ({
             id,
             readState,

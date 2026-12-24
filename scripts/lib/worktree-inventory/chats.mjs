@@ -198,8 +198,9 @@ function readQuestionState(db, sessionId, sinceMs) {
   let turnEnded = false;
   for (const event of events) {
     if (turnEnded) turn += 1;
-    // `tool-calls` ends a step, not a turn: the agent carries on from it.
-    turnEnded = event.type === 'step-finish' && event.reason !== 'tool-calls';
+    // Only `stop` completes a turn, as in `classifySession`. Any other reason
+    // ends a step that the same turn may carry on from.
+    turnEnded = event.type === 'step-finish' && event.reason === 'stop';
     if (event.answered) pending.delete(event.answered);
     if (event.waiting) {
       const ids = [...event.waiting.matchAll(/questionID\s+\\?"([^"\\]+)\\?"/g)].map((m) => m[1]);
@@ -380,6 +381,7 @@ export function auditChats({
         }
         classified.reasons.push('an agent_manager call reported a managed session waiting for input');
       } else if (outcome?.unverifiedQuestion) {
+        classified.unverifiedQuestion = outcome.unverifiedQuestion;
         classified.reasons.push(
           `last observed question ${outcome.unverifiedQuestion} was left behind by a later turn; its answer is not verified`
         );

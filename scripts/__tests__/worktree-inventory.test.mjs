@@ -1139,7 +1139,7 @@ describe('blocked-question detection', () => {
   });
 
   /** Audit one disposable session whose parts are `[id, msBeforeNow, data]`. */
-  function auditParts(parts, { tokensOutput = 100, idleMs = 7200_000, exists = true } = {}) {
+  function auditCaller(parts, { tokensOutput = 100, idleMs = 7200_000, exists = true } = {}) {
     const dir = mkdtempSync(join(tmpdir(), 'wtinv-question-'));
     const dbPath = join(dir, 'kilo.db');
     const db = new DatabaseSync(dbPath);
@@ -1164,11 +1164,13 @@ describe('blocked-question detection', () => {
         sinceMs: NOW - 4 * 3600_000,
         nowMs: NOW,
         existingPaths: new Set(exists ? ['/wt'] : []),
-      }).byDirectory.get('/wt')[0];
+      });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   }
+
+  const auditParts = (parts, options) => auditCaller(parts, options).byDirectory.get('/wt')[0];
 
   const waiting = (...ids) => ({
     type: 'tool',
@@ -1197,6 +1199,45 @@ describe('blocked-question detection', () => {
       ['p3', 700, finish('stop')],
     ]);
     expect(s).toMatchObject({ state: 'blocked', blockedOn: 'que_a' });
+  });
+
+  it.each(['tool-calls', 'unknown', 'length', undefined])(
+    'does not take a step that finished with %s for the end of the turn',
+    (reason) => {
+      const s = auditParts([
+        ['p1', 900, waiting('que_a')],
+        ['p2', 800, finish(reason)],
+        ['p3', 700, { type: 'step-start' }],
+        ['p4', 600, finish('stop')],
+      ]);
+      expect(s).toMatchObject({ state: 'blocked', blockedOn: 'que_a' });
+    }
+  );
+
+  it('carries a left-behind question into the assembled inventory without blocking the chat', () => {
+    const assemble = (...later) =>
+      buildInventory({
+        worktrees: [wt({ path: '/wt' })],
+        root: '/repo',
+        base: 'main',
+        mainHead: 'deadbeef',
+        board: { available: true, dbPath: 'b', claims: new Map(), fileLocks: new Map(), issues: [] },
+        chatAudit: auditCaller([['p1', 900, waiting('que_a')], ['p2', 800, finish('stop')], ...later]),
+        nowMs: NOW,
+      }).worktrees[0].chats;
+
+    const leftBehind = assemble(['p3', 700, { type: 'step-start' }], ['p4', 600, finish('stop')]);
+    expect(leftBehind.unverifiedQuestions).toEqual([
+      { id: 'ses_caller', title: 'caller', state: 'finished', questionId: 'que_a' },
+    ]);
+    expect(leftBehind.unfinished).toEqual([]);
+    expect(leftBehind.byState).toEqual({ finished: 1 });
+
+    const answered = assemble(['p3', 700, answer('que_a')], ['p4', 600, finish('stop')]);
+    expect(answered.unverifiedQuestions).toEqual([]);
+    const open = assemble();
+    expect(open.unverifiedQuestions).toEqual([]);
+    expect(open.unfinished).toMatchObject([{ state: 'blocked', blockedOn: 'que_a' }]);
   });
 
   it('is not blocked once a later call answered that exact question', () => {
@@ -3995,6 +4036,13 @@ describe('the CLI staleness check', () => {
     expect(drift).toContain('"toolErrors":1');
     expect(drift).toContain('"toolErrors":2');
     expect(drift).not.toContain('idleMs');
+  });
+
+  it('names an unverified question that appeared between two snapshots', () => {
+    const snapshot = (unverifiedQuestions) =>
+      doc({ worktrees: [{ name: 'ph', chats: { unfinished: [], dead: [], unverifiedQuestions } }] });
+    const drift = describeDrift(snapshot([]), snapshot([{ id: 'ses_example', questionId: 'que_a' }]));
+    expect(drift).toContain('"questionId":"que_a"');
   });
 
   it('keeps malformed chat structures fail-closed and reports omitted details without throwing', () => {

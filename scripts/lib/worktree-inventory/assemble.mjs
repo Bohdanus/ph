@@ -261,6 +261,11 @@ export function buildInventory({
           reasons: s.reasons,
           creditsFailures: s.creditsFailures,
         })),
+        // Questions a later turn left behind with no recorded answer. Listed
+        // apart from `unfinished` because the chat is not known to be waiting.
+        unverifiedQuestions: chatSessions
+          .filter((s) => s.unverifiedQuestion)
+          .map((s) => ({ id: s.id, title: s.title, state: s.state, questionId: s.unverifiedQuestion })),
       },
 
       // THREE histories, not one, because they have three different lifetimes.
