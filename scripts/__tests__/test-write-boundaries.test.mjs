@@ -443,7 +443,7 @@ const REVIEWED = {
   },
   'merge-release.test.mjs': {
     scope: 'Git and filesystem fixtures use a unique temporary repository.',
-    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=4 subprocess:execFileSync=3 subprocess:spawnSync=1`,
+    patterns: `filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=9 subprocess:execFileSync=3 subprocess:spawnSync=1`,
   },
   'install-no-hooks.test.mjs': {
     scope:

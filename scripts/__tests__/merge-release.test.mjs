@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Board } from '../lib/agent-board/db.mjs';
-import { formatReport, releaseBlocker, releaseMerged, releaseWorktree } from '../merge-release.mjs';
+import { formatReport, parseRoster, releaseBlocker, releaseMerged, releaseWorktree } from '../merge-release.mjs';
 
 /**
  * These drive a REAL git repository with REAL worktrees and a REAL board.
@@ -708,6 +708,152 @@ describe('releaseMerged — the whole sweep a merge triggers', () => {
     const path = makeWorktree('noboard', { commit: true });
     git(['merge', '-q', '--no-ff', '-m', 'land noboard', 'feat/noboard'], repo);
     expect(() => releaseMerged({ repoRoot: repo, base: 'main', board: undefined })).toThrow(); // no board dir yet — the CLI layer catches this, and the test pins that it throws here
+  });
+});
+
+describe('release custody — the checkout must still be what was examined', () => {
+  /** A merged, clean branch holding one claim and one file lock. */
+  const landed = (name, options = {}) => {
+    const path = makeWorktree(name, { commit: true, ...options });
+    const previousBase = git(['rev-parse', 'main']);
+    git(['merge', '-q', '--no-ff', '-m', `land ${name}`, `feat/${name}`], repo);
+    const board = boardFor(`feat/${name}`, path);
+    const id = board.createIssue({ title: 'custody' }).id;
+    board.claimIssue(id, { leaseMs: 60_000 });
+    board.holdFiles([join(path, 'src/held.ts')], { issueId: id, leaseMs: 60_000 });
+    const request = { worktreePath: path, branch: `feat/${name}`, base: 'main', previousBase };
+    return { id, path, board, previousBase, request };
+  };
+  const held = (board, name) => ({
+    claims: board.listIssues({ claimedBy: `feat/${name}` }).length,
+    locks: board.locksHeldBy(`feat/${name}`).length,
+  });
+  /** The board, with something happening to the repository during one of its calls. */
+  const interfering = (board, method, happen) => {
+    const calls = [];
+    const wrapped = {};
+    for (const name of ['listIssues', 'locksHeldBy', 'releaseClaim', 'releaseFiles']) {
+      wrapped[name] = (...args) => {
+        calls.push(name);
+        const result = board[name](...args);
+        if (name === method && calls.filter((call) => call === name).length === 1) happen();
+        return result;
+      };
+    }
+    return { board: wrapped, calls };
+  };
+
+  it.each(['--assume-unchanged', '--skip-worktree'])('keeps everything when %s can hide an edit', (flag) => {
+    const { path, board, request } = landed('hidden');
+    git(['update-index', flag, 'file.txt'], path);
+    writeFileSync(join(path, 'file.txt'), 'follow-up that never landed\n');
+    expect(git(['status', '--porcelain'], path)).toBe('');
+
+    expect(releaseWorktree(board, request)).toMatchObject({ skipCode: 'index-flags' });
+    expect(held(board, 'hidden')).toEqual({ claims: 1, locks: 1 });
+  });
+
+  it('sees untracked work that the repository configuration hides', () => {
+    const { path, board, request } = landed('untracked');
+    git(['config', 'status.showUntrackedFiles', 'no']);
+    writeFileSync(join(path, 'new-work.txt'), 'not landed\n');
+
+    expect(releaseWorktree(board, request)).toMatchObject({ skipCode: 'dirty' });
+    expect(held(board, 'untracked')).toEqual({ claims: 1, locks: 1 });
+  });
+
+  it.each([
+    ['the checkout switches branch', (path) => git(['switch', '-q', '-c', 'feat/elsewhere'], path), 'head-changed'],
+    ['the branch advances', (path) => git(['commit', '-q', '--allow-empty', '-m', 'follow-up'], path), 'tip-moved'],
+  ])('releases nothing when %s after it was examined', (_what, happen, skipCode) => {
+    const { path, board, request } = landed('moving');
+    const run = interfering(board, 'locksHeldBy', () => happen(path));
+
+    expect(releaseWorktree(run.board, request)).toMatchObject({ skipCode });
+    expect(run.calls).not.toContain('releaseClaim');
+    expect(run.calls).not.toContain('releaseFiles');
+    expect(held(board, 'moving')).toEqual({ claims: 1, locks: 1 });
+  });
+
+  it('stops at the first doubt and reports only what it completed', () => {
+    const { id, path, board, request } = landed('partial');
+    const run = interfering(board, 'releaseClaim', () => writeFileSync(join(path, 'late.txt'), 'late\n'));
+
+    const result = releaseWorktree(run.board, request);
+
+    expect(result).toMatchObject({ releasedClaims: [id], releasedLocks: [] });
+    expect(result.stopped).toMatch(/dirty/);
+    expect(run.calls).not.toContain('releaseFiles');
+    expect(formatReport([result]).join('\n')).toMatch(/STOPPED before finishing/);
+  });
+
+  it('refuses a directory that is not the root of its own checkout', () => {
+    const { path, board, request } = landed('nested');
+    const inner = join(path, 'inner');
+    mkdirSync(inner);
+
+    expect(releaseWorktree(board, { ...request, worktreePath: inner })).toMatchObject({
+      skipCode: 'identity-changed',
+    });
+  });
+
+  it('releases from a worktree whose path has spaces and a newline', () => {
+    const odd = join(dir, ' odd name\nsecond line ');
+    git(['worktree', 'add', '-q', '-b', 'feat/odd', odd], repo);
+    writeFileSync(join(odd, 'file.txt'), 'odd\n');
+    git(['add', '.'], odd);
+    git(['commit', '-q', '-m', 'odd'], odd);
+    const previousBase = git(['rev-parse', 'main']);
+    git(['merge', '-q', '--no-ff', '-m', 'land odd', 'feat/odd'], repo);
+    const board = boardFor('feat/odd', odd);
+    const id = board.createIssue({ title: 'odd' }).id;
+    board.claimIssue(id, { leaseMs: 60_000 });
+
+    const results = releaseMerged({
+      repoRoot: repo,
+      board,
+      transition: { previousBase, newBase: git(['rev-parse', 'main']) },
+    });
+
+    expect(results.find((r) => r.branch === 'feat/odd')).toMatchObject({ releasedClaims: [id] });
+  });
+
+  it('asks each worktree about itself when the caller exported GIT_DIR', () => {
+    const { id, board, request } = landed('exported');
+    // main moves on, so this worktree read against the main checkout's index looks changed.
+    writeFileSync(join(repo, 'later.txt'), 'later\n');
+    git(['add', '.']);
+    git(['commit', '-q', '-m', 'later']);
+    vi.stubEnv('GIT_DIR', join(repo, '.git'));
+    try {
+      expect(releaseWorktree(board, request)).toMatchObject({ releasedClaims: [id] });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('reports an unreadable roster as incomplete instead of as an empty one', () => {
+    const { board, previousBase } = landed('roster');
+
+    const results = releaseMerged({
+      repoRoot: repo,
+      board,
+      transition: { previousBase, newBase: git(['rev-parse', 'main']) },
+      roster: () => null,
+    });
+
+    expect(results).toMatchObject([{ skipCode: 'roster-unreadable' }]);
+    expect(formatReport(results).join('\n')).toMatch(/INCOMPLETE/);
+    expect(held(board, 'roster')).toEqual({ claims: 1, locks: 1 });
+  });
+
+  it.each([
+    ['nothing', ''],
+    ['a cut off record', 'worktree /a\0HEAD abc\0'],
+    ['a record with no HEAD', 'worktree /a\0branch refs/heads/x\0\0'],
+    ['a record with no path', 'HEAD abc\0\0'],
+  ])('rejects a roster that is %s', (_what, text) => {
+    expect(parseRoster(text)).toBeNull();
   });
 });
 

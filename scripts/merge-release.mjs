@@ -53,7 +53,10 @@
  *    landing. Duplicate branch checkouts are also refused because the board keys by branch.
  * 3. Its working tree is clean. A branch can be merged and then have uncommitted work
  *    added on top — a follow-up fix on the same branch — and that work is NOT on main.
- * 4. Its directory still exists. A registration whose directory is gone has nothing to
+ *    An index flag that hides edits (assume-unchanged, skip-worktree) counts as not clean.
+ * 4. It is still the same checkout, of the same branch, at the tip the roster showed. All of
+ *    this is asked again before every release, and the first doubt stops the rest.
+ * 5. Its directory still exists. A registration whose directory is gone has nothing to
  *    release and is `doctor`'s business, not this script's.
  *
  * Failures are REPORTED AND SWALLOWED. A merge has already happened by the time a post-merge
@@ -63,7 +66,7 @@
  */
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 
 import { Board, resolveBoardDir } from './lib/agent-board/db.mjs';
@@ -84,25 +87,98 @@ function git(args, cwd) {
   }
 }
 
-/** Parsed `git worktree list --porcelain` into `{ path, branch }` records. */
-function listWorktrees(repoRoot) {
-  const out = git(['worktree', 'list', '--porcelain'], repoRoot);
-  if (!out) return [];
+/** A hook or caller may export these, and they would point every query at another checkout. */
+const REPOSITORY_OVERRIDES = [
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_COMMON_DIR',
+  'GIT_INDEX_FILE',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_NAMESPACE',
+];
+
+/** Untrimmed stdout for one checkout, so that paths and NUL records survive; null on failure. */
+function gitRaw(args, cwd) {
+  const env = { ...process.env };
+  for (const name of REPOSITORY_OVERRIDES) delete env[name];
+  try {
+    return execFileSync('git', args, {
+      cwd,
+      env,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      maxBuffer: 64 * 1024 * 1024,
+    });
+  } catch {
+    return null;
+  }
+}
+
+/** One value on stdout, without only the newline git adds after it. */
+const gitValue = (args, cwd) => gitRaw(args, cwd)?.replace(/\n$/, '') ?? null;
+
+/**
+ * Parsed `git worktree list --porcelain -z`, or null when it is not a well formed roster. A
+ * repository always lists at least its own checkout, so an empty one is malformed too.
+ */
+export function parseRoster(text) {
+  if (typeof text !== 'string' || !text.endsWith('\0\0')) return null;
   const records = [];
-  let current = null;
-  for (const line of out.split('\n')) {
-    if (line.startsWith('worktree ')) {
-      current = { path: line.slice('worktree '.length).trim(), branch: null };
-      records.push(current);
-    } else if (line.startsWith('branch ') && current) {
-      // `refs/heads/fix/x` -> `fix/x`, which is the form the board stores as an agent id.
-      current.branch = line
-        .slice('branch '.length)
-        .trim()
-        .replace(/^refs\/heads\//, '');
-    }
+  for (const block of text.slice(0, -2).split('\0\0')) {
+    const [first, ...fields] = block.split('\0');
+    if (!first.startsWith('worktree ') || first === 'worktree ') return null;
+    const value = (name) => fields.find((field) => field.startsWith(`${name} `))?.slice(name.length + 1) ?? null;
+    const head = value('HEAD');
+    if (!head && !fields.includes('bare')) return null;
+    // `refs/heads/fix/x` -> `fix/x`, which is the form the board stores as an agent id.
+    const branch = value('branch')?.replace(/^refs\/heads\//, '') ?? null;
+    records.push({ path: first.slice('worktree '.length), head, branch });
   }
   return records;
+}
+
+const readRoster = (repoRoot) => parseRoster(gitRaw(['worktree', 'list', '--porcelain', '-z'], repoRoot));
+
+function commonDirOf(cwd) {
+  const dir = gitValue(['rev-parse', '--path-format=absolute', '--git-common-dir'], cwd);
+  return dir && existsSync(dir) ? realpathSync(dir) : null;
+}
+
+/** The checkout rooted at exactly `worktreePath`, or null when it cannot be established. */
+function checkoutIdentity(worktreePath, commonDir) {
+  const top = gitValue(['rev-parse', '--show-toplevel'], worktreePath);
+  const gitDir = gitValue(['rev-parse', '--path-format=absolute', '--git-dir'], worktreePath);
+  const common = commonDirOf(worktreePath);
+  if (!top || !gitDir || !common || !existsSync(top)) return null;
+  if (realpathSync(top) !== realpathSync(worktreePath)) return null;
+  if (commonDir && common !== commonDir) return null;
+  return [realpathSync(top), gitDir, common].join('\0');
+}
+
+/**
+ * Why this checkout is no longer provably `branch` at the pinned tip with every change
+ * visible, or null. Asked again before each release, because a release is not taken back.
+ */
+function custodyBlocker({ worktreePath, branch, tip, identity, commonDir }) {
+  if (!identity || checkoutIdentity(worktreePath, commonDir) !== identity) {
+    return { code: 'identity-changed', message: `${branch}: its directory is not the checkout that was examined` };
+  }
+  if (gitValue(['symbolic-ref', '--quiet', 'HEAD'], worktreePath) !== `refs/heads/${branch}`) {
+    return { code: 'head-changed', message: `${branch} is no longer checked out there` };
+  }
+  if (!tip || gitValue(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`], worktreePath) !== tip) {
+    return { code: 'tip-moved', message: `${branch} moved after it was examined` };
+  }
+  const index = gitRaw(['ls-files', '-v', '-z'], worktreePath);
+  if (index === null) return { code: 'index-unreadable', message: `${branch} index could not be read` };
+  // `H` is an ordinary tracked file. Lower case is assume-unchanged, `S` skip-worktree.
+  if (index.split('\0').some((entry) => entry !== '' && !entry.startsWith('H '))) {
+    return { code: 'index-flags', message: `${branch} has index entries that can hide changes (git ls-files -v)` };
+  }
+  const status = dirtyState(worktreePath);
+  if (status === null) return { code: 'status-unreadable', message: `${branch} working-tree status could not be read` };
+  if (status !== '') return { code: 'dirty', message: `${branch} working tree is dirty` };
+  return null;
 }
 
 function isAncestor(ancestor, descendant, cwd) {
@@ -147,6 +223,7 @@ export function releaseBlocker({
   previousBase = null,
   currentBase = base,
   duplicateBranch = false,
+  tip = null,
 }) {
   if (!exists) return { code: 'directory-gone', message: 'the worktree directory is gone' };
   if (!branch) {
@@ -156,7 +233,9 @@ export function releaseBlocker({
   if (duplicateBranch) {
     return { code: 'duplicate-branch-worktree', message: `${branch} is checked out in multiple worktrees` };
   }
-  const merged = isAncestor(branch, currentBase, worktreePath);
+  // The pinned commit when there is one; otherwise the branch ref, never a tag of the same name.
+  const subject = tip ?? `refs/heads/${branch}`;
+  const merged = isAncestor(subject, currentBase, worktreePath);
   if (merged === null) {
     return { code: 'ancestry-unreadable', message: `Git could not verify whether ${branch} is on ${base}` };
   }
@@ -172,7 +251,7 @@ export function releaseBlocker({
   if (!previousBase) {
     return { code: 'base-transition-unproven', message: `the previous ${base} tip could not be established` };
   }
-  const wasOnPreviousBase = isAncestor(branch, previousBase, worktreePath);
+  const wasOnPreviousBase = isAncestor(subject, previousBase, worktreePath);
   if (wasOnPreviousBase === null) {
     return {
       code: 'previous-ancestry-unreadable',
@@ -186,7 +265,8 @@ export function releaseBlocker({
 
 /** `git status --porcelain` for a worktree, or null when git could not answer. */
 function dirtyState(worktreePath) {
-  return git(['status', '--porcelain'], worktreePath);
+  // Stated outright, so that a repository setting cannot hide untracked or submodule changes.
+  return gitRaw(['status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none'], worktreePath);
 }
 
 /**
@@ -198,18 +278,38 @@ function dirtyState(worktreePath) {
  */
 export function releaseWorktree(
   board,
-  { worktreePath, branch, base, currentBase = base, dryRun = false, previousBase = null, duplicateBranch = false }
-) {
-  const dirty = dirtyState(worktreePath);
-  const blocker = releaseBlocker({
+  {
     worktreePath,
     branch,
     base,
-    currentBase,
-    dirtyOutput: dirty,
-    previousBase,
-    duplicateBranch,
-  });
+    currentBase = base,
+    dryRun = false,
+    previousBase = null,
+    duplicateBranch = false,
+    tip = null,
+    commonDir = null,
+  }
+) {
+  const pin = {
+    worktreePath,
+    branch,
+    commonDir,
+    tip:
+      tip ??
+      (branch ? gitValue(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`], worktreePath) : null),
+    identity: checkoutIdentity(worktreePath, commonDir),
+  };
+  const blocker =
+    releaseBlocker({
+      worktreePath,
+      branch,
+      base,
+      currentBase,
+      dirtyOutput: dirtyState(worktreePath),
+      previousBase,
+      duplicateBranch,
+      tip: pin.tip,
+    }) ?? custodyBlocker(pin);
 
   // Queried even when a blocker stopped the release, because "was NOT released" is only
   // actionable when the reader can see what is still being held. Without it the skip was
@@ -222,15 +322,18 @@ export function releaseWorktree(
   // every claim on the board as that worktree's.
   const claims = branch ? board.listIssues({ claimedBy: branch }) : [];
   const locks = branch ? board.locksHeldBy(branch) : [];
-  if (blocker) {
+  const skip = ({ code, message }) => {
+    const still = branch ? board.listIssues({ claimedBy: branch }) : [];
+    const stillLocked = branch ? board.locksHeldBy(branch) : [];
     return {
       worktree: path.basename(worktreePath),
       branch,
-      skipped: blocker.message,
-      skipCode: blocker.code,
-      held: { claims: claims.map((c) => c.id), locks: locks.map((l) => l.path) },
+      skipped: message,
+      skipCode: code,
+      held: { claims: still.map((c) => c.id), locks: stillLocked.map((l) => l.path) },
     };
-  }
+  };
+  if (blocker) return skip(blocker);
 
   if (claims.length === 0 && locks.length === 0) {
     return {
@@ -250,7 +353,11 @@ export function releaseWorktree(
 
   const releasedClaims = [];
   const retainedLocks = new Map();
+  // A claim release can free its files too, so custody is asked before every call of either kind.
+  let lost = null;
   for (const claim of claims) {
+    lost = custodyBlocker(pin);
+    if (lost) break;
     const result = board.releaseClaim(claim.id, { agent: branch, reason: `merged into ${base}` });
     if (result.released) releasedClaims.push(claim.id);
     for (const lock of result.files_retained ?? []) {
@@ -260,18 +367,22 @@ export function releaseWorktree(
   // Release by path as the owner. `releaseFiles` reports and skips foreign rows without force.
   const releasedLocks = [];
   for (const lock of locks) {
+    lost ??= custodyBlocker(pin);
+    if (lost) break;
     const result = board.releaseFiles([lock.path], { agent: branch });
     for (const p of result.released) if (!releasedLocks.includes(p)) releasedLocks.push(p);
     for (const retained of result.blocked ?? []) {
       retainedLocks.set(`${retained.agent_id}\0${retained.path}`, retained);
     }
   }
+  if (lost && releasedClaims.length === 0 && releasedLocks.length === 0) return skip(lost);
   return {
     worktree: path.basename(worktreePath),
     branch,
     releasedClaims,
     releasedLocks,
     retainedLocks: [...retainedLocks.values()],
+    ...(lost ? { stopped: lost.message } : {}),
   };
 }
 
@@ -287,6 +398,7 @@ export function releaseMerged({
   dryRun = false,
   board = null,
   transition = null,
+  roster = readRoster,
 } = {}) {
   const currentBranch = git(['symbolic-ref', '--quiet', '--short', 'HEAD'], repoRoot);
   // A pinned transition names both tips, so it does not depend on which branch this
@@ -349,7 +461,18 @@ export function releaseMerged({
   // wraps this in a try, because a hook must not fail a merge that already happened.
   const owned = board ?? new Board({ dir: resolveBoardDir({ cwd: repoRoot }) }).open({ create: false });
   const results = [];
-  const worktrees = listWorktrees(repoRoot);
+  const worktrees = roster(repoRoot);
+  if (!worktrees) {
+    return [
+      {
+        worktree: path.basename(repoRoot),
+        branch: currentBranch ?? '(detached)',
+        skipped: 'the worktree roster could not be read or parsed, so no worktree was examined',
+        skipCode: 'roster-unreadable',
+      },
+    ];
+  }
+  const commonDir = commonDirOf(repoRoot);
   const branchCounts = new Map();
   for (const worktree of worktrees) {
     if (worktree.branch) branchCounts.set(worktree.branch, (branchCounts.get(worktree.branch) ?? 0) + 1);
@@ -376,6 +499,8 @@ export function releaseMerged({
         dryRun,
         previousBase,
         duplicateBranch: Boolean(worktree.branch && branchCounts.get(worktree.branch) > 1),
+        tip: worktree.head,
+        commonDir,
       })
     );
   }
@@ -404,6 +529,7 @@ export function formatReport(results, { dryRun = false } = {}) {
       r.retainedLocks?.length
         ? `foreign locks retained: ${r.retainedLocks.map((lock) => `${lock.path} by ${lock.agent_id}`).join(', ')}`
         : null,
+      r.stopped ? `STOPPED before finishing: ${r.stopped}` : null,
     ]
       .filter(Boolean)
       .join(', ');
@@ -411,6 +537,9 @@ export function formatReport(results, { dryRun = false } = {}) {
   }
 
   const skipped = results.filter((r) => r.skipped);
+  for (const r of skipped.filter((row) => row.skipCode === 'roster-unreadable')) {
+    lines.push(`merge-release: INCOMPLETE — ${r.skipped}; claims stay held`);
+  }
   const heldBack = skipped.filter((r) => (r.held?.claims.length ?? 0) + (r.held?.locks.length ?? 0) > 0);
   if (heldBack.length > 0) {
     lines.push(`merge-release: ${heldBack.length} worktree(s) still HOLD something and were NOT released:`);
