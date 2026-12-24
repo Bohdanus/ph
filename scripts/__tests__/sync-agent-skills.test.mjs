@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, it, vi } from 'vitest';
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -83,11 +83,47 @@ function fixture() {
   return { root, home };
 }
 
-function run(project, args) {
-  return spawnSync(process.execPath, [join(project.root, 'scripts', 'sync-agent-skills.mjs'), ...args], {
+function run(project, args, { nodeArgs = [], env = {} } = {}) {
+  return spawnSync(process.execPath, [...nodeArgs, join(project.root, 'scripts', 'sync-agent-skills.mjs'), ...args], {
     encoding: 'utf8',
-    env: { ...process.env, HOME: project.home, USERPROFILE: project.home },
+    env: { ...process.env, HOME: project.home, USERPROFILE: project.home, ...env },
   });
+}
+
+// Preloaded into the child: applies one outside edit right after the child's first `call`
+// on a path containing `match`, so the edit lands at a fixed point between plan and write.
+const LATE_EDIT = `
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { dirname } from 'node:path';
+const { call, match, path: edited, text, linkTo } = JSON.parse(process.env.SKILL_SYNC_LATE_EDIT);
+const original = { ...fs };
+let applied = false;
+fs[call] = (path, ...rest) => {
+  const result = original[call](path, ...rest);
+  if (!applied && String(path).replaceAll('\\\\', '/').includes(match)) {
+    applied = true;
+    original.mkdirSync(dirname(edited), { recursive: true });
+    if (linkTo) original.symlinkSync(linkTo, edited, 'junction');
+    else original.writeFileSync(edited, text);
+  }
+  return result;
+};
+syncBuiltinESMExports();
+`;
+
+function runWithLateEdit(project, args, edit) {
+  const preload = join(project.root, 'late-edit.mjs');
+  writeFileSync(preload, LATE_EDIT);
+  return run(project, args, {
+    nodeArgs: ['--import', pathToFileURL(preload).href],
+    env: { SKILL_SYNC_LATE_EDIT: JSON.stringify(edit) },
+  });
+}
+
+function put(path, text) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, text);
 }
 
 it('project sync copies shared bundles and keeps host-specific skills in their supported roots', () => {
@@ -430,6 +466,94 @@ it('manifest validation rejects an asset that collides with the skill entrypoint
 
   assert.equal(result.status, 2);
   assert.match(result.stderr, /invalid asset path for sample-skill/);
+});
+
+// The last target preflight reads in a full project sync; reading it marks the plan complete.
+const LAST_PLANNED = '.kilo/skills/photoshop-tool-creation/SKILL.md';
+
+it.each([
+  ['a new target appears', '.agents/skills/kilo-chat-history/SKILL.md'],
+  ['a matching target is edited', LAST_PLANNED],
+])('writes nothing when %s after preflight', (_label, relativePath) => {
+  const project = fixture();
+  put(join(project.root, LAST_PLANNED), readFileSync(join(project.root, '.skills', 'photoshop-tool-creation.md')));
+  const edited = join(project.root, relativePath);
+
+  const result = runWithLateEdit(project, ['--sync'], {
+    call: 'readFileSync',
+    match: `/${LAST_PLANNED}`,
+    path: edited,
+    text: 'late outside edit\n',
+  });
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /changed after preflight, preserved/);
+  assert.match(result.stderr, /no mirrors were written/);
+  assert.doesNotMatch(result.stdout, /synchronized/);
+  assert.equal(readFileSync(edited, 'utf8'), 'late outside edit\n');
+  assert.equal(exists(join(project.root, '.agents/skills/sample-skill/SKILL.md')), false);
+});
+
+it('writes nothing when a later target directory becomes a symlink after preflight', () => {
+  const project = fixture();
+  put(join(project.root, LAST_PLANNED), readFileSync(join(project.root, '.skills', 'photoshop-tool-creation.md')));
+  const outside = join(project.root, 'outside');
+  mkdirSync(outside);
+
+  const result = runWithLateEdit(project, ['--sync'], {
+    call: 'readFileSync',
+    match: `/${LAST_PLANNED}`,
+    path: join(project.root, '.agents/skills/kilo-chat-history'),
+    linkTo: outside,
+  });
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /refusing symlink path/);
+  assert.match(result.stderr, /no mirrors were written/);
+  assert.equal(readdirSync(outside).join(), '');
+  assert.equal(exists(join(project.root, '.agents/skills/sample-skill/SKILL.md')), false);
+});
+
+it('stops at a target that appears before its replacement and reports the writes already made', () => {
+  const project = fixture();
+  put(join(project.root, '.agents/skills/sample-skill/local-notes.txt'), 'operator notes\n');
+  const bundle = join(project.root, '.agents/skills/copilot-chat-history');
+
+  const result = runWithLateEdit(project, ['--sync'], {
+    call: 'writeFileSync',
+    match: '/.agents/skills/copilot-chat-history/.skill-sync-',
+    path: join(bundle, 'SKILL.md'),
+    text: 'late outside edit\n',
+  });
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /changed after preflight, preserved/);
+  assert.match(result.stderr, /partial sync: 2 of 6 writes were already committed/);
+  assert.match(result.stderr, /already written: .*scan\.py/);
+  assert.match(result.stderr, /extra skill file preserved/);
+  assert.doesNotMatch(result.stdout, /synchronized/);
+  assert.equal(readFileSync(join(bundle, 'SKILL.md'), 'utf8'), 'late outside edit\n');
+  assert.equal(readdirSync(bundle).join(), 'SKILL.md');
+  assert.equal(exists(join(project.root, '.agents/skills/sample-skill/SKILL.md')), true);
+  assert.equal(exists(join(project.root, '.agents/skills/kilo-chat-history/SKILL.md')), false);
+});
+
+it('overwrite permission covers only the drift that preflight read', () => {
+  const project = fixture();
+  const target = join(project.root, '.agents/skills/sample-skill/SKILL.md');
+  put(target, 'reviewed drift\n');
+
+  const result = runWithLateEdit(project, ['--sync', '--skill', 'sample-skill', '--overwrite-project-drift'], {
+    call: 'writeFileSync',
+    match: '/.agents/skills/sample-skill/.skill-sync-',
+    path: target,
+    text: 'newer unreviewed edit\n',
+  });
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /changed after preflight, preserved/);
+  assert.match(result.stderr, /no mirrors were written/);
+  assert.equal(readFileSync(target, 'utf8'), 'newer unreviewed edit\n');
 });
 
 function exists(path) {
