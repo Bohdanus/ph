@@ -319,20 +319,20 @@ describe('two photos in the real providers', () => {
       dirty: false,
       layerIds: ['left', 'right'],
     });
-    expect(facts(session(hook, 'pe1417-a').data)).toEqual(a);
+    expect(facts(session(hook, 'pe1417-a').data as DocumentSlice)).toEqual(a);
     expect(a.selections).not.toEqual(facts(live(hook)).selections);
   });
 
   it('undoes and redoes one photo without moving the other, through A, B, A, B', async () => {
     const { hook, a, b } = await twoEditedPhotos();
     expect(b.pixels).toEqual(composite(painted(B, GREEN)));
-    expect(facts(session(hook, 'pe1417-a').data)).toEqual(a);
+    expect(facts(session(hook, 'pe1417-a').data as DocumentSlice)).toEqual(a);
 
     await switchTo(hook, 'pe1417-a');
     expect(facts(live(hook))).toEqual(a);
     await step(hook, 'undo');
     expect(facts(live(hook)).pixels).toEqual(composite(A));
-    expect(facts(session(hook, 'pe1417-b').data)).toEqual(b);
+    expect(facts(session(hook, 'pe1417-b').data as DocumentSlice)).toEqual(b);
     await step(hook, 'redo');
     expect(facts(live(hook))).toMatchObject({ pixels: composite(painted(A, RED)), cursor: 1, entryIds: a.entryIds });
 
@@ -352,7 +352,7 @@ describe('two photos in the real providers', () => {
     await paint(hook, '#0000c8');
     expect(facts(live(hook))).toMatchObject({ pixels: composite(painted(A, BLUE)), cursor: 1 });
     expect(live(hook).history).toHaveLength(2);
-    expect(facts(session(hook, 'pe1417-b').data)).toEqual(bUndone);
+    expect(facts(session(hook, 'pe1417-b').data as DocumentSlice)).toEqual(bUndone);
 
     await switchTo(hook, 'pe1417-b');
     await step(hook, 'redo');
@@ -397,7 +397,7 @@ describe('two photos in the real providers', () => {
     expect(Array.from(readPixelSource(stage)!.data)).toEqual(shown);
 
     expect(facts(live(hook))).toEqual(b);
-    expect(facts(session(hook, 'pe1417-a').data)).toEqual(a);
+    expect(facts(session(hook, 'pe1417-a').data as DocumentSlice)).toEqual(a);
   });
 
   // The request is A's own and A has not changed, so it is not refused for the visit to B.
@@ -420,7 +420,7 @@ describe('two photos in the real providers', () => {
         .map((entry) => entry.id)
     ).toEqual(a.entryIds);
     expect(Object.keys(live(hook).layers)).toHaveLength(1);
-    expect(facts(session(hook, 'pe1417-b').data)).toEqual(b);
+    expect(facts(session(hook, 'pe1417-b').data as DocumentSlice)).toEqual(b);
   });
 
   it('closes the parked photo on an explicit discard, then the last one', async () => {
@@ -439,7 +439,7 @@ describe('two photos in the real providers', () => {
     const aAssets = assetGeneration('pe1417-a');
 
     expect(await close('pe1417-a', 'cancel')).toEqual({ ok: false, reason: 'cancelled' });
-    expect(facts(session(hook, 'pe1417-a').data)).toEqual(a);
+    expect(facts(session(hook, 'pe1417-a').data as DocumentSlice)).toEqual(a);
     expect(assetGeneration('pe1417-a')).toBe(aAssets);
 
     expect(await close('pe1417-a', 'discard')).toMatchObject({ ok: true });
