@@ -424,7 +424,9 @@ takeover. The recoverable shapes are now two, and who may act is split:
 Detection is read only and safe for any agent. `status` and every refused landing attempt (and the
 detached watcher on each poll) record the observation of a clean `MERGE_HEAD` on the lease with the
 same continuity rule as `AUTO_MERGE`: the signature `mainSha:incomingSha:treeSha` must be unchanged
-and the previous observation no older than 90 seconds, otherwise the window restarts. The same
+and the previous observation no older than 90 seconds, otherwise the window restarts. Recorded times
+that are unreadable, out of order or later than the clock (a rollback or a damaged record) never count:
+neither recovery is eligible on them and the next observation restarts the window. The same
 callers post one loud board note per signature per 10 minutes once a recovery is possible. It names
 the one command below. Free agents must not run it. A report-only state also posts one note, but only
 after the owner is proven stopped, and it names no recovery command.
@@ -474,6 +476,12 @@ retried, and the owner heartbeat the claim wrote is rolled back so the attempt d
 sign of life from the dead owner; after a replacement exists a failure keeps the lease (the
 recovery process was the live owner then, so its heartbeat stays) and both paths for the four-hour
 path, and no second replacement is created.
+
+If the recovery lands the reviewed commit and then cannot finish (typically the replacement checkout
+cannot be made read-only again), it reports `LANDED as <sha>`, exits non-zero and keeps the lease, and
+`status` shows the same commit. Do not repeat the recovery or the landing. Fix the reported cause, then
+run `release-stale` for that lease from the replacement and `npm run main:freeze`, in that order
+(`main:freeze` refuses while the lease exists).
 
 If the orphan marker clears before the threshold and main is clean, the watcher releases the landing
 lease and tells the operator to retry the same pinned landing. If it changes into any other dirty or

@@ -58,6 +58,7 @@ import {
   evaluateRecoveryWindow,
   isAutoMergeRecoveryReady,
   mayPostRecoverableNote,
+  isOrderedObservation,
   observeSignature,
   recoveryCommand,
 } from './lib/landing/blocked-recovery.mjs';
@@ -493,8 +494,7 @@ export function canRecoverOrphanAutoMerge(owner, now = Date.now(), pids = record
     owner.owner.branch.length > 0 &&
     typeof owner.owner?.chatId === 'string' &&
     owner.owner.chatId.length > 0 &&
-    Number.isFinite(since) &&
-    Number.isFinite(last) &&
+    isOrderedObservation(since, last, now) &&
     now - since >= AUTO_MERGE_RECOVERY_MS &&
     now - last <= AUTO_MERGE_OBSERVATION_GAP_MS &&
     pids.owner === false &&
@@ -1095,6 +1095,7 @@ function ownerSummary(owner, paths) {
     step: owner.step,
     owner: owner.owner,
     processState: state,
+    landedCommit: owner.blockedRecoveryLandedSha ?? null,
     autoMergeRecovery:
       owner.autoMergeRecoveryReady || owner.autoMergeObservedSince || owner.autoMergeFailoverAttempted
         ? {
@@ -1252,6 +1253,15 @@ async function showStatus(paths, json = false) {
           owner.leaseId +
           '.\n'
       );
+      if (summary.landedCommit) {
+        process.stdout.write(
+          'the pinned landing commit already LANDED as ' +
+            safeText(summary.landedCommit) +
+            '. ' +
+            landedNextAction(owner.leaseId) +
+            '\n'
+        );
+      }
       if (blockedRecovery) process.stdout.write(formatBlockedRecovery(blockedRecovery) + '\n');
     }
     return 0;
@@ -2113,6 +2123,14 @@ export async function land(paths, options, cwd, { watcherStarter = startWatcher,
   }
 }
 
+/** The wrapped action succeeded; only putting the main checkout back to read-only failed. */
+export class MainRefreezeError extends Error {
+  constructor(cause) {
+    super('refreezing the main checkout failed: ' + (cause?.message ?? cause), { cause });
+    this.name = 'MainRefreezeError';
+  }
+}
+
 export async function withWritableMainMirror(
   paths,
   action,
@@ -2125,15 +2143,24 @@ export async function withWritableMainMirror(
 ) {
   const state = freezeStatus({ cwd: paths.mainPath, gitDir: paths.mainGitDir });
   if (state === 'partial') throw new Error('designated main mirror is partially frozen; inspect it before landing');
+  let completed = false;
+  let result;
   try {
     if (state === 'frozen') thawCheckout({ cwd: paths.mainPath, gitDir: paths.mainGitDir });
-    return await action();
+    result = await action();
+    completed = true;
   } finally {
     // A failed legacy merge may leave MERGE_HEAD, unmerged paths, or dirty files
     // that Git needs to abort or resolve. Leave that checkout writable for the
     // owner-tracked recovery path; freeze it again only after it is clean.
-    if (isClean()) freezeCheckout({ cwd: paths.mainPath, gitDir: paths.mainGitDir });
+    if (!completed && isClean()) freezeCheckout({ cwd: paths.mainPath, gitDir: paths.mainGitDir });
   }
+  try {
+    if (isClean()) freezeCheckout({ cwd: paths.mainPath, gitDir: paths.mainGitDir });
+  } catch (error) {
+    throw new MainRefreezeError(error);
+  }
+  return result;
 }
 
 async function landWithPhLock(paths, pins, cwd, { watcherStarter, mode }) {
@@ -2679,11 +2706,14 @@ export function reportBlockedRecovery(
   {
     owner: given = null,
     state: givenState = null,
-    now = Date.now(),
+    now = Date.now,
     post = boardNote,
     selfProcessStartTokenImpl = processStartToken,
   } = {}
 ) {
+  // Read at each use: a time taken before the Git probes can be older than another observer's write,
+  // which would look like a clock rollback and restart the window.
+  const clock = typeof now === 'function' ? now : () => now;
   let owner = given ?? readOwner(paths);
   if (!owner || owner.mode !== 'landing' || typeof owner.leaseId !== 'string' || owner.leaseId === '') return null;
   const state = givenState ?? mainGitState(paths);
@@ -2697,7 +2727,7 @@ export function reportBlockedRecovery(
         updateOwnedRecord(
           paths,
           owner.leaseId,
-          (current) => observeMergeHeadOnRecord(current, { kind: BLOCK_KINDS.OTHER, signature: null }, now),
+          (current) => observeMergeHeadOnRecord(current, { kind: BLOCK_KINDS.OTHER, signature: null }, clock()),
           { selfProcessStartTokenImpl }
         );
       } catch {
@@ -2709,13 +2739,14 @@ export function reportBlockedRecovery(
   const block = inspectMainBlock(paths, state, owner);
   if (mayWrite && (block.kind === BLOCK_KINDS.CLEAN_MERGE_HEAD || owner.mergeHeadSignature)) {
     try {
-      owner = updateOwnedRecord(paths, owner.leaseId, (current) => observeMergeHeadOnRecord(current, block, now), {
+      owner = updateOwnedRecord(paths, owner.leaseId, (current) => observeMergeHeadOnRecord(current, block, clock()), {
         selfProcessStartTokenImpl,
       });
     } catch {
       // The owner-control lock is busy: report from what is already recorded.
     }
   }
+  const judgedAt = clock();
   const report = {
     leaseId: owner.leaseId,
     kind: block.kind,
@@ -2731,7 +2762,7 @@ export function reportBlockedRecovery(
     command: block.recoverable ? recoveryCommand(owner.leaseId) : null,
   };
   if (block.recoverable) {
-    const evaluation = evaluateRecoveryWindow(owner, block.kind, now, pids, {
+    const evaluation = evaluateRecoveryWindow(owner, block.kind, judgedAt, pids, {
       ...blockedRecoveryTiming(),
       currentSignature: block.signature,
     });
@@ -2746,7 +2777,7 @@ export function reportBlockedRecovery(
   const ownerStopped = pids.owner === false && (owner.owner?.childPid == null || pids.child === false);
   const noteWanted = block.recoverable ? report.eligible : ownerStopped;
   const noteKey = block.signature ?? 'report:' + block.kind + ':' + block.detail;
-  if (mayWrite && noteWanted && mayPostRecoverableNote(owner, noteKey, now)) {
+  if (mayWrite && noteWanted && mayPostRecoverableNote(owner, noteKey, judgedAt)) {
     if (post(paths, recoverableNoteText(report, owner.leaseId)) !== false) {
       try {
         updateOwnedRecord(
@@ -2754,7 +2785,7 @@ export function reportBlockedRecovery(
           owner.leaseId,
           (current) => ({
             ...current,
-            recoverableNote: { signature: noteKey, at: new Date(now).toISOString() },
+            recoverableNote: { signature: noteKey, at: new Date(judgedAt).toISOString() },
           }),
           { selfProcessStartTokenImpl }
         );
@@ -2799,7 +2830,7 @@ function noteLandingBlocked(paths, owner = null) {
         // Lock contention: no fresh marker, so no fast window; the report below still runs.
       }
     }
-    safeBlockedRecoveryReport(paths, latest, { now });
+    safeBlockedRecoveryReport(paths, latest);
   } catch {
     // Never let reporting change why the landing was refused.
   }
@@ -2849,6 +2880,14 @@ export async function recoverBlocked(
   }
   if (current.leaseId !== token) throw new Error('lease token does not match the current main landing owner');
   if (current.mode !== 'landing') throw new Error('the current lease is recovery-owned; recover-blocked refuses it');
+  if (current.blockedRecoveryLandedSha) {
+    throw new Error(
+      'nothing to recover: the pinned landing commit already LANDED as ' +
+        safeText(current.blockedRecoveryLandedSha) +
+        ' on refs/heads/main. ' +
+        landedNextAction(current.leaseId)
+    );
+  }
   if (current.autoMergeFailoverAttempted === true || current.blockedRecoveryStartedAt) {
     throw new Error(
       'a recovery for this lease was already started (replacement ' +
@@ -2933,8 +2972,9 @@ export async function recoverBlocked(
   });
 
   const timer = startHeartbeat(paths, activeOwner);
+  let replacement;
   try {
-    const replacement = await createReplacementMainWorktree(paths, activeOwner, {
+    replacement = await createReplacementMainWorktree(paths, activeOwner, {
       run,
       verifyOldState: (oldState) => {
         const check = inspectMainBlock(paths, oldState, activeOwner);
@@ -3012,6 +3052,11 @@ export async function recoverBlocked(
         'recover-blocked stopped before any replacement existed; the old checkout and lease are unchanged: ' + message
       );
     }
+    const landedSha = replacement ? landedCommit(replacement, pinsFromOwner(activeOwner)) : null;
+    if (landedSha) {
+      recordLandedLease(paths, token, landedSha);
+      throw new Error('recover-blocked: ' + landedReport(token, landedSha, error));
+    }
     try {
       updateOwnedRecord(paths, token, (latest) => {
         const restored = { ...latest, owner: latest.previousOwner ?? latest.owner };
@@ -3034,6 +3079,61 @@ export async function recoverBlocked(
     );
   } finally {
     clearInterval(timer);
+  }
+}
+
+/**
+ * The sha of the reviewed landing commit when refs/heads/main already holds exactly it, else null.
+ * Read from Git, not from how the landing call ended: a throw after the commit does not undo it.
+ */
+function landedCommit(paths, pins) {
+  const tip = gitResult(['rev-parse', '--verify', 'refs/heads/main^{commit}'], paths.mainPath);
+  if (tip.status !== 0) return null;
+  const sha = tip.stdout.trim();
+  const commit = gitResult(['show', '-s', '--format=%P %T', sha], paths.mainPath);
+  const expected = [pins.mainSha, pins.incomingSha, pins.treeSha].join(' ');
+  return commit.status === 0 && commit.stdout.trim() === expected ? sha : null;
+}
+
+/** What an operator does after a recovery landed the commit but did not finish. */
+function landedNextAction(leaseId) {
+  return (
+    'Do not run recover-blocked or the landing again. Fix the cause, then from the replacement checkout run ' +
+    '`npm run main:landing -- release-stale --token ' +
+    leaseId +
+    ' --confirm-owner-stopped` and then `npm run main:freeze`.'
+  );
+}
+
+function landedReport(leaseId, sha, error) {
+  const cause = safeText(error instanceof Error ? error.message : error, 240);
+  return (
+    'the pinned landing commit LANDED as ' +
+    sha +
+    ' on refs/heads/main; ' +
+    (error instanceof MainRefreezeError
+      ? 'only refreezing the replacement main checkout failed: '
+      : 'a later step failed: ') +
+    cause +
+    '. The landing lease is retained. ' +
+    landedNextAction(leaseId)
+  );
+}
+
+/** Keep custody of a landed lease: the dead owner is restored, the one-shot recovery flags stay set. */
+function recordLandedLease(paths, leaseId, sha) {
+  try {
+    updateOwnedRecord(paths, leaseId, (latest) => {
+      const restored = { ...latest, owner: latest.previousOwner ?? latest.owner };
+      restored.owner = { ...restored.owner, childPid: null, childStartToken: null };
+      delete restored.previousOwner;
+      restored.blockedRecoveryLandedSha = sha;
+      restored.step = 'LANDED as ' + sha + '; recovery could not finish, do not repeat it';
+      restored.heartbeatAt = new Date().toISOString();
+      return restored;
+    });
+  } catch (updateError) {
+    appendFailureLog(paths, 'landed recovery record: ' + updateError.message);
   }
 }
 
@@ -3178,8 +3278,9 @@ async function recoverPersistentOrphanAutoMergeLocked(
   }
 
   const timer = startHeartbeat(paths, activeOwner);
+  let replacement;
   try {
-    const replacement = await createReplacementMainWorktree(paths, activeOwner, {
+    replacement = await createReplacementMainWorktree(paths, activeOwner, {
       run,
       onStep: (step, childPid, recoveryPath) => {
         if (recoveryPath) activeOwner.autoMergeRecoveryPath = recoveryPath;
@@ -3205,6 +3306,12 @@ async function recoverPersistentOrphanAutoMergeLocked(
     return true;
   } catch (error) {
     const message = safeText(error instanceof Error ? error.message : error, 240);
+    const landedSha = replacement ? landedCommit(replacement, pinsFromOwner(activeOwner)) : null;
+    if (landedSha) {
+      recordLandedLease(paths, leaseId, landedSha);
+      note(replacement, 'Automatic stale AUTO_MERGE recovery: ' + landedReport(leaseId, landedSha, error));
+      return false;
+    }
     const recoveryPathExists = activeOwner.autoMergeRecoveryPath && existsSync(activeOwner.autoMergeRecoveryPath);
     if (!recoveryPathExists) {
       const state = mainGitState(paths);
@@ -3309,7 +3416,7 @@ export async function watch(
           }
           if (state?.operations?.some?.((entry) => entry?.marker === 'MERGE_HEAD') || owner.mergeHeadObservedSince) {
             // Observe and report only: a clean MERGE_HEAD is never recovered unattended.
-            safeBlockedRecoveryReport(currentPaths, owner, { state, now: now() });
+            safeBlockedRecoveryReport(currentPaths, owner, { state, now });
           }
           if (!isOrphanAutoMergeState(state) && wasObserving && cleanMainImpl(currentPaths)) {
             releaseLock(currentPaths, leaseId);

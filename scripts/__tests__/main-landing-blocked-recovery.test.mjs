@@ -33,10 +33,12 @@ import {
   heartbeat,
   land,
   main,
+  observeOrphanAutoMerge,
   recoverBlocked,
   reportBlockedRecovery,
   watch,
 } from '../main-landing.mjs';
+import { main as mainFreeze } from '../main-freeze.mjs';
 import { registerMainWorktree } from '../main-worktree-guard.mjs';
 import { samePath } from '../lib/path-identity.mjs';
 import { freezeStatus, thawCheckout } from '../lib/landing/converge.mjs';
@@ -1253,5 +1255,282 @@ describe('recovery checkout refreezing', () => {
         : replacement;
     thawFixtureReplacement(cleanupPath, f.fixture);
     expect(freezeStatus({ cwd: replacement, gitDir })).toBe('thawed');
+  });
+});
+
+describe('observation clock consistency', () => {
+  const NOW = 20 * MIN;
+  const times = [
+    ['a last-observed time in the future', 0, NOW + 1],
+    ['a first-observed time after the last one', NOW - 1000, NOW - 2000],
+    ['both times in the future', NOW + 1000, NOW + 2000],
+    ['an unreadable first-observed time', Number.NaN, NOW - 1000],
+    ['an unreadable last-observed time', 0, Number.NaN],
+  ];
+  const stamp = (ms) => (Number.isNaN(ms) ? 'not a date' : iso(ms));
+  const record = (since, last, extra = {}) => ({
+    mode: 'landing',
+    autoMergeRecoveryReady: true,
+    mainSha: 'a'.repeat(40),
+    incomingSha: 'b'.repeat(40),
+    treeSha: 'c'.repeat(40),
+    mergeHeadSignature: 's',
+    mergeHeadObservedSince: stamp(since),
+    mergeHeadLastObservedAt: stamp(last),
+    autoMergeSignature: 's',
+    autoMergeObservedSince: stamp(since),
+    autoMergeLastObservedAt: stamp(last),
+    owner: { branch: 'b', chatId: CHAT, pid: 1, pidStartToken: 't', childPid: null },
+    ...extra,
+  });
+  const timing = { heartbeatMs: HEARTBEAT, observationGapMs: GAP };
+  const judge = (value) =>
+    evaluateRecoveryWindow(value, BLOCK_KINDS.CLEAN_MERGE_HEAD, NOW, { owner: false, child: null }, timing);
+  const orphan = (value) => canRecoverOrphanAutoMerge(value, NOW, { owner: false, child: null });
+
+  it.each(times)('never makes either recovery eligible with %s', (_name, since, last) => {
+    expect(judge(record(since, last)).eligible).toBe(false);
+    expect(orphan(record(since, last))).toBe(false);
+  });
+
+  it.each(times)('restarts the observation with %s', (_name, since, last) => {
+    const keys = { signature: 'mergeHeadSignature', since: 'mergeHeadObservedSince', last: 'mergeHeadLastObservedAt' };
+    const next = observeSignature(record(since, last), keys, 's', NOW, GAP);
+    expect(next.mergeHeadObservedSince).toBe(iso(NOW));
+    expect(next.mergeHeadLastObservedAt).toBe(iso(NOW));
+    const orphanState = { branch: 'main', operations: [{ operation: null, marker: 'AUTO_MERGE' }] };
+    const watched = observeOrphanAutoMerge(record(since, last), orphanState, 's', NOW);
+    expect(watched.autoMergeObservedSince).toBe(iso(NOW));
+    expect(watched.autoMergeLastObservedAt).toBe(iso(NOW));
+  });
+
+  it('accepts the inclusive edges: no gap, the largest gap and the exact window', () => {
+    for (const last of [NOW, NOW - GAP]) {
+      expect(judge(record(NOW - 15 * MIN, last)).eligible).toBe(true);
+      expect(orphan(record(NOW - 15 * MIN, last))).toBe(true);
+    }
+    expect(judge(record(NOW - GAP - 1, NOW - GAP - 1)).eligible).toBe(false);
+    expect(orphan(record(NOW - 20 * MIN, NOW - GAP - 1))).toBe(false);
+    expect(judge(record(NOW - 15 * MIN + 1, NOW)).eligible).toBe(false);
+    expect(orphan(record(NOW - 15 * MIN + 1, NOW))).toBe(false);
+    const fast = { landingBlockedAt: iso(NOW - 1000), ownerHeartbeatAt: iso(NOW - 3 * MIN) };
+    expect(judge(record(NOW - 5 * MIN, NOW, fast))).toMatchObject({ eligible: true, fast: true });
+    expect(judge(record(NOW - 5 * MIN + 1, NOW, fast))).toMatchObject({ eligible: false, fast: true });
+  });
+
+  it('keeps the default window when a fast-window timestamp is in the future', () => {
+    const fast = (extra) => fastWindowProof(record(0, NOW, extra), NOW, { owner: false, child: null }, HEARTBEAT);
+    expect(fast({ landingBlockedAt: iso(NOW + 1), ownerHeartbeatAt: iso(NOW - 3 * MIN) }).all).toBe(false);
+    expect(fast({ landingBlockedAt: iso(NOW + 2), ownerHeartbeatAt: iso(NOW + 1) }).all).toBe(false);
+  });
+
+  it('restarts a persisted future observation instead of recovering', async () => {
+    const f = makeFixture();
+    const base = Date.now();
+    f.writeOwner({ ...observing(f, base, 30), mergeHeadLastObservedAt: iso(base + 60 * MIN) }, base);
+    const { deps, landed } = recoveryDeps(f, base);
+    await expect(recoverBlocked(f.paths, confirmed, deps)).rejects.toThrow(/not allowed yet/);
+    expect(landed).toHaveLength(0);
+    expect(f.read().mergeHeadObservedSince).toBe(iso(base));
+    expect(f.read().mergeHeadLastObservedAt).toBe(iso(base));
+  });
+
+  it('does not treat an observation written while this observer was reading Git as a clock rollback', () => {
+    const f = makeFixture();
+    const base = Date.now();
+    f.writeOwner(observing(f, base, 3), base);
+    let clock = base;
+    const report = reportBlockedRecovery(f.paths, {
+      now: () => clock,
+      post: () => true,
+      selfProcessStartTokenImpl: (pid) => {
+        // Another observer records its poll just before this one takes the owner-control lock.
+        if (clock === base) {
+          clock = base + 2000;
+          f.writeOwner({ ...observing(f, base, 3), mergeHeadLastObservedAt: iso(base + 1000) }, base);
+        }
+        return processStartToken(pid);
+      },
+    });
+    expect(report.reason).toContain('of the');
+    expect(f.read().mergeHeadObservedSince).toBe(iso(base - 3 * MIN));
+  });
+});
+
+describe('landed commit with a failed refreeze', () => {
+  const commitLanding = (f) => (paths) => {
+    git(paths.mainPath, [
+      '-c',
+      'core.hooksPath=' + join(f.fixture, 'no-hooks'),
+      'merge',
+      '--no-ff',
+      '--no-edit',
+      f.incomingSha,
+    ]);
+  };
+  // freezeCheckout refuses a manifest it did not write, so this fails the refreeze for real.
+  const breakFreeze = (paths) => writeFileSync(join(paths.mainGitDir, 'ph-freeze.json'), '{"schema":9}\n');
+  const mainSha = (f) => git(f.fixture, ['rev-parse', 'refs/heads/main']);
+  const worktreeCount = (f) => git(f.fixture, ['worktree', 'list']).split('\n').length;
+
+  async function failure(promise) {
+    try {
+      await promise;
+    } catch (error) {
+      return error.message;
+    }
+    throw new Error('expected the recovery to reject');
+  }
+
+  async function landThenFail(afterCommit) {
+    const f = makeFixture();
+    const base = Date.now();
+    f.writeOwner(observing(f, base, 20), base);
+    const before = snapshot(f.mainPath, f.paths.mainGitDir);
+    let replacement;
+    const { deps } = recoveryDeps(f, base, {
+      runLanding: async (paths) => {
+        replacement = paths;
+        commitLanding(f)(paths);
+        afterCommit(paths);
+      },
+    });
+    const message = await failure(recoverBlocked(f.paths, confirmed, deps));
+    return { f, base, before, replacement, message };
+  }
+
+  it('reports the landed sha, keeps custody and names the next action', async () => {
+    const { f, base, before, replacement, message } = await landThenFail(breakFreeze);
+    const landedSha = mainSha(f);
+    expect(landedSha).not.toBe(f.mainSha);
+    expect(git(f.fixture, ['rev-list', '--parents', '-n', '1', landedSha])).toBe(
+      [landedSha, f.mainSha, f.incomingSha].join(' ')
+    );
+    expect(message).toContain('LANDED as ' + landedSha);
+    expect(message).toContain('only refreezing');
+    expect(message).toContain('release-stale --token ' + LEASE + ' --confirm-owner-stopped');
+    expect(message).toContain('npm run main:freeze');
+    expect(message).toContain('Do not run recover-blocked');
+    expect(message).not.toMatch(/recover-blocked failed|four-hour/);
+    expect(freezeStatus({ cwd: replacement.mainPath, gitDir: replacement.mainGitDir })).toBe('partial');
+    expect(snapshot(f.mainPath, f.paths.mainGitDir)).toEqual(before);
+
+    const lease = f.read();
+    expect(lease.leaseId).toBe(LEASE);
+    expect(lease.blockedRecoveryLandedSha).toBe(landedSha);
+    expect(lease.autoMergeFailoverAttempted).toBe(true);
+    expect(lease.blockedRecoveryStartedAt).toBeTruthy();
+    expect(lease.owner.pid).toBe(0x7fffffff);
+    expect(lease.step).toContain('LANDED as ' + landedSha);
+    expect(existsSync(join(f.paths.lockDir, 'owner-control.lock'))).toBe(false);
+
+    const worktrees = worktreeCount(f);
+    const again = recoveryDeps(f, base);
+    const second = await failure(recoverBlocked(f.paths, confirmed, again.deps));
+    expect(second).toContain('LANDED as ' + landedSha);
+    expect(second).toContain('release-stale --token ' + LEASE);
+    expect(again.landed).toHaveLength(0);
+    expect(worktreeCount(f)).toBe(worktrees);
+    expect(mainSha(f)).toBe(landedSha);
+    expect(f.read()).toEqual(lease);
+
+    const chunks = [];
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      chunks.push(String(chunk));
+      return true;
+    });
+    expect(await main(['status', '--json'], { cwd: replacement.mainPath })).toBe(0);
+    expect(JSON.parse(chunks.join('')).landedCommit).toBe(landedSha);
+    chunks.length = 0;
+    expect(await main(['status'], { cwd: replacement.mainPath })).toBe(0);
+    expect(chunks.join('')).toContain('LANDED as ' + landedSha);
+
+    // The advised actions, in the advised order, clear the lease and freeze the landed checkout.
+    rmSync(join(replacement.mainGitDir, 'ph-freeze.json'));
+    const options = ['release-stale', '--token', LEASE, '--confirm-owner-stopped'];
+    expect(await main(options, { cwd: replacement.mainPath })).toBe(0);
+    expect(existsSync(f.paths.lockDir)).toBe(false);
+    const acquireLock = async () => ({ protected: true, release: async () => {} });
+    expect(await mainFreeze(['freeze'], { cwd: replacement.mainPath, acquireLock })).toBe(0);
+    write.mockRestore();
+    expect(freezeStatus({ cwd: replacement.mainPath, gitDir: replacement.mainGitDir })).toBe('frozen');
+  });
+
+  it('reports the landed sha without blaming the refreeze when a later landing step failed', async () => {
+    const { f, message } = await landThenFail(() => {
+      throw new Error('injected post-commit failure');
+    });
+    expect(message).toContain('LANDED as ' + mainSha(f));
+    expect(message).toContain('injected post-commit failure');
+    expect(message).not.toContain('only refreezing');
+    expect(message).not.toMatch(/recover-blocked failed/);
+    expect(f.read().blockedRecoveryLandedSha).toBe(mainSha(f));
+  });
+
+  it('does not claim a landing when the refreeze fails and main never moved', async () => {
+    const f = makeFixture();
+    const base = Date.now();
+    f.writeOwner(observing(f, base, 20), base);
+    let replacement;
+    const { deps } = recoveryDeps(f, base, {
+      runLanding: async (paths) => {
+        replacement = paths;
+        breakFreeze(paths);
+      },
+    });
+    const message = await failure(recoverBlocked(f.paths, confirmed, deps));
+    expect(message).toContain('failed after creating replacement');
+    expect(message).not.toContain('LANDED');
+    expect(f.read()).not.toHaveProperty('blockedRecoveryLandedSha');
+    rmSync(join(replacement.mainGitDir, 'ph-freeze.json'));
+  });
+
+  it('reports the landed sha from the detached watcher too, and releases its land lock', async () => {
+    const f = makeFixture({ kind: 'none' });
+    const base = Date.now();
+    const tree = git(f.mainPath, ['rev-parse', 'HEAD^{tree}']);
+    writeFileSync(join(f.paths.mainGitDir, 'AUTO_MERGE'), tree + '\n');
+    f.writeOwner(
+      {
+        autoMergeRecoveryReady: true,
+        autoMergeSignature: f.mainSha + ':' + tree,
+        autoMergeObservedSince: iso(base - 20 * MIN),
+        autoMergeLastObservedAt: iso(base - 10_000),
+      },
+      base
+    );
+    const notes = [];
+    const release = vi.fn(async () => {});
+    let replacement;
+    let polls = 0;
+    await expect(
+      watch(f.paths, LEASE, {
+        sleep: async () => {
+          if (++polls > 1) throw new Error('stop watcher fixture');
+        },
+        now: () => base,
+        notifyIfDueImpl: () => {},
+        recoveryOptions: {
+          isDetachedWatcher: () => true,
+          acquireLandLock: async () => ({ protected: true, registerGroup: async () => true, release }),
+          startHeartbeat: () => null,
+          note: (_paths, text) => notes.push(text),
+          run: recoveryDeps(f, base).deps.run,
+          runLanding: async (paths) => {
+            replacement = paths;
+            commitLanding(f)(paths);
+            breakFreeze(paths);
+          },
+        },
+      })
+    ).rejects.toThrow('stop watcher fixture');
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toContain('LANDED as ' + mainSha(f));
+    expect(notes[0]).not.toMatch(/failover failed/);
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(f.read().blockedRecoveryLandedSha).toBe(mainSha(f));
+    expect(f.read().autoMergeFailoverAttempted).toBe(true);
+    expect(f.read().step).toContain('LANDED as');
+    rmSync(join(replacement.mainGitDir, 'ph-freeze.json'));
   });
 });
