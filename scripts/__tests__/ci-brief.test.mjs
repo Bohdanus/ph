@@ -290,6 +290,26 @@ describe('assess: one condition at a time', () => {
     expect(verdict.reasons.join()).toContain('not completed');
   });
 
+  it('refuses a run that lists no jobs, with or without a base', () => {
+    const none = { ok: 0, running: 0, bad: [], badNames: [] };
+    const base = reading({ run: run(1, 'a'), jobs: jobs('j') });
+    for (const conclusion of ['startup_failure', 'failure', 'success']) {
+      const head = reading({ run: run(2, 'b', conclusion), jobs: none });
+      expect(assess(head).reasons).toContain('the run lists no jobs');
+      expect(assess(head, base).reasons).toContain('the run lists no jobs');
+    }
+    expect(assess(reading({ run: run(2, 'b'), jobs: jobs('j') }), reading({ jobs: none })).reasons.join()).toContain(
+      'base run lists no jobs'
+    );
+  });
+
+  it('refuses a red head or base whose jobs are all green, even against a base', () => {
+    const red = reading({ run: run(2, 'b'), jobs: jobs('j') });
+    const unexplained = reading({ run: run(1, 'a'), jobs: jobs() });
+    expect(assess(unexplained, red).reasons.join()).toContain('the run concluded failure but none of its jobs is red');
+    expect(assess(red, unexplained).reasons.join()).toContain('base run concluded failure but none of its jobs is red');
+  });
+
   it('refuses a red run when there is no base', () => {
     expect(assess(reading({ run: run(1, 'a', 'failure'), jobs: jobs('j') })).reasons.join()).toContain(
       'concluded failure'

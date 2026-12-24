@@ -232,6 +232,11 @@ const jobNameAt = (jobs, index, bad) => {
 const unreadLog = (reading) => reading.logStatus === 'partial' || reading.logStatus === 'missing';
 
 const inventoryIncomplete = (reading) => reading.coverage?.complete === false;
+// A startup failure lists no job at all, and a red run can list only green ones. Neither was compared.
+// Cancelled and timed-out runs are refused with their own reason already.
+const hasNoJobs = ({ run, jobs }) => !isIncompleteRun(run) && jobs.ok + jobs.running + jobs.bad.length === 0;
+const redWithoutRedJob = ({ run, jobs, head }) =>
+  !isIncompleteRun(run) && run.conclusion !== 'success' && !jobs.bad.length && !head.failed.length;
 const inventoryCount = ({ listed, total }) => `${listed} of ${total ?? 'an unknown number of'} jobs listed`;
 const logCounts = (jobLogs = []) => {
   const counts = ['complete', 'partial', 'missing', 'omitted']
@@ -361,6 +366,7 @@ export function assess(head, base) {
   if (timedOutHeadJobs.length) reasons.push(`${timedOutHeadJobs.length} job(s) timed out; evidence is incomplete`);
   if (!cancelledHeadJobs.length && !timedOutHeadJobs.length && isIncompleteRun(head.run))
     reasons.push(`the run concluded ${head.run.conclusion}; evidence is incomplete`);
+  if (hasNoJobs(head)) reasons.push('the run lists no jobs');
   if (!base) {
     if (head.run.conclusion !== 'success') reasons.push(`the run concluded ${head.run.conclusion ?? 'unknown'}`);
   } else {
@@ -377,6 +383,11 @@ export function assess(head, base) {
       reasons.push(`the base has ${timedOutBaseJobs.length} timed-out job(s); comparison is incomplete`);
     if (!cancelledBaseJobs.length && !timedOutBaseJobs.length && isIncompleteRun(base.run))
       reasons.push(`the base run concluded ${base.run.conclusion}; comparison is incomplete`);
+    if (redWithoutRedJob(head))
+      reasons.push(`the run concluded ${head.run.conclusion ?? 'unknown'} but none of its jobs is red`);
+    if (hasNoJobs(base)) reasons.push('the base run lists no jobs; comparison is incomplete');
+    else if (redWithoutRedJob(base))
+      reasons.push(`the base run concluded ${base.run.conclusion ?? 'unknown'} but none of its jobs is red`);
     const added = compareRunFailures(head, base).added;
     if (added.length) reasons.push(`${added.length} failure(s) are not on the base`);
     const jobComparison = compareRunJobs(head, base);
