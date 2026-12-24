@@ -164,6 +164,24 @@ function holdNextPublish(skip = 0): Held[] {
   });
   return held;
 }
+/** The rollback of a refused paint cannot be dispatched: its second APPLY_HISTORY_REPLAY throws, as a throwing reducer would. */
+function throwOnRollback() {
+  let replays = 0;
+  const real = storeModule.useStore;
+  vi.spyOn(storeModule, 'useStore').mockImplementation(() => {
+    const [state, dispatch] = real();
+    return [
+      state,
+      (action: Parameters<typeof dispatch>[0]) => {
+        if (action.type === 'APPLY_HISTORY_REPLAY') {
+          replays += 1;
+          if (replays > 1) throw new Error('rollback dispatch failed');
+        }
+        return dispatch(action);
+      },
+    ] as ReturnType<typeof useStore>;
+  });
+}
 async function mount() {
   function useProbe() {
     const [store, dispatch] = useStore();
@@ -306,5 +324,48 @@ describe('a held navigation on the real store', () => {
     await advance(15_000);
     expect(writes).toEqual([3, 2, 3]);
     expect(stored()).toBe(3);
+  });
+
+  describe('a rollback that cannot be dispatched (History error path)', () => {
+    async function stuckAfterRefusedPaint() {
+      vi.spyOn(renderer, 'drawLayersToCanvas').mockReturnValue(false);
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      throwOnRollback();
+      const p = await mount();
+      act(() => p().dispatch({ type: 'SET_HAS_UNSAVED_CHANGES', payload: true } as never));
+      await advance(1_500);
+      expect(writes).toEqual([3]);
+      let navigation!: Promise<void>;
+      await act(async () => {
+        navigation = p().history.undo();
+      });
+      await untilSettled(navigation);
+      return p;
+    }
+    const pending = (p: Awaited<ReturnType<typeof mount>>) =>
+      p().store.hasPendingHistoryReplayPresentation(p().store.documentId, p().store.documentRevision);
+
+    it('autosave never writes the unaccepted state, keeps C, and says so once after a minute', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const p = await stuckAfterRefusedPaint();
+      expect(p().store.getCurrentState().historyIndex).toBe(2); // the logical cursor moved and was not rolled back
+      expect(pending(p)).toBe(true); // and the attempt was never ended: nothing cancelled or finalized it
+      await advance(30_000);
+      expect(warn).not.toHaveBeenCalled();
+      await advance(60_000);
+      expect(warn).toHaveBeenCalledTimes(1);
+      await advance(60_000);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(writes).toEqual([3]); // B was never written, and C stays stored
+      expect(stored()).toBe(3);
+    });
+
+    it.fails(
+      'DESIRED (History): a rollback that throws still ends its attempt, so nothing is left pending',
+      async () => {
+        const p = await stuckAfterRefusedPaint();
+        expect(pending(p)).toBe(false);
+      }
+    );
   });
 });
