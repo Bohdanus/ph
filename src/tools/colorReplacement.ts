@@ -497,19 +497,24 @@ export const createColorReplacementPlan = (
  * environment cannot supply pixels — which is the read-back refusal, not an error: a tool that
  * cannot read its own destination must change nothing rather than blank what it cannot see.
  */
-export const readLayerImageData = (bitmap: BitmapSource, size: Size): ImageData | null => {
+export const readLayerImageData = (
+  bitmap: BitmapSource,
+  size: Size,
+  region: { x: number; y: number; width: number; height: number } = { x: 0, y: 0, ...size }
+): ImageData | null => {
   if (size.width <= 0 || size.height <= 0) return null;
 
   try {
-    const sourceCanvas = new OffscreenCanvas(size.width, size.height);
+    const sourceCanvas = new OffscreenCanvas(region.width, region.height);
     const context = sourceCanvas.getContext('2d') as CanvasRenderingContext2D | null;
     if (!context || typeof context.getImageData !== 'function') return null;
 
     context.imageSmoothingEnabled = true;
     context.imageSmoothingQuality = 'high';
-    context.drawImage(bitmap, 0, 0, size.width, size.height);
+    // `0 -` keeps a zero offset positive. The scale is that of the whole layer, so a region reads the same pixels.
+    context.drawImage(bitmap, 0 - region.x, 0 - region.y, size.width, size.height);
 
-    return context.getImageData(0, 0, size.width, size.height);
+    return context.getImageData(0, 0, region.width, region.height);
   } catch {
     return null;
   }
