@@ -17,6 +17,7 @@ import { useHistory } from '../useHistory.ts';
 import { getAssetRegistry } from '../asset-registry.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import { drawLayersToCanvas } from '../layer-renderer.ts';
+import { checkPresentationToken } from '../../engine/workspace/session-identity.ts';
 import type { DocumentSlice } from '../document-slice.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
@@ -30,7 +31,7 @@ const size = { width: 4, height: 2 };
 const frame = documentFrameFromSize(size);
 
 type Rgba = [number, number, number, number];
-/** Four pixels of a 2x2 layer. Only the first is opaque; the others must survive byte for byte. */
+/** Four pixels of a 2x2 layer. Alphas are mixed, so a wrong blend or a lost channel shows. */
 type Quad = [Rgba, Rgba, Rgba, Rgba];
 type Photo = { left: Quad; right: Quad };
 
@@ -283,6 +284,9 @@ function addB(hook: Hook) {
   });
 }
 
+/** Changes when a document's assets are disposed. */
+const assetGeneration = (documentId: string) => getAssetRegistry().getDocumentGeneration(documentId);
+
 /** A edited red and parked, B live and edited green. */
 async function twoEditedPhotos() {
   const hook = openBoth();
@@ -290,7 +294,10 @@ async function twoEditedPhotos() {
   const a = facts(live(hook));
   addB(hook);
   await paint(hook, '#00c800');
-  return { hook, a, b: facts(live(hook)) };
+  const b = facts(live(hook));
+  expect(a.pixels).toEqual(composite(painted(A, RED)));
+  expect(b.pixels).toEqual(composite(painted(B, GREEN)));
+  return { hook, a, b };
 }
 
 describe('two photos in the real providers', () => {
@@ -300,8 +307,10 @@ describe('two photos in the real providers', () => {
     const a = facts(live(hook));
     expect(a.pixels).toEqual(composite(painted(A, RED)));
     expect(a).toMatchObject({ cursor: 1, dirty: true, layerIds: ['left', 'right'] });
+    const aAssets = assetGeneration('pe1417-a');
 
     addB(hook);
+    expect(assetGeneration('pe1417-a')).toBe(aAssets);
 
     expect(facts(live(hook))).toMatchObject({
       documentId: 'pe1417-b',
@@ -382,8 +391,10 @@ describe('two photos in the real providers', () => {
   it('refuses a merge of A that finishes while B is live', async () => {
     const { hook, a, b, finish } = await heldMergeOfA();
     await switchTo(hook, 'pe1417-b');
+    const shown = Array.from(readPixelSource(stage)!.data);
 
     expect(await finish()).toBeNull();
+    expect(Array.from(readPixelSource(stage)!.data)).toEqual(shown);
 
     expect(facts(live(hook))).toEqual(b);
     expect(facts(session(hook, 'pe1417-a').data)).toEqual(a);
@@ -392,8 +403,13 @@ describe('two photos in the real providers', () => {
   // The request is A's own and A has not changed, so it is not refused for the visit to B.
   it('publishes a merge of A that finishes after returning to A onto A alone', async () => {
     const { hook, a, b, finish } = await heldMergeOfA();
+    const { captureLivePresentationToken, observeLive } = now(hook).workspace;
+    const token = captureLivePresentationToken()!;
+    expect(checkPresentationToken(token, observeLive())).toEqual({ ok: true });
     await switchTo(hook, 'pe1417-b');
     await switchTo(hook, 'pe1417-a');
+    // What was on screen for the first visit is stale; the edit requested then is not.
+    expect(checkPresentationToken(token, observeLive())).toEqual({ ok: false, reason: 'activation-changed' });
 
     expect(await finish()).not.toBeNull();
 
@@ -408,19 +424,31 @@ describe('two photos in the real providers', () => {
   });
 
   it('closes the parked photo on an explicit discard, then the last one', async () => {
-    const { hook, b } = await twoEditedPhotos();
-    const close = async (documentId: string) => {
+    const { hook, a, b } = await twoEditedPhotos();
+    const close = async (documentId: string, answer: 'discard' | 'cancel') => {
       const { id } = session(hook, documentId);
+      const decide = vi.fn(async (_record: { id: string }) => answer);
+      let outcome: unknown;
       await act(async () => {
-        await expect(now(hook).workspace.closePhoto(id, async () => 'discard')).resolves.toMatchObject({ ok: true });
+        outcome = await now(hook).workspace.closePhoto(id, decide);
       });
+      expect(decide.mock.calls.map(([record]) => record.id)).toEqual([id]);
+      return outcome;
     };
+    const bAssets = assetGeneration('pe1417-b');
+    const aAssets = assetGeneration('pe1417-a');
 
-    await close('pe1417-a');
+    expect(await close('pe1417-a', 'cancel')).toEqual({ ok: false, reason: 'cancelled' });
+    expect(facts(session(hook, 'pe1417-a').data)).toEqual(a);
+    expect(assetGeneration('pe1417-a')).toBe(aAssets);
+
+    expect(await close('pe1417-a', 'discard')).toMatchObject({ ok: true });
+    expect(assetGeneration('pe1417-a')).not.toBe(aAssets);
+    expect(assetGeneration('pe1417-b')).toBe(bAssets);
     expect(facts(live(hook))).toEqual(b);
     expect(now(hook).workspace.workspace.getSnapshot().sessions).toHaveLength(1);
 
-    await close('pe1417-b');
+    expect(await close('pe1417-b', 'discard')).toMatchObject({ ok: true });
     expect(now(hook).workspace.workspace.getSnapshot()).toMatchObject({ activeId: null, sessions: [] });
     expect(live(hook).hasImage).toBe(false);
   });
