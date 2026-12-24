@@ -1613,6 +1613,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // A failed release remains unavailable for switching until its cleanup is retried.
   const releasingDocumentIdsRef = useRef<Set<string>>(new Set());
   const activeReleasesRef = useRef<Set<string>>(new Set());
+  // Photos with a release step that threw. Their memory charge stays until the provider goes.
+  const failedReleasesRef = useRef<Set<string>>(new Set());
   const liveDisposalRef = useRef(false);
   const isStoreMountedRef = useRef(true);
   const replayAnchor = useRef<ReplayAnchor | null>(null);
@@ -1651,13 +1653,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // Provider teardown ends every parked document too: nothing else holds them.
   useEffect(() => {
     const parked = parkedDocumentIdsRef.current;
+    const failed = failedReleasesRef.current;
     return () => {
-      const ids = [...parked];
+      // A failed release that a retry then removed is no longer parked, but its charge is still held.
+      const ids = [...new Set([...parked, ...failed])];
       parked.clear();
+      failed.clear();
       finishDisposals(
         ids.flatMap((documentId) => [
           () => getAssetRegistry().disposeDocument(documentId),
           () => presentationScope.releaseDocument(documentId),
+          // A release that failed earlier left its charge held; teardown drops the last references.
+          () => getAssetRegistry().settleDocumentReleases(documentId),
         ])
       );
     };
@@ -2529,6 +2536,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const registry = getAssetRegistry();
       const generation = registry.getDocumentGeneration(documentId);
       let releasePresentation = false;
+      // The photo's memory charge is returned only after every step below has succeeded, first time.
+      registry.holdDocumentReleases(documentId);
       try {
         finishDisposals([
           () => {
@@ -2545,8 +2554,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             if (releasePresentation) presentationScope.releaseDocument(documentId);
           },
         ]);
+        // The registry and the presentation scope forget a bitmap before closing it, so a retry after a failure
+        // succeeds without closing anything again. It may remove the photo, but proves nothing was freed.
+        if (!failedReleasesRef.current.has(documentId)) registry.settleDocumentReleases(documentId);
         parked.delete(documentId);
         releasing.delete(documentId);
+      } catch (error) {
+        failedReleasesRef.current.add(documentId);
+        throw error;
       } finally {
         // A failed release keeps its marker and parked id for a retry.
         activeReleases.delete(documentId);

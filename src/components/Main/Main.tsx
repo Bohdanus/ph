@@ -269,8 +269,15 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
   }, [canvasRef, documentId]);
 
   useLayoutEffect(() => {
+    // Composing first copies the old canvas at its full size, so with no document give the backing store back before
+    // that copy (PEWORK-581). 1x1, not 0x0: a 0x0 canvas cannot be drawn from.
+    const canvas = canvasRef.current;
+    if (!hasImage && canvas) {
+      canvas.width = 1;
+      canvas.height = 1;
+    }
     drawAllLayers();
-  }, [documentFrame, drawAllLayers, layers]);
+  }, [canvasRef, documentFrame, drawAllLayers, hasImage, layers]);
 
   useLayoutEffect(() => {
     const { width, height } = totalSize;
