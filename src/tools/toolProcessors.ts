@@ -29,6 +29,7 @@ import { selection } from './selection.ts';
 import { shape } from './shape.ts';
 import { sharpen } from './sharpen.ts';
 import { smudgeTool } from './smudgeV2.ts';
+import type { SmudgePreviewSession } from './smudge-preview-session.ts';
 import { sponge } from './sponge.ts';
 import { text } from './text.ts';
 import { transform } from './transform.ts';
@@ -44,6 +45,8 @@ export type ProcessorToolParams = {
    * `requiresDocumentSample` (Sample All Layers). See `src/tools/documentSample.ts`.
    */
   documentSample?: DocumentSample;
+  /** Live Smudge preview only: state kept between pointer moves. Never supplied to a commit or a replay. */
+  smudgePreview?: SmudgePreviewSession;
 };
 
 export type CreatorToolParams = {

@@ -1,5 +1,11 @@
 import { clampBrushTipSettings } from '../util/brush-engine.ts';
-import { smudgeDabs, type DirtyRect, type FloatRaster, type SmudgeBlendMode } from '../util/smudge-engine.ts';
+import {
+  smudgeDabs,
+  type DirtyRect,
+  type FloatRaster,
+  type SmudgeBlendMode,
+  type SmudgeEngineParams,
+} from '../util/smudge-engine.ts';
 import { guidedApron, splitLowHigh } from '../util/smudge-guided.ts';
 import {
   decodeSrgb8ToLinearPremul,
@@ -69,6 +75,8 @@ export type PixelRect = { x: number; y: number; width: number; height: number };
 export type SmudgePickupPlan = {
   /** Dabs in DOCUMENT coordinates. */
   dabs: Dab[];
+  /** Leading dabs that appending a point should not change (`emitResumableStrokeDabs`). Only a preview session reads it. */
+  stableDabCount?: number;
   /** The only part of the canvas that has to be read and written back. */
   region: PixelRect;
   diameter: number;
@@ -142,6 +150,22 @@ export const planSmudgePickup = (args: SmudgePickupToolArgs, canvas: Size): Smud
   };
 };
 
+/** The engine parameters of a planned stroke, shared by the full render and the resumed preview. */
+export const smudgeEngineParams = (plan: SmudgePickupPlan, args: SmudgePickupToolArgs): SmudgeEngineParams => {
+  const [r, g, b] = parseHexColorBytes(args.color ?? '#000000');
+  return {
+    diameter: plan.diameter,
+    hardness: plan.hardness,
+    strength: plan.strength,
+    flow: plan.flow,
+    fingerPainting: args.fingerPainting === true,
+    foreground: srgb8ToLinearPremulColor(r, g, b),
+    infiniteCarry: args.infiniteCarry === true,
+    mode: args.mode ?? 'normal',
+    preserveAlpha: args.preserveAlpha === true,
+  };
+};
+
 /**
  * Run a planned stroke over `pixels`, the straight-alpha sRGB8 RGBA bytes of `plan.region`
  * (so `region.width * region.height * 4` long). Modifies `pixels` in place and returns the
@@ -164,7 +188,15 @@ export const applySmudgePickupToRegion = (
   if (pixels.length < pixelCount * 4) return null;
   if (pickupPixels && pickupPixels.length < pixelCount * 4) return null;
 
-  const raster: FloatRaster = { width, height, data: new Float32Array(pixelCount * 4) };
+  // The raster carries the region's origin and the dabs stay in layer coordinates, so the floats do not
+  // depend on which region a stroke happens to need (`FloatRaster.x`).
+  const raster: FloatRaster = {
+    width,
+    height,
+    data: new Float32Array(pixelCount * 4),
+    x: plan.region.x,
+    y: plan.region.y,
+  };
   decodeSrgb8ToLinearPremul(pixels, raster.data, pixelCount);
   let pickupRaster: Float32Array | undefined;
   if (pickupPixels) {
@@ -183,24 +215,9 @@ export const applySmudgePickupToRegion = (
     high = split.high;
   }
 
-  const [r, g, b] = parseHexColorBytes(args.color ?? '#000000');
   const touched = new Uint8Array(pixelCount);
-  const localDabs: Dab[] = plan.dabs.map((dab) => ({
-    x: dab.x - plan.region.x,
-    y: dab.y - plan.region.y,
-    step: dab.step,
-  }));
-
-  const result = smudgeDabs(raster, localDabs, {
-    diameter: plan.diameter,
-    hardness: plan.hardness,
-    strength: plan.strength,
-    flow: plan.flow,
-    fingerPainting: args.fingerPainting === true,
-    foreground: srgb8ToLinearPremulColor(r, g, b),
-    infiniteCarry: args.infiniteCarry === true,
-    mode: args.mode ?? 'normal',
-    preserveAlpha: args.preserveAlpha === true,
+  const result = smudgeDabs(raster, plan.dabs, {
+    ...smudgeEngineParams(plan, args),
     touched,
     ...(pickupRaster ? { pickupRaster } : {}),
   });
