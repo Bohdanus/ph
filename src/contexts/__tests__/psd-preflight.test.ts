@@ -108,6 +108,16 @@ describe('PSD layer admission before the codec', () => {
     expect(codec.readPsd).not.toHaveBeenCalled();
   });
 
+  it('counts the records after one with an empty extra-data section, as the codec reads them', async () => {
+    const bare = record(0, 0).slice(0, -(record(0, 0).length - 16 - 2 - 12));
+    const noExtra = [...bare, ...u32(0)];
+    // A large `top` read as a mask length runs past the file, which used to end the walk.
+    const far = [...u32(0x7ffffff0, 0, 0x7ffffff0, 0), ...record(0, 0).slice(16)];
+    const records = [noExtra, ...Array.from({ length: 2001 }, () => far)];
+    await expect(loadPsd(psd(records))).rejects.toThrow('too many layers');
+    expect(codec.readPsd).not.toHaveBeenCalled();
+  });
+
   it('adds layers in a second layer-info block to the same total', async () => {
     const half = record(8192, 4096);
     const extra = block('Lr16', layerInfo([half]));

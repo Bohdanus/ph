@@ -30,13 +30,16 @@ export function visitPsdRecords(buffer: ArrayBuffer, visit: (record: PsdRecord) 
     return view.getUint32(offset - 4);
   };
 
-  /** Runs `read` inside a length-prefixed section, then moves past it whatever `read` consumed. */
-  function section(round: number, read?: (end: number) => void, eightBytes = false) {
+  /**
+   * Runs `read` inside a length-prefixed section, then moves past it whatever `read` consumed. Like the
+   * codec, an empty section is not read at all unless `readEmpty` says so: tagged blocks are.
+   */
+  function section(round: number, read?: (end: number) => void, eightBytes = false, readEmpty = false) {
     if (eightBytes && uint32() !== 0) throw new MalformedPsd();
     const length = uint32();
     const start = offset;
     if (start + length > view.byteLength) throw new MalformedPsd();
-    read?.(start + length);
+    if (length > 0 || readEmpty) read?.(start + length);
     offset = start + Math.ceil(length / round) * round;
   }
 
@@ -63,7 +66,8 @@ export function visitPsdRecords(buffer: ArrayBuffer, visit: (record: PsdRecord) 
           if (!(error instanceof RangeError)) throw error;
         }
       },
-      eightBytes
+      eightBytes,
+      true
     );
     return dividerType;
   }
