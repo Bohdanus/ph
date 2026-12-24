@@ -72,7 +72,7 @@ forgotten it. Two rows have weaker coverage than the table implies:
   headed command.
 
 The Claude desktop app's built-in Browser pane is not a headed test browser: it is an in-app panel with the real
-GPU, and it is the only place an agent can run GPU code from the agent shell on this Mac. Use it through your own tab as described
+GPU, and it is the only way an agent on this Mac can run code on the real GPU (through the browser tools; the agent shell cannot reach it). Use it through your own tab as described
 in [real-GPU verification](GPU-VERIFICATION.md); it is not a substitute for the Playwright specs and a pane run must
 be reported as a pane run.
 

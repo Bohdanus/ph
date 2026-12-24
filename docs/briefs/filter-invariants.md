@@ -63,7 +63,9 @@ inside a string or a `/*` inside a line comment cannot hide code. It bans:
 - `Date.now`, `new Date`, `Date()`, `performance.now`, and `crypto.getRandomValues` or `randomUUID`;
 - assignment to `.filter` (including `+=`, `??=`, `||=`, `&&=`), and `toDataURL` or `toBlob`;
 - the same members by bracket name (`x['now']`, `x['filter']`, ...), `eval` and `new Function`;
-- `Intl`, `toLocale*` and `localeCompare`.
+- `Intl`, `toLocale*` and `localeCompare`;
+- dynamic `import()`, `require()`, `globalThis`, `self`, `window`, and a bare `Date` or `crypto`, any of which would
+  hide the members above.
 
 Exceptions are an `ALLOWED` table with exact counts and reasons. The table holds the sliced runner's clock (it
 schedules slices and never decides bytes), Surface Blur's one `Math.sqrt` and its memory-estimate `**`, and Soft
@@ -74,9 +76,10 @@ Min/Max, Custom Kernel and Fade.
 in `filter-gallery-catalog.ts`. It lists the following.
 
 - The version 1 stack types, usable. Today that is Invert only.
-- The Filter menu's synchronous filters (Gaussian Blur, Unsharp Mask, High Pass), disabled. Each one's reason names
+- The Filter menu's synchronous filters (Gaussian Blur, Unsharp Mask, High Pass, Reduce Color Fringing), disabled. Each one's reason names
   its menu command, for example "Use Filter ▸ Blur ▸ Gaussian Blur… instead: the Filter Gallery can only stack Invert
-  until it writes version 2 filter stacks."
+  until it writes version 2 filter stacks." Reduce Color Fringing's menu command needs the GPU, so its reason can
+  point at a command that is itself disabled.
 - Nothing else. The Brightness/Contrast and Gradient Map placeholders are gone, as they are in no registry (audit
   decision D2's default). Box Blur and the CPU-sliced filters are not listed.
 
