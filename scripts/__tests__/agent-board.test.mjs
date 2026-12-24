@@ -2459,6 +2459,12 @@ describe('identity defaults to the branch, which is the unit of work', () => {
     const ids = raw.map(named);
     expect(new Set(ids).size).toBe(raw.length);
     for (const id of ids) expect(id).toMatch(/^[A-Za-z0-9._/@+~-]+$/);
+    for (const id of [ids[0], ids[2]]) expect(id).toMatch(/^task\/review_a~[0-9a-f]{12}$/);
+    // An identity as the board shows it, passed back in, is that same agent: holder recovery relies on it.
+    for (const id of ids) {
+      expect(named(id)).toBe(id);
+      expect(resolveIdentity({ cwd: dir, env: { AGENT_BOARD_AGENT: id } }).agentId).toBe(id);
+    }
     // The same name is the same agent on every invocation, from any source.
     expect(named('task/review%a')).toBe(ids[0]);
     expect(resolveIdentity({ cwd: dir, env: { AGENT_BOARD_AGENT: 'task/review%a' } }).agentId).toBe(ids[0]);

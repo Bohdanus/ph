@@ -33,10 +33,13 @@ function git(args, cwd) {
  * A name made only of safe characters is the identity. Any other name gets its replaced characters
  * as `_` plus `~` and a digest of the original, so two names that differ only in those characters
  * stay two agents. `~` is neither a safe character nor legal in a git branch name.
+ * A name already in that form is returned as it is, so the `AGENT_BOARD_AGENT=<holder>` recovery
+ * path can pass back exactly what the board shows.
  */
 function sanitize(value) {
   if (!value) return null;
   const raw = String(value);
+  if (/^[A-Za-z0-9._/@+-]*~[0-9a-f]{12}$/.test(raw)) return raw;
   const safe = raw.replace(/[^A-Za-z0-9._/@+-]/g, '_');
   return safe === raw ? raw : `${safe}~${createHash('sha256').update(raw).digest('hex').slice(0, 12)}`;
 }
