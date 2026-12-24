@@ -281,6 +281,16 @@ describe('the surface contains what src/filters imports (static value-import clo
     expect(ROOTS).toContain('src/filters/webgl2-filter-runner.ts');
   });
 
+  // Admission, refusal and retry live in hooks: they decide whether a filter runs at all, so a receipt taken before
+  // one of them changed must not stay valid (review follow-up of PEWORK-1029).
+  it('every hook that imports a value from src/filters is in the surface', () => {
+    const hooks = walk('src/hooks').filter((file) =>
+      valueImports(file).some((specifier) => resolveImport(file, specifier)?.startsWith('src/filters/'))
+    );
+    expect(hooks.filter((file) => !FILTER_GPU_SURFACE_PATTERNS.some((p) => patternSelects(p, file)))).toEqual([]);
+    expect(hooks).toContain('src/hooks/useFilterDialog.ts');
+  });
+
   it('explains only modules the closure actually reaches (no stale exclusions)', () => {
     const reached = closure(ROOTS);
     expect(Object.keys(NOT_FOLLOWED).filter((file) => !reached.has(file))).toEqual([]);
