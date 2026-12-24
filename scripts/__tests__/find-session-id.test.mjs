@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { openDb, find } from '../find-session-id.mjs';
+import { openDb, find, countUnreadableParts } from '../find-session-id.mjs';
 
 const NOW = 1_800_000_000_000;
 const DAY = 24 * 60 * 60 * 1000;
@@ -480,6 +480,160 @@ describe('find-session-id', () => {
       opened.close();
       db.close();
       rmSync(dir, { recursive: true, force: true });
+    });
+  });
+
+  describe('malformed part rows (PEWORK-1262)', () => {
+    /** A part whose `data` is stored verbatim, so it can be invalid JSON the way a half-migrated row is. */
+    function addRawPart(db, id, messageId, sessionId, rawData, { at = NOW - 1 * DAY } = {}) {
+      db.prepare(
+        'INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, ?)'
+      ).run(id, messageId, sessionId, at, at, rawData);
+    }
+
+    function withDb(build, check) {
+      const dir = mkdtempSync(join(tmpdir(), 'fsi-test-'));
+      const dbPath = join(dir, 'test.db');
+      const db = createDb(dbPath);
+      withTransaction(db, () => build(db));
+      const opened = openDb(dbPath);
+      expect(opened).not.toBeNull();
+      try {
+        check(opened);
+      } finally {
+        opened.close();
+        db.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+
+    const session = (db, id, at, text) => {
+      addSession(db, id, { at });
+      addMessage(db, `msg-${id}`, id, { at });
+      addPart(db, `part-${id}`, `msg-${id}`, id, { type: 'text', text }, { at });
+    };
+
+    it('still finds the earlier AND later valid candidates when a malformed row sits between them', () => {
+      withDb(
+        (db) => {
+          session(db, 'ses_early', NOW - 3 * DAY, 'needle one');
+          session(db, 'ses_late', NOW - 1 * DAY, 'needle two');
+          addSession(db, 'ses_broken', { at: NOW - 2 * DAY });
+          addMessage(db, 'msg-broken', 'ses_broken', { at: NOW - 2 * DAY });
+          addRawPart(db, 'part-broken', 'msg-broken', 'ses_broken', '{"type":"text","text":"needle three');
+        },
+        (db) => {
+          expect(find(db, 'needle').map((row) => row.id)).toEqual(['ses_late', 'ses_early']);
+        }
+      );
+    });
+
+    it('skips blank and non-JSON payloads without hiding a valid match', () => {
+      withDb(
+        (db) => {
+          session(db, 'ses_ok', NOW - 1 * DAY, 'needle');
+          addSession(db, 'ses_empty', { at: NOW - 1 * DAY });
+          addMessage(db, 'msg-empty', 'ses_empty', { at: NOW - 1 * DAY });
+          addRawPart(db, 'part-empty', 'msg-empty', 'ses_empty', '');
+          addRawPart(db, 'part-text', 'msg-empty', 'ses_empty', 'not json at all needle');
+        },
+        (db) => {
+          expect(find(db, 'needle').map((row) => row.id)).toEqual(['ses_ok']);
+        }
+      );
+    });
+
+    it('keeps matching rows stored as JSON5 text or as JSONB, which json_extract reads, and does not count them', () => {
+      withDb(
+        (db) => {
+          session(db, 'ses_plain', NOW - 3 * DAY, 'needle');
+          for (const [id, at, raw] of [
+            ['ses_json5', NOW - 2 * DAY, "{type:'text',text:'needle json5'}"],
+            ['ses_jsonb', NOW - 1 * DAY, '{"type":"text","text":"needle jsonb"}'],
+          ]) {
+            addSession(db, id, { at });
+            addMessage(db, `msg-${id}`, id, { at });
+            if (id === 'ses_jsonb') {
+              db.prepare(
+                'INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, jsonb(?))'
+              ).run(`part-${id}`, `msg-${id}`, id, at, at, raw);
+            } else {
+              addRawPart(db, `part-${id}`, `msg-${id}`, id, raw, { at });
+            }
+          }
+        },
+        (db) => {
+          expect(find(db, 'needle').map((row) => row.id)).toEqual(['ses_jsonb', 'ses_json5', 'ses_plain']);
+          expect(countUnreadableParts(db, 0)).toBe(0);
+        }
+      );
+    });
+
+    it('counts unreadable parts in the window so a partial result is told apart from a clean no-match', () => {
+      withDb(
+        (db) => {
+          session(db, 'ses_ok', NOW - 1 * DAY, 'needle');
+          addSession(db, 'ses_broken', { at: NOW - 1 * DAY });
+          addMessage(db, 'msg-broken', 'ses_broken', { at: NOW - 1 * DAY });
+          addRawPart(db, 'part-broken-1', 'msg-broken', 'ses_broken', '{"type":');
+          addRawPart(db, 'part-broken-2', 'msg-broken', 'ses_broken', '');
+        },
+        (db) => {
+          expect(countUnreadableParts(db, 0)).toBe(2);
+          expect(find(db, 'absent phrase')).toEqual([]);
+        }
+      );
+    });
+
+    it('reports zero unreadable parts on a clean database, and ignores unreadable rows outside the window and in child sessions', () => {
+      withDb(
+        (db) => {
+          session(db, 'ses_ok', NOW - 1 * DAY, 'needle');
+          addSession(db, 'ses_old', { at: NOW - 30 * DAY });
+          addMessage(db, 'msg-old', 'ses_old', { at: NOW - 30 * DAY });
+          addRawPart(db, 'part-old', 'msg-old', 'ses_old', '{broken', { at: NOW - 30 * DAY });
+          addSession(db, 'ses_child', { parentId: 'ses_ok', at: NOW - 1 * DAY });
+          addMessage(db, 'msg-child', 'ses_child', { at: NOW - 1 * DAY });
+          addRawPart(db, 'part-child', 'msg-child', 'ses_child', '{broken');
+        },
+        (db) => {
+          expect(countUnreadableParts(db, NOW - 7 * DAY)).toBe(0);
+          expect(countUnreadableParts(db, 0)).toBe(1);
+        }
+      );
+    });
+
+    it('orders equal-timestamp phrase matches by id, newest id first, whatever the insertion order', () => {
+      for (const order of [
+        ['ses_a', 'ses_c', 'ses_b'],
+        ['ses_c', 'ses_b', 'ses_a'],
+        ['ses_b', 'ses_a', 'ses_c'],
+      ]) {
+        withDb(
+          (db) => {
+            for (const id of order) session(db, id, NOW - 1 * DAY, 'tie needle');
+          },
+          (db) => {
+            expect(find(db, 'tie needle').map((row) => row.id)).toEqual(['ses_c', 'ses_b', 'ses_a']);
+          }
+        );
+      }
+    });
+
+    it('orders equal-timestamp latest sessions by id too, so the no-phrase answer is deterministic', () => {
+      for (const order of [
+        ['ses_a', 'ses_b'],
+        ['ses_b', 'ses_a'],
+      ]) {
+        withDb(
+          (db) => {
+            for (const id of order) addSession(db, id, { at: NOW - 1 * DAY });
+          },
+          (db) => {
+            expect(find(db, '').map((row) => row.id)).toEqual(['ses_b']);
+          }
+        );
+      }
     });
   });
 });

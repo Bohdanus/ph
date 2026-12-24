@@ -54,6 +54,11 @@ current conversation by running:
 FIND_SESSION_VERBOSE=1 npm run --silent session:id -- "distinctive phrase copied verbatim from the current user request"
 ```
 
+Records whose stored JSON is unreadable are skipped rather than failing the lookup. When any were skipped the helper
+says so on stderr: a result may then be missing a newer matching session, and a "no matching session" answer may be
+an incomplete search rather than a clean miss. Ties on the update time resolve to the larger session id, so the answer
+does not depend on row order.
+
 The verbose candidate list is written to stderr while the resolved ID stays on stdout. If the current
 chat is absent, the phrase is ambiguous, or the selected row identifies another chat, choose a more
 distinctive phrase from this request and retry; never take the newest unrelated result.
