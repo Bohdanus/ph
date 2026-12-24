@@ -362,3 +362,78 @@ describe('disposal failure recovery', () => {
     expect(dispose).toHaveBeenCalledWith('r1055-down-b');
   });
 });
+
+describe('a parked photo keeps its memory charge until it is really released (PEWORK-581)', () => {
+  function parkedWithCharge(tag: string) {
+    const result = setup();
+    openPhoto(result, `p581-${tag}-a`, 'A', false);
+    openPhoto(result, `p581-${tag}-b`, 'B', true);
+    const returned = vi.fn();
+    getAssetRegistry().attachDocumentRelease(`p581-${tag}-a`, returned);
+    return { result, id: `p581-${tag}-a`, returned };
+  }
+
+  it('returns the charge after the bitmaps are closed, not before', () => {
+    const { result, id, returned } = parkedWithCharge('order');
+    const closed = vi.spyOn(DocumentPresentationScope.prototype, 'releaseDocument');
+
+    release(result, id);
+
+    expect(returned).toHaveBeenCalledTimes(1);
+    expect(closed.mock.invocationCallOrder.at(-1)!).toBeLessThan(returned.mock.invocationCallOrder[0]!);
+  });
+
+  /** A parked photo owning one presentation bitmap whose `close` throws the first time. */
+  function parkedWithFailingBitmap(tag: string) {
+    const view = renderHook(useHarness, { wrapper: StoreProvider });
+    const { result } = view;
+    const id = `p581-${tag}-a`;
+    openPhoto(result, id, 'A', false);
+    const close = vi.fn().mockImplementationOnce(() => {
+      throw BOOM;
+    });
+    act(() => {
+      result.current.store.adoptLayerBitmaps([{ width: 800, height: 600, close } as unknown as ImageBitmap]);
+    });
+    openPhoto(result, `p581-${tag}-b`, 'B', true);
+    const returned = vi.fn();
+    getAssetRegistry().attachDocumentRelease(id, returned);
+    return { ...view, id, returned, close };
+  }
+
+  it('keeps the charge when a bitmap close throws, also after a retry that removes the photo', () => {
+    const { result, id, returned, close } = parkedWithFailingBitmap('close');
+
+    expect(() => release(result, id)).toThrow(BOOM);
+    expect(returned).not.toHaveBeenCalled();
+
+    // The retry has nothing left to close: it may drop the photo, but the bitmap was never confirmed closed.
+    release(result, id);
+    release(result, id);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(returned).not.toHaveBeenCalled();
+  });
+
+  it('returns a charge still held by a failed release when the provider unmounts, after closing what is left', () => {
+    const { result, unmount, id, returned } = parkedWithFailingBitmap('down');
+    expect(() => release(result, id)).toThrow(BOOM);
+    const closed = vi.spyOn(DocumentPresentationScope.prototype, 'releaseDocument');
+
+    unmount();
+
+    expect(returned).toHaveBeenCalledTimes(1);
+    const own = closed.mock.calls.findIndex(([documentId]) => documentId === id);
+    expect(closed.mock.invocationCallOrder[own]!).toBeLessThan(returned.mock.invocationCallOrder[0]!);
+  });
+
+  it('returns the charge at unmount also when a retry had already removed the photo', () => {
+    const { result, unmount, id, returned } = parkedWithFailingBitmap('retried');
+    expect(() => release(result, id)).toThrow(BOOM);
+    release(result, id);
+    expect(returned).not.toHaveBeenCalled();
+
+    unmount();
+
+    expect(returned).toHaveBeenCalledTimes(1);
+  });
+});
