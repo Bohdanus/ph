@@ -1,7 +1,19 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { closeSync, constants, lstatSync, openSync, readFileSync, readSync, readlinkSync, realpathSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  readSync,
+  readdirSync,
+  readlinkSync,
+  realpathSync,
+} from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { probeOperationMarkers } from './git-operation-marker-status.mjs';
 import { samePath } from './path-identity.mjs';
 import { assertNativeWslCaller, assertNativeWslFleet } from './wsl-task-fleet.mjs';
 
@@ -10,25 +22,59 @@ const hash = (value) => createHash('sha256').update(value).digest('hex');
 const oid = (value) => typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);
 const splitNul = (value) => value.toString('utf8').split('\0').filter(Boolean);
 
-function git(cwd, args) {
-  return execFileSync(
-    'git',
-    ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', ...args],
-    {
-      cwd,
-      env: {
-        ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))),
-        GIT_OPTIONAL_LOCKS: '0',
-        GIT_NO_REPLACE_OBJECTS: '1',
-        GIT_CONFIG_NOSYSTEM: '1',
-      },
-      maxBuffer: MAX_OUTPUT,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 15_000,
-    }
-  );
+// Repository settings that would write the index, run a program or hide a change.
+const SAFE_CONFIG = [
+  ['core.fsmonitor', 'false'],
+  ['core.untrackedCache', 'false'],
+  // git diff rewrites the index for touched files even with optional locks off.
+  ['diff.autoRefreshIndex', 'false'],
+  ['core.trustctime', 'true'],
+  ['core.checkStat', 'default'],
+  ['status.showStash', 'false'],
+  ...(process.platform === 'win32' ? [] : [['core.fileMode', 'true']]),
+];
+
+function git(cwd, args, extraConfig = []) {
+  // Config goes through the environment because -c cannot express a key containing "=".
+  const config = [...SAFE_CONFIG, ...extraConfig];
+  return execFileSync('git', ['--no-optional-locks', ...args], {
+    cwd,
+    env: {
+      ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))),
+      GIT_OPTIONAL_LOCKS: '0',
+      GIT_NO_REPLACE_OBJECTS: '1',
+      GIT_CONFIG_NOSYSTEM: '1',
+      // A partial clone would otherwise fetch and store missing objects. Older Git
+      // versions ignore the first variable, so also refuse every transport.
+      GIT_NO_LAZY_FETCH: '1',
+      GIT_ALLOW_PROTOCOL: 'none',
+      GIT_CONFIG_COUNT: String(config.length),
+      ...Object.fromEntries(
+        config.flatMap(([key, value], i) => [
+          ['GIT_CONFIG_KEY_' + i, key],
+          ['GIT_CONFIG_VALUE_' + i, value],
+        ])
+      ),
+    },
+    maxBuffer: MAX_OUTPUT,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 15_000,
+  });
 }
 const line = (cwd, args) => git(cwd, args).toString('utf8').trim();
+
+// Content filters are arbitrary programs and can report an edited file as clean.
+// Blank every configured driver so Git compares the raw bytes instead.
+function disabledFilters(cwd) {
+  let keys;
+  try {
+    keys = splitNul(git(cwd, ['config', '--null', '--name-only', '--get-regexp', '^filter\\.']));
+  } catch (error) {
+    if (error.status === 1) return [];
+    throw error;
+  }
+  return keys.map((key) => [key, key.endsWith('.required') ? 'false' : '']);
+}
 
 function gitPath(cwd, name) {
   const path = line(cwd, ['rev-parse', '--git-path', name]);
@@ -135,15 +181,38 @@ function refMatches(cwd, ref, expected) {
   }
 }
 
+const ACTIONS = {
+  'owner-not-named': 'Name the owner who holds custody of this checkout.',
+  'untracked-hash-unavailable': 'Inspect the untracked entries by hand; at least one cannot be hashed safely.',
+  'source-ref-mismatch': 'Confirm the intended source tip; the ref does not resolve to the pinned commit.',
+  'main-ref-mismatch': 'Confirm the intended main tip; the ref does not resolve to the pinned commit.',
+  'merge-head-absent': 'Confirm whether a merge was prepared here; no MERGE_HEAD exists.',
+  'merge-head-unknown': 'Inspect MERGE_HEAD; it could not be read as commit IDs.',
+  'merge-target-mismatch': 'Identify who prepared this merge; its target is not the pinned source.',
+  'head-not-pinned-main': 'Confirm the base; HEAD is not the pinned main commit.',
+  'other-operation-present': 'Resolve or explain the other Git operation in progress.',
+  'operation-state-unknown': 'Inspect the Git operation markers; they could not be read.',
+  'index-locked': 'Find the process holding index.lock and wait for it; do not delete the lock.',
+  'index-visibility-unsupported': 'Review assume-unchanged, skip-worktree or sparse entries; they hide edits.',
+  'index-tree-unavailable': 'Resolve the index; it cannot be expressed as one tree.',
+  'index-conflicted': 'Resolve the conflicted paths listed in the inventory.',
+  'worktree-not-clean': 'Preserve or account for the unstaged and untracked paths in the inventory.',
+  'locally-hidden-files': 'Account for files ignored only by local exclude rules; see the ignored list.',
+  'checkout-moved': 'Stop concurrent work in this checkout, then take a new receipt.',
+};
+
 // Hash only bounded untracked entries. Never follow a symlink or return contents.
-function untrackedDigest(root, paths) {
+export function untrackedDigest(checkout, paths) {
+  const root = realpathSync(checkout);
   const entries = [];
   let total = 0;
   for (const { path } of paths.filter((p) => p.kind === 'untracked')) {
     if (!path || isAbsolute(path) || path.split('/').some((part) => part === '..' || part === '.')) return null;
     const full = resolve(root, path);
+    const parentIsReal = () => realpathSync(dirname(full)) === dirname(full);
     let fd;
     try {
+      if (!parentIsReal()) return null;
       const stat = lstatSync(full);
       if (stat.isSymbolicLink()) {
         entries.push([path, 'symlink', hash(readlinkSync(full, { encoding: 'buffer' }))]);
@@ -159,8 +228,11 @@ function untrackedDigest(root, paths) {
         offset += count;
       }
       const after = lstatSync(full);
+      const opened = fstatSync(fd);
       if (
-        data.length !== stat.size ||
+        !parentIsReal() ||
+        opened.dev !== stat.dev ||
+        opened.ino !== stat.ino ||
         after.dev !== stat.dev ||
         after.ino !== stat.ino ||
         after.size !== stat.size ||
@@ -177,9 +249,22 @@ function untrackedDigest(root, paths) {
   return hash(JSON.stringify(entries));
 }
 
-/** Read one explicit registered checkout. No Git object, ref or index writes. */
-export function reviewPreviewCustody({ checkout, sourceRef, sourceSha, mainRef = 'refs/heads/main', mainSha } = {}) {
-  const result = { version: 1, status: 'unknown', issues: [] };
+/**
+ * Read one explicit registered checkout. No Git object, ref or index writes.
+ * A complete receipt records custody only. It does not prove that the staged tree is
+ * what merging the pinned commits produces, so mergeResult always says so. To hand the
+ * ticket to a successor, pass this evidence to king-stale-handoff-receipt.mjs.
+ */
+export function reviewPreviewCustody({
+  owner,
+  checkout,
+  sourceRef,
+  sourceSha,
+  mainRef = 'refs/heads/main',
+  mainSha,
+} = {}) {
+  const custodian = typeof owner === 'string' && /^[^\p{C}]{1,200}$/u.test(owner.trim()) ? owner.trim() : null;
+  const result = { version: 1, status: 'unknown', owner: custodian, mergeResult: 'not-verified', issues: [] };
   try {
     if (typeof checkout !== 'string' || !isAbsolute(checkout)) throw new Error('explicit-absolute-checkout-required');
     // Check native WSL paths before Git or realpath can probe a mounted worktree.
@@ -209,32 +294,33 @@ export function reviewPreviewCustody({ checkout, sourceRef, sourceSha, mainRef =
       )
         throw new Error('checkout-not-uniquely-registered');
     }
+    // Git updates the shared file's timestamp whenever it reads a split index.
+    if (readdirSync(privateDir).some((name) => name.startsWith('sharedindex.')))
+      throw new Error('split-index-unsupported');
+    const filters = disabledFilters(root);
+    const read = (args) => git(root, args, filters);
+    const locked = () => readdirSync(privateDir).includes('index.lock');
+    const wasLocked = locked();
+    const operations = probeOperationMarkers(privateDir);
     const head = line(root, ['rev-parse', '--verify', 'HEAD^{commit}']);
     const merge = marker(gitPath(root, 'MERGE_HEAD'));
     const index = git(root, ['ls-files', '--stage', '-z']);
+    // Git reads a submodule in a child process that does not inherit these settings.
+    if (splitNul(index).some((entry) => entry.startsWith('160000 '))) throw new Error('gitlink-unsupported');
     const flags = git(root, ['ls-files', '-v', '-z']);
     const hiddenIndex = splitNul(flags).some((entry) => !entry.startsWith('H '));
     const sparse = line(root, ['config', '--type=bool', '--default=false', '--get', 'core.sparseCheckout']) !== 'false';
     let tree = indexTree(index, line(root, ['rev-parse', '--show-object-format']));
     // Intent-to-add entries are omitted from a real written tree.
-    const visible = git(root, ['diff', '--cached', '--raw', '--no-renames', '--ita-visible-in-index', '--no-ext-diff']);
-    const invisible = git(root, [
-      'diff',
-      '--cached',
-      '--raw',
-      '--no-renames',
-      '--ita-invisible-in-index',
-      '--no-ext-diff',
-    ]);
+    const visible = read(['diff', '--cached', '--raw', '--no-renames', '--ita-visible-in-index', '--no-ext-diff']);
+    const invisible = read(['diff', '--cached', '--raw', '--no-renames', '--ita-invisible-in-index', '--no-ext-diff']);
     if (!visible.equals(invisible)) tree = null;
-    const status = git(root, ['status', '--porcelain=v2', '-z', '--untracked-files=all']);
-    const staged = git(root, ['diff', '--cached', '--binary', '--no-ext-diff', '--no-textconv', '--no-renames']);
-    const unstaged = git(root, ['diff', '--binary', '--no-ext-diff', '--no-textconv', '--no-renames']);
+    const status = read(['status', '--porcelain=v2', '-z', '--untracked-files=all']);
+    const staged = read(['diff', '--cached', '--binary', '--no-ext-diff', '--no-textconv', '--no-renames']);
+    const unstaged = read(['diff', '--binary', '--no-ext-diff', '--no-textconv', '--no-renames']);
     const rows = splitNul(status);
     // Rename records have a second path. Disable rename detection in status for simple inventory.
-    const inventory = splitNul(
-      git(root, ['-c', 'status.renames=false', 'status', '--porcelain=v2', '-z', '--untracked-files=all'])
-    );
+    const inventory = splitNul(read(['status', '--no-renames', '--porcelain=v2', '-z', '--untracked-files=all']));
     const paths = inventory.map((row) => {
       if (row.startsWith('? ')) return { kind: 'untracked', path: row.slice(2) };
       if (row.startsWith('1 ') || row.startsWith('u ')) {
@@ -249,10 +335,26 @@ export function reviewPreviewCustody({ checkout, sourceRef, sourceSha, mainRef =
       throw new Error('unrecognized-status-record');
     });
     const untrackedHash = untrackedDigest(root, paths);
+    // Ignored files are disclosed. Those hidden only by rules outside the checkout block.
+    const others = ['ls-files', '--others', '--directory', '--no-empty-directory', '-z'];
+    const ignored = splitNul(read([...others, '--ignored', '--exclude-standard'])).sort();
+    const untracked = paths.filter((p) => p.kind === 'untracked').map((p) => p.path);
+    const locallyHidden = splitNul(read([...others, '--exclude-per-directory=.gitignore'])).some(
+      (path) => !untracked.some((known) => known === path || (path.endsWith('/') && known.startsWith(path)))
+    );
     const issues = result.issues;
+    if (!custodian) issues.push('owner-not-named');
+    if (operations.operations.some((entry) => entry.operation !== 'merge' && entry.operation !== null))
+      issues.push('other-operation-present');
+    if (operations.gitDirStatus.state !== 'readable' || operations.unknown.length)
+      issues.push('operation-state-unknown');
+    if (wasLocked) issues.push('index-locked');
+    if (locallyHidden) issues.push('locally-hidden-files');
     if (untrackedHash === null) issues.push('untracked-hash-unavailable');
-    if (!refMatches(root, sourceRef, sourceSha)) issues.push('source-ref-mismatch');
-    if (!refMatches(root, mainRef, mainSha)) issues.push('main-ref-mismatch');
+    const pins = () => [refMatches(root, sourceRef, sourceSha), refMatches(root, mainRef, mainSha)];
+    const [sourcePinned, mainPinned] = pins();
+    if (!sourcePinned) issues.push('source-ref-mismatch');
+    if (!mainPinned) issues.push('main-ref-mismatch');
     if (merge.status !== 'present') issues.push('merge-head-' + merge.status);
     else if (merge.heads.length !== 1 || merge.heads[0] !== sourceSha) issues.push('merge-target-mismatch');
     if (head !== mainSha) issues.push('head-not-pinned-main');
@@ -269,6 +371,7 @@ export function reviewPreviewCustody({ checkout, sourceRef, sourceSha, mainRef =
       merge,
       indexTree: tree,
       inventory: paths,
+      ignored,
       hashes: { indexEntries: hash(index), status: hash(status), staged: hash(staged), unstaged: hash(unstaged) },
       statusRecords: rows.length,
       untrackedHash,
@@ -279,21 +382,26 @@ export function reviewPreviewCustody({ checkout, sourceRef, sourceSha, mainRef =
     const finalHead = line(root, ['rev-parse', '--verify', 'HEAD^{commit}']);
     const finalMerge = marker(gitPath(root, 'MERGE_HEAD'));
     if (
+      (!wasLocked && locked()) ||
       !index.equals(finalIndex) ||
       !flags.equals(git(root, ['ls-files', '-v', '-z'])) ||
-      !staged.equals(git(root, ['diff', '--cached', '--binary', '--no-ext-diff', '--no-textconv', '--no-renames'])) ||
-      !unstaged.equals(git(root, ['diff', '--binary', '--no-ext-diff', '--no-textconv', '--no-renames'])) ||
+      !staged.equals(read(['diff', '--cached', '--binary', '--no-ext-diff', '--no-textconv', '--no-renames'])) ||
+      !unstaged.equals(read(['diff', '--binary', '--no-ext-diff', '--no-textconv', '--no-renames'])) ||
       untrackedHash !== untrackedDigest(root, paths) ||
-      !refMatches(root, sourceRef, sourceSha) ||
-      !refMatches(root, mainRef, mainSha) ||
+      pins().join() !== [sourcePinned, mainPinned].join() ||
       head !== finalHead ||
       JSON.stringify(merge) !== JSON.stringify(finalMerge) ||
-      !status.equals(git(root, ['status', '--porcelain=v2', '-z', '--untracked-files=all']))
+      !status.equals(read(['status', '--porcelain=v2', '-z', '--untracked-files=all']))
     )
       issues.push('checkout-moved');
     result.status = issues.length ? 'owner-intervention' : 'receipt-complete';
   } catch (error) {
     result.issues.push(error.message && /^[a-z-]+$/.test(error.message) ? error.message : 'unreadable-git-state');
   }
+  result.checklist = result.issues.map((issue) => ({
+    owner: custodian,
+    issue,
+    action: ACTIONS[issue] ?? 'Inspect this checkout by hand; it could not be read safely.',
+  }));
   return result;
 }

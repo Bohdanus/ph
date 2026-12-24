@@ -16,7 +16,7 @@ const REVIEWED = {
     scope:
       'Creates and removes unique OS temporary Git repositories and linked worktrees for read-only custody fixtures. All Git commands, including commits and merges, are confined to those fixtures.',
     patterns:
-      'subprocess:execFileSync=1 filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=7 filesystem-write:rmSync=1',
+      'subprocess:execFileSync=1 filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=17 filesystem-write:rmSync=1 filesystem-write:mkdirSync=1 filesystem-write:utimesSync=4 filesystem-write:chmodSync=1 filesystem-write:symlinkSync=1',
   },
   'audit-merge-loss.test.mjs': {
     scope:

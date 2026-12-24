@@ -1,9 +1,22 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { reviewPreviewCustody } from '../lib/review-preview-custody.mjs';
+import { reviewPreviewCustody, untrackedDigest } from '../lib/review-preview-custody.mjs';
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -15,7 +28,10 @@ function git(cwd, ...args) {
     {
       cwd,
       encoding: 'utf8',
-      env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1' },
+      env: {
+        ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))),
+        GIT_CONFIG_NOSYSTEM: '1',
+      },
       stdio: ['ignore', 'pipe', 'pipe'],
     }
   ).trim();
@@ -38,7 +54,7 @@ function fixture() {
   const checkout = join(root, 'review');
   git(repo, 'worktree', 'add', '--detach', checkout, mainSha);
   git(checkout, 'merge', '--no-ff', '--no-commit', 'source');
-  return { repo, checkout, sourceRef: 'refs/heads/source', sourceSha, mainSha };
+  return { owner: 'fixture-owner', repo, checkout, sourceRef: 'refs/heads/source', sourceSha, mainSha };
 }
 function snapshot(f) {
   const dir = git(f.checkout, 'rev-parse', '--absolute-git-dir');
@@ -90,7 +106,8 @@ describe('read-only review preview custody', () => {
 
   it('rejects moved pins, unregistered paths and missing merge markers', () => {
     const f = fixture();
-    expect(reviewPreviewCustody({ ...f, sourceSha: f.mainSha }).issues).toContain('source-ref-mismatch');
+    const wrongPin = reviewPreviewCustody({ ...f, sourceSha: f.mainSha }).issues;
+    expect(wrongPin).toEqual(['source-ref-mismatch', 'merge-target-mismatch']);
     expect(reviewPreviewCustody({ ...f, checkout: join(f.checkout, 'missing') }).status).toBe('unknown');
     expect(reviewPreviewCustody({ ...f, checkout: f.repo }).issues).toContain('merge-head-absent');
   });
@@ -110,5 +127,121 @@ describe('read-only review preview custody', () => {
     const receipt = reviewPreviewCustody({ ...f, sourceSha });
     expect(receipt.indexTree).toBeNull();
     expect(receipt.issues).toContain('index-conflicted');
+  });
+
+  const OLD = 1_000_000_000;
+  const gitDir = (f) => git(f.checkout, 'rev-parse', '--absolute-git-dir');
+  const localInfo = (f, name, text) => {
+    mkdirSync(join(f.repo, '.git', 'info'), { recursive: true });
+    writeFileSync(join(f.repo, '.git', 'info', name), text);
+  };
+
+  it('does not refresh the index when only a timestamp changed', () => {
+    const f = fixture();
+    utimesSync(join(f.checkout, 'base.txt'), OLD, OLD);
+    const before = snapshot(f);
+    expect(reviewPreviewCustody(f).status).toBe('receipt-complete');
+    expect(snapshot(f)).toEqual(before);
+  });
+
+  it('never runs a configured clean filter and still sees the edit it would hide', () => {
+    const f = fixture();
+    const ran = join(f.repo, '..', 'filter-ran');
+    git(f.repo, 'config', 'filter.x=y.clean', `touch '${ran}'; printf base`);
+    localInfo(f, 'attributes', 'base.txt filter=x=y\n');
+    writeFileSync(join(f.checkout, 'base.txt'), 'edit');
+    expect(reviewPreviewCustody(f).issues).toContain('worktree-not-clean');
+    expect(existsSync(ran)).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')('sees a mode change hidden by core.fileMode', () => {
+    const f = fixture();
+    git(f.repo, 'config', 'core.fileMode', 'false');
+    chmodSync(join(f.checkout, 'base.txt'), 0o755);
+    expect(reviewPreviewCustody(f).issues).toContain('worktree-not-clean');
+  });
+
+  it.skipIf(process.platform === 'win32')('sees a same-size edit hidden by core.trustctime', async () => {
+    const f = fixture();
+    const path = join(f.checkout, 'base.txt');
+    utimesSync(path, OLD, OLD);
+    git(f.checkout, 'update-index', '--refresh');
+    git(f.repo, 'config', 'core.trustctime', 'false');
+    // Some Git builds compare ctime in whole seconds.
+    await new Promise((done) => setTimeout(done, 1_100));
+    writeFileSync(path, 'evil');
+    utimesSync(path, OLD, OLD);
+    expect(reviewPreviewCustody(f).issues).toContain('worktree-not-clean');
+  });
+
+  it('blocks on files hidden by local rules and discloses other ignored files', () => {
+    const f = fixture();
+    writeFileSync(join(f.checkout, '.gitignore'), 'shared.txt\n');
+    git(f.checkout, 'add', '.gitignore');
+    writeFileSync(join(f.checkout, 'shared.txt'), 'x');
+    const shared = reviewPreviewCustody(f);
+    expect(shared.status).toBe('receipt-complete');
+    expect(shared.ignored).toEqual(['shared.txt']);
+    localInfo(f, 'exclude', 'local.txt\n');
+    writeFileSync(join(f.checkout, 'local.txt'), 'x');
+    const local = reviewPreviewCustody(f);
+    expect(local.issues).toContain('locally-hidden-files');
+    expect(local.ignored).toEqual(['local.txt', 'shared.txt']);
+  });
+
+  it('refuses a split index before Git can touch its shared file', () => {
+    const f = fixture();
+    git(f.checkout, 'update-index', '--split-index');
+    const shared = join(
+      gitDir(f),
+      readdirSync(gitDir(f)).find((name) => name.startsWith('sharedindex.'))
+    );
+    utimesSync(shared, OLD, OLD);
+    expect(reviewPreviewCustody(f).issues).toEqual(['split-index-unsupported']);
+    expect(statSync(shared).mtimeMs).toBe(OLD * 1000);
+  });
+
+  it('refuses gitlinks, whose dirt can be hidden and whose filters are not controlled', () => {
+    const f = fixture();
+    git(f.checkout, 'update-index', '--add', '--cacheinfo', `160000,${f.mainSha},sub`);
+    expect(reviewPreviewCustody(f).issues).toEqual(['gitlink-unsupported']);
+  });
+
+  it('flags another operation marker and a held index lock', () => {
+    const f = fixture();
+    writeFileSync(join(gitDir(f), 'CHERRY_PICK_HEAD'), f.sourceSha + '\n');
+    writeFileSync(join(gitDir(f), 'index.lock'), '');
+    expect(reviewPreviewCustody(f).issues).toEqual(expect.arrayContaining(['other-operation-present', 'index-locked']));
+  });
+
+  it('does not fetch missing objects in a partial clone', () => {
+    const f = fixture();
+    git(f.repo, 'config', 'uploadpack.allowFilter', 'true');
+    git(f.repo, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+    const clone = join(f.repo, '..', 'partial');
+    git(f.repo, 'clone', '--filter=blob:none', '--no-checkout', pathToFileURL(f.repo).href, clone);
+    git(clone, 'branch', 'source', 'origin/source');
+    git(clone, 'read-tree', f.sourceSha);
+    writeFileSync(join(clone, '.git', 'MERGE_HEAD'), f.sourceSha + '\n');
+    const before = git(clone, 'count-objects', '-v');
+    expect(reviewPreviewCustody({ ...f, checkout: clone }).status).toBe('unknown');
+    expect(git(clone, 'count-objects', '-v')).toBe(before);
+  });
+
+  it.skipIf(process.platform === 'win32')('never hashes through a symlinked parent directory', () => {
+    const f = fixture();
+    symlinkSync(f.repo, join(f.checkout, 'link'));
+    expect(untrackedDigest(f.checkout, [{ kind: 'untracked', path: 'link/base.txt' }])).toBeNull();
+  });
+
+  it('names an owner action for every issue and never vouches for the merge result', () => {
+    const f = fixture();
+    expect(reviewPreviewCustody(f)).toMatchObject({ mergeResult: 'not-verified', checklist: [] });
+    expect(reviewPreviewCustody({ ...f, owner: undefined }).issues).toEqual(['owner-not-named']);
+    writeFileSync(join(f.checkout, 'extra.txt'), 'x');
+    const receipt = reviewPreviewCustody(f);
+    expect(receipt.checklist).toEqual([
+      { owner: 'fixture-owner', issue: 'worktree-not-clean', action: expect.stringMatching(/\w/) },
+    ]);
   });
 });
