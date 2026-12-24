@@ -245,6 +245,8 @@ const PEM_PRIVATE_KEY_END = /-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/g;
 // A following line of a key with no END marker: base64 or a PEM header, possibly behind a CI log timestamp.
 const PEM_MATERIAL_LINE =
   /^(?:\d{4}-\d\d-\d\dT\S+[ \t]+)?[ \t]*(?:[A-Za-z0-9+/=]*|(?:Proc-Type|DEK-Info|Version|Comment):.*)[ \t]*\r?$/;
+// A short ordinary word is base64-shaped too, but it is log output such as `Killed`.
+const PEM_PLAIN_WORD = /^(?:\d{4}-\d\d-\d\dT\S+[ \t]+)?[ \t]*(?:[A-Z]?[a-z]{1,15}|[A-Z]{1,15})[ \t]*\r?$/;
 const COOKIE_PREFIX = /(?<![A-Za-z0-9_])(["']?(?:set-)?cookie["']?[ \t]*:[ \t]*)/gi;
 const COOKIE_PAIR = /[^\s;=,"'[\]{}]=/;
 const URL_USERINFO = /\b([a-z][a-z0-9+.-]{0,31}):\/\/([^\s/?#"'`<>]+)@/gi;
@@ -269,7 +271,8 @@ function redactPrivateKeys(text) {
       end = text.indexOf('\n', match.index);
       while (end >= 0) {
         const nextBreak = text.indexOf('\n', end + 1);
-        if (!PEM_MATERIAL_LINE.test(text.slice(end + 1, nextBreak < 0 ? text.length : nextBreak))) break;
+        const line = text.slice(end + 1, nextBreak < 0 ? text.length : nextBreak);
+        if (!PEM_MATERIAL_LINE.test(line) || PEM_PLAIN_WORD.test(line)) break;
         end = nextBreak;
       }
       if (end < 0) end = text.length;
@@ -297,7 +300,12 @@ function redactCookieHeaders(text) {
     let valueEnd = lineEnd;
     if (opening === '"' || opening === "'") valueEnd = Math.min(quotedValueEnd(text, valueStart), lineEnd);
     else if (opening === '[' || opening === '{') valueEnd = structuredValueEnd(text, valueStart);
-    if (!COOKIE_PAIR.test(text.slice(valueStart, valueEnd))) continue;
+    if (!COOKIE_PAIR.test(text.slice(valueStart, valueEnd))) {
+      // No pair anywhere in this value, so none in a header nested in it: skip it, or an
+      // unterminated bracket is rescanned from every later prefix.
+      COOKIE_PREFIX.lastIndex = valueEnd;
+      continue;
+    }
 
     const quote = opening === '"' || opening === "'" ? opening : '';
     output += `${text.slice(cursor, valueStart)}${quote}[REDACTED]${quote}`;

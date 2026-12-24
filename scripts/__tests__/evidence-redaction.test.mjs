@@ -366,26 +366,34 @@ describe('redactEvidence for headers, URLs and private keys', () => {
   });
 
   it('redacts complete and truncated PEM private keys without erasing the following error', () => {
+    const body = 'SENTINEL0123456789';
     for (const label of ['', 'RSA ', 'OPENSSH ', 'ENCRYPTED ']) {
-      expectClean(`${begin(label)}\nSENTINEL\nAbC=\n${end(label)}\nError: boom`, '[REDACTED]\nError: boom');
+      expectClean(`${begin(label)}\n${body}\nAbC=\n${end(label)}\nError: boom`, '[REDACTED]\nError: boom');
     }
-    expectClean(`${begin('')}\\nSENTINEL\\n${end('')} trailing`, '[REDACTED] trailing');
-    expectClean(`${begin('')}\nProc-Type: 4,ENCRYPTED\n\nSENTINEL\nError: cut off`, '[REDACTED]\nError: cut off');
+    expectClean(`${begin('')}\\n${body}\\n${end('')} trailing`, '[REDACTED] trailing');
+    expectClean(`${begin('')}\nProc-Type: 4,ENCRYPTED\n\n${body}\nError: cut off`, '[REDACTED]\nError: cut off');
     expectClean(
-      `2026-12-24T10:00:00Z ${begin('')}\n2026-12-24T10:00:00Z SENTINEL\n2026-12-24T10:00:01Z FAIL a test`,
+      `2026-12-24T10:00:00Z ${begin('')}\n2026-12-24T10:00:00Z ${body}\n2026-12-24T10:00:01Z FAIL a test`,
       '2026-12-24T10:00:00Z [REDACTED]\n2026-12-24T10:00:01Z FAIL a test'
     );
-    expectClean(`${begin('')}\nSENTINEL`, '[REDACTED]');
+    expectClean(`${begin('')}\n${body}`, '[REDACTED]');
     expectClean(
-      `${begin('')}\nSENTINEL\nError: first\n${begin('')}\nSENTINEL\n${end('')}\nError: second`,
+      `${begin('')}\n${body}\nError: first\n${begin('')}\n${body}\n${end('')}\nError: second`,
       '[REDACTED]\nError: first\n[REDACTED]\nError: second'
     );
+  });
+
+  it('keeps a one-word log line that follows a truncated key', () => {
+    for (const word of ['Killed', 'Failed', 'done', 'TIMEOUT']) {
+      expectClean(`${begin('')}\nSENTINEL0123456789\n${word}`, `[REDACTED]\n${word}`);
+    }
   });
 
   it('stays linear on a long unbroken line', () => {
     const long = 'a.'.repeat(100_000);
     const started = performance.now();
     redactEvidence(`cookie: ${long}`);
+    redactEvidence('cookie: ["'.repeat(20_000));
     expect(performance.now() - started).toBeLessThan(5_000);
   });
 });
