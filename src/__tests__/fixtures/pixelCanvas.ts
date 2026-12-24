@@ -478,8 +478,18 @@ export class PixelContext {
     pixels[index + 3] = outAlpha * 255;
   }
 
+  /** Zeroes the covered pixels. A source-over blend of a transparent colour would leave them. */
   clearRect(x: number, y: number, width: number, height: number): void {
-    this.fillRectRaw(x, y, width, height, 0, 0, 0, 0);
+    this.syncToHost();
+    const left = Math.max(0, Math.floor(x));
+    const top = Math.max(0, Math.floor(y));
+    const right = Math.min(this.ownWidth, Math.ceil(x + width));
+    const bottom = Math.min(this.ownHeight, Math.ceil(y + height));
+    // Also refuses NaN. A negative end would otherwise count from the back of the buffer.
+    if (!(left < right && top < bottom)) return;
+    for (let row = top; row < bottom; row += 1) {
+      this.pixels.fill(0, (row * this.ownWidth + left) * 4, (row * this.ownWidth + right) * 4);
+    }
   }
 
   fillRect(x: number, y: number, width: number, height: number): void {
