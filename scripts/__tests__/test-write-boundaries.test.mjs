@@ -642,6 +642,11 @@ const REVIEWED = {
     scope: 'Pure platform, version, and mount parsing predicates; no filesystem writes or subprocesses.',
     patterns: '',
   },
+  'qualify-filters-source-identity.test.mjs': {
+    scope:
+      'Disposable git repositories under unique OS temporary directories, removed after each test; git is run only inside them and the GPU run is an injected stand-in.',
+    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=2 filesystem-write:writeFileSync=1 subprocess:execFileSync=1`,
+  },
   'quiet-command.test.mjs': {
     scope: 'Subprocess invocation is the command-wrapper behavior under test; review command and cwd.',
     patterns: `filesystem-write:mkdtempSync=2 filesystem-write:rmSync=2 filesystem-write:writeFileSync=3 subprocess:spawnSync=2`,
