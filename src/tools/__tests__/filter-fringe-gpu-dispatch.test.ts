@@ -9,6 +9,7 @@ import { getFilterDefinition } from '../../filters/filter-registry.ts';
 import { reduceColorFringingInt } from '../../filters/defringe-int.ts';
 import { filterStackNeedsGpu, runFilterAlgorithm } from '../../filters/gpu-filter-dispatch.ts';
 import { blobRimScene } from '../../util/__tests__/defringe-quality-fixtures.ts';
+import { filter } from '../filter.ts';
 
 /**
  * PEWORK-1039 (DF-4, DF-5): Reduce Color Fringing through the GPU form of the dispatch. The runner is a stub (jsdom
@@ -138,5 +139,54 @@ describe('Reduce Color Fringing through the GPU form', () => {
       }),
     });
     expect(() => runFilterAlgorithm(fringe, image(), { ...DEFAULTS, reach: 9 }, 'clamp')).toThrow(RangeError);
+  });
+});
+
+// PEWORK-1039, review follow-up: the browser spec fits any 0..255 coverage to each edge pixel on its own, so it
+// would also pass with the selection flattened to on/off. Here the coverage is read straight off the result.
+describe('Reduce Color Fringing under a soft selection edge', () => {
+  class Surface {
+    static pixels = new Uint8ClampedArray();
+    static written: Uint8ClampedArray | null = null;
+    getContext() {
+      return {
+        drawImage: () => {},
+        getImageData: () => ({ data: Surface.pixels.slice(), width: 6, height: 6 }),
+        putImageData: (image: { data: Uint8ClampedArray }) => (Surface.written = image.data.slice()),
+      };
+    }
+  }
+  beforeEach(() => vi.stubGlobal('OffscreenCanvas', Surface));
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('replaces each pixel by exactly the fraction of it the selection covers', () => {
+    Surface.pixels = new Uint8ClampedArray(6 * 6 * 4).map((_, i) => (i % 4 === 3 ? 255 : 0));
+    Surface.written = null;
+    // The runner turns black into white, so each output channel reads as that pixel's coverage.
+    runnerState.runner = stubRunner({
+      defringe: vi.fn((data: Uint8ClampedArray) => new Uint8ClampedArray(data.length).fill(255)) as never,
+    });
+    const stack = {
+      version: 2 as const,
+      edge: 'clamp' as const,
+      filters: [{ id: 'f', type: 'other.fringe-reduction' as const, algo: 1, enabled: true, params: DEFAULTS }],
+    };
+    // A stored 3 x 2 mask (111 / 110) half a pixel off the grid.
+    const rasterMask = { x: 1.5, y: 2.5, width: 3, height: 2, data: 'Hw==' };
+    const selection = { points: [], rasterMask, featherRadius: 0, antiAlias: true };
+
+    filter({ size: { width: 6, height: 6 }, bitmap: {} as ImageBitmap })({ stack, selection } as never);
+
+    const red = Array.from({ length: 6 }, (_, y) =>
+      Array.from({ length: 6 }, (_, x) => Surface.written![(y * 6 + x) * 4])
+    );
+    expect(red).toEqual([
+      [0, 0, 0, 0, 0, 0],
+      [0, 0, 0, 0, 0, 0],
+      [0, 64, 128, 128, 64, 0],
+      [0, 128, 255, 191, 64, 0],
+      [0, 64, 128, 64, 0, 0],
+      [0, 0, 0, 0, 0, 0],
+    ]);
   });
 });
