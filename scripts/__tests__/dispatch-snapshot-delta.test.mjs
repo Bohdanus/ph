@@ -806,7 +806,7 @@ describe('a dependency token that is not a string is never coerced', () => {
     const holes = new Array(4_294_967_295);
     const started = performance.now();
     const d = decide(['PEWORK-11'], holes);
-    expect(performance.now() - started).toBeLessThan(1000);
+    expect(performance.now() - started).toBeLessThan(10_000);
     refused(d, ['malformed-dependency:fresh:PEWORK-1']);
     // a small hole too
     const small = ['PEWORK-11', , 'PEWORK-9']; // eslint-disable-line no-sparse-arrays

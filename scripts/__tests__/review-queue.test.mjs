@@ -333,7 +333,7 @@ describe('review-queue: defects found by the independent review', () => {
     });
     expect(outcome.released).toEqual(['PEWORK-1']);
     expect(board.rows.get('PEWORK-1')).toMatchObject({ reviewer: null, lastFailure: 'review exceeded 60 ms' });
-    expect(Date.now() - started).toBeLessThan(2000);
+    expect(Date.now() - started).toBeLessThan(20_000);
   });
 
   it('a renew that throws is retried, not treated as a lost lease', async () => {

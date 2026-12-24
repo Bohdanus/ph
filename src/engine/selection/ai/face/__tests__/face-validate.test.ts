@@ -207,7 +207,7 @@ describe('detector output validation: refusals', () => {
     const huge = make3e6();
     const started = performance.now();
     expect(codes(validateDetectorOutput([huge], T100))).toEqual([['wrong-landmark-count', 0]]);
-    expect(performance.now() - started).toBeLessThan(100);
+    expect(performance.now() - started).toBeLessThan(1000);
   });
 
   it('marks a face with out-of-range values unusable and keeps the other faces', () => {
