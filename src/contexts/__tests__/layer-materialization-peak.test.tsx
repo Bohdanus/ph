@@ -17,6 +17,18 @@ import {
   stubPixelOffscreenCanvas,
 } from '../../__tests__/fixtures/pixelCanvas.ts';
 
+// A synthetic ceiling for exact-fit and one-over cases; the product value is restored per test.
+const budget = vi.hoisted(() => ({ cap: null as number | null }));
+vi.mock('../../util/raster-limits.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../util/raster-limits.ts')>();
+  return {
+    ...actual,
+    get MAX_CREATABLE_DOCUMENT_PIXELS() {
+      return budget.cap ?? actual.MAX_CREATABLE_DOCUMENT_PIXELS;
+    },
+  };
+});
+
 const size = { width: 4, height: 4 };
 const frame = documentFrameFromSize(size);
 const retainedIdentity: LayerOperation = {
@@ -113,14 +125,38 @@ beforeEach(() => {
   stubPixelOffscreenCanvas();
   installPixelCanvasElement();
 });
+/** Records every canvas constructed from here on, at the size it was asked for. */
+function countCanvases() {
+  const constructed: string[] = [];
+  vi.stubGlobal(
+    'OffscreenCanvas',
+    new Proxy(globalThis.OffscreenCanvas, {
+      construct(target, args: [number, number]) {
+        constructed.push(args.join('x'));
+        return Reflect.construct(target, args);
+      },
+    })
+  );
+  const createElement = document.createElement.bind(document);
+  vi.spyOn(document, 'createElement').mockImplementation((tag: string, options?: ElementCreationOptions) => {
+    if (tag === 'canvas') constructed.push('dom');
+    return createElement(tag, options);
+  });
+  return constructed;
+}
+
 afterEach(() => {
+  budget.cap = null;
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
 describe('layer materialization peak and ownership', () => {
-  it('rebases two valid concurrent appends in completion order and retains both for replay', async () => {
-    const id = 'pe1249-concurrent-appends';
+  it.each([
+    ['second', 1, 0],
+    ['first', 0, 1],
+  ] as const)('rebases two valid concurrent appends when the %s settles first', async (order, early, late) => {
+    const id = 'pe1249-concurrent-appends-' + order;
     const { result, unmount, pending, setHold, create } = setup(id);
     const red = surface('#ff0000');
     const blue = surface('#0000ff');
@@ -145,20 +181,23 @@ describe('layer materialization peak and ownership', () => {
       expect(pending).toHaveLength(2);
       expect(pending.map((item) => item.source)).toEqual([red, blue]);
       expect(pending.reduce((sum, item) => sum + item.bitmap.width * item.bitmap.height * 4, 0)).toBe(32);
-      await act(async () => {
-        pending[1]!.release();
-        expect(await second).toBe(true);
-      });
-      const blueId = result.current.store.activeLayerId!;
-      await act(async () => {
-        pending[0]!.release();
-        expect(await first).toBe(true);
-      });
-      const redId = result.current.store.activeLayerId!;
+      const requests = [first, second];
+      const layerIds: string[] = [];
+      for (const index of [early, late]) {
+        await act(async () => {
+          pending[index]!.release();
+          expect(await requests[index]).toBe(true);
+        });
+        layerIds[index] = result.current.store.activeLayerId!;
+      }
+      const [redId, blueId] = layerIds as [string, string];
       expect(redId).not.toBe(blueId);
       expect(Object.keys(result.current.store.layers)).toHaveLength(3);
       expect(result.current.store.history).toHaveLength(3);
-      expect(result.current.store.history.slice(1).map((entry) => entry.layerId)).toEqual([blueId, redId]);
+      expect(result.current.store.history.slice(1).map((entry) => entry.layerId)).toEqual([
+        layerIds[early],
+        layerIds[late],
+      ]);
       for (const [layerId, item, expected] of [
         [redId, pending[0]!, redPixels],
         [blueId, pending[1]!, bluePixels],
@@ -173,12 +212,12 @@ describe('layer materialization peak and ownership', () => {
       await act(async () => {
         await result.current.history.undo();
       });
-      expect(result.current.store.layers[redId]).toBeUndefined();
-      expect(pixels(result.current.store.layers[blueId]!.bitmap)).toEqual(bluePixels);
+      expect(result.current.store.layers[layerIds[late]!]).toBeUndefined();
+      expect(pixels(result.current.store.layers[layerIds[early]!]!.bitmap)).toEqual([redPixels, bluePixels][early]);
       await act(async () => {
         await result.current.history.redo();
       });
-      expect(pixels(result.current.store.layers[redId]!.bitmap)).toEqual(redPixels);
+      expect(pixels(result.current.store.layers[layerIds[late]!]!.bitmap)).toEqual([redPixels, bluePixels][late]);
       unmount();
       expect(pending[0]!.bitmap.close).toHaveBeenCalledOnce();
       expect(pending[1]!.bitmap.close).toHaveBeenCalledOnce();
@@ -609,6 +648,114 @@ describe('layer materialization peak and ownership', () => {
       expect(pixels(result.current.store.layers.background!.bitmap)).toEqual(pixels(mutable));
       unmount();
       expect(pending[0]!.bitmap.close).toHaveBeenCalledOnce();
+    } finally {
+      unmount();
+      getAssetRegistry().disposeDocument(id);
+    }
+  });
+
+  // Current behaviour, not a budget: an append has no capacity admission of its own, so every
+  // outstanding request holds its source and its copy until it settles.
+  it('allocates and accepts an append without a capacity check, one copy per outstanding request', async () => {
+    const id = 'pe1249-append-unadmitted';
+    const { result, unmount, pending, setHold, create } = setup(id);
+    const sources = ['#ff0000', '#00ff00', '#0000ff'].map((color) => surface(color));
+    try {
+      budget.cap = 1;
+      setHold((source) => sources.includes(source as OffscreenCanvas));
+      const constructed = countCanvases();
+      let requests!: Promise<boolean>[];
+      act(() => {
+        requests = sources.map((bitmap) =>
+          result.current.layers.createLayerFromBitmap({ bitmap, pos: { x: 0, y: 0, width: 2, height: 2 } })
+        );
+      });
+      expect(create).toHaveBeenCalledTimes(3);
+      expect(pending).toHaveLength(3);
+      expect(constructed).toEqual([]);
+      await act(async () => {
+        pending.forEach((item) => item.release());
+        expect(await Promise.all(requests)).toEqual([true, true, true]);
+      });
+      expect(constructed).toEqual([]);
+      expect(create).toHaveBeenCalledTimes(3);
+      expect(pending.map((item) => item.bitmap.close.mock.calls.length)).toEqual([0, 0, 0]);
+    } finally {
+      unmount();
+      getAssetRegistry().disposeDocument(id);
+    }
+  });
+
+  it('keeps every accepted raster through undo and branch and closes each exactly once on drain', async () => {
+    const id = 'pe1249-branch-drain';
+    const { result, unmount, pending, setHold } = setup(id);
+    const closes = () => pending.map((item) => item.bitmap.close.mock.calls.length);
+    try {
+      setHold(() => true);
+      const append = async (color: string) => {
+        let request!: Promise<boolean>;
+        act(() => {
+          request = result.current.layers.createLayerFromBitmap({
+            bitmap: surface(color),
+            pos: { x: 0, y: 0, width: 2, height: 2 },
+          });
+        });
+        await act(async () => {
+          pending.at(-1)!.release();
+          expect(await request).toBe(true);
+        });
+      };
+      await append('#ff0000');
+      await append('#00ff00');
+      await act(async () => {
+        await result.current.history.undo();
+      });
+      await act(async () => {
+        await result.current.history.undo();
+      });
+      // Undone appends stay retained for redo until a new edit discards that branch.
+      expect(closes()).toEqual([0, 0]);
+      await append('#0000ff');
+      expect(closes()).toEqual([1, 1, 0]);
+      await append('#ffffff');
+      expect(closes()).toEqual([1, 1, 0, 0]);
+      expect(result.current.store.history).toHaveLength(3);
+      unmount();
+      expect(closes()).toEqual([1, 1, 1, 1]);
+    } finally {
+      unmount();
+      getAssetRegistry().disposeDocument(id);
+    }
+  });
+
+  it.each([
+    [20, true],
+    [19, false],
+  ])('admits a 5x4 conversion union under a %i pixel ceiling: %s', async (cap, admitted) => {
+    const id = 'pe1249-conversion-ceiling-' + cap;
+    const operation: LayerOperation = {
+      id: 'translated',
+      kind: 'affine-transform',
+      enabled: true,
+      transform: { a: 1, b: 0, c: 0, d: 1, e: -2, f: 0 },
+    };
+    const { result, unmount, create } = setup(id, [operation], true);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      budget.cap = cap;
+      const before = result.current.store.history;
+      const background = result.current.store.layers.background;
+      const constructed = countCanvases();
+      await act(async () => {
+        expect((await result.current.layers.convertBedrockLayer('background')) !== null).toBe(admitted);
+      });
+      // One union surface and one immutable copy on top of the retained original; nothing on refusal.
+      expect(constructed).toEqual(admitted ? ['5x4'] : []);
+      expect(create).toHaveBeenCalledTimes(admitted ? 1 : 0);
+      if (!admitted) {
+        expect(result.current.store.history).toBe(before);
+        expect(result.current.store.layers.background).toBe(background);
+      }
     } finally {
       unmount();
       getAssetRegistry().disposeDocument(id);
