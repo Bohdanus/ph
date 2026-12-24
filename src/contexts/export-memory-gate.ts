@@ -267,11 +267,17 @@ function refusalFor(
   const needed = held + (result.needed ?? bytes);
   const available = held + (result.available ?? 0);
   const text =
-    result.code === 'over-budget'
-      ? `This image (${width} x ${height}) is too large to export on this device: saving needs an estimated ${mibUp(needed)} of memory and ${mibDown(available)} is available. This is an estimate and the real need can be higher. Close other photos or reduce the export size, then try again. Your image, history and export settings are unchanged.`
-      : `This image (${width} x ${height}) cannot be exported: its memory need cannot be computed.`;
+    result.code === 'metadata-limit'
+      ? `Too much is being held in memory to export this image (${width} x ${height}) right now. Close other photos, then try again. Your image, history and export settings are unchanged.`
+      : result.code === 'over-budget'
+        ? `This image (${width} x ${height}) is too large to export on this device: saving needs an estimated ${mibUp(needed)} of memory and ${mibDown(available)} is available. This is an estimate and the real need can be higher. Close other photos or reduce the export size, then try again. Your image, history and export settings are unchanged.`
+        : `This image (${width} x ${height}) cannot be exported: its memory need cannot be computed.`;
   return new ExportMemoryRefusal(
-    result.code === 'over-budget' ? 'over-budget' : result.code === 'invalid-size' ? 'invalid-size' : 'overflow',
+    result.code === 'over-budget' || result.code === 'metadata-limit'
+      ? 'over-budget'
+      : result.code === 'invalid-size'
+        ? 'invalid-size'
+        : 'overflow',
     text,
     result.code === 'over-budget' ? { needed, ...(result.available !== undefined ? { available } : {}) } : {}
   );

@@ -269,7 +269,6 @@ export function createRasterCheckpointCache<T>(
   let maxEntriesOption: unknown;
   let disposeOption: unknown;
   let adopt: unknown;
-  let release: unknown;
   let ledger: unknown;
   try {
     if (options === null || typeof options !== 'object') return refusal('invalid-options', 'options must be an object');
@@ -279,7 +278,6 @@ export function createRasterCheckpointCache<T>(
     disposeOption = options.dispose;
     if (ledger !== null && typeof ledger === 'object') {
       adopt = (ledger as HolderLedger).adopt;
-      release = (ledger as HolderLedger).release;
     }
   } catch {
     return refusal('invalid-options', 'options could not be read');
@@ -300,8 +298,8 @@ export function createRasterCheckpointCache<T>(
   if (disposeOption !== undefined && typeof disposeOption !== 'function') {
     return refusal('invalid-options', 'dispose must be a function');
   }
-  if (typeof adopt !== 'function' || typeof release !== 'function') {
-    return refusal('invalid-options', 'ledger must have adopt and release functions');
+  if (typeof adopt !== 'function') {
+    return refusal('invalid-options', 'ledger must have an adopt function');
   }
   const holderLedger = ledger as HolderLedger;
   const dispose = disposeOption as ((value: T, reason: RetireReason) => void) | undefined;

@@ -159,6 +159,44 @@ function exactArtifact(artifacts, name, workflowRunId, headSha) {
   );
 }
 
+/**
+ * Reads one name-filtered artifact inventory and says whether it can be trusted before anything is selected from it.
+ *
+ * REST artifact lists carry `total_count` beside the (at most `per_page`) entries, and every artifact has a numeric
+ * `id`. An inventory is `complete` only when the total is a safe integer equal to the entries returned (a smaller
+ * page than the total is truncated; a larger one is inconsistent), every entry is an object, and the entries with
+ * the exact name have unique positive ids. More than one exact-name entry is `ambiguous`: upload-artifact does not
+ * allow two of one name in a run, so a pair is evidence the response cannot be trusted, even when both look valid.
+ * A response that is not a list at all still throws, as before. The name filter in the query is only a request;
+ * the exact name is checked again here.
+ *
+ * @returns {{ state: 'complete', exact: object[] } | { state: 'ambiguous' } | { state: 'incomplete', reason: string }}
+ */
+function readNamedArtifacts({ repo, runId, name, getJson, subject }) {
+  const result = getJson(
+    `/repos/${repo}/actions/runs/${runId}/artifacts?${new URLSearchParams({ name, per_page: '100' })}`
+  );
+  if (!Array.isArray(result?.artifacts)) throw new Error(`GitHub returned an incomplete artifact list for ${subject}.`);
+  const total = result.total_count;
+  if (!Number.isSafeInteger(total) || total < 0) return { state: 'incomplete', reason: 'artifact-list-malformed' };
+  if (total > result.artifacts.length) return { state: 'incomplete', reason: 'artifact-list-truncated' };
+  if (total < result.artifacts.length) return { state: 'incomplete', reason: 'artifact-list-inconsistent' };
+  if (
+    result.artifacts.some((artifact) => artifact === null || typeof artifact !== 'object' || Array.isArray(artifact))
+  ) {
+    return { state: 'incomplete', reason: 'artifact-list-malformed' };
+  }
+  const exact = result.artifacts.filter((artifact) => artifact.name === name);
+  if (exact.some((artifact) => !Number.isSafeInteger(artifact.id) || artifact.id <= 0)) {
+    return { state: 'incomplete', reason: 'artifact-list-malformed' };
+  }
+  if (new Set(exact.map((artifact) => artifact.id)).size !== exact.length) {
+    return { state: 'incomplete', reason: 'artifact-list-malformed' };
+  }
+  if (exact.length > 1) return { state: 'ambiguous' };
+  return { state: 'complete', exact };
+}
+
 function failureAttemptFromRun(run) {
   return {
     runId: String(run.id),
@@ -208,14 +246,18 @@ function appendIssue(report, kind, attempt, detail) {
 
 function findSourceBoundary({ repo, attempt, getJson }) {
   const name = `ci-push-boundary-${attempt.runId}-attempt-${attempt.attempt}`;
-  const result = getJson(
-    `/repos/${repo}/actions/runs/${attempt.runId}/artifacts?${new URLSearchParams({ name, per_page: '100' })}`
-  );
-  if (!Array.isArray(result?.artifacts))
-    throw new Error(`GitHub returned an incomplete artifact list for run ${attempt.runId}.`);
-  const exact = result.artifacts.filter((artifact) => artifact?.name === name);
-  if (exactArtifact(exact, name, attempt.runId, attempt.headSha)) return 'present';
-  if (exact.some((artifact) => artifact?.expired === true)) return 'expired';
+  const inventory = readNamedArtifacts({
+    repo,
+    runId: attempt.runId,
+    name,
+    getJson,
+    subject: `run ${attempt.runId}`,
+  });
+  if (inventory.state === 'ambiguous') return { boundary: 'ambiguous' };
+  if (inventory.state === 'incomplete') return { boundary: 'incomplete', reason: inventory.reason };
+  const exact = inventory.exact;
+  if (exactArtifact(exact, name, attempt.runId, attempt.headSha)) return { boundary: 'present' };
+  if (exact.some((artifact) => artifact?.expired === true)) return { boundary: 'expired' };
   if (
     exact.some(
       (artifact) =>
@@ -224,9 +266,9 @@ function findSourceBoundary({ repo, attempt, getJson }) {
         String(artifact.workflow_run?.head_sha ?? '').toLowerCase() !== attempt.headSha
     )
   ) {
-    return 'identity-mismatch';
+    return { boundary: 'identity-mismatch' };
   }
-  return 'missing';
+  return { boundary: 'missing' };
 }
 
 function trustedObserverRuns({ repo, workflowId, attempt, runs }) {
@@ -250,21 +292,41 @@ function hasObserverReport({ repo, attempt, observer, getJson, maxObserverAttemp
     return { present: false, incomplete: true, reason: 'observer-attempt-cap' };
   }
 
+  // An exact usable attempt anywhere in the scanned history of ONE observer wins, even if another attempt's
+  // inventory is unreadable (the retry cap is checked first, and across observers an unresolved one still marks
+  // the run incomplete: both conservative, neither can produce a pass). An
+  // attempt whose inventory is ambiguous or incomplete is NOT known absent: it is remembered and, when nothing
+  // usable turns up, reported as incomplete with its own reason instead of as a missing artifact.
+  let unresolved = null;
   for (let observerAttempt = 1; observerAttempt <= observerAttemptCount; observerAttempt += 1) {
     const name =
       `ci-failure-analysis-${attempt.runId}-attempt-${attempt.attempt}` +
       `-observer-${observer.id}-attempt-${observerAttempt}`;
-    const result = getJson(
-      `/repos/${repo}/actions/runs/${observer.id}/artifacts?${new URLSearchParams({ name, per_page: '100' })}`
-    );
-    if (!Array.isArray(result?.artifacts)) {
-      throw new Error(`GitHub returned an incomplete artifact list for observer run ${observer.id}.`);
+    const inventory = readNamedArtifacts({
+      repo,
+      runId: observer.id,
+      name,
+      getJson,
+      subject: `observer run ${observer.id}`,
+    });
+    if (inventory.state !== 'complete') {
+      unresolved ??= inventory.state === 'ambiguous' ? 'observer-artifact-ambiguous' : `observer-${inventory.reason}`;
+      continue;
     }
-    if (exactArtifact(result.artifacts, name, observer.id, attempt.headSha)) {
+    if (exactArtifact(inventory.exact, name, observer.id, attempt.headSha)) {
       return { present: true, incomplete: false };
     }
   }
+  if (unresolved) return { present: false, incomplete: true, reason: unresolved };
   return { present: false, incomplete: false, reason: 'analysis-artifact-missing' };
+}
+
+function observerIncompleteDetail(reason, observerId) {
+  if (reason === 'observer-attempt-cap') return `Observer run ${observerId} exceeded the retry scan limit.`;
+  if (reason === 'observer-artifact-ambiguous') {
+    return `Observer run ${observerId} lists more than one artifact with one exact attempt name.`;
+  }
+  return `Observer run ${observerId} returned an artifact inventory that could not be trusted (${reason}).`;
 }
 
 function addDeferred(report, attempt, reason) {
@@ -471,13 +533,19 @@ export function reconcileCiEvidence({
         continue;
       }
 
-      const boundary = findSourceBoundary({ repo, attempt, getJson });
+      const { boundary, reason: boundaryReason } = findSourceBoundary({ repo, attempt, getJson });
       if (boundary !== 'present') {
+        // An ambiguous or unreadable inventory is unresolved evidence, not an absent artifact: the run is incomplete.
+        if (boundary === 'ambiguous' || boundary === 'incomplete') report.incomplete = true;
         appendIssue(
           report,
           `source-boundary-${boundary}`,
           attempt,
-          'The exact source boundary artifact is not usable.'
+          boundary === 'ambiguous'
+            ? 'GitHub listed more than one artifact with the exact source boundary name.'
+            : boundary === 'incomplete'
+              ? `The source boundary artifact inventory could not be trusted (${boundaryReason}).`
+              : 'The exact source boundary artifact is not usable.'
         );
       }
 
@@ -501,7 +569,6 @@ export function reconcileCiEvidence({
       let observerActive = false;
       let observerTooOld = false;
       let observerIncomplete = false;
-      let observerWithoutReport = false;
       for (const observer of observers) {
         if (ACTIVE_STATUSES.has(observer.status)) {
           const observerAge = ageMinutes(observer.updated_at ?? observer.created_at, nowMs);
@@ -518,10 +585,9 @@ export function reconcileCiEvidence({
         if (artifact.incomplete) {
           observerIncomplete = true;
           report.incomplete = true;
-          appendIssue(report, artifact.reason, attempt, `Observer run ${observer.id} exceeded the retry scan limit.`);
+          appendIssue(report, artifact.reason, attempt, observerIncompleteDetail(artifact.reason, observer.id));
         }
         if (artifact.present) reportPresent = true;
-        else if (!artifact.incomplete) observerWithoutReport = true;
       }
       if (reportPresent) continue;
       if (observerActive) {
@@ -537,7 +603,8 @@ export function reconcileCiEvidence({
         );
         continue;
       }
-      if (observerIncomplete && !observerWithoutReport) continue;
+      // An observer whose inventory could not be read may hold the report, so no plain missing finding is added.
+      if (observerIncomplete) continue;
       appendIssue(
         report,
         'analysis-artifact-missing',

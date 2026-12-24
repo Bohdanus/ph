@@ -32,7 +32,7 @@ export type OpenRefusal = Readonly<{
   reason: OpenRefusalReason;
   width?: number;
   height?: number;
-  /** Bytes the open needed (`over-budget`). */
+  /** Bytes the open needed (`over-budget`; absent when `detail` is `metadata-limit`). */
   needed?: number;
   /** Bytes still free (`over-budget`). Always bytes; never a pixel limit. */
   available?: number;
@@ -121,10 +121,12 @@ export function admitPngOpen(
   switch (reserved.code) {
     case 'over-budget':
       return { ...base, reason: 'over-budget' };
+    case 'metadata-limit':
+      // The ledger is full of entries, not bytes, so there are no byte figures to report. It clears as holders let go.
+      return { ...base, reason: 'over-budget', detail: 'metadata-limit' };
     default:
-      // tryReserve answers only over-budget for a validated request (final bytes come from a checked header and
-      // peakExtraBytes is validated above); invalid-size, overflow and size-mismatch are unreachable, so they are
-      // defects and are rethrown rather than mapped.
+      // For a validated request (final bytes come from a checked header and peakExtraBytes is validated above)
+      // tryReserve answers only over-budget or metadata-limit. Any other code is a defect and is thrown, not mapped.
       throw new Error(`unexpected ledger refusal on open admission: ${reserved.code}: ${reserved.message}`);
   }
 }

@@ -358,7 +358,7 @@ const REVIEWED = {
   },
   'find-session-id.test.mjs': {
     scope: 'Database and file fixtures live under unique OS temporary directories.',
-    patterns: `database-open:DatabaseSync:write-capable=2 filesystem-write:mkdtempSync=18 filesystem-write:rmSync=18`,
+    patterns: `database-open:DatabaseSync:write-capable=2 filesystem-write:mkdtempSync=19 filesystem-write:rmSync=19`,
   },
   'free-chat-search-agent.test.mjs': {
     scope: 'Subprocess invocation is part of the agent-runner contract; review its command and cwd.',
@@ -642,6 +642,11 @@ const REVIEWED = {
     scope: 'Pure platform, version, and mount parsing predicates; no filesystem writes or subprocesses.',
     patterns: '',
   },
+  'qualify-filters-source-identity.test.mjs': {
+    scope:
+      'Disposable git repositories under unique OS temporary directories, removed after each test; git is run only inside them and the GPU run is an injected stand-in.',
+    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=2 filesystem-write:writeFileSync=1 subprocess:execFileSync=1`,
+  },
   'quiet-command.test.mjs': {
     scope: 'Subprocess invocation is the command-wrapper behavior under test; review command and cwd.',
     patterns: `filesystem-write:mkdtempSync=2 filesystem-write:rmSync=2 filesystem-write:writeFileSync=3 subprocess:spawnSync=2`,
@@ -713,8 +718,8 @@ const REVIEWED = {
   },
   'sync-agent-skills.test.mjs': {
     scope:
-      'Each case creates a disposable project and home under a unique OS temporary directory, copies the sync entrypoint and its lock helper into that fixture, writes canonical skills and generated mirrors only there, probes symlink and drift refusal, and removes the entire fixture after each test; the child Node process uses the fixture home and never reaches the real checkout or network.',
-    patterns: `filesystem-write:mkdirSync=12 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=3 filesystem-write:symlinkSync=5 filesystem-write:writeFileSync=22 subprocess:spawnSync=1`,
+      'Each case creates a disposable project and home under a unique OS temporary directory, copies the sync entrypoint and its lock helper into that fixture, writes canonical skills and generated mirrors only there, probes symlink and drift refusal, and removes the entire fixture after each test; late-edit cases preload a module into the child that applies one write or junction inside the same fixture; the child Node process uses the fixture home and never reaches the real checkout or network.',
+    patterns: `filesystem-write:mkdirSync=14 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=3 filesystem-write:symlinkSync=5 filesystem-write:writeFileSync=24 subprocess:spawnSync=1`,
   },
   'test-write-boundaries.test.mjs': {
     scope: 'Self-test of the boundary scanner; test fixtures are inline strings, no external side effects.',

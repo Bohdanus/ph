@@ -332,6 +332,218 @@ const coverageInput = (attempts, reports, overrides = {}) => ({
   ...overrides,
 });
 
+describe('artifact inventory integrity (PEWORK-1266)', () => {
+  /**
+   * Runs the reconciliation with an artifact endpoint that answers per requested name. `sourceFor` and `observerFor`
+   * return the entries for a name, or `{ response }` to hand back a whole raw response (for a wrong total_count, a
+   * missing one, a non-object entry...).
+   */
+  function inventoryRun({
+    sourceFor = () => [boundaryArtifact()],
+    observerFor = () => [reportArtifact()],
+    observer,
+    observers = [observer ?? observerRun()],
+  } = {}) {
+    const fx = fixture({ observers });
+    const getJson = (endpoint) => {
+      if (!endpoint.includes('/artifacts?')) return fx.getJson(endpoint);
+      const name = new URL(endpoint, 'https://api.example.test').searchParams.get('name');
+      const raw = endpoint.includes('/actions/runs/10/') ? sourceFor(name) : observerFor(name);
+      if (!Array.isArray(raw)) return raw.response;
+      return { total_count: raw.length, artifacts: raw };
+    };
+    return reconcileCiEvidence({ repo: REPO, now: NOW, rolloutSha: ROLLOUT, getJson, ancestorCheck: () => true });
+  }
+
+  const kinds = (report) => report.issues.map((issue) => issue.kind);
+
+  it('passes on a unique valid source and observer artifact (the helper itself is faithful)', () => {
+    const report = inventoryRun();
+
+    expect(report.status).toBe('pass');
+    expect(report.issues).toEqual([]);
+  });
+
+  it('keeps an empty inventory a MISSING receipt and an expired one EXPIRED, not an inventory failure', () => {
+    expect(kinds(inventoryRun({ sourceFor: () => [] }))).toContain('source-boundary-missing');
+    expect(kinds(inventoryRun({ sourceFor: () => [boundaryArtifact({ expired: true })] }))).toContain(
+      'source-boundary-expired'
+    );
+    expect(inventoryRun({ sourceFor: () => [] }).status).toBe('findings');
+  });
+
+  it('keeps a single same-name artifact for the wrong SHA an identity mismatch', () => {
+    const report = inventoryRun({
+      sourceFor: () => [boundaryArtifact({ workflow_run: { id: 10, head_sha: 'f'.repeat(40), head_branch: 'main' } })],
+    });
+
+    expect(kinds(report)).toContain('source-boundary-identity-mismatch');
+  });
+
+  it.each([
+    ['both exact and valid', [boundaryArtifact({ id: 201 }), boundaryArtifact({ id: 202 })]],
+    [
+      'one valid and one for the wrong SHA',
+      [
+        boundaryArtifact({ id: 201 }),
+        boundaryArtifact({ id: 202, workflow_run: { id: 10, head_sha: 'f'.repeat(40), head_branch: 'main' } }),
+      ],
+    ],
+    ['one valid and one expired', [boundaryArtifact({ id: 201 }), boundaryArtifact({ id: 202, expired: true })]],
+  ])('reports two exact-name source artifacts (%s) as ambiguous, never as present or missing', (_label, entries) => {
+    const report = inventoryRun({ sourceFor: () => entries });
+
+    expect(kinds(report)).toContain('source-boundary-ambiguous');
+    expect(kinds(report)).not.toContain('source-boundary-missing');
+    expect(report.status).toBe('incomplete');
+    expect(report.complete).toBe(false);
+  });
+
+  it.each([
+    ['a total larger than the entries returned (truncated)', { total_count: 2, artifacts: [boundaryArtifact()] }],
+    ['a total smaller than the entries returned', { total_count: 0, artifacts: [boundaryArtifact()] }],
+    ['no total_count', { artifacts: [boundaryArtifact()] }],
+    ['a fractional total_count', { total_count: 1.5, artifacts: [boundaryArtifact()] }],
+    ['a string total_count', { total_count: '1', artifacts: [boundaryArtifact()] }],
+    ['a negative total_count', { total_count: -1, artifacts: [boundaryArtifact()] }],
+  ])('treats %s as an incomplete source inventory even though one entry looks valid', (_label, response) => {
+    const report = inventoryRun({ sourceFor: () => ({ response }) });
+
+    expect(kinds(report)).toContain('source-boundary-incomplete');
+    expect(kinds(report)).not.toContain('source-boundary-missing');
+    expect(report.status).toBe('incomplete');
+  });
+
+  it.each([
+    ['an exact entry with no id', boundaryArtifact({ id: undefined })],
+    ['an exact entry with id 0', boundaryArtifact({ id: 0 })],
+    ['an exact entry with a string id', boundaryArtifact({ id: '201' })],
+    ['an exact entry with a fractional id', boundaryArtifact({ id: 1.5 })],
+    ['a null entry', null],
+    ['an array entry', []],
+  ])('treats %s as a malformed source inventory', (_label, entry) => {
+    const report = inventoryRun({ sourceFor: () => [entry] });
+
+    expect(kinds(report)).toContain('source-boundary-incomplete');
+    expect(report.status).toBe('incomplete');
+  });
+
+  it('names the reason an untrusted source inventory was refused', () => {
+    const detail = (response) =>
+      inventoryRun({ sourceFor: () => ({ response }) }).issues.find(
+        (issue) => issue.kind === 'source-boundary-incomplete'
+      ).detail;
+
+    expect(detail({ total_count: 2, artifacts: [boundaryArtifact()] })).toContain('artifact-list-truncated');
+    expect(detail({ total_count: 0, artifacts: [boundaryArtifact()] })).toContain('artifact-list-inconsistent');
+    expect(detail({ artifacts: [boundaryArtifact()] })).toContain('artifact-list-malformed');
+  });
+
+  it('treats two exact-name entries that share one id as malformed rather than as a duplicate pair', () => {
+    const report = inventoryRun({ sourceFor: () => [boundaryArtifact({ id: 201 }), boundaryArtifact({ id: 201 })] });
+
+    expect(kinds(report)).toContain('source-boundary-incomplete');
+    expect(kinds(report)).not.toContain('source-boundary-ambiguous');
+  });
+
+  it('still throws, fail-closed with an error status, when the response has no artifact list at all', () => {
+    const report = inventoryRun({ sourceFor: () => ({ response: { total_count: 1 } }) });
+
+    expect(report.status).toBe('error');
+    expect(report.error).toContain('incomplete artifact list');
+  });
+
+  it('does not let an inventory failure become an analysis-artifact-missing finding for the observer', () => {
+    const observerEntries = [reportArtifact({ id: 301 }), reportArtifact({ id: 302 })];
+    const report = inventoryRun({ observerFor: () => observerEntries });
+
+    expect(kinds(report)).toContain('observer-artifact-ambiguous');
+    expect(kinds(report)).not.toContain('analysis-artifact-missing');
+    expect(report.status).toBe('incomplete');
+    const issue = report.issues.find((entry) => entry.kind === 'observer-artifact-ambiguous');
+    expect(issue.detail).toContain('more than one artifact');
+    expect(issue.detail).not.toContain('retry scan limit');
+  });
+
+  it.each([
+    ['truncated', { total_count: 3, artifacts: [reportArtifact()] }, 'observer-artifact-list-truncated'],
+    ['inconsistent', { total_count: 0, artifacts: [reportArtifact()] }, 'observer-artifact-list-inconsistent'],
+    ['malformed', { artifacts: [reportArtifact()] }, 'observer-artifact-list-malformed'],
+  ])('reports a %s observer inventory with its own reason', (_label, response, reason) => {
+    const report = inventoryRun({ observerFor: () => ({ response }) });
+
+    expect(kinds(report)).toContain(reason);
+    expect(kinds(report)).not.toContain('analysis-artifact-missing');
+    expect(report.status).toBe('incomplete');
+    expect(report.issues.find((entry) => entry.kind === reason).detail).toContain(reason.replace('observer-', ''));
+  });
+
+  describe('across observer retry attempts', () => {
+    const attemptName = (n) => `ci-failure-analysis-10-attempt-1-observer-30-attempt-${n}`;
+    const twoAttempts = () => observerRun({ run_attempt: 2 });
+    const validFor = (n) => reportArtifact({ name: attemptName(n), id: 400 + n });
+    const duplicateFor = (n) => [validFor(n), { ...validFor(n), id: 500 + n }];
+
+    it('keeps an exact usable earlier attempt valid when a later attempt is known absent', () => {
+      const report = inventoryRun({
+        observer: twoAttempts(),
+        observerFor: (name) => (name === attemptName(1) ? [validFor(1)] : []),
+      });
+
+      expect(report.status).toBe('pass');
+    });
+
+    it('keeps an exact usable earlier attempt valid when a later attempt is ambiguous', () => {
+      const report = inventoryRun({
+        observer: twoAttempts(),
+        observerFor: (name) => (name === attemptName(1) ? [validFor(1)] : duplicateFor(2)),
+      });
+
+      expect(report.status).toBe('pass');
+      expect(report.issues).toEqual([]);
+    });
+
+    it('accepts a later usable attempt when an earlier one is ambiguous', () => {
+      const report = inventoryRun({
+        observer: twoAttempts(),
+        observerFor: (name) => (name === attemptName(1) ? duplicateFor(1) : [validFor(2)]),
+      });
+
+      expect(report.status).toBe('pass');
+    });
+
+    it('records an ambiguous attempt as incomplete, not missing, when the other attempt is merely absent', () => {
+      const report = inventoryRun({
+        observer: twoAttempts(),
+        observerFor: (name) => (name === attemptName(1) ? duplicateFor(1) : []),
+      });
+
+      expect(kinds(report)).toContain('observer-artifact-ambiguous');
+      expect(kinds(report)).not.toContain('analysis-artifact-missing');
+      expect(report.status).toBe('incomplete');
+    });
+
+    it('adds no plain missing finding for one observer while another observer inventory could not be read', () => {
+      const report = inventoryRun({
+        observers: [observerRun(), observerRun({ id: 31 })],
+        observerFor: (name) =>
+          name.includes('-observer-30-') ? { response: { total_count: 3, artifacts: [reportArtifact()] } } : [],
+      });
+
+      expect(kinds(report)).toContain('observer-artifact-list-truncated');
+      expect(kinds(report)).not.toContain('analysis-artifact-missing');
+      expect(report.status).toBe('incomplete');
+    });
+
+    it('still reports a plainly absent report on every attempt as missing', () => {
+      const report = inventoryRun({ observer: twoAttempts(), observerFor: () => [] });
+
+      expect(kinds(report)).toContain('analysis-artifact-missing');
+      expect(report.status).toBe('findings');
+    });
+  });
+});
+
 describe('offline reconciliation window coverage proof', () => {
   it('covers forty exact attempts from two complete disjoint twenty-attempt reports', () => {
     const attempts = Array.from({ length: 40 }, (_, index) => coverageAttempt(index + 100));

@@ -1282,3 +1282,138 @@ describe('AssetRegistry document disposal tombstone', () => {
     expect(materialized.close).toHaveBeenCalledOnce();
   });
 });
+
+describe('AssetRegistry byte accounting inputs (PEWORK-1226)', () => {
+  const invalid: Array<[string, number]> = [
+    ['NaN', Number.NaN],
+    ['negative', -1],
+    ['fractional', 1.5],
+    ['Infinity', Number.POSITIVE_INFINITY],
+    ['past the safe integer range', 2 ** 53],
+  ];
+
+  it.each(invalid)('rejects a %s maxCacheBytes and maxCacheEntries at construction', (_label, value) => {
+    expect(() => new AssetRegistry({ maxCacheBytes: value })).toThrow(RangeError);
+    expect(() => new AssetRegistry({ maxCacheEntries: value })).toThrow(RangeError);
+  });
+
+  it('accepts zero and the largest safe integer as limits, and the defaults when omitted', () => {
+    expect(() => new AssetRegistry({ maxCacheBytes: 0, maxCacheEntries: 0 })).not.toThrow();
+    expect(() => new AssetRegistry({ maxCacheBytes: Number.MAX_SAFE_INTEGER })).not.toThrow();
+    expect(() => new AssetRegistry({ maxCacheBytes: undefined, maxCacheEntries: undefined })).not.toThrow();
+    expect(() => new AssetRegistry()).not.toThrow();
+  });
+
+  it.each(invalid)('rejects a %s byteSize override before the producer runs', async (_label, value) => {
+    const registry = new AssetRegistry({ maxCacheBytes: 4 });
+    const producer = vi.fn(() => createOwnedBitmap().bitmap);
+
+    await expect(registry.materialize({ key: 'bad', producer, byteSize: value })).rejects.toBeInstanceOf(RangeError);
+
+    expect(producer).not.toHaveBeenCalled();
+    registry.shutdown();
+  });
+
+  it('keeps accounting exact after a rejected size, so a later valid entry still evicts under the budget', async () => {
+    const registry = new AssetRegistry({ maxCacheBytes: 4 });
+    const poisoned = vi.fn(() => createOwnedBitmap().bitmap);
+    await expect(registry.materialize({ key: 'nan', producer: poisoned, byteSize: Number.NaN })).rejects.toThrow();
+
+    const first = createOwnedBitmap();
+    const second = createOwnedBitmap();
+    (await registry.materialize({ key: 'first', producer: () => first.bitmap, byteSize: 4 })).release();
+    const secondLease = await registry.materialize({ key: 'second', producer: () => second.bitmap, byteSize: 4 });
+
+    // With a poisoned total (NaN) the comparison `cacheBytes > 4` is never true and `first` would stay open.
+    expect(first.close).toHaveBeenCalledOnce();
+    expect(second.close).not.toHaveBeenCalled();
+    secondLease.release();
+    registry.shutdown();
+  });
+
+  it('disposes an unadopted bitmap exactly once and inserts nothing when the computed size overflows', async () => {
+    const registry = new AssetRegistry({ maxCacheBytes: 1024 });
+    const huge = createOwnedBitmap(2 ** 28, 2 ** 28);
+    const producer = vi.fn(() => huge.bitmap);
+
+    await expect(registry.materialize({ key: 'huge', producer })).rejects.toBeInstanceOf(RangeError);
+
+    expect(huge.close).toHaveBeenCalledOnce();
+    // Nothing was cached: the same key produces again instead of hitting a poisoned entry.
+    const small = createOwnedBitmap(2, 2);
+    const lease = await registry.materialize({ key: 'huge', producer: () => small.bitmap });
+    expect(lease.byteSize).toBe(16);
+    expect(small.close).not.toHaveBeenCalled();
+    lease.release();
+    registry.shutdown();
+  });
+
+  it('settles every concurrent waiter on an overflowing size and still closes the bitmap once', async () => {
+    const registry = new AssetRegistry();
+    const huge = createOwnedBitmap(2 ** 28, 2 ** 28);
+    const gate = deferred<ImageBitmap>();
+    const producer = vi.fn(() => gate.promise);
+
+    const waiters = [1, 2, 3].map(() => registry.materialize({ key: 'huge', producer }));
+    gate.resolve(huge.bitmap);
+    const settled = await Promise.allSettled(waiters);
+
+    expect(settled.map((entry) => entry.status)).toEqual(['rejected', 'rejected', 'rejected']);
+    expect(producer).toHaveBeenCalledOnce();
+    expect(huge.close).toHaveBeenCalledOnce();
+    registry.shutdown();
+  });
+
+  it('refuses an entry whose size would push the running total past the safe range', async () => {
+    const registry = new AssetRegistry({ maxCacheBytes: Number.MAX_SAFE_INTEGER });
+    const first = createOwnedBitmap();
+    const second = createOwnedBitmap();
+    const heldLease = await registry.materialize({
+      key: 'first',
+      producer: () => first.bitmap,
+      byteSize: Number.MAX_SAFE_INTEGER,
+    });
+
+    await expect(
+      registry.materialize({ key: 'second', producer: () => second.bitmap, byteSize: 1 })
+    ).rejects.toBeInstanceOf(RangeError);
+
+    expect(second.close).toHaveBeenCalledOnce();
+    // The active lease is untouched by the rejection.
+    expect(first.close).not.toHaveBeenCalled();
+    expect(heldLease.byteSize).toBe(Number.MAX_SAFE_INTEGER);
+    heldLease.release();
+    registry.shutdown();
+  });
+
+  it('treats a zero-byte entry as free and a zero budget as evict-on-release', async () => {
+    const free = new AssetRegistry({ maxCacheBytes: 0 });
+    const zero = createOwnedBitmap();
+    const zeroLease = await free.materialize({ key: 'zero', producer: () => zero.bitmap, byteSize: 0 });
+    zeroLease.release();
+    // A zero-byte entry never exceeds a zero byte budget, so it stays cached.
+    expect(zero.close).not.toHaveBeenCalled();
+
+    const budgeted = new AssetRegistry({ maxCacheBytes: 0 });
+    const sized = createOwnedBitmap();
+    (await budgeted.materialize({ key: 'sized', producer: () => sized.bitmap, byteSize: 1 })).release();
+    expect(sized.close).toHaveBeenCalledOnce();
+    free.shutdown();
+    budgeted.shutdown();
+  });
+
+  it('keeps an entry that is exactly at the byte limit and evicts one byte over it', async () => {
+    const registry = new AssetRegistry({ maxCacheBytes: 4 });
+    const exact = createOwnedBitmap();
+    const over = createOwnedBitmap();
+
+    (await registry.materialize({ key: 'exact', producer: () => exact.bitmap, byteSize: 4 })).release();
+    expect(exact.close).not.toHaveBeenCalled();
+
+    (await registry.materialize({ key: 'over', producer: () => over.bitmap, byteSize: 1 })).release();
+    // 4 + 1 > 4, so the least recently used released entry goes, and only that one.
+    expect(exact.close).toHaveBeenCalledOnce();
+    expect(over.close).not.toHaveBeenCalled();
+    registry.shutdown();
+  });
+});
