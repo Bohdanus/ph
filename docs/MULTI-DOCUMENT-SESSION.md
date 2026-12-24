@@ -117,7 +117,7 @@ A read-only review of the session owner code on local main found the following. 
 workspace store or dispatches the park, switch or close actions yet, so every item is latent until the binding is wired.
 The review was done by a model subagent, not the registered independent review; verify each item before acting.
 
-- **Effect cleanups can dispose a live document.** The provider cleanups keyed on the live document id decide from the
+- **Effect cleanups can dispose a live document.** Fixed under PEWORK-581, with a test. The provider cleanups keyed on the live document id decide from the
   parked set at cleanup time. The dispatcher edits that set synchronously, so a switch A to B followed by B to A before
   React flushes passive effects can run A's pending cleanup while A is live. Skip the cleanup when the dispatcher's
   current document id equals the released id, and add a test. Source verified; the React timing was not reproduced.

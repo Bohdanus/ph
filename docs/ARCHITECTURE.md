@@ -86,23 +86,28 @@ trusting a figure stored here.
 
 - `reducer(state: StoreData, action: StoreAction)`, wired by
   `useReducer(reducer, initialState)`.
-- `Action` is the public union of **34** kinds, with `StoreDispatch` exported beside
+- `Action` is the public union of **35** kinds, with `StoreDispatch` exported beside
   it. `InternalAction` has **3** kinds, `PUBLISH_RUNTIME_PRESENTATION`,
   `ADOPT_LAYER_BITMAPS` and `SET_DURABLE_PRESENTATION`. The reducer accepts
   `StoreAction = Action | InternalAction`; `PublicAction` aliases `Action`, and
   `StoreDispatch` dispatches `PublicAction`.
-- **The reducer has 37 case arms**, covering the public and internal kinds. The
+- **The reducer has 38 case arms**, covering the public and internal kinds. The
   dispatcher registers `ADOPT_LAYER_BITMAPS` and returns without forwarding it.
   `SET_ORIGINAL_IMAGE` is a public typed no-op with no production writer or
   corresponding store field. The reducer's `never` guard makes missing arms a
   typecheck error.
-- **The dispatcher intercepts ten kinds** in `INTERCEPTED_STORE_ACTION_TYPES`:
+- **The dispatcher intercepts eleven kinds** in `INTERCEPTED_STORE_ACTION_TYPES`:
   `PROMOTE_LAYER_PRESENTATIONS`, `ADOPT_LAYER_BITMAPS`,
   `PUBLISH_RUNTIME_PRESENTATION`, `REORDER_LAYERS`, `COMMIT_DOCUMENT_EDIT`,
   `APPLY_HISTORY_REPLAY`, `REPLACE_DOCUMENT`, `SWITCH_DOCUMENT`,
-  `RELEASE_PARKED_DOCUMENT`, `CLOSE_LIVE_DOCUMENT`. Its default calls `reducer()`
+  `RELEASE_PARKED_DOCUMENT`, `CLOSE_LIVE_DOCUMENT`, `PARK_LIVE_DOCUMENT`. Its default calls `reducer()`
   outside React against the current state before `rawDispatch`, so a second
   dispatch in the same batch sees the first transition.
+- **The workspace shell** is the state with no live document while others are
+  parked. `PARK_LIVE_DOCUMENT` enters it; nothing in production dispatches it
+  yet. `dispatchAction()` then refuses every kind that `SHELL_ACTION_POLICY` does
+  not allow, `REPLACE_DOCUMENT` included, so no route can publish a document that
+  no session owns.
 
 `StoreData` has **48** top-level fields. These comprise nine refs, eleven
 function-valued handles, five file/image fields, one tool field, three layer fields,
