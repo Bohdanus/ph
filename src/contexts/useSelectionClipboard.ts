@@ -220,12 +220,16 @@ export const useSelectionClipboard = () => {
       const width = currentClipboard.pos.width || currentClipboard.bitmap.width;
       const height = currentClipboard.pos.height || currentClipboard.bitmap.height;
       assertWithinDocumentPixelBudget({ width, height }, 'Clipboard image');
-      const centerPos = centredPastePos(currentState, width, height);
-      const created = await createLayerFromBitmapRef.current({
-        bitmap: cloneBitmapToCanvas(currentClipboard.bitmap),
-        name: getNextLayerName(Object.values(currentState.layers ?? {})),
-        pos: centerPos,
-      });
+      const created = await createLayerFromBitmapRef.current(
+        {
+          bitmap: cloneBitmapToCanvas(currentClipboard.bitmap),
+          name: getNextLayerName(Object.values(currentState.layers ?? {})),
+          pos: centredPastePos(currentState, width, height),
+        },
+        false,
+        undefined,
+        (latest) => centredPastePos(latest, width, height)
+      );
       if (!created) return false;
     } catch (error) {
       console.error('Unable to paste selection clipboard', error);
@@ -252,12 +256,16 @@ export const useSelectionClipboard = () => {
     try {
       const { bitmap } = image;
       assertWithinDocumentPixelBudget({ width: bitmap.width, height: bitmap.height }, 'Clipboard image');
-      const pos = centredPastePos(getCurrentState(), bitmap.width, bitmap.height);
-      const created = await createLayerFromBitmapRef.current({
-        bitmap,
-        name: getNextLayerName(Object.values(getCurrentState().layers ?? {})),
-        pos,
-      });
+      const created = await createLayerFromBitmapRef.current(
+        {
+          bitmap,
+          name: getNextLayerName(Object.values(getCurrentState().layers ?? {})),
+          pos: centredPastePos(getCurrentState(), bitmap.width, bitmap.height),
+        },
+        false,
+        undefined,
+        (latest) => centredPastePos(latest, bitmap.width, bitmap.height)
+      );
       if (!created) {
         bitmap.close();
         return false;
