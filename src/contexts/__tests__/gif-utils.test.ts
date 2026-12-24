@@ -471,6 +471,33 @@ describe('GIF visible-only palette (PEWORK-633)', () => {
     for (let pixel = visible; pixel < pixels.length; pixel += 1) expect(indices[pixel]).toBe(0);
   });
 
+  it('gives the same GIF whatever the discarded pixels hold, when the visible pixels are the same', async () => {
+    // The card's own A/B shape: two frames whose visible pixels are identical and whose discarded
+    // (alpha at or below 127) pixels differ in colour and alpha. The loud frame carries every 4-bit RGB
+    // bin among its discarded pixels, enough to crowd a 255-entry palette if they were allowed into it.
+    // Discarded pixels only ever land on the reserved slot, so a palette built from visible pixels
+    // alone makes the two files byte-identical.
+    const visibleColors = Array.from({ length: 40 }, (_, index) => [
+      (index * 29) & 255,
+      (index * 71) & 255,
+      (index * 5) & 255,
+    ]);
+    const build = (discardedColor: (bin: number) => number[]) => {
+      const pixels: number[][] = [];
+      for (let index = 0; index < 120; index += 1) pixels.push([...visibleColors[index % visibleColors.length], 255]);
+      for (let bin = 0; bin < 4096; bin += 1) pixels.push(discardedColor(bin));
+      return new Uint8ClampedArray(pixels.flat());
+    };
+    const quiet = build(() => [0, 0, 0, 0]);
+    const loud = build((bin) => [(bin >> 8) * 16 + 8, ((bin >> 4) & 15) * 16 + 8, (bin & 15) * 16 + 8, bin % 128]);
+    expect(quiet).not.toEqual(loud);
+
+    const width = quiet.length / 4;
+    const first = await encodeBytes(width, 1, quiet);
+    const second = await encodeBytes(width, 1, loud);
+    expect(Array.from(second)).toEqual(Array.from(first));
+  });
+
   it('samples visible pixels only, in raster order, and leaves uniform frames untouched', () => {
     const data = new Uint8ClampedArray([1, 1, 1, 255, 9, 9, 9, 0, 2, 2, 2, 128, 8, 8, 8, 127]);
     expect(Array.from(visiblePixelSample(data))).toEqual([1, 1, 1, 255, 2, 2, 2, 128]);

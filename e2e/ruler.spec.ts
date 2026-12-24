@@ -145,6 +145,91 @@ test.describe('the Ruler tool', () => {
     await expect(undo).toBeDisabled();
   });
 
+  test.describe('taking hold of a standing line (PEWORK-1032)', () => {
+    const READOUTS = ['x', 'y', 'w', 'h', 'a', 'd1', 'd2'] as const;
+    const snapshot = async (page: Page) => {
+      const values: Record<string, string> = {};
+      for (const id of READOUTS) values[id] = (await readout(page, `ruler-${id}`).textContent()) ?? '';
+      return values;
+    };
+
+    /** Selects the Ruler and drags a straight vertical line, returning the screen points of its two ends. */
+    const drawVerticalLine = async (page: Page) => {
+      await clickToolButton(page, 'eyedropper');
+      await openToolFlyout(page, 'eyedropper');
+      await selectFromFlyout(page, { toolName: 'ruler', label: 'Ruler Tool' });
+      await expectRulerActive(page);
+      const box = (await page.getByTestId('workspace-canvas').boundingBox())!;
+      const from = { x: box.x + box.width * 0.3, y: box.y + box.height * 0.3 };
+      const to = { x: box.x + box.width * 0.3, y: box.y + box.height * 0.6 };
+      await page.mouse.move(from.x, from.y);
+      await page.mouse.down();
+      await page.mouse.move(to.x, to.y, { steps: 8 });
+      await page.mouse.up();
+      await expect(readout(page, 'ruler-d1')).not.toHaveText('');
+      return { from, to };
+    };
+
+    test('a press on an end pulls that end and leaves the other where it was', async ({ page }) => {
+      test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
+      const { to } = await drawVerticalLine(page);
+      const before = await snapshot(page);
+      expect(before.w).toBe('0 px');
+
+      await page.mouse.move(to.x, to.y);
+      await page.mouse.down();
+      await page.mouse.move(to.x + 90, to.y, { steps: 6 });
+      await page.mouse.up();
+
+      // The pulled end moved sideways only. A fresh line begun at that end would have a different start,
+      // so an unchanged X, Y and H are what separate pulling an end from drawing a new measurement.
+      await expect(readout(page, 'ruler-w')).not.toHaveText('0 px');
+      await expect(readout(page, 'ruler-x')).toHaveText(before.x);
+      await expect(readout(page, 'ruler-y')).toHaveText(before.y);
+      await expect(readout(page, 'ruler-h')).toHaveText(before.h);
+      await expect(page.getByRole('button', { name: /undo/i }).first(), 'no history state').toBeDisabled();
+    });
+
+    test('a press on the body carries the whole line, keeping its length and angle', async ({ page }) => {
+      test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
+      const { from, to } = await drawVerticalLine(page);
+      const before = await snapshot(page);
+      const middle = { x: from.x, y: (from.y + to.y) / 2 };
+
+      await page.mouse.move(middle.x, middle.y);
+      await page.mouse.down();
+      await page.mouse.move(middle.x + 60, middle.y, { steps: 6 });
+      await page.mouse.up();
+
+      // Carried rather than redrawn: the line is the same length and still vertical, but it starts elsewhere.
+      await expect(readout(page, 'ruler-x')).not.toHaveText(before.x);
+      await expect(readout(page, 'ruler-y')).toHaveText(before.y);
+      await expect(readout(page, 'ruler-d1')).toHaveText(before.d1);
+      await expect(readout(page, 'ruler-w')).toHaveText('0 px');
+      await expect(readout(page, 'ruler-a')).toHaveText(before.a);
+      await expect(page.getByRole('button', { name: /undo/i }).first(), 'no history state').toBeDisabled();
+    });
+
+    test('Escape during a drag puts the previous line back', async ({ page }) => {
+      test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
+      const { to } = await drawVerticalLine(page);
+      const before = await snapshot(page);
+
+      await page.mouse.move(to.x, to.y);
+      await page.mouse.down();
+      await page.mouse.move(to.x + 90, to.y, { steps: 6 });
+      // Mid-gesture the pulled end is live, so the bar shows the line the pointer is holding.
+      await expect(readout(page, 'ruler-w')).not.toHaveText('0 px');
+
+      await page.keyboard.press('Escape');
+      await expect.poll(() => snapshot(page), 'the standing line is back as soon as Escape lands').toEqual(before);
+
+      // Releasing afterwards must not publish anything: the gesture is over.
+      await page.mouse.up();
+      expect(await snapshot(page)).toEqual(before);
+    });
+  });
+
   test('Shift+I cycles the I tile between the Eyedropper, Color Sampler, and the Ruler', async ({ page }) => {
     test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
 
