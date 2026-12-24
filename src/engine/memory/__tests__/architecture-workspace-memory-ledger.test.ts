@@ -995,3 +995,11 @@ describe('finite metadata for zero-byte pressure', () => {
     expect(ledger.snapshot()).toMatchObject({ openReservations: 0, liveAllocations: 0, availableBytes: 0 });
   });
 });
+
+describe('an identity that is undefined', () => {
+  it('is still released, not mistaken for an unknown holder', () => {
+    const ledger = new WorkspaceMemoryLedger(100);
+    ledger.adopt(undefined as unknown as object, 60).release();
+    expect(ledger.snapshot().liveBytes).toBe(0);
+  });
+});

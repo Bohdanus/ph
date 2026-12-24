@@ -445,8 +445,9 @@ export class WorkspaceMemoryLedger {
 
   /** Release exactly the reference named by a capability; stale and foreign capabilities are harmless no-ops. */
   #releaseHolderCapability(capability: HolderCapability): boolean {
-    const identity = this.#holderIdentities.get(capability);
-    if (identity === undefined) return false;
+    // `has`, not the value: `undefined` passed as an identity would otherwise stay charged forever.
+    if (!this.#holderIdentities.has(capability)) return false;
+    const identity = this.#holderIdentities.get(capability) as AllocationIdentity;
     const entry = this.#allocations.get(identity);
     if (!entry || !entry.holders.delete(capability)) {
       this.#holderIdentities.delete(capability);
