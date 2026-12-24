@@ -370,6 +370,41 @@ describe('render worker core rules', () => {
     expect(posted.some((m) => m.type === 'accepted' && m.operationId === 'retry')).toBe(true);
   });
 
+  it('caps what a refusal sends back, whichever refusal it is (PEWORK-1170)', async () => {
+    const huge = 'x'.repeat(100_000);
+    const { posted, handle } = core();
+    await handle(exec('a'));
+    await handle(exec(huge));
+    expect(posted.at(-1)).toMatchObject({ code: 'not-initialized', operationId: null });
+    await handle(init);
+    await handle(exec(huge, { sessionId: 'other' }));
+    expect(posted.at(-1)).toMatchObject({ code: 'wrong-identity', operationId: null });
+    await handle({ ...ID, type: huge });
+    expect(posted.at(-1)).toMatchObject({ code: 'invalid-request' });
+    for (const message of posted) expect(JSON.stringify(message).length).toBeLessThan(1_000);
+  });
+
+  it('refuses a protocol 5 client at initialize, with a code that client can read (PEWORK-1170)', async () => {
+    const { posted, handle } = core();
+    await handle({ ...init, protocolVersion: 5 });
+    expect(posted).toEqual([expect.objectContaining({ type: 'error', code: 'protocol-mismatch', operationId: null })]);
+  });
+
+  it('does not count a queue-full refusal against the generation limit (PEWORK-1170)', async () => {
+    const { posted, handle } = core({ maxQueued: 1, maxAcceptedOperations: 2 });
+    await handle(init);
+    await handle(exec('first'));
+    await handle(exec('second'));
+    expect(posted.at(-1)).toMatchObject({ code: 'queue-full', operationId: 'second' });
+    for (let i = 0; i < 50 && !posted.some((m) => m.type === 'result'); i++) {
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 1);
+      });
+    }
+    await handle(exec('second'));
+    expect(posted.some((m) => m.type === 'accepted' && m.operationId === 'second')).toBe(true);
+  });
+
   it('refuses work before initialize and a second identity after it', async () => {
     const { posted, handle } = core();
     await handle(exec('a'));

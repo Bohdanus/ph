@@ -180,6 +180,10 @@ function gpuCounts(result: unknown): CompositeFrameStats['gpu'] {
   return { uploaded: r.uploaded, reused: r.reused, evicted: typeof r.evicted === 'number' ? r.evicted : 0 };
 }
 
+/** Longest operation ID accepted or echoed, and longest error message posted. */
+const MAX_OPERATION_ID_LENGTH = 256;
+const MAX_ERROR_MESSAGE_LENGTH = 512;
+
 function sameGrid(a: CompositeGrid, b: CompositeGrid): boolean {
   return a.width === b.width && a.height === b.height && a.tileSize === b.tileSize;
 }
@@ -228,13 +232,15 @@ export function createRenderWorkerCore(post: PostResponse, options: RenderWorker
   };
 
   function error(id: MessageIdentity, operationId: string | null, code: WorkerErrorCode, message: string) {
-    post({ ...id, type: 'error', operationId, code, message }, []);
+    // Every refusal passes here, so none of them echoes input of unbounded size.
+    const echoed = operationId !== null && operationId.length > MAX_OPERATION_ID_LENGTH ? null : operationId;
+    post({ ...id, type: 'error', operationId: echoed, code, message: message.slice(0, MAX_ERROR_MESSAGE_LENGTH) }, []);
   }
 
   function canAcceptOperation(id: MessageIdentity, operationId: string): boolean {
     // Length first: an oversized ID is neither hashed nor sent back. This client's IDs are short.
-    if (operationId.length > 256) {
-      error(id, null, 'invalid-request', 'operation ID exceeds 256 characters');
+    if (operationId.length > MAX_OPERATION_ID_LENGTH) {
+      error(id, null, 'invalid-request', `operation ID exceeds ${MAX_OPERATION_ID_LENGTH} characters`);
       return false;
     }
     if (seenOperations.has(operationId)) {
@@ -545,8 +551,9 @@ export function createRenderWorkerCore(post: PostResponse, options: RenderWorker
   }
 
   function acceptComposite(id: MessageIdentity, req: CompositeRequest): void {
-    if (!canAcceptOperation(id, req.operationId)) return;
+    // Read before the ID is judged: the client counts an upload as held as soon as it posts it.
     const { job, unknown, misfit } = resolveComposite(req);
+    if (!canAcceptOperation(id, req.operationId)) return;
     if (req.revision <= lastRevision) {
       error(id, req.operationId, 'revision-order', `revision must be greater than ${lastRevision}`);
       return;
