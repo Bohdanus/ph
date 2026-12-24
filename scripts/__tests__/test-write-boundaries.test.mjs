@@ -305,7 +305,7 @@ const REVIEWED = {
   'install-e2e-browser.test.mjs': {
     scope:
       'Creates synthetic browser installs and lock files in unique OS temporary directories, using local fake download children and cleanup.',
-    patterns: `filesystem-write:mkdtemp=1 subprocess:spawn=1 filesystem-write:rm=1 filesystem-write:writeFile=10 filesystem-write:mkdir=4`,
+    patterns: `filesystem-write:mkdtemp=1 subprocess:spawn=1 filesystem-write:rm=2 filesystem-write:writeFile=15 filesystem-write:mkdir=5`,
   },
   'windows-job-supervisor.test.mjs': {
     scope: 'Runs the native Windows supervisor checks in a bounded child process, with no direct writes by this test.',
