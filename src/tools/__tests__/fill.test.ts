@@ -595,7 +595,7 @@ describe('magicEraser matching boundary (PEWORK-1364, current behaviour)', () =>
     return data;
   };
   const erase = (data: Uint8ClampedArray, args: Partial<FillToolArgs> = {}) =>
-    writtenPixels(run(magicEraser, data, fillArgs({ toolName: 'magic-eraser', alpha: 1, ...args })));
+    writtenPixels(run(magicEraser, data, fillArgs({ toolName: 'magic-eraser', alpha: 1, tolerance: 32, ...args })));
 
   /** Two touching pixels: the seed at (0,0) and a neighbour at (1,0) that differs by the given colour. */
   const pair = (seed: [number, number, number, number], neighbour: [number, number, number, number]) =>
