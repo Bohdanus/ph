@@ -1658,6 +1658,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         ids.flatMap((documentId) => [
           () => getAssetRegistry().disposeDocument(documentId),
           () => presentationScope.releaseDocument(documentId),
+          // A release that failed earlier left its charge held; teardown drops the last references.
+          () => getAssetRegistry().settleDocumentReleases(documentId),
         ])
       );
     };
@@ -2529,6 +2531,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const registry = getAssetRegistry();
       const generation = registry.getDocumentGeneration(documentId);
       let releasePresentation = false;
+      // The photo's memory charge is returned only after every step below has succeeded.
+      registry.holdDocumentReleases(documentId);
       try {
         finishDisposals([
           () => {
@@ -2545,6 +2549,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             if (releasePresentation) presentationScope.releaseDocument(documentId);
           },
         ]);
+        // Before the markers are lifted, so a re-entrant switch from a release is still refused.
+        registry.settleDocumentReleases(documentId);
         parked.delete(documentId);
         releasing.delete(documentId);
       } finally {

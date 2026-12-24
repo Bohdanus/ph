@@ -362,3 +362,54 @@ describe('disposal failure recovery', () => {
     expect(dispose).toHaveBeenCalledWith('r1055-down-b');
   });
 });
+
+describe('a parked photo keeps its memory charge until it is really released (PEWORK-581)', () => {
+  function parkedWithCharge(tag: string) {
+    const result = setup();
+    openPhoto(result, `p581-${tag}-a`, 'A', false);
+    openPhoto(result, `p581-${tag}-b`, 'B', true);
+    const returned = vi.fn();
+    getAssetRegistry().attachDocumentRelease(`p581-${tag}-a`, returned);
+    return { result, id: `p581-${tag}-a`, returned };
+  }
+
+  it('returns the charge after the bitmaps are closed, not before', () => {
+    const { result, id, returned } = parkedWithCharge('order');
+    const closed = vi.spyOn(DocumentPresentationScope.prototype, 'releaseDocument');
+
+    release(result, id);
+
+    expect(returned).toHaveBeenCalledTimes(1);
+    expect(closed.mock.invocationCallOrder.at(-1)!).toBeLessThan(returned.mock.invocationCallOrder[0]!);
+  });
+
+  it('keeps the charge when closing the bitmaps throws, and returns it once on retry', () => {
+    const { result, id, returned } = parkedWithCharge('close');
+    vi.spyOn(DocumentPresentationScope.prototype, 'releaseDocument').mockImplementationOnce(() => {
+      throw BOOM;
+    });
+
+    expect(() => release(result, id)).toThrow(BOOM);
+    expect(returned).not.toHaveBeenCalled();
+
+    release(result, id);
+    release(result, id);
+    expect(returned).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns a charge still held by a failed release when the provider unmounts', () => {
+    const { result, unmount } = renderHook(useHarness, { wrapper: StoreProvider });
+    openPhoto(result, 'p581-down-a', 'A', false);
+    openPhoto(result, 'p581-down-b', 'B', true);
+    const returned = vi.fn();
+    getAssetRegistry().attachDocumentRelease('p581-down-a', returned);
+    vi.spyOn(DocumentPresentationScope.prototype, 'releaseDocument').mockImplementationOnce(() => {
+      throw BOOM;
+    });
+    expect(() => release(result, 'p581-down-a')).toThrow(BOOM);
+
+    unmount();
+
+    expect(returned).toHaveBeenCalledTimes(1);
+  });
+});

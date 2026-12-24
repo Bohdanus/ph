@@ -146,6 +146,8 @@ export class AssetRegistry {
   private readonly documentInvalidationEpochs = new Map<string, number>();
   private readonly disposedDocuments = new Set<string>();
   private readonly documentReleases = new Map<string, Array<() => void>>();
+  /** Documents whose releases `disposeDocument` must leave attached until they are settled. */
+  private readonly heldReleases = new Set<string>();
   private readonly failedReleases: DocumentReleaseFailure[] = [];
   private readonly onReleaseError: ((failure: DocumentReleaseFailure) => void) | undefined;
   private readonly cache = new Map<string, CacheEntry>();
@@ -544,6 +546,21 @@ export class AssetRegistry {
     for (const release of list) this.runRelease(documentId, release);
   }
 
+  /**
+   * Keeps a document's releases (its memory charges) attached through `disposeDocument`, for a caller with more to let
+   * go of afterwards. Returning a charge first would admit new work against memory a failed close still holds.
+   * `shutdown` runs them regardless.
+   */
+  holdDocumentReleases(documentId: string): void {
+    this.heldReleases.add(documentId);
+  }
+
+  /** Runs the releases held for a document, once. Call when everything they pay for is gone. */
+  settleDocumentReleases(documentId: string): void {
+    this.heldReleases.delete(documentId);
+    this.runDocumentReleases(documentId);
+  }
+
   disposeDocument(documentId: string): void {
     this.documentInvalidationEpochs.set(documentId, (this.documentInvalidationEpochs.get(documentId) ?? 0) + 1);
     if (this.disposedDocuments.has(documentId)) return;
@@ -560,7 +577,7 @@ export class AssetRegistry {
       entry.invalidated = true;
       if (entry.retainCount === 0) steps.push(() => this.removeCacheEntry(key, entry));
     }
-    steps.push(() => this.runDocumentReleases(documentId));
+    if (!this.heldReleases.has(documentId)) steps.push(() => this.runDocumentReleases(documentId));
     finishDisposals(steps);
   }
 
