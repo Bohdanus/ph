@@ -153,6 +153,7 @@ const BUDGETED = [
   'publication-graph.test.mjs',
   'publish-main-ssh.test.mjs',
   'publish-main.cli.review.test.mjs',
+  'qualify-filters-source-identity.test.mjs',
   'quiet-command.test.mjs',
   'reconcile-report.test.mjs',
   'recover-stale-auto-merge.test.mjs',
