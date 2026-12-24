@@ -174,7 +174,9 @@ function custodyBlocker(pin) {
     return { code: 'tip-moved', message: `${branch} moved after it was examined` };
   }
   // A merge that keeps our side leaves the status empty while it is still unfinished.
-  if (gitValue(['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'], worktreePath) !== null) {
+  // Asked of the file, because a tag or branch named MERGE_HEAD would answer a revision query.
+  const mergeHead = gitValue(['rev-parse', '--path-format=absolute', '--git-path', 'MERGE_HEAD'], worktreePath);
+  if (mergeHead === null || existsSync(mergeHead)) {
     return { code: 'merge-in-progress', message: `${branch} has a merge in progress` };
   }
   const index = gitRaw(['ls-files', '-v', '-z'], worktreePath);
@@ -372,9 +374,10 @@ export function releaseWorktree(
     for (const p of paths) if (!releasedLocks.includes(p)) releasedLocks.push(p);
   };
   const releaseOne = (release) => {
-    lost ??= custodyBlocker(pin);
     if (lost) return;
     try {
+      lost = custodyBlocker(pin);
+      if (lost) return;
       release();
     } catch (error) {
       // Another agent taking a claim, or a busy board. What was already released stays reported.
@@ -572,8 +575,8 @@ export function formatReport(results, { dryRun = false } = {}) {
   }
 
   const skipped = results.filter((r) => r.skipped);
-  for (const r of skipped.filter((row) => row.skipCode === 'roster-unreadable')) {
-    lines.push(`merge-release: INCOMPLETE — ${r.skipped}; claims stay held`);
+  for (const r of skipped.filter((row) => ['roster-unreadable', 'examine-failed'].includes(row.skipCode))) {
+    lines.push(`merge-release: INCOMPLETE — ${r.branch}: ${r.skipped}; claims stay held`);
   }
   const heldBack = skipped.filter((r) => (r.held?.claims.length ?? 0) + (r.held?.locks.length ?? 0) > 0);
   if (heldBack.length > 0) {

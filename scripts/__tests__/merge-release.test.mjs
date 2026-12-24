@@ -787,6 +787,20 @@ describe('release custody — the checkout must still be what was examined', () 
     expect(formatReport([result]).join('\n')).toMatch(/STOPPED before finishing/);
   });
 
+  it('does not promise in a dry run what it would refuse', () => {
+    const { path, board, request } = landed('dry');
+    git(['update-index', '--assume-unchanged', 'file.txt'], path);
+
+    expect(releaseWorktree(board, { ...request, dryRun: true })).toMatchObject({ skipCode: 'index-flags' });
+  });
+
+  it('is not misled by a tag named MERGE_HEAD', () => {
+    const { id, board, request } = landed('marker');
+    git(['tag', 'MERGE_HEAD', 'main']);
+
+    expect(releaseWorktree(board, request)).toMatchObject({ releasedClaims: [id] });
+  });
+
   it('does not take a file system monitor word that nothing changed', () => {
     const { path, board, request } = landed('monitor');
     const monitor = join(dir, 'silent-monitor.sh');
@@ -941,6 +955,7 @@ describe('release custody — the checkout must still be what was examined', () 
 
     expect(results).toHaveLength(2);
     expect(results.find((r) => r.branch === 'feat/broken')).toMatchObject({ skipCode: 'examine-failed' });
+    expect(formatReport(results).join('\n')).toMatch(/INCOMPLETE — feat\/broken: .*database is locked/);
   });
 
   // Only a case-insensitive file system can name one directory two ways.
