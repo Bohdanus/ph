@@ -99,13 +99,16 @@ result applies only to that command and range; it does not prove a general root 
 ## Live run triage
 
 ```bash
-node scripts/ci-brief.mjs <run-id> [--base <previous-main-run-id>]
+node scripts/ci-brief.mjs <run-id> [--attempt N] [--base <previous-main-run-id>] [--base-attempt N]
 ```
 
 `ci-brief` reads completed red jobs through the job-scoped Actions logs endpoint, so it can report
 failure names while other jobs in the workflow are still running. It downloads at most 20 job logs,
 capped at 8 MiB each, and returns a partial or missing-log warning when it cannot read every red
 job. It never treats an unfinished workflow or incomplete log comparison as acceptable.
+
+Each run is read at one attempt: the selected one, or the latest when the command starts. The brief
+names that attempt and says how many jobs a partial rerun carried over from an earlier attempt.
 
 ## Standalone tools
 
