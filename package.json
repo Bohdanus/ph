@@ -25,6 +25,7 @@
     "preview": "vite preview",
     "test": "node scripts/ph-heavy.mjs test -- vitest --run --exclude '**/*.performance.test.ts'",
     "test:meta": "vitest --run scripts/__tests__/test-write-boundaries.test.mjs scripts/__tests__/suite-budgets.test.mjs scripts/__tests__/e2e-timeout-contract.test.mjs scripts/__tests__/docs-index.test.mjs scripts/__tests__/agents-citations.test.mjs scripts/__tests__/tool-descriptions.test.mjs scripts/__tests__/skills-mirrors.test.mjs scripts/__tests__/sync-agent-skills.test.mjs src/tools/descriptions/__tests__/toolDescriptions.test.ts src/contexts/__tests__/architecture-workspace-session-contract.test.ts src/contexts/__tests__/history-writer-census.test.ts",
+    "test:smoke": "node scripts/gate-smoke.mjs",
     "test:staged": "node scripts/test-staged.mjs",
     "test:integration": "vitest --run src/contexts/__tests__/psd-utils.test.ts src/hooks/__tests__/useApp.psd.test.ts",
     "test:e2e": "node scripts/e2e-run.mjs",

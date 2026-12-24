@@ -40,7 +40,10 @@ describe('EC2 remote invocation', () => {
     ]);
     expect(invocation.input).toContain('git -C "$root" worktree add --detach "$worktree" "$commit"');
     expect(invocation.input).toContain('created=1');
-    expect(invocation.input).toContain('npm run gate:push');
+    expect(invocation.input).toContain('npm run --silent test:meta');
+    expect(invocation.input).toContain('npm run --silent test -- --silent');
+    expect(invocation.input).toContain('npm run --silent test:performance');
+    expect(invocation.input).not.toContain('npm run gate:push');
     expect(invocation.input).toContain('trap cleanup EXIT');
     expect(invocation.input).toContain("trap 'exit 143' TERM");
     expect(invocation.input).not.toContain('git reset --hard');

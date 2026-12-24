@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Run the current push test gate on EC2 in an isolated checkout. */
+/** Run the on-demand metadata, full-unit, and performance profile on EC2 in an isolated checkout. */
 import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -140,7 +140,9 @@ git -C "$root" worktree add --detach "$worktree" "$commit"
 created=1
 cd "$worktree"
 npm ci
-npm run gate:push
+npm run --silent test:meta
+npm run --silent test -- --silent
+npm run --silent test:performance
 `;
 
 export function createRemoteInvocation(commit, runId) {
@@ -187,7 +189,7 @@ export async function run({ ref, timeoutMs, log = console.log } = {}) {
   const commit = resolveCommit(ref);
   const lock = new Lock(timeoutMs ?? DEFAULT_WAIT);
   lock.acquire();
-  log(`[ec2-unit-offload] lock acquired; running gate:push for ${commit}`);
+  log(`[ec2-unit-offload] lock acquired; running meta, full unit, and performance checks for ${commit}`);
   const controller = new AbortController();
   let lost = false;
   let interrupted = false;
@@ -213,8 +215,8 @@ export async function run({ ref, timeoutMs, log = console.log } = {}) {
     status = lost || interrupted ? 1 : result.status;
     log(
       status === 0
-        ? `[ec2-unit-offload] gate:push passed for ${commit}`
-        : `[ec2-unit-offload] gate:push failed (exit ${status})`
+        ? `[ec2-unit-offload] full unit profile passed for ${commit}`
+        : `[ec2-unit-offload] full unit profile failed (exit ${status})`
     );
   } finally {
     clearInterval(timer);
@@ -236,7 +238,7 @@ async function main(argv) {
   }
   if (options.help) {
     console.log(
-      'Usage: npm run test:ec2:unit [-- <full-sha-or-local-branch>] [--timeout <wait-ms>]\nAlways acquires the EC2 unit-test lock; remote execution uses an isolated worktree and npm run gate:push.'
+      'Usage: npm run test:ec2:unit [-- <full-sha-or-local-branch>] [--timeout <wait-ms>]\nAlways acquires the EC2 unit-test lock; remote execution uses an isolated worktree and runs meta checks, the full unit suite, and performance checks.'
     );
     return 0;
   }

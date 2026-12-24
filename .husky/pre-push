@@ -1,17 +1,8 @@
 #!/usr/bin/env sh
-# The full app unit suite and isolated flood-fill scaling guard, once per push.
-#
-# It is here rather than in `gate:commit` because the commit gate runs no app
-# test at all. The full unit suite runs first; the timing-sensitive flood-fill
-# scaling cases run afterwards with one Vitest worker so the broader parallel
-# suite cannot distort their measurement. Both scripts are available on demand.
-#
-# `tsc` and `build` are deliberately NOT repeated here. An earlier version
-# re-ran all of `gate:commit` and bought nothing with it: a rebase or a
-# `--no-verify` commit that broke the build is caught by the `ci` job in about a
-# minute, and re-running several seconds of deterministic checks to protect a
-# shorter suite run is how a gate ends up `--no-verify`'d along with everything
-# else.
+# The push gate, once per push. `scripts/gate-push.mjs` picks its list from PH_HEAVY_REQUIRE_PROTECTION, set
+# below: a push that updates a `main` runs `test:meta`, `tsc`, `build` and `test:smoke`; any other push runs
+# `test:meta` alone. The full unit suite and the flood-fill scaling guard run in hosted CI on the published
+# SHA, and both scripts stay available on demand.
 set -e
 
 # PEWORK-268 / PEDEC-30: a push that updates refs/heads/main is a publication. Its gate must hold the heavy
@@ -42,8 +33,8 @@ export PH_PUSHED_SHAS
 
 node scripts/stale-branch-files.mjs
 
-# PEWORK-410: `main` of origin and mirror is published only by `scripts/publish-main.mjs`, which runs the full
-# gate once before the first push. Each of its two legs proves that here; any other push to those refs is
+# PEWORK-410: `main` of origin and mirror is published only by `scripts/publish-main.mjs`, which runs the
+# publication gate once before the first push. Each of its two legs proves that here; any other push to those refs is
 # refused before the gate, so nothing reaches one remote alone. Exit 3 means "not a publication": a `main`
 # of some other remote, which goes on as before.
 if [ -n "$PH_HEAVY_REQUIRE_PROTECTION" ]; then
@@ -59,8 +50,8 @@ if [ -n "$PH_HEAVY_REQUIRE_PROTECTION" ]; then
 	esac
 fi
 
-# A push whose every commit has a tree the full gate already passed on this machine (the mirror push right
-# after the origin push of the same commit) reuses that pass instead of re-running the suite. Anything
+# A push whose every commit has a tree this gate list already passed on this machine (a repeat push of the
+# same tree) reuses that pass instead of running the gate again. Anything
 # unproven runs the gate below, as before; PH_PUSH_GATE_FORCE=1 always does. See
 # scripts/lib/push-gate-stamp.mjs.
 # shellcheck disable=SC2086

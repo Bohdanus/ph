@@ -1,4 +1,4 @@
-import { PUSH_GATE_COMMANDS } from '../gate-push.mjs';
+import { gateCommandsFor } from '../gate-push.mjs';
 import { checkPush, gateDefinitionHash } from './push-gate-stamp.mjs';
 
 /**
@@ -8,11 +8,16 @@ import { checkPush, gateDefinitionHash } from './push-gate-stamp.mjs';
  */
 export function runCheck(
   shas,
-  { cwd = process.cwd(), write = (line) => process.stderr.write(`${line}\n`), check = checkPush } = {}
+  {
+    cwd = process.cwd(),
+    env = process.env,
+    write = (line) => process.stderr.write(`${line}\n`),
+    check = checkPush,
+  } = {}
 ) {
   let verdict;
   try {
-    verdict = check({ cwd, shas, gateHash: gateDefinitionHash(PUSH_GATE_COMMANDS) });
+    verdict = check({ cwd, shas, gateHash: gateDefinitionHash(gateCommandsFor(env)) });
   } catch (error) {
     verdict = { reuse: false, reason: `the stamp check failed: ${error.message}` };
   }

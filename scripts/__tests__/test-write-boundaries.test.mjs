@@ -93,6 +93,11 @@ const REVIEWED = {
       'Disposable git repositories under unique OS temporary directories, removed after each test (one is a shallow clone of another); the git children run with cwd set to them; the extra rmSync/symlinkSync calls swap fixture baselines or provenance.json for symlinks, or delete a fixture provenance.json, inside those directories. GIT_DIR is set to a decoy and restored in a finally block to prove it is ignored.',
     patterns: `filesystem-write:rmSync=5 subprocess:execFileSync=1 filesystem-write:mkdtempSync=2 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=1 filesystem-write:symlinkSync=3 process-env-write:assignment:GIT_DIR=2 process-env-write:delete:GIT_DIR=1`,
   },
+  'gate-smoke.test.mjs': {
+    scope:
+      'Pure functions over in-memory report objects, plus reads of the repository test files the smoke manifest names; the test performs no write, network or subprocess operations.',
+    patterns: ``,
+  },
   'module-reachability.test.mjs': {
     scope:
       'Pure functions over in-memory fixture trees (strings in a Map); the test performs no filesystem, network or subprocess operations.',
