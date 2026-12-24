@@ -1315,3 +1315,86 @@ describe('TIFF raster byte budget', () => {
     });
   });
 });
+
+describe('loadTiffFile raster staging (PEWORK-1280)', () => {
+  // A 2x1 raster that starts 4 bytes into a larger buffer, with sentinel bytes on both sides.
+  const backing = () => {
+    const whole = new Uint8Array([9, 9, 9, 9, 1, 2, 3, 4, 5, 6, 7, 8, 9, 9, 9, 9]);
+    return { whole, rgba: whole.subarray(4, 12) };
+  };
+
+  class ImageDataStub {
+    readonly data: Uint8ClampedArray;
+    readonly width: number;
+    readonly height: number;
+    constructor(data: Uint8ClampedArray, width: number, height: number) {
+      this.data = data;
+      this.width = width;
+      this.height = height;
+    }
+  }
+
+  async function open(rgba: Uint8Array, orientation?: number) {
+    installImageHarness();
+    const page = {
+      width: 2,
+      height: 1,
+      t256: [2],
+      t257: [1],
+      t258: [8, 8, 8, 8],
+      t259: [1],
+      t262: [2],
+      t273: [0],
+      t277: [4],
+      t338: [2],
+      ...(orientation ? { t274: [orientation] } : {}),
+    };
+    decode.mockReturnValue([page] as never);
+    toRGBA8.mockReturnValue(rgba);
+    const createImageData = vi.spyOn(
+      HTMLCanvasElement.prototype.getContext('2d') as CanvasRenderingContext2D,
+      'createImageData'
+    );
+    const pending = loadTiffFile(new Blob([new Uint8Array(8)]));
+    await vi.waitFor(() => expect(imageStub).not.toBeNull());
+    imageStub!.onload!.call(imageStub!, new Event('load'));
+    await pending;
+    return { createImageData, put: putImageData.mock.calls[0][0] };
+  }
+
+  it('hands an unrotated raster to the canvas without a second JavaScript copy', async () => {
+    vi.stubGlobal('ImageData', ImageDataStub);
+    const { whole, rgba } = backing();
+    const { createImageData, put } = await open(rgba);
+    expect(createImageData).not.toHaveBeenCalled();
+    expect(put.data.buffer).toBe(whole.buffer);
+    expect([put.data.byteOffset, put.data.byteLength, put.width, put.height]).toEqual([4, 8, 2, 1]);
+    expect(Array.from(put.data)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(Array.from(whole)).toEqual([9, 9, 9, 9, 1, 2, 3, 4, 5, 6, 7, 8, 9, 9, 9, 9]);
+  });
+
+  it('still copies when the platform refuses to wrap the decoded buffer', async () => {
+    vi.stubGlobal(
+      'ImageData',
+      class {
+        constructor() {
+          throw new TypeError('unsupported');
+        }
+      }
+    );
+    const { whole, rgba } = backing();
+    const { createImageData, put } = await open(rgba);
+    expect(createImageData).toHaveBeenCalledExactlyOnceWith(2, 1);
+    expect(put.data.buffer).not.toBe(whole.buffer);
+    expect(Array.from(put.data)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+  });
+
+  it('still builds a separate oriented raster for a rotated page', async () => {
+    vi.stubGlobal('ImageData', ImageDataStub);
+    const { whole, rgba } = backing();
+    const { createImageData, put } = await open(rgba, 2);
+    expect(createImageData).toHaveBeenCalledExactlyOnceWith(2, 1);
+    expect(put.data.buffer).not.toBe(whole.buffer);
+    expect(Array.from(put.data)).toEqual([5, 6, 7, 8, 1, 2, 3, 4]);
+  });
+});
