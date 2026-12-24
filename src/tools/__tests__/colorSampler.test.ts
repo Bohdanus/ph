@@ -481,6 +481,90 @@ describe('sampleColorAt', () => {
   });
 });
 
+describe('sampleColorAt averaging, transparency and the footprint ladder (PEWORK-1361, current behaviour)', () => {
+  /**
+   * A 101 by 101 gradient: red is the column and green is the row (each times `step`), blue is 0, everything opaque.
+   * Step 1 makes the means land on halves, which exercises rounding; step 2 makes every mean an exact integer, so a
+   * footprint one pixel too wide or too narrow cannot round back onto the right answer.
+   */
+  const gradient = (step = 1): Uint8ClampedArray => {
+    const data = new Uint8ClampedArray(101 * 101 * 4);
+    for (let y = 0; y < 101; y++) {
+      for (let x = 0; x < 101; x++) {
+        data.set([x * step, y * step, 0, 255], (y * 101 + x) * 4);
+      }
+    }
+    return data;
+  };
+
+  it('averages straight RGB over the footprint, ignoring each pixel’s alpha (the card fixture)', () => {
+    // Opaque red, half-alpha green (the centre), fully transparent black, in one row. The current rule is the
+    // plain mean of the three RGB triples: (255+0+0)/3 = 85, (0+255+0)/3 = 85, 0. An alpha-weighted mean would
+    // give about 170, 85, 0 instead; whether Photoshop weights by alpha is NOT measured here, so this pins what
+    // the code does today and nothing about Adobe.
+    const data = new Uint8ClampedArray([255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 0, 0]);
+
+    expect(sampleColorAt(data, 3, 1, { x: 1, y: 0 }, 3)).toBe('#555500');
+    expect(sampleColorAt(data, 3, 1, { x: 1, y: 0 }, 1)).toBe('#00ff00');
+  });
+
+  it('refuses a transparent centre even when every neighbour is opaque', () => {
+    const data = bitmap(3, 3, [200, 100, 50, 255]);
+    data[(1 * 3 + 1) * 4 + 3] = 0;
+
+    expect(sampleColorAt(data, 3, 3, { x: 1, y: 1 }, 3)).toBeNull();
+    expect(sampleColorAt(data, 3, 3, { x: 1, y: 1 }, 1)).toBeNull();
+    // A merely translucent centre is not refused: only alpha 0 is.
+    data[(1 * 3 + 1) * 4 + 3] = 1;
+    expect(sampleColorAt(data, 3, 3, { x: 1, y: 1 }, 3)).toBe('#c86432');
+  });
+
+  it.each([
+    // [sample size, mean of the columns 0..half, rounded]. At a corner the footprint is clipped to 0..half in both
+    // axes, so the red and green means are the same number; the .5 means (sizes 3, 11, 31, 51) pin round-half-up.
+    [1, 0],
+    [3, 1],
+    [5, 1],
+    [11, 3],
+    [31, 8],
+    [51, 13],
+    [101, 25],
+  ])('at the corner a %i-pixel sample rounds its clipped mean to %i', (size, expected) => {
+    const channel = expected.toString(16).padStart(2, '0');
+
+    expect(sampleColorAt(gradient(), 101, 101, { x: 0, y: 0 }, size)).toBe(`#${channel}${channel}00`);
+  });
+
+  it.each([
+    // With step 2 the corner mean is exactly the half-width (sizes 1..101 -> half 0, 1, 2, 5, 15, 25, 50), so this
+    // pins the footprint itself: one pixel too wide or too narrow reads a different channel value.
+    [1, 0],
+    [3, 1],
+    [5, 2],
+    [11, 5],
+    [31, 15],
+    [51, 25],
+    [101, 50],
+  ])('at the corner a %i-pixel sample covers exactly half %i around the click', (size, half) => {
+    const channel = half.toString(16).padStart(2, '0');
+
+    expect(sampleColorAt(gradient(2), 101, 101, { x: 0, y: 0 }, size)).toBe(`#${channel}${channel}00`);
+  });
+
+  it.each([1, 3, 5, 11, 31, 51, 101])(
+    'in the middle a %i-pixel sample is symmetric and reads the centre value',
+    (size) => {
+      // Step 2 puts the centre at exactly 100, so a block shifted by one pixel (mean 99) cannot round onto it.
+      expect(sampleColorAt(gradient(2), 101, 101, { x: 50, y: 50 }, size)).toBe('#646400');
+    }
+  );
+
+  it('clips one axis only when the click is on a single edge', () => {
+    // On the top edge at column 50 a 5-pixel block keeps columns 48..52 (mean 50) but only rows 0..2 (mean 1).
+    expect(sampleColorAt(gradient(), 101, 101, { x: 50, y: 0 }, 5)).toBe('#320100');
+  });
+});
+
 describe('samplerCapReached', () => {
   it('admits a placement while there is room', () => {
     expect(samplerCapReached(0)).toEqual({ ok: true });
