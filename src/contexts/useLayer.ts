@@ -292,13 +292,26 @@ type KeyboardNudgeContinuation = {
 };
 
 /**
- * Asks, per preview record, whether the render that staged it still matches the store. A refused
- * edit uses it to tell a newer writer's preview from its own leftovers. A record that is not listed
- * here is treated as leftover.
+ * Renders are numbered by the store snapshot they saw, and each preview record keeps the number it
+ * was staged from. A refused edit uses this to leave alone a preview staged from a later snapshot
+ * than its own. Comparing store values cannot tell that: a store that changes and changes back makes
+ * an old render look current again. A record that is not listed here is treated as leftover.
  */
-const stagingRenderIsCurrent = new WeakMap<LayerPreviewRecord, () => boolean>();
+const snapshotNumbers = new WeakMap<object, number>();
+const previewStagedFrom = new WeakMap<LayerPreviewRecord, number>();
+let snapshotsNumbered = 0;
+function numberOfSnapshot(snapshot: object): number {
+  let number = snapshotNumbers.get(snapshot);
+  if (number === undefined) {
+    snapshotsNumbered += 1;
+    number = snapshotsNumbered;
+    snapshotNumbers.set(snapshot, number);
+  }
+  return number;
+}
 
 export const useLayers = () => {
+  const storeContext = useStore();
   const [
     {
       canvasRef,
@@ -327,7 +340,8 @@ export const useLayers = () => {
       adoptLayerBitmaps: storeAdoptLayerBitmaps,
     },
     dispatch,
-  ] = useStore();
+  ] = storeContext;
+  const renderedFrom = numberOfSnapshot(storeContext[0]);
 
   const setToolArgs = useSetToolArgs();
   const setFallbackToolArgs = (args: ToolArgs) => {
@@ -524,7 +538,7 @@ export const useLayers = () => {
   };
 
   const installPreview = (layerId: LayerId, record: LayerPreviewRecord) => {
-    stagingRenderIsCurrent.set(record, () => renderSnapshotIsCurrent());
+    previewStagedFrom.set(record, renderedFrom);
     previewLayersRef.current[layerId] = record;
   };
 
@@ -868,9 +882,12 @@ export const useLayers = () => {
     const refuse = () => {
       const current = getCurrentState();
       const record = id ? previewLayersRef.current[id] : undefined;
-      // A writer the store has moved past may drop its leftovers, but not a preview that a render
-      // still matching the store staged since: that one belongs to a newer edit.
-      const replaced = record && !renderSnapshotIsCurrent(current) && stagingRenderIsCurrent.get(record)?.();
+      // A writer the store has moved past may drop its leftovers, but not a preview staged from a
+      // later snapshot than its own: that one belongs to a newer edit.
+      const replaced =
+        record !== undefined &&
+        (previewStagedFrom.get(record) ?? 0) > renderedFrom &&
+        !renderSnapshotIsCurrent(current);
       if (
         !expectedPreview &&
         id &&
@@ -2190,7 +2207,7 @@ export const useLayers = () => {
             preview.toolArgs === undefined &&
             preview.previewType === undefined;
           if (!alreadyHidden) {
-            previewLayersRef.current[editingLayerId] = {
+            const hidden: LayerPreviewRecord = {
               layer: {
                 ...layer,
                 visible: false,
@@ -2200,13 +2217,15 @@ export const useLayers = () => {
               },
               toolArgs: undefined,
             };
+            previewStagedFrom.set(hidden, snapshotsNumbered);
+            previewLayersRef.current[editingLayerId] = hidden;
             changed = true;
           }
         } else if (layer && editLayerMode === 'show-committed' && preview) {
           delete previewLayersRef.current[editingLayerId];
           changed = true;
         } else if (preview && layer && preview.layer.tmpCanvas === smallCapsDraftCanvasRef.current) {
-          previewLayersRef.current[editingLayerId] = {
+          const hidden: LayerPreviewRecord = {
             layer: {
               ...layer,
               visible: false,
@@ -2216,6 +2235,8 @@ export const useLayers = () => {
             },
             toolArgs: undefined,
           };
+          previewStagedFrom.set(hidden, snapshotsNumbered);
+          previewLayersRef.current[editingLayerId] = hidden;
           changed = true;
         }
       }

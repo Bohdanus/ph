@@ -181,15 +181,25 @@ describe('useLayers: a refused edit and the preview it may clear', () => {
     expect(snapshot()).toEqual(before);
   });
 
-  it('still clears a preview that no current writer holds', async () => {
+  it('clears an older preview even when the store is back where that preview was staged', async () => {
+    preview(writer());
+    update({ activeLayerId: 'other' });
+    const later = writer();
+    update({ activeLayerId: 'target' });
+
+    expect(await commit(later)).toBe(false);
+    expect(staged()).toBeUndefined();
+  });
+
+  it('leaves a newer preview in place when something unrelated changes after it was staged', async () => {
     const stale = writer();
     update({ toolName: 'sharpen' });
     preview(writer(), 'sharpen');
-    update({ toolName: 'smudge' });
-    update({ activeLayerId: 'other' });
+    const newer = staged();
+    update({ layers: { ...live().store.layers, other: { ...live().store.layers.other!, locked: true } } });
 
     expect(await commit(stale)).toBe(false);
-    expect(staged()).toBeUndefined();
+    expect(staged()).toBe(newer);
   });
 
   it('still clears the preview when a current writer is refused', async () => {
@@ -200,13 +210,16 @@ describe('useLayers: a refused edit and the preview it may clear', () => {
     expect(staged()).toBeUndefined();
   });
 
-  it('still clears a live preview when the writer refusing is current too', async () => {
+  it('clears on refusal when the store has not moved past the writer, however late the preview', async () => {
+    const current = writer();
+    // Renders again without changing anything an edit depends on.
+    update({ hasUnsavedChanges: true });
     preview(writer());
     let accepted: boolean | undefined;
     await act(async () => {
       // Crop is a document operation, which a layer edit refuses on any layer.
       const toolArgs = { toolName: 'crop' } as unknown as ToolArgs;
-      accepted = await writer().updateLayerByTool({ id: 'target', toolArgs });
+      accepted = await current.updateLayerByTool({ id: 'target', toolArgs });
     });
     expect(accepted).toBe(false);
     expect(staged()).toBeUndefined();
@@ -223,7 +236,20 @@ describe('useLayers: a refused edit and the preview it may clear', () => {
     expect(staged()).toBe(newer);
   });
 
-  it('does not touch another layer, and a replaced document keeps nothing', async () => {
+  it('leaves the hidden preview of a layer being text-edited in place', async () => {
+    const stale = writer();
+    update({ toolName: 'sharpen' });
+    act(() => {
+      writer().clearSmallCapsTextDraftPreview('target', 'hide-committed');
+    });
+    const hidden = staged();
+    expect(hidden?.layer.visible).toBe(false);
+
+    expect(await commit(stale)).toBe(false);
+    expect(staged()).toBe(hidden);
+  });
+
+  it('does not touch another layer', async () => {
     const stale = writer();
     update({ toolName: 'sharpen' });
     preview(writer(), 'sharpen', 'other');
