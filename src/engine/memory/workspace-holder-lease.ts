@@ -18,7 +18,10 @@
  *    the ledger and keeps the reservation PAIRED with that same ledger, so a lease can never be bound to a different
  *    ledger than the one that holds the reference (a bare `Reservation` has no public ledger, so accepting one beside a
  *    separate `ledger` argument could not be checked). Its `fail` / `cancel` / `drain` / `state` are the ledger's own and
- *    its `acquire(identity)` is `materialize`.
+ *    its `acquire(identity)` is `materialize`. `peakExtraBytes` comes back at `acquire`, so it is only for scratch the
+ *    decoder has provably dropped by then.
+ *  - `reserveForHolderWithScratch(...)` (PEWORK-1415): the same, plus scratch that may outlive the adoption (the source
+ *    Blob, decoder or transfer buffers). It is a second reservation, and only its producer's `drained()` returns it.
  *
  * FAILURE IS A VALUE. A refused acquisition (over budget, invalid size, size mismatch, a cancelled or settled
  * reservation) returns `{ ok: false, code, ... }` and NO lease, and leaves the ledger exactly as the ledger left it. A
@@ -39,6 +42,7 @@
  */
 import {
   LedgerError,
+  checkedBytes,
   type AllocationIdentity,
   type LedgerErrorCode,
   type HolderCapability,
@@ -204,3 +208,65 @@ export function reserveForHolder(
   });
   return { ok: true, pending };
 }
+
+/** Scratch a producer still holds. Settling the open itself (adopt, cancel, fail, close) never returns these bytes. */
+export type ScratchHold = Readonly<{
+  bytes: number;
+  /** True while the bytes are still charged. */
+  readonly held: boolean;
+  /**
+   * For the producer alone, once its buffers are really gone: a resolved decode promise or a closed photo is not proof.
+   * Idempotent. If the settlement throws, the bytes stay charged and the call can be repeated: the reservation ends once.
+   */
+  drained(): void;
+}>;
+
+/**
+ * Reserve the retained bytes and the producer's scratch in one synchronous step, or neither. A refusal reports the need
+ * of both together and leaves the ledger as it was.
+ */
+export function reserveForHolderWithScratch(
+  ledger: ReservingLedger,
+  finalBytes: number,
+  scratchBytes: number,
+  peakExtraBytes = 0
+): Readonly<{ ok: true; pending: PendingHolder; scratch: ScratchHold }> | Refusal {
+  try {
+    checkedBytes(scratchBytes, 'scratchBytes');
+  } catch (error) {
+    return refusal(error);
+  }
+  const final = reserveForHolder(ledger, finalBytes, peakExtraBytes);
+  if (!final.ok) {
+    if (final.code !== 'over-budget') return final;
+    return overBudget(finalBytes + peakExtraBytes + scratchBytes, final.available ?? 0);
+  }
+  const granted = ledger.tryReserve(0, scratchBytes);
+  if (!granted.ok) {
+    final.pending.fail();
+    const { ok, ...rest } = granted;
+    void ok;
+    if (rest.code !== 'over-budget') return { ok: false, ...rest };
+    const own = finalBytes + peakExtraBytes;
+    return overBudget(own + scratchBytes, own + (rest.available ?? 0));
+  }
+  const reservation = granted.reservation;
+  const scratch: ScratchHold = Object.freeze({
+    bytes: scratchBytes,
+    get held() {
+      return reservation.state === 'pending';
+    },
+    drained() {
+      if (reservation.state === 'pending') reservation.fail();
+    },
+  });
+  return { ok: true, pending: final.pending, scratch };
+}
+
+const overBudget = (needed: number, available: number): Refusal => ({
+  ok: false,
+  code: 'over-budget',
+  message: `needs ${needed} bytes, ${available} available`,
+  needed,
+  available,
+});

@@ -27,14 +27,20 @@ export function getWorkspaceLedger(): WorkspaceMemoryLedger | null {
 /**
  * Reads only the first PNG_HEADER_BYTES of `file` and reserves synchronously after the read. A rejected slice read is
  * a promise rejection, not an OpenRefusal. No AbortSignal: a caller that cancels during the read still receives a
- * grant and must call `pending.fail()`. The reservation is the final RGBA8 raster only (plus `peakExtraBytes`).
+ * grant and must call `pending.fail()`. The reservation is the final RGBA8 raster only (plus `peakExtraBytes` and
+ * `scratchBytes`). The read itself holds no charge, so the workspace ledger can be replaced during it; that rejects too,
+ * because a grant from the retired ledger would add to what the new one hands out (PEWORK-1416).
  */
 export async function reserveFileOpen(
   file: File,
   ledger: WorkspaceMemoryLedger,
   options?: OpenAdmissionOptions
 ): Promise<OpenGrant | OpenRefusal> {
+  const isWorkspaceLedger = getWorkspaceLedger() === ledger;
   const header = new Uint8Array(await file.slice(0, PNG_HEADER_BYTES).arrayBuffer());
+  if (isWorkspaceLedger && getWorkspaceLedger() !== ledger) {
+    throw new Error('the workspace memory ledger was replaced while the file header was read');
+  }
   return admitPngOpen(header, ledger, options);
 }
 
