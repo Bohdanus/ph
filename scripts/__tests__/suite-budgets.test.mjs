@@ -168,6 +168,7 @@ const BUDGETED = [
   'skills-mirrors.test.mjs',
   'supervised-test.test.mjs',
   'sync-agent-skills.test.mjs',
+  'test-staged.test.mjs',
   'tsc-guard.test.mjs',
   'task-start.test.mjs',
   'tool-cache.test.mjs',
