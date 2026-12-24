@@ -183,6 +183,26 @@ function openMenu(name: 'File' | 'Tools' | 'Image' | 'Select' | 'Edit' | 'View')
 }
 
 describe('Add Photo', () => {
+  it.each([
+    ['another add is running', true, true],
+    ['there is no photo to add to', false, false],
+  ])('disables Add Photo while %s', (_when, busy, hasImage) => {
+    storeState.hasImage = hasImage;
+    try {
+      renderHeader({
+        enabled: true,
+        available: true,
+        busy,
+        unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
+        openPicker: vi.fn(),
+      });
+      openMenu('File');
+      expect(screen.getByTestId('header-file-add-photo-button')).toBeDisabled();
+    } finally {
+      storeState.hasImage = true;
+    }
+  });
+
   it('hides Add Photo when the default-off feature flag is disabled', () => {
     renderHeader();
     openMenu('File');

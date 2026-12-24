@@ -60,6 +60,11 @@ export function documentImportRevision(): number {
   return imageImportRevision;
 }
 
+/** For a route that publishes a document without going through this hook: imports already in flight are overtaken. */
+export function overtakeDocumentImports(): void {
+  imageImportRevision++;
+}
+
 /**
  * Custom hook for accessing and managing application-level state and utilities.
 

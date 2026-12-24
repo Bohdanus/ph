@@ -400,6 +400,33 @@ describe('MobileMenuDrawer', () => {
       expect(addPhoto).toHaveAttribute('title', SECOND_PHOTO_UNAVAILABLE_REASON);
     });
 
+    it.each([
+      ['another add is running', true, true],
+      ['there is no photo to add to', false, false],
+    ])('disables Add Photo while %s', (_when, busy, hasImage) => {
+      storeStateMock.hasImage = hasImage;
+      try {
+        render(
+          <SecondPhotoOpenContext.Provider
+            value={{
+              enabled: true,
+              available: true,
+              busy,
+              unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
+              openPicker: vi.fn(),
+            }}
+          >
+            <UnsavedChangesProvider>
+              <MobileMenuDrawer isOpen onClose={vi.fn()} />
+            </UnsavedChangesProvider>
+          </SecondPhotoOpenContext.Provider>
+        );
+        expect(screen.getByTestId('mobile-menu-add-photo-button')).toBeDisabled();
+      } finally {
+        storeStateMock.hasImage = true;
+      }
+    });
+
     it('closes the drawer before opening the second-photo picker when admission is available', async () => {
       const user = userEvent.setup();
       const calls: string[] = [];

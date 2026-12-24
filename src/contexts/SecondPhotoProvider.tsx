@@ -16,6 +16,7 @@ import {
   reserveSecondPhotoOpen,
 } from './second-photo-open-admission.ts';
 import { currentDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
+import { documentImportRevision, overtakeDocumentImports } from '../hooks/useApp.ts';
 import {
   SECOND_PHOTO_UNAVAILABLE_REASON,
   SecondPhotoOpenContext,
@@ -61,6 +62,9 @@ function makeDocumentPayload(fileName: string, documentId: string, bitmap: Image
   return payload;
 }
 
+const STATUS_LIFETIME_MS = 8_000;
+const OUTDATED_REASON = 'Adding a photo became unavailable while it was loading. Try again.';
+
 function closeBitmap(bitmap: ImageBitmap | null): void {
   try {
     bitmap?.close();
@@ -98,6 +102,8 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
       let ticketAttached = false;
       let published = false;
 
+      // A File > Open, New or recovery that begins from here on was chosen after this photo.
+      const startedAtRevision = documentImportRevision();
       const initial = owner.workspace.getSnapshot();
       const initialActiveId = initial.activeId;
       const initialActivationEpoch = initial.activationEpoch;
@@ -118,7 +124,7 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
 
         if (operation !== operationRef.current || !admission.isCurrent()) {
           ticket.fail();
-          finish(operation);
+          finish(operation, OUTDATED_REASON);
           return;
         }
 
@@ -130,7 +136,7 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         if (operation !== operationRef.current || !admission.isCurrent()) {
           ticket.cancel();
           ticket.decodeSettled();
-          finish(operation);
+          finish(operation, OUTDATED_REASON);
           return;
         }
 
@@ -145,12 +151,15 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
           ticket.decodeSettled();
           closeBitmap(bitmap);
           bitmap = null;
-          finish(operation);
+          finish(operation, OUTDATED_REASON);
           return;
         }
 
         const size = { width: bitmap.width, height: bitmap.height };
-        if (size.width !== admission.width || size.height !== admission.height) {
+        // An EXIF orientation may turn the decoded raster a quarter turn from the header; the bytes are the same.
+        const upright = size.width === admission.width && size.height === admission.height;
+        const turned = size.width === admission.height && size.height === admission.width;
+        if (!upright && !turned) {
           throw new Error('The decoded photo size did not match its PNG header.');
         }
 
@@ -159,7 +168,8 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         if (
           latest.activeId !== initialActiveId ||
           latest.activationEpoch !== initialActivationEpoch ||
-          latestLive.documentId !== initialLive.documentId
+          latestLive.documentId !== initialLive.documentId ||
+          documentImportRevision() !== startedAtRevision
         ) {
           ticket.cancel();
           ticket.decodeSettled();
@@ -210,6 +220,7 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
           // A dispatch may throw after the new document became live. Preserve it and its lease rather than claiming rollback.
           if (store.getCurrentState().documentId === documentId) {
             published = true;
+            overtakeDocumentImports();
             try {
               store.adoptLayerBitmaps([bitmap]);
             } catch {
@@ -225,6 +236,8 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         }
 
         published = true;
+        // An Open still decoding would otherwise replace the photo just added, not the one it was chosen to replace.
+        overtakeDocumentImports();
         try {
           // Called after REPLACE_DOCUMENT so the presentation scope owns this bitmap under the new document id.
           store.adoptLayerBitmaps([bitmap]);
@@ -306,6 +319,12 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
     return () => input?.removeEventListener('cancel', handleCancel);
   }, [handleCancel]);
 
+  useEffect(() => {
+    if (!status) return;
+    const timer = setTimeout(() => setStatus(''), STATUS_LIFETIME_MS);
+    return () => clearTimeout(timer);
+  }, [status]);
+
   useEffect(
     () => () => {
       operationRef.current += 1;
@@ -333,12 +352,14 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         onChange={handleChange}
       />
       {status && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="fixed bottom-4 left-1/2 z-[100] max-w-[min(90vw,32rem)] -translate-x-1/2 rounded bg-gray-900 px-4 py-2 text-sm text-white shadow-lg"
-        >
-          {status}
+        // At the top, clear of the footer's photo carousel.
+        <div className="fixed top-14 left-1/2 z-[100] flex max-w-[min(90vw,32rem)] -translate-x-1/2 items-start gap-3 rounded bg-gray-900 px-4 py-2 text-sm text-white shadow-lg">
+          <span role="status" aria-live="polite">
+            {status}
+          </span>
+          <button type="button" aria-label="Dismiss message" className="font-semibold" onClick={() => setStatus('')}>
+            ×
+          </button>
         </div>
       )}
     </SecondPhotoOpenContext.Provider>
