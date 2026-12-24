@@ -35,7 +35,7 @@
 import type { Pos } from '../contexts/general-types.ts';
 import { clampBrushTipSettings } from '../util/brush-engine.ts';
 import { emitStrokeDabs } from '../util/smudge-spline.ts';
-import { smudge, type SmudgeToolArgs } from './smudge.ts';
+import { smudge, smudgeOntoContext, type SmudgeToolArgs } from './smudge.ts';
 import {
   SAMPLING_MARGIN_PAD,
   SMUDGE_PICKUP_MAX_REGION_PIXELS,
@@ -142,10 +142,10 @@ export const smudgeWriteWindow = (args: SmudgeToolArgs, width: number, height: n
 
 /**
  * The over-budget fallback for a stroke recorded with `clipToDocument`. The version-1 renderer
- * writes anywhere on the layer, so it is run on a crop of the layer to the part inside the canvas
- * and the result is put back over an exact copy of the layer: pixels outside the canvas keep
- * their bytes, as they do on the version-2 path. The version-1 renderer never grows a layer, so
- * the crop is the layer clipped to the window.
+ * writes anywhere on the layer, so it is confined to the part of the layer inside the canvas, as if
+ * that part were the whole layer: pixels outside the canvas are neither written nor picked up, and
+ * keep their bytes, as they do on the version-2 path. The version-1 renderer never grows a layer,
+ * so that part is the layer clipped to the window. It runs in place on the one output canvas.
  */
 export const smudgeLegacyClipped = (
   { bitmap, size }: ProcessorToolParams,
@@ -162,19 +162,13 @@ export const smudgeLegacyClipped = (
   if (!output) throw new Error('smudge: no 2D context for the clipped fallback');
   if (right < left || bottom < top) return [output.canvas];
 
-  const cropWidth = right - left + 1;
-  const cropHeight = bottom - top + 1;
-  const crop = canvasWith(cropWidth, cropHeight, bitmap as CanvasImageSource, -left, -top);
-  if (!crop) throw new Error('smudge: no 2D context for the clipped fallback');
   const points = args.points.map((point) => ({ ...point, x: point.x - left, y: point.y - top }));
-  const [smudged] = smudge({ bitmap: crop.canvas, size: { width: cropWidth, height: cropHeight } })({
-    ...args,
-    points,
-  });
-  // Replace, not composite: a smudged pixel that became more transparent must not show the
-  // original through it.
-  output.ctx.clearRect(left, top, cropWidth, cropHeight);
-  output.ctx.drawImage(smudged as CanvasImageSource, left, top);
+  smudgeOntoContext(
+    output.ctx,
+    { width: right - left + 1, height: bottom - top + 1 },
+    { ...args, points },
+    { x: left, y: top }
+  );
   return [output.canvas];
 };
 
