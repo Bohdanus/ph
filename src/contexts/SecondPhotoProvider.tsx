@@ -1,3 +1,4 @@
+import { documentRequestCount } from '../hooks/document-requests.ts';
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { OPEN_DOCUMENT_ACTION } from '../util/constants.ts';
@@ -104,8 +105,9 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
       let scratch: ScratchHold | undefined;
       let published = false;
 
-      // A File > Open, New or recovery that begins from here on was chosen after this photo.
       const startedAtRevision = documentImportRevision();
+      // An Open, New, drop or recovery asked for from here on was chosen after this photo, so it wins.
+      const requestsAtPick = documentRequestCount();
       const initial = owner.workspace.getSnapshot();
       const initialActiveId = initial.activeId;
       const initialActivationEpoch = initial.activationEpoch;
@@ -166,13 +168,15 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
           throw new Error('The decoded photo size did not match its PNG header.');
         }
 
+        const askedSince = documentRequestCount() !== requestsAtPick;
         const latest = owner.workspace.getSnapshot();
         const latestLive = store.getCurrentState();
         if (
           latest.activeId !== initialActiveId ||
           latest.activationEpoch !== initialActivationEpoch ||
           latestLive.documentId !== initialLive.documentId ||
-          documentImportRevision() !== startedAtRevision
+          documentImportRevision() !== startedAtRevision ||
+          askedSince
         ) {
           ticket.cancel();
           ticket.decodeSettled();
@@ -180,7 +184,9 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
           bitmap = null;
           finish(
             operation,
-            'The active photo changed while the new image was loading. Select it again to add the photo.'
+            askedSince
+              ? 'Another open or new image was started while this one was loading. Select it again to add the photo.'
+              : 'The active photo changed while the new image was loading. Select it again to add the photo.'
           );
           return;
         }
@@ -239,7 +245,7 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         }
 
         published = true;
-        // An Open still decoding would otherwise replace the photo just added, not the one it was chosen to replace.
+        // Whatever is still decoding was asked for before the pick; applied now it would replace the photo just added.
         overtakeDocumentImports();
         try {
           // Called after REPLACE_DOCUMENT so the presentation scope owns this bitmap under the new document id.

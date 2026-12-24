@@ -1,3 +1,4 @@
+import { documentRequestCount } from '../../../hooks/document-requests.ts';
 import { useState } from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -145,7 +146,9 @@ describe('MobileMenuDrawer', () => {
       storeStateMock.hasUnsavedChanges = true;
       renderDrawer(true);
 
+      const requests = documentRequestCount();
       await user.click(screen.getByRole('button', { name: /New Document/ }));
+      expect(documentRequestCount()).toBe(requests + 1); // counted before the prompt is answered (PEWORK-628)
 
       // The prompt is not there synchronously: the handler awaits `confirmDiscard`, which
       // renders the dialog and resolves from the answer.
@@ -290,8 +293,10 @@ describe('MobileMenuDrawer', () => {
       importRevision.current = 5;
       renderDrawer(true);
 
+      const requests = documentRequestCount();
       await user.click(screen.getByRole('button', { name: /Open Image/ }));
       const confirm = await screen.findByTestId('confirm-dialog-confirm-button');
+      expect(documentRequestCount()).toBe(requests + 1); // counted before the prompt is answered (PEWORK-628)
       importRevision.current = 6;
       await user.click(confirm);
 

@@ -46,6 +46,7 @@ import { useSecondPhotoOpen } from '../second-photo-open-context.ts';
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { getAssetRegistry } from '../asset-registry.ts';
 import { documentImportRevision, overtakeDocumentImports } from '../../hooks/useApp.ts';
+import { noteDocumentRequest } from '../../hooks/document-requests.ts';
 import { loadDocumentFile } from '../image-load-save-utils.ts';
 import WorkspaceCarousel from '../../components/PhotoCarousel/WorkspaceCarousel.tsx';
 
@@ -365,6 +366,32 @@ describe('second-photo picker integration', () => {
     expect(documentImportRevision()).toBeGreaterThan(before);
   });
 
+  it('publishes nothing when an Open was asked for after the pick, even one still in its picker', async () => {
+    const finish = holdDecode();
+    seedAndPick();
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalled());
+    const revision = documentImportRevision();
+    noteDocumentRequest();
+    await finish();
+    await expectRefused('Another open or new image was started');
+    // Not overtaken: that Open still applies when its file arrives.
+    expect(documentImportRevision()).toBe(revision);
+  });
+
+  it('is not put off by a request made before the pick', async () => {
+    noteDocumentRequest();
+    seedAndPick();
+    await screen.findByRole('tab', { name: 'b.png' });
+  });
+
+  it('opens a picker again after a completed add', async () => {
+    seedAndPick();
+    await screen.findByRole('tab', { name: 'b.png' });
+    const opened = vi.spyOn(input(), 'click').mockImplementation(() => undefined);
+    click('Add Photo');
+    expect(opened).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps A and gives everything back while text is being composed', async () => {
     const finish = holdDecode();
     seedAndPick();
@@ -485,6 +512,19 @@ describe('second-photo picker integration', () => {
 
     await waitFor(() => expect(drained).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole('tab', { name: 'b.png' }) === null).toBe(overtaken);
+  });
+
+  it('takes the message away on its own', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      admissionMock.reserve.mockResolvedValue({ ok: false, reason: 'over-budget', message: 'Not enough memory.' });
+      seedAndPick();
+      await screen.findByRole('status');
+      await act(() => vi.advanceTimersByTimeAsync(8_000));
+      expect(screen.queryByRole('status')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('lets the message be dismissed', async () => {

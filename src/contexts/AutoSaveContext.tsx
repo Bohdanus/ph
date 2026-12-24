@@ -1,3 +1,4 @@
+import { noteDocumentRequest } from '../hooks/document-requests.ts';
 import {
   createContext,
   useCallback,
@@ -682,6 +683,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
 
   const recoverFromAutosave = useCallback(async () => {
     if (!autosaveMetadata || recoveringRef.current) return;
+    noteDocumentRequest();
     // Under the recovery hold the current document's unsaved work was never autosaved, so replacing
     // it silently would lose it: ask exactly as opening any other document does.
     setAskingDiscard(true);

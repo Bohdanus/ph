@@ -1,3 +1,4 @@
+import { documentRequestCount } from '../../../hooks/document-requests.ts';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import DesktopHeader from '../DesktopHeader.tsx';
@@ -1038,6 +1039,19 @@ describe('DesktopHeader', () => {
 
     await waitFor(() => expect(file.openLoadImageDialog).toHaveBeenCalledTimes(1));
   });
+
+  it.each(['header-file-new-button', 'header-file-open-button'])(
+    'counts %s as a request at the click, before the discard prompt is answered',
+    async (testId) => {
+      storeState.hasUnsavedChanges = true;
+      renderHeader();
+      const requests = documentRequestCount();
+      await openDiscardPrompt(testId);
+      // PEWORK-628: a photo still loading must give way to a choice made while this prompt is up.
+      expect(documentRequestCount()).toBe(requests + 1);
+      await declineDiscard();
+    }
+  );
 
   it('shows Confirm dialog when opening file with unsaved changes', async () => {
     storeState.hasUnsavedChanges = true;

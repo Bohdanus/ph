@@ -1,3 +1,4 @@
+import { noteDocumentRequest } from '../../hooks/document-requests.ts';
 import React, { useRef } from 'react';
 import { flushSync } from 'react-dom';
 
@@ -52,6 +53,7 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
   const handleNew = async () => {
     try {
       onClose();
+      noteDocumentRequest();
       if (!(await confirmDiscard('new-document'))) return;
       const data = await openNewImageDialog();
       if (data) setBlankImage(data);
@@ -65,6 +67,7 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
       onClose();
       // The revision this Open began under, taken before the prompt, the picker and the decode (see `DesktopHeader`).
       const startedAtRevision = documentImportRevision();
+      noteDocumentRequest();
       if (!(await confirmDiscard('open-document'))) return;
       const data = await openLoadImageDialog();
       if (data) await setImageFromUpload(data, { startedAtRevision });

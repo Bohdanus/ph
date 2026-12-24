@@ -1,3 +1,4 @@
+import { noteDocumentRequest } from '../../hooks/document-requests.ts';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useTheme } from '../../contexts/ThemeContext.tsx';
 import HistoryControls from '../HistoryControls/HistoryControls';
@@ -514,6 +515,7 @@ const DesktopHeader = () => {
                       // the mousedown that opened this state already fired inside
                       // `fileMenuRef`, so `!contains(target)` is false and it does not close.
                       setOpenMenu(null);
+                      noteDocumentRequest();
                       if (!(await confirmDiscard('new-document'))) return;
                       const data = await openNewImageDialog();
                       if (data) setBlankImage(data);
@@ -540,6 +542,7 @@ const DesktopHeader = () => {
                       // overtakes this Open, and `setImageFromUpload` then opens nothing instead of replacing the
                       // newer document.
                       const startedAtRevision = documentImportRevision();
+                      noteDocumentRequest();
                       if (!(await confirmDiscard('open-document'))) return;
                       const data = await openLoadImageDialog();
                       if (data) await setImageFromUpload(data, { startedAtRevision });

@@ -38,6 +38,10 @@ up.
 | New document          | File menu, start-page presets, custom size, mobile, dev-only default      | no file read; `createBlankLayer` builds a canvas synchronously                                           | `confirmDiscard` from the File menu and the mobile menu; the start-page presets skip it | bumps the revision, silently supersedes imports   |
 | Autosave recovery     | `contexts/AutoSaveContext.tsx` `recoverFromAutosave`                      | `loadAutosave` whole buffer, `loadPsd`, `setImageFromUpload`                                             | `confirmDiscard`, then replace                                                          | `recoveringRef` and `startedAtRevision`           |
 
+Every route that replaces the document calls `noteDocumentRequest()` (`hooks/document-requests.ts`) when the user
+asks, before any prompt or picker. File > Add Photo gives way to a request made while its photo is loading; a route
+that skips the call can replace, and so destroy, the photo just added.
+
 Startup never restores automatically; it only reads metadata and shows a banner. The autosave write is not an open
 route.
 

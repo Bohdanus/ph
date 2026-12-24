@@ -82,6 +82,15 @@ describe('second-photo admission of a qualified plan', () => {
     expect(ledger.snapshot().availableBytes).toBe(1024);
   });
 
+  it('reads and reserves nothing with the feature flag off, even with evidence and a ledger', async () => {
+    vi.stubEnv('VITE_ENABLE_SECOND_PHOTO_OPEN', 'false');
+    const slice = vi.fn();
+    const result = await reserveSecondPhotoOpen({ name: 'b.png', size: 33, slice } as unknown as File);
+    expect(result).toMatchObject({ ok: false, reason: 'unqualified' });
+    expect(slice).not.toHaveBeenCalled();
+    expect(ledger.snapshot().availableBytes).toBe(1024);
+  });
+
   it('refuses a plan the evidence does not qualify', async () => {
     judged.result = { kind: 'unqualified', detail: 'no receipt' };
     expect(await refusal()).toContain('no receipt');

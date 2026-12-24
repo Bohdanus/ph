@@ -1,3 +1,4 @@
+import { documentRequestCount } from '../../../hooks/document-requests.ts';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useLayoutEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -198,7 +199,9 @@ describe('600/601 drop scenarios through the real provider', () => {
     loadDocumentFile.mockReturnValueOnce(decodeA.promise);
     await withDocumentB();
     const before = snap();
+    const requests = documentRequestCount();
     drop(png('a.png'));
+    expect(documentRequestCount()).toBe(requests + 1); // a drop is a request (PEWORK-628)
     await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(1));
     newBlank('#0000ff', 60, 45); // New B
     const afterNew = snap();
