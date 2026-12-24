@@ -1634,6 +1634,9 @@ their own numbering, so re-running files only what is new.
   identified by commit, so advancing the commit splits one agent into two. Working
   outside a dedicated worktree — on `main`, or detached — pass `--agent` or set
   `AGENT_BOARD_AGENT`, or you and the next agent are the same agent to the board.
+  A name containing other characters (anything outside letters, digits and `._/@+-`) is shown as
+  the name with `_` in their place plus `~` and a digest, so two such names never share an identity.
+  A claim made under the earlier `_`-only form is not transferred; it lapses with its lease.
 - **A claim lives while your worktree does — there is no heartbeat to forget.**
   `npm run swarm -- claim ph-12` holds it for 45 minutes, and every later command
   renews it automatically, because your worktree is still on disk. `swarm

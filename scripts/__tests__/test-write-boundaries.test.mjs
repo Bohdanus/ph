@@ -147,7 +147,7 @@ const REVIEWED = {
   },
   'agent-board.test.mjs': {
     scope: 'Temporary board directories and in-memory/test-owned databases; CLI children use the test board.',
-    patterns: `database-open:DatabaseSync:write-capable=9 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=13 filesystem-write:mkdirSync=29 filesystem-write:writeFileSync=2 subprocess:execFileSync=7 filesystem-write:symlinkSync=1 subprocess:spawn=2`,
+    patterns: `database-open:DatabaseSync:write-capable=9 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=13 filesystem-write:mkdirSync=30 filesystem-write:writeFileSync=2 subprocess:execFileSync=8 filesystem-write:symlinkSync=1 subprocess:spawn=2`,
   },
   'agents-citations.test.mjs': {
     scope: 'Subprocess invocation is part of the citation/tooling contract; review its command and cwd.',
