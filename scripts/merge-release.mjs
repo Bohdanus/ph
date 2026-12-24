@@ -102,7 +102,8 @@ function gitRaw(args, cwd) {
   const env = { ...process.env };
   for (const name of REPOSITORY_OVERRIDES) delete env[name];
   try {
-    return execFileSync('git', args, {
+    // A file system monitor answers for the working tree, and a stale one hides edits.
+    return execFileSync('git', ['-c', 'core.fsmonitor=false', ...args], {
       cwd,
       env,
       encoding: 'utf8',
@@ -141,7 +142,7 @@ const readRoster = (repoRoot) => parseRoster(gitRaw(['worktree', 'list', '--porc
 
 function commonDirOf(cwd) {
   const dir = gitValue(['rev-parse', '--path-format=absolute', '--git-common-dir'], cwd);
-  return dir && existsSync(dir) ? realpathSync(dir) : null;
+  return dir && existsSync(dir) ? realpathSync.native(dir) : null;
 }
 
 /** The checkout rooted at exactly `worktreePath`, or null when it cannot be established. */
@@ -150,17 +151,20 @@ function checkoutIdentity(worktreePath, commonDir) {
   const gitDir = gitValue(['rev-parse', '--path-format=absolute', '--git-dir'], worktreePath);
   const common = commonDirOf(worktreePath);
   if (!top || !gitDir || !common || !existsSync(top)) return null;
-  if (realpathSync(top) !== realpathSync(worktreePath)) return null;
+  if (realpathSync.native(top) !== realpathSync.native(worktreePath)) return null;
   if (commonDir && common !== commonDir) return null;
-  return [realpathSync(top), gitDir, common].join('\0');
+  return [realpathSync.native(top), gitDir, common].join('\0');
 }
 
 /**
  * Why this checkout is no longer provably `branch` at the pinned tip with every change
  * visible, or null. Asked again before each release, because a release is not taken back.
  */
-function custodyBlocker({ worktreePath, branch, tip, identity, commonDir }) {
-  if (!identity || checkoutIdentity(worktreePath, commonDir) !== identity) {
+function custodyBlocker(pin) {
+  const { worktreePath, branch, tip, commonDir } = pin;
+  const identity = checkoutIdentity(worktreePath, commonDir);
+  pin.identity ??= identity;
+  if (!identity || identity !== pin.identity) {
     return { code: 'identity-changed', message: `${branch}: its directory is not the checkout that was examined` };
   }
   if (gitValue(['symbolic-ref', '--quiet', 'HEAD'], worktreePath) !== `refs/heads/${branch}`) {
@@ -168,6 +172,10 @@ function custodyBlocker({ worktreePath, branch, tip, identity, commonDir }) {
   }
   if (!tip || gitValue(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`], worktreePath) !== tip) {
     return { code: 'tip-moved', message: `${branch} moved after it was examined` };
+  }
+  // A merge that keeps our side leaves the status empty while it is still unfinished.
+  if (gitValue(['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'], worktreePath) !== null) {
+    return { code: 'merge-in-progress', message: `${branch} has a merge in progress` };
   }
   const index = gitRaw(['ls-files', '-v', '-z'], worktreePath);
   if (index === null) return { code: 'index-unreadable', message: `${branch} index could not be read` };
@@ -224,6 +232,7 @@ export function releaseBlocker({
   currentBase = base,
   duplicateBranch = false,
   tip = null,
+  readDirty = null,
 }) {
   if (!exists) return { code: 'directory-gone', message: 'the worktree directory is gone' };
   if (!branch) {
@@ -242,10 +251,12 @@ export function releaseBlocker({
   if (!merged) {
     return { code: 'not-on-base', message: `${branch} is not on ${base} yet` };
   }
-  if (typeof dirtyOutput !== 'string') {
+  // Read here, so that the many branches that are not on the base cost no status run.
+  const status = readDirty ? readDirty() : dirtyOutput;
+  if (typeof status !== 'string') {
     return { code: 'status-unreadable', message: `${branch} working-tree status could not be read` };
   }
-  if (dirtyOutput !== '') {
+  if (status !== '') {
     return { code: 'dirty', message: `${branch} is on ${base} but its working tree is dirty` };
   }
   if (!previousBase) {
@@ -297,19 +308,18 @@ export function releaseWorktree(
     tip:
       tip ??
       (branch ? gitValue(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`], worktreePath) : null),
-    identity: checkoutIdentity(worktreePath, commonDir),
+    identity: null,
   };
-  const blocker =
-    releaseBlocker({
-      worktreePath,
-      branch,
-      base,
-      currentBase,
-      dirtyOutput: dirtyState(worktreePath),
-      previousBase,
-      duplicateBranch,
-      tip: pin.tip,
-    }) ?? custodyBlocker(pin);
+  const blocker = releaseBlocker({
+    worktreePath,
+    branch,
+    base,
+    currentBase,
+    previousBase,
+    duplicateBranch,
+    tip: pin.tip,
+    readDirty: () => dirtyState(worktreePath),
+  });
 
   // Queried even when a blocker stopped the release, because "was NOT released" is only
   // actionable when the reader can see what is still being held. Without it the skip was
@@ -343,6 +353,8 @@ export function releaseWorktree(
       skipCode: 'nothing-held',
     };
   }
+  const doubt = custodyBlocker(pin);
+  if (doubt) return skip(doubt);
   if (dryRun) {
     return {
       worktree: path.basename(worktreePath),
@@ -352,28 +364,42 @@ export function releaseWorktree(
   }
 
   const releasedClaims = [];
+  const releasedLocks = [];
   const retainedLocks = new Map();
   // A claim release can free its files too, so custody is asked before every call of either kind.
   let lost = null;
-  for (const claim of claims) {
-    lost = custodyBlocker(pin);
-    if (lost) break;
-    const result = board.releaseClaim(claim.id, { agent: branch, reason: `merged into ${base}` });
-    if (result.released) releasedClaims.push(claim.id);
-    for (const lock of result.files_retained ?? []) {
-      retainedLocks.set(`${lock.agent_id}\0${lock.path}`, lock);
+  const noteReleased = (paths = []) => {
+    for (const p of paths) if (!releasedLocks.includes(p)) releasedLocks.push(p);
+  };
+  const releaseOne = (release) => {
+    lost ??= custodyBlocker(pin);
+    if (lost) return;
+    try {
+      release();
+    } catch (error) {
+      // Another agent taking a claim, or a busy board. What was already released stays reported.
+      lost = { code: 'board-refused', message: error instanceof Error ? error.message : String(error) };
     }
+  };
+  for (const claim of claims) {
+    releaseOne(() => {
+      const result = board.releaseClaim(claim.id, { agent: branch, reason: `merged into ${base}` });
+      if (result.released) releasedClaims.push(claim.id);
+      noteReleased(result.files_released);
+      for (const lock of result.files_retained ?? []) {
+        retainedLocks.set(`${lock.agent_id}\0${lock.path}`, lock);
+      }
+    });
   }
   // Release by path as the owner. `releaseFiles` reports and skips foreign rows without force.
-  const releasedLocks = [];
   for (const lock of locks) {
-    lost ??= custodyBlocker(pin);
-    if (lost) break;
-    const result = board.releaseFiles([lock.path], { agent: branch });
-    for (const p of result.released) if (!releasedLocks.includes(p)) releasedLocks.push(p);
-    for (const retained of result.blocked ?? []) {
-      retainedLocks.set(`${retained.agent_id}\0${retained.path}`, retained);
-    }
+    releaseOne(() => {
+      const result = board.releaseFiles([lock.path], { agent: branch });
+      noteReleased(result.released);
+      for (const retained of result.blocked ?? []) {
+        retainedLocks.set(`${retained.agent_id}\0${retained.path}`, retained);
+      }
+    });
   }
   if (lost && releasedClaims.length === 0 && releasedLocks.length === 0) return skip(lost);
   return {
@@ -490,7 +516,7 @@ export function releaseMerged({
       });
       continue;
     }
-    results.push(
+    const sweep = () =>
       releaseWorktree(owned, {
         worktreePath: worktree.path,
         branch: worktree.branch,
@@ -501,8 +527,17 @@ export function releaseMerged({
         duplicateBranch: Boolean(worktree.branch && branchCounts.get(worktree.branch) > 1),
         tip: worktree.head,
         commonDir,
-      })
-    );
+      });
+    try {
+      results.push(sweep());
+    } catch (error) {
+      results.push({
+        worktree: path.basename(worktree.path),
+        branch: worktree.branch,
+        skipped: `could not be examined: ${error instanceof Error ? error.message : String(error)}`,
+        skipCode: 'examine-failed',
+      });
+    }
   }
   return results;
 }

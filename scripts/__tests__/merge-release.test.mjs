@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, realpathSync, renameSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -781,10 +781,175 @@ describe('release custody — the checkout must still be what was examined', () 
 
     const result = releaseWorktree(run.board, request);
 
-    expect(result).toMatchObject({ releasedClaims: [id], releasedLocks: [] });
+    expect(result).toMatchObject({ releasedClaims: [id], releasedLocks: ['src/held.ts'] });
     expect(result.stopped).toMatch(/dirty/);
     expect(run.calls).not.toContain('releaseFiles');
     expect(formatReport([result]).join('\n')).toMatch(/STOPPED before finishing/);
+  });
+
+  it('does not take a file system monitor word that nothing changed', () => {
+    const { path, board, request } = landed('monitor');
+    const monitor = join(dir, 'silent-monitor.sh');
+    writeFileSync(monitor, '#!/bin/sh\nprintf "token\\0"\n', { mode: 0o755 });
+    git(['config', 'core.fsmonitor', monitor]);
+    git(['status'], path);
+    git(['status'], path);
+    writeFileSync(join(path, 'file.txt'), 'follow-up the monitor does not mention\n');
+
+    expect(releaseWorktree(board, request)).toMatchObject({ skipCode: 'dirty' });
+    expect(held(board, 'monitor')).toEqual({ claims: 1, locks: 1 });
+  });
+
+  it('refuses an unfinished merge that leaves the status empty', () => {
+    const { path, board, request } = landed('merging');
+    git(['switch', '-q', '-c', 'side'], path);
+    git(['commit', '-q', '--allow-empty', '-m', 'side'], path);
+    git(['switch', '-q', 'feat/merging'], path);
+    git(['merge', '-q', '-s', 'ours', '--no-commit', '--no-ff', 'side'], path);
+
+    expect(releaseWorktree(board, request)).toMatchObject({ skipCode: 'merge-in-progress' });
+    expect(held(board, 'merging')).toEqual({ claims: 1, locks: 1 });
+  });
+
+  it('sees a changed submodule that is configured to be ignored', () => {
+    const library = join(dir, 'library');
+    mkdirSync(library);
+    git(['init', '-q', '-b', 'main'], library);
+    writeFileSync(join(library, 'lib.txt'), 'v1\n');
+    git(['add', '.'], library);
+    git(['-c', 'user.email=t@e.com', '-c', 'user.name=T', 'commit', '-q', '-m', 'v1'], library);
+    const path = makeWorktree('sub');
+    git(['-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', library, 'library'], path);
+    git(['commit', '-q', '-m', 'add library'], path);
+    const previousBase = git(['rev-parse', 'main']);
+    git(['merge', '-q', '--no-ff', '-m', 'land sub', 'feat/sub'], repo);
+    const board = boardFor('feat/sub', path);
+    board.claimIssue(board.createIssue({ title: 'sub' }).id, { leaseMs: 60_000 });
+    git(['config', 'submodule.library.ignore', 'all']);
+    writeFileSync(join(path, 'library', 'lib.txt'), 'not landed\n');
+
+    const result = releaseWorktree(board, { worktreePath: path, branch: 'feat/sub', base: 'main', previousBase });
+
+    expect(result).toMatchObject({ skipCode: 'dirty' });
+  });
+
+  /** A separate repository with the same branch at the same tip. */
+  const cloneOf = (name) => {
+    const clone = join(dir, `clone-${name}`);
+    git(['clone', '-q', '--branch', `feat/${name}`, repo, clone], dir);
+    return clone;
+  };
+
+  it('refuses a checkout of another repository standing at the path', () => {
+    const { board, request } = landed('foreign');
+    const worktreePath = cloneOf('foreign');
+    const commonDir = realpathSync.native(join(repo, '.git'));
+
+    const currentBase = git(['rev-parse', 'main']);
+
+    expect(releaseWorktree(board, { ...request, worktreePath, commonDir, currentBase })).toMatchObject({
+      skipCode: 'identity-changed',
+    });
+    expect(held(board, 'foreign')).toEqual({ claims: 1, locks: 1 });
+  });
+
+  it('stops when another checkout takes the path between two releases', () => {
+    const { path, board, request } = landed('swapped');
+    const clone = cloneOf('swapped');
+    request.currentBase = git(['rev-parse', 'main']);
+    const run = interfering(board, 'releaseClaim', () => {
+      renameSync(path, `${path}-moved`);
+      renameSync(clone, path);
+    });
+
+    const result = releaseWorktree(run.board, request);
+
+    expect(result.stopped).toMatch(/not the checkout that was examined/);
+    expect(run.calls).not.toContain('releaseFiles');
+  });
+
+  it('refuses a branch that moved between the roster and its turn', () => {
+    const { path, board, previousBase } = landed('late');
+    const transition = { previousBase, newBase: git(['rev-parse', 'main']) };
+    const roster = () => {
+      const records = parseRoster(
+        execFileSync('git', ['worktree', 'list', '--porcelain', '-z'], { cwd: repo, encoding: 'utf8' })
+      );
+      git(['commit', '-q', '--allow-empty', '-m', 'follow-up'], path);
+      return records;
+    };
+
+    const results = releaseMerged({ repoRoot: repo, board, transition, roster });
+
+    expect(results.find((r) => r.branch === 'feat/late')).toMatchObject({ skipCode: 'tip-moved' });
+    expect(held(board, 'late')).toEqual({ claims: 1, locks: 1 });
+  });
+
+  it('asks about the branch, not a tag of the same name', () => {
+    const path = makeWorktree('tagged', { commit: true });
+    git(['tag', 'feat/tagged', 'main']);
+
+    expect(releaseBlocker({ worktreePath: path, branch: 'feat/tagged', base: 'main' })).toMatchObject({
+      code: 'not-on-base',
+    });
+  });
+
+  it('reports the files a claim release freed', () => {
+    const { path, board, request } = landed('freed');
+    const run = interfering(board, 'releaseClaim', () => writeFileSync(join(path, 'late.txt'), 'late\n'));
+
+    expect(releaseWorktree(run.board, request).releasedLocks).toEqual(['src/held.ts']);
+  });
+
+  it('keeps the report of what was released when the board refuses the rest', () => {
+    const { id, board, request } = landed('refused');
+    const second = board.createIssue({ title: 'second' }).id;
+    board.claimIssue(second, { leaseMs: 60_000 });
+    let calls = 0;
+    const wrapped = {
+      listIssues: (...args) => board.listIssues(...args),
+      locksHeldBy: (...args) => board.locksHeldBy(...args),
+      releaseFiles: (...args) => board.releaseFiles(...args),
+      releaseClaim: (...args) => {
+        calls += 1;
+        if (calls > 1) throw new Error('database is locked');
+        return board.releaseClaim(...args);
+      },
+    };
+
+    const result = releaseWorktree(wrapped, request);
+
+    expect(result.releasedClaims).toHaveLength(1);
+    expect([id, second]).toContain(result.releasedClaims[0]);
+    expect(result.stopped).toBe('database is locked');
+  });
+
+  it('goes on to the other worktrees when one cannot be examined', () => {
+    const { board, previousBase } = landed('broken');
+    const wrapped = {
+      listIssues: () => {
+        throw new Error('database is locked');
+      },
+      locksHeldBy: (...args) => board.locksHeldBy(...args),
+    };
+
+    const results = releaseMerged({
+      repoRoot: repo,
+      board: wrapped,
+      transition: { previousBase, newBase: git(['rev-parse', 'main']) },
+    });
+
+    expect(results).toHaveLength(2);
+    expect(results.find((r) => r.branch === 'feat/broken')).toMatchObject({ skipCode: 'examine-failed' });
+  });
+
+  // Only a case-insensitive file system can name one directory two ways.
+  it.runIf(existsSync(tmpdir().toUpperCase()))('accepts a worktree path that differs only in case', () => {
+    const { id, path, board, request } = landed('cased');
+
+    expect(releaseWorktree(board, { ...request, worktreePath: path.replace('wt-cased', 'WT-CASED') })).toMatchObject({
+      releasedClaims: [id],
+    });
   });
 
   it('refuses a directory that is not the root of its own checkout', () => {
