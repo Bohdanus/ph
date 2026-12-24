@@ -1264,11 +1264,12 @@ describe('irregular manual runs make progress from verified receipts (PEWORK-138
       if (url.pathname.endsWith('/workflows/202/runs')) {
         if (url.searchParams.get('event') === 'workflow_dispatch') {
           return paged(
-            state.reports.map(({ runId }) =>
+            state.reports.map(({ runId, at }) =>
               observerRun({
                 id: runId,
                 event: 'workflow_dispatch',
                 head_sha: RECONCILER_SHA,
+                updated_at: new Date(at).toISOString(),
                 ...state.dispatchRun(runId),
               })
             )
@@ -1283,6 +1284,7 @@ describe('irregular manual runs make progress from verified receipts (PEWORK-138
       const runId = Number(url.pathname.match(/\/actions\/runs\/(\d+)\/artifacts$/)?.[1]);
       const name = url.searchParams.get('name');
       if (state.failing.has(runId)) throw new Error('GitHub API returned HTTP 502');
+      if (state.reports.some((entry) => entry.runId === runId && entry.text === null)) return list([]);
       if (runId >= 90_000) return list([owned(name, runId, RECONCILER_SHA, { expired: state.expired.has(runId) })]);
       const sourceId = runId >= 50_000 ? runId - 50_000 : runId;
       if (runId >= 50_000 && state.noReport.has(sourceId)) return list([]);
@@ -1303,7 +1305,7 @@ describe('irregular manual runs make progress from verified receipts (PEWORK-138
           readPriorReport ??
           (({ runId: prior }) => state.edit(state.reports.find((entry) => entry.runId === Number(prior)).text, prior)),
       });
-      if (upload) state.reports.push({ runId, text: JSON.stringify(report) });
+      state.reports.push({ runId, at: nowMs + 1, text: upload ? JSON.stringify(report) : null });
       return report;
     };
     return { state, dispatch, getJson };
@@ -1369,6 +1371,55 @@ describe('irregular manual runs make progress from verified receipts (PEWORK-138
     expect(seen.size).toBe(60);
     expect(last.selection.historicalCoverage).toMatchObject({ coverageComplete: false, uncoveredCount: 20 });
     expect(selected(last)).toEqual(ids(1000, 20));
+  });
+
+  it('keeps reaching new attempts when later runs never leave a report', () => {
+    const { dispatch } = world(80);
+    const seen = new Set(selected(dispatch(0)));
+    for (let pass = 0; pass < 8; pass += 1) for (const id of selected(dispatch(0, { upload: false }))) seen.add(id);
+
+    expect([...seen].sort((a, b) => a - b)).toEqual(ids(1000, 80));
+    expect(dispatch(0).selection).toMatchObject({ mode: 'verified-receipts', verifiedCovered: 20, lostPasses: 8 });
+    expect(dispatch(0).selection.lostPasses).toBe(0);
+  });
+
+  it.each([1, 2, 3])('still gains a receipt for every attempt when %i of every few uploads are lost', (losses) => {
+    const { state, dispatch } = world(80);
+    for (const { id } of state.sources) state.noReport.add(id);
+    const recorded = new Set();
+    for (let cycle = 0; cycle < 16; cycle += 1) {
+      for (const id of selected(dispatch(0))) recorded.add(id);
+      for (let lost = 0; lost < losses; lost += 1) dispatch(0, { upload: false });
+    }
+
+    expect(recorded.size).toBe(80);
+  });
+
+  it('does not count a lost attempt as newer than a verified rerun of the same run', () => {
+    const { state } = world();
+    const attempts = state.sources.map((row) => ({
+      runId: String(row.id),
+      attempt: 1,
+      headSha: row.head_sha,
+      conclusion: 'failure',
+      completedAt: row.updated_at,
+    }));
+    const plan = planReceiptSelection(attempts, {
+      reports: [
+        {
+          identity: { runId: '90000', attempt: 2, headSha: RECONCILER_SHA },
+          checkedAt: new Date(START).toISOString(),
+          inspected: [],
+        },
+      ],
+      unusable: [{ runId: '90000', attempt: 1, updatedAt: new Date(START + SLOT).toISOString() }],
+      limit: 20,
+      inventoryComplete: true,
+      historyComplete: false,
+    });
+
+    expect(plan.lostPasses).toBe(0);
+    expect(plan.attempts).toEqual(attempts.slice(0, 20));
   });
 
   it('moves past an attempt whose lookup always fails, keeping it unknown and uncovered', () => {

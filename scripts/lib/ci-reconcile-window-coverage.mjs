@@ -458,16 +458,31 @@ export function parseReceiptReport(text, { repository, workflowId, runId, attemp
   return { ok: true, report: { identity: trusted, checkedAt, inspected: rows } };
 }
 
+/** Count passes without a usable report that ran after the last verified report (`verified` is oldest first). */
+function countLostPasses(verified, unusable) {
+  const lastCheckedAt = Date.parse(verified.at(-1).checkedAt);
+  return unusable.filter(
+    ({ runId, attempt, updatedAt }) =>
+      Date.parse(updatedAt) > lastCheckedAt &&
+      // GitHub dates a run by its latest attempt, so an earlier attempt is ordered by number within its own run.
+      !verified.some(({ identity: id }) => id.runId === runId && id.attempt > attempt)
+  ).length;
+}
+
 /**
  * Choose the next bounded batch from verified receipts instead of from the clock.
  *
  * `attempts` is the current eligible inventory, oldest first; `reports` come from `parseReceiptReport`. Attempts
  * without a positive receipt go first, and within each group the least recently inspected goes first, so neither a
- * permanently missing record nor one whose lookup always fails can hold back the others. A partial history only
- * loses credit: those attempts are inspected again. `coverage` is the strict reducer result and stays incomplete
+ * permanently missing record nor one whose lookup always fails can hold back the others.
+ *
+ * That order only advances when a report is saved. `unusable` lists passes that left no usable report; each one newer
+ * than the last verified report moves the batch on through the uncovered group. The number of verified reports is
+ * added so that a regular pattern of lost uploads does not keep skipping the same attempts. This changes only which
+ * attempts are tried next: a lost pass never earns coverage. `coverage` is the strict reducer result and stays incomplete
  * unless both the inventory and the report history were read in full.
  */
-export function planReceiptSelection(attempts, { reports, limit, inventoryComplete, historyComplete }) {
+export function planReceiptSelection(attempts, { reports, unusable = [], limit, inventoryComplete, historyComplete }) {
   const rejected = [];
   const current = new Map(attempts.map((attempt) => [attemptSlot(attempt), attemptKey(attempt)]));
   const byIdentity = new Map();
@@ -507,6 +522,13 @@ export function planReceiptSelection(attempts, { reports, limit, inventoryComple
     })
     .sort((a, b) => Number(a.covered) - Number(b.covered) || a.last - b.last);
 
+  const uncovered = ranked.filter((entry) => !entry.covered);
+  const lostPasses = verified.length === 0 ? 0 : countLostPasses(verified, unusable);
+  if (lostPasses > 0 && uncovered.length > limit) {
+    const offset = ((lostPasses + verified.length - 1) * limit) % uncovered.length;
+    ranked.splice(0, uncovered.length, ...uncovered.slice(offset), ...uncovered.slice(0, offset));
+  }
+
   const coverage = reconcileWindowCoverage({
     attempts: attempts.map((attempt) => ({ ...attempt, eligibility: 'eligible' })),
     expectedReports: verified.map((report) => report.identity),
@@ -524,7 +546,8 @@ export function planReceiptSelection(attempts, { reports, limit, inventoryComple
   return {
     attempts: ranked.slice(0, limit).map(({ attempt }) => attempt),
     verifiedReports: verified.length,
-    verifiedCovered: ranked.filter((entry) => entry.covered).length,
+    verifiedCovered: ranked.length - uncovered.length,
+    lostPasses,
     rejected,
     coverage,
   };

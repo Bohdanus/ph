@@ -357,6 +357,7 @@ function collectPriorReceiptReports({ repo, workflowId, since, nowMs, getJson, r
   });
   const reports = [];
   const rejected = [];
+  const unusable = [];
   let scanComplete = !list.truncated && !list.inconsistent;
   let lookups = 0;
   for (const run of list.runs) {
@@ -406,15 +407,25 @@ function collectPriorReceiptReports({ repo, workflowId, since, nowMs, getJson, r
         result = { ok: false, reason: 'report-read-failed' };
       }
       if (result.ok) reports.push(result.report);
-      else rejected.push({ runId, attempt, reason: result.reason });
+      else {
+        rejected.push({ runId, attempt, reason: result.reason });
+        unusable.push({ runId, attempt, updatedAt: run.updated_at });
+      }
     }
   }
-  return { reports, rejected, historyComplete: scanComplete && rejected.length === 0 };
+  return { reports, rejected, unusable, historyComplete: scanComplete && rejected.length === 0 };
 }
 
 /** Select this pass's attempts, and describe what the choice was based on. */
 function selectAttempts(attempts, { nowMs, limit, inventoryComplete, readHistory }) {
-  const basis = { mode: 'all', verifiedReports: 0, verifiedCovered: 0, rejectedReports: [], historicalCoverage: null };
+  const basis = {
+    mode: 'all',
+    verifiedReports: 0,
+    verifiedCovered: 0,
+    lostPasses: 0,
+    rejectedReports: [],
+    historicalCoverage: null,
+  };
   const rotation = selectFailureAttemptWindow(attempts, { nowMs, limit });
   if (attempts.length <= limit) return { ...rotation, basis };
   basis.mode = 'clock-rotation';
@@ -429,12 +440,14 @@ function selectAttempts(attempts, { nowMs, limit, inventoryComplete, readHistory
   }
   const plan = planReceiptSelection([...attempts].sort(sortOldestFirst), {
     reports: history.reports,
+    unusable: history.unusable,
     limit,
     inventoryComplete,
     historyComplete: history.historyComplete,
   });
   basis.verifiedReports = plan.verifiedReports;
   basis.verifiedCovered = plan.verifiedCovered;
+  basis.lostPasses = plan.lostPasses;
   basis.rejectedReports = [...history.rejected, ...plan.rejected];
   basis.historicalCoverage = {
     complete: plan.coverage.complete,
