@@ -1403,7 +1403,10 @@ describe('readRun: exact run attempt', () => {
 });
 
 /** A job log with one Playwright failure block and its summary, the way the list reporter prints them. */
-const blockLog = (error, { source = 'expect(count).toBe(2);', line = 12, title = 'fails' } = {}) =>
+const blockLog = (
+  error,
+  { source = 'expect(count).toBe(2);', line = 12, title = 'fails', frames, tail = [], exitCode = 1 } = {}
+) =>
   [
     `  1) [Google Chrome] › e2e/example.spec.ts:${line}:3 › ${title}`,
     '',
@@ -1411,11 +1414,12 @@ const blockLog = (error, { source = 'expect(count).toBe(2);', line = 12, title =
     '',
     `    > ${line} |   ${source}`,
     '         |                 ^',
-    `        at /home/runner/work/ph/ph/e2e/example.spec.ts:${line}:17`,
+    ...(frames ?? [`        at /home/runner/work/ph/ph/e2e/example.spec.ts:${line}:17`]),
     '',
     '  1 failed',
     `    [Google Chrome] › e2e/example.spec.ts:${line}:3 › ${title}`,
-    '##[error]Process completed with exit code 1.',
+    ...tail,
+    `##[error]Process completed with exit code ${exitCode}.`,
   ]
     .map((text) => STAMP + text)
     .join('\n');
@@ -1592,6 +1596,52 @@ describe('main', () => {
       expect(result.out).toContain('ABSENT 1');
       expect(result.out).not.toMatch(/fixed/i);
       accepted(result);
+    });
+
+    const tsc = (line, ...more) =>
+      ['##[group]Run npm run tsc', `src/a.ts(${line},3): error TS2322: Type 'Foo' is not 'Bar'.`, ...more]
+        .concat('##[error]Process completed with exit code 2.')
+        .map((text) => STAMP + text)
+        .join('\n');
+    const opened = (from) => ({
+      frames: [
+        '        at open (/home/runner/work/ph/ph/e2e/helpers.ts:12:17)',
+        `        at /home/runner/work/ph/ph/e2e/example.spec.ts:${from}:5`,
+      ],
+    });
+    it.each([
+      ['the detail of a compiler error', tsc(10, "  Property 'id' is missing."), tsc(10, "  Property 'x' is wrong.")],
+      ['the place of a compiler error', tsc(900), tsc(10)],
+      ['the exit code', blockLog('Error: boom', { exitCode: 139 }), blockLog('Error: boom')],
+      [
+        'a numbered message line',
+        blockLog('Error: bad\n\n 12 | status 403'),
+        blockLog('Error: bad\n\n 12 | status 500'),
+      ],
+      ['a size in a diff', blockLog('Error: diff\n- 800 × 600'), blockLog('Error: diff\n- 1024 × 600')],
+      ['a directory name', blockLog("Error: '/tmp/ph-export'"), blockLog("Error: '/tmp/ph-import'")],
+      ['a status after a script', blockLog('Error: at http://x/a.js:403'), blockLog('Error: at http://x/a.js:500')],
+      ['the caller of a helper', blockLog('Error: boom', opened(80)), blockLog('Error: boom', opened(20))],
+    ])('refuses causes that differ only in %s', (_label, head, base) => {
+      refused(compare(head, base), 'with a different cause', 'SAME 0, CHANGED 1');
+      accepted(compare(head, head));
+    });
+
+    it.each(['Segmentation fault (core dumped)', 'Killed', '  Timed out waiting 1200s for the test suite to run'])(
+      'refuses a common failure followed by: %s',
+      (text) => {
+        const head = blockLog('Error: boom', { tail: [text] });
+        refused(
+          compare(head, blockLog('Error: boom')),
+          'no complete cause',
+          'SAME 1, CHANGED 0, NEW 0, INCOMPARABLE 0, UNKNOWN 1'
+        );
+      }
+    );
+
+    it('refuses a flaky-only red step next to a common failure', () => {
+      const flaky = `${STAMP}##[group]Run e2e\n${blockLog('Error: x').replace('  1 failed', '  1 flaky')}`;
+      refused(compare(`${tsc(10)}\n${flaky}`, tsc(10)), 'no complete cause', 'UNKNOWN 1');
     });
 
     it('refuses a test that was expected to fail and passed, also over a base where it failed', () => {

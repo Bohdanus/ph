@@ -44,7 +44,15 @@ describe('extractFailureEvidence: Playwright', () => {
         stepId: null,
         errorClass: 'Error',
         message: error,
-        frame: { file: 'e2e/a.spec.ts', fn: null, source: 'expect(count).toBe(2);' },
+        frame: {
+          file: 'e2e/a.spec.ts',
+          fn: null,
+          source: 'expect(count).toBe(2);',
+          context: 'const count = 1;\nexpect(count).toBe(2);',
+          position: 'test line 0',
+          callers: [],
+        },
+        exitCode: null,
         evidenceLines: { start: 3, end: 11 },
         attribution: 'test',
         truncated: false,
@@ -138,7 +146,7 @@ describe('extractFailureEvidence: Vitest', () => {
     lines.splice(4, 0, 'Error: from elsewhere');
     expect(read(stamped(...lines))).toMatchObject([
       { testKey: 'a.test.ts › one', message: 'AssertionError: mine' },
-      { testKey: null, attribution: 'unknown', message: 'Error: from elsewhere' },
+      { testKey: null, attribution: 'unknown', message: expect.stringMatching(/^Error: from elsewhere/) },
     ]);
   });
 
@@ -187,6 +195,48 @@ describe('extractFailureEvidence: errors no test owns', () => {
     );
     const record = { testKey: null, attribution: 'compiler', errorClass: 'TS2322', frame: { file: 'src/a.ts' } };
     expect(read(log)).toMatchObject([record, record]);
+  });
+
+  it('keeps the indented rest of a compiler error and its position', () => {
+    const [record] = read(
+      stamped("src/a.ts(10,3): error TS2322: Type 'A' is not 'B'.", "  Property 'id' is missing.", 'Found 1 error.')
+    );
+    expect(record).toMatchObject({
+      message: "Type 'A' is not 'B'.\n  Property 'id' is missing.",
+      frame: { file: 'src/a.ts', position: '10:3' },
+      evidenceLines: { start: 1, end: 2 },
+    });
+  });
+
+  it('reports text after a failure that the reporter does not print', () => {
+    const failure = vitest('a.test.ts > one', 'Error: boom');
+    const epilogue = [' Test Files  1 failed (1)', '      Tests  1 failed (1)', '   Duration  1.2s'];
+    expect(read(stamped(...failure, ...epilogue))).toHaveLength(1);
+    for (const text of ['Killed', '✖ Coverage for lines (70%) below 80%', '  300 did not run'])
+      expect(read(stamped(...failure, text, ...epilogue)).at(-1)).toMatchObject({
+        attribution: 'unknown',
+        message: text.trim(),
+      });
+  });
+
+  it('leaves the cleanup after a finished step and a multi-line notice alone', () => {
+    const log = [
+      stamped(...playwright('Error: boom'), '  1 failed', '##[notice]  1 failed'),
+      '    continued without a stamp',
+      stamped('##[error]Process completed with exit code 1.', 'Post job cleanup.'),
+    ].join('\n');
+    expect(read(log)).toMatchObject([{ testKey: KEY, exitCode: 1 }]);
+  });
+
+  it('does not let a flaky test explain a failed step', () => {
+    const log = stamped(...playwright('Error: x'), '  1 flaky', '##[error]Process completed with exit code 1.');
+    expect(read(log, { jobId: 1, flaky: [KEY] })).toMatchObject([{ testKey: null, attribution: 'unknown' }]);
+  });
+
+  it('keeps an annotation that only another step repeats', () => {
+    const failure = vitest('a.test.ts > one', 'Error: boom');
+    const log = stamped('##[group]Run a', ...failure, '##[group]Run b', '##[error]Error: boom');
+    expect(read(log)).toMatchObject([{ attribution: 'test' }, { attribution: 'unknown', message: 'Error: boom' }]);
   });
 
   it('leaves a stray error unknown', () => {

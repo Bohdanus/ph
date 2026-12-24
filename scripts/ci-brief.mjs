@@ -367,6 +367,7 @@ const unknownEvidence = (jobId, jobName, testKey = null) => ({
   errorClass: null,
   message: null,
   frame: null,
+  exitCode: null,
   evidenceLines: { start: 0, end: 0 },
   attribution: 'unknown',
   truncated: false,
@@ -461,8 +462,16 @@ const capList = (prefix, items, cap) => {
 };
 
 const describeCause = (records) => {
-  const causes = records.map(({ message, frame }) =>
-    [message ?? '(not stated in the log)', frame?.source && `at ${frame.source}`].filter(Boolean).join(' ')
+  const causes = records.map(({ message, frame, exitCode }) =>
+    [
+      message ?? '(not stated in the log)',
+      frame?.source && `at ${frame.source}`,
+      frame?.position && `(${frame.position})`,
+      frame?.callers?.length && `called from ${frame.callers.join(', ')}`,
+      exitCode && exitCode !== 1 && `exit code ${exitCode}`,
+    ]
+      .filter(Boolean)
+      .join(' ')
   );
   return [...new Set(causes)].join(' + ').replace(/\s+/g, ' ');
 };
@@ -734,15 +743,12 @@ function readAttemptJobs(run, repo, runGh) {
  */
 function readEvidence(log, { id, name }, parsed, steps) {
   const environment = normalizeJobFamilyName(name);
-  const flaky = new Set(parsed.flaky);
-  const found = extractFailureEvidence(log, { jobId: id, steps })
-    .map((record) => ({
-      ...record,
-      jobName: name,
-      environment,
-      testKey: record.attribution === 'unhandled' ? `${name} › (unhandled error reported)` : record.testKey,
-    }))
-    .filter(({ testKey }) => testKey === null || !flaky.has(testKey));
+  const found = extractFailureEvidence(log, { jobId: id, steps, flaky: parsed.flaky }).map((record) => ({
+    ...record,
+    jobName: name,
+    environment,
+    testKey: record.attribution === 'unhandled' ? `${name} › (unhandled error reported)` : record.testKey,
+  }));
   const silent = parsed.failed.filter((key) => !found.some(({ testKey }) => testKey === key));
   found.push(...silent.map((key) => unknownEvidence(id, name, key)));
   return found.length ? found : [unknownEvidence(id, name)];

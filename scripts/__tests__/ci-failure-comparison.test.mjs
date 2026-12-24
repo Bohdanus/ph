@@ -55,6 +55,14 @@ describe('compareMechanisms', () => {
     expect(status(record(), [record(), record()])).toEqual(['common']);
   });
 
+  it('compares the exit code, the surrounding code and the call path', () => {
+    const framed = (over) => record({ frame: { ...record().frame, callers: ['a.ts line 1'], ...over } });
+    expect(status(record({ exitCode: 139 }), record({ exitCode: 1 }))).toEqual(['changed']);
+    expect(status(framed({ callers: ['a.ts line 9'] }), framed({}))).toEqual(['changed']);
+    expect(status(framed({ context: 'other' }), framed({}))).toEqual(['changed']);
+    expect(status(framed({}), framed({}))).toEqual(['common']);
+  });
+
   it('compares errors that no test owns by job', () => {
     const compiler = { testKey: null, attribution: 'compiler', errorClass: 'TS2322', message: 'bad type' };
     const at = (file) => record({ ...compiler, frame: { file, fn: null, source: null } });
@@ -80,12 +88,24 @@ describe('normalizeMessage', () => {
     expect(normalizeMessage(windows('Gx0d4o', 3596, 'fbfd6da6-d185-4735-9843-4e6cfda2ea9c', 76))).toBe(
       normalizeMessage(windows('XbYCbH', 6100, 'a0ee85be-fb74-40d1-ad67-9bd5cabcd46c', 80))
     );
-    const linux = (count, line) => `at /home/runner/work/ph/ph/src/a.ts:${line}:1\n  - ${count} × waiting`;
-    expect(normalizeMessage(linux(14, 3))).toBe('at src/a.ts\n  - <count> × waiting');
+    const linux = (count, line) =>
+      `at /home/runner/work/ph/ph/src/a.ts:${line}:1\nCall log:\n  - ${count} × waiting for element`;
+    expect(normalizeMessage(linux(14, 3))).toBe('at src/a.ts\nCall log:\n  - <count> × waiting for element');
     expect(normalizeMessage(linux(9, 30))).toBe(normalizeMessage(linux(14, 3)));
   });
 
+  it.each([
+    ['a size in a diff', '- 800 × 600', '- 1024 × 600'],
+    ['a counted value outside a call log', '- 3 × waiting', '- 4 × waiting'],
+    ['a named temporary directory', "ENOENT '/tmp/ph-export'", "ENOENT '/tmp/ph-import'"],
+    ['a numbered temporary directory', "ENOENT '/tmp/ph-Test12'", "ENOENT '/tmp/ph-Test13'"],
+    ['a number after a script name', 'http://x/a.js:403', 'http://x/a.js:500'],
+    ['a port and path after a script name', 'http://x/a.js:403:1', 'http://x/a.js:500:1'],
+  ])('keeps %s', (_label, left, right) => {
+    expect(normalizeMessage(left)).not.toBe(normalizeMessage(right));
+  });
+
   it('has a versioned signature', () => {
-    expect(JSON.parse(mechanismSignature(record()))[0]).toBe(1);
+    expect(JSON.parse(mechanismSignature(record()))[0]).toBe(2);
   });
 });

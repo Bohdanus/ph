@@ -11,7 +11,8 @@ import { redactEvidence } from './evidence-redaction.mjs';
 
 export const MAX_MESSAGE_CHARS = 4000;
 export const MAX_RECORDS = 400;
-const MAX_LABEL_CHARS = 600;
+const MAX_LABEL_CHARS = 2000;
+const MAX_CALLERS = 50;
 /** Longer lines are cut before matching; a message that long is over its own limit anyway. */
 const MAX_LINE_CHARS = 10_000;
 export const SUITE_LOAD_TITLE = '(suite failed to load)';
@@ -38,34 +39,57 @@ export function failureKey(file, title, project = '') {
 
 /**
  * `attribution` says what the log ties the error to. `unknown` means it ties it to nothing.
- * `frame` is the first repository stack frame, without line numbers, and the source line it marks.
- * @typedef {{ file: string; fn: string | null; source: string | null }} Frame
+ * `frame` is the first repository stack frame. `source` is the line it marks and `context` the lines
+ * printed around it, both without line numbers, so a test may move in its file. `position` is what else
+ * tells two places apart: the distance from the test's own line when the log gives that line, or the
+ * place of a compiler error. `callers` holds the other repository frames.
+ * `exitCode` is that of the step that reported the failure, null when the step printed none.
+ * @typedef {{ file: string; fn: string | null; source: string | null; context: string | null;
+ *   position: string | null; callers: string[] }} Frame
  * @typedef {{ jobId: number | string; testKey: string | null; stepId: number | null; errorClass: string | null;
- *   message: string | null; frame: Frame | null; evidenceLines: { start: number; end: number };
+ *   message: string | null; frame: Frame | null; exitCode: number | null; evidenceLines: { start: number; end: number };
  *   attribution: 'test' | 'suite' | 'unhandled' | 'compiler' | 'gate' | 'check' | 'unknown'; truncated: boolean }} FailureRecord
  */
 
 const ERROR_START = /^\s*(?:Uncaught\s+)?((?:[A-Za-z_$][\w$.]*)?(?:Error|Exception))(?:\s\[[\w-]+\])?:(?:\s|$)/;
 const TEST_TIMEOUT = /^\s*(?:Test|"[^"]+" hook|Worker teardown|Fixture "[^"]+") timeout of \d+ms exceeded\b/;
-const OTHER_ERROR = /^\s*(?:ERROR|FATAL|fatal|error)(?::|\s)\s*\S/;
+const OTHER_ERROR =
+  /^\s*(?:(?:ERROR|FATAL|fatal|error)(?::|\s)\s*\S|(?:Killed|Terminated|Aborted|Bus error|Illegal instruction|Segmentation fault)\b)/;
 const PLAYWRIGHT_HEADER = /^\s*\d+\) \[([^\]]+)\] › (\S+?) › (.+?)[\s─]*$/;
+const HEADER_LINE = /:(\d+):\d+$/;
 const VITEST_HEADER = /^\s*FAIL\s+(?:\|([^|]+)\|\s+)?(\S+)(?: > (.+)| \[ .+ \])?\s*$/;
 const SUMMARY_HEADING = /^\s*\d+ (?:failed|flaky|passed|skipped|interrupted|did not run)\b/;
 const UNHANDLED_BANNER = /^\s*(?:⎯+\s*)?Unhandled (?:Errors?|Rejections?|Exceptions?)\b/;
 const RULE_LINE = /^\s*⎯+(?:\[\d+\/\d+\]⎯+)?\s*$/;
 const SECTION_BANNER = /^\s*⎯+ .+ ⎯+\s*$/;
-const CODE_FRAME = /^\s*(>?)\s*\d+\s*\|(.*)$/;
+const CODE_LINE = /^\s*(>?)\s*(\d+)\s*\|(.*)$/;
 const CARET_LINE = /^\s*\|\s*\^/;
-const PLAYWRIGHT_FRAME = /^\s+at (?:(?:async )?(.+?) \()?((?:file:\/\/|[A-Za-z]:[\\/]|\/)?[^()]*?):\d+:\d+\)?\s*$/;
-const VITEST_FRAME = /^\s*❯ (?:(.+?) )?(\S+?):\d+:\d+\s*$/;
+const PLAYWRIGHT_FRAME = /^\s+at (?:(?:async )?(.+?) \()?((?:file:\/\/|[A-Za-z]:[\\/]|\/)?[^()]*?):(\d+):\d+\)?\s*$/;
+const VITEST_FRAME = /^\s*❯ (?:(.+?) )?(\S+?):(\d+):\d+\s*$/;
+const STACK_LINE = /^\s+at \S/;
 const RETRY = /^\s*Retry #\d+\b/;
 const PLAYWRIGHT_TRAILER =
   /^\s*(?:attachment #\d+:|─+|test-results[\\/]|Error Context:|Usage:|npx playwright show-trace\b)/;
 const VITEST_TRAILER = /^\s*(?:This error originated in|The latest test that might've caused|❯ )/;
+const UNHANDLED_PROSE =
+  /^\s*(?:Vitest caught \d+ unhandled errors? during the test run\.|This might cause false positive tests\b)/;
 const MESSAGE_RESUMES = /^\s*(?:Caused by:|Serialized Error:)/;
-const COMPILER = /^\s*(\S.*?)(?:\(\d+,\d+\)|:\d+:\d+ -)\s*:?\s*error (TS\d+): (.+)$/;
+const COMPILER = /^\s*(\S.*?)(?:\((\d+,\d+)\)|:(\d+:\d+) -)\s*:?\s*error (TS\d+): (.+)$/;
 const GATE = /^.+ ended with \w+$/;
-const EXIT_CODE = /^Process completed with exit code \d+/;
+const EXIT_CODE = /^Process completed with exit code (-?\d+)/;
+/**
+ * What the reporters print after a failure and that says nothing more about it. Any other line there
+ * may be a second reason for the red step (a crash, a coverage floor, a global timeout).
+ */
+const EPILOGUE = [
+  /^\s*$/,
+  /^\s*\d+ (?:failed|flaky|passed|skipped|interrupted)\b/,
+  /^\s+\[[^\]]+\] › \S/,
+  /^\s*(?:Test Files|Tests|Snapshots|Start at|Duration)\s{2,}\S/,
+  /^\s*Found \d+ errors?\b/,
+  /^E2E_MEMORY_CAP_RECEIPT .*"classification":"(?:not-applicable|failure)"/,
+  /^\s*(?:Isolate\s+\d+ workers spawned|at least ~[\d.]+m?s faster with isolate)\b/,
+];
 const ELIDED = /…|\b(?:Array|Object)\(\d+\)/;
 const HAS_DIFF = /^\s*(?:[-+] )?(?:Expected|Received)\b/m;
 
@@ -148,22 +172,32 @@ function stepAt(stamp, steps) {
 
 /**
  * @param {string} log the raw log of exactly one job
- * @param {{ jobId: number | string; steps?: Array<{ number: number; started_at: string; completed_at: string }> }} job
- *   `steps` is the job's step list from the Actions API, when the caller has it
+ * @param {{ jobId: number | string; steps?: Array<{ number: number; started_at: string; completed_at: string }>;
+ *   flaky?: Iterable<string> }} job
+ *   `steps` is the job's step list from the Actions API, when the caller has it. `flaky` names the tests
+ *   that passed on a retry: their errors are not failures, and do not explain a failed step
  * @returns {FailureRecord[]} in log order
  */
-export function extractFailureEvidence(log, { jobId, steps }) {
-  /** @type {Array<FailureRecord & { fromAnnotation?: boolean }>} */
+export function extractFailureEvidence(log, { jobId, steps, flaky = [] }) {
+  /** @type {Array<FailureRecord & { fromAnnotation?: boolean; segment?: number }>} */
   const records = [];
   let overflow = false;
   let block = null;
-  /** Records produced since the current step began, so a failed step without any is visible. */
-  let sinceStep = 0;
+  /** Records of the current step, so a failed step without any is visible. */
+  let ofStep = [];
+  let segment = 0;
+  /** A console failure was printed in this step, so what follows is the reporter's epilogue. */
+  let reported = false;
+  /** The rest of a multi-line notice or warning: GitHub stamps its first line only. */
+  let inNotice = false;
+  const passedOnRetry = new Set(flaky);
 
   const push = (record) => {
-    sinceStep += 1;
+    if (passedOnRetry.has(record.testKey)) return;
+    const kept = { ...record, segment };
+    ofStep.push(kept);
     if (records.length >= MAX_RECORDS) overflow = true;
-    else records.push(record);
+    else records.push(kept);
   };
   const makeRecord = ({
     testKey = null,
@@ -177,7 +211,10 @@ export function extractFailureEvidence(log, { jobId, steps }) {
   }) => {
     const message = text === null ? null : clean(text);
     const elided = message !== null && ELIDED.test(message.split('\n')[0]) && !HAS_DIFF.test(message);
-    const labels = frame ? [frame.file, frame.fn ?? '', frame.source ?? ''].map(clean) : [];
+    const { file = '', fn, source, context, position, callers = [] } = frame ?? {};
+    const labels = [file, fn, source, context, position].map((label) => (label ? clean(label) : null));
+    const calls = callers.map(clean);
+    const label = (index) => (labels[index] === null ? null : bounded(labels[index], MAX_LABEL_CHARS));
     return {
       jobId,
       testKey: testKey === null ? null : clean(testKey),
@@ -185,30 +222,59 @@ export function extractFailureEvidence(log, { jobId, steps }) {
       errorClass,
       message: message === null ? null : bounded(message, MAX_MESSAGE_CHARS),
       frame: frame && {
-        file: bounded(labels[0], MAX_LABEL_CHARS),
-        fn: labels[1] ? bounded(labels[1], MAX_LABEL_CHARS) : null,
-        source: labels[2] ? bounded(labels[2], MAX_LABEL_CHARS) : null,
+        file: label(0) ?? '',
+        fn: label(1),
+        source: label(2),
+        context: label(3),
+        position: label(4),
+        callers: calls.slice(0, MAX_CALLERS).map((call) => bounded(call, MAX_LABEL_CHARS)),
       },
+      exitCode: null,
       evidenceLines: { start, end },
       attribution,
       truncated:
-        elided || (message?.length ?? 0) > MAX_MESSAGE_CHARS || labels.some((label) => label.length > MAX_LABEL_CHARS),
+        elided ||
+        (message?.length ?? 0) > MAX_MESSAGE_CHARS ||
+        calls.length > MAX_CALLERS ||
+        [...labels, ...calls].some((text) => (text?.length ?? 0) > MAX_LABEL_CHARS),
     };
   };
 
+  /**
+   * The code frame is the numbered run whose marked line is where a repository frame points. Any other
+   * numbered lines are the message's own text and go back into it.
+   */
+  const locate = ({ frames, runs }) => {
+    const own = runs.find(({ marked }) => marked && frames.some(({ line }) => line === marked.n));
+    const loose = runs.filter((run) => run !== own).flatMap(({ lines }) => lines.map(({ raw }) => raw));
+    if (!frames.length) return { frame: null, loose };
+    const place = ({ file, line }) =>
+      block.testLine !== null && file === block.testFile ? `test line ${line - block.testLine}` : null;
+    const [first, ...rest] = frames;
+    const frame = {
+      file: first.file,
+      fn: first.fn,
+      source: own?.marked.text ?? null,
+      context: own ? own.lines.map(({ text }) => text).join('\n') : null,
+      position: place(first),
+      callers: rest.map((call) => `${call.fn ?? ''} ${call.file} ${place(call) ?? `line ${call.line}`}`.trim()),
+    };
+    return { frame, loose };
+  };
   const closeError = () => {
     const error = block?.error;
     if (!error) return;
     block.error = null;
     block.found += 1;
+    const { frame, loose } = error.place ? { frame: error.place, loose: [] } : locate(error);
     const owners = block.ambiguous || error.stray ? [{ testKey: null, attribution: 'unknown' }] : block.owners;
     for (const owner of owners) {
       push({
         ...makeRecord({
           ...owner,
           errorClass: error.errorClass,
-          text: error.lines.join('\n').trimEnd(),
-          frame: error.frame ? { ...error.frame, source: error.source } : null,
+          text: [error.lines.join('\n').trimEnd(), ...loose].join('\n'),
+          frame,
           start: error.start,
           end: error.end,
           step: block.step,
@@ -230,8 +296,24 @@ export function extractFailureEvidence(log, { jobId, steps }) {
     block = null;
   };
   const openBlock = (kind, owners, line, extra = {}) => {
-    block = { kind, owners, found: 0, error: null, start: line.n, step: line.step, ...extra };
+    block = {
+      kind,
+      owners,
+      found: 0,
+      error: null,
+      start: line.n,
+      step: line.step,
+      testFile: '',
+      testLine: null,
+      ...extra,
+    };
+    if (!block.annotation) reported = true;
   };
+  /** Where a Playwright heading says its test starts. */
+  const testPlace = (path) => ({
+    testFile: path.replaceAll('\\', '/').replace(/:\d+:\d+$/, ''),
+    testLine: HEADER_LINE.test(path) ? Number(HEADER_LINE.exec(path)[1]) : null,
+  });
   const startError = (line, stray = false) => {
     closeError();
     const errorClass = ERROR_START.exec(line.text)?.[1] ?? (TEST_TIMEOUT.test(line.text) ? 'TestTimeout' : null);
@@ -241,9 +323,9 @@ export function extractFailureEvidence(log, { jobId, steps }) {
       lines: [text],
       start: line.n,
       end: line.n,
-      frame: null,
-      source: null,
-      lastCode: null,
+      frames: [],
+      runs: [],
+      run: null,
       tracing: false,
       stray,
     };
@@ -261,31 +343,42 @@ export function extractFailureEvidence(log, { jobId, steps }) {
       closeError();
       return true;
     }
+    if (block.kind === 'compiler') {
+      // The compiler indents the rest of its explanation under the first line.
+      if (!/^\s/.test(text)) return false;
+      error.lines.push(text);
+      error.end = line.n;
+      return true;
+    }
     if (!error) {
-      // Vitest introduces its unhandled errors with prose; only an error line starts one there.
-      if (block.kind === 'unhandled' && !ERROR_START.test(text)) return true;
+      if (block.kind === 'unhandled' && UNHANDLED_PROSE.test(text)) return true;
       if (block.kind === 'playwright' && PLAYWRIGHT_TRAILER.test(text)) return true;
       startError(line);
       return true;
     }
     error.end = line.n;
 
-    const code = CODE_FRAME.exec(text);
+    const code = CODE_LINE.exec(text);
     if (code) {
-      error.tracing = true;
-      if (code[1] === '>') error.source ??= code[2].trim();
-      else error.lastCode = code[2].trim();
+      const entry = { n: Number(code[2]), text: code[3].trim(), raw: text };
+      if (!error.run || error.run.lines.at(-1).n !== entry.n - 1) {
+        error.run = { lines: [], marked: null };
+        error.runs.push(error.run);
+      }
+      error.run.lines.push(entry);
+      if (code[1] === '>') error.run.marked ??= entry;
       return true;
     }
-    if (CARET_LINE.test(text)) {
-      if (error.lastCode !== null) error.source ??= error.lastCode;
+    if (CARET_LINE.test(text) && error.run) {
+      error.run.marked ??= error.run.lines.at(-1);
       return true;
     }
+    error.run = null;
     const frame = (block.kind === 'playwright' ? PLAYWRIGHT_FRAME : VITEST_FRAME).exec(text);
     if (frame) {
       error.tracing = true;
-      if (!error.frame && isRepositoryFrame(frame[2])) {
-        error.frame = { file: repositoryPath(frame[2]), fn: frame[1]?.trim() || null };
+      if (isRepositoryFrame(frame[2])) {
+        error.frames.push({ file: repositoryPath(frame[2]), fn: frame[1]?.trim() || null, line: Number(frame[3]) });
       }
       return true;
     }
@@ -293,7 +386,7 @@ export function extractFailureEvidence(log, { jobId, steps }) {
       // A timeout or an `expect` failure states its own nested error before the stack, so all text up
       // to the stack is one message. After the stack, text at the error indentation is a further error.
       if (!error.tracing) error.lines.push(text.replace(/^ {4}/, ''));
-      else if (!PLAYWRIGHT_TRAILER.test(text) && /^ {0,4}\S/.test(text)) startError(line);
+      else if (!PLAYWRIGHT_TRAILER.test(text) && !STACK_LINE.test(text)) startError(line);
       return true;
     }
     if (MESSAGE_RESUMES.test(text)) {
@@ -319,9 +412,19 @@ export function extractFailureEvidence(log, { jobId, steps }) {
     const compiler = COMPILER.exec(line.text);
     const common = { start: line.n, end: line.n, step: line.step };
     if (compiler) {
-      const frame = { file: repositoryPath(compiler[1]), fn: null, source: null };
-      push(makeRecord({ ...common, attribution: 'compiler', errorClass: compiler[2], text: compiler[3], frame }));
-    } else if (ERROR_START.test(line.text) || OTHER_ERROR.test(line.text)) {
+      openBlock('compiler', [{ testKey: null, attribution: 'compiler' }], line);
+      startError({ ...line, text: compiler[5] });
+      block.error.errorClass = compiler[4];
+      // The message does not show the code, so only the place tells two errors of one kind apart.
+      block.error.place = {
+        file: repositoryPath(compiler[1]),
+        position: (compiler[2] ?? compiler[3]).replace(',', ':'),
+      };
+    } else if (
+      ERROR_START.test(line.text) ||
+      OTHER_ERROR.test(line.text) ||
+      (reported && !EPILOGUE.some((known) => known.test(line.text)))
+    ) {
       const errorClass = ERROR_START.exec(line.text)?.[1] ?? null;
       push(makeRecord({ ...common, attribution: 'unknown', errorClass, text: line.text.trim() }));
     }
@@ -341,9 +444,16 @@ export function extractFailureEvidence(log, { jobId, steps }) {
     const command = /^##\[(\w+)\](.*)$/.exec(text);
     if (command && command[1] !== 'error') {
       closeBlock();
-      if (command[1] === 'group' && command[2].startsWith('Run ')) sinceStep = 0;
+      inNotice = Boolean(stamp) && ['notice', 'warning'].includes(command[1]);
+      if (command[1] === 'group' && command[2].startsWith('Run ')) {
+        ofStep = [];
+        segment += 1;
+        reported = false;
+      }
       continue;
     }
+    if (inNotice && !stamp && !command) continue;
+    inNotice = false;
     if (command) {
       closeBlock();
       const body = command[2];
@@ -352,11 +462,17 @@ export function extractFailureEvidence(log, { jobId, steps }) {
       if (header) {
         const testKey = failureKey(header[2], header[3], header[1]);
         openBlock('playwright', [{ testKey, attribution: 'test' }], line, {
+          ...testPlace(header[2]),
           annotation: true,
           stamped: Boolean(stamp),
         });
       } else if (EXIT_CODE.test(body.trim())) {
-        if (!sinceStep) push(makeRecord({ ...common, attribution: 'unknown' }));
+        if (!ofStep.length) push(makeRecord({ ...common, attribution: 'unknown' }));
+        const exitCode = Number(EXIT_CODE.exec(body.trim())[1]);
+        for (const record of ofStep) record.exitCode = exitCode;
+        // The step is over: what the runner prints next is its own cleanup.
+        ofStep = [];
+        reported = false;
       } else if (GATE.test(body.trim())) {
         push(makeRecord({ ...common, attribution: 'gate', errorClass: 'JobGate', text: body.trim() }));
       } else {
@@ -398,7 +514,7 @@ export function extractFailureEvidence(log, { jobId, steps }) {
       const owner = { testKey: failureKey(playwright[2], playwright[3], playwright[1]), attribution: 'test' };
       closeBlock();
       // Two headings in a row: the error that follows may belong to either.
-      openBlock('playwright', [owner], line, { ambiguous });
+      openBlock('playwright', [owner], line, { ...testPlace(playwright[2]), ambiguous });
       continue;
     }
     const vitest = VITEST_HEADER.exec(text);
@@ -432,6 +548,8 @@ export function extractFailureEvidence(log, { jobId, steps }) {
       (block?.kind === 'playwright' && SUMMARY_HEADING.test(text))
     ) {
       closeBlock();
+      // Tests that never ran are not accounted for by the failures that are listed.
+      if (/did not run\b/.test(text)) readLoose(line);
       continue;
     }
     if (block && consume(line)) continue;
@@ -447,6 +565,7 @@ export function extractFailureEvidence(log, { jobId, steps }) {
     records.some(
       (record) =>
         !record.fromAnnotation &&
+        record.segment === annotation.segment &&
         record.attribution !== 'unknown' &&
         record.errorClass === annotation.errorClass &&
         firstLine(record) === firstLine(annotation) &&
@@ -454,7 +573,7 @@ export function extractFailureEvidence(log, { jobId, steps }) {
     );
   const result = records
     .filter((record) => !record.fromAnnotation || !repeated(record))
-    .map(({ fromAnnotation: _, ...record }) => record);
+    .map(({ fromAnnotation: _, segment: __, ...record }) => record);
   if (overflow) {
     const end = rawLines.length;
     result.push({ ...makeRecord({ attribution: 'unknown', start: 1, end, step: null }), truncated: true });
