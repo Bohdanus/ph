@@ -1137,6 +1137,189 @@ describe('blocked-question detection', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  /** Audit one disposable session whose parts are `[id, msBeforeNow, data]`. */
+  function auditCaller(parts, { tokensOutput = 100, idleMs = 7200_000, exists = true } = {}) {
+    const dir = mkdtempSync(join(tmpdir(), 'wtinv-question-'));
+    const dbPath = join(dir, 'kilo.db');
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec(`CREATE TABLE session (id TEXT, directory TEXT, title TEXT, parent_id TEXT, agent TEXT,
+                 slug TEXT, tokens_output INTEGER, tokens_input INTEGER, time_created INTEGER,
+                 time_updated INTEGER, time_archived INTEGER);
+               CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_created INTEGER,
+                 time_updated INTEGER, data TEXT);`);
+      const at = NOW - idleMs;
+      db.prepare('INSERT INTO session VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(
+        ...['ses_caller', '/wt', 'caller', null, 'code', 's', tokensOutput, 10, at, at, null]
+      );
+      const insert = db.prepare('INSERT INTO part VALUES (?,?,?,?,?,?)');
+      for (const [id, ago, data] of parts) {
+        insert.run(id, 'm', 'ses_caller', NOW - ago, NOW - ago, JSON.stringify(data));
+      }
+      db.close();
+      const { auditChats } = await_import();
+      return auditChats({
+        dbPath,
+        sinceMs: NOW - 4 * 3600_000,
+        nowMs: NOW,
+        existingPaths: new Set(exists ? ['/wt'] : []),
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  const auditParts = (parts, options) => auditCaller(parts, options).byDirectory.get('/wt')[0];
+
+  const waiting = (...ids) => ({
+    type: 'tool',
+    tool: 'agent_manager',
+    state: {
+      status: 'error',
+      input: { questionID: '/' },
+      error: `The managed session ses_x ("t") is waiting for input. Pending question requests: ${ids
+        .map((id) => `questionID "${id}"`)
+        .join(', ')}`,
+    },
+  });
+  const answer = (questionID, status = 'completed') => ({
+    type: 'tool',
+    tool: 'agent_manager',
+    state: { status, input: { questionID } },
+  });
+  const finish = (reason) => ({ type: 'step-finish', reason });
+
+  it('keeps an unanswered question blocked when the turn that met it merely stopped', () => {
+    // The caller reads the error, reports it, and stops. That is what a chat
+    // waiting on an answer looks like, so the stop resolves nothing.
+    const s = auditParts([
+      ['p1', 900, waiting('que_a')],
+      ['p2', 800, finish('tool-calls')],
+      ['p3', 700, finish('stop')],
+    ]);
+    expect(s).toMatchObject({ state: 'blocked', blockedOn: 'que_a' });
+  });
+
+  it.each(['tool-calls', 'unknown', 'length', undefined])(
+    'does not take a step that finished with %s for the end of the turn',
+    (reason) => {
+      const s = auditParts([
+        ['p1', 900, waiting('que_a')],
+        ['p2', 800, finish(reason)],
+        ['p3', 700, { type: 'step-start' }],
+        ['p4', 600, finish('stop')],
+      ]);
+      expect(s).toMatchObject({ state: 'blocked', blockedOn: 'que_a' });
+    }
+  );
+
+  it('carries a left-behind question into the assembled inventory without blocking the chat', () => {
+    const assemble = (...later) =>
+      buildInventory({
+        worktrees: [wt({ path: '/wt' })],
+        root: '/repo',
+        base: 'main',
+        mainHead: 'deadbeef',
+        board: { available: true, dbPath: 'b', claims: new Map(), fileLocks: new Map(), issues: [] },
+        chatAudit: auditCaller([['p1', 900, waiting('que_a')], ['p2', 800, finish('stop')], ...later]),
+        nowMs: NOW,
+      }).worktrees[0].chats;
+
+    const leftBehind = assemble(['p3', 700, { type: 'step-start' }], ['p4', 600, finish('stop')]);
+    expect(leftBehind.unverifiedQuestions).toEqual([
+      { id: 'ses_caller', title: 'caller', state: 'finished', questionId: 'que_a' },
+    ]);
+    expect(leftBehind.unfinished).toEqual([]);
+    expect(leftBehind.byState).toEqual({ finished: 1 });
+
+    const answered = assemble(['p3', 700, answer('que_a')], ['p4', 600, finish('stop')]);
+    expect(answered.unverifiedQuestions).toEqual([]);
+    const open = assemble();
+    expect(open.unverifiedQuestions).toEqual([]);
+    expect(open.unfinished).toMatchObject([{ state: 'blocked', blockedOn: 'que_a' }]);
+  });
+
+  it('is not blocked once a later call answered that exact question', () => {
+    const s = auditParts([
+      ['p1', 900, waiting('que_a')],
+      ['p2', 800, answer('que_a')],
+      ['p3', 700, finish('stop')],
+    ]);
+    expect(s.state).toBe('finished');
+    expect(s.blockedOn).toBeUndefined();
+    expect(s.reasons.join(' ')).not.toContain('que_a');
+  });
+
+  it('does not accept a failed answer, or an answer to another question', () => {
+    const s = auditParts([
+      ['p1', 900, waiting('que_a')],
+      ['p2', 800, answer('que_a', 'error')],
+      ['p3', 700, answer('que_b')],
+      ['p4', 600, finish('stop')],
+    ]);
+    expect(s).toMatchObject({ state: 'blocked', blockedOn: 'que_a' });
+  });
+
+  it('reports a question left behind by a later turn as unverified, not as blocked', () => {
+    const s = auditParts([
+      ['p1', 900, waiting('que_a')],
+      ['p2', 800, finish('stop')],
+      ['p3', 700, { type: 'tool', tool: 'read', state: { status: 'completed', input: {} } }],
+      ['p4', 600, finish('stop')],
+    ]);
+    expect(s.state).toBe('finished');
+    expect(s.blockedOn).toBeUndefined();
+    expect(s.reasons.join(' ')).toMatch(/que_a.*not verified/);
+  });
+
+  it('reports the newer distinct question after an older one was answered or left behind', () => {
+    for (const between of [answer('que_a'), finish('stop')]) {
+      const s = auditParts([
+        ['p1', 900, waiting('que_a')],
+        ['p2', 800, between],
+        ['p3', 700, waiting('que_b')],
+        ['p4', 600, finish('stop')],
+      ]);
+      expect(s).toMatchObject({ state: 'blocked', blockedOn: 'que_b' });
+    }
+  });
+
+  it('stays blocked on whichever question of the current turn is still unanswered', () => {
+    expect(auditParts([['p1', 900, waiting('que_a', 'que_b')]]).blockedOn).toBe('que_a');
+    for (const asked of [[waiting('que_a', 'que_b')], [waiting('que_b'), waiting('que_a')]]) {
+      const s = auditParts([
+        ...asked.map((data, i) => [`p${i}`, 900 - i, data]),
+        ['p8', 800, answer('que_a')],
+        ['p9', 700, finish('stop')],
+      ]);
+      expect(s).toMatchObject({ state: 'blocked', blockedOn: 'que_b' });
+    }
+  });
+
+  it('orders equal timestamps by part id, whatever order the rows were stored in', () => {
+    const answeredLast = [
+      ['p3', 900, finish('stop')],
+      ['p2', 900, answer('que_a')],
+      ['p1', 900, waiting('que_a')],
+    ];
+    const askedLast = [
+      ['p3', 900, finish('tool-calls')],
+      ['p2', 900, waiting('que_a')],
+      ['p1', 900, answer('que_a')],
+    ];
+    for (const order of [(rows) => rows, (rows) => rows.toReversed()]) {
+      expect(auditParts(order(answeredLast)).state).toBe('finished');
+      expect(auditParts(order(askedLast))).toMatchObject({ state: 'blocked', lastTurnReason: 'tool-calls' });
+    }
+  });
+
+  it('never replaces active, orphaned or died evidence with blocked', () => {
+    const parts = [['p1', 900, waiting('que_a')]];
+    expect(auditParts(parts, { idleMs: 1000 }).state).toBe('active');
+    expect(auditParts(parts, { exists: false }).state).toBe('orphaned');
+    expect(auditParts(parts, { tokensOutput: 0 }).state).toBe('died-at-birth');
+  });
 });
 
 describe('argument parsing', () => {
@@ -3855,6 +4038,13 @@ describe('the CLI staleness check', () => {
     expect(drift).not.toContain('idleMs');
   });
 
+  it('names an unverified question that appeared between two snapshots', () => {
+    const snapshot = (unverifiedQuestions) =>
+      doc({ worktrees: [{ name: 'ph', chats: { unfinished: [], dead: [], unverifiedQuestions } }] });
+    const drift = describeDrift(snapshot([]), snapshot([{ id: 'ses_example', questionId: 'que_a' }]));
+    expect(drift).toContain('"questionId":"que_a"');
+  });
+
   it('keeps malformed chat structures fail-closed and reports omitted details without throwing', () => {
     const snapshot = (version) =>
       doc({
@@ -5688,5 +5878,84 @@ describe('sameWorktreeRoster', () => {
 
     expect(sameWorktreeRoster([main, linked], [linked, main])).toBe(true);
     expect(sameWorktreeRoster([main, linked], [main, { ...linked, branch: 'other' }])).toBe(false);
+  });
+});
+
+describe('readBoard reads one snapshot (PEWORK-1296)', () => {
+  const NOW_MS = Date.parse('2026-12-24T12:00:00.000Z');
+  const LATER = '2026-12-24T13:00:00.000Z';
+  let dir;
+  let dbPath;
+  let writer;
+
+  const holdLock =
+    "INSERT INTO file_locks (path, agent_id, worktree, expires_at, released_at) VALUES ('a.ts','a1','/w'," +
+    `'${LATER}', NULL)`;
+  const holdClaim =
+    "INSERT INTO claims (issue_id, agent_id, worktree, branch, lease_until, released_at) VALUES ('I-1','a1','/w','b'," +
+    `'${LATER}', NULL)`;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'ph-board-snapshot-'));
+    dbPath = join(dir, 'board.db');
+    writer = new DatabaseSync(dbPath);
+    writer.exec(`PRAGMA journal_mode = WAL;
+      CREATE TABLE issues (id TEXT, title TEXT, scope TEXT, status TEXT, priority TEXT, origin TEXT);
+      CREATE TABLE claims (issue_id TEXT, agent_id TEXT, worktree TEXT, branch TEXT, lease_until TEXT, released_at TEXT);
+      CREATE TABLE file_locks (path TEXT, agent_id TEXT, worktree TEXT, expires_at TEXT, released_at TEXT);
+      CREATE TABLE issue_locks (issue_id TEXT, path TEXT, agent_id TEXT, created_at TEXT);
+      CREATE TABLE agents (agent_id TEXT, kind TEXT, worktree TEXT, branch TEXT, session_id TEXT, last_seen TEXT);`);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    writer.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  // Commits `swap` from the second connection just before the reader queries the locks.
+  function readAcross(swap) {
+    const original = DatabaseSync.prototype.prepare;
+    let swapped = false;
+    vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementation(function prepare(sql) {
+      if (!swapped && this !== writer && /FROM file_locks/.test(sql)) {
+        swapped = true;
+        writer.exec(`BEGIN IMMEDIATE; ${swap}; COMMIT`);
+      }
+      return original.call(this, sql);
+    });
+    const board = readBoard(process.cwd(), { nowMs: NOW_MS, dbPath });
+    expect(swapped).toBe(true);
+    return board;
+  }
+
+  it('never reports an owned worktree as clear while ownership moves from a lock to a claim', () => {
+    writer.exec(holdLock);
+    const board = readAcross(`DELETE FROM file_locks; ${holdClaim}`);
+    expect(board.error).toBeUndefined();
+    expect([board.claims.size, board.fileLocks.size]).toEqual([0, 1]);
+  });
+
+  it('keeps one side whole while ownership moves from a claim to a lock', () => {
+    writer.exec(holdClaim);
+    const board = readAcross(`DELETE FROM claims; ${holdLock}`);
+    expect([board.claims.size, board.fileLocks.size]).toEqual([1, 0]);
+  });
+
+  it('closes the snapshot so a later read and the writer see current state', () => {
+    writer.exec(holdLock);
+    readAcross('DELETE FROM file_locks');
+    vi.restoreAllMocks();
+    // A reader that kept its transaction open would make this checkpoint report busy.
+    expect(writer.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get().busy).toBe(0);
+    expect(readBoard(process.cwd(), { nowMs: NOW_MS, dbPath }).fileLocks.size).toBe(0);
+  });
+
+  it('reports unavailable, not clear, when a query inside the snapshot fails', () => {
+    writer.exec(holdClaim);
+    writer.exec('DROP TABLE agents');
+    const board = readBoard(process.cwd(), { nowMs: NOW_MS, dbPath });
+    expect(board.available).toBe(false);
+    expect(writer.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get().busy).toBe(0);
   });
 });

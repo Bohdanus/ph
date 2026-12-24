@@ -36,7 +36,8 @@ import {
   type ToolLayerSource,
 } from './layer-types.ts';
 import { setLayerMapEntryAfter } from './layer-utils.ts';
-import { ProcessorVersionError, resolveItemToolProcessor } from '../tools/processorVersions.ts';
+import { classifyHistoryProcessor } from '../tools/historyProcessorClassification.ts';
+import { ProcessorVersionError } from '../tools/processorVersions.ts';
 import { commitKindForArgs } from '../tools/toolProcessors.ts';
 import type { BitmapSource, Size } from './general-types.ts';
 import type { NewBedrockSize, ToolArgs, VectorToolName } from './tool-types.ts';
@@ -1035,13 +1036,13 @@ function duplicateChangesLegacyState(
 /**
  * The processor version a tool item recorded, read like the rest of the item (own data property
  * only, so a getter cannot answer differently on a second read), and the implementation that
- * version resolves to. Absent is version 1. A malformed or unimplemented version is refused here,
- * before anything is published, as an unsupported feature of THIS entry: never the newest algorithm
- * under an old label.
+ * version resolves to (none for a recognized pixel-free tool). Absent is version 1. A malformed or
+ * unimplemented version is refused here, before anything is published, as an unsupported feature of
+ * THIS entry: never the newest algorithm under an old label.
  */
 export function resolveItemProcessor(item: HistoryItem, toolName: string) {
   try {
-    return resolveItemToolProcessor(item, toolName);
+    return classifyHistoryProcessor(item, toolName);
   } catch (error) {
     if (error instanceof ProcessorVersionError) {
       throw new UnsupportedHistoryFeatureError(
@@ -1065,8 +1066,11 @@ export function operationForTool(
   // The implementation this item was recorded with, which is the registry's only while the item's
   // version is the registry's version. A tool the registry dropped but still keeps a retired
   // implementation of resolves here too; one with no implementation at all is unknown.
-  const { processor, version: processorVersion } = resolveItemProcessor(item, args.toolName);
-  if (processor.replay.kind === 'unimplemented') {
+  const classified = resolveItemProcessor(item, args.toolName);
+  // Metadata only: no durable operation, so the row maps to the preceding durable cursor.
+  if (classified.kind === 'pixel-free') return null;
+  const { processor, version: processorVersion } = classified;
+  if (classified.kind === 'unimplemented') {
     throw new UnsupportedHistoryFeatureError(`Tool ${args.toolName} cannot be replayed durably`, item.id);
   }
 

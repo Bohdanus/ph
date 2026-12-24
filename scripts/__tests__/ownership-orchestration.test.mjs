@@ -1,6 +1,17 @@
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -142,6 +153,107 @@ describe('worktree ownership and archives', () => {
       })
     ).toThrow('PH_NATIVE_CHAT_ID must match the declared host');
     expect(readOwnerRecord(gitDir)).toBeNull();
+  });
+
+  describe('when another adopter publishes between the absence check and the hard link', () => {
+    const chatA = '01234567-89ab-4def-8123-456789abcdef';
+    const chatB = '11234567-89ab-4def-8123-456789abcdef';
+
+    // The link seam is the barrier: the late contender has already seen no owner file when `publish` runs.
+    function race(publish, late) {
+      const repo = createRepo();
+      const taskPath = join(repo.root, '.kilo', 'worktrees', 'raced');
+      mkdirSync(join(repo.root, '.kilo', 'worktrees'), { recursive: true });
+      repo.git('worktree', 'add', '--quiet', '-b', 'task/raced', taskPath, 'main');
+      const gitDir = currentGitDir(taskPath);
+      const target = { worktreePath: taskPath, gitDir, branch: currentBranch(taskPath) };
+      const path = join(gitDir, 'ph-owner.json');
+      let links = 0;
+      let published;
+      let record = null;
+      let error = null;
+      try {
+        record = ensureOwnerRecord({
+          ...target,
+          ...late,
+          link: (from, to) => {
+            links += 1;
+            expect(existsSync(path)).toBe(false);
+            publish(target, path);
+            published = readFileSync(path);
+            linkSync(from, to);
+          },
+        });
+      } catch (caught) {
+        error = caught;
+      }
+      expect(links).toBe(1);
+      expect(readFileSync(path)).toEqual(published);
+      expect(statSync(path).nlink).toBe(1);
+      expect(readdirSync(gitDir).filter((name) => name.startsWith('ph-owner'))).toEqual(['ph-owner.json']);
+      return { record, error, path, target };
+    }
+
+    const winnerIs = (identity) => (target) => ensureOwnerRecord({ ...target, ...identity });
+
+    it.each([
+      ['chat', { host: 'codex', nativeChatId: chatA }],
+      ['unknown chat', { host: 'codex', nativeChatId: null }],
+    ])('returns the published record to the same %s', (_label, identity) => {
+      const { record, error, path, target } = race(winnerIs(identity), identity);
+      expect(error).toBeNull();
+      expect(record).toEqual(JSON.parse(readFileSync(path, 'utf8')));
+      if (process.platform !== 'win32') expect(statSync(path).mode & 0o777).toBe(0o600);
+      expect(ensureOwnerRecord({ ...target, ...identity })).toEqual(record);
+    });
+
+    it.each([
+      ['another chat', chatA, 'codex', chatB, 'owner record nativeChatId does not match the requested chat'],
+      ['a winner with no chat', null, 'codex', chatB, 'owner record nativeChatId does not match the requested chat'],
+      ['a requester with no chat', chatA, 'codex', null, 'owner record nativeChatId does not match the requested chat'],
+      [
+        'another host',
+        chatA,
+        'copilot',
+        'ahp-session:/' + chatA,
+        'owner record host does not match the requested host',
+      ],
+      ['another host with no chats', null, 'kilo', null, 'owner record host does not match the requested host'],
+    ])('refuses %s with the same error as a pre-existing record', (_label, winnerChat, host, nativeChatId, message) => {
+      const late = { host, nativeChatId };
+      const { record, error, path, target } = race(winnerIs({ host: 'codex', nativeChatId: winnerChat }), late);
+      expect(record).toBeNull();
+      expect(error?.message).toBe(message);
+      expect(error.message).not.toContain(JSON.parse(readFileSync(path, 'utf8')).token);
+      expect(() => ensureOwnerRecord({ ...target, ...late })).toThrow(message);
+    });
+
+    it('refuses a corrupt published record without replacing it', () => {
+      const { record, error } = race((_target, path) => writeFileSync(path, '{}\n', { flag: 'wx', mode: 0o600 }), {
+        host: 'codex',
+        nativeChatId: chatA,
+      });
+      expect(record).toBeNull();
+      expect(error?.message).toBe('owner record schema is unsupported');
+    });
+
+    it('refuses when the published record is gone before it can be read', () => {
+      const repo = createRepo();
+      const gitDir = currentGitDir(repo.root);
+      expect(() =>
+        ensureOwnerRecord({
+          worktreePath: repo.root,
+          gitDir,
+          branch: 'main',
+          host: 'codex',
+          nativeChatId: chatA,
+          link: () => {
+            throw Object.assign(new Error('injected'), { code: 'EEXIST' });
+          },
+        })
+      ).toThrow('owner record schema is unsupported');
+      expect(readdirSync(gitDir).filter((name) => name.startsWith('ph-owner'))).toEqual([]);
+    });
   });
 
   it('archives staged, unstaged, and untracked bytes without changing the real index or stash', () => {

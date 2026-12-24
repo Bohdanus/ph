@@ -82,6 +82,7 @@ const MINIMUM_FACTOR = 3;
 
 /** The suites this guard knows about, kept so the derived set has something to equal. */
 const BUDGETED = [
+  'review-preview-custody.test.mjs',
   'agent-board.test.mjs',
   'agent-commit-profile.test.mjs',
   'agents-citations.test.mjs',
@@ -97,9 +98,11 @@ const BUDGETED = [
   'ci-push-guard.test.mjs',
   'ci-issue-detect.test.mjs',
   'ci-prompts.test.mjs',
+  'ci-regression-boundary.test.mjs',
   'docs-index.test.mjs',
   'dispose-worktree.test.mjs',
   'dispose-worktree-salvage-bytes.test.mjs',
+  'e2e-clean.test.mjs',
   'e2e-memory-cap.test.mjs',
   'e2e-memory-platforms.test.mjs',
   'e2e-run-grace.test.mjs',

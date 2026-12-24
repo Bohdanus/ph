@@ -12,6 +12,11 @@
  *  - `close` ends only a PARKED session and releases its assets (RELEASE_PARKED_DOCUMENT). Closing the active photo is refused
  *    here: that is the close slice (PEWORK-579), which has to prepare a neighbour first.
  *
+ * The active session holds no document content (PEWORK-1414): its slot is a `LivePhotoSlot`, and the live store is the only
+ * owner of the live photo's layers, history and presentations. A full `DocumentSlice` exists only for a PARKED photo; it is
+ * captured from the live store as the photo departs and dropped from the registry as it returns. A copy kept for the active
+ * photo would keep records alive that an edit, a pruned redo branch or a cache promotion has already replaced.
+ *
  * Gestures, IME and drafts must be settled by the caller before any of these run; this module does not defer them.
  * PEWORK-628 production integration: WorkspaceProvider constructs one binding for the StoreProvider lifetime, and the
  * WorkspaceCarousel routes session switching and explicit close requests through it. The existing File > Open/New
@@ -33,10 +38,35 @@ import {
   captureStoreDataToken,
   captureStorePresentationToken,
   checkStoreDataToken,
+  checkStorePresentationToken,
   observeStoreSession,
+  type StorePresentationToken,
 } from '../engine/workspace/store-session.ts';
-import type { PresentationToken, SessionObservation } from '../engine/workspace/session-identity.ts';
+import type { SessionObservation, StaleReason, SynchronousResult } from '../engine/workspace/session-identity.ts';
 import { createWorkspaceStore } from '../engine/workspace/workspace-store.ts';
+
+/**
+ * What the registry holds for the photo that is live now: its document id, and its two dirtiness flags as they were when it became
+ * live. The flags are for a reader whose live view is one render behind (the unload guard); the live store has the current ones.
+ */
+export type LivePhotoSlot = Readonly<{
+  live: true;
+  documentId: string;
+  hasImage: boolean;
+  hasUnsavedChanges: boolean;
+}>;
+
+/** The state of one session: the whole slice while it is parked, a reference to the live store while it is active. */
+export type PhotoSlot = DocumentSlice | LivePhotoSlot;
+
+export function livePhotoSlot(state: Pick<StoreData, 'documentId' | 'hasImage' | 'hasUnsavedChanges'>): LivePhotoSlot {
+  return Object.freeze({
+    live: true,
+    documentId: state.documentId,
+    hasImage: state.hasImage,
+    hasUnsavedChanges: state.hasUnsavedChanges,
+  });
+}
 
 export type StoreWorkspaceHost = Readonly<{
   getCurrentState: () => StoreData;
@@ -50,7 +80,12 @@ export type StoreWorkspaceHost = Readonly<{
   prepare?: (target: SessionRecord<DocumentSlice>, signal: AbortSignal) => Promise<DocumentSlice>;
   /** Read live gesture and draft state. False refuses a document transition. */
   canTransition?: () => boolean;
+  /** True while a History navigation of the live photo is not accepted yet: its cursor and layers may still be rolled back. */
+  hasPendingHistory?: () => boolean;
 }>;
+
+/** `history-pending`: a History navigation of the live photo is not accepted yet, so its content is not final. */
+export type LivePresentationRefusal = Readonly<{ ok: false; reason: StaleReason | 'history-pending' }>;
 
 export type AddPhotoRequest = Readonly<{
   label: string;
@@ -95,11 +130,13 @@ export type ClosePhotoOutcome =
 export function createStoreWorkspace(host: StoreWorkspaceHost) {
   let operationEpoch = 0;
   const canTransition = () => host.canTransition?.() ?? true;
-  const workspace = createWorkspaceStore<DocumentSlice, DocumentSlice>({
+  const workspace = createWorkspaceStore<PhotoSlot, DocumentSlice>({
     onListenerError: host.onListenerError,
     prepare: async (target, signal) => {
       if (!canTransition()) throw new Error('document transition is busy');
-      return host.prepare ? host.prepare(target, signal) : target.data;
+      const { data } = target;
+      if (!isDocumentSlice(data)) throw new Error('the target photo has no parked state');
+      return host.prepare ? host.prepare({ ...target, data }, signal) : data;
     },
     publish: (incoming, target, outgoing) => {
       if (!canTransition()) throw new Error('document transition is busy');
@@ -107,6 +144,8 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       if (live.documentId !== outgoing.data.documentId) throw new Error('the live photo is not the active session');
       // Save the slice the outgoing photo leaves with BEFORE the store switches, so nothing that can throw runs after it has.
       workspace.update(outgoing.id, { data: captureDocumentSlice(live) });
+      // The incoming slice is about to be live, so its registry copy goes. A refused switch restores it with the transaction.
+      workspace.update(target.id, { data: livePhotoSlot(incoming) });
       host.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming } });
       if (host.getCurrentState().documentId !== target.data.documentId) throw new Error('the store refused the switch');
     },
@@ -126,7 +165,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
 
   async function closePhoto(
     sessionId: unknown,
-    decide: (record: SessionRecord<DocumentSlice>) => Promise<CloseDecision>
+    decide: (record: SessionRecord<PhotoSlot>) => Promise<CloseDecision>
   ): Promise<ClosePhotoOutcome> {
     const requestEpoch = operationEpoch;
     if (!canTransition()) return { ok: false, reason: 'busy' };
@@ -143,7 +182,8 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     // The active photo's content token includes its history cursor, so an Undo or Redo while the user decides is a change.
     const liveToken = wasActive ? captureStoreDataToken(live) : null;
     const parkedToken = wasActive ? null : dataTokenFor(start, record.id);
-    const answer = await decide(record);
+    // The active slot's flags date from when the photo became live: ask about the live ones.
+    const answer = await decide(wasActive ? { ...record, data: livePhotoSlot(live) } : record);
     if (requestEpoch !== operationEpoch) return { ok: false, reason: 'cancelled' };
     if (!canTransition()) return { ok: false, reason: 'busy' };
     if (answer !== 'discard') return { ok: false, reason: 'cancelled' };
@@ -190,7 +230,8 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     // The switch saved the slice this photo left with. An edit made while the neighbour was preparing is in that slice, not in
     // what the user decided about: keep the photo, now parked, with the edit, rather than discard it.
     const parked = getSession(after, record.id)!;
-    if (!checkStoreDataToken(liveToken, parked.data).ok) return { ok: false, reason: 'edited-while-switching' };
+    if (!isDocumentSlice(parked.data) || !checkStoreDataToken(liveToken, parked.data).ok)
+      return { ok: false, reason: 'edited-while-switching' };
     if (!closeParked(record.id, record.data.documentId)) return { ok: false, reason: 'closed' };
     return { ok: true, closedId: record.id, activeId: workspace.getSnapshot().activeId };
   }
@@ -209,6 +250,14 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     return Object.freeze({ ...observation, active: active?.data.documentId === live.documentId });
   }
 
+  function checkLivePresentationToken(
+    token: StorePresentationToken | null
+  ): Readonly<{ ok: true }> | LivePresentationRefusal {
+    const check = checkStorePresentationToken(token, host.getCurrentState(), observeLive());
+    if (check.ok && host.hasPendingHistory?.()) return { ok: false, reason: 'history-pending' };
+    return check;
+  }
+
   return {
     workspace,
     /** Invalidate pending close decisions and abort in-flight switches during owner cleanup. */
@@ -217,9 +266,23 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       workspace.cancelPendingSwitch();
     },
     observeLive,
-    /** A presentation token for the live photo at the registry's current activation epoch; check it with `observeLive()`. */
-    captureLivePresentationToken(): PresentationToken | null {
+    /**
+     * A presentation token for the live photo's accepted content at the registry's current activation epoch. Null while there is
+     * none: no photo, or a History navigation that is not accepted yet.
+     */
+    captureLivePresentationToken(): StorePresentationToken | null {
+      if (host.hasPendingHistory?.()) return null;
       return captureStorePresentationToken(host.getCurrentState(), workspace.getSnapshot().activationEpoch);
+    },
+    checkLivePresentationToken,
+    /** Runs the synchronous canvas commit `publish` only if the live photo still shows what `token` was captured for. */
+    publishLivePresentation<T>(
+      token: StorePresentationToken | null,
+      publish: () => T & SynchronousResult<T>
+    ): Readonly<{ ok: true; value: T }> | LivePresentationRefusal {
+      const check = checkLivePresentationToken(token);
+      if (!check.ok) return check;
+      return { ok: true, value: publish() };
     },
     /**
      * Closes ONLY the requested photo (PEWORK-579). The photo's lifetime is captured at the request; `decide` is asked about THAT
@@ -234,12 +297,15 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     closePhoto,
     /** Registers the photo that is live right now as the active session. */
     adoptLive(label: string): string | null {
-      if (!isDocumentSlice(captureDocumentSlice(host.getCurrentState()))) return null;
-      return workspace.openActive({ label, data: captureDocumentSlice(host.getCurrentState()) });
+      const live = host.getCurrentState();
+      if (!isDocumentSlice(captureDocumentSlice(live))) return null;
+      return workspace.openActive({ label, data: livePhotoSlot(live) });
     },
     /** Makes a new photo live, parking the active one, and registers it as the active session. */
     addPhoto(request: AddPhotoRequest): AddPhotoOutcome {
       if (!canTransition()) return { ok: false, reason: 'busy' };
+      // Not part of canTransition: closing an unrelated parked photo does not move the live one, so it stays allowed.
+      if (host.hasPendingHistory?.()) return { ok: false, reason: 'busy' };
       const snapshot = workspace.getSnapshot();
       const active = snapshot.sessions.find((session) => session.id === snapshot.activeId);
       if (!active) return { ok: false, reason: 'no-active-photo' };
@@ -273,10 +339,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
         // A replacement may have committed before a disposal error surfaced.
         const now = host.getCurrentState();
         if (now.documentId === request.payload.documentId && now.documentId !== before.documentId) {
-          workspace.openActive(
-            { label: request.label, data: captureDocumentSlice(now) },
-            { id: active.id, data: outgoing }
-          );
+          workspace.openActive({ label: request.label, data: livePhotoSlot(now) }, { id: active.id, data: outgoing });
         }
         throw error;
       }
@@ -284,20 +347,11 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       if (now.documentId !== request.payload.documentId || now.documentId === before.documentId) {
         return { ok: false, reason: 'store-refused' };
       }
-      const data = captureDocumentSlice(now);
+      const data = livePhotoSlot(now);
       return {
         ok: true,
         sessionId: workspace.openActive({ label: request.label, data }, { id: active.id, data: outgoing }),
       };
-    },
-    /** Saves the live photo's latest slice into its session. Call after each accepted commit. */
-    syncActive(): boolean {
-      const snapshot = workspace.getSnapshot();
-      const active = snapshot.sessions.find((session) => session.id === snapshot.activeId);
-      const live = host.getCurrentState();
-      // A disagreement is refused, never repaired: a live photo the registry did not open is not written into any session.
-      if (!active || live.documentId !== active.data.documentId) return false;
-      return workspace.update(active.id, { data: captureDocumentSlice(live) });
     },
     /** Closes a PARKED photo and releases its assets. The active photo and unknown ids are refused. */
     close(sessionId: string): boolean {

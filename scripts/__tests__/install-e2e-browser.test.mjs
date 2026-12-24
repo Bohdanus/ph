@@ -10,6 +10,20 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 // These tests may launch native processes or wait for an installer.
 vi.setConfig({ testTimeout: 30_000 });
 
+// Hooks run before the real call, so a test can inject a Windows sharing error
+// into the in-process installer. Child-process installers are unaffected.
+const fsHooks = vi.hoisted(() => ({ unlink: null, readFile: null, lstat: null }));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal();
+  const hooked =
+    (name) =>
+    async (path, ...args) => {
+      await fsHooks[name]?.(path, actual);
+      return actual[name](path, ...args);
+    };
+  return { ...actual, unlink: hooked('unlink'), readFile: hooked('readFile'), lstat: hooked('lstat') };
+});
+
 import { installChromeForTesting } from '../install-e2e-browser.mjs';
 
 const installerUrl = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), '../install-e2e-browser.mjs')).href;
@@ -89,7 +103,50 @@ async function waitForFile(path) {
   throw new Error('Timed out waiting for fixture: ' + path);
 }
 
+function permissionError(code, operation) {
+  return Object.assign(new Error(code + ': operation not permitted, ' + operation), { code });
+}
+
+function installOptions(root, extra = {}) {
+  return {
+    installDirectory: join(root, 'cache'),
+    executablePathParts: ['chrome'],
+    archiveName: 'chrome.zip',
+    version: '123.4.5.6',
+    url: 'fixture:',
+    lockWaitMs: 10_000,
+    probe: async (path) => (await readFile(path, 'utf8')).trim(),
+    download: async (_url, path) => writeFile(path, 'archive'),
+    extract: async (_archive, dir) => writeFile(join(dir, 'chrome'), '123.4.5.6'),
+    ...extra,
+  };
+}
+
+// Leaves the genuine lock of a killed installer, including its process scope.
+async function deadOwnerLock(root) {
+  const owner = start(root, 'dead', { BLOCK: '1' });
+  await waitForFile(join(root, 'started'));
+  owner.child.kill('SIGKILL');
+  await owner.exit;
+  const lock = join(root, 'cache.install-lock');
+  const [name] = await readdir(lock);
+  return { lock, name, marker: join(lock, name) };
+}
+
+// Swap in a lock owned by this live process, as a successor would publish.
+async function replaceWithLiveOwner(lock, scopeSource) {
+  const { host, scope } = JSON.parse(scopeSource);
+  const successor = join(lock, 'owner-' + process.pid + '-0000.json');
+  await rm(lock, { recursive: true });
+  await mkdir(lock);
+  await writeFile(successor, JSON.stringify({ pid: process.pid, host, scope }));
+  return successor;
+}
+
 afterEach(async () => {
+  fsHooks.unlink = null;
+  fsHooks.readFile = null;
+  fsHooks.lstat = null;
   for (const child of children.splice(0)) {
     if (child.exitCode === null && child.signalCode === null) child.kill();
   }
@@ -260,5 +317,116 @@ describe('Chrome installer ownership', () => {
     ).rejects.toThrow('preserved');
     await expect(installChromeForTesting({ ...options, probe: async () => 'wrong' })).rejects.toThrow('preserved');
     expect(await readFile(join(directory, 'sentinel'), 'utf8')).toBe('active');
+  });
+
+  it.each([
+    ['unlink', 'EPERM'],
+    ['unlink', 'EACCES'],
+    ['readFile', 'EPERM'],
+  ])('recovers a dead owner after transient %s %s on its marker', async (operation, code) => {
+    const root = await fixture();
+    const { marker } = await deadOwnerLock(root);
+    let failures = 0;
+    fsHooks[operation] = (path) => {
+      if (path === marker && failures < 2) {
+        failures++;
+        throw permissionError(code, operation);
+      }
+    };
+    expect((await installChromeForTesting(installOptions(root))).installed).toBe(true);
+    expect(failures).toBe(2);
+    expect(await readdir(root)).not.toContain('cache.install-lock');
+  });
+
+  it('retries when the lock cannot even be inspected after a refused rename', async () => {
+    const root = await fixture();
+    const { lock } = await deadOwnerLock(root);
+    let failures = 0;
+    fsHooks.lstat = (path) => {
+      if (path === lock && failures < 2) {
+        failures++;
+        throw permissionError('EPERM', 'lstat');
+      }
+    };
+    expect((await installChromeForTesting(installOptions(root))).installed).toBe(true);
+    expect(failures).toBe(2);
+  });
+
+  it('lets both contenders finish when they unlink the same dead marker together', async () => {
+    const root = await fixture();
+    const { marker } = await deadOwnerLock(root);
+    let arrivals = 0;
+    let bothArrived;
+    const barrier = new Promise((resolve) => (bothArrived = resolve));
+    fsHooks.unlink = async (path) => {
+      if (path !== marker) return;
+      const arrival = ++arrivals;
+      if (arrival === 2) bothArrived();
+      await barrier;
+      // Windows reports a delete-pending file to the second deleter this way.
+      if (arrival === 2) throw permissionError('EPERM', 'unlink');
+    };
+    let downloads = 0;
+    const options = installOptions(root, {
+      download: async (_url, path) => {
+        downloads++;
+        await writeFile(path, 'archive');
+      },
+    });
+    const results = await Promise.all([installChromeForTesting(options), installChromeForTesting(options)]);
+    expect(results.map((result) => result.installed).sort()).toEqual([false, true]);
+    expect(downloads).toBe(1);
+    expect(arrivals).toBeGreaterThanOrEqual(2);
+    expect(await readdir(root)).not.toContain('cache.install-lock');
+  });
+
+  it('never removes a live successor that replaced the dead marker during a failed unlink', async () => {
+    const root = await fixture();
+    const { lock, marker } = await deadOwnerLock(root);
+    const deadOwner = await readFile(marker, 'utf8');
+    const unlinked = [];
+    let successor;
+    fsHooks.unlink = async (path) => {
+      unlinked.push(path);
+      successor = await replaceWithLiveOwner(lock, deadOwner);
+      throw permissionError('EPERM', 'unlink');
+    };
+    await expect(installChromeForTesting(installOptions(root, { lockWaitMs: 600 }))).rejects.toThrow(
+      'Timed out waiting'
+    );
+    expect(unlinked).toEqual([marker]);
+    expect(await readFile(successor, 'utf8')).toContain(String(process.pid));
+  });
+
+  it('reports a persistent permission error long before the lock deadline', async () => {
+    const root = await fixture();
+    const { lock, name, marker } = await deadOwnerLock(root);
+    let attempts = 0;
+    fsHooks.unlink = (path) => {
+      if (path !== marker) return;
+      attempts++;
+      throw permissionError('EPERM', 'unlink');
+    };
+    await expect(installChromeForTesting(installOptions(root, { lockWaitMs: 600_000 }))).rejects.toMatchObject({
+      code: 'EPERM',
+    });
+    expect(attempts).toBe(5);
+    expect(await readdir(lock)).toEqual([name]);
+    expect(await readdir(root)).not.toContain('cache');
+  });
+
+  it('keeps a successor marker when a superseded owner releases late', async () => {
+    const root = await fixture();
+    const lock = join(root, 'cache.install-lock');
+    let successor;
+    const options = installOptions(root, {
+      download: async (_url, path) => {
+        const [name] = await readdir(lock);
+        successor = await replaceWithLiveOwner(lock, await readFile(join(lock, name), 'utf8'));
+        await writeFile(path, 'archive');
+      },
+    });
+    expect((await installChromeForTesting(options)).installed).toBe(true);
+    expect(await readFile(successor, 'utf8')).toContain(String(process.pid));
   });
 });

@@ -164,6 +164,21 @@ function assertPolicy(policy: ExportMemoryPolicy): void {
   }
 }
 
+/** A validated, frozen copy, so a later edit of the caller's object or its `formats` table cannot change a grant. */
+function capturePolicy(policy: ExportMemoryPolicy): ExportMemoryPolicy {
+  if (typeof policy !== 'object' || policy === null) assertPolicy(policy);
+  const copy: ExportMemoryPolicy = Object.freeze({
+    ...policy,
+    ...(policy.formats && {
+      formats: Object.freeze(
+        Object.fromEntries(Object.entries(policy.formats).map(([name, copies]) => [name, Object.freeze({ ...copies })]))
+      ),
+    }),
+  });
+  assertPolicy(copy);
+  return copy;
+}
+
 const MIB = 1024 * 1024;
 /**
  * The two figures of a refusal are rounded in opposite directions on purpose: what is needed up, what is available down.
@@ -306,12 +321,12 @@ function checkCanvasLimits(policy: ExportMemoryPolicy, width: number, height: nu
  * the ledger is exactly as it was.
  */
 export function reserveExportMemory(
-  policy: ExportMemoryPolicy,
+  requestedPolicy: ExportMemoryPolicy,
   width: number,
   height: number,
   options: ExportAdmissionOptions = {}
 ): ExportMemoryLease {
-  assertPolicy(policy);
+  const policy = capturePolicy(requestedPolicy);
   // A finite size beyond the browser's canvas limit is that refusal, not "not a valid size" (ceil can make one).
   if (Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0) {
     checkCanvasLimits(policy, width, height);
@@ -417,8 +432,20 @@ export function getExportMemoryPolicy(): ExportMemoryPolicy | null {
   return activePolicy;
 }
 
-/** Inject (or, with `null`, remove) the policy. A policy that cannot give a meaningful figure is refused. */
+/**
+ * Inject (or, with `null`, remove) the policy; a frozen copy is stored. A policy that cannot give a meaningful figure is
+ * refused. So is any change while the active ledger still has a charge (retained, pending, or cancelled but not drained):
+ * a second authority would grant bytes the first one is still holding (PEWORK-1416). Drain it, then install.
+ */
 export function setExportMemoryPolicy(policy: ExportMemoryPolicy | null): void {
-  if (policy !== null) assertPolicy(policy);
-  activePolicy = policy;
+  const next = policy === null ? null : capturePolicy(policy);
+  if (activePolicy) {
+    const { liveAllocations, openReservations } = activePolicy.ledger.snapshot();
+    if (liveAllocations > 0 || openReservations > 0) {
+      throw new Error(
+        `the workspace memory policy is still in use (${liveAllocations} live allocations, ${openReservations} open reservations)`
+      );
+    }
+  }
+  activePolicy = next;
 }

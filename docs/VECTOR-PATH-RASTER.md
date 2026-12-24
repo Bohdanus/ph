@@ -35,6 +35,14 @@ the coverage of an edge pixel can be off by up to about 0.05; pass a smaller `to
 capped at 4096 per cubic; above the cap the bound is not guaranteed. Non-positive or non-finite
 tolerances fall back to the default.
 
+The whole path is limited to `MAX_FLATTENED_VERTICES` (1,048,576) vertices over all subpaths.
+`countFlattenedVertices` computes the exact total first, so `flattenVectorPath`, `vectorPathPixelBounds`,
+`rasterizeVectorPath` and `forEachCoverageTile` throw a `RangeError` before producing a point; the
+tolerance is never loosened to make a path fit. `rasterizePolygons` applies the same limit to raw
+polygons. Callers can pass a lower `maxVertices`, not a higher one. The limit is derived from the coverage
+window budget (16,777,216 pixels / 16; a path at the limit took about 93 MB of heap in Node, against 64 MiB
+for the largest coverage window). `createVectorPath` enforces the same subpath and anchor counts as `parseVectorPath`.
+
 ## Rasterizer
 
 Two methods, selected by `options.method`:
@@ -56,6 +64,10 @@ Two methods, selected by `options.method`:
   pixel sees winding 0 or 1, but it **mis-estimates pixels where edges overlap or cross, or wind in
   opposite directions inside one pixel** (for example two identical subpaths ending inside a pixel
   give 1.0 instead of 0.5). Use it only as a fast path for simple shapes.
+
+`forEachCoverageTile` is not atomic: a per-row limit can refuse a later tile after earlier tiles were
+delivered, so a caller must stage tiles and publish them only after it returns. An empty window yields
+an empty mask or no tiles, without flattening the path.
 
 Memory is `O(window + edges)`. A window is capped at 16,777,216 pixels (the selection budget); larger
 areas are rendered with `forEachCoverageTile`, which flattens once and rasterizes square tiles. Tiles

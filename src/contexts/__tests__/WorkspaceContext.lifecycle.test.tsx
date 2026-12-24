@@ -4,8 +4,8 @@
 // blocks a transition), M54 (pending text no longer blocks), M56 (an open selection draft no longer blocks), M30 (closePhoto asks
 // the user while the store is busy), M31 (no busy re-check after the user decided), M37 (a parked target that became active
 // while the user decided is reported stale-target, not closed or 'closed').
-// Also pins, as CHARACTERIZATION (flip it if syncActive is ever wired to commits), that the mounted provider's ACTIVE session
-// slice is not refreshed by edits and so keeps the superseded `layers` record alive (PEWORK-628 board note PH-TRANSITION-48H-1223).
+// The active session slot, once pinned here as keeping the superseded `layers` record, holds no document content since
+// PEWORK-1414: see WorkspaceContext.active-slot-retention.test.tsx.
 import { StrictMode, type ReactNode } from 'react';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -169,22 +169,5 @@ describe('editor workspace owner: closing while the store is busy', () => {
     await expect(pending).resolves.toEqual({ ok: false, reason: 'stale-target' });
     expect(owner.workspace.getSnapshot().sessions.map((s) => s.data.documentId)).toEqual(['a', 'b']);
     expect(result.current.store.getCurrentState().documentId).toBe('a');
-  });
-});
-
-describe('editor workspace owner: the active session slice (characterization)', () => {
-  it('is adopted once and NOT refreshed by edits: the slot keeps the superseded layers record and a stale dirty flag', () => {
-    const { result } = renderHook(useHarness, { wrapper: plain });
-    act(() => result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: payload('a') }));
-    const owner = result.current.workspace;
-    const slot = () => owner.workspace.getSnapshot().sessions[0]!;
-    const adoptedLayers = slot().data.layers;
-    expect(result.current.store.getCurrentState().layers).toBe(adoptedLayers);
-    act(() => result.current.dispatch({ type: 'SET_LAYERS', payload: { ...adoptedLayers } }));
-    act(() => result.current.dispatch({ type: 'SET_HAS_UNSAVED_CHANGES', payload: true }));
-    expect(result.current.store.getCurrentState().layers).not.toBe(adoptedLayers);
-    expect(slot().data.layers).toBe(adoptedLayers);
-    expect(slot().data.hasUnsavedChanges).toBe(false);
-    expect(result.current.store.getCurrentState().hasUnsavedChanges).toBe(true);
   });
 });

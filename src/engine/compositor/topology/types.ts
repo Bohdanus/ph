@@ -175,6 +175,7 @@ export type TopologyRefusalCode =
   | 'dangling-mask'
   | 'stale-mask'
   | 'malformed-mask'
+  | 'pin-budget-exceeded'
   // evaluation capability
   | 'unsupported-blend-mode'
   | 'scratch-budget-exceeded';

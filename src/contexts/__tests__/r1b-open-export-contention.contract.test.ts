@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
-import { reserveExportMemory, setExportMemoryPolicy, type ExportMemoryPolicy } from '../export-memory-gate.ts';
+import { Reservation, WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
+import { acquireHolder, reserveForHolder } from '../../engine/memory/workspace-holder-lease.ts';
+import {
+  getExportMemoryPolicy,
+  reserveExportMemory,
+  setExportMemoryPolicy,
+  type ExportMemoryPolicy,
+} from '../export-memory-gate.ts';
 import { getWorkspaceLedger, reserveFileOpen } from '../open-admission-gate.ts';
 
 const RGBA_4_BY_4 = 4 * 4 * 4;
@@ -168,5 +174,119 @@ describe('R1B scalar open/export contention contract', () => {
     exportLease.release();
     ledger.assertConsistent();
     expect(ledger.snapshot()).toMatchObject({ openReservations: 0, availableBytes: 127 });
+  });
+});
+
+/** PEWORK-1416: one ledger and one measured profile for as long as anything is charged to them. */
+describe('workspace memory authority stays in one piece', () => {
+  const profile = (ledger: WorkspaceMemoryLedger): ExportMemoryPolicy => ({
+    ledger,
+    canvasCopies: 1,
+    encoderCopies: 0,
+    qualified: true,
+  });
+  const replacement = () => profile(new WorkspaceMemoryLedger(100));
+  const IN_USE = /still in use/;
+
+  /** Every way a caller could move the workspace to another authority is refused, and the first one still decides. */
+  function expectPinned(ledger: WorkspaceMemoryLedger) {
+    const before = ledger.snapshot();
+    expect(() => setExportMemoryPolicy(replacement())).toThrow(IN_USE);
+    expect(() => setExportMemoryPolicy({ ...profile(ledger), encoderCopies: 3 })).toThrow(IN_USE);
+    expect(() => setExportMemoryPolicy(null)).toThrow(IN_USE);
+    expect(getWorkspaceLedger()).toBe(ledger);
+    expect(ledger.snapshot()).toEqual(before);
+  }
+
+  it('refuses a swap while a photo is retained: another 70 is refused and the exact 30 still fits', () => {
+    const { ledger } = configureLedger(100);
+    const a = acquireHolder(ledger, 'A', 70);
+    if (!a.ok) throw new Error('expected A to fit');
+    expectPinned(ledger);
+    const workspace = getWorkspaceLedger()!;
+    expect(reserveForHolder(workspace, 70)).toMatchObject({ ok: false, code: 'over-budget', available: 30 });
+    const exact = reserveForHolder(workspace, 30);
+    expect(exact.ok).toBe(true);
+    if (exact.ok) exact.pending.fail();
+
+    a.lease.release();
+    const next = replacement();
+    setExportMemoryPolicy(next);
+    expect(getWorkspaceLedger()).toBe(next.ledger);
+    const b = acquireHolder(next.ledger, 'A', 70);
+    a.lease.release();
+    if (!b.ok) throw new Error('expected B to fit on the new ledger');
+    expect(next.ledger.snapshot().liveBytes).toBe(70);
+    b.lease.release();
+  });
+
+  it('refuses a swap for a pending, a cancelled and a cancelled-then-failed-to-drain decode', () => {
+    const { ledger } = configureLedger(100);
+    const a = reserveForHolder(ledger, 70);
+    if (!a.ok) throw new Error('expected A to fit');
+    expectPinned(ledger);
+    a.pending.cancel();
+    expectPinned(ledger);
+    const drain = vi.spyOn(Reservation.prototype, 'drain').mockImplementationOnce(() => {
+      throw new Error('unknown release');
+    });
+    expect(() => a.pending.drain()).toThrow('unknown release');
+    drain.mockRestore();
+    expectPinned(ledger);
+    a.pending.drain();
+    setExportMemoryPolicy(null);
+    expect(getWorkspaceLedger()).toBeNull();
+  });
+
+  it('refuses a swap while an export holds its peak', () => {
+    const { ledger } = configureLedger(100);
+    const lease = reserveExportMemory(getExportMemoryPolicy()!, 4, 4);
+    expectPinned(ledger);
+    lease.release();
+    setExportMemoryPolicy(replacement());
+  });
+
+  it('does not grant an open whose ledger was replaced while its header was being read', async () => {
+    const { ledger } = configureLedger(100);
+    const opening = reserveFileOpen(pngFile(), ledger);
+    setExportMemoryPolicy(replacement());
+    await expect(opening).rejects.toThrow(/replaced/);
+    expect(ledger.snapshot().openReservations).toBe(0);
+  });
+
+  it('ignores edits to the object the caller installed, its nested table included', () => {
+    const ledger = new WorkspaceMemoryLedger(1000);
+    const png = { canvasCopies: 2, encoderCopies: 1 };
+    const formats: Record<string, typeof png> = { 'image/png': png };
+    const mine = { ...profile(ledger), formats };
+    setExportMemoryPolicy(mine);
+    const installed = getExportMemoryPolicy()!;
+
+    mine.ledger = new WorkspaceMemoryLedger(1000);
+    mine.qualified = false;
+    mine.canvasCopies = 9;
+    png.canvasCopies = 1;
+    png.encoderCopies = 0;
+    delete formats['image/png'];
+
+    expect(getWorkspaceLedger()).toBe(ledger);
+    const lease = reserveExportMemory(installed, 4, 4, { format: 'image/png' });
+    expect(lease.bytes).toBe(3 * RGBA_4_BY_4);
+    lease.release();
+    expect(Object.isFrozen(installed) && Object.isFrozen(installed.formats?.['image/png'])).toBe(true);
+  });
+
+  it('an export lease keeps the profile it was admitted under when it grows', () => {
+    const ledger = new WorkspaceMemoryLedger(1000);
+    const mine = { ...profile(ledger) };
+    const lease = reserveExportMemory(mine, 4, 4);
+    const other = new WorkspaceMemoryLedger(1000);
+    mine.ledger = other;
+    mine.canvasCopies = 3;
+    lease.ensure(8, 4);
+    expect(lease.bytes).toBe(2 * RGBA_4_BY_4);
+    expect(ledger.snapshot().headroomBytes).toBe(2 * RGBA_4_BY_4);
+    expect(other.snapshot().openReservations).toBe(0);
+    lease.release();
   });
 });

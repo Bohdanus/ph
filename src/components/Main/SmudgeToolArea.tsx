@@ -3,6 +3,7 @@ import { useStore } from '../../contexts/StoreContext.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import { usePaintStroke } from '../../hooks/usePaintStroke.ts';
+import { registerFilterGalleryDraftOwner } from '../../hooks/filter-gallery-draft.ts';
 import { processorPresentationBounds } from '../../contexts/presentation-evaluator.ts';
 import { documentPointsToLayerLocal } from '../../util/layer-space.ts';
 import type { Pos } from '../../contexts/general-types.ts';
@@ -195,8 +196,10 @@ export const SmudgeToolArea = ({ className }: smudgeToolAreaProps) => {
   const slowStrokeRef = useRef(false);
   /** The slow stroke awaiting the user's answer; non-null exactly while the dialog is open. */
   const heldStrokeRef = useRef<HeldStroke | null>(null);
-  /** True from the answer "Wait" until the commit has run, so no gesture can start in between. */
-  const committingHeldRef = useRef(false);
+  /** The stroke from the answer "Wait" until its commit has run, so no gesture can start in between. */
+  const committingStrokeRef = useRef<HeldStroke | null>(null);
+  /** Ends the held stroke's ownership of its frozen preview; null while no stroke is held or committing. */
+  const releaseHeldPreviewRef = useRef<(() => void) | null>(null);
   const mountedRef = useRef(true);
   const [heldSeconds, setHeldSeconds] = useState<number | null>(null);
   const [committingHeld, setCommittingHeld] = useState(false);
@@ -269,7 +272,7 @@ export const SmudgeToolArea = ({ className }: smudgeToolAreaProps) => {
           // modal covers the surface until the user answers.
           slowStrokeRef.current = false;
           const current = getCurrentState();
-          heldStrokeRef.current = {
+          const held: HeldStroke = {
             id: activeLayerId!,
             toolArgs: commitArgs,
             scope: {
@@ -281,6 +284,8 @@ export const SmudgeToolArea = ({ className }: smudgeToolAreaProps) => {
               preview: previewLayers.current[activeLayerId!],
             },
           };
+          heldStrokeRef.current = held;
+          ownHeldPreview(held);
           setHeldSeconds(estimateSmudgeSeconds(work));
           return;
         }
@@ -329,17 +334,46 @@ export const SmudgeToolArea = ({ className }: smudgeToolAreaProps) => {
     if (previewLayers.current[id] === scope.preview) cancelLayerPreview(id);
   };
 
+  const releaseHeldPreview = () => {
+    releaseHeldPreviewRef.current?.();
+    releaseHeldPreviewRef.current = null;
+  };
+
+  /**
+   * The frozen preview shows only part of the stroke, so it is a draft and not an edit (PEWORK-1375). Until the stroke
+   * is committed or dropped, an unscoped `commitDirtyTool()` (tool switch, export, autosave) leaves out exactly this
+   * record. A layer command that discards drafts means Cancel while the dialog is open; after "Wait" it removes only
+   * the partial pixels, and the accepted stroke still commits if `heldScopeIsCurrent` allows it.
+   */
+  const ownHeldPreview = (held: HeldStroke) => {
+    releaseHeldPreview();
+    releaseHeldPreviewRef.current = registerFilterGalleryDraftOwner({
+      discard: () => {
+        if (heldStrokeRef.current === held) {
+          settleHeldStroke();
+          releaseHeldPreview();
+        }
+        dropHeldPreviewRef.current(held);
+      },
+      preview: () => {
+        const { preview } = held.scope;
+        return preview && previewLayers.current[held.id] === preview ? preview : null;
+      },
+    });
+  };
+
   /** Cancel, Escape, the close button and the backdrop: drop the preview and write nothing. */
   const cancelHeldStroke = () => {
     const held = settleHeldStroke();
     if (held) dropHeldPreview(held);
+    releaseHeldPreview();
   };
 
   /** "Wait": let the page repaint without the dialog, then run the normal commit once. */
   const commitHeldStroke = async () => {
     const held = settleHeldStroke();
     if (!held) return;
-    committingHeldRef.current = true;
+    committingStrokeRef.current = held;
     setCommittingHeld(true);
     try {
       await afterNextPaint();
@@ -350,12 +384,13 @@ export const SmudgeToolArea = ({ className }: smudgeToolAreaProps) => {
       }
       await updateLayerByTool({ id: held.id, toolArgs: held.toolArgs });
     } finally {
-      committingHeldRef.current = false;
+      committingStrokeRef.current = null;
+      releaseHeldPreview();
       if (mountedRef.current) setCommittingHeld(false);
     }
   };
 
-  // A tool switch can unmount the surface while the dialog is up: the held stroke dies with it.
+  // A tool switch can unmount the surface while the dialog is up or during the paint yield: the stroke dies with it.
   // The latest `dropHeldPreview` is read through a ref so the cleanup runs on unmount only.
   const dropHeldPreviewRef = useRef(dropHeldPreview);
   useEffect(() => {
@@ -365,16 +400,18 @@ export const SmudgeToolArea = ({ className }: smudgeToolAreaProps) => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      const held = heldStrokeRef.current;
+      const held = heldStrokeRef.current ?? committingStrokeRef.current;
       heldStrokeRef.current = null;
       if (held) dropHeldPreviewRef.current(held);
+      releaseHeldPreviewRef.current?.();
+      releaseHeldPreviewRef.current = null;
     };
   }, []);
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     // The dialog covers the page, but a press that still reached the surface must not start a
     // second gesture on top of a stroke that has not been answered or committed yet.
-    if (heldStrokeRef.current || committingHeldRef.current) return;
+    if (heldStrokeRef.current || committingStrokeRef.current) return;
     altKeyRef.current = event.altKey;
     startStroke(event);
   };

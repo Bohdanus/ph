@@ -44,15 +44,17 @@
  *    that does not exist, a decision id (PEDEC-), a bare number that could be a Notion number or a PEWORK number,
  *    or a foreign `source:id`. Unknown is never read as satisfied and never guessed by case or whitespace.
  *  - A hard dependency that is not Done blocks, unless an explicit partial receipt names that dependency, a
- *    non-empty slice, and this very row in `acceptedBy`.
+ *    non-blank slice, and this very row in `acceptedBy`. A receipt never excuses a prerequisite with an identity defect.
  *  - A row in a hard cycle (a strongly connected component of more than one row, or a self-loop) is blocked.
  *  - Identity defects are reported on the row that has them. A duplicated CODE removes the row from the graph (it is
  *    not a dependency target at all, so the token is unknown). A duplicated or missing row ID keeps the row in the
- *    graph, but its `Done` is never trusted: a dependent that would be satisfied only by such a row is blocked with
+ *    graph, but neither its `Done` nor a partial receipt for it is trusted: a dependent satisfied only by it is blocked with
  *    `unusable-dependency:<code>:<defects>`, never silently released.
  *
  * OUTPUT is fully deterministic: rows sorted by code (prefix, then number), every list sorted, no timestamps of
- * its own, and a sha256 digest of the canonical input so a result can be tied to the snapshot it came from.
+ * its own, and a sha256 digest of the canonical input so a result can be tied to the snapshot it came from. That `digest`
+ * identifies the SNAPSHOT only: the same snapshot can be eligible or held depending on the caller's trusted fingerprints.
+ * `decision.digest` identifies the DECISION (snapshot, phase, trusted fingerprints and result); see `decisionReceipt`.
  * `proposedEdgeDeltas` only PROPOSES a classification that breaks every hard cycle (the back edges by code order,
  * demoted to `related`) and checks the result is acyclic; applying it needs owner approval and is not done here.
  */
@@ -291,7 +293,7 @@ function priorAttemptReason(row, verifiedDispositionFingerprints) {
     d.actorAgentId === d.fromOwner &&
     typeof d.dispositionRef === 'string' &&
     /^PEMSG-[1-9][0-9]*$/.test(d.dispositionRef);
-  if (!valid || !verifiedDispositionFingerprints?.has(dispositionFingerprint(d))) {
+  if (!valid || !verifiedDispositionFingerprints.has(dispositionFingerprint(d))) {
     return 'prior-attempt:disposition-unverified';
   }
   return null;
@@ -350,6 +352,34 @@ export function snapshotDigest(snapshot) {
     knownShas: [...(snapshot.knownShas ?? [])].sort(),
   };
   return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+}
+
+export const DECISION_VERSION = 'dispatch-decision/1';
+const FINGERPRINT = /^[0-9a-f]{64}$/;
+
+/**
+ * A private copy of the caller's trusted fingerprints, or an empty set for anything that is not a Set. Entries that are
+ * not a sha256 in lower-case hex can never match a disposition, so they are dropped and do not make two contexts differ.
+ */
+export function trustedFingerprints(value) {
+  return new Set(value instanceof Set ? [...value].filter((f) => typeof f === 'string' && FINGERPRINT.test(f)) : []);
+}
+
+/**
+ * What a verdict was made from and what it was. `verifiedDispositionFingerprints` is the WHOLE effective trusted set, sorted,
+ * not only the entries this snapshot used, so any change of trust gives another decision digest. It is a record of what the
+ * caller trusted, not a proof: feeding it back as trust without verifying again is a mistake.
+ */
+function decisionReceipt(snapshotSha, phase, verified, result) {
+  const sha = (value) => createHash('sha256').update(canonicalText(value)).digest('hex');
+  const receipt = {
+    version: DECISION_VERSION,
+    snapshotDigest: snapshotSha,
+    phase,
+    verifiedDispositionFingerprints: [...verified].sort(),
+    resultDigest: sha(result),
+  };
+  return { ...receipt, digest: sha(receipt) };
 }
 
 /**
@@ -469,8 +499,7 @@ function proposeDeltas(codes, edgeList, hardCycles) {
 /** Validate a snapshot; see the file header. Pure: the same input always gives the same output. */
 export function validateDispatch(snapshot, { verifiedDispositionFingerprints } = {}) {
   validateShape(snapshot);
-  const verified =
-    verifiedDispositionFingerprints instanceof Set ? new Set(verifiedDispositionFingerprints) : undefined;
+  const verified = trustedFingerprints(verifiedDispositionFingerprints);
   const now = Date.parse(snapshot.now);
   const phase = snapshot.phase ?? 'dispatch';
   const classification = snapshot.classification ?? {};
@@ -531,11 +560,19 @@ export function validateDispatch(snapshot, { verifiedDispositionFingerprints } =
   hardCycles.forEach((members) => members.forEach((m) => cycleOf.set(m, members)));
   const order = hardComponents.flat();
 
-  const receiptFor = (dep, dependent) =>
-    receipts.find(
-      (p) =>
-        p.code === dep && isNonEmptyString(p.slice) && Array.isArray(p.acceptedBy) && p.acceptedBy.includes(dependent)
-    );
+  // The lowest slice of the receipts that apply, so the note does not depend on the order of the receipts.
+  const receiptSliceFor = (dep, dependent) =>
+    receipts
+      .filter(
+        (p) =>
+          p.code === dep &&
+          typeof p.slice === 'string' &&
+          p.slice.trim() !== '' &&
+          Array.isArray(p.acceptedBy) &&
+          p.acceptedBy.includes(dependent)
+      )
+      .map((p) => p.slice)
+      .sort()[0];
 
   const rows = codes.map((code) => {
     const row = rowOf.get(code);
@@ -614,10 +651,11 @@ export function validateDispatch(snapshot, { verifiedDispositionFingerprints } =
         const done = dep.state === 'Done';
         if (e.kind === 'related') continue;
         if (e.kind === 'verification' && phase === 'dispatch') continue;
+        // A row whose own identity is defective (a shared or missing row id) satisfies nothing, by Done or by a receipt.
+        const identity = [...(rowDefects.get(dep) ?? [])].sort();
+        const unusable = `unusable-dependency:${e.to}:${identity.join('+')}`;
         if (done) {
-          // A Done row whose own identity is defective (a shared or missing row id) is not trusted as satisfied.
-          const identity = [...(rowDefects.get(dep) ?? [])].sort();
-          if (identity.length > 0) reasons.push(`unusable-dependency:${e.to}:${identity.join('+')}`);
+          if (identity.length > 0) reasons.push(unusable);
           continue;
         }
         if (e.kind === 'decision') {
@@ -628,8 +666,9 @@ export function validateDispatch(snapshot, { verifiedDispositionFingerprints } =
           reasons.push(`unverified:${e.to}(${dep.state})`);
           continue;
         }
-        const receipt = receiptFor(e.to, code);
-        if (receipt) notes.push(`partial-receipt-accepted:${e.to}:${receipt.slice}`);
+        const slice = receiptSliceFor(e.to, code);
+        if (slice !== undefined && identity.length > 0) reasons.push(unusable);
+        else if (slice !== undefined) notes.push(`partial-receipt-accepted:${e.to}:${slice}`);
         else reasons.push(`unmet-hard-dependency:${e.to}(${dep.state})`);
       }
       if (cycleOf.has(code)) reasons.push(`hard-cycle:${cycleOf.get(code).join(',')}`);
@@ -669,10 +708,8 @@ export function validateDispatch(snapshot, { verifiedDispositionFingerprints } =
   const { deltas, hardAcyclicAfterDeltas } = proposeDeltas(codes, edgeList, hardCycles);
   const manifest = order.filter((c) => rows.find((r) => r.code === c)?.eligible);
 
-  return {
-    digest: snapshotDigest(snapshot),
-    version: snapshot.version ?? null,
-    phase,
+  const digest = snapshotDigest(snapshot);
+  const result = {
     counts: {
       rows: snapshot.rows.length,
       placed: rows.length,
@@ -690,6 +727,13 @@ export function validateDispatch(snapshot, { verifiedDispositionFingerprints } =
     manifest,
     proposedEdgeDeltas: deltas,
     hardAcyclicAfterDeltas,
+  };
+  return {
+    digest,
+    decision: decisionReceipt(digest, phase, verified, result),
+    version: snapshot.version ?? null,
+    phase,
+    ...result,
   };
 }
 

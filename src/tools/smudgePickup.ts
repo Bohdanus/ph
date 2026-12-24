@@ -26,7 +26,8 @@ import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
  * RESOURCE BUDGET. The engine works on a Float32 copy of the stroke's bounding region, about 37
  * bytes per pixel (about 113 with `preserveTexture`, measured 9 Dec 2026). A long stroke across a big canvas could
  * therefore need gigabytes, so a stroke whose region exceeds the budget below is handed to the
- * shipped `smudge` processor instead of risking an out-of-memory tab.
+ * shipped `smudge` processor instead of risking an out-of-memory tab. That fallback holds two
+ * RGBA8 copies of the stroke's bounding region, 8 bytes per region pixel.
  */
 export type SmudgePickupToolArgs = SmudgeToolArgs & {
   /** Start the stroke from the foreground colour, mixed in by `strength`. */
@@ -388,7 +389,7 @@ const extent = (value: number): number => (Number.isFinite(value) ? Math.max(0, 
  * assigns it to `tmpCanvas`, so returning the source object would show no edit), and falls back
  * to the plain source when there is no pixel read-back to drag colour through.
  *
- * Unlike `smudge` it reads and writes back only the stroke's bounding region, not the whole
+ * Like `smudge` it reads and writes back only the stroke's bounding region, not the whole
  * layer, so the cost follows the stroke and not the document.
  */
 export const smudgePickup =

@@ -157,6 +157,67 @@ function readSubagentCounts(db, sinceMs) {
 }
 
 /**
+ * The question a session is still waiting on, if any.
+ *
+ * Returns `blockedOn` for the latest unanswered question of the session's
+ * latest turn, or `unverifiedQuestion` when a later turn began without
+ * answering it.
+ *
+ * - Answered means a later completed `agent_manager` call carried that exact
+ *   question ID. An answer to another question, or a failed call, is not proof.
+ * - A stop is not proof either: a chat that hits the error reports it and stops,
+ *   so that is the normal shape of a question that is still open. Only activity
+ *   after the turn ended shows that the chat moved on, and even that does not
+ *   show the question was answered.
+ *
+ * Parts sharing a timestamp are ordered by ID.
+ */
+function readQuestionState(db, sessionId, sinceMs) {
+  const events = db
+    .prepare(
+      `SELECT type, reason, answered,
+              CASE WHEN type = 'tool' AND status = 'error' AND data LIKE '%is waiting for input%'
+                   THEN data END AS waiting
+         FROM (SELECT id, time_created, data,
+                      json_extract(data, '$.type') AS type,
+                      json_extract(data, '$.reason') AS reason,
+                      json_extract(data, '$.state.status') AS status,
+                      CASE WHEN json_extract(data, '$.tool') = 'agent_manager'
+                            AND json_extract(data, '$.state.status') = 'completed'
+                           THEN json_extract(data, '$.state.input.questionID') END AS answered
+                 FROM part
+                WHERE session_id = ? AND time_created >= ?)
+        WHERE type IN ('tool', 'step-start', 'step-finish')
+        ORDER BY time_created, id`
+    )
+    .all(sessionId, sinceMs);
+
+  // Unanswered question ID -> the turn that last reported it, oldest first.
+  const pending = new Map();
+  let turn = 0;
+  let turnEnded = false;
+  for (const event of events) {
+    if (turnEnded) turn += 1;
+    // Only `stop` completes a turn, as in `classifySession`. Any other reason
+    // ends a step that the same turn may carry on from.
+    turnEnded = event.type === 'step-finish' && event.reason === 'stop';
+    if (event.answered) pending.delete(event.answered);
+    if (event.waiting) {
+      const ids = [...event.waiting.matchAll(/questionID\s+\\?"([^"\\]+)\\?"/g)].map((m) => m[1]);
+      // Reversed so that the first question an error lists is the one reported.
+      for (const id of ids.reverse()) {
+        pending.delete(id);
+        pending.set(id, turn);
+      }
+    }
+  }
+
+  const latest = [...pending].at(-1);
+  if (!latest) return {};
+  return latest[1] === turn ? { blockedOn: latest[0] } : { unverifiedQuestion: latest[0] };
+}
+
+/**
  * The failure reason for each session, derived from the last turn's shape.
  *
  * `step-finish` rows carry the reason a turn ended: `stop` is the agent
@@ -166,11 +227,12 @@ function readSubagentCounts(db, sinceMs) {
  * "stopped with work unfinished".
  *
  * Combined into one query over only the relevant top-level parts. The scalar
- * lookups retain the latest event in the requested window.
+ * lookup retains the latest event in the requested window.
  */
 function readOutcomes(db, sinceMs) {
-  // Read outcome counts in one pass. The two scalar lookups preserve the
-  // previous "latest event in the window" behavior without a separate scan.
+  // Read outcome counts in one pass. The scalar lookup preserves the previous
+  // "latest event in the window" behavior without a separate scan. Only the few
+  // sessions that met a waiting question are read again, for its order of events.
   const rows = db
     .prepare(
       `SELECT
@@ -180,7 +242,7 @@ function readOutcomes(db, sinceMs) {
            WHERE p2.session_id = p.session_id
              AND json_extract(p2.data, '$.type') = 'step-finish'
              AND p2.time_created >= ?
-           ORDER BY p2.time_created DESC
+           ORDER BY p2.time_created DESC, p2.id DESC
            LIMIT 1) AS last_reason,
          COUNT(CASE WHEN json_extract(p.data, '$.type') = 'tool'
                     AND json_extract(p.data, '$.state.status') = 'error' THEN 1 END) AS tool_errors,
@@ -188,16 +250,7 @@ function readOutcomes(db, sinceMs) {
                     AND p.data LIKE '%Add credits%' THEN 1 END) AS credits_failures,
          COUNT(CASE WHEN json_extract(p.data, '$.type') = 'tool'
                     AND json_extract(p.data, '$.state.status') = 'error'
-                    AND p.data LIKE '%is waiting for input%' THEN 1 END) AS blocked_count,
-         (SELECT p2.data
-            FROM part p2
-           WHERE p2.session_id = p.session_id
-             AND json_extract(p2.data, '$.type') = 'tool'
-             AND json_extract(p2.data, '$.state.status') = 'error'
-             AND p2.data LIKE '%is waiting for input%'
-             AND p2.time_created >= ?
-           ORDER BY p2.time_created DESC
-           LIMIT 1) AS blocked_data
+                    AND p.data LIKE '%is waiting for input%' THEN 1 END) AS blocked_count
          FROM part p
          JOIN session s ON s.id = p.session_id
         WHERE s.parent_id IS NULL
@@ -205,7 +258,7 @@ function readOutcomes(db, sinceMs) {
           AND json_extract(p.data, '$.type') IN ('tool', 'step-finish')
         GROUP BY p.session_id`
     )
-    .all(sinceMs, sinceMs, sinceMs);
+    .all(sinceMs, sinceMs);
 
   const out = new Map();
   for (const row of rows) {
@@ -213,10 +266,7 @@ function readOutcomes(db, sinceMs) {
     if (row.tool_errors > 0) e.toolErrors = row.tool_errors;
     if (row.credits_failures > 0) e.creditsFailures = row.credits_failures;
     if (row.last_reason) e.lastReason = row.last_reason;
-    if (row.blocked_count > 0 && row.blocked_data) {
-      const m = /questionID\s+\\?"([^"\\]+)\\?"/.exec(row.blocked_data);
-      e.blockedOn = m ? m[1] : null;
-    }
+    if (row.blocked_count > 0) Object.assign(e, readQuestionState(db, row.session_id, sinceMs));
     out.set(row.session_id, e);
   }
   return out;
@@ -324,15 +374,17 @@ export function auditChats({
       const outcome = outcomes.get(s.id);
       if (outcome?.blockedOn) {
         classified.blockedOn = outcome.blockedOn;
-        // Promote from whatever state it is actually in. An earlier draft
-        // promoted only from `idle`, which `classifySession` no longer returns,
-        // so `blocked` was unreachable — and the branch still ran its body,
-        // producing a record that said `finished` and, in the next field, that
-        // it was waiting for input. The two halves of one record contradicted.
-        if (classified.state !== 'active' && classified.state !== 'orphaned') {
+        // Promote only the states a waiting question explains. A live session
+        // is still working, and a dead one cannot act on an answer.
+        if (classified.state !== 'active' && !isDead(classified)) {
           classified.state = 'blocked';
         }
         classified.reasons.push('an agent_manager call reported a managed session waiting for input');
+      } else if (outcome?.unverifiedQuestion) {
+        classified.unverifiedQuestion = outcome.unverifiedQuestion;
+        classified.reasons.push(
+          `last observed question ${outcome.unverifiedQuestion} was left behind by a later turn; its answer is not verified`
+        );
       }
 
       const list = byDirectory.get(s.directory) ?? [];

@@ -828,6 +828,7 @@ describe('ICO directory selection over entries whose payload range is unusable',
       { start: 0, end: ICO_HEADER_SIZE },
       { start: ICO_HEADER_SIZE, end: ICO_HEADER_SIZE + 2 * ICO_DIRECTORY_ENTRY_SIZE },
       { start: chosen.offset, end: chosen.offset + 24 },
+      { start: chosen.offset, end: chosen.offset + 40 },
       { start: chosen.offset, end: chosen.offset + chosen.size },
     ]);
     expect(input.reads.some(({ start, end }) => start < skipped.offset + skipped.size && end > skipped.offset)).toBe(

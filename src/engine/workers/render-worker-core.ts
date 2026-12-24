@@ -83,6 +83,7 @@ import {
   type MessageIdentity,
   parseWorkerRequest,
   sameIdentity,
+  MAX_ID_LENGTH,
   WORKER_PROTOCOL_VERSION,
   type TileId,
   type UnknownTile,
@@ -131,6 +132,8 @@ export type CompositeWorkerOptions = {
 export type RenderWorkerCoreOptions = {
   /** Most operations waiting or running at once; further executes get `queue-full`. */
   maxQueued?: number;
+  /** Accepted IDs retained until this worker generation is disposed. */
+  maxAcceptedOperations?: number;
   bandRows?: number;
   /** Lets queued messages (such as cancel) arrive between bands. Defaults to a macrotask. */
   yieldToEvents?: () => Promise<void>;
@@ -178,6 +181,11 @@ function gpuCounts(result: unknown): CompositeFrameStats['gpu'] {
   return { uploaded: r.uploaded, reused: r.reused, evicted: typeof r.evicted === 'number' ? r.evicted : 0 };
 }
 
+/** Accepted IDs a worker generation retains unless its options say otherwise. */
+const DEFAULT_MAX_ACCEPTED_OPERATIONS = 65_536;
+/** Longest error message posted; some quote the request. */
+const MAX_ERROR_MESSAGE_LENGTH = 512;
+
 function sameGrid(a: CompositeGrid, b: CompositeGrid): boolean {
   return a.width === b.width && a.height === b.height && a.tileSize === b.tileSize;
 }
@@ -189,6 +197,10 @@ function ownedBuffer(pixels: Float32Array): Float32Array {
 
 export function createRenderWorkerCore(post: PostResponse, options: RenderWorkerCoreOptions = {}) {
   const maxQueued = options.maxQueued ?? 8;
+  const maxAcceptedOperations = options.maxAcceptedOperations ?? DEFAULT_MAX_ACCEPTED_OPERATIONS;
+  if (!Number.isSafeInteger(maxAcceptedOperations) || maxAcceptedOperations < 1) {
+    throw new Error('maxAcceptedOperations must be a positive safe integer');
+  }
   const yieldToEvents = options.yieldToEvents ?? defaultYield;
   const compositeOptions = options.composite ?? {};
   let identity: MessageIdentity | null = null;
@@ -222,7 +234,27 @@ export function createRenderWorkerCore(post: PostResponse, options: RenderWorker
   };
 
   function error(id: MessageIdentity, operationId: string | null, code: WorkerErrorCode, message: string) {
-    post({ ...id, type: 'error', operationId, code, message }, []);
+    // Every refusal passes here. The parser bounds the identity; the operation ID is bounded here.
+    const echoed = operationId !== null && operationId.length > MAX_ID_LENGTH ? null : operationId;
+    post({ ...id, type: 'error', operationId: echoed, code, message: message.slice(0, MAX_ERROR_MESSAGE_LENGTH) }, []);
+  }
+
+  function canAcceptOperation(id: MessageIdentity, operationId: string): boolean {
+    // Length first: an oversized ID is neither hashed nor sent back. This client's IDs are short.
+    if (operationId.length > MAX_ID_LENGTH) {
+      error(id, null, 'invalid-request', `operation ID exceeds ${MAX_ID_LENGTH} characters`);
+      return false;
+    }
+    if (seenOperations.has(operationId)) {
+      error(id, operationId, 'duplicate-operation', 'operation ID already used');
+      return false;
+    }
+    if (seenOperations.size >= maxAcceptedOperations) {
+      // The owner may restart the worker after settling live work and reacquiring inputs.
+      error(id, operationId, 'operation-limit', 'worker generation operation limit reached');
+      return false;
+    }
+    return true;
   }
 
   async function pump(): Promise<void> {
@@ -521,11 +553,9 @@ export function createRenderWorkerCore(post: PostResponse, options: RenderWorker
   }
 
   function acceptComposite(id: MessageIdentity, req: CompositeRequest): void {
+    // Read before the ID is judged: the client counts an upload as held as soon as it posts it.
     const { job, unknown, misfit } = resolveComposite(req);
-    if (seenOperations.has(req.operationId)) {
-      error(id, req.operationId, 'duplicate-operation', 'operation ID already used');
-      return;
-    }
+    if (!canAcceptOperation(id, req.operationId)) return;
     if (req.revision <= lastRevision) {
       error(id, req.operationId, 'revision-order', `revision must be greater than ${lastRevision}`);
       return;
@@ -616,10 +646,7 @@ export function createRenderWorkerCore(post: PostResponse, options: RenderWorker
 
     switch (req.type) {
       case 'execute': {
-        if (seenOperations.has(req.operationId)) {
-          error(id, req.operationId, 'duplicate-operation', 'operation ID already used');
-          return;
-        }
+        if (!canAcceptOperation(id, req.operationId)) return;
         if (req.algorithmVersion !== ALGORITHM_VERSIONS[req.operation.kind]) {
           error(
             id,

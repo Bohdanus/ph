@@ -65,6 +65,7 @@ States: `opening` -> `active` or `background` -> `closing` -> `closed`. A sessio
    its own session. A closed session refuses the result.
 2. **Activate.** Increment the activation epoch. Swap per-session state into the store. Canvas publication
    takes a presentation token, so a render begun in A before A -> B -> A is refused after the round trip.
+   The store's token also carries the history cursor, so an Undo or a new edit in the same activation refuses it.
 3. **Background.** The session keeps its history, layers and assets. Its leases stay held, so the memory
    budget must count them. A background session runs no render loop and accepts no tool input.
 4. **Close.** Ask the dirty check for that session, not for the active one. Cancel pending operations,
@@ -129,8 +130,16 @@ The review was done by a model subagent, not the registered independent review; 
 - **Unsaved parked photos.** The unload prompt reads only the live document's unsaved flag, and autosave has a single
   key, so a switch lets B overwrite A's autosave record.
 - **Smaller items.** Revisions are not unique across documents because a replacement sets live revision plus one. The
-  close decision for the active photo can read a stale synced slice. The switch does not call the open-gesture refusal.
-  View state and the colour sampler store are still single-document.
+  switch does not call the open-gesture refusal. View state and the colour sampler store are still single-document.
 - **Test defect.** The park-switch test that a presentation promotion begun for A cannot reach B passes with or without
   its guard, because the layer has no canvas and a fresh canvas matches nothing. Give the layer a real canvas and assert
   that a promotion with A's canvas succeeds while A is live.
+
+Two ownership rules the session owner now keeps:
+
+- **The active session holds no document content (PEWORK-1414).** Its registry slot names the live document; the live store
+  is the only owner of its layers, history and presentations. A full slice exists only while a photo is parked: it is
+  captured from the live store as the photo departs and dropped from the registry as it returns.
+- **Only accepted state is parked (PEWORK-1419).** Adding a photo, and any replacement that retains the outgoing document,
+  is refused while a History navigation of the live photo is still pending, as switching and closing it already were.
+  Closing an unrelated parked photo and a replacement that discards the outgoing document are not held up.

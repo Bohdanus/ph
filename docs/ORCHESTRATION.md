@@ -1507,6 +1507,10 @@ nothing to salvage or redo. `active` is never reported abandoned: recency is
 checked before the shape of the last turn, because a live machine's most recent
 turn always ends in a tool call.
 
+`chats.unverifiedQuestions` lists chats that met a waiting question and then moved on
+to a later turn with no recorded answer. They are not `blocked`: check the question
+before acting on it.
+
 ### Who wrote here, who read it, and who is writing now
 
 `chats` is keyed on `session.directory` and is windowed, so it answers "who was
@@ -1778,7 +1782,12 @@ with the previous entry in that branch's reflog; if they disagree or either is u
 it reports the transition as unproven and releases nothing. Otherwise it considers only clean
 branches newly reachable from the captured base-tip snapshot. It refuses duplicate branch
 checkouts because the board keys by branch, and a concurrent later landing cannot widen the
-captured snapshot. Board heartbeat age is not evidence that an editor stopped: a chat can
+captured snapshot. Ancestry alone is not enough: the branch's reflog must show that it made
+its tip, so a worktree created at or fast-forwarded to the new base for its next task keeps
+its claim, as does one with an unfinished Git operation or a stash taken on the branch.
+Work committed on a detached HEAD and attached with `git checkout -B` is held too: the branch
+reflog records only the reset, so that claim must be released by hand or left to its lease.
+Board heartbeat age is not evidence that an editor stopped: a chat can
 remain open without running a swarm command. The script releases only the merged branch's
 own claims and locks, and the board refuses rows owned by another identity. A task checkout
 that fast-forwarded from `main`, or a later merge that sees an older landed branch, therefore

@@ -422,7 +422,7 @@ const REVIEWED_PACKAGES: Readonly<Record<string, string>> = {
   uuid: 'identifiers',
   'lodash-es': 'object helpers',
   'css-tree': 'CSS parsing for SVG sanitising; does not decode pixels',
-  pako: 'inflate for TIFF compression (Deflate, LZW-adjacent); it decompresses bytes, it does not produce pixels',
+  pako: 'inflate for TIFF Deflate and PSD ZIP channels; it decompresses bytes, it does not produce pixels',
   gifenc: 'GIF encoder only',
   utif: 'TIFF decode and encode',
   'ag-psd': 'PSD decode and encode',
