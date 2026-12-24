@@ -156,6 +156,11 @@ const REVIEWED = {
       'Pure browser lifecycle tests over injected Chromium, context, page, listener and output fakes; the test performs no filesystem, network or subprocess operations.',
     patterns: ``,
   },
+  'probe-console.review-gaps.test.mjs': {
+    scope:
+      'Pure console-probe tests over injected Chromium, context, page and listener fakes; the test performs no filesystem, network or subprocess operations.',
+    patterns: ``,
+  },
   'agent-board.test.mjs': {
     scope: 'Temporary board directories and in-memory/test-owned databases; CLI children use the test board.',
     patterns: `database-open:DatabaseSync:write-capable=9 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=13 filesystem-write:mkdirSync=30 filesystem-write:writeFileSync=2 subprocess:execFileSync=8 filesystem-write:symlinkSync=1 subprocess:spawn=2`,
@@ -533,6 +538,16 @@ const REVIEWED = {
     scope:
       'Git fixtures use unique temporary repositories for merge conflicts, renames, ambiguous refs and read-only reporting; all writes and Git commands stay inside those fixtures.',
     patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=5 filesystem-write:rmSync=11 filesystem-write:writeFileSync=12 subprocess:execFileSync=16`,
+  },
+  'orphan-branches.review-gaps.test.mjs': {
+    scope:
+      'Pure orphan-scan tests over an injected git runner and a frozen clock; the test performs no filesystem, network or subprocess operations.',
+    patterns: ``,
+  },
+  'orphan-branches.open-defect.test.mjs': {
+    scope:
+      'Pure orphan-scan tripwire over an injected git runner and a frozen clock; the test performs no filesystem, network or subprocess operations.',
+    patterns: ``,
   },
   'ownership-orchestration.test.mjs': {
     scope:
