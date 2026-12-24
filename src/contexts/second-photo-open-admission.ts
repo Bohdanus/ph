@@ -124,7 +124,8 @@ export async function reserveSecondPhotoOpen(file: File): Promise<SecondPhotoAdm
     );
   }
 
-  const result = admitPngOpen(header, ledger, { peakExtraBytes: qualified.plan.peakExtraBytes });
+  // Scratch, not peak headroom: adopting the bitmap does not show that the decoder has let go of its buffers.
+  const result = admitPngOpen(header, ledger, { scratchBytes: qualified.plan.peakExtraBytes });
   if (result.ok) {
     return {
       ...result,

@@ -468,6 +468,25 @@ describe('second-photo picker integration', () => {
     expect(ledger.snapshot().availableBytes).toBe(1024 - SECOND_SIZE.width * SECOND_SIZE.height * 4);
   });
 
+  it.each([
+    ['the photo is published', false],
+    ['the photo is refused', true],
+  ])('releases decoder scratch only once the decode has settled, when %s', async (_how, overtaken) => {
+    const drained = vi.fn();
+    const granted = await admissionMock.reserve();
+    admissionMock.reserve.mockResolvedValue({ ...granted, scratch: { bytes: 100, held: true, drained } });
+    const finish = holdDecode();
+    seedAndPick();
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalled());
+    if (overtaken) overtakeDocumentImports();
+    expect(drained).not.toHaveBeenCalled();
+
+    await finish();
+
+    await waitFor(() => expect(drained).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole('tab', { name: 'b.png' }) === null).toBe(overtaken);
+  });
+
   it('lets the message be dismissed', async () => {
     admissionMock.reserve.mockResolvedValue({ ok: false, reason: 'over-budget', message: 'Not enough memory.' });
     seedAndPick();

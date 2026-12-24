@@ -17,6 +17,7 @@ import {
 } from './second-photo-open-admission.ts';
 import { currentDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 import { documentImportRevision, overtakeDocumentImports } from '../hooks/useApp.ts';
+import type { ScratchHold } from '../engine/memory/workspace-holder-lease.ts';
 import {
   SECOND_PHOTO_UNAVAILABLE_REASON,
   SecondPhotoOpenContext,
@@ -100,6 +101,7 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
       let documentId: string | undefined;
       let stagedSurfaces: ReturnType<typeof prepareDocumentSurfaces> | undefined;
       let ticketAttached = false;
+      let scratch: ScratchHold | undefined;
       let published = false;
 
       // A File > Open, New or recovery that begins from here on was chosen after this photo.
@@ -120,6 +122,7 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
       try {
         const admission = await reserveSecondPhotoOpen(file);
         if (!admission.ok) throw new Error(admission.message);
+        scratch = admission.scratch;
         ticket = createOpenTicket(admission.pending, getAssetRegistry());
 
         if (operation !== operationRef.current || !admission.isCurrent()) {
@@ -261,7 +264,14 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
           error instanceof Error ? error.message : 'The photo could not be added. The current photo was kept.'
         );
       } finally {
+        // Every decode step has settled and the source buffers are unreferenced. JavaScript cannot observe more than
+        // that; the reviewed profile's retained-workspace phase is what measures that nothing else stays.
         image?.removeAttribute('src');
+        try {
+          scratch?.drained();
+        } catch (error) {
+          console.error('Decoder scratch stays charged: its release failed', error);
+        }
       }
     },
     [finish, owner, store]

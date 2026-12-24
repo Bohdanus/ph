@@ -71,11 +71,15 @@ async function refusal() {
 }
 
 describe('second-photo admission of a qualified plan', () => {
-  it('reserves the raster and the decoder headroom', async () => {
+  it('reserves the raster, and the decoder headroom as scratch that outlives the open', async () => {
     const result = await reserveSecondPhotoOpen(file());
-    expect(result).toMatchObject({ ok: true, width: 3, height: 2 });
+    if (!result.ok) throw new Error(result.message);
+    expect(result).toMatchObject({ width: 3, height: 2 });
     expect(ledger.snapshot().availableBytes).toBe(1024 - 124);
-    if (result.ok) result.pending.fail();
+    result.pending.fail();
+    expect(ledger.snapshot().availableBytes).toBe(1024 - 100);
+    result.scratch?.drained();
+    expect(ledger.snapshot().availableBytes).toBe(1024);
   });
 
   it('refuses a plan the evidence does not qualify', async () => {
@@ -111,8 +115,10 @@ describe('second-photo admission of a qualified plan', () => {
     const result = await reserveSecondPhotoOpen(file());
     if (!result.ok) throw new Error(result.message);
     expect(result.isCurrent()).toBe(true);
+    // A ledger can only be replaced once nothing is charged to it.
+    result.pending.fail();
+    result.scratch?.drained();
     change();
     expect(result.isCurrent()).toBe(false);
-    result.pending.fail();
   });
 });
