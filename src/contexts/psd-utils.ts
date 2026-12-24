@@ -9,6 +9,7 @@ import { documentFrameSize, resolveDocumentFrame, type DocumentFrame } from './d
 import { MAX_PSD_PIXELS } from '../util/raster-limits.ts';
 import { psdLayerOrder, readPsdBackgroundMarker, type PsdBackgroundMarker } from './psd-background.ts';
 import { visitPsdRecords } from './psd-preflight.ts';
+import { inflatePsdChannel } from './psd-zip-channel.ts';
 
 const MAX_PSD_LAYERS = 2000;
 
@@ -131,6 +132,36 @@ function codecLog(warnings: string[]) {
   };
 }
 
+/**
+ * Returns a function that gives a layer to the codec with its ZIP channels already inflated, within
+ * bounds, because the codec inflates them without any. The channels of all layers share the RGBA byte
+ * size of the raster budget, which only a file that repeats channels can exceed; a layer is charged
+ * before any of it is inflated. ZIP channels that never reach the layer's pixels are dropped unread.
+ */
+function boundedZipDecoder() {
+  let bytes = 0;
+  return (layer: PsdLayer, width: number, height: number): PsdLayer => {
+    const { rawData } = layer;
+    // Compression 2 is ZIP, 3 is ZIP with prediction.
+    const isZip = ({ compression }: { compression: number }) => compression === 2 || compression === 3;
+    if (!rawData?.channels.some(isZip)) return layer;
+    const pixels = width * height;
+    // Transparency is -1; red (or gray), green and blue are 0 to 2. The rest are masks and spot channels.
+    const isUsed = ({ id }: { id: number }) => pixels > 0 && id >= -1 && id <= 2;
+    bytes += pixels * rawData.channels.filter((channel) => channel.data && isZip(channel) && isUsed(channel)).length;
+    if (bytes > MAX_PSD_PIXELS * 4) throw new Error('PSD ZIP channels exceed the total raster budget');
+    const channels = rawData.channels.map((channel) => {
+      if (!channel.data || !isZip(channel)) return channel;
+      const data = isUsed(channel)
+        ? inflatePsdChannel(channel.data, width, height, channel.compression === 3)
+        : undefined;
+      return { ...channel, compression: 0, data };
+    });
+    // A copy, so that the inflated samples are released with it once the layer has its canvas.
+    return { ...layer, rawData: { ...rawData, channels } };
+  };
+}
+
 export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {}): Promise<PsdDocument> {
   const size = validatePsdHeader(buffer);
   admitPsdLayers(buffer, size);
@@ -153,6 +184,7 @@ export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {})
   const backgroundLayer = marker ? markedBackgroundLayer(psd.children ?? [], marker, size) : undefined;
   let pixels = size.width * size.height;
   let count = 0;
+  const withInflatedChannels = boundedZipDecoder();
   function visit(children: PsdLayer[], visible = true, opacity = 1, locked = false) {
     for (const source of children) {
       if (++count > MAX_PSD_LAYERS) throw new Error('PSD has too many layers (maximum 2000)');
@@ -214,7 +246,7 @@ export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {})
       const declaredPixels = Math.max(1, width) * Math.max(1, height);
       pixels += declaredPixels;
       if (pixels > MAX_PSD_PIXELS) throw new Error('PSD exceeds the 64 megapixel total raster budget');
-      const image = getLayerImageData(source);
+      const image = getLayerImageData(withInflatedChannels(source, width, height));
       if (image) {
         validateSize(image);
         // Keep the declared charge even if the decoder returns a smaller raster.
