@@ -230,11 +230,22 @@ export class DocumentPresentationScope {
     this.leases.set(bitmap, bitmapLeases);
   }
 
-  /** Drops one document's claim and disposes only after the last owner leaves. */
-  private releaseOwner(documentId: string, bitmap: BitmapSource): void {
-    const bitmapOwners = this.owners.get(bitmap);
-    bitmapOwners?.delete(documentId);
-    if (bitmapOwners?.size) return;
+  /**
+   * Drops one document's claim on every bitmap, then disposes those nobody owns.
+   * Every claim leaves before the first release callback runs, so a publication
+   * made from inside a callback is a new claim that this pass cannot drain.
+   */
+  private releaseOwners(documentId: string, bitmaps: readonly BitmapSource[]): void {
+    for (const bitmap of bitmaps) this.owners.get(bitmap)?.delete(documentId);
+    finishDisposals(bitmaps.map((bitmap) => () => this.disposeUnowned(bitmap)));
+  }
+
+  /**
+   * A reclaimed bitmap keeps its old leases beside the new ones. A missing owner
+   * set means a reentrant release has already disposed it.
+   */
+  private disposeUnowned(bitmap: BitmapSource): void {
+    if (this.owners.get(bitmap)?.size !== 0) return;
     this.owners.delete(bitmap);
 
     const releases = this.leases.get(bitmap);
@@ -278,7 +289,7 @@ export class DocumentPresentationScope {
     if (!departed.length) return;
     for (const bitmap of departed) owned.delete(bitmap);
     if (!owned.size) this.published.delete(documentId);
-    finishDisposals(departed.map((bitmap) => () => this.releaseOwner(documentId, bitmap)));
+    this.releaseOwners(documentId, departed);
   }
 
   /** Closes every published cache of a document that is being replaced. */
@@ -286,7 +297,7 @@ export class DocumentPresentationScope {
     const owned = this.published.get(documentId);
     if (!owned) return;
     this.published.delete(documentId);
-    finishDisposals([...owned].map((bitmap) => () => this.releaseOwner(documentId, bitmap)));
+    this.releaseOwners(documentId, [...owned]);
   }
 
   /**

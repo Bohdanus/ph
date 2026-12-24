@@ -280,6 +280,9 @@ unreferenced identities through `DocumentPresentationScope.retireUnreferenced()`
 When multiple documents publish the same bitmap, its leases and bitmap remain live
 until the final owning document releases it; same-id replacement retires against
 the replacement record because the document-change effect does not run.
+A release callback may publish again: the scope drops every departing claim before
+the first callback, so a reclaimed bitmap stays live and keeps its old leases
+beside the new ones.
 
 The guard that makes a promotion safe is `layersDifferOnlyByPresentation()`
 over `PRESENTATION_FIELDS = ['bitmap', 'tmpCanvas', 'presentationBounds']`: a
