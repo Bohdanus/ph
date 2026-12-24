@@ -244,4 +244,57 @@ describe('read-only review preview custody', () => {
       { owner: 'fixture-owner', issue: 'worktree-not-clean', action: expect.stringMatching(/\w/) },
     ]);
   });
+
+  it('refuses a filter whose name cannot be disabled exactly', () => {
+    const f = fixture();
+    const ran = join(f.repo, '..', 'filter-ran');
+    const config = join(f.repo, '.git', 'config');
+    const raw = (text) => Buffer.from(text, 'latin1');
+    const section = raw(`[filter "\xffx"]\n\tclean = "touch '${ran}'; printf base"\n`);
+    writeFileSync(config, Buffer.concat([readFileSync(config), section]));
+    localInfo(f, 'attributes', raw('base.txt filter=\xffx\n'));
+    writeFileSync(join(f.checkout, 'base.txt'), 'evil');
+    expect(reviewPreviewCustody(f).issues).toEqual(['filter-name-unsupported']);
+    expect(existsSync(ran)).toBe(false);
+  });
+
+  it('blocks when the owner edit survives only in the merge autostash', () => {
+    const f = fixture();
+    git(f.checkout, 'merge', '--abort');
+    writeFileSync(join(f.checkout, 'base.txt'), 'owner edit');
+    git(f.checkout, 'merge', '--autostash', '--no-ff', '--no-commit', 'source');
+    expect(existsSync(join(gitDir(f), 'MERGE_AUTOSTASH'))).toBe(true);
+    expect(reviewPreviewCustody(f).issues).toEqual(['merge-autostash-present']);
+  });
+
+  it.skipIf(process.platform === 'win32')('sees a symlink replaced by a file under core.symlinks=false', () => {
+    const f = fixture();
+    const link = join(f.checkout, 'link');
+    symlinkSync('base.txt', link);
+    git(f.checkout, 'add', 'link');
+    git(f.repo, 'config', 'core.symlinks', 'false');
+    rmSync(link);
+    writeFileSync(link, 'base.txt');
+    expect(reviewPreviewCustody(f).issues).toContain('worktree-not-clean');
+  });
+
+  it.each(['ident', 'working-tree-encoding=UTF-16'])('refuses content converted by %s', (attribute) => {
+    const f = fixture();
+    localInfo(f, 'attributes', `id.txt ${attribute}\n`);
+    const path = join(f.checkout, 'id.txt');
+    const encoding = attribute === 'ident' ? 'utf8' : 'utf16le';
+    writeFileSync(path, Buffer.from('\ufeff$Id: aaaa $\n', encoding));
+    git(f.checkout, 'add', 'id.txt');
+    writeFileSync(path, Buffer.from('\ufeff$Id: evil $\n', encoding));
+    expect(reviewPreviewCustody(f).issues).toContain('content-conversion-unsupported');
+  });
+
+  it.skipIf(process.platform === 'win32')('inventories special files that Git status omits', () => {
+    const f = fixture();
+    mkdirSync(join(f.checkout, 'dir'));
+    execFileSync('mkfifo', [join(f.checkout, 'dir', 'pipe')]);
+    const receipt = reviewPreviewCustody(f);
+    expect(receipt.issues).toEqual(['worktree-not-clean']);
+    expect(receipt.inventory).toContainEqual({ kind: 'special', path: 'dir/pipe' });
+  });
 });

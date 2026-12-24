@@ -30,11 +30,13 @@ const SAFE_CONFIG = [
   ['diff.autoRefreshIndex', 'false'],
   ['core.trustctime', 'true'],
   ['core.checkStat', 'default'],
+  // Otherwise a regular file holding the target passes for a tracked symlink.
+  ['core.symlinks', 'true'],
   ['status.showStash', 'false'],
   ...(process.platform === 'win32' ? [] : [['core.fileMode', 'true']]),
 ];
 
-function git(cwd, args, extraConfig = []) {
+function git(cwd, args, extraConfig = [], input = undefined) {
   // Config goes through the environment because -c cannot express a key containing "=".
   const config = [...SAFE_CONFIG, ...extraConfig];
   return execFileSync('git', ['--no-optional-locks', ...args], {
@@ -57,7 +59,8 @@ function git(cwd, args, extraConfig = []) {
       ),
     },
     maxBuffer: MAX_OUTPUT,
-    stdio: ['ignore', 'pipe', 'pipe'],
+    input,
+    stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
     timeout: 15_000,
   });
 }
@@ -66,14 +69,43 @@ const line = (cwd, args) => git(cwd, args).toString('utf8').trim();
 // Content filters are arbitrary programs and can report an edited file as clean.
 // Blank every configured driver so Git compares the raw bytes instead.
 function disabledFilters(cwd) {
-  let keys;
+  let raw;
   try {
-    keys = splitNul(git(cwd, ['config', '--null', '--name-only', '--get-regexp', '^filter\\.']));
+    raw = git(cwd, ['config', '--null', '--name-only', '--get-regexp', '^filter\\.']);
   } catch (error) {
     if (error.status === 1) return [];
     throw error;
   }
-  return keys.map((key) => [key, key.endsWith('.required') ? 'false' : '']);
+  // A key that does not survive decoding would leave its real driver enabled.
+  if (!Buffer.from(raw.toString('utf8')).equals(raw)) throw new Error('filter-name-unsupported');
+  return splitNul(raw).map((key) => [key, key.endsWith('.required') ? 'false' : '']);
+}
+
+// ident and working-tree-encoding can make different file bytes compare as unchanged.
+function convertsContent(cwd) {
+  const tracked = git(cwd, ['ls-files', '-z']);
+  if (!tracked.length) return false;
+  const fields = git(cwd, ['check-attr', '-z', '--stdin', 'ident', 'working-tree-encoding'], [], tracked)
+    .toString('utf8')
+    .split('\0');
+  return fields.some((value, i) => i % 3 === 2 && value !== 'unspecified' && value !== 'unset');
+}
+
+// Git status omits FIFOs, sockets and devices. Symlinks and ignored directories are not entered.
+function specialFiles(root, ignored) {
+  const found = [];
+  const skip = new Set(ignored);
+  const pending = [''];
+  while (pending.length) {
+    const prefix = pending.pop();
+    for (const entry of readdirSync(join(root, prefix), { withFileTypes: true })) {
+      const path = prefix + entry.name;
+      if (path === '.git' || entry.isFile() || entry.isSymbolicLink()) continue;
+      if (!entry.isDirectory()) found.push({ kind: 'special', path });
+      else if (!skip.has(path + '/')) pending.push(path + '/');
+    }
+  }
+  return found;
 }
 
 function gitPath(cwd, name) {
@@ -192,6 +224,9 @@ const ACTIONS = {
   'head-not-pinned-main': 'Confirm the base; HEAD is not the pinned main commit.',
   'other-operation-present': 'Resolve or explain the other Git operation in progress.',
   'operation-state-unknown': 'Inspect the Git operation markers; they could not be read.',
+  'merge-autostash-present': 'Recover the uncommitted edits held in MERGE_AUTOSTASH; do not abort or delete it.',
+  'content-conversion-unsupported': 'Compare files using ident or working-tree-encoding by hand; edits can be hidden.',
+  'filter-name-unsupported': 'Remove or rename the filter driver whose name is not valid UTF-8.',
   'index-locked': 'Find the process holding index.lock and wait for it; do not delete the lock.',
   'index-visibility-unsupported': 'Review assume-unchanged, skip-worktree or sparse entries; they hide edits.',
   'index-tree-unavailable': 'Resolve the index; it cannot be expressed as one tree.',
@@ -301,6 +336,8 @@ export function reviewPreviewCustody({
     const read = (args) => git(root, args, filters);
     const locked = () => readdirSync(privateDir).includes('index.lock');
     const wasLocked = locked();
+    const autostash = () => readdirSync(privateDir).includes('MERGE_AUTOSTASH');
+    const hadAutostash = autostash();
     const operations = probeOperationMarkers(privateDir);
     const head = line(root, ['rev-parse', '--verify', 'HEAD^{commit}']);
     const merge = marker(gitPath(root, 'MERGE_HEAD'));
@@ -338,6 +375,7 @@ export function reviewPreviewCustody({
     // Ignored files are disclosed. Those hidden only by rules outside the checkout block.
     const others = ['ls-files', '--others', '--directory', '--no-empty-directory', '-z'];
     const ignored = splitNul(read([...others, '--ignored', '--exclude-standard'])).sort();
+    paths.push(...specialFiles(root, ignored));
     const untracked = paths.filter((p) => p.kind === 'untracked').map((p) => p.path);
     const locallyHidden = splitNul(read([...others, '--exclude-per-directory=.gitignore'])).some(
       (path) => !untracked.some((known) => known === path || (path.endsWith('/') && known.startsWith(path)))
@@ -348,6 +386,8 @@ export function reviewPreviewCustody({
       issues.push('other-operation-present');
     if (operations.gitDirStatus.state !== 'readable' || operations.unknown.length)
       issues.push('operation-state-unknown');
+    if (hadAutostash) issues.push('merge-autostash-present');
+    if (convertsContent(root)) issues.push('content-conversion-unsupported');
     if (wasLocked) issues.push('index-locked');
     if (locallyHidden) issues.push('locally-hidden-files');
     if (untrackedHash === null) issues.push('untracked-hash-unavailable');
@@ -361,7 +401,8 @@ export function reviewPreviewCustody({
     if (hiddenIndex || sparse) issues.push('index-visibility-unsupported');
     if (!tree) issues.push('index-tree-unavailable');
     if (paths.some((p) => p.kind === 'conflict')) issues.push('index-conflicted');
-    if (paths.some((p) => p.kind === 'untracked' || (p.xy && p.xy[1] !== '.'))) issues.push('worktree-not-clean');
+    if (paths.some((p) => p.kind === 'untracked' || p.kind === 'special' || (p.xy && p.xy[1] !== '.')))
+      issues.push('worktree-not-clean');
     // Paths and hashes only. No diff or file contents are returned.
     Object.assign(result, {
       checkout: root,
@@ -383,6 +424,7 @@ export function reviewPreviewCustody({
     const finalMerge = marker(gitPath(root, 'MERGE_HEAD'));
     if (
       (!wasLocked && locked()) ||
+      hadAutostash !== autostash() ||
       !index.equals(finalIndex) ||
       !flags.equals(git(root, ['ls-files', '-v', '-z'])) ||
       !staged.equals(read(['diff', '--cached', '--binary', '--no-ext-diff', '--no-textconv', '--no-renames'])) ||
