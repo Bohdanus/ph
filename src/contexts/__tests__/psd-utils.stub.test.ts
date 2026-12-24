@@ -104,6 +104,8 @@ describe('loadPsd reader warnings and unnamed layers', () => {
       skipThumbnail: true,
       skipLinkedFilesData: true,
       logMissingFeatures: true,
+      debug: true,
+      totalMemoryLimit: -Infinity,
       log: expect.any(Function),
     });
   });
