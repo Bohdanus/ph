@@ -505,6 +505,12 @@ counts. To save a receipt explicitly, use
 the receipt with the shard or focused-run artifacts. A missing or unsupported
 receipt cannot establish memory qualification.
 
+Receipt version 2 also records run, attempt, job, shard, source and workflow
+SHAs (null when unavailable), backend, metric, swap policy, enforcement status,
+the child exit and signal, completeness and every contributing cause. A Linux
+`max` delta without `oom` or `oom_kill` is reported as
+`memory-limit-pressure`, not as OOM.
+
 ## E2E failures
 
 - Read `e2e/OPEN_PROBLEMS.md` first. A new failure is a new defect.

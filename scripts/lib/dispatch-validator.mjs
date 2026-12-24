@@ -115,6 +115,11 @@ export function compareCodes(a, b) {
 }
 
 const isNonEmptyString = (v) => typeof v === 'string' && v.length > 0;
+// Whitespace and zero-width characters (which String.prototype.trim does not remove) make text that says nothing.
+const isBlankText = (v) => v.replace(/[\s\u200B-\u200D\u2060\uFEFF]/gu, '') === '';
+// A row id is a non-blank string or a finite number. Anything else (an array or object would be coerced to text by
+// String(), and could collide with a real id) is a malformed identity.
+const isScalarId = (v) => (typeof v === 'string' ? !isBlankText(v) : typeof v === 'number' && Number.isFinite(v));
 
 /** Code-unit order, the same on every host. `localeCompare` follows the process locale, so it must not decide an order. */
 const compareText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
@@ -519,7 +524,7 @@ export function validateDispatch(snapshot, { verifiedDispositionFingerprints } =
   for (const row of snapshot.rows) {
     if (!isNonEmptyString(row.code)) defect(row, 'malformed-row:code');
     else byCode.set(row.code, [...(byCode.get(row.code) ?? []), row]);
-    if (row.id === undefined || row.id === null || row.id === '') defect(row, 'malformed-row:id');
+    if (!isScalarId(row.id)) defect(row, 'malformed-row:id');
     else byId.set(String(row.id), [...(byId.get(String(row.id)) ?? []), row]);
     if (!isNonEmptyString(row.state)) defect(row, 'malformed-row:state');
   }
@@ -567,7 +572,7 @@ export function validateDispatch(snapshot, { verifiedDispositionFingerprints } =
         (p) =>
           p.code === dep &&
           typeof p.slice === 'string' &&
-          p.slice.trim() !== '' &&
+          !isBlankText(p.slice) &&
           Array.isArray(p.acceptedBy) &&
           p.acceptedBy.includes(dependent)
       )

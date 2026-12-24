@@ -32,9 +32,9 @@
  * layer origin and nothing else. `preserveAlpha` can never grow it (outside alpha stays 0).
  */
 
-import type { Pos } from '../contexts/general-types.ts';
+import type { Point, Pos } from '../contexts/general-types.ts';
 import { clampBrushTipSettings } from '../util/brush-engine.ts';
-import { emitStrokeDabs } from '../util/smudge-spline.ts';
+import { emitResumableStrokeDabs } from '../util/smudge-spline.ts';
 import { smudge, smudgeOntoContext, type SmudgeToolArgs } from './smudge.ts';
 import {
   SAMPLING_MARGIN_PAD,
@@ -179,7 +179,10 @@ export const planSmudgeV2 = (args: SmudgeToolArgs, width: number, height: number
   if (!(retention > 0)) return null;
 
   const tip = clampBrushTipSettings({ size: args.size, hardness: args.hardness });
-  const dabs = emitStrokeDabs(args.points, { diameter: tip.size, spacing: SMUDGE_PICKUP_SPACING });
+  const { dabs, stableCount } = emitResumableStrokeDabs(args.points, {
+    diameter: tip.size,
+    spacing: SMUDGE_PICKUP_SPACING,
+  });
   if (dabs.length === 0) return null;
 
   let minX = Infinity;
@@ -203,6 +206,7 @@ export const planSmudgeV2 = (args: SmudgeToolArgs, width: number, height: number
 
   return {
     dabs,
+    stableDabCount: stableCount,
     region: { x: left, y: top, width: right - left + 1, height: bottom - top + 1 },
     diameter: tip.size,
     hardness: tip.hardness,
@@ -271,7 +275,7 @@ const canvasWith = (width: number, height: number, bitmap: CanvasImageSource, x:
  */
 export const sampleRegionFromComposite = (
   sample: DocumentSample,
-  layerBounds: Pos,
+  layerBounds: Point,
   region: PixelRect
 ): Uint8ClampedArray | null => {
   const canvas = new OffscreenCanvas(region.width, region.height);
@@ -287,13 +291,15 @@ export const sampleRegionFromComposite = (
   return image.width === region.width && image.height === region.height ? image.data : null;
 };
 
+const LAYER_ORIGIN: Point = { x: 0, y: 0 };
+
 /**
  * The version-2 processor. Returns a fresh canvas the size of the (possibly grown) layer, and a
  * position patch in DOCUMENT coordinates when the layer grew. The patch is absolute, which is what
  * the preview, history replay and durable materialization all merge over the staged bounds.
  */
 export const smudgeV2 =
-  ({ bitmap, size, documentSample }: ProcessorToolParams) =>
+  ({ bitmap, size, documentSample, smudgePreview }: ProcessorToolParams) =>
   (args: SmudgeToolArgs): ToolResult => {
     const width = extent(size.width);
     const height = extent(size.height);
@@ -345,24 +351,44 @@ export const smudgeV2 =
     const image = work.ctx.getImageData(region.x - workLeft, region.y - workTop, region.width, region.height);
     if (image.width !== region.width || image.height !== region.height) return identity();
 
-    let pickupPixels: Uint8ClampedArray | undefined;
-    if (sampleAllLayers && documentSample && args.layerBounds) {
-      const sampled = sampleRegionFromComposite(documentSample, args.layerBounds, region);
-      if (!sampled) throw new DocumentSampleMissingError('smudge');
-      pickupPixels = sampled;
-    }
-
     const { infinite } = smudgeRetentionForStrength(args.strength);
-    const dirty = applySmudgePickupToRegion(
-      image.data,
-      plan,
-      {
-        ...args,
-        infiniteCarry: infinite,
-        preserveTexture: false,
-      },
-      pickupPixels
-    );
+    const engineArgs = { ...args, infiniteCarry: infinite, preserveTexture: false };
+    const renderInFull = () => {
+      let pickupPixels: Uint8ClampedArray | undefined;
+      if (sampleAllLayers && documentSample && args.layerBounds) {
+        const sampled = sampleRegionFromComposite(documentSample, args.layerBounds, region);
+        if (!sampled) throw new DocumentSampleMissingError('smudge');
+        pickupPixels = sampled;
+      }
+      return applySmudgePickupToRegion(image.data, plan, engineArgs, pickupPixels);
+    };
+
+    // A live preview may continue from its session instead: same bytes, only the changed end of the stroke run.
+    // Not under a composite at a fractional offset, whose nearest-pixel copy could round by the rectangle read.
+    const compositeAligned =
+      !sampleAllLayers ||
+      (Number.isInteger(documentSample!.x - args.layerBounds!.x) &&
+        Number.isInteger(documentSample!.y - args.layerBounds!.y));
+    const resumed =
+      smudgePreview && compositeAligned
+        ? smudgePreview.render({
+            pixels: image.data,
+            plan,
+            args: engineArgs,
+            size: { width, height },
+            window: smudgeWriteWindow(args, width, height),
+            readLayer: (rect) => sampleRegionFromComposite({ bitmap, x: 0, y: 0 }, LAYER_ORIGIN, rect),
+            ...(sampleAllLayers
+              ? {
+                  sample: {
+                    source: documentSample!,
+                    read: (rect: PixelRect) => sampleRegionFromComposite(documentSample!, args.layerBounds!, rect),
+                  },
+                }
+              : {}),
+          })
+        : 'unsupported';
+    const dirty = resumed === 'unsupported' ? renderInFull() : resumed.dirty;
     if (!dirty) return identity();
     work.ctx.putImageData(image, region.x - workLeft, region.y - workTop);
 

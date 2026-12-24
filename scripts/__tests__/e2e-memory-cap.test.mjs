@@ -52,7 +52,7 @@ suite('cgroup memory cap', () => {
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout).toContain('ok');
       expect(receipt).toMatchObject({
-        version: 1,
+        version: 2,
         classification: 'success',
         limitBytes: 96 * 1024 ** 2,
         swapMaxBytes: 0,

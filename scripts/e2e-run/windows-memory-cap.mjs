@@ -3,6 +3,26 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { startWindowsJob } from './windows-job.mjs';
 
+// The writer emits every field, so an absent one means a damaged receipt.
+export function validWindowsJobReceipt(native, limitBytes) {
+  return (
+    native?.backend === 'windows-job-object' &&
+    native.metric === 'job-committed-bytes' &&
+    native.requestedBytes === limitBytes &&
+    Number.isSafeInteger(native.configuredBytes) &&
+    native.configuredBytes > 0 &&
+    native.configuredBytes <= limitBytes &&
+    Number.isSafeInteger(native.peakBytes) &&
+    native.peakBytes > 0 &&
+    Number.isSafeInteger(native.memoryLimitNotifications) &&
+    native.memoryLimitNotifications >= 0 &&
+    native.completed === true &&
+    Number.isInteger(native.rootExitCode) &&
+    typeof native.lingeringDescendants === 'boolean' &&
+    native.error === null
+  );
+}
+
 // The caller owns publication of the common receipt. Keep the native receipt
 // private and require a completed, verified job before reporting success.
 export async function superviseWindowsMemory(command, limitBytes) {
@@ -73,25 +93,13 @@ export async function superviseWindowsMemory(command, limitBytes) {
       console.error('Windows job receipt unavailable:', error.message);
       return Object.assign(receipt, cancelled ? { classification: 'cancelled', exitCode: cancelled } : {});
     }
-    const valid =
-      native.backend === receipt.backend &&
-      native.metric === receipt.metric &&
-      native.requestedBytes === limitBytes &&
-      Number.isSafeInteger(native.configuredBytes) &&
-      native.configuredBytes > 0 &&
-      native.configuredBytes <= limitBytes &&
-      Number.isSafeInteger(native.peakBytes) &&
-      native.peakBytes > 0 &&
-      Number.isSafeInteger(native.memoryLimitNotifications) &&
-      native.memoryLimitNotifications >= 0 &&
-      native.completed === true &&
-      Number.isInteger(native.rootExitCode) &&
-      typeof native.lingeringDescendants === 'boolean' &&
-      !native.error;
+    const valid = validWindowsJobReceipt(native, limitBytes);
     if (!valid) console.error('Windows job receipt invalid:', JSON.stringify(native));
     if (valid) {
       receipt.memoryMaxBytes = native.configuredBytes;
       receipt.peakBytes = native.peakBytes;
+      receipt.enforcement = 'verified';
+      receipt.childExitCode = native.rootExitCode;
       receipt.memoryLimitNotifications = native.memoryLimitNotifications;
       // Windows job messages are best effort. An absent message cannot prove
       // that an allocation was never refused.
@@ -108,6 +116,14 @@ export async function superviseWindowsMemory(command, limitBytes) {
       receipt.exitCode = status;
       receipt.classification = status === 0 ? 'success' : 'failure';
     }
+    receipt.complete = valid && receipt.classification !== 'unsupported';
+    receipt.causes = [
+      cancelled && 'cancelled',
+      valid && native.memoryLimitNotifications > 0 && 'memory-limit',
+      valid && native.lingeringDescendants && 'lingering-descendants',
+      valid && native.rootExitCode !== 0 && 'child-failure',
+      !receipt.complete && 'evidence-incomplete',
+    ].filter(Boolean);
     return receipt;
   } catch (error) {
     console.error('Windows memory cap unavailable:', error.message);

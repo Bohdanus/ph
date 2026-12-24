@@ -39,13 +39,29 @@ function validateSize({ width, height }: Size) {
     throw new Error('Unsupported PSD dimensions (1..30000 pixels per side, at most 64 megapixels)');
 }
 
-function canvas2d(width: number, height: number) {
+/** A canvas with its 2D context. `owned` takes the canvas before anything can fail, so the caller can retire it. */
+function canvas2d(width: number, height: number, owned?: HTMLCanvasElement[]) {
   const canvas = document.createElement('canvas');
+  owned?.push(canvas);
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('PSD requires a 2D canvas context');
   return { canvas, ctx };
+}
+
+/** Resets a canvas the export created. It never throws, so the export's own result or error stands. */
+function retireCanvas(canvas: HTMLCanvasElement) {
+  try {
+    canvas.width = 0;
+  } catch {
+    // The other dimension is still worth trying.
+  }
+  try {
+    canvas.height = 0;
+  } catch {
+    // Garbage collection remains the final owner.
+  }
 }
 
 export interface LoadPsdOptions {
@@ -403,41 +419,47 @@ export async function savePsd(
         return prepared.map((entry) => ({ ...entry, layer: liveLayers[entry.layer.id]! }));
       })()
     : prepared;
-  const { canvas, ctx } = canvas2d(exportSize.width, exportSize.height);
-  const children = rasterizationPlan.map(
-    ({ layer, fillOpacity: layerFillOpacity, blendMode, left, top, width, height }): PsdLayer => {
-      const source = layer.tmpCanvas ?? layer.bitmap;
-      const raster = canvas2d(source ? width : 1, source ? height : 1);
-      // Rasterize fractional editor geometry inside enclosing integer PSD bounds.
-      if (source) {
-        drawLayerSource(raster.ctx, layer, layer.pos, {
-          x: documentFrame.x + left,
-          y: documentFrame.y + top,
-          width,
-          height,
-        });
+  // Only canvases this export creates. Layer rasters are borrowed and never listed.
+  const scratch: HTMLCanvasElement[] = [];
+  try {
+    const { canvas, ctx } = canvas2d(exportSize.width, exportSize.height, scratch);
+    const children = rasterizationPlan.map(
+      ({ layer, fillOpacity: layerFillOpacity, blendMode, left, top, width, height }): PsdLayer => {
+        const source = layer.tmpCanvas ?? layer.bitmap;
+        const raster = canvas2d(source ? width : 1, source ? height : 1, scratch);
+        // Rasterize fractional editor geometry inside enclosing integer PSD bounds.
+        if (source) {
+          drawLayerSource(raster.ctx, layer, layer.pos, {
+            x: documentFrame.x + left,
+            y: documentFrame.y + top,
+            width,
+            height,
+          });
+        }
+        // PSD stores opacity in one byte; composite uses the same quantized value.
+        const opacity = Math.round(layer.opacity * 255) / 255;
+        const fillOpacity = Math.round(layerFillOpacity * 255) / 255;
+        if (layer.visible) {
+          ctx.globalAlpha = opacity * fillOpacity;
+          ctx.globalCompositeOperation = layer.blendMode;
+          ctx.drawImage(raster.canvas, left, top);
+        }
+        return {
+          name: layer.name,
+          left,
+          top,
+          canvas: raster.canvas,
+          hidden: !layer.visible,
+          opacity,
+          fillOpacity,
+          blendMode,
+          transparencyProtected: layer.locked,
+          protected: { transparency: false, composite: layer.locked, position: layer.locked },
+        };
       }
-      // PSD stores opacity in one byte; composite uses the same quantized value.
-      const opacity = Math.round(layer.opacity * 255) / 255;
-      const fillOpacity = Math.round(layerFillOpacity * 255) / 255;
-      if (layer.visible) {
-        ctx.globalAlpha = opacity * fillOpacity;
-        ctx.globalCompositeOperation = layer.blendMode;
-        ctx.drawImage(raster.canvas, left, top);
-      }
-      return {
-        name: layer.name,
-        left,
-        top,
-        canvas: raster.canvas,
-        hidden: !layer.visible,
-        opacity,
-        fillOpacity,
-        blendMode,
-        transparencyProtected: layer.locked,
-        protected: { transparency: false, composite: layer.locked, position: layer.locked },
-      };
-    }
-  );
-  return writePsd({ ...exportSize, canvas, children }, { trimImageData: false, noBackground: true });
+    );
+    return writePsd({ ...exportSize, canvas, children }, { trimImageData: false, noBackground: true });
+  } finally {
+    scratch.forEach(retireCanvas);
+  }
 }

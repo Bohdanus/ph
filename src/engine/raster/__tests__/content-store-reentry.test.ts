@@ -520,7 +520,7 @@ describe('save: what counts as saved', () => {
     expect(await codeOf(() => s.store.evict(a))).toBe('corrupt');
     expect(s.store.isResident(a)).toBe(true);
     expect(s.store.verify()).toEqual([]);
-    expect(s.backing.saved.has(a)).toBe(true); // a bad copy that `has` would vouch for
+    expect(s.backing.saved.has(a)).toBe(false); // the bad copy `has` would vouch for is deleted
     s.backing.save = save;
     expect(s.store.evict(a)).toBe(true);
     expect((await s.store.acquire(a, 'reader')).copy()).toEqual(tile(1));
@@ -558,12 +558,44 @@ describe('save: what counts as saved', () => {
     s.backing.once('after', 'save', a, () => {
       throw new Error('disk full');
     });
+    s.backing.once('before', 'delete', a, () => {
+      throw new Error('delete failed'); // so the doubt is still there when the content is released
+    });
     expect(await codeOf(() => s.store.evict(a))).toBe('unavailable');
     s.store.release(a);
     s.backing.saved.set(a, tile(1)); // the backing now vouches for a good copy
     s.add(tile(1));
     expect(s.store.evict(a)).toBe(true);
     expect(s.backing.count('save', a)).toBe(1);
+    s.audit();
+  });
+
+  it('a bad copy from a failed save is not vouched for by a later save that does nothing', async () => {
+    const s = setup(1);
+    const a = s.add(tile(1));
+    const save = s.backing.save.bind(s.backing);
+    s.backing.save = (id, payload) => {
+      payload[0] ^= 1;
+      save(id, payload);
+    };
+    expect(await codeOf(() => s.store.evict(a))).toBe('corrupt');
+    s.backing.save = () => {};
+    expect(await codeOf(() => s.store.evict(a))).toBe('unavailable');
+    expect(s.store.isResident(a)).toBe(true);
+    s.audit();
+  });
+
+  it('a cleanup that fails too does not replace the save error', async () => {
+    const s = setup(1);
+    const a = s.add(tile(1));
+    s.backing.once('after', 'save', a, () => {
+      s.store.release(a);
+      throw new Error('disk full');
+    });
+    s.backing.once('before', 'delete', a, () => {
+      throw new Error('delete failed');
+    });
+    expect(await codeOf(() => s.store.evict(a))).toBe('unavailable');
     s.audit();
   });
 

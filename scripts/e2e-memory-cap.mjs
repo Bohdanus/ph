@@ -14,14 +14,22 @@ import { constants, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
-import { E2E_MEMORY_LIMIT, readMemoryEvents, readMemoryPeak, verifyE2eMemoryCap } from './lib/e2e-memory-cap.mjs';
+import {
+  E2E_MEMORY_LIMIT,
+  classifyLinuxRun,
+  memoryEventsDelta,
+  readMemoryEvents,
+  readMemoryPeak,
+  receiptIdentity,
+  verifyE2eMemoryCap,
+} from './lib/e2e-memory-cap.mjs';
 import { superviseWindowsMemory } from './e2e-run/windows-memory-cap.mjs';
 
 const self = fileURLToPath(import.meta.url);
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const readJson = (path) => JSON.parse(readFileSync(path, 'utf8'));
 const writeJson = (path, value) => {
-  writeFileSync(path + '.tmp', JSON.stringify(value), { mode: 0o600 });
+  writeFileSync(path + '.tmp', JSON.stringify(value) + '\n', { mode: 0o600 });
   renameSync(path + '.tmp', path);
 };
 const signalCode = (signal) => 128 + (constants.signals[signal] || 1);
@@ -91,8 +99,10 @@ async function worker(dir) {
     stdio: 'inherit',
   });
   const outcome = await new Promise((done) => {
-    child.once('error', () => done({ exitCode: 1 }));
-    child.once('exit', (code, signal) => done({ exitCode: signal ? signalCode(signal) : (code ?? 1) }));
+    child.once('error', () => done({ exitCode: 1, childSignal: null }));
+    child.once('exit', (code, signal) =>
+      done({ exitCode: signal ? signalCode(signal) : (code ?? 1), childSignal: signal })
+    );
   });
   // A command may exit while its browser or server descendants are still alive.
   // Allow a short shutdown grace, then refuse qualification if the group is not quiet.
@@ -101,10 +111,23 @@ async function worker(dir) {
     await sleep(50);
     lingering = otherProcesses(cap.cgroup).length > 0;
   }
-  writeJson(join(dir, 'done.json'), { ...outcome, lingering, exitCode: lingering ? 1 : outcome.exitCode });
+  writeJson(join(dir, 'done.json'), {
+    ...outcome,
+    childExitCode: outcome.exitCode,
+    lingering,
+    exitCode: lingering ? 1 : outcome.exitCode,
+  });
   // Keep the cgroup alive until the outside supervisor has captured its counters.
   for (let i = 0; i < 600 && !existsSync(join(dir, 'ack')); i++) await sleep(50);
   process.exitCode = outcome.exitCode;
+}
+
+function readProvenance() {
+  try {
+    return readJson('e2e-provenance.json');
+  } catch {
+    return undefined;
+  }
 }
 
 function allowedEnv() {
@@ -143,8 +166,11 @@ async function supervise(argv) {
     const option = argv.shift();
     const value = argv.shift();
     if (option === '--limit-bytes') limitBytes = Number(value);
-    else if (option === '--receipt' && value) receiptPath = resolve(value);
-    else throw new Error('Usage: e2e-memory-cap.mjs [--limit-bytes N] [--receipt PATH] -- command [args]');
+    else if (option === '--receipt' && value) {
+      receiptPath = resolve(value);
+      // A receipt left by an earlier attempt must never stand in for this one.
+      rmSync(receiptPath, { force: true });
+    } else throw new Error('Usage: e2e-memory-cap.mjs [--limit-bytes N] [--receipt PATH] -- command [args]');
   }
   if (
     argv.shift() !== '--' ||
@@ -154,9 +180,20 @@ async function supervise(argv) {
     limitBytes > E2E_MEMORY_LIMIT
   )
     throw new Error('A command and a valid limit no larger than 8 GiB are required');
+  const linux = process.platform === 'linux';
   const receipt = {
-    version: 1,
+    version: 2,
+    platform: process.platform,
+    backend: linux ? 'linux-cgroup-v2' : 'not-applicable',
+    metric: linux ? 'cgroup-memory-bytes' : null,
+    swapPolicy: linux ? 'swap-disabled' : null,
+    enforcement: process.platform === 'darwin' ? 'not-applicable' : 'unavailable',
+    ...receiptIdentity({ env: process.env, command: argv.slice(), provenance: readProvenance() }),
     classification: 'unsupported',
+    complete: false,
+    causes: process.platform === 'darwin' ? [] : ['evidence-incomplete'],
+    childExitCode: null,
+    childSignal: null,
     limitBytes,
     memoryMaxBytes: null,
     swapMaxBytes: null,
@@ -165,12 +202,11 @@ async function supervise(argv) {
     exitCode: 1,
   };
   const emit = () => {
-    const line = JSON.stringify(receipt);
-    if (receiptPath) writeFileSync(receiptPath, line + '\n', { mode: 0o600 });
-    console.error('E2E_MEMORY_CAP_RECEIPT ' + line);
+    if (receiptPath) writeJson(receiptPath, receipt);
+    console.error('E2E_MEMORY_CAP_RECEIPT ' + JSON.stringify(receipt));
   };
   if (process.platform === 'win32') {
-    Object.assign(receipt, await superviseWindowsMemory(argv, limitBytes));
+    Object.assign(receipt, await superviseWindowsMemory(argv, limitBytes), { version: 2 });
     emit();
     return receipt.exitCode;
   }
@@ -188,7 +224,11 @@ async function supervise(argv) {
     process.on('SIGHUP', onHup);
     receipt.exitCode = await new Promise((done) => {
       child.once('error', () => done(1));
-      child.once('exit', (code, signal) => done(signal ? signalCode(signal) : (code ?? 1)));
+      child.once('exit', (code, signal) => {
+        receipt.childExitCode = code;
+        receipt.childSignal = signal;
+        done(signal ? signalCode(signal) : (code ?? 1));
+      });
     });
     process.off('SIGINT', onInt);
     process.off('SIGTERM', onTerm);
@@ -260,6 +300,7 @@ async function supervise(argv) {
         ready = readJson(join(dir, 'ready.json'));
         receipt.memoryMaxBytes = ready.memoryMaxBytes;
         receipt.swapMaxBytes = ready.swapMaxBytes;
+        receipt.enforcement = 'verified';
       }
       if (ready) {
         try {
@@ -288,26 +329,14 @@ async function supervise(argv) {
         service.once('exit', doneWait);
         service.once('error', doneWait);
       });
-    if (ready && latestEvents) {
-      receipt.peakBytes = peak;
-      receipt.eventsDelta = Object.fromEntries(
-        Object.entries(latestEvents).map(([k, v]) => [k, v - (ready.events[k] || 0)])
-      );
-    }
-    const oom = (receipt.eventsDelta?.oom_kill || 0) > 0 || (receipt.eventsDelta?.oom || 0) > 0;
-    const measured = Boolean(ready && latestEvents && Number.isSafeInteger(peak) && peak > 0);
-    receipt.exitCode = cancelled || (oom || !measured || !done ? 1 : done.exitCode || serviceExit || 0);
-    receipt.classification = cancelled
-      ? 'cancelled'
-      : oom
-        ? 'oom'
-        : !measured || !done
-          ? 'unsupported'
-          : done.lingering
-            ? 'lingering-descendants'
-            : receipt.exitCode === 0
-              ? 'success'
-              : 'failure';
+    receipt.peakBytes = peak > 0 ? peak : null;
+    receipt.eventsDelta = memoryEventsDelta(ready?.events, latestEvents);
+    receipt.childExitCode = done?.childExitCode ?? null;
+    receipt.childSignal = done?.childSignal ?? null;
+    Object.assign(
+      receipt,
+      classifyLinuxRun({ cancelled, delta: receipt.eventsDelta, peakBytes: receipt.peakBytes, done, serviceExit })
+    );
     return receipt.exitCode;
   } finally {
     stop();

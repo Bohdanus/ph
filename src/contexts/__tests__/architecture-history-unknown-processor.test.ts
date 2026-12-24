@@ -38,7 +38,13 @@ import {
 import type { HistoryItem } from '../history-types.ts';
 import type { Layer, LayerSource } from '../layer-types.ts';
 import type { ToolArgs } from '../tool-types.ts';
-import { NEW_LAYER_ACTION, OPEN_DOCUMENT_ACTION, TOOL_ACTION } from '../../util/constants.ts';
+import {
+  LAYER_TRANSPARENCY_ACTION,
+  NEW_LAYER_ACTION,
+  OPEN_DOCUMENT_ACTION,
+  TOOL_ACTION,
+  type ActionType,
+} from '../../util/constants.ts';
 import { ProcessorVersionError, withProcessorRegistryForTesting } from '../../tools/processorVersions.ts';
 import { PIXEL_FREE_TOOLS, toolProcessors, type ToolProcessorDefinition } from '../../tools/toolProcessors.ts';
 
@@ -257,6 +263,46 @@ describe('a tool id nothing has ever heard of', () => {
     expect(plan.durableEntry).toBeNull();
     expect(plan.diagnostics.map((d) => d.code)).toEqual(['unsupported-history-feature']);
   });
+});
+
+describe('residual silent skips (PEWORK-1434)', () => {
+  const dependencies: HistoryReplayDependencies = {
+    createLayer: ({ layerId: id }) => blankLayer(id),
+    applyRasterTool: (layer) => layer,
+  };
+  const replay = (...items: HistoryItem[]) => {
+    const history = [baseline, ...items];
+    return replayHistory(history, history.length - 1, size, dependencies);
+  };
+  const refusal = (historyId: string) => expect.objectContaining({ name: 'HistoryReplayEntryError', historyId });
+
+  it.each(['mystery-action', LAYER_TRANSPARENCY_ACTION, 'toString'])(
+    'refuses the unwritable action name %s, naming the entry, and not while it is disabled or ahead',
+    (name) => {
+      const item: HistoryItem = { id: 'odd', actionName: name as ActionType, layerId };
+      expect(() => replay(item)).toThrow(refusal('odd'));
+      expect(() => replay({ ...item, disabled: true })).not.toThrow();
+      expect(() => replayHistory([baseline, item], 0, size, dependencies)).not.toThrow();
+    }
+  );
+
+  it('keeps an open-document row without a source harmless', () => {
+    expect(() => replay({ id: 'bare', actionName: OPEN_DOCUMENT_ACTION, layerId })).not.toThrow();
+  });
+
+  it.each([
+    ['an unknown tool', unknownArgs, {}],
+    ['an unimplemented version', brushArgs, { processorVersion: 2 }],
+  ])('refuses %s on a layer that is not there', (_label, args, extra) => {
+    expect(() => replay(tool('gone', args, { ...extra, layerId: 'missing' }))).toThrow(refusal('gone'));
+  });
+
+  it.each([brushArgs, ...PIXEL_FREE_TOOLS.map((toolName) => ({ toolName }) as unknown as ToolArgs)])(
+    'still skips $toolName on a layer that is not there',
+    (args) => {
+      expect(() => replay(tool('gone', args, { layerId: 'missing' }))).not.toThrow();
+    }
+  );
 });
 
 describe('a tool the registry dropped but whose old implementation is still kept', () => {

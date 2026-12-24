@@ -27,6 +27,7 @@ import {
   insertLayerRecordAfter,
 } from './layer-utils.ts';
 import { composeDocumentSample, drawLayerSource, drawLayersToCanvas } from './layer-renderer.ts';
+import { createSmudgePreviewSession, type SmudgePreviewSession } from '../tools/smudge-preview-session.ts';
 import { requiresDocumentSample, type DocumentSample } from '../tools/documentSample.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 import { isDocumentGestureOpen } from '../hooks/document-gesture.ts';
@@ -350,6 +351,10 @@ export const useLayers = () => {
     documentSampleRef.current = { layers: layersRecord, frame, sample };
     return sample ?? undefined;
   };
+  // Lets a live Smudge preview resume from the previous pointer move (`smudge-preview-session.ts`). It decides by
+  // value whether its state still applies; releasing it here is only about giving the memory back.
+  const smudgePreviewRef = useRef<SmudgePreviewSession | null>(null);
+  useEffect(() => () => smudgePreviewRef.current?.release(), [documentId, documentRevision, activeLayerId]);
   const keyboardNudgeContinuationRef = useRef<KeyboardNudgeContinuation | null>(null);
   const drawAllLayersRef = useRef<((reportFailure?: boolean) => LayerDrawResult) | null>(null);
 
@@ -931,7 +936,9 @@ export const useLayers = () => {
     // A strict Filter Gallery commit publishes the record already in the owned preview slot.
     // Ordinary tool commits still stage their raster through `tempUpdateLayer` as before.
     if (!expectedPreview) {
-      if (!tempUpdateLayer({ id, toolArgs })) return refuse();
+      // The committed pixels are always rendered from the source, never from kept preview state.
+      smudgePreviewRef.current?.release();
+      if (!tempUpdateLayer({ id, toolArgs }, 'commit')) return refuse();
       ownsStagedPreview = true;
     }
     // should pick that dirty later and do all hardening. `id` is the ownership scope: this
@@ -1820,7 +1827,10 @@ export const useLayers = () => {
   // The `boolean` is load-bearing: `updateLayerByTool` appends the `TOOL_ACTION` history entry
   // only after this succeeds. Filter args are normalized before rendering, and the same args
   // are recorded in history.
-  function tempUpdateLayer({ id = activeLayerId, toolArgs: inputToolArgs }: LayerEditParams): boolean {
+  function tempUpdateLayer(
+    { id = activeLayerId, toolArgs: inputToolArgs }: LayerEditParams,
+    purpose: 'preview' | 'commit' = 'preview'
+  ): boolean {
     const toolArgs = normalizeToolArgs(inputToolArgs);
     if (!id) return false;
 
@@ -1928,7 +1938,8 @@ export const useLayers = () => {
     // committed raster, which is exactly what the commit does. The price is work proportional to the
     // stroke length on EVERY pointer move (so quadratic over a stroke) plus a full-raster read-back
     // and write-back; no cap or throttle is chosen, see docs/implementation/ph-tonal-preview-cost.md
-    // (PEWORK-397) for the measurements and the open decision.
+    // (PEWORK-397) for the measurements and the open decision. Smudge avoids most of that price without that
+    // drift: it still plans the whole stroke, and reuses engine state only for dabs that came out identical.
     const bitmap = layer.tmpCanvas ?? layer.bitmap;
     if (!bitmap && (commit === 'raster' || !processor.creator)) {
       console.error('No active layer or bitmap to update preview');
@@ -1961,6 +1972,9 @@ export const useLayers = () => {
             bitmap: input.bitmap,
             size: input.rasterSize,
             ...(documentSample ? { documentSample } : {}),
+            ...(toolArgsToolName === 'smudge' && purpose === 'preview'
+              ? { smudgePreview: (smudgePreviewRef.current ??= createSmudgePreviewSession()) }
+              : {}),
           } as ProcessorToolParams)
         : ({ size: layer.pos } as CreatorToolParams);
       result = processor.imageProcessor(processorParams)(toolArgs);
@@ -2004,6 +2018,7 @@ export const useLayers = () => {
   }
 
   function cancelLayerPreview(id = activeLayerId) {
+    smudgePreviewRef.current?.release();
     if (id) delete previewLayersRef.current[id];
     drawAllLayers();
   }

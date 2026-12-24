@@ -15,15 +15,72 @@ function limit(value) {
   if (!Number.isSafeInteger(n)) throw new Error('Invalid cgroup limit');
   return n;
 }
+const REQUIRED_EVENTS = ['max', 'oom', 'oom_kill'];
+
+export function parseMemoryEvents(text) {
+  const events = {};
+  for (const line of text.trim().split('\n')) {
+    const match = /^([a-z_]+) (\d+)$/.exec(line);
+    if (!match || !Number.isSafeInteger(Number(match[2]))) throw new Error('Invalid cgroup memory.events');
+    events[match[1]] = Number(match[2]);
+  }
+  if (REQUIRED_EVENTS.some((key) => !Object.hasOwn(events, key))) throw new Error('Incomplete cgroup memory.events');
+  return events;
+}
 export function readMemoryEvents(path) {
-  return Object.fromEntries(
-    read(join(path, 'memory.events'))
-      .split('\n')
-      .map((line) => {
-        const [key, value] = line.split(/\s+/);
-        return [key, Number(value)];
-      })
-  );
+  return parseMemoryEvents(read(join(path, 'memory.events')));
+}
+// A counter that is absent or went backwards is unknown, which is not zero.
+export function memoryEventsDelta(before, after) {
+  if (!before || !after || REQUIRED_EVENTS.some((key) => !(key in before) || !(key in after))) return null;
+  const delta = Object.fromEntries(Object.entries(after).map(([key, value]) => [key, value - (before[key] ?? 0)]));
+  return Object.values(delta).every((value) => Number.isSafeInteger(value) && value >= 0) ? delta : null;
+}
+export function classifyLinuxRun({ cancelled, delta, peakBytes, done, serviceExit }) {
+  const oom = delta?.oom_kill > 0 || delta?.oom > 0;
+  const complete = Boolean(delta && peakBytes > 0 && done);
+  const exitCode = cancelled || (oom || !complete ? 1 : done.exitCode || serviceExit || 0);
+  const classification = cancelled
+    ? 'cancelled'
+    : oom
+      ? 'oom'
+      : !complete
+        ? 'unsupported'
+        : done.lingering
+          ? 'lingering-descendants'
+          : exitCode === 0
+            ? 'success'
+            : 'failure';
+  const causes = [
+    cancelled && 'cancelled',
+    oom && 'memory-oom',
+    delta?.max > 0 && 'memory-limit-pressure',
+    done?.lingering && 'lingering-descendants',
+    done?.childExitCode > 0 && 'child-failure',
+    !complete && 'evidence-incomplete',
+  ].filter(Boolean);
+  return { classification, exitCode, complete, causes };
+}
+
+const SHA = /^[0-9a-f]{40}$/;
+// Only shape-checked values enter the receipt, so it cannot carry paths or unbounded text.
+export function receiptIdentity({ env, command, provenance }) {
+  const match = (value, pattern) => (typeof value === 'string' && pattern.test(value) ? value : null);
+  const runId = match(env.GITHUB_RUN_ID, /^\d{1,20}$/);
+  const attempt = match(env.GITHUB_RUN_ATTEMPT, /^[1-9]\d{0,5}$/);
+  const runAttempt = attempt ? Number(attempt) : null;
+  const shard = command.map((arg) => /^--shard=(\d{1,4}\/\d{1,4})$/.exec(arg)?.[1]).find(Boolean) ?? null;
+  // GITHUB_SHA names the workflow revision on dispatched runs, so the source comes
+  // from the shard provenance record, and only from the same run and attempt.
+  const current = runId && provenance?.runId === runId && provenance.runAttempt === runAttempt;
+  return {
+    runId,
+    runAttempt,
+    job: match(env.GITHUB_JOB, /^[\w.-]{1,100}$/),
+    shard,
+    sourceSha: current ? match(provenance.sourceSha, SHA) : null,
+    workflowSha: match(env.GITHUB_WORKFLOW_SHA, SHA),
+  };
 }
 export function verifyE2eMemoryCap({ limitBytes = E2E_MEMORY_LIMIT } = {}) {
   if (!Number.isSafeInteger(limitBytes) || limitBytes < 1 || limitBytes > E2E_MEMORY_LIMIT)

@@ -599,7 +599,7 @@ describe('replayHistory layer bookkeeping actions', () => {
   });
 
   it.each(['layer transparency', 'some unsupported action'])(
-    'ignores the unknown action %s without touching the layer set',
+    'refuses the unknown action %s, naming the entry',
     (actionName) => {
       const dependencies = createDependencies();
       const history: HistoryItem[] = [
@@ -607,7 +607,9 @@ describe('replayHistory layer bookkeeping actions', () => {
         { id: 'unknown', actionName, layerId: 'layer-1', args: {} },
       ] as HistoryItem[];
 
-      expect(Object.keys(replayHistory(history, 1, initialSize, dependencies).layers)).toEqual(['layer-1']);
+      expect(() => replayHistory(history, 1, initialSize, dependencies)).toThrow(
+        expect.objectContaining({ name: 'HistoryReplayEntryError', historyId: 'unknown' })
+      );
     }
   );
 
