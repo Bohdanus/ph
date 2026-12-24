@@ -158,6 +158,10 @@ export function readBoard(cwd, { nowMs = Date.now(), dbPath = resolveBoardDb(cwd
   }
 
   try {
+    // Every query below reads the same committed state. Separate statements could see no claim
+    // before a writer moved ownership and no lock after it, and report an owned worktree as free.
+    // Closing the connection ends the transaction, on success and on a failed query alike.
+    db.exec('BEGIN');
     const issues = db.prepare('SELECT id, title, scope, status, priority, origin FROM issues ORDER BY id').all();
 
     const claims = db
@@ -183,6 +187,8 @@ export function readBoard(cwd, { nowMs = Date.now(), dbPath = resolveBoardDb(cwd
     const attribution = readLockIssueAttribution(db);
 
     const agents = db.prepare('SELECT agent_id, kind, worktree, branch, session_id, last_seen FROM agents').all();
+    // Release the read lock before the in-memory grouping below.
+    db.exec('COMMIT');
 
     const claimsByWorktree = new Map();
     for (const c of claims) {
