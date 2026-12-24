@@ -128,7 +128,19 @@ async function acquireInstallLock(installDirectory, waitMs) {
         return () => removeMarker(lock, marker);
       } catch (error) {
         if (!['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES'].includes(error.code)) throw error;
-        if (!(await exists(lock))) {
+        let present;
+        try {
+          present = await exists(lock);
+        } catch (inspection) {
+          // The holder may be removing the directory while we look at it.
+          if (!['EPERM', 'EACCES'].includes(inspection.code)) throw inspection;
+          if (++observedPermissionFailures > MAX_TRANSIENT_PERMISSION_FAILURES || Date.now() >= deadline) {
+            throw inspection;
+          }
+          await delay(10);
+          continue;
+        }
+        if (!present) {
           // A holder can release between rename and inspection. Retry that
           // race, while surfacing persistent permission failures promptly.
           if (['EPERM', 'EACCES'].includes(error.code) && ++missingPermissionFailures > 2) throw error;

@@ -12,7 +12,7 @@ vi.setConfig({ testTimeout: 30_000 });
 
 // Hooks run before the real call, so a test can inject a Windows sharing error
 // into the in-process installer. Child-process installers are unaffected.
-const fsHooks = vi.hoisted(() => ({ unlink: null, readFile: null }));
+const fsHooks = vi.hoisted(() => ({ unlink: null, readFile: null, lstat: null }));
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal();
   const hooked =
@@ -21,7 +21,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       await fsHooks[name]?.(path, actual);
       return actual[name](path, ...args);
     };
-  return { ...actual, unlink: hooked('unlink'), readFile: hooked('readFile') };
+  return { ...actual, unlink: hooked('unlink'), readFile: hooked('readFile'), lstat: hooked('lstat') };
 });
 
 import { installChromeForTesting } from '../install-e2e-browser.mjs';
@@ -146,6 +146,7 @@ async function replaceWithLiveOwner(lock, scopeSource) {
 afterEach(async () => {
   fsHooks.unlink = null;
   fsHooks.readFile = null;
+  fsHooks.lstat = null;
   for (const child of children.splice(0)) {
     if (child.exitCode === null && child.signalCode === null) child.kill();
   }
@@ -335,6 +336,20 @@ describe('Chrome installer ownership', () => {
     expect((await installChromeForTesting(installOptions(root))).installed).toBe(true);
     expect(failures).toBe(2);
     expect(await readdir(root)).not.toContain('cache.install-lock');
+  });
+
+  it('retries when the lock cannot even be inspected after a refused rename', async () => {
+    const root = await fixture();
+    const { lock } = await deadOwnerLock(root);
+    let failures = 0;
+    fsHooks.lstat = (path) => {
+      if (path === lock && failures < 2) {
+        failures++;
+        throw permissionError('EPERM', 'lstat');
+      }
+    };
+    expect((await installChromeForTesting(installOptions(root))).installed).toBe(true);
+    expect(failures).toBe(2);
   });
 
   it('lets both contenders finish when they unlink the same dead marker together', async () => {
