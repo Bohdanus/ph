@@ -107,6 +107,14 @@ failure names while other jobs in the workflow are still running. It downloads a
 capped at 8 MiB each, and returns a partial or missing-log warning when it cannot read every red
 job. It never treats an unfinished workflow or incomplete log comparison as acceptable.
 
+With `--base` it compares causes as well as names. NEW, COMMON and ABSENT count test names; the
+`causes:` line counts mechanisms: error class, message, source line, call path, exit code and platform. A red run is
+acceptable only when every cause is SAME. CHANGED, NEW and INCOMPARABLE (the base has the failure
+only on another platform or browser) are refused. UNKNOWN is refused too: the log names no cause, or
+states it only partly, so read that job by hand. The E2E skip-baseline job is compared by its whole
+set of findings, and is UNKNOWN if its output is incomplete or not recognized. ABSENT means that the test did not fail here; it may
+have been skipped, so it is not proof of a fix.
+
 Each run is read at one attempt: the selected one, or the latest when the command starts. The brief
 names that attempt and says how many jobs a partial rerun carried over from an earlier attempt.
 

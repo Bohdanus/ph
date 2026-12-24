@@ -443,7 +443,7 @@ const REVIEWED = {
   },
   'merge-release.test.mjs': {
     scope: 'Git and filesystem fixtures use a unique temporary repository.',
-    patterns: `filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=1 filesystem-write:renameSync=2 filesystem-write:rmSync=1 filesystem-write:writeFileSync=14 subprocess:execFileSync=4 subprocess:spawnSync=1`,
+    patterns: `filesystem-write:mkdirSync=4 filesystem-write:mkdtempSync=1 filesystem-write:renameSync=2 filesystem-write:rmSync=1 filesystem-write:writeFileSync=21 subprocess:execFileSync=4 subprocess:spawnSync=6`,
   },
   'install-no-hooks.test.mjs': {
     scope:
@@ -572,6 +572,15 @@ const REVIEWED = {
   'ci-brief.test.mjs': {
     scope:
       'The gh client is an injected fake that serves fixture JSON and log text; nothing touches the network, the filesystem or a subprocess. Output is captured by stubbing the stdout and stderr writers inside one test.',
+    patterns: '',
+  },
+  'ci-failure-evidence.test.mjs': {
+    scope:
+      'Pure parsing of inline CI log strings with synthetic credentials; no filesystem, network or subprocess operations.',
+    patterns: '',
+  },
+  'ci-failure-comparison.test.mjs': {
+    scope: 'Pure comparison of in-memory failure records; no filesystem, network or subprocess operations.',
     patterns: '',
   },
   'e2e-spec-headless-policy.test.mjs': {

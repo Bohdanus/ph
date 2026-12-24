@@ -214,7 +214,8 @@ describe('review additions', () => {
     const good = policy(10 * MiB);
     setExportMemoryPolicy(good);
     expect(() => setExportMemoryPolicy({ ...good, encoderCopies: -1 })).toThrow(TypeError);
-    expect(getExportMemoryPolicy()).toBe(good);
+    expect(getExportMemoryPolicy()).toEqual(good);
+    expect(getExportMemoryPolicy()?.ledger).toBe(good.ledger);
   });
 });
 
@@ -295,7 +296,8 @@ describe('the policy holder', () => {
     expect(getExportMemoryPolicy()).toBeNull();
     const p = policy(10 * MiB);
     setExportMemoryPolicy(p);
-    expect(getExportMemoryPolicy()).toBe(p);
+    expect(getExportMemoryPolicy()).toEqual(p);
+    expect(getExportMemoryPolicy()?.ledger).toBe(p.ledger);
     setExportMemoryPolicy(null);
     expect(getExportMemoryPolicy()).toBeNull();
     expect(() => setExportMemoryPolicy({ ...p, canvasCopies: 0 })).toThrow(TypeError);

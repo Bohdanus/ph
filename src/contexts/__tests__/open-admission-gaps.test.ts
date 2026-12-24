@@ -392,3 +392,21 @@ describe('PEWORK-628 S3 characterization: expectedGeneration is a "nothing happe
     expect(ledger.snapshot().liveBytes).toBe(0);
   });
 });
+
+describe('header admission with producer-owned scratch (PEWORK-1415)', () => {
+  it('header admission grants both parts in one synchronous step, or neither', () => {
+    const ledger = new WorkspaceMemoryLedger(100);
+    const refused = admitPngOpen(pngHeader(5, 1), ledger, { scratchBytes: 81 });
+    expect(refused).toMatchObject({ ok: false, reason: 'over-budget', needed: 101, available: 100 });
+    expect(ledger.snapshot().openReservations).toBe(0);
+    const grant = admitPngOpen(pngHeader(5, 1), ledger, { scratchBytes: 70, peakExtraBytes: 10 });
+    if (!grant.ok) throw new Error('expected the exact fit to be admitted');
+    expect(ledger.snapshot().availableBytes).toBe(0);
+    expect(createOpenTicket(grant.pending, new AssetRegistry()).adopt('b', fakeBitmap(5, 1), 5, 1).ok).toBe(true);
+    expect(ledger.snapshot().availableBytes).toBe(10);
+    grant.scratch?.drained();
+    expect(ledger.snapshot().availableBytes).toBe(80);
+    expect(() => admitPngOpen(pngHeader(5, 1), ledger, { scratchBytes: 1.5 })).toThrow(RangeError);
+    expect(admitPngOpen(pngHeader(5, 1), ledger)).not.toHaveProperty('scratch');
+  });
+});
