@@ -1653,9 +1653,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // Provider teardown ends every parked document too: nothing else holds them.
   useEffect(() => {
     const parked = parkedDocumentIdsRef.current;
+    const failed = failedReleasesRef.current;
     return () => {
-      const ids = [...parked];
+      // A failed release that a retry then removed is no longer parked, but its charge is still held.
+      const ids = [...new Set([...parked, ...failed])];
       parked.clear();
+      failed.clear();
       finishDisposals(
         ids.flatMap((documentId) => [
           () => getAssetRegistry().disposeDocument(documentId),

@@ -425,4 +425,15 @@ describe('a parked photo keeps its memory charge until it is really released (PE
     const own = closed.mock.calls.findIndex(([documentId]) => documentId === id);
     expect(closed.mock.invocationCallOrder[own]!).toBeLessThan(returned.mock.invocationCallOrder[0]!);
   });
+
+  it('returns the charge at unmount also when a retry had already removed the photo', () => {
+    const { result, unmount, id, returned } = parkedWithFailingBitmap('retried');
+    expect(() => release(result, id)).toThrow(BOOM);
+    release(result, id);
+    expect(returned).not.toHaveBeenCalled();
+
+    unmount();
+
+    expect(returned).toHaveBeenCalledTimes(1);
+  });
 });
