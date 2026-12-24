@@ -41,7 +41,7 @@ Deferred to later cards:
 
 ## Messages
 
-`WORKER_PROTOCOL_VERSION` is 5. A worker and a client of different versions refuse each other at
+`WORKER_PROTOCOL_VERSION` is 6 (version 6 added the `operation-limit` error). A worker and a client of different versions refuse each other at
 `initialize`. Version 2 added composites; version 3 added tile identity and frame stats; version
 4 added presenting to a canvas; version 5 added the tile store budget in `initialize` and the
 store's occupancy in frame stats (see

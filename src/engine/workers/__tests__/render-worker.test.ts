@@ -357,6 +357,11 @@ describe('render worker core rules', () => {
     await handle(init);
     await handle(exec('retry', { algorithmVersion: 9 }));
     expect(posted.at(-1)).toMatchObject({ code: 'algorithm-mismatch' });
+    // 256 characters is still an ordinary ID.
+    const { posted: longest, handle: other } = core({ maxAcceptedOperations: 1 });
+    await other(init);
+    await other(exec('y'.repeat(256)));
+    expect(longest.some((m) => m.type === 'accepted')).toBe(true);
     await handle(exec('x'.repeat(257)));
     // Refused before it is hashed or echoed back.
     expect(posted.at(-1)).toMatchObject({ code: 'invalid-request', operationId: null });
