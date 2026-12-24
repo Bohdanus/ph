@@ -15,7 +15,14 @@
  */
 
 import type { Point } from '../contexts/general-types.ts';
-import { FreezeMask, LIQUIFY_SNAP_EPSILON, SparseDisplacementField } from './liquify-tiled-field.ts';
+import {
+  assertLiquifyBudget,
+  FreezeMask,
+  LIQUIFY_MAX_COORDINATE,
+  LIQUIFY_SNAP_EPSILON,
+  LIQUIFY_TILE_SIZE,
+  SparseDisplacementField,
+} from './liquify-tiled-field.ts';
 
 /** Floor for the lattice Jacobian determinant that a dab is allowed to create. */
 export const LIQUIFY_JACOBIAN_EPSILON = 0.08;
@@ -55,12 +62,19 @@ export const LIQUIFY_MAX_PUSH_SUBSTEPS = 4096;
  * The value is a pixel count, not a time or memory budget, and it was not calibrated against either.
  * Without `options.bounds` the field is written wherever the windows land, and a dab accepted near
  * the limit still runs synchronously for tens of seconds and grows the field by hundreds of MiB:
+ * (up to `LIQUIFY_MAX_TILES` and `LIQUIFY_MAX_RUN_PIXELS`, which came later than these figures):
  * measured on a developer Mac, radius 300 with 280 substeps (a plan of about 104 Mpx) wrote 79 M
  * pixels in about 15 s, and an independent review measured 30 to 50 s at the limit for radius 100,
  * 300 and 1024. With `bounds` the cost is capped by the document geometry instead. A caller that
  * needs a responsive thread must pass `bounds` and split a long step into several dabs.
  */
 export const LIQUIFY_MAX_PUSH_WORK_PIXELS = 134_217_728;
+/**
+ * Most window pixels one dab may actually run (`2^26`). Unlike `LIQUIFY_MAX_PUSH_WORK_PIXELS` it does not charge the
+ * substeps that miss `options.bounds`. It admits the step quoted there, the largest brush across the largest document's
+ * diagonal (about 59 Mpx), and little more. It is not a time budget either: a dab at the limit still runs for seconds.
+ */
+export const LIQUIFY_MAX_RUN_PIXELS = 67_108_864;
 
 /**
  * `det(I + grad U)` by central differences at interleaved index `center` of a window whose row
@@ -110,8 +124,21 @@ export type LiquifyDab =
   | (DabBase & { mode: 'reconstruct' | 'smooth'; rate: number })
   | (DabBase & { mode: 'freeze' | 'thaw'; strength: number });
 
+/** Per-dab limits. A value given by a caller only ever lowers the built-in one; NaN refuses every dab. */
+export type LiquifyDabLimits = {
+  /** Default `LIQUIFY_MAX_PUSH_SUBSTEPS`. */
+  maxPushSubsteps?: number;
+  /** Default `LIQUIFY_MAX_PUSH_WORK_PIXELS`. */
+  maxPushWorkPixels?: number;
+  /** Default `LIQUIFY_MAX_RUN_PIXELS`. */
+  maxRunPixels?: number;
+  /** Default `LIQUIFY_MAX_SCRATCH_BYTES`. */
+  maxScratchBytes?: number;
+};
+
 export type LiquifyDabOptions = {
   freeze?: FreezeMask;
+  limits?: LiquifyDabLimits;
   /** Document size; pixels outside `[0, width) x [0, height)` are never written. */
   bounds?: { width: number; height: number };
   /**
@@ -224,6 +251,103 @@ function maxWindowSide(radius: number): number {
   return Math.ceil(2 * radius) + 2 * LIQUIFY_WINDOW_MARGIN + 2;
 }
 
+/**
+ * Bytes `runDab` allocates per window pixel, at most: three Float32 pairs (`src`, `cand`, `trial`), two Int32 lists
+ * (`disk`, `stencil`) and one Float64 (`floor`).
+ */
+const SCRATCH_BYTES_PER_PIXEL = 3 * 8 + 2 * 4 + 8;
+
+/** Most scratch one window may take: what `LIQUIFY_MAX_RADIUS` needs, about 162 MiB, live for one substep at a time. */
+export const LIQUIFY_MAX_SCRATCH_BYTES = maxWindowSide(LIQUIFY_MAX_RADIUS) ** 2 * SCRATCH_BYTES_PER_PIXEL;
+
+function lowered(limit: number, requested: number | undefined): number {
+  return Math.min(limit, requested ?? limit);
+}
+
+type PixelBox = { x0: number; y0: number; x1: number; y1: number };
+
+/** Inclusive pixel box a dab may write, clipped to `bounds`; null when it misses the document. */
+function dabBox(x: number, y: number, radius: number, bounds: LiquifyDabOptions['bounds']): PixelBox | null {
+  const box = {
+    x0: Math.floor(x - radius),
+    y0: Math.floor(y - radius),
+    x1: Math.ceil(x + radius),
+    y1: Math.ceil(y + radius),
+  };
+  if (bounds) {
+    box.x0 = Math.max(box.x0, 0);
+    box.y0 = Math.max(box.y0, 0);
+    box.x1 = Math.min(box.x1, bounds.width - 1);
+    box.y1 = Math.min(box.y1, bounds.height - 1);
+  }
+  return box.x1 < box.x0 || box.y1 < box.y0 ? null : box;
+}
+
+/** Refuses a dab beyond the coordinate limit, where pixel loops would lose precision or never end. */
+function assertDabPosition(center: Point, radius: number): void {
+  const reach = Math.max(Math.abs(center.x), Math.abs(center.y)) + maxWindowSide(radius);
+  assertLiquifyBudget('geometry', reach, LIQUIFY_MAX_COORDINATE);
+}
+
+/**
+ * Counts the tiles `store` lacks under the disk (within `box`) into `missing`, and refuses once they do not fit. A tile
+ * is counted when any pixel in it is inside the disk, whether or not its value would turn out to be zero.
+ */
+function reserveTiles(
+  store: Pick<SparseDisplacementField, 'hasTile' | 'tileCount' | 'maxTiles'>,
+  missing: Set<string>,
+  box: PixelBox,
+  center: Point,
+  radius: number
+): void {
+  const size = LIQUIFY_TILE_SIZE;
+  for (let tileY = Math.floor(box.y0 / size); tileY <= Math.floor(box.y1 / size); tileY++) {
+    for (let tileX = Math.floor(box.x0 / size); tileX <= Math.floor(box.x1 / size); tileX++) {
+      if (store.hasTile(tileX, tileY)) continue;
+      const nearestX = clamp(
+        Math.round(center.x),
+        Math.max(box.x0, tileX * size),
+        Math.min(box.x1, (tileX + 1) * size - 1)
+      );
+      const nearestY = clamp(
+        Math.round(center.y),
+        Math.max(box.y0, tileY * size),
+        Math.min(box.y1, (tileY + 1) * size - 1)
+      );
+      if (Math.hypot(nearestX - center.x, nearestY - center.y) / radius >= 1) continue;
+      missing.add(`${tileX},${tileY}`);
+      assertLiquifyBudget('tiles', store.tileCount + missing.size, store.maxTiles);
+    }
+  }
+}
+
+/**
+ * Checks every window a displacement dab will run against the geometry, scratch, work and tile limits, before the
+ * first one is read. `addsTiles` is false for a dab that cannot turn a zero displacement into a non-zero one.
+ */
+function admitDab(
+  field: SparseDisplacementField,
+  dab: LiquifyDab,
+  centers: Iterable<Point>,
+  addsTiles: boolean,
+  options: LiquifyDabOptions
+): void {
+  const windowPixels = maxWindowSide(dab.radius) ** 2;
+  const maxScratchBytes = lowered(LIQUIFY_MAX_SCRATCH_BYTES, options.limits?.maxScratchBytes);
+  const maxRunPixels = lowered(LIQUIFY_MAX_RUN_PIXELS, options.limits?.maxRunPixels);
+  const missing = new Set<string>();
+  let runPixels = 0;
+  for (const center of centers) {
+    const box = dabBox(center.x, center.y, dab.radius, options.bounds);
+    if (!box) continue;
+    assertDabPosition(center, dab.radius);
+    assertLiquifyBudget('scratch', windowPixels * SCRATCH_BYTES_PER_PIXEL, maxScratchBytes);
+    runPixels += windowPixels;
+    assertLiquifyBudget('work', runPixels, maxRunPixels);
+    if (addsTiles) reserveTiles(field, missing, box, center, dab.radius);
+  }
+}
+
 export type LiquifyPushPlan = {
   /** Substeps the push would run; `0` for a zero-length or zero-strength step. */
   substeps: number;
@@ -247,16 +371,20 @@ export function planLiquifyPush(dab: LiquifyDab & { mode: 'push' }): LiquifyPush
 
 /**
  * Thrown by `applyLiquifyDab` when a push plans more than `LIQUIFY_MAX_PUSH_SUBSTEPS` substeps or
- * `LIQUIFY_MAX_PUSH_WORK_PIXELS` window pixels. Nothing is written: the check runs before the
+ * `LIQUIFY_MAX_PUSH_WORK_PIXELS` window pixels (or the lower `options.limits`). Nothing is written: the check runs before the
  * first substep. Callers that accept such steps should split the segment into several dabs.
  */
 export class LiquifyPushBudgetError extends RangeError {
   readonly plan: LiquifyPushPlan;
 
-  constructor(plan: LiquifyPushPlan) {
+  constructor(
+    plan: LiquifyPushPlan,
+    maxSubsteps = LIQUIFY_MAX_PUSH_SUBSTEPS,
+    maxWorkPixels = LIQUIFY_MAX_PUSH_WORK_PIXELS
+  ) {
     super(
       `Liquify push plans ${plan.substeps} substeps and ${plan.workPixels} window pixels; ` +
-        `the limits are ${LIQUIFY_MAX_PUSH_SUBSTEPS} and ${LIQUIFY_MAX_PUSH_WORK_PIXELS}`
+        `the limits are ${maxSubsteps} and ${maxWorkPixels}`
     );
     this.name = 'LiquifyPushBudgetError';
     this.plan = plan;
@@ -273,17 +401,9 @@ function runDab(
   options: LiquifyDabOptions
 ): LiquifyDabResult {
   const result: LiquifyDabResult = { pixelsWritten: 0, damping: 1 };
-  let bx0 = Math.floor(centerX - radius);
-  let by0 = Math.floor(centerY - radius);
-  let bx1 = Math.ceil(centerX + radius);
-  let by1 = Math.ceil(centerY + radius);
-  if (options.bounds) {
-    bx0 = Math.max(bx0, 0);
-    by0 = Math.max(by0, 0);
-    bx1 = Math.min(bx1, options.bounds.width - 1);
-    by1 = Math.min(by1, options.bounds.height - 1);
-  }
-  if (bx1 < bx0 || by1 < by0) return result;
+  const box = dabBox(centerX, centerY, radius, options.bounds);
+  if (!box) return result;
+  const { x0: bx0, y0: by0, x1: bx1, y1: by1 } = box;
 
   // The window is built from the unclipped disk: pixels outside the document are never written,
   // but lookups from inside it can land there and must read the real field, not a clamped edge.
@@ -358,6 +478,7 @@ function runDab(
   // Typed arrays, not per-pixel objects: a radius-800 dab touches about 2 million pixels.
   const disk = new Int32Array((bx1 - bx0 + 1) * (by1 - by0 + 1));
   let diskCount = 0;
+  let lockedCount = 0;
 
   for (let iy = by0; iy <= by1; iy++) {
     for (let ix = bx0; ix <= bx1; ix++) {
@@ -374,6 +495,11 @@ function runDab(
       let candY: number;
 
       if (kernel.kind === 'reconstruct') {
+        if (free * rateClamped === 0) {
+          // Nothing to pull here, so the snap to zero below must not touch the pixel either.
+          lockedCount++;
+          continue;
+        }
         const keep = 1 - free * rateClamped * w;
         candX = src[index] * keep;
         candY = src[index + 1] * keep;
@@ -479,7 +605,7 @@ function runDab(
     fill(alpha);
   }
   result.damping = alpha;
-  result.pixelsWritten = diskCount;
+  result.pixelsWritten = diskCount + lockedCount;
 
   field.writeWindow(trial, wx0, wy0, ww, bx0, by0, bx1 - bx0 + 1, by1 - by0 + 1);
   return result;
@@ -491,16 +617,14 @@ function paintFreeze(dab: LiquifyDab & { mode: 'freeze' | 'thaw' }, options: Liq
   const density = dab.density ?? 1;
   const strength = clamp(dab.strength, 0, 1);
   const sign = dab.mode === 'freeze' ? 1 : -1;
-  const x0 = Math.floor(dab.center.x - dab.radius);
-  const x1 = Math.ceil(dab.center.x + dab.radius);
-  const y0 = Math.floor(dab.center.y - dab.radius);
-  const y1 = Math.ceil(dab.center.y + dab.radius);
   let written = 0;
+  const box = dabBox(dab.center.x, dab.center.y, dab.radius, options.bounds);
+  if (!box) return written;
+  assertDabPosition(dab.center, dab.radius);
+  if (sign * strength > 0) reserveTiles(mask, new Set(), box, dab.center, dab.radius);
+  const { x0, y0, x1, y1 } = box;
   for (let iy = y0; iy <= y1; iy++) {
     for (let ix = x0; ix <= x1; ix++) {
-      if (options.bounds && (ix < 0 || iy < 0 || ix >= options.bounds.width || iy >= options.bounds.height)) {
-        continue;
-      }
       const w = liquifyWeight(Math.hypot(ix - dab.center.x, iy - dab.center.y) / dab.radius, density);
       if (w === 0) continue;
       mask.adjust(ix, iy, sign * strength * w);
@@ -516,7 +640,8 @@ function paintFreeze(dab: LiquifyDab & { mode: 'freeze' | 'thaw' }, options: Liq
  * with the brush instead of saturating near the rim; for a single substep this is exactly the
  * current center. A push whose plan (`planLiquifyPush`) exceeds `LIQUIFY_MAX_PUSH_SUBSTEPS` or
  * `LIQUIFY_MAX_PUSH_WORK_PIXELS` throws `LiquifyPushBudgetError` before touching the field; the
- * substep length is never enlarged to fit the budget.
+ * substep length is never enlarged to fit the budget. Any dab whose windows would exceed the coordinate,
+ * scratch, run-work or tile limits throws `LiquifyBudgetError`, also before the first write.
  */
 export function applyLiquifyDab(
   field: SparseDisplacementField,
@@ -536,21 +661,27 @@ export function applyLiquifyDab(
       const plan = planLiquifyPush(dab);
       if (plan.substeps === 0) return { pixelsWritten: 0, damping: 1 };
       // `!(x <= max)` also rejects an infinite plan (a step whose length overflows).
-      if (!(plan.substeps <= LIQUIFY_MAX_PUSH_SUBSTEPS) || !(plan.workPixels <= LIQUIFY_MAX_PUSH_WORK_PIXELS)) {
-        throw new LiquifyPushBudgetError(plan);
+      const maxSubsteps = lowered(LIQUIFY_MAX_PUSH_SUBSTEPS, options.limits?.maxPushSubsteps);
+      const maxWorkPixels = lowered(LIQUIFY_MAX_PUSH_WORK_PIXELS, options.limits?.maxPushWorkPixels);
+      if (!(plan.substeps <= maxSubsteps) || !(plan.workPixels <= maxWorkPixels)) {
+        throw new LiquifyPushBudgetError(plan, maxSubsteps, maxWorkPixels);
       }
       const strength = clamp(dab.strength, 0, LIQUIFY_MAX_PUSH_STRENGTH);
       const stepX = cx - dab.previousCenter.x;
       const stepY = cy - dab.previousCenter.y;
       const { substeps } = plan;
-      const total: LiquifyDabResult = { pixelsWritten: 0, damping: 1 };
-      for (let j = 0; j < substeps; j++) {
+      const centers = Array.from({ length: substeps }, (_, j) => {
         const t = (j + 1) / substeps;
+        return { x: dab.previousCenter.x + stepX * t, y: dab.previousCenter.y + stepY * t };
+      });
+      admitDab(field, dab, centers, true, options);
+      const total: LiquifyDabResult = { pixelsWritten: 0, damping: 1 };
+      for (const center of centers) {
         const part = runDab(
           field,
           { kind: 'shift', stepX: (strength * stepX) / substeps, stepY: (strength * stepY) / substeps },
-          dab.previousCenter.x + stepX * t,
-          dab.previousCenter.y + stepY * t,
+          center.x,
+          center.y,
           dab.radius,
           density,
           options
@@ -562,18 +693,24 @@ export function applyLiquifyDab(
     }
     case 'twirl_cw':
     case 'twirl_ccw': {
+      admitDab(field, dab, [dab.center], dab.radians !== 0, options);
       const radians = Math.abs(dab.radians) * (dab.mode === 'twirl_cw' ? 1 : -1);
       return runDab(field, { kind: 'twirl', radians }, cx, cy, dab.radius, density, options);
     }
     case 'pucker':
+      admitDab(field, dab, [dab.center], dab.rate !== 0, options);
       // Pulls content inward, so the backward lookup reaches outward: beta = +eta * w * r.
       return runDab(field, { kind: 'radial', rate: Math.abs(dab.rate) }, cx, cy, dab.radius, density, options);
     case 'bloat':
+      admitDab(field, dab, [dab.center], dab.rate !== 0, options);
       // Pushes content outward, so the backward lookup reaches inward: beta = -eta * w * r.
       return runDab(field, { kind: 'radial', rate: -Math.abs(dab.rate) }, cx, cy, dab.radius, density, options);
     case 'reconstruct':
+      // Scales existing displacements, so it never needs a new tile.
+      admitDab(field, dab, [dab.center], false, options);
       return runDab(field, { kind: 'reconstruct', rate: dab.rate }, cx, cy, dab.radius, density, options);
     case 'smooth':
+      admitDab(field, dab, [dab.center], dab.rate > 0, options);
       return runDab(field, { kind: 'smooth', rate: dab.rate }, cx, cy, dab.radius, density, options);
   }
 }

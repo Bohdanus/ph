@@ -7,7 +7,8 @@
  * image is always one resample of the untouched source: `I_out(x) = I_src(x + U(x))`.
  * Coordinates are pixel-index space: integer `(i, j)` is the lattice site of pixel `(i, j)`.
  * Storage is `256 x 256` tiles of interleaved `(ux, uy)` that exist only where a write made
- * a non-zero value; an absent tile reads as exactly zero. Unbounded: negative indices work.
+ * a non-zero value; an absent tile reads as exactly zero. Negative indices work.
+ * The number of tiles and the coordinates are bounded (`LIQUIFY_MAX_TILES`, `LIQUIFY_MAX_COORDINATE`).
  */
 
 export const LIQUIFY_TILE_SIZE = 256;
@@ -16,6 +17,54 @@ export const LIQUIFY_TILE_SIZE = 256;
 export const LIQUIFY_SNAP_EPSILON = 1 / 512;
 
 const TILE_AREA = LIQUIFY_TILE_SIZE * LIQUIFY_TILE_SIZE;
+
+/**
+ * Most tiles one field or mask may hold: 160 MiB of displacement (512 KiB a tile), 20 MiB of mask. It is the largest
+ * count of tiles a canvas inside the dense cap (`MAX_LIQUIFY_FIELD_PIXELS`, 256 full tiles) can touch with sides up to
+ * 16384 px, partly covered edge tiles included, so the sparse field is not a way around that cap.
+ */
+export const LIQUIFY_MAX_TILES = 320;
+
+/**
+ * Largest absolute pixel coordinate a tile, window or dab may reach (`2^24`, the longest side the dense cap allows).
+ * Far beyond it (`2^53`) `x + 1 === x`, and a loop over tiles or pixels would never end.
+ */
+export const LIQUIFY_MAX_COORDINATE = 2 ** 24;
+
+export type LiquifyBudgetResource = 'tiles' | 'scratch' | 'work' | 'geometry';
+
+/** A request over one of the Liquify limits. It is thrown before anything is allocated or written. */
+export class LiquifyBudgetError extends RangeError {
+  readonly resource: LiquifyBudgetResource;
+  readonly requested: number;
+  readonly limit: number;
+
+  constructor(resource: LiquifyBudgetResource, requested: number, limit: number) {
+    super(`Liquify ${resource} request of ${requested} exceeds the limit of ${limit}`);
+    this.name = 'LiquifyBudgetError';
+    this.resource = resource;
+    this.requested = requested;
+    this.limit = limit;
+  }
+}
+
+/** Throws `LiquifyBudgetError` unless `requested <= limit`; a NaN on either side is refused. */
+export function assertLiquifyBudget(resource: LiquifyBudgetResource, requested: number, limit: number): void {
+  if (!(requested <= limit)) throw new LiquifyBudgetError(resource, requested, limit);
+}
+
+/** Limits given by a caller only ever lower the built-in ones. */
+export type LiquifyTileLimits = { maxTiles?: number };
+
+function assertTilePosition(tileX: number, tileY: number): void {
+  const reach = Math.max(Math.abs(tileX), Math.abs(tileY)) * LIQUIFY_TILE_SIZE;
+  assertLiquifyBudget('geometry', reach, LIQUIFY_MAX_COORDINATE);
+}
+
+function assertWindowPosition(x0: number, y0: number, width: number, height: number): void {
+  const reach = Math.max(Math.abs(x0), Math.abs(y0), Math.abs(x0 + width), Math.abs(y0 + height));
+  assertLiquifyBudget('geometry', reach, LIQUIFY_MAX_COORDINATE);
+}
 
 export type TileKey = `${number},${number}`;
 
@@ -52,9 +101,19 @@ function catmullRomWeights(t: number, out: Float64Array): void {
 }
 
 export class SparseDisplacementField {
+  /** Most tiles this field may hold; a write that needs more throws `LiquifyBudgetError` and changes nothing. */
+  readonly maxTiles: number;
   private readonly tiles = new Map<TileKey, Float32Array>();
   private readonly weightsX = new Float64Array(4);
   private readonly weightsY = new Float64Array(4);
+
+  constructor(limits: LiquifyTileLimits = {}) {
+    this.maxTiles = Math.min(LIQUIFY_MAX_TILES, limits.maxTiles ?? LIQUIFY_MAX_TILES);
+  }
+
+  hasTile(tileX: number, tileY: number): boolean {
+    return this.tiles.has(liquifyTileKey(tileX, tileY));
+  }
 
   get tileCount(): number {
     return this.tiles.size;
@@ -83,6 +142,8 @@ export class SparseDisplacementField {
     let tile = this.tiles.get(key);
     if (!tile) {
       if (ux === 0 && uy === 0) return;
+      assertTilePosition(tileX, tileY);
+      assertLiquifyBudget('tiles', this.tiles.size + 1, this.maxTiles);
       tile = new Float32Array(TILE_AREA * 2);
       this.tiles.set(key, tile);
     }
@@ -132,9 +193,12 @@ export class SparseDisplacementField {
 
   /**
    * Copies the rectangle `[x0, x0 + width) x [y0, y0 + height)` into a new interleaved
-   * Float32Array of `(ux, uy)`. Absent tiles contribute zeros.
+   * Float32Array of `(ux, uy)`. Absent tiles contribute zeros. A window larger than the whole tile
+   * budget throws `LiquifyBudgetError` before it is allocated.
    */
   readWindow(x0: number, y0: number, width: number, height: number): Float32Array {
+    assertWindowPosition(x0, y0, width, height);
+    assertLiquifyBudget('scratch', width * height, LIQUIFY_MAX_TILES * TILE_AREA);
     const window = new Float32Array(width * height * 2);
     const x1 = x0 + width - 1;
     const y1 = y0 + height - 1;
@@ -161,6 +225,7 @@ export class SparseDisplacementField {
    * Writes back the sub-rectangle `[x0, x0 + width) x [y0, y0 + height)` of an interleaved
    * window whose own origin is `(windowX0, windowY0)` and row stride is `windowWidth`.
    * Tiles that would stay all zero are never allocated; tiles left all zero are freed.
+   * Atomic: if the new tiles do not fit in `maxTiles` nothing is written.
    */
   writeWindow(
     window: Float32Array,
@@ -172,8 +237,30 @@ export class SparseDisplacementField {
     width: number,
     height: number
   ): void {
+    assertWindowPosition(x0, y0, width, height);
     const x1 = x0 + width - 1;
     const y1 = y0 + height - 1;
+    const holdsData = (rowStart: number, rowEnd: number, colStart: number, colEnd: number): boolean => {
+      for (let iy = rowStart; iy <= rowEnd; iy++) {
+        const base = ((iy - windowY0) * windowWidth + (colStart - windowX0)) * 2;
+        for (let k = 0; k < (colEnd - colStart + 1) * 2; k++) if (window[base + k] !== 0) return true;
+      }
+      return false;
+    };
+    const added = new Set<TileKey>();
+    for (let tileY = floorDiv(y0); tileY <= floorDiv(y1); tileY++) {
+      for (let tileX = floorDiv(x0); tileX <= floorDiv(x1); tileX++) {
+        const key = liquifyTileKey(tileX, tileY);
+        if (this.tiles.has(key)) continue;
+        const rowStart = Math.max(y0, tileY * LIQUIFY_TILE_SIZE);
+        const rowEnd = Math.min(y1, (tileY + 1) * LIQUIFY_TILE_SIZE - 1);
+        const colStart = Math.max(x0, tileX * LIQUIFY_TILE_SIZE);
+        const colEnd = Math.min(x1, (tileX + 1) * LIQUIFY_TILE_SIZE - 1);
+        if (!holdsData(rowStart, rowEnd, colStart, colEnd)) continue;
+        added.add(key);
+        assertLiquifyBudget('tiles', this.tiles.size + added.size, this.maxTiles);
+      }
+    }
     for (let tileY = floorDiv(y0); tileY <= floorDiv(y1); tileY++) {
       for (let tileX = floorDiv(x0); tileX <= floorDiv(x1); tileX++) {
         const key = liquifyTileKey(tileX, tileY);
@@ -183,17 +270,7 @@ export class SparseDisplacementField {
         const colEnd = Math.min(x1, (tileX + 1) * LIQUIFY_TILE_SIZE - 1);
         let tile = this.tiles.get(key);
         if (!tile) {
-          let any = false;
-          for (let iy = rowStart; iy <= rowEnd && !any; iy++) {
-            const base = ((iy - windowY0) * windowWidth + (colStart - windowX0)) * 2;
-            for (let k = 0; k < (colEnd - colStart + 1) * 2; k++) {
-              if (window[base + k] !== 0) {
-                any = true;
-                break;
-              }
-            }
-          }
-          if (!any) continue;
+          if (!added.has(key)) continue;
           tile = new Float32Array(TILE_AREA * 2);
           this.tiles.set(key, tile);
         }
@@ -244,7 +321,7 @@ export class SparseDisplacementField {
 
   /**
    * Replaces the field with copies of `tiles`; all-zero tiles are dropped. Atomic: if any tile is
-   * malformed the field is left exactly as it was.
+   * malformed, or the tiles do not fit in `maxTiles`, the field is left exactly as it was.
    */
   importTiles(tiles: ReadonlyMap<string, Float32Array>): void {
     const next = new Map<TileKey, Float32Array>();
@@ -256,12 +333,16 @@ export class SparseDisplacementField {
       if (!Number.isInteger(tileX) || !Number.isInteger(tileY)) {
         throw new RangeError(`Displacement tile key ${key} must be "tx,ty" integers`);
       }
+      assertTilePosition(tileX, tileY);
       for (let i = 0; i < tile.length; i++) {
         if (!Number.isFinite(tile[i])) {
           throw new RangeError(`Displacement tile ${key} holds a non-finite value`);
         }
       }
-      if (!isAllZero(tile)) next.set(liquifyTileKey(tileX, tileY), tile.slice());
+      if (isAllZero(tile)) continue;
+      const target = liquifyTileKey(tileX, tileY);
+      if (!next.has(target)) assertLiquifyBudget('tiles', next.size + 1, this.maxTiles);
+      next.set(target, tile.slice());
     }
     this.tiles.clear();
     for (const [key, tile] of next) this.tiles.set(key, tile);
@@ -274,7 +355,17 @@ export class SparseDisplacementField {
  * fully frozen pixel is locked bit-exactly.
  */
 export class FreezeMask {
+  /** Most tiles this mask may hold; see `SparseDisplacementField.maxTiles`. */
+  readonly maxTiles: number;
   private readonly tiles = new Map<TileKey, { data: Uint8Array; nonZero: number }>();
+
+  constructor(limits: LiquifyTileLimits = {}) {
+    this.maxTiles = Math.min(LIQUIFY_MAX_TILES, limits.maxTiles ?? LIQUIFY_MAX_TILES);
+  }
+
+  hasTile(tileX: number, tileY: number): boolean {
+    return this.tiles.has(liquifyTileKey(tileX, tileY));
+  }
 
   get tileCount(): number {
     return this.tiles.size;
@@ -298,6 +389,8 @@ export class FreezeMask {
     let tile = this.tiles.get(key);
     if (!tile) {
       if (amount < 0) return;
+      assertTilePosition(tileX, tileY);
+      assertLiquifyBudget('tiles', this.tiles.size + 1, this.maxTiles);
       tile = { data: new Uint8Array(TILE_AREA), nonZero: 0 };
       this.tiles.set(key, tile);
     }

@@ -31,41 +31,50 @@ export function pixelCentreToLattice(value: number): number {
  * result's `dirty` rectangle is the exact bounding box of its non-zero entries (null when none).
  * Throws `RangeError` when `sparse` holds a non-zero site outside the canvas, because the dense
  * field cannot represent it and dropping it silently would change the image; the brush never writes
- * there when given `bounds`. Size limits are those of `createLiquifyField`.
+ * there when given `bounds`. Size limits are those of `createLiquifyField`; `maxPixels` can lower them. Both
+ * checks run before the dense array is allocated.
  */
-export function denseFieldFromSparse(sparse: SparseDisplacementField, width: number, height: number): LiquifyField {
-  const dense = createLiquifyField(width, height);
+export function denseFieldFromSparse(
+  sparse: SparseDisplacementField,
+  width: number,
+  height: number,
+  maxPixels?: number
+): LiquifyField {
   let x0 = width;
   let y0 = height;
   let x1 = 0;
   let y1 = 0;
-  for (const { tileX, tileY } of sparse.tileCoordinates()) {
-    const originX = tileX * LIQUIFY_TILE_SIZE;
-    const originY = tileY * LIQUIFY_TILE_SIZE;
-    const tile = sparse.readWindow(originX, originY, LIQUIFY_TILE_SIZE, LIQUIFY_TILE_SIZE);
-    for (let ly = 0; ly < LIQUIFY_TILE_SIZE; ly++) {
-      const y = originY + ly;
-      for (let lx = 0; lx < LIQUIFY_TILE_SIZE; lx++) {
-        const source = (ly * LIQUIFY_TILE_SIZE + lx) * 2;
-        const ux = tile[source]!;
-        const uy = tile[source + 1]!;
-        if (ux === 0 && uy === 0) continue;
-        const x = originX + lx;
-        if (x < 0 || y < 0 || x >= width || y >= height) {
-          throw new RangeError(
-            `liquify: sparse displacement at (${x}, ${y}) lies outside the ${width}x${height} canvas`
-          );
+  const visit = (each: (x: number, y: number, ux: number, uy: number) => void): void => {
+    for (const { tileX, tileY } of sparse.tileCoordinates()) {
+      const originX = tileX * LIQUIFY_TILE_SIZE;
+      const originY = tileY * LIQUIFY_TILE_SIZE;
+      const tile = sparse.readWindow(originX, originY, LIQUIFY_TILE_SIZE, LIQUIFY_TILE_SIZE);
+      for (let ly = 0; ly < LIQUIFY_TILE_SIZE; ly++) {
+        for (let lx = 0; lx < LIQUIFY_TILE_SIZE; lx++) {
+          const source = (ly * LIQUIFY_TILE_SIZE + lx) * 2;
+          const ux = tile[source]!;
+          const uy = tile[source + 1]!;
+          if (ux !== 0 || uy !== 0) each(originX + lx, originY + ly, ux, uy);
         }
-        const target = (y * width + x) * 2;
-        dense.data[target] = ux;
-        dense.data[target + 1] = uy;
-        if (x < x0) x0 = x;
-        if (y < y0) y0 = y;
-        if (x + 1 > x1) x1 = x + 1;
-        if (y + 1 > y1) y1 = y + 1;
       }
     }
-  }
+  };
+  // Check every site first: the dense array can be 128 MiB and must not be allocated for a field that is refused.
+  visit((x, y) => {
+    if (x < 0 || y < 0 || x >= width || y >= height) {
+      throw new RangeError(`liquify: sparse displacement at (${x}, ${y}) lies outside the ${width}x${height} canvas`);
+    }
+    if (x < x0) x0 = x;
+    if (y < y0) y0 = y;
+    if (x + 1 > x1) x1 = x + 1;
+    if (y + 1 > y1) y1 = y + 1;
+  });
+  const dense = createLiquifyField(width, height, maxPixels);
+  visit((x, y, ux, uy) => {
+    const target = (y * width + x) * 2;
+    dense.data[target] = ux;
+    dense.data[target + 1] = uy;
+  });
   dense.dirty = x1 > x0 && y1 > y0 ? { x0, y0, x1, y1 } : null;
   return dense;
 }
