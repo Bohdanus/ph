@@ -321,6 +321,8 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
 
   return (
     <SecondPhotoOpenContext.Provider value={value}>
+      {children}
+      {/* After the app, so the app stays its container's first element. */}
       <input
         ref={inputRef}
         hidden
@@ -330,7 +332,6 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         data-testid="second-photo-file-input"
         onChange={handleChange}
       />
-      {children}
       {status && (
         <div
           role="status"

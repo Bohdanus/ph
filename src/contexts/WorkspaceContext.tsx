@@ -1,10 +1,9 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
 import { useStore } from './StoreContext.tsx';
-import { createStoreWorkspace } from './store-workspace.ts';
+import { createStoreWorkspace, livePhotoSlot } from './store-workspace.ts';
 import { isDocumentGestureOpen } from '../hooks/document-gesture.ts';
 import { hasFilterGalleryDraftOwners } from '../hooks/filter-gallery-draft.ts';
 import { hasPendingText } from '../util/typeGuards.ts';
-import { captureDocumentSlice } from './document-slice.ts';
 
 export type EditorWorkspace = ReturnType<typeof createStoreWorkspace>;
 const WorkspaceContext = createContext<EditorWorkspace | null>(null);
@@ -32,6 +31,11 @@ function makeOwner(initial: StoreHost) {
           Object.keys(current.store.previewLayers.current).length === 0 &&
           live.selectionDraft.status === 'idle'
         );
+      },
+      hasPendingHistory: () => {
+        const live = current.store.getCurrentState();
+        // The provider's own observation. getCurrentState() holds the reducer's placeholder, which always says no.
+        return current.store.hasPendingHistoryReplayPresentation(live.documentId, live.documentRevision);
       },
       getCurrentState: () => current.store.getCurrentState(),
       dispatch: (action) => current.dispatch(action),
@@ -63,7 +67,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       // but refresh the active slot before the next browser event can switch or close using its old document id.
       workspace.workspace.update(active.id, {
         label: live.fileName || 'Untitled',
-        data: captureDocumentSlice(live),
+        data: livePhotoSlot(live),
       });
     }
   }, [owner, store, dispatch, workspace]);

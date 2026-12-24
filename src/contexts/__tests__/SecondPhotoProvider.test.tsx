@@ -26,6 +26,7 @@ import { WorkspaceProvider } from '../WorkspaceContext.tsx';
 import { SecondPhotoProvider } from '../SecondPhotoProvider.tsx';
 import { useSecondPhotoOpen } from '../second-photo-open-context.ts';
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
+import { getAssetRegistry } from '../asset-registry.ts';
 import { loadDocumentFile } from '../image-load-save-utils.ts';
 import WorkspaceCarousel from '../../components/PhotoCarousel/WorkspaceCarousel.tsx';
 
@@ -220,6 +221,32 @@ describe('second-photo picker integration', () => {
     expect(screen.getByTestId('live-dirty')).toHaveTextContent('true');
     expect(screen.queryByRole('tab', { name: 'broken.png' })).toBeNull();
     expect(bitmapClose).not.toHaveBeenCalled();
+  });
+
+  it('does not publish a photo whose charge was released as it was adopted', async () => {
+    // What the registry does when the document was disposed, or it shut down, before the charge arrived.
+    const attach = vi
+      .spyOn(getAssetRegistry(), 'attachDocumentRelease')
+      .mockImplementation((_id, release) => release());
+    try {
+      renderHarness();
+      fireEvent.click(screen.getByRole('button', { name: 'Seed A' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Mark A dirty' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Add Photo' }));
+      fireEvent.change(screen.getByTestId('second-photo-file-input'), {
+        target: { files: [new File(['png bytes'], 'late.png', { type: 'image/png' })] },
+      });
+
+      expect(await screen.findByRole('status')).toHaveTextContent('could not be kept in memory');
+      expect(attach).toHaveBeenCalled();
+      expect(screen.getByTestId('live-document')).toHaveTextContent('photo-a');
+      expect(screen.getByTestId('live-dirty')).toHaveTextContent('true');
+      expect(screen.queryByRole('tab', { name: 'late.png' })).toBeNull();
+      expect(ledger.snapshot().availableBytes).toBe(1024);
+      expect(bitmapClose).toHaveBeenCalledTimes(1);
+    } finally {
+      attach.mockRestore();
+    }
   });
 
   it('keeps the reservation until a decode drains after the provider unmounts', async () => {
