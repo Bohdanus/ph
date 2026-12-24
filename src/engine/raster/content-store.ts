@@ -53,7 +53,7 @@ export interface ContentBacking {
   save(id: ContentId, payload: Uint8Array): void;
   /** Must not wait on this store for the same id: that restore is waiting for it. */
   load(id: ContentId): Promise<Uint8Array>;
-  /** Takes effect before it returns. */
+  /** Takes effect before it returns. Also called for content the backing does not hold. */
   delete?(id: ContentId): void;
 }
 
