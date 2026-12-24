@@ -184,6 +184,15 @@ describe('deriveRegressionBoundary', () => {
     ['a pass and a failure without a cause', [passed(B), failed(B, { signature: null })]],
     ['a pass and a failure in an incomplete attempt', [passed(B), failed(B, { attemptComplete: false })]],
     ['a pass and a failure of unknown environment', [passed(B), failed(B, { environment: null })]],
+    ['a pass and the same failure without a test name', [passed(B), failed(B, { testKey: null })]],
+    ['a passed and skipped record of one attempt', [passed(B, { run: 7 }), passed(B, { run: 7, outcome: 'skipped' })]],
+    ['completeness of one attempt', [passed(B, { run: 7 }), passed(B, { run: '7', attemptComplete: false })]],
+    ['coverage of one attempt', [passed(B, { run: 7 }), passed(B, { run: 7, coverageComplete: false })]],
+    [
+      'completeness of one attempt in another test',
+      [passed(B, { run: 7 }), passed(B, { run: 7, testKey: 'other › test', attemptComplete: false })],
+    ],
+    ['a failed and skipped record of one attempt', [failed(B, { run: 7 }), failed(B, { run: 7, outcome: 'skipped' })]],
     ['a test that passed on a retry', [passed(B, { outcome: 'flaky' })]],
   ])('is inconclusive for conflicting %s', (_label, observations) => {
     const result = derive([A, B, C], [passed(A), ...observations, failed(C)]);
@@ -193,6 +202,12 @@ describe('deriveRegressionBoundary', () => {
       { kind: 'conflicting-observations', sha: B, resolvedAs: null, observations: observations.map(() => ({})) },
     ]);
     expect(result.nextExperiment).toMatchObject({ kind: 'repeat-conflicting', shas: [B] });
+  });
+
+  it('accepts several failures of one test in one attempt', () => {
+    const both = [failed(B, { run: 7 }), failed(B, { run: 7, signature: signatureOf('other') })];
+    const result = derive([A, B], [passed(A), ...both]);
+    expect([result.lastObservedGood, result.firstObservedBad, result.contradictions]).toEqual([A, B, []]);
   });
 
   it('does not let another environment or test contradict a pass', () => {
@@ -212,6 +227,9 @@ describe('deriveRegressionBoundary', () => {
     const bad = (run) => controlled(B, { run, outcome: 'failed' });
     expect(at([once, twice], undefined)).toEqual([A, C, null]);
     expect(at([once, once], 2)).toEqual([A, C, null]);
+    expect(at([controlled(B, { run: 7 }), controlled(B, { run: '7' })], 2)).toEqual([A, C, null]);
+    expect(at([once, twice, controlled(B, { outcome: 'failed', testKey: null })], 2)).toEqual([A, C, null]);
+    expect(at([once, twice, passed(B, { run: 'local-1', outcome: 'skipped' })], 2)).toEqual([A, C, null]);
     expect(at([once, twice], 2)).toEqual([B, C, 'good']);
     expect(at([bad('x'), bad('y')], 2)).toEqual([A, B, 'bad']);
     expect(at([once, twice, bad('x')], 2)).toEqual([A, C, null]);
@@ -232,6 +250,14 @@ describe('deriveRegressionBoundary', () => {
     expect(result.candidates[0].files).toHaveLength(MAX_FILES);
     expect(result.candidates[1]).toMatchObject({ files: [], filesComplete: true });
     expect(result.candidates[2]).toMatchObject({ files: ['a.ts', 'b.ts'], filesComplete: false });
+  });
+
+  it('refuses two file inventories for one commit', () => {
+    const inventories = [
+      { sha: B, files: ['a.ts'], complete: true },
+      { sha: B, files: [], complete: false },
+    ];
+    expect(() => derive([A, B], [passed(A), failed(B)], { inventories })).toThrow('more than one file inventory');
   });
 
   it('does not depend on observation order and does not change its input', () => {

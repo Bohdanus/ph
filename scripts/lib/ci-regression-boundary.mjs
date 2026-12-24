@@ -114,10 +114,16 @@ function assertTarget(target) {
   if (!isCurrentSignature(target.signature)) throw new Error('the target needs a signature of the current version');
 }
 
+/** One spelling for a run id, which the API gives as a number and a file as text. @param {unknown} run */
+function runId(run) {
+  if (typeof run === 'number') return Number.isSafeInteger(run) && run > 0 ? String(run) : null;
+  return typeof run === 'string' && run.trim() ? run.trim() : null;
+}
+
 /** Only the known fields, in one order, so equal observations have equal text. @param {Observation} observation */
 const normalize = (observation) => ({
   sha: observation.sha,
-  run: observation.run ?? null,
+  run: runId(observation.run),
   attempt: observation.attempt ?? null,
   workflow: observation.workflow ?? null,
   environment: observation.environment ?? null,
@@ -137,15 +143,15 @@ const normalize = (observation) => ({
 function read(observation, target) {
   const { run, attempt, kind, outcome, signature } = observation;
   const reasons = [];
-  let sameTest = true;
+  let mayBeSameTest = true;
   for (const field of /** @type {const} */ (['workflow', 'environment', 'testKey'])) {
     if (observation[field] === target[field]) continue;
     const missing = !isText(observation[field]);
     reasons.push(`${missing ? 'missing' : 'other'}-${field}`);
-    if (!missing || field === 'testKey') sameTest = false;
+    if (!missing) mayBeSameTest = false;
   }
-  const hasRun = isText(run) || (Number.isSafeInteger(run) && Number(run) > 0);
-  if (!hasRun || !Number.isSafeInteger(attempt) || Number(attempt) < 1) reasons.push('no-run-identity');
+  const hasAttempt = run !== null && Number.isSafeInteger(attempt) && Number(attempt) > 0;
+  if (!hasAttempt) reasons.push('no-run-identity');
   if (!observation.attemptComplete) reasons.push('attempt-incomplete');
   if (!observation.coverageComplete) reasons.push('coverage-incomplete');
   if (kind !== 'ordinary' && kind !== 'controlled') reasons.push('unknown-execution-kind');
@@ -158,29 +164,63 @@ function read(observation, target) {
   } else if (signature !== null) reasons.push('pass-with-signature');
   else if (target.testKey === null) reasons.push('no-named-execution');
 
-  // A controlled run of another failure says nothing about this one when it passes.
-  const aboutTarget = outcome !== 'passed' || kind !== 'controlled' || signature === target.signature;
+  // A pass must name the test, and a controlled run of another failure says nothing about this one when it
+  // passes. A failure without a name may be the target, so it still counts as seen.
+  const aboutTarget =
+    observation.testKey === target.testKey &&
+    (outcome !== 'passed' || kind !== 'controlled' || signature === target.signature);
   /** @type {Verdict | null} */
   const proves = reasons.length ? null : outcome === 'passed' ? 'good' : 'bad';
   return {
     observation,
     reasons,
     proves,
-    sawPass: sameTest && aboutTarget && (outcome === 'passed' || outcome === 'flaky'),
-    sawFailure: sameTest && (outcome === 'failed' || outcome === 'flaky'),
+    mayBeSameTest,
+    attemptKey: hasAttempt ? JSON.stringify([run, attempt]) : null,
+    sawPass: mayBeSameTest && aboutTarget && (outcome === 'passed' || outcome === 'flaky'),
+    sawFailure: mayBeSameTest && (outcome === 'failed' || outcome === 'flaky'),
   };
 }
 
+/**
+ * The attempts whose records disagree with each other. One attempt gives a test one result, although a
+ * failed test can have several failures, and the attempt itself is either complete or not.
+ * @param {Array<ReturnType<typeof read>>} readings
+ */
+function inconsistentAttempts(readings) {
+  const facts = new Map();
+  const inconsistent = new Set();
+  const state = (key, value) => {
+    if (facts.has(key) && facts.get(key) !== value) return false;
+    facts.set(key, value);
+    return true;
+  };
+  for (const { attemptKey, mayBeSameTest, observation } of readings) {
+    if (attemptKey === null) continue;
+    const { kind, outcome, signature, attemptComplete, coverageComplete } = observation;
+    const result = JSON.stringify([kind, outcome, coverageComplete, outcome === 'passed' ? signature : null]);
+    const agrees =
+      state(`complete ${attemptKey}`, attemptComplete) && (!mayBeSameTest || state(`result ${attemptKey}`, result));
+    if (!agrees) inconsistent.add(attemptKey);
+  }
+  return inconsistent;
+}
+
 /** @param {Array<ReturnType<typeof read>>} readings */
-const isConflict = (readings) => readings.some(({ sawPass }) => sawPass) && readings.some((r) => r.sawFailure);
+const isConflict = (readings) =>
+  (readings.some(({ sawPass }) => sawPass) && readings.some(({ sawFailure }) => sawFailure)) ||
+  inconsistentAttempts(readings).size > 0;
 
 /** @param {Array<ReturnType<typeof read>>} readings @param {number | null} needed @returns {Verdict | null} */
 function resolveByControlledRuns(readings, needed) {
-  const runs = readings.filter(({ observation }) => observation.kind === 'controlled');
-  if (needed === null || isConflict(runs)) return null;
-  const proofs = runs.filter(({ proves }) => proves !== null);
-  const attempts = new Set(proofs.map(({ observation: { run, attempt } }) => JSON.stringify([run, attempt])));
-  return attempts.size >= needed ? proofs[0].proves : null;
+  if (needed === null) return null;
+  const controlled = readings.filter(({ observation }) => observation.kind === 'controlled');
+  const attempts = new Set(controlled.map(({ attemptKey }) => attemptKey));
+  // Any other record of a controlled attempt counts too, because it can contradict that attempt.
+  const runs = readings.filter((reading) => controlled.includes(reading) || attempts.has(reading.attemptKey));
+  if (isConflict(runs)) return null;
+  const proofs = controlled.filter(({ proves }) => proves !== null);
+  return new Set(proofs.map(({ attemptKey }) => attemptKey)).size >= needed ? proofs[0].proves : null;
 }
 
 /**
@@ -228,7 +268,10 @@ export function deriveRegressionBoundary({
       ? resolveByControlledRuns(readings, controlledRunsNeeded)
       : (readings.find(({ proves }) => proves !== null)?.proves ?? null);
     if (conflict) {
-      const involved = readings.filter(({ sawPass, sawFailure }) => sawPass || sawFailure);
+      const inconsistent = inconsistentAttempts(readings);
+      const involved = readings.filter(
+        ({ sawPass, sawFailure, attemptKey }) => sawPass || sawFailure || inconsistent.has(attemptKey)
+      );
       contradictions.push({
         kind: 'conflicting-observations',
         sha,
@@ -264,6 +307,7 @@ export function deriveRegressionBoundary({
   const good = monotonic ? decided.findLast(({ verdict }) => verdict === 'good') : undefined;
   const bad = monotonic ? decided.find(({ verdict }) => verdict === 'bad') : undefined;
   const files = new Map(inventories.map((inventory) => [inventory.sha, inventory]));
+  if (files.size !== inventories.length) throw new Error('a commit has more than one file inventory');
   const candidates = transitions
     .filter(({ change }) => change === 'good-to-bad')
     .flatMap((transition) => transition.candidates)
