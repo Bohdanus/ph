@@ -61,6 +61,7 @@ import {
   isOrderedObservation,
   observeSignature,
   recoveryCommand,
+  summarizeFullStatus,
 } from './lib/landing/blocked-recovery.mjs';
 import { recordLandingBlocker } from './lib/landing/blocker-report.mjs';
 import { confirmFencedOutcome, loadLandingAuthority, prepareLandingFence } from './lib/landing/fenced-landing.mjs';
@@ -383,6 +384,9 @@ function processState(owner) {
   return 'unknown';
 }
 
+/** How many porcelain entries a blocked-state report keeps for display; classification never uses the cap. */
+const STATUS_DISPLAY_CAP = 100;
+
 function mainGitState(paths) {
   // Read-only on purpose: neither probe may refresh and rewrite the designated
   // checkout's index. `status` honours `--no-optional-locks`; `git diff` does not, so
@@ -402,12 +406,18 @@ function mainGitState(paths) {
   } catch (error) {
     throw new Error(String(error?.stderr || error?.message || 'unmerged-path check failed').trim());
   }
+  // Every line of the successful response is classified BEFORE the display cap, so a clean prepared
+  // merge with more than STATUS_DISPLAY_CAP staged paths is judged on all of its paths and not on the
+  // first hundred (PEWORK-1405). The porcelain v1 contract keeps one entry per line: a path with a
+  // space, tab or newline is quoted onto its own line and a rename is a single `R  old -> new` line.
+  const statusLines = status.stdout.split('\n').filter(Boolean);
   return {
     branch: gitText(['-C', paths.mainPath, 'symbolic-ref', '--short', 'HEAD']),
     operations: readOperations(paths.mainGitDir),
     dirty: status.stdout.trim().length > 0,
-    statusEntries: status.stdout.split('\n').filter(Boolean).slice(0, 100),
-    statusEntryCount: status.stdout.split('\n').filter(Boolean).length,
+    statusEntries: statusLines.slice(0, STATUS_DISPLAY_CAP),
+    statusEntryCount: statusLines.length,
+    statusSummary: summarizeFullStatus(statusLines),
     unmerged,
   };
 }

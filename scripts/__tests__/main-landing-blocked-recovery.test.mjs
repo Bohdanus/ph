@@ -26,6 +26,7 @@ import {
   mayPostRecoverableNote,
   observeSignature,
   recoveryCommand,
+  summarizeFullStatus,
   summarizeStatusEntries,
 } from '../lib/landing/blocked-recovery.mjs';
 import {
@@ -94,7 +95,7 @@ function thawFixtureReplacement(cwd, fixture) {
  * A real repository whose designated main checkout holds a prepared merge, with a fabricated lease.
  * kind: clean (prepared merge), conflict (merge with conflicts), none (no merge, clean main).
  */
-function makeFixture({ kind = 'clean' } = {}) {
+function makeFixture({ kind = 'clean', stagedFiles = 1, conflictFile = 'base.txt', specialNames = false } = {}) {
   const fixture = realpathSync(mkdtempSync(join(tmpdir(), 'main-landing-blocked-')));
   fixtures.push(fixture);
   mkdirSync(join(fixture, '.kilo', 'worktrees'), { recursive: true });
@@ -102,19 +103,40 @@ function makeFixture({ kind = 'clean' } = {}) {
   writeFileSync(join(fixture, '.kilo', 'marker'), 'test project\n');
   writeFileSync(join(fixture, '.gitignore'), '.kilo/worktrees/\n');
   writeFileSync(join(fixture, 'base.txt'), 'base\n');
+  // A conflict in a path that sorts after every staged file, so the conflicted row is past a display cap.
+  if (conflictFile !== 'base.txt') writeFileSync(join(fixture, conflictFile), 'base\n');
+  if (specialNames) writeFileSync(join(fixture, 'old-name.txt'), 'content that git will see as renamed\n');
   git(fixture, ['init', '-q', '-b', 'main']);
   git(fixture, ['config', 'user.name', 'Blocked Recovery Test']);
   git(fixture, ['config', 'user.email', 'blocked-recovery@example.invalid']);
   git(fixture, ['add', '-A']);
   git(fixture, ['commit', '-qm', 'base']);
   git(fixture, ['switch', '-qc', 'feature-lane']);
-  writeFileSync(join(fixture, kind === 'conflict' ? 'base.txt' : 'feature.txt'), 'reviewed feature\n');
+  if (stagedFiles === 1) {
+    writeFileSync(join(fixture, kind === 'conflict' ? conflictFile : 'feature.txt'), 'reviewed feature\n');
+  } else {
+    // Many staged paths: the feature adds `stagedFiles` files, zero-padded so porcelain order is stable.
+    mkdirSync(join(fixture, 'lane'));
+    const names = Array.from({ length: stagedFiles }, (_, i) => `lane/f${String(i + 1).padStart(3, '0')}.txt`);
+    if (specialNames) {
+      // Paths Git quotes onto one porcelain line: a space, and (where the file system allows) a tab and a newline.
+      names.splice(
+        0,
+        3,
+        'lane/with space.txt',
+        ...(process.platform === 'win32' ? [] : ['lane/tab\there.txt', 'lane/new\nline.txt'])
+      );
+    }
+    for (const name of names) writeFileSync(join(fixture, name), 'reviewed feature ' + name + '\n');
+    if (kind === 'conflict') writeFileSync(join(fixture, conflictFile), 'reviewed feature\n');
+    if (specialNames) git(fixture, ['mv', 'old-name.txt', 'lane/renamed.txt']);
+  }
   git(fixture, ['add', '-A']);
   git(fixture, ['commit', '-qm', 'feature']);
   const incomingSha = git(fixture, ['rev-parse', 'HEAD']);
   git(fixture, ['switch', '-q', 'main']);
   if (kind === 'conflict') {
-    writeFileSync(join(fixture, 'base.txt'), 'main side\n');
+    writeFileSync(join(fixture, conflictFile), 'main side\n');
     git(fixture, ['add', '-A']);
     git(fixture, ['commit', '-qm', 'main side']);
   }
@@ -478,6 +500,168 @@ describe('continuity and classification (pure)', () => {
     expect(classifyMergeBlock(mergeState({ statusEntryCount: 500 }), facts, pins).kind).toBe(BLOCK_KINDS.DIRTY_MERGE);
   });
 
+  // PEWORK-1405: a clean prepared merge with more staged paths than the 100-entry display must still be
+  // judged on ALL of its paths. These build the state exactly as `mainGitState` does: the summary comes
+  // from the whole list, then the display is capped.
+  const stagedRows = (count) =>
+    Array.from({ length: count }, (_, index) => `M  lane/f${String(index + 1).padStart(3, '0')}.txt`);
+  const cappedState = (rows, extra = {}) =>
+    mergeState({
+      statusEntries: rows.slice(0, 100),
+      statusEntryCount: rows.length,
+      statusSummary: summarizeFullStatus(rows),
+      ...extra,
+    });
+
+  it('summarises the whole porcelain list before any display cap and freezes the result', () => {
+    const rows = [...stagedRows(137), ' M tail.txt', '?? stray.txt', 'UU conflict.txt', 'R  old.txt -> new.txt'];
+    const summary = summarizeFullStatus(rows);
+    expect(summary).toEqual({ complete: true, total: 141, conflicts: 1, dirtyTracked: 1, untracked: 1 });
+    expect(Object.isFrozen(summary)).toBe(true);
+    // Quoted names and renames stay one entry each: classification reads only the two status columns.
+    expect(
+      summarizeFullStatus([
+        'A  "tab\\there.txt"',
+        'A  "new\\nline.txt"',
+        'R  "old name.txt" -> "new name.txt"',
+        '?? "a b"',
+      ])
+    ).toEqual({ complete: true, total: 4, conflicts: 0, dirtyTracked: 0, untracked: 1 });
+  });
+
+  it.each([1, 99, 100, 101, 137, 5000])(
+    'recognises a clean prepared merge of %i staged paths whatever the display cap',
+    (count) => {
+      const rows = stagedRows(count);
+      const state = cappedState(rows);
+      expect(state.statusEntries.length).toBe(Math.min(count, 100));
+      const clean = classifyMergeBlock(state, facts, pins);
+      expect(clean).toMatchObject({ kind: BLOCK_KINDS.CLEAN_MERGE_HEAD, recoverable: true });
+      expect(clean.signature).toBe(pins.mainSha + ':' + pins.incomingSha + ':' + pins.treeSha);
+    }
+  );
+
+  it.each([
+    ['an unstaged change to a tracked file', ' M lane/f137.txt', BLOCK_KINDS.DIRTY_MERGE, '1 tracked'],
+    ['a staged file that was edited again', 'MM lane/f137.txt', BLOCK_KINDS.DIRTY_MERGE, '1 tracked'],
+    ['an untracked file', '?? stray.txt', BLOCK_KINDS.DIRTY_MERGE, '1 untracked'],
+    ['a deleted tracked file', ' D lane/f137.txt', BLOCK_KINDS.DIRTY_MERGE, '1 tracked'],
+    ['a staged add that was deleted again', 'AD lane/f137.txt', BLOCK_KINDS.DIRTY_MERGE, '1 tracked'],
+    ['a rename that was edited again', 'RM old.txt -> lane/f137.txt', BLOCK_KINDS.DIRTY_MERGE, '1 tracked'],
+    ['a type change in the work tree', ' T lane/f137.txt', BLOCK_KINDS.DIRTY_MERGE, '1 tracked'],
+    ['an unmerged path the probe did not list', 'UU lane/f137.txt', BLOCK_KINDS.CONFLICTED_MERGE, '1 unmerged'],
+  ])('refuses %s that sits past the display cap', (_name, tailRow, kind, detail) => {
+    const rows = [...stagedRows(136), tailRow];
+    const state = cappedState(rows);
+    // The offending row is NOT on display: only the summary can know about it.
+    expect(state.statusEntries).not.toContain(tailRow);
+    const result = classifyMergeBlock(state, facts, pins);
+    expect(result).toMatchObject({ kind, recoverable: false, signature: null });
+    expect(result.detail).toContain(detail);
+  });
+
+  it.each(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU'])(
+    'refuses the %s conflict code past the display cap through the summary alone',
+    (code) => {
+      const rows = [...stagedRows(136), `${code} lane/f137.txt`];
+      const state = cappedState(rows);
+      expect(state.unmerged).toEqual([]);
+      expect(state.statusEntries).not.toContain(rows.at(-1));
+      expect(classifyMergeBlock(state, facts, pins)).toMatchObject({
+        kind: BLOCK_KINDS.CONFLICTED_MERGE,
+        recoverable: false,
+        signature: null,
+      });
+    }
+  );
+
+  it('never fills in a status summary: every missing, malformed or inconsistent one fails closed', () => {
+    const rows = stagedRows(137);
+    const good = summarizeFullStatus(rows);
+    const refused = (extra) => {
+      const result = classifyMergeBlock(cappedState(rows, extra), facts, pins);
+      expect(result, JSON.stringify(extra)).toMatchObject({ recoverable: false, signature: null });
+      expect(result.kind, JSON.stringify(extra)).not.toBe(BLOCK_KINDS.CLEAN_MERGE_HEAD);
+      return result;
+    };
+    // Old shape, count above the entries on display: truncated, so not provably clean.
+    expect(refused({ statusSummary: undefined })).toMatchObject({ kind: BLOCK_KINDS.DIRTY_MERGE });
+    expect(refused({ statusSummary: undefined }).detail).toContain('truncated');
+    for (const statusSummary of [
+      null,
+      'complete',
+      [],
+      {},
+      { ...good, complete: false },
+      { ...good, complete: 'true' },
+      { ...good, total: '137' },
+      { ...good, total: Number.NaN },
+      { ...good, total: Number.POSITIVE_INFINITY },
+      { ...good, total: -1 },
+      { ...good, total: 137.5 },
+      { ...good, total: 136 },
+      { ...good, total: 138 },
+      { ...good, conflicts: '0' },
+      { ...good, dirtyTracked: undefined },
+      { ...good, untracked: null },
+      { ...good, conflicts: 200 },
+      { ...good, dirtyTracked: -1 },
+    ]) {
+      expect(refused({ statusSummary }).kind).toBe(BLOCK_KINDS.OTHER);
+    }
+    // The count is not coerced either, and a missing count is not zero.
+    for (const statusEntryCount of ['137', 137.5, Number.NaN, -1, null, undefined, 136, 138]) {
+      expect(refused({ statusEntryCount }).kind).toBe(BLOCK_KINDS.OTHER);
+    }
+    // A summary cannot vouch for entries on display that say otherwise, and the display cannot outgrow it.
+    expect(refused({ statusEntries: [...rows.slice(0, 99), ' M lane/f100.txt'] }).kind).toBe(BLOCK_KINDS.DIRTY_MERGE);
+    const whole = stagedRows(50);
+    const lying = mergeState({
+      statusEntries: whole,
+      statusEntryCount: 50,
+      statusSummary: { complete: true, total: 50, conflicts: 0, dirtyTracked: 1, untracked: 0 },
+    });
+    expect(classifyMergeBlock(lying, facts, pins)).toMatchObject({ kind: BLOCK_KINDS.OTHER, recoverable: false });
+    expect(
+      classifyMergeBlock(
+        mergeState({
+          statusEntries: whole,
+          statusEntryCount: 50,
+          statusSummary: { ...summarizeFullStatus(whole), total: 40 },
+        }),
+        facts,
+        pins
+      ).recoverable
+    ).toBe(false);
+    // A display longer than the whole list is inconsistent even when the recorded count agrees with the summary.
+    const longDisplay = mergeState({
+      statusEntries: stagedRows(50),
+      statusEntryCount: 40,
+      statusSummary: { complete: true, total: 40, conflicts: 0, dirtyTracked: 0, untracked: 0 },
+    });
+    expect(classifyMergeBlock(longDisplay, facts, pins)).toMatchObject({ kind: BLOCK_KINDS.OTHER, recoverable: false });
+    // An entry that is not a string is refused even when it would stringify like a clean row.
+    expect(refused({ statusEntries: [...rows.slice(0, 99), ['A  x']] }).kind).toBe(BLOCK_KINDS.OTHER);
+    // Missing or malformed entry lists and probe answers are unknown, never "empty".
+    for (const extra of [
+      { statusEntries: undefined },
+      { statusEntries: 'M  a.txt' },
+      { statusEntries: [...rows.slice(0, 99), 7] },
+      { unmerged: undefined },
+      { unmerged: null },
+      { unmerged: 'none' },
+    ]) {
+      refused(extra);
+    }
+  });
+
+  it('still trusts an untruncated state from before the summary existed, and only that', () => {
+    expect(classifyMergeBlock(mergeState(), facts, pins).recoverable).toBe(true);
+    expect(classifyMergeBlock(mergeState({ statusEntryCount: 1 }), facts, pins).recoverable).toBe(false);
+    expect(classifyMergeBlock(mergeState({ statusEntryCount: '2' }), facts, pins).recoverable).toBe(false);
+    expect(classifyMergeBlock(mergeState({ statusEntryCount: undefined }), facts, pins).recoverable).toBe(false);
+  });
+
   it('does not treat other operations or another branch as a prepared merge', () => {
     expect(classifyMergeBlock(mergeState({ branch: 'feature' }), facts, pins).kind).toBe(BLOCK_KINDS.OTHER);
     expect(classifyMergeBlock(mergeState({ operations: [] }), facts, pins).kind).toBe(BLOCK_KINDS.OTHER);
@@ -736,6 +920,81 @@ describe('detection and reporting on a real prepared merge', () => {
       recoverable: true,
       eligible: false,
     });
+  });
+});
+
+describe('a prepared merge with more staged paths than the status display (PEWORK-1405)', () => {
+  const observedFor = (f, base) => f.writeOwner(observing(f, base, 20), base);
+  const porcelain = (f) =>
+    git(f.mainPath, ['status', '--porcelain=v1', '--untracked-files=all']).split('\n').filter(Boolean);
+  const report = (f, base) =>
+    reportBlockedRecovery(f.paths, { now: base, post: () => true, selfProcessStartTokenImpl: () => 'fixture-token' });
+
+  it.each([100, 101, 137])('is recoverable for %i clean staged paths and changes nothing on disk', (count) => {
+    const f = makeFixture({ stagedFiles: count });
+    const base = Date.now();
+    observedFor(f, base);
+    expect(porcelain(f)).toHaveLength(count);
+    expect(porcelain(f).every((row) => row.startsWith('A  '))).toBe(true);
+    const before = snapshot(f.mainPath, f.paths.mainGitDir);
+    const result = report(f, base);
+    expect(result).toMatchObject({ kind: BLOCK_KINDS.CLEAN_MERGE_HEAD, recoverable: true, eligible: true });
+    expect(result.command).toBe(recoveryCommand(LEASE));
+    // Detection stays read only, however many paths it classified.
+    expect(snapshot(f.mainPath, f.paths.mainGitDir)).toEqual(before);
+  });
+
+  it('keeps names with spaces, tabs, newlines and a rename on one entry each', () => {
+    const f = makeFixture({ stagedFiles: 137, specialNames: true });
+    const base = Date.now();
+    observedFor(f, base);
+    const rows = porcelain(f);
+    expect(rows.length).toBeGreaterThan(100);
+    expect(rows.some((row) => row.startsWith('R  old-name.txt -> lane/renamed.txt'))).toBe(true);
+    if (process.platform !== 'win32') expect(rows.some((row) => row.includes('\\n'))).toBe(true);
+    expect(report(f, base)).toMatchObject({ kind: BLOCK_KINDS.CLEAN_MERGE_HEAD, recoverable: true, eligible: true });
+  });
+
+  it.each([
+    [
+      'an unstaged edit to a tracked file',
+      (f) => writeFileSync(join(f.mainPath, 'lane/f137.txt'), 'edited after the merge was prepared\n'),
+      BLOCK_KINDS.DIRTY_MERGE,
+      /1 tracked/,
+    ],
+    [
+      'an untracked file',
+      (f) => writeFileSync(join(f.mainPath, 'zz-stray.txt'), 'untracked\n'),
+      BLOCK_KINDS.DIRTY_MERGE,
+      /1 untracked/,
+    ],
+  ])('refuses %s after row 100 and never recovers it', async (_name, dirty, kind, detail) => {
+    const f = makeFixture({ stagedFiles: 137 });
+    const base = Date.now();
+    observedFor(f, base);
+    dirty(f);
+    const rows = porcelain(f);
+    expect(rows.length).toBeGreaterThan(100);
+    expect(rows.slice(0, 100).every((row) => row.startsWith('A  '))).toBe(true);
+    const result = report(f, base);
+    expect(result).toMatchObject({ kind, recoverable: false, command: null });
+    expect(result.detail).toMatch(detail);
+    await expect(recoverBlocked(f.paths, confirmed, recoveryDeps(f, base).deps)).rejects.toThrow(new RegExp(kind));
+  });
+
+  // The independent unmerged-path probe is what refuses this real conflict; the summary's own conflict path is
+  // pinned by the pure `refuses the <code> conflict code past the display cap through the summary alone` cases.
+  it('refuses a conflict in the last row (via the unmerged probe) and a prepared merge whose index no longer matches', async () => {
+    const f = makeFixture({ kind: 'conflict', stagedFiles: 137, conflictFile: 'zz-tail.txt' });
+    const base = Date.now();
+    observedFor(f, base);
+    expect(porcelain(f).length).toBeGreaterThan(100);
+    expect(report(f, base)).toMatchObject({ kind: BLOCK_KINDS.CONFLICTED_MERGE, recoverable: false });
+
+    const g = makeFixture({ stagedFiles: 137 });
+    g.writeOwner({ ...observing(g, base, 20), treeSha: 'e'.repeat(40) }, base);
+    expect(report(g, base)).toMatchObject({ kind: BLOCK_KINDS.MERGE_PIN_MISMATCH, recoverable: false });
+    await expect(recoverBlocked(g.paths, confirmed, recoveryDeps(g, base).deps)).rejects.toThrow(/merge-pin-mismatch/);
   });
 });
 
