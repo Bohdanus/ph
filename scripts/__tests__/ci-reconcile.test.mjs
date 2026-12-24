@@ -5,12 +5,15 @@ import {
   findBoundaryRolloutSha,
   listWorkflowRuns,
   reconcileCiEvidence,
+  reconcilerFromEnvironment,
   renderReconciliationMarkdown,
   RECONCILE_LIMITS,
   selectFailureAttemptWindow,
 } from '../ci-reconcile.mjs';
 import {
+  parseReceiptReport,
   parseReconciliationWindowFixture,
+  planReceiptSelection,
   reconcileWindowCoverage,
   RECONCILE_WINDOW_LIMITS,
 } from '../lib/ci-reconcile-window-coverage.mjs';
@@ -1217,5 +1220,371 @@ describe('ci evidence reconciliation helpers', () => {
     });
 
     expect(result).toMatchObject({ totalCount: 2, inconsistent: true, truncated: false });
+  });
+});
+
+describe('irregular manual runs make progress from verified receipts (PEWORK-1385)', () => {
+  const SLOT = 30 * 60_000;
+  const START = Date.parse('2026-12-11T00:00:00.000Z');
+  const RECONCILER_SHA = 'c'.repeat(40);
+  const shaOf = (id) => id.toString(16).padStart(40, 'd');
+  const ids = (from, count) => Array.from({ length: count }, (_, index) => from + index);
+  const source = (id, overrides = {}) =>
+    sourceRun({
+      id,
+      head_sha: shaOf(id),
+      updated_at: new Date(START - 10 * 86_400_000 + id * 1000).toISOString(),
+      ...overrides,
+    });
+
+  /** An in-memory GitHub: CI attempts, their artifacts, and every reconciliation report uploaded so far. */
+  function world(count = 40) {
+    const state = {
+      sources: ids(1000, count).map((id) => source(id)),
+      noReport: new Set(),
+      failing: new Set(),
+      reports: [],
+      calls: [],
+      expired: new Set(),
+      edit: (text) => text,
+      dispatchRun: () => ({}),
+    };
+    const list = (items) => ({ total_count: items.length, artifacts: items });
+    const owned = (name, runId, sha, extra = {}) =>
+      artifact(name, runId, { workflow_run: { id: runId, head_sha: sha, head_branch: 'main' }, ...extra });
+    const getJson = (endpoint) => {
+      state.calls.push(endpoint);
+      const url = new URL(endpoint, 'https://fake.invalid');
+      const page = Number(url.searchParams.get('page') ?? 1);
+      const paged = (rows) => ({ total_count: rows.length, workflow_runs: rows.slice((page - 1) * 100, page * 100) });
+      if (endpoint.endsWith('/actions/workflows/ci.yml')) return { id: 101, path: '.github/workflows/ci.yml' };
+      if (endpoint.endsWith('/actions/workflows/ci-failure-analysis.yml'))
+        return { id: 202, path: '.github/workflows/ci-failure-analysis.yml' };
+      if (url.pathname.endsWith('/workflows/101/runs')) return paged(state.sources);
+      if (url.pathname.endsWith('/workflows/202/runs')) {
+        if (url.searchParams.get('event') === 'workflow_dispatch') {
+          return paged(
+            state.reports.map(({ runId, at }) =>
+              observerRun({
+                id: runId,
+                event: 'workflow_dispatch',
+                head_sha: RECONCILER_SHA,
+                updated_at: new Date(at).toISOString(),
+                ...state.dispatchRun(runId),
+              })
+            )
+          );
+        }
+        return paged(
+          state.sources.map(({ id, head_sha }) =>
+            observerRun({ id: id + 50_000, head_sha, display_title: `CI Failure Analysis source ${id} attempt 1` })
+          )
+        );
+      }
+      const runId = Number(url.pathname.match(/\/actions\/runs\/(\d+)\/artifacts$/)?.[1]);
+      const name = url.searchParams.get('name');
+      if (state.failing.has(runId)) throw new Error('GitHub API returned HTTP 502');
+      if (state.reports.some((entry) => entry.runId === runId && entry.text === null)) return list([]);
+      if (runId >= 90_000) return list([owned(name, runId, RECONCILER_SHA, { expired: state.expired.has(runId) })]);
+      const sourceId = runId >= 50_000 ? runId - 50_000 : runId;
+      if (runId >= 50_000 && state.noReport.has(sourceId)) return list([]);
+      return list([owned(name, runId, shaOf(sourceId))]);
+    };
+    /** One manual dispatch in the given half-hour slot; its report is uploaded unless told otherwise. */
+    const dispatch = (slot, { upload = true, readPriorReport } = {}) => {
+      const runId = 90_000 + state.reports.length;
+      const nowMs = START + slot * SLOT + state.reports.length;
+      const report = reconcileCiEvidence({
+        repo: REPO,
+        now: new Date(nowMs),
+        rolloutSha: ROLLOUT,
+        getJson,
+        ancestorCheck: () => true,
+        reconciler: { runId: String(runId), attempt: 1, headSha: RECONCILER_SHA },
+        readPriorReport:
+          readPriorReport ??
+          (({ runId: prior }) => state.edit(state.reports.find((entry) => entry.runId === Number(prior)).text, prior)),
+      });
+      state.reports.push({ runId, at: nowMs + 1, text: upload ? JSON.stringify(report) : null });
+      return report;
+    };
+    return { state, dispatch, getJson };
+  }
+  const selected = (report) => report.attemptReceipts.selected.map(({ runId }) => Number(runId)).sort((a, b) => a - b);
+  const edited = (change) => (text) => {
+    const value = JSON.parse(text);
+    change(value);
+    return JSON.stringify(value);
+  };
+
+  it.each([
+    ['only even slots', [0, 2, 4]],
+    ['one slot', [0, 0, 0]],
+  ])('covers forty attempts in two runs when dispatched in %s, then names full coverage', (_, slots) => {
+    const { dispatch } = world();
+    const [first, second, third] = slots.map((slot) => dispatch(slot));
+
+    expect([...selected(first), ...selected(second)].sort((a, b) => a - b)).toEqual(ids(1000, 40));
+    expect(second.selection).toMatchObject({ mode: 'verified-receipts', verifiedCovered: 20 });
+    expect(third.selection).toMatchObject({
+      mode: 'verified-receipts',
+      verifiedCovered: 40,
+      historicalCoverage: { complete: true, coverageComplete: true, uncoveredCount: 0 },
+    });
+    // Historical coverage is not evidence that the unselected artifacts are still available now.
+    expect(third.status).toBe('incomplete');
+  });
+
+  it('writes positive and negative rows under the exact reconciler and attempt identities', () => {
+    const { state, dispatch } = world(3);
+    state.noReport.add(1001);
+    state.sources[2] = source(1002, { updated_at: new Date(START - 60_000).toISOString() });
+    const { attemptReceipts, issues } = dispatch(0);
+
+    expect(attemptReceipts).toMatchObject({
+      schemaVersion: 1,
+      repository: REPO,
+      workflowId: '202',
+      reconciler: { runId: '90000', attempt: 1, headSha: RECONCILER_SHA },
+    });
+    expect(attemptReceipts.inspected).toEqual([
+      {
+        runId: '1000',
+        attempt: 1,
+        headSha: shaOf(1000),
+        status: 'present',
+        boundary: 'present',
+        observer: { runId: '51000', attempt: 1 },
+      },
+      expect.objectContaining({ runId: '1001', status: 'missing-trusted-record', boundary: 'present', observer: null }),
+      expect.objectContaining({ runId: '1002', status: 'deferred', boundary: null, observer: null }),
+    ]);
+    expect(issues.map(({ kind }) => kind)).toEqual(['analysis-artifact-missing']);
+  });
+
+  it('does not let permanently missing old attempts starve the rest, and never counts them as covered', () => {
+    const { state, dispatch } = world(60);
+    for (const id of ids(1000, 20)) state.noReport.add(id);
+    const seen = new Set([0, 0, 0].flatMap((slot) => selected(dispatch(slot))));
+    const last = dispatch(0);
+
+    expect(seen.size).toBe(60);
+    expect(last.selection.historicalCoverage).toMatchObject({ coverageComplete: false, uncoveredCount: 20 });
+    expect(selected(last)).toEqual(ids(1000, 20));
+  });
+
+  it('keeps reaching new attempts when later runs never leave a report', () => {
+    const { dispatch } = world(80);
+    const seen = new Set(selected(dispatch(0)));
+    for (let pass = 0; pass < 8; pass += 1) for (const id of selected(dispatch(0, { upload: false }))) seen.add(id);
+
+    expect([...seen].sort((a, b) => a - b)).toEqual(ids(1000, 80));
+    expect(dispatch(0).selection).toMatchObject({ mode: 'verified-receipts', verifiedCovered: 20, lostPasses: 8 });
+    expect(dispatch(0).selection.lostPasses).toBe(0);
+  });
+
+  it.each([1, 2, 3])('still gains a receipt for every attempt when %i of every few uploads are lost', (losses) => {
+    const { state, dispatch } = world(80);
+    for (const { id } of state.sources) state.noReport.add(id);
+    const recorded = new Set();
+    for (let cycle = 0; cycle < 16; cycle += 1) {
+      for (const id of selected(dispatch(0))) recorded.add(id);
+      for (let lost = 0; lost < losses; lost += 1) dispatch(0, { upload: false });
+    }
+
+    expect(recorded.size).toBe(80);
+  });
+
+  it('does not count a lost attempt as newer than a verified rerun of the same run', () => {
+    const { state } = world();
+    const attempts = state.sources.map((row) => ({
+      runId: String(row.id),
+      attempt: 1,
+      headSha: row.head_sha,
+      conclusion: 'failure',
+      completedAt: row.updated_at,
+    }));
+    const plan = planReceiptSelection(attempts, {
+      reports: [
+        {
+          identity: { runId: '90000', attempt: 2, headSha: RECONCILER_SHA },
+          checkedAt: new Date(START).toISOString(),
+          inspected: [],
+        },
+      ],
+      unusable: [{ runId: '90000', attempt: 1, updatedAt: new Date(START + SLOT).toISOString() }],
+      limit: 20,
+      inventoryComplete: true,
+      historyComplete: false,
+    });
+
+    expect(plan.lostPasses).toBe(0);
+    expect(plan.attempts).toEqual(attempts.slice(0, 20));
+  });
+
+  it('moves past an attempt whose lookup always fails, keeping it unknown and uncovered', () => {
+    const { state, dispatch } = world();
+    state.failing.add(1000);
+    const first = dispatch(0);
+    const second = dispatch(0);
+
+    expect(first).toMatchObject({
+      status: 'error',
+      attemptReceipts: { inspected: [{ runId: '1000', status: 'unknown' }] },
+    });
+    expect(first.attemptReceipts.selected).toHaveLength(20);
+    expect(selected(second)).toEqual(ids(1001, 20));
+    expect(second.status).toBe('incomplete');
+  });
+
+  it('selects a late older attempt and a new one first, and ignores removed ones', () => {
+    const { state, dispatch } = world();
+    dispatch(0);
+    dispatch(0);
+    state.sources = [source(1), ...state.sources.slice(5), source(2000)];
+    const next = dispatch(0);
+
+    expect(selected(next)).toEqual(expect.arrayContaining([1, 2000]));
+    expect(next.selection.historicalCoverage).toMatchObject({ complete: true, uncoveredCount: 2 });
+  });
+
+  it.each([
+    ['a count-only report', edited((value) => delete value.attemptReceipts), 'receipts-absent'],
+    ['a truncated payload', (text) => text.slice(0, -40), 'report-invalid-json'],
+    ['an oversized payload', (text) => text + ' '.repeat(1024 * 1024), 'report-byte-limit'],
+    [
+      'an unknown version',
+      edited((value) => (value.attemptReceipts.schemaVersion = 2)),
+      'receipts-version-unsupported',
+    ],
+    [
+      'another run identity',
+      edited((value) => (value.attemptReceipts.reconciler.runId = '5')),
+      'report-identity-mismatch',
+    ],
+    [
+      'another repository',
+      edited((value) => (value.attemptReceipts.repository = 'other/ph')),
+      'report-identity-mismatch',
+    ],
+    ['a future check time', edited((value) => (value.checkedAt = '2027-01-01T00:00:00.000Z')), 'report-time-invalid'],
+    ['a row that was not selected', edited((value) => value.attemptReceipts.selected.pop()), 'receipts-shape-invalid'],
+    [
+      'a stale source SHA',
+      edited((value) => {
+        value.attemptReceipts.selected[0].headSha = value.attemptReceipts.inspected[0].headSha = 'e'.repeat(40);
+      }),
+      'attempt-sha-conflict',
+    ],
+  ])('gives no credit to %s and says why', (_, edit, reason) => {
+    const { state, dispatch } = world();
+    dispatch(0);
+    state.edit = edit;
+    const next = dispatch(0);
+
+    expect(next.selection.verifiedCovered).toBe(0);
+    expect(next.selection.rejectedReports).toEqual([{ runId: '90000', attempt: 1, reason }]);
+    expect(next.selection.historicalCoverage).toMatchObject({ complete: false, coverageComplete: false });
+    expect(next.selection.mode).toBe('clock-rotation');
+  });
+
+  it('keeps using the verified reports when another one has expired, without claiming full coverage', () => {
+    const { state, dispatch } = world();
+    dispatch(0);
+    dispatch(0);
+    state.expired.add(90_000);
+    const next = dispatch(0);
+
+    expect(next.selection).toMatchObject({
+      mode: 'verified-receipts',
+      verifiedCovered: 20,
+      rejectedReports: [{ runId: '90000', reason: 'report-artifact-unusable' }],
+      historicalCoverage: { complete: false, coverageComplete: false },
+    });
+    const covered = JSON.parse(state.reports[1].text).attemptReceipts.selected.map(({ runId }) => Number(runId));
+    expect(selected(next).filter((id) => covered.includes(id))).toEqual([]);
+  });
+
+  it.each([
+    ['workflow', { workflow_id: 999 }],
+    ['branch', { head_branch: 'topic' }],
+    ['repository', { head_repository: { full_name: 'other/ph' } }],
+    ['event', { event: 'push' }],
+  ])('never downloads a report from a run with the wrong %s', (_, override) => {
+    const { state, dispatch } = world();
+    dispatch(0);
+    state.dispatchRun = () => override;
+    const readPriorReport = vi.fn();
+    const next = dispatch(0, { readPriorReport });
+
+    expect(readPriorReport).not.toHaveBeenCalled();
+    expect(next.selection.rejectedReports[0].reason).toBe('report-run-identity-unverified');
+  });
+
+  it('reads no history when every attempt fits in one pass or no reader is supplied', () => {
+    const small = world(20);
+    small.dispatch(0);
+    expect(small.dispatch(0).selection.mode).toBe('all');
+    expect(small.state.calls.some((endpoint) => endpoint.includes('event=workflow_dispatch'))).toBe(false);
+
+    const large = world();
+    const report = reconcileCiEvidence({
+      repo: REPO,
+      now: NOW,
+      rolloutSha: ROLLOUT,
+      getJson: large.getJson,
+      ancestorCheck: () => true,
+    });
+    expect(report.selection).toMatchObject({ mode: 'clock-rotation', historicalCoverage: null });
+    expect(report.attemptReceipts.reconciler).toBeNull();
+    expect(large.state.calls.some((endpoint) => endpoint.includes('event=workflow_dispatch'))).toBe(false);
+  });
+
+  it('rejects both copies when one report identity carries different contents', () => {
+    const { state, dispatch } = world();
+    dispatch(0);
+    const expected = {
+      repository: REPO,
+      workflowId: '202',
+      runId: '90000',
+      attempt: 1,
+      headSha: RECONCILER_SHA,
+      nowMs: START + SLOT,
+    };
+    const { report } = parseReceiptReport(state.reports[0].text, expected);
+    const attempts = state.sources.map((row) => ({
+      runId: String(row.id),
+      attempt: 1,
+      headSha: row.head_sha,
+      conclusion: 'failure',
+      completedAt: row.updated_at,
+    }));
+    const plan = (reports) =>
+      planReceiptSelection(attempts, { reports, limit: 20, inventoryComplete: true, historyComplete: true });
+
+    expect(plan([report, structuredClone(report)])).toMatchObject({ verifiedReports: 1, verifiedCovered: 20 });
+    const changed = structuredClone(report);
+    changed.inspected[0].status = 'unknown';
+    expect(plan([report, changed])).toMatchObject({
+      verifiedReports: 0,
+      verifiedCovered: 0,
+      rejected: [{ runId: '90000', attempt: 1, reason: 'inconsistent-duplicate-report' }],
+    });
+  });
+
+  it('shows the selection basis in the Markdown report', () => {
+    const { dispatch } = world();
+    dispatch(0);
+    expect(renderReconciliationMarkdown(dispatch(0))).toContain(
+      '- Attempt selection: verified-receipts (20 attempts covered by verified earlier reports; historical coverage incomplete)'
+    );
+  });
+
+  it('takes the reconciler identity only from the matching Actions run', () => {
+    const env = { GITHUB_RUN_ID: '90000', GITHUB_RUN_ATTEMPT: '2', GITHUB_SHA: 'C'.repeat(40) };
+
+    expect(reconcilerFromEnvironment('90000', env)).toEqual({ runId: '90000', attempt: 2, headSha: RECONCILER_SHA });
+    expect(reconcilerFromEnvironment('90001', env)).toBeNull();
+    expect(reconcilerFromEnvironment('90000', {})).toBeNull();
   });
 });

@@ -21,6 +21,9 @@
  *     (rollback to C for a refused and a thrown draw, and the next Undo going from C to B).
  *   - SCHEDULES: held publication (the navigation is parked at its publish step with an explicit gate, never a
  *     sleep), so a late completion of an older attempt arrives after a newer one has finished.
+ *   - FAILURE BEFORE DISPATCH: the newer navigation fails while it composes its layers, so it never gets an attempt of
+ *     its own; the accepted state is restored and the parked one is fenced.
+ *   - ROLLBACK FAILURE: the rollback dispatch throws; the attempt stays pending and keeps the accepted rollback target.
  *   - GUARDS: the anchor is reused only while the attempt, cursor, branch and every history row still match, one
  *     test per guard (each moves exactly the one thing that guard checks), and it is released on every way a
  *     navigation can end (accepted, refused, cancelled, a throwing finalizer).
@@ -42,20 +45,24 @@
  *     which path this file is on.
  *   - The durable compositor's own output. Its layers are drawn by the mocked `drawLayersToCanvas`, so it is only
  *     observed through the status the gate resolves with and the draws that follow, never through pixels.
- *   - A normal edit after the failure, and the downstream consumers (autosave: PEWORK-281 checkpoint 4).
+ *   - The downstream consumers: Save is in `save-dialog-pending-history.test.tsx`, autosave in
+ *     `AutoSaveContext.real-store-navigation.test.tsx`. Here only the pending flag they read is asserted.
  */
 import { act, render } from '@testing-library/react';
 import { useLayoutEffect } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import * as renderer from '../layer-renderer.ts';
+import * as historyReplayModule from '../history-replay.ts';
 import * as storeModule from '../StoreContext.tsx';
-import { StoreProvider, useStore } from '../StoreContext.tsx';
+import { StoreProvider, useStore, type StoreDispatch } from '../StoreContext.tsx';
 import { DocumentPresentationScope } from '../layer-presentation.ts';
+import { HistoryReplayEntryError } from '../history-replay.ts';
 import { useHistory } from '../useHistory.ts';
+import { toolProcessors } from '../../tools/toolProcessors.ts';
 import type { HistoryItem } from '../history-types.ts';
 import type { Layer } from '../layer-types.ts';
-import { OPEN_DOCUMENT_ACTION, SET_LAYER_OPACITY_ACTION } from '../../util/constants.ts';
+import { OPEN_DOCUMENT_ACTION, SET_LAYER_OPACITY_ACTION, TOOL_ACTION } from '../../util/constants.ts';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -120,6 +127,44 @@ function loadDocument(api: { dispatch: (action: never) => void }, documentId: st
   );
 }
 
+/** Loads one raster-tool entry between the opening state and two later layer-opacity states. */
+function loadRasterDocument(api: { dispatch: (action: never) => void }, documentId: string) {
+  const bitmap = new OffscreenCanvas(size.width, size.height);
+  const layer: Layer = {
+    ...baseLayer(),
+    bitmap,
+    source: { kind: 'image', bitmap, isBedrock: true, size },
+  };
+  const history: HistoryItem[] = [
+    {
+      id: `${documentId}-open`,
+      layerId: 'L',
+      actionName: OPEN_DOCUMENT_ACTION,
+      documentSource: { layers: { L: layer }, size, frame },
+    },
+    { id: `${documentId}-paint`, layerId: 'L', actionName: TOOL_ACTION, args: { toolName: 'shape' } },
+    { id: `${documentId}-B`, layerId: 'L', actionName: SET_LAYER_OPACITY_ACTION, args: { opacity: 0.8 } },
+    { id: `${documentId}-C`, layerId: 'L', actionName: SET_LAYER_OPACITY_ACTION, args: { opacity: 0.7 } },
+    { id: `${documentId}-redo`, layerId: 'L', actionName: SET_LAYER_OPACITY_ACTION, args: { opacity: 0.6 } },
+  ];
+  act(() =>
+    api.dispatch({
+      type: 'REPLACE_DOCUMENT',
+      payload: {
+        documentId,
+        history,
+        historyIndex: 3,
+        updates: {
+          layers: { L: { ...layer, opacity: 0.7 } },
+          totalSize: size,
+          documentFrame: frame,
+          activeLayerId: 'L',
+        },
+      },
+    } as never)
+  );
+}
+
 /** Mounts the provider with three `useHistory` consumers on it and loads document D at C (cursor 3, opacity 0.7). */
 function mount() {
   function useProbe() {
@@ -142,6 +187,7 @@ function mount() {
   loadDocument(api, 'D');
   return Object.assign(() => api, {
     load: (documentId: string, opacityOffset = 0) => loadDocument(api, documentId, opacityOffset),
+    loadRaster: (documentId: string) => loadRasterDocument(api, documentId),
   });
 }
 
@@ -151,6 +197,25 @@ type Probe = ReturnType<typeof mount>;
 const view = (p: Probe) => {
   const s = p().store.getCurrentState();
   return [s.historyIndex, p().store.historyIndex, s.layers.L.opacity] as const;
+};
+
+const logicalState = (p: Probe) => {
+  const state = p().store.getCurrentState();
+  return {
+    documentId: state.documentId,
+    documentRevision: state.documentRevision,
+    branchRevision: state.branchRevision,
+    history: state.history,
+    historyIndex: state.historyIndex,
+    layers: state.layers,
+    deletedLayers: state.deletedLayers,
+    activeLayerId: state.activeLayerId,
+    totalSize: state.totalSize,
+    documentFrame: state.documentFrame,
+    selections: state.selections,
+    activeSelectionId: state.activeSelectionId,
+    hasUnsavedChanges: state.hasUnsavedChanges,
+  };
 };
 
 type DrawMode = 'ok' | 'false' | 'throw';
@@ -287,7 +352,7 @@ type Held = { release: () => void; attempt: number | undefined };
  * Parks the next `count` navigations at their publish step (the `await` in `useHistory`) until released,
  * in call order. Everything else about the provider is real: the gate wraps the provider's own publish function.
  */
-function holdPublishes(count: number) {
+function holdPublishes(count: number, wrapDispatch: (dispatch: StoreDispatch) => StoreDispatch = (d) => d) {
   const realUseStore = storeModule.useStore;
   const held: Held[] = [];
   let remaining = count;
@@ -307,7 +372,7 @@ function holdPublishes(count: number) {
           });
         },
       },
-      dispatch,
+      wrapDispatch(dispatch),
     ];
   });
   return held;
@@ -469,6 +534,339 @@ describe('held publication: an older attempt completes after a newer one', () =>
     const rolledBack = p().store.getCurrentState();
     expect([rolledBack.documentId, rolledBack.historyIndex]).toEqual(['D2', 3]);
     expect(rolledBack.layers.L.opacity).toBeCloseTo(0.65, 10);
+  });
+});
+
+describe('failure before the newer navigation publishes', () => {
+  it('an allocation rejection after A rasterizes provisional data restores C and fences parked B from a late paint', async () => {
+    const held = holdPublishes(1);
+    const p = mount();
+    p.loadRaster('raster-replay');
+    const accepted = logicalState(p);
+    expect([accepted.historyIndex, accepted.history.length]).toEqual([3, 5]); // C is accepted with one redo row
+    const spy = draw('ok');
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const allocations: OffscreenCanvas[] = [];
+    const paintMarker = vi.fn();
+    const rasterProcessor = vi
+      .spyOn(toolProcessors.shape, 'imageProcessor')
+      .mockImplementation(({ size: rasterSize }) => () => {
+        const provisional = new OffscreenCanvas(rasterSize.width, rasterSize.height);
+        const context = provisional.getContext('2d');
+        if (!context) throw new Error('injected raster context unavailable');
+        context.fillRect = paintMarker;
+        context.fillStyle = '#e02020';
+        context.fillRect(0, 0, rasterSize.width, rasterSize.height);
+        allocations.push(provisional);
+        return [provisional];
+      });
+
+    let parkedUndo!: Promise<void>;
+    await act(async () => {
+      parkedUndo = p().a.undo(); // C to B, held before publication reaches the canvas
+    });
+    expect(view(p)).toEqual([2, 2, 0.8]);
+    expect(allocations).toHaveLength(1);
+    expect(p().store.getCurrentState().layers.L.tmpCanvas).toBe(allocations[0]);
+    expect(spy).not.toHaveBeenCalled();
+
+    const realReplay = historyReplayModule.replayHistory;
+    const discarded: unknown[] = [];
+    const failedReplay = vi
+      .spyOn(historyReplayModule, 'replayHistory')
+      .mockImplementation((history, targetIndex, initialSize, dependencies, initialFrame) => {
+        return realReplay(
+          history,
+          targetIndex,
+          initialSize,
+          {
+            ...dependencies,
+            applyRasterTool: (layer, args, context) => {
+              // The real callback has allocated and painted a raster by now; replay wraps this throw in its typed
+              // entry error. Recorded, not asserted here: replay would catch a failed assertion.
+              discarded.push(dependencies.applyRasterTool(layer, args, context).tmpCanvas);
+              throw new Error('injected allocation rejection after provisional raster output');
+            },
+          },
+          initialFrame
+        );
+      });
+
+    await act(async () => {
+      await p().b.undo(); // newer B to A fails after the actual raster processor returns provisional output
+    });
+    expect(failedReplay).toHaveBeenCalledTimes(1);
+    expect(rasterProcessor).toHaveBeenCalledTimes(2);
+    expect(allocations).toHaveLength(2);
+    expect(discarded).toHaveLength(1);
+    expect(discarded[0]).toBe(allocations[1]);
+    expect(paintMarker).toHaveBeenCalledTimes(2);
+    expect(paintMarker).toHaveBeenCalledWith(0, 0, size.width, size.height);
+    expect(logicalState(p)).toEqual(accepted);
+    expect(pending(p)).toBe(false);
+    expect(p().store.getCurrentState().durableStatus).toBe('unavailable');
+    expect(errors).toHaveBeenCalledWith('History replay is unavailable', expect.any(HistoryReplayEntryError));
+    expect(spy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      held[0].release();
+      await parkedUndo;
+    });
+    expect(logicalState(p)).toEqual(accepted);
+    expect(spy).not.toHaveBeenCalled();
+
+    failedReplay.mockRestore();
+    await act(async () => {
+      await p().c.redo(); // the restored redo row is usable and retries the raster entry
+    });
+    expect(view(p)).toEqual([4, 4, 0.6]);
+    expect(allocations).toHaveLength(3);
+    expect(spy).toHaveBeenCalledTimes(1);
+
+    const beforeEdit = p().store.getCurrentState();
+    await act(async () => {
+      p().dispatch({
+        type: 'COMMIT_DOCUMENT_EDIT',
+        payload: {
+          updates: { layers: { L: { ...beforeEdit.layers.L, opacity: 0.4 } } },
+          historyItem: {
+            id: 'post-recovery-edit',
+            layerId: 'L',
+            actionName: SET_LAYER_OPACITY_ACTION,
+            args: { opacity: 0.4 },
+          },
+        },
+      } as never);
+    });
+    expect(view(p)).toEqual([5, 5, 0.4]);
+    expect(p().store.getCurrentState().hasUnsavedChanges).toBe(true);
+  });
+
+  it('a replay-entry allocation failure after B was accepted preserves B', async () => {
+    const held = holdPublishes(1);
+    const p = mount();
+    const spy = draw('ok');
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    let parkedUndo!: Promise<void>;
+    await act(async () => {
+      parkedUndo = p().a.undo(); // C to B, held before publication reaches the canvas
+    });
+    held[0].release();
+    await act(async () => {
+      await parkedUndo;
+    });
+    const acceptedB = logicalState(p);
+    expect(view(p)).toEqual([2, 2, 0.8]);
+    expect(pending(p)).toBe(false);
+    expect(spy).toHaveBeenCalledTimes(1);
+
+    const realReplay = historyReplayModule.replayHistory;
+    const composed: number[] = [];
+    const failedReplay = vi.spyOn(historyReplayModule, 'replayHistory').mockImplementation((...args) => {
+      composed.push(realReplay(...args).layers.L.opacity);
+      throw new HistoryReplayEntryError('AD', SET_LAYER_OPACITY_ACTION, new Error('injected allocation rejection'));
+    });
+
+    await act(async () => {
+      await p().b.undo(); // newer B to A fails before dispatch, after B was already accepted
+    });
+    expect(failedReplay).toHaveBeenCalledTimes(1);
+    expect(composed).toEqual([0.9]);
+    expect(logicalState(p)).toEqual(acceptedB);
+    expect(pending(p)).toBe(false);
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * Parks the next `held` publishes and makes chosen store actions throw, as a throwing reducer would. `replaysAllowed`
+ * counts the `APPLY_HISTORY_REPLAY` dispatches that still go through: with 1, a navigation moves the store and its
+ * rollback throws.
+ */
+function failDispatches(held = 0) {
+  const control = { replaysAllowed: Number.POSITIVE_INFINITY, statusThrows: false };
+  const parked = holdPublishes(held, (dispatch) => (action) => {
+    if (action.type === 'SET_DURABLE_STATUS' && control.statusThrows) throw new Error('status dispatch failed');
+    if (action.type === 'APPLY_HISTORY_REPLAY') {
+      if (control.replaysAllowed <= 0) throw new Error('rollback dispatch failed');
+      control.replaysAllowed -= 1;
+    }
+    return dispatch(action);
+  });
+  return Object.assign(control, { parked });
+}
+
+/** Runs a navigation and returns what it rejected with, or null. */
+async function rejection(navigate: () => Promise<void>) {
+  let error: unknown = null;
+  await act(async () => {
+    await navigate().catch((reason: unknown) => {
+      error = reason;
+    });
+  });
+  return error;
+}
+
+describe('a Save completes while the navigation composes, which makes only its durable projection stale', () => {
+  /** Undo from C, with the metadata batch Save sends landing before the provider's real publish has finished. */
+  async function undoDuringSave(mode: DrawMode) {
+    const statuses = observePublishStatuses();
+    const p = mount();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    act(() => p().dispatch({ type: 'SET_HAS_UNSAVED_CHANGES', payload: true }));
+    const accepted = logicalState(p);
+    const spy = draw(mode);
+    await act(async () => {
+      const navigation = p().a.undo();
+      p().dispatch({ type: 'BATCH_UPDATES', payload: { fileName: 'saved.png', hasUnsavedChanges: false } });
+      await navigation;
+    });
+    expect(statuses).toEqual(['stale']);
+    expect(p().store.getCurrentState().fileName).toBe('saved.png');
+    return { p, accepted, spy };
+  }
+
+  it('the Undo is kept: B is painted from the layers in the store and accepted', async () => {
+    const { p, spy } = await undoDuringSave('ok');
+    expect(view(p)).toEqual([2, 2, 0.8]);
+    expect(spy.mock.calls.map(([, layers]) => layers[0].opacity)).toEqual([0.8]);
+    expect(pending(p)).toBe(false);
+    expect(anchorOf(p)).toBeNull();
+  });
+
+  it.each(['false', 'throw'] as const)('a refused draw (%s) restores exactly C and ends the attempt', async (mode) => {
+    const { p, accepted, spy } = await undoDuringSave(mode);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(logicalState(p)).toEqual(accepted); // C, still marked unsaved: the safe direction
+    expect(pending(p)).toBe(false);
+    expect(anchorOf(p)).toBeNull();
+  });
+});
+
+describe('a rollback that throws: the unpainted state is never taken for an accepted one', () => {
+  /** C accepted, the Undo to B refused, and its rollback throws: the store is stuck at the unpainted B. */
+  async function stuckAtB() {
+    const control = failDispatches();
+    const p = mount();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const accepted = logicalState(p);
+    draw('false');
+    control.replaysAllowed = 1;
+    expect(await rejection(() => p().a.undo())).toEqual(new Error('rollback dispatch failed'));
+    expect(view(p)).toEqual([2, 2, 0.8]);
+    expect(pending(p)).toBe(true); // Save and autosave refuse while this holds
+    control.replaysAllowed = Number.POSITIVE_INFINITY;
+    return { p, accepted };
+  }
+
+  it('the next refused navigation restores exactly C and ends the attempt', async () => {
+    const { p, accepted } = await stuckAtB();
+    await act(async () => {
+      await p().b.undo(); // to A, refused
+    });
+    expect(logicalState(p)).toEqual(accepted);
+    expect(pending(p)).toBe(false);
+    expect(anchorOf(p)).toBeNull();
+  });
+
+  it('a navigation that fails before it dispatches also restores exactly C and ends the attempt', async () => {
+    const { p, accepted } = await stuckAtB();
+    vi.spyOn(historyReplayModule, 'replayHistory').mockImplementation(() => {
+      throw new Error('injected allocation rejection');
+    });
+    await act(async () => {
+      await p().b.undo();
+    });
+    expect(logicalState(p)).toEqual(accepted);
+    expect(pending(p)).toBe(false);
+  });
+
+  it('an ordinary edit does not end the attempt, because it is built on the unpainted B; an accepted navigation does', async () => {
+    const { p } = await stuckAtB();
+    const { layers } = p().store.getCurrentState();
+    act(() =>
+      p().dispatch({
+        type: 'COMMIT_DOCUMENT_EDIT',
+        payload: {
+          updates: { layers: { L: { ...layers.L, opacity: 0.4 } } },
+          historyItem: { id: 'E', layerId: 'L', actionName: SET_LAYER_OPACITY_ACTION, args: { opacity: 0.4 } },
+        },
+      })
+    );
+    expect(view(p)).toEqual([3, 3, 0.4]); // the edit is kept
+    expect(pending(p)).toBe(true);
+    draw('ok');
+    await act(async () => {
+      await p().b.undo();
+    });
+    expect(view(p)).toEqual([2, 2, 0.8]); // B, now painted
+    expect(pending(p)).toBe(false);
+  });
+
+  it('B parked, A fails before it dispatches and the restore throws: B stays fenced and C is still the rollback target', async () => {
+    const control = failDispatches(1);
+    const held = control.parked;
+    const p = mount();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const accepted = logicalState(p);
+    const spy = draw('ok');
+    let first!: Promise<void>;
+    await act(async () => {
+      first = p().a.undo(); // B, parked
+    });
+    const failedReplay = vi.spyOn(historyReplayModule, 'replayHistory').mockImplementation(() => {
+      throw new Error('injected allocation rejection');
+    });
+    control.replaysAllowed = 0;
+    expect(await rejection(() => p().b.undo())).toEqual(new Error('rollback dispatch failed'));
+    expect(view(p)).toEqual([2, 2, 0.8]);
+    expect(pending(p)).toBe(true);
+    await act(async () => {
+      held[0].release();
+      await first;
+    });
+    expect(spy).not.toHaveBeenCalled(); // the late B painted nothing
+    expect(pending(p)).toBe(true); // and did not end the newer attempt
+    control.replaysAllowed = Number.POSITIVE_INFINITY;
+    failedReplay.mockRestore();
+    draw('false');
+    await act(async () => {
+      await p().c.undo(); // refused
+    });
+    expect(logicalState(p)).toEqual(accepted);
+    expect(pending(p)).toBe(false);
+  });
+});
+
+describe('a completed rollback always ends its attempt', () => {
+  it('the status report throws after C is restored: nothing stays pending', async () => {
+    const control = failDispatches();
+    const p = mount();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const accepted = logicalState(p);
+    draw('false');
+    control.statusThrows = true;
+    expect(await rejection(() => p().a.undo())).toBeNull();
+    expect(logicalState(p)).toEqual(accepted);
+    expect(pending(p)).toBe(false);
+    expect(anchorOf(p)).toBeNull();
+  });
+
+  it('the finalizer throws after C is restored: the attempt is cancelled', async () => {
+    observeFinalize({
+      finalizeHistoryReplayPresentation: () => {
+        throw new Error('finalize failed');
+      },
+    });
+    const p = mount();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const accepted = logicalState(p);
+    draw('false');
+    expect(await rejection(() => p().a.undo())).toBeNull();
+    expect(logicalState(p)).toEqual(accepted);
+    expect(pending(p)).toBe(false);
+    expect(anchorOf(p)).toBeNull();
   });
 });
 

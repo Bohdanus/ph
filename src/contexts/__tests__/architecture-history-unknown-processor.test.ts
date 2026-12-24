@@ -12,10 +12,9 @@
  * `convertLegacyHistorySafely` wrapper the store uses), and the single-entry append plan
  * (`planHistoryAppend`).
  *
- * BASELINE is what the code does today and is asserted exactly. DESIRED is the wording of the ticket
- * (typed refusal for a truly unknown id, recognized metadata still compatible) and is written as
- * `it.fails`, so it is red the day the code reaches it and the marker is removed by whoever changes
- * the behaviour. Nothing here chooses the policy: it is a matrix for the history owner (PEWORK-89).
+ * One classification (`classifyHistoryProcessor`) serves replay and conversion: a recognized
+ * pixel-free entry is metadata that changes nothing and withholds nothing, while a name or version
+ * nobody implements is refused with a typed error and never skipped.
  *
  * REACHABILITY, traced in the source: every pixel-free tool's area component states in its header
  * that it dispatches no `TOOL_ACTION` (Eyedropper, Ruler, Color Sampler; Hand, Zoom and Rotate View
@@ -168,38 +167,41 @@ describe('control: a registered pixel operation', () => {
 });
 
 describe('a recognized pixel-free tool (the metadata-only entry)', () => {
-  it.each(PIXEL_FREE_TOOLS)(
-    'BASELINE %s: legacy replay SKIPS it; durable conversion REFUSES it as an unknown processor',
-    (name) => {
-      const args = { toolName: name } as unknown as ToolArgs;
+  it.each(PIXEL_FREE_TOOLS)('%s: replay and durable conversion both keep the strokes around it', (name) => {
+    const items = [
+      tool('a', brushArgs),
+      tool('pixel-free', { toolName: name } as unknown as ToolArgs),
+      tool('b', brushArgs),
+    ];
+    expect(legacyReplay(...items).outcome).toEqual({ kind: 'applied', strokes: 2 });
 
-      // Legacy replay: no processor resolves, the entry is skipped, the strokes around it still run.
-      expect(legacyReplay(tool('a', brushArgs), tool('pixel-free', args), tool('b', brushArgs))).toMatchObject({
-        outcome: { kind: 'applied', strokes: 2 },
-        entries: 3,
-      });
-      expect(legacyReplay(tool('pixel-free', args)).outcome).toEqual({ kind: 'skipped' });
+    const registry = new AssetRegistry();
+    const { safe } = durable(registry, ...items);
+    expect(safe.status).toBe('current');
+    expect(safe.diagnostics).toEqual([]);
+    expect(safe.document?.history.map((entry) => entry.id)).toEqual(['a', 'b']);
+    // The metadata row keeps its own legacy cursor, which shows the document after stroke `a`.
+    expect(safe.legacyCursorToDurableCursor).toEqual([-1, 0, 0, 1]);
+    registry.shutdown();
+  });
 
-      // Durable conversion: the same entry is an `unsupported-history-feature` diagnostic whose message
-      // names an unknown processor.
-      const registry = new AssetRegistry();
-      const { loose, safe } = durable(registry, tool('pixel-free', args));
-      expect(loose.diagnostics).toHaveLength(1);
-      expect(loose.diagnostics[0]).toMatchObject({
-        historyId: 'pixel-free',
-        severity: 'error',
-        code: 'unsupported-history-feature',
-      });
-      expect(loose.diagnostics[0]?.message).toBe(`Unknown processor ${name}`);
-      expect(loose.document.history).toHaveLength(0);
-      // The safe converter the store uses withholds the document, so the legacy path stays in charge.
-      expect(safe.status).toBe('partial');
-      expect(safe.document).toBeNull();
-      registry.shutdown();
-    }
-  );
+  it.each([
+    [0, 'invalid-version'],
+    [null, 'invalid-version'],
+    [2, 'unsupported-version'],
+  ])('is not metadata at the recorded version %s: both paths refuse it', (version, code) => {
+    const item = tool('pixel-free', { toolName: 'eyedropper' } as unknown as ToolArgs, {
+      processorVersion: version as number,
+    });
+    expect(legacyReplay(item).outcome).toEqual({ kind: 'refused', code });
+    const registry = new AssetRegistry();
+    const { safe } = durable(registry, item);
+    expect(safe.status).toBe('partial');
+    expect(safe.document).toBeNull();
+    registry.shutdown();
+  });
 
-  it('BASELINE: the append plan refuses it too, and plans no durable entry', () => {
+  it('the append plan leaves it to the legacy entry and plans no durable entry', () => {
     const plan = planHistoryAppend({
       item: { actionName: TOOL_ACTION, layerId, args: { toolName: 'eyedropper' } as unknown as ToolArgs },
       timeline: { entries: [baseline], cursor: 0, branchRevision: 0 },
@@ -210,27 +212,24 @@ describe('a recognized pixel-free tool (the metadata-only entry)', () => {
     expect(plan.durableEntry).toBeNull();
     expect(plan.diagnostics.map((d) => d.code)).toEqual(['unsupported-history-feature']);
   });
-
-  // DESIRED, ticket wording "recognized metadata remains compatible": the durable path would treat
-  // a pixel-free entry as the legacy path does, a no-op that does not withhold the document.
-  it.fails('DESIRED: durable conversion does not withhold the document for a recognized pixel-free entry', () => {
-    const registry = new AssetRegistry();
-    const { safe } = durable(registry, tool('a', brushArgs), tool('pixel-free', { toolName: 'eyedropper' } as never));
-    registry.shutdown();
-    expect(safe.status).toBe('current');
-  });
 });
 
 describe('a tool id nothing has ever heard of', () => {
-  it('BASELINE: legacy replay SKIPS it silently and replays the strokes around it', () => {
-    expect(legacyReplay(tool('a', brushArgs), tool('unknown', unknownArgs), tool('b', brushArgs))).toMatchObject({
-      outcome: { kind: 'applied', strokes: 2 },
-      entries: 3,
-    });
-    expect(legacyReplay(tool('unknown', unknownArgs)).outcome).toEqual({ kind: 'skipped' });
+  it('legacy replay refuses the whole navigation with a typed error naming the entry', () => {
+    expect(legacyReplay(tool('unknown', unknownArgs)).outcome).toEqual({ kind: 'refused', code: 'unknown-processor' });
+    const history = [baseline, tool('a', brushArgs), tool('unknown', unknownArgs), tool('b', brushArgs)];
+    const dependencies: HistoryReplayDependencies = {
+      createLayer: ({ layerId: id }) => blankLayer(id),
+      applyRasterTool: (layer) => layer,
+    };
+    expect(() => replayHistory(history, 3, size, dependencies)).toThrow(
+      expect.objectContaining({ name: 'HistoryReplayEntryError', historyId: 'unknown' })
+    );
+    // A cursor before the entry is still reachable.
+    expect(() => replayHistory(history, 1, size, dependencies)).not.toThrow();
   });
 
-  it('BASELINE: durable conversion refuses it with a typed per-entry diagnostic and withholds the document', () => {
+  it('durable conversion refuses it with a typed per-entry diagnostic and withholds the document', () => {
     const registry = new AssetRegistry();
     const { loose, safe } = durable(registry, tool('a', brushArgs), tool('unknown', unknownArgs), tool('b', brushArgs));
     expect(loose.diagnostics).toHaveLength(1);
@@ -247,7 +246,7 @@ describe('a tool id nothing has ever heard of', () => {
     registry.shutdown();
   });
 
-  it('BASELINE: the append plan refuses it and plans no durable entry', () => {
+  it('the append plan refuses it and plans no durable entry', () => {
     const plan = planHistoryAppend({
       item: { actionName: TOOL_ACTION, layerId, args: unknownArgs },
       timeline: { entries: [baseline], cursor: 0, branchRevision: 0 },
@@ -257,13 +256,6 @@ describe('a tool id nothing has ever heard of', () => {
     });
     expect(plan.durableEntry).toBeNull();
     expect(plan.diagnostics.map((d) => d.code)).toEqual(['unsupported-history-feature']);
-  });
-
-  // DESIRED, ticket wording "typed refusal for truly unknown where required": legacy replay of a
-  // truly unknown id fails closed with a ProcessorVersionError (as it does for an unsupported
-  // version) instead of silently dropping the stroke.
-  it.fails('DESIRED: legacy replay refuses a truly unknown id with a typed error', () => {
-    expect(legacyReplay(tool('unknown', unknownArgs)).outcome).toEqual({ kind: 'refused', code: 'unknown-processor' });
   });
 });
 
@@ -288,7 +280,7 @@ describe('a tool the registry dropped but whose old implementation is still kept
 
   it('is still unknown to every path once the retired implementation is gone too', () => {
     withProcessorRegistryForTesting({ current: {}, retired: {} }, () => {
-      expect(legacyReplay(tool('old', ghostArgs)).outcome).toEqual({ kind: 'skipped' });
+      expect(legacyReplay(tool('old', ghostArgs)).outcome).toEqual({ kind: 'refused', code: 'unknown-processor' });
       const registry = new AssetRegistry();
       const { loose, safe } = durable(registry, tool('old', ghostArgs));
       expect(loose.diagnostics[0]?.message).toBe(`Unknown processor ${GHOST}`);
@@ -317,29 +309,26 @@ describe('a recorded processor version nobody implements', () => {
     ['version 2 while the registry is at 1', 2, 'unsupported-version'],
   ];
 
-  it.each(versions)('BASELINE %s: legacy replay refuses it, closed, with the typed code', (_label, version, code) => {
+  it.each(versions)('%s: legacy replay refuses it, closed, with the typed code', (_label, version, code) => {
     const result = legacyReplay(tool('old', brushArgs, { processorVersion: version as number }));
     expect(result.outcome).toEqual({ kind: 'refused', code });
   });
 
-  it.each(versions)(
-    'BASELINE %s: durable conversion refuses it per entry and withholds the document',
-    (_label, version) => {
-      const registry = new AssetRegistry();
-      const { loose, safe } = durable(registry, tool('old', brushArgs, { processorVersion: version as number }));
-      expect(loose.diagnostics).toHaveLength(1);
-      expect(loose.diagnostics[0]).toMatchObject({
-        historyId: 'old',
-        severity: 'error',
-        code: 'unsupported-history-feature',
-      });
-      expect(safe.status).toBe('partial');
-      expect(safe.document).toBeNull();
-      registry.shutdown();
-    }
-  );
+  it.each(versions)('%s: durable conversion refuses it per entry and withholds the document', (_label, version) => {
+    const registry = new AssetRegistry();
+    const { loose, safe } = durable(registry, tool('old', brushArgs, { processorVersion: version as number }));
+    expect(loose.diagnostics).toHaveLength(1);
+    expect(loose.diagnostics[0]).toMatchObject({
+      historyId: 'old',
+      severity: 'error',
+      code: 'unsupported-history-feature',
+    });
+    expect(safe.status).toBe('partial');
+    expect(safe.document).toBeNull();
+    registry.shutdown();
+  });
 
-  it.each(versions)('BASELINE %s: the append plan refuses it and plans no durable entry', (_label, version) => {
+  it.each(versions)('%s: the append plan refuses it and plans no durable entry', (_label, version) => {
     const plan = planHistoryAppend({
       item: { actionName: TOOL_ACTION, layerId, args: brushArgs, processorVersion: version as number },
       timeline: { entries: [baseline], cursor: 0, branchRevision: 0 },

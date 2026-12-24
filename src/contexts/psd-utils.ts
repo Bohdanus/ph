@@ -8,6 +8,12 @@ import { getLayerPresentationBounds } from './affine-transform.ts';
 import { documentFrameSize, resolveDocumentFrame, type DocumentFrame } from './document-frame.ts';
 import { MAX_PSD_PIXELS } from '../util/raster-limits.ts';
 import { psdLayerOrder, readPsdBackgroundMarker, type PsdBackgroundMarker } from './psd-background.ts';
+import { visitPsdRecords } from './psd-preflight.ts';
+
+const MAX_PSD_LAYERS = 2000;
+
+/** The most bytes `ag-psd` allocates to stand in for data a file claims past its own end. */
+const CODEC_PADDING_BYTES = 100 * 1024 * 1024;
 
 export interface PsdDocument {
   size: Size;
@@ -86,8 +92,48 @@ export function validatePsdHeader(buffer: ArrayBuffer): Size {
   return size;
 }
 
+/**
+ * Applies the importer's layer and raster limits to the records in the file, before the codec builds
+ * anything from them. The importer applies them again to what the codec returns.
+ */
+function admitPsdLayers(buffer: ArrayBuffer, size: Size) {
+  let pixels = size.width * size.height;
+  let count = 0;
+  visitPsdRecords(buffer, ({ kind, width, height }) => {
+    if (++count > MAX_PSD_LAYERS) throw new Error('PSD has too many layers (maximum 2000)');
+    if (kind === 'group') return;
+    const raster = { width: Math.max(1, width), height: Math.max(1, height) };
+    validateSize(raster);
+    pixels += raster.width * raster.height;
+    if (pixels > MAX_PSD_PIXELS) throw new Error('PSD exceeds the 64 megapixel total raster budget');
+  });
+}
+
+/**
+ * Turns the codec's log into import warnings, and stops it from allocating padding without limit.
+ * With `debug` on, `ag-psd` logs each read past the end of the file before it allocates the padding,
+ * so throwing here refuses that read. The padding shares the RGBA byte size of the raster budget.
+ */
+function codecLog(warnings: string[]) {
+  let padding = 0;
+  return (...messages: unknown[]) => {
+    const message = messages.join(' ');
+    if (message === 'Reading bytes exceeding buffer length') {
+      padding += CODEC_PADDING_BYTES;
+      if (padding > MAX_PSD_PIXELS * 4) throw new Error('PSD claims too much data past the end of the file');
+      return;
+    }
+    // Emitted only because `debug` is on.
+    if (message === 'Exceeded section limits' || message === 'Unread section data') return;
+    // Patterns are left unread on purpose; see `totalMemoryLimit` below.
+    if (/^Unread \d+ bytes left for additional info: Pat[t23]$/.test(message)) return;
+    warnings.push(`PSD reader: ${message}`);
+  };
+}
+
 export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {}): Promise<PsdDocument> {
   const size = validatePsdHeader(buffer);
+  admitPsdLayers(buffer, size);
   const { readPsd, getLayerImageData, getCompositeImageData } = await import('ag-psd');
   const layers: LayersRecord = {};
   const warnings: string[] = [];
@@ -96,7 +142,11 @@ export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {})
     skipThumbnail: true,
     skipLinkedFilesData: true,
     logMissingFeatures: true,
-    log: (...messages: unknown[]) => warnings.push(`PSD reader: ${messages.join(' ')}`),
+    debug: true,
+    log: codecLog(warnings),
+    // With raw pixel data this limits only pattern rasters, which the importer never uses. A finite
+    // limit would not hold: a pattern with inverted bounds has a negative size and raises it.
+    totalMemoryLimit: -Infinity,
   });
   if (psd.colorMode === 1) warnings.push('Grayscale PSD converted to RGB.');
   const marker = readPsdBackgroundMarker(options.background);
@@ -105,7 +155,7 @@ export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {})
   let count = 0;
   function visit(children: PsdLayer[], visible = true, opacity = 1, locked = false) {
     for (const source of children) {
-      if (++count > 2000) throw new Error('PSD has too many layers (maximum 2000)');
+      if (++count > MAX_PSD_LAYERS) throw new Error('PSD has too many layers (maximum 2000)');
       const name = source.name ?? 'Layer';
       const warn = (message: string) => warnings.push(`"${name}": ${message}`);
       for (const key of [
@@ -277,7 +327,7 @@ export async function savePsd(
   const exportSize = documentFrameSize(documentFrame);
   validateSize(exportSize);
   const sorted = psdLayerOrder(layers);
-  if (sorted.length > 2000) throw new Error('PSD has too many layers (maximum 2000)');
+  if (sorted.length > MAX_PSD_LAYERS) throw new Error('PSD has too many layers (maximum 2000)');
   let pixels = exportSize.width * exportSize.height;
   const prepared = sorted.map((layer) => {
     if (![layer.pos.x, layer.pos.y].every((n) => Number.isFinite(n) && Math.abs(n) <= 0x7fffffff - 30000)) {

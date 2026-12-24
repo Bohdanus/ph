@@ -2384,6 +2384,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         releasingDocumentIdsRef.current.has(action.payload.documentId)
       )
         return;
+      // Parking keeps the outgoing state as accepted, so a navigation that may still be rolled back must settle first. A
+      // replacement that does not retain the outgoing document discards that state and is not held up.
+      if (
+        action.payload.retainOutgoing &&
+        currentState.documentId !== action.payload.documentId &&
+        hasPendingHistoryReplayPresentation(currentState.documentId, currentState.documentRevision)
+      )
+        return;
       const nextFrame = replacementFrame(currentState, action.payload);
       const converted = appendBoundaryDiagnostics(
         buildDurableDocument(

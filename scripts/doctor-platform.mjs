@@ -16,6 +16,61 @@ function decodeMountPath(value) {
   return value.replace(/\\([0-7]{3})/g, (_match, octal) => String.fromCharCode(Number.parseInt(octal, 8)));
 }
 
+// Filesystem types the doctor recognises. Anything outside both lists is "unknown" and does not qualify: a
+// reassuring PASS needs positive evidence that the checkout is on a local POSIX filesystem.
+// Known limit: a layered type (overlay, aufs, ecryptfs) says nothing about where its layers live, so it is accepted
+// on its name alone.
+const LOCAL_TYPES = new Set([
+  'ext2',
+  'ext3',
+  'ext4',
+  'xfs',
+  'btrfs',
+  'zfs',
+  'f2fs',
+  'jfs',
+  'reiserfs',
+  'bcachefs',
+  'nilfs2',
+  'ubifs',
+  'tmpfs',
+  'ramfs',
+  'overlay',
+  'overlayfs',
+  'aufs',
+  'ecryptfs',
+]);
+const REMOTE_TYPE_PATTERN =
+  /^(?:9p|v9fs|drvfs|nfs\d*|cifs|smbfs|smb\d*|afs|ceph|glusterfs|lustre|ncpfs|coda|virtiofs|vboxsf|vmhgfs|prl_fs|fuse\.(?:sshfs|rclone|s3fs|gcsfuse|davfs2?|glusterfs|cephfs|smbnetfs|curlftpfs|nfs|vmhgfs-fuse))$/;
+
+export function classifyFilesystemType(type) {
+  const name = String(type ?? '')
+    .trim()
+    .toLowerCase();
+  if (name === 'remote' || REMOTE_TYPE_PATTERN.test(name)) return 'remote';
+  if (name === 'local' || LOCAL_TYPES.has(name)) return 'local';
+  return 'unknown';
+}
+
+function onTargetPath(mountpoint, target) {
+  const rel = relative(mountpoint, target);
+  return isAbsolute(mountpoint) && rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel);
+}
+
+// Entries that share the winning mountpoint are mounts stacked on one path. The visible one is the top of the
+// stack: its parent is the mount beneath it, so the top is the only entry that is nobody's parent. When the ids
+// do not single one out, and the stacked entries disagree about the type, no entry is trusted.
+function resolveStack(entries) {
+  const stacked = entries.filter((entry) => resolve(entry.mountpoint) === resolve(entries[0].mountpoint));
+  if (stacked.length === 1) return { ...stacked[0] };
+  const tops = stacked.filter((entry) => !stacked.some((other) => other !== entry && other.parentId === entry.id));
+  if (tops.length === 1) return { ...tops[0] };
+  const kinds = new Set(stacked.map((entry) => classifyFilesystemType(entry.type)));
+  const types = new Set(stacked.map((entry) => entry.type));
+  if (types.size === 1 || (kinds.size === 1 && !kinds.has('unknown'))) return { ...stacked[0] };
+  return { ...stacked[0], ambiguous: [...types] };
+}
+
 export function linuxFilesystemForPath(cwd, mountInfo) {
   const target = resolve(cwd);
   const entries = String(mountInfo ?? '')
@@ -25,15 +80,17 @@ export function linuxFilesystemForPath(cwd, mountInfo) {
       if (split.length !== 2) return null;
       const left = split[0].split(' ');
       const right = split[1].split(' ');
-      return { mountpoint: decodeMountPath(left[4] ?? ''), type: right[0] ?? 'unknown' };
+      return {
+        id: Number.parseInt(left[0], 10),
+        parentId: Number.parseInt(left[1], 10),
+        mountpoint: decodeMountPath(left[4] ?? ''),
+        type: right[0] ?? 'unknown',
+      };
     })
     .filter(Boolean)
-    .filter(({ mountpoint }) => {
-      const rel = relative(mountpoint, target);
-      return isAbsolute(mountpoint) && rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel);
-    })
+    .filter(({ mountpoint }) => onTargetPath(mountpoint, target))
     .sort((a, b) => b.mountpoint.length - a.mountpoint.length);
-  return entries[0] ?? null;
+  return entries.length ? resolveStack(entries) : null;
 }
 
 function macFilesystemForPath(cwd, mountOutput) {
@@ -43,7 +100,10 @@ function macFilesystemForPath(cwd, mountOutput) {
     .map((line) => {
       const match = line.match(/^.+ on (.+) \(([^()]*)\)$/);
       if (!match) return null;
-      return { mountpoint: decodeMountPath(match[1]), type: match[2].includes('local') ? 'local' : 'remote' };
+      return {
+        mountpoint: decodeMountPath(match[1]),
+        type: match[2].split(',').some((option) => option.trim() === 'local') ? 'local' : 'remote',
+      };
     })
     .filter(Boolean)
     .filter(({ mountpoint }) => {
@@ -51,7 +111,7 @@ function macFilesystemForPath(cwd, mountOutput) {
       return rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel);
     })
     .sort((a, b) => b.mountpoint.length - a.mountpoint.length);
-  return entries[0] ?? null;
+  return entries.length ? resolveStack(entries) : null;
 }
 
 export function inspectFilesystem({ platform = process.platform, cwd = process.cwd(), mountInfo, mountOutput } = {}) {
@@ -70,14 +130,32 @@ export function inspectFilesystem({ platform = process.platform, cwd = process.c
   }
 
   if (!mounted) return { ok: false, detail: 'could not find the filesystem containing ' + cwd };
-  const type = mounted.type.toLowerCase();
-  const unsupported = /^(?:9p|v9fs|drvfs|nfs\d*|cifs|smbfs|smb3)$/.test(type) || type === 'remote';
-  return {
-    ok: !unsupported,
-    detail: unsupported
-      ? cwd + ' is on ' + mounted.type + '; use a local POSIX filesystem'
-      : cwd + ' is on ' + mounted.type,
-  };
+  if (mounted.ambiguous) {
+    return {
+      ok: false,
+      detail:
+        cwd +
+        ' is under several mounts stacked on ' +
+        mounted.mountpoint +
+        ' (' +
+        mounted.ambiguous.join(', ') +
+        ') and the visible one cannot be established; use a local POSIX filesystem',
+    };
+  }
+  const kind = classifyFilesystemType(mounted.type);
+  if (kind === 'remote')
+    return { ok: false, detail: cwd + ' is on ' + mounted.type + '; use a local POSIX filesystem' };
+  if (kind === 'unknown') {
+    return {
+      ok: false,
+      detail:
+        cwd +
+        ' is on ' +
+        (mounted.type || 'an unnamed filesystem') +
+        ', which is not recognised as a local POSIX filesystem; use a local ext4, xfs or btrfs checkout',
+    };
+  }
+  return { ok: true, detail: cwd + ' is on ' + mounted.type };
 }
 
 function check(name, ok, detail) {

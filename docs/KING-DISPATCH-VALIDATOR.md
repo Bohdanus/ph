@@ -84,6 +84,25 @@ not proof of its authenticity. The CLI supplies no such set, so recycled rows re
 The receipt is bound into the snapshot digest and preflight comparisons. A positive result remains advisory
 and grants no claim authority.
 
+### Snapshot digest and decision receipt
+
+The report carries two different identifiers (PEWORK-1312):
+
+- `digest` identifies the snapshot only. Its format is unchanged, so recorded values stay valid. It does not say what
+  the caller trusted: the same digest can belong to an eligible and to a held result.
+- `decision` identifies the verdict. It holds `version` (`dispatch-decision/1`), `snapshotDigest`, `phase`, the whole
+  sorted `verifiedDispositionFingerprints` set the caller supplied, `resultDigest`, and a `digest` over those fields.
+  An absent set, an empty set and entries that are not lower-case sha256 hex are the same context.
+
+Record `decision.digest` when a verdict matters later. To compare against it, give `compareDispatchSnapshots` both
+`expectedPriorDecisionDigest` and the `priorVerifiedDispositionFingerprints` that were trusted then;
+`verifiedDispositionFingerprints` is what is trusted now, and `recheckVerifiedDispositionFingerprints` what is trusted
+at the recheck (default: the same as now). The answer lists `added` and `revoked` trust under `verification`. Current trust
+is never applied to the prior snapshot: a recorded decision without its context, or a recycled card compared under current
+trust without the prior context, is `unknown`. A call with no trust at all still works and is labelled
+`snapshot-only`: it compares rows and says nothing about an earlier decision. The receipt records what was trusted; it
+is not proof, so verify again instead of feeding it back as trust.
+
 ## Rules
 
 - Only a `Proposed` row is ever eligible. `Review` is not `Done`. A row that is claimed, in progress, owned, or whose lease expired is reported and left alone; an expired claim is never taken over here.
@@ -92,7 +111,8 @@ and grants no claim authority.
 - The one closed exception is a source-only planning record (PEWORK-405): evidence that is, as a whole, `Exact source <link> ; static source reasoning; no test execution in this planning pass.` (or the tail `actual focused source tests required`, or the reasoning `static source reasoning and executed arithmetic counterexample`; more than one link allowed; or a bare list of links), where each `<link>` is `https://github.com/Bohdanus/ph/blob/<40 hex>/<file path>` or the same on `drguz69/lightshopy.com`, with an optional `#Lnn` or `#Lnn-Lnn`. The commit in such a link is the file version a card was planned against, not a delivery. The exception applies only to a row with `evidenceComplete: true`; with `false` or no field the row is held, with the extra reason `source-only-record-not-trusted:evidence-truncated` or `...-unknown`, so a window or an old snapshot never frees a card. Recognition is whole-record: one more sentence, a second commit, a numeric run id, a different repository or host, a short commit, a query string, an empty, `.` or `..` path segment, a `/commit/`, `/compare/` or `/tree/` link, a claim that something was implemented or tested, or the notes added when work is recorded on the card, and the record is no longer recognized, so every commit-like word in it counts and the card is held, exactly as before. There is no per-link or per-word exemption, and `king-reconcile-report.mjs` keeps its own separate, report-only base-URL rule.
 - An unclassified dependency is a hard prerequisite and must be `Done`. A dependency token that is not exactly the code of one row is unknown: a missing code, a `PEDEC-` decision id, a bare number (ambiguous with a Notion number), or a foreign `source:id`. An unknown token blocks the card on a `hard` or `decision` edge, and on a `verification` edge in the `closure` phase; it does not block on a `related` edge, or on a `verification` edge in the `dispatch` phase, because those edges do not gate. An unknown token is never read as satisfied.
 - A hard cycle blocks every card in it. The report proposes (never applies) the edge changes that would break it.
-- Duplicate codes or row ids make the rows involved unusable and are reported on each.
+- Duplicate codes or row ids make the rows involved unusable and are reported on each. A prerequisite with a duplicate or missing row id satisfies nothing, neither by `Done` nor by a partial receipt (`unusable-dependency`).
+- A partial receipt counts only with a non-blank text `slice` and the dependent's exact code in the `acceptedBy` list.
 
 ## Edge kinds (the `classification` object)
 

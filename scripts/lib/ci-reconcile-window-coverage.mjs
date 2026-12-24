@@ -400,3 +400,155 @@ export function reconcileWindowCoverage(input, { limits = RECONCILE_WINDOW_LIMIT
     findings,
   };
 }
+
+export const RECEIPTS_SCHEMA_VERSION = 1;
+/** Row statuses a live report may write. `deferred` and `unknown` are uncovered; neither is a missing record. */
+const LIVE_RECEIPT_STATUSES = new Set([...RECEIPT_STATUSES, 'deferred', 'unknown']);
+const MAX_ROWS_PER_REPORT = 100;
+
+/**
+ * Validate one downloaded reconciliation report against the run identity the caller verified independently.
+ * A report without versioned per-attempt receipts (counts only) proves nothing about which attempts it checked.
+ */
+export function parseReceiptReport(text, { repository, workflowId, runId, attempt, headSha, nowMs }) {
+  const refuse = (reason) => ({ ok: false, reason });
+  if (typeof text !== 'string') return refuse('report-not-text');
+  if (Buffer.byteLength(text, 'utf8') > RECONCILE_WINDOW_LIMITS.reportBytes) return refuse('report-byte-limit');
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return refuse('report-invalid-json');
+  }
+  const receipts = value?.attemptReceipts;
+  if (!object(receipts)) return refuse('receipts-absent');
+  if (receipts.schemaVersion !== RECEIPTS_SCHEMA_VERSION) return refuse('receipts-version-unsupported');
+  const trusted = identity({ runId, attempt, headSha });
+  const claimed = identity(receipts.reconciler);
+  if (
+    !trusted ||
+    !claimed ||
+    attemptKey(claimed) !== attemptKey(trusted) ||
+    receipts.repository !== repository ||
+    receipts.workflowId !== workflowId
+  ) {
+    return refuse('report-identity-mismatch');
+  }
+  const checkedAt = normalizedCompletedAt(value.checkedAt, RECONCILE_WINDOW_LIMITS.completedAtChars);
+  if (checkedAt === null || Date.parse(checkedAt) > nowMs) return refuse('report-time-invalid');
+
+  const { selected, inspected } = receipts;
+  if (!Array.isArray(selected) || !Array.isArray(inspected) || selected.length > MAX_ROWS_PER_REPORT) {
+    return refuse('receipts-shape-invalid');
+  }
+  const selectedIds = selected.map(identity);
+  if (selectedIds.includes(null)) return refuse('receipts-shape-invalid');
+  const unread = new Map(selectedIds.map((id) => [attemptSlot(id), attemptKey(id)]));
+  if (unread.size !== selected.length) return refuse('receipts-shape-invalid');
+  const rows = [];
+  for (const row of inspected) {
+    const id = identity(row);
+    // Each row must be one of the selected attempts, once. Fewer rows than selected means the pass stopped early.
+    if (!id || !LIVE_RECEIPT_STATUSES.has(row.status) || unread.get(attemptSlot(id)) !== attemptKey(id)) {
+      return refuse('receipts-shape-invalid');
+    }
+    unread.delete(attemptSlot(id));
+    rows.push({ identity: id, status: row.status });
+  }
+  return { ok: true, report: { identity: trusted, checkedAt, inspected: rows } };
+}
+
+/** Count passes without a usable report that ran after the last verified report (`verified` is oldest first). */
+function countLostPasses(verified, unusable) {
+  const lastCheckedAt = Date.parse(verified.at(-1).checkedAt);
+  return unusable.filter(
+    ({ runId, attempt, updatedAt }) =>
+      Date.parse(updatedAt) > lastCheckedAt &&
+      // GitHub dates a run by its latest attempt, so an earlier attempt is ordered by number within its own run.
+      !verified.some(({ identity: id }) => id.runId === runId && id.attempt > attempt)
+  ).length;
+}
+
+/**
+ * Choose the next bounded batch from verified receipts instead of from the clock.
+ *
+ * `attempts` is the current eligible inventory, oldest first; `reports` come from `parseReceiptReport`. Attempts
+ * without a positive receipt go first, and within each group the least recently inspected goes first, so neither a
+ * permanently missing record nor one whose lookup always fails can hold back the others.
+ *
+ * That order only advances when a report is saved. `unusable` lists passes that left no usable report; each one newer
+ * than the last verified report moves the batch on through the uncovered group. The number of verified reports is
+ * added so that a regular pattern of lost uploads does not keep skipping the same attempts. This changes only which
+ * attempts are tried next: a lost pass never earns coverage. `coverage` is the strict reducer result and stays incomplete
+ * unless both the inventory and the report history were read in full.
+ */
+export function planReceiptSelection(attempts, { reports, unusable = [], limit, inventoryComplete, historyComplete }) {
+  const rejected = [];
+  const current = new Map(attempts.map((attempt) => [attemptSlot(attempt), attemptKey(attempt)]));
+  const byIdentity = new Map();
+  for (const report of reports) {
+    const slot = attemptSlot(report.identity);
+    byIdentity.set(slot, [...(byIdentity.get(slot) ?? []), report]);
+  }
+  const verified = [];
+  for (const [report, ...copies] of byIdentity.values()) {
+    const conflict = report.inspected.some(({ identity: id }) => {
+      const key = current.get(attemptSlot(id));
+      return key !== undefined && key !== attemptKey(id);
+    });
+    const reason = copies.some((copy) => JSON.stringify(copy) !== JSON.stringify(report))
+      ? 'inconsistent-duplicate-report'
+      : conflict
+        ? 'attempt-sha-conflict'
+        : null;
+    if (reason) rejected.push({ runId: report.identity.runId, attempt: report.identity.attempt, reason });
+    else verified.push(report);
+  }
+  verified.sort((a, b) => Date.parse(a.checkedAt) - Date.parse(b.checkedAt) || identityOrder(a.identity, b.identity));
+
+  const covered = new Set();
+  const lastInspected = new Map();
+  verified.forEach((report, order) => {
+    for (const { identity: id, status } of report.inspected) {
+      const key = attemptKey(id);
+      lastInspected.set(key, order);
+      if (status === 'present') covered.add(key);
+    }
+  });
+  const ranked = attempts
+    .map((attempt) => {
+      const key = attemptKey(attempt);
+      return { attempt, covered: covered.has(key), last: lastInspected.get(key) ?? -1 };
+    })
+    .sort((a, b) => Number(a.covered) - Number(b.covered) || a.last - b.last);
+
+  const uncovered = ranked.filter((entry) => !entry.covered);
+  const lostPasses = verified.length === 0 ? 0 : countLostPasses(verified, unusable);
+  if (lostPasses > 0 && uncovered.length > limit) {
+    const offset = ((lostPasses + verified.length - 1) * limit) % uncovered.length;
+    ranked.splice(0, uncovered.length, ...uncovered.slice(offset), ...uncovered.slice(0, offset));
+  }
+
+  const coverage = reconcileWindowCoverage({
+    attempts: attempts.map((attempt) => ({ ...attempt, eligibility: 'eligible' })),
+    expectedReports: verified.map((report) => report.identity),
+    reports: verified.map((report) => ({
+      identity: report.identity,
+      complete: true,
+      inspected: report.inspected.map(({ identity: id, status }) => ({
+        identity: id,
+        status: RECEIPT_STATUSES.has(status) ? status : 'incomplete',
+      })),
+    })),
+    inventoryComplete,
+    reportScanComplete: historyComplete && rejected.length === 0,
+  });
+  return {
+    attempts: ranked.slice(0, limit).map(({ attempt }) => attempt),
+    verifiedReports: verified.length,
+    verifiedCovered: ranked.length - uncovered.length,
+    lostPasses,
+    rejected,
+    coverage,
+  };
+}

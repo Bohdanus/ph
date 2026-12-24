@@ -339,7 +339,7 @@ export const useHistory = () => {
     }
     // A superseded replay can move the cursor without publishing pixels.
     const anchor = replayAnchor?.current;
-    const previousReplay =
+    const reusableAnchor =
       anchor &&
       hasPendingHistoryReplayPresentation?.(current.documentId, current.documentRevision) &&
       isHistoryReplayPresentationCurrent?.(anchor.attempt) &&
@@ -347,25 +347,28 @@ export const useHistory = () => {
       current.branchRevision === anchor.branch &&
       current.history.length === anchor.entries.length &&
       current.history.every((item, i) => item === anchor.entries[i])
-        ? anchor.rollback
-        : {
-            updates: {
-              layers: current.layers,
-              deletedLayers: current.deletedLayers,
-              activeLayerId: current.activeLayerId,
-              totalSize: current.totalSize,
-              documentFrame: current.documentFrame,
-              selections: current.selections,
-              activeSelectionId: current.activeSelectionId,
-              hasUnsavedChanges: current.hasUnsavedChanges,
-            },
-            timeline: {
-              entries: current.history,
-              cursor: current.historyIndex,
-              branchRevision: current.branchRevision,
-            },
-            preserveHasUnsavedChanges: true,
-          };
+        ? anchor
+        : null;
+    const previousReplay = reusableAnchor
+      ? reusableAnchor.rollback
+      : {
+          updates: {
+            layers: current.layers,
+            deletedLayers: current.deletedLayers,
+            activeLayerId: current.activeLayerId,
+            totalSize: current.totalSize,
+            documentFrame: current.documentFrame,
+            selections: current.selections,
+            activeSelectionId: current.activeSelectionId,
+            hasUnsavedChanges: current.hasUnsavedChanges,
+          },
+          timeline: {
+            entries: current.history,
+            cursor: current.historyIndex,
+            branchRevision: current.branchRevision,
+          },
+          preserveHasUnsavedChanges: true,
+        };
     let replayDispatched = false;
     let attemptId: number | null = null;
     const isCurrentAttempt = (id: number) => isHistoryReplayPresentationCurrent?.(id) ?? true;
@@ -482,7 +485,7 @@ export const useHistory = () => {
       const outcome = publishDurableNavigationPresentation
         ? await publishDurableNavigationPresentation(attemptId)
         : { status: 'legacy-fallback' as const, reason: 'stale' as const, cursor: targetIndex };
-      if (outcome.status === 'stale' || !isCurrentAttempt(attemptId)) {
+      if (!isCurrentAttempt(attemptId)) {
         cancelHistoryReplayPresentation?.(attemptId);
         return;
       }
@@ -504,7 +507,12 @@ export const useHistory = () => {
                 drawLayersToCanvas(canvas, getSortedLayersArray(outcome.layers), outcome.frame, undefined, dpr, true)
               );
             })()
-          : drawReplay(replay.layers, replay.documentFrame);
+          : outcome.status === 'stale'
+            ? // Still this attempt and this timeline, so only the durable projection went stale: a Save that completes
+              // while it composes does that. Cancelling here would leave the moved cursor unpainted and no longer
+              // pending. Paint the store's own layers instead; a refused draw rolls back like any other.
+              drawReplay(getCurrentState().layers, getCurrentState().documentFrame)
+            : drawReplay(replay.layers, replay.documentFrame);
       if (!isCurrentAttempt(attemptId) || !isReplayTimelineCurrent()) {
         cancelHistoryReplayPresentation?.(attemptId);
         return;
@@ -581,6 +589,24 @@ export const useHistory = () => {
         if (attemptId !== null) cancelHistoryReplayPresentation?.(attemptId);
         return Promise.resolve();
       }
+      let restoreAccepted = replayDispatched;
+      if (
+        attemptId === null &&
+        reusableAnchor &&
+        replayAnchor?.current === reusableAnchor &&
+        hasPendingHistoryReplayPresentation?.(replayDocumentId, replayDocumentRevision) &&
+        isCurrentAttempt(reusableAnchor.attempt) &&
+        getCurrentState() === current
+      ) {
+        // This replay failed before it dispatched, while the store still shows the unpainted target of an older
+        // navigation. Supersede that navigation, so its late completion can no longer paint or roll back, and restore
+        // the last accepted state. The anchor moves to the new attempt first: if the restore itself throws, the
+        // attempt stays pending (Save and autosave keep refusing) and the next navigation can still roll back to the
+        // accepted state instead of taking the unpainted one for it.
+        attemptId = beginHistoryReplayPresentation(replayDocumentId, replayDocumentRevision);
+        replayAnchor.current = { ...reusableAnchor, attempt: attemptId };
+        restoreAccepted = true;
+      }
       if (attemptId === null && hasPendingHistoryReplayPresentation?.(replayDocumentId, replayDocumentRevision)) {
         // A newer request failed while a previously accepted replay is still
         // composing. Its failure must not invalidate the replay already in
@@ -588,8 +614,8 @@ export const useHistory = () => {
         console.error('History replay is unavailable', error);
         return Promise.resolve();
       }
-      if (replayDispatched) {
-        // The replay has already moved logical state, but the final presentation
+      if (restoreAccepted) {
+        // This replay, or the older one it superseded, has already moved logical state, but the final presentation
         // can throw before it paints. Restore the prior cursor/layers before
         // reporting the failed target as unavailable.
         dispatch({ type: 'APPLY_HISTORY_REPLAY', payload: previousReplay });
@@ -608,15 +634,27 @@ export const useHistory = () => {
         message: reason,
       };
       console.error('History replay is unavailable', error);
-      dispatch({ type: 'SET_DURABLE_STATUS', payload: { status: 'unavailable', diagnostics: [diagnostic] } });
+      // Reached only with the accepted state in the store: a rollback that throws leaves this block above and keeps its
+      // attempt pending. From here a failing report or cleanup step must not leave the attempt pending for good.
+      try {
+        dispatch({ type: 'SET_DURABLE_STATUS', payload: { status: 'unavailable', diagnostics: [diagnostic] } });
+      } catch (statusError) {
+        console.error('History replay: reporting the unavailable presentation failed after the rollback', statusError);
+      }
       if (attemptId !== null) {
-        const finalized = finalizeHistoryReplayPresentation?.({
-          attemptId,
-          documentId: replayDocumentId,
-          documentRevision: replayDocumentRevision,
-          branchRevision: previousReplay.timeline.branchRevision,
-          historyIndex: previousReplay.timeline.cursor,
-        });
+        let finalized: boolean | undefined;
+        try {
+          finalized = finalizeHistoryReplayPresentation?.({
+            attemptId,
+            documentId: replayDocumentId,
+            documentRevision: replayDocumentRevision,
+            branchRevision: previousReplay.timeline.branchRevision,
+            historyIndex: previousReplay.timeline.cursor,
+          });
+        } catch (cleanupError) {
+          console.error('History replay: finalizing the presentation failed after the rollback', cleanupError);
+          finalized = false;
+        }
         if (finalized === false) cancelHistoryReplayPresentation?.(attemptId);
       }
     } finally {

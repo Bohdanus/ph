@@ -10,6 +10,7 @@ import {
   MAX_EXACT_ROW_EDGES,
   MAX_FEATHER_RADIUS,
   MAX_FEATHER_WORK,
+  MAX_FLATTENED_VERTICES,
   MAX_SEGMENTS_PER_CURVE,
   MAX_VECTOR_COORDINATE,
   MAX_VECTOR_PATH_ANCHORS,
@@ -19,6 +20,7 @@ import {
   coverageToUint8,
   createVectorPath,
   cornerAnchor,
+  countFlattenedVertices,
   cropCoverage,
   cubicSegmentCount,
   curveAnchor,
@@ -176,9 +178,8 @@ describe('path model and serialization', () => {
     expect(parseVectorPath(infinite)).toBeNull();
     const far = { ...nanPath, subpaths: [{ closed: true, anchors: [cornerAnchor(2 * MAX_VECTOR_COORDINATE, 0)] }] };
     expect(parseVectorPath(far)).toBeNull();
-    const huge = createVectorPath([
-      { closed: true, anchors: Array.from({ length: MAX_VECTOR_PATH_ANCHORS + 1 }, () => cornerAnchor(0, 0)) },
-    ]);
+    const anchors = Array.from({ length: MAX_VECTOR_PATH_ANCHORS + 1 }, () => cornerAnchor(0, 0));
+    const huge = { ...nanPath, subpaths: [{ closed: true, anchors }] };
     expect(parseVectorPath(huge)).toBeNull();
   });
 
@@ -1045,5 +1046,153 @@ describe('featherCoverage cost limit (review fix)', () => {
     const small: CoverageMask = { x: 0, y: 0, width: 16, height: 16, data: new Float32Array(256).fill(1) };
     expect(() => featherCoverage(small, 4)).not.toThrow();
     expect(MAX_FEATHER_WORK).toBeGreaterThan(1e9);
+  });
+});
+
+describe('aggregate flattening budget (PEWORK-1328)', () => {
+  const NONE = { x: 0, y: 0 };
+  const AREA: PixelRect = { x: 0, y: 0, width: 16, height: 16 };
+  /** Closed two-cubic loop whose handles drive both curves to the per-curve cap: 8192 vertices. */
+  const cappedLoop = {
+    closed: true,
+    anchors: [
+      curveAnchor(0, 0, { x: -1e8, y: 1e8 }, { x: 1e8, y: -1e8 }),
+      curveAnchor(8, 8, { x: -1e8, y: 1e8 }, { x: 1e8, y: -1e8 }),
+    ],
+  };
+  const cappedLoops = (count: number) => createVectorPath(Array.from({ length: count }, () => cappedLoop));
+  const mixed = createVectorPath([
+    { closed: true, anchors: [] },
+    { closed: false, anchors: [] },
+    { closed: true, anchors: [cornerAnchor(3, 3)] },
+    { closed: false, anchors: [cornerAnchor(3, 3)] },
+    polygonSubpath(rectPoints(1, 1, 9, 9)),
+    polygonSubpath(rectPoints(2, 2, 5, 5), false),
+    { closed: true, anchors: [curveAnchor(4, 4, { x: 0, y: 9 }, { x: 9, y: 0 })] },
+    { closed: true, anchors: [curveAnchor(2, 2, { x: 0, y: 7 }, NONE), curveAnchor(9, 9, NONE, { x: 5, y: 5 })] },
+    { closed: false, anchors: [curveAnchor(1, 1, NONE, { x: 6, y: 0 }), curveAnchor(9, 4, { x: 0, y: -6 }, NONE)] },
+  ]);
+  const emitted = (path: VectorPath, tolerance?: number) =>
+    flattenVectorPath(path, tolerance).reduce((sum, { points }) => sum + points.length, 0);
+
+  it('refuses a path of individually capped curves whose total exceeds the budget', () => {
+    const perLoop = 2 * MAX_SEGMENTS_PER_CURVE;
+    const fitting = MAX_FLATTENED_VERTICES / perLoop;
+    expect(countFlattenedVertices(cappedLoops(fitting))).toBe(MAX_FLATTENED_VERTICES);
+    const over = cappedLoops(fitting + 1);
+    const before = serializeVectorPath(over);
+    expect(() => flattenVectorPath(over)).toThrow(/flattened vertices/);
+    expect(() => vectorPathPixelBounds(over)).toThrow(/flattened vertices/);
+    for (const method of ['exact', 'accumulation'] as const) {
+      expect(() => rasterizeVectorPath(over, AREA, { method })).toThrow(/flattened vertices/);
+      let tiles = 0;
+      expect(() => forEachCoverageTile(over, AREA, 8, () => (tiles += 1), { method })).toThrow(/flattened vertices/);
+      expect(tiles).toBe(0);
+    }
+    expect(serializeVectorPath(over)).toBe(before);
+  });
+
+  it('counts exactly the vertices that flattening emits, for every subpath shape and tolerance', () => {
+    for (const tolerance of [undefined, 1, 0.05, 1e-4, Number.NaN]) {
+      expect(countFlattenedVertices(mixed, tolerance)).toBe(emitted(mixed, tolerance));
+      for (const subpath of mixed.subpaths) {
+        const single = createVectorPath([subpath]);
+        expect(countFlattenedVertices(single, tolerance)).toBe(emitted(single, tolerance));
+      }
+    }
+    expect(countFlattenedVertices(cappedLoops(1), Number.MIN_VALUE)).toBe(2 * MAX_SEGMENTS_PER_CURVE);
+  });
+
+  it('succeeds at exactly the limit and refuses one below it, before reading further subpaths', () => {
+    const total = countFlattenedVertices(mixed);
+    expect(flattenVectorPath(mixed, undefined, total)).toEqual(flattenVectorPath(mixed));
+    expect(() => flattenVectorPath(mixed, undefined, total - 1)).toThrow(RangeError);
+    expect(vectorPathPixelBounds(mixed, undefined, total)).toEqual(vectorPathPixelBounds(mixed));
+    expect(() => vectorPathPixelBounds(mixed, undefined, total - 1)).toThrow(RangeError);
+    expect(rasterizeVectorPath(mixed, AREA, { maxVertices: total })).toEqual(rasterizeVectorPath(mixed, AREA));
+    expect(() => rasterizeVectorPath(mixed, AREA, { maxVertices: total - 1 })).toThrow(RangeError);
+
+    const unreadable = {
+      closed: true,
+      get anchors(): VectorAnchor[] {
+        throw new Error('read past the refusal');
+      },
+    };
+    const path: VectorPath = { ...mixed, subpaths: [polygonSubpath(rectPoints(0, 0, 1, 1)), unreadable] };
+    expect(() => flattenVectorPath(path, undefined, 3)).toThrow(RangeError);
+  });
+
+  it('lets a caller lower the limit but never raise or disable it', () => {
+    expect(() => flattenVectorPath(mixed, undefined, Number.NaN)).toThrow(RangeError);
+    const over = cappedLoops(MAX_FLATTENED_VERTICES / (2 * MAX_SEGMENTS_PER_CURVE) + 1);
+    expect(() => flattenVectorPath(over, undefined, Infinity)).toThrow(/flattened vertices/);
+  });
+
+  it('applies the same limit to raw polygons, in total rather than per polygon', () => {
+    const square = rectPoints(1, 1, 5, 5);
+    expect(rasterizePolygons([square, square], 'nonzero', AREA, 'exact', 8)).toEqual(
+      rasterizePolygons([square, square], 'nonzero', AREA)
+    );
+    expect(() => rasterizePolygons([square, square], 'nonzero', AREA, 'exact', 7)).toThrow(/flattened vertices/);
+    // A sparse array has the length without the storage.
+    const sparse = new Array<VectorPoint>(MAX_FLATTENED_VERTICES + 1);
+    expect(() => rasterizePolygons([sparse], 'nonzero', AREA)).toThrow(/flattened vertices/);
+  });
+
+  it('checks the window before flattening, and an empty window needs no flattening', () => {
+    const over = cappedLoops(MAX_FLATTENED_VERTICES / (2 * MAX_SEGMENTS_PER_CURVE) + 1);
+    expect(() => rasterizeVectorPath(over, { ...AREA, width: -1 })).toThrow(/Coverage bounds/);
+    for (const empty of [
+      { ...AREA, width: 0 },
+      { ...AREA, height: 0 },
+    ]) {
+      expect(rasterizeVectorPath(over, empty)).toEqual({ ...empty, data: new Float32Array(0) });
+      let tiles = 0;
+      forEachCoverageTile(over, empty, 8, () => (tiles += 1));
+      expect(tiles).toBe(0);
+    }
+  });
+
+  it('createVectorPath enforces the same subpath and anchor counts as parseVectorPath', () => {
+    const agree = (subpaths: VectorPath['subpaths'], accepted: boolean) => {
+      const raw = { version: 1, fillRule: 'nonzero', subpaths };
+      expect(parseVectorPath(raw) !== null).toBe(accepted);
+      if (accepted) expect(() => createVectorPath(subpaths)).not.toThrow();
+      else expect(() => createVectorPath(subpaths)).toThrow(RangeError);
+    };
+    const anchor = cornerAnchor(0, 0);
+    const subpathOf = (count: number) => ({ closed: true, anchors: new Array<VectorAnchor>(count).fill(anchor) });
+    agree(new Array(MAX_VECTOR_PATH_SUBPATHS).fill(subpathOf(1)), true);
+    agree(new Array(MAX_VECTOR_PATH_SUBPATHS + 1).fill(subpathOf(1)), false);
+    agree([subpathOf(MAX_VECTOR_PATH_ANCHORS - 1), subpathOf(1)], true);
+    agree([subpathOf(MAX_VECTOR_PATH_ANCHORS), subpathOf(1)], false);
+  });
+
+  it('refuses a row at its first crossing over the work limit, without switching method', () => {
+    // All lines cross pairwise, and a two-point polygon is two coincident edges: 42 lines give
+    // 3,444 crossings x 84 edges = 289,296 steps (fits), 120 lines give 28,560 x 240 (does not).
+    const fan = (edges: number) =>
+      Array.from({ length: edges }, (_, i) => [
+        { x: 1 + i / 100, y: 0.1 },
+        { x: 9 - i / 90 - (i * i) / 1e5, y: 0.9 },
+      ]);
+    const row: PixelRect = { x: 0, y: 0, width: 16, height: 1 };
+    expect(() => rasterizePolygons(fan(42), 'nonzero', row)).not.toThrow();
+    expect(() => rasterizePolygons(fan(120), 'nonzero', row)).toThrow(
+      // 2,501 x 240 is the first product over 600,000.
+      /at least 2501 edge crossings.*accumulation/
+    );
+    expect(() => rasterizePolygons(fan(120), 'nonzero', row, 'accumulation')).not.toThrow();
+  });
+
+  it('stops at the tile whose callback throws', () => {
+    let tiles = 0;
+    expect(() =>
+      forEachCoverageTile(mixed, AREA, 8, () => {
+        tiles += 1;
+        if (tiles === 2) throw new Error('cancelled');
+      })
+    ).toThrow('cancelled');
+    expect(tiles).toBe(2);
   });
 });
