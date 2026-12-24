@@ -117,7 +117,7 @@ function setup(warnings: string[] = []) {
     }
   });
   mocks.useStore.mockReturnValue([
-    { ...state, getCurrentState: () => state, adoptLayerBitmaps: mocks.adoptLayerBitmaps },
+    { ...state, getCurrentState: () => state, adoptLayerBitmaps: mocks.adoptLayerBitmaps, isStoreMounted: () => true },
     dispatch,
   ]);
   return { document, state, dispatch, adoptLayerBitmaps: mocks.adoptLayerBitmaps };
