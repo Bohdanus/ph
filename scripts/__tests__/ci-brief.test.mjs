@@ -268,6 +268,21 @@ const failures = (failed = [], flaky = [], jobsWithTests = [], causes = [], jobN
   jobNamesByFailure,
 });
 const jobs = (...names) => ({ ok: 5, running: 0, bad: names.map((name) => `failure ${name}`), badNames: names });
+/** Complete evidence for one failing test: what makes a common name a common failure. */
+const cause = (testKey, over = {}) => ({
+  jobId: 1,
+  jobName: 'job one',
+  environment: 'job one',
+  testKey,
+  stepId: null,
+  errorClass: 'AssertionError',
+  message: 'AssertionError: expected 1 to be 2',
+  frame: { file: 'src/a.test.ts', fn: null, source: 'expect(count).toBe(2);' },
+  evidenceLines: { start: 1, end: 9 },
+  attribution: 'test',
+  truncated: false,
+  ...over,
+});
 /** @param {object} [over] */
 const reading = (over = {}) => ({
   run: run(2, 'b'.repeat(40)),
@@ -323,11 +338,26 @@ describe('assess: one condition at a time', () => {
   });
 
   describe('against a base', () => {
-    const base = reading({ run: run(1, 'a'), head: failures(['t1']), jobs: jobs('job one'), logStatus: 'ok' });
-    const same = reading({ run: run(2, 'b'), head: failures(['t1']), jobs: jobs('job one'), logStatus: 'ok' });
+    const evidence = [cause('t1')];
+    const shared = { head: failures(['t1']), jobs: jobs('job one'), logStatus: 'ok', evidence };
+    const base = reading({ run: run(1, 'a'), ...shared });
+    const same = reading({ run: run(2, 'b'), ...shared });
 
     it('accepts a red run whose every failure and red job is also on the base', () => {
       expect(assess(same, base)).toEqual({ acceptable: true, reasons: [] });
+    });
+
+    it('refuses a common test or red job that has no evidence at all', () => {
+      expect(assess({ ...same, evidence: undefined }, base).reasons).toEqual([
+        '2 failure(s) have no complete cause to compare',
+      ]);
+      expect(assess(same, { ...base, evidence: undefined }).acceptable).toBe(false);
+    });
+
+    it('needs no evidence from a green run, whatever the base', () => {
+      const green = reading({ run: run(3, 'c', 'success') });
+      expect(assess(green, base)).toEqual({ acceptable: true, reasons: [] });
+      expect(assess(green, { ...base, evidence: undefined }).acceptable).toBe(true);
     });
 
     it.each(['in_progress', 'queued', undefined])(
@@ -408,7 +438,7 @@ describe('assess: one condition at a time', () => {
         ],
       });
       const brief = formatBrief({ head, base: timedOutBase });
-      expect(brief).toContain('NEW 0, COMMON 0, FIXED 0, UNCOMPARED 1');
+      expect(brief).toContain('NEW 0, COMMON 0, ABSENT 0, UNCOMPARED 1');
       expect(brief).toContain('UNCOMPARED t2');
       expect(brief).toContain('jobs red here but not on the base: 0');
     });
@@ -430,7 +460,9 @@ describe('assess: one condition at a time', () => {
         acceptable: false,
         reasons: ['the run concluded timed_out; evidence is incomplete'],
       });
-      expect(formatBrief({ head: timedOutHead, base: failedBase })).toContain('NEW 0, COMMON 0, FIXED 0, UNCOMPARED 1');
+      expect(formatBrief({ head: timedOutHead, base: failedBase })).toContain(
+        'NEW 0, COMMON 0, ABSENT 0, UNCOMPARED 1'
+      );
     });
 
     it('does not call a prior failure fixed when its matching head job timed out', () => {
@@ -460,7 +492,9 @@ describe('assess: one condition at a time', () => {
         acceptable: false,
         reasons: ['1 job(s) timed out; evidence is incomplete'],
       });
-      expect(formatBrief({ head: timedOutHead, base: failedBase })).toContain('NEW 0, COMMON 0, FIXED 0, UNCOMPARED 1');
+      expect(formatBrief({ head: timedOutHead, base: failedBase })).toContain(
+        'NEW 0, COMMON 0, ABSENT 0, UNCOMPARED 1'
+      );
     });
 
     it('compares incomplete E2E shards as one job family when a failure moves shards', () => {
@@ -477,7 +511,9 @@ describe('assess: one condition at a time', () => {
         jobs: { ok: 4, running: 0, bad: [`timed_out ${headShard}`], badNames: [headShard] },
       };
 
-      expect(formatBrief({ head: timedOutHead, base: failedBase })).toContain('NEW 0, COMMON 0, FIXED 0, UNCOMPARED 1');
+      expect(formatBrief({ head: timedOutHead, base: failedBase })).toContain(
+        'NEW 0, COMMON 0, ABSENT 0, UNCOMPARED 1'
+      );
 
       const cancelledBase = {
         ...base,
@@ -490,7 +526,7 @@ describe('assess: one condition at a time', () => {
       };
 
       expect(formatBrief({ head: failingHead, base: cancelledBase })).toContain(
-        'NEW 0, COMMON 0, FIXED 0, UNCOMPARED 1'
+        'NEW 0, COMMON 0, ABSENT 0, UNCOMPARED 1'
       );
     });
 
@@ -538,7 +574,7 @@ describe('assess: one condition at a time', () => {
         ],
       });
       const brief = formatBrief({ head, base: timedOutBase });
-      expect(brief).toContain('NEW 0, COMMON 0, FIXED 0, UNCOMPARED 1');
+      expect(brief).toContain('NEW 0, COMMON 0, ABSENT 0, UNCOMPARED 1');
       expect(brief).toContain('jobs red here but not on the base: 0');
     });
 
@@ -565,7 +601,7 @@ describe('assess: one condition at a time', () => {
         ],
       });
       const brief = formatBrief({ head, base: cancelledBase });
-      expect(brief).toContain('NEW 0, COMMON 1, FIXED 0, UNCOMPARED 1');
+      expect(brief).toContain('NEW 0, COMMON 1, ABSENT 0, UNCOMPARED 1');
       expect(brief).toContain('UNCOMPARED t2');
       expect(brief).toContain('jobs red here but not on the base: 0');
       expect(brief).toContain('jobs UNCOMPARED with the base: 1 (e2e (macos shard 1) matrix configuration');
@@ -586,7 +622,7 @@ describe('assess: one condition at a time', () => {
         'the base has 1 cancelled job(s); comparison is incomplete',
         '1 failure(s) are not on the base',
       ]);
-      expect(formatBrief({ head, base: cancelledBase })).toContain('NEW 1, COMMON 1, FIXED 0, UNCOMPARED 0');
+      expect(formatBrief({ head, base: cancelledBase })).toContain('NEW 1, COMMON 1, ABSENT 0, UNCOMPARED 0');
     });
 
     it('matches cancelled-job provenance at and beyond the 70-character display limit', () => {
@@ -611,7 +647,7 @@ describe('assess: one condition at a time', () => {
       expect(cancelledBase.jobs.bad[2]).toBe('cancelled ' + names[2].slice(0, 70));
       expect(assess(head, cancelledBase).reasons).toContain('3 job(s) could not be compared to the base');
       const brief = formatBrief({ head, base: cancelledBase });
-      expect(brief).toContain('NEW 0, COMMON 1, FIXED 0, UNCOMPARED 3');
+      expect(brief).toContain('NEW 0, COMMON 1, ABSENT 0, UNCOMPARED 3');
       expect(brief).toContain('jobs red here but not on the base: 0');
       expect(brief).toContain('jobs UNCOMPARED with the base: 3');
     });
@@ -632,7 +668,7 @@ describe('assess: one condition at a time', () => {
       };
 
       const brief = formatBrief({ head, base: cancelledBase });
-      expect(brief).toContain('NEW 0, COMMON 1, FIXED 0, UNCOMPARED 1');
+      expect(brief).toContain('NEW 0, COMMON 1, ABSENT 0, UNCOMPARED 1');
       expect(brief).toContain('UNCOMPARED same-prefix-different-job');
       expect(brief).toContain('jobs red here but not on the base: 0');
       expect(brief).toContain('jobs UNCOMPARED with the base: 1');
@@ -680,7 +716,7 @@ describe('assess: one condition at a time', () => {
       };
 
       const brief = formatBrief({ head, base: cancelledBase });
-      expect(brief).toContain('NEW 0, COMMON 1, FIXED 0, UNCOMPARED 1');
+      expect(brief).toContain('NEW 0, COMMON 1, ABSENT 0, UNCOMPARED 1');
       expect(brief).toContain('jobs UNCOMPARED with the base: 1');
       expect(brief).not.toContain('jobs red here but not on the base: 1');
     });
@@ -697,7 +733,7 @@ describe('assess: one condition at a time', () => {
       };
 
       expect(assess(head, cancelledBase).reasons).toContain('1 failure(s) are not on the base');
-      expect(formatBrief({ head, base: cancelledBase })).toContain('NEW 1, COMMON 1, FIXED 0, UNCOMPARED 0');
+      expect(formatBrief({ head, base: cancelledBase })).toContain('NEW 1, COMMON 1, ABSENT 0, UNCOMPARED 0');
 
       const wrongLengthBase = {
         ...base,
@@ -709,7 +745,7 @@ describe('assess: one condition at a time', () => {
         },
       };
       expect(assess(head, wrongLengthBase).reasons).toContain('1 failure(s) are not on the base');
-      expect(formatBrief({ head, base: wrongLengthBase })).toContain('NEW 1, COMMON 1, FIXED 0, UNCOMPARED 0');
+      expect(formatBrief({ head, base: wrongLengthBase })).toContain('NEW 1, COMMON 1, ABSENT 0, UNCOMPARED 0');
     });
 
     it('keeps a test new when it fails in both cancelled and comparable head jobs', () => {
@@ -725,7 +761,7 @@ describe('assess: one condition at a time', () => {
       };
 
       expect(assess(head, cancelledBase).reasons).toContain('1 failure(s) are not on the base');
-      expect(formatBrief({ head, base: cancelledBase })).toContain('NEW 1, COMMON 1, FIXED 0, UNCOMPARED 0');
+      expect(formatBrief({ head, base: cancelledBase })).toContain('NEW 1, COMMON 1, ABSENT 0, UNCOMPARED 0');
     });
 
     it('refuses when the base log was not fully read, because the comparison cannot be trusted', () => {
@@ -766,12 +802,14 @@ describe('formatBrief', () => {
       head: failures(['t1']),
       jobs: jobs('job one'),
       logStatus: 'ok',
+      evidence: [cause('t1')],
     });
     const sameBase = reading({
       run: run(1, 'a'.repeat(40)),
       head: failures(['t1']),
       jobs: jobs('job one'),
       logStatus: 'ok',
+      evidence: [cause('t1')],
     });
     expect(formatBrief({ head: same, base: sameBase }).split('\n')[1]).toMatch(
       /^verdict: ACCEPTABLE AS BASELINE \(still red/
@@ -808,9 +846,9 @@ describe('formatBrief', () => {
     expect(truncated).not.toContain(secret);
   });
 
-  it('classes failures against a base, lists NEW before COMMON, and counts but does not list FIXED', () => {
+  it('classes failures against a base, lists NEW before COMMON, and counts but does not list ABSENT', () => {
     const text = formatBrief({ head, base });
-    expect(text).toContain('NEW 1, COMMON 1, FIXED 1, UNCOMPARED 0 (fixed not listed)');
+    expect(text).toContain('NEW 1, COMMON 1, ABSENT 1, UNCOMPARED 0 (by name; absent is not proof of a fix)');
     expect(text.indexOf('NEW    t2')).toBeLessThan(text.indexOf('COMMON t1'));
     expect(text).not.toContain('t3');
     expect(text).toContain('jobs red here but not on the base: 1 (job two)');
@@ -1364,6 +1402,24 @@ describe('readRun: exact run attempt', () => {
   });
 });
 
+/** A job log with one Playwright failure block and its summary, the way the list reporter prints them. */
+const blockLog = (error, { source = 'expect(count).toBe(2);', line = 12, title = 'fails' } = {}) =>
+  [
+    `  1) [Google Chrome] › e2e/example.spec.ts:${line}:3 › ${title}`,
+    '',
+    ...error.split('\n').map((text) => `    ${text}`),
+    '',
+    `    > ${line} |   ${source}`,
+    '         |                 ^',
+    `        at /home/runner/work/ph/ph/e2e/example.spec.ts:${line}:17`,
+    '',
+    '  1 failed',
+    `    [Google Chrome] › e2e/example.spec.ts:${line}:3 › ${title}`,
+    '##[error]Process completed with exit code 1.',
+  ]
+    .map((text) => STAMP + text)
+    .join('\n');
+
 describe('main', () => {
   const redView = viewOf(run(9, 'f'.repeat(40)), redJob);
   const greenView = viewOf(run(8, 'e'.repeat(40), 'success'), greenJob);
@@ -1437,7 +1493,7 @@ describe('main', () => {
     const result = run1(
       ['123456789', '--attempt', '2', '--base', '123456789', '--base-attempt', '1'],
       [
-        [isLog, JOB_API_LOG],
+        [isLog, blockLog('Error: boom')],
         [isView, byAttempt],
       ]
     );
@@ -1446,6 +1502,106 @@ describe('main', () => {
     expect(result.out).toContain('run 123456789 attempt 2 ');
     expect(result.out).toContain('base run 123456789 attempt 1 ');
     expect(result.code).toBe(0);
+  });
+
+  describe('compares causes, not only names', () => {
+    /** Head run 123456789 and base run 987654321, each with one red job and its own log. */
+    const compare = (headLog, baseLog, { headJob = 'e2e', baseJob = 'e2e' } = {}) => {
+      const view = (id, name) => viewOf(run(id, 'f'), [{ ...redJob[0], databaseId: id, name }]);
+      const isHead = (args) => args.join().includes('123456789');
+      const ok = (stdout) => ({ status: 0, stderr: '', stdout });
+      return run1(
+        ['123456789', '--base', '987654321'],
+        [
+          [isLog, (args) => ok(isHead(args) ? headLog : baseLog)],
+          [isView, (args) => ok(isHead(args) ? view(123456789, headJob) : view(987654321, baseJob))],
+        ]
+      );
+    };
+    const accepted = (result) => {
+      expect(result.out).toContain('verdict: ACCEPTABLE AS BASELINE');
+      expect(result.code).toBe(0);
+    };
+    const refused = (result, reason, counts) => {
+      expect(result.out).toMatch(/^verdict: NOT ACCEPTABLE/m);
+      expect(result.out).toContain(reason);
+      expect(result.out).toContain(counts);
+      expect(result.code).toBe(1);
+    };
+    const TYPE_ERROR = blockLog("TypeError: Cannot read properties of undefined (reading 'id')");
+
+    it('accepts the same cause, also when the test and its error only moved', () => {
+      const moved = blockLog("TypeError: Cannot read properties of undefined (reading 'id')", { line: 99 });
+      const result = compare(moved, TYPE_ERROR);
+      accepted(result);
+      expect(result.out).toContain('causes: SAME 1, CHANGED 0, NEW 0, INCOMPARABLE 0, UNKNOWN 0');
+    });
+
+    it('refuses the same test in the same job when a TypeError became an HTTP 403', () => {
+      const result = compare(blockLog('Error: HTTP 403'), TYPE_ERROR);
+      refused(result, '1 failure(s) are on the base with a different cause', 'SAME 0, CHANGED 1');
+      expect(result.out).toContain('NEW 0, COMMON 1');
+      expect(result.out).toMatch(/here: Error: HTTP 403.*\n\s+base: TypeError: Cannot read/);
+    });
+
+    it('shows the difference between causes that share a long prefix', () => {
+      const prefix = `Error: ${'same words '.repeat(30)}`;
+      const result = compare(blockLog(`${prefix}status 500`), blockLog(`${prefix}status 403`));
+      refused(result, 'with a different cause', 'CHANGED 1');
+      expect(result.out).toMatch(/here: ….*status 500/);
+      expect(result.out).toMatch(/base: ….*status 403/);
+    });
+
+    it('refuses the same red job when neither log states a cause', () => {
+      const silent = `${STAMP}##[group]Run npm audit\n${STAMP}##[error]Process completed with exit code 1.`;
+      refused(compare(silent, silent), '1 failure(s) have no complete cause to compare', 'UNKNOWN 1');
+    });
+
+    it('refuses a test named only in the summary, on either side', () => {
+      const summary = TYPE_ERROR.split('\n').slice(-3).join('\n');
+      for (const [head, base] of [
+        [summary, summary],
+        [TYPE_ERROR, summary],
+        [summary, TYPE_ERROR],
+      ])
+        refused(compare(head, base), 'have no complete cause', 'SAME 0, CHANGED 0, NEW 0, INCOMPARABLE 0, UNKNOWN');
+    });
+
+    it('refuses the same test when the base has it only on another platform', () => {
+      const result = compare(TYPE_ERROR, TYPE_ERROR, { headJob: JOB, baseJob: WIN });
+      refused(result, 'only on another platform or browser', 'INCOMPARABLE 1');
+    });
+
+    it('accepts the same cause when the test moved to another shard, but not a newly red job name', () => {
+      const other = JOB.replace(', 2, 2,', ', 1, 2,');
+      const result = compare(TYPE_ERROR, TYPE_ERROR, { headJob: other, baseJob: JOB });
+      expect(result.out).toContain('SAME 1');
+      refused(result, '1 job(s) are red here but not on the base', 'CHANGED 0');
+    });
+
+    it('leaves a flaky-only red job unknown: the flaky errors are not its failure', () => {
+      const flaky = TYPE_ERROR.replace('  1 failed', '  1 flaky');
+      refused(compare(flaky, flaky), 'no complete cause', 'UNKNOWN 1');
+    });
+
+    it('calls a base failure that the head skipped absent, never fixed', () => {
+      const other = blockLog('Error: other', { title: 'other' });
+      const both = `${TYPE_ERROR}\n${other}`;
+      const head = other.replace('  1 failed', '  1 skipped\n  1 failed');
+      const result = compare(head, both);
+      expect(result.out).toContain('ABSENT 1');
+      expect(result.out).not.toMatch(/fixed/i);
+      accepted(result);
+    });
+
+    it('refuses a test that was expected to fail and passed, also over a base where it failed', () => {
+      refused(compare(blockLog('Expected to fail, but passed.'), TYPE_ERROR), 'no complete cause', 'UNKNOWN 1');
+    });
+
+    it('refuses an unknown cause next to a known one in the same job', () => {
+      const extra = `${TYPE_ERROR}\n${STAMP}##[group]Run other\n${STAMP}##[error]Process completed with exit code 2.`;
+      refused(compare(extra, extra), 'no complete cause', 'SAME 1, CHANGED 0, NEW 0, INCOMPARABLE 0, UNKNOWN 1');
+    });
   });
 
   it('returns 2 when the attempt is missing from the run', () => {
