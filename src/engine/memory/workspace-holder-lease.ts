@@ -1,11 +1,9 @@
 /**
  * PEWORK-307: a holder-specific release capability over the PEWORK-274 workspace memory ledger.
  *
- * THE GAP. `WorkspaceMemoryLedger.adopt(identity, bytes)` and `Reservation.materialize(identity)` each add one holder to
- * a SHARED identity, and `release(identity)` removes one holder, but nothing ties a release to the holder that earned it.
- * A consumer that releases twice while another holder is live therefore takes the OTHER holder's reference, and the
- * ledger undercounts retained memory (the bytes are freed while a bitmap still exists). The ledger is not integrated
- * yet, so this is an API-level gap, not a demonstrated user-facing defect.
+ * THE GAP. Identity-based `release(identity)` could not tie a release to the acquisition that earned it. After a raw
+ * release and re-acquisition of the same identity, a stale lease could decrement the new holder's reference. The ledger
+ * now issues one opaque capability per acquisition and accepts that exact capability on release.
  *
  * WHAT THIS IS. A narrow adapter. Acquiring a holder takes exactly one reference through the ledger's own `adopt` or
  * `materialize` and returns a small frozen `HolderLease` handle: its `bytes`, `released` and `state`, and `release()`. It
@@ -28,18 +26,14 @@
  * `LedgerError` is a defect and is rethrown.
  *
  * WHAT IT DOES NOT DO (adapter limits, stated so nobody reads more into it):
- *  - It guards only against a LEASE releasing twice. A raw `ledger.release(identity)` made outside any lease is still
- *    unguarded and can still release another holder's reference; adopting this adapter means routing every holder of an
- *    identity through leases.
- *  - A lease releases ONE reference to an identity, not "its own" bytes: the ledger counts holders per identity and has
- *    no per-holder token. So if some raw release removes the allocation and ANOTHER holder then re-acquires the same
- *    identity, a stale lease's `release()` frees that new holder's reference. That is only possible after a raw release
- *    bypassed the leases (pinned by a test as a known limit; closing it needs a generation token in the ledger).
+ *  - It does not stop a direct `ledger.release(identity)` from ending the ONLY holder of an identity, a lease included
+ *    (with several holders the ledger refuses it as `ambiguous-release`). The lease stays safe when that happens: its
+ *    capability is retired, and cannot release a later acquisition of the same identity.
  *  - A lease cannot be transferred or split; ownership moves by acquiring a new lease and releasing the old one.
- *  - If the ledger no longer knows the identity, `release()` surfaces the ledger's `unknown-identity` error once and is a
- *    no-op afterwards. If the ledger's release throws anything else, WHAT IT DID IS UNKNOWN: the ledger may have given the
+ *  - If the ledger no longer knows the capability, it returns false and the lease becomes released. If the capability
+ *    throws, WHAT IT DID IS UNKNOWN: it may have given the
  *    reference back before it threw. The lease then becomes `uncertain`: the first call rethrows that defect, every later
- *    call throws `ReleaseUncertainError`, and the ledger is never asked again, because a second `release(identity)` after
+ *    call throws `ReleaseUncertainError`, and the capability is never called again, because a second release after
  *    an unknown effect could give back ANOTHER holder's reference. The hold is reported, not claimed freed; until the
  *    caller reconciles it against the ledger's own snapshot it may be a leak, and a leak is the safer error.
  */
@@ -47,14 +41,14 @@ import {
   LedgerError,
   type AllocationIdentity,
   type LedgerErrorCode,
+  type HolderCapability,
   type Reservation,
   type TryReserveResult,
 } from './architecture-workspace-memory-ledger.ts';
 
-/** The two ledger operations a lease needs; the real `WorkspaceMemoryLedger` satisfies it. */
+/** The ledger operation needed to acquire a holder; the returned token owns its exact release. */
 export type HolderLedger = Readonly<{
-  adopt(identity: AllocationIdentity, bytes: number): void;
-  release(identity: AllocationIdentity): void;
+  adopt(identity: AllocationIdentity, bytes: number): HolderCapability;
 }>;
 
 /** A ledger that can also grant reservations. */
@@ -62,8 +56,8 @@ export type ReservingLedger = HolderLedger &
   Readonly<{ tryReserve(finalBytes: number, peakExtraBytes?: number): TryReserveResult }>;
 
 /**
- * `active` holds one reference; `releasing` is inside the ledger call; `released` gave it back (or the ledger said it no
- * longer knew the identity); `uncertain` means the ledger call threw something that does not say whether it took effect.
+ * `active` holds one reference; `releasing` is inside the capability call; `released` gave it back (or the capability
+ * was already stale); `uncertain` means the capability threw without saying whether it took effect.
  */
 export type HolderState = 'active' | 'releasing' | 'released' | 'uncertain';
 
@@ -73,7 +67,7 @@ export class ReleaseUncertainError extends Error {
   readonly bytes: number;
   constructor(bytes: number, options?: { cause?: unknown }) {
     super(
-      `the ledger release of a ${bytes}-byte holder threw before it said whether it took effect; it was not retried, ` +
+      `the release capability for a ${bytes}-byte holder threw before it said whether it took effect; it was not retried, ` +
         'and the hold is reported, not claimed freed',
       options
     );
@@ -84,12 +78,12 @@ export class ReleaseUncertainError extends Error {
 
 export type HolderLease = Readonly<{
   bytes: number;
-  /** True once `release` was called and the ledger did not leave the outcome unknown (also while the call is in progress). */
+  /** True once `release` was called and the capability did not leave the outcome unknown (also while the call is in progress). */
   readonly released: boolean;
   readonly state: HolderState;
   /**
-   * Give back this lease's one reference. Idempotent and re-entrancy safe. A ledger `unknown-identity` error surfaces once;
-   * any other throw from the ledger makes the lease `uncertain` (that throw once, then `ReleaseUncertainError`).
+   * Give back this lease's one reference. Idempotent and re-entrancy safe. A stale token returns false; any throw makes
+   * the lease `uncertain` (that throw once, then `ReleaseUncertainError`).
    */
   release(): void;
 }>;
@@ -103,10 +97,10 @@ export type Refusal = Readonly<{
 }>;
 export type AcquireResult = Readonly<{ ok: true; lease: HolderLease }> | Refusal;
 
-function makeLease(ledger: HolderLedger, identity: AllocationIdentity, bytes: number): HolderLease {
+function makeLease(capability: HolderCapability, bytes: number): HolderLease {
   let state: HolderState = 'active';
-  // Dropped as soon as the lease is spent, whatever the outcome: nothing may ask the ledger again, so nothing needs it.
-  let held: AllocationIdentity | undefined = identity;
+  // The token carries no allocation identity, and is dropped as soon as the lease is spent.
+  let held: HolderCapability | undefined = capability;
   let failure: unknown;
   return Object.freeze({
     bytes,
@@ -121,20 +115,15 @@ function makeLease(ledger: HolderLedger, identity: AllocationIdentity, bytes: nu
       if (state !== 'active') return;
       // Marked BEFORE the call: a re-entrant release can never reach the ledger a second time.
       state = 'releasing';
-      const target = held as AllocationIdentity;
+      const target = held as HolderCapability;
       held = undefined;
       try {
-        ledger.release(target);
+        target.release();
       } catch (error) {
-        if (error instanceof LedgerError) {
-          // Raised before the ledger changes anything (unknown identity): nothing was taken and nothing can be retried.
-          state = 'released';
-        } else {
-          // Anything else says nothing about whether the reference was given back. Never ask again: a second release of
-          // this identity could give back another holder's reference. Report the hold; do not guess a compensation.
-          state = 'uncertain';
-          failure = error;
-        }
+        // Even a typed error can be thrown before or after the token changes the ledger. Treat every throw as uncertain:
+        // retrying could release another reference if the first call took effect.
+        state = 'uncertain';
+        failure = error;
         throw error;
       }
       state = 'released';
@@ -156,11 +145,14 @@ function refusal(error: unknown): Refusal {
 /** Bring an allocation that already exists under the ledger (or share a known identity) and hold exactly one reference. */
 export function acquireHolder(ledger: HolderLedger, identity: AllocationIdentity, bytes: number): AcquireResult {
   try {
-    ledger.adopt(identity, bytes);
+    const capability = ledger.adopt(identity, bytes);
+    if (!capability || typeof capability.release !== 'function') {
+      throw new TypeError('the ledger did not return a holder release capability');
+    }
+    return { ok: true, lease: makeLease(capability, bytes) };
   } catch (error) {
     return refusal(error);
   }
-  return { ok: true, lease: makeLease(ledger, identity, bytes) };
 }
 
 /** A granted reservation paired with the ledger that granted it. */
@@ -200,11 +192,11 @@ export function reserveForHolder(
     peakExtraBytes: reservation.peakExtraBytes,
     acquire(identity: AllocationIdentity): AcquireResult {
       try {
-        reservation.materialize(identity);
+        const capability = reservation.materialize(identity);
+        return { ok: true, lease: makeLease(capability, reservation.finalBytes) };
       } catch (error) {
         return refusal(error);
       }
-      return { ok: true, lease: makeLease(ledger, identity, reservation.finalBytes) };
     },
     fail: () => reservation.fail(),
     cancel: () => reservation.cancel(),

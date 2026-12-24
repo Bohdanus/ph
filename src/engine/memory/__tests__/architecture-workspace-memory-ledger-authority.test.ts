@@ -35,7 +35,7 @@ describe('there is no direct settlement entry point', () => {
       expect(Object.getOwnPropertyNames(WorkspaceMemoryLedger.prototype)).not.toContain(name);
     }
     expect(Object.getOwnPropertyNames(WorkspaceMemoryLedger.prototype).sort()).toEqual(
-      ['adopt', 'assertConsistent', 'constructor', 'release', 'reserve', 'snapshot', 'tryReserve'].sort()
+      ['adopt', 'assertConsistent', 'budgetBytes', 'constructor', 'release', 'reserve', 'snapshot', 'tryReserve'].sort()
     );
     expect(Object.getOwnPropertySymbols(ledger)).toEqual([]);
     expect(Object.getOwnPropertySymbols(WorkspaceMemoryLedger.prototype)).toEqual([]);

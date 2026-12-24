@@ -62,6 +62,14 @@ describe('estimateExportPeakBytes', () => {
 });
 
 describe('reserveExportMemory', () => {
+  it('reports a ledger out of holder entries as memory in use, not as a size it cannot compute', () => {
+    const full = policy(1e12);
+    for (let i = 0; i < 8192; i += 1) full.ledger.adopt({}, 0);
+    expect(() => reserveExportMemory(full, 10, 10)).toThrow(
+      expect.objectContaining({ reason: 'over-budget', message: expect.stringContaining('held in memory') })
+    );
+  });
+
   it('a budget exactly met is allowed and takes all of it; one byte less is refused', () => {
     const exact = policy(6_000_000);
     const lease = reserveExportMemory(exact, 1000, 500);
