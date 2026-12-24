@@ -10,6 +10,8 @@ import {
 } from '../../tools/draw.ts';
 import { usePointerPosition, type PointerLossOutcome } from '../../hooks/usePointerPosition.ts';
 import { claimDocumentGesture, releaseDocumentGesture } from '../../hooks/document-gesture.ts';
+import { clearCommandStatus, commandStatusScope, reportCommandRefusal } from '../../hooks/command-status-store.ts';
+import type { RasterCommandRefusal } from '../../hooks/raster-command-refusal.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
@@ -19,6 +21,15 @@ import type { FullArgs } from '../../contexts/tool-types.ts';
 import { canvasToDocumentPoint, documentFrameFromSize } from '../../contexts/document-frame.ts';
 import { clearCanvasBackingStore } from '../../util/canvas.ts';
 import { getActiveSelection } from '../../util/selection.ts';
+
+/**
+ * What the footer says when a finished stroke is refused (a stale document, another document gesture, an
+ * unpublished render). The stroke is dropped, so the user must be told it was not added (PEWORK-617).
+ */
+const STROKE_REFUSED: RasterCommandRefusal = Object.freeze({
+  code: 'commit-refused',
+  message: 'The stroke could not be added. Nothing was changed.',
+});
 
 const SELECTION_MASK_TILE_SIZE = 256;
 const PREVIEW_ALPHA_READBACK_TILE_SIZE = 256;
@@ -76,7 +87,20 @@ type DrawHandlerProps = {
 };
 
 export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => {
-  const [{ containerRef, totalSize, documentFrame: currentFrame, selections, activeSelectionId }] = useStore();
+  const [
+    {
+      containerRef,
+      totalSize,
+      documentFrame: currentFrame,
+      selections,
+      activeSelectionId,
+      documentId,
+      documentRevision,
+      branchRevision,
+      historyIndex,
+      activeLayerId,
+    },
+  ] = useStore();
   const documentFrame = currentFrame ?? documentFrameFromSize(totalSize);
   const { createLayerFromTool } = useLayers();
   const { toolArgs } = useCurrentTool();
@@ -379,8 +403,19 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
     // `null` is a refusal (a stale document, another document gesture, an unpublished render). The stroke is
     // abandoned, not retried: replaying it later could land it in a document it was not drawn on. The reset below
     // therefore runs for both answers, so a refused stroke keeps no claim, no samples and no overlay, and the next
-    // press starts clean.
-    createLayerFromTool(fullArgs);
+    // press starts clean. The user is told in the footer, scoped to the state this render saw (as Invert does):
+    // the footer commits that same scope, so the reason shows while the document, its history position and the
+    // active layer are still the ones the stroke ran against. If any of them has moved on, the footer retires the
+    // reason, which is right: it described a state the user has left.
+    if (createLayerFromTool(fullArgs) === null) {
+      reportCommandRefusal(
+        STROKE_REFUSED,
+        commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId })
+      );
+    } else {
+      // As Invert does on success: an older refusal must not come back when undo returns to the state it was reported in.
+      clearCommandStatus();
+    }
 
     pointsRef.current = [];
     pointTimesRef.current = [];
