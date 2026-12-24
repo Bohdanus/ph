@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { checkPresentationToken } from '../session-identity.ts';
+import { checkPresentationToken, type PresentationToken } from '../session-identity.ts';
 import {
   captureStoreDataToken,
   captureStorePresentationToken,
   checkStoreDataToken,
+  checkStorePresentationToken,
   observeStoreSession,
   SINGLE_SESSION_ACTIVATION_EPOCH,
   UNINITIALIZED_DOCUMENT_ID,
   type StoreDataToken,
+  type StorePresentationToken,
 } from '../store-session.ts';
 
 const doc = (documentId: string, documentRevision = 1, branchRevision = 0, historyIndex = 0) => ({
@@ -33,7 +35,9 @@ describe('store session view', () => {
     const observation = observeStoreSession(state, 7);
 
     expect(checkStoreDataToken(captureStoreDataToken(state), state)).toEqual({ ok: true });
-    expect(checkPresentationToken(captureStorePresentationToken(state, 7)!, observation)).toEqual({ ok: true });
+    expect(checkStorePresentationToken(captureStorePresentationToken(state, 7), state, observation)).toEqual({
+      ok: true,
+    });
     expect(observation?.activationEpoch).toBe(7);
   });
 
@@ -54,7 +58,7 @@ describe('store session view', () => {
     const state = doc('doc-a', 3, 2, 4);
     const token = captureStorePresentationToken(state, 1)!;
 
-    expect(checkPresentationToken(token, observeStoreSession(state, 3))).toEqual({
+    expect(checkStorePresentationToken(token, state, observeStoreSession(state, 3))).toEqual({
       ok: false,
       reason: 'activation-changed',
     });
@@ -80,6 +84,39 @@ describe('store session view', () => {
       ok: false,
       reason: 'malformed',
     });
+  });
+
+  it.each([
+    ['cursor back (undo)', doc('doc-a', 4, 2, 2), 'revision-changed'],
+    ['cursor forward', doc('doc-a', 4, 2, 4), 'revision-changed'],
+    ['timeline (append)', doc('doc-a', 4, 3, 4), 'branch-changed'],
+    ['document revision', doc('doc-a', 5, 2, 3), 'revision-changed'],
+    ['document lifetime', doc('doc-b', 4, 2, 3), 'other-session'],
+  ])('refuses a presentation token after the %s moved in the same activation', (_name, later, reason) => {
+    const token = captureStorePresentationToken(doc('doc-a', 4, 2, 3), 7);
+
+    expect(checkStorePresentationToken(token, later, observeStoreSession(later, 7))).toEqual({ ok: false, reason });
+    const fresh = captureStorePresentationToken(later, 7);
+    expect(checkStorePresentationToken(fresh, later, observeStoreSession(later, 7))).toEqual({ ok: true });
+  });
+
+  it('a store presentation token cannot be judged by the generic check, which knows no cursor', () => {
+    const state = doc('doc-a', 4, 2, 3);
+    const token = captureStorePresentationToken(state, 7) as unknown as PresentationToken;
+
+    expect(checkPresentationToken(token, observeStoreSession(state, 7))).toEqual({ ok: false, reason: 'malformed' });
+  });
+
+  it.each([
+    ['null', null],
+    ['a generic presentation token', captureStorePresentationToken(doc('doc-a'), 1)!.presentation],
+    ['a missing content half', { ...captureStorePresentationToken(doc('doc-a'), 1)!, content: undefined }],
+    ['a missing presentation half', { ...captureStorePresentationToken(doc('doc-a'), 1)!, presentation: undefined }],
+  ])('refuses %s as a store presentation token', (_name, token) => {
+    const state = doc('doc-a');
+    expect(
+      checkStorePresentationToken(token as unknown as StorePresentationToken, state, observeStoreSession(state, 1))
+    ).toEqual({ ok: false, reason: 'malformed' });
   });
 
   it('a token captured with no document is null, never a token for the placeholder', () => {

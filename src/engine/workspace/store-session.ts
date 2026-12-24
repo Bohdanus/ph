@@ -9,7 +9,9 @@
  * CONTENT, NOT JUST DOCUMENT. `documentRevision` only moves when the document is replaced or closed, and `branchRevision` only
  * when an append rewrites the timeline. Undo and redo move neither: they move `historyIndex`. So the store data token, which says
  * "the same content" (a close decision, a save acknowledgement), adds `historyIndex` to the data identity and is checked with
- * `checkStoreDataToken`. (Non-history writers such as SET_LAYERS have no production dispatcher; every production content change
+ * `checkStoreDataToken`. The store presentation token carries that same content token, because an undo or an append changes the
+ * pixels without a new activation. Undo then Redo returns to the same rows at the same cursor, so an earlier token is good
+ * again: its result was computed for exactly that content. (Non-history writers such as SET_LAYERS have no production dispatcher; every production content change
  * reaches the store as a history entry or a cursor move.)
  *
  * THE ACTIVATION EPOCH IS THE CALLER'S. A presentation token is refused for a changed activation, and the store cannot tell an
@@ -26,6 +28,7 @@ import {
   captureDataToken,
   capturePresentationToken,
   checkDataToken,
+  checkPresentationToken,
   type DataToken,
   type PresentationToken,
   type SessionObservation,
@@ -42,6 +45,13 @@ export type StoreSessionView = Readonly<{
 
 /** The live document's content identity: the session data token plus the history cursor. */
 export type StoreDataToken = Readonly<{ kind: 'store-data'; data: DataToken; historyIndex: number }>;
+
+/** What a canvas result was computed for: the live content (cursor included) in one activation. */
+export type StorePresentationToken = Readonly<{
+  kind: 'store-presentation';
+  content: StoreDataToken;
+  presentation: PresentationToken;
+}>;
 
 /** The epoch for a store with NO workspace binding (see the module comment). Never pass it when a workspace owns activation. */
 export const SINGLE_SESSION_ACTIVATION_EPOCH = 1;
@@ -105,16 +115,45 @@ export function checkStoreDataToken(token: StoreDataToken | null | undefined, st
   return check;
 }
 
-/** A presentation token for the store's live document at `activationEpoch`, or null before any document exists. */
+/**
+ * A presentation token for the store's live document at `activationEpoch`, or null before any document exists. Check it with
+ * `checkStorePresentationToken`; its two halves are not to be checked on their own.
+ */
 export function captureStorePresentationToken(
   state: StoreSessionView,
   activationEpoch: number
-): PresentationToken | null {
-  if (!hasSession(state)) return null;
-  return capturePresentationToken({
-    sessionId: state.documentId,
-    revision: state.documentRevision,
-    branchRevision: state.branchRevision,
-    activationEpoch,
+): StorePresentationToken | null {
+  const content = captureStoreDataToken(state);
+  if (!content) return null;
+  return Object.freeze({
+    kind: 'store-presentation',
+    content,
+    presentation: capturePresentationToken({
+      sessionId: state.documentId,
+      revision: state.documentRevision,
+      branchRevision: state.branchRevision,
+      activationEpoch,
+    }),
   });
+}
+
+/**
+ * May a canvas result computed for `token` still be shown? The live content must be what it was computed for
+ * (`checkStoreDataToken`, cursor included), in the same activation. `observation` is the current one of the same `state`.
+ */
+export function checkStorePresentationToken(
+  token: StorePresentationToken | null | undefined,
+  state: StoreSessionView,
+  observation: SessionObservation | null
+): TokenCheck {
+  let content: StoreDataToken;
+  let presentation: PresentationToken;
+  try {
+    if (typeof token !== 'object' || token === null || token.kind !== 'store-presentation') return refuseMalformed();
+    ({ content, presentation } = token);
+  } catch {
+    return refuseMalformed();
+  }
+  const check = checkStoreDataToken(content, state);
+  return check.ok ? checkPresentationToken(presentation, observation) : check;
 }
