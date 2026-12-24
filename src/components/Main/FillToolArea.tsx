@@ -60,6 +60,17 @@ const stageLayerPresentation = (layer: Layer, bitmap: NonNullable<Layer['bitmap'
   }
 };
 
+/** Whether the seed falls on no pixel of the raster. An empty raster is left to the readback refusal. */
+const isOutsideRaster = (seed: Point, size: Size): boolean =>
+  size.width > 0 &&
+  size.height > 0 &&
+  !(
+    Math.floor(seed.x) >= 0 &&
+    Math.floor(seed.y) >= 0 &&
+    Math.floor(seed.x) < size.width &&
+    Math.floor(seed.y) < size.height
+  );
+
 /**
  * Reads the active layer back at its own size, the same `readSourcePixels()` operation as `fill`
  * inside the processor. Returns null when the environment cannot supply pixels, which is the
@@ -161,11 +172,6 @@ export const FillToolArea = ({ className }: FillToolAreaProps) => {
     if (!staged) return;
 
     const size = staged.rasterSize;
-    const imageData = readLayerPixels(staged.bitmap, size);
-    if (!imageData) {
-      console.error(FILL_TOOL_READBACK_UNAVAILABLE, `${args.toolName} cannot read the active layer's pixels`);
-      return;
-    }
 
     // The processor receives the layer's own local coordinates, so the click is converted out of
     // canvas space and into the raster it will write. `commit: 'raster'` replaces the layer's
@@ -173,6 +179,16 @@ export const FillToolArea = ({ className }: FillToolAreaProps) => {
     // this the right space and not the document's.
     const documentSeed = canvasToDocumentPoint(seed, documentFrame);
     const layerSeed = documentPointToLayerLocal(documentSeed, staged.bounds);
+
+    // A click beside the layer can fill nothing: refuse it before reading the whole raster back.
+    // The test is the one `createFloodFillMask` applies to its seed.
+    if (isOutsideRaster(layerSeed, size)) return;
+
+    const imageData = readLayerPixels(staged.bitmap, size);
+    if (!imageData) {
+      console.error(FILL_TOOL_READBACK_UNAVAILABLE, `${args.toolName} cannot read the active layer's pixels`);
+      return;
+    }
 
     const region = createFloodFillMask(imageData, layerSeed, {
       tolerance: args.tolerance,

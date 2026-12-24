@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   assess,
   compareFailures,
@@ -288,6 +288,26 @@ describe('assess: one condition at a time', () => {
     const verdict = assess(reading({ run: run(1, 'a', 'success', 'in_progress') }));
     expect(verdict.acceptable).toBe(false);
     expect(verdict.reasons.join()).toContain('not completed');
+  });
+
+  it('refuses a run that lists no jobs, with or without a base', () => {
+    const none = { ok: 0, running: 0, bad: [], badNames: [] };
+    const base = reading({ run: run(1, 'a'), jobs: jobs('j') });
+    for (const conclusion of ['startup_failure', 'failure', 'success']) {
+      const head = reading({ run: run(2, 'b', conclusion), jobs: none });
+      expect(assess(head).reasons).toContain('the run lists no jobs');
+      expect(assess(head, base).reasons).toContain('the run lists no jobs');
+    }
+    expect(assess(reading({ run: run(2, 'b'), jobs: jobs('j') }), reading({ jobs: none })).reasons.join()).toContain(
+      'base run lists no jobs'
+    );
+  });
+
+  it('refuses a red head or base whose jobs are all green, even against a base', () => {
+    const red = reading({ run: run(2, 'b'), jobs: jobs('j') });
+    const unexplained = reading({ run: run(1, 'a'), jobs: jobs() });
+    expect(assess(unexplained, red).reasons.join()).toContain('the run concluded failure but none of its jobs is red');
+    expect(assess(red, unexplained).reasons.join()).toContain('base run concluded failure but none of its jobs is red');
   });
 
   it('refuses a red run when there is no base', () => {
@@ -854,6 +874,24 @@ describe('parseArgs', () => {
     });
   });
 
+  it('reads an attempt for the run and for the base', () => {
+    expect(parseArgs(['abc', '--attempt', '1', '--base', 'def', '--base-attempt', '12'])).toMatchObject({
+      attempt: 1,
+      baseAttempt: 12,
+    });
+  });
+
+  it.each([
+    [['a', '--attempt']],
+    [['a', '--attempt', '0']],
+    [['a', '--attempt', '1.5']],
+    [['a', '--attempt', '']],
+    [['a', '--base', 'b', '--base-attempt', 'x']],
+    [['a', '--base-attempt', '1']],
+  ])('refuses the attempt selection %j', (argv) => {
+    expect(() => parseArgs(argv)).toThrow(/attempt/);
+  });
+
   it.each([[[]], [['a', 'b']], [['a', '--nope']], [['a', '--max', '2']], [['a', '--repo', 'bad repo']]])(
     'refuses %j',
     (argv) => {
@@ -862,13 +900,41 @@ describe('parseArgs', () => {
   );
 });
 
+/**
+ * Serves a `{ ...run, jobs }` fixture in the two shapes the reader asks for: run metadata from
+ * `gh run view`, and the job inventory from the REST attempt endpoint. A fixture states only what
+ * its test is about, so the identity of the requested run is filled in here; the identity checks
+ * have their own strict fake in `attemptGh`.
+ */
+function serveView(args, stdout) {
+  const { jobs: jobList = [], ...viewed } = JSON.parse(stdout);
+  const headSha = String(viewed.headSha).padEnd(40, '0');
+  if (isView(args)) return JSON.stringify({ attempt: 1, ...viewed, databaseId: Number(args[2]), headSha });
+  const [runPath, id] = /^\/repos\/.+\/runs\/(\d+)/.exec(args[1]);
+  const runId = Number(id);
+  return JSON.stringify({
+    total_count: jobList.length,
+    jobs: jobList.map(({ databaseId, ...job }, index) => ({
+      id: databaseId ?? index + 1,
+      run_id: runId,
+      run_url: `https://api.github.com${runPath}`,
+      run_attempt: 1,
+      head_sha: headSha,
+      ...job,
+    })),
+  });
+}
+
 /** A fake `gh`: routes by the call's shape and records every call. */
 function fakeGh(routes) {
   const calls = [];
   const runGh = (args) => {
     calls.push(args);
     for (const [match, reply] of routes) {
-      if (match(args)) return typeof reply === 'function' ? reply(args) : { status: 0, stderr: '', stdout: reply };
+      const served = match === isView && isJobs(args);
+      if (!served && !match(args)) continue;
+      const result = typeof reply === 'function' ? reply(args) : { status: 0, stderr: '', stdout: reply };
+      return match === isView ? { ...result, stdout: serveView(args, result.stdout) } : result;
     }
     return { status: 1, stderr: 'no route', stdout: '' };
   };
@@ -876,7 +942,8 @@ function fakeGh(routes) {
 }
 const isList = (a) => a[1] === 'list';
 const isLog = (a) => a[0] === 'api' && a[1] === '--allow-escape-sequences' && a[2]?.includes('/actions/jobs/');
-const isView = (a) => a.includes('--json');
+const isView = (a) => a[1] === 'view' && a.includes('--json');
+const isJobs = (a) => a[0] === 'api' && /\/attempts\/\d+\/jobs\?/.test(a[1]);
 const viewOf = (r, jobList) => JSON.stringify({ ...r, jobs: jobList });
 const redJob = [{ databaseId: 456, name: 'e2e', conclusion: 'failure', status: 'completed' }];
 const greenJob = [{ name: 'e2e', conclusion: 'success', status: 'completed' }];
@@ -1025,7 +1092,7 @@ describe('readRun: log status', () => {
   it('passes a bounded timeout to each job-log command', () => {
     const timeouts = [];
     const runGh = (args, timeoutMs) => {
-      if (isView(args)) return { status: 0, stdout: view, stderr: '' };
+      if (isView(args) || isJobs(args)) return { status: 0, stdout: serveView(args, view), stderr: '' };
       if (isLog(args)) {
         timeouts.push(timeoutMs);
         return { status: 0, stdout: '  1 failed\n    [Google Chrome] › e2e/example.spec.ts:1:1 › fails', stderr: '' };
@@ -1046,6 +1113,254 @@ describe('readRun: log status', () => {
     const result = readRun('123456789', 'o/r', runGh);
     expect(result.logStatus).toBe('missing');
     expect(assess(result).acceptable).toBe(false);
+  });
+});
+
+describe('readRun: exact run attempt', () => {
+  const SHA = 'a'.repeat(40);
+  const RUN = 123456789;
+  const FIELDS = 'databaseId,attempt,workflowName,event,status,conclusion,headSha,startedAt';
+  const START = '2026-12-24T10:00:00Z';
+  const FAIL_LOG = '  1 failed\n    [Google Chrome] › e2e/example.spec.ts:1:1 › fails';
+  const viewCall = (attempt) => [
+    'run',
+    'view',
+    String(RUN),
+    '--repo',
+    'o/r',
+    ...(attempt ? ['--attempt', String(attempt)] : []),
+    '--json',
+    FIELDS,
+  ];
+  const jobsCall = (attempt, page = 1) => [
+    'api',
+    `/repos/o/r/actions/runs/${RUN}/attempts/${attempt}/jobs?per_page=100&page=${page}`,
+  ];
+  const logCall = (id) => ['api', '--allow-escape-sequences', `/repos/o/r/actions/jobs/${id}/logs`];
+  const meta = (attempt, conclusion, over = {}) => ({
+    ...run(RUN, SHA, conclusion),
+    attempt,
+    startedAt: START,
+    ...over,
+  });
+  /** A job as the REST attempt endpoint returns it. */
+  const job = (id, attempt, conclusion, over = {}) => ({
+    id,
+    run_id: RUN,
+    run_url: `https://api.github.com/repos/o/r/actions/runs/${RUN}`,
+    run_attempt: attempt,
+    head_sha: SHA,
+    name: `job ${id}`,
+    status: 'completed',
+    conclusion,
+    completed_at: '2026-12-24T10:05:00Z',
+    ...over,
+  });
+
+  /** Serves exactly these attempts, with real identities and pages; `latest` may change per call. */
+  function attemptGh(attempts, { latest = () => Math.max(...Object.keys(attempts).map(Number)), log = FAIL_LOG } = {}) {
+    const calls = [];
+    const ok = (value) => ({
+      status: 0,
+      stderr: '',
+      stdout: typeof value === 'string' ? value : JSON.stringify(value),
+    });
+    const runGh = (args) => {
+      calls.push(args);
+      if (isView(args)) {
+        const at = args.indexOf('--attempt');
+        const found = attempts[at < 0 ? latest() : args[at + 1]];
+        return found ? ok(found.view) : { status: 1, stderr: 'HTTP 404: Not Found', stdout: '' };
+      }
+      if (isJobs(args)) {
+        const [, attempt, page] = /attempts\/(\d+)\/jobs\?per_page=100&page=(\d+)$/.exec(args[1]);
+        const { jobs: all, total = all.length } = attempts[attempt];
+        return ok({ total_count: total, jobs: all.slice((page - 1) * 100, page * 100) });
+      }
+      if (isLog(args)) return typeof log === 'function' ? log(args) : ok(log);
+      return { status: 1, stderr: 'unexpected command', stdout: '' };
+    };
+    return { runGh, calls };
+  }
+  const rerun = () => ({
+    1: { view: meta(1, 'failure'), jobs: [job(101, 1, 'failure')] },
+    2: { view: meta(2, 'success'), jobs: [job(202, 2, 'success')] },
+  });
+  const read = (attempts, options, attempt) => readRun(String(RUN), 'o/r', attemptGh(attempts, options).runGh, attempt);
+
+  it('reads only the jobs and logs of an explicitly selected attempt', () => {
+    const { runGh, calls } = attemptGh(rerun());
+    const result = readRun(String(RUN), 'o/r', runGh, 1);
+    expect(calls).toEqual([viewCall(1), jobsCall(1), logCall(101)]);
+    expect(result.run).toMatchObject({ databaseId: RUN, attempt: 1, conclusion: 'failure', headSha: SHA });
+    expect(result.jobLogs).toEqual([{ id: 101, name: 'job 101', status: 'complete', testsParsed: true }]);
+  });
+
+  it('defaults to the latest attempt and names it, without reading the earlier one', () => {
+    const { runGh, calls } = attemptGh(rerun());
+    const result = readRun(String(RUN), 'o/r', runGh);
+    expect(calls).toEqual([viewCall(), jobsCall(2)]);
+    expect(assess(result).acceptable).toBe(true);
+    expect(formatBrief({ head: result })).toContain(`run ${RUN} attempt 2 CI push`);
+  });
+
+  it('stays on the captured attempt when a rerun starts between calls', () => {
+    let asked = 0;
+    const { runGh, calls } = attemptGh(rerun(), { latest: () => (asked++ === 0 ? 1 : 2) });
+    const result = readRun(String(RUN), 'o/r', runGh);
+    expect(calls).toEqual([viewCall(), jobsCall(1), logCall(101)]);
+    expect(result.run.attempt).toBe(1);
+  });
+
+  it.each([undefined, null, 0, -1, 1.5, '1'])('refuses a run whose reported attempt is %j', (attempt) => {
+    const attempts = rerun();
+    attempts[2].view.attempt = attempt;
+    const { runGh, calls } = attemptGh(attempts);
+    expect(() => readRun(String(RUN), 'o/r', runGh)).toThrow(/attempt/);
+    expect(calls).toEqual([viewCall()]);
+  });
+
+  it.each([null, 0, -1, 1.5, NaN, '1'])('refuses the selected attempt %j before asking gh', (attempt) => {
+    const { runGh, calls } = attemptGh(rerun());
+    expect(() => readRun(String(RUN), 'o/r', runGh, attempt)).toThrow(/attempt/);
+    expect(calls).toEqual([]);
+  });
+
+  it.each([
+    ['run id', { databaseId: 987654321 }],
+    ['attempt', { attempt: 2 }],
+    ['head SHA', { headSha: '' }],
+  ])('refuses run metadata with a contradictory %s', (_label, over) => {
+    const attempts = rerun();
+    Object.assign(attempts[1].view, over);
+    expect(() => read(attempts, {}, 1)).toThrow(/identity/);
+  });
+
+  it.each([
+    ['run', { run_id: 987654321 }],
+    ['attempt', { run_attempt: 2 }],
+    ['missing attempt', { run_attempt: undefined }],
+    ['SHA', { head_sha: 'b'.repeat(40) }],
+    ['repository', { run_url: `https://api.github.com/repos/other/r/actions/runs/${RUN}` }],
+    ['job id', { id: undefined }],
+  ])('refuses a job with the wrong %s, before reading any log', (_label, over) => {
+    const attempts = rerun();
+    Object.assign(attempts[1].jobs[0], over);
+    const { runGh, calls } = attemptGh(attempts);
+    expect(() => readRun(String(RUN), 'o/r', runGh, 1)).toThrow(/identity/);
+    expect(calls.some(isLog)).toBe(false);
+  });
+
+  it.each([
+    ['head SHA', { headSha: 'b'.repeat(40) }],
+    ['workflow', { workflowName: 'Other' }],
+    ['event', { event: 'schedule' }],
+  ])('refuses a run whose %s differs from the one the sha resolved to', (_label, over) => {
+    const attempts = rerun();
+    Object.assign(attempts[2].view, over);
+    const { runGh } = attemptGh(attempts);
+    const listed = JSON.stringify([run(RUN, SHA)]);
+    const withList = (args) => (isList(args) ? { status: 0, stderr: '', stdout: listed } : runGh(args));
+    expect(() => readRun(SHA, 'o/r', withList)).toThrow(/identity/);
+  });
+
+  it('keeps red jobs that share a name apart, and names the one without a parsed failure', () => {
+    const attempts = {
+      1: {
+        view: meta(1, 'failure'),
+        jobs: [job(101, 1, 'failure', { name: 'e2e' }), job(102, 1, 'failure', { name: 'e2e' })],
+      },
+    };
+    const log = (args) => ({ status: 0, stderr: '', stdout: args[2].includes('/101/') ? FAIL_LOG : 'runner lost' });
+    const result = read(attempts, { log });
+    expect(result.jobLogs.map(({ id, testsParsed }) => [id, testsParsed])).toEqual([
+      [101, true],
+      [102, false],
+    ]);
+    expect(formatBrief({ head: result })).toContain('read their logs by hand: e2e (job 102)');
+  });
+
+  const many = (count, conclusion = 'success') =>
+    Array.from({ length: count }, (_, index) => job(1000 + index, 1, conclusion));
+
+  it('reads every page of the inventory', () => {
+    const { runGh, calls } = attemptGh({ 1: { view: meta(1, 'success'), jobs: many(101) } });
+    const result = readRun(String(RUN), 'o/r', runGh);
+    expect(calls).toEqual([viewCall(), jobsCall(1, 1), jobsCall(1, 2)]);
+    expect(result.jobs.ok).toBe(101);
+    expect(result.coverage).toEqual({ listed: 101, total: 101, complete: true, carried: 0 });
+    expect(assess(result).acceptable).toBe(true);
+  });
+
+  it.each([
+    ['the page cap is reached', many(600), 600, 500, 5],
+    ['a page comes back empty', many(100), 150, 100, 2],
+    ['the total is missing', many(3), null, 3, 1],
+  ])('marks the inventory incomplete when %s', (_label, all, total, listed, pages) => {
+    const { runGh, calls } = attemptGh({ 1: { view: meta(1, 'success'), jobs: all, total } });
+    const result = readRun(String(RUN), 'o/r', runGh);
+    expect(calls.filter(isJobs)).toHaveLength(pages);
+    expect(result.coverage).toMatchObject({ listed, complete: false });
+    expect(assess(result).acceptable).toBe(false);
+    expect(formatBrief({ head: result })).toContain('WARNING: job inventory incomplete');
+    const complete = reading({ run: run(1, SHA, 'success') });
+    expect(assess(complete, result).acceptable).toBe(false);
+  });
+
+  it('does not count a job repeated across pages twice', () => {
+    const all = many(101);
+    all[100] = all[99];
+    const result = read({ 1: { view: meta(1, 'success'), jobs: all } });
+    expect(result.coverage).toEqual({ listed: 100, total: 101, complete: false, carried: 0 });
+  });
+
+  it('says how much of a partial rerun actually ran in the attempt', () => {
+    // GitHub lists a carried-over job in the new attempt with a new id and the new attempt number;
+    // only its completion time, earlier than the attempt's start, shows that it did not run again.
+    const carried = Array.from({ length: 22 }, (_, index) =>
+      job(300 + index, 2, 'success', { completed_at: '2026-12-24T09:00:00Z' })
+    );
+    const attempts = {
+      ...rerun(),
+      2: { view: meta(2, 'success'), jobs: [...carried, job(401, 2, 'success'), job(402, 2, 'success')] },
+    };
+    const { runGh, calls } = attemptGh(attempts);
+    const result = readRun(String(RUN), 'o/r', runGh);
+    expect(calls).toEqual([viewCall(), jobsCall(2)]);
+    expect(result.coverage).toEqual({ listed: 24, total: 24, complete: true, carried: 22 });
+    expect(formatBrief({ head: result })).toContain(
+      'partial rerun: 22 of 24 jobs were carried over from an earlier attempt, not run in attempt 2'
+    );
+  });
+
+  it('marks a log partial when gh exits nonzero after some output', () => {
+    const result = read(rerun(), { log: () => ({ status: 1, stderr: 'reset', stdout: FAIL_LOG }) }, 1);
+    expect(result.jobLogs).toEqual([{ id: 101, name: 'job 101', status: 'partial', testsParsed: true }]);
+    expect(result.logStatus).toBe('partial');
+  });
+
+  it('reads at most 20 of 21 red jobs and records the one it left out', () => {
+    const { runGh, calls } = attemptGh({ 1: { view: meta(1, 'failure'), jobs: many(21, 'failure') } });
+    const result = readRun(String(RUN), 'o/r', runGh);
+    expect(calls.filter(isLog)).toHaveLength(20);
+    expect(result.jobLogs.map(({ status }) => status)).toEqual([...Array(20).fill('complete'), 'omitted']);
+    expect(result.jobLogs[20].id).toBe(1020);
+    expect(result.logStatus).toBe('partial');
+    expect(formatBrief({ head: result })).toContain('failed log partial for this run (20 complete, 1 omitted)');
+  });
+
+  it('stops reading logs when the 60 second budget is spent', () => {
+    let now = 0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const log = () => ((now += 30_000), { status: 0, stderr: '', stdout: FAIL_LOG });
+      const { runGh, calls } = attemptGh({ 1: { view: meta(1, 'failure'), jobs: many(3, 'failure') } }, { log });
+      const result = readRun(String(RUN), 'o/r', runGh);
+      expect(calls.filter(isLog)).toEqual([logCall(1000), logCall(1001)]);
+      expect(result.jobLogs.map(({ status }) => status)).toEqual(['complete', 'complete', 'omitted']);
+    } finally {
+      clock.mockRestore();
+    }
   });
 });
 
@@ -1100,12 +1415,44 @@ describe('main', () => {
       ['123456789', '--base', '987654321'],
       [
         [isLog, JOB_API_LOG],
-        [isView, (args) => ({ status: 0, stderr: '', stdout: args.includes('123456789') ? redView : unfinishedView })],
+        [
+          isView,
+          (args) => ({ status: 0, stderr: '', stdout: args.join().includes('123456789') ? redView : unfinishedView }),
+        ],
       ]
     );
     expect(result.code).toBe(1);
     expect(result.out).toContain('NOT ACCEPTABLE');
     expect(result.out).toContain('not completed');
+  });
+
+  it('compares two attempts of one run', () => {
+    const asked = [];
+    const byAttempt = (args) => {
+      const attempt = Number(/attempts\/(\d+)/.exec(args.join())?.[1] ?? args[args.indexOf('--attempt') + 1]);
+      asked.push(attempt);
+      const jobList = redJob.map((entry) => ({ ...entry, run_attempt: attempt }));
+      return { status: 0, stderr: '', stdout: viewOf({ ...run(9, 'f'), attempt }, jobList) };
+    };
+    const result = run1(
+      ['123456789', '--attempt', '2', '--base', '123456789', '--base-attempt', '1'],
+      [
+        [isLog, JOB_API_LOG],
+        [isView, byAttempt],
+      ]
+    );
+    expect(result.err).toBe('');
+    expect(asked).toEqual([2, 2, 1, 1]);
+    expect(result.out).toContain('run 123456789 attempt 2 ');
+    expect(result.out).toContain('base run 123456789 attempt 1 ');
+    expect(result.code).toBe(0);
+  });
+
+  it('returns 2 when the attempt is missing from the run', () => {
+    const unnumbered = viewOf({ ...run(9, 'f'), attempt: null }, redJob);
+    const result = run1(['123456789'], [[isView, unnumbered]]);
+    expect(result.code).toBe(2);
+    expect(result.err).toContain('attempt');
   });
 
   it('returns 2 for a usage error and for a lookup error', () => {

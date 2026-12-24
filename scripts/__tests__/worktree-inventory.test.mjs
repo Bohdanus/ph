@@ -5690,3 +5690,82 @@ describe('sameWorktreeRoster', () => {
     expect(sameWorktreeRoster([main, linked], [main, { ...linked, branch: 'other' }])).toBe(false);
   });
 });
+
+describe('readBoard reads one snapshot (PEWORK-1296)', () => {
+  const NOW_MS = Date.parse('2026-12-24T12:00:00.000Z');
+  const LATER = '2026-12-24T13:00:00.000Z';
+  let dir;
+  let dbPath;
+  let writer;
+
+  const holdLock =
+    "INSERT INTO file_locks (path, agent_id, worktree, expires_at, released_at) VALUES ('a.ts','a1','/w'," +
+    `'${LATER}', NULL)`;
+  const holdClaim =
+    "INSERT INTO claims (issue_id, agent_id, worktree, branch, lease_until, released_at) VALUES ('I-1','a1','/w','b'," +
+    `'${LATER}', NULL)`;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'ph-board-snapshot-'));
+    dbPath = join(dir, 'board.db');
+    writer = new DatabaseSync(dbPath);
+    writer.exec(`PRAGMA journal_mode = WAL;
+      CREATE TABLE issues (id TEXT, title TEXT, scope TEXT, status TEXT, priority TEXT, origin TEXT);
+      CREATE TABLE claims (issue_id TEXT, agent_id TEXT, worktree TEXT, branch TEXT, lease_until TEXT, released_at TEXT);
+      CREATE TABLE file_locks (path TEXT, agent_id TEXT, worktree TEXT, expires_at TEXT, released_at TEXT);
+      CREATE TABLE issue_locks (issue_id TEXT, path TEXT, agent_id TEXT, created_at TEXT);
+      CREATE TABLE agents (agent_id TEXT, kind TEXT, worktree TEXT, branch TEXT, session_id TEXT, last_seen TEXT);`);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    writer.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  // Commits `swap` from the second connection just before the reader queries the locks.
+  function readAcross(swap) {
+    const original = DatabaseSync.prototype.prepare;
+    let swapped = false;
+    vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementation(function prepare(sql) {
+      if (!swapped && this !== writer && /FROM file_locks/.test(sql)) {
+        swapped = true;
+        writer.exec(`BEGIN IMMEDIATE; ${swap}; COMMIT`);
+      }
+      return original.call(this, sql);
+    });
+    const board = readBoard(process.cwd(), { nowMs: NOW_MS, dbPath });
+    expect(swapped).toBe(true);
+    return board;
+  }
+
+  it('never reports an owned worktree as clear while ownership moves from a lock to a claim', () => {
+    writer.exec(holdLock);
+    const board = readAcross(`DELETE FROM file_locks; ${holdClaim}`);
+    expect(board.error).toBeUndefined();
+    expect([board.claims.size, board.fileLocks.size]).toEqual([0, 1]);
+  });
+
+  it('keeps one side whole while ownership moves from a claim to a lock', () => {
+    writer.exec(holdClaim);
+    const board = readAcross(`DELETE FROM claims; ${holdLock}`);
+    expect([board.claims.size, board.fileLocks.size]).toEqual([1, 0]);
+  });
+
+  it('closes the snapshot so a later read and the writer see current state', () => {
+    writer.exec(holdLock);
+    readAcross('DELETE FROM file_locks');
+    vi.restoreAllMocks();
+    // A reader that kept its transaction open would make this checkpoint report busy.
+    expect(writer.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get().busy).toBe(0);
+    expect(readBoard(process.cwd(), { nowMs: NOW_MS, dbPath }).fileLocks.size).toBe(0);
+  });
+
+  it('reports unavailable, not clear, when a query inside the snapshot fails', () => {
+    writer.exec(holdClaim);
+    writer.exec('DROP TABLE agents');
+    const board = readBoard(process.cwd(), { nowMs: NOW_MS, dbPath });
+    expect(board.available).toBe(false);
+    expect(writer.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get().busy).toBe(0);
+  });
+});
