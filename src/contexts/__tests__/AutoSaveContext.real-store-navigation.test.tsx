@@ -136,10 +136,11 @@ function loadDocument(api: { dispatch: (action: never) => void }) {
 interface Held {
   release: () => void;
 }
-/** Parks the first navigation at its publish step; the provider's own publish runs when it is released. */
-function holdNextPublish(): Held[] {
+/** Parks the first navigation after `skip` unheld ones at its publish step; the provider's own publish runs when it is released. */
+function holdNextPublish(skip = 0): Held[] {
   const held: Held[] = [];
   let remaining = 1;
+  let unheld = skip;
   const real = storeModule.useStore;
   vi.spyOn(storeModule, 'useStore').mockImplementation(() => {
     const [state, dispatch] = real();
@@ -147,6 +148,10 @@ function holdNextPublish(): Held[] {
       {
         ...state,
         publishDurableNavigationPresentation: (attemptId?: number) => {
+          if (unheld > 0) {
+            unheld -= 1;
+            return state.publishDurableNavigationPresentation(attemptId);
+          }
           if (remaining <= 0) return state.publishDurableNavigationPresentation(attemptId);
           remaining -= 1;
           return new Promise((resolve) => {
@@ -274,5 +279,32 @@ describe('a held navigation on the real store', () => {
     await advance(2_000);
     expect(stored()).toBe(2);
     expect(writes).toEqual([3, 2]);
+  });
+
+  it('Undo accepted, then Redo parked: the cursor of the first C is provisional again, so it is not written; accepted, it is stored without another edit', async () => {
+    vi.spyOn(renderer, 'drawLayersToCanvas').mockReturnValue(true);
+    const held = holdNextPublish(1); // the Undo runs through; the Redo is parked
+    const p = await mount();
+    act(() => p().dispatch({ type: 'SET_HAS_UNSAVED_CHANGES', payload: true } as never));
+    await advance(1_500);
+    await untilSettled(p().history.undo());
+    await advance(15_000);
+    expect(writes).toEqual([3, 2]); // C, then the accepted Undo to B
+    let navigation!: Promise<void>;
+    await act(async () => {
+      navigation = p().history.redo();
+    });
+    await advance(5);
+    expect(held).toHaveLength(1);
+    expect(p().store.getCurrentState().historyIndex).toBe(3); // the same cursor C had when it was stored
+    expect(p().store.hasPendingHistoryReplayPresentation(p().store.documentId, p().store.documentRevision)).toBe(true);
+    await advance(30_000);
+    expect(writes).toEqual([3, 2]); // the slot still holds B: the returning cursor is not yet an accepted state
+    expect(stored()).toBe(2);
+    held[0].release();
+    await untilSettled(navigation);
+    await advance(15_000);
+    expect(writes).toEqual([3, 2, 3]);
+    expect(stored()).toBe(3);
   });
 });
