@@ -14,6 +14,7 @@ import type {
 import { pointsBoundingPos } from './draw.ts';
 import { posToSortedRect, sortRect, trimRect } from './rect.ts';
 import { resetOverlayAlpha } from './canvas.ts';
+import { MAX_CREATABLE_DOCUMENT_PIXELS } from './raster-limits.ts';
 import type { DocumentFrame } from '../contexts/document-frame.ts';
 import { documentToCanvasPoint } from '../contexts/document-frame.ts';
 import {
@@ -1090,16 +1091,56 @@ export function copyFeatheredPolygonSelectionToCanvas(
   const bounds = getSelectionCanvasBounds(points, padding, imageSize);
   if (!bounds) return null;
 
-  const { x, y, width, height } = bounds;
-  const relativePoints = points.map((point) => ({ x: point.x - x, y: point.y - y }));
+  return copyMaskedRegionToCanvas(
+    sourceCanvas,
+    bounds,
+    { antiAlias, featherRadius, sourceScale, operation: 'copyFeatheredPolygonSelectionToCanvas' },
+    () => rasterizeContoursInRegion([points], bounds)
+  );
+}
+
+function rasterizeContoursInRegion(contours: Point[][], { x, y, width, height }: Pos): RasterizedPolygonMask {
+  const relativeContours = contours.map((contour) => contour.map((point) => ({ x: point.x - x, y: point.y - y })));
+  return rasterizePolygonMask(relativeContours, width, height);
+}
+
+/**
+ * Copy one whole-pixel region of the source and multiply its alpha by the selection's coverage.
+ *
+ * `bounds` must already hold the feather's halo and be clipped to the document. Within it the
+ * result matches what `createSelectionAlphaMask` gives a document-sized raster.
+ */
+function copyMaskedRegionToCanvas(
+  sourceCanvas: BitmapSource,
+  bounds: Pos,
+  {
+    antiAlias,
+    featherRadius,
+    operation,
+    sourceScale,
+  }: { antiAlias: boolean; featherRadius: number; operation: string; sourceScale: SelectionSourceScale },
+  rasterize: () => RasterizedPolygonMask
+): SelectionCanvasSnapshot | null {
+  const { width, height } = bounds;
+  // Feathering holds two float distance planes besides the pixels, so refuse before allocating.
+  if (featherRadius > 0 && width * height > MAX_CREATABLE_DOCUMENT_PIXELS) {
+    console.error(
+      new RangeError(
+        `${operation}: the feathered selection is too large (${width}x${height}). ` +
+          `Maximum is ${MAX_CREATABLE_DOCUMENT_PIXELS} pixels.`
+      )
+    );
+    return null;
+  }
+
   const destCanvas = createSelectionCanvas(width, height);
   const ctx = getSelectionCanvasContext(destCanvas);
-  if (!ctx) return unavailableSelectionCanvasContext('copyFeatheredPolygonSelectionToCanvas', destCanvas);
+  if (!ctx) return unavailableSelectionCanvasContext(operation, destCanvas);
 
   drawSelectionSourceRegion(ctx, sourceCanvas, bounds, sourceScale);
 
   const imageData = ctx.getImageData(0, 0, width, height);
-  const mask = rasterizePolygonMask([relativePoints], width, height);
+  const mask = rasterize();
   const alphaMask = createFeatheredAlphaMask(
     mask.values,
     width,
@@ -1137,6 +1178,26 @@ export function copyRectSelectionToCanvas(
   return { bitmap: destCanvas, pos: { x, y, width, height } };
 }
 
+function rectContour({ x, y }: Point, { width, height }: Size): Point[] {
+  return [
+    { x, y },
+    { x: x + width, y },
+    { x: x + width, y: y + height },
+    { x, y: y + height },
+  ];
+}
+
+/**
+ * The document pixels a selection can cover, halo included, or `null` when it covers none.
+ *
+ * Every mask is feathered from the pixels selected inside the document, so a selection that lies
+ * wholly outside it has no halo either, however close it is.
+ */
+function getMaskedCopyBounds(outline: Point[], featherRadius: number, imageSize: Size): Pos | null {
+  if (!getSelectionCanvasBounds(outline, 0, imageSize)) return null;
+  return getSelectionCanvasBounds(outline, Math.ceil(Math.max(0, featherRadius)), imageSize);
+}
+
 export function copySelectionToCanvas(
   sourceCanvas: BitmapSource | null | undefined,
   selection: Selection,
@@ -1148,52 +1209,61 @@ export function copySelectionToCanvas(
     return null;
   }
 
-  if (selection.geometry === 'rectangle') {
+  const featherRadius = selection.metadata?.featherRadius ?? 0;
+  if (!Number.isFinite(featherRadius)) {
+    console.error(new RangeError(`copySelectionToCanvas: the feather radius must be finite (${featherRadius})`));
+    return null;
+  }
+  const isFeathered = featherRadius > 0;
+
+  if (selection.geometry === 'rectangle' && !isFeathered) {
     return copyRectSelectionToCanvas(sourceCanvas, getSelectionRect(selection), imageSize, sourceScale);
   }
 
-  if (selection.rasterMask) {
-    const packed = decodeRasterSelectionMask(selection.rasterMask);
+  const maskOptions = { antiAlias: selectionAntiAlias(selection), featherRadius, sourceScale };
+
+  if (selection.geometry !== 'rectangle' && selection.rasterMask) {
+    const { rasterMask, pos } = selection;
+    const packed = decodeRasterSelectionMask(rasterMask);
     if (!packed) return null;
 
-    const minX = Math.max(0, Math.floor(selection.pos.x));
-    const minY = Math.max(0, Math.floor(selection.pos.y));
-    const maxX = Math.min(imageSize.width, Math.ceil(selection.pos.x + selection.rasterMask.width));
-    const maxY = Math.min(imageSize.height, Math.ceil(selection.pos.y + selection.rasterMask.height));
-    const width = maxX - minX;
-    const height = maxY - minY;
-    if (width <= 0 || height <= 0) return null;
+    const bounds = getMaskedCopyBounds(rectContour(pos, rasterMask), featherRadius, imageSize);
+    if (!bounds) return null;
 
-    const destCanvas = createSelectionCanvas(width, height);
-    const ctx = getSelectionCanvasContext(destCanvas);
-    if (!ctx) return unavailableSelectionCanvasContext('copyRasterSelectionToCanvas', destCanvas);
-    drawSelectionSourceRegion(ctx, sourceCanvas, { x: minX, y: minY, width, height }, sourceScale);
-
-    const imageData = ctx.getImageData(0, 0, width, height);
-    const rasterized = rasterizePackedMaskCoverage(
-      selection.rasterMask,
-      packed,
-      { x: selection.pos.x - minX, y: selection.pos.y - minY },
-      width,
-      height
+    return copyMaskedRegionToCanvas(
+      sourceCanvas,
+      bounds,
+      { ...maskOptions, operation: 'copyRasterSelectionToCanvas' },
+      () =>
+        rasterizePackedMaskCoverage(
+          rasterMask,
+          packed,
+          { x: pos.x - bounds.x, y: pos.y - bounds.y },
+          bounds.width,
+          bounds.height
+        )
     );
-    const alphaMask = createFeatheredAlphaMask(
-      rasterized.values,
-      width,
-      height,
-      selection.metadata?.featherRadius ?? 0,
-      selectionAntiAlias(selection),
-      rasterized.preservesCoverage
-    );
-    for (let index = 0; index < alphaMask.length; index += 1) {
-      const alphaIndex = index * 4 + 3;
-      imageData.data[alphaIndex] = Math.round((imageData.data[alphaIndex] * alphaMask[index]) / 255);
-    }
-    ctx.putImageData(imageData, 0, 0);
-    return { bitmap: destCanvas, pos: { x: minX, y: minY, width, height } };
   }
 
-  const contours = getSelectionAbsoluteContours(selection);
+  const contours =
+    selection.geometry === 'rectangle'
+      ? [rectContour(selection.pos, selection.pos)]
+      : getSelectionAbsoluteContours(selection);
+
+  // Feathering depends on the selection's coverage, not on the tool or geometry that drew it.
+  if (isFeathered) {
+    const outline = contours.filter((contour) => contour.length >= 3).flat();
+    const bounds = getMaskedCopyBounds(outline, featherRadius, imageSize);
+    if (!bounds) return null;
+
+    return copyMaskedRegionToCanvas(
+      sourceCanvas,
+      bounds,
+      { ...maskOptions, operation: 'copyFeatheredSelectionToCanvas' },
+      () => rasterizeContoursInRegion(contours, bounds)
+    );
+  }
+
   if (
     (selection.sourceTool === 'feather-magnetic-lasso' ||
       selection.sourceTool === 'polygonal-lasso' ||
@@ -1201,10 +1271,8 @@ export function copySelectionToCanvas(
     contours.length === 1
   ) {
     return copyFeatheredPolygonSelectionToCanvas(sourceCanvas, contours[0] ?? [], {
-      antiAlias: selectionAntiAlias(selection),
-      featherRadius: selection.metadata?.featherRadius ?? 0,
+      ...maskOptions,
       imageSize,
-      sourceScale,
     });
   }
 

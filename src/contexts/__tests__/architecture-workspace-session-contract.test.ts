@@ -998,6 +998,10 @@ const MODULE_STATE: Readonly<Record<string, readonly [ModuleStateVerdict, string
   ],
   'src/contexts/render-telemetry.ts latestSummary': ['app-global', 'telemetry'],
   'src/contexts/render-telemetry.ts nextWriteIndex': ['app-global', 'telemetry'],
+  'src/contexts/useLayer.ts snapshotsNumbered': [
+    'app-global',
+    'a monotonic counter ordering store snapshots; only renders of one store are compared, so sharing it is safe',
+  ],
   'src/contexts/render-telemetry.ts pendingNotification': ['app-global', 'telemetry'],
   'src/contexts/render-telemetry.ts recordCount': ['app-global', 'telemetry'],
   'src/hooks/command-status-store.ts current': ['app-global', "the status line shows the active session's command"],
@@ -1065,6 +1069,14 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
   'src/contexts/useLayer.ts smallCapsDraftOnLastPaintByCanvas': [
     'app-global',
     'a WeakMap keyed by canvas element identity, not by session',
+  ],
+  'src/contexts/useLayer.ts previewStagedFrom': [
+    'app-global',
+    'a WeakMap keyed by preview record identity, holding the snapshot number it was staged from',
+  ],
+  'src/contexts/useLayer.ts snapshotNumbers': [
+    'app-global',
+    'a WeakMap keyed by store snapshot identity, not by session',
   ],
   'src/contexts/view-state.ts viewStateRef': [
     'session-scoped-required',
@@ -1348,7 +1360,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const lets = moduleLevelLets();
     expect(lets.filter((l) => !Object.hasOwn(MODULE_STATE, l))).toEqual([]);
     expect(Object.keys(MODULE_STATE).filter((l) => !lets.includes(l))).toEqual([]);
-    expect(lets.length).toBe(24);
+    expect(lets.length).toBe(25);
     expect(read('src/contexts/useFile.tsx')).not.toMatch(/lastExportMarker|getLastExportMarker|exportMarkerSeq/);
   });
 
@@ -1373,7 +1385,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const containers = moduleLevelContainers();
     expect(containers.filter((c) => !Object.hasOwn(MODULE_CONTAINERS, c))).toEqual([]);
     expect(Object.keys(MODULE_CONTAINERS).filter((c) => !containers.includes(c))).toEqual([]);
-    expect(containers.length).toBe(42);
+    expect(containers.length).toBe(44);
   });
 
   it('the known mutable tables are still declared in source', () => {

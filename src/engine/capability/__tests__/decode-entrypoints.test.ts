@@ -418,7 +418,7 @@ const ALLOWED_SITES: readonly Entry[] = [
   readback('src/tools/text.ts', 1),
   readback('src/tools/transform.ts', 1),
   readback('src/util/canvas-image-data.ts', 2),
-  readback('src/util/selection.ts', 3),
+  readback('src/util/selection.ts', 2),
 ];
 
 /**
