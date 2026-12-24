@@ -104,7 +104,7 @@ const {
   // The store's `hasPendingHistoryReplayPresentation`: true from the moment a navigation moved the cursor until its
   // pixels were accepted (finalize) or the attempt was withdrawn (cancel or rollback). It is a ref read in the real
   // store, so changing it re-renders nothing.
-  pendingFlag: { value: false, documentId: 'doc-1', documentRevision: 1 },
+  pendingFlag: { value: false, documentId: 'doc-1', documentRevision: 1, asked: 0 },
   storeState: {
     hasImage: true,
     hasUnsavedChanges: false,
@@ -119,8 +119,12 @@ const {
     color: '#000000',
     backgroundColor: '#ffffff',
     layers: {} as LayersRecord,
-    hasPendingHistoryReplayPresentation: (documentId: string, documentRevision: number) =>
-      pendingFlag.value && pendingFlag.documentId === documentId && pendingFlag.documentRevision === documentRevision,
+    hasPendingHistoryReplayPresentation: (documentId: string, documentRevision: number) => {
+      pendingFlag.asked += 1;
+      return (
+        pendingFlag.value && pendingFlag.documentId === documentId && pendingFlag.documentRevision === documentRevision
+      );
+    },
   },
   savePsdMock: vi.fn(),
   loadPsdMock: vi.fn(),
@@ -215,6 +219,7 @@ function resetWorld() {
   world.writeGates = [];
   world.clearGates = [];
   pendingFlag.value = false;
+  pendingFlag.asked = 0;
   pendingFlag.documentId = 'doc-1';
   pendingFlag.documentRevision = 1;
   Object.assign(storeState, {
@@ -706,6 +711,73 @@ describe('PEWORK-302: a provisional state is never captured, encoded, queued or 
     await settle();
     await advance(2_000);
     expect(slotState()).toEqual(['C', 3]); // within the debounce, not after a restarted 10 s interval
+  });
+
+  it('a navigation that never settles: autosave says so once after a minute and asks less often; the last accepted state stays stored', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const p = await storedAThenB();
+    await provisional(p, 'B');
+    await advance(30_000);
+    expect(warn).not.toHaveBeenCalled();
+    const askedInFirstHalf = pendingFlag.asked;
+    await advance(60_000); // past a minute on this revision (the first ask came after the 10 s interval)
+    expect(warn).toHaveBeenCalledTimes(1);
+    const askedBefore = pendingFlag.asked;
+    await advance(60_000);
+    expect(warn).toHaveBeenCalledTimes(1); // once, not on every ask
+    // 500 ms asks would be 120 in this minute; the slow interval is 12.
+    expect(pendingFlag.asked - askedBefore).toBeGreaterThan(5);
+    expect(pendingFlag.asked - askedBefore).toBeLessThan(20);
+    expect(askedInFirstHalf).toBeGreaterThan(40); // and before the advisory it did ask every 500 ms
+    expect(vi.getTimerCount()).toBe(1);
+    expect(world.writes).toEqual(['A']);
+    expect(slotState()).toEqual(['A', 1]);
+  });
+
+  it('after the advisory, a navigation that settles is still picked up, within the slow interval and with no edit', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const p = await storedAThenB();
+    await provisional(p, 'B');
+    await advance(90_000);
+    expect(world.writes).toEqual(['A']);
+    await settle();
+    await advance(6_000);
+    expect(slotState()).toEqual(['B', 2]);
+  });
+
+  it('after the advisory, a later genuinely accepted revision is stored while the old navigation is still pending', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const p = await storedAThenB();
+    await provisional(p, 'B'); // revision 1 stays pending for good
+    await advance(90_000);
+    await p.show('C', { documentRevision: 2 });
+    await advance(2_000);
+    expect(slotState()).toEqual(['C', 3]);
+  });
+
+  it('the wait is counted per document revision: a new pending navigation starts a new minute, with no advisory yet', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const p = await storedAThenB();
+    await provisional(p, 'B');
+    await advance(50_000);
+    pendingFlag.documentRevision = 2;
+    await p.show('C', { documentRevision: 2 });
+    await advance(50_000); // 100 s since the first wait began, 50 s on this revision
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('the wait ends with the navigation: a second navigation on the same revision starts a new minute', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const p = await storedAThenB();
+    await provisional(p, 'B');
+    await advance(50_000);
+    await settle();
+    await advance(12_000);
+    expect(slotState()).toEqual(['B', 2]); // the first navigation ended and B was stored
+    await provisional(p, 'C');
+    await advance(50_000); // 112 s after the first wait began, 50 s into this one
+    expect(warn).not.toHaveBeenCalled();
+    expect(slotState()).toEqual(['B', 2]);
   });
 
   it('an unmounted provider stops asking: no timer is left running while a navigation stays pending', async () => {
