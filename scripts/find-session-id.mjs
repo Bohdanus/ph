@@ -38,7 +38,7 @@ const dbPath = resolveSessionDb(homedir());
 const DEFAULT_WINDOW_DAYS = 7;
 
 /**
- * Escape `%` and `_` (SQLite LIKE wildcards) and `\` in a search phrase so they
+ * Escape `%` and `_` (SQLite LIKE wildcards) and `` in a search phrase so they
  * are treated as literals.  Combine with `ESCAPE '\'` in the SQL.
  */
 function escapeLike(phrase) {
@@ -74,10 +74,33 @@ const PHRASE_QUERY = `
   JOIN part p ON p.message_id = m.id
   WHERE s.parent_id IS NULL
     AND s.time_updated >= :sinceMs
-    AND json_extract(p.data, '$.type') = 'text'
-    AND lower(json_extract(p.data, '$.text')) LIKE :phrase ESCAPE '\\'
-  ORDER BY s.time_updated DESC
+    AND CASE
+          WHEN json_valid(p.data, 11)
+          THEN json_extract(p.data, '$.type') = 'text'
+               AND lower(json_extract(p.data, '$.text')) LIKE :phrase ESCAPE '\\'
+          ELSE 0
+        END
+  ORDER BY s.time_updated DESC, s.id DESC
   LIMIT 5
+`;
+
+/**
+ * Parts whose `data` is not valid JSON, in the same sessions the phrase query searches. `json_extract` raises
+ * on such a row, so the phrase query guards each row with `json_valid` inside a short-circuiting `CASE` and
+ * skips it. This count lets the caller say that a search skipped rows rather than report a clean no-match.
+ *
+ * Flag 11 is RFC 8259 text (1), JSON5 text (2) or strictly valid JSONB (8): exactly what `json_extract` can read,
+ * so a row it could match before is never skipped. The count is an upper bound, because an unreadable row's type
+ * cannot be inspected, so it may not have been a text part at all.
+ */
+const UNREADABLE_PARTS_QUERY = `
+  SELECT COUNT(*) AS n
+  FROM session s
+  JOIN message m ON m.session_id = s.id
+  JOIN part p ON p.message_id = m.id
+  WHERE s.parent_id IS NULL
+    AND s.time_updated >= :sinceMs
+    AND json_valid(p.data, 11) = 0
 `;
 
 const LATEST_QUERY = `
@@ -85,7 +108,7 @@ const LATEST_QUERY = `
          datetime(s.time_updated / 1000, 'unixepoch') AS updated
   FROM session s
   WHERE s.parent_id IS NULL
-  ORDER BY s.time_updated DESC
+  ORDER BY s.time_updated DESC, s.id DESC
   LIMIT 1
 `;
 
@@ -109,6 +132,15 @@ export function find(db, phrase, sinceMs = 0) {
   return stmt.all();
 }
 
+/**
+ * Count the unreadable (invalid JSON) text-search candidates a phrase search had to skip, for sessions updated at
+ * or after `sinceMs`. A non-zero count means a phrase result, or its absence, may be incomplete.
+ * @returns {number}
+ */
+export function countUnreadableParts(db, sinceMs = 0) {
+  return Number(db.prepare(UNREADABLE_PARTS_QUERY).get({ sinceMs }).n);
+}
+
 function main() {
   const phrase = process.argv[2] || '';
   const rawDays = parseInt(process.env.FIND_SESSION_DAYS || '', 10);
@@ -129,8 +161,10 @@ function main() {
   }
 
   let rows;
+  let unreadable = 0;
   try {
     rows = find(db, phrase, phrase ? sinceMs : 0);
+    if (phrase) unreadable = countUnreadableParts(db, sinceMs);
   } catch (e) {
     console.error(`find-session-id: query failed: ${e.message}`);
     process.exitCode = 1;
@@ -143,10 +177,19 @@ function main() {
     }
   }
 
+  const skipped = unreadable > 0 ? `${unreadable} unreadable (invalid JSON) record(s) were skipped` : '';
+
   if (rows.length === 0) {
-    console.error('find-session-id: no matching Kilo session found');
+    console.error(
+      skipped
+        ? `find-session-id: no matching Kilo session found, but ${skipped}, so the search may be incomplete.`
+        : 'find-session-id: no matching Kilo session found'
+    );
     process.exitCode = 1;
     return;
+  }
+  if (skipped) {
+    console.error(`find-session-id: warning: ${skipped}; a newer matching session may be missing from this result.`);
   }
 
   const best = rows[0];
