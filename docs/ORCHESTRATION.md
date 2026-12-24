@@ -483,6 +483,12 @@ cannot be made read-only again), it reports `LANDED as <sha>`, exits non-zero an
 run `release-stale` for that lease from the replacement and `npm run main:freeze`, in that order
 (`main:freeze` refuses while the lease exists).
 
+The ordinary `land` path behaves the same way when the reviewed commit is on `refs/heads/main` and only
+refreezing the designated main checkout failed: it reports `LANDED as <sha>`, exits non-zero, keeps the
+lease (`status` shows the commit) and says not to run the landing again. The fix is the same two steps,
+run from the designated main checkout. If main never moved, nothing landed and the lease is released as
+before.
+
 If the orphan marker clears before the threshold and main is clean, the watcher releases the landing
 lease and tells the operator to retry the same pinned landing. If it changes into any other dirty or
 unmerged state, retain the lease and use the four-hour recovery path below.

@@ -496,6 +496,7 @@ export function canRecoverOrphanAutoMerge(owner, now = Date.now(), pids = record
     owner?.mode === 'landing' &&
     recoveryReady &&
     !owner.autoMergeFailoverAttempted &&
+    !owner.blockedRecoveryLandedSha &&
     HEX_OBJECT_ID.test(owner.mainSha ?? '') &&
     HEX_OBJECT_ID.test(owner.incomingSha ?? '') &&
     HEX_OBJECT_ID.test(owner.treeSha ?? '') &&
@@ -1268,7 +1269,7 @@ async function showStatus(paths, json = false) {
           'the pinned landing commit already LANDED as ' +
             safeText(summary.landedCommit) +
             '. ' +
-            landedNextAction(owner.leaseId) +
+            landedNextAction(owner.leaseId, { ordinary: owner.landedByOrdinaryLanding === true }) +
             '\n'
         );
       }
@@ -2095,7 +2096,12 @@ export async function superviseWatcher(
   return { state: 'restarted', pid: newPid };
 }
 
-export async function land(paths, options, cwd, { watcherStarter = startWatcher, acquireLock = acquirePhLock } = {}) {
+export async function land(
+  paths,
+  options,
+  cwd,
+  { watcherStarter = startWatcher, acquireLock = acquirePhLock, runLanding = runPinnedLanding } = {}
+) {
   const mode = process.env.PH_LANDING_MODE ?? 'legacy';
   if (!['legacy', 'cas'].includes(mode)) throw new Error('PH_LANDING_MODE must be legacy or cas');
   // Validate all review pins before touching paths or acquiring the shared land
@@ -2110,7 +2116,7 @@ export async function land(paths, options, cwd, { watcherStarter = startWatcher,
     throw new Error('this runtime requires --ticket and an approved landing authority');
   }
   await superviseWatcher(paths, { watcherStarter }).catch(() => {});
-  if (hasLandLock) return landWithPhLock(paths, pins, cwd, { watcherStarter, mode });
+  if (hasLandLock) return landWithPhLock(paths, pins, cwd, { watcherStarter, mode, runLanding });
   const landLock = await acquireLock('land', {
     cwd: paths.mainPath,
     command: 'main:landing land',
@@ -2127,7 +2133,7 @@ export async function land(paths, options, cwd, { watcherStarter = startWatcher,
     throw new Error('land lock is unavailable; refusing to mutate the main mirror');
   }
   try {
-    return await landWithPhLock(paths, pins, cwd, { watcherStarter, mode });
+    return await landWithPhLock(paths, pins, cwd, { watcherStarter, mode, runLanding });
   } finally {
     await landLock.release();
   }
@@ -2173,7 +2179,7 @@ export async function withWritableMainMirror(
   return result;
 }
 
-async function landWithPhLock(paths, pins, cwd, { watcherStarter, mode }) {
+async function landWithPhLock(paths, pins, cwd, { watcherStarter, mode, runLanding = runPinnedLanding }) {
   if (mode === 'cas') {
     assertMainLandingCheckout(paths, cwd);
     // A lander that died after the ref update leaves the mirror behind main.
@@ -2282,7 +2288,7 @@ async function landWithPhLock(paths, pins, cwd, { watcherStarter, mode }) {
       return PENDING_RECOVERY_EXIT;
     }
 
-    await withWritableMainMirror(paths, () => runPinnedLanding(paths, owner, pins));
+    await withWritableMainMirror(paths, () => runLanding(paths, owner, pins));
     if (mode === 'legacy') {
       const commit = gitText(['rev-parse', 'HEAD^{commit}'], paths.mainPath);
       const shadow = recordCasShadow(
@@ -2297,6 +2303,27 @@ async function landWithPhLock(paths, pins, cwd, { watcherStarter, mode }) {
     return 0;
   } catch (error) {
     clearInterval(timer);
+    // The commit is on refs/heads/main and only putting the checkout back to read-only failed: say so, and keep the
+    // lease so nobody lands over a checkout that was left writable. Read from Git, not from how the call ended.
+    let landedSha = null;
+    if (error instanceof MainRefreezeError) {
+      try {
+        landedSha = landedCommit(paths, pins);
+      } catch {
+        // Git could not be read: fall through to the ordinary failure handling, which keeps the lease unless the
+        // checkout is provably clean.
+      }
+    }
+    if (landedSha) {
+      const recorded = recordLandedLease(paths, owner.leaseId, landedSha, { ordinary: true });
+      process.stderr.write(
+        'main-landing: ' +
+          landedReport(owner.leaseId, landedSha, error, { ordinary: true }) +
+          (recorded ? '' : ' (the lease could not be updated to say so, so status will not show the commit)') +
+          '\n'
+      );
+      return 1;
+    }
     try {
       if (operationIsClean(paths)) {
         releaseLock(paths, owner.leaseId);
@@ -2895,7 +2922,7 @@ export async function recoverBlocked(
       'nothing to recover: the pinned landing commit already LANDED as ' +
         safeText(current.blockedRecoveryLandedSha) +
         ' on refs/heads/main. ' +
-        landedNextAction(current.leaseId)
+        landedNextAction(current.leaseId, { ordinary: current.landedByOrdinaryLanding === true })
     );
   }
   if (current.autoMergeFailoverAttempted === true || current.blockedRecoveryStartedAt) {
@@ -3105,45 +3132,69 @@ function landedCommit(paths, pins) {
   return commit.status === 0 && commit.stdout.trim() === expected ? sha : null;
 }
 
-/** What an operator does after a recovery landed the commit but did not finish. */
-function landedNextAction(leaseId) {
+/**
+ * What an operator does after a landing landed the commit but did not finish. `ordinary` is the normal land
+ * path (the designated main checkout itself), otherwise a recover-blocked replacement checkout.
+ */
+function landedNextAction(leaseId, { ordinary = false } = {}) {
   return (
-    'Do not run recover-blocked or the landing again. Fix the cause, then from the replacement checkout run ' +
+    (ordinary
+      ? 'Do not run the landing again. Fix the cause, then from the designated main checkout run '
+      : 'Do not run recover-blocked or the landing again. Fix the cause, then from the replacement checkout run ') +
     '`npm run main:landing -- release-stale --token ' +
     leaseId +
     ' --confirm-owner-stopped` and then `npm run main:freeze`.'
   );
 }
 
-function landedReport(leaseId, sha, error) {
-  const cause = safeText(error instanceof Error ? error.message : error, 240);
+function landedReport(leaseId, sha, error, { ordinary = false } = {}) {
+  // The ordinary path words the failure itself ("only refreezing the main checkout failed: <cause>"), so it takes the
+  // underlying cause and not the error's own "refreezing ... failed: " prefix; the recover-blocked text is unchanged.
+  const detail =
+    ordinary && error instanceof MainRefreezeError ? (error.cause?.message ?? error.cause ?? error) : error;
+  const cause = safeText(detail instanceof Error ? detail.message : detail, 240);
   return (
     'the pinned landing commit LANDED as ' +
     sha +
     ' on refs/heads/main; ' +
     (error instanceof MainRefreezeError
-      ? 'only refreezing the replacement main checkout failed: '
+      ? ordinary
+        ? 'only refreezing the main checkout failed: '
+        : 'only refreezing the replacement main checkout failed: '
       : 'a later step failed: ') +
     cause +
     '. The landing lease is retained. ' +
-    landedNextAction(leaseId)
+    landedNextAction(leaseId, { ordinary })
   );
 }
 
-/** Keep custody of a landed lease: the dead owner is restored, the one-shot recovery flags stay set. */
-function recordLandedLease(paths, leaseId, sha) {
+/**
+ * Keep custody of a landed lease: the dead owner is restored and the commit recorded. After a recovery the one-shot
+ * recovery flags are already set; an ordinary landing has none, and the watcher's orphan AUTO_MERGE branch and
+ * canRecoverOrphanAutoMerge stay off for any lease that records `blockedRecoveryLandedSha`. Returns whether the
+ * lease could be updated.
+ */
+function recordLandedLease(paths, leaseId, sha, { ordinary = false } = {}) {
   try {
     updateOwnedRecord(paths, leaseId, (latest) => {
       const restored = { ...latest, owner: latest.previousOwner ?? latest.owner };
       restored.owner = { ...restored.owner, childPid: null, childStartToken: null };
       delete restored.previousOwner;
       restored.blockedRecoveryLandedSha = sha;
-      restored.step = 'LANDED as ' + sha + '; recovery could not finish, do not repeat it';
+      if (ordinary) restored.landedByOrdinaryLanding = true;
+      restored.step =
+        'LANDED as ' + sha + '; ' + (ordinary ? 'landing' : 'recovery') + ' could not finish, do not repeat it';
       restored.heartbeatAt = new Date().toISOString();
       return restored;
     });
+    return true;
   } catch (updateError) {
-    appendFailureLog(paths, 'landed recovery record: ' + updateError.message);
+    try {
+      appendFailureLog(paths, 'landed recovery record: ' + updateError.message);
+    } catch {
+      // The failure log is best effort: the caller still reports the landing.
+    }
+    return false;
   }
 }
 
@@ -3405,7 +3456,13 @@ export async function watch(
           current.mode === 'landing' ? { ...current, heartbeatAt: new Date(now()).toISOString() } : current
         );
       }
-      if (owner.mode === 'landing' && !owner.autoMergeFailoverAttempted && owner.incomingSha && owner.treeSha) {
+      if (
+        owner.mode === 'landing' &&
+        !owner.autoMergeFailoverAttempted &&
+        !owner.blockedRecoveryLandedSha &&
+        owner.incomingSha &&
+        owner.treeSha
+      ) {
         const currentPaths = resolvePathsImpl(paths.cwd);
         if (owner.originalMainPath && !samePath(currentPaths.mainPath, owner.originalMainPath)) {
           owner = updateOwner((current) => ({
