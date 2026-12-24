@@ -52,6 +52,16 @@ vi.mock('../../../contexts/useCurrentTool.tsx', () => ({
 
 const RED = [240, 24, 18, 255];
 
+/** What a canvas holds after a 9-wide source is drawn onto it at `(dx, dy)`, `0` or negative. */
+function cropSource(pixels: Uint8ClampedArray, dx: number, dy: number, width: number, height: number) {
+  const data = new Uint8ClampedArray(width * height * 4);
+  for (let row = 0; row < height; row++) {
+    const start = ((row - dy) * 9 - dx) * 4;
+    data.set(pixels.subarray(start, start + width * 4), row * width * 4);
+  }
+  return data;
+}
+
 beforeEach(() => {
   const pixels = new Uint8ClampedArray(9 * 8 * 4);
   for (let i = 0; i < 9 * 8; i += 1) pixels.set([30, 30, 30, 255], i * 4);
@@ -64,9 +74,14 @@ beforeEach(() => {
       this.height = height;
     }
     getContext() {
+      let offset: [number, number] = [0, 0];
       return {
-        drawImage: vi.fn(),
-        getImageData: () => ({ width: this.width, height: this.height, data: new Uint8ClampedArray(pixels) }),
+        drawImage: (_source: unknown, dx: number, dy: number) => void (offset = [dx, dy]),
+        getImageData: () => ({
+          width: this.width,
+          height: this.height,
+          data: cropSource(pixels, ...offset, this.width, this.height),
+        }),
       };
     }
   }

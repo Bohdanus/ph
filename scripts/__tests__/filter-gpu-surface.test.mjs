@@ -226,8 +226,9 @@ describe('the surface contains what src/filters imports (static value-import clo
     });
 
   const resolveImport = (from, specifier) => {
-    if (!specifier.startsWith('.')) return null; // packages are pinned by the lockfile, not the surface
-    const base = posix.normalize(posix.join(posix.dirname(from), specifier));
+    const alias = specifier.startsWith('@/'); // `@` is `src` (tsconfig.app.json, vite.config.ts)
+    if (!alias && !specifier.startsWith('.')) return null; // packages are pinned by the lockfile, not the surface
+    const base = alias ? `src/${specifier.slice(2)}` : posix.normalize(posix.join(posix.dirname(from), specifier));
     for (const candidate of [base, `${base}.ts`, `${base}.tsx`, `${base}/index.ts`])
       if (existsSync(join(ROOT, candidate)) && statSync(join(ROOT, candidate)).isFile()) return candidate;
     return `unresolved:${base}`;
@@ -249,6 +250,13 @@ describe('the surface contains what src/filters imports (static value-import clo
       } else if (!ts.isExportDeclaration(statement) || statement.isTypeOnly) continue;
       found.push(specifier.text);
     }
+    const dynamic = (node) => {
+      const [first] =
+        ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword ? node.arguments : [];
+      if (first && ts.isStringLiteral(first)) found.push(first.text);
+      ts.forEachChild(node, dynamic);
+    };
+    dynamic(source);
     return found;
   };
 
@@ -279,6 +287,16 @@ describe('the surface contains what src/filters imports (static value-import clo
       .map(([file, via]) => `${file} (imported by ${via})`);
     expect(outside).toEqual([]);
     expect(ROOTS).toContain('src/filters/webgl2-filter-runner.ts');
+  });
+
+  // Admission, refusal and retry live in hooks: they decide whether a filter runs at all, so a receipt taken before
+  // one of them changed must not stay valid (review follow-up of PEWORK-1029).
+  it('every module under src/hooks that imports from src/filters is in the surface', () => {
+    const hooks = walk('src/hooks').filter((file) =>
+      valueImports(file).some((specifier) => resolveImport(file, specifier)?.startsWith('src/filters/'))
+    );
+    expect(hooks.filter((file) => !FILTER_GPU_SURFACE_PATTERNS.some((p) => patternSelects(p, file)))).toEqual([]);
+    expect(hooks).toContain('src/hooks/useFilterDialog.ts');
   });
 
   it('explains only modules the closure actually reaches (no stale exclusions)', () => {
