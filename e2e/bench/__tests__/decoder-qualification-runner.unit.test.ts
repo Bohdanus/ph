@@ -13,13 +13,19 @@ const run = (): MeasuredRun => ({
     width: 2,
     height: 2,
     elapsedMs: 30,
-    boundaries: ['fixture-ready', 'load-start', 'source-start', 'image-src', 'image-loaded', 'release'].map(
-      (marker, i) => ({
-        marker,
-        epochMs: 100 + i * 10,
-        heapBytes: 1000 + i,
-      })
-    ),
+    boundaries: [
+      'fixture-ready',
+      'load-start',
+      'source-start',
+      'image-src',
+      'image-loaded',
+      'bitmap-adopted',
+      'release',
+    ].map((marker, i) => ({
+      marker,
+      epochMs: 100 + i * 10,
+      heapBytes: 1000 + i,
+    })),
     loaderPath: 'blob-url',
   },
   samples: [
@@ -58,6 +64,9 @@ describe('decoder measurement receipts', () => {
       null,
       1004,
       1005,
+      null,
+      1005,
+      1006,
     ]);
     expect(observations[3]).toMatchObject({ metric: 'process-rss-sampled', unobservable: expect.any(String) });
   });

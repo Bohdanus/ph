@@ -52,12 +52,16 @@ describe('PhotoCarousel visibility', () => {
 describe('PhotoCarousel naming and identity', () => {
   it('distinguishes duplicate filenames by position', () => {
     mount([A, { id: 'x', label: 'cat.jpg', dirty: false }, B]);
-    expect(tabs().map((t) => t.textContent)).toEqual(['cat.jpg (1)', 'cat.jpg (2)', 'dog.jpg']);
+    expect(tabs().map((t) => t.title)).toEqual(['cat.jpg (1)', 'cat.jpg (2)', 'dog.jpg']);
+    expect(within(tabs()[0]).getByTestId('photo-carousel-ordinal')).toHaveTextContent('(1)');
+    expect(within(tabs()[1]).getByTestId('photo-carousel-ordinal')).toHaveTextContent('(2)');
+    expect(within(tabs()[2]).queryByTestId('photo-carousel-ordinal')).toBeNull();
   });
 
   it('does not add an ordinal to unique labels', () => {
     mount([A, B]);
-    expect(tabs().map((t) => t.textContent)).toEqual(['cat.jpg', 'dog.jpg']);
+    expect(tabs().map((t) => t.title)).toEqual(['cat.jpg', 'dog.jpg']);
+    expect(screen.queryAllByTestId('photo-carousel-ordinal')).toHaveLength(0);
   });
 
   it('keeps every generated name unique when a label already looks like an ordinal', () => {
@@ -66,7 +70,7 @@ describe('PhotoCarousel naming and identity', () => {
       { id: '2', label: 'IMG', dirty: false },
       { id: '3', label: 'IMG (2)', dirty: false },
     ]);
-    const texts = tabs().map((t) => t.textContent);
+    const texts = tabs().map((t) => t.title);
     expect(new Set(texts).size).toBe(3);
     expect(texts[2]).toBe('IMG (2)');
     const names = closers().map((c) => c.getAttribute('aria-label'));
@@ -108,7 +112,7 @@ describe('PhotoCarousel naming and identity', () => {
     const x = { id: 'x', label: 'cat.jpg', dirty: false };
     const { rerenderWith } = mount([A, x]);
     rerenderWith([x, A], 'a');
-    const names = tabs().map((t) => [t.getAttribute('data-photo-id'), t.textContent]);
+    const names = tabs().map((t) => [t.getAttribute('data-photo-id'), t.title]);
     expect(names).toEqual([
       ['x', 'cat.jpg (1)'],
       ['a', 'cat.jpg (2)'],

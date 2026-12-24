@@ -6,6 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MobileMenuDrawer } from '../MobileMenuDrawer.tsx';
 import { UnsavedChangesProvider } from '../../../contexts/UnsavedChangesContext.tsx';
 import { KeyboardEventsProvider, useKeyDownShortcut } from '../../../hooks/useKeyboardEvents.tsx';
+import {
+  SECOND_PHOTO_UNAVAILABLE_REASON,
+  SecondPhotoOpenContext,
+} from '../../../contexts/second-photo-open-context.ts';
 
 const openNewImageDialogMock = vi.hoisted(() => vi.fn());
 const openLoadImageDialogMock = vi.hoisted(() => vi.fn());
@@ -364,6 +368,66 @@ describe('MobileMenuDrawer', () => {
 
       expect(consoleError).toHaveBeenCalledExactlyOnceWith('Failed to open file:', { code: 42 });
       expect(setImageFromUploadMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Add Photo', () => {
+    it('hides Add Photo when the default-off feature flag is disabled', () => {
+      renderDrawer(true);
+
+      expect(screen.queryByTestId('mobile-menu-add-photo-button')).not.toBeInTheDocument();
+    });
+
+    it('shows Add Photo as unavailable when the flag is on but admission is not installed', () => {
+      render(
+        <SecondPhotoOpenContext.Provider
+          value={{
+            enabled: true,
+            available: false,
+            busy: false,
+            unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
+            openPicker: vi.fn(),
+          }}
+        >
+          <UnsavedChangesProvider>
+            <MobileMenuDrawer isOpen onClose={vi.fn()} />
+          </UnsavedChangesProvider>
+        </SecondPhotoOpenContext.Provider>
+      );
+
+      const addPhoto = screen.getByTestId('mobile-menu-add-photo-button');
+      expect(addPhoto).toBeDisabled();
+      expect(addPhoto).toHaveAttribute('title', SECOND_PHOTO_UNAVAILABLE_REASON);
+    });
+
+    it('closes the drawer before opening the second-photo picker when admission is available', async () => {
+      const user = userEvent.setup();
+      const calls: string[] = [];
+      const onClose = vi.fn(() => calls.push('close'));
+      const openPicker = vi.fn(() => calls.push('open-picker'));
+
+      render(
+        <SecondPhotoOpenContext.Provider
+          value={{
+            enabled: true,
+            available: true,
+            busy: false,
+            unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
+            openPicker,
+          }}
+        >
+          <UnsavedChangesProvider>
+            <MobileMenuDrawer isOpen onClose={onClose} />
+          </UnsavedChangesProvider>
+        </SecondPhotoOpenContext.Provider>
+      );
+
+      const addPhoto = screen.getByTestId('mobile-menu-add-photo-button');
+      expect(addPhoto).toBeEnabled();
+      await user.click(addPhoto);
+
+      expect(calls).toEqual(['close', 'open-picker']);
+      expect(openPicker).toHaveBeenCalledOnce();
     });
   });
 

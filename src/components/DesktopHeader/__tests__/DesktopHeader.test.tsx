@@ -6,6 +6,11 @@ import { createMockLayer, createMockLayers } from '../../../__tests__/fixtures/l
 import { setViewportWidth } from '../../../test/setup.ts';
 import type { ToolArgs, ToolName } from '../../../contexts/tool-types.ts';
 import { DEFAULT_VIEW_STATE, type ViewState } from '../../../contexts/view-state.ts';
+import {
+  SECOND_PHOTO_UNAVAILABLE_REASON,
+  SecondPhotoOpenContext,
+  type SecondPhotoOpenContextValue,
+} from '../../../contexts/second-photo-open-context.ts';
 
 const committedLayers = createMockLayers(1);
 
@@ -155,17 +160,51 @@ const defaultStore = {
  * The real `UnsavedChangesProvider`, not a mock of it: the guard under test is the one the
  * provider owns, and it reads the same mocked `useStore` this file already installs.
  */
-function renderHeader() {
+function renderHeader(
+  secondPhoto: SecondPhotoOpenContextValue = {
+    enabled: false,
+    available: false,
+    busy: false,
+    unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
+    openPicker: vi.fn(),
+  }
+) {
   return render(
-    <UnsavedChangesProvider>
-      <DesktopHeader />
-    </UnsavedChangesProvider>
+    <SecondPhotoOpenContext.Provider value={secondPhoto}>
+      <UnsavedChangesProvider>
+        <DesktopHeader />
+      </UnsavedChangesProvider>
+    </SecondPhotoOpenContext.Provider>
   );
 }
 
 function openMenu(name: 'File' | 'Tools' | 'Image' | 'Select' | 'Edit' | 'View') {
   fireEvent.click(screen.getByRole('button', { name }));
 }
+
+describe('Add Photo', () => {
+  it('hides Add Photo when the default-off feature flag is disabled', () => {
+    renderHeader();
+    openMenu('File');
+
+    expect(screen.queryByTestId('header-file-add-photo-button')).not.toBeInTheDocument();
+  });
+
+  it('shows Add Photo as unavailable when the flag is on but admission is not installed', () => {
+    renderHeader({
+      enabled: true,
+      available: false,
+      busy: false,
+      unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
+      openPicker: vi.fn(),
+    });
+    openMenu('File');
+
+    const addPhoto = screen.getByTestId('header-file-add-photo-button');
+    expect(addPhoto).toBeDisabled();
+    expect(addPhoto).toHaveAttribute('title', SECOND_PHOTO_UNAVAILABLE_REASON);
+  });
+});
 
 /**
  * `Image ▸ Adjustments` is a two-level menu, so reaching an item needs the host opened and

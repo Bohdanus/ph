@@ -94,14 +94,15 @@ export function buildDecoderReceipt(
     runs: runs.map((run, i) => ({ run: i + 1, observations: phaseObservations(run) })),
     unobserved: [
       {
-        allocation: 'decoded pixel residency',
+        allocation: 'exact decoder peak',
         reason:
-          'Image onload and dimensions do not prove pixel decoding or continued bitmap residency; no explicit decode or draw is performed',
+          'The HTMLImageElement-to-ImageBitmap conversion proves a retained decoded raster, but process samples can miss a shorter decoder peak',
       },
       { allocation: 'decoder internal allocations', reason: 'Browser exposes no complete decoder allocation trace' },
       {
         allocation: 'retained layer adoption',
-        reason: 'loadImageFile returns an image; the application layer-adoption path is outside this runner',
+        reason:
+          'The runner materializes and retains an ImageBitmap but does not publish it through the StoreContext layer/asset registry',
       },
       {
         allocation: 'GPU memory and exact browser peak',

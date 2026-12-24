@@ -8,6 +8,7 @@ import { useFile } from '../../contexts/useFile.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useUnsavedChanges } from '../../contexts/UnsavedChangesContext.tsx';
 import { useModalA11y } from './useModalA11y.ts';
+import { useSecondPhotoOpen } from '../../contexts/second-photo-open-context.ts';
 
 export interface MobileMenuDrawerProps {
   isOpen: boolean;
@@ -24,6 +25,7 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
   const { commitDirtyTool } = useLayers();
   const { confirmDiscard } = useUnsavedChanges();
   const { theme, toggleTheme } = useTheme();
+  const secondPhoto = useSecondPhotoOpen();
   const panelRef = useRef<HTMLDivElement>(null);
 
   // The navigation menu has no text field and no key handling of its own, so it owns the
@@ -138,6 +140,25 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
             </span>
             <span>Open Image...</span>
           </button>
+
+          {secondPhoto.enabled && (
+            <button
+              type="button"
+              disabled={!hasImage || !secondPhoto.available || secondPhoto.busy}
+              title={!secondPhoto.available ? secondPhoto.unavailableReason : undefined}
+              onClick={() => {
+                onClose();
+                secondPhoto.openPicker();
+              }}
+              data-testid="mobile-menu-add-photo-button"
+              className={ITEM_CLASS}
+            >
+              <span aria-hidden="true" className="text-lg">
+                🖼️
+              </span>
+              <span>Add Photo...</span>
+            </button>
+          )}
 
           <button
             type="button"

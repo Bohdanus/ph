@@ -1,0 +1,345 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
+import { v4 as uuidv4 } from 'uuid';
+import { OPEN_DOCUMENT_ACTION } from '../util/constants.ts';
+import { prepareDocumentSurfaces } from '../util/document-surfaces.ts';
+import { createHistoryItem } from './history-utils.ts';
+import { documentFrameFromSize } from './document-frame.ts';
+import { createLayerSource } from './layer-utils.ts';
+import { getAssetRegistry } from './asset-registry.ts';
+import { loadDocumentFile } from './image-load-save-utils.ts';
+import { useStore } from './StoreContext.tsx';
+import { useEditorWorkspace } from './WorkspaceContext.tsx';
+import { createOpenTicket } from './open-ticket.ts';
+import {
+  hasSecondPhotoOpenAdmission,
+  isSecondPhotoOpenFeatureEnabled,
+  reserveSecondPhotoOpen,
+} from './second-photo-open-admission.ts';
+import { currentDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
+import {
+  SECOND_PHOTO_UNAVAILABLE_REASON,
+  SecondPhotoOpenContext,
+  type SecondPhotoOpenContextValue,
+} from './second-photo-open-context.ts';
+import type { BitmapSource, Size } from './general-types.ts';
+import type { Action } from './StoreContext.tsx';
+
+function makeDocumentPayload(fileName: string, documentId: string, bitmap: ImageBitmap, size: Size) {
+  const frame = documentFrameFromSize(size);
+  const layer = createLayerSource({
+    layers: {},
+    source: { kind: 'image', bitmap: bitmap as BitmapSource, name: fileName, isBedrock: true, size },
+  });
+  const layers = { [layer.id]: layer };
+  const history = [
+    createHistoryItem({
+      actionName: OPEN_DOCUMENT_ACTION,
+      layerId: layer.id,
+      documentSource: { layers, size, frame },
+    }),
+  ];
+  const payload: Extract<Action, { type: 'REPLACE_DOCUMENT' }>['payload'] = {
+    documentId,
+    history,
+    updates: {
+      fileName,
+      totalSize: size,
+      documentFrame: frame,
+      layers,
+      activeLayerId: layer.id,
+      deletedLayers: {},
+      hasImage: true,
+      hasUnsavedChanges: false,
+      toolName: 'reposition',
+      selections: [],
+      activeSelectionId: null,
+      selectionDraft: { status: 'idle' },
+      selectionCleared: null,
+      selectionClipboard: null,
+    },
+  };
+  return payload;
+}
+
+function closeBitmap(bitmap: ImageBitmap | null): void {
+  try {
+    bitmap?.close();
+  } catch {
+    // ImageBitmap.close is idempotent in supported browsers; a failed release is not allowed to mask the open outcome.
+  }
+}
+
+export function SecondPhotoProvider({ children }: { children: ReactNode }) {
+  const [store] = useStore();
+  const owner = useEditorWorkspace();
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const operationRef = useRef(0);
+  const busyRef = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState('');
+  const enabled = isSecondPhotoOpenFeatureEnabled();
+  const available = hasSecondPhotoOpenAdmission();
+
+  const finish = useCallback((operation: number, message = '') => {
+    if (operation !== operationRef.current) return;
+    busyRef.current = false;
+    setBusy(false);
+    setStatus(message);
+  }, []);
+
+  const openSelectedFile = useCallback(
+    async (file: File) => {
+      const operation = ++operationRef.current;
+      let ticket: ReturnType<typeof createOpenTicket> | undefined;
+      let bitmap: ImageBitmap | null = null;
+      let image: HTMLImageElement | undefined;
+      let documentId: string | undefined;
+      let stagedSurfaces: ReturnType<typeof prepareDocumentSurfaces> | undefined;
+      let ticketAttached = false;
+      let published = false;
+
+      const initial = owner.workspace.getSnapshot();
+      const initialActiveId = initial.activeId;
+      const initialActivationEpoch = initial.activationEpoch;
+      const initialLive = store.getCurrentState();
+      if (
+        !initialActiveId ||
+        !initialLive.hasImage ||
+        initial.sessions.find((session) => session.id === initialActiveId)?.data.documentId !== initialLive.documentId
+      ) {
+        finish(operation, 'Open one photo before adding another.');
+        return;
+      }
+
+      try {
+        const admission = await reserveSecondPhotoOpen(file);
+        if (!admission.ok) throw new Error(admission.message);
+        ticket = createOpenTicket(admission.pending, getAssetRegistry());
+
+        if (operation !== operationRef.current || !admission.isCurrent()) {
+          ticket.fail();
+          finish(operation);
+          return;
+        }
+
+        // This loader performs the full static-PNG chunk validation after the reservation and before native image decode.
+        // Other formats and APNG are rejected before `createImageBitmap` can materialize another retained raster.
+        const decoded = await loadDocumentFile(file);
+        if ('document' in decoded) throw new Error('Only static PNG photos can be added to the open workspace.');
+        image = decoded.image;
+        if (operation !== operationRef.current || !admission.isCurrent()) {
+          ticket.cancel();
+          ticket.decodeSettled();
+          finish(operation);
+          return;
+        }
+
+        if (typeof globalThis.createImageBitmap !== 'function') {
+          throw new Error('This browser cannot create a stable photo bitmap.');
+        }
+        bitmap = await globalThis.createImageBitmap(image);
+        image.removeAttribute('src');
+
+        if (operation !== operationRef.current || !admission.isCurrent()) {
+          ticket.cancel();
+          ticket.decodeSettled();
+          closeBitmap(bitmap);
+          bitmap = null;
+          finish(operation);
+          return;
+        }
+
+        const size = { width: bitmap.width, height: bitmap.height };
+        if (size.width !== admission.width || size.height !== admission.height) {
+          throw new Error('The decoded photo size did not match its PNG header.');
+        }
+
+        const latest = owner.workspace.getSnapshot();
+        const latestLive = store.getCurrentState();
+        if (
+          latest.activeId !== initialActiveId ||
+          latest.activationEpoch !== initialActivationEpoch ||
+          latestLive.documentId !== initialLive.documentId
+        ) {
+          ticket.cancel();
+          ticket.decodeSettled();
+          closeBitmap(bitmap);
+          bitmap = null;
+          finish(
+            operation,
+            'The active photo changed while the new image was loading. Select it again to add the photo.'
+          );
+          return;
+        }
+
+        documentId = uuidv4();
+        stagedSurfaces = prepareDocumentSurfaces(
+          [store.canvasRef, store.toolOverlayRef, store.rectOverlayRef],
+          documentId,
+          size.width,
+          size.height,
+          currentDevicePixelRatio()
+        );
+
+        const registry = getAssetRegistry();
+        const adopted = ticket.adopt(
+          documentId,
+          bitmap,
+          size.width,
+          size.height,
+          registry.getDocumentGeneration(documentId)
+        );
+        if (!adopted.ok) throw new Error(adopted.message);
+        ticketAttached = true;
+        // `ok` with `released` means the charge is already gone: publishing would retain an uncharged bitmap.
+        if (ticket.state !== 'adopted') throw new Error('The photo could not be kept in memory. Try again.');
+
+        try {
+          const outcome = owner.addPhoto({
+            label: file.name,
+            payload: makeDocumentPayload(file.name, documentId, bitmap, size),
+          });
+          if (!outcome.ok) {
+            throw new Error(
+              outcome.reason === 'busy'
+                ? 'Finish the current edit before adding another photo.'
+                : 'The editor could not add this photo. The current photo was kept.'
+            );
+          }
+        } catch (error) {
+          // A dispatch may throw after the new document became live. Preserve it and its lease rather than claiming rollback.
+          if (store.getCurrentState().documentId === documentId) {
+            published = true;
+            try {
+              store.adoptLayerBitmaps([bitmap]);
+            } catch {
+              finish(operation, 'The photo opened, but its presentation cache could not be registered yet.');
+              bitmap = null;
+              return;
+            }
+            bitmap = null;
+            finish(operation, 'The photo opened, but workspace cleanup reported an error.');
+            return;
+          }
+          throw error;
+        }
+
+        published = true;
+        try {
+          // Called after REPLACE_DOCUMENT so the presentation scope owns this bitmap under the new document id.
+          store.adoptLayerBitmaps([bitmap]);
+        } catch {
+          finish(operation, 'The photo opened, but its presentation cache could not be registered yet.');
+          bitmap = null;
+          return;
+        }
+        bitmap = null;
+        finish(operation);
+      } catch (error) {
+        if (ticket?.state === 'pending') ticket.fail();
+        if (ticket?.state === 'cancelled') ticket.decodeSettled();
+        if (ticketAttached && !published && documentId) getAssetRegistry().disposeDocument(documentId);
+        if (!published) {
+          stagedSurfaces?.cancel();
+          closeBitmap(bitmap);
+        }
+        finish(
+          operation,
+          error instanceof Error ? error.message : 'The photo could not be added. The current photo was kept.'
+        );
+      } finally {
+        image?.removeAttribute('src');
+      }
+    },
+    [finish, owner, store]
+  );
+
+  const openPicker = useCallback(() => {
+    if (busyRef.current) return;
+    setStatus('');
+    if (!hasSecondPhotoOpenAdmission()) {
+      setStatus(SECOND_PHOTO_UNAVAILABLE_REASON);
+      return;
+    }
+    const snapshot = owner.workspace.getSnapshot();
+    if (!store.getCurrentState().hasImage || snapshot.activeId === null) {
+      setStatus('Open one photo before adding another.');
+      return;
+    }
+    const input = inputRef.current;
+    if (!input) {
+      setStatus('The photo picker is unavailable. Try again.');
+      return;
+    }
+    busyRef.current = true;
+    setBusy(true);
+    input.value = '';
+    input.click();
+  }, [owner, store]);
+
+  const handleChange = useCallback(
+    (event: ChangeEvent<HTMLInputElement>) => {
+      const input = event.currentTarget;
+      const file = input.files?.[0] ?? null;
+      input.value = '';
+      if (!file) {
+        busyRef.current = false;
+        setBusy(false);
+        setStatus('');
+        return;
+      }
+      void openSelectedFile(file);
+    },
+    [openSelectedFile]
+  );
+
+  const handleCancel = useCallback(() => {
+    busyRef.current = false;
+    operationRef.current += 1;
+    setBusy(false);
+    setStatus('');
+  }, []);
+
+  useEffect(() => {
+    const input = inputRef.current;
+    input?.addEventListener('cancel', handleCancel);
+    return () => input?.removeEventListener('cancel', handleCancel);
+  }, [handleCancel]);
+
+  useEffect(
+    () => () => {
+      operationRef.current += 1;
+      busyRef.current = false;
+    },
+    []
+  );
+
+  const value = useMemo<SecondPhotoOpenContextValue>(
+    () => ({ enabled, available, busy, unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON, openPicker }),
+    [enabled, available, busy, openPicker]
+  );
+
+  return (
+    <SecondPhotoOpenContext.Provider value={value}>
+      <input
+        ref={inputRef}
+        hidden
+        type="file"
+        accept="image/png,.png"
+        aria-label="Add another photo"
+        data-testid="second-photo-file-input"
+        onChange={handleChange}
+      />
+      {children}
+      {status && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-4 left-1/2 z-[100] max-w-[min(90vw,32rem)] -translate-x-1/2 rounded bg-gray-900 px-4 py-2 text-sm text-white shadow-lg"
+        >
+          {status}
+        </div>
+      )}
+    </SecondPhotoOpenContext.Provider>
+  );
+}
