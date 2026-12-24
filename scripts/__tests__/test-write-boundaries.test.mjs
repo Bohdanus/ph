@@ -310,6 +310,16 @@ const REVIEWED = {
       'Linux systemd-run probes and bounded child processes use unique temporary fixtures and clean up their own services.',
     patterns: `subprocess:spawnSync=4 filesystem-write:mkdtempSync=3 filesystem-write:rmSync=3 subprocess:spawn=2`,
   },
+  'e2e-memory-cap.fake-linux.test.mjs': {
+    scope:
+      'Runs the real supervisor, worker and verifier against fake systemd commands and a synthetic /proc and cgroup tree; every file lives in a world directory under the temp directory that is removed after each case, and every process is started inside it.',
+    patterns: `filesystem-write:mkdirSync=8 filesystem-write:writeFileSync=8 filesystem-write:mkdtempSync=4 subprocess:spawn=2 subprocess:spawnSync=4 filesystem-write:symlinkSync=2 filesystem-write:copyFileSync=2 filesystem-write:rmSync=1`,
+  },
+  'e2e-memory-cap.open-defect.test.mjs': {
+    scope:
+      'Expected-failure tripwires; all processes and files come from the shared fake-Linux fixture, which removes them.',
+    patterns: ``,
+  },
   'e2e-memory-platforms.test.mjs': {
     scope: 'Spawns a Node process with synthetic platform settings to inspect the memory configuration; no writes.',
     patterns: `subprocess:spawnSync=1`,
@@ -735,7 +745,7 @@ const REVIEWED = {
   'worktree-inventory.test.mjs': {
     scope:
       'Writable databases are test fixtures; the machine session database is explicitly opened read-only. The Git wrapper moves a test ref during conflict analysis to verify commit pinning.',
-    patterns: `database-open:DatabaseSync:readOnly=3 database-open:DatabaseSync:write-capable=11 filesystem-write:chmodSync=3 filesystem-write:mkdirSync=4 filesystem-write:mkdtempSync=18 filesystem-write:rmSync=64 filesystem-write:writeFileSync=30 process-env-write:assignment:<computed>=2 process-env-write:delete:<computed>=2 process-env-write:assignment:PATH=2 subprocess:execFileSync=91`,
+    patterns: `database-open:DatabaseSync:readOnly=3 database-open:DatabaseSync:write-capable=12 filesystem-write:chmodSync=4 filesystem-write:mkdirSync=4 filesystem-write:mkdtempSync=19 filesystem-write:rmSync=65 filesystem-write:writeFileSync=30 process-env-write:assignment:<computed>=2 process-env-write:delete:<computed>=2 process-env-write:assignment:PATH=2 subprocess:execFileSync=91`,
   },
   'board-post-cap.test.mjs': {
     scope: 'Read-only document checks; no filesystem mutations, subprocesses, or database access.',
