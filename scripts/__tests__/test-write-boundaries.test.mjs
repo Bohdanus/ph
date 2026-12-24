@@ -358,7 +358,7 @@ const REVIEWED = {
   },
   'find-session-id.test.mjs': {
     scope: 'Database and file fixtures live under unique OS temporary directories.',
-    patterns: `database-open:DatabaseSync:write-capable=2 filesystem-write:mkdtempSync=18 filesystem-write:rmSync=18`,
+    patterns: `database-open:DatabaseSync:write-capable=2 filesystem-write:mkdtempSync=19 filesystem-write:rmSync=19`,
   },
   'free-chat-search-agent.test.mjs': {
     scope: 'Subprocess invocation is part of the agent-runner contract; review its command and cwd.',
