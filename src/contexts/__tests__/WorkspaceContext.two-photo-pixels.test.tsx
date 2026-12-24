@@ -17,7 +17,6 @@ import { useHistory } from '../useHistory.ts';
 import { getAssetRegistry } from '../asset-registry.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import { drawLayersToCanvas } from '../layer-renderer.ts';
-import { checkPresentationToken } from '../../engine/workspace/session-identity.ts';
 import type { DocumentSlice } from '../document-slice.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
@@ -403,13 +402,13 @@ describe('two photos in the real providers', () => {
   // The request is A's own and A has not changed, so it is not refused for the visit to B.
   it('publishes a merge of A that finishes after returning to A onto A alone', async () => {
     const { hook, a, b, finish } = await heldMergeOfA();
-    const { captureLivePresentationToken, observeLive } = now(hook).workspace;
+    const { captureLivePresentationToken, checkLivePresentationToken } = now(hook).workspace;
     const token = captureLivePresentationToken()!;
-    expect(checkPresentationToken(token, observeLive())).toEqual({ ok: true });
+    expect(checkLivePresentationToken(token)).toEqual({ ok: true });
     await switchTo(hook, 'pe1417-b');
     await switchTo(hook, 'pe1417-a');
     // What was on screen for the first visit is stale; the edit requested then is not.
-    expect(checkPresentationToken(token, observeLive())).toEqual({ ok: false, reason: 'activation-changed' });
+    expect(checkLivePresentationToken(token)).toEqual({ ok: false, reason: 'activation-changed' });
 
     expect(await finish()).not.toBeNull();
 
@@ -421,6 +420,70 @@ describe('two photos in the real providers', () => {
     ).toEqual(a.entryIds);
     expect(Object.keys(live(hook).layers)).toHaveLength(1);
     expect(facts(session(hook, 'pe1417-b').data as DocumentSlice)).toEqual(b);
+  });
+
+  const MARKER: Rgba = [9, 99, 199, 255];
+  /** A canvas result computed for what was on screen when it was requested, delivered later. */
+  function lateMarker(hook: Hook) {
+    const token = now(hook).workspace.captureLivePresentationToken();
+    expect(token).not.toBeNull();
+    return () =>
+      now(hook).workspace.publishLivePresentation(token, () => {
+        const context = stage.getContext('2d')!;
+        context.fillStyle = 'rgb(9, 99, 199)';
+        context.fillRect(0, 0, 1, 1);
+      });
+  }
+  const shown = () => Array.from(readPixelSource(stage)!.data);
+  /** The fixture's clearRect clears nothing, so every accepted state is shown on a canvas nothing has drawn on. */
+  function showLive(hook: Hook) {
+    stage = document.createElement('canvas');
+    stage.width = size.width;
+    stage.height = size.height;
+    now(hook).store.canvasRef.current = stage;
+    expect(drawLayersToCanvas(stage, Object.values(live(hook).layers), frame)).toBe(true);
+  }
+
+  it('never paints a late canvas result over an Undo or a new edit of the same activation', async () => {
+    const hook = openBoth();
+    await paint(hook, '#c80000');
+    const beforeUndo = lateMarker(hook);
+    await step(hook, 'undo');
+    showLive(hook);
+    expect(beforeUndo()).toEqual({ ok: false, reason: 'revision-changed' });
+    expect(shown()).toEqual(composite(A));
+
+    const beforeEdit = lateMarker(hook);
+    await paint(hook, '#0000c8');
+    showLive(hook);
+    expect(beforeEdit()).toEqual({ ok: false, reason: 'branch-changed' });
+    expect(shown()).toEqual(composite(painted(A, BLUE)));
+
+    expect(lateMarker(hook)()).toMatchObject({ ok: true });
+    expect(shown()).toEqual(composite(painted(A, MARKER)));
+  });
+
+  // Redo returns to the same rows at the same cursor, so the result was computed for the pixels now on screen.
+  it('publishes a late canvas result after an Undo and Redo back to the content it was made for', async () => {
+    const hook = openBoth();
+    await paint(hook, '#c80000');
+    const late = lateMarker(hook);
+    await step(hook, 'undo');
+    await step(hook, 'redo');
+    showLive(hook);
+
+    expect(late()).toMatchObject({ ok: true });
+    expect(shown()).toEqual(composite(painted(A, MARKER)));
+  });
+
+  it('refuses a late canvas result of a closed photo after the same file is opened again', async () => {
+    const hook = openBoth();
+    const late = lateMarker(hook);
+    act(() => now(hook).dispatch({ type: 'REPLACE_DOCUMENT', payload: payload('pe1417-single', A, 0) }));
+    showLive(hook);
+
+    expect(late()).toEqual({ ok: false, reason: 'other-session' });
+    expect(shown()).toEqual(composite(A));
   });
 
   it('closes the parked photo on an explicit discard, then the last one', async () => {

@@ -762,7 +762,9 @@ describe('D02: names, modes, binaries and unusual repositories give exact covera
         '#!/bin/sh\nfor argument in "$@"; do\n  if [ "$argument" = merge-base ]; then exec sleep 20; fi\ndone\nexec git "$@"\n'
       );
       chmodSync(wrapper, 0o755);
-      const result = collect(repo, M1, F1, { gitPath: wrapper, timeoutMs: 400 });
+      // Every git call shares this limit and only merge-base is slow, so the limit has to clear process start-up under a
+      // loaded gate; the wrapper sleeps far longer, so the merge-base call still times out.
+      const result = collect(repo, M1, F1, { gitPath: wrapper, timeoutMs: 3000 });
       expect(semanticOf(result).holds).toContainEqual({ code: 'git-timeout', detail: 'merge-base' });
       expect(riskKeys(result).some((key) => key.includes('no-merge-base'))).toBe(false);
       expect(semanticOf(result).graph.mergeBases).toBeNull();

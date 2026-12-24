@@ -583,6 +583,11 @@ const REVIEWED = {
     scope: 'Pure comparison of in-memory failure records; no filesystem, network or subprocess operations.',
     patterns: '',
   },
+  'ci-regression-boundary.test.mjs': {
+    scope:
+      'Pure derivation over in-memory observations, plus a merge history of empty commits in a unique OS temporary Git repository removed after each test. Git runs only there, with every inherited GIT_ variable removed; no checkout, network or project ref is touched.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 subprocess:execFileSync=1`,
+  },
   'e2e-spec-headless-policy.test.mjs': {
     scope:
       'Pure parsing of inline spec source strings; the corpus control only reads the repository e2e spec files and writes nothing, spawns nothing and touches no browser, network or environment.',
