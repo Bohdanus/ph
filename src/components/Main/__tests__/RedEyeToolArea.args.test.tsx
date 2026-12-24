@@ -51,6 +51,16 @@ afterEach(() => {
   updates.length = 0;
 });
 
+/** What a canvas holds after a 9-wide source is drawn onto it at `(dx, dy)`, `0` or negative. */
+function cropSource(pixels: Uint8ClampedArray, dx: number, dy: number, width: number, height: number) {
+  const data = new Uint8ClampedArray(width * height * 4);
+  for (let row = 0; row < height; row++) {
+    const start = ((row - dy) * 9 - dx) * 4;
+    data.set(pixels.subarray(start, start + width * 4), row * width * 4);
+  }
+  return data;
+}
+
 const pressRedPixel = (toolArgs: Record<string, unknown>) => {
   const pixels = new Uint8ClampedArray(9 * 8 * 4);
   pixels.set([240, 24, 18, 255], (4 * 9 + 4) * 4);
@@ -63,10 +73,11 @@ const pressRedPixel = (toolArgs: Record<string, unknown>) => {
       this.height = height;
     }
     getContext() {
+      let offset: [number, number] = [0, 0];
       return {
-        drawImage: vi.fn(),
+        drawImage: (_source: unknown, dx: number, dy: number) => void (offset = [dx, dy]),
         getImageData: () => {
-          const data = new Uint8ClampedArray(pixels);
+          const data = cropSource(pixels, ...offset, this.width, this.height);
           readbacks.push(data);
           return { width: this.width, height: this.height, data } as ImageData;
         },
@@ -94,7 +105,8 @@ const pressRedPixel = (toolArgs: Record<string, unknown>) => {
   toolState.toolArgs = toolArgs;
   const { container } = render(<RedEyeToolArea className="area" />);
   fireEvent.pointerDown(container.firstElementChild as HTMLElement, { button: 0, clientX: 4, clientY: 4 });
-  return [...readbacks[0]!.slice((4 * 9 + 4) * 4, (4 * 9 + 4) * 4 + 4)];
+  // The clicked pixel sits in the middle of the 5x5 search square.
+  return [...readbacks[0]!.slice((2 * 5 + 2) * 4, (2 * 5 + 2) * 4 + 4)];
 };
 
 describe('RedEyeToolArea arguments (PEWORK-564)', () => {
