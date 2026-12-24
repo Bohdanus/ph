@@ -43,6 +43,7 @@ import {
   LOCK_LAYER_ACTION,
   MERGE_ACTION,
   NEW_LAYER_ACTION,
+  OPEN_DOCUMENT_ACTION,
   REMOVE_ACTION,
   REPLACE_LAYER_SOURCE_ACTION,
   RENAME_LAYER_ACTION,
@@ -412,11 +413,16 @@ export function replayHistory(
       layers = Object.fromEntries(Object.entries(layers).filter(([id]) => id !== layerId));
       continue;
     }
-    if (actionName !== TOOL_ACTION) continue;
+    // An `open document` row is the baseline, adopted above when it carries a source; without one it has nothing to apply.
+    if (actionName === OPEN_DOCUMENT_ACTION) continue;
+    // Every action the app writes has an arm above. Anything else is an edit this build cannot reproduce.
+    if (actionName !== TOOL_ACTION) {
+      throw new HistoryReplayEntryError(item.id, actionName, new Error(`Unknown history action ${String(actionName)}`));
+    }
 
-    const layer = layers[layerId];
     const toolArgs = args as ToolArgs;
-    if (!layer || !toolArgs?.toolName) continue;
+    if (!toolArgs?.toolName) continue;
+    // Classified before the layer is looked up, so an unknown tool is refused even when its layer is gone.
     // A recognized tool with no processor (see `PIXEL_FREE_TOOLS`) rasterizes nothing, so there is
     // nothing to replay for it. Unreachable today, because such a tool never writes a history item.
     // The implementation the item was RECORDED with, not the registry's current one: an old stroke
@@ -429,6 +435,8 @@ export function replayHistory(
     } catch (error) {
       throw new HistoryReplayEntryError(item.id, actionName, error);
     }
+    const layer = layers[layerId];
+    if (!layer) continue;
 
     // The commit kind of THIS edit: a Blur brush stroke replays as a raster edit, a whole-layer Blur as a filter.
     const commit = commitKindForArgs(processor, toolArgs);
