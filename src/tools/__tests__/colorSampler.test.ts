@@ -482,12 +482,16 @@ describe('sampleColorAt', () => {
 });
 
 describe('sampleColorAt averaging, transparency and the footprint ladder (PEWORK-1361, current behaviour)', () => {
-  /** A 101 by 101 gradient: red is the column, green is the row, blue is 0, everything opaque. */
-  const gradient = (): Uint8ClampedArray => {
+  /**
+   * A 101 by 101 gradient: red is the column and green is the row (each times `step`), blue is 0, everything opaque.
+   * Step 1 makes the means land on halves, which exercises rounding; step 2 makes every mean an exact integer, so a
+   * footprint one pixel too wide or too narrow cannot round back onto the right answer.
+   */
+  const gradient = (step = 1): Uint8ClampedArray => {
     const data = new Uint8ClampedArray(101 * 101 * 4);
     for (let y = 0; y < 101; y++) {
       for (let x = 0; x < 101; x++) {
-        data.set([x, y, 0, 255], (y * 101 + x) * 4);
+        data.set([x * step, y * step, 0, 255], (y * 101 + x) * 4);
       }
     }
     return data;
@@ -516,25 +520,42 @@ describe('sampleColorAt averaging, transparency and the footprint ladder (PEWORK
   });
 
   it.each([
-    // [sample size, half-width, mean of the columns 0..half, rounded]. The footprint at a corner is clipped to
-    // 0..half in both axes, so the red and green means are the same number.
-    [1, 0, 0],
-    [3, 1, 1],
-    [5, 2, 1],
-    [11, 5, 3],
-    [31, 15, 8],
-    [51, 25, 13],
-    [101, 50, 25],
-  ])('at the corner a %i-pixel sample is clipped to half %i and reads %i', (size, _half, expected) => {
+    // [sample size, mean of the columns 0..half, rounded]. At a corner the footprint is clipped to 0..half in both
+    // axes, so the red and green means are the same number; the .5 means (sizes 3, 11, 31, 51) pin round-half-up.
+    [1, 0],
+    [3, 1],
+    [5, 1],
+    [11, 3],
+    [31, 8],
+    [51, 13],
+    [101, 25],
+  ])('at the corner a %i-pixel sample rounds its clipped mean to %i', (size, expected) => {
     const channel = expected.toString(16).padStart(2, '0');
 
     expect(sampleColorAt(gradient(), 101, 101, { x: 0, y: 0 }, size)).toBe(`#${channel}${channel}00`);
   });
 
+  it.each([
+    // With step 2 the corner mean is exactly the half-width (sizes 1..101 -> half 0, 1, 2, 5, 15, 25, 50), so this
+    // pins the footprint itself: one pixel too wide or too narrow reads a different channel value.
+    [1, 0],
+    [3, 1],
+    [5, 2],
+    [11, 5],
+    [31, 15],
+    [51, 25],
+    [101, 50],
+  ])('at the corner a %i-pixel sample covers exactly half %i around the click', (size, half) => {
+    const channel = half.toString(16).padStart(2, '0');
+
+    expect(sampleColorAt(gradient(2), 101, 101, { x: 0, y: 0 }, size)).toBe(`#${channel}${channel}00`);
+  });
+
   it.each([1, 3, 5, 11, 31, 51, 101])(
     'in the middle a %i-pixel sample is symmetric and reads the centre value',
     (size) => {
-      expect(sampleColorAt(gradient(), 101, 101, { x: 50, y: 50 }, size)).toBe('#323200');
+      // Step 2 puts the centre at exactly 100, so a block shifted by one pixel (mean 99) cannot round onto it.
+      expect(sampleColorAt(gradient(2), 101, 101, { x: 50, y: 50 }, size)).toBe('#646400');
     }
   );
 
