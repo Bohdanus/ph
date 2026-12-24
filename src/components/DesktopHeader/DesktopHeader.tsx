@@ -1,3 +1,4 @@
+import { noteDocumentRequest } from '../../hooks/document-requests.ts';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useTheme } from '../../contexts/ThemeContext.tsx';
 import HistoryControls from '../HistoryControls/HistoryControls';
@@ -31,6 +32,7 @@ import { useIsMobileViewport } from '../../hooks/useMediaQuery.ts';
 import { rasterCommandRefusal } from '../../hooks/raster-command-refusal.ts';
 import { filterMenuGpuRefusal } from '../../hooks/filter-gpu-refusal.ts';
 import { useGpuState } from '../../hooks/useGpuState.ts';
+import { useSecondPhotoOpen } from '../../contexts/second-photo-open-context.ts';
 import { getActiveSelection } from '../../util/selection.ts';
 import { FILTER_MENU, getFilterDefinition, type FilterMenuType } from '../../filters/filter-registry.ts';
 import FilterDialog from '../FilterDialog/FilterDialog.tsx';
@@ -227,6 +229,7 @@ const FILTER_SUBMENUS: readonly Readonly<{ label: string; items: readonly Filter
 }, []);
 
 const DesktopHeader = () => {
+  const secondPhoto = useSecondPhotoOpen();
   const [
     {
       fileName,
@@ -512,6 +515,7 @@ const DesktopHeader = () => {
                       // the mousedown that opened this state already fired inside
                       // `fileMenuRef`, so `!contains(target)` is false and it does not close.
                       setOpenMenu(null);
+                      noteDocumentRequest();
                       if (!(await confirmDiscard('new-document'))) return;
                       const data = await openNewImageDialog();
                       if (data) setBlankImage(data);
@@ -538,6 +542,7 @@ const DesktopHeader = () => {
                       // overtakes this Open, and `setImageFromUpload` then opens nothing instead of replacing the
                       // newer document.
                       const startedAtRevision = documentImportRevision();
+                      noteDocumentRequest();
                       if (!(await confirmDiscard('open-document'))) return;
                       const data = await openLoadImageDialog();
                       if (data) await setImageFromUpload(data, { startedAtRevision });
@@ -550,6 +555,23 @@ const DesktopHeader = () => {
                   Open
                 </button>
               </li>
+              {secondPhoto.enabled && (
+                <li>
+                  <button
+                    className="w-full bg-transparent px-4 py-1 text-left text-gray-800 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50 dark:text-gray-200 dark:hover:bg-gray-700"
+                    type="button"
+                    disabled={!hasImage || !secondPhoto.available || secondPhoto.busy}
+                    title={!secondPhoto.available ? secondPhoto.unavailableReason : undefined}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      secondPhoto.openPicker();
+                    }}
+                    data-testid="header-file-add-photo-button"
+                  >
+                    Add Photo…
+                  </button>
+                </li>
+              )}
               <li>
                 <button
                   className="w-full bg-transparent px-4 py-1 text-left text-gray-800 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-700"

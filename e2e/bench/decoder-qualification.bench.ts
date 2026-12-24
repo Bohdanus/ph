@@ -38,26 +38,26 @@ function requireHeavySlot(): void {
   );
 }
 
-async function sampleTree(root: number): Promise<ProcessSample> {
+async function sampleProcesses(processIds: readonly number[]): Promise<ProcessSample> {
   const startMs = Date.now();
   try {
-    const { stdout } = await run('ps', ['-A', '-o', 'pid=,ppid=,rss='], { maxBuffer: 8 * 1024 * 1024, timeout: 5000 });
-    const rows = stdout.split('\n').flatMap((line) => {
-      const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s*$/.exec(line);
-      return match ? [{ pid: Number(match[1]), parent: Number(match[2]), rss: Number(match[3]) }] : [];
+    if (processIds.length === 0 || processIds.some((pid) => !Number.isSafeInteger(pid) || pid <= 0))
+      throw new Error('Chrome process inventory is unavailable');
+    // Enumerate the Chrome processes once through CDP, then ask ps only for those PIDs. A full-system `ps -A`
+    // made one sample take longer than the small fixture's decode phase, so the supposedly frequent sampler
+    // systematically missed the phase it was measuring. Targeted samples finish in a few milliseconds on macOS.
+    const { stdout } = await run('ps', ['-o', 'pid=,rss=', '-p', processIds.join(',')], {
+      maxBuffer: 1024 * 1024,
+      timeout: 5000,
     });
-    if (!rows.some((r) => r.pid === root && r.rss > 0)) throw new Error('Browser root unavailable');
-    const ids = new Set([root]);
-    let changed = true;
-    while (changed) {
-      changed = false;
-      for (const row of rows)
-        if (!ids.has(row.pid) && ids.has(row.parent)) {
-          ids.add(row.pid);
-          changed = true;
-        }
-    }
-    const bytes = rows.filter((r) => ids.has(r.pid)).reduce((sum, r) => sum + r.rss * 1024, 0);
+    const rows = stdout.split('\n').flatMap((line) => {
+      const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
+      return match ? [{ pid: Number(match[1]), rss: Number(match[2]) }] : [];
+    });
+    const byPid = new Map(rows.map((row) => [row.pid, row.rss]));
+    if (processIds.some((pid) => !byPid.has(pid)))
+      throw new Error('One or more Chrome processes exited during sampling');
+    const bytes = processIds.reduce((sum, pid) => sum + byPid.get(pid)! * 1024, 0);
     if (!Number.isSafeInteger(bytes) || bytes <= 0) throw new Error('Invalid process RSS');
     return { startMs, endMs: Date.now(), bytes };
   } catch (error) {
@@ -163,12 +163,20 @@ test('bounded PNG loader measurement (PEWORK-319)', async ({ baseURL }) => {
         { width: 256, height: 256, pattern: 'flat', packing: 'stored' },
         { width: 256, height: 256, pattern: 'flat', packing: 'compressed' },
         { width: 1024, height: 1024, pattern: 'noise', packing: 'compressed' },
+        // A compressible 9.4 MP fixture has a small transport file but a large decoded bitmap, so the
+        // materialization phase lasts long enough to make process sampling useful without a large encoded upload.
+        { width: 3072, height: 3072, pattern: 'flat', packing: 'compressed' },
       ] as const;
       for (const spec of specs) {
         const fixture = makeSyntheticPng(
           { seed: 42, ...spec },
           spec.packing === 'compressed'
-            ? { compress: (raw) => deflateSync(raw, { level: 6 }), compressorId: 'node-zlib-l6' }
+            ? {
+                compress: (raw) => deflateSync(raw, { level: 6 }),
+                compressorId: 'node-zlib-l6',
+                maxPixels: 10_000_000,
+                maxBytes: 50_000_000,
+              }
             : {}
         );
         const measured = [];
@@ -177,26 +185,33 @@ test('bounded PNG loader measurement (PEWORK-319)', async ({ baseURL }) => {
           await page.close();
           page = await openPage();
           await prepare(fixture.bytes);
-          const samples: ProcessSample[] = [await sampleTree(server.process().pid!)];
-          let active = true;
-          const sampling = (async () => {
-            while (active) {
-              samples.push(await sampleTree(server.process().pid!));
-              await new Promise<void>((resolve) => {
-                setTimeout(resolve, 10);
-              });
-            }
-          })();
+          const processSession = await browser.newBrowserCDPSession();
           try {
-            const result = await measure(fixture.width, fixture.height);
-            // Hold the image element through an explicit post-load sample.
-            samples.push(await sampleTree(server.process().pid!));
-            result.boundaries.push(await finish());
-            measured.push({ page: result, samples });
+            const processInfo = await processSession.send('SystemInfo.getProcessInfo');
+            const processIds = processInfo.processInfo.map(({ id }) => id);
+            const samples: ProcessSample[] = [await sampleProcesses(processIds)];
+            let active = true;
+            const sampling = (async () => {
+              while (active) {
+                samples.push(await sampleProcesses(processIds));
+                await new Promise<void>((resolve) => {
+                  setTimeout(resolve, 1);
+                });
+              }
+            })();
+            try {
+              const result = await measure(fixture.width, fixture.height);
+              // Hold the image element through an explicit post-load sample.
+              samples.push(await sampleProcesses(processIds));
+              result.boundaries.push(await finish());
+              measured.push({ page: result, samples });
+            } finally {
+              active = false;
+              await sampling;
+              await clear();
+            }
           } finally {
-            active = false;
-            await sampling;
-            await clear();
+            await processSession.detach().catch(() => undefined);
           }
         }
         if (!(await malformed())) throw new Error('Malformed PNG was not refused');

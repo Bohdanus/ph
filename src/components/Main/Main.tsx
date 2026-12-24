@@ -1,3 +1,4 @@
+import { noteDocumentRequest } from '../../hooks/document-requests.ts';
 import { DocumentSurface } from './DocumentSurface.tsx';
 import { publishDocumentSurfaces } from '../../util/document-surfaces.ts';
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Ref } from 'react';
@@ -322,6 +323,7 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
         // while the prompt is open or the file decodes (New, another open, a recovery) overtakes this drop, and
         // `setImageFromUpload` then opens nothing instead of replacing the newer document (PEWORK-600, PEWORK-601).
         const startedAtRevision = documentImportRevision();
+        noteDocumentRequest();
         if (!(await confirmDiscard('open-document'))) return;
         // Overtaken while the prompt was open: do not spend a decode on a drop that can no longer open.
         if (documentImportRevision() !== startedAtRevision) return;

@@ -100,6 +100,15 @@ const bitmapCopy = (file: string, symbol: string, count: number, reason: string)
 
 /** The reviewed list. The comparer below fails on anything that is not here, and on anything here that is gone. */
 const ALLOWED_SITES: readonly Entry[] = [
+  // ---- ADD PHOTO: a second static PNG, admitted by its header before the loader runs (PEWORK-628) -
+  typeOnly('src/contexts/SecondPhotoProvider.tsx', 'SecondPhotoProvider'),
+  bitmapCopy(
+    'src/contexts/SecondPhotoProvider.tsx',
+    'SecondPhotoProvider',
+    2,
+    'Feature check and copy of the <img> loadDocumentFile already decoded from a header-admitted static PNG; this call opens no file.'
+  ),
+
   // ---- OPEN, DROP and PASTE: the loaders ---------------------------------------------------------
   {
     file: 'src/contexts/image-load-save-utils.ts',

@@ -14,6 +14,7 @@ import { setRefValue } from '../util/ref.ts';
 import { createHistoryItem } from '../contexts/history-utils.ts';
 import { documentFrameFromSize } from '../contexts/document-frame.ts';
 import { appendSelectionClear } from '../contexts/useSelectionHistory.ts';
+import { finishDisposals } from '../contexts/disposal-errors.ts';
 import { preservesSelectionOnToolSwitch } from '../util/selection-tool-support.ts';
 import { cancelDocumentOperation, isDocumentGestureOpen } from './document-gesture.ts';
 import { discardFilterGalleryDrafts } from './filter-gallery-draft.ts';
@@ -37,9 +38,15 @@ async function immutableRaster(bitmap: BitmapSource): Promise<{ bitmap: BitmapSo
   return { bitmap: await globalThis.createImageBitmap(bitmap as CanvasImageSource), owned: true };
 }
 
+/**
+ * Releases the rasters an abandoned import created. Each is attempted once even if another refuses to
+ * close, and a refusal is reported here so it never replaces the import's own outcome.
+ */
 function closeOwnedRasters(rasters: readonly { bitmap: BitmapSource; owned: boolean }[]) {
-  for (const raster of rasters) {
-    if (raster.owned) (raster.bitmap as ImageBitmap).close();
+  try {
+    finishDisposals(rasters.flatMap((raster) => (raster.owned ? [() => (raster.bitmap as ImageBitmap).close()] : [])));
+  } catch (error) {
+    console.error('Unable to release every raster of an abandoned PSD import', error);
   }
 }
 
@@ -60,6 +67,11 @@ export function documentImportRevision(): number {
   return imageImportRevision;
 }
 
+/** For a route that publishes a document without going through this hook: imports already in flight are overtaken. */
+export function overtakeDocumentImports(): void {
+  imageImportRevision++;
+}
+
 /**
  * Custom hook for accessing and managing application-level state and utilities.
 
@@ -76,6 +88,7 @@ export const useApp = (): UseAppType => {
       rectOverlayRef,
       clearPreviewLayers,
       adoptLayerBitmaps,
+      isStoreMounted,
     },
     dispatch,
   ] = useStore();
@@ -109,6 +122,8 @@ export const useApp = (): UseAppType => {
   }
 
   async function setImageFromUpload(data: ImageUploadResponse, options: DocumentImportOptions = {}): Promise<boolean> {
+    // A torn-down provider opens nothing, and its late call must not overtake a live provider's import.
+    if (!isStoreMounted()) return false;
     const { fileName } = data;
     if (options.startedAtRevision !== undefined && options.startedAtRevision !== imageImportRevision) return false;
     if ('document' in data) {
@@ -132,7 +147,7 @@ export const useApp = (): UseAppType => {
         closeOwnedRasters(createdRasters);
         throw failedRaster.reason;
       }
-      if (importRevision !== imageImportRevision) {
+      if (!isStoreMounted() || importRevision !== imageImportRevision) {
         closeOwnedRasters(createdRasters);
         return false;
       }

@@ -1,0 +1,537 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const admissionMock = vi.hoisted(() => ({
+  enabled: true,
+  available: true,
+  reserve: vi.fn(),
+}));
+
+vi.mock('../second-photo-open-admission.ts', () => ({
+  isSecondPhotoOpenFeatureEnabled: () => admissionMock.enabled,
+  hasSecondPhotoOpenAdmission: () => admissionMock.available,
+  reserveSecondPhotoOpen: (...args: unknown[]) => admissionMock.reserve(...args),
+}));
+
+const surfaces = vi.hoisted(() => ({ cancel: vi.fn() }));
+vi.mock('../../util/document-surfaces.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../util/document-surfaces.ts')>();
+  return {
+    ...actual,
+    prepareDocumentSurfaces: (...args: Parameters<typeof actual.prepareDocumentSurfaces>) => {
+      const staged = actual.prepareDocumentSurfaces(...args);
+      return {
+        ...staged,
+        cancel: () => {
+          surfaces.cancel();
+          staged.cancel();
+        },
+      };
+    },
+  };
+});
+
+vi.mock('../image-load-save-utils.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../image-load-save-utils.ts')>();
+  return { ...actual, loadDocumentFile: vi.fn() };
+});
+
+import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
+import { reserveForHolder, type PendingHolder } from '../../engine/memory/workspace-holder-lease.ts';
+import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
+import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
+import { WorkspaceProvider } from '../WorkspaceContext.tsx';
+import { SecondPhotoProvider } from '../SecondPhotoProvider.tsx';
+import { useSecondPhotoOpen } from '../second-photo-open-context.ts';
+import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
+import { getAssetRegistry } from '../asset-registry.ts';
+import { documentImportRevision, overtakeDocumentImports } from '../../hooks/useApp.ts';
+import { noteDocumentRequest } from '../../hooks/document-requests.ts';
+import { loadDocumentFile } from '../image-load-save-utils.ts';
+import WorkspaceCarousel from '../../components/PhotoCarousel/WorkspaceCarousel.tsx';
+
+const FIRST_SIZE = { width: 4, height: 3 };
+const SECOND_SIZE = { width: 3, height: 2 };
+
+function payload(documentId: string, fileName: string, size: typeof FIRST_SIZE) {
+  const frame = { x: 0, y: 0, ...size };
+  const layer = createMockLayer({
+    id: `${documentId}-base`,
+    name: fileName,
+    order: 0,
+    isBedrock: true,
+    pos: { x: 0, y: 0, ...size },
+  });
+  const layers = { [layer.id]: layer };
+  return {
+    documentId,
+    history: [
+      {
+        id: `${documentId}-open`,
+        actionName: OPEN_DOCUMENT_ACTION,
+        layerId: layer.id,
+        documentSource: { layers, size, frame },
+      },
+    ],
+    updates: {
+      fileName,
+      totalSize: size,
+      documentFrame: frame,
+      layers,
+      activeLayerId: layer.id,
+      hasImage: true,
+      hasUnsavedChanges: false,
+    },
+  } satisfies Extract<Action, { type: 'REPLACE_DOCUMENT' }>['payload'];
+}
+
+function Harness() {
+  const [store, dispatch] = useStore();
+  const secondPhoto = useSecondPhotoOpen();
+  return (
+    <>
+      <button onClick={() => dispatch({ type: 'REPLACE_DOCUMENT', payload: payload('photo-a', 'a.png', FIRST_SIZE) })}>
+        Seed A
+      </button>
+      <button onClick={() => dispatch({ type: 'SET_HAS_UNSAVED_CHANGES', payload: true })}>Mark A dirty</button>
+      <button onClick={() => dispatch({ type: 'REPLACE_DOCUMENT', payload: payload('photo-c', 'c.png', FIRST_SIZE) })}>
+        Replace with C
+      </button>
+      <button disabled={!secondPhoto.available || secondPhoto.busy} onClick={secondPhoto.openPicker}>
+        Add Photo
+      </button>
+      <button
+        onClick={() => {
+          // Twice before React can disable anything, as a repeated menu activation would.
+          secondPhoto.openPicker();
+          secondPhoto.openPicker();
+        }}
+      >
+        Activate twice
+      </button>
+      <div data-testid="live-document">{store.getCurrentState().documentId}</div>
+      <div data-testid="live-file">{store.getCurrentState().fileName}</div>
+      <div data-testid="live-dirty">{String(store.getCurrentState().hasUnsavedChanges)}</div>
+      <div data-testid="live-size">
+        {store.getCurrentState().totalSize.width}x{store.getCurrentState().totalSize.height}
+      </div>
+      <WorkspaceCarousel />
+    </>
+  );
+}
+
+function renderHarness() {
+  return render(
+    <StoreProvider>
+      <WorkspaceProvider>
+        <SecondPhotoProvider>
+          <Harness />
+        </SecondPhotoProvider>
+      </WorkspaceProvider>
+    </StoreProvider>
+  );
+}
+
+describe('second-photo picker integration', () => {
+  let ledger: WorkspaceMemoryLedger;
+  let bitmapClose: ReturnType<typeof vi.fn>;
+  let pending: PendingHolder | undefined;
+
+  beforeEach(() => {
+    admissionMock.enabled = true;
+    admissionMock.available = true;
+    admissionMock.reserve.mockReset();
+    vi.mocked(loadDocumentFile).mockReset();
+    ledger = new WorkspaceMemoryLedger(1024);
+    bitmapClose = vi.fn();
+    const reservation = reserveForHolder(ledger, SECOND_SIZE.width * SECOND_SIZE.height * 4);
+    if (!reservation.ok) throw new Error('test reservation failed');
+    pending = reservation.pending;
+    admissionMock.reserve.mockResolvedValue({
+      ok: true,
+      width: SECOND_SIZE.width,
+      height: SECOND_SIZE.height,
+      finalBytes: SECOND_SIZE.width * SECOND_SIZE.height * 4,
+      peakExtraBytes: 0,
+      pending: reservation.pending,
+      isCurrent: () => true,
+    });
+    vi.mocked(loadDocumentFile).mockResolvedValue({
+      fileName: 'second.png',
+      image: document.createElement('img'),
+    });
+    vi.stubGlobal(
+      'createImageBitmap',
+      vi.fn(
+        async () =>
+          ({ width: SECOND_SIZE.width, height: SECOND_SIZE.height, close: bitmapClose }) as unknown as ImageBitmap
+      )
+    );
+  });
+
+  afterEach(() => {
+    if (pending?.state === 'pending') pending.fail();
+    pending = undefined;
+    vi.unstubAllGlobals();
+  });
+
+  it('keeps the picker unavailable when admission is off and does not decode', () => {
+    admissionMock.available = false;
+    renderHarness();
+    fireEvent.click(screen.getByRole('button', { name: 'Seed A' }));
+    expect(screen.getByRole('button', { name: 'Add Photo' })).toBeDisabled();
+    expect(loadDocumentFile).not.toHaveBeenCalled();
+  });
+
+  it('opens, switches and closes the added photo through the live workspace', async () => {
+    renderHarness();
+    fireEvent.click(screen.getByRole('button', { name: 'Seed A' }));
+    await waitFor(() => expect(screen.getByTestId('live-document')).toHaveTextContent('photo-a'));
+    fireEvent.click(screen.getByRole('button', { name: 'Mark A dirty' }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add Photo' }));
+    const input = screen.getByTestId('second-photo-file-input') as HTMLInputElement;
+    const file = new File(['png bytes'], 'second.png', { type: 'image/png' });
+    fireEvent.change(input, { target: { files: [file] } });
+
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'second.png' })).toBeInTheDocument());
+    expect(loadDocumentFile).toHaveBeenCalledExactlyOnceWith(file);
+    expect(screen.getByTestId('live-file')).toHaveTextContent('second.png');
+    expect(screen.getByTestId('live-size')).toHaveTextContent('3x2');
+    expect(screen.getByTestId('live-dirty')).toHaveTextContent('false');
+    expect(ledger.snapshot().availableBytes).toBe(1024 - SECOND_SIZE.width * SECOND_SIZE.height * 4);
+
+    fireEvent.click(screen.getByRole('tab', { name: /a\.png/ }));
+    await waitFor(() => expect(screen.getByTestId('live-document')).toHaveTextContent('photo-a'));
+    expect(screen.getByTestId('live-file')).toHaveTextContent('a.png');
+    expect(screen.getByTestId('live-size')).toHaveTextContent('4x3');
+    expect(screen.getByTestId('live-dirty')).toHaveTextContent('true');
+
+    fireEvent.click(screen.getByRole('tab', { name: 'second.png' }));
+    await waitFor(() => expect(screen.getByTestId('live-file')).toHaveTextContent('second.png'));
+    fireEvent.click(screen.getByRole('button', { name: 'Close second.png' }));
+    await waitFor(() => expect(screen.queryByRole('tablist', { name: 'Open photos' })).toBeNull());
+    expect(screen.getByTestId('live-document')).toHaveTextContent('photo-a');
+    expect(screen.getByTestId('live-file')).toHaveTextContent('a.png');
+    expect(screen.getByTestId('live-dirty')).toHaveTextContent('true');
+    expect(ledger.snapshot().availableBytes).toBe(1024);
+    expect(bitmapClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses before reading the whole file and leaves the active photo untouched', async () => {
+    admissionMock.reserve.mockResolvedValue({ ok: false, reason: 'over-budget', message: 'Not enough memory.' });
+    renderHarness();
+    fireEvent.click(screen.getByRole('button', { name: 'Seed A' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Mark A dirty' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add Photo' }));
+    fireEvent.change(screen.getByTestId('second-photo-file-input'), {
+      target: { files: [new File(['png bytes'], 'rejected.png', { type: 'image/png' })] },
+    });
+
+    expect(await screen.findByRole('status')).toHaveTextContent('Not enough memory.');
+    expect(loadDocumentFile).not.toHaveBeenCalled();
+    expect(screen.getByTestId('live-document')).toHaveTextContent('photo-a');
+    expect(screen.getByTestId('live-file')).toHaveTextContent('a.png');
+    expect(screen.getByTestId('live-dirty')).toHaveTextContent('true');
+    expect(screen.queryByRole('tab', { name: 'rejected.png' })).toBeNull();
+  });
+
+  it('releases the reservation after decode failure and leaves the active photo untouched', async () => {
+    vi.mocked(loadDocumentFile).mockRejectedValueOnce(new Error('PNG decode failed.'));
+    renderHarness();
+    fireEvent.click(screen.getByRole('button', { name: 'Seed A' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Mark A dirty' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add Photo' }));
+    fireEvent.change(screen.getByTestId('second-photo-file-input'), {
+      target: { files: [new File(['png bytes'], 'broken.png', { type: 'image/png' })] },
+    });
+
+    expect(await screen.findByRole('status')).toHaveTextContent('PNG decode failed.');
+    expect(ledger.snapshot().availableBytes).toBe(1024);
+    expect(screen.getByTestId('live-document')).toHaveTextContent('photo-a');
+    expect(screen.getByTestId('live-file')).toHaveTextContent('a.png');
+    expect(screen.getByTestId('live-dirty')).toHaveTextContent('true');
+    expect(screen.queryByRole('tab', { name: 'broken.png' })).toBeNull();
+    expect(bitmapClose).not.toHaveBeenCalled();
+  });
+
+  it('does not publish a photo whose charge was released as it was adopted', async () => {
+    // What the registry does when the document was disposed, or it shut down, before the charge arrived.
+    const attach = vi
+      .spyOn(getAssetRegistry(), 'attachDocumentRelease')
+      .mockImplementation((_id, release) => release());
+    try {
+      renderHarness();
+      fireEvent.click(screen.getByRole('button', { name: 'Seed A' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Mark A dirty' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Add Photo' }));
+      fireEvent.change(screen.getByTestId('second-photo-file-input'), {
+        target: { files: [new File(['png bytes'], 'late.png', { type: 'image/png' })] },
+      });
+
+      expect(await screen.findByRole('status')).toHaveTextContent('could not be kept in memory');
+      expect(attach).toHaveBeenCalled();
+      expect(screen.getByTestId('live-document')).toHaveTextContent('photo-a');
+      expect(screen.getByTestId('live-dirty')).toHaveTextContent('true');
+      expect(screen.queryByRole('tab', { name: 'late.png' })).toBeNull();
+      expect(ledger.snapshot().availableBytes).toBe(1024);
+      expect(bitmapClose).toHaveBeenCalledTimes(1);
+    } finally {
+      attach.mockRestore();
+    }
+  });
+
+  it('keeps the reservation until a decode drains after the provider unmounts', async () => {
+    let finishDecode!: (value: { fileName: string; image: HTMLImageElement }) => void;
+    vi.mocked(loadDocumentFile).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishDecode = resolve;
+      })
+    );
+    const view = renderHarness();
+    fireEvent.click(screen.getByRole('button', { name: 'Seed A' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add Photo' }));
+    fireEvent.change(screen.getByTestId('second-photo-file-input'), {
+      target: { files: [new File(['png bytes'], 'late.png', { type: 'image/png' })] },
+    });
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(1));
+    expect(ledger.snapshot().availableBytes).toBe(1024 - SECOND_SIZE.width * SECOND_SIZE.height * 4);
+
+    view.unmount();
+    finishDecode({ fileName: 'late.png', image: document.createElement('img') });
+    await waitFor(() => expect(ledger.snapshot().availableBytes).toBe(1024));
+    expect(globalThis.createImageBitmap).not.toHaveBeenCalled();
+  });
+
+  const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+  const addButton = () => screen.getByRole('button', { name: 'Add Photo' });
+  const input = () => screen.getByTestId('second-photo-file-input') as HTMLInputElement;
+  const pick = (name = 'b.png') =>
+    fireEvent.change(input(), { target: { files: [new File(['png bytes'], name, { type: 'image/png' })] } });
+  const bitmapOf = (width: number, height: number) => ({ width, height, close: bitmapClose }) as unknown as ImageBitmap;
+
+  function seedAndPick() {
+    const view = renderHarness();
+    click('Seed A');
+    click('Mark A dirty');
+    click('Add Photo');
+    pick();
+    return view;
+  }
+
+  /** Holds the file decode until `finish`. */
+  function holdDecode() {
+    let resolve!: (value: { fileName: string; image: HTMLImageElement }) => void;
+    vi.mocked(loadDocumentFile).mockReturnValueOnce(
+      new Promise((done) => {
+        resolve = done;
+      })
+    );
+    return () => act(async () => resolve({ fileName: 'b.png', image: document.createElement('img') }));
+  }
+
+  /** Nothing was published: A is as it was, the charge is back and the picker works again. */
+  async function expectRefused(message: string, live = 'photo-a') {
+    expect(await screen.findByRole('status')).toHaveTextContent(message);
+    expect(screen.getByTestId('live-document')).toHaveTextContent(live);
+    expect(screen.queryByRole('tab', { name: 'b.png' })).toBeNull();
+    expect(ledger.snapshot().availableBytes).toBe(1024);
+    expect(addButton()).toBeEnabled();
+  }
+
+  it('publishes nothing when the live document changed while decoding', async () => {
+    seedAndPick();
+    const finish = holdDecode();
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalled());
+    click('Replace with C');
+    await finish();
+    await expectRefused('active photo changed', 'photo-c');
+    expect(bitmapClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('publishes nothing when another replacement began after the pick', async () => {
+    const finish = holdDecode();
+    seedAndPick();
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalled());
+    overtakeDocumentImports();
+    await finish();
+    await expectRefused('active photo changed');
+    expect(bitmapClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('overtakes an Open that was still decoding when the photo is published', async () => {
+    const before = documentImportRevision();
+    seedAndPick();
+    await screen.findByRole('tab', { name: 'b.png' });
+    expect(documentImportRevision()).toBeGreaterThan(before);
+  });
+
+  it('publishes nothing when an Open was asked for after the pick, even one still in its picker', async () => {
+    const finish = holdDecode();
+    seedAndPick();
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalled());
+    const revision = documentImportRevision();
+    noteDocumentRequest();
+    await finish();
+    await expectRefused('Another open or new image was started');
+    // Not overtaken: that Open still applies when its file arrives.
+    expect(documentImportRevision()).toBe(revision);
+  });
+
+  it('is not put off by a request made before the pick', async () => {
+    noteDocumentRequest();
+    seedAndPick();
+    await screen.findByRole('tab', { name: 'b.png' });
+  });
+
+  it('opens a picker again after a completed add', async () => {
+    seedAndPick();
+    await screen.findByRole('tab', { name: 'b.png' });
+    const opened = vi.spyOn(input(), 'click').mockImplementation(() => undefined);
+    click('Add Photo');
+    expect(opened).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps A and gives everything back while text is being composed', async () => {
+    const finish = holdDecode();
+    seedAndPick();
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalled());
+    fireEvent.compositionStart(document.body);
+    try {
+      await finish();
+      await expectRefused('Finish the current edit');
+      expect(screen.getByTestId('live-dirty')).toHaveTextContent('true');
+      expect(bitmapClose).toHaveBeenCalledTimes(1);
+      expect(surfaces.cancel).toHaveBeenCalledTimes(1);
+    } finally {
+      fireEvent.compositionEnd(document.body);
+    }
+  });
+
+  it('opens a photo whose orientation turns it a quarter turn from the header', async () => {
+    vi.mocked(globalThis.createImageBitmap).mockResolvedValueOnce(bitmapOf(SECOND_SIZE.height, SECOND_SIZE.width));
+    seedAndPick();
+    await screen.findByRole('tab', { name: 'b.png' });
+    expect(screen.getByTestId('live-size')).toHaveTextContent('2x3');
+  });
+
+  it('refuses a raster that matches the header in neither orientation', async () => {
+    vi.mocked(globalThis.createImageBitmap).mockResolvedValueOnce(bitmapOf(SECOND_SIZE.width, 4));
+    seedAndPick();
+    await expectRefused('did not match its PNG header');
+    expect(bitmapClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not publish when the reservation was cancelled before adoption', async () => {
+    vi.mocked(globalThis.createImageBitmap).mockImplementationOnce(async () => {
+      pending!.cancel();
+      return bitmapOf(SECOND_SIZE.width, SECOND_SIZE.height);
+    });
+    seedAndPick();
+    await expectRefused('cancelled');
+    expect(bitmapClose).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['before decoding', 1],
+    ['after the file was decoded', 2],
+    ['after the bitmap was made', 3],
+  ])('says so and gives everything back when admission lapses %s', async (_when, lapsedOnCall) => {
+    let calls = 0;
+    const granted = await admissionMock.reserve();
+    admissionMock.reserve.mockResolvedValue({ ...granted, isCurrent: () => ++calls < lapsedOnCall });
+    seedAndPick();
+    await expectRefused('became unavailable');
+    expect(loadDocumentFile).toHaveBeenCalledTimes(lapsedOnCall === 1 ? 0 : 1);
+    expect(bitmapClose).toHaveBeenCalledTimes(lapsedOnCall === 3 ? 1 : 0);
+  });
+
+  it('opens one picker per add and recovers from a dismissed or empty one', async () => {
+    renderHarness();
+    click('Seed A');
+    const opened = vi.spyOn(input(), 'click').mockImplementation(() => undefined);
+
+    click('Add Photo');
+    expect(addButton()).toBeDisabled();
+    fireEvent(input(), new Event('cancel'));
+    expect(addButton()).toBeEnabled();
+
+    click('Add Photo');
+    fireEvent.change(input(), { target: { files: [] } });
+    expect(addButton()).toBeEnabled();
+    expect(opened).toHaveBeenCalledTimes(2);
+  });
+
+  it('opens one picker when activated twice before the next render', () => {
+    renderHarness();
+    click('Seed A');
+    const opened = vi.spyOn(input(), 'click').mockImplementation(() => undefined);
+    click('Activate twice');
+    expect(opened).toHaveBeenCalledTimes(1);
+  });
+
+  it('publishes nothing when the user left the photo and came back while decoding', async () => {
+    seedAndPick();
+    await screen.findByRole('tab', { name: 'b.png' });
+    const second = reserveForHolder(ledger, SECOND_SIZE.width * SECOND_SIZE.height * 4);
+    if (!second.ok) throw new Error('test reservation failed');
+    admissionMock.reserve.mockResolvedValue({ ...(await admissionMock.reserve()), pending: second.pending });
+    const finish = holdDecode();
+    vi.mocked(loadDocumentFile).mockClear();
+    click('Add Photo');
+    pick('late.png');
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalled());
+
+    // Same active photo and document afterwards: only the activation count says the user was away.
+    fireEvent.click(screen.getByRole('tab', { name: /a\.png/ }));
+    await waitFor(() => expect(screen.getByTestId('live-file')).toHaveTextContent('a.png'));
+    fireEvent.click(screen.getByRole('tab', { name: 'b.png' }));
+    await waitFor(() => expect(screen.getByTestId('live-file')).toHaveTextContent('b.png'));
+    await finish();
+
+    expect(await screen.findByRole('status')).toHaveTextContent('active photo changed');
+    expect(screen.queryByRole('tab', { name: 'late.png' })).toBeNull();
+    expect(second.pending.state).not.toBe('pending');
+    expect(ledger.snapshot().availableBytes).toBe(1024 - SECOND_SIZE.width * SECOND_SIZE.height * 4);
+  });
+
+  it.each([
+    ['the photo is published', false],
+    ['the photo is refused', true],
+  ])('releases decoder scratch only once the decode has settled, when %s', async (_how, overtaken) => {
+    const drained = vi.fn();
+    const granted = await admissionMock.reserve();
+    admissionMock.reserve.mockResolvedValue({ ...granted, scratch: { bytes: 100, held: true, drained } });
+    const finish = holdDecode();
+    seedAndPick();
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalled());
+    if (overtaken) overtakeDocumentImports();
+    expect(drained).not.toHaveBeenCalled();
+
+    await finish();
+
+    await waitFor(() => expect(drained).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole('tab', { name: 'b.png' }) === null).toBe(overtaken);
+  });
+
+  it('takes the message away on its own', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      admissionMock.reserve.mockResolvedValue({ ok: false, reason: 'over-budget', message: 'Not enough memory.' });
+      seedAndPick();
+      await screen.findByRole('status');
+      await act(() => vi.advanceTimersByTimeAsync(8_000));
+      expect(screen.queryByRole('status')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('lets the message be dismissed', async () => {
+    admissionMock.reserve.mockResolvedValue({ ok: false, reason: 'over-budget', message: 'Not enough memory.' });
+    seedAndPick();
+    await screen.findByRole('status');
+    click('Dismiss message');
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+});

@@ -1,3 +1,4 @@
+import { noteDocumentRequest } from '../../hooks/document-requests.ts';
 import React, { useRef } from 'react';
 import { flushSync } from 'react-dom';
 
@@ -8,6 +9,7 @@ import { useFile } from '../../contexts/useFile.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useUnsavedChanges } from '../../contexts/UnsavedChangesContext.tsx';
 import { useModalA11y } from './useModalA11y.ts';
+import { useSecondPhotoOpen } from '../../contexts/second-photo-open-context.ts';
 
 export interface MobileMenuDrawerProps {
   isOpen: boolean;
@@ -24,6 +26,7 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
   const { commitDirtyTool } = useLayers();
   const { confirmDiscard } = useUnsavedChanges();
   const { theme, toggleTheme } = useTheme();
+  const secondPhoto = useSecondPhotoOpen();
   const panelRef = useRef<HTMLDivElement>(null);
 
   // The navigation menu has no text field and no key handling of its own, so it owns the
@@ -50,6 +53,7 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
   const handleNew = async () => {
     try {
       onClose();
+      noteDocumentRequest();
       if (!(await confirmDiscard('new-document'))) return;
       const data = await openNewImageDialog();
       if (data) setBlankImage(data);
@@ -63,6 +67,7 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
       onClose();
       // The revision this Open began under, taken before the prompt, the picker and the decode (see `DesktopHeader`).
       const startedAtRevision = documentImportRevision();
+      noteDocumentRequest();
       if (!(await confirmDiscard('open-document'))) return;
       const data = await openLoadImageDialog();
       if (data) await setImageFromUpload(data, { startedAtRevision });
@@ -138,6 +143,25 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
             </span>
             <span>Open Image...</span>
           </button>
+
+          {secondPhoto.enabled && (
+            <button
+              type="button"
+              disabled={!hasImage || !secondPhoto.available || secondPhoto.busy}
+              title={!secondPhoto.available ? secondPhoto.unavailableReason : undefined}
+              onClick={() => {
+                onClose();
+                secondPhoto.openPicker();
+              }}
+              data-testid="mobile-menu-add-photo-button"
+              className={ITEM_CLASS}
+            >
+              <span aria-hidden="true" className="text-lg">
+                🖼️
+              </span>
+              <span>Add Photo...</span>
+            </button>
+          )}
 
           <button
             type="button"

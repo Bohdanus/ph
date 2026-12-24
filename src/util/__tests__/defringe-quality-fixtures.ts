@@ -278,10 +278,10 @@ export const compareRgba8 = (
  * The numbers come from measurement (18 Dec 2026, node 24): the library-maths transcription and the
  * integer algo 1 both differ from the float version by at most 1 level on EVERY pixel of every fixture and
  * parameter set (0 pixels over 1 level, largest difference 1); the integer version differs by 1 level on
- * about 20-27 % of the pixels it rewrites. The contract keeps the card's 99.9 % and adds a hard cap one
- * level above the measured maximum. Measured sensitivity: a purple hue centre moved by 2 degrees breaches
- * it on every fixture (0.6-27 % of pixels over 1 level), an LMS matrix coefficient moved by 0.01 on every
- * fixture (0.2-15 %).
+ * 7-28 % of the pixels it rewrites, depending on the fixture and parameter set. The contract keeps the card's 99.9 % and adds a hard cap one
+ * level above the measured maximum. Measured sensitivity at the default parameters: a purple hue centre
+ * moved by 2 degrees breaches it on every fixture (0.6-18 % of pixels over 1 level), an LMS matrix
+ * coefficient moved by 0.01 on every fixture (0.2-15 %).
  */
 export const QUALITY_CONTRACT = Object.freeze({ LEVEL: 1, MAX_FRACTION_OVER: 0.001, HARD_MAX: 2 });
 

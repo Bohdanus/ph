@@ -298,8 +298,8 @@ observed to hold and when, and for each required name the strongest result with 
 ## Known limits (recorded by the independent review, not hidden)
 
 - The hook is the one tracked in the worktree that pushes: a checkout older than PEWORK-410 still has the old hook,
-  and `--no-verify` or `HUSKY=0` skips any hook. The proof is a convenience between cooperating processes, not a
-  security boundary. Two clones publishing at once are still not serialised.
+  and `--no-verify` skips any hook (the dispatcher no longer honours `HUSKY=0`, see `scripts/__tests__/hook-dispatcher.test.mjs`).
+  The proof is a convenience between cooperating processes, not a security boundary. Two clones publishing at once are still not serialised.
 - The lease is per clone (git common dir). A killed publisher's lease is released at once (dead pid); a live holder is
   never displaced. PID reuse by an unrelated live process would hold it until that process exits.
 - A GitHub re-run of an old main run keeps its original `created_at`, so one older than the lookback window is invisible.

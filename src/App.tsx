@@ -10,6 +10,7 @@ import { MobileShell } from './components/Mobile/MobileShell.tsx';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { StoreProvider, useStore } from './contexts/StoreContext.tsx';
 import { WorkspaceProvider, useEditorWorkspace } from './contexts/WorkspaceContext.tsx';
+import { SecondPhotoProvider } from './contexts/SecondPhotoProvider.tsx';
 import { UnsavedChangesProvider } from './contexts/UnsavedChangesContext.tsx';
 import { AutoSaveProvider, useAutoSave } from './contexts/AutoSaveContext.tsx';
 import { CurrentToolProvider } from './contexts/useCurrentTool.tsx';
@@ -241,23 +242,25 @@ function EditorApp({ firstRun }: { firstRun: boolean }) {
               replace the document — the desktop header, the mobile drawer, `Main`'s drop
               handler — and below nothing that needs it. */}
           <WorkspaceProvider>
-            <WorkspaceUnsavedChangesProvider>
-              <KeyboardEventsProvider>
-                <CurrentToolProvider>
-                  <AutoSaveProvider>
-                    {/* Above `RightPanelVisibilityProvider` and beside it: both are shell state, and
-                       neither reads the store. Order between them does not matter. */}
-                    <PanelLayoutProvider>
-                      <ScreenModeProvider>
-                        <RightPanelVisibilityProvider>
-                          <AppContainer firstRun={firstRun} />
-                        </RightPanelVisibilityProvider>
-                      </ScreenModeProvider>
-                    </PanelLayoutProvider>
-                  </AutoSaveProvider>
-                </CurrentToolProvider>
-              </KeyboardEventsProvider>
-            </WorkspaceUnsavedChangesProvider>
+            <SecondPhotoProvider>
+              <WorkspaceUnsavedChangesProvider>
+                <KeyboardEventsProvider>
+                  <CurrentToolProvider>
+                    <AutoSaveProvider>
+                      {/* Above `RightPanelVisibilityProvider` and beside it: both are shell state, and
+                         neither reads the store. Order between them does not matter. */}
+                      <PanelLayoutProvider>
+                        <ScreenModeProvider>
+                          <RightPanelVisibilityProvider>
+                            <AppContainer firstRun={firstRun} />
+                          </RightPanelVisibilityProvider>
+                        </ScreenModeProvider>
+                      </PanelLayoutProvider>
+                    </AutoSaveProvider>
+                  </CurrentToolProvider>
+                </KeyboardEventsProvider>
+              </WorkspaceUnsavedChangesProvider>
+            </SecondPhotoProvider>
           </WorkspaceProvider>
         </StoreProvider>
       </ThemeProvider>

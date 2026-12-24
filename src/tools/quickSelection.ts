@@ -124,8 +124,13 @@ export function sampleStrokeSeeds(
 export type QuickSelectionStrokeSeedSampler = {
   centers: BrushDabCenterSampler;
   offsets: Point[];
-  /** Bounded exact-pixel cache; misses after it fills only repeat work, never change the mask. */
+  /**
+   * Bounded exact-pixel cache; misses after it fills only repeat work, never change the mask.
+   * A repeat is a no-op only while the mode is unchanged, so it covers one contiguous mode epoch.
+   */
   emittedPixels: Set<string>;
+  /** The mode `emittedPixels` was collected under. */
+  emittedMode?: QuickSelectionToolArgs['mode'];
 };
 
 /** Create per-stroke sampler state so pointer events never rewalk old path segments. */
@@ -156,16 +161,24 @@ export function createQuickSelectionStrokeSeedSampler(
   };
 }
 
-/** Extend one stroke point and stream seed pixels not emitted by earlier points. */
+/**
+ * Extend one stroke point and stream seed pixels not already emitted in this mode epoch.
+ * Pass the mode that will consume the seeds when it can change during the stroke.
+ */
 export function appendQuickSelectionStrokeSeeds(
   sampler: QuickSelectionStrokeSeedSampler,
   point: Point,
-  includeEndpoint = false
+  includeEndpoint = false,
+  mode?: QuickSelectionToolArgs['mode']
 ): IterableIterator<Point> {
   return (function* () {
     // Defer advancing the eager center sampler until a consumer asks for seeds. A stale
     // pointer event can then be rejected before it mutates the sampler for the next event.
     const centers = appendBrushDabCentersStream(sampler.centers, point, includeEndpoint);
+    if (sampler.emittedMode !== mode) {
+      sampler.emittedPixels.clear();
+      sampler.emittedMode = mode;
+    }
     for (const center of centers) {
       for (const offset of sampler.offsets) {
         const seed = { x: center.x + offset.x, y: center.y + offset.y };
