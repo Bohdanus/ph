@@ -152,8 +152,7 @@ function readSubagentCounts(db, sinceMs) {
         WHERE parent_id IS NOT NULL AND time_created >= ?
         GROUP BY parent_id`
     )
-    .all(sinceMs)
-    .map((row) => [row.parent_id, row.n]);
+    .all(sinceMs);
 }
 
 /**

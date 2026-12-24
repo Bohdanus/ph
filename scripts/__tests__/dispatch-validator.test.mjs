@@ -841,6 +841,8 @@ describe('partial interface receipts', () => {
     for (const receipt of [
       { code: P(89), slice: '   ', acceptedBy: [P(10)] },
       { code: P(89), slice: '\t\n', acceptedBy: [P(10)] },
+      { code: P(89), slice: '\u200B', acceptedBy: [P(10)] },
+      { code: P(89), slice: ' \u200B\u200C\u2060\uFEFF ', acceptedBy: [P(10)] },
       { code: P(89), slice: 7, acceptedBy: [P(10)] },
       { code: P(89), acceptedBy: [P(10)] },
       { code: P(89), slice: 's', acceptedBy: P(10) },
@@ -867,8 +869,19 @@ describe('partial interface receipts', () => {
       reasons: ['unusable-dependency:PEWORK-1:duplicate-row-id'],
       notes: [],
     });
-    for (const id of [undefined, null, '']) {
-      expect(judge(row(P(1), [], 'Review', { id })), String(id)).toMatchObject({
+    for (const id of [
+      undefined,
+      null,
+      '',
+      '  ',
+      '\t\n',
+      '\u200B',
+      ' \u200B\u2060 ',
+      ['same'],
+      { value: 'same' },
+      true,
+    ]) {
+      expect(judge(row(P(1), [], 'Review', { id })), JSON.stringify(id)).toMatchObject({
         eligible: false,
         reasons: ['unusable-dependency:PEWORK-1:malformed-row:id'],
         notes: [],
