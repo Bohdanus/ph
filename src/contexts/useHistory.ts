@@ -349,6 +349,15 @@ export const useHistory = () => {
       current.history.every((item, i) => item === anchor.entries[i])
         ? anchor
         : null;
+    // An edit committed after a rollback threw sits on an unpainted state. It is kept, but it is no accepted state
+    // to roll back to: only the anchor's own target can still be one (PEWORK-1435). A healthy parked replay differs:
+    // an edit supersedes it, so the edited state is the rollback target like any other.
+    const unverified = reusableAnchor
+      ? Boolean(reusableAnchor.unverified)
+      : Boolean(
+          (anchor?.rollbackThrew || anchor?.unverified) &&
+          hasPendingHistoryReplayPresentation?.(current.documentId, current.documentRevision)
+        );
     const previousReplay = reusableAnchor
       ? reusableAnchor.rollback
       : {
@@ -372,6 +381,10 @@ export const useHistory = () => {
     let replayDispatched = false;
     let attemptId: number | null = null;
     const isCurrentAttempt = (id: number) => isHistoryReplayPresentationCurrent?.(id) ?? true;
+    // Ends an attempt that painted nothing. Over an unverified state it stays pending instead.
+    const release = (id: number) => {
+      if (!unverified) cancelHistoryReplayPresentation?.(id);
+    };
     const isReplayTimelineCurrent = () => {
       const latest = getCurrentState();
       return (
@@ -480,13 +493,14 @@ export const useHistory = () => {
           cursor: targetIndex,
           branch: replayBranchRevision,
           entries: replayEntries,
+          unverified,
         };
       }
       const outcome = publishDurableNavigationPresentation
         ? await publishDurableNavigationPresentation(attemptId)
         : { status: 'legacy-fallback' as const, reason: 'stale' as const, cursor: targetIndex };
       if (!isCurrentAttempt(attemptId)) {
-        cancelHistoryReplayPresentation?.(attemptId);
+        release(attemptId);
         return;
       }
       // A synchronous legacy fallback can resolve before React publishes the
@@ -495,7 +509,7 @@ export const useHistory = () => {
       // snapshot before painting: the finalizer runs too late to prevent stale
       // pixels or preview cleanup.
       if (!isReplayTimelineCurrent()) {
-        cancelHistoryReplayPresentation?.(attemptId);
+        release(attemptId);
         return;
       }
       const painted =
@@ -514,7 +528,7 @@ export const useHistory = () => {
               drawReplay(getCurrentState().layers, getCurrentState().documentFrame)
             : drawReplay(replay.layers, replay.documentFrame);
       if (!isCurrentAttempt(attemptId) || !isReplayTimelineCurrent()) {
-        cancelHistoryReplayPresentation?.(attemptId);
+        release(attemptId);
         return;
       }
       if (!painted) {
@@ -586,7 +600,7 @@ export const useHistory = () => {
       // failure path too before restoring the older snapshot or reporting that
       // the newer document is unavailable.
       if (replayDispatched && !isReplayTimelineCurrent()) {
-        if (attemptId !== null) cancelHistoryReplayPresentation?.(attemptId);
+        if (attemptId !== null) release(attemptId);
         return Promise.resolve();
       }
       let restoreAccepted = replayDispatched;
@@ -618,7 +632,13 @@ export const useHistory = () => {
         // This replay, or the older one it superseded, has already moved logical state, but the final presentation
         // can throw before it paints. Restore the prior cursor/layers before
         // reporting the failed target as unavailable.
-        dispatch({ type: 'APPLY_HISTORY_REPLAY', payload: previousReplay });
+        try {
+          dispatch({ type: 'APPLY_HISTORY_REPLAY', payload: previousReplay });
+        } catch (rollbackError) {
+          const held = replayAnchor?.current;
+          if (held && held.attempt === attemptId) held.rollbackThrew = true;
+          throw rollbackError;
+        }
       }
       // The entry that failed, when replay names one: it can lie before the navigation's target.
       const failed =
@@ -634,14 +654,14 @@ export const useHistory = () => {
         message: reason,
       };
       console.error('History replay is unavailable', error);
-      // Reached only with the accepted state in the store: a rollback that throws leaves this block above and keeps its
-      // attempt pending. From here a failing report or cleanup step must not leave the attempt pending for good.
+      // A rollback that throws leaves this block above and keeps its attempt pending, and so does an unverified restore
+      // below. From here a failing report or cleanup step must not leave the attempt pending for good.
       try {
         dispatch({ type: 'SET_DURABLE_STATUS', payload: { status: 'unavailable', diagnostics: [diagnostic] } });
       } catch (statusError) {
         console.error('History replay: reporting the unavailable presentation failed after the rollback', statusError);
       }
-      if (attemptId !== null) {
+      if (attemptId !== null && !unverified) {
         let finalized: boolean | undefined;
         try {
           finalized = finalizeHistoryReplayPresentation?.({
