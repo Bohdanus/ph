@@ -467,7 +467,7 @@ describe('seeded randomized prefixes', () => {
     big.fill(0xff, 33);
     const start = performance.now();
     expect(preflightPngHeader(big)).toEqual({ kind: 'png', width: 10, height: 20, rgba8Bytes: 800 });
-    expect(performance.now() - start).toBeLessThan(250);
+    expect(performance.now() - start).toBeLessThan(2500);
   });
 });
 

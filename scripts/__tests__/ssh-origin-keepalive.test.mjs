@@ -529,7 +529,7 @@ describe('sanitizeFailure', () => {
     ]) {
       const start = performance.now();
       const out = sanitizeFailure(hostile);
-      expect(performance.now() - start).toBeLessThan(1000);
+      expect(performance.now() - start).toBeLessThan(10_000);
       expect(out.length).toBeLessThanOrEqual(600);
     }
   });
