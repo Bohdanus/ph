@@ -56,7 +56,13 @@
  *    An index flag that hides edits (assume-unchanged, skip-worktree) counts as not clean.
  * 4. It is still the same checkout, of the same branch, at the tip the roster showed. All of
  *    this is asked again before every release, and the first doubt stops the rest.
- * 5. Its directory still exists. A registration whose directory is gone has nothing to
+ * 5. The branch's own reflog shows that it MADE its tip: a commit, merge commit,
+ *    cherry-pick, revert, `git am` or rebase. Ancestry cannot tell a landed branch from a
+ *    worktree created at, or fast-forwarded to, the new tip for its next task. A branch that
+ *    only adopted somebody else's commit, or has no reflog, stays held until its lease ends.
+ * 6. No Git operation is unfinished there and no stash was taken on the branch. Both are
+ *    work that is not on main and that a clean `git status` does not show.
+ * 7. Its directory still exists. A registration whose directory is gone has nothing to
  *    release and is `doctor`'s business, not this script's.
  *
  * Failures are REPORTED AND SWALLOWED. A merge has already happened by the time a post-merge
@@ -72,20 +78,7 @@ import path from 'node:path';
 import { Board, resolveBoardDir } from './lib/agent-board/db.mjs';
 
 import { isEntryPoint } from './lib/entrypoint.mjs';
-/**
- * Run git and return trimmed stdout, or null when git could not answer.
- *
- * Null rather than a throw on every failure: a missing worktree directory, a detached HEAD
- * and a repository mid-rebase all make some `git` subcommand fail, and none of them should
- * stop a merge. The caller treats null as "not releasable", which is the safe direction.
- */
-function git(args, cwd) {
-  try {
-    return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-  } catch {
-    return null;
-  }
-}
+import { readOperations } from './lib/git-operation-state.mjs';
 
 /** A hook or caller may export these, and they would point every query at another checkout. */
 const REPOSITORY_OVERRIDES = [
@@ -97,15 +90,39 @@ const REPOSITORY_OVERRIDES = [
   'GIT_NAMESPACE',
 ];
 
-/** Untrimmed stdout for one checkout, so that paths and NUL records survive; null on failure. */
-function gitRaw(args, cwd) {
+function checkoutEnv() {
   const env = { ...process.env };
   for (const name of REPOSITORY_OVERRIDES) delete env[name];
+  return env;
+}
+
+/**
+ * Run git and return trimmed stdout, or null when git could not answer.
+ *
+ * Null rather than a throw on every failure: a missing worktree directory, a detached HEAD
+ * and a repository mid-rebase all make some `git` subcommand fail, and none of them should
+ * stop a merge. The caller treats null as "not releasable", which is the safe direction.
+ */
+function git(args, cwd) {
+  try {
+    return execFileSync('git', args, {
+      cwd,
+      env: checkoutEnv(),
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch {
+    return null;
+  }
+}
+
+/** Untrimmed stdout for one checkout, so that paths and NUL records survive; null on failure. */
+function gitRaw(args, cwd) {
   try {
     // A file system monitor answers for the working tree, and a stale one hides edits.
     return execFileSync('git', ['-c', 'core.fsmonitor=false', ...args], {
       cwd,
-      env,
+      env: checkoutEnv(),
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
       maxBuffer: 64 * 1024 * 1024,
@@ -156,6 +173,54 @@ function checkoutIdentity(worktreePath, commonDir) {
   return [realpathSync.native(top), gitDir, common].join('\0');
 }
 
+/** Reflog actions that create a commit, unlike `branch:`, `reset:` or a fast-forward. */
+const COMMIT_MADE =
+  /^(?:commit(?: \([^)]*\))?: |(?:cherry-pick|revert|am): (?!fast-forward$)|(?:merge|pull)\b.*: Merge made by )/;
+
+/**
+ * Whether the branch's own reflog records it making `tip`.
+ *
+ * A rebase counts only when it moved the branch somewhere other than the commit it was
+ * rebased onto; a rebase with nothing to replay is a fast-forward by another name.
+ */
+function madeOwnTip({ branch, tip, worktreePath }) {
+  const log = gitRaw(
+    ['log', '-g', '--no-show-signature', '--format=%H %gs', `refs/heads/${branch}`, '--'],
+    worktreePath
+  );
+  if (!tip || !log) return false;
+  const entries = log.split('\n').map((line) => {
+    const space = line.indexOf(' ');
+    return space < 0 ? { sha: line, action: '' } : { sha: line.slice(0, space), action: line.slice(space + 1) };
+  });
+  return entries.some(({ sha, action }, index) => {
+    if (sha !== tip || entries[index + 1]?.sha === sha) return false;
+    const rebasedOnto = /\(finish\): \S+ onto ([0-9a-f]+)$/.exec(action)?.[1];
+    return rebasedOnto ? rebasedOnto !== sha : COMMIT_MADE.test(action);
+  });
+}
+
+/** Work a clean `git status` hides: an unfinished Git operation, or a stash from this branch. */
+function hiddenWorkBlocker(branch, cwd) {
+  const gitDir = gitValue(['rev-parse', '--path-format=absolute', '--git-dir'], cwd);
+  if (!gitDir) return { code: 'operation-unreadable', message: `${branch} Git operation state could not be read` };
+  // A lone AUTO_MERGE (`operation: null`) is routinely left behind by finished rebases.
+  // `sequencer` outlives CHERRY_PICK_HEAD when a stopped pick is reset with picks still left.
+  const operation =
+    readOperations(gitDir).find((found) => found.operation)?.operation ??
+    (existsSync(path.join(gitDir, 'sequencer')) ? 'cherry-pick or revert sequence' : null);
+  if (operation) {
+    return { code: 'operation-in-progress', message: `${branch} has an unfinished ${operation}` };
+  }
+  // All worktrees share one stash, so match the branch Git wrote into the entry.
+  const stashes = gitRaw(['stash', 'list', '--no-show-signature', '--format=%gs%n%s'], cwd);
+  if (stashes === null) return { code: 'stash-unreadable', message: `${branch} stash could not be read` };
+  if (stashes.split('\n').some((line) => line.startsWith(`WIP on ${branch}: `) || line.startsWith(`On ${branch}: `))) {
+    return { code: 'stashed-work', message: `${branch} has work in the stash` };
+  }
+  return null;
+}
+
 /**
  * Why this checkout is no longer provably `branch` at the pinned tip with every change
  * visible, or null. Asked again before each release, because a release is not taken back.
@@ -188,12 +253,13 @@ function custodyBlocker(pin) {
   const status = dirtyState(worktreePath);
   if (status === null) return { code: 'status-unreadable', message: `${branch} working-tree status could not be read` };
   if (status !== '') return { code: 'dirty', message: `${branch} working tree is dirty` };
-  return null;
+  return hiddenWorkBlocker(branch, worktreePath);
 }
 
 function isAncestor(ancestor, descendant, cwd) {
   const result = spawnSync('git', ['merge-base', '--is-ancestor', ancestor, descendant], {
     cwd,
+    env: checkoutEnv(),
     stdio: 'ignore',
   });
   if (result.error || result.signal || result.status === null) return null;
@@ -357,6 +423,10 @@ export function releaseWorktree(
   }
   const doubt = custodyBlocker(pin);
   if (doubt) return skip(doubt);
+  // Asked once: custody holds the branch to this tip from here on.
+  if (!madeOwnTip(pin)) {
+    return skip({ code: 'no-landed-work', message: `${branch} has no record of making the commit it is on` });
+  }
   if (dryRun) {
     return {
       worktree: path.basename(worktreePath),
