@@ -1,8 +1,8 @@
 # Document-open route census
 
-Record for PEWORK-573 (R1B, multi-image editing), refreshed under PEWORK-1166 on 2026-12-22. The original census was
+Record for PEWORK-573 (R1B, multi-image editing), refreshed under PEWORK-1166 on 2026-12-24. The original census was
 based on `63565ce63`; current route claims were rechecked against paired origin and mirror main at
-`1bbbf65b5ac815c126456c45f97a5799623a1d70`. This was source and existing-test inspection only: no browser run or
+`7772a39fc421d7a14904d8ddda03e19c225969b2`. This was source and existing-test inspection only: no browser run or
 memory measurement was performed, and tests named below are not claimed as executed in this refresh. Feeds the session
 design in [MULTI-DOCUMENT-SESSION.md](MULTI-DOCUMENT-SESSION.md). Paths are under `src/`; functions are named.
 
@@ -48,15 +48,21 @@ The first whole-file read is the decode entry; the `ImageBitmap` is always alloc
 - TIFF, BMP, AVIF: `arrayBuffer` (TIFF after a size cap, BMP after header slices), a decoder, then `imageDataToImage`.
 - ICO: `arrayBuffer`; a PNG entry through a blob URL, a BMP entry through `imageDataToImage`.
 - GIF: bounded header preflight, then a Blob URL and native image decode.
-- PNG: bounded IHDR and chunk-header reads reject oversized or animated PNGs, then a Blob URL and native image decode;
-  decoded dimensions are validated before the image is returned.
+- PNG: bounded IHDR and chunk-header reads reject oversized or animated PNGs, then a Blob URL and native image decode.
+  `validateDecodedImageDimensions` checks the selected intrinsic-or-layout dimensions and the generic pixel cap after
+  decode; it does not compare decoded dimensions with IHDR, and a zero intrinsic size can be accepted through the
+  layout-size fallback.
+  Six `it.fails` tripwires in `contexts/__tests__/image-load-save-utils.png-decoded-dims.test.ts` record these geometry
+  gaps. Neither the preflight nor the post-decode check bounds native decoder peak memory.
 - SVG: `arrayBuffer` after a source-size cap, DOM parse, flattened PNG, image element.
 - JPEG, WebP: header preflight, then the browser reads the file through a blob URL revoked in `finally`.
 
 ## Findings that matter for a second open
 
-> **Current status at `1bbbf65b5`.** The original PEWORK-573 resolver finding below is historical; current source no
-> longer overwrites a resolver while its decode is running. `App` now mounts `WorkspaceProvider` and
+> **Current status at `7772a39fc`.** The former post-decode resolver lookup in the PEWORK-573 finding below is no
+> longer current: the input-change handler captures the waiting resolver before decode, so a decode already in
+> progress cannot be delivered to a later Open. The handler does not bind a delayed native input-change or cancel event to the
+> Open call that caused it; see finding 1. `App` now mounts `WorkspaceProvider` and
 > `WorkspaceCarousel`. The carousel returns no UI until the workspace has at least two sessions. The provider adopts or
 > refreshes the active session, but a production-source search finds no call to `addPhoto`, `reserveFileOpen` or
 > `createOpenTicket`. The mounted workspace therefore still has no production second-image open route. No multi-image
@@ -68,22 +74,24 @@ The first whole-file read is the decode entry; the `ImageBitmap` is always alloc
 > or replace edited B with A. The replacement cases check stale state across replacement and give a useful oracle for
 > future multi-photo coverage, but do not prove that A stays open or isolated after B is opened.
 >
-> **OOM status.** The current public tree includes a fresh PEWORK-319 Chrome run through the PNG Blob-URL decoder.
+> **OOM status.** The 2026-12-22 PEWORK-319 Chrome receipts cover the PNG Blob-URL decoder.
 > Across three fixture types and three contexts per fixture, no process-RSS sample is wholly contained in the
 > preflight, file-source or image-load phase; the receipts make no `browserPeak` claim. The retained-element phase does
 > not establish decoded-pixel residency. This is not a qualified safe decoder-peak profile, and `reserveFileOpen` has
 > no production caller. The user-selected browser-managed quota applies to future IndexedDB recovery storage; it does
 > not establish a decoder-RAM bound.
 
-1. **Historical picker resolver finding (original base `63565ce63`; closed for the single-document flow by PEWORK-571).**
-   The original census described a single resolver being read after decode, which could hang or cross-assign overlapping
-   Open requests. That description is not current. In `useFile.tsx`, `openLoadImageDialog` takes and clears any still
-   waiting resolver, settles the superseded request with null, then installs the new resolver. When the input changes,
-   `handleFileInputChange` takes the resolver before it awaits `loadDocumentFile`; the in-flight decode keeps its own
-   resolver and cannot be handed to a later Open. A cancel event, empty selection, provider unmount, or supersession
-   settles a waiting request with null. The `FileProvider overlapping Open requests (PEWORK-571)` cases in
-   `src/contexts/__tests__/useFile.test.tsx` cover decode orders, failure, cancellation, supersession, unmount and a
-   stray late input event. These are existing test assertions, not a result of running them in this refresh.
+1. **Picker resolver lifecycle and native-event boundary (original base `63565ce63`; PEWORK-571).** The original
+   post-decode lookup could hand an already-decoding file to a later Open; that path is closed because
+   `handleFileInputChange` takes the currently waiting resolver before it awaits `loadDocumentFile`. In
+   `openLoadImageDialog`, a waiting request is settled with null before a new resolver is installed. A cancel event,
+   empty selection, provider unmount, or supersession settles the waiting request with null. The
+   `FileProvider overlapping Open requests (PEWORK-571)` cases in `src/contexts/__tests__/useFile.test.tsx` cover decode
+   order, failure, cancellation, supersession, unmount and a chosen file after cancel. They do not deliver an earlier
+   picker’s change or cancel event after a newer Open has installed its resolver. Since both handlers take whichever
+   resolver is waiting when the event arrives, native-event correlation to the initiating Open remains unverified. This is a
+   source-level boundary, not a reproduced browser bug. These are existing test assertions, not a result of running
+   them in this refresh.
 2. **Replacement revision guard and its boundary.** Desktop Open, Mobile Open (drawer reachability not verified here),
    and the empty-state `ImageChooser/useImageChooser` capture `documentImportRevision()` before prompt/picker/decode as
    applicable, then pass that token to `setImageFromUpload`. Drop captures before its prompt; autosave recovery captures
@@ -104,7 +112,9 @@ The first whole-file read is the decode entry; the `ImageBitmap` is always alloc
    pilot and default-off flag are not wired. Paste adds a layer and is not a replace route. The workspace provider and
    switch owner are mounted, but the shared picker resolver/import revision, memory reservation and decode ownership,
    and autosave recovery are not wired as per-session flows. Current autosave still uses one `current` IndexedDB key;
-   per-photo recovery is not implemented.
+   per-photo recovery is not implemented. The multi-photo admission pipeline is tracked under PEWORK-628, with the
+   narrower admission and per-document recovery acceptance tracked under PEWORK-577 and PEWORK-582; this census does
+   not close those tasks.
 
 ## Not found
 
