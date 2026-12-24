@@ -755,6 +755,19 @@ describe('PEWORK-302: a provisional state is never captured, encoded, queued or 
     expect(slotState()).toEqual(['C', 3]);
   });
 
+  it('CONTRACT: a pending navigation holds back every state of its document revision, newer edits included (an edit does not change the revision)', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const p = await storedAThenB();
+    await provisional(p, 'B'); // an attempt that never ends: the provider cannot tell it from a live navigation
+    await p.show('C'); // a later edit on the same revision
+    await advance(120_000);
+    expect(world.writes).toEqual(['A']);
+    expect(slotState()).toEqual(['A', 1]);
+    await settle(); // only the end of the navigation (or a replaced document) releases it
+    await advance(6_000);
+    expect(slotState()).toEqual(['C', 3]);
+  });
+
   it('the wait is counted per document revision: a new pending navigation starts a new minute, with no advisory yet', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const p = await storedAThenB();
