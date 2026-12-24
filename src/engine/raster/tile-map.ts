@@ -26,7 +26,7 @@ import {
   type TileContentMeta,
   parseContentMeta,
 } from './content';
-import type { ContentStore } from './content-store';
+import { type ContentStore, cleanUp, releaseEach } from './content-store';
 import { type PixelRect, type TileCoord, assertPixelRect, tileKey, tileValidRect, tilesOfRaster } from './tile-address';
 
 export type TileMapDescriptor = Readonly<{
@@ -111,7 +111,7 @@ export class TileMap {
   retire(): void {
     if (this.#retired) return;
     this.#retired = true;
-    for (const entry of this.#entries.values()) this.#store.release(entry.id);
+    releaseEach(this.#entries.values(), (entry) => this.#store.release(entry.id));
   }
 
   #assertLive(): void {
@@ -161,11 +161,9 @@ export class TileEdit {
   writeTile(coord: TileCoord, bytes: Uint8Array): void {
     const meta = this.#meta(coord);
     try {
-      const id = this.base.store.put(meta, bytes);
-      this.#drop(tileKey(coord));
-      this.#staged.set(tileKey(coord), { coord, id });
+      this.#stage(coord, this.base.store.put(meta, bytes));
     } catch (error) {
-      this.abort();
+      cleanUp(() => this.abort());
       throw error;
     }
   }
@@ -173,15 +171,14 @@ export class TileEdit {
   /** Stages the tile as logical zero. */
   clearTile(coord: TileCoord): void {
     this.#meta(coord);
-    this.#drop(tileKey(coord));
-    this.#staged.set(tileKey(coord), { coord, id: null });
+    this.#stage(coord, null);
   }
 
   /** Publishes the staged writes as a new revision. The base must still be live. */
   commit(): TileMap {
     this.#assertOpen();
     if (this.base.retired) {
-      this.abort();
+      cleanUp(() => this.abort());
       throw new RasterStoreError('stale-base', `base revision ${this.base.revision} was retired during the edit`);
     }
     const entries = new Map<string, Entry>();
@@ -207,26 +204,35 @@ export class TileEdit {
   /** Releases everything staged. Idempotent; a committed edit is left as it is. */
   abort(): void {
     if (this.#state !== 'open') return;
-    for (const key of [...this.#staged.keys()]) this.#drop(key);
+    const staged = [...this.#staged.values()];
     this.#staged.clear();
     this.#state = 'aborted';
     this.base.store.adjustOpenEdits(-1);
+    releaseEach(staged, ({ id }) => {
+      if (id !== null) this.base.store.release(id);
+    });
   }
 
   #meta(coord: TileCoord): TileContentMeta {
     this.#assertOpen();
     const meta = this.base.metaAt(coord);
     if (meta === null) {
-      this.abort();
+      cleanUp(() => this.abort());
       throw new RasterStoreError('outside-raster', `tile ${tileKey(coord)} holds no pixel of this raster`);
     }
     return meta;
   }
 
-  #drop(key: string): void {
+  /**
+   * Stages `id` for the tile and gives back what it replaces. The new entry is recorded first, so a
+   * release that throws cannot be repeated, and cannot lose the reference `id` carries.
+   */
+  #stage(coord: TileCoord, id: ContentId | null): void {
+    const key = tileKey(coord);
     const previous = this.#staged.get(key);
-    if (previous?.id) this.base.store.release(previous.id);
     this.#staged.delete(key);
+    this.#staged.set(key, { coord, id });
+    if (previous?.id) this.base.store.release(previous.id);
   }
 
   #assertOpen(): void {
