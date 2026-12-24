@@ -162,6 +162,7 @@ describe('name collisions within one run', () => {
     ['case only', 'A.txt', 'a.TXT', 'a-id2.TXT'],
     ['Unicode normalization only', 'caf\u00e9.txt', 'cafe\u0301.txt', 'cafe\u0301-id2.txt'],
     ['full case folding', 'stra\u00dfe', 'STRASSE', 'STRASSE-id2'],
+    ['capital sharp S', 'stra\u00dfe', 'STRA\u1e9eE', 'STRA\u1e9eE-id2'],
     ['names that sanitise alike', 'a:b', 'a?b', 'a_b-id2'],
     ['no extension', 'README', 'README', 'README-id2'],
   ])('keeps both files: %s', async (_label, first, second, renamed) => {

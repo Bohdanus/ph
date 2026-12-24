@@ -104,7 +104,8 @@ export function safeName(name, fallback = 'file') {
 }
 
 /** Equal for two paths that a case-insensitive or Unicode-normalizing disk treats as one. */
-const pathKey = (path) => path.normalize('NFD').toUpperCase().toLowerCase().normalize('NFC');
+// Lowercasing first brings a capital sharp S to the small one, which only then uppercases to SS.
+const pathKey = (path) => path.normalize('NFD').toLowerCase().toUpperCase().toLowerCase().normalize('NFC');
 
 /** `name` with the Drive ID (and a counter from the second attempt) before its extension. */
 function nameWithId(name, id, attempt) {
