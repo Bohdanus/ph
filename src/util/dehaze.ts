@@ -355,7 +355,8 @@ export function bakeDehaze(
 
 /**
  * Recover the scene at `strength` in 0..1 from a bake of the same pixels. Returns a new RGBA buffer;
- * alpha is copied unchanged and strength 0 returns the input values exactly.
+ * alpha is copied unchanged and strength 0 returns the input values exactly. Throws a RangeError for a
+ * malformed bake; the transmission values are only checked when the strength uses them.
  */
 export function applyDehaze(rgba: ArrayLike<number>, bake: DehazeBake, strength: number): Uint8ClampedArray {
   const { width, height, transmission, atmosphere } = bake;
@@ -365,12 +366,22 @@ export function applyDehaze(rgba: ArrayLike<number>, bake: DehazeBake, strength:
   if (transmission.length !== n) {
     throw new RangeError(`dehaze: bake transmission has ${transmission.length} values, expected ${n}`);
   }
+  if (atmosphere.length !== 3) {
+    throw new RangeError(`dehaze: bake atmosphere must have three components, got ${atmosphere.length}`);
+  }
   for (const a of atmosphere) {
     if (!Number.isFinite(a) || a < 0 || a > 1) {
       throw new RangeError(`dehaze: bake atmosphere must be finite and within [0, 1], got ${atmosphere.join(', ')}`);
     }
   }
   const s = Math.min(1, Math.max(0, strength));
+  // Checked before any output exists; NaN would otherwise blacken pixels and t > 1 would add haze.
+  for (let p = 0; s > 0 && p < n; p++) {
+    const t = transmission[p]!;
+    if (!(t >= 0 && t <= 1)) {
+      throw new RangeError(`dehaze: bake transmission[${p}] must be within [0, 1], got ${t}`);
+    }
+  }
   const out = new Uint8ClampedArray(rgba.length);
   if (s === 0) {
     for (let i = 0; i < rgba.length; i++) out[i] = rgba[i]!;
