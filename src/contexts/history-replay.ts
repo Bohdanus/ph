@@ -25,7 +25,7 @@ import {
 } from './layer-types.ts';
 import type { NewBedrockSize, ToolArgs } from './tool-types.ts';
 import { commitKindForArgs, type ToolProcessorDefinition } from '../tools/toolProcessors.ts';
-import { ProcessorVersionError, resolveItemToolProcessor } from '../tools/processorVersions.ts';
+import { classifyHistoryProcessor } from '../tools/historyProcessorClassification.ts';
 import type { ActionType } from '../util/constants.ts';
 import { requireCanvasFilter } from '../util/canvas-filter.ts';
 import type { RepositionToolArgs } from '../tools/reposition.ts';
@@ -417,15 +417,16 @@ export function replayHistory(
     const layer = layers[layerId];
     const toolArgs = args as ToolArgs;
     if (!layer || !toolArgs?.toolName) continue;
-    // A tool with no processor (see `PIXEL_FREE_TOOLS`) rasterizes nothing, so there is nothing to
-    // replay for it. Unreachable today, because such a tool never writes a history item.
+    // A recognized tool with no processor (see `PIXEL_FREE_TOOLS`) rasterizes nothing, so there is
+    // nothing to replay for it. Unreachable today, because such a tool never writes a history item.
     // The implementation the item was RECORDED with, not the registry's current one: an old stroke
-    // must keep rendering as it did. A version nobody implements fails the replay closed.
+    // must keep rendering as it did. A tool or version nobody implements fails the replay closed.
     let processor: ToolProcessorDefinition;
     try {
-      processor = resolveItemToolProcessor(item, toolArgs.toolName).processor;
+      const classified = classifyHistoryProcessor(item, toolArgs.toolName);
+      if (classified.kind === 'pixel-free') continue;
+      processor = classified.processor;
     } catch (error) {
-      if (error instanceof ProcessorVersionError && error.code === 'unknown-processor') continue;
       throw new HistoryReplayEntryError(item.id, actionName, error);
     }
 
