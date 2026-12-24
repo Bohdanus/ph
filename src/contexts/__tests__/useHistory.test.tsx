@@ -1518,7 +1518,7 @@ describe('useHistory undo replay', () => {
       expect(historyPresentationEvents).toEqual(['replay-dispatch', 'begin', 'edit-dispatch']);
     });
 
-    it('does not supersede a pending replay when a later replay fails before dispatch', async () => {
+    it('without a rollback anchor, does not supersede a pending replay when a later replay fails before dispatch', async () => {
       const { state } = setup();
       const publication = deferred<{ status: 'legacy-fallback'; reason: 'stale'; cursor: number }>();
       storeStateMock.publishDurableNavigationPresentation = vi.fn(() => publication.promise);
