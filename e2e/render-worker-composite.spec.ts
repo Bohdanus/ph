@@ -24,6 +24,7 @@ import {
 const MODULES = {
   client: '/src/engine/workers/render-client.ts',
   ref: '/src/engine/backends/cpu/composite-reference.ts',
+  bootstrap: '/e2e/helpers/blob-worker-bootstrap.ts',
 };
 
 type Img = { width: number; height: number; pixels: Float32Array };
@@ -37,6 +38,7 @@ type Helpers = {
   data(width: number, height: number, tileSize: number, seed: number): TestData;
   /** The render worker as the client would start it, or the same module with WebGPU hidden. */
   createWorker(hideGpu: boolean): unknown;
+  workerUrls(): { created: string[]; revoked: string[] };
 };
 
 const SCOPES = [
@@ -55,6 +57,10 @@ test.describe('GPU compositor in the render worker (PEWORK-88)', () => {
     await page.evaluate(async (urls) => {
       const R = await import(/* @vite-ignore */ urls.ref);
       const { defaultCreateWorker } = await import(/* @vite-ignore */ urls.client);
+      const { createBlobWorkerUrlTracker, createTrackedBlobModuleWorker } = await import(
+        /* @vite-ignore */ urls.bootstrap
+      );
+      const workerUrls = createBlobWorkerUrlTracker();
       const helpers: Helpers = {
         createWorker(hideGpu) {
           if (!hideGpu) return defaultCreateWorker();
@@ -63,8 +69,11 @@ test.describe('GPU compositor in the render worker (PEWORK-88)', () => {
           const entry = new URL('/src/engine/workers/render-worker.ts', location.href).href;
           const source = `import ${JSON.stringify(entry)};
 Object.defineProperty(self.navigator, 'gpu', { value: undefined, configurable: true });`;
-          const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
-          return new Worker(url, { type: 'module', name: 'ph-render-worker-no-webgpu' });
+          const wrappedSource = source;
+          return createTrackedBlobModuleWorker(wrappedSource, 'ph-render-worker-no-webgpu', workerUrls);
+        },
+        workerUrls() {
+          return { created: [...workerUrls.created], revoked: [...workerUrls.revoked] };
         },
         data(W, H, TS, seed0) {
           let seed = seed0;
@@ -229,9 +238,11 @@ Object.defineProperty(self.navigator, 'gpu', { value: undefined, configurable: t
 
           const stats = client.stats();
           client.dispose();
+          const workerUrls = helpers.workerUrls();
           const webgpu = report?.webgpu;
           return {
             ready,
+            workerUrls,
             webgpuStatus: webgpu?.status ?? null,
             adapter: webgpu?.status === 'available' ? `${webgpu.adapter.vendor} ${webgpu.adapter.architecture}` : null,
             expectedPath,
@@ -260,7 +271,13 @@ Object.defineProperty(self.navigator, 'gpu', { value: undefined, configurable: t
       });
 
       expect(run.ready).toBe(true);
-      if (scope.hideGpu) expect(run.expectedPath).toBe('cpu');
+      if (scope.hideGpu) {
+        expect(run.expectedPath).toBe('cpu');
+        expect(run.workerUrls.created).toHaveLength(1);
+        expect(run.workerUrls.revoked).toEqual(run.workerUrls.created);
+      } else {
+        expect(run.workerUrls).toEqual({ created: [], revoked: [] });
+      }
       // Every frame came from the path the worker's own probe predicts, and no other.
       expect(run.paths).toEqual([run.expectedPath]);
       for (const t of run.translate) expect(t, JSON.stringify(t)).toMatchObject({ status: 'frame', mismatches: 0 });

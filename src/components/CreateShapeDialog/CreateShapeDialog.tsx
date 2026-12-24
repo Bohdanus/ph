@@ -75,7 +75,12 @@ interface CreateShapeDialogProps {
    */
   initialFromCenter?: boolean;
   onClose: () => void;
-  onCreate: (params: CreateShapeParams) => void;
+  /**
+   * Called with the typed size. Return `false` when the document refused the write: the dialog then stays open with
+   * the user's fields intact so the same size can be retried or changed. Any other return (including none) means the
+   * shape was accepted and the dialog closes (PEWORK-617).
+   */
+  onCreate: (params: CreateShapeParams) => boolean | void;
 }
 
 const CreateShapeDialog = ({
@@ -98,12 +103,13 @@ const CreateShapeDialog = ({
   const handleCreate = (event: React.FormEvent) => {
     event.preventDefault();
     if (!isDrawable) return;
-    onCreate({
+    const accepted = onCreate({
       width,
       height,
       fromCenter,
       ...(figure === 'rectangle' ? { cornerRadius: radius } : {}),
     });
+    if (accepted === false) return;
     onClose();
   };
 

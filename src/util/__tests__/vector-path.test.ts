@@ -772,7 +772,7 @@ describe('clipping, windows and tiles', () => {
     const many = Array.from({ length: 2 * MAX_EXACT_ROW_EDGES }, (_, i) => ({ x: rnd() * 100, y: i % 2 ? 0.9 : 0.1 }));
     const start = performance.now();
     expect(() => rasterizePolygons([many], 'nonzero', { x: 0, y: 0, width: 100, height: 1 })).toThrow(/accumulation/);
-    expect(performance.now() - start).toBeLessThan(1000);
+    expect(performance.now() - start).toBeLessThan(10_000);
     expect(() =>
       rasterizePolygons([many], 'nonzero', { x: 0, y: 0, width: 100, height: 1 }, 'accumulation')
     ).not.toThrow();

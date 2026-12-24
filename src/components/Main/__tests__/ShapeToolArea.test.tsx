@@ -1197,6 +1197,33 @@ describe('ShapeToolArea', () => {
         expect(dialog!.querySelector('h2')?.textContent).toBe('Create Ellipse');
       });
 
+      it('keeps the dialog and its size when the layer write is refused, and closes once a retry is accepted (PEWORK-617)', () => {
+        const { container } = render(<ShapeToolArea overlayCtxRef={{ current: storeMocks.ctx }} />);
+        const toolArea = container.firstElementChild as HTMLDivElement;
+        const dialog = () => document.body.querySelector('[data-testid="create-shape-dialog"]');
+        const submit = () =>
+          act(() => {
+            fireEvent.click(document.body.querySelector('[data-testid="create-shape-dialog-submit-button"]')!);
+          });
+
+        clickOnce(toolArea, { x: 10, y: 20 });
+        fireEvent.change(document.body.querySelector('[data-testid="create-shape-width-input"]')!, {
+          target: { value: '40' },
+        });
+        createLayerFromToolMock.mockReturnValueOnce(null);
+        submit();
+
+        expect(createLayerFromToolMock).toHaveBeenCalledTimes(1);
+        expect(dialog()).not.toBeNull();
+        expect(document.body.querySelector('[data-testid="create-shape-width-input"]')).toHaveValue(40);
+
+        createLayerFromToolMock.mockReturnValueOnce({ id: 'created' });
+        submit();
+
+        expect(createLayerFromToolMock).toHaveBeenCalledTimes(2);
+        expect(dialog()).toBeNull();
+      });
+
       it('commits the shape the dialog describes, anchored at the clicked point', () => {
         const { container } = render(<ShapeToolArea overlayCtxRef={{ current: storeMocks.ctx }} />);
         const toolArea = container.firstElementChild as HTMLDivElement;

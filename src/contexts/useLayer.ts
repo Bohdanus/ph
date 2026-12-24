@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { isEqual } from 'lodash-es';
 import { useStore, type StoreData } from './StoreContext.tsx';
-import type { BitmapSource, Ctx2D, RectXY } from './general-types.ts';
+import type { BitmapSource, Ctx2D, Pos, RectXY } from './general-types.ts';
 import { useSetToolArgs } from './set-tool-args.ts';
 import {
   isUnpromotedCropRasterLayer,
@@ -580,7 +580,11 @@ export const useLayers = () => {
   const createLayerFromBitmap = async (
     params: FileImageParams,
     replaceDocument = false,
-    isCurrentRequest?: () => boolean
+    isCurrentRequest?: () => boolean,
+    // A position that depends on the document (a centred paste) is resolved from the state the layer
+    // is published into: the frame can move (a crop) while the raster below is still materialising.
+    // Kept out of `params`, which is recorded as the layer's source.
+    resolvePos?: (state: ReturnType<typeof getCurrentState>) => Pos
   ) => {
     // A document gesture owns its in-flight preview until its pointer-up/cancel
     // path decides whether to publish it. Do not let an append commit that draft
@@ -632,7 +636,12 @@ export const useLayers = () => {
 
       // Rebase concurrent valid appends onto the live layer record.
       const currentLayers = replaceDocument ? {} : latestState.layers;
-      const source: ImageLayerSource = { kind: 'image', ...params, bitmap };
+      const source: ImageLayerSource = {
+        kind: 'image',
+        ...params,
+        ...(resolvePos ? { pos: resolvePos(latestState) } : {}),
+        bitmap,
+      };
       const newLayer = createLayerSource({ layers: currentLayers, source });
       publication = { layerId: newLayer.id, history: latestState.history };
       _addLayer(

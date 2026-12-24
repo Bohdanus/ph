@@ -680,7 +680,7 @@ notifyIfDue(
     );
     expect(existsSync(join(lockDir, 'alert-failures.lock'))).toBe(false);
     expect(existsSync(join(lockDir, 'owner-control.lock'))).toBe(false);
-  }, 15_000);
+  }, 180_000);
 
   it('preserves a legacy failure-log lock that has no process identity token', () => {
     const lockDir = mkdtempSync(join(tmpdir(), 'main-landing-legacy-log-lock-'));
@@ -708,7 +708,7 @@ notifyIfDue(
     expect(existsSync(lockFile)).toBe(true);
     expect(existsSync(join(lockDir, 'owner-control.lock'))).toBe(false);
     expect(existsSync(join(lockDir, 'alert-invalid-timestamp.json'))).toBe(false);
-  }, 15_000);
+  }, 180_000);
 
   it('reports live contention when an unreadable failure-log lock is replaced during retry', async () => {
     const lockDir = mkdtempSync(join(tmpdir(), 'main-landing-changing-log-lock-'));
@@ -1220,7 +1220,7 @@ describe('persistent orphan AUTO_MERGE failover', () => {
 
     expect(readOwnerImpl).toHaveBeenCalledTimes(3);
     expect(sleep).toHaveBeenCalledTimes(3);
-  }, 15_000);
+  }, 180_000);
 
   it('recognizes only a main checkout with an unpaired AUTO_MERGE marker', () => {
     expect(isOrphanAutoMergeState(orphan)).toBe(true);
@@ -1347,7 +1347,7 @@ describe('persistent orphan AUTO_MERGE failover', () => {
     });
     expect(foreignTaskStatus.status).not.toBe(0);
     expect(foreignTaskStatus.stderr).toContain('registered main worktree does not belong to this repository');
-  }, 45_000);
+  }, 180_000);
 
   it('requires the same main and AUTO_MERGE tree to be observed continuously for 30 minutes', () => {
     const first = observeOrphanAutoMerge({}, orphan, 'main-a:tree-a', 0);

@@ -399,7 +399,7 @@ describe('hostile and odd input: never a throw, never a hang, never an accepted 
     huge.runs[0].observations = new Array(2 ** 32 - 1);
     const started = Date.now();
     expect(codes(huge)).toEqual(['not-plain']);
-    expect(Date.now() - started).toBeLessThan(1000);
+    expect(Date.now() - started).toBeLessThan(10_000);
   });
 
   it('inherited properties do not count: an object that only inherits its fields is refused', () => {

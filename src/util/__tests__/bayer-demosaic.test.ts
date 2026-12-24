@@ -697,8 +697,11 @@ describe('filterHotPixels and demosaicBayer against straightforward references',
         }
         if (found === 0) continue;
         if (!(v > ratio * maxSame) || !(v - maxSame >= minExcess)) continue;
-        const n = [at(x - 1, y), at(x + 1, y), at(x, y - 1), at(x, y + 1)];
-        const mean = (n[0]! + n[1]! + n[2]! + n[3]!) / 4;
+        const n = [
+          ...(width > 1 ? [at(x - 1, y), at(x + 1, y)] : []),
+          ...(height > 1 ? [at(x, y - 1), at(x, y + 1)] : []),
+        ];
+        const mean = n.reduce((sum, value) => sum + value, 0) / n.length;
         const spread = Math.max(...n) - Math.min(...n);
         if (spread <= flatTolerance * Math.max(mean, 1e-6) && v > neighbourRatio * Math.max(...n)) {
           out[y * width + x] = maxSame;
@@ -893,5 +896,88 @@ describe('representable Bayer output', () => {
     const result = linearizeMosaic([2], 1, 1, { blackLevels: [0, 0, 0, 0], whiteLevel: 1 });
     expect(result.mosaic.data[0]).toBe(2);
     expect(result.clipMask[0]).toBe(1);
+  });
+});
+
+describe('one-dimensional CFA samples', () => {
+  it('preserves observed colors and uses neutral chroma for the unobserved primary', () => {
+    const scene: Scene = () => [0.2, 0.5, 0.8];
+    const channel = { R: 0, G: 1, B: 2 } as const;
+    for (const cfa of PATTERNS) {
+      for (const [w, h] of [
+        [1, 1],
+        [1, 2],
+        [2, 1],
+        [1, 5],
+        [5, 1],
+        [1, 9],
+        [9, 1],
+      ] as const) {
+        const m = mosaicOf(scene, w, h, cfa);
+        const result = demosaicBayer(m, cfa);
+        const observed = new Set<string>();
+        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) observed.add(cfaColorAt(cfa, x, y));
+        for (let y = 0; y < h; y++)
+          for (let x = 0; x < w; x++) {
+            const color = cfaColorAt(cfa, x, y);
+            const rgb = px(result, x, y);
+            expect(rgb[channel[color]], cfa + ' ' + w + 'x' + h + ' measured').toBeCloseTo(m.data[y * w + x]!, 6);
+            for (const c of ['R', 'G', 'B'] as const) {
+              const expected = w * h === 1 ? m.data[0]! : observed.has(c) ? scene(x, y)[channel[c]] : 0.5;
+              expect(rgb[channel[c]], cfa + ' ' + w + 'x' + h + ' ' + c).toBeCloseTo(expected, 6);
+            }
+          }
+      }
+    }
+  });
+
+  it('interpolates varying observed samples along the available axis', () => {
+    const channel = { R: 0, G: 1, B: 2 } as const;
+    for (const cfa of PATTERNS)
+      for (const [w, h] of [
+        [1, 2],
+        [2, 1],
+        [1, 7],
+        [7, 1],
+      ] as const) {
+        const scene: Scene = (x, y) => [0.1 + (x + y) * 0.03, 0.4 + (x + y) * 0.01, 0.7 + (x + y) * 0.02];
+        const m = mosaicOf(scene, w, h, cfa);
+        const result = demosaicBayer(m, cfa);
+        const length = w * h;
+        const colors = Array.from({ length }, (_, i) => cfaColorAt(cfa, w === 1 ? 0 : i, w === 1 ? i : 0));
+        for (let i = 0; i < length; i++) {
+          const adjacent = [i - 1, i + 1].filter((j) => j >= 0 && j < length);
+          const average = adjacent.reduce((sum, j) => sum + m.data[j]!, 0) / adjacent.length;
+          const green = colors[i] === 'G' ? m.data[i]! : average;
+          const actual = px(result, w === 1 ? 0 : i, w === 1 ? i : 0);
+          for (const color of ['R', 'G', 'B'] as const) {
+            const expected =
+              colors[i] === color
+                ? m.data[i]!
+                : color === 'G'
+                  ? green
+                  : colors[i] === 'G' && colors[adjacent[0]!] === color
+                    ? average
+                    : green;
+            expect(actual[channel[color]], cfa + ' ' + w + 'x' + h + ' ' + i + ' ' + color).toBeCloseTo(expected, 6);
+          }
+        }
+      }
+  });
+
+  it('detects an isolated hot sample using the available axis', () => {
+    for (const cfa of PATTERNS)
+      for (const [w, h] of [
+        [1, 5],
+        [5, 1],
+      ] as const) {
+        for (const index of [0, 2, 4]) {
+          const m: Mosaic = { width: w, height: h, data: new Float32Array(w * h).fill(0.2) };
+          m.data[index] = 1;
+          const result = filterHotPixels(m, cfa);
+          expect(result.corrected).toBe(1);
+          expect(result.mosaic.data[index]).toBeCloseTo(0.2, 6);
+        }
+      }
   });
 });
