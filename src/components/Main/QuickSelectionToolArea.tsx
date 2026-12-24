@@ -264,10 +264,11 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
     const seedSampler = seedSamplerRef.current;
     if (!accumulator || !imageData || !seedSampler) return false;
 
-    const seeds = appendQuickSelectionStrokeSeeds(seedSampler, point, includeEndpoint);
+    const mode = strokeModeRef.current ?? 'add';
+    const seeds = appendQuickSelectionStrokeSeeds(seedSampler, point, includeEndpoint, mode);
     const grownRegions = growAlongStroke(accumulator, imageData, seeds, {
       tolerance: strokeToleranceRef.current,
-      mode: strokeModeRef.current ?? 'add',
+      mode,
     });
     if (grownRegions === 0) return false;
     selectionChangedRef.current = true;

@@ -69,6 +69,7 @@ vi.mock('../../contexts/StoreContext.tsx', () => ({
       toolName: 'draw',
       toolOverlayRef: { current: null },
       adoptLayerBitmaps: harness.adoptLayerBitmaps,
+      isStoreMounted: () => true,
     },
     harness.dispatch,
   ],

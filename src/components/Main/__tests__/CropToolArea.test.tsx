@@ -1209,6 +1209,37 @@ describe('CropToolArea', () => {
       expect(setToolArgsMock).not.toHaveBeenCalled();
     });
 
+    // A dialog or the mobile menu owns the keyboard while it is open. This listener sits at window capture,
+    // ahead of every handler the modal has, so it has to step aside by itself.
+    it.each(['Enter', 'Escape', 'o'])('leaves %s to an open modal and keeps the draft', (key) => {
+      toolArgsState.toolArgs.rect = DRAWN;
+      render(<CropToolArea className="test" overlayCtxRef={overlayCtxRef} />);
+      const modal = document.createElement('div');
+      modal.setAttribute('aria-modal', 'true');
+      const button = document.createElement('button');
+      modal.appendChild(button);
+      document.body.appendChild(modal);
+      const onModalKeyDown = vi.fn();
+      modal.addEventListener('keydown', onModalKeyDown);
+      const inside = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      const outside = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+
+      act(() => {
+        button.dispatchEvent(inside);
+        document.body.dispatchEvent(outside);
+      });
+
+      expect(onModalKeyDown).toHaveBeenCalledExactlyOnceWith(inside);
+      expect(inside.defaultPrevented).toBe(false);
+      expect(outside.defaultPrevented).toBe(false);
+      expect(applyDocumentCropMock).not.toHaveBeenCalled();
+      expect(setToolArgsMock).not.toHaveBeenCalled();
+
+      modal.remove();
+      pressKey(key);
+      expect(setToolArgsMock).toHaveBeenCalledTimes(1);
+    });
+
     it('does nothing on Enter with no crop drawn', () => {
       render(<CropToolArea className="test" overlayCtxRef={overlayCtxRef} />);
 

@@ -30,6 +30,31 @@ type RgbaImage = Pick<ImageData, 'width' | 'height' | 'data'>;
 
 const clampPercent = (value: number): number => (Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : 0);
 
+type RasterSize = Pick<ImageData, 'width' | 'height'>;
+
+/** `Pupil Size` scales the search radius with the raster, floored as the canvas that reads it is. */
+const redEyeSearchRadius = (raster: RasterSize, pupilSize: number): number => {
+  const shortSide = Math.min(Math.floor(raster.width), Math.floor(raster.height));
+  return Math.max(2, Math.round(shortSide * (0.005 + (clampPercent(pupilSize) / 100) * 0.025)));
+};
+
+/**
+ * The only pixels a click can read or change: the square holding the whole search circle, clipped to
+ * the raster. Null when the click is outside it.
+ */
+export const redEyeSearchRegion = (raster: RasterSize, point: Point, pupilSize: number) => {
+  const width = Math.floor(raster.width);
+  const height = Math.floor(raster.height);
+  if (!(point.x >= 0 && point.y >= 0 && point.x < width && point.y < height)) return null;
+
+  const radius = redEyeSearchRadius(raster, pupilSize);
+  const centerX = Math.round(point.x);
+  const centerY = Math.round(point.y);
+  const x = Math.max(0, centerX - radius);
+  const y = Math.max(0, centerY - radius);
+  return { x, y, width: Math.min(width, centerX + radius + 1) - x, height: Math.min(height, centerY + radius + 1) - y };
+};
+
 const isRedEyePixel = (data: Uint8ClampedArray, offset: number): boolean => {
   const red = data[offset];
   const green = data[offset + 1];
@@ -41,13 +66,17 @@ const isRedEyePixel = (data: Uint8ClampedArray, offset: number): boolean => {
  * Correct the connected red region around a click. `Pupil Size` scales the bounded search
  * radius with the image dimensions; only red-dominant pixels are changed, so nearby skin and
  * whites of the eye remain intact.
+ *
+ * When `image` is only the `redEyeSearchRegion` of a raster, `point` is relative to that region and
+ * `raster` is the whole raster's size, which the search radius follows.
  */
 export const correctRedEyePixels = (
   image: RgbaImage,
   point: Point,
   pupilSize: number,
   darkenAmount: number,
-  algorithm?: number
+  algorithm?: number,
+  raster: RasterSize = image
 ): RedEyeCorrection => {
   const { width, height, data } = image;
   if (
@@ -63,8 +92,7 @@ export const correctRedEyePixels = (
     return { status: 'unchanged', pixelsChanged: 0 };
   }
 
-  const size = clampPercent(pupilSize);
-  const radius = Math.max(2, Math.round(Math.min(width, height) * (0.005 + (size / 100) * 0.025)));
+  const radius = redEyeSearchRadius(raster, pupilSize);
   const radiusSquared = radius * radius;
   const centerX = Math.round(point.x);
   const centerY = Math.round(point.y);

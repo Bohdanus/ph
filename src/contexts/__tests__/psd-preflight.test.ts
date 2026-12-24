@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { writePsd, type Layer as PsdLayer } from 'ag-psd';
+import { deflate } from 'pako';
 
 import { loadPsd } from '../psd-utils.ts';
 import { MAX_PSD_PIXELS } from '../../util/raster-limits.ts';
@@ -189,5 +190,95 @@ describe('PSD codec side allocations', () => {
     const { layers, warnings } = await loadPsd(psd([cut], [], [0, 0, 9, 9]));
     expect(Object.keys(layers)).toHaveLength(1);
     expect(warnings).toEqual([]);
+  });
+});
+
+describe('PSD ZIP channel inflation', () => {
+  const ZIP = 2;
+  const ZIP_WITH_PREDICTION = 3;
+  const RED = [10, 20, 5, 255, 0, 7];
+  const GREEN = [1, 2, 3, 4, 5, 6];
+  const BLUE = [200, 100, 50, 25, 12, 6];
+  const ALPHA = [255, 128, 0, 1, 2, 3];
+  type Channel = [id: number, compression: number, stream: number[]];
+
+  const zip = (bytes: number[]) => [...deflate(new Uint8Array(bytes))];
+  /** Each byte becomes its difference from the one before it in the same three-pixel row. */
+  const predict = (bytes: number[]) => bytes.map((value, i) => (i % 3 ? value - bytes[i - 1] : value) & 255);
+
+  const layerWith = (channels: Channel[], width = 3, height = 2) =>
+    psd(
+      [
+        record(
+          width,
+          height,
+          [],
+          channels.map(([id, , stream]) => [id, stream.length + 2])
+        ),
+      ],
+      [],
+      channels.flatMap(([, compression, stream]) => [...u16(compression), ...stream])
+    );
+
+  const decodedPixels = () => {
+    const image = codec.getLayerImageData.mock.results[0].value as { data: Uint8ClampedArray };
+    return [...image.data];
+  };
+  const interleaved = RED.flatMap((red, i) => [red, GREEN[i], BLUE[i], ALPHA[i]]);
+
+  it.each([
+    ['without prediction', ZIP, zip],
+    ['with prediction', ZIP_WITH_PREDICTION, (bytes: number[]) => zip(predict(bytes))],
+  ])('opens valid ZIP channels %s unchanged', async (_name, compression, encode) => {
+    const channels = [ALPHA, RED, GREEN, BLUE].map((bytes, i): Channel => [i - 1, compression, encode(bytes)]);
+    const { layers } = await loadPsd(layerWith(channels));
+    expect(Object.keys(layers)).toHaveLength(1);
+    expect(decodedPixels()).toEqual(interleaved);
+  });
+
+  it('opens a file the codec itself wrote with ZIP channels, larger than one output chunk', async () => {
+    const data = Uint8ClampedArray.from({ length: 300 * 300 * 4 }, (_, i) => (i % 4 === 3 ? 255 : (i * 31) >> 5));
+    const imageData = { width: 300, height: 300, data };
+    const file = writePsd({ width: 300, height: 300, children: [{ name: 'A', imageData }] }, { compress: true });
+    codec.getLayerImageData.mockClear();
+    await loadPsd(file);
+    const image = codec.getLayerImageData.mock.results[0].value as { data: Uint8ClampedArray };
+    expect(Buffer.from(image.data).equals(Buffer.from(data))).toBe(true);
+  });
+
+  it.each([ZIP, ZIP_WITH_PREDICTION])('refuses a channel that inflates past its rectangle (mode %i)', async (mode) => {
+    const stream = zip(new Array<number>(4096).fill(0));
+    // The checksum is wrong too, so only a decoder that stops at the limit reports the size.
+    stream[stream.length - 1] ^= 1;
+    await expect(loadPsd(layerWith([[0, mode, stream]]))).rejects.toThrow('inflates past its declared size');
+    expect(codec.getLayerImageData).not.toHaveBeenCalled();
+  });
+
+  it('refuses a channel one byte over or one byte short', async () => {
+    await expect(loadPsd(layerWith([[0, ZIP, zip([...RED, 0])]]))).rejects.toThrow('inflates past its declared size');
+    await expect(loadPsd(layerWith([[0, ZIP, zip(RED.slice(1))]]))).rejects.toThrow('does not fill its declared size');
+  });
+
+  it('refuses corrupt and truncated streams', async () => {
+    await expect(loadPsd(layerWith([[0, ZIP, [1, 2, 3, 4]]]))).rejects.toThrow('Invalid PSD ZIP channel data');
+    await expect(loadPsd(layerWith([[0, ZIP, zip(RED).slice(0, -5)]]))).rejects.toThrow('Invalid PSD ZIP channel data');
+  });
+
+  it('never inflates channels the importer does not use', async () => {
+    const unreadable = [1, 2, 3, 4];
+    const unused = [-3, -2, 3, 9].map((id): Channel => [id, ZIP, unreadable]);
+    await loadPsd(layerWith([[0, ZIP, zip(RED)], ...unused]));
+    expect(decodedPixels().filter((_, i) => i % 4 === 0)).toEqual(RED);
+    codec.getLayerImageData.mockClear();
+    const { layers } = await loadPsd(layerWith([[0, ZIP, unreadable]], 0, 0));
+    expect(Object.keys(layers)).toHaveLength(1);
+  });
+
+  it('refuses repeated channels that together exceed the total, before inflating any', async () => {
+    // Four full-size channels fit the budget exactly; the streams are junk, so inflating one would say so.
+    const repeated = Array.from({ length: 5 }, (): Channel => [0, ZIP, [1, 2, 3, 4]]);
+    const { requested, result } = await largeByteArrays(() => loadPsd(layerWith(repeated, 8192, 8191)));
+    expect(String(result)).toContain('ZIP channels exceed');
+    expect(requested).toEqual([]);
   });
 });
