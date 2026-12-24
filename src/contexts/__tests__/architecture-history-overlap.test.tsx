@@ -708,6 +708,42 @@ async function rejection(navigate: () => Promise<void>) {
   return error;
 }
 
+describe('a Save completes while the navigation composes, which makes only its durable projection stale', () => {
+  /** Undo from C, with the metadata batch Save sends landing before the provider's real publish has finished. */
+  async function undoDuringSave(mode: DrawMode) {
+    const statuses = observePublishStatuses();
+    const p = mount();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    act(() => p().dispatch({ type: 'SET_HAS_UNSAVED_CHANGES', payload: true }));
+    const accepted = logicalState(p);
+    const spy = draw(mode);
+    await act(async () => {
+      const navigation = p().a.undo();
+      p().dispatch({ type: 'BATCH_UPDATES', payload: { fileName: 'saved.png', hasUnsavedChanges: false } });
+      await navigation;
+    });
+    expect(statuses).toEqual(['stale']);
+    expect(p().store.getCurrentState().fileName).toBe('saved.png');
+    return { p, accepted, spy };
+  }
+
+  it('the Undo is kept: B is painted from the layers in the store and accepted', async () => {
+    const { p, spy } = await undoDuringSave('ok');
+    expect(view(p)).toEqual([2, 2, 0.8]);
+    expect(spy.mock.calls.map(([, layers]) => layers[0].opacity)).toEqual([0.8]);
+    expect(pending(p)).toBe(false);
+    expect(anchorOf(p)).toBeNull();
+  });
+
+  it.each(['false', 'throw'] as const)('a refused draw (%s) restores exactly C and ends the attempt', async (mode) => {
+    const { p, accepted, spy } = await undoDuringSave(mode);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(logicalState(p)).toEqual(accepted); // C, still marked unsaved: the safe direction
+    expect(pending(p)).toBe(false);
+    expect(anchorOf(p)).toBeNull();
+  });
+});
+
 describe('a rollback that throws: the unpainted state is never taken for an accepted one', () => {
   /** C accepted, the Undo to B refused, and its rollback throws: the store is stuck at the unpainted B. */
   async function stuckAtB() {

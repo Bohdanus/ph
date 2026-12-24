@@ -485,7 +485,7 @@ export const useHistory = () => {
       const outcome = publishDurableNavigationPresentation
         ? await publishDurableNavigationPresentation(attemptId)
         : { status: 'legacy-fallback' as const, reason: 'stale' as const, cursor: targetIndex };
-      if (outcome.status === 'stale' || !isCurrentAttempt(attemptId)) {
+      if (!isCurrentAttempt(attemptId)) {
         cancelHistoryReplayPresentation?.(attemptId);
         return;
       }
@@ -507,7 +507,12 @@ export const useHistory = () => {
                 drawLayersToCanvas(canvas, getSortedLayersArray(outcome.layers), outcome.frame, undefined, dpr, true)
               );
             })()
-          : drawReplay(replay.layers, replay.documentFrame);
+          : outcome.status === 'stale'
+            ? // Still this attempt and this timeline, so only the durable projection went stale: a Save that completes
+              // while it composes does that. Cancelling here would leave the moved cursor unpainted and no longer
+              // pending. Paint the store's own layers instead; a refused draw rolls back like any other.
+              drawReplay(getCurrentState().layers, getCurrentState().documentFrame)
+            : drawReplay(replay.layers, replay.documentFrame);
       if (!isCurrentAttempt(attemptId) || !isReplayTimelineCurrent()) {
         cancelHistoryReplayPresentation?.(attemptId);
         return;
