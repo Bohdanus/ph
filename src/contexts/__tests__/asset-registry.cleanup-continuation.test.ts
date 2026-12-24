@@ -154,3 +154,119 @@ describe('registry cleanup continuation', () => {
     expect(kept.close).toHaveBeenCalledOnce();
   });
 });
+
+describe('eviction failure and lease delivery (PEWORK-1220)', () => {
+  /** Reads the registry's private maps directly, so the checks do not rely on its own bookkeeping helpers. */
+  function snapshot(registry: AssetRegistry) {
+    const internals = registry as unknown as {
+      cache: Map<string, { key: string; retainCount: number; byteSize: number }>;
+      cacheBytes: number;
+      pendingMaterializations: Map<string, unknown>;
+    };
+    const entries = [...internals.cache.values()];
+    expect(internals.cacheBytes).toBe(entries.reduce((sum, entry) => sum + entry.byteSize, 0));
+    return {
+      retained: Object.fromEntries(entries.map((entry) => [entry.key, entry.retainCount])),
+      bytes: internals.cacheBytes,
+      pending: internals.pendingMaterializations.size,
+    };
+  }
+
+  const materialize = (registry: AssetRegistry, key: string, bitmap: BitmapSource, documentId?: string) =>
+    registry.materialize({ key, documentId, producer: () => bitmap });
+
+  it('delivers the new lease and reports the failure when closing the evicted bitmap throws', async () => {
+    const onReleaseError = vi.fn();
+    const registry = new AssetRegistry({ maxCacheEntries: 1, onReleaseError });
+    const error = new Error('A close');
+    const a = owned(error);
+    const b = owned();
+    const c = owned();
+    const leaseA = await materialize(registry, 'A', a.bitmap, 'doc');
+    leaseA.release();
+    leaseA.release();
+    expect(snapshot(registry)).toEqual({ retained: { A: 0 }, bytes: 48, pending: 0 });
+
+    const leaseB = await materialize(registry, 'B', b.bitmap);
+    expect(leaseB.bitmap).toBe(b.bitmap);
+    expect(b.close).not.toHaveBeenCalled();
+    expect(snapshot(registry)).toEqual({ retained: { B: 1 }, bytes: 48, pending: 0 });
+    expect(registry.releaseFailures).toEqual([{ documentId: 'doc', error }]);
+    expect(onReleaseError).toHaveBeenCalledExactlyOnceWith({ documentId: 'doc', error });
+
+    leaseB.release();
+    leaseB.release();
+    expect(snapshot(registry)).toEqual({ retained: { B: 0 }, bytes: 48, pending: 0 });
+    const leaseC = await materialize(registry, 'C', c.bitmap);
+    expect(b.close).toHaveBeenCalledOnce();
+    expect(snapshot(registry)).toEqual({ retained: { C: 1 }, bytes: 48, pending: 0 });
+    leaseC.release();
+    registry.shutdown();
+    expect(snapshot(registry)).toEqual({ retained: {}, bytes: 0, pending: 0 });
+    for (const resource of [a, b, c]) expect(resource.close).toHaveBeenCalledOnce();
+    expect(registry.releaseFailures).toHaveLength(1);
+  });
+
+  it('gives concurrent same-key waiters independent leases when the eviction fails', async () => {
+    const registry = new AssetRegistry({ maxCacheEntries: 1 });
+    const a = owned(new Error('A close'));
+    const b = owned();
+    (await materialize(registry, 'A', a.bitmap)).release();
+    const producer = vi.fn(() => b.bitmap);
+
+    const [first, second] = await Promise.all([
+      registry.materialize({ key: 'B', producer }),
+      registry.materialize({ key: 'B', producer }),
+    ]);
+    expect(producer).toHaveBeenCalledOnce();
+    expect(snapshot(registry)).toEqual({ retained: { B: 2 }, bytes: 48, pending: 0 });
+    first.release();
+    first.release();
+    expect(snapshot(registry).retained).toEqual({ B: 1 });
+    registry.clearMaterializations();
+    expect(b.close).not.toHaveBeenCalled();
+    second.release();
+    registry.clearMaterializations();
+    expect(snapshot(registry)).toEqual({ retained: {}, bytes: 0, pending: 0 });
+    expect(a.close).toHaveBeenCalledOnce();
+    expect(b.close).toHaveBeenCalledOnce();
+  });
+
+  it('continues evicting past a failed close until the budget is met, sparing leased entries', async () => {
+    const registry = new AssetRegistry({ maxCacheBytes: 144 });
+    const pinned = owned();
+    const failing = owned(new Error('close'));
+    const healthy = owned();
+    const large = { width: 8, height: 3, close: vi.fn() } as unknown as BitmapSource;
+    const pinnedLease = await materialize(registry, 'pinned', pinned.bitmap);
+    (await materialize(registry, 'failing', failing.bitmap)).release();
+    (await materialize(registry, 'healthy', healthy.bitmap)).release();
+
+    const lease = await materialize(registry, 'large', large);
+    expect(snapshot(registry)).toEqual({ retained: { pinned: 1, large: 1 }, bytes: 144, pending: 0 });
+    expect(failing.close).toHaveBeenCalledOnce();
+    expect(healthy.close).toHaveBeenCalledOnce();
+    expect(pinned.close).not.toHaveBeenCalled();
+    lease.release();
+    pinnedLease.release();
+    registry.shutdown();
+    expect(pinned.close).toHaveBeenCalledOnce();
+  });
+
+  it.each(['clearMaterializations', 'shutdown'] as const)(
+    '%s retires every entry when a close throws',
+    async (retire) => {
+      const registry = new AssetRegistry();
+      const failing = owned(new Error('close'));
+      const healthy = owned();
+      (await materialize(registry, 'failing', failing.bitmap)).release();
+      (await materialize(registry, 'healthy', healthy.bitmap)).release();
+
+      expect(() => registry[retire]()).toThrow('close');
+      expect(snapshot(registry)).toEqual({ retained: {}, bytes: 0, pending: 0 });
+      expect(() => registry[retire]()).not.toThrow();
+      expect(failing.close).toHaveBeenCalledOnce();
+      expect(healthy.close).toHaveBeenCalledOnce();
+    }
+  );
+});

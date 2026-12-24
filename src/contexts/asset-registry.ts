@@ -64,10 +64,11 @@ type MaterializationResult<Metadata> = Readonly<{
   metadata: Metadata;
 }>;
 
-export type DocumentReleaseFailure = Readonly<{ documentId: string; error: unknown }>;
+/** `documentId` is absent when the failure came from evicting a materialization that no document owns. */
+export type DocumentReleaseFailure = Readonly<{ documentId?: string; error: unknown }>;
 
 export type AssetRegistryOptions = Readonly<{
-  /** Called for every document release callback that threw. A throw from this callback is swallowed. */
+  /** Called for every failure recorded in `releaseFailures`. A throw from this callback is swallowed. */
   onReleaseError?: (failure: DocumentReleaseFailure) => void;
   maxCacheBytes?: number;
   maxCacheEntries?: number;
@@ -460,7 +461,11 @@ export class AssetRegistry {
         };
         this.cache.set(cacheKey, entry);
         this.cacheBytes += entry.byteSize;
-        this.evictCache();
+        // The new entry is already retained, so a throw here would strand it with no lease holder. A failed close of
+        // an older bitmap is recorded instead: that entry left the cache, but its memory may not have been freed.
+        this.evictCache((evicted) =>
+          this.runRelease(evicted.documentId, () => this.removeCacheEntry(evicted.cacheKey, evicted))
+        );
         return entry;
       })();
       this.pendingMaterializations.set(cacheKey, pending);
@@ -490,7 +495,10 @@ export class AssetRegistry {
     return lease;
   }
 
-  /** The most recent document release callbacks that threw (bounded, oldest dropped). Never cleared by dispose. */
+  /**
+   * The most recent document release callbacks, and bitmap closes during eviction for a new materialization, that
+   * threw (bounded, oldest dropped). Never cleared by dispose.
+   */
   get releaseFailures(): readonly DocumentReleaseFailure[] {
     return [...this.failedReleases];
   }
@@ -512,7 +520,7 @@ export class AssetRegistry {
     else this.documentReleases.set(documentId, [release]);
   }
 
-  private runRelease(documentId: string, release: () => void): void {
+  private runRelease(documentId: string | undefined, release: () => void): void {
     try {
       release();
     } catch (error) {
@@ -631,13 +639,13 @@ export class AssetRegistry {
     disposeOwnedBitmap(entry.bitmap);
   }
 
-  private evictCache() {
+  private evictCache(remove: (entry: CacheEntry) => void = (entry) => this.removeCacheEntry(entry.cacheKey, entry)) {
     while (this.cache.size > this.maxCacheEntries || this.cacheBytes > this.maxCacheBytes) {
       const candidate = [...this.cache.values()]
         .filter((entry) => entry.retainCount === 0)
         .sort((left, right) => left.lastUsed - right.lastUsed)[0];
       if (!candidate) break;
-      this.removeCacheEntry(candidate.cacheKey, candidate);
+      remove(candidate);
     }
   }
 }
