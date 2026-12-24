@@ -23,6 +23,7 @@ import type { Layer } from '../layer-types.ts';
 import * as storeModule from '../StoreContext.tsx';
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { useHistory } from '../useHistory.ts';
+import type { StorePresentationToken } from '../../engine/workspace/store-session.ts';
 import { WorkspaceProvider, useEditorWorkspace } from '../WorkspaceContext.tsx';
 
 afterEach(() => vi.restoreAllMocks());
@@ -291,4 +292,45 @@ it('closing an unrelated parked photo is allowed while the live one has an unacc
   expect(env.pending()).toBe(true);
   await settle(true);
   expect(cursor(env)).toEqual(['p', 2, 0.8]);
+});
+
+describe('a canvas result while the live photo has an unaccepted navigation (PEWORK-1427)', () => {
+  const publish = (env: Env, token: StorePresentationToken | null) => {
+    const paint = vi.fn();
+    const outcome = env.api().owner.publishLivePresentation(token, () => void paint());
+    expect(paint).toHaveBeenCalledTimes(outcome.ok ? 1 : 0);
+    return outcome;
+  };
+
+  it.each([
+    ['accepted Undo', true, { ok: false, reason: 'revision-changed' }],
+    ['rolled-back Undo', false, { ok: true }],
+  ])('is refused, and cannot be requested, until the %s settles', async (_name, accept, settled) => {
+    const env = mount();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const token = env.api().owner.captureLivePresentationToken();
+    expect(publish(env, token)).toMatchObject({ ok: true });
+    const settle = await env.hold('undo');
+
+    expect(publish(env, token)).toEqual({ ok: false, reason: 'revision-changed' });
+    expect(env.api().owner.captureLivePresentationToken()).toBeNull();
+
+    await settle(accept);
+    expect(env.pending()).toBe(false);
+    expect(publish(env, token)).toMatchObject(settled);
+    expect(publish(env, env.api().owner.captureLivePresentationToken())).toMatchObject({ ok: true });
+  });
+
+  it('is refused while a Redo back to its own cursor is not accepted yet', async () => {
+    const env = mount();
+    const token = env.api().owner.captureLivePresentationToken();
+    await act(async () => void (await env.api().history.undo()));
+    const settle = await env.hold('redo');
+
+    expect(cursor(env)).toEqual(['a', 3, 0.7]);
+    expect(publish(env, token)).toEqual({ ok: false, reason: 'history-pending' });
+
+    await settle(true);
+    expect(publish(env, token)).toMatchObject({ ok: true });
+  });
 });

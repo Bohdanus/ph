@@ -11,7 +11,6 @@ import { useLayers } from '../useLayer.ts';
 import { useHistory } from '../useHistory.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
-import { checkPresentationToken } from '../../engine/workspace/session-identity.ts';
 
 vi.mock('../layer-renderer.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../layer-renderer.ts')>();
@@ -441,11 +440,9 @@ describe('presentation tokens at the registry activation epoch (PEWORK-574 revie
       onA.branchRevision,
       onA.historyIndex,
     ]);
-    expect(checkPresentationToken(token, binding.observeLive())).toEqual({ ok: false, reason: 'activation-changed' });
+    expect(binding.checkLivePresentationToken(token)).toEqual({ ok: false, reason: 'activation-changed' });
     // A token taken now is good.
-    expect(checkPresentationToken(binding.captureLivePresentationToken()!, binding.observeLive())).toEqual({
-      ok: true,
-    });
+    expect(binding.checkLivePresentationToken(binding.captureLivePresentationToken())).toEqual({ ok: true });
   });
 
   it('the live photo is not active when the registry disagrees with it', () => {

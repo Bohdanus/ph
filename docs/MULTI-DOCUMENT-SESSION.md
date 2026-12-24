@@ -65,6 +65,7 @@ States: `opening` -> `active` or `background` -> `closing` -> `closed`. A sessio
    its own session. A closed session refuses the result.
 2. **Activate.** Increment the activation epoch. Swap per-session state into the store. Canvas publication
    takes a presentation token, so a render begun in A before A -> B -> A is refused after the round trip.
+   The store's token also carries the history cursor, so an Undo or a new edit in the same activation refuses it.
 3. **Background.** The session keeps its history, layers and assets. Its leases stay held, so the memory
    budget must count them. A background session runs no render loop and accepts no tool input.
 4. **Close.** Ask the dirty check for that session, not for the active one. Cancel pending operations,

@@ -38,9 +38,11 @@ import {
   captureStoreDataToken,
   captureStorePresentationToken,
   checkStoreDataToken,
+  checkStorePresentationToken,
   observeStoreSession,
+  type StorePresentationToken,
 } from '../engine/workspace/store-session.ts';
-import type { PresentationToken, SessionObservation } from '../engine/workspace/session-identity.ts';
+import type { SessionObservation, StaleReason, SynchronousResult } from '../engine/workspace/session-identity.ts';
 import { createWorkspaceStore } from '../engine/workspace/workspace-store.ts';
 
 /**
@@ -81,6 +83,9 @@ export type StoreWorkspaceHost = Readonly<{
   /** True while a History navigation of the live photo is not accepted yet: its cursor and layers may still be rolled back. */
   hasPendingHistory?: () => boolean;
 }>;
+
+/** `history-pending`: a History navigation of the live photo is not accepted yet, so its content is not final. */
+export type LivePresentationRefusal = Readonly<{ ok: false; reason: StaleReason | 'history-pending' }>;
 
 export type AddPhotoRequest = Readonly<{
   label: string;
@@ -245,6 +250,14 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     return Object.freeze({ ...observation, active: active?.data.documentId === live.documentId });
   }
 
+  function checkLivePresentationToken(
+    token: StorePresentationToken | null
+  ): Readonly<{ ok: true }> | LivePresentationRefusal {
+    const check = checkStorePresentationToken(token, host.getCurrentState(), observeLive());
+    if (check.ok && host.hasPendingHistory?.()) return { ok: false, reason: 'history-pending' };
+    return check;
+  }
+
   return {
     workspace,
     /** Invalidate pending close decisions and abort in-flight switches during owner cleanup. */
@@ -253,9 +266,23 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       workspace.cancelPendingSwitch();
     },
     observeLive,
-    /** A presentation token for the live photo at the registry's current activation epoch; check it with `observeLive()`. */
-    captureLivePresentationToken(): PresentationToken | null {
+    /**
+     * A presentation token for the live photo's accepted content at the registry's current activation epoch. Null while there is
+     * none: no photo, or a History navigation that is not accepted yet.
+     */
+    captureLivePresentationToken(): StorePresentationToken | null {
+      if (host.hasPendingHistory?.()) return null;
       return captureStorePresentationToken(host.getCurrentState(), workspace.getSnapshot().activationEpoch);
+    },
+    checkLivePresentationToken,
+    /** Runs the synchronous canvas commit `publish` only if the live photo still shows what `token` was captured for. */
+    publishLivePresentation<T>(
+      token: StorePresentationToken | null,
+      publish: () => T & SynchronousResult<T>
+    ): Readonly<{ ok: true; value: T }> | LivePresentationRefusal {
+      const check = checkLivePresentationToken(token);
+      if (!check.ok) return check;
+      return { ok: true, value: publish() };
     },
     /**
      * Closes ONLY the requested photo (PEWORK-579). The photo's lifetime is captured at the request; `decide` is asked about THAT
