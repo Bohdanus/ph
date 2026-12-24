@@ -58,6 +58,19 @@
  * check inside `performAutosave` (the hold is only ever set at mount, and while it is set the effect schedules
  * nothing).
  *
+ * FALSE ACKNOWLEDGEMENT (PEWORK-302, 24 Dec 2026). The outer continuation of `performAutosave` used to book the
+ * snapshot as saved (`lastSavedVersion`, `lastSaveTime`) whenever the dirty key still matched, whether or not the
+ * queued operation had written anything. The key can be B at queue entry (the queued write is skipped) and B again
+ * by the time the continuation checks, so a skipped write was booked as a save. The 'A, B, A before the outer
+ * continuation' sweep restores the key after 0..15 microtasks: 3 of the 16 land in that window (4, 5 and 6 in this
+ * harness) and fail without the `writeSucceeded` term, 13 do not and pass either way, so the sweep does not depend
+ * on how many microtasks the queue takes. What the false booking costs, as far as this harness can show: the 10 s
+ * minimum interval restarts, so the accepted state after it waits 10 s for nothing. It did NOT lose the state itself:
+ * the sweep with no further edit stores B exactly once with or without the term (an armed debounce timer or the
+ * saveAgain flag re-asks). The harness flushes a render's passive effects at the end of the synchronous `act`, which
+ * a browser does later, so the stricter reading (the scheduling effect of the restored key finding its key already
+ * booked and arming nothing) is not shown here; a mounted browser schedule would be needed for it.
+ *
  * NOT COVERED (each needs something this harness lacks): a real IndexedDB transaction and reload (browser test);
  * a real PSD encode (`psd-utils.test.ts`); the real store's provisional-state sequence (this file drives
  * `historyIndex` directly; the sequence itself is `architecture-history-overlap.test.tsx`); decline/retry and
@@ -288,6 +301,12 @@ async function mountDirty(tag: Tag = 'A') {
         rerender(element());
       });
     },
+    /** As `show`, but synchronous: for a store change that must land between two microtasks of the provider. */
+    showNow: (next: Tag, patch: Partial<typeof storeState> = {}) => {
+      world.shown = next;
+      Object.assign(storeState, { historyIndex: INDEX[next], ...patch });
+      rerender(element());
+    },
   };
 }
 
@@ -476,6 +495,16 @@ describe('contract: an accepted state is stored with no further input', () => {
     await advance(60_000);
     expect(world.writes).toEqual(['A', 'B']);
     expect(slotState()).toEqual(['B', 2]);
+  });
+
+  it('B accepted two seconds after A was stored is not written before the 10 s interval has passed (the write of A restarted it)', async () => {
+    const p = await storedAThenB();
+    await advance(2000);
+    await p.show('B');
+    await advance(5000); // far beyond the 1 s debounce, well inside the interval
+    expect(world.writes).toEqual(['A']);
+    await advance(4000);
+    expect(world.writes).toEqual(['A', 'B']);
   });
 
   it('B accepted while the write of A is still in flight is written when A completes, without another edit', async () => {
@@ -722,6 +751,73 @@ describe('PEWORK-302: a provisional state is never captured, encoded, queued or 
     expect(world.writes).not.toContain('B');
     expect(world.writes.at(-1)).toBe('X');
   });
+});
+
+describe('PEWORK-302: a write that was skipped is never acknowledged as saved (A, B, A before the outer continuation)', () => {
+  /**
+   * B is encoded and its write waits behind a held clear. The store then shows A (withdrawn, still dirty), the clear
+   * finishes, and the queued write of B is decided at queue entry: it sees A, so it writes nothing. The store goes
+   * back to B after `hops` microtasks. For some `hops` that lands before the queued operation starts (it then sees B
+   * and writes), for some after the provider has finished with it; for those in between, B is back by the time the
+   * outer continuation checks "is this still the snapshot's state?", although nothing was written. The sweep does not
+   * depend on how many microtasks the queue takes: it covers the whole range.
+   *
+   * Observable consequence of a false acknowledgement: it restarts the 10 s minimum interval, so the accepted C
+   * after it is held back for 10 s although nothing was written for 10 s.
+   */
+  const HOPS = Array.from({ length: 16 }, (_, hops) => hops);
+
+  it.each(HOPS)(
+    'B restored after %i microtasks: the slot ends with B, and a following C is not held back by a false save',
+    async (hops) => {
+      const p = await storedAThenB();
+      const clear = gate();
+      world.clearGates.push(clear);
+      await p.show('A', { hasUnsavedChanges: false }); // Save: the slot is being retired, the clear is held
+      await p.show('B', { hasUnsavedChanges: true });
+      await advance(11_000); // B is encoded; its write is queued behind the held clear
+      expect(savePsdMock).toHaveBeenCalledTimes(2);
+      expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
+      await p.show('A', { hasUnsavedChanges: true }); // withdrawn, still dirty: B is not the current state any more
+      clear.release();
+      let chain = Promise.resolve();
+      for (let i = 0; i < hops; i += 1) chain = chain.then(() => undefined);
+      await chain.then(() => p.showNow('B')); // B is the current state again, `hops` microtasks after the release
+      await flush();
+      const wroteB = world.writes.includes('B');
+      // Nothing is acknowledged that was not written: C, accepted right now, waits only for its own debounce
+      // when B was skipped. (When B was written the interval legitimately restarted, so C is not asserted.)
+      if (!wroteB) {
+        await p.show('C');
+        await advance(1_100);
+        expect(slotState()).toEqual(['C', 3]);
+      }
+      await advance(30_000);
+      expect(slotState()[0]).toBe(wroteB ? 'B' : 'C');
+      expect(world.writes.filter((tag) => tag === 'C').length).toBeLessThanOrEqual(1);
+    }
+  );
+
+  it.each(HOPS)(
+    'B restored after %i microtasks and no further edit: B is stored exactly once, never twice and never left out',
+    async (hops) => {
+      const p = await storedAThenB();
+      const clear = gate();
+      world.clearGates.push(clear);
+      await p.show('A', { hasUnsavedChanges: false });
+      await p.show('B', { hasUnsavedChanges: true });
+      await advance(11_000);
+      await p.show('A', { hasUnsavedChanges: true });
+      clear.release();
+      let chain = Promise.resolve();
+      for (let i = 0; i < hops; i += 1) chain = chain.then(() => undefined);
+      await chain.then(() => p.showNow('B'));
+      await flush();
+      await advance(60_000);
+      expect(slotState()).toEqual(['B', 2]);
+      expect(world.writes.filter((tag) => tag === 'B')).toHaveLength(1);
+    }
+  );
 });
 
 describe('checkpoint 4: the old document while a replacement is dirty', () => {
