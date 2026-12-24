@@ -9,9 +9,15 @@
  * most expensive way to learn five test names. This reads the run and each completed red job
  * through `gh`, keeps raw logs out of the output, and prints the verdict first, then the jobs that are not green, the
  * distinct failing and flaky test titles, and the most common error lines. With `--base` the
- * same is read for a second run and each failure is classed NEW (only in the first), COMMON
- * (in both) or FIXED (only in the base), which is the comparison the Done rule asks for: a red
- * result is evidence only when the same failure reproduces on the comparable base.
+ * same is read for a second run and each failing test is classed NEW (only in the first), COMMON
+ * (in both) or ABSENT (only in the base; a test can also be absent because it was skipped, so this
+ * is not proof of a fix).
+ *
+ * A COMMON name is not yet a common failure. The Done rule accepts a red result only when the same
+ * failure reproduces on the comparable base, so the mechanisms are compared as well: error class,
+ * message, source line and platform. Only SAME is accepted. CHANGED, NEW and INCOMPARABLE (the base
+ * has it only on another platform or browser) are refused, and so is UNKNOWN: a red job or test whose
+ * cause the log does not state completely.
  *
  * Titles are keyed by project, file and full title, never by line, so an unrelated edit that
  * moves a test does not turn a COMMON failure into a NEW one, and two tests whose titles share
@@ -26,12 +32,20 @@
  * brief says so and the verdict is NOT ACCEPTABLE. A red job with no parsed test failure is
  * listed as unattributed, because its cause has to be read by hand.
  *
- * Exit: 0 when the verdict is ACCEPTABLE (green; or, with --base, nothing new and nothing
- * unread), 1 when it is not, 2 when a run cannot be resolved. Exit 0 can therefore mean a red
- * run whose every failure is COMMON with the base; read the verdict line, not only the code.
+ * Exit: 0 when the verdict is ACCEPTABLE (green; or, with --base, nothing new, nothing
+ * unread and every failure mechanism the same), 1 when it is not, 2 when a run cannot be resolved. Exit 0 can therefore mean a red
+ * run whose every failure has the same mechanism on the base; read the verdict line, not only the code.
  */
 import { spawnSync } from 'node:child_process';
 import { isEntryPoint } from './lib/entrypoint.mjs';
+import { compareMechanisms } from './lib/ci-failure-comparison.mjs';
+import {
+  extractFailureEvidence,
+  failureKey,
+  stripAnsi,
+  SUITE_LOAD_TITLE,
+  TIMESTAMP,
+} from './lib/ci-failure-evidence.mjs';
 import { redactEvidence } from './lib/evidence-redaction.mjs';
 
 const DEFAULT_REPO = 'Bohdanus/ph';
@@ -40,35 +54,17 @@ const DISPLAY_WIDTH = 150;
 const LIST_CAP = 15;
 const COMMON_CAP = 8;
 const FLAKY_CAP = 5;
+const CAUSE_CAP = 5;
 const JOBS_PER_PAGE = 100;
 const MAX_JOB_PAGES = 5;
 const MAX_FAILED_JOB_LOGS = 20;
 const MAX_JOB_LOG_BYTES = 8 * 1024 * 1024;
 const GH_COMMAND_TIMEOUT_MS = 30_000;
 const MAX_JOB_LOG_READ_BUDGET_MS = 60_000;
-// Colour codes arrive as the escape byte, and from Windows runners as the two characters `^[`.
-const ANSI = /(?:\u001b|\^\[)\[[0-9;]*m/g;
-const TIMESTAMP = /^﻿?\d{4}-\d\d-\d\dT[\d:.]+Z\s?/;
-const SUITE_LOAD_TITLE = '(suite failed to load)';
-
-/** @param {string} text */
-export const stripAnsi = (text) => text.replace(ANSI, '');
 
 const shorten = (text) => (text.length > DISPLAY_WIDTH ? `${text.slice(0, DISPLAY_WIDTH - 1)}…` : text);
 
-/**
- * A failure's identity: project, forward-slashed file without `:line:col`, and the title
- * without a `(123ms)` suffix. Never truncated; only the display is.
- * @param {string} file @param {string} title @param {string} [project]
- */
-export function failureKey(file, title, project = '') {
-  const cleanFile = file
-    .replaceAll('\\', '/')
-    .replace(/:\d+(?::\d+)?$/, '')
-    .trim();
-  const cleanTitle = title.replace(/\s+\(\d+(?:\.\d+)?m?s\)\s*$/, '').trim();
-  return `${project ? `[${project.trim()}] ` : ''}${cleanFile} › ${cleanTitle}`;
-}
+export { failureKey, stripAnsi };
 
 /**
  * @typedef {{ failed: string[]; flaky: string[]; causes: Array<[string, number]>; jobsWithTests: string[];
@@ -202,8 +198,14 @@ export function summarizeJobs(jobs) {
  */
 
 /**
+ * What a job's log says about each failure, with the identity the comparison needs.
+ * @typedef {import('./lib/ci-failure-evidence.mjs').FailureRecord & { jobName: string; environment: string }} Evidence
+ */
+
+/**
  * @typedef {{ run: any; head: Failures; jobs: ReturnType<typeof summarizeJobs>;
- *   logStatus: 'ok' | 'partial' | 'missing' | 'none-needed'; coverage?: JobCoverage; jobLogs?: JobLog[] }} RunReading
+ *   logStatus: 'ok' | 'partial' | 'missing' | 'none-needed'; coverage?: JobCoverage; jobLogs?: JobLog[];
+ *   evidence?: Evidence[] }} RunReading
  */
 
 const jobTail = (bad) => bad.replace(/^\S+ /, '');
@@ -313,7 +315,10 @@ function compareRunFailures(head, base) {
   };
 }
 
-/** Red jobs absent from complete base jobs; uncertain truncated-name matches are listed separately. */
+/**
+ * Red jobs absent from complete base jobs; uncertain truncated-name matches are listed separately.
+ * `common` holds the full names of the completed red jobs that are also red on the base.
+ */
 function compareRunJobs(head, base) {
   const baseJobs = [];
   base.jobs.bad.forEach((bad, index) => {
@@ -325,6 +330,7 @@ function compareRunJobs(head, base) {
   });
   const added = [];
   const uncompared = [];
+  const common = [];
 
   head.jobs.bad.forEach((bad, index) => {
     if (isIncompleteJob(bad)) return;
@@ -343,11 +349,56 @@ function compareRunJobs(head, base) {
       uncompared.push(jobTail(bad));
     } else if (exactMatches.length === 0) {
       added.push(jobTail(bad));
+    } else {
+      common.push(identity.fullName);
     }
   });
 
-  return { added, uncompared };
+  return { added, uncompared, common };
 }
+
+/** @returns {Evidence} a failure whose cause is not known */
+const unknownEvidence = (jobId, jobName, testKey = null) => ({
+  jobId,
+  jobName,
+  environment: normalizeJobFamilyName(jobName),
+  testKey,
+  stepId: null,
+  errorClass: null,
+  message: null,
+  frame: null,
+  exitCode: null,
+  evidenceLines: { start: 0, end: 0 },
+  attribution: 'unknown',
+  truncated: false,
+});
+
+/**
+ * The failure mechanisms of the head against the base. A failing test or red job that has no evidence
+ * at all is added as unknown, so a gap cannot pass by being silent. Failures already refused by name
+ * (new, or not comparable) are left out.
+ */
+function compareRunMechanisms(head, base) {
+  const evidence = head.evidence ?? [];
+  const names = compareRunFailures(head, base);
+  const refused = new Set([...names.added, ...names.uncompared]);
+  const silentTests = names.common.filter((key) => !evidence.some(({ testKey }) => testKey === key));
+  const silentJobs = compareRunJobs(head, base).common.filter(
+    (name) => !evidence.some(({ jobName }) => jobName === name)
+  );
+  const gaps = [
+    ...silentTests.map((key) => unknownEvidence(0, '', key)),
+    ...silentJobs.map((name) => unknownEvidence(0, name)),
+  ];
+  return compareMechanisms([...evidence, ...gaps], base.evidence ?? []).filter(({ testKey }) => !refused.has(testKey));
+}
+
+const MECHANISM_REASONS = {
+  changed: 'failure(s) are on the base with a different cause',
+  new: 'failure cause(s) are not on the base',
+  incomparable: 'failure(s) are on the base only on another platform or browser',
+  unknown: 'failure(s) have no complete cause to compare',
+};
 
 /**
  * The verdict, in one place, so the text and the exit code cannot disagree.
@@ -395,6 +446,11 @@ export function assess(head, base) {
       reasons.push(`${jobComparison.uncompared.length} job(s) could not be compared to the base`);
     if (jobComparison.added.length)
       reasons.push(`${jobComparison.added.length} job(s) are red here but not on the base`);
+    const mechanisms = compareRunMechanisms(head, base);
+    for (const [status, reason] of Object.entries(MECHANISM_REASONS)) {
+      const count = mechanisms.filter((group) => group.status === status).length;
+      if (count) reasons.push(`${count} ${reason}`);
+    }
   }
   return { acceptable: reasons.length === 0, reasons };
 }
@@ -403,6 +459,36 @@ const capList = (prefix, items, cap) => {
   const shown = items.slice(0, cap).map((item) => `  ${prefix} ${shorten(item)}`);
   if (items.length > cap) shown.push(`  ${prefix} ... ${items.length - cap} more`);
   return shown;
+};
+
+const describeCause = (records) => {
+  const causes = records.map(({ message, frame, exitCode }) =>
+    [
+      message ?? '(not stated in the log)',
+      frame?.source && `at ${frame.source}`,
+      frame?.position && `(${frame.position})`,
+      frame?.callers?.length && `called from ${frame.callers.join(', ')}`,
+      exitCode && exitCode !== 1 && `exit code ${exitCode}`,
+    ]
+      .filter(Boolean)
+      .join(' ')
+  );
+  return [...new Set(causes)].join(' + ').replace(/\s+/g, ' ');
+};
+const describeMechanism = ({ status, testKey, environment, head, base }) => {
+  const where = `${testKey ?? '(no test named)'}${environment ? ` [${environment}]` : ''}`;
+  const here = describeCause(head);
+  const there = describeCause(base);
+  // Start both near the first difference: a long shared prefix would otherwise hide it.
+  let same = 0;
+  while (same < here.length && here[same] === there[same]) same += 1;
+  const from = status === 'changed' && same > DISPLAY_WIDTH / 2 ? same - 40 : 0;
+  const cut = (text) => shorten(from ? `…${text.slice(from)}` : text);
+  return [
+    `  ${status.toUpperCase().padEnd(7)} ${shorten(where)}`,
+    `    here: ${cut(here)}`,
+    ...(base.length ? [`    base: ${cut(there)}`] : []),
+  ];
 };
 
 /** @param {{ head: RunReading; base?: RunReading; maxLines?: number }} input */
@@ -417,7 +503,7 @@ export function formatBrief({ head, base, maxLines = DEFAULT_MAX_LINES }) {
   const acceptedWord =
     head.run.conclusion === 'success'
       ? 'ACCEPTABLE'
-      : 'ACCEPTABLE AS BASELINE (still red, but nothing new against the base)';
+      : 'ACCEPTABLE AS BASELINE (still red, but every failure has the same cause on the base)';
   lines.push(`verdict: ${verdict.acceptable ? acceptedWord : `NOT ACCEPTABLE (${verdict.reasons.join('; ')})`}`);
   if (unreadLog(head))
     lines.push(
@@ -447,13 +533,21 @@ export function formatBrief({ head, base, maxLines = DEFAULT_MAX_LINES }) {
   if (base) {
     const cmp = compareRunFailures(head, base);
     lines.push(
-      `base run ${label(base.run)}: NEW ${cmp.added.length}, COMMON ${cmp.common.length}, FIXED ${cmp.fixed.length}, UNCOMPARED ${cmp.uncompared.length} (fixed not listed)`
+      `base run ${label(base.run)}: NEW ${cmp.added.length}, COMMON ${cmp.common.length}, ABSENT ${cmp.fixed.length}, UNCOMPARED ${cmp.uncompared.length} (by name; absent is not proof of a fix)`
     );
     lines.push(
       ...capList('NEW   ', cmp.added, LIST_CAP),
       ...capList('COMMON', cmp.common, COMMON_CAP),
       ...capList('UNCOMPARED', cmp.uncompared, COMMON_CAP)
     );
+    const mechanisms = compareRunMechanisms(head, base);
+    const count = (status) => mechanisms.filter((group) => group.status === status).length;
+    lines.push(
+      `causes: SAME ${count('common')}, CHANGED ${count('changed')}, NEW ${count('new')}, INCOMPARABLE ${count('incomparable')}, UNKNOWN ${count('unknown')}`
+    );
+    const refused = mechanisms.filter(({ status }) => status !== 'common');
+    lines.push(...refused.slice(0, CAUSE_CAP).flatMap(describeMechanism));
+    if (refused.length > CAUSE_CAP) lines.push(`  ... ${refused.length - CAUSE_CAP} more causes`);
     const jobComparison = compareRunJobs(head, base);
     lines.push(
       `jobs red here but not on the base: ${jobComparison.added.length}${jobComparison.added.length ? ` (${jobComparison.added.join('; ')})` : ''}`
@@ -642,6 +736,25 @@ function readAttemptJobs(run, repo, runGh) {
 }
 
 /**
+ * The evidence of one red job. A test that only flaked did not fail, so its errors are left out; a
+ * failed test the log explains nowhere, and a job left with no evidence at all, become unknown.
+ * @param {string} log @param {JobLog} jobLog @param {Failures} parsed @param {any[]} [steps]
+ * @returns {Evidence[]}
+ */
+function readEvidence(log, { id, name }, parsed, steps) {
+  const environment = normalizeJobFamilyName(name);
+  const found = extractFailureEvidence(log, { jobId: id, steps, flaky: parsed.flaky }).map((record) => ({
+    ...record,
+    jobName: name,
+    environment,
+    testKey: record.attribution === 'unhandled' ? `${name} › (unhandled error reported)` : record.testKey,
+  }));
+  const silent = parsed.failed.filter((key) => !found.some(({ testKey }) => testKey === key));
+  found.push(...silent.map((key) => unknownEvidence(id, name, key)));
+  return found.length ? found : [unknownEvidence(id, name)];
+}
+
+/**
  * @param {string} target @param {string} repo @param {RunGh} runGh
  * @param {number} [attempt] the run attempt to read; the latest when omitted
  * @returns {RunReading}
@@ -663,6 +776,9 @@ export function readRun(target, repo, runGh = defaultRunGh, attempt = undefined)
       job.conclusion !== 'cancelled'
   );
   /** @type {JobLog[]} */
+  const steps = new Map(failedJobs.map((job) => [job.id, job.steps]));
+  /** @type {Evidence[]} */
+  const evidence = [];
   const jobLogs = failedJobs.map((job) => ({
     id: job.id,
     name: normalizeJobName(job.name ?? 'unknown job'),
@@ -694,6 +810,7 @@ export function readRun(target, repo, runGh = defaultRunGh, attempt = undefined)
         .join('\n');
       const parsed = extractFailures(prefixedLog);
       jobLog.testsParsed = parsed.jobsWithTests.length > 0;
+      evidence.push(...readEvidence(logged.stdout, jobLog, parsed, steps.get(jobLog.id)));
       for (const item of parsed.failed) failed.add(item);
       for (const item of parsed.flaky) flaky.add(item);
       for (const item of parsed.jobsWithTests) jobsWithTests.add(item);
@@ -717,7 +834,7 @@ export function readRun(target, repo, runGh = defaultRunGh, attempt = undefined)
     };
     logStatus = jobLogs.every(({ status }) => status === 'complete') ? 'ok' : captured ? 'partial' : 'missing';
   }
-  return { run, head, jobs, logStatus, coverage, jobLogs };
+  return { run, head, jobs, logStatus, coverage, jobLogs, evidence };
 }
 
 /** @param {string[]} argv @param {RunGh} runGh */

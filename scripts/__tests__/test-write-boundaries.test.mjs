@@ -574,6 +574,15 @@ const REVIEWED = {
       'The gh client is an injected fake that serves fixture JSON and log text; nothing touches the network, the filesystem or a subprocess. Output is captured by stubbing the stdout and stderr writers inside one test.',
     patterns: '',
   },
+  'ci-failure-evidence.test.mjs': {
+    scope:
+      'Pure parsing of inline CI log strings with synthetic credentials; no filesystem, network or subprocess operations.',
+    patterns: '',
+  },
+  'ci-failure-comparison.test.mjs': {
+    scope: 'Pure comparison of in-memory failure records; no filesystem, network or subprocess operations.',
+    patterns: '',
+  },
   'e2e-spec-headless-policy.test.mjs': {
     scope:
       'Pure parsing of inline spec source strings; the corpus control only reads the repository e2e spec files and writes nothing, spawns nothing and touches no browser, network or environment.',
