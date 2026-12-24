@@ -836,6 +836,64 @@ describe('partial interface receipts', () => {
       expect(byCode(validateDispatch(snap(rows(), { partialReceipts: receipts })))[P(10)].eligible).toBe(false);
     }
   });
+
+  it('a receipt with a blank or non-string slice, or a non-list acceptedBy, certifies nothing', () => {
+    for (const receipt of [
+      { code: P(89), slice: '   ', acceptedBy: [P(10)] },
+      { code: P(89), slice: '\t\n', acceptedBy: [P(10)] },
+      { code: P(89), slice: 7, acceptedBy: [P(10)] },
+      { code: P(89), acceptedBy: [P(10)] },
+      { code: P(89), slice: 's', acceptedBy: P(10) },
+    ]) {
+      expect(
+        byCode(validateDispatch(snap(rows(), { partialReceipts: [receipt] })))[P(10)],
+        receipt.slice
+      ).toMatchObject({
+        eligible: false,
+        reasons: ['unmet-hard-dependency:PEWORK-89(Review)'],
+        notes: [],
+      });
+    }
+  });
+
+  it('do not certify a prerequisite whose own identity is unusable (PEWORK-1312)', () => {
+    const receipts = [{ code: P(1), slice: 'api', acceptedBy: [P(3)] }];
+    const judge = (first, others = []) =>
+      byCode(validateDispatch(snap([first, ...others, row(P(3), [P(1)])], { partialReceipts: receipts })))[P(3)];
+    const shared = judge(row(P(1), [], 'Review', { id: 'same' }), [row(P(2), [], 'Review', { id: 'same' })]);
+    expect(shared).toMatchObject({
+      lane: 'blocked',
+      eligible: false,
+      reasons: ['unusable-dependency:PEWORK-1:duplicate-row-id'],
+      notes: [],
+    });
+    for (const id of [undefined, null, '']) {
+      expect(judge(row(P(1), [], 'Review', { id })), String(id)).toMatchObject({
+        eligible: false,
+        reasons: ['unusable-dependency:PEWORK-1:malformed-row:id'],
+        notes: [],
+      });
+    }
+    expect(judge(row(P(1), [], 'Review'), [row(P(1), [], 'Review')])).toMatchObject({
+      eligible: false,
+      reasons: ['unknown-dependency:PEWORK-1:unknown-code'],
+      notes: [],
+    });
+    // Control: a unique, well-formed prerequisite with the same receipt still works.
+    expect(judge(row(P(1), [], 'Review'), [row(P(2), [], 'Review')])).toMatchObject({
+      eligible: true,
+      reasons: [],
+      notes: ['partial-receipt-accepted:PEWORK-1:api'],
+    });
+  });
+
+  it('two usable receipts for one edge give the same note in any order', () => {
+    const receipts = ['b', 'a'].map((slice) => ({ code: P(89), slice, acceptedBy: [P(10)] }));
+    for (const partialReceipts of [receipts, [...receipts].reverse()])
+      expect(byCode(validateDispatch(snap(rows(), { partialReceipts })))[P(10)].notes).toEqual([
+        'partial-receipt-accepted:PEWORK-89:a',
+      ]);
+  });
 });
 
 describe('determinism and the digest', () => {
@@ -1403,5 +1461,64 @@ describe('recycled attempt disposition', () => {
       ],
     });
     expect(snapshotDigest(snapshot(disposition()))).not.toBe(snapshotDigest(snapshot(disposition({ eventId: 43 }))));
+  });
+
+  describe('the decision receipt (PEWORK-1312)', () => {
+    const receipt = disposition();
+    const fingerprint = dispositionFingerprint(receipt);
+    const other = 'b'.repeat(64);
+    const snapshot = (extra = {}) => ({
+      now: NOW,
+      rows: [
+        { code: 'PEWORK-1', id: 1, state: 'Proposed', attempt: 1, dependencies: [], priorAttemptDisposition: receipt },
+      ],
+      ...extra,
+    });
+    const decide = (trusted, extra) => validateDispatch(snapshot(extra), { verifiedDispositionFingerprints: trusted });
+
+    it('differs for one snapshot under different trust, while the raw snapshot digest stays the same', () => {
+      const without = decide(undefined);
+      const verified = decide(new Set([fingerprint]));
+      expect([without.rows[0].eligible, verified.rows[0].eligible]).toEqual([false, true]);
+      expect(verified.digest).toBe(without.digest);
+      expect(verified.digest).toBe(snapshotDigest(snapshot()));
+      expect(verified.decision).toMatchObject({
+        version: 'dispatch-decision/1',
+        snapshotDigest: verified.digest,
+        phase: 'dispatch',
+        verifiedDispositionFingerprints: [fingerprint],
+      });
+      expect(without.decision.verifiedDispositionFingerprints).toEqual([]);
+      expect(verified.decision.digest).toMatch(/^[0-9a-f]{64}$/);
+      expect(verified.decision.digest).not.toBe(verified.digest);
+      expect(verified.decision.digest).not.toBe(without.decision.digest);
+      expect(verified.decision.resultDigest).not.toBe(without.decision.resultDigest);
+    });
+
+    it('binds the exact trusted set, in any order, and treats absent, empty and unusable entries alike', () => {
+      const both = decide(new Set([fingerprint, other])).decision;
+      expect(decide(new Set([other, fingerprint])).decision).toEqual(both);
+      expect(both.digest).not.toBe(decide(new Set([fingerprint])).decision.digest);
+      const none = decide(undefined).decision;
+      for (const same of [new Set(), new Set([7, null, 'not a fingerprint', fingerprint.toUpperCase()]), [fingerprint]])
+        expect(decide(same).decision).toEqual(none);
+    });
+
+    it('binds the phase and the snapshot', () => {
+      const trusted = new Set([fingerprint]);
+      const digests = [{}, { phase: 'closure' }, { version: 'v2' }].map(
+        (extra) => decide(trusted, extra).decision.digest
+      );
+      expect(new Set(digests).size).toBe(3);
+      expect(decide(trusted, { phase: 'dispatch' }).decision.digest).toBe(digests[0]);
+    });
+
+    it('never takes trust from the snapshot itself', () => {
+      const asserted = snapshot({ verifiedDispositionFingerprints: [fingerprint], decision: { fingerprint } });
+      asserted.rows[0].verifiedDispositionFingerprints = [fingerprint];
+      const report = validateDispatch(asserted);
+      expect(report.rows[0]).toMatchObject({ eligible: false, reasons: ['prior-attempt:disposition-unverified'] });
+      expect(report.decision).toEqual(decide(undefined).decision);
+    });
   });
 });
