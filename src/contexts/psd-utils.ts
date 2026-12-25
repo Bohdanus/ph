@@ -1,4 +1,4 @@
-import type { BlendMode, Layer as PsdLayer } from 'ag-psd';
+import type { BlendMode, Layer as PsdLayer, Psd } from 'ag-psd';
 import { v4 as uuidv4 } from 'uuid';
 
 import type { Size } from './general-types.ts';
@@ -178,6 +178,24 @@ function boundedZipDecoder() {
   };
 }
 
+/** Document-level content the codec reads and the importer drops. Empty and default values are not losses. */
+function documentLosses({ imageResources = {}, annotations }: Psd): string[] {
+  const losses: [boolean, string][] = [
+    [!!imageResources.gridAndGuidesInformation?.guides?.length, 'Guides are not preserved.'],
+    [!!imageResources.layerComps?.list.length, 'Layer comps are not preserved.'],
+    [
+      (imageResources.animations?.frames.length ?? 0) > 1 || !!imageResources.timelineInformation?.enabled,
+      'Animation is not preserved.',
+    ],
+    [!!annotations?.length, 'Notes are not preserved.'],
+    [
+      (imageResources.pixelAspectRatio?.aspect ?? 1) !== 1,
+      'Non-square pixels are shown as square; appearance may differ.',
+    ],
+  ];
+  return losses.filter(([lost]) => lost).map(([, message]) => message);
+}
+
 export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {}): Promise<PsdDocument> {
   const size = validatePsdHeader(buffer);
   admitPsdLayers(buffer, size);
@@ -196,6 +214,7 @@ export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {})
     totalMemoryLimit: -Infinity,
   });
   if (psd.colorMode === 1) warnings.push('Grayscale PSD converted to RGB.');
+  warnings.push(...documentLosses(psd));
   const marker = readPsdBackgroundMarker(options.background);
   const backgroundLayer = marker ? markedBackgroundLayer(psd.children ?? [], marker, size) : undefined;
   let pixels = size.width * size.height;
@@ -228,6 +247,7 @@ export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {})
       }
       if (source.text) warn('Text is imported as a raster preview; editable text is not preserved.');
       if (source.placedLayer) warn('Smart object is imported as a raster preview; object data is not preserved.');
+      if (source.linkGroup) warn('The link to other layers is not preserved.');
       const ranges = source.blendingRanges;
       if (
         ranges &&
@@ -359,6 +379,10 @@ export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {})
         operations: [],
       };
       warnings.push('No leaf layers; imported the flattened composite image.');
+      // The codec reads the first extra channel as alpha, even if it is a saved selection, and skips the rest.
+      if ((psd.channels ?? 0) > 3) {
+        warnings.push('Extra channels are not preserved, and the first is applied to the composite as transparency.');
+      }
     }
   }
   return { size, layers, warnings };
