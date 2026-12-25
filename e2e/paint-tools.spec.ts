@@ -1291,33 +1291,38 @@ test.describe('Paint tools', () => {
       await testInfo.attach('clone-stamp-flow-ceiling.png', { contentType: 'image/png', body: screenshot });
     });
 
-    test('Aligned continues from the latest sample while unaligned restarts at the original source', async ({
+    test('Aligned keeps its first offset while unaligned restarts at the original source', async ({
       page,
     }, testInfo) => {
-      const geometry = await paintRampBand(page, RAMP_AXIS_END_X);
+      // A longer ramp than the other cases: the second stroke reads 40 px past its destination,
+      // which on the 100 px ramp is clamped white and would pass for a stroke that changed nothing.
+      const geometry = await paintRampBand(page, LAYER_LEFT + 260);
+      const alignedTarget = { x: 260, y: BAND_Y };
+      const offset = SOURCE.x - DRAG_FROM.x;
       const originalSourceLevel = await rampLevelAt(page, geometry, SOURCE.x);
-      const advancedSourceX = SOURCE.x + (DRAG_TO.x - DRAG_FROM.x);
-      const advancedSourceLevel = await rampLevelAt(page, geometry, advancedSourceX);
-      expect(
-        Math.abs(originalSourceLevel - advancedSourceLevel),
-        'the source ramp must distinguish the initial and advanced sample points'
-      ).toBeGreaterThan(40);
+      const keptOffsetLevel = await rampLevelAt(page, geometry, alignedTarget.x + offset);
+      const lastSampleLevel = await rampLevelAt(page, geometry, DRAG_TO.x + offset);
+      for (const [other, level] of [
+        ['the original source', originalSourceLevel],
+        ['the last sample point', lastSampleLevel],
+      ] as const) {
+        expect(Math.abs(keptOffsetLevel - level), `the kept offset must not look like ${other}`).toBeGreaterThan(40);
+      }
 
       const armed = await selectCloneStamp(page);
       await setAligned(page, true);
       await altClickSource(page, armed);
       await strokeDocument(page, armed, DRAG_FROM, DRAG_TO, 8);
 
-      const alignedTarget = { x: 260, y: BAND_Y };
       const alignedBefore = await readLevel(page, armed, alignedTarget);
       await strokeDocument(page, armed, alignedTarget, alignedTarget, 1);
       await expectLevelWithin(
         page,
         armed,
         alignedTarget,
-        advancedSourceLevel,
+        keptOffsetLevel,
         2,
-        'the next aligned stroke should start from the previous stroke’s latest sample point'
+        'the next aligned stroke should sample at the same offset from the pointer as the first'
       );
       const alignedAfter = await readLevel(page, armed, alignedTarget);
       await assertUndoRestoresPixels(
@@ -1329,7 +1334,7 @@ test.describe('Paint tools', () => {
         'aligned clone continuation'
       );
 
-      // Reset the source explicitly after the aligned pass. AlignedSource must reset with it,
+      // Reset the source explicitly after the aligned pass. The kept offset must reset with it,
       // and turning Aligned off must sample from this original point for every new stroke.
       await setAligned(page, false);
       await altClickSource(page, armed);
