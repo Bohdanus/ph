@@ -96,6 +96,10 @@ export default function WorkspaceCarousel() {
     };
   };
 
+  const noMemory = (name: string, alone: boolean) =>
+    `Not enough memory to open "${name}". ` +
+    (alone ? 'Wait for an export to finish, then try again.' : 'Close another photo or wait for an export to finish.');
+
   const activate = (id: string) => {
     if (opening.current) return;
     const name = nameNow(id);
@@ -108,6 +112,7 @@ export default function WorkspaceCarousel() {
         .switchTo(id)
         .then((outcome) => {
           if (outcome.ok || outcome.reason === 'already-active' || outcome.reason === 'superseded') return;
+          if (outcome.reason === 'memory-denied') return say(noMemory(name, false));
           say(outcome.reason === 'no-active-session' ? OPEN_UNCHANGED : SWITCH_BUSY);
         })
         .catch(() => say(SWITCH_BUSY));
@@ -123,13 +128,7 @@ export default function WorkspaceCarousel() {
         const { reason } = outcome;
         if (reason === 'superseded' || reason === 'closed' || reason === 'missing-target') return;
         const alone = owner.workspace.getSnapshot().sessions.length === 1;
-        if (reason === 'memory-denied')
-          say(
-            `Not enough memory to open "${name}". ` +
-              (alone
-                ? 'Wait for an export to finish, then try again.'
-                : 'Close another photo or wait for an export to finish.')
-          );
+        if (reason === 'memory-denied') say(noMemory(name, alone));
         else if (reason === 'release-failed') say(cannotOpen);
         else say(reason === 'busy' ? OPEN_BUSY : OPEN_UNCHANGED);
       })

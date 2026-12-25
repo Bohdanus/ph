@@ -30,6 +30,7 @@ type PhotoData = { layers: Record<string, LayerData>; totalSize: { width: number
 type Workspace = {
   workspace: {
     getSnapshot: () => { activeId: string | null; sessions: { id: string; data: PhotoData }[] };
+    switchTo: (id: string) => Promise<{ ok: boolean }>;
     update: (id: string, patch: { data: PhotoData }) => boolean;
   };
   closePhoto: (id: string, decide: () => Promise<'discard'>) => Promise<{ ok: boolean }>;
@@ -117,7 +118,7 @@ for (const ratio of [1, 2]) {
   test.describe(`at ${ratio}x`, () => {
     test.use({ deviceScaleFactor: ratio });
     for (const photos of CASES) {
-      for (const way of ['neighbor', 'shell'] as const) {
+      for (const way of ['switch', 'neighbor', 'shell'] as const) {
         test(`${way}: showing a photo that is ${photos.name} stays within its estimate`, async ({ page }, testInfo) => {
           test.setTimeout(INTEGRATION_TEST_TIMEOUT_MS);
           await openPhotos(page, testInfo, photos);
@@ -232,7 +233,12 @@ export async function reserveSecondPhotoOpen(file) {
  * `allocated` is the peak over what was held before, plus the display canvases on screen then, which the estimate counts because
  * nothing else does. `shown` is those canvases alone, or for the shell the photo's own four.
  */
-async function measureActivation(page: Page, way: 'neighbor' | 'shell', pixelRatio: number, copyCount: number) {
+async function measureActivation(
+  page: Page,
+  way: 'switch' | 'neighbor' | 'shell',
+  pixelRatio: number,
+  copyCount: number
+) {
   return page.evaluate(
     async ({ how, ratio, copies }) => {
       // No control for the shell exists yet, so the workspace is taken from the React tree that owns it.
@@ -299,7 +305,10 @@ async function measureActivation(page: Page, way: 'neighbor' | 'shell', pixelRat
         onScreen = display();
         before = meter.live;
         meter.reset();
-        outcome = await workspace.closePhoto(activeId!, async () => 'discard');
+        outcome =
+          how === 'switch'
+            ? await workspace.workspace.switchTo(parked)
+            : await workspace.closePhoto(activeId!, async () => 'discard');
       }
       await settle();
       return {

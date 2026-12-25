@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useLayoutEffect } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StoreProvider, useStore, type Action } from '../../../contexts/StoreContext.tsx';
@@ -6,6 +6,8 @@ import { WorkspaceProvider, useEditorWorkspace, type EditorWorkspace } from '../
 import { documentFrameFromSize } from '../../../contexts/document-frame.ts';
 import { getAssetRegistry } from '../../../contexts/asset-registry.ts';
 import { setExportMemoryPolicy } from '../../../contexts/export-memory-gate.ts';
+import { neighborActivationBytes, type PhotoToShow } from '../../../contexts/activation-admission.ts';
+import type { Layer, LayersRecord } from '../../../contexts/layer-types.ts';
 import { WorkspaceMemoryLedger } from '../../../engine/memory/architecture-workspace-memory-ledger.ts';
 import { createMockLayer } from '../../../__tests__/fixtures/layer.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../../util/constants.ts';
@@ -15,12 +17,22 @@ import WorkspaceCarousel from '../WorkspaceCarousel.tsx';
  * PEWORK-581: the carousel's side of the memory limit: coming back from the shell, the offer to close without a neighbour and a
  * photo whose release failed. Through the real store, registry and workspace operations, with a test ledger.
  */
-const size = { width: 4, height: 4 };
-const frame = documentFrameFromSize(size);
-function payload(id: string): Extract<Action, { type: 'REPLACE_DOCUMENT' }>['payload'] {
-  const layers = {
-    base: createMockLayer({ id: 'base', name: id, order: 0, isBedrock: true, pos: { x: 0, y: 0, ...size } }),
+type Shape = Readonly<{ width: number; height: number; redrawn?: 'text' | 'shape' }>;
+
+function payload(
+  id: string,
+  { width, height, redrawn }: Shape = { width: 4, height: 4 }
+): Extract<Action, { type: 'REPLACE_DOCUMENT' }>['payload'] {
+  const size = { width, height };
+  const frame = documentFrameFromSize(size);
+  const pos = { x: 0, y: 0, ...size };
+  const layers: LayersRecord = {
+    base: createMockLayer({ id: 'base', name: id, order: 0, isBedrock: true, pos }),
   };
+  if (redrawn) {
+    const source = { kind: 'tool', args: { toolName: redrawn } } as unknown as Layer['source'];
+    layers.drawn = createMockLayer({ id: 'drawn', name: 'drawn', order: 1, pos, source });
+  }
   return {
     documentId: id,
     history: [
@@ -49,8 +61,8 @@ const ROOM = 1_000_000;
 let ledger: WorkspaceMemoryLedger | null = null;
 let held: { fail: () => void } | null = null;
 
-function installLedger() {
-  ledger = new WorkspaceMemoryLedger(ROOM);
+function installLedger(room = ROOM) {
+  ledger = new WorkspaceMemoryLedger(room);
   setExportMemoryPolicy({ ledger, canvasCopies: 1, encoderCopies: 0, qualified: true });
 }
 /** Leaves no room for any photo. */
@@ -75,6 +87,7 @@ afterEach(async () => {
   returnMemory();
   await settle();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   setExportMemoryPolicy(null);
   ledger = null;
 });
@@ -111,6 +124,8 @@ async function withActive(label: string, ...names: string[]) {
   await act(async () => {
     await handle.owner.workspace.switchTo(idOf(label));
   });
+  // The switch holds its memory until the photo is painted.
+  await settle();
 }
 
 const tab = (name: string) => screen.getByRole('tab', { name: new RegExp(`^${name}`) });
@@ -550,5 +565,152 @@ describe('a photo whose release failed', () => {
     );
     expect(screen.queryByTestId('unfinished-close')).toBeNull();
     expect(tab('b')).not.toHaveAttribute('aria-disabled');
+  });
+});
+
+describe('an ordinary switch at the memory limit (PEWORK-1449)', () => {
+  const denial = (name: string) =>
+    `Not enough memory to open "${name}". Close another photo or wait for an export to finish.`;
+  const open = () => ledger!.snapshot().openReservations;
+
+  it('says so, changes nothing of either photo, and the same click works once memory is freed', async () => {
+    installLedger();
+    openPhotos('b', 'a');
+    exhaustMemory();
+    const before = snapshot();
+    const live = handle.store.getCurrentState();
+    const parked = before.sessions[0]!.data;
+
+    await press(tab('b'));
+
+    expect(screen.getByRole('alert').textContent).toBe(denial('b'));
+    expect(snapshot()).toBe(before);
+    expect(snapshot().sessions[0]!.data).toBe(parked);
+    expect(parked).toMatchObject({ hasUnsavedChanges: true });
+    expect(handle.store.getCurrentState()).toBe(live);
+    expect(live).toMatchObject({ documentId: 'a', hasUnsavedChanges: true });
+
+    returnMemory();
+    await settle();
+    expect(activeLabel()).toBe('a');
+
+    await press(tab('b'));
+    await waitFor(() => expect(activeLabel()).toBe('b'));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(handle.store.getCurrentState()).toMatchObject({ documentId: 'b', hasUnsavedChanges: true });
+    expect(snapshot().sessions.find((session) => session.label === 'a')!.data).toMatchObject({
+      hasUnsavedChanges: true,
+      history: live.history,
+    });
+  });
+
+  const small = { width: 40, height: 30 };
+  const large = { width: 64, height: 48 };
+  it.each<[string, number, Shape, Shape]>([
+    ['the same size', 1, small, small],
+    ['a larger size', 1, small, large],
+    ['a smaller size', 1, large, small],
+    ['another size at 2x', 2, small, large],
+    ['a text layer at 2x', 2, small, { ...small, redrawn: 'text' }],
+    ['a shape layer at 2x', 2, small, { ...small, redrawn: 'shape' }],
+  ])('asks for exactly what %s takes and returns it after the paint', async (_, ratio, from, to) => {
+    vi.stubGlobal('devicePixelRatio', ratio);
+    const slice = (id: string, shape: Shape) => payload(id, shape).updates as PhotoToShow;
+    const needed = neighborActivationBytes(slice('a', from), slice('b', to), ratio);
+    render(
+      <StoreProvider>
+        <WorkspaceProvider>
+          <Harness />
+        </WorkspaceProvider>
+      </StoreProvider>
+    );
+    act(() => handle.dispatch({ type: 'REPLACE_DOCUMENT', payload: payload('b', to) }));
+    act(() => {
+      handle.owner.addPhoto({ label: 'a', payload: payload('a', from) });
+    });
+
+    installLedger(needed - 1);
+    await press(tab('b'));
+    expect(screen.getByRole('alert').textContent).toBe(denial('b'));
+    expect(activeLabel()).toBe('a');
+    expect(open()).toBe(0);
+
+    installLedger(needed);
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback));
+    await press(tab('b'));
+    await settle();
+    expect(activeLabel()).toBe('b');
+    expect(ledger!.snapshot().availableBytes, 'held until a frame is painted').toBe(0);
+    await act(async () => {
+      for (const frame of frames.splice(0)) frame(0);
+    });
+    await settle();
+    expect(open()).toBe(0);
+  });
+
+  const needed = () => {
+    const slice = handle.store.getCurrentState();
+    return neighborActivationBytes(slice, slice, 1);
+  };
+
+  it('gives a second choice made at once the memory of the first, which never publishes', async () => {
+    openPhotos('b', 'c', 'a');
+    installLedger(needed());
+
+    await act(async () => {
+      fireEvent.click(tab('b'));
+      fireEvent.click(tab('c'));
+    });
+    await settle();
+
+    expect(activeLabel()).toBe('c');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(open()).toBe(0);
+  });
+
+  it('keeps an unpainted photo’s memory through a later choice, close and Open', async () => {
+    openPhotos('b', 'c', 'a');
+    installLedger(needed());
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback));
+
+    await press(tab('b'));
+    await settle();
+    await press(tab('a'));
+    expect(screen.getByRole('alert').textContent).toBe(denial('a'));
+    expect(activeLabel()).toBe('b');
+
+    await press(closeButton('c'));
+    act(() => {
+      handle.owner.addPhoto({ label: 'd', payload: payload('d') });
+    });
+    await settle();
+    expect(labels()).toEqual(['b', 'a', 'd']);
+    expect(open()).toBe(1);
+
+    await act(async () => {
+      for (const frame of frames.splice(0)) frame(0);
+    });
+    await settle();
+    expect(open()).toBe(0);
+    await press(tab('a'));
+    expect(activeLabel()).toBe('a');
+    await act(async () => {
+      for (const frame of frames.splice(0)) frame(0);
+    });
+  });
+
+  it('returns the memory when the editor goes away before the photo is painted', async () => {
+    openPhotos('b', 'a');
+    installLedger(needed());
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => setTimeout(() => callback(0), 10));
+
+    await act(async () => {
+      fireEvent.click(tab('b'));
+    });
+    cleanup();
+
+    await vi.waitFor(() => expect(open()).toBe(0));
   });
 });
