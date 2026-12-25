@@ -358,6 +358,11 @@ describe('a file dragged where nothing takes it', () => {
     expect(drag(header)).toEqual({ left: true, cursor: 'copy' });
   });
 
+  it('refuses the drop itself, not only the hover', () => {
+    render(<App />);
+    expect(fireEvent.drop(place('div'), { dataTransfer: { types: ['Files'], dropEffect: 'copy' } })).toBe(false);
+  });
+
   it('is refused under a handler that stops propagation', () => {
     render(<App />);
     const row = place('div');
@@ -370,7 +375,8 @@ describe('a file dragged where nothing takes it', () => {
     render(<App />);
     const canvas = place('div', { 'data-file-drop-target': '' }).appendChild(document.createElement('canvas'));
 
-    for (const target of [canvas, place('input', { type: 'file' })]) {
+    const label = canvas.parentElement!.appendChild(document.createTextNode('name'));
+    for (const target of [canvas, label, place('input', { type: 'file' })]) {
       expect(drag(target)).toEqual({ left: true, cursor: 'copy' });
     }
     expect(drag(place('div'), ['application/x-layer-id'])).toEqual({ left: true, cursor: 'copy' });
