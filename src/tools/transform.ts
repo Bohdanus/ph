@@ -1,9 +1,11 @@
 import type { AffineTransform } from '../contexts/affine-transform.ts';
 import {
   getAffineBounds,
+  isTransformReferencePoint,
   isTrapezoidOnlyTransform,
   rasterizeBounds,
   transformToolArgsToAffine,
+  type TransformReferencePoint,
 } from '../contexts/affine-transform.ts';
 import type { BitmapSource, Point, Pos, Size } from '../contexts/general-types.ts';
 import { invertHomography, solveHomography } from '../util/homography.ts';
@@ -19,6 +21,8 @@ export type TransformToolArgs = {
   trapezoid: number;
   resizeX: number;
   resizeY: number;
+  /** The point held still by scale, mirror, rotation and skew. Absent is the centre, which is never stored. */
+  referencePoint?: TransformReferencePoint;
 
   toolName: 'transform';
 };
@@ -127,6 +131,7 @@ export const transform =
     trapezoid = 0,
     resizeX = 100,
     resizeY = 100,
+    referencePoint,
   }: TransformToolArgs): ToolResult => {
     if (
       ![size.width, size.height, rotate, mirrorH, mirrorV, skewX, skewY, trapezoid, resizeX, resizeY].every(
@@ -136,6 +141,10 @@ export const transform =
       size.height < 1
     ) {
       throw new Error('Invalid raster transform dimensions or values');
+    }
+    // Only checked here: the canvas is cropped to the result's bounds, so the pivot cannot change its pixels.
+    if (referencePoint !== undefined && !isTransformReferencePoint(referencePoint)) {
+      throw new Error('Transform reference point is not recognised');
     }
     const args: TransformToolArgs = {
       rotate,

@@ -130,6 +130,7 @@ import {
 } from './document-frame.ts';
 import {
   documentAffineToLayerLocal,
+  getLayerAffineTransform,
   isIdentityAffineTransform,
   isTrapezoidOnlyTransform,
   normalizeTransformHistoryArgs,
@@ -232,10 +233,11 @@ function normalizeToolArgs(args: ToolArgs): ToolArgs {
   return args;
 }
 
-function normalizeCommittedToolArgs(layer: Layer, args: ToolArgs): ToolArgs | object | null {
+/** `baseLayer` is the layer without this edit: a reference point is placed on what it already presents. */
+function normalizeCommittedToolArgs(layer: Layer, args: ToolArgs, baseLayer: Layer): ToolArgs | object | null {
   args = normalizeToolArgs(args);
   if (!isTransformArgs(args)) return args;
-  const retained = normalizeTransformHistoryArgs(args, layer.pos);
+  const retained = normalizeTransformHistoryArgs(args, layer.pos, getLayerAffineTransform(baseLayer));
   if (retained && isIdentityAffineTransform(retained.transform)) return null;
   return retained ?? args;
 }
@@ -1152,7 +1154,7 @@ export const useLayers = () => {
     // Merge the owned edit onto the live record so unrelated presentation-cache
     // publications that landed during this synchronous window are preserved.
     const outgoingLayers = { ...latestState.layers, [id]: committedLayerWithCurrentCache };
-    const committedArgs = normalizeCommittedToolArgs(committedLayerWithCurrentCache, toolArgs);
+    const committedArgs = normalizeCommittedToolArgs(committedLayerWithCurrentCache, toolArgs, latestLayer);
     if (!committedArgs) return refuse();
     const item = { layerId: id, actionName: TOOL_ACTION, args: committedArgs } as const;
     let planned: ReturnType<typeof planHistoryAppend> | undefined;
@@ -1614,7 +1616,7 @@ export const useLayers = () => {
       committedLayers[id] = layer;
       hasPreviewLayers = true;
       if (preview.toolArgs) {
-        const committedArgs = normalizeCommittedToolArgs(layer, preview.toolArgs);
+        const committedArgs = normalizeCommittedToolArgs(layer, preview.toolArgs, liveLayer);
         if (committedArgs) pendingToolEdits.push({ layerId: id, args: committedArgs });
       }
       if (layer.tmpCanvas) pendingPresentations.set(id, layer);
@@ -2084,7 +2086,7 @@ export const useLayers = () => {
 
     if (isTransformArgs(toolArgs) && toolArgs.trapezoid === 0) {
       try {
-        const transform = transformToolArgsToAffine(toolArgs, layer.pos);
+        const transform = transformToolArgsToAffine(toolArgs, layer.pos, getLayerAffineTransform(layer));
         if (!transform) return false;
         const previewLayer = {
           ...layer,

@@ -4,6 +4,7 @@ import { savedDrawPerPen, defaultSettings, lastSavedSettings } from '../tools/se
 import { isPaintBlendMode } from '../tools/brush.ts';
 import { CROP_OVERLAYS, GRID_DIVISIONS_MAX, GRID_DIVISIONS_MIN } from '../tools/crop.ts';
 import { isMarqueeStyle, isValidMarqueeRatio, isValidMarqueeSize } from '../tools/ellipticalSelection.ts';
+import { TRANSFORM_REFERENCE_POINTS } from '../contexts/affine-transform.ts';
 import {
   FONT_FAMILIES,
   FONT_SIZE_MAX,
@@ -59,6 +60,8 @@ const isPaintBlendModeValue: Validator = (value) => isPaintBlendMode(value);
 
 const TOOL_FIELDS: Partial<Record<ToolName, FieldValidators>> = {
   reposition: { autoSelect: isBoolean },
+  // Centre is the default and is stored as no field at all.
+  transform: { referencePoint: oneOf(...TRANSFORM_REFERENCE_POINTS.filter((point) => point !== 'center')) },
   // The legacy Draw bar and the pen presets are separate in-memory stores. `color` is
   // the live foreground swatch; points, point times, and processor flags are gesture state.
   // Per-pen settings live in drawPresets. Persist only which pen is active here so a

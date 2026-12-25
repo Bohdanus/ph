@@ -560,7 +560,7 @@ menu path.
 | Width                                        | Numeric percent text box                                                                    | partial | `Transform.tsx` — the `resize-x-slider` input   |
 | Height                                       | Numeric percent text box, linked to Width                                                   | partial | `Transform.tsx` — the `resize-y-slider` input   |
 | Maintain Aspect Ratio (Link)                 | Proportional-scaling toggle, on by default since 21.0; Shift is bound to the same state     | missing |                                                 |
-| Reference point location                     | 3×3 pivot grid, hidden by default; transforms start from the object center                  | missing |                                                 |
+| Reference point location                     | 3×3 pivot grid, hidden by default; transforms start from the object center                  | partial | `Transform.tsx` — the reference point grid      |
 | Rotation                                     | Numeric degrees text box; the same angle comes from dragging outside the box                | partial | `Transform.tsx` — the `rotate-slider` input     |
 | H                                            | Adobe's H (horizontal skew) degrees text box                                                | partial | `Transform.tsx` — the `skew-x-slider` input     |
 | V                                            | Adobe's V (vertical skew) degrees text box                                                  | partial | `Transform.tsx` — the `skew-y-slider` input     |
@@ -738,7 +738,8 @@ is no checkmark on the bar, and its citation is gone rather than repointed, sinc
 left to point at; `Cancel`'s is repointed to the Escape listener, which is now the whole of it.
 
 **Implementation: partial.** The declared composite order is fixed — scale, then rotation, then
-skew, all about the untransformed layer center (the `multiplyAffineTransforms` composition inside
+skew, all about one reference point: the untransformed layer center unless another of the nine is
+chosen (the `multiplyAffineTransforms` composition inside
 `transformToolArgsToAffine()` in `src/contexts/affine-transform.ts`, whose own doc comment is the
 declaration) —
 where Photoshop composes handle drags in the order they happen. Nothing in the panel is
