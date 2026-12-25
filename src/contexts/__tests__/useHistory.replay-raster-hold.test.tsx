@@ -414,3 +414,81 @@ describe('random timelines against a session that never navigates', () => {
     }
   }, 120_000);
 });
+
+// A text or shape layer is created by replay too, and takes raster edits like any other.
+describe.each(['shape', 'text'] as const)('a %s layer edited with the brush, through undo and redo', (kind) => {
+  const added = async (documentId: string) => {
+    const hook = mount(documentId);
+    vi.spyOn(toolProcessors[kind], 'imageProcessor').mockImplementation(((params: {
+        size: Size;
+        backingScale?: number;
+      }) =>
+      () => {
+        const scale = params.backingScale ?? 1;
+        const out = new SoftCanvas(params.size.width * scale, params.size.height * scale);
+        out.data.fill(90);
+        return [out as unknown as BitmapSource];
+      }) as never);
+    await run(() =>
+      hook.result.current.layers.createLayerFromTool({
+        args: { toolName: kind, ...(kind === 'text' ? { text: 'a' } : {}) } as unknown as ToolArgs,
+        pos: { x: 6, y: 5, width: 6, height: 5 },
+      })
+    );
+    return { hook, id: hook.result.current.store.activeLayerId! };
+  };
+  const rasterOf = (hook: Hook, id: LayerId) => {
+    const layer = hook.result.current.store.layers[id]!;
+    const raster = layer.tmpCanvas ?? layer.bitmap;
+    return raster ? { width: raster.width, height: raster.height, bytes: Array.from(bytesOf(raster)) } : null;
+  };
+  const brush = (hook: Hook, id: LayerId) => {
+    vi.spyOn(toolProcessors.brush, 'imageProcessor').mockImplementation((params) => () => {
+      const staged = (params as unknown as { bitmap: BitmapSource }).bitmap;
+      const out = new SoftCanvas(staged.width, staged.height);
+      out.data.set(bytesOf(staged));
+      out.data.set([200, 1, 2, 255], 0);
+      return [out as unknown as BitmapSource];
+    });
+    return tool(hook, { toolName: 'brush' }, id);
+  };
+
+  it.each([0, 90])('keeps the stroke after a crop turned %i degrees', async (angle) => {
+    const { hook, id } = await added(`raster-hold-${kind}-stroke-${angle}`);
+    await crop(hook, angle, 1);
+    await brush(hook, id);
+    const live = rasterOf(hook, id);
+    expect(live?.bytes.slice(0, 4)).toEqual([200, 1, 2, 255]);
+
+    await undoRedo(hook);
+
+    expect(rasterOf(hook, id)).toEqual(live);
+  });
+
+  it('accepts a stroke after undo and redo of a turned crop', async () => {
+    const { hook, id } = await added(`raster-hold-${kind}-accepts`);
+    await crop(hook, 90);
+    await undoRedo(hook);
+
+    await brush(hook, id);
+
+    expect(rasterOf(hook, id)?.bytes.slice(0, 4)).toEqual([200, 1, 2, 255]);
+  });
+
+  it('is not enlarged by a turned crop that follows undo and redo on a high-density screen', async () => {
+    const original = window.devicePixelRatio;
+    Object.defineProperty(window, 'devicePixelRatio', { value: 2, configurable: true });
+    try {
+      const { hook, id } = await added(`raster-hold-${kind}-density`);
+      await undoRedo(hook);
+
+      await crop(hook, 90);
+
+      // Still the raster it was drawn with, turned by the operation and by nothing else.
+      expect(rasterOf(hook, id)).toMatchObject({ width: 12, height: 10 });
+      expect(hook.result.current.store.layers[id]!.presentationBounds).toBeNull();
+    } finally {
+      Object.defineProperty(window, 'devicePixelRatio', { value: original, configurable: true });
+    }
+  });
+});
