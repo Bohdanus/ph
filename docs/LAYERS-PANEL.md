@@ -735,7 +735,7 @@ than repeated in every section.
   - must not make a **locked** layer editable — `HAVE` on the canvas (`isLayerLocked()` in
     `useLayer.ts`, checked from `updateLayerByTool()` and `tempUpdateLayer()`).
   - must not make a **Background** layer movable — `HAVE` on the canvas
-    (`handlePointerDown()` and `handlePointerMove()` in `MoveToolArea.tsx`, the `handlePointerDown`
+    (`getMoveTarget()` and `handlePointerDown()` in `MoveToolArea.tsx`, the `handlePointerDown`
     bedrock guard in `useRect.ts`) and **`GAP` in this panel** (see
     [§12](#12-the-background-layer)).
   - opacity-less and maskable — `GAP`, both, and both are model gaps ([§9](#9-the-layer-model-the-panel-requires)).
@@ -776,7 +776,7 @@ From Background`, or clicking its padlock. (Adobe, primary.)
     durable behaviour.
 - `HAVE` — the flag is enforced at **thirteen** production sites, so this is not an unenforced field:
   four guards in `MoveToolArea.tsx` (`activeLayerRect`, the selected-layer effect,
-  `handlePointerDown()` and `handlePointerMove()` — a press on a bedrock layer is refused and the
+  `getMoveTarget()` and `updateHover()` — a press on a bedrock layer is refused and the
   selection
   cleared), the `handlePointerDown` bedrock guard in `useRect.ts`, `handlePointerDown()` in
   `FillToolArea.tsx`, and `isEnabled` in `EraserToolArea.tsx`,

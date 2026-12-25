@@ -1324,7 +1324,15 @@ export function useRect({
     freshDragModifiersRef.current.fromCentre = fromCentre && event.altKey;
   }
 
-  const handlePointerDown = (event: PointerEvent<HTMLDivElement>, layerUnderPointer?: Layer): boolean => {
+  /**
+   * `ignoreInside` makes the inside of the current rect count as empty canvas, for the Move tool
+   * when another layer is the target there. The resize and rotate handles always win.
+   */
+  const handlePointerDown = (
+    event: PointerEvent<HTMLDivElement>,
+    layerUnderPointer?: Layer,
+    ignoreInside = false
+  ): boolean => {
     if (!isPointerDownValid(event)) {
       // A press this hook refused — a non-primary button, or a second pointer — starts nothing,
       // so this is where an entry left over from an earlier gesture gets swept. Guarded on
@@ -1355,7 +1363,8 @@ export function useRect({
     const selectionRect = startRectRef.current;
 
     if (selectionRect) {
-      const edge = getEdgeAtPoint(point, event);
+      const hitEdge = getEdgeAtPoint(point, event);
+      const edge = ignoreInside && hitEdge === 'inside' ? null : hitEdge;
       currentEdgeRef.current = edge;
 
       if (!edge && resetRotationOnNewRect && rotationRef.current !== 0) {
@@ -1419,11 +1428,12 @@ export function useRect({
     return isHandleClicked;
   };
 
-  const handlePointerMove = (event: PointerEvent<HTMLDivElement>): boolean => {
+  const handlePointerMove = (event: PointerEvent<HTMLDivElement>, ignoreInside = false): boolean => {
     // detect mouse over drag handles
     if (!isMouseDown.current) {
       const point = getLocalCoords(event);
-      const edge = getEdgeAtPoint(point);
+      const hitEdge = getEdgeAtPoint(point);
+      const edge = ignoreInside && hitEdge === 'inside' ? null : hitEdge;
       setMouseCursor(edge, event);
       return !!edge;
     }

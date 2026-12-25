@@ -1087,8 +1087,9 @@ comment above it; `src/components/Common/AppKeyboardShortcuts.tsx` — `brushGro
 ## 120. The Move tool has seven missing controls and three unimplemented modifiers; implementation is unprioritized
 
 `docs/TOOLS.md` — "Move Tool" — gives `reposition` a written `partial` verdict and lists nine
-options-bar rows. Two are `partial`: Auto-Select and Show Transform Controls have behavior without
-their corresponding visible controls. The other seven are `missing`: Tool Preset Picker,
+options-bar rows. Two are `partial`: Auto-Select has its checkbox and Command/Ctrl modifier
+(PEWORK-1307) but no Group mode, and Show Transform Controls has behavior without a visible control.
+The other seven are `missing`: Tool Preset Picker,
 Auto-Select Group/Layer, Align, Distribute, Align to, Width and Height. Three modifiers remain
 missing: Alt-drag duplicate, Shift axis constraint and Shift-click selection extension. Arrow-key
 nudge now moves one active unlocked non-bedrock layer by one document pixel, or ten with Shift, when
@@ -1096,9 +1097,9 @@ no selection is active. Multi-layer and selection nudging remain unavailable. Th
 tracks those gaps; the older claim that no HANDOFF entry named them, and the instruction to add a
 duplicate entry, are stale.
 
-**Current implementation evidence.** `Reposition.tsx` renders no Tool Preset Picker, Auto-Select,
-Group/Layer, Align/Distribute, Align-to, or numeric transform controls. `MoveToolArea.tsx` always
-hit-tests the topmost layer and draws a resize rectangle without a toggle. The code has no Move-tool
+**Current implementation evidence.** `Reposition.tsx` renders no Tool Preset Picker,
+Group/Layer, Align/Distribute, Align-to, or numeric transform controls. `MoveToolArea.tsx` draws a
+resize rectangle without a toggle. The code has no Move-tool
 Alt-drag duplicate, Shift axis-lock, or Shift-click multi-select path. Arrow-key nudges in `AppKeyboardShortcuts.tsx` commit through
 `updateLayerByTool` and are limited to one active unlocked non-bedrock layer when no selection is
 active. The `isLayerLocked()` checks in `useLayer.ts` now refuse edits/moves of locked layers; do not

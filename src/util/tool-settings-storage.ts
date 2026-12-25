@@ -56,6 +56,7 @@ const isCropOverlayOrientation: Validator = numberBetween(0, 7, true);
 const isPaintBlendModeValue: Validator = (value) => isPaintBlendMode(value);
 
 const TOOL_FIELDS: Partial<Record<ToolName, FieldValidators>> = {
+  reposition: { autoSelect: isBoolean },
   // The legacy Draw bar and the pen presets are separate in-memory stores. `color` is
   // the live foreground swatch; points, point times, and processor flags are gesture state.
   // Per-pen settings live in drawPresets. Persist only which pen is active here so a

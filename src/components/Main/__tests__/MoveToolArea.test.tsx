@@ -121,6 +121,9 @@ vi.mock('../../../contexts/layer-utils.ts', () => ({
   getLayerIdByPoint: h.getLayerIdByPoint,
 }));
 
+// These layers have no pixels, so every press here takes the rectangle test.
+vi.mock('../../../contexts/layer-pixel-hit.ts', () => ({ getLayerIdByPixel: () => null }));
+
 vi.mock('../../../hooks/useRect.ts', () => ({
   useRect: (props: UseRectProps) => {
     h.useRectProps.current = props;
@@ -398,7 +401,7 @@ describe('MoveToolArea', () => {
       const toolArea = pressOn('layer-2');
 
       expect(h.setActiveLayer).toHaveBeenCalledWith('layer-2');
-      expect(h.useRectPointerDown).toHaveBeenCalledWith(expect.anything(), undefined);
+      expect(h.useRectPointerDown).toHaveBeenCalledWith(expect.anything(), undefined, false);
       expect(h.clearSelection).toHaveBeenCalledTimes(1);
       expect(storeState.containerRef.current.classList.contains('cursor-grabbing')).toBe(false);
       expect(toolArea.style.cursor).toBe('not-allowed');
@@ -889,7 +892,7 @@ describe('MoveToolArea', () => {
       expect(h.antsClear).not.toHaveBeenCalled();
     });
 
-    it('skips layer hovering entirely while a drag handle is under the pointer', () => {
+    it('outlines no layer while a drag handle is under the pointer', () => {
       const { container: el } = renderArea();
       const toolArea = toolAreaOf(el);
       h.useRectPointerMove.mockReturnValue(true);
@@ -898,7 +901,7 @@ describe('MoveToolArea', () => {
       fireEvent.pointerMove(toolArea, { clientX: 4, clientY: 4 });
 
       expect(h.antsDraw).not.toHaveBeenCalled();
-      expect(h.antsClear).not.toHaveBeenCalled();
+      expect(h.antsClear).toHaveBeenCalled();
     });
   });
 

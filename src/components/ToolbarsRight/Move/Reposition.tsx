@@ -1,11 +1,14 @@
 import React, { useRef } from 'react';
 import { useStore } from '../../../contexts/StoreContext.tsx';
+import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { useLayers } from '../../../contexts/useLayer.ts';
+import { isAutoSelectOn } from '../../../tools/move-auto-select.ts';
 import { SECONDARY_BUTTON } from '../buttonStyles.ts';
 
 const Reposition: React.FC<{}> = () => {
   const [{ layers, activeLayerId }] = useStore();
   const { mergeAllLayers } = useLayers();
+  const { toolArgs, patchToolArgs } = useCurrentTool();
   const mergePendingRef = useRef(false);
 
   const activeName = activeLayerId ? layers[activeLayerId]?.name : null;
@@ -38,6 +41,18 @@ const Reposition: React.FC<{}> = () => {
           {activeName ?? 'None'}
         </div>
       </div>
+
+      <label
+        className="flex items-center gap-1 whitespace-nowrap text-[10px] font-medium text-gray-700 dark:text-gray-300"
+        title="Drag the layer under the pointer. When off, drag the active layer. Hold Cmd (Mac) or Ctrl to switch for one press."
+      >
+        <input
+          checked={isAutoSelectOn(toolArgs)}
+          type="checkbox"
+          onChange={(event) => patchToolArgs('reposition', { autoSelect: event.target.checked })}
+        />
+        Auto-Select
+      </label>
 
       <button onClick={handleMergeAll} className={SECONDARY_BUTTON}>
         Merge all
