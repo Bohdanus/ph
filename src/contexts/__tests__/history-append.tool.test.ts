@@ -91,6 +91,69 @@ describe('history append retained tool translation', () => {
     ['sponge', { toolName: 'sponge', mode: 'desaturate', size: 4 }],
     ['invert', { toolName: 'invert' }],
     [
+      'curves',
+      {
+        toolName: 'curves',
+        curves: {
+          rgb: [
+            [0, 0],
+            [0.5, 0.75],
+            [1, 1],
+          ],
+          red: [
+            [0, 0],
+            [1, 1],
+          ],
+          green: [
+            [0, 0],
+            [0.25, 0.1],
+            [0.75, 0.9],
+            [1, 1],
+          ],
+          blue: [
+            [0, 0],
+            [1, 1],
+          ],
+        },
+      },
+    ],
+    [
+      'curves clipped by a selection',
+      {
+        toolName: 'curves',
+        curves: {
+          rgb: [
+            [0, 0],
+            [0.5, 0.75],
+            [1, 1],
+          ],
+          red: [
+            [0, 0],
+            [1, 1],
+          ],
+          green: [
+            [0, 0],
+            [1, 1],
+          ],
+          blue: [
+            [0, 0],
+            [1, 1],
+          ],
+        },
+        selection: {
+          points: [
+            [
+              { x: 0, y: 0 },
+              { x: 4, y: 0 },
+              { x: 4, y: 4 },
+            ],
+          ],
+          featherRadius: 0,
+          antiAlias: true,
+        },
+      },
+    ],
+    [
       'invert clipped by a selection',
       {
         toolName: 'invert',
@@ -186,6 +249,19 @@ describe('history append retained tool translation', () => {
       version: 1,
       args,
     });
+  });
+
+  it('refuses a Curves apply whose knot list is sparse, as it cannot survive durable cloning', () => {
+    const rgb: number[][] = [];
+    rgb[0] = [0, 0];
+    rgb[2] = [1, 1];
+    const result = plan({ toolName: 'curves', curves: { rgb, red: [], green: [], blue: [] } });
+
+    expect(result.durableEntry).toBeNull();
+    expect(result.diagnostics).toContainEqual(
+      expect.objectContaining({ code: 'invalid-history-entry', severity: 'warning' })
+    );
+    expect(result.diagnostics[0]?.message).toContain('rgb[1]');
   });
 
   it('refuses a raster processor whose sparse array argument cannot survive durable cloning', () => {

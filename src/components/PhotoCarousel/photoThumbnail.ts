@@ -16,6 +16,13 @@
  * RULES (the carousel contract): thumbnails are bounded derived data; nothing is allocated for a photo that was closed;
  * a result that arrives after a close or after newer pixels is thrown away; nothing new is started while `paused`
  * (a pressure close is running); work is serial, never a burst; every object URL is revoked.
+ *
+ * SERIAL COUNTS DECODES, NOT A FLAG (PEWORK-1128). `dispose` retires a generation, and a decode that already started
+ * cannot be cancelled: it keeps running and settles later. So "one at a time" is counted on the decodes themselves
+ * (`inFlight`), across the generations of one cache, and not on a flag that `dispose` could clear. A cache reused after
+ * `dispose` (an effect cleanup and its re-run: a development double mount, a hidden and shown subtree) waits for the
+ * retired decode to settle before it starts the next one, and the retired decode never publishes. The guarantee is per
+ * cache instance: two separate caches, such as a fresh one made by a real unmount and mount, do not coordinate.
  */
 import { useEffect, useState, useSyncExternalStore } from 'react';
 
@@ -116,7 +123,8 @@ export class ThumbnailCache {
   private requests = new Map<string, ThumbnailRequest>();
   private listeners = new Set<() => void>();
   private snapshot: ReadonlyMap<string, string> = new Map();
-  private running = false;
+  /** Decodes that have started and not yet settled, whatever generation started them. At most one. */
+  private inFlight = 0;
   private paused = false;
   private generation = 0;
 
@@ -180,7 +188,7 @@ export class ThumbnailCache {
     }
     this.entries.clear();
     this.requests.clear();
-    this.running = false;
+    // A decode already running is not cancelled and is not forgotten: `inFlight` stays up until it settles.
     this.publish();
   }
 
@@ -191,9 +199,9 @@ export class ThumbnailCache {
     for (const listener of this.listeners) listener();
   }
 
-  /** Starts the next render, if one is due and nothing is running. */
+  /** Starts the next render, if one is due and no decode is still in flight, whichever generation started it. */
   private pump(): void {
-    if (this.running || this.paused) return;
+    if (this.inFlight > 0 || this.paused) return;
     for (const [id, entry] of this.entries) {
       const request = this.requests.get(id);
       if (!request || !entry.ready || entry.failedVersion === entry.version) continue;
@@ -209,10 +217,10 @@ export class ThumbnailCache {
       entry.failedVersion = request.version;
       return this.pump();
     }
-    this.running = true;
     const generation = this.generation;
     const version = request.version;
     entry.ready = false;
+    this.inFlight += 1;
     try {
       const blob = await this.deps.render(request.source, size.width, size.height);
       const url = this.deps.createObjectURL(blob);
@@ -229,10 +237,9 @@ export class ThumbnailCache {
     } catch {
       if (generation === this.generation && this.entries.get(id) === entry) entry.failedVersion = version;
     } finally {
-      if (generation === this.generation) {
-        this.running = false;
-        this.pump();
-      }
+      this.inFlight -= 1;
+      // Also for a retired generation: a cache reused after `dispose` has requests waiting for exactly this.
+      this.pump();
     }
   }
 }

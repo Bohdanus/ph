@@ -1,19 +1,16 @@
-// OPEN-DEFECT TRIPWIRES for PEWORK-1409 (ordinary land path, refreeze fails after the pinned commit).
-//
-// Each case is an `it.fails`: it PASSES while the defect exists and starts FAILING the day it is fixed; then
-// delete `.fails` and keep the assertions. Both defects fail toward leaving a landed commit without custody.
+// PEWORK-1409 (ordinary land path, refreeze fails after the pinned commit): the two residuals found by the
+// independent review, kept as ordinary tests now that they are fixed. They began as `it.fails` tripwires, which is
+// why the file keeps its "open-defect" name.
 //
 // R1  The ordinary land path asks Git whether the pinned commit landed only after a MainRefreezeError. When that
-//     read answers "no" or throws (Git failed, a signal, ENOBUFS), `landedSha` stays null and the handler falls through
-//     to `operationIsClean`, which is TRUE for a checkout that has just been committed, so the lease is RELEASED
-//     although the checkout was never put back to read-only and nobody was told that main moved.
-//     The comment above the fall-through says it "keeps the lease unless the checkout is provably clean"; a
-//     freshly landed checkout is provably clean, so it keeps nothing.
-// R2  watch() reads the owner, passes the `!owner.blockedRecoveryLandedSha` guard, then reads Git. A landed marker that
-//     is recorded during that Git read is not seen: `wasObserving` (taken from the stale record) still lets the
-//     "AUTO_MERGE cleared" branch call releaseLock, and releaseLock checks only the lease id and a clean checkout.
+//     read fails or throws (Git failed, a signal, ENOBUFS) the lease must be KEPT and the failure said to mean that
+//     main may have moved: a checkout that has just been committed is clean, so releasing it on "clean" dropped the
+//     lease while main had moved and the checkout was never put back to read-only.
+// R2  watch() reads the owner, passes the landing guard, then reads Git. A landed marker recorded during that Git
+//     read must not be released as "AUTO_MERGE cleared": releaseLock now re-reads the lease under the owner-control
+//     lock for the automatic release.
 //
-// Mixed content: three `it.fails` tripwires plus one passing control that pins the fall-through itself.
+// Mixed content: three tests of the fixes plus a passing control that pins the throwing read-back.
 // Windows: the Git stand-in is a shell script, so R1 is skipped there. Fixtures live under unique OS temporary
 // directories and are removed after each test.
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -166,30 +163,26 @@ describe.skipIf(process.platform === 'win32')(
   'R1: the ordinary land path when the landed commit cannot be read back',
   () => {
     for (const mode of ['fails', 'throws']) {
-      it.fails(
-        `keeps the lease when the pinned commit is on main, the refreeze failed and the read-back ${mode}`,
-        async () => {
-          const f = makeFixture();
-          const flag = installGitStandIn(f, mode);
-          const { code, stderr } = await ordinaryLanding(f, (paths) => {
-            commitMerge(f)(paths);
-            breakFreeze(paths);
-            writeFileSync(flag, 'x'); // from here the read of refs/heads/main fails
-          });
-          rmSync(flag, { force: true });
-          expect(code).toBe(1);
-          // The commit really is on main, and the checkout really was not put back to read-only.
-          expect(mainTip(f)).not.toBe(f.mainSha);
-          expect(freezeStatus({ cwd: f.mainPath, gitDir: f.paths.mainGitDir })).toBe('partial');
-          expect(stderr).toContain('refreezing the main checkout failed');
-          // Wanted: custody is kept because the commit may have landed. Today: "operation ended without Git state;
-          // owner lease released." and the lease directory is gone.
-          expect(stderr).not.toContain('owner lease released');
-          expect(existsSync(f.paths.lockDir)).toBe(true);
-          rmSync(join(f.paths.mainGitDir, 'ph-freeze.json'));
-          thawCheckout({ cwd: f.mainPath, gitDir: f.paths.mainGitDir });
-        }
-      );
+      it(`keeps the lease when the pinned commit is on main, the refreeze failed and the read-back ${mode}`, async () => {
+        const f = makeFixture();
+        const flag = installGitStandIn(f, mode);
+        const { code, stderr } = await ordinaryLanding(f, (paths) => {
+          commitMerge(f)(paths);
+          breakFreeze(paths);
+          writeFileSync(flag, 'x'); // from here the read of refs/heads/main fails
+        });
+        rmSync(flag, { force: true });
+        expect(code).toBe(1);
+        // The commit really is on main, and the checkout really was not put back to read-only.
+        expect(mainTip(f)).not.toBe(f.mainSha);
+        expect(freezeStatus({ cwd: f.mainPath, gitDir: f.paths.mainGitDir })).toBe('partial');
+        expect(stderr).toContain('refreezing the main checkout failed');
+        // Custody is kept because the commit may have landed; it is not released on "the checkout is clean".
+        expect(stderr).not.toContain('owner lease released');
+        expect(existsSync(f.paths.lockDir)).toBe(true);
+        rmSync(join(f.paths.mainGitDir, 'ph-freeze.json'));
+        thawCheckout({ cwd: f.mainPath, gitDir: f.paths.mainGitDir });
+      });
     }
   }
 );
@@ -216,92 +209,89 @@ describe.skipIf(process.platform === 'win32')(
 );
 
 describe('R2: the watcher and a landed marker recorded during its Git read', () => {
-  it.fails(
-    'does not release a lease that records a landed commit when the marker arrives after the guard',
-    async () => {
-      const f = makeFixture();
-      const base = Date.now();
-      mkdirSync(f.paths.lockDir);
-      const ownerFile = join(f.paths.lockDir, 'owner.json');
-      // The lease has been observed with an orphan AUTO_MERGE before (so the watcher is "observing"), and records no landing yet.
+  it('does not release a lease that records a landed commit when the marker arrives after the guard', async () => {
+    const f = makeFixture();
+    const base = Date.now();
+    mkdirSync(f.paths.lockDir);
+    const ownerFile = join(f.paths.lockDir, 'owner.json');
+    // The lease has been observed with an orphan AUTO_MERGE before (so the watcher is "observing"), and records no landing yet.
+    writeFileSync(
+      ownerFile,
+      JSON.stringify({
+        version: 1,
+        leaseId: LEASE,
+        mode: 'landing',
+        occupiedSince: iso(base - 60 * MIN),
+        ownerSince: iso(base - 60 * MIN),
+        startedAt: iso(base - 60 * MIN),
+        heartbeatAt: iso(base - 10_000),
+        ownerHeartbeatAt: iso(base - 5 * MIN),
+        step: 'committing reviewed landing',
+        mainSha: f.mainSha,
+        incomingSha: f.incomingSha,
+        treeSha: f.treeSha,
+        originalMainPath: f.mainPath,
+        autoMergeSignature: f.mainSha + ':' + f.treeSha,
+        autoMergeObservedSince: iso(base - 20 * MIN),
+        autoMergeLastObservedAt: iso(base - 10_000),
+        owner: {
+          branch: 'feature-lane',
+          chatId: CHAT,
+          pid: process.pid,
+          pidStartToken: 'recorded-token',
+          runtimeScopeToken: processRuntimeScopeToken(),
+          childPid: null,
+          childStartToken: null,
+          host: hostname(),
+          platform: process.platform,
+          script: 'scripts/main-landing.mjs',
+          scriptPath: null,
+        },
+      }) + '\n'
+    );
+    const landedSha = 'd'.repeat(40);
+    // What the landing records when only the refreeze failed (recordLandedLease, ordinary), written while the watcher reads Git.
+    const recordLanding = () => {
+      const lease = JSON.parse(readFileSync(ownerFile, 'utf8'));
       writeFileSync(
         ownerFile,
         JSON.stringify({
-          version: 1,
-          leaseId: LEASE,
-          mode: 'landing',
-          occupiedSince: iso(base - 60 * MIN),
-          ownerSince: iso(base - 60 * MIN),
-          startedAt: iso(base - 60 * MIN),
-          heartbeatAt: iso(base - 10_000),
-          ownerHeartbeatAt: iso(base - 5 * MIN),
-          step: 'committing reviewed landing',
-          mainSha: f.mainSha,
-          incomingSha: f.incomingSha,
-          treeSha: f.treeSha,
-          originalMainPath: f.mainPath,
-          autoMergeSignature: f.mainSha + ':' + f.treeSha,
-          autoMergeObservedSince: iso(base - 20 * MIN),
-          autoMergeLastObservedAt: iso(base - 10_000),
-          owner: {
-            branch: 'feature-lane',
-            chatId: CHAT,
-            pid: process.pid,
-            pidStartToken: 'recorded-token',
-            runtimeScopeToken: processRuntimeScopeToken(),
-            childPid: null,
-            childStartToken: null,
-            host: hostname(),
-            platform: process.platform,
-            script: 'scripts/main-landing.mjs',
-            scriptPath: null,
-          },
+          ...lease,
+          blockedRecoveryLandedSha: landedSha,
+          landedByOrdinaryLanding: true,
+          step: 'LANDED as ' + landedSha + '; landing could not finish, do not repeat it',
         }) + '\n'
       );
-      const landedSha = 'd'.repeat(40);
-      // What the landing records when only the refreeze failed (recordLandedLease, ordinary), written while the watcher reads Git.
-      const recordLanding = () => {
-        const lease = JSON.parse(readFileSync(ownerFile, 'utf8'));
-        writeFileSync(
-          ownerFile,
-          JSON.stringify({
-            ...lease,
-            blockedRecoveryLandedSha: landedSha,
-            landedByOrdinaryLanding: true,
-            step: 'LANDED as ' + landedSha + '; landing could not finish, do not repeat it',
-          }) + '\n'
-        );
+    };
+    // The checkout is clean after a landed commit, and no orphan AUTO_MERGE marker is left.
+    const cleanState = () => {
+      recordLanding();
+      return {
+        branch: 'main',
+        operations: [],
+        dirty: false,
+        statusEntries: [],
+        statusEntryCount: 0,
+        statusSummary: summarizeFullStatus([]),
+        unmerged: [],
       };
-      // The checkout is clean after a landed commit, and no orphan AUTO_MERGE marker is left.
-      const cleanState = () => {
-        recordLanding();
-        return {
-          branch: 'main',
-          operations: [],
-          dirty: false,
-          statusEntries: [],
-          statusEntryCount: 0,
-          statusSummary: summarizeFullStatus([]),
-          unmerged: [],
-        };
-      };
-      let polls = 0;
-      await watch(f.paths, LEASE, {
-        sleep: async () => {
-          if (++polls > 1) throw new Error('stop watcher fixture');
-        },
-        now: () => base,
-        notifyIfDueImpl: () => {},
-        mainGitStateImpl: cleanState,
-      }).then(
-        () => {},
-        (error) => {
-          if (error.message !== 'stop watcher fixture') throw error;
-        }
-      );
-      // Wanted: the lease that now says LANDED is still there. Today: the "AUTO_MERGE cleared" branch released it.
-      expect(existsSync(f.paths.lockDir)).toBe(true);
-      expect(JSON.parse(readFileSync(ownerFile, 'utf8')).blockedRecoveryLandedSha).toBe(landedSha);
-    }
-  );
+    };
+    let polls = 0;
+    await watch(f.paths, LEASE, {
+      sleep: async () => {
+        if (++polls > 1) throw new Error('stop watcher fixture');
+      },
+      now: () => base,
+      notifyIfDueImpl: () => {},
+      mainGitStateImpl: cleanState,
+    }).then(
+      () => {},
+      (error) => {
+        if (error.message !== 'stop watcher fixture') throw error;
+      }
+    );
+    // The lease that now says LANDED is still there: the "AUTO_MERGE cleared" release refuses a landed lease.
+    expect(existsSync(f.paths.lockDir)).toBe(true);
+    expect(JSON.parse(readFileSync(ownerFile, 'utf8')).blockedRecoveryLandedSha).toBe(landedSha);
+  });
 });

@@ -41,27 +41,51 @@ describe('thumbnailSize', () => {
 function fakeDeps() {
   let n = 0;
   const live = new Set<string>();
+  const created: string[] = [];
+  const revoked: string[] = [];
+  // Counted on the decoder itself, independently of the cache's own bookkeeping: a decode is in flight from the
+  // moment `render` is entered until its promise settles, and `peak` is the most that were ever in flight at once.
+  const decoders = { inFlight: 0, peak: 0, started: 0 };
   const renders: { source: ThumbnailSource; width: number; height: number; finish: () => void; fail: () => void }[] =
     [];
   const deps: ThumbnailDeps = {
     render: (source, width, height) =>
       new Promise<Blob>((resolve, reject) => {
+        // A render settles once: a second finish or fail must not drive the in-flight count negative and hide overlap.
+        let settled = false;
+        decoders.started += 1;
+        decoders.inFlight += 1;
+        decoders.peak = Math.max(decoders.peak, decoders.inFlight);
         renders.push({
           source,
           width,
           height,
-          finish: () => resolve(new Blob(['x'])),
-          fail: () => reject(new Error('bad')),
+          finish: () => {
+            if (settled) return;
+            settled = true;
+            decoders.inFlight -= 1;
+            resolve(new Blob(['x']));
+          },
+          fail: () => {
+            if (settled) return;
+            settled = true;
+            decoders.inFlight -= 1;
+            reject(new Error('bad'));
+          },
         });
       }),
     createObjectURL: () => {
       const url = `blob:t${++n}`;
       live.add(url);
+      created.push(url);
       return url;
     },
-    revokeObjectURL: (url) => void live.delete(url),
+    revokeObjectURL: (url) => {
+      live.delete(url);
+      revoked.push(url);
+    },
   };
-  return { deps, renders, live };
+  return { deps, renders, live, created, revoked, decoders };
 }
 
 const blobOf = (id: string) => new Blob([id]);
@@ -242,6 +266,164 @@ describe('ThumbnailCache', () => {
     await flush();
     expect(cache.getSnapshot().size).toBe(1);
     cache.dispose();
+  });
+});
+
+describe('ThumbnailCache keeps one decode in flight across dispose and reuse (PEWORK-1128)', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it('does not start B or C while the disposed A is still decoding, never publishes A, then runs B and C one at a time', async () => {
+    const { deps, renders, live, created, revoked, decoders } = fakeDeps();
+    const cache = new ThumbnailCache(deps);
+    cache.sync([req('a')]);
+    expect(renders).toHaveLength(1);
+
+    // The remount: the cache is disposed and reused while A's decode is still running.
+    cache.dispose();
+    cache.sync([req('b')]);
+    cache.sync([req('b'), req('c')]);
+    await flush();
+    expect(renders, 'B and C wait for the decode that is still running').toHaveLength(1);
+    expect(decoders.peak).toBe(1);
+
+    renders[0].finish();
+    await flush();
+    // A settled: it published nothing, gave back the URL it made, and exactly B started.
+    expect(renders).toHaveLength(2);
+    expect(renders[1].source).toEqual(blobOf('b'));
+    expect(cache.getSnapshot().size).toBe(0);
+    expect(created).toEqual(['blob:t1']);
+    expect(revoked).toEqual(['blob:t1']);
+    expect(decoders.peak).toBe(1);
+
+    renders[1].finish();
+    await flush();
+    expect(renders).toHaveLength(3);
+    expect(renders[2].source).toEqual(blobOf('c'));
+    renders[2].finish();
+    await flush();
+
+    expect(renders).toHaveLength(3);
+    expect(decoders).toEqual({ inFlight: 0, peak: 1, started: 3 });
+    expect([...cache.getSnapshot().keys()]).toEqual(['b', 'c']);
+    // Only the published URLs are alive: the retired A's cleanup revoked its own URL and nothing else.
+    expect([...live].sort()).toEqual([...cache.getSnapshot().values()].sort());
+    expect(revoked).toEqual(['blob:t1']);
+    cache.dispose();
+  });
+
+  it('keeps the retired decode of a photo out of the new entry for the same photo, as a double mount needs', async () => {
+    const { deps, renders, live, created, revoked, decoders } = fakeDeps();
+    const cache = new ThumbnailCache(deps);
+    // The development double mount: sync, cleanup, sync again with the very same request.
+    cache.sync([req('a')]);
+    cache.dispose();
+    cache.sync([req('a')]);
+    await flush();
+    expect(renders, 'the second mount waits for the decode the first one started').toHaveLength(1);
+
+    renders[0].finish();
+    await flush();
+    // The retired decode's result belongs to the retired entry: nothing is published from it, its URL is
+    // revoked, and the new entry for the same id gets one fresh decode of its own.
+    expect(cache.getSnapshot().size).toBe(0);
+    expect(created).toEqual(['blob:t1']);
+    expect(revoked).toEqual(['blob:t1']);
+    expect(renders).toHaveLength(2);
+
+    renders[1].finish();
+    await flush();
+    expect(renders).toHaveLength(2);
+    expect([...cache.getSnapshot().entries()]).toEqual([['a', 'blob:t2']]);
+    expect([...live]).toEqual(['blob:t2']);
+    expect(decoders).toEqual({ inFlight: 0, peak: 1, started: 2 });
+    cache.dispose();
+  });
+
+  it('starts B exactly once when the retired A fails instead, and the cache stays usable', async () => {
+    const { deps, renders, live, decoders } = fakeDeps();
+    const cache = new ThumbnailCache(deps);
+    cache.sync([req('a')]);
+    cache.dispose();
+    cache.sync([req('b')]);
+    expect(renders).toHaveLength(1);
+
+    renders[0].fail();
+    await flush();
+    expect(renders).toHaveLength(2);
+    expect(renders[1].source).toEqual(blobOf('b'));
+    renders[1].finish();
+    await flush();
+    expect([...cache.getSnapshot().keys()]).toEqual(['b']);
+    expect(live.size).toBe(1);
+
+    // No stranded flag: a photo opened afterwards still renders, and the retired failure was not held against B.
+    cache.sync([req('b'), req('d')]);
+    expect(renders).toHaveLength(3);
+    renders[2].finish();
+    await flush();
+    expect([...cache.getSnapshot().keys()]).toEqual(['b', 'd']);
+    expect(decoders).toEqual({ inFlight: 0, peak: 1, started: 3 });
+    cache.dispose();
+  });
+
+  it('does not start anything on a paused reattachment until the retired decode settles and the pause ends', async () => {
+    const { deps, renders, decoders } = fakeDeps();
+    const cache = new ThumbnailCache(deps);
+    cache.sync([req('a')]);
+    cache.dispose();
+    cache.sync([req('b')], true);
+
+    renders[0].finish();
+    await flush();
+    expect(renders, 'settling A does not start B while a pressure close is running').toHaveLength(1);
+
+    cache.sync([req('b')], false);
+    expect(renders).toHaveLength(2);
+    renders[1].finish();
+    await flush();
+    expect([...cache.getSnapshot().keys()]).toEqual(['b']);
+    expect(decoders).toEqual({ inFlight: 0, peak: 1, started: 2 });
+    cache.dispose();
+  });
+
+  it('keeps one decode in flight through repeated dispose and resync, and runs only the latest request afterwards', async () => {
+    const { deps, renders, decoders } = fakeDeps();
+    const cache = new ThumbnailCache(deps);
+    cache.sync([req('a')]);
+    for (const id of ['b1', 'b2', 'b3']) {
+      cache.dispose();
+      cache.sync([req(id)]);
+      await flush();
+    }
+    expect(renders).toHaveLength(1);
+    expect(decoders.peak).toBe(1);
+
+    renders[0].finish();
+    await flush();
+    expect(renders, 'each earlier request was dropped by its dispose; only the latest runs').toHaveLength(2);
+    expect(renders[1].source).toEqual(blobOf('b3'));
+    renders[1].finish();
+    await flush();
+    expect([...cache.getSnapshot().keys()]).toEqual(['b3']);
+    expect(decoders).toEqual({ inFlight: 0, peak: 1, started: 2 });
+    cache.dispose();
+  });
+
+  it('lets a disposed cache that is never reused settle quietly, starting nothing', async () => {
+    const { deps, renders, live, decoders } = fakeDeps();
+    const cache = new ThumbnailCache(deps);
+    cache.sync([req('a'), req('b')]);
+    cache.dispose();
+
+    renders[0].finish();
+    await flush();
+
+    expect(renders).toHaveLength(1);
+    expect(cache.getSnapshot().size).toBe(0);
+    expect(live.size).toBe(0);
+    expect(decoders).toEqual({ inFlight: 0, peak: 1, started: 1 });
   });
 });
 

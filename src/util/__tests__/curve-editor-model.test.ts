@@ -90,4 +90,21 @@ describe('editableKnots', () => {
     expect(result[result.length - 1]![0]).toBe(1);
     expect(result.length).toBeLessThanOrEqual(MAX_CURVE_KNOTS);
   });
+
+  it('gives the identity for anything that is not a knot list, instead of throwing', () => {
+    for (const bad of [undefined, null, 'x', 7, {}, [[0, 'a']], [[1]]]) {
+      expect(editableKnots(bad)).toEqual([
+        [0, 0],
+        [1, 1],
+      ]);
+    }
+  });
+
+  it('keeps both end knots when handed more knots than a curve may hold', () => {
+    const many: CurveKnot[] = Array.from({ length: 200 }, (_, i) => [i / 199, i / 199]);
+    const result = editableKnots(many);
+    expect(result).toHaveLength(MAX_CURVE_KNOTS);
+    expect(result[0]![0]).toBe(0);
+    expect(result[result.length - 1]![0]).toBe(1);
+  });
 });
