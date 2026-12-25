@@ -19,10 +19,9 @@ import { calculateNewRect } from '../../util/rect.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
-import { getLayerIdByPoint } from '../../contexts/layer-utils.ts';
-import { isPointInLayer } from '../../contexts/affine-transform.ts';
 import { canvasToDocumentPoint, documentFrameFromSize } from '../../contexts/document-frame.ts';
-import { isTextLayerSource, textLayerEditTarget } from '../../contexts/text-layer-edit.ts';
+import { getTextLayerByPoint, textLayerEditRefusal, textLayerEditTarget } from '../../contexts/text-layer-edit.ts';
+import { clearCommandStatus, commandStatusScope, reportCommandRefusal } from '../../hooks/command-status-store.ts';
 import type { Ctx2D, RectXY, RectXYSorted } from '../../contexts/general-types.ts';
 
 type TextToolAreaProps = {
@@ -34,7 +33,20 @@ const SMALL_CAPS_DRAFT_RETRY_BASE_DELAY_MS = 250;
 const SMALL_CAPS_DRAFT_RETRY_MAX_DELAY_MS = 2_000;
 
 export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) => {
-  const [{ containerRef, toolOverlayRef, totalSize, layers, activeLayerId, documentFrame: currentFrame }] = useStore();
+  const [
+    {
+      containerRef,
+      toolOverlayRef,
+      totalSize,
+      layers,
+      activeLayerId,
+      documentFrame: currentFrame,
+      documentId,
+      documentRevision,
+      branchRevision,
+      historyIndex,
+    },
+  ] = useStore();
   const { toolArgs, setToolArgs, requestTextEditFocus, isDocumentBacked } = useCurrentTool();
   const {
     commitDirtyTool,
@@ -274,77 +286,104 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
     },
   });
   const getLocalCoords = pointerState.getLocalCoords;
+  const isMouseDownRef = pointerState.isMouseDown;
   const redrawRect = rectHandles.redraw;
+  const edgeAtPoint = rectHandles.edgeAtPoint;
 
   // The two pointer positions the classification needs, captured around `useRect`'s own handlers.
   // `onChangeEnd` is called synchronously from inside `handlePointerUp`, so the release is recorded
   // before it is read.
-  const trackedPointerHandlers = useMemo(
-    () => ({
+  const trackedPointerHandlers = useMemo(() => {
+    /**
+     * The existing text a press here would act on, or null when it is not about one: Shift asks for
+     * new text over whatever is there, and a press on the open draft's box or handles belongs to
+     * that box.
+     */
+    const textLayerUnder = (event: React.PointerEvent<HTMLDivElement>) => {
+      if (event.shiftKey) return null;
+      const canvasPoint = getLocalCoords?.(event);
+      if (!canvasPoint || (args.rect && edgeAtPoint(canvasPoint) !== null)) return null;
+      const documentPoint = canvasToDocumentPoint(canvasPoint, documentFrame);
+      // The layer being edited is hidden behind its draft, so it is not what is on screen there.
+      return getTextLayerByPoint(layers, documentPoint, args.rect ? args.editingLayerId : undefined);
+    };
+
+    return {
       onPointerDown: (event: React.PointerEvent<HTMLDivElement>) => {
         pressRef.current = { x: event.clientX, y: event.clientY };
-        // A committed text layer is an entry point, not a fresh placement. Hydrate its source into
-        // canvas space before the rect hook sees this press so the overlay can select the existing
-        // characters and the next commit carries the original layer's position.
-        if (event.button === 0 && !args.rect) {
-          const canvasPoint = getLocalCoords?.(event);
-          if (canvasPoint) {
-            const documentPoint = canvasToDocumentPoint(canvasPoint, documentFrame);
-            const hitLayerId = getLayerIdByPoint(layers, documentPoint);
-            const activeLayer = activeLayerId ? layers[activeLayerId] : undefined;
-            const activeTextLayer =
-              activeLayer?.visible &&
-              isTextLayerSource(activeLayer.source) &&
-              isPointInLayer(activeLayer, documentPoint)
-                ? activeLayer
-                : undefined;
-            const layer = activeTextLayer ?? (hitLayerId ? layers[hitLayerId] : undefined);
-            if (layer) {
-              const target = textLayerEditTarget(layer, documentFrame);
-              if (target) {
-                // The pointer began on the canvas before the contenteditable existed. Suppress the
-                // browser's default focus/selection from that same mouse or touch press; the one-shot
-                // focus request below places the caret after the overlay mounts.
-                event.preventDefault();
-                setActiveLayer(target.layerId);
-                beginTextLayerEdit(target.layerId);
-                setToolArgs(target.args, {
-                  persistSettings: false,
-                  isDocumentBacked: true,
-                  documentBackedLayerId: target.layerId,
-                });
-                requestTextEditFocus({
-                  kind: 'point',
-                  layerId: target.layerId,
-                  clientX: event.clientX,
-                  clientY: event.clientY,
-                });
-                return;
-              }
-            }
+        if (event.button === 0) {
+          const layer = textLayerUnder(event);
+          const target = layer && textLayerEditTarget(layer, documentFrame);
+          // Text that cannot be edited refuses the press. Falling through would place new text the
+          // user did not ask for, and commit any open draft on the way.
+          if (layer && !target) {
+            // Keeps the focus, and so the caret, in an open draft's editor.
+            event.preventDefault();
+            event.currentTarget.style.cursor = 'not-allowed';
+            reportCommandRefusal(
+              textLayerEditRefusal(layer),
+              commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId })
+            );
+            return;
+          }
+          clearCommandStatus();
+          event.currentTarget.style.cursor = '';
+          // A committed text layer is an entry point, not a fresh placement. Hydrate its source into
+          // canvas space before the rect hook sees this press so the overlay can select the existing
+          // characters and the next commit carries the original layer's position.
+          if (target && !args.rect) {
+            // The pointer began on the canvas before the contenteditable existed. Suppress the
+            // browser's default focus/selection from that same mouse or touch press; the one-shot
+            // focus request below places the caret after the overlay mounts.
+            event.preventDefault();
+            setActiveLayer(target.layerId);
+            beginTextLayerEdit(target.layerId);
+            setToolArgs(target.args, {
+              persistSettings: false,
+              isDocumentBacked: true,
+              documentBackedLayerId: target.layerId,
+            });
+            requestTextEditFocus({
+              kind: 'point',
+              layerId: target.layerId,
+              clientX: event.clientX,
+              clientY: event.clientY,
+            });
+            return;
           }
         }
         pointerHandlers.onPointerDown(event);
       },
-      onPointerMove: pointerHandlers.onPointerMove,
+      onPointerMove: (event: React.PointerEvent<HTMLDivElement>) => {
+        const isOnBox = pointerHandlers.onPointerMove(event);
+        if (isOnBox || isMouseDownRef.current) return;
+        const layer = textLayerUnder(event);
+        event.currentTarget.style.cursor = layer && !textLayerEditTarget(layer, documentFrame) ? 'not-allowed' : '';
+      },
       onPointerUp: (event: React.PointerEvent<HTMLDivElement>) => {
         releaseRef.current = { x: event.clientX, y: event.clientY };
         pointerHandlers.onPointerUp(event);
       },
-    }),
-    [
-      activeLayerId,
-      args.rect,
-      beginTextLayerEdit,
-      documentFrame,
-      getLocalCoords,
-      layers,
-      pointerHandlers,
-      requestTextEditFocus,
-      setActiveLayer,
-      setToolArgs,
-    ]
-  );
+    };
+  }, [
+    activeLayerId,
+    args.editingLayerId,
+    args.rect,
+    beginTextLayerEdit,
+    branchRevision,
+    documentFrame,
+    documentId,
+    documentRevision,
+    edgeAtPoint,
+    getLocalCoords,
+    historyIndex,
+    isMouseDownRef,
+    layers,
+    pointerHandlers,
+    requestTextEditFocus,
+    setActiveLayer,
+    setToolArgs,
+  ]);
 
   /**
    * Repaint the boundary whenever the box moves, which is on every keystroke.

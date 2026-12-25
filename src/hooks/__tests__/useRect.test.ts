@@ -421,6 +421,15 @@ describe('useRect', () => {
     expect(result.current.pointerState.currentEdgeRef.current).toBe('inside');
   });
 
+  it('answers where a point lands on the box without starting a gesture', () => {
+    const { result } = renderUseRect({ initialRect: { x1: 100, y1: 100, x2: 300, y2: 250 } });
+
+    expect(result.current.rectHandles.edgeAtPoint({ x: 100, y: 100 })).toBe('top-left');
+    expect(result.current.rectHandles.edgeAtPoint({ x: 200, y: 175 })).toBe('inside');
+    expect(result.current.rectHandles.edgeAtPoint({ x: 500, y: 400 })).toBeNull();
+    expect(result.current.pointerState.currentEdgeRef.current).toBeNull();
+  });
+
   it('cuts the current rotated crop out of the dimmed frame on each incremental repaint', () => {
     const initialRect = { x1: 100, y1: 120, x2: 200, y2: 200 };
     const ctx = testContext.overlayCanvas.getContext('2d') as unknown as ReturnType<typeof createMockCanvasContext>;

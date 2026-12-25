@@ -41,7 +41,9 @@ export type RasterCommandRefusalCode =
   | 'background-layer'
   | 'hidden-layer'
   | 'not-raster'
-  | 'empty-selection';
+  | 'empty-selection'
+  | 'filtered-text'
+  | 'text-not-editable';
 
 export type RasterCommandRefusal = Readonly<{ code: RasterCommandRefusalCode; message: string }>;
 
