@@ -154,7 +154,7 @@ function splitScope(scope) {
 
 /**
  * Wrap a `ci-analysis-<run>.json` artifact (or its `.analysis`) as an observation.
- * `jobs` (optional, [{name, conclusion, labels}]) is the full job list: it is the only
+ * `jobs` (optional, [{name, status?, conclusion, labels}]) is the full job list: it is the only
  * thing that can prove a particular platform/job passed, so only an observation that
  * carries it can close an episode.
  */
@@ -584,9 +584,11 @@ export function planLedger(input) {
 
 // Job-level proof that a failure fingerprint passed: a SUCCESSFUL job of the same platform and job family whose
 // trusted collector listed the fingerprint. A green run, or a green job in the same family, is not proof.
+// A job that states a status other than completed contradicts its conclusion; legacy rows carry no status.
 function passedFailureProof(jobs, platform, kind, fingerprint) {
   return (jobs ?? []).some(
     (j) =>
+      (j.status === undefined || j.status === 'completed') &&
       j.conclusion === 'success' &&
       platformOf(j) === platform &&
       jobKindOf(j) === kind &&

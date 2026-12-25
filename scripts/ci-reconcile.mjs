@@ -151,6 +151,15 @@ function runIdentityMatches(run, repo, { runId, attempt, headSha, event = 'push'
   );
 }
 
+function artifactIdentityMatches(artifact, workflowRunId, headSha) {
+  return (
+    String(artifact?.workflow_run?.id) === String(workflowRunId) &&
+    typeof artifact.workflow_run.head_sha === 'string' &&
+    artifact.workflow_run.head_sha.toLowerCase() === headSha.toLowerCase() &&
+    artifact.workflow_run.head_branch === 'main'
+  );
+}
+
 function exactArtifact(artifacts, name, workflowRunId, headSha) {
   return artifacts.find(
     (artifact) =>
@@ -158,10 +167,7 @@ function exactArtifact(artifacts, name, workflowRunId, headSha) {
       artifact.expired === false &&
       Number.isSafeInteger(artifact.size_in_bytes) &&
       artifact.size_in_bytes > 0 &&
-      String(artifact.workflow_run?.id) === String(workflowRunId) &&
-      typeof artifact.workflow_run?.head_sha === 'string' &&
-      artifact.workflow_run.head_sha.toLowerCase() === headSha.toLowerCase() &&
-      artifact.workflow_run?.head_branch === 'main'
+      artifactIdentityMatches(artifact, workflowRunId, headSha)
   );
 }
 
@@ -170,9 +176,10 @@ function exactArtifact(artifacts, name, workflowRunId, headSha) {
  *
  * REST artifact lists carry `total_count` beside the (at most `per_page`) entries, and every artifact has a numeric
  * `id`. An inventory is `complete` only when the total is a safe integer equal to the entries returned (a smaller
- * page than the total is truncated; a larger one is inconsistent), every entry is an object, and the entries with
- * the exact name have unique positive ids. More than one exact-name entry is `ambiguous`: upload-artifact does not
- * allow two of one name in a run, so a pair is evidence the response cannot be trusted, even when both look valid.
+ * page than the total is truncated; a larger one is inconsistent), every entry is an object with a non-empty name and
+ * a positive id, and the entries with the exact name have unique ids. More than one exact-name entry is `ambiguous`:
+ * upload-artifact does not allow two of one name in a run, so a pair is evidence the response cannot be trusted, even
+ * when both look valid. An exact entry whose id also appears under another name is `ambiguous` for the same reason.
  * A response that is not a list at all still throws, as before. The name filter in the query is only a request;
  * the exact name is checked again here.
  *
@@ -187,19 +194,14 @@ function readNamedArtifacts({ repo, runId, name, getJson, subject }) {
   if (!Number.isSafeInteger(total) || total < 0) return { state: 'incomplete', reason: 'artifact-list-malformed' };
   if (total > result.artifacts.length) return { state: 'incomplete', reason: 'artifact-list-truncated' };
   if (total < result.artifacts.length) return { state: 'incomplete', reason: 'artifact-list-inconsistent' };
-  if (
-    result.artifacts.some((artifact) => artifact === null || typeof artifact !== 'object' || Array.isArray(artifact))
-  ) {
-    return { state: 'incomplete', reason: 'artifact-list-malformed' };
-  }
+  const usable = (artifact) =>
+    typeof artifact?.name === 'string' && artifact.name !== '' && Number.isSafeInteger(artifact.id) && artifact.id > 0;
+  if (!result.artifacts.every(usable)) return { state: 'incomplete', reason: 'artifact-list-malformed' };
   const exact = result.artifacts.filter((artifact) => artifact.name === name);
-  if (exact.some((artifact) => !Number.isSafeInteger(artifact.id) || artifact.id <= 0)) {
-    return { state: 'incomplete', reason: 'artifact-list-malformed' };
-  }
-  if (new Set(exact.map((artifact) => artifact.id)).size !== exact.length) {
-    return { state: 'incomplete', reason: 'artifact-list-malformed' };
-  }
-  if (exact.length > 1) return { state: 'ambiguous' };
+  const exactIds = new Set(exact.map((artifact) => artifact.id));
+  if (exactIds.size !== exact.length) return { state: 'incomplete', reason: 'artifact-list-malformed' };
+  const idReused = result.artifacts.some((artifact) => artifact.name !== name && exactIds.has(artifact.id));
+  if (exact.length > 1 || idReused) return { state: 'ambiguous' };
   return { state: 'complete', exact };
 }
 
@@ -265,20 +267,19 @@ function findSourceBoundary({ repo, attempt, getJson }) {
   });
   if (inventory.state === 'ambiguous') return { boundary: 'ambiguous' };
   if (inventory.state === 'incomplete') return { boundary: 'incomplete', reason: inventory.reason };
-  const exact = inventory.exact;
-  if (exactArtifact(exact, name, attempt.runId, attempt.headSha)) return { boundary: 'present' };
-  if (exact.some((artifact) => artifact?.expired === true)) return { boundary: 'expired' };
+  const [artifact] = inventory.exact;
+  if (!artifact) return { boundary: 'missing' };
+  // Identity and metadata come first: neither expiry nor presence means anything for a row that fails them.
+  if (!artifactIdentityMatches(artifact, attempt.runId, attempt.headSha)) return { boundary: 'identity-mismatch' };
   if (
-    exact.some(
-      (artifact) =>
-        String(artifact.workflow_run?.id) !== attempt.runId ||
-        artifact.workflow_run?.head_branch !== 'main' ||
-        String(artifact.workflow_run?.head_sha ?? '').toLowerCase() !== attempt.headSha
-    )
+    typeof artifact.expired !== 'boolean' ||
+    !Number.isSafeInteger(artifact.size_in_bytes) ||
+    artifact.size_in_bytes < 0
   ) {
-    return { boundary: 'identity-mismatch' };
+    return { boundary: 'incomplete', reason: 'artifact-metadata-malformed' };
   }
-  return { boundary: 'missing' };
+  if (artifact.expired) return { boundary: 'expired' };
+  return { boundary: artifact.size_in_bytes > 0 ? 'present' : 'missing' };
 }
 
 function trustedObserverRuns({ repo, workflowId, attempt, runs }) {
