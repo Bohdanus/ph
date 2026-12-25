@@ -34,8 +34,11 @@ export function toDocumentResolution(value: unknown): DocumentResolution {
   return Math.round(value * PSD_STEPS) / PSD_STEPS;
 }
 
-/** A little over one PNG unit (a pixel per metre, 0.0254 ppi), so axes rounded apart by it still agree. */
-const AXIS_TOLERANCE_PPI = 0.03;
+/**
+ * Axes one PNG unit apart (a pixel per metre, 0.0254 ppi) still agree. When only one of them reads
+ * back as a whole ppi, the half unit it moves by widens the gap to at most 0.0381.
+ */
+const AXIS_TOLERANCE_PPI = 0.04;
 
 /**
  * The one resolution of a file that names one for each axis. Files that disagree with themselves by
