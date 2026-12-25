@@ -500,6 +500,20 @@ the lease is kept and marked `landingUnverified` rather than reported as a plain
 also never releases a lease on the grounds that an orphan AUTO_MERGE cleared while the lander it names
 is still running, because a landing that has just committed looks exactly like that.
 
+Every owner-confirmed way of ending or taking over such a lease repeats what the lease records.
+`release-stale`, the four-hour takeover and the recovery `release` print it (a landed commit, or a landing Git
+could not confirm), `release-stale` and the takeover also put it in their board note, and each says what comes
+next: `npm run main:freeze`, and for an unconfirmed landing a check that `refs/heads/main` is still the reviewed tip
+(nothing landed) or that its parents and tree read as the pinned values (it landed), with the values spelled out,
+before any new landing. `status` names the action that works: `release-stale` for a landing lease, `release` once
+the lease was taken over (`release-stale` refuses a recovery lease). The 15-minute board alert for such a lease
+adds the record to its usual "do not wait or take over". The four-hour alert, instead of offering the Luna
+recovery agent below, tells the reader not to run `recover-blocked` (and, for an unconfirmed landing, not to repeat
+the landing before main has been checked) and to finish with `release-stale` and `main:freeze`. A takeover is
+needed only when a recorded PID was reused by an unrelated process; it carries the record to the recovery lease.
+A prepared merge seen on such a lease is reported and noted as report only, never as recoverable, because
+`recover-blocked` refuses the lease. A lease that records no landing gets the same words as before.
+
 If the orphan marker clears before the threshold and main is clean, the watcher releases the landing
 lease and tells the operator to retry the same pinned landing, unless the lease records a landing
 (a landed commit, or an unverified one) by the time it is released: the release re-reads the lease under
@@ -556,7 +570,8 @@ preservation and recovery.
 At four hours, an agent that sees the alert must check the owning chat's structured host liveness
 and the full holder process tree without opening transcripts. The reported PIDs are direct
 processes, not proof that every descendant has exited. If the chat is confirmed dead and the
-landing process tree has stopped, launch the required Luna 6 (`gpt-6-luna`, `xhigh`) recovery subagent. This is
+landing process tree has stopped, launch the required Luna 6 (`gpt-6-luna`, `xhigh`) recovery subagent (not for a lease that records a landing:
+see above, it is ended with `release-stale` after the checks described there). This is
 the user-authorized paid recovery exception; research and routine reviews remain free-first. The
 `takeover` command records a new recovery lease only after the agent supplies both confirmations
 and the old lease token. A live owner or child PID can be overridden only with its separate

@@ -35,10 +35,12 @@ import {
 import {
   MainRefreezeError,
   canRecoverOrphanAutoMerge,
+  formatBlockedRecovery,
   heartbeat,
   land,
   landedState,
   main,
+  notifyIfDue,
   observeOrphanAutoMerge,
   recoverBlocked,
   reportBlockedRecovery,
@@ -2945,4 +2947,274 @@ describe('the watcher never releases a lease that records a landing (PEWORK-1409
     // No "retry the same pinned landing" note for a landing that already happened, or may have.
     expect(existsSync(boardLog)).toBe(false);
   });
+});
+
+describe('the owner-confirmed ends and the alerts say what a lease records about a landing (PEWORK-1409)', () => {
+  const landedSha = 'd'.repeat(40);
+  const CASES = [
+    ['a landed lease', { landedByOrdinaryLanding: true, blockedRecoveryLandedSha: landedSha }],
+    ['an unverified landing', { landingUnverified: true }],
+  ];
+
+  /** The repository's board script, replaced by one that records each note it is asked to post. */
+  function boardLogFor(f) {
+    const boardLog = join(f.fixture, 'board-notes.log');
+    mkdirSync(join(f.fixture, 'scripts'));
+    writeFileSync(
+      join(f.fixture, 'scripts', 'agent-board.mjs'),
+      "import { appendFileSync } from 'node:fs';\nappendFileSync(new URL('../board-notes.log', import.meta.url), process.argv[3] + '\\n');\n"
+    );
+    return boardLog;
+  }
+
+  async function runMain(f, argv) {
+    const chunks = [];
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      chunks.push(String(chunk));
+      return true;
+    });
+    try {
+      const code = await main(argv, { cwd: f.mainPath });
+      return { code, out: chunks.join('') };
+    } finally {
+      write.mockRestore();
+    }
+  }
+
+  const landedWords = 'LANDED as ' + landedSha;
+  const unverifiedWords = 'Git could not confirm, so main may have moved';
+  /** What the owner-confirmed end of the lease tells the operator to do next, with the pinned values spelled out. */
+  const nextAfterEnding = (f, marker) =>
+    marker.landingUnverified
+      ? 'Before any new landing, check that refs/heads/main is still ' +
+        f.mainSha +
+        ' (nothing landed) or that its parents and tree read "' +
+        [f.mainSha, f.incomingSha, f.treeSha].join(' ') +
+        '" (it landed), then run `npm run main:freeze`.'
+      : 'Run `npm run main:freeze` next; do not repeat the landing.';
+
+  it.each(CASES)(
+    'release-stale names the landing %s records, in its output, its board note and its archive',
+    async (_name, marker) => {
+      const f = makeFixture({ kind: 'none' });
+      f.writeOwner(marker);
+      const boardLog = boardLogFor(f);
+      const { code, out } = await runMain(f, ['release-stale', '--token', LEASE, '--confirm-owner-stopped']);
+      expect(code).toBe(0);
+      expect(existsSync(f.paths.lockDir)).toBe(false);
+      const note = readFileSync(boardLog, 'utf8');
+      const words = marker.landingUnverified ? unverifiedWords : landedWords;
+      for (const text of [out, note]) {
+        expect(text).toContain(words);
+        expect(text).toContain('npm run main:freeze');
+      }
+      expect(out).toContain(nextAfterEnding(f, marker));
+      // The note's record is a sentence of its own, not run into the archive path.
+      expect(note).toMatch(/archived record: \S+\. The lease records/);
+      // The archived lease still holds the marker itself.
+      const archived = JSON.parse(readFileSync(join(f.paths.archiveDir, LEASE + '.json'), 'utf8'));
+      expect(archived).toMatchObject(marker);
+    }
+  );
+
+  it('release-stale of a lease that records no landing says nothing more than before', async () => {
+    const f = makeFixture({ kind: 'none' });
+    f.writeOwner();
+    const boardLog = boardLogFor(f);
+    const { code, out } = await runMain(f, ['release-stale', '--token', LEASE, '--confirm-owner-stopped']);
+    expect(code).toBe(0);
+    expect(out).toBe('stale landing lease released; main was clean and the owner record was archived.\n');
+    expect(readFileSync(boardLog, 'utf8')).not.toMatch(/LANDED|could not confirm|main:freeze/);
+  });
+
+  it.each(CASES)(
+    'a takeover of the lease of %s carries the record to the recovery lease and says so',
+    async (_name, marker) => {
+      const f = makeFixture({ kind: 'none' });
+      const base = Date.now();
+      f.writeOwner({ ...marker, occupiedSince: iso(base - 5 * 60 * MIN) }, base);
+      const boardLog = boardLogFor(f);
+      const words = marker.landingUnverified ? unverifiedWords : landedWords;
+      const takeover = await runMain(f, [
+        'takeover',
+        '--token',
+        LEASE,
+        '--branch',
+        'recovery-lane',
+        '--chat',
+        CHAT,
+        '--model',
+        'gpt-6-luna',
+        '--reasoning',
+        'xhigh',
+        '--confirm-owner-stopped',
+        '--confirm-chat-dead',
+      ]);
+      expect(takeover.code).toBe(0);
+      const replacement = f.read();
+      expect(replacement.mode).toBe('recovery');
+      expect(replacement).toMatchObject(marker);
+      for (const text of [takeover.out, readFileSync(boardLog, 'utf8')]) {
+        expect(text).toContain(words);
+        expect(text).toContain(
+          marker.landingUnverified
+            ? 'Do not repeat the landing before refs/heads/main has been checked against the pinned values'
+            : 'Do not repeat the landing; end the recovery lease with the release action'
+        );
+        expect(text).toContain('npm run main:freeze');
+      }
+
+      // `status` names the action that works on a taken-over lease: release-stale refuses it.
+      const status = await runMain(f, ['status']);
+      expect(status.out).toContain('npm run main:landing -- release --token ' + replacement.leaseId);
+      expect(status.out).not.toContain('release-stale --token');
+      await expect(
+        main(['release-stale', '--token', replacement.leaseId, '--confirm-owner-stopped'], { cwd: f.mainPath })
+      ).rejects.toThrow('not match a landing lease eligible for stale release');
+
+      // Ending the recovery lease says the same.
+      const released = await runMain(f, ['release', '--token', replacement.leaseId]);
+      expect(released.code).toBe(0);
+      expect(existsSync(f.paths.lockDir)).toBe(false);
+      expect(released.out).toContain('recovery lease released; main is clean and has no operation markers.');
+      expect(released.out).toContain(words);
+      expect(released.out).toContain(nextAfterEnding(f, marker));
+    }
+  );
+
+  it('a takeover and a release of a lease that records no landing say nothing more than before', async () => {
+    const f = makeFixture({ kind: 'none' });
+    const base = Date.now();
+    f.writeOwner({ occupiedSince: iso(base - 5 * 60 * MIN) }, base);
+    const boardLog = boardLogFor(f);
+    const takeover = await runMain(f, [
+      'takeover',
+      '--token',
+      LEASE,
+      '--branch',
+      'recovery-lane',
+      '--chat',
+      CHAT,
+      '--model',
+      'gpt-6-luna',
+      '--reasoning',
+      'xhigh',
+      '--confirm-owner-stopped',
+      '--confirm-chat-dead',
+    ]);
+    expect(takeover.code).toBe(0);
+    expect(takeover.out).toMatch(/before any reset, abort, detach, or replacement\.\n$/);
+    const released = await runMain(f, ['release', '--token', f.read().leaseId]);
+    expect(released.out).toBe('recovery lease released; main is clean and has no operation markers.\n');
+    expect(readFileSync(boardLog, 'utf8')).not.toMatch(/LANDED|could not confirm|main:freeze/);
+  });
+
+  /** Both thresholds' alert texts for a lease that has been occupied for five hours. */
+  function alertsFor(marker) {
+    const f = makeFixture({ kind: 'none' });
+    const base = Date.now();
+    const owner = ownerRecord(f, base, { ...marker, occupiedSince: iso(base - 5 * 60 * MIN) });
+    const posted = [];
+    notifyIfDue(f.paths, owner, base, (_paths, message) => {
+      posted.push(message);
+      return true;
+    });
+    expect(posted).toHaveLength(2);
+    return {
+      fifteen: posted.find((m) => m.includes('at least 15 minutes')),
+      four: posted.find((m) => m.includes('at least 4 hours')),
+    };
+  }
+
+  it.each(CASES)(
+    'the alerts for %s warn against a recovery or a repeat, and do not offer the Luna agent',
+    (_name, marker) => {
+      const { fifteen, four } = alertsFor(marker);
+      const words = marker.landingUnverified ? unverifiedWords : landedWords;
+      for (const text of [fifteen, four]) {
+        expect(text).toContain(words);
+        expect(text).not.toContain('--');
+      }
+      expect(fifteen).toContain('do not wait or take over');
+      expect(four).toContain(
+        marker.landingUnverified
+          ? 'Do not run recover-blocked, and do not repeat the landing before refs/heads/main has been checked'
+          : 'Do not run recover-blocked or the landing again'
+      );
+      if (marker.landingUnverified) expect(four).toContain('reads back as the pinned tip or as the landing commit');
+      expect(four).toContain('release-stale');
+      expect(four).toContain('main:freeze');
+      expect(four).toContain('Age alone grants no takeover');
+      expect(four).not.toContain('launch the required Luna');
+    }
+  );
+
+  it('the alerts for a lease that records no landing are unchanged', () => {
+    const { fifteen, four } = alertsFor({});
+    expect(fifteen).toMatch(/lease=0a1b2c3d-1111-4222-8333-444455556666\. Other agents should report the blocker/);
+    expect(four).toContain('launch the required Luna xhigh recovery agent');
+    for (const text of [fifteen, four])
+      expect(text).not.toMatch(/LANDED|could not confirm|recover-blocked|main:freeze/);
+  });
+
+  it('release-stale reports the lease as it is under the control lock, not as it was read first', async () => {
+    // The lease is read once before the control lock is taken and again under it. A landing that records itself in
+    // between (the first read is followed by a process-state probe, which this stand-in uses as its moment) must be
+    // the lease whose record the output quotes.
+    const f = makeFixture({ kind: 'none' });
+    f.writeOwner();
+    const boardLog = boardLogFor(f);
+    const realKill = process.kill;
+    let fired = false;
+    const kill = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (pid === 0x7fffffff && signal === 0) {
+        if (!fired) {
+          fired = true;
+          f.writeOwner({ landingUnverified: true });
+        }
+        const error = new Error('no such process');
+        error.code = 'ESRCH';
+        throw error;
+      }
+      return realKill.call(process, pid, signal);
+    });
+    try {
+      const { code, out } = await runMain(f, ['release-stale', '--token', LEASE, '--confirm-owner-stopped']);
+      expect(code).toBe(0);
+      expect(fired).toBe(true);
+      expect(out).toContain(unverifiedWords);
+      expect(readFileSync(boardLog, 'utf8')).toContain(unverifiedWords);
+    } finally {
+      kill.mockRestore();
+    }
+  });
+
+  it.each(CASES)(
+    'a prepared merge on the lease of %s is reported, and noted, as report only, never as recoverable',
+    (_name, marker) => {
+      const f = makeFixture();
+      const base = Date.now();
+      // Every condition that would make a lease without a record recoverable: observed 20 minutes, owner stopped.
+      f.writeOwner({ ...observing(f, base, 20), ...marker }, base);
+      const posted = [];
+      const report = reportBlockedRecovery(f.paths, {
+        now: base,
+        post: (_paths, message) => {
+          posted.push(message);
+          return true;
+        },
+        selfProcessStartTokenImpl: () => 'fixture-token',
+      });
+      expect(report).toMatchObject({ kind: BLOCK_KINDS.CLEAN_MERGE_HEAD, recoverable: false, eligible: false });
+      expect(report.command).toBeNull();
+      expect(report.landingRecord).toContain(marker.landingUnverified ? 'could not confirm' : landedSha);
+      expect(posted).toHaveLength(1);
+      expect(posted[0]).toContain('LANDING BLOCKED, REPORT ONLY');
+      expect(posted[0]).toContain(marker.landingUnverified ? 'could not confirm' : landedSha);
+      expect(posted[0]).toContain('recover-blocked refuses it');
+      expect(posted[0]).not.toContain('RECOVERABLE');
+      expect(posted[0]).not.toContain('four-hour takeover path');
+      expect(formatBlockedRecovery(report)).toContain('recover-blocked refuses this lease');
+    }
+  );
 });

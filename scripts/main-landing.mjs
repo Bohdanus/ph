@@ -502,6 +502,50 @@ function holdsLanding(owner) {
   return Boolean(owner?.blockedRecoveryLandedSha) || owner?.landingUnverified === true;
 }
 
+/**
+ * What a lease records about a landing, in one sentence, or '' for a lease that records none. The owner-confirmed
+ * actions and the board alerts quote it, so whoever ends or takes over such a lease is told what it holds.
+ */
+function landingRecordText(owner) {
+  if (owner?.blockedRecoveryLandedSha) {
+    return (
+      'The lease records that the pinned landing commit LANDED as ' + safeText(owner.blockedRecoveryLandedSha) + '.'
+    );
+  }
+  if (owner?.landingUnverified === true) {
+    return 'The lease records a landing that Git could not confirm, so main may have moved.';
+  }
+  return '';
+}
+
+/** What to do once a lease that recorded a landing (see `landingRecordText`) has been ended by an owner-confirmed action. */
+function afterEndingLandingText(owner) {
+  if (owner.landingUnverified === true && !owner.blockedRecoveryLandedSha) {
+    return (
+      ' Before any new landing, check that refs/heads/main is still ' +
+      safeText(owner.mainSha ?? 'the reviewed main tip', 80) +
+      ' (nothing landed) or that its parents and tree read "' +
+      pinnedLandingValues(owner) +
+      '" (it landed), then run `npm run main:freeze`.'
+    );
+  }
+  return ' Run `npm run main:freeze` next; do not repeat the landing.';
+}
+
+/** The parents and tree that the pinned landing commit has once it is on main, as `git show --format="%P %T"` prints them. */
+function pinnedLandingValues(pins) {
+  return [pins?.mainSha, pins?.incomingSha, pins?.treeSha].map((value) => safeText(value ?? '?', 80)).join(' ');
+}
+
+/** The owner-confirmed action that ends a lease: release-stale for a landing lease, release once it was taken over. */
+function endLeaseCommand(leaseId, { recovery = false } = {}) {
+  return recovery
+    ? '`npm run main:landing -- release --token ' +
+        leaseId +
+        '` (the lease was taken over, so release-stale no longer applies)'
+    : '`npm run main:landing -- release-stale --token ' + leaseId + ' --confirm-owner-stopped`';
+}
+
 export function canRecoverOrphanAutoMerge(owner, now = Date.now(), pids = recordedPidStates(owner?.owner)) {
   const since = Date.parse(owner?.autoMergeObservedSince ?? '');
   const last = Date.parse(owner?.autoMergeLastObservedAt ?? '');
@@ -686,10 +730,27 @@ function alertMessage(owner, minutes) {
     alertText(state) +
     ', lease=' +
     alertText(owner.leaseId);
+  const record = landingRecordText(owner);
   if (minutes === 15) {
     return (
       line +
-      '. Other agents should report the blocker in their chat and continue unrelated work; do not wait or take over.'
+      '. ' +
+      (record ? record + ' ' : '') +
+      'Other agents should report the blocker in their chat and continue unrelated work; do not wait or take over.'
+    ).replace(/--/g, '- -');
+  }
+  if (record) {
+    // The commit may already be on main, so the Luna recovery path (which retries a landing) is not what this lease needs.
+    const ending =
+      owner.landingUnverified === true && !owner.blockedRecoveryLandedSha
+        ? ' Do not run recover-blocked, and do not repeat the landing before refs/heads/main has been checked. End the lease with the owner-confirmed release-stale action (the release action once it was taken over) and then main:freeze only after refs/heads/main reads back as the pinned tip or as the landing commit; if it cannot be read, tell the coordinator and leave the lease.'
+        : ' Do not run recover-blocked or the landing again. End the lease with the owner-confirmed release-stale action (the release action once it was taken over) and then main:freeze.';
+    return (
+      line +
+      '. ' +
+      record +
+      ending +
+      ' Check structured host session liveness without opening transcripts first; the main:landing status action prints the exact check of refs/heads/main and the next step once the owner/child process tree is confirmed stopped. A takeover is needed only when a recorded PID was reused by an unrelated process. Age alone grants no takeover.'
     ).replace(/--/g, '- -');
   }
   return (
@@ -1295,14 +1356,20 @@ async function showStatus(paths, json = false) {
           'the pinned landing commit already LANDED as ' +
             safeText(summary.landedCommit) +
             '. ' +
-            landedNextAction(owner.leaseId, { ordinary: owner.landedByOrdinaryLanding === true }) +
+            landedNextAction(owner.leaseId, {
+              ordinary: owner.landedByOrdinaryLanding === true,
+              recovery: owner.mode === 'recovery',
+            }) +
             '\n'
         );
       }
       if (summary.landingUnverified) {
         process.stdout.write(
           'a landing may have happened and Git could not confirm what main holds, so main may have moved. ' +
-            unverifiedNextAction(owner.leaseId, owner, { ordinary: !owner.autoMergeRecoveryPath }) +
+            unverifiedNextAction(owner.leaseId, owner, {
+              ordinary: !owner.autoMergeRecoveryPath,
+              recovery: owner.mode === 'recovery',
+            }) +
             '\n'
         );
       }
@@ -2493,18 +2560,30 @@ function takeover(paths, options) {
   } finally {
     rmSync(takeoverLock, { force: true });
   }
+  // The replacement keeps the record, so whoever now holds the recovery lease is told what it holds.
+  const heldRecord = landingRecordText(replacement);
+  const heldText = heldRecord
+    ? ' ' +
+      heldRecord +
+      (replacement.blockedRecoveryLandedSha
+        ? ' Do not repeat the landing; end the recovery lease with the release action and run `npm run main:freeze`.'
+        : ' Do not repeat the landing before refs/heads/main has been checked against the pinned values (main:landing status prints them); then end the recovery lease with the release action and run `npm run main:freeze`.')
+    : '';
   boardNote(
     paths,
     'Main landing recovery ownership transferred to Luna xhigh. Previous lease ' +
       current.leaseId +
       ' is archived at ' +
       archived +
-      '. Git state was not changed; inspect and preserve it before recovery.'
+      '. Git state was not changed; inspect and preserve it before recovery.' +
+      heldText
   );
   process.stdout.write(
     'recovery ownership recorded as lease ' +
       replacement.leaseId +
-      '. Git state is unchanged; preserve the old worktree and refs before any reset, abort, detach, or replacement.\n'
+      '. Git state is unchanged; preserve the old worktree and refs before any reset, abort, detach, or replacement.' +
+      heldText +
+      '\n'
   );
   return 0;
 }
@@ -2524,11 +2603,13 @@ function releaseStale(paths, options) {
   const controlLock = acquireRecoveryControl(paths, current);
   let archived;
   let leaseRemoved = false;
+  let released;
   try {
     const latest = readOwner(paths);
     if (!latest || latest.leaseId !== token || latest.mode !== 'landing') {
       throw new Error('landing lease changed while stale release was starting');
     }
+    released = latest;
     if (!cleanMain(paths)) {
       throw new Error('main has dirty files or Git operation markers; stale release is only for a clean main worktree');
     }
@@ -2540,14 +2621,21 @@ function releaseStale(paths, options) {
   } finally {
     if (!leaseRemoved) rmSync(controlLock, { force: true });
   }
+  // The archived record keeps what the lease said about a landing; say it here too, with what to do next.
+  const releasedRecord = landingRecordText(released);
+  const releasedText = releasedRecord ? ' ' + releasedRecord + afterEndingLandingText(released) : '';
   boardNote(
     paths,
     'Released stale main landing lease ' +
       token +
       ' after owner-stop confirmation. Main was clean; archived record: ' +
-      archived
+      archived +
+      (releasedText ? '.' : '') +
+      releasedText
   );
-  process.stdout.write('stale landing lease released; main was clean and the owner record was archived.\n');
+  process.stdout.write(
+    'stale landing lease released; main was clean and the owner record was archived.' + releasedText + '\n'
+  );
   return 0;
 }
 
@@ -2666,7 +2754,12 @@ function releaseRecovery(paths, options) {
     throw new Error('recovery lease token does not match the current owner');
   }
   releaseLock(paths, token);
-  process.stdout.write('recovery lease released; main is clean and has no operation markers.\n');
+  const releasedRecord = landingRecordText(owner);
+  process.stdout.write(
+    'recovery lease released; main is clean and has no operation markers.' +
+      (releasedRecord ? ' ' + releasedRecord + afterEndingLandingText(owner) : '') +
+      '\n'
+  );
   return 0;
 }
 
@@ -2770,7 +2863,9 @@ export function formatBlockedRecovery(report) {
   if (report.recoverable && report.eligible) {
     text += ' Paid confirmed agent, after checking the owner process tree stopped: ' + report.command;
   } else if (!report.recoverable) {
-    text += ' Preserve the checkout; use the documented four-hour takeover path.';
+    text += report.landingRecord
+      ? ' Preserve the checkout; recover-blocked refuses this lease, which records a landing.'
+      : ' Preserve the checkout; use the documented four-hour takeover path.';
   }
   return text;
 }
@@ -2794,7 +2889,11 @@ function recoverableNoteText(report, leaseId) {
     String(leaseId).slice(0, 8) +
     ' owner is stopped and main holds ' +
     safeText(report.kind + ': ' + report.detail, 200) +
-    '. This state is never auto-recovered; preserve it and use the four-hour takeover path.'
+    (report.landingRecord
+      ? '. ' +
+        report.landingRecord +
+        ' This state is never auto-recovered and recover-blocked refuses it; preserve the checkout and tell the coordinator.'
+      : '. This state is never auto-recovered; preserve it and use the four-hour takeover path.')
   );
 }
 
@@ -2849,11 +2948,14 @@ export function reportBlockedRecovery(
     }
   }
   const judgedAt = clock();
+  // recover-blocked refuses a lease that records a landing, so it is never reported as recoverable either.
+  const recoverable = block.recoverable && !holdsLanding(owner);
   const report = {
     leaseId: owner.leaseId,
     kind: block.kind,
     detail: block.detail,
-    recoverable: block.recoverable,
+    landingRecord: landingRecordText(owner),
+    recoverable,
     signature: block.signature,
     ownerProcess: pids.owner === false ? 'stopped' : pids.owner === true ? 'alive' : 'unknown',
     eligible: false,
@@ -2861,9 +2963,9 @@ export function reportBlockedRecovery(
     windowMs: RECOVERY_WINDOW_MS,
     fast: false,
     remainingMs: null,
-    command: block.recoverable ? recoveryCommand(owner.leaseId) : null,
+    command: recoverable ? recoveryCommand(owner.leaseId) : null,
   };
-  if (block.recoverable) {
+  if (recoverable) {
     const evaluation = evaluateRecoveryWindow(owner, block.kind, judgedAt, pids, {
       ...blockedRecoveryTiming(),
       currentSignature: block.signature,
@@ -2877,7 +2979,7 @@ export function reportBlockedRecovery(
     });
   }
   const ownerStopped = pids.owner === false && (owner.owner?.childPid == null || pids.child === false);
-  const noteWanted = block.recoverable ? report.eligible : ownerStopped;
+  const noteWanted = recoverable ? report.eligible : ownerStopped;
   const noteKey = block.signature ?? 'report:' + block.kind + ':' + block.detail;
   if (mayWrite && noteWanted && mayPostRecoverableNote(owner, noteKey, judgedAt)) {
     if (post(paths, recoverableNoteText(report, owner.leaseId)) !== false) {
@@ -3226,14 +3328,13 @@ export function landedState(paths, pins) {
  * What an operator does after a landing landed the commit but did not finish. `ordinary` is the normal land
  * path (the designated main checkout itself), otherwise a recover-blocked replacement checkout.
  */
-function landedNextAction(leaseId, { ordinary = false } = {}) {
+function landedNextAction(leaseId, { ordinary = false, recovery = false } = {}) {
   return (
     (ordinary
       ? 'Do not run the landing again. Fix the cause, then from the designated main checkout run '
       : 'Do not run recover-blocked or the landing again. Fix the cause, then from the replacement checkout run ') +
-    '`npm run main:landing -- release-stale --token ' +
-    leaseId +
-    ' --confirm-owner-stopped` and then `npm run main:freeze`.'
+    endLeaseCommand(leaseId, { recovery }) +
+    ' and then `npm run main:freeze`.'
   );
 }
 
@@ -3242,20 +3343,18 @@ function landedNextAction(leaseId, { ordinary = false } = {}) {
  * the pinned values, then release the lease the same way either answer, and never repeat the landing blind. A
  * recovery-created lease is released from the replacement checkout, as for a landed one.
  */
-function unverifiedNextAction(leaseId, pins, { ordinary = true } = {}) {
+function unverifiedNextAction(leaseId, pins, { ordinary = true, recovery = false } = {}) {
   const mainSha = safeText(pins?.mainSha ?? 'the reviewed main tip', 80);
-  const landedAs = [pins?.mainSha, pins?.incomingSha, pins?.treeSha]
-    .map((value) => safeText(value ?? '?', 80))
-    .join(' ');
+  const landedAs = pinnedLandingValues(pins);
   return (
     (ordinary ? 'Do not run the landing again.' : 'Do not run recover-blocked or the landing again.') +
     ' Run `git show -s --format="%P %T" refs/heads/main`: if it prints "' +
     landedAs +
     '" the commit landed, so from ' +
     (ordinary ? 'the designated main checkout' : 'the replacement checkout') +
-    ' run `npm run main:landing -- release-stale --token ' +
-    leaseId +
-    ' --confirm-owner-stopped` and then `npm run main:freeze`; if refs/heads/main is still ' +
+    ' run ' +
+    endLeaseCommand(leaseId, { recovery }) +
+    ' and then `npm run main:freeze`; if refs/heads/main is still ' +
     mainSha +
     ' nothing landed, so release the lease the same way and retry the same pinned landing; if it cannot be read or ' +
     'prints anything else, tell the coordinator and leave the lease in place.'
