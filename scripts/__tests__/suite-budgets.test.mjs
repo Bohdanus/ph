@@ -164,6 +164,7 @@ const BUDGETED = [
   'publish-main-ssh.test.mjs',
   'publish-main.cli.review.test.mjs',
   'qualify-filters-source-identity.test.mjs',
+  'filter-gpu-surface.git.review.test.mjs',
   'quiet-command.test.mjs',
   'reconcile-report.test.mjs',
   'recover-stale-auto-merge.test.mjs',
