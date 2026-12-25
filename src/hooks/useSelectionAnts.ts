@@ -80,6 +80,14 @@ const MAX_SELECTION_OUTLINE_DIMENSION = 16_384;
 let selectionOutlineCacheBytes = 0;
 let selectionOutlineCacheEntries = 0;
 
+/** Read-only view of the cached outlines, mask text and canvases, for a memory census. */
+export function selectionOutlineCacheHoldings(): readonly unknown[] {
+  return [...selectionOutlineCache].flatMap(([data, entries]) => [
+    data,
+    ...entries.map((entry) => entry.outline.canvas),
+  ]);
+}
+
 function cacheSelectionOutline(mask: RasterSelectionMask, outline: SelectionRasterOutline): void {
   const bytes = outline.canvas.width * outline.canvas.height * 4;
   if (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes > MAX_SELECTION_OUTLINE_CACHE_BYTES) return;

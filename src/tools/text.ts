@@ -1362,6 +1362,11 @@ export function clearTextRasterCache(): void {
   textRasterCache.clear();
 }
 
+/** Read-only view of the cached text surfaces and their keys, for a memory census. */
+export function textRasterCacheHoldings(): readonly (string | OffscreenCanvas)[] {
+  return [...textRasterCache].flat();
+}
+
 function textCacheKey(size: { width: number; height: number }, args: TextToolArgs, backingScale: number): string {
   return JSON.stringify({
     size,

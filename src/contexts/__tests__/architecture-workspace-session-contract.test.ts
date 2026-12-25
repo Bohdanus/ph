@@ -1140,6 +1140,10 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'app-global',
     'the shared WebGL2 runner with its canvas and context listeners, created on first use and replaced within the lifecycle budget; a device resource, not session data',
   ],
+  'src/filters/webgl2-filter-runner.ts liveRunResources': [
+    'app-global',
+    'how many GPU runs hold textures right now, read by the memory census; a device resource, not session data',
+  ],
   'src/filters/webgl2-filter-runner.ts lifecycle': [
     'app-global',
     'the GPU lifecycle (available, lost, restoring, blocked) and its creation budget; a device state, not session data',
@@ -1412,7 +1416,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const containers = moduleLevelContainers();
     expect(containers.filter((c) => !Object.hasOwn(MODULE_CONTAINERS, c))).toEqual([]);
     expect(Object.keys(MODULE_CONTAINERS).filter((c) => !containers.includes(c))).toEqual([]);
-    expect(containers.length).toBe(49);
+    expect(containers.length).toBe(50);
   });
 
   it('the known mutable tables are still declared in source', () => {
