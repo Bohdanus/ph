@@ -52,7 +52,8 @@ import {
   type AffineTransform,
 } from './affine-transform.ts';
 import type { HistoryTimeline } from './history-timeline.ts';
-import type { HistoryItem, NewHistoryItem } from './history-types.ts';
+import type { DocumentFrameHistoryArgs, HistoryItem, NewHistoryItem } from './history-types.ts';
+import { isResampleMethod } from './image-size.ts';
 import { createHistoryItem } from './history-utils.ts';
 import { isCanonicalRasterSelectionMask } from '../util/selection-mask.ts';
 import {
@@ -303,6 +304,7 @@ function durableEntryShapeProblem(value: unknown): string | null {
       break;
     case 'set-document-frame':
       requiredOperationKeys = ['kind', 'previous', 'next'];
+      optionalOperationKeys = ['resample'];
       operationShapeReason = 'the durable set-document-frame operation does not have the canonical shape';
       break;
     case 'transform-document':
@@ -345,7 +347,9 @@ function durableEntryShapeProblem(value: unknown): string | null {
     (operation.kind === 'apply-affine-transform' && !hasCanonicalAffineTransform(operation.transform)) ||
     (operation.kind === 'apply-filter' && !hasCanonicalDurableFilter(operation.filter)) ||
     (operation.kind === 'set-document-frame' &&
-      (!hasCanonicalDocumentFrame(operation.previous) || !hasCanonicalDocumentFrame(operation.next))) ||
+      (!hasCanonicalDocumentFrame(operation.previous) ||
+        !hasCanonicalDocumentFrame(operation.next) ||
+        (operation.resample !== undefined && !isResampleMethod(operation.resample)))) ||
     (operation.kind === 'transform-document' &&
       (!hasCanonicalDocumentFrame(operation.previous) ||
         !hasCanonicalDocumentFrame(operation.next) ||
@@ -369,7 +373,7 @@ function durableEntryShapeProblem(value: unknown): string | null {
       !hasCanonicalDataKeys(provenance, ['actionName'], ['toolName', 'command']) ||
       typeof provenance.actionName !== 'string' ||
       (provenance.toolName !== undefined && typeof provenance.toolName !== 'string') ||
-      (provenance.command !== undefined && provenance.command !== 'canvas-size')
+      (provenance.command !== undefined && provenance.command !== 'canvas-size' && provenance.command !== 'image-size')
     ) {
       return malformed;
     }
@@ -1745,9 +1749,10 @@ function validatePlannedDurableEntryUnchecked(
     if (planned.operation.kind !== 'set-document-frame' && planned.operation.kind !== 'transform-document') {
       return `a document frame change produced a "${planned.operation.kind}" operation`;
     }
-    const args = entry.args as
-      { previousFrame?: DocumentFrame; nextFrame?: DocumentFrame; transform?: AffineTransform } | undefined;
+    const args = entry.args as Partial<DocumentFrameHistoryArgs> | undefined;
     if (!args?.nextFrame) return 'a document frame change has no next frame';
+    const plannedResample = planned.operation.kind === 'set-document-frame' ? planned.operation.resample : undefined;
+    if (plannedResample !== args.resample) return 'the durable resampling does not match the legacy entry';
     // Whether the planned `next` is a DOCUMENT FRAME is a separate question from
     // whether it equals the legacy arg, and `sameFrame` cannot answer it: it
     // compares structure, so a 0x0 next frame matches a 0x0 legacy arg perfectly

@@ -11,6 +11,7 @@ import { useStore } from '../../contexts/StoreContext.tsx';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import type { Pos, RectXYSorted, Size } from '../../contexts/general-types.ts';
 import type { DocumentFrameHistoryArgs, HistoryItem } from '../../contexts/history-types.ts';
+import { scaleLayerPos } from '../../contexts/image-size.ts';
 import {
   documentFrameFromSize,
   documentFrameSize,
@@ -90,16 +91,18 @@ function getHistoryFrameBounds(
   historyIndex: number,
   currentFrame: DocumentFrame
 ): DocumentFrame {
-  let x = currentFrame.x;
-  let y = currentFrame.y;
-  let right = currentFrame.x + currentFrame.width;
-  let bottom = currentFrame.y + currentFrame.height;
+  let bounds: DocumentFrame | null = null;
   const includeFrame = (candidate: unknown) => {
     if (!isValidDocumentFrame(candidate)) return;
-    x = Math.min(x, candidate.x);
-    y = Math.min(y, candidate.y);
-    right = Math.max(right, candidate.x + candidate.width);
-    bottom = Math.max(bottom, candidate.y + candidate.height);
+    if (!bounds) {
+      bounds = candidate;
+      return;
+    }
+    const x = Math.min(bounds.x, candidate.x);
+    const y = Math.min(bounds.y, candidate.y);
+    const right = Math.max(bounds.x + bounds.width, candidate.x + candidate.width);
+    const bottom = Math.max(bounds.y + bounds.height, candidate.y + candidate.height);
+    bounds = { x, y, width: right - x, height: bottom - y };
   };
 
   for (const item of history.slice(0, historyIndex + 1)) {
@@ -108,10 +111,18 @@ function getHistoryFrameBounds(
     // A disabled frame action still establishes the replay baseline and its pixels remain in the
     // layer sources. Later active crops can therefore leave those original bounds recoverable.
     includeFrame(args?.previousFrame);
+    if (args?.resample !== undefined) {
+      // Image Size scaled the retained pixels too, so the bounds before it are scaled with them.
+      if (item.disabled) continue;
+      if (bounds && isValidDocumentFrame(args.previousFrame) && isValidDocumentFrame(args.nextFrame)) {
+        bounds = scaleLayerPos(bounds, args.previousFrame, args.nextFrame);
+      }
+    }
     includeFrame(args?.nextFrame);
   }
+  includeFrame(currentFrame);
 
-  return { x, y, width: right - x, height: bottom - y };
+  return bounds ?? currentFrame;
 }
 
 /** The fixed frame containing the visible frame and retained pixels used by the live preview. */

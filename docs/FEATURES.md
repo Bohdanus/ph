@@ -48,7 +48,7 @@ platform limit.
 
 | Area              | Status      | The gap in one line                                                                                          |
 | ----------------- | ----------- | ------------------------------------------------------------------------------------------------------------ |
-| Document model    | `partial`   | One document, no colour mode, no Image Size                                                                  |
+| Document model    | `partial`   | One document, no colour mode; Image Size has no resolution and refuses text, shapes and live filters         |
 | Open / import     | `partial`   | No PSB, RAW, HEIF, PDF; 8-bit RGB PSD only                                                                   |
 | Export            | `partial`   | No PDF/HEIF/HDR; PSD writer drops groups, text and masks                                                     |
 | Selection         | `divergent` | Compound contours with derived masks, not a persistent alpha channel; no full selection commands or channels |
@@ -86,9 +86,26 @@ Background layer too. An odd change at a centred anchor puts the extra pixel on 
 and bottom, for growth and for shrinking (this app's rule: Adobe does not document one).
 Growth past the PSD limits, 30,000 pixels per side or 67,108,864 in total, is refused.
 
+`Image > Image Size` (`ImageSizeDialog.tsx`, `useLayer.ts` — `applyImageSize()`,
+`image-size.ts`) resamples the whole document to a width and height in pixels or percent,
+with the aspect ratio kept unless `Constrain aspect ratio` is switched off. Every raster
+layer, hidden and locked ones included, gets new pixels and a scaled place; its name, order,
+opacity, fill, blend mode and lock stay, and pixels outside the frame are kept. Nothing is
+flattened or cropped. Two methods are offered: `Nearest neighbour`, and `Smooth`, which is the
+browser's own high-quality canvas filter. Neither claims to match a Photoshop method. A text
+or shape layer, or a layer with an editable filter or transform, refuses the whole command,
+and the reason names the layer. An active selection is cleared by the same history entry, and
+undo brings it back. Before anything is allocated the command checks the PSD limits, which
+count the document and all its layers together because autosave writes a PSD, and a limit of
+134,217,728 pixels for the old and new layers together (`raster-limits.ts` —
+`MAX_IMAGE_SIZE_PIXELS`). Undo, redo and entry toggles compute the resize again.
+
 **Status:** `partial`
 
-**Gap:** One document at a time. No colour mode or bit depth. No Image Size dialog.
+**Gap:** One document at a time. No colour mode or bit depth.
+Image Size has no physical units, no resolution (ppi) and no Resample off, all of which need a
+stored resolution (PEWORK-1315), and does not scale layer styles, which the app does not have.
+It has not been measured against Photoshop.
 Canvas Size has no units other than pixels and no canvas extension colour. DPI
 is a one-shot conversion at New time and is never stored on the document
 (`NewImageDialog.tsx` — `NewImageDialogProps`, whose comment records why
@@ -356,7 +373,7 @@ Help. Adobe says Photoshop's legacy 3D features were removed as of July 2024
 **This app:** six menu hosts — `file`, `tools`, `image`, `edit`, `view`, `window`
 (`DesktopHeader.tsx` — the six hosts `menuHostRefs` addresses). File has New, Open,
 Save. Tools lists every rail tool. Image carries one submenu, `Adjustments`, holding
-Adobe's item list, and `Canvas Size…`. The submenu has **three enabled** — `Brightness/Contrast`, `Desaturate` and
+Adobe's item list, `Image Size…` and `Canvas Size…`. The submenu has **three enabled** — `Brightness/Contrast`, `Desaturate` and
 `Invert` — and nineteen **disabled** (`DesktopHeader.tsx` — `ADJUSTMENTS_ITEMS`); a disabled item
 records a capability
 the app does not have rather than faking it. `Invert` is also disabled while the active layer
@@ -368,9 +385,9 @@ the latter uses the active workspace fit and device-pixel ratio.
 **Status:** `divergent`
 
 **Gap:** The Layer, Type, Select, Filter and Help menus do not exist, and
-Image and Edit remain partial — Image has no Mode, Image Size, Crop,
+Image and Edit remain partial — Image has no Mode, Crop,
 Trim or Canvas Rotation, and Edit has nothing but Free Transform. So Undo, Cut, Copy,
-Paste, Image Size, Layer Mask, Clipping Mask, Group, Merge, Select All,
+Paste, Layer Mask, Clipping Mask, Group, Merge, Select All,
 Deselect (both on the keyboard only), Modify, the Filter gallery, Rulers, Guides and
 Print are unreachable from the menu bar — several are unreachable entirely. Legacy
 3D is not listed as a gap because Adobe removed those features.

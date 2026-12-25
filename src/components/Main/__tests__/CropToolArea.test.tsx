@@ -641,6 +641,28 @@ describe('CropToolArea', () => {
       expect(backingPixels * 5).toBeLessThanOrEqual(16_777_216);
     });
 
+    it('scales the retained bounds from before an Image Size', () => {
+      const cropped = { x: 0, y: 0, width: 400, height: 300 };
+      const resized = { x: 0, y: 0, width: 200, height: 150 };
+      storeState.documentFrame = resized;
+      storeState.totalSize = { width: 200, height: 150 };
+      const full = { x: 0, y: 0, width: 800, height: 600 };
+      const args = { previousFrame: cropped, nextFrame: resized, command: 'image-size', resample: 'smooth' };
+      storeState.history = [
+        { actionName: SET_DOCUMENT_FRAME_ACTION, args: { previousFrame: full, nextFrame: cropped } },
+        { actionName: SET_DOCUMENT_FRAME_ACTION, args },
+      ];
+      storeState.historyIndex = 1;
+      vi.mocked(drawLayersToCanvas).mockReturnValue(true);
+      vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(createGuideContext() as never);
+
+      render(<CropToolArea className="test" overlayCtxRef={overlayCtxRef} />);
+      act(() => {
+        useRectProps.current!.onRepaint?.({ x1: 0, y1: 0, x2: 200, y2: 150 });
+      });
+      expect(vi.mocked(drawLayersToCanvas).mock.calls[0]?.[2]).toEqual({ x: 0, y: 0, width: 400, height: 300 });
+    });
+
     it('previews a retained union just larger than one crop frame', () => {
       devicePixelRatioState.current = 2;
       const previousFrame = { x: 0, y: 0, width: 4096, height: 4096 };

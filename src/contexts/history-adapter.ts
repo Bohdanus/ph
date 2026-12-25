@@ -26,7 +26,8 @@ import {
   toLayerSnapshot,
 } from './history-model.ts';
 import { durableEntryProvenance } from './history-provenance.ts';
-import type { HistoryItem } from './history-types.ts';
+import type { DocumentFrameHistoryArgs, HistoryItem } from './history-types.ts';
+import { isResampleMethod, scaleLayerPos } from './image-size.ts';
 import {
   isLayerBlendMode,
   type Layer,
@@ -682,9 +683,15 @@ export function deriveSetDocumentFrameEntry(
   item: HistoryItem,
   currentFrame: DocumentFrame
 ): DurableHistoryEntry | null {
-  const args = item.args as
-    { previousFrame?: DocumentFrame; nextFrame?: DocumentFrame; transform?: AffineTransform } | undefined;
+  const args = item.args as Partial<DocumentFrameHistoryArgs> | undefined;
   if (!isValidDocumentFrame(args?.nextFrame)) return null;
+  // Legacy replay refuses the whole navigation for such an entry, so the shadow must not carry a plain frame change.
+  if (
+    args.resample !== undefined &&
+    (!isResampleMethod(args.resample) || !isValidDocumentFrame(args.previousFrame) || args.transform !== undefined)
+  ) {
+    throw new UnsupportedHistoryFeatureError(`Image Size entry ${item.id} is malformed`);
+  }
   let transform: AffineTransform | null = null;
   if (args?.transform !== undefined) {
     try {
@@ -698,7 +705,12 @@ export function deriveSetDocumentFrameEntry(
   const operation =
     transform && !isIdentityAffineTransform(transform)
       ? Object.freeze({ kind: 'transform-document' as const, previous, next, transform })
-      : Object.freeze({ kind: 'set-document-frame' as const, previous, next });
+      : Object.freeze({
+          kind: 'set-document-frame' as const,
+          previous,
+          next,
+          ...(args.resample !== undefined ? { resample: args.resample } : {}),
+        });
   return entry(item, operation, isEntryEnabled(item));
 }
 
@@ -1016,7 +1028,7 @@ function duplicateChangesLegacyState(
         ([layerId, order]) => layersBefore.get(layerId)?.order !== order
       );
     case 'set-document-frame':
-      return !isEqual(frameBefore, operation.next);
+      return operation.resample !== undefined || !isEqual(frameBefore, operation.next);
     case 'transform-document':
       return !isEqual(frameBefore, operation.next) || !isIdentityAffineTransform(operation.transform);
     case 'set-selection':
@@ -1426,7 +1438,16 @@ export function legacyHistoryToDurable(
         const frameEntry = deriveSetDocumentFrameEntry(item, currentFrame);
         if (frameEntry) {
           operation = frameEntry.operation;
-          if (frameEntry.enabled) currentFrame = { ...(frameEntry.operation as { next: DocumentFrame }).next };
+          if (frameEntry.enabled) {
+            currentFrame = { ...(frameEntry.operation as { next: DocumentFrame }).next };
+            if (operation.kind === 'set-document-frame' && operation.resample !== undefined) {
+              const { previous, next } = operation;
+              for (const [id, layer] of currentLayers) {
+                currentLayers.set(id, cloneLayerSnapshot({ ...layer, pos: scaleLayerPos(layer.pos, previous, next) }));
+              }
+              currentSelections = selectionSnapshot();
+            }
+          }
         } else {
           // `replayHistory` drops a frame action whose `nextFrame` is not valid:
           // its `SET_DOCUMENT_FRAME_ACTION` arm guards the assignment with

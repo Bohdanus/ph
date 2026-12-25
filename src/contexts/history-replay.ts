@@ -30,6 +30,7 @@ import { classifyHistoryProcessor } from '../tools/historyProcessorClassificatio
 import type { ActionType } from '../util/constants.ts';
 import { requireCanvasFilter } from '../util/canvas-filter.ts';
 import type { RepositionToolArgs } from '../tools/reposition.ts';
+import { isResampleMethod, resizeLayers } from './image-size.ts';
 import { getTransformFromHistoryArgs, isTrapezoidOnlyTransform } from './affine-transform.ts';
 import {
   activeSelectionIdFromSnapshot,
@@ -231,6 +232,21 @@ export function replayHistory(
       const frameArgs = args as DocumentFrameHistoryArgs | undefined;
       const nextFrame = frameArgs?.nextFrame;
       if (!isValidDocumentFrame(nextFrame)) continue;
+
+      if (frameArgs?.resample !== undefined) {
+        const { previousFrame, resample, transform } = frameArgs;
+        try {
+          if (!isResampleMethod(resample) || !isValidDocumentFrame(previousFrame) || transform !== undefined) {
+            throw new TypeError('Image Size history value is malformed');
+          }
+          // Recomputed from the layers as replayed, so switching an earlier entry off or on is honoured.
+          layers = resizeLayers(layers, previousFrame, nextFrame, resample);
+        } catch (error) {
+          throw new HistoryReplayEntryError(item.id, actionName, error);
+        }
+        selections = [];
+        activeSelectionId = null;
+      }
 
       let transform = frameArgs?.transform;
       if (transform !== undefined) {

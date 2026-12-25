@@ -4,6 +4,7 @@ import type { AffineTransform } from './affine-transform.ts';
 import type { LayerId } from './layer-types.ts';
 import type { ActionType } from '../util/constants.ts';
 import type { VectorToolName } from './tool-types.ts';
+import type { ResampleMethod } from './image-size.ts';
 
 /** An id is only meaningful through the runtime asset registry. */
 export type AssetId = string & { readonly __assetId: unique symbol };
@@ -152,6 +153,11 @@ export type DurableOperation =
       kind: 'set-document-frame';
       previous: DocumentFrame;
       next: DocumentFrame;
+      /**
+       * Image Size. Every layer is resampled from `previous` to `next` (`image-size.ts`) and the
+       * selection is cleared. Absent means only the frame moves, as for Crop and Canvas Size.
+       */
+      resample?: ResampleMethod;
     }>
   | Readonly<{
       kind: 'transform-document';
@@ -201,11 +207,14 @@ export type DurableHistoryEntry<Op extends DurableOperation = DurableOperation> 
   operation: Op;
 }>;
 
+/** The commands other than Crop that move the document frame. */
+export type DocumentFrameCommand = 'canvas-size' | 'image-size';
+
 export type DurableEntryProvenance = Readonly<{
   actionName: ActionType;
   toolName?: string;
   /** Which command moved the document frame. Absent means Crop. */
-  command?: 'canvas-size';
+  command?: DocumentFrameCommand;
 }>;
 
 export type HistoryEntry = DurableHistoryEntry;

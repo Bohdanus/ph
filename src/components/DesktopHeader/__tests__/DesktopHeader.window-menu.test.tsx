@@ -83,6 +83,7 @@ describe('DesktopHeader Window menu', () => {
         fileName: 'x',
         hasUnsavedChanges: false,
         totalSize: { width: 1, height: 1 },
+        layers: {},
         documentFrame: { x: 0, y: 0, width: 1, height: 1 },
         hasImage: true,
         toolName: 'draw',

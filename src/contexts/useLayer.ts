@@ -37,6 +37,7 @@ import {
 } from '../hooks/filter-gallery-draft.ts';
 import { assertWithinDocumentPixelBudget } from './raster-utils.ts';
 import { type CanvasAnchor, canvasSizeFrame, canvasSizeRefusal } from './canvas-size.ts';
+import { imageSizeRefusal, type ResampleMethod, resizeLayers } from './image-size.ts';
 
 import type { BlankImageParams, FileImageParams, FullArgs, ToolArgs, ToolName } from './tool-types.ts';
 import {
@@ -87,7 +88,7 @@ import { normalizeBlurToolArgs } from '../tools/blur.ts';
 import { canvasRectToLocal } from '../util/rect.ts';
 import type { RepositionToolArgs } from '../tools/reposition.ts';
 import type { TransformToolArgs } from '../tools/transform.ts';
-import type { HistoryItem, NewHistoryItem } from './history-types.ts';
+import type { DocumentFrameHistoryArgs, HistoryItem, NewHistoryItem } from './history-types.ts';
 import { createHistoryItem } from './history-utils.ts';
 import { planHistoryAppend } from './history-append.ts';
 import { derivedLayerPropertyPatch, isSetLayerPropertiesAction } from './history-adapter.ts';
@@ -2423,11 +2424,15 @@ export const useLayers = () => {
     return drawResult;
   }
 
-  /** The one history writer for a document frame change, shared by Crop and Canvas Size. */
+  /** The one history writer for a document frame change, shared by Crop, Canvas Size and Image Size. */
   const commitDocumentFrame = (
     current: ReturnType<typeof getCurrentState>,
     nextFrame: DocumentFrame,
-    { documentTransform, command }: { documentTransform?: AffineTransform; command?: 'canvas-size' } = {}
+    {
+      documentTransform,
+      command,
+      resample,
+    }: { documentTransform?: AffineTransform } & Pick<DocumentFrameHistoryArgs, 'command' | 'resample'> = {}
   ): boolean => {
     const currentFrame = current.documentFrame ?? documentFrameFromSize(current.totalSize);
     // The append boundary derives the same durable entry as the adapter. The
@@ -2441,6 +2446,7 @@ export const useLayers = () => {
         nextFrame,
         ...(documentTransform ? { transform: documentTransform } : {}),
         ...(command ? { command } : {}),
+        ...(resample ? { resample } : {}),
       },
     } as const;
     let planned: ReturnType<typeof planHistoryAppend> | undefined;
@@ -2475,18 +2481,36 @@ export const useLayers = () => {
         return false;
       }
     }
+    if (resample) {
+      try {
+        nextLayers = resizeLayers(current.layers, currentFrame, nextFrame, resample);
+      } catch (error) {
+        console.warn('applyImageSize could not resample every layer, so nothing was changed', error);
+        return false;
+      }
+    }
     dispatch({
       type: 'COMMIT_DOCUMENT_EDIT',
       payload: {
         updates: {
           documentFrame: nextFrame,
           totalSize: documentFrameSize(nextFrame),
-          ...(documentTransform ? { layers: nextLayers } : {}),
+          ...(documentTransform || resample ? { layers: nextLayers } : {}),
+          // Replay clears the selection at this entry too, so undo brings it back.
+          ...(resample && current.selections.length > 0
+            ? {
+                selections: [],
+                activeSelectionId: null,
+                selectionDraft: { status: 'idle' as const },
+                selectionCleared: { status: 'cleared' as const, version: (current.selectionCleared?.version ?? 0) + 1 },
+              }
+            : {}),
         },
         historyItem: entry,
         ...(planned ? { durableEntry: planned.durableEntry, durableDiagnostics: planned.diagnostics } : {}),
       },
     });
+    if (resample) requestPresentations(Object.values(nextLayers));
     return true;
   };
 
@@ -2567,6 +2591,44 @@ export const useLayers = () => {
     const current = getCurrentState();
     const currentFrame = current.documentFrame ?? documentFrameFromSize(current.totalSize);
     return commitDocumentFrame(current, canvasSizeFrame(currentFrame, size, anchor), { command: 'canvas-size' });
+  };
+
+  /**
+   * `Image > Image Size`: resamples every layer, hidden and locked ones included, and scales its place,
+   * as one entry. Pixels outside the frame are kept. An active selection is cleared by the same entry.
+   *
+   * Returns null when it is done, or the reason nothing was changed. All sizes are checked before
+   * anything is allocated, and also before another tool's finished edit is committed: that edit can
+   * itself be what Image Size cannot resize. The edit then becomes its own entry, as for Canvas Size.
+   */
+  const applyImageSize = (size: Size, method: ResampleMethod): string | null => {
+    const busy = 'The image could not be resized now. Finish the current edit, then try again.';
+    const requested = getCurrentState();
+    if (!isStoreMounted() || isDocumentGestureOpen() || !renderSnapshotIsCurrent(requested)) return busy;
+    // A crop box is stored relative to the frame, and an open text box would become a text layer.
+    const toolArgs = currentArgsRef.current;
+    if ((toolArgs?.toolName === 'crop' || toolArgs?.toolName === 'text') && toolArgs.rect) return busy;
+    if (size.width === requested.totalSize.width && size.height === requested.totalSize.height) return null;
+
+    const refusalIn = (state: typeof requested, staged: LayersRecord) =>
+      imageSizeRefusal(size, state.documentFrame ?? documentFrameFromSize(state.totalSize), staged);
+    // A filter draft is discarded below, never committed, so it does not count.
+    const drafts = filterGalleryDraftPreviews();
+    const staged = { ...requested.layers };
+    for (const [id, preview] of Object.entries(previewLayersRef.current)) {
+      if (staged[id] && !drafts.has(preview)) staged[id] = preview.layer;
+    }
+    const refusal = refusalIn(requested, staged);
+    if (refusal !== null) return refusal;
+
+    discardFilterGalleryDraftsBeforeLayerCommand();
+    if (commitDirtyTool(false, undefined, { baseLayers: requested.layers }) === null) return busy;
+    const current = getCurrentState();
+    const committedRefusal = refusalIn(current, current.layers);
+    if (committedRefusal !== null) return committedRefusal;
+    const { x, y } = current.documentFrame ?? documentFrameFromSize(current.totalSize);
+    const applied = commitDocumentFrame(current, { x, y, ...size }, { command: 'image-size', resample: method });
+    return applied ? null : 'The image could not be resized. There may not be enough memory.';
   };
 
   async function mergeLayers(name: string): Promise<Layer | null> {
@@ -2930,6 +2992,7 @@ export const useLayers = () => {
     convertBedrockLayer,
     applyDocumentCrop,
     applyCanvasSize,
+    applyImageSize,
     publishSmallCapsTextDraftPreview,
     clearSmallCapsTextDraftPreview,
   };

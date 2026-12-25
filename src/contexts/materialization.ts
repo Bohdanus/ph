@@ -21,6 +21,7 @@ import {
   type PresentationOperation,
 } from './presentation-evaluator.ts';
 import { toOwnedBitmap } from './materialization-bitmap.ts';
+import { resampleRaster } from './image-size.ts';
 // A cycle by design: a Sample All Layers stroke composites the document it was made over, and that
 // composite materializes layers. Only called at run time, never during module evaluation.
 import { composeDurableDocument } from './durable-compositor.ts';
@@ -213,6 +214,16 @@ export async function resolveLayerSourceBitmap(
   layer: DurableReplayLayer,
   request: MaterializationRequest
 ): Promise<ResolvedLayerSourceBitmap> {
+  if (layer.resampledFrom) {
+    const { layer: before, size, method } = layer.resampledFrom;
+    const materialized = await materializeLayer(before, unframedRequest(request));
+    try {
+      const bitmap = resampleRaster(materialized.bitmap, size, method);
+      return { bitmap, release: () => undefined, size, borrowed: false };
+    } finally {
+      materialized.lease.release();
+    }
+  }
   const { source } = layer.snapshot;
   if (source.kind === 'raster') {
     const lease = await request.assetRegistry.resolve(source.assetId, request.signal);
@@ -289,6 +300,13 @@ function closeOwnedBitmap(bitmap: BitmapSource) {
   if (typeof (bitmap as { close?: unknown }).close === 'function') {
     (bitmap as ImageBitmap).close();
   }
+}
+
+/** The request a resampled layer's earlier state is materialized under: its own bounds, on no frame's grid. */
+function unframedRequest(request: MaterializationRequest): MaterializationRequest {
+  const { frame: _frame, pixelGridFrame: _pixelGridFrame, ...rest } = request;
+  void [_frame, _pixelGridFrame];
+  return rest;
 }
 
 /**
@@ -400,6 +418,15 @@ function computeMaterializationKey(
     ...(request.frame ? { frame: request.frame } : {}),
     ...(request.pixelGridFrame ? { pixelGridFrame: request.pixelGridFrame } : {}),
     ...(documentSamples ? { documentSamples } : {}),
+    ...(layer.resampledFrom
+      ? {
+          resampledFrom: [
+            internNestedKey(materializationKeyWithMemo(layer.resampledFrom.layer, unframedRequest(request), memo)),
+            layer.resampledFrom.size,
+            layer.resampledFrom.method,
+          ],
+        }
+      : {}),
   });
 }
 
