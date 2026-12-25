@@ -411,6 +411,26 @@ test.describe('editing two photos', () => {
     expect(dialog.type()).toBe('beforeunload');
   });
 
+  test('the photo row answers Left and Right itself and leaves Enter and Space to its buttons', async ({
+    page,
+  }, testInfo) => {
+    await openA(page, testInfo);
+    await addB(page, testInfo);
+    await tab(page, 1).focus();
+    await page.keyboard.press('ArrowLeft');
+    await expect(tab(page, 0)).toBeFocused();
+    await expect(tab(page, 1), 'moving focus switches nothing').toHaveAttribute('aria-selected', 'true');
+    await page.keyboard.press('Enter');
+    await expect(tab(page, 0)).toHaveAttribute('aria-selected', 'true');
+    await expectCanvas(page, PIXELS_A, 'Enter shows A');
+    await page.keyboard.press('ArrowRight');
+    await expect(tab(page, 1)).toBeFocused();
+    await page.keyboard.press('Space');
+    await expect(tab(page, 1)).toHaveAttribute('aria-selected', 'true');
+    await expectCanvas(page, PIXELS_B, 'Space shows B');
+    await expect(getUndoButton(page), 'no key edited the photo').toBeDisabled();
+  });
+
   test('each photo keeps its own zoom and position', async ({ page }, testInfo) => {
     await openA(page, testInfo);
     await clickToolButton(page, 'hand');
