@@ -18,6 +18,7 @@ export const DOCUMENT_SLICE_KEYS = [
   'fileName',
   'totalSize',
   'documentFrame',
+  'documentResolution',
   'layers',
   'deletedLayers',
   'activeLayerId',

@@ -59,7 +59,7 @@ export type PngHeaderOutcome =
   | Readonly<{ kind: 'invalid'; reason: InvalidReason }>;
 
 /** CRC-32 (ISO 3309, the one PNG uses) of `bytes[from, to)`. Integer operations only. */
-function crc32(bytes: Uint8Array, from: number, to: number): number {
+export function crc32(bytes: Uint8Array, from: number, to: number): number {
   let crc = 0xffffffff;
   for (let i = from; i < to; i += 1) {
     crc ^= bytes[i];

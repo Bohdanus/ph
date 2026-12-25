@@ -160,6 +160,8 @@ export type BlankImageParams = {
 export type NewDocumentBlankParams = {
   color: string;
   opacity: number;
+  /** The new document's pixels per inch. It is the document's and never reaches the layer's source. */
+  resolution?: number;
 } & NewBedrockSize;
 
 export type FileImageParams = {

@@ -521,6 +521,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
         fileName: '',
         totalSize: { width: 0, height: 0 },
         documentFrame: { x: 0, y: 0, width: 0, height: 0 },
+        documentResolution: null,
         layers: {},
         deletedLayers: {},
         activeLayerId: null,

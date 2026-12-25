@@ -4,20 +4,35 @@ import { describe, expect, it, vi } from 'vitest';
 import ImageSizeDialog from '../ImageSizeDialog.tsx';
 import type { Size } from '../../../contexts/general-types.ts';
 
-const setup = (applied: string | null = null, currentSize: Size = { width: 800, height: 600 }) => {
-  const onApply = vi.fn((_size: Size, _method: string) => applied);
+const setup = (
+  applied: string | null = null,
+  currentSize: Size = { width: 800, height: 600 },
+  currentResolution: number | null = null
+) => {
+  const onApply = vi.fn((_size: Size, _method: string | null, _resolution?: number) => applied);
   const onClose = vi.fn();
   const refusalFor = (size: Size) =>
     [size.width, size.height].every((side) => Number.isInteger(side) && side >= 1 && side <= 30000)
       ? null
       : 'Bad size.';
-  render(<ImageSizeDialog currentSize={currentSize} refusalFor={refusalFor} onApply={onApply} onClose={onClose} />);
+  render(
+    <ImageSizeDialog
+      currentSize={currentSize}
+      currentResolution={currentResolution}
+      refusalFor={refusalFor}
+      onApply={onApply}
+      onClose={onClose}
+    />
+  );
   return { onApply, onClose };
 };
 const width = () => screen.getByLabelText('Width');
 const height = () => screen.getByLabelText('Height');
 const type = (field: HTMLElement, value: string) => fireEvent.change(field, { target: { value } });
 const units = (value: string) => type(screen.getByLabelText('Units'), value);
+const resolution = () => screen.getByLabelText('Resolution (pixels/inch)');
+const resample = (value: string) => type(screen.getByLabelText('Resample'), value);
+const newSize = () => screen.getByTestId('image-size-new');
 const submit = () => fireEvent.submit(screen.getByTestId('image-size-dialog-form'));
 
 describe('ImageSizeDialog', () => {
@@ -78,6 +93,95 @@ describe('ImageSizeDialog', () => {
     units('pixels');
     expect(width()).toHaveValue(12347);
     expect(height()).toHaveValue(3);
+  });
+
+  describe('with a resolution', () => {
+    const REFERENCE = { width: 1200, height: 600 };
+
+    it('keeps the pixels with Resample off: 4 x 2 in at 300 becomes 8 x 4 in at 150', () => {
+      const { onApply } = setup(null, REFERENCE, 300);
+      resample('off');
+      expect(screen.getByLabelText('Units')).toHaveValue('inches');
+      expect(width()).toHaveValue(4);
+      expect(height()).toHaveValue(2);
+      type(resolution(), '150');
+      expect(width()).toHaveValue(8);
+      expect(height()).toHaveValue(4);
+      expect(newSize()).toHaveTextContent('1200 × 600 px');
+      submit();
+      expect(onApply).toHaveBeenCalledExactlyOnceWith(REFERENCE, null, 150);
+    });
+
+    it('sets the resolution from a physical size with Resample off', () => {
+      const { onApply } = setup(null, REFERENCE, 300);
+      resample('off');
+      type(width(), '8');
+      expect(height()).toHaveValue(4);
+      expect(resolution()).toHaveValue(150);
+      submit();
+      expect(onApply).toHaveBeenCalledExactlyOnceWith(REFERENCE, null, 150);
+    });
+
+    it('keeps the physical size with Resample on: 4 x 2 in at 150 is 600 x 300', () => {
+      const { onApply } = setup(null, REFERENCE, 300);
+      units('inches');
+      type(resolution(), '150');
+      expect(width()).toHaveValue(4);
+      expect(newSize()).toHaveTextContent('600 × 300 px');
+      submit();
+      expect(onApply).toHaveBeenCalledExactlyOnceWith({ width: 600, height: 300 }, 'smooth', 150);
+    });
+
+    it('keeps the pixels when they are the unit on show', () => {
+      const { onApply } = setup(null, REFERENCE, 300);
+      type(resolution(), '150');
+      expect(screen.getByTestId('image-size-physical')).toHaveTextContent('8 × 4 in');
+      submit();
+      expect(onApply).toHaveBeenCalledExactlyOnceWith(REFERENCE, 'smooth', 150);
+    });
+
+    it('reads centimetres, and gives the exact pixels back', () => {
+      setup(null, { width: 1201, height: 601 }, 300);
+      units('cm');
+      expect(width()).toHaveValue(10.1685);
+      expect(newSize()).toHaveTextContent('1201 × 601 px');
+      type(width(), '2.54');
+      expect(newSize()).toHaveTextContent('300 × 150 px');
+    });
+
+    it('says a missing resolution is assumed, and stores one only once the user depends on it', () => {
+      const { onApply } = setup(null, { width: 720, height: 360 });
+      expect(resolution()).toHaveValue(72);
+      expect(screen.getByTestId('image-size-assumed')).toBeInTheDocument();
+      units('inches');
+      submit();
+      expect(onApply).toHaveBeenLastCalledWith({ width: 720, height: 360 }, 'smooth');
+      type(width(), '5');
+      expect(screen.queryByTestId('image-size-assumed')).toBeNull();
+      submit();
+      expect(onApply).toHaveBeenLastCalledWith({ width: 360, height: 180 }, 'smooth', 72);
+    });
+
+    it.each(['', '0', '-300', '32768'])('refuses the resolution "%s"', (value) => {
+      const { onApply } = setup(null, REFERENCE, 300);
+      type(resolution(), value);
+      expect(screen.getByRole('alert')).toHaveTextContent('from 1 to 32,767');
+      submit();
+      expect(onApply).not.toHaveBeenCalled();
+      units('inches');
+      expect(resolution()).toHaveValue(300);
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('does not check the pixels with Resample off', () => {
+      const { onApply } = setup(null, { width: 40000, height: 10 }, 300);
+      expect(screen.getByRole('alert')).toBeInTheDocument();
+      resample('off');
+      expect(screen.queryByRole('alert')).toBeNull();
+      type(resolution(), '72');
+      submit();
+      expect(onApply).toHaveBeenCalledOnce();
+    });
   });
 
   it.each([

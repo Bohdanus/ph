@@ -48,6 +48,8 @@ export type ImageUploadResponse =
   | {
       image: HTMLImageElement;
       fileName: string;
+      /** Pixels per inch; absent when the file names none that is usable. */
+      resolution?: number;
     };
 
 export type ImageSaveInput = {
@@ -530,6 +532,9 @@ export const FileProvider = ({ children }: FileProviderProps) => {
       const current = getCurrentStoreSnapshot();
       layers = currentLayersForFileInput(current, openedStoreSnapshot, input);
       exportLayers = layers;
+      // Only history changes it, and the line above has refused any other history than the opened one.
+      const resolution = current?.documentResolution ?? null;
+      const named: [resolution?: number] = resolution !== null ? [resolution] : [];
       // Durable export skips the runtime cache. Keep that fast path limited to
       // the exact layer map supplied to and captured by Save, still current at
       // export time. Otherwise export the current live records through legacy.
@@ -702,8 +707,8 @@ export const FileProvider = ({ children }: FileProviderProps) => {
         };
         refreshSnapshotBeforeRasterize();
         const buffer = exportFrame
-          ? await savePsd(exportLayers, exportSize, exportFrame, refreshSnapshotBeforeRasterize)
-          : await savePsd(exportLayers, exportSize, undefined, refreshSnapshotBeforeRasterize);
+          ? await savePsd(exportLayers, exportSize, exportFrame, refreshSnapshotBeforeRasterize, ...named)
+          : await savePsd(exportLayers, exportSize, undefined, refreshSnapshotBeforeRasterize, ...named);
         downloadBlob(new Blob([buffer], { type: 'image/vnd.adobe.photoshop' }), fileName, 'psd');
       } else {
         // Rendered here rather than handed in, so the encoded pixels are the DOCUMENT at
@@ -714,7 +719,13 @@ export const FileProvider = ({ children }: FileProviderProps) => {
           const exported = exportCanvasSize(exportSize, exportFrame);
           exportLease.ensure(exported.width, exported.height, { format, durable: durableExportSelected });
         }
-        await saveImageToDisk(renderExportCanvas(exportLayers, exportSize, exportFrame), fileName, format, quality);
+        await saveImageToDisk(
+          renderExportCanvas(exportLayers, exportSize, exportFrame),
+          fileName,
+          format,
+          quality,
+          ...named
+        );
       }
       if (isCurrentRequest()) {
         saveResolverRef.current?.(quality === undefined ? { fileName, format } : { fileName, format, quality });

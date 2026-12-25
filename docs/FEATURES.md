@@ -48,7 +48,7 @@ platform limit.
 
 | Area              | Status      | The gap in one line                                                                                          |
 | ----------------- | ----------- | ------------------------------------------------------------------------------------------------------------ |
-| Document model    | `partial`   | One document, no colour mode; Image Size has no resolution and refuses text, shapes and live filters         |
+| Document model    | `partial`   | One document, no colour mode; Image Size cannot resample text, shapes and live filters                       |
 | Open / import     | `partial`   | No PSB, RAW, HEIF, PDF; 8-bit RGB PSD only                                                                   |
 | Export            | `partial`   | No PDF/HEIF/HDR; PSD writer drops groups, text and masks                                                     |
 | Selection         | `divergent` | Compound contours with derived masks, not a persistent alpha channel; no full selection commands or channels |
@@ -70,8 +70,8 @@ New time, and many documents open at once in tabs.
 
 **This app:** the canvas is a `DocumentFrame` — a `Pos` —
 `document-frame.ts` — `DocumentFrame` — plus a `Size` from
-`general-types.ts` — `Size`. New offers presets, a DPI field shown only for
-physical-unit presets (`NewImageDialog.tsx` — the `dpiInput` field),
+`general-types.ts` — `Size`. New offers presets, a resolution field shown only
+for physical-unit presets (`NewImageDialog.tsx` — the `dpiInput` field),
 background colour and opacity, and pixel dimensions clamped to 1–10000
 (`NewImageDialog.tsx` — the `widthInput` and `heightInput` `min`/`max`
 pairs). Opening a
@@ -87,7 +87,7 @@ and bottom, for growth and for shrinking (this app's rule: Adobe does not docume
 Growth past the PSD limits, 30,000 pixels per side or 67,108,864 in total, is refused.
 
 `Image > Image Size` (`ImageSizeDialog.tsx`, `useLayer.ts` — `applyImageSize()`,
-`image-size.ts`) resamples the whole document to a width and height in pixels or percent,
+`image-size.ts`) resamples the whole document to a width and height in pixels, percent, inches or centimetres,
 with the aspect ratio kept unless `Constrain aspect ratio` is switched off. Every raster
 layer, hidden and locked ones included, gets new pixels and a scaled place; its name, order,
 opacity, fill, blend mode and lock stay, and pixels outside the frame are kept. Nothing is
@@ -102,16 +102,25 @@ count the document and all its layers together because autosave writes a PSD, an
 the size the image then has, under the same limits; a step that would pass them is refused. A
 lasso that is not finished when the frame changes is dropped.
 
+A document has a resolution in pixels per inch, or none (`document-resolution.ts` —
+`DocumentResolution`). It belongs to the document, changes no pixel, and is not a printer's DPI.
+A physical preset in New sets it; a size in pixels does not. With Resample off, Image Size keeps
+the pixels and changes only the resolution: 1200 × 600 at 300 is 4 × 2 inches, and at 150 it is
+8 × 4. With Resample on, the unit on show is what a new resolution keeps, so 4 × 2 inches at 150
+becomes 600 × 300 pixels. A change of the resolution alone is one history entry, reads no layer,
+keeps the selection, and works with text, shapes and live filters. Usable values are 1 to 32,767;
+anything else in a file counts as none, and so does a different value for each axis. A document
+without one is shown at an assumed 72 and saved without one, unless the user enters a resolution or
+a physical size. PSD and the autosave copy keep it exactly. PNG (`pHYs`) and JPEG (JFIF density)
+read and write it (`raster-density.ts`), rounded to whole pixels per metre and per inch.
+
 **Status:** `partial`
 
 **Gap:** One document at a time. No colour mode or bit depth.
-Image Size has no physical units, no resolution (ppi) and no Resample off, all of which need a
-stored resolution (PEWORK-1315), and does not scale layer styles, which the app does not have.
+Image Size does not scale layer styles, which the app does not have. The resolution is not read
+from EXIF, where most cameras put it, nor from or into TIFF, WebP, AVIF, BMP or any other format.
 It has not been measured against Photoshop.
-Canvas Size has no units other than pixels and no canvas extension colour. DPI
-is a one-shot conversion at New time and is never stored on the document
-(`NewImageDialog.tsx` — `NewImageDialogProps`, whose comment records why
-there is deliberately no `dpi` field). The source mode of a grayscale PSD is not
+Canvas Size has no units other than pixels and no canvas extension colour. The source mode of a grayscale PSD is not
 retained when it is converted to RGB on import (see Import), so mode-scoped Photoshop
 behaviour cannot be reproduced after import.
 

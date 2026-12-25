@@ -375,6 +375,7 @@ export const useHistory = () => {
             activeLayerId: current.activeLayerId,
             totalSize: current.totalSize,
             documentFrame: current.documentFrame,
+            documentResolution: current.documentResolution ?? null,
             selections: current.selections,
             activeSelectionId: current.activeSelectionId,
             hasUnsavedChanges: current.hasUnsavedChanges,
@@ -468,7 +469,8 @@ export const useHistory = () => {
             };
           },
         },
-        initialFrame
+        initialFrame,
+        current.documentResolution ?? null
       );
       const sortedLayers = getSortedLayersArray(replay.layers);
       const nextActiveLayerId =
@@ -484,6 +486,7 @@ export const useHistory = () => {
             activeLayerId: nextActiveLayerId,
             totalSize: replay.totalSize,
             documentFrame: replay.documentFrame,
+            documentResolution: replay.documentResolution,
             selections: replay.selections,
             activeSelectionId: replay.activeSelectionId,
           },

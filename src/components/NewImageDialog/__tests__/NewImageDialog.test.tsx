@@ -120,6 +120,23 @@ describe('NewImageDialog presets', () => {
     expect(heightInput().value).toBe(height);
   });
 
+  it('gives the document the resolution of a physical preset, and none for pixels', () => {
+    const { onCreate } = renderDialog();
+    const submit = () => fireEvent.click(screen.getByTestId('new-image-dialog-submit-button'));
+
+    fireEvent.change(presetSelect(), { target: { value: 'photo-4x6' } });
+    fireEvent.change(dpiInput(), { target: { value: '150' } });
+    submit();
+    expect(onCreate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ size: { width: 600, height: 900 }, resolution: 150 })
+    );
+
+    // An edited side is no longer the preset, and hides the resolution.
+    fireEvent.change(widthInput(), { target: { value: '601' } });
+    submit();
+    expect(onCreate.mock.lastCall![0]).not.toHaveProperty('resolution');
+  });
+
   it('reveals the DPI field for a physical-unit preset and uses it for later changes', () => {
     renderDialog();
 
@@ -195,6 +212,7 @@ describe('NewImageDialog presets', () => {
       opacity: 1,
       size: { width: 1200, height: 1800 },
       isBedrock: true,
+      resolution: 300,
     });
   });
 });
@@ -780,6 +798,7 @@ describe('NewImageDialog preset tiles and details', () => {
       opacity: 1,
       size: { width: 1200, height: 1800 },
       isBedrock: true,
+      resolution: 300,
     });
   });
 
@@ -796,13 +815,13 @@ describe('NewImageDialog preset tiles and details', () => {
 
   it('shows the resolution field only for a physical preset', () => {
     renderDialog();
-    expect(screen.queryByLabelText('Resolution (DPI)')).toBeNull();
+    expect(screen.queryByLabelText('Resolution (pixels/inch)')).toBeNull();
 
     fireEvent.click(tile('a3'));
-    expect(screen.getByLabelText('Resolution (DPI)')).toBe(dpiInput());
+    expect(screen.getByLabelText('Resolution (pixels/inch)')).toBe(dpiInput());
 
     fireEvent.click(tile('custom'));
-    expect(screen.queryByLabelText('Resolution (DPI)')).toBeNull();
+    expect(screen.queryByLabelText('Resolution (pixels/inch)')).toBeNull();
   });
 
   it('closes from the footer Close button without creating', () => {

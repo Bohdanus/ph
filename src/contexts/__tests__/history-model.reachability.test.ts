@@ -189,6 +189,7 @@ describe('collectDurableAssetIds', () => {
           version: 1,
           args: { gamma: 1 },
         }),
+        entry('entry-resolution', { kind: 'set-document-resolution', resolution: { previous: null, next: 300 } }),
         entry('entry-frame', { kind: 'set-document-frame', previous: frame, next: frame }),
         entry('entry-selection', {
           kind: 'set-selection',
@@ -293,7 +294,7 @@ function functionBody(source: string, declaration: string): string {
  */
 describe('durable operation kind exhaustiveness', () => {
   const REACHES_EVERY_KIND =
-    /case '(create-layer|remove-layer|set-layer-properties|reposition-layer|reorder-layers|apply-filter|apply-affine-transform|apply-raster-processor|set-document-frame|transform-document|replace-layer-source|merge-document|set-selection)'/g;
+    /case '(create-layer|remove-layer|set-layer-properties|reposition-layer|reorder-layers|apply-filter|apply-affine-transform|apply-raster-processor|set-document-frame|set-document-resolution|transform-document|replace-layer-source|merge-document|set-selection)'/g;
   const ASSET_FREE_KINDS = [
     'remove-layer',
     'set-layer-properties',
@@ -303,6 +304,7 @@ describe('durable operation kind exhaustiveness', () => {
     'apply-affine-transform',
     'apply-raster-processor',
     'set-document-frame',
+    'set-document-resolution',
     'transform-document',
     'replace-layer-source',
     'set-selection',
@@ -363,6 +365,7 @@ describe('durable operation kind exhaustiveness', () => {
       'apply-affine-transform': true,
       'apply-raster-processor': true,
       'set-document-frame': true,
+      'set-document-resolution': true,
       'transform-document': true,
       'replace-layer-source': true,
       'merge-document': true,
@@ -382,6 +385,7 @@ const KIND_NAMES = [
   'apply-affine-transform',
   'apply-raster-processor',
   'set-document-frame',
+  'set-document-resolution',
   'transform-document',
   'replace-layer-source',
   'merge-document',

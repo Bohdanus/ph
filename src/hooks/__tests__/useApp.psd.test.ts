@@ -174,6 +174,7 @@ describe('useApp PSD replacement', () => {
         updates: {
           fileName: 'design.psd',
           documentFrame: { x: 0, y: 0, ...document.size },
+          documentResolution: null,
           totalSize: document.size,
           layers: document.layers,
           activeLayerId: 'top',

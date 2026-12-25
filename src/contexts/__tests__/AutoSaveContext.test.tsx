@@ -68,6 +68,7 @@ const {
     fileName: 'test.psd',
     totalSize: { width: 800, height: 600 } as Size,
     documentFrame: { x: 0, y: 0, width: 800, height: 600 } as DocumentFrame,
+    documentResolution: 300,
     documentId: 'test-doc-id',
     documentRevision: 1,
     branchRevision: 0,
@@ -102,6 +103,7 @@ vi.mock('../StoreContext.tsx', () => ({
       fileName: storeState.fileName,
       totalSize: storeState.totalSize,
       documentFrame: storeState.documentFrame,
+      documentResolution: storeState.documentResolution,
       documentId: storeState.documentId,
       documentRevision: storeState.documentRevision,
       branchRevision: storeState.branchRevision,
@@ -338,7 +340,13 @@ describe('AutoSaveProvider: save trigger', () => {
       await Promise.resolve();
     });
 
-    expect(savePsdMock).toHaveBeenCalledWith({ top, background }, storeState.totalSize, storeState.documentFrame);
+    expect(savePsdMock).toHaveBeenCalledWith(
+      { top, background },
+      storeState.totalSize,
+      storeState.documentFrame,
+      undefined,
+      300
+    );
     expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
     expect(saveAutosaveMock.mock.calls[0]![0].metadata.background).toEqual({
       version: 1,

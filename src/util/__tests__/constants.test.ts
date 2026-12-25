@@ -15,6 +15,7 @@ import {
   REPLACE_LAYER_SOURCE_ACTION,
   SELECTION_ACTION,
   SET_DOCUMENT_FRAME_ACTION,
+  SET_DOCUMENT_RESOLUTION_ACTION,
   SET_LAYER_BLEND_MODE_ACTION,
   SET_LAYER_FILL_OPACITY_ACTION,
   SET_LAYER_OPACITY_ACTION,
@@ -47,13 +48,14 @@ const LEGAL_ACTION_VALUES: Record<ActionType, true> = {
   [REPLACE_LAYER_SOURCE_ACTION]: true,
   [REMOVE_ACTION]: true,
   [SET_DOCUMENT_FRAME_ACTION]: true,
+  [SET_DOCUMENT_RESOLUTION_ACTION]: true,
 };
 const LEGAL_ACTION_NAMES = Object.keys(LEGAL_ACTION_VALUES);
 
 describe('action type constants', () => {
   it('exhaustively mirrors every member of the ActionType union', () => {
     // The typed record provides compile-time exhaustiveness and this pins its runtime inventory.
-    expect(LEGAL_ACTION_NAMES).toHaveLength(17);
+    expect(LEGAL_ACTION_NAMES).toHaveLength(18);
     expect(LEGAL_ACTION_NAMES).toEqual(
       expect.arrayContaining([
         OPEN_DOCUMENT_ACTION,
@@ -72,6 +74,7 @@ describe('action type constants', () => {
         REPLACE_LAYER_SOURCE_ACTION,
         REMOVE_ACTION,
         SET_DOCUMENT_FRAME_ACTION,
+        SET_DOCUMENT_RESOLUTION_ACTION,
       ])
     );
   });
@@ -102,6 +105,7 @@ describe('action type constants', () => {
     expect(REPLACE_LAYER_SOURCE_ACTION).toBe('edit layer source');
     expect(REMOVE_ACTION).toBe('remove layer');
     expect(SET_DOCUMENT_FRAME_ACTION).toBe('set document frame');
+    expect(SET_DOCUMENT_RESOLUTION_ACTION).toBe('set document resolution');
   });
 
   it('does not reuse one action name for two different constants', () => {

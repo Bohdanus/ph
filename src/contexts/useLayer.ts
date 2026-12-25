@@ -38,6 +38,7 @@ import {
 } from '../hooks/filter-gallery-draft.ts';
 import { assertWithinDocumentPixelBudget } from './raster-utils.ts';
 import { type CanvasAnchor, canvasSizeFrame, canvasSizeRefusal } from './canvas-size.ts';
+import { toDocumentResolution, type DocumentResolution, type ResolutionChange } from './document-resolution.ts';
 import { imageSizeRefusal, type ResampleMethod, resizeLayers } from './image-size.ts';
 
 import type { BlankImageParams, FileImageParams, FullArgs, ToolArgs, ToolName } from './tool-types.ts';
@@ -75,6 +76,7 @@ import {
   REMOVE_ACTION,
   REPLACE_LAYER_SOURCE_ACTION,
   SET_DOCUMENT_FRAME_ACTION,
+  SET_DOCUMENT_RESOLUTION_ACTION,
   SET_LAYER_BLEND_MODE_ACTION,
   SET_LAYER_FILL_OPACITY_ACTION,
   SET_LAYER_OPACITY_ACTION,
@@ -90,7 +92,12 @@ import { normalizeBlurToolArgs } from '../tools/blur.ts';
 import { canvasRectToLocal } from '../util/rect.ts';
 import type { RepositionToolArgs } from '../tools/reposition.ts';
 import type { TransformToolArgs } from '../tools/transform.ts';
-import type { DocumentFrameHistoryArgs, HistoryItem, NewHistoryItem } from './history-types.ts';
+import type {
+  DocumentFrameHistoryArgs,
+  DocumentResolutionHistoryArgs,
+  HistoryItem,
+  NewHistoryItem,
+} from './history-types.ts';
 import { createHistoryItem } from './history-utils.ts';
 import { planHistoryAppend } from './history-append.ts';
 import { derivedLayerPropertyPatch, isSetLayerPropertiesAction, layerPropertyKeyFor } from './history-adapter.ts';
@@ -521,6 +528,7 @@ export const useLayers = () => {
       size: { width: number; height: number };
       hasUnsavedChanges: boolean;
       fileName: string;
+      resolution?: DocumentResolution;
     },
     currentLayers: LayersRecord = layers
   ) => {
@@ -538,6 +546,7 @@ export const useLayers = () => {
             deletedLayers: {},
             totalSize: { ...newDocument.size },
             documentFrame: documentFrameFromSize(newDocument.size),
+            documentResolution: newDocument.resolution ?? null,
             fileName: newDocument.fileName,
             hasImage: true,
             hasUnsavedChanges: newDocument.hasUnsavedChanges,
@@ -600,7 +609,7 @@ export const useLayers = () => {
     params: BlankImageParams,
     replaceDocument = false,
     insertAfterLayerId?: LayerId,
-    newDocumentOptions: { hasUnsavedChanges?: boolean } = { hasUnsavedChanges: true }
+    newDocumentOptions: { hasUnsavedChanges?: boolean; resolution?: number } = { hasUnsavedChanges: true }
   ) => {
     // PEWORK-581: the store refuses both a new document and a new layer in the workspace shell.
     if (isWorkspaceShell()) return;
@@ -658,6 +667,7 @@ export const useLayers = () => {
             size: 'size' in params ? params.size : { width: params.pos.width, height: params.pos.height },
             hasUnsavedChanges: newDocumentOptions.hasUnsavedChanges ?? true,
             fileName: '',
+            resolution: newDocumentOptions.resolution,
           }
         : undefined,
       currentLayers
@@ -673,7 +683,9 @@ export const useLayers = () => {
     // Kept out of `params`, which is recorded as the layer's source.
     resolvePos?: (state: ReturnType<typeof getCurrentState>) => Pos,
     // For a replacement only: the user's yes to discarding the document, re-checked at the point of publication.
-    approval?: ReplacementApproval
+    approval?: ReplacementApproval,
+    // For a replacement only: the file's pixels per inch, which is the document's and not the layer's.
+    resolution?: number
   ) => {
     // A document gesture owns its in-flight preview until its pointer-up/cancel
     // path decides whether to publish it. Do not let an append commit that draft
@@ -756,6 +768,7 @@ export const useLayers = () => {
               size: params.isBedrock ? params.size : { width: params.pos.width, height: params.pos.height },
               hasUnsavedChanges: false,
               fileName: params.name ?? '',
+              resolution,
             }
           : undefined,
         currentLayers
@@ -2499,7 +2512,11 @@ export const useLayers = () => {
       documentTransform,
       command,
       resample,
-    }: { documentTransform?: AffineTransform } & Pick<DocumentFrameHistoryArgs, 'command' | 'resample'> = {}
+      resolution,
+    }: { documentTransform?: AffineTransform } & Pick<
+      DocumentFrameHistoryArgs,
+      'command' | 'resample' | 'resolution'
+    > = {}
   ): boolean => {
     const currentFrame = current.documentFrame ?? documentFrameFromSize(current.totalSize);
     // The append boundary derives the same durable entry as the adapter. The
@@ -2514,6 +2531,7 @@ export const useLayers = () => {
         ...(documentTransform ? { transform: documentTransform } : {}),
         ...(command ? { command } : {}),
         ...(resample ? { resample } : {}),
+        ...(resolution ? { resolution } : {}),
       },
     } as const;
     let planned: ReturnType<typeof planHistoryAppend> | undefined;
@@ -2562,6 +2580,7 @@ export const useLayers = () => {
         updates: {
           documentFrame: nextFrame,
           totalSize: documentFrameSize(nextFrame),
+          ...(resolution ? { documentResolution: resolution.next } : {}),
           ...(documentTransform || resample ? { layers: nextLayers } : {}),
           // An unfinished selection is in the old coordinates; its tool drops it when the frame changes.
           ...(resample ? { selectionDraft: { status: 'idle' as const } } : {}),
@@ -2580,6 +2599,33 @@ export const useLayers = () => {
     });
     if (resample) requestPresentations(Object.values(nextLayers));
     return true;
+  };
+
+  /** The history writer for a resolution on its own. It reads and writes no frame, layer or selection. */
+  const commitDocumentResolution = (current: ReturnType<typeof getCurrentState>, resolution: ResolutionChange) => {
+    const item = {
+      layerId: 'document',
+      actionName: SET_DOCUMENT_RESOLUTION_ACTION,
+      args: { resolution } satisfies DocumentResolutionHistoryArgs,
+    } as const;
+    const planned = planHistoryAppend({
+      item,
+      timeline: {
+        entries: current.history,
+        cursor: current.historyIndex,
+        branchRevision: current.branchRevision ?? 0,
+      },
+      currentFrame: current.documentFrame ?? documentFrameFromSize(current.totalSize),
+    });
+    dispatch({
+      type: 'COMMIT_DOCUMENT_EDIT',
+      payload: {
+        updates: { documentResolution: resolution.next },
+        historyItem: planned.entry,
+        durableEntry: planned.durableEntry,
+        durableDiagnostics: planned.diagnostics,
+      },
+    });
   };
 
   const applyDocumentCrop = (rect: { x1: number; y1: number; x2: number; y2: number }, angle = 0): boolean => {
@@ -2668,15 +2714,33 @@ export const useLayers = () => {
    * Returns null when it is done, or the reason nothing was changed. All sizes are checked before
    * anything is allocated, and also before another tool's finished edit is committed: that edit can
    * itself be what Image Size cannot resize. The edit then becomes its own entry, as for Canvas Size.
+   *
+   * `method` null is Resample off: `size` must be the size the document has. `resolution` (ppi) is set
+   * in the same entry when it is given and differs. When only the resolution changes, whatever the
+   * method, no layer is read, copied or refused, and the selection stays.
    */
-  const applyImageSize = (size: Size, method: ResampleMethod): string | null => {
+  const applyImageSize = (size: Size, method: ResampleMethod | null, resolution?: number): string | null => {
     const busy = 'The image could not be resized now. Finish the current edit, then try again.';
     const requested = getCurrentState();
     if (!isStoreMounted() || isDocumentGestureOpen() || !renderSnapshotIsCurrent(requested)) return busy;
     // A crop box is stored relative to the frame, and an open text box would become a text layer.
     const toolArgs = currentArgsRef.current;
     if ((toolArgs?.toolName === 'crop' || toolArgs?.toolName === 'text') && toolArgs.rect) return busy;
-    if (size.width === requested.totalSize.width && size.height === requested.totalSize.height) return null;
+    const ppi = resolution === undefined ? null : toDocumentResolution(resolution);
+    if (resolution !== undefined && ppi === null) return 'The resolution is not usable.';
+    const resolutionChangeIn = (state: typeof requested): ResolutionChange | undefined => {
+      const previous = state.documentResolution ?? null;
+      return ppi !== null && ppi !== previous ? { previous, next: ppi } : undefined;
+    };
+    if (size.width === requested.totalSize.width && size.height === requested.totalSize.height) {
+      if (!resolutionChangeIn(requested)) return null;
+      discardFilterGalleryDraftsBeforeLayerCommand();
+      if (commitDirtyTool(false, undefined, { baseLayers: requested.layers }) === null) return busy;
+      const current = getCurrentState();
+      commitDocumentResolution(current, resolutionChangeIn(current)!);
+      return null;
+    }
+    if (method === null) return 'The number of pixels can only change with Resample on.';
 
     const refusalIn = (state: typeof requested, staged: LayersRecord) =>
       imageSizeRefusal(size, state.documentFrame ?? documentFrameFromSize(state.totalSize), staged);
@@ -2695,7 +2759,11 @@ export const useLayers = () => {
     const committedRefusal = refusalIn(current, current.layers);
     if (committedRefusal !== null) return committedRefusal;
     const { x, y } = current.documentFrame ?? documentFrameFromSize(current.totalSize);
-    const applied = commitDocumentFrame(current, { x, y, ...size }, { command: 'image-size', resample: method });
+    const applied = commitDocumentFrame(
+      current,
+      { x, y, ...size },
+      { command: 'image-size', resample: method, resolution: resolutionChangeIn(current) }
+    );
     return applied ? null : 'The image could not be resized. There may not be enough memory.';
   };
 

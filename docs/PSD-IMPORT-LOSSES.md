@@ -50,7 +50,8 @@ prompt.
 | Pixel data cut short                                | Missing samples stay zero                         | `psd-preflight.test.ts` pins silence for a layer; a composite shows only the "No leaf layers" text |
 | Photoshop Background                                | Ordinary unlocked layer                           | The importer does not look for it; see `psd-background.ts`                                         |
 | Slices                                              | Dropped                                           | Not known here how to tell user slices from a default one                                          |
-| Resolution, XMP metadata, layer color label         | Dropped                                           | No effect on pixels; resolution alone would likely prompt for most files                           |
+| XMP metadata, layer color label                     | Dropped                                           | No effect on pixels                                                                                |
+| Resolution that is malformed, or differs by axis    | Dropped; a usable one is kept                     | No effect on pixels; see `document-resolution.ts`                                                  |
 | Video layer source (from reading the code, no file) | Only the raster preview is kept                   | The importer does not check `pixelSource`, and the codec cannot write a fixture                    |
 
 Whether to offer anything beyond the existing prompt, such as opening the merged composite instead, is an open product

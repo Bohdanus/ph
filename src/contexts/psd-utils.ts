@@ -1,4 +1,4 @@
-import type { BlendMode, Layer as PsdLayer, Psd } from 'ag-psd';
+import type { BlendMode, ImageResources, Layer as PsdLayer, Psd } from 'ag-psd';
 import { v4 as uuidv4 } from 'uuid';
 
 import type { Size } from './general-types.ts';
@@ -6,6 +6,7 @@ import { LAYER_BLEND_MODES, type LayersRecord } from './layer-types.ts';
 import { drawLayerSource } from './layer-renderer.ts';
 import { getLayerPresentationBounds } from './affine-transform.ts';
 import { documentFrameSize, resolveDocumentFrame, type DocumentFrame } from './document-frame.ts';
+import { squareResolution, toDocumentResolution, type DocumentResolution } from './document-resolution.ts';
 import { MAX_PSD_PIXELS, MAX_PSD_SIDE } from '../util/raster-limits.ts';
 import { psdLayerOrder, readPsdBackgroundMarker, type PsdBackgroundMarker } from './psd-background.ts';
 import { visitPsdRecords } from './psd-preflight.ts';
@@ -20,6 +21,8 @@ export interface PsdDocument {
   size: Size;
   layers: LayersRecord;
   warnings: string[];
+  /** Pixels per inch; absent when the file names none that is usable. */
+  resolution?: number;
 }
 
 const blendModes = Object.fromEntries(LAYER_BLEND_MODES.map(({ value, psd }) => [psd, value])) as Partial<
@@ -194,6 +197,15 @@ function documentLosses({ imageResources = {}, annotations }: Psd): string[] {
     ],
   ];
   return losses.filter(([lost]) => lost).map(([, message]) => message);
+}
+
+/**
+ * The file's resolution (resource 1005), or null when it has none, a malformed one, or one for each
+ * axis. PSD stores both values in pixels per inch; the unit beside each says only how to show it.
+ */
+function psdResolution({ imageResources }: Psd): DocumentResolution {
+  const info = imageResources?.resolutionInfo;
+  return squareResolution(info?.horizontalResolution, info?.verticalResolution);
 }
 
 export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {}): Promise<PsdDocument> {
@@ -385,14 +397,17 @@ export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {})
       }
     }
   }
-  return { size, layers, warnings };
+  const resolution = psdResolution(psd);
+  return { size, layers, warnings, ...(resolution !== null ? { resolution } : {}) };
 }
 
 export async function savePsd(
   layers: LayersRecord,
   size: Size,
   frame?: DocumentFrame,
-  beforeRasterize?: () => LayersRecord | undefined
+  beforeRasterize?: () => LayersRecord | undefined,
+  /** Pixels per inch. Without one the file names none, as the format allows. */
+  resolution: DocumentResolution = null
 ): Promise<ArrayBuffer> {
   validateSize(size);
   const documentFrame = resolveDocumentFrame(size, frame);
@@ -482,7 +497,24 @@ export async function savePsd(
         };
       }
     );
-    return writePsd({ ...exportSize, canvas, children }, { trimImageData: false, noBackground: true });
+    const ppi = toDocumentResolution(resolution);
+    const imageResources: ImageResources | undefined =
+      ppi === null
+        ? undefined
+        : {
+            resolutionInfo: {
+              horizontalResolution: ppi,
+              horizontalResolutionUnit: 'PPI',
+              widthUnit: 'Inches',
+              verticalResolution: ppi,
+              verticalResolutionUnit: 'PPI',
+              heightUnit: 'Inches',
+            },
+          };
+    return writePsd(
+      { ...exportSize, canvas, children, ...(imageResources ? { imageResources } : {}) },
+      { trimImageData: false, noBackground: true }
+    );
   } finally {
     scratch.forEach(retireCanvas);
   }

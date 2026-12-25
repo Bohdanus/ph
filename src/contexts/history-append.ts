@@ -6,6 +6,7 @@ import {
   REORDER_ACTION,
   SELECTION_ACTION,
   SET_DOCUMENT_FRAME_ACTION,
+  SET_DOCUMENT_RESOLUTION_ACTION,
   SHOW_LAYER_ACTION,
   TOOL_ACTION,
 } from '../util/constants.ts';
@@ -16,6 +17,7 @@ import {
   deriveRemoveLayerEntry,
   deriveReplaceLayerSourceEntry,
   deriveSetDocumentFrameEntry,
+  deriveSetDocumentResolutionEntry,
   deriveSetLayerPropertiesEntry,
   deriveSetSelectionEntry,
   durableSourceKindForTool,
@@ -54,6 +56,7 @@ import {
 import type { HistoryTimeline } from './history-timeline.ts';
 import type { DocumentFrameHistoryArgs, HistoryItem, NewHistoryItem } from './history-types.ts';
 import { isResampleMethod } from './image-size.ts';
+import { isResolutionChange, recordedResolutionChange, type ResolutionChange } from './document-resolution.ts';
 import { createHistoryItem } from './history-utils.ts';
 import { isCanonicalRasterSelectionMask } from '../util/selection-mask.ts';
 import {
@@ -304,8 +307,12 @@ function durableEntryShapeProblem(value: unknown): string | null {
       break;
     case 'set-document-frame':
       requiredOperationKeys = ['kind', 'previous', 'next'];
-      optionalOperationKeys = ['resample'];
+      optionalOperationKeys = ['resample', 'resolution'];
       operationShapeReason = 'the durable set-document-frame operation does not have the canonical shape';
+      break;
+    case 'set-document-resolution':
+      requiredOperationKeys = ['kind', 'resolution'];
+      operationShapeReason = 'the durable set-document-resolution operation does not have the canonical shape';
       break;
     case 'transform-document':
       requiredOperationKeys = ['kind', 'previous', 'next', 'transform'];
@@ -349,7 +356,9 @@ function durableEntryShapeProblem(value: unknown): string | null {
     (operation.kind === 'set-document-frame' &&
       (!hasCanonicalDocumentFrame(operation.previous) ||
         !hasCanonicalDocumentFrame(operation.next) ||
-        (operation.resample !== undefined && !isResampleMethod(operation.resample)))) ||
+        (operation.resample !== undefined && !isResampleMethod(operation.resample)) ||
+        (operation.resolution !== undefined && !hasCanonicalResolutionChange(operation.resolution)))) ||
+    (operation.kind === 'set-document-resolution' && !hasCanonicalResolutionChange(operation.resolution)) ||
     (operation.kind === 'transform-document' &&
       (!hasCanonicalDocumentFrame(operation.previous) ||
         !hasCanonicalDocumentFrame(operation.next) ||
@@ -386,6 +395,10 @@ function hasCanonicalFiniteNumberKeys(value: unknown, keys: readonly string[]): 
     hasCanonicalDataKeys(value, keys) &&
     keys.every((key) => typeof value[key] === 'number' && Number.isFinite(value[key]))
   );
+}
+
+function hasCanonicalResolutionChange(value: unknown): value is ResolutionChange {
+  return hasCanonicalDataKeys(value, ['previous', 'next']) && isResolutionChange(value);
 }
 
 function hasCanonicalDocumentFrame(value: unknown): value is DocumentFrame {
@@ -643,6 +656,14 @@ function translate(
       'A document source can only establish the initial baseline; appended entries cannot carry one.',
       'document-replacement'
     );
+  }
+
+  if (entry.actionName === SET_DOCUMENT_RESOLUTION_ACTION) {
+    try {
+      return { entry, durableEntry: deriveSetDocumentResolutionEntry(entry), diagnostics: [] };
+    } catch (error) {
+      return unavailableFromError(entry, error);
+    }
   }
 
   if (entry.actionName === SELECTION_ACTION) {
@@ -1753,6 +1774,15 @@ function validatePlannedDurableEntryUnchecked(
     if (!args?.nextFrame) return 'a document frame change has no next frame';
     const plannedResample = planned.operation.kind === 'set-document-frame' ? planned.operation.resample : undefined;
     if (plannedResample !== args.resample) return 'the durable resampling does not match the legacy entry';
+    const plannedResolution =
+      planned.operation.kind === 'set-document-frame' ? planned.operation.resolution : undefined;
+    // An entry without a resolution has nothing to compare: `sameJsonValue` does not accept undefined.
+    if (
+      (plannedResolution !== undefined || args.resolution !== undefined) &&
+      !sameJsonValue(plannedResolution, args.resolution)
+    ) {
+      return 'the durable resolution does not match the legacy entry';
+    }
     // Whether the planned `next` is a DOCUMENT FRAME is a separate question from
     // whether it equals the legacy arg, and `sameFrame` cannot answer it: it
     // compares structure, so a 0x0 next frame matches a 0x0 legacy arg perfectly
@@ -1816,6 +1846,15 @@ function validatePlannedDurableEntryUnchecked(
   }
 
   if (entry.documentSource) return 'an appended history entry cannot carry a document replacement';
+
+  if (entry.actionName === SET_DOCUMENT_RESOLUTION_ACTION) {
+    if (planned.operation.kind !== 'set-document-resolution') {
+      return `a document resolution change produced a "${planned.operation.kind}" operation`;
+    }
+    return sameJsonValue(planned.operation.resolution, recordedResolutionChange(entry.args))
+      ? provenanceMismatch
+      : 'the durable resolution does not match the legacy entry';
+  }
 
   if (entry.actionName === SELECTION_ACTION) {
     if (planned.operation.kind !== 'set-selection') {
