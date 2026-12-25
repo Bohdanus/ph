@@ -555,6 +555,30 @@ describe('(5) an export already accepted keeps going; a stale acknowledgement do
     expect(live().hasUnsavedChanges).toBe(true);
   });
 
+  it('an undo after the encode but before the acknowledgement stays unsaved', async () => {
+    await mountApp();
+    realEdit();
+    await openSaveFromFileMenu();
+    await pressSave();
+    const deliver = await finishEncodeHoldingAcknowledgement();
+    await act(async () => {
+      await (captured.history as { undo: () => unknown }).undo();
+    });
+    await deliver();
+    expect(live().hasUnsavedChanges).toBe(true);
+  });
+
+  it('a document that replaces the saved one before the acknowledgement keeps its name and save state', async () => {
+    await startAcceptedRasterExport();
+    const deliver = await finishEncodeHoldingAcknowledgement();
+    dispatch({ type: 'REPLACE_DOCUMENT', payload: replacementPayload('photo-c', true) });
+    const name = live().fileName;
+    await deliver();
+    expect(live().documentId).toBe('photo-c');
+    expect(live().fileName).toBe(name);
+    expect(live().hasUnsavedChanges).toBe(true);
+  });
+
   it('CONTROL: nothing changes during the encode, so the export is acknowledged as before', async () => {
     await startAcceptedRasterExport();
     await finishEncode();

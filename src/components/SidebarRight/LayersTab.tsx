@@ -537,6 +537,8 @@ export default function LayersTab() {
   const dragImageNameRef = useRef<HTMLSpanElement>(null);
 
   // The photo stays on screen while a name is being typed: leaving would drop the draft.
+  // A removed layer takes its unfinished name edit with it, so an undo cannot bring back an edit with nothing focused.
+  if (editingLayerId !== null && layers[editingLayerId] === undefined) setEditingLayerId(null);
   const isRenaming = editingLayerId !== null && layers[editingLayerId] !== undefined;
   useLayoutEffect(() => (isRenaming ? beginLayerWork(documentId) : undefined), [documentId, isRenaming]);
 
