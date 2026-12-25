@@ -19,6 +19,39 @@ describe('E2E memory boundary integration', () => {
     expect(verifyE2eMemoryCap).toHaveBeenCalledTimes(2);
   });
 
+  it('skips the cap only for a real Playwright --list flag', () => {
+    const skipped = [
+      ['test', '--list'],
+      ['test', '--grep', 'foo', '--list'],
+      ['test', '--grep=foo', '--list'],
+      ['test', 'e2e/a.spec.ts', '--list'],
+      ['test', '--workers', '1', '--list'],
+      ['test', '--list', '--', 'e2e/a.spec.ts'],
+    ];
+    const checked = [
+      ['test', '--grep-invert', '--list'],
+      ['test', '-G', '--list'],
+      ['test', '-xg', '--list'],
+      ['test', '--output', '--list'],
+      ['test', '--', '--list'],
+      ['test', '--grep', '--list'],
+      ['test', '-g', '--list'],
+      ['test', '--project', '--list'],
+      ['test', '-j', '--list'],
+      ['test', '--grep', 'foo', '--list', '--ui'],
+    ];
+    for (const argv of skipped) {
+      vi.mocked(verifyE2eMemoryCap).mockClear();
+      guardPlaywrightExecution(['node', 'cli', ...argv]);
+      expect(verifyE2eMemoryCap, argv.join(' ')).not.toHaveBeenCalled();
+    }
+    for (const argv of checked) {
+      vi.mocked(verifyE2eMemoryCap).mockClear();
+      guardPlaywrightExecution(['node', 'cli', ...argv]);
+      expect(verifyE2eMemoryCap, argv.join(' ')).toHaveBeenCalledOnce();
+    }
+  });
+
   it('reads Windows CRLF workflow fixtures without weakening routing assertions', () => {
     const fixture = 'e2e-memory-receipt.json\r\nMemorySwapMax=0\r\n';
     expect(normalizeWorkflowText(fixture)).toContain('e2e-memory-receipt.json\n');
