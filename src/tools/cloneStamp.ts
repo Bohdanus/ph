@@ -19,7 +19,7 @@ export type CloneStampToolArgs = {
   /** The Alt/Option-clicked sampling origin; stays fixed when Aligned is disabled. */
   source: Point | null;
   /** Most recent aligned sample point; absent in older saved settings and history. */
-  alignedSource?: Point | null;
+  alignedOffset?: Point | null;
   aligned: boolean;
   /** Flow percentage; absent on historical actions that use the pre-Flow renderer. */
   flow?: number;
@@ -93,8 +93,8 @@ const dabSpan = (center: Point, radius: number, width: number, height: number): 
  * Legacy source offset for history written before Photoshop-style alignment was added.
  *
  * New interactions store `samplingOffset` on the commit args: both modes sample from the
- * source position under the first dab, while Aligned advances its source point across
- * successive strokes in `CloneStampToolArea`. Older history has no such field and must
+ * source position under the first dab, while Aligned keeps one source-to-cursor offset
+ * across successive strokes (`CloneStampToolArea`). Older history has no such field and must
  * retain the exact renderer it was committed with, including the former end-anchored
  * unaligned behavior. `points` is non-empty here because `cloneStroke` checks it first.
  */

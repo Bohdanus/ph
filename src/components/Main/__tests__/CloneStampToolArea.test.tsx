@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render } from '@testing-library/react';
+import { act, fireEvent, render } from '@testing-library/react';
 import type { RefObject } from 'react';
 import { CloneStampToolArea } from '../CloneStampToolArea.tsx';
 import type { Layer, LayersRecord } from '../../../contexts/layer-types.ts';
@@ -377,6 +377,7 @@ describe('CloneStampToolArea', () => {
     resetDocumentGestures();
     tempUpdateLayerMock.mockClear();
     updateLayerByToolMock.mockClear();
+    updateLayerByToolMock.mockImplementation(() => true);
     cancelLayerPreviewMock.mockClear();
     createLayerFromToolMock.mockClear();
     patchToolArgsMock.mockClear();
@@ -439,16 +440,32 @@ describe('CloneStampToolArea', () => {
       expect(createLayerFromToolMock).not.toHaveBeenCalled();
     });
 
-    it('continues the aligned source point across committed strokes', () => {
+    it('keeps the aligned source-to-cursor offset across committed strokes', async () => {
       const { toolArea } = renderArea();
 
       stroke(toolArea, [20, 20], [100, 60]);
       stroke(toolArea, [120, 60], [130, 70]);
 
-      // The first stroke advances the sample point from (150, 90) by its (80, 40)
-      // displacement. The next stroke therefore stores (230, 130) - (120, 60).
-      expect(patchToolArgsMock.mock.calls).toContainEqual(['clone-stamp', { alignedSource: { x: 230, y: 130 } }]);
-      expect(commitCalls()[1]?.toolArgs.samplingOffset).toEqual({ x: 110, y: 70 });
+      await act(async () => {});
+      // The first stroke, pressed at (20, 20) with the source at (150, 90), fixes the offset at
+      // (130, 70). The next one reads at the same offset from wherever it is pressed.
+      expect(patchToolArgsMock.mock.calls).toContainEqual(['clone-stamp', { alignedOffset: { x: 130, y: 70 } }]);
+      expect(commitCalls()[0]?.toolArgs.samplingOffset).toEqual({ x: 130, y: 70 });
+      expect(commitCalls()[1]?.toolArgs.samplingOffset).toEqual({ x: 130, y: 70 });
+    });
+
+    it('does not fix the offset from a stroke whose write was refused', async () => {
+      updateLayerByToolMock.mockImplementationOnce(() => Promise.resolve(false));
+      const { toolArea } = renderArea();
+
+      stroke(toolArea, [20, 20], [100, 60]);
+      await act(async () => {});
+      stroke(toolArea, [120, 60], [130, 70]);
+      await act(async () => {});
+
+      // The second stroke starts over from the clicked source at (150, 90), and is the one that fixes it.
+      expect(commitCalls()[1]?.toolArgs.samplingOffset).toEqual({ x: 30, y: 30 });
+      expect(patchToolArgsMock.mock.calls).toEqual([['clone-stamp', { alignedOffset: { x: 30, y: 30 } }]]);
     });
 
     it('keeps a newer Alt-click source when the previous commit is still pending', async () => {
@@ -459,7 +476,7 @@ describe('CloneStampToolArea', () => {
             finishCommit = resolve;
           })
       );
-      const { toolArea } = renderArea();
+      const { toolArea, view } = renderArea();
 
       stroke(toolArea, [20, 20], [100, 60]);
       fireEvent.pointerDown(toolArea, {
@@ -469,16 +486,19 @@ describe('CloneStampToolArea', () => {
         clientX: 40,
         clientY: 50,
       });
+      // The store applies the Alt-click patch and the tool area renders again with it.
+      toolState.toolArgs = cloneArgs({ source: { x: 40, y: 50 }, alignedOffset: null });
+      view.rerender(areaElement(NO_OVERLAY));
       finishCommit?.();
       await Promise.resolve();
       stroke(toolArea, [120, 60], [130, 70]);
       finishCommit?.();
       await Promise.resolve();
-      updateLayerByToolMock.mockImplementation(() => undefined);
+      updateLayerByToolMock.mockImplementation(() => true);
 
       expect(patchToolArgsMock.mock.calls).toContainEqual([
         'clone-stamp',
-        { source: { x: 40, y: 50 }, alignedSource: { x: 40, y: 50 } },
+        { source: { x: 40, y: 50 }, alignedOffset: null },
       ]);
       expect(commitCalls()[1]?.toolArgs.samplingOffset).toEqual({ x: -80, y: -10 });
     });
@@ -728,8 +748,8 @@ describe('CloneStampToolArea', () => {
       ]);
     });
 
-    it('does not advance the aligned source when a locked layer refuses painting', () => {
-      toolState.toolArgs = cloneArgs({ alignedSource: { x: 230, y: 130 } });
+    it('keeps the aligned offset when a locked layer refuses painting', () => {
+      toolState.toolArgs = cloneArgs({ alignedOffset: { x: 110, y: 70 } });
       storeState.layers = { base: makeLayer('base', { locked: true, visible: false, bitmap: null }) };
       const { toolArea, view } = renderArea();
 
@@ -741,7 +761,7 @@ describe('CloneStampToolArea', () => {
       expect(patchToolArgsMock).not.toHaveBeenCalled();
       expect(pointerState.activePointer).toBeNull();
 
-      // Unlocking and starting a real stroke must still sample from the last committed source.
+      // Unlocking and starting a real stroke must still use the established offset.
       storeState.layers = { base: makeLayer('base') };
       view.rerender(areaElement(NO_OVERLAY));
       stroke(toolArea, [120, 60], [130, 70]);
@@ -756,7 +776,7 @@ describe('CloneStampToolArea', () => {
       fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, altKey: true, clientX: 40, clientY: 50 });
 
       expect(patchToolArgsMock.mock.calls).toEqual([
-        ['clone-stamp', { source: { x: 40, y: 50 }, alignedSource: { x: 40, y: 50 } }],
+        ['clone-stamp', { source: { x: 40, y: 50 }, alignedOffset: null }],
       ]);
       expect(pointerState.activePointer).toBeNull();
       expect(tempUpdateLayerMock).not.toHaveBeenCalled();
@@ -916,7 +936,7 @@ describe('CloneStampToolArea', () => {
       fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, altKey: true, clientX: 40, clientY: 50 });
 
       expect(patchToolArgsMock.mock.calls).toEqual([
-        ['clone-stamp', { source: { x: 40, y: 50 }, alignedSource: { x: 40, y: 50 } }],
+        ['clone-stamp', { source: { x: 40, y: 50 }, alignedOffset: null }],
       ]);
       expect(updateLayerByToolMock).not.toHaveBeenCalled();
       expect(tempUpdateLayerMock).not.toHaveBeenCalled();
@@ -935,7 +955,7 @@ describe('CloneStampToolArea', () => {
       // The ONE write the Alt branch makes, in the same document space `points` will be in — which
       // is the only reason the offset arithmetic is readable at all.
       expect(patchToolArgsMock.mock.calls).toEqual([
-        ['clone-stamp', { source: { x: 40, y: 50 }, alignedSource: { x: 40, y: 50 } }],
+        ['clone-stamp', { source: { x: 40, y: 50 }, alignedOffset: null }],
       ]);
       // No stroke: the press never reached `usePaintStroke`, so nothing claimed the pointer and
       // every later event of that drag was refused by the hook's own validators.
@@ -960,7 +980,7 @@ describe('CloneStampToolArea', () => {
       // every stroke sample. Storing the raw canvas coordinate instead would make the offset
       // against `points` wrong by the crop.
       expect(patchToolArgsMock.mock.calls).toEqual([
-        ['clone-stamp', { source: { x: 50, y: 65 }, alignedSource: { x: 50, y: 65 } }],
+        ['clone-stamp', { source: { x: 50, y: 65 }, alignedOffset: null }],
       ]);
     });
 
@@ -991,7 +1011,7 @@ describe('CloneStampToolArea', () => {
       fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1, clientX: 90, clientY: 70 });
 
       expect(patchToolArgsMock.mock.calls).toEqual([
-        ['clone-stamp', { source: { x: 40, y: 50 }, alignedSource: { x: 40, y: 50 } }],
+        ['clone-stamp', { source: { x: 40, y: 50 }, alignedOffset: null }],
       ]);
       expect(pointerState.activePointer).toBeNull();
       expect(updateLayerByToolMock).not.toHaveBeenCalled();
@@ -1252,7 +1272,7 @@ describe('CloneStampToolArea', () => {
       flushFrames();
 
       expect(patchToolArgsMock.mock.calls).toEqual([
-        ['clone-stamp', { source: { x: 40, y: 50 }, alignedSource: { x: 40, y: 50 } }],
+        ['clone-stamp', { source: { x: 40, y: 50 }, alignedOffset: null }],
       ]);
       expect(rafMock).toHaveBeenCalledTimes(1);
       // The frame ran and drew nothing, rather than throwing or leaving the slot occupied.
