@@ -138,6 +138,14 @@ function immutableRasterCopy(bitmap: BitmapSource): BitmapSource {
  * into a registry-owned immutable ImageBitmap before assigning an AssetId.
  * A mutable source object's identity represents that first snapshot while the
  * asset remains live; callers must use a new object to register revised pixels.
+ * Of overlapping async captures, the copy that settles first is that snapshot.
+ *
+ * Likewise the first registration of an external ImageBitmap fixes its ownership
+ * for every document sharing the asset; a later `ownership` is ignored. The one
+ * production registrar, `registerRaster` in `history-adapter.ts`, always passes
+ * `borrow` for layer rasters, which are not drawn into once published. A caller
+ * that needs to adopt a shared bitmap, or to re-register a redrawn canvas, must
+ * change this contract.
  */
 export class AssetRegistry {
   private readonly assets = new Map<AssetId, AssetEntry>();
