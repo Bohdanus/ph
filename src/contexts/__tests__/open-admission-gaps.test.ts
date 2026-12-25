@@ -201,13 +201,15 @@ describe('PEWORK-628 S1 refusal wording', () => {
 });
 
 describe('PEWORK-628 S3 open ticket: gaps', () => {
-  it('a decoded bitmap SMALLER than the header claimed is refused too, and the reservation is returned', () => {
+  it('a decoded bitmap SMALLER than the header claimed is refused too, and the reservation is held until the caller fails it', () => {
     // Kills `decodedBytes !== finalBytes` weakened to `>`: a smaller decode would otherwise be charged the larger size.
     const { ledger, registry, open } = ticketSetup();
     const ticket = open();
     const result = ticket.adopt('doc', fakeBitmap(5, 5), 5, 5);
     expect(result).toMatchObject({ ok: false, code: 'size-mismatch', needed: 100, available: BYTES });
-    expect(ticket.state).toBe('failed');
+    expect(ticket.state).toBe('pending');
+    expect(ledger.snapshot()).toMatchObject({ openReservations: 1, availableBytes: 10_000 - BYTES });
+    ticket.fail();
     expect(ledger.snapshot()).toMatchObject({ liveBytes: 0, openReservations: 0, availableBytes: 10_000 });
     registry.disposeDocument('doc');
     expect(ledger.snapshot().availableBytes).toBe(10_000);
