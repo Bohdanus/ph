@@ -8,8 +8,8 @@
  * - Each document feature warns ONCE however much of it there is (two guides in two directions, three layer comps,
  *   two notes), while links warn once per linked layer, named.
  * - Document warnings come before layer warnings, in the order of the table in docs/PSD-IMPORT-LOSSES.md.
- * - A file with three channels, or a layered file whatever its channels, never gets the extra-channel warning;
- *   four and six channels in a file with no layers get it once.
+ * - An RGB file with three channels, or a layered file whatever its channels, never gets the extra-channel warning;
+ *   four and six channels in an RGB file with no layers get it once.
  * - What the new warnings do not do: they change no layer, no pixel and no position of the imported document.
  *
  * Kills (found by mutation): a threshold moved by one (`> 1` frames, `> 3` channels, `!== 1` aspect, the `.length` of

@@ -1,23 +1,12 @@
 /**
- * OPEN DEFECT (PEWORK-1334, found in review; low severity): the extra-channel warning has the threshold of an RGB file
- * for a grayscale file too, so a grayscale document that carries one or two extra channels loses them without a word.
- *
- * The importer warns "Extra channels are not preserved" when the header says more than three channels. An RGB file has
- * three colour channels, so four means one extra. A grayscale file has ONE colour channel, so two means one extra, and
- * three means two. What the reader does with them (checked against the pinned `ag-psd`):
+ * The extra-channel warning of a flattened grayscale file (PEWORK-1334). An RGB file has three colour channels, so four
+ * means one extra. A grayscale file has ONE colour channel, so two means one extra, and three means two. What the
+ * reader does with them (checked against the pinned `ag-psd`):
  *
  * - gray + 1 extra (2 channels), gray + 2 extra (3 channels): the extra channels are read and thrown away; the
- *   composite stays opaque; NO warning is shown.
- * - gray + 3 extra (4 channels): the first extra channel becomes the composite's transparency; the warning is shown
- *   and its text is true.
+ *   composite stays opaque. The warning says only that they are not preserved.
+ * - gray + 3 extra (4 channels): the first extra channel becomes the composite's transparency, and the warning says so.
  *
- * So the case a user is most likely to meet (a grayscale scan or drawing with a saved selection or a spot colour,
- * 2 channels) is the one that stays silent. The existing inventory pins the silent result for 2 channels as plain
- * current behaviour, without the SILENT marker the other silent losses carry.
- *
- * `it.fails` marks the defect as known: the test PASSES while the defect exists and FAILS when it is fixed (for
- * example by comparing against `colorMode === 1 ? 1 : 3`), which is the moment to turn it into a plain `it` and rename
- * this file. The controls next to it pass today and keep passing after the fix.
  * Lives under src/, so no meta-test registration is needed.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -102,12 +91,12 @@ describe('the extra-channel warning for a flattened grayscale file', () => {
     expect(pixelsOf(imported)).toEqual([10, 10, 10, 255, 20, 20, 20, 255]);
   });
 
-  it.fails('warns when a grayscale file has one extra channel, as it does for an RGB file with one', async () => {
+  it('warns when a grayscale file has one extra channel, as it does for an RGB file with one', async () => {
     const imported = await loadPsd(flattened(gray.slice(0, 2), GRAYSCALE));
     expect(imported.warnings.some((warning) => EXTRA.test(warning))).toBe(true);
   });
 
-  it.fails('warns when a grayscale file has two extra channels', async () => {
+  it('warns when a grayscale file has two extra channels', async () => {
     const imported = await loadPsd(flattened(gray.slice(0, 3), GRAYSCALE));
     expect(imported.warnings.some((warning) => EXTRA.test(warning))).toBe(true);
   });
