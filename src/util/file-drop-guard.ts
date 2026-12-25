@@ -8,7 +8,7 @@ const acceptsFiles = (target: EventTarget | null) => {
 };
 
 /** Current engines give the drag's types as an array; older ones give a DOMStringList, which has no `includes`. */
-const carriesFiles = (types: readonly string[] | DOMStringList) =>
+export const carriesFiles = (types: readonly string[] | DOMStringList) =>
   'includes' in types ? types.includes('Files') : types.contains('Files');
 
 /**

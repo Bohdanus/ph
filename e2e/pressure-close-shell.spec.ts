@@ -685,7 +685,9 @@ for (const width of [768, 1024]) {
   test.describe(`with the panels widened as far as they go at ${width}px`, () => {
     test.use({ hasTouch: true, deviceScaleFactor: 1 });
 
-    test('every notice and its button stay whole, and the stored width is kept', async ({ page }, testInfo) => {
+    test('every notice, its button and the layer buttons stay whole, and the stored width is kept', async ({
+      page,
+    }, testInfo) => {
       test.setTimeout(INTEGRATION_TEST_TIMEOUT_MS);
       await page.addInitScript(() => localStorage.setItem('panelLayout', JSON.stringify({ dockWidth: 640 })));
       await page.setViewportSize({ width: 1280, height: 800 });
@@ -705,7 +707,16 @@ for (const width of [768, 1024]) {
       expect((await panel.boundingBox())!.x).toBeLessThan((await offer.boundingBox())!.x + 448);
       await expectWhole(offer);
       await expectWhole(page.getByRole('alert').locator('span'));
+      // The notice does not take the layer panel's bottom row of buttons either.
+      const actions = page.getByTestId('layers-action-bar').locator('button:visible, summary:visible');
+      expect(await actions.count()).toBeGreaterThanOrEqual(3);
+      for (const action of await actions.all()) await expectWhole(action);
       await page.screenshot({ path: testInfo.outputPath('widened-offer.png') });
+      const arrange = page.getByTestId('layers-arrange-summary');
+      await arrange.tap();
+      await expect(page.getByRole('group', { name: 'Arrange layer commands' })).toBeVisible();
+      await arrange.tap();
+      await expect(page.getByRole('group', { name: 'Arrange layer commands' })).toBeHidden();
 
       await offer.tap();
       await expect(page.getByRole('heading', { name: 'No photo is active' })).toBeVisible();
