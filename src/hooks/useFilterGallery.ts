@@ -203,6 +203,7 @@ export const useFilterGallery = ({
     mountedRef.current = true;
     const unregister = registerFilterGalleryDraftOwner({
       discard: (emptyPanel) => discardDraft(emptyPanel),
+      holdsDraft: () => draftRef.current !== null,
       preview: () => {
         const draft = draftRef.current;
         if (!draft) return null;

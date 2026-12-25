@@ -30,6 +30,8 @@ const NO_MEASUREMENT: RulerMeasurement | null = null;
 
 let current: RulerMeasurement | null = NO_MEASUREMENT;
 let frameKey = '';
+/** Bumped whenever the line changes to another document or frame, so a held drag can tell it is stale. */
+let epoch = 0;
 let listeners: readonly (() => void)[] = [];
 
 const emit = () => {
@@ -68,15 +70,36 @@ export const syncRulerFrame = (frame: RulerFrameIdentity): void => {
   const key = JSON.stringify([frame.documentId, frame.x, frame.y, frame.width, frame.height]);
   if (key === frameKey) return;
   frameKey = key;
+  epoch += 1;
   if (current === NO_MEASUREMENT) return;
   current = NO_MEASUREMENT;
   emit();
+};
+
+/** A gesture records this when it starts, and changes nothing once it differs: the line is then another photo's. */
+export const rulerEpoch = (): number => epoch;
+
+/** The line of one photo with the document and frame it belongs to. Opaque: it is only ever restored. */
+export type RulerSnapshot = Readonly<{ measurement: RulerMeasurement | null; frameKey: string }>;
+
+/** The line as it is, to be put back when the photo that is about to leave the screen returns. */
+export const captureRulerMeasurement = (): RulerSnapshot => ({ measurement: current, frameKey });
+
+/**
+ * Shows the line of the photo now on screen: its own, or none for a photo that has none yet. The frame it was drawn on returns
+ * with it, so `syncRulerFrame` still drops a line that belongs to another document or an earlier crop.
+ */
+export const restoreRulerMeasurement = (snapshot?: RulerSnapshot): void => {
+  frameKey = snapshot?.frameKey ?? '';
+  epoch += 1;
+  setRulerMeasurement(snapshot?.measurement ?? NO_MEASUREMENT);
 };
 
 /** Test seam: the whole module state, so a test can start from a known line. */
 export const resetRulerMeasurementForTest = (): void => {
   current = NO_MEASUREMENT;
   frameKey = '';
+  epoch = 0;
   listeners = [];
 };
 

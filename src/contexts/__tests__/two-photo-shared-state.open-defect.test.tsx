@@ -2,9 +2,9 @@
  * PEWORK-584: what a user loses or sees mixed when editing two photos. The providers, the Add Photo route, the
  * workspace binding and the tool areas are real; the decoder and the memory admission are supplied here.
  *
- * Each `it.fails` states the wanted behaviour of a defect that exists on this source. When its fix lands the case
- * starts to pass, vitest reports that, and it becomes an ordinary `it`. Every one has an ordinary control beside it, so
- * it cannot fail because the harness is broken. Playwright `test.fail` is not used: the e2e report gate rejects it.
+ * The cases of PEWORK-1458 to 1462 were expected failures and are fixed. Each remaining `it.fails` states the wanted
+ * behaviour of a defect that exists on this source. When its fix lands the case starts to pass, vitest reports that, and
+ * it becomes an ordinary `it`. Every one has an ordinary control beside it, so it cannot fail because the harness is broken. Playwright `test.fail` is not used: the e2e report gate rejects it.
  */
 import { useRef } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -27,6 +27,7 @@ import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
 import { ColorSamplerToolArea } from '../../components/Main/ColorSamplerToolArea.tsx';
 import { RulerToolArea } from '../../components/Main/RulerToolArea.tsx';
 import { useFilterGallery } from '../../hooks/useFilterGallery.ts';
+import { addFilter, EMPTY_FILTER_STACK } from '../../filters/filter-stack.ts';
 import { addColorSampler, resetColorSamplersForTest, useColorSamplers } from '../../tools/color-sampler-store.ts';
 import {
   resetRulerMeasurementForTest,
@@ -42,6 +43,7 @@ import { SecondPhotoProvider } from '../SecondPhotoProvider.tsx';
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { CurrentToolProvider } from '../useCurrentTool.tsx';
 import { useLayers } from '../useLayer.ts';
+import { useSelectionClipboard } from '../useSelectionClipboard.ts';
 import { DEFAULT_VIEW_STATE, viewStateRef, viewTransformOf } from '../view-state.ts';
 import { useEditorWorkspace, WorkspaceProvider } from '../WorkspaceContext.tsx';
 
@@ -52,7 +54,8 @@ const PHOTO_A = 'pe584-a';
 
 function photoA(): Extract<Action, { type: 'REPLACE_DOCUMENT' }>['payload'] {
   const frame = { x: 0, y: 0, ...SIZE };
-  const layer = createMockLayer({ id: 'base', name: NAME, order: 0, isBedrock: true, pos: frame });
+  const bitmap = Object.assign(document.createElement('canvas'), SIZE);
+  const layer = createMockLayer({ id: 'base', name: NAME, order: 0, isBedrock: true, pos: frame, bitmap });
   const layers = { [layer.id]: layer };
   return {
     documentId: PHOTO_A,
@@ -84,6 +87,7 @@ function useEditor() {
     store,
     dispatch,
     layers: useLayers(),
+    clipboard: useSelectionClipboard(),
     owner: useEditorWorkspace(),
     addPhoto: useSecondPhotoOpen(),
     samplers: useColorSamplers(),
@@ -91,8 +95,11 @@ function useEditor() {
   };
 }
 
+const gallery = { current: null as unknown as ReturnType<typeof useFilterGallery> };
 function Gallery() {
-  useFilterGallery();
+  const value = useFilterGallery();
+  // eslint-disable-next-line react-hooks/immutability -- the probe hands the live hook to the test
+  gallery.current = value;
   return null;
 }
 
@@ -131,12 +138,16 @@ function mount(tool: Tool = 'none') {
   const live = () => editor.current.store.getCurrentState();
   const sessions = () => editor.current.owner.workspace.getSnapshot().sessions;
 
-  /** Adds photo B through File > Add Photo's own route, and returns its document id. */
-  const addB = async () => {
+  /** Asks for photo B through File > Add Photo's own route. */
+  const pickB = () => {
     act(() => editor.current.addPhoto.openPicker());
     fireEvent.change(screen.getByTestId('second-photo-file-input'), {
       target: { files: [new File(['png'], NAME, { type: 'image/png' })] },
     });
+  };
+  /** Adds photo B and returns its document id. */
+  const addB = async () => {
+    pickB();
     await waitFor(() => expect(sessions()).toHaveLength(2));
     expect(live().documentId).not.toBe(PHOTO_A);
     return live().documentId;
@@ -154,7 +165,30 @@ function mount(tool: Tool = 'none') {
     expect(await switchTo(documentId)).toMatchObject({ ok: true });
     expect(live().documentId).toBe(documentId);
   };
-  return { editor, live, sessions, addB, switchTo, show, select: (next: Tool) => view.rerender(tree(next)) };
+  const close = async (documentId: string) => {
+    const { id } = sessions().find((session) => session.data.documentId === documentId)!;
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await editor.current.owner.closePhoto(id, async () => 'discard');
+    });
+    return outcome;
+  };
+  const layersOf = (documentId: string) => {
+    const parked = sessions().find((session) => session.data.documentId === documentId)!.data as DocumentSlice;
+    return Object.keys((live().documentId === documentId ? live() : parked).layers).length;
+  };
+  return {
+    editor,
+    live,
+    sessions,
+    pickB,
+    addB,
+    switchTo,
+    show,
+    close,
+    layersOf,
+    select: (next: Tool) => view.rerender(tree(next)),
+  };
 }
 
 /** Holds every `createImageBitmap` until released. */
@@ -225,7 +259,7 @@ describe('the view of each photo', () => {
     expect(viewTransformOf(viewStateRef.current)).toEqual(viewTransformOf(DEFAULT_VIEW_STATE));
   });
 
-  it.fails('DEFECT: A comes back at the zoom and pan it was left at', async () => {
+  it('A comes back at the zoom and pan it was left at', async () => {
     const h = mount();
     act(() => h.editor.current.store.setViewState(ZOOMED));
     await h.addB();
@@ -233,13 +267,50 @@ describe('the view of each photo', () => {
     expect(viewTransformOf(viewStateRef.current)).toMatchObject(ZOOMED);
   });
 
-  it.fails('DEFECT: zooming A does not zoom B', async () => {
+  it('zooming A does not zoom B', async () => {
     const h = mount();
     const b = await h.addB();
     await h.show(PHOTO_A);
     act(() => h.editor.current.store.setViewState(ZOOMED));
     await h.show(b);
     expect(viewTransformOf(viewStateRef.current)).toEqual(viewTransformOf(DEFAULT_VIEW_STATE));
+  });
+
+  it('the view preferences stay those of the workspace', async () => {
+    const h = mount();
+    act(() => h.editor.current.store.setViewState({ ...ZOOMED, showPixelGrid: true }));
+    await h.addB();
+    act(() => h.editor.current.store.setViewState({ showPixelGrid: false }));
+    await h.show(PHOTO_A);
+    expect(viewStateRef.current).toMatchObject({ ...ZOOMED, showPixelGrid: false });
+  });
+
+  it('closing the photo on screen brings back the view of the one shown next', async () => {
+    const h = mount();
+    act(() => h.editor.current.store.setViewState(ZOOMED));
+    const b = await h.addB();
+    expect(await h.close(b)).toMatchObject({ ok: true });
+    expect(h.live().documentId).toBe(PHOTO_A);
+    expect(viewTransformOf(viewStateRef.current)).toMatchObject(ZOOMED);
+  });
+
+  it('A keeps its magnification when the canvas area shrank while it was away', async () => {
+    const h = mount();
+    const area = document.createElement('div');
+    const resize = (width: number, height: number) => {
+      vi.spyOn(area, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, width, height));
+      for (const [key, value] of Object.entries({ clientWidth: width, clientHeight: height }))
+        Object.defineProperty(area, key, { configurable: true, value });
+      Object.defineProperty(area, 'offsetWidth', { configurable: true, value: width });
+      Object.defineProperty(area, 'offsetHeight', { configurable: true, value: height });
+    };
+    resize(400, 300);
+    h.editor.current.store.containerRef.current = area;
+    act(() => h.editor.current.store.setViewState(ZOOMED));
+    await h.addB();
+    resize(200, 150);
+    await h.show(PHOTO_A);
+    expect(viewStateRef.current).toMatchObject({ ...ZOOMED, fitScaleCompensation: 2 });
   });
 });
 
@@ -263,13 +334,30 @@ describe('copying from one photo into the other', () => {
     expect(h.live().selectionClipboard).toEqual(copied);
   });
 
-  it.fails('DEFECT: pixels copied in A are still there after B is added', async () => {
+  it('pixels copied in A are still there after B is added', async () => {
     const h = mount();
     const copied = clipboard();
     act(() => h.editor.current.dispatch({ type: 'SET_SELECTION_CLIPBOARD', payload: copied }));
     expect(h.live().selectionClipboard).toEqual(copied);
     await h.addB();
     expect(h.live().selectionClipboard).toEqual(copied);
+  });
+
+  it('the copied pixels outlive the photo they came from, are never closed, and paste into B only', async () => {
+    const h = mount();
+    const closeBitmap = vi.fn();
+    const copied = { ...clipboard(), bitmap: Object.assign(document.createElement('canvas'), { close: closeBitmap }) };
+    act(() => h.editor.current.dispatch({ type: 'SET_SELECTION_CLIPBOARD', payload: copied }));
+    const b = await h.addB();
+    expect(await h.close(PHOTO_A)).toMatchObject({ ok: true });
+    expect(h.live().selectionClipboard).toBe(copied);
+    await act(async () => {
+      expect(await h.editor.current.clipboard.pasteSelectionClipboard()).toBe(true);
+    });
+    expect(h.layersOf(b)).toBe(2);
+    expect(await h.close(b)).toMatchObject({ ok: true });
+    expect(h.live().selectionClipboard).toBe(copied);
+    expect(closeBitmap).not.toHaveBeenCalled();
   });
 });
 
@@ -284,7 +372,7 @@ describe('measurements left on a photo', () => {
     expect(h.editor.current.samplers).toHaveLength(0);
   });
 
-  it.fails('DEFECT: the colour samplers of A are back when A is', async () => {
+  it('the colour samplers of A are back when A is', async () => {
     const h = mount('color-sampler');
     act(() => void addColorSampler({ x: 1, y: 1 }, '#112233'));
     await h.addB();
@@ -292,13 +380,58 @@ describe('measurements left on a photo', () => {
     expect(h.editor.current.samplers).toEqual([{ id: 1, point: { x: 1, y: 1 }, color: '#112233' }]);
   });
 
-  it.fails('DEFECT: the ruler line of A is back when A is', async () => {
+  it('the ruler line of A is back when A is', async () => {
     const h = mount('ruler');
     act(() => setRulerMeasurement(LINE));
     expect(h.editor.current.ruler).toEqual(LINE);
     await h.addB();
     await h.show(PHOTO_A);
     expect(h.editor.current.ruler).toEqual(LINE);
+  });
+
+  it('each photo has its own, also when another tool was selected for the switches', async () => {
+    const h = mount('color-sampler');
+    act(() => void addColorSampler({ x: 1, y: 1 }, '#112233'));
+    const samplersOfA = h.editor.current.samplers;
+    h.select('none');
+    const b = await h.addB();
+    h.select('color-sampler');
+    act(() => void addColorSampler({ x: 2, y: 2 }, '#445566'));
+    const samplersOfB = h.editor.current.samplers;
+    h.select('none');
+    await h.show(PHOTO_A);
+    h.select('color-sampler');
+    expect(h.editor.current.samplers).toBe(samplersOfA);
+    await h.show(b);
+    expect(h.editor.current.samplers).toBe(samplersOfB);
+  });
+
+  it.each(['A', 'B'])('a crop of %s drops the measurements of that photo only', async (cropped) => {
+    const h = mount('color-sampler');
+    act(() => void addColorSampler({ x: 1, y: 1 }, '#112233'));
+    const b = await h.addB();
+    act(() => void addColorSampler({ x: 2, y: 2 }, '#445566'));
+    if (cropped === 'A') await h.show(PHOTO_A);
+    act(() => void h.editor.current.layers.applyDocumentCrop({ x1: 0, y1: 0, x2: 2, y2: 2 }));
+    expect(h.live().totalSize).toEqual({ width: 2, height: 2 });
+    expect(h.editor.current.samplers).toHaveLength(0);
+    await h.show(cropped === 'A' ? b : PHOTO_A);
+    expect(h.editor.current.samplers).toHaveLength(1);
+    await h.show(cropped === 'A' ? PHOTO_A : b);
+    expect(h.editor.current.samplers).toHaveLength(0);
+  });
+
+  it('they go with their photo when it is closed, and nothing of them reaches the document', async () => {
+    const h = mount('ruler');
+    const before = h.live();
+    act(() => setRulerMeasurement(LINE));
+    expect(h.live()).toBe(before);
+    const b = await h.addB();
+    expect(await h.close(PHOTO_A)).toMatchObject({ ok: true });
+    expect(h.editor.current.ruler).toBeNull();
+    act(() => setRulerMeasurement(LINE));
+    expect(await h.close(b)).toMatchObject({ ok: true });
+    expect(h.editor.current.ruler).toBeNull();
   });
 });
 
@@ -310,11 +443,27 @@ describe('switching while something is open or running', () => {
     expect(await h.switchTo(PHOTO_A)).toMatchObject({ ok: true });
   });
 
-  it.fails('DEFECT: an open Filter Gallery with no filter in it does not block switching', async () => {
+  it('an open Filter Gallery with no filter in it does not block switching', async () => {
     const h = mount();
     await h.addB();
     h.select('gallery');
     expect(await h.switchTo(PHOTO_A)).toMatchObject({ ok: true });
+  });
+
+  it('a Filter Gallery with a filter in it blocks switching until it is cancelled', async () => {
+    const h = mount();
+    const b = await h.addB();
+    h.select('gallery');
+    const stack = addFilter(EMPTY_FILTER_STACK, 'adjustment.invert', 'f1');
+    // Whether this layer can be previewed does not matter: the stack is a draft either way.
+    act(() => void gallery.current.previewStack(stack));
+    const { history } = h.live();
+    expect(await h.switchTo(PHOTO_A)).toMatchObject({ ok: false });
+    expect(h.live().documentId).toBe(b);
+    act(() => gallery.current.cancelPreview());
+    await h.show(PHOTO_A);
+    await h.show(b);
+    expect(h.live().history).toBe(history);
   });
 
   /** Pastes into A and, when asked, tries to switch to B while the pasted raster is still being made. */
@@ -332,16 +481,15 @@ describe('switching while something is open or running', () => {
       });
     });
     expect(calls).toHaveBeenCalledOnce();
-    if (switchAway) await h.switchTo(b);
+    if (switchAway) expect(await h.switchTo(b)).toMatchObject({ ok: false });
     await act(async () => {
       release();
       await pasted;
     });
-    const layersOf = (documentId: string) => {
-      const parked = h.sessions().find((session) => session.data.documentId === documentId)!.data as DocumentSlice;
-      return Object.keys((h.live().documentId === documentId ? h.live() : parked).layers).length;
-    };
-    return { a: layersOf(PHOTO_A), b: layersOf(b) };
+    const pastedInto = { a: h.layersOf(PHOTO_A), b: h.layersOf(b) };
+    // Once the paste has ended the switch goes through.
+    await h.show(b);
+    return pastedInto;
   }
 
   it('control: a paste into A adds one layer to A only', async () => {
@@ -352,8 +500,120 @@ describe('switching while something is open or running', () => {
     expect((await pasteIntoA(true)).b).toBe(1);
   });
 
-  it.fails('DEFECT: a paste still running in A is not lost by switching to B', async () => {
+  it('a paste still running in A is not lost by switching to B', async () => {
     expect((await pasteIntoA(true)).a).toBe(2);
+  });
+
+  it('Add Photo and closing A are refused while a paste of copied pixels runs in A', async () => {
+    const h = mount();
+    act(() =>
+      h.editor.current.dispatch({
+        type: 'SET_SELECTION_CLIPBOARD',
+        payload: {
+          bitmap: document.createElement('canvas'),
+          copiedAt: 1,
+          name: 'Selection copy',
+          pos: { x: 0, y: 0, width: 2, height: 2 },
+          sourceSelectionId: 'selection-a',
+          sourceTool: 'rectangular-selection',
+        },
+      })
+    );
+    const { calls, release } = holdBitmaps();
+    let pasted!: Promise<unknown>;
+    act(() => {
+      pasted = h.editor.current.clipboard.pasteSelectionClipboard();
+    });
+    expect(calls).toHaveBeenCalledOnce();
+    expect(await h.close(PHOTO_A)).toEqual({ ok: false, reason: 'busy' });
+    vi.stubGlobal('createImageBitmap', async () => ({ ...SIZE, close: () => undefined }) as unknown as ImageBitmap);
+    h.pickB();
+    expect(await screen.findByText('Finish the current edit before adding another photo.')).toBeTruthy();
+    expect(h.sessions()).toHaveLength(1);
+    await act(async () => {
+      release();
+      expect(await pasted).toBe(true);
+    });
+    expect(h.layersOf(PHOTO_A)).toBe(2);
+    expect(h.live().history).toHaveLength(2);
+    await h.addB();
+  });
+
+  it.each(['an image', 'nothing', 'an error'])(
+    'a paste waiting for the system clipboard holds A until it answers with %s',
+    async (answer) => {
+      const h = mount();
+      const b = await h.addB();
+      await h.show(PHOTO_A);
+      let reply!: () => void;
+      vi.mocked(loadDocumentFile).mockImplementation(async () => ({
+        fileName: NAME,
+        image: Object.assign(document.createElement('img'), SIZE),
+      }));
+      const read = vi.fn(async () => {
+        await new Promise<void>((resolve) => {
+          reply = resolve;
+        });
+        if (answer === 'an error') throw new Error('not allowed');
+        const image = { types: ['image/png'], getType: async () => new Blob(['png'], { type: 'image/png' }) };
+        return answer === 'an image' ? [image] : [];
+      });
+      vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { read } }));
+      let pasted!: Promise<unknown>;
+      act(() => {
+        pasted = h.editor.current.clipboard.pasteSystemClipboardImage();
+      });
+      expect(read).toHaveBeenCalledOnce();
+      expect(await h.switchTo(b)).toMatchObject({ ok: false });
+      await act(async () => {
+        reply();
+        expect(await pasted).toBe(answer === 'an image');
+      });
+      expect([h.layersOf(PHOTO_A), h.layersOf(b)]).toEqual([answer === 'an image' ? 2 : 1, 1]);
+      await h.show(b);
+    }
+  );
+
+  it('a paste left behind by File > Open does not hold the photo that replaced it', async () => {
+    const h = mount();
+    await h.addB();
+    const { release } = holdBitmaps();
+    let pasted!: Promise<unknown>;
+    act(() => {
+      pasted = h.editor.current.layers.createLayerFromBitmap({
+        bitmap: document.createElement('canvas'),
+        name: 'pasted into B',
+        pos: { x: 0, y: 0, width: 2, height: 2 },
+      });
+    });
+    act(() => h.editor.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: { ...photoA(), documentId: 'opened' } }));
+    await h.show(PHOTO_A);
+    await act(async () => {
+      release();
+      expect(await pasted).toBe(false);
+    });
+    expect([h.layersOf(PHOTO_A), h.layersOf('opened')]).toEqual([1, 1]);
+  });
+
+  it.each(['mergeAllLayers', 'convertBedrockLayer'] as const)('%s holds A until it has finished', async (command) => {
+    const h = mount();
+    const b = await h.addB();
+    await h.show(PHOTO_A);
+    h.editor.current.store.canvasRef.current = document.createElement('canvas');
+    const { calls, release } = holdBitmaps();
+    let made!: Promise<unknown>;
+    act(() => {
+      made = h.editor.current.layers[command]();
+    });
+    expect(calls).toHaveBeenCalledOnce();
+    expect(await h.switchTo(b)).toMatchObject({ ok: false });
+    await act(async () => {
+      release();
+      expect(await made).not.toBeNull();
+    });
+    expect(h.live().documentId).toBe(PHOTO_A);
+    expect(h.live().history).toHaveLength(2);
+    await h.show(b);
   });
 });
 

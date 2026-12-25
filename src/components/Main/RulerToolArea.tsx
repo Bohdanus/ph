@@ -11,6 +11,7 @@ import type { Point, Size } from '../../contexts/general-types.ts';
 import { RULER_ENDPOINT_HIT_RADIUS, constrainRulerAngle, type RulerMeasurement } from '../../tools/ruler.ts';
 import {
   clearRulerMeasurement,
+  rulerEpoch,
   setRulerMeasurement,
   syncRulerFrame,
   useRulerMeasurement,
@@ -167,6 +168,10 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
   });
 
   const draftRef = useRef<RulerDraft | null>(null);
+  /** `rulerEpoch()` when the gesture began. */
+  const draftEpochRef = useRef(0);
+  /** The gesture in progress, or none once the store shows another photo's line. */
+  const liveDraft = (): RulerDraft | null => (draftEpochRef.current === rulerEpoch() ? draftRef.current : null);
 
   // The overlay is drawn in document pixels and shown through the contain fit AND the view zoom, so a
   // rule that is one screen pixel wide divides by both (logical scale, not DPR: the backing-store ratio
@@ -248,6 +253,7 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
     if (toolArgs.toolName !== 'ruler') return;
     if (!isPointerDownValid(event)) return;
     event.preventDefault();
+    draftEpochRef.current = rulerEpoch();
 
     const pointer = getLocalCoords(event);
 
@@ -312,14 +318,14 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
 
   const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
     if (!isPointerMoveValid(event)) return;
-    const draft = draftRef.current;
+    const draft = liveDraft();
     if (!draft) return;
     setRulerMeasurement(lineFor(draft, constrainedPoint(event, draft)));
   };
 
   const handlePointerUp = (event: PointerEvent<HTMLDivElement>) => {
     if (!isPointerUpValid(event)) return;
-    const draft = draftRef.current;
+    const draft = liveDraft();
     draftRef.current = null;
     if (!draft) return;
     const pointer = constrainedPoint(event, draft);
@@ -355,7 +361,7 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
 
   /** A cancelled gesture (the browser took the pointer, or Escape) puts the previous measurement back. */
   const cancelGesture = () => {
-    const draft = draftRef.current;
+    const draft = liveDraft();
     draftRef.current = null;
     if (draft) restore(draft);
   };

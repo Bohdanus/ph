@@ -3,7 +3,7 @@
  *
  * The photos share a file name and size and differ in every quadrant, so a photo found by either one, or an edit on the
  * wrong photo, shows. Second-photo opening is off in the product: the memory admission is supplied here, everything else
- * is the app. Defects found on this source are pinned as expected failures in
+ * is the app. Defects still open on this source are pinned as expected failures in
  * `src/contexts/__tests__/two-photo-shared-state.open-defect.test.tsx`, because the e2e report gate rejects `test.fail`.
  */
 import { mkdir, readFile } from 'node:fs/promises';
@@ -20,7 +20,7 @@ import {
 import { documentToCanvasOffset, getWorkspaceCanvas } from './helpers/canvas-helpers';
 import { setForegroundColor } from './helpers/color-helpers';
 import { getRedoButton, getUndoButton } from './helpers/history-helpers';
-import { clickToolButton } from './helpers/toolbar-helpers';
+import { clickToolButton, openToolFlyout, selectFromFlyout } from './helpers/toolbar-helpers';
 
 const ADMISSION = `
 import { admitPngOpen } from '/src/engine/memory/open-admission.ts';
@@ -172,6 +172,36 @@ async function stroke(page: Page, hex: string, y: number, before: readonly numbe
   await expectCanvas(page, before, 'Undo takes the stroke away');
   await getRedoButton(page).click();
   return changedCanvas(page, before, 'Redo brings the stroke back');
+}
+
+/** The measuring tools share the Eyedropper's place in the toolbar. */
+async function measureWith(page: Page, toolName: string, label: string): Promise<void> {
+  await openToolFlyout(page, 'eyedropper');
+  await selectFromFlyout(page, { toolName, label });
+}
+
+/** Where the photo is drawn, from the centre of the canvas area, in CSS pixels, and the zoom the Hand tool shows. */
+async function shownView(page: Page) {
+  const root = (await page.getByTestId('canvas-gesture-root').boundingBox())!;
+  const box = (await getWorkspaceCanvas(page).boundingBox())!;
+  const scale = Math.min(box.width / SIZE.width, box.height / SIZE.height);
+  const round = (value: number) => Math.round(value * 10) / 10;
+  return {
+    x: round(box.x + box.width / 2 - root.x - root.width / 2),
+    y: round(box.y + box.height / 2 - root.y - root.height / 2),
+    width: round(SIZE.width * scale),
+    height: round(SIZE.height * scale),
+    zoom: await page.getByTestId('hand-zoom-level').textContent(),
+  };
+}
+
+async function pan(page: Page, x: number, y: number): Promise<void> {
+  const root = (await page.getByTestId('canvas-gesture-root').boundingBox())!;
+  const from = [root.x + root.width / 2, root.y + root.height / 2] as const;
+  await page.mouse.move(...from);
+  await page.mouse.down();
+  await page.mouse.move(from[0] + x, from[1] + y, { steps: 4 });
+  await page.mouse.up();
 }
 
 test.describe('editing two photos', () => {
@@ -378,5 +408,116 @@ test.describe('editing two photos', () => {
       page.reload(),
     ]);
     expect(dialog.type()).toBe('beforeunload');
+  });
+
+  test('each photo keeps its own zoom and position', async ({ page }, testInfo) => {
+    await openA(page, testInfo);
+    await clickToolButton(page, 'hand');
+    const areaAlone = (await page.getByTestId('canvas-gesture-root').boundingBox())!;
+    await page.getByTestId('hand-zoom-in').click();
+    await page.getByTestId('hand-zoom-in').click();
+    await pan(page, 60, -35);
+    const viewA = await shownView(page);
+    expect(viewA).toMatchObject({ x: 60, y: -35 });
+
+    await addB(page, testInfo);
+    await clickToolButton(page, 'hand');
+    const area = (await page.getByTestId('canvas-gesture-root').boundingBox())!;
+    expect(area.height, 'the row of photos takes room from the canvas').toBeLessThan(areaAlone.height);
+    const fitted = Math.min(area.width / SIZE.width, area.height / SIZE.height) * SIZE.width;
+    const fresh = await shownView(page);
+    expect(fresh).toMatchObject({ x: 0, y: 0 });
+    expect(Math.abs(fresh.width - fitted), 'B opens fitted to the screen').toBeLessThan(3);
+
+    await page.getByTestId('hand-zoom-out').click();
+    await pan(page, -45, 20);
+    const viewB = await shownView(page);
+    expect(viewB).toMatchObject({ x: -45, y: 20 });
+
+    for (const [index, pixels, view, name] of [
+      [0, PIXELS_A, viewA, 'A'],
+      [1, PIXELS_B, viewB, 'B'],
+      [0, PIXELS_A, viewA, 'A again'],
+    ] as const) {
+      await show(page, index, pixels, name);
+      await expect.poll(() => shownView(page), { message: `the view of ${name}` }).toEqual(view);
+    }
+  });
+
+  test('the ruler line and the colour samplers come back with their photo', async ({ page }, testInfo) => {
+    await openA(page, testInfo);
+    await measureWith(page, 'color-sampler', 'Color Sampler Tool');
+    await drag(page, [10, 8], [10, 8]);
+    const sampler = page.getByTestId('color-sampler-1');
+    await expect(sampler).toHaveText(A[0].join(', '));
+    await measureWith(page, 'ruler', 'Ruler Tool');
+    await drag(page, [10, 10], [40, 30]);
+    const length = page.getByTestId('ruler-d1');
+    await expect(length).not.toHaveText('');
+    const lineOfA = (await length.textContent())!;
+
+    await addB(page, testInfo);
+    await measureWith(page, 'ruler', 'Ruler Tool');
+    await expect(length).toHaveText('');
+    await drag(page, [5, 5], [15, 5]);
+    await expect(length).not.toHaveText('');
+    const lineOfB = (await length.textContent())!;
+    expect(lineOfB).not.toBe(lineOfA);
+    await measureWith(page, 'color-sampler', 'Color Sampler Tool');
+    await expect(sampler).toHaveCount(0);
+
+    await show(page, 0, PIXELS_A, 'A');
+    await expect(sampler).toHaveText(A[0].join(', '));
+    await measureWith(page, 'ruler', 'Ruler Tool');
+    await expect(length).toHaveText(lineOfA);
+    await expect(getUndoButton(page)).toBeDisabled();
+    await show(page, 1, PIXELS_B, 'B');
+    await expect(length).toHaveText(lineOfB);
+  });
+
+  test('pixels copied in A paste into B, which was added after the copy', async ({ page }, testInfo) => {
+    await openA(page, testInfo);
+    await clickToolButton(page, 'rectangular-selection');
+    await drag(page, [5, 5], [20, 13]);
+    await expect(getUndoButton(page)).toBeEnabled();
+    await page.keyboard.press('ControlOrMeta+c');
+    await addB(page, testInfo);
+    await page.keyboard.press('ControlOrMeta+v');
+    await expect(page.getByTestId('layer-row')).toHaveCount(2);
+    const pasted = await changedCanvas(page, PIXELS_B, 'the paste shows on B');
+    const changed = new Set<string>();
+    for (let at = 0; at < pasted.length; at += 4) {
+      const pixel = pasted.slice(at, at + 4).join();
+      if (pixel !== PIXELS_B.slice(at, at + 4).join()) changed.add(pixel);
+    }
+    expect([...changed], 'only the copied colour of A was added').toEqual([[...A[0], 255].join()]);
+
+    await show(page, 0, PIXELS_A, 'A has no paste');
+    await expect(page.getByTestId('layer-row')).toHaveCount(1);
+    await show(page, 1, pasted, 'B keeps the paste');
+    await getUndoButton(page).click();
+    await expectCanvas(page, PIXELS_B, 'one Undo takes the paste away');
+    await expect(getUndoButton(page)).toBeDisabled();
+  });
+
+  test('an empty Filter Gallery lets the switch through and one with a filter holds it', async ({ page }, testInfo) => {
+    await openA(page, testInfo);
+    await addB(page, testInfo);
+    await page.getByTestId('header-filter-menu-button').click();
+    await page.getByTestId('filter-menu-filter-gallery-button').click();
+    await expect(page.getByTestId('filter-gallery-empty')).toBeVisible();
+    await show(page, 0, PIXELS_A, 'A');
+    await expect(page.getByRole('alert')).toHaveCount(0);
+
+    await page.getByTestId('filter-gallery-add-adjustment.invert').click();
+    await expect(page.getByTestId('filter-gallery-entry')).toHaveCount(1);
+    await tab(page, 1).click();
+    await expect(page.getByRole('alert')).toContainText('Finish the current edit');
+    await expect(tab(page, 0)).toHaveAttribute('aria-selected', 'true');
+    await page.getByTestId('filter-gallery-cancel').click();
+    await show(page, 1, PIXELS_B, 'B');
+    await expect(getUndoButton(page)).toBeDisabled();
+    await show(page, 0, PIXELS_A, 'nothing was applied to A');
+    await expect(getUndoButton(page)).toBeDisabled();
   });
 });
