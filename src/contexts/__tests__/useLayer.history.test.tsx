@@ -996,6 +996,114 @@ describe('useLayers removeLayer', () => {
 });
 
 describe('useLayers layer-property writers', () => {
+  it('refuses mismatched, structural and invalid property patches before planning or drawing', () => {
+    const result = setupWithEditableLayer();
+    const before = result.current.store;
+    const id = Object.keys(before.layers)[0]!;
+    const draws = drawLayersToCanvas.mock.calls.length;
+    act(() => {
+      result.current.layers.updateLayer(id, { opacity: 0.5, id: 'other' }, SET_LAYER_OPACITY_ACTION);
+      result.current.layers.updateLayer(id, { name: 'wrong' }, SET_LAYER_OPACITY_ACTION);
+      result.current.layers.updateLayer(id, { opacity: NaN }, SET_LAYER_OPACITY_ACTION);
+      result.current.layers.updateLayer(id, { opacity: 2 }, SET_LAYER_OPACITY_ACTION);
+      result.current.layers.updateLayer(id, { visible: true }, HIDE_LAYER_ACTION);
+      result.current.layers.updateLayer(id, { locked: false }, LOCK_LAYER_ACTION);
+      result.current.layers.updateLayer('constructor', { name: 'wrong' }, RENAME_LAYER_ACTION);
+      result.current.layers.updateLayer(id, { name: 'wrong' }, NEW_LAYER_ACTION);
+    });
+    expect(result.current.store.layers).toBe(before.layers);
+    expect(result.current.store.history).toBe(before.history);
+    expect(result.current.store.documentRevision).toBe(before.documentRevision);
+    expect(result.current.store.hasUnsavedChanges).toBe(before.hasUnsavedChanges);
+    expect(planHistoryAppend).not.toHaveBeenCalled();
+    expect(drawLayersToCanvas).toHaveBeenCalledTimes(draws);
+  });
+
+  it('keeps valid property fallback replayable when planning throws', async () => {
+    const result = setupWithEditableLayer();
+    const id = Object.keys(result.current.store.layers)[0]!;
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    planHistoryAppend.mockImplementationOnce(() => {
+      throw new Error('planner unavailable');
+    });
+    act(() => result.current.layers.updateLayer(id, { name: 'Renamed' }, RENAME_LAYER_ACTION));
+    expect(result.current.store.layers[id]?.name).toBe('Renamed');
+    expect(result.current.store.history.at(-1)).toMatchObject({
+      actionName: RENAME_LAYER_ACTION,
+      args: { name: 'Renamed' },
+    });
+    expect(error).toHaveBeenCalled();
+    await act(async () => {
+      await result.current.history.undo();
+    });
+    expect(result.current.store.layers[id]?.name).toBe('editable');
+    await act(async () => {
+      await result.current.history.redo();
+    });
+    expect(result.current.store.layers[id]?.name).toBe('Renamed');
+  });
+
+  it('publishes the descriptor value of a proxy whose get trap disagrees, never the second read', () => {
+    const result = setupWithEditableLayer();
+    const id = Object.keys(result.current.store.layers)[0]!;
+    const proxy = new Proxy({ opacity: 0.5 }, { get: () => 2 }) as Partial<Layer>;
+    act(() => result.current.layers.updateLayer(id, proxy, SET_LAYER_OPACITY_ACTION));
+    const store = result.current.store;
+    expect(store.layers[id]?.opacity).toBe(0.5);
+    expect(store.history.at(-1)).toMatchObject({ actionName: SET_LAYER_OPACITY_ACTION, args: { opacity: 0.5 } });
+    expect(replayDurableDocument(store.durableDocument!).layers[id]?.snapshot.opacity).toBe(0.5);
+  });
+
+  it('keeps the descriptor value on the fallback path when the planner returns nothing', () => {
+    const result = setupWithEditableLayer();
+    const id = Object.keys(result.current.store.layers)[0]!;
+    planHistoryAppend.mockImplementationOnce(() => undefined as never);
+    const proxy = new Proxy({ opacity: 0.5 }, { get: () => 2 }) as Partial<Layer>;
+    act(() => result.current.layers.updateLayer(id, proxy, SET_LAYER_OPACITY_ACTION));
+    const store = result.current.store;
+    expect(store.layers[id]?.opacity).toBe(0.5);
+    expect(store.history.at(-1)).toMatchObject({ actionName: SET_LAYER_OPACITY_ACTION, args: { opacity: 0.5 } });
+  });
+
+  it('refuses a revoked proxy patch without throwing or changing anything', () => {
+    const result = setupWithEditableLayer();
+    const before = result.current.store;
+    const id = Object.keys(before.layers)[0]!;
+    const { proxy, revoke } = Proxy.revocable({ opacity: 0.5 }, {});
+    revoke();
+    expect(() =>
+      act(() => result.current.layers.updateLayer(id, proxy as Partial<Layer>, SET_LAYER_OPACITY_ACTION))
+    ).not.toThrow();
+    expect(result.current.store.layers).toBe(before.layers);
+    expect(result.current.store.history).toBe(before.history);
+    expect(result.current.store.hasUnsavedChanges).toBe(before.hasUnsavedChanges);
+    expect(result.current.store.documentRevision).toBe(before.documentRevision);
+  });
+
+  it('refuses an out-of-range opacity with no history entry, dirty flag or redraw', () => {
+    const result = setupWithEditableLayer();
+    const before = result.current.store;
+    const id = Object.keys(before.layers)[0]!;
+    const draws = drawLayersToCanvas.mock.calls.length;
+    act(() => result.current.layers.updateLayer(id, { opacity: 1.5 }, SET_LAYER_OPACITY_ACTION));
+    expect(result.current.store.layers).toBe(before.layers);
+    expect(result.current.store.history).toBe(before.history);
+    expect(result.current.store.hasUnsavedChanges).toBe(before.hasUnsavedChanges);
+    expect(result.current.store.documentRevision).toBe(before.documentRevision);
+    expect(drawLayersToCanvas).toHaveBeenCalledTimes(draws);
+  });
+
+  it('refuses a non-primitive layer id instead of coercing it', () => {
+    const result = setupWithEditableLayer();
+    const before = result.current.store;
+    const id = Object.keys(before.layers)[0]!;
+    act(() =>
+      result.current.layers.updateLayer(new String(id) as unknown as string, { opacity: 0.5 }, SET_LAYER_OPACITY_ACTION)
+    );
+    expect(result.current.store.layers).toBe(before.layers);
+    expect(result.current.store.history).toBe(before.history);
+  });
+
   it('routes opacity through the append boundary and publishes one canonical entry', () => {
     const result = setupWithEditableLayer();
     const id = Object.keys(result.current.store.layers)[0]!;
