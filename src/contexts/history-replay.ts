@@ -11,6 +11,7 @@ import {
   createAffineLayerOperation,
   createLayerOperation,
   insertLayerRecordAfter,
+  nameAfterSourceReplacement,
   reorderLayers,
 } from './layer-utils.ts';
 import {
@@ -490,7 +491,7 @@ export function replayHistory(
         ...layers,
         [layerId]: {
           ...layer,
-          name: replacement.name,
+          name: nameAfterSourceReplacement(layer, replacement),
           pos: { ...replacement.pos },
           source: replacement.source,
           bitmap: replacement.bitmap,

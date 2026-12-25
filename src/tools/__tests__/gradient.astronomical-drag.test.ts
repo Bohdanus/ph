@@ -1,19 +1,8 @@
 /**
- * OPEN DEFECT, landed as `it.fails` tripwires (flip each to `it` when the defect is fixed). These fail the in-tree
- * assertion at the reviewed commit, which is what makes `it.fails` pass; if one starts failing as a test, the defect
- * was fixed and the marker should be removed.
- *
- * The defect: a drag that is finite and has a finite squared length, but whose endpoints lie so far from the raster
- * that a pixel's offset times the drag overflows (here 1e168 against a drag of 1e154), makes the projection
- * `px * dx + py * dy` evaluate to -Infinity + Infinity = NaN. Linear, Angle, Reflected and Diamond all pass that NaN
- * through the clamp and `sampleStop`, and `blendPixel` turns the NaN channels into 0, so every pixel is written as
- * opaque black at full opacity. Radial is not affected (its square root overflows to Infinity and clamps to 1).
- * Linear had the same arithmetic before the Angle, Reflected and Diamond types existed, so the defect is not new, but
- * the three new shapes inherit it. It is only reachable from a hand-built or corrupted args record, not from a
- * pointer gesture.
- *
- * Expected after a fix: either the layer is left alone or every pixel stays on the red-to-blue ramp. The assertion
- * accepts both policies.
+ * A drag that is finite and has a finite squared length, but whose endpoints lie so far from the raster that a pixel's
+ * offset times the drag overflows (here 1e168 against a drag of 1e154), makes the projection -Infinity + Infinity = NaN.
+ * A NaN stop position would be written as opaque black. Only a hand-built or corrupted args record can reach this, not
+ * a pointer gesture. Either leaving the layer alone or keeping every pixel on the red-to-blue ramp is accepted.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -76,8 +65,8 @@ describe('a finite drag so far from the raster that the projection overflows', (
     for (const pixel of paint('radial')) expect(pixel).toEqual([0, 0, 255, 255]);
   });
 
-  it.fails.each(['linear', 'angle', 'reflected', 'diamond'] as const)(
-    '%s leaves the layer alone or keeps every pixel on the ramp (it paints opaque black)',
+  it.each(['linear', 'angle', 'reflected', 'diamond'] as const)(
+    '%s leaves the layer alone or keeps every pixel on the ramp',
     (type) => {
       for (const pixel of paint(type)) expect(isUntouchedOrOnTheRamp(pixel), JSON.stringify(pixel)).toBe(true);
     }

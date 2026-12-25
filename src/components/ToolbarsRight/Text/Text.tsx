@@ -403,9 +403,12 @@ const Text: React.FC<{}> = () => {
     const conversion = convertTextKind(args, canvasRef, totalSize, target?.affine);
     if (!conversion.ok) return report(conversion.refusal);
     clearCommandStatus();
+    const refuseCommit = () =>
+      report({ code: 'commit-refused', message: 'The text could not be converted. Nothing was changed.' });
     if (draft) {
       // A committed conversion is refused mid-drag by the layer writer; the draft needs the same here.
-      if (!isDocumentGestureOpen()) onChange(conversion.args);
+      if (isDocumentGestureOpen()) refuseCommit();
+      else onChange(conversion.args);
       return;
     }
 
@@ -431,7 +434,7 @@ const Text: React.FC<{}> = () => {
       pos: { ...layer.pos },
       backingScale: layer.source.backingScale,
     });
-    if (!replaced) report({ code: 'commit-refused', message: 'The text could not be converted. Nothing was changed.' });
+    if (!replaced) refuseCommit();
   };
 
   const clear = () => {
