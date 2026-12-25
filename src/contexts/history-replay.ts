@@ -31,6 +31,12 @@ import type { ActionType } from '../util/constants.ts';
 import { requireCanvasFilter } from '../util/canvas-filter.ts';
 import type { RepositionToolArgs } from '../tools/reposition.ts';
 import { imageSizeRefusal, isResampleMethod, resizeLayers, resizeOrigin, type SkippedResize } from './image-size.ts';
+import {
+  isResolutionChange,
+  recordedResolutionChange,
+  resolutionBaseline,
+  type DocumentResolution,
+} from './document-resolution.ts';
 import { getTransformFromHistoryArgs, isTrapezoidOnlyTransform } from './affine-transform.ts';
 import {
   activeSelectionIdFromSnapshot,
@@ -52,6 +58,7 @@ import {
   REORDER_ACTION,
   SELECTION_ACTION,
   SET_DOCUMENT_FRAME_ACTION,
+  SET_DOCUMENT_RESOLUTION_ACTION,
   SET_LAYER_BLEND_MODE_ACTION,
   SET_LAYER_FILL_OPACITY_ACTION,
   SET_LAYER_OPACITY_ACTION,
@@ -110,6 +117,7 @@ export type HistoryReplayResult = {
   layers: LayersRecord;
   totalSize: Size;
   documentFrame: DocumentFrame;
+  documentResolution: DocumentResolution;
   selections: Selection[];
   activeSelectionId: string | null;
   /** Refused entries, in timeline order. Empty on a clean replay. */
@@ -178,12 +186,14 @@ export function replayHistory(
   targetIndex: number,
   initialSize: Size,
   dependencies: HistoryReplayDependencies,
-  initialFrame: DocumentFrame = documentFrameFromSize(initialSize)
+  initialFrame: DocumentFrame = documentFrameFromSize(initialSize),
+  initialResolution: DocumentResolution = null
 ): HistoryReplayResult {
   let layers: LayersRecord = {};
   const firstFrameTransition = history.find((item) => item.actionName === SET_DOCUMENT_FRAME_ACTION);
   const baselineFrame = (firstFrameTransition?.args as DocumentFrameHistoryArgs | undefined)?.previousFrame;
   let documentFrame = cloneDocumentFrame(isValidDocumentFrame(baselineFrame) ? baselineFrame : initialFrame);
+  let documentResolution = resolutionBaseline(history, initialResolution);
   const selectionBaseline = deriveSelectionBaseline(history);
   let selections: Selection[] = selectionBaseline.selections.map((selection) => ({ ...selection }));
   let activeSelectionId: string | null = selectionBaseline.activeSelectionId;
@@ -241,15 +251,29 @@ export function replayHistory(
       }
     }
 
+    if (actionName === SET_DOCUMENT_RESOLUTION_ACTION) {
+      const change = recordedResolutionChange(args);
+      if (!isResolutionChange(change)) {
+        throw new HistoryReplayEntryError(item.id, actionName, new TypeError('Resolution history value is malformed'));
+      }
+      documentResolution = change.next;
+      continue;
+    }
+
     if (actionName === SET_DOCUMENT_FRAME_ACTION) {
       const frameArgs = args as DocumentFrameHistoryArgs | undefined;
       const nextFrame = frameArgs?.nextFrame;
       if (!isValidDocumentFrame(nextFrame)) continue;
 
-      if (frameArgs?.resample !== undefined) {
-        const { previousFrame, resample, transform } = frameArgs;
+      if (frameArgs?.resample !== undefined || frameArgs?.resolution !== undefined) {
+        const { previousFrame, resample, transform, resolution } = frameArgs;
         try {
-          if (!isResampleMethod(resample) || !isValidDocumentFrame(previousFrame) || transform !== undefined) {
+          if (
+            !isResampleMethod(resample) ||
+            !isValidDocumentFrame(previousFrame) ||
+            transform !== undefined ||
+            (resolution !== undefined && !isResolutionChange(resolution))
+          ) {
             throw new TypeError('Image Size history value is malformed');
           }
           // Recomputed from the layers as replayed, so switching an earlier entry off or on is honoured.
@@ -258,6 +282,7 @@ export function replayHistory(
           const refusal = imageSizeRefusal(documentFrameSize(nextFrame), origin, layers);
           if (refusal !== null) throw new Error(refusal);
           layers = resizeLayers(layers, origin, nextFrame, resample);
+          if (resolution !== undefined) documentResolution = resolution.next;
         } catch (error) {
           throw new HistoryReplayEntryError(item.id, actionName, error);
         }
@@ -589,6 +614,7 @@ export function replayHistory(
     layers,
     totalSize: documentFrameSize(documentFrame),
     documentFrame,
+    documentResolution,
     selections,
     activeSelectionId: activeSelection ? activeSelectionId : null,
     diagnostics,

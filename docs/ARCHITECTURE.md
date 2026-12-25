@@ -11,7 +11,7 @@ This page is about how.
 **`store.durableDocument` is a complete, correctly-typed, fully-populated
 document whose authority is surface-specific during the staged cutover.**
 
-It has thirteen operation kinds, a versioned schema, deep-frozen clones, an asset
+It has fourteen operation kinds, a versioned schema, deep-frozen clones, an asset
 registry with generation counters and a memoizing materialization cache. It is
 rebuilt on every commit and every navigation. Successful supported navigation,
 eligible committed append/reorder presentation, and export consume its materialized
@@ -320,10 +320,11 @@ counter, not a branch, and `updateHistoryTimeline()` in
 
 ### The durable document — the shadow
 
-Typed in `src/contexts/history-model.ts`: thirteen operation kinds
+Typed in `src/contexts/history-model.ts`: fourteen operation kinds
 (`create-layer`, `remove-layer`, `set-layer-properties`, `reposition-layer`,
 `reorder-layers`, `apply-filter`, `apply-affine-transform`,
-`apply-raster-processor`, `set-document-frame`, `transform-document`, `replace-layer-source`,
+`apply-raster-processor`, `set-document-frame`, `set-document-resolution`, `transform-document`,
+`replace-layer-source`,
 `merge-document`, `set-selection`), wrapped in a versioned entry, deep-frozen on
 every write by `freezeDurableDocument()` — or, for a write that only moves the
 cursor or appends to the tip, by `refreezeDurableDocument()`, which reuses the

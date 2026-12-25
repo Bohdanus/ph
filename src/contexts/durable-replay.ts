@@ -11,6 +11,7 @@ import {
 import type { LayerId } from './layer-types.ts';
 import type { Size } from './general-types.ts';
 import { documentAffineToLayerLocal } from './affine-transform.ts';
+import type { DocumentResolution } from './document-resolution.ts';
 import { resizeOrigin, scaleLayerPos, type ResampleMethod, type SkippedResize } from './image-size.ts';
 import { setLayerMapEntryAfter } from './layer-utils.ts';
 import { requiresDocumentSample } from '../tools/documentSample.ts';
@@ -47,6 +48,8 @@ export type DurableReplayResult = Readonly<{
    * the legacy rule and is deliberately the same one.
    */
   totalSize: Size;
+  /** The document's pixels per inch at this cursor; absent when it has none. */
+  resolution?: number;
   layers: Readonly<Record<LayerId, DurableReplayLayer>>;
   selections: SelectionSnapshot;
   activeLayerId: LayerId | null;
@@ -93,6 +96,7 @@ export function replayDurableDocument(document: DurableDocument, targetCursor = 
     layers.set(snapshot.id, Object.freeze({ snapshot: cloneLayerSnapshot(snapshot), operations: Object.freeze([]) }));
   }
   let frame = Object.freeze({ ...document.baseline.frame });
+  let resolution: DocumentResolution = document.baseline.resolution ?? null;
   let selections = cloneSelectionSnapshot(document.baseline.selections);
   let activeLayerId = document.baseline.activeLayerId;
   let skippedResize: SkippedResize = null;
@@ -197,7 +201,11 @@ export function replayDurableDocument(document: DurableDocument, targetCursor = 
           selections = cloneSelectionSnapshot({ selections: [], activeSelectionId: null });
         }
         frame = Object.freeze({ ...operation.next });
+        if (operation.resolution) resolution = operation.resolution.next;
         skippedResize = null;
+        break;
+      case 'set-document-resolution':
+        resolution = operation.resolution.next;
         break;
       case 'transform-document': {
         frame = Object.freeze({ ...operation.next });
@@ -285,6 +293,7 @@ export function replayDurableDocument(document: DurableDocument, targetCursor = 
       cursor,
       frame: resultFrame,
       totalSize: documentFrameSize(resultFrame),
+      ...(resolution !== null ? { resolution } : {}),
       layers: layerRecord,
       selections: Object.freeze({ ...resultSelections, activeSelectionId }),
       activeLayerId:

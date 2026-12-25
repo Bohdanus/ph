@@ -20,6 +20,7 @@ import {
   REORDER_ACTION,
   REPLACE_LAYER_SOURCE_ACTION,
   SET_DOCUMENT_FRAME_ACTION,
+  SET_DOCUMENT_RESOLUTION_ACTION,
 } from '../util/constants.ts';
 import { readClientViewportRect } from '../util/client-viewport.ts';
 import { clearTextRasterCache } from '../tools/text.ts';
@@ -56,6 +57,7 @@ import {
   documentFrameSize,
   type DocumentFrame,
 } from './document-frame.ts';
+import { toDocumentResolution, type DocumentResolution } from './document-resolution.ts';
 import { createHistoryItem } from './history-utils.ts';
 import { getSortedLayersArray, reorderLayers } from './layer-utils.ts';
 import {
@@ -113,10 +115,10 @@ import {
  *
  * INVARIANT: `stale` must mean "the durable document is no longer a faithful
  * projection of the history", and nothing else. `buildDurableDocument` below
- * converts the history entries and reads exactly six pieces of store state as
+ * converts the history entries and reads exactly seven pieces of store state as
  * conversion inputs: `documentId`, `documentRevision`, `branchRevision`,
- * `totalSize` (as `initialSize`), `documentFrame` (as `initialFrame`), and
- * `durableDocument.durableRevision`. Those are the only inputs whose movement
+ * `totalSize` (as `initialSize`), `documentFrame` (as `initialFrame`),
+ * `documentResolution` (as `initialResolution`), and `durableDocument.durableRevision`. Those are the only inputs whose movement
  * can make a stored durable document unfaithful, so a transition that writes
  * none of them must not downgrade the status.
  *
@@ -132,7 +134,7 @@ import {
  *    can therefore only enter the document through a `SELECTION_ACTION` history
  *    entry, and a layer operation only through a history entry. This holds
  *    whichever rule seeds the baseline, because both read the timeline.
- * 2. Non-current statuses are sticky. Every action that writes one of the six
+ * 2. Non-current statuses are sticky. Every action that writes one of the seven
  *    inputs either marks a current shadow `stale` or reconverts and writes the
  *    resulting status, so no non-reconverting transition can clear a `stale`,
  *    `partial`, or `unavailable` state. A transition that stops marking `stale`
@@ -286,6 +288,8 @@ export type StoreData = {
   fileName: string;
   totalSize: Size;
   documentFrame: DocumentFrame;
+  /** Pixels per inch, or null when none is set (`document-resolution.ts`). */
+  documentResolution: DocumentResolution;
 
   // tool state (that changes not so frequently)
   toolName: ToolName;
@@ -667,6 +671,7 @@ const initialState: StoreData = {
   fileName: '',
   totalSize: { width: 0, height: 0 },
   documentFrame: { x: 0, y: 0, width: 0, height: 0 },
+  documentResolution: null,
 
   toolName: (DEFAULT_TOOL as ToolName) ?? 'reposition',
 
@@ -894,6 +899,8 @@ function projectReplacedDocument(
     ...payload.updates,
     documentFrame: cloneDocumentFrame(nextFrame),
     totalSize: documentFrameSize(nextFrame),
+    // Never the outgoing document's: a replacement that names none has none.
+    documentResolution: toDocumentResolution(payload.updates.documentResolution),
     documentId: payload.documentId,
     documentRevision: state.documentRevision + 1,
     branchRevision: 0,
@@ -1380,6 +1387,7 @@ function buildDurableDocument(
       durableRevision: (state.durableStatus === 'current' ? (state.durableDocument?.durableRevision ?? 0) : 0) + 1,
       initialSize: state.totalSize,
       initialFrame: state.documentFrame,
+      initialResolution: state.documentResolution,
     });
     // A partial conversion may expose an exact prefix for diagnostics, but the
     // store has no partial authority. Release that independent asset owner
@@ -2225,8 +2233,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // background only when the prefix before this commit already passes it;
       // the create cursor itself remains legacy-gated for navigation.
       const currentGateReason = durablePresentationGateReason(timeline.entries, timeline.cursor);
+      // A resolution changes no pixel, so there is nothing to compose for it.
       const allowBackgroundPresentation =
-        currentGateReason === null || isEligibleSourceBackedCreateAppend(timeline.entries, timeline.cursor);
+        action.payload.historyItem.actionName !== SET_DOCUMENT_RESOLUTION_ACTION &&
+        (currentGateReason === null || isEligibleSourceBackedCreateAppend(timeline.entries, timeline.cursor));
       // One append, one durable entry: the boundary's plan is published when the
       // store's durable document still describes the timeline it was planned
       // against, and the whole timeline is reconverted otherwise.
@@ -2512,6 +2522,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             documentRevision: currentState.documentRevision + 1,
             documentFrame: nextFrame,
             totalSize: documentFrameSize(nextFrame),
+            documentResolution: toDocumentResolution(action.payload.updates.documentResolution),
           },
           action.payload.history,
           action.payload.historyIndex ?? action.payload.history.length - 1,

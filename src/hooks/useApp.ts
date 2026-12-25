@@ -114,15 +114,21 @@ export const useApp = (): UseAppType => {
     dispatch({ type: 'SET_FILE_NAME', payload: fileName });
   }
 
-  function setBlankImage(params: NewDocumentBlankParams, options: { hasUnsavedChanges?: boolean } = {}) {
+  function setBlankImage(
+    { resolution, ...params }: NewDocumentBlankParams,
+    options: { hasUnsavedChanges?: boolean } = {}
+  ) {
     // PEWORK-581: with photos parked and none active the store refuses a new document, so nothing may be resized (that would
     // re-allocate a released backing store) and no import in flight may be overtaken.
     if (isWorkspaceShell()) return;
     assertWithinDocumentPixelBudget(params.size, 'Document');
     imageImportRevision++;
     handleImageCreate(params.size);
-    if (options.hasUnsavedChanges === false) {
-      createBlankLayer({ ...params }, true, undefined, { hasUnsavedChanges: false });
+    if (options.hasUnsavedChanges === false || resolution !== undefined) {
+      createBlankLayer({ ...params }, true, undefined, {
+        ...(options.hasUnsavedChanges === false ? { hasUnsavedChanges: false } : {}),
+        ...(resolution !== undefined ? { resolution } : {}),
+      });
     } else {
       createBlankLayer({ ...params }, true);
     }
@@ -135,7 +141,7 @@ export const useApp = (): UseAppType => {
     const { fileName } = data;
     if (options.startedAtRevision !== undefined && options.startedAtRevision !== imageImportRevision) return false;
     if ('document' in data) {
-      const { size, layers, warnings } = data.document;
+      const { size, layers, warnings, resolution } = data.document;
       if (warnings.length && !window.confirm(`PSD import limitations:\n\n${warnings.join('\n')}\n\nOpen anyway?`))
         return false;
       const importRevision = ++imageImportRevision;
@@ -217,6 +223,7 @@ export const useApp = (): UseAppType => {
               fileName,
               totalSize: size,
               documentFrame: documentFrameFromSize(size),
+              documentResolution: resolution ?? null,
               layers: immutableLayers,
               activeLayerId,
               deletedLayers: {},
@@ -278,14 +285,15 @@ export const useApp = (): UseAppType => {
       return true;
     }
     const importRevision = ++imageImportRevision;
-    const { image } = data;
+    const { image, resolution } = data;
     const size = { width: image.width, height: image.height };
     const created = await createLayerFromBitmap(
       { bitmap: image, name: fileName, size, isBedrock: true },
       true,
       () => importRevision === imageImportRevision,
       undefined,
-      options.approval
+      options.approval,
+      ...(resolution !== undefined ? [resolution] : [])
     );
     if (!created) return false;
     handleImageCreate(size);

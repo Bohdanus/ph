@@ -27,6 +27,12 @@ import {
 } from './history-model.ts';
 import { durableEntryProvenance } from './history-provenance.ts';
 import type { DocumentFrameHistoryArgs, HistoryItem } from './history-types.ts';
+import {
+  isResolutionChange,
+  recordedResolutionChange,
+  resolutionBaseline,
+  type DocumentResolution,
+} from './document-resolution.ts';
 import { isResampleMethod, resizeOrigin, scaleLayerPos, type SkippedResize } from './image-size.ts';
 import {
   isLayerBlendMode,
@@ -64,6 +70,7 @@ import {
   REPLACE_LAYER_SOURCE_ACTION,
   SELECTION_ACTION,
   SET_DOCUMENT_FRAME_ACTION,
+  SET_DOCUMENT_RESOLUTION_ACTION,
   SET_LAYER_BLEND_MODE_ACTION,
   SET_LAYER_FILL_OPACITY_ACTION,
   SET_LAYER_OPACITY_ACTION,
@@ -150,6 +157,8 @@ export type LegacyConversionOptions = Readonly<{
   durableRevision?: number;
   initialSize?: Size;
   initialFrame?: DocumentFrame;
+  /** The document's resolution now; the baseline's is derived from it and the timeline. */
+  initialResolution?: DocumentResolution;
   /** Asset owner used for diagnostic-only conversions; defaults to documentId. */
   assetOwnerId?: string;
   registry?: AssetRegistry;
@@ -692,6 +701,10 @@ export function deriveSetDocumentFrameEntry(
   ) {
     throw new UnsupportedHistoryFeatureError(`Image Size entry ${item.id} is malformed`);
   }
+  // Only a resampling Image Size writes a resolution here; on its own it has its own action.
+  if (args.resolution !== undefined && (args.resample === undefined || !isResolutionChange(args.resolution))) {
+    throw new UnsupportedHistoryFeatureError(`The resolution of entry ${item.id} is malformed`);
+  }
   let transform: AffineTransform | null = null;
   if (args?.transform !== undefined) {
     try {
@@ -710,8 +723,19 @@ export function deriveSetDocumentFrameEntry(
           previous,
           next,
           ...(args.resample !== undefined ? { resample: args.resample } : {}),
+          ...(args.resolution !== undefined ? { resolution: args.resolution } : {}),
         });
   return entry(item, operation, isEntryEnabled(item));
+}
+
+/** The durable entry of a resolution-only change, for the conversion and the append boundary alike. */
+export function deriveSetDocumentResolutionEntry(item: HistoryItem): DurableHistoryEntry {
+  const resolution = recordedResolutionChange(item.args);
+  // Legacy replay refuses the navigation for such an entry, so the shadow must not skip it.
+  if (!isResolutionChange(resolution)) {
+    throw new UnsupportedHistoryFeatureError(`The resolution of entry ${item.id} is malformed`);
+  }
+  return entry(item, Object.freeze({ kind: 'set-document-resolution' as const, resolution }), isEntryEnabled(item));
 }
 
 /**
@@ -1249,7 +1273,11 @@ export function legacyHistoryToDurable(
     layers: [],
     activeLayerId: null,
   };
-  const baseline: DurableBaseline = { ...initial, selections: selectionBaseline };
+  const baseline: DurableBaseline = {
+    ...initial,
+    resolution: resolutionBaseline(legacyHistory.filter(hasOwnDataRecord), options.initialResolution ?? null),
+    selections: selectionBaseline,
+  };
   const diagnostics: MigrationDiagnostic[] = [];
   const legacyCursorToDurableCursor: number[] = [];
   let firstErrorIndex: number | undefined;
@@ -1482,6 +1510,8 @@ export function legacyHistoryToDurable(
             message: `History entry ${item.id} carries no usable next document frame, so it was not published as a durable entry. Legacy replay drops the same entry, so the durable document stays in parity; the document frame is unchanged at this point in the timeline.`,
           });
         }
+      } else if (item.actionName === SET_DOCUMENT_RESOLUTION_ACTION) {
+        operation = deriveSetDocumentResolutionEntry(item).operation;
       } else if (item.actionName === SELECTION_ACTION) {
         const next = (item.args as { nextSelectionState?: unknown } | undefined)?.nextSelectionState;
         if (next !== undefined && next !== null && !isValidLegacySelectionSnapshot(next)) {

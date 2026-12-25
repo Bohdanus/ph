@@ -109,6 +109,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       fileName,
       totalSize,
       documentFrame,
+      documentResolution,
       documentId,
       documentRevision,
       branchRevision = 0,
@@ -153,6 +154,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     fileName,
     totalSize,
     documentFrame,
+    documentResolution,
     documentId,
     documentRevision,
     branchRevision,
@@ -259,6 +261,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       fileName,
       totalSize,
       documentFrame,
+      documentResolution,
       documentId,
       documentRevision,
       branchRevision,
@@ -279,6 +282,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     fileName,
     totalSize,
     documentFrame,
+    documentResolution,
     documentId,
     documentRevision,
     branchRevision,
@@ -599,7 +603,15 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     const background = psdBackgroundMarker(autosaveLayers);
 
     void Promise.resolve()
-      .then(() => savePsd(autosaveLayers, currentStore.totalSize, currentStore.documentFrame))
+      .then(() =>
+        savePsd(
+          autosaveLayers,
+          currentStore.totalSize,
+          currentStore.documentFrame,
+          undefined,
+          currentStore.documentResolution
+        )
+      )
       .then(async (buffer) => {
         if (
           generation !== autosaveGenerationRef.current ||
@@ -721,6 +733,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         size,
         layers: psdLayers,
         warnings,
+        resolution,
       } = await loadPsd(record.buffer, {
         background: record.metadata.background,
       });
@@ -728,7 +741,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       // durable copy until a newer autosave of this document commits over it, or the user saves
       // or explicitly dismisses. Clearing it here lost the work on the next reload.
       const opened = await setImageFromUploadRef.current(
-        { fileName: record.metadata.fileName, document: { size, layers: psdLayers, warnings } },
+        { fileName: record.metadata.fileName, document: { size, layers: psdLayers, warnings, resolution } },
         {
           hasUnsavedChanges: true,
           startedAtRevision,

@@ -38,6 +38,7 @@ export const MERGE_ACTION = 'merge layers';
 export const REPLACE_LAYER_SOURCE_ACTION = 'edit layer source';
 export const REMOVE_ACTION = 'remove layer';
 export const SET_DOCUMENT_FRAME_ACTION = 'set document frame';
+export const SET_DOCUMENT_RESOLUTION_ACTION = 'set document resolution';
 
 export type ActionType =
   | typeof OPEN_DOCUMENT_ACTION
@@ -57,4 +58,5 @@ export type ActionType =
   | typeof MERGE_ACTION
   | typeof REPLACE_LAYER_SOURCE_ACTION
   | typeof REMOVE_ACTION
-  | typeof SET_DOCUMENT_FRAME_ACTION;
+  | typeof SET_DOCUMENT_FRAME_ACTION
+  | typeof SET_DOCUMENT_RESOLUTION_ACTION;

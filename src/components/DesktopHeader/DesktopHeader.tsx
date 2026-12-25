@@ -827,6 +827,7 @@ const DesktopHeader = () => {
           {imageSizeFor !== null && (
             <ImageSizeDialog
               currentSize={imageSize.currentSize}
+              currentResolution={imageSize.currentResolution}
               refusalFor={imageSize.refusalFor}
               onApply={imageSize.applyImageSize}
               onClose={() => setImageSizeFor(null)}

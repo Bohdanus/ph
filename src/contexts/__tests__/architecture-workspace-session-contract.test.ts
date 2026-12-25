@@ -942,6 +942,7 @@ const FIELD_OWNERSHIP = {
   fileName: 'session',
   totalSize: 'session',
   documentFrame: 'session',
+  documentResolution: 'session',
   toolName: 'app',
   layers: 'session',
   deletedLayers: 'session',

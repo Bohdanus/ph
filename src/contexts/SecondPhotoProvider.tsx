@@ -27,7 +27,13 @@ import {
 import type { BitmapSource, Size } from './general-types.ts';
 import type { Action } from './StoreContext.tsx';
 
-function makeDocumentPayload(fileName: string, documentId: string, bitmap: ImageBitmap, size: Size) {
+function makeDocumentPayload(
+  fileName: string,
+  documentId: string,
+  bitmap: ImageBitmap,
+  size: Size,
+  resolution?: number
+) {
   const frame = documentFrameFromSize(size);
   const layer = createLayerSource({
     layers: {},
@@ -48,6 +54,7 @@ function makeDocumentPayload(fileName: string, documentId: string, bitmap: Image
       fileName,
       totalSize: size,
       documentFrame: frame,
+      documentResolution: resolution ?? null,
       layers,
       activeLayerId: layer.id,
       deletedLayers: {},
@@ -216,7 +223,7 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         try {
           const outcome = owner.addPhoto({
             label: file.name,
-            payload: makeDocumentPayload(file.name, documentId, bitmap, size),
+            payload: makeDocumentPayload(file.name, documentId, bitmap, size, decoded.resolution),
           });
           if (!outcome.ok) {
             throw new Error(

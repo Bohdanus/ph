@@ -12,19 +12,10 @@ interface NewImageDialogProps {
   // always sent and required by the type, and `opacity` -- the last parameter, which says
   // whether the background is opaque, false leaving it transparent.
   //
-  // There is deliberately no `dpi` here, and none on the type. DPI is a one-shot
-  // physical-to-pixel conversion: it is applied to the width/height inputs by
-  // `computePixelsFromPreset` and is spent by the time the form submits, so the created
-  // document carries the correct pixel size and no provenance. Recording it would mean a
-  // `dpi` field on `NewDocumentBlankParams` that `history-adapter.ts:153` then silently drops --
-  // that case is an explicit whitelist -- and a new field on `DurableLayerSource`'s blank
-  // arm (`history-model.ts:13`) under `DURABLE_SCHEMA_VERSION = 1`, for metadata no
-  // surface displays. The user asked for a pixel size, and got one.
-  //
-  // The control is coherent because `PRESETS.custom` carries neither `widthMm` nor
-  // `widthIn` (`imagePresets.ts:17`): the field is hidden for pixel-unit presets, editing
-  // either dimension forces the preset back to `custom`, and so DPI exists only for the six
-  // physical presets, where it has a physical size to convert.
+  // `resolution` (ppi) is sent for the physical presets only: there the resolution field is on show
+  // and made the pixel size. It is the document's (`document-resolution.ts`), not the layer's. A size
+  // in pixels names no resolution, so none is sent and the document has none; Image Size can set one.
+  // Editing either dimension makes the preset `custom` again, which hides the field.
   onCreate: (params: NewDocumentBlankParams) => void;
 }
 
@@ -100,9 +91,21 @@ const NewImageDialog = ({ onClose, onCreate }: NewImageDialogProps) => {
     }
   };
 
+  const physicalPreset = PRESETS[presetId]?.unit !== 'px';
+  // A limited side no longer spans the preset's inches, so no resolution is recorded for it.
+  const sizeLimited =
+    physicalPreset &&
+    Object.values(computePixelsFromPreset({ ...PRESETS[presetId], id: presetId }, dpi)).some((side) => side > MAX_SIDE);
+
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
-    onCreate({ color: background, opacity, size: { width, height }, isBedrock: true });
+    onCreate({
+      color: background,
+      opacity,
+      size: { width, height },
+      isBedrock: true,
+      ...(physicalPreset && !sizeLimited ? { resolution: dpi } : {}),
+    });
     onClose();
   };
 
@@ -127,8 +130,6 @@ const NewImageDialog = ({ onClose, onCreate }: NewImageDialogProps) => {
   // has to own its keyboard at all. Called after the unmount-close effect above so the
   // focus restore still runs second, as it did while both lived in this file.
   const { panelRef, handleKeyDown } = useDialogFocusContainment({ onEscape: onClose });
-
-  const physicalPreset = PRESETS[presetId]?.unit !== 'px';
 
   return (
     <div
@@ -285,7 +286,7 @@ const NewImageDialog = ({ onClose, onCreate }: NewImageDialogProps) => {
                 {physicalPreset && (
                   <div>
                     <label htmlFor="dpiInput" className={LABEL_CLASS}>
-                      Resolution (DPI)
+                      Resolution (pixels/inch)
                     </label>
                     <input
                       id="dpiInput"
@@ -308,6 +309,14 @@ const NewImageDialog = ({ onClose, onCreate }: NewImageDialogProps) => {
                       className={FIELD_CLASS}
                       data-testid="new-image-dpi-input"
                     />
+                    {sizeLimited && (
+                      <p
+                        className="mb-0 mt-1 text-sm text-gray-700 dark:text-gray-300"
+                        data-testid="new-image-size-limited"
+                      >
+                        Sides are limited to 10,000 px, so no resolution will be recorded.
+                      </p>
+                    )}
                   </div>
                 )}
                 <div>

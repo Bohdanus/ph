@@ -375,13 +375,13 @@ describe('SILENT: losses the user is not told about', () => {
   it.each<[string, ImageResources]>([
     ['the names of saved alpha channels', { alphaChannelNames: ['Selection'], alphaIdentifiers: [3] }],
     [
-      'resolution',
+      'a different resolution for each axis',
       {
         resolutionInfo: {
           horizontalResolution: 300,
           horizontalResolutionUnit: 'PPI',
           widthUnit: 'Inches',
-          verticalResolution: 300,
+          verticalResolution: 150,
           verticalResolutionUnit: 'PPI',
           heightUnit: 'Inches',
         },

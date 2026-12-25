@@ -88,6 +88,7 @@ const imageSize = vi.hoisted(() => ({
   documentId: 'first-document',
   currentSize: { width: 800, height: 600 },
   refusal: null as string | null,
+  currentResolution: 300,
   refusalFor: vi.fn(() => null),
   applyImageSize: vi.fn(() => null),
 }));
@@ -1204,6 +1205,7 @@ describe('DesktopHeader menu commands', () => {
     fireEvent.click(screen.getByTestId('image-menu-image-size-button'));
 
     expect(screen.queryByTestId('header-image-menu')).toBeNull();
+    expect(screen.getByLabelText('Resolution (pixels/inch)')).toHaveValue(300);
     fireEvent.change(screen.getByLabelText('Width'), { target: { value: '400' } });
     fireEvent.click(screen.getByRole('button', { name: 'OK' }));
 
@@ -1212,7 +1214,7 @@ describe('DesktopHeader menu commands', () => {
     expect(screen.getByTestId('header-image-menu-button')).toHaveFocus();
   });
 
-  it('disables Image Size without a document, and names the layer in the way with one', () => {
+  it('disables Image Size without a document, and says why it is unavailable with one', () => {
     storeState.hasImage = false;
     const { unmount } = renderHeader();
     openMenu('Image');
@@ -1220,13 +1222,13 @@ describe('DesktopHeader menu commands', () => {
     unmount();
 
     storeState.hasImage = true;
-    imageSize.refusal = 'Layer "Title" is a text layer.';
+    imageSize.refusal = 'A crop is not finished.';
     try {
       renderHeader();
       openMenu('Image');
       const item = screen.getByTestId('image-menu-image-size-button');
       expect(item).toBeDisabled();
-      expect(item).toHaveAccessibleDescription('Layer "Title" is a text layer.');
+      expect(item).toHaveAccessibleDescription('A crop is not finished.');
     } finally {
       imageSize.refusal = null;
     }

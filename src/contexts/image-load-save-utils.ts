@@ -5,6 +5,8 @@ import type { ImageUploadResponse } from './useFile.tsx';
 import { resolveImageFormat, withFileExtension } from '../constants/imageFormats.ts';
 import { MAX_CREATABLE_DOCUMENT_PIXELS } from './raster-utils.ts';
 import { checkPngHeader } from './png-header-check.ts';
+import type { DocumentResolution } from './document-resolution.ts';
+import { readRasterResolution, withRasterResolution } from './raster-density.ts';
 import { MAX_SVG_SOURCE_BYTES } from './svg-utils.ts';
 
 const TIFF_MIME_TYPES = new Set(['image/tif', 'image/tiff', 'image/x-tiff']);
@@ -2252,7 +2254,9 @@ export async function loadDocumentFile(file: File): Promise<ImageUploadResponse>
     const mimeType = mimeEssence(file.type) === 'image/svg+xml' ? file.type : 'image/svg+xml';
     return { fileName: file.name, image: await loadImageFile(file, mimeType) };
   }
-  return { fileName: file.name, image: await loadImageFile(file) };
+  const image = await loadImageFile(file);
+  const resolution = await readRasterResolution(file);
+  return { fileName: file.name, image, ...(resolution !== null ? { resolution } : {}) };
 }
 
 function reportDownloadCleanupFailure(action: string, error: unknown) {
@@ -2432,7 +2436,9 @@ export async function saveImageToDisk(
   canvas: HTMLCanvasElement,
   fileName: string,
   format: string,
-  quality?: number
+  quality?: number,
+  /** The document's pixels per inch. PNG and JPEG carry it; the other formats are written without it. */
+  resolution: DocumentResolution = null
 ): Promise<void> {
   const imageFormat = resolveImageFormat(format);
   if (imageFormat.encoding !== 'canvas') {
@@ -2491,9 +2497,16 @@ export async function saveImageToDisk(
           );
           return;
         }
-        try {
-          downloadBlob(blob, fileName, imageFormat.extension);
+        const download = (encoded: Blob) => {
+          downloadBlob(encoded, fileName, imageFormat.extension);
           resolve();
+        };
+        if (resolution !== null) {
+          withRasterResolution(blob, resolution).then(download).catch(reject);
+          return;
+        }
+        try {
+          download(blob);
         } catch (error) {
           reject(error);
         }
