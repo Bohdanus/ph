@@ -1177,6 +1177,11 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'app-global',
     'a test-only override of the processor table, installed and restored around a callback; empty in the app',
   ],
+  'src/tools/crop-commit.ts listeners': ['app-global', 'subscribers to the crop refusal store'],
+  'src/tools/crop-commit.ts refusal': [
+    'app-global',
+    'why the last pixel-deleting crop was refused, shown only while the document id, history position and draft it names are the current ones',
+  ],
   'src/tools/ruler-measurement-store.ts current': [
     'session-scoped-required',
     'one measuring line for the displayed document, dropped when the document id or frame changes rather than kept per session (needs owner decision)',
@@ -1390,7 +1395,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const containers = moduleLevelContainers();
     expect(containers.filter((c) => !Object.hasOwn(MODULE_CONTAINERS, c))).toEqual([]);
     expect(Object.keys(MODULE_CONTAINERS).filter((c) => !containers.includes(c))).toEqual([]);
-    expect(containers.length).toBe(44);
+    expect(containers.length).toBe(46);
   });
 
   it('the known mutable tables are still declared in source', () => {

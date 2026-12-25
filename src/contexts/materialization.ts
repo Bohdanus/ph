@@ -23,6 +23,7 @@ import {
 import { toOwnedBitmap } from './materialization-bitmap.ts';
 import { finishDisposals } from './disposal-errors.ts';
 import { resampleRaster } from './image-size.ts';
+import { clipRaster, keptRasterRect } from './delete-cropped.ts';
 // A cycle by design: a Sample All Layers stroke composites the document it was made over, and that
 // composite materializes layers. Only called at run time, never during module evaluation.
 import { composeDurableDocument } from './durable-compositor.ts';
@@ -221,6 +222,16 @@ export async function resolveLayerSourceBitmap(
     try {
       const bitmap = resampleRaster(materialized.bitmap, size, method);
       return { bitmap, release: () => undefined, size, borrowed: false };
+    } finally {
+      materialized.lease.release();
+    }
+  }
+  if (layer.clippedFrom) {
+    const { layer: before, frame } = layer.clippedFrom;
+    const materialized = await materializeLayer(before, unframedRequest(request));
+    try {
+      const bitmap = clipRaster(materialized.bitmap, keptRasterRect(materialized.bounds, materialized.bitmap, frame));
+      return { bitmap, release: () => undefined, size: layerSize(layer), borrowed: false };
     } finally {
       materialized.lease.release();
     }
@@ -434,6 +445,14 @@ function computeMaterializationKey(
             internNestedKey(materializationKeyWithMemo(layer.resampledFrom.layer, unframedRequest(request), memo)),
             layer.resampledFrom.size,
             layer.resampledFrom.method,
+          ],
+        }
+      : {}),
+    ...(layer.clippedFrom
+      ? {
+          clippedFrom: [
+            internNestedKey(materializationKeyWithMemo(layer.clippedFrom.layer, unframedRequest(request), memo)),
+            layer.clippedFrom.frame,
           ],
         }
       : {}),

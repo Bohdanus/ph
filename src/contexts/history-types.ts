@@ -16,6 +16,8 @@ export type DocumentFrameHistoryArgs = {
   command?: DocumentFrameCommand;
   /** Image Size: every layer is resampled this way, from `previousFrame` to `nextFrame`. */
   resample?: ResampleMethod;
+  /** Crop only: raster layers lose the pixels outside `nextFrame`. Absent keeps them. */
+  deleteCropped?: true;
   /** Image Size only: the document's resolution changed in the same step. */
   resolution?: ResolutionChange;
 };

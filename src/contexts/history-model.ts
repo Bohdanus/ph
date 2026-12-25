@@ -159,6 +159,8 @@ export type DurableOperation =
        * selection is cleared. Absent means only the frame moves, as for Crop and Canvas Size.
        */
       resample?: ResampleMethod;
+      /** Crop with Delete Cropped Pixels: raster layers lose what lies outside `next` (`delete-cropped.ts`). */
+      deleteCropped?: true;
       /** Image Size changed the document's resolution in the same step. Absent means it stayed. */
       resolution?: ResolutionChange;
     }>

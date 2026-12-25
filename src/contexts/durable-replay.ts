@@ -8,7 +8,9 @@ import {
   type DurableOperation,
   type SelectionSnapshot,
 } from './history-model.ts';
-import type { LayerId } from './layer-types.ts';
+import { RETAINED_PAINT_SOURCE_TOOL_NAMES, type LayerId } from './layer-types.ts';
+import { reachesOutside } from './delete-cropped.ts';
+import type { ToolArgs } from './tool-types.ts';
 import type { Size } from './general-types.ts';
 import { documentAffineToLayerLocal } from './affine-transform.ts';
 import type { DocumentResolution } from './document-resolution.ts';
@@ -33,7 +35,20 @@ export type DurableReplayLayer = Readonly<{
    * `size`. It takes the place of `snapshot.source`, which still says what the layer was made from.
    */
   resampledFrom?: Readonly<{ layer: DurableReplayLayer; size: Size; method: ResampleMethod }>;
+  /**
+   * Delete Cropped Pixels: this layer's pixels are `layer` as it was then, operations included, with
+   * what lay outside `frame` made transparent. It takes the place of `snapshot.source` likewise.
+   */
+  clippedFrom?: Readonly<{ layer: DurableReplayLayer; frame: DocumentFrame }>;
 }>;
+
+/** The durable reading of `isRasterLayer`: a raster edit of a text or shape layer leaves pixels. */
+function holdsPixels({ snapshot: { source }, operations, resampledFrom, clippedFrom }: DurableReplayLayer): boolean {
+  if (resampledFrom || clippedFrom || operations.some(({ kind }) => kind === 'apply-raster-processor')) return true;
+  if (source.kind === 'legacy-tool')
+    return RETAINED_PAINT_SOURCE_TOOL_NAMES.has(source.toolName as ToolArgs['toolName']);
+  return source.kind !== 'text' && source.kind !== 'vector';
+}
 
 export type DurableReplayResult = Readonly<{
   documentId: string;
@@ -61,6 +76,7 @@ function layerWithSnapshot(layer: DurableReplayLayer, snapshot: DurableLayerSnap
     operations: Object.freeze([...layer.operations]),
     ...(layer.documentSamples ? { documentSamples: layer.documentSamples } : {}),
     ...(layer.resampledFrom ? { resampledFrom: layer.resampledFrom } : {}),
+    ...(layer.clippedFrom ? { clippedFrom: layer.clippedFrom } : {}),
   });
 }
 
@@ -77,6 +93,7 @@ function addOperation(
     operations: Object.freeze([...layer.operations, operation]),
     ...(documentSamples ? { documentSamples } : {}),
     ...(layer.resampledFrom ? { resampledFrom: layer.resampledFrom } : {}),
+    ...(layer.clippedFrom ? { clippedFrom: layer.clippedFrom } : {}),
   });
 }
 
@@ -200,6 +217,19 @@ export function replayDurableDocument(document: DurableDocument, targetCursor = 
           }
           selections = cloneSelectionSnapshot({ selections: [], activeSelectionId: null });
         }
+        if (operation.deleteCropped) {
+          for (const [layerId, layer] of layers) {
+            if (!holdsPixels(layer) || !reachesOutside(layer.snapshot.pos, operation.next)) continue;
+            layers.set(
+              layerId,
+              Object.freeze({
+                snapshot: layer.snapshot,
+                operations: Object.freeze([]),
+                clippedFrom: Object.freeze({ layer, frame: Object.freeze({ ...operation.next }) }),
+              })
+            );
+          }
+        }
         frame = Object.freeze({ ...operation.next });
         if (operation.resolution) resolution = operation.resolution.next;
         skippedResize = null;
@@ -235,8 +265,8 @@ export function replayDurableDocument(document: DurableDocument, targetCursor = 
         layers.set(
           operation.layerId,
           layerWithSnapshot(
-            // A new source also replaces pixels that an earlier Image Size made.
-            { ...layer, resampledFrom: undefined },
+            // A new source also replaces pixels that an earlier Image Size or crop made.
+            { ...layer, resampledFrom: undefined, clippedFrom: undefined },
             cloneLayerSnapshot({ ...layer.snapshot, pos: { ...operation.pos }, source: operation.source })
           )
         );

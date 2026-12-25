@@ -4,6 +4,7 @@ import { ROTATE_HANDLE_OFFSET, useRect } from '../../hooks/useRect.ts';
 import { MAX_DOCUMENT_FRAME_SIDE, useLayers } from '../../contexts/useLayer.ts';
 import { sortRoundRect } from '../../util/rect.ts';
 import { HANDLE_SIZE, SET_DOCUMENT_FRAME_ACTION } from '../../util/constants.ts';
+import { commitCropDraft, cropDraftKey } from '../../tools/crop-commit.ts';
 import type { ContainDimensions } from '../../util/contain-fit.ts';
 import { CROP_OVERLAYS, type CropToolArgs, type CropOverlayType } from '../../tools/crop.ts';
 import { getCropOverlayGeometry, sampleCropGuideColor, type CropGuideSample } from '../../tools/crop-overlay.ts';
@@ -291,7 +292,18 @@ function cropOverhangPieces(
 
 export const CropToolArea = ({ className }: cropToolAreaProps) => {
   const [
-    { containerRef, toolOverlayRef, canvasRef, totalSize, documentFrame, layers, history, historyIndex, viewState },
+    {
+      containerRef,
+      toolOverlayRef,
+      canvasRef,
+      totalSize,
+      documentFrame,
+      documentId,
+      layers,
+      history,
+      historyIndex,
+      viewState,
+    },
   ] = useStore();
   const { toolArgs, setToolArgs } = useCurrentTool();
   const { applyDocumentCrop } = useLayers();
@@ -370,10 +382,7 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
     cropKeysRef.current = {
       hasDraft: Boolean(args.rect || args.preRatioRect),
       commit: () => {
-        if (
-          args.rect &&
-          (args.angle === undefined ? applyDocumentCrop(args.rect) : applyDocumentCrop(args.rect, args.angle))
-        ) {
+        if (commitCropDraft(applyDocumentCrop, args, cropDraftKey(documentId, historyIndex, args))) {
           setToolArgs(clearDraft());
         }
       },
@@ -386,8 +395,9 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      // The Delete Cropped Pixels box keeps focus after a click, and Enter must still apply the crop.
       if (
-        event.target instanceof HTMLInputElement ||
+        (event.target instanceof HTMLInputElement && event.target.id !== 'crop-delete-pixels') ||
         event.target instanceof HTMLTextAreaElement ||
         event.target instanceof HTMLSelectElement
       )

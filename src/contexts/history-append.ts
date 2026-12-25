@@ -307,7 +307,7 @@ function durableEntryShapeProblem(value: unknown): string | null {
       break;
     case 'set-document-frame':
       requiredOperationKeys = ['kind', 'previous', 'next'];
-      optionalOperationKeys = ['resample', 'resolution'];
+      optionalOperationKeys = ['resample', 'resolution', 'deleteCropped'];
       operationShapeReason = 'the durable set-document-frame operation does not have the canonical shape';
       break;
     case 'set-document-resolution':
@@ -357,6 +357,7 @@ function durableEntryShapeProblem(value: unknown): string | null {
       (!hasCanonicalDocumentFrame(operation.previous) ||
         !hasCanonicalDocumentFrame(operation.next) ||
         (operation.resample !== undefined && !isResampleMethod(operation.resample)) ||
+        (operation.deleteCropped !== undefined && operation.deleteCropped !== true) ||
         (operation.resolution !== undefined && !hasCanonicalResolutionChange(operation.resolution)))) ||
     (operation.kind === 'set-document-resolution' && !hasCanonicalResolutionChange(operation.resolution)) ||
     (operation.kind === 'transform-document' &&
@@ -1774,6 +1775,8 @@ function validatePlannedDurableEntryUnchecked(
     if (!args?.nextFrame) return 'a document frame change has no next frame';
     const plannedResample = planned.operation.kind === 'set-document-frame' ? planned.operation.resample : undefined;
     if (plannedResample !== args.resample) return 'the durable resampling does not match the legacy entry';
+    const plannedDelete = planned.operation.kind === 'set-document-frame' ? planned.operation.deleteCropped : undefined;
+    if (plannedDelete !== args.deleteCropped) return 'the durable pixel deletion does not match the legacy entry';
     const plannedResolution =
       planned.operation.kind === 'set-document-frame' ? planned.operation.resolution : undefined;
     // An entry without a resolution has nothing to compare: `sameJsonValue` does not accept undefined.

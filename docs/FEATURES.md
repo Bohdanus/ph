@@ -216,6 +216,13 @@ save retains layer pixels outside that frame, so reopening the PSD and expanding
 the crop can recover them. Flattened raster exports such as PNG and JPEG contain
 only the current frame.
 
+With **Delete Cropped Pixels** on in the Crop options (off by default), applying a
+crop also removes what lies outside the new frame from every raster layer, hidden,
+locked and Background layers included. Text and shape layers stay editable. One
+Undo restores the pixels; expanding the canvas does not. It is refused for a
+rotated crop, a layer with an editable operation, an unfinished edit or a document
+too large for the memory budget.
+
 ## Selection
 
 **Photoshop:** a selection is an 8-bit-per-pixel alpha channel. It combines (New /

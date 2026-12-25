@@ -32,6 +32,8 @@ export type CropToolArgs = {
   useOriginalAspectRatio?: boolean;
   /** Rotation of the pending crop box in degrees, around its centre. */
   angle?: number;
+  /** Delete Cropped Pixels: applying the crop also trims every raster layer. Absent means off. */
+  deleteCroppedPixels?: boolean;
   overlayType?: CropOverlayType;
   overlayOrientation?: CropOverlayOrientation;
   overlayVisibility?: CropOverlayVisibility;
