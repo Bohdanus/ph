@@ -20,9 +20,10 @@
  *    the list. A dirty photo's close control explicitly names the discard; the unsaved state is announced on
  *    the cell. The close control appears on hover and on focus and does not take pointer events before then, so a tap
  *    on the corner of a cell that shows no close control activates the cell instead of closing it unseen.
- *  - Moving focus never activates or closes anything. Arrow keys, Home and End move focus (roving tabindex);
- *    Enter and Space activate the focused cell. The close control of the current stop is itself tabbable, so the
- *    keyboard can close a photo, but nothing closes on a single key press from a cell.
+ *  - Moving focus never activates or closes anything. Left and Right move focus between cells (roving tabindex),
+ *    from a cell or its close control, and go no further than the row; Enter and Space are the buttons' own. The close
+ *    control of the current stop is itself tabbable, so the keyboard can close a photo, but nothing closes on a single
+ *    key press from a cell.
  *  - A close control does nothing on the second click of a multi-click, or if its wording changed during the press
  *    (see ./pressGuard.ts).
  *  - Keyboard handling ignores events whose target is an editable element.
@@ -219,7 +220,8 @@ const PhotoCarousel = ({ photos, activeId, onActivate, onRequestClose, magnify =
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
     if (!step || event.ctrlKey || event.metaKey || event.altKey || isEditableTarget(event.target)) return;
-    const id = (event.target as HTMLElement).closest('[role="tab"]')?.getAttribute('data-photo-id');
+    const control = (event.target as HTMLElement).closest('[data-photo-id], [data-close-of]');
+    const id = control?.getAttribute('data-photo-id') ?? control?.getAttribute('data-close-of');
     const index = id ? ids.indexOf(id) : -1;
     if (index < 0) return;
     // The editor's arrow commands listen further out, so a key the strip used must not reach them.
@@ -311,6 +313,7 @@ const PhotoCarousel = ({ photos, activeId, onActivate, onRequestClose, magnify =
                   type="button"
                   tabIndex={photo.id === stopId ? 0 : -1}
                   data-testid="photo-carousel-close"
+                  data-close-of={photo.id}
                   aria-label={closeLabel}
                   title={closeLabel}
                   className={`${CLOSE_BUTTON} ${photo.dirty ? 'w-auto px-2' : ''}`}
