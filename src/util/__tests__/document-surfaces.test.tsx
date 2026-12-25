@@ -69,9 +69,9 @@ describe('document surface preparation', () => {
     publishDocumentSurfaces(refs[0], 'new');
     expect(refs.map((ref) => ref.current!.width)).toEqual([40, 40, 40]);
     expect(old.map((c) => [c.width, c.height])).toEqual([
-      [0, 0],
-      [0, 0],
-      [0, 0],
+      [13, 17],
+      [13, 17],
+      [13, 17],
     ]);
   });
 
@@ -202,11 +202,25 @@ describe('document surface preparation', () => {
       const { refs, old } = group();
       const settled = vi.fn();
       refuseRelease(old[1], 'throws');
-      prepareDocumentSurfaces(refs, 'new', 20, 30, 1).whenSettled(settled);
+      prepareDocumentSurfaces(refs, 'new', 20, 30, 1, { freeReplaced: true }).whenSettled(settled);
       publishDocumentSurfaces(refs[0], 'new');
       expect(settled).not.toHaveBeenCalled();
       expect(refs.map((ref) => ref.current!.width)).toEqual([20, 20, 20]);
       expect([old[0].width, old[2].width]).toEqual([0, 0]);
+    });
+
+    it.each([
+      [false, 800],
+      [true, 0],
+    ])('with freeReplaced %s leaves a replaced canvas %i wide', (freeReplaced, width) => {
+      const { refs } = group();
+      const old = refs[0]!.current!;
+      old.width = 800;
+      const settled = vi.fn();
+      prepareDocumentSurfaces(refs, 'new', 20, 30, 1, { freeReplaced }).whenSettled(settled);
+      publishDocumentSurfaces(refs[0], 'new');
+      expect(old.width).toBe(width);
+      expect(settled).toHaveBeenCalledTimes(1);
     });
 
     it('says so when preparing fails and a staged canvas stays', () => {

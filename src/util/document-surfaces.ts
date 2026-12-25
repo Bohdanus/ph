@@ -7,6 +7,7 @@ type Owner = { replace: (canvas: HTMLCanvasElement) => void; current: () => HTML
 const owners = new WeakMap<CanvasRef, Owner>();
 type Prepared = {
   documentId: string;
+  freeReplaced: boolean;
   entries: { ref: CanvasRef; owner: Owner; old: HTMLCanvasElement; next: HTMLCanvasElement }[];
   /**
    * `settled` once every canvas that is no longer shown, staged or outgoing, is known to be freed; `waiting` runs then.
@@ -73,7 +74,9 @@ export function prepareDocumentSurfaces(
   documentId: string,
   width: number,
   height: number,
-  ratio: number
+  ratio: number,
+  /** `freeReplaced` also zeroes the canvases this publication replaces, before anything waiting on it runs. */
+  { freeReplaced = false }: Readonly<{ freeReplaced?: boolean }> = {}
 ) {
   if (
     !Number.isSafeInteger(width) ||
@@ -88,7 +91,7 @@ export function prepareDocumentSurfaces(
   assertWithinDocumentPixelBudget(backing, 'Document display');
   if (!Number.isSafeInteger(backing.width) || !Number.isSafeInteger(backing.height))
     throw new Error('Invalid display dimensions');
-  const prepared: Prepared = { documentId, entries: [], state: 'pending', waiting: [] };
+  const prepared: Prepared = { documentId, entries: [], freeReplaced, state: 'pending', waiting: [] };
   const key = refs[0];
   try {
     if (!key) throw new Error('Document canvas group is missing');
@@ -158,8 +161,10 @@ export function publishDocumentSurfaces(key: CanvasRef, documentId: string) {
       replaced.push(entry);
       entry.owner.replace(entry.next);
     }
-    // Only now can no rollback need them. Dropping them is not enough: a held 2D context keeps its canvas alive.
-    freed = releaseAll(prepared.entries.map((entry) => entry.old));
+    // Only now can no rollback need them. Dropping them is not enough where their memory is accounted for: a held 2D
+    // context keeps its canvas alive. Otherwise they are left as they are, since a reader that reached the outgoing
+    // canvas just before the swap gets the old picture and not an empty one.
+    freed = !prepared.freeReplaced || releaseAll(prepared.entries.map((entry) => entry.old));
   } catch (error) {
     for (const entry of replaced.reverse()) {
       try {

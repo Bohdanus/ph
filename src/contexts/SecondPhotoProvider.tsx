@@ -191,7 +191,8 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
           documentId,
           size.width,
           size.height,
-          currentDevicePixelRatio()
+          currentDevicePixelRatio(),
+          { freeReplaced: true }
         );
 
         const registry = getAssetRegistry();
