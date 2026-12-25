@@ -140,16 +140,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// PROPOSED TRIPWIRE (reviewer batch R). Place as
-// src/contexts/__tests__/merge-raster-post-publication.open-defect.test.tsx. PASSES at HEAD 5c32082cd because the
-// body is wrapped in `it.fails`: it pins a CONFIRMED open defect. mergeLayers() sets `published = true` only AFTER
-// `dispatch(COMMIT_DOCUMENT_EDIT)` returns, so a dispatch that publishes the merge and THEN throws (store fallback
-// retiring an orphan whose close throws) leaves `published === false` and the `finally` closes the bitmap that is now
-// live in layer.bitmap and the history args (use-after-close). When mergeLayers adopts the isPublishedImage pattern
-// used by createLayerFromBitmap/convertBedrockLayer this test starts failing; then change `it.fails` to `it`.
-// The always-failing twin is FOLLOWUP-merge-post-publication.open-defect.test.tsx.
+// mergeLayers() marks its raster published only after `dispatch(COMMIT_DOCUMENT_EDIT)` returns, so a dispatch that
+// published the merge and then threw closed the bitmap that was live in layer.bitmap and the history args. The store
+// now contains retirement failures after publication (PEWORK-1290), which this pins through the real merge path.
 describe('merge raster ownership when retirement throws after dispatch', () => {
-  it.fails('keeps the published merge bitmap open and owned when dispatch throws after publishing', async () => {
+  it('keeps the published merge bitmap open and owned when retirement throws after publishing', async () => {
     const id = 'pe1248-merge-post-publication';
     const { result, unmount } = setup(id);
     const failure = new Error('injected retirement failure');
@@ -168,9 +163,20 @@ describe('merge raster ownership when retirement throws after dispatch', () => {
         outcome: 'preconditions',
         reason: 'injected fallback',
       });
+      const reported = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const before = result.current.store.getCurrentState();
       await act(async () => {
-        await expect(result.current.layers.mergeAllLayers()).rejects.toBe(failure);
+        await expect(result.current.layers.mergeAllLayers()).resolves.toMatchObject({
+          name: expect.stringMatching(/^Merged Layer/),
+        });
       });
+      expect(orphan.close).toHaveBeenCalledOnce();
+      expect(reported).toHaveBeenCalledWith(expect.any(String), failure);
+      const after = result.current.store.getCurrentState();
+      expect(result.current.store.layers).toBe(after.layers);
+      expect(Object.keys(after.layers)).toHaveLength(1);
+      expect(after.history).toHaveLength(before.history.length + 1);
+      expect(after.historyIndex).toBe(before.historyIndex + 1);
       const entry = result.current.store.history.at(-1);
       expect(entry?.actionName).toBe(MERGE_ACTION);
       const bitmap = (entry?.args as ImageLayerSource).bitmap as Carrier;

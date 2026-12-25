@@ -666,6 +666,67 @@ describe('DocumentPresentationScope ownership', () => {
   });
 });
 
+describe('a delivery callback that throws', () => {
+  const failure = new Error('injected delivery failure');
+
+  /** Runs one delivery to completion and returns what was reported; vitest fails the run on an unhandled rejection. */
+  async function reportedBy(deliver: () => void) {
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => {});
+    deliver();
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    return reported;
+  }
+
+  it('reports a throwing publish without rejecting or closing the adopted bitmap', async () => {
+    const scope = new DocumentPresentationScope();
+    const bitmap = createMockImageBitmap(4, 4);
+    const reported = await reportedBy(() =>
+      scope.deliver(Promise.resolve(bitmap), (value) => {
+        scope.trackPublished('doc', value);
+        throw failure;
+      })
+    );
+
+    expect(reported).toHaveBeenCalledWith(expect.any(String), failure);
+    expect(bitmap.close).not.toHaveBeenCalled();
+    scope.dispose();
+    expect(bitmap.close).toHaveBeenCalledOnce();
+  });
+
+  it('reports a throwing batch publish without rejecting or closing the adopted bitmap', async () => {
+    const scope = new DocumentPresentationScope();
+    const bitmap = createMockImageBitmap(4, 4);
+    const reported = await reportedBy(() =>
+      scope.deliverBatch(Promise.resolve([bitmap]), () => {
+        scope.trackPublished('doc', bitmap);
+        throw failure;
+      })
+    );
+
+    expect(reported).toHaveBeenCalledWith(expect.any(String), failure);
+    expect(bitmap.close).not.toHaveBeenCalled();
+  });
+
+  it('closes the rest of a late batch after the first close throws', async () => {
+    const scope = new DocumentPresentationScope();
+    const first = createMockImageBitmap(4, 4);
+    const second = createMockImageBitmap(4, 4);
+    vi.mocked(first.close).mockImplementationOnce(() => {
+      throw failure;
+    });
+    scope.dispose();
+    const publish = vi.fn();
+    const reported = await reportedBy(() => scope.deliverBatch(Promise.resolve([first, undefined, second]), publish));
+
+    expect(first.close).toHaveBeenCalledOnce();
+    expect(second.close).toHaveBeenCalledOnce();
+    expect(reported).toHaveBeenCalledWith(expect.any(String), failure);
+    expect(publish).not.toHaveBeenCalled();
+  });
+});
+
 describe('LayerPresentationRequest identity', () => {
   // This test's value is COMPILE-TIME, not runtime: the annotation below is a compile-time tripwire
   // and the two `expect`s are tautologies — vitest does not typecheck, so it reports PASS whether or

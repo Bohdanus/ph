@@ -305,19 +305,18 @@ export class DocumentPresentationScope {
    * result that arrives after teardown is closed here instead.
    */
   deliver(task: Promise<BitmapSource | undefined>, publish: (bitmap: BitmapSource) => void): void {
-    void task.then(
-      (bitmap) => {
+    void task
+      .then((bitmap) => {
         if (!bitmap) return;
         if (this.disposed) {
           closePresentationBitmap(bitmap);
           return;
         }
         publish(bitmap);
-      },
-      (error) => {
+      })
+      .catch((error) => {
         console.error('Unable to request a layer presentation promotion', error);
-      }
-    );
+      });
   }
 
   /**
@@ -328,20 +327,17 @@ export class DocumentPresentationScope {
     task: Promise<readonly (BitmapSource | undefined)[]>,
     publish: (bitmaps: readonly (BitmapSource | undefined)[]) => void
   ): void {
-    void task.then(
-      (bitmaps) => {
+    void task
+      .then((bitmaps) => {
         if (this.disposed) {
-          for (const bitmap of bitmaps) {
-            if (bitmap) closePresentationBitmap(bitmap);
-          }
+          finishDisposals(bitmaps.map((bitmap) => () => bitmap && closePresentationBitmap(bitmap)));
           return;
         }
         publish(bitmaps);
-      },
-      (error) => {
+      })
+      .catch((error) => {
         console.error('Unable to request a layer presentation promotion', error);
-      }
-    );
+      });
   }
 
   dispose(): void {
