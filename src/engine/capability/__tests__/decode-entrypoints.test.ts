@@ -390,6 +390,7 @@ const ALLOWED_SITES: readonly Entry[] = [
   readback('src/components/Main/CropToolArea.tsx', 1),
   readback('src/components/Main/DrawToolArea.tsx', 1),
   readback('src/components/Main/FillToolArea.tsx', 2),
+  readback('src/contexts/delete-cropped.ts', 1),
   readback('src/contexts/layer-pixel-hit.ts', 2),
   readback('src/contexts/layer-renderer.ts', 2),
   readback('src/contexts/materialization.ts', 1),

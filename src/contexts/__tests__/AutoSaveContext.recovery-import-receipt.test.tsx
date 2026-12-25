@@ -1,8 +1,9 @@
 import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createElement, type ReactNode } from 'react';
+import { createElement, Fragment, type ReactNode } from 'react';
 
-import { StoreProvider, useStore, type StoreData } from '../StoreContext.tsx';
+import { StoreProvider, useStore, type Action, type StoreData } from '../StoreContext.tsx';
+import { WorkspaceProvider, useEditorWorkspace, type EditorWorkspace } from '../WorkspaceContext.tsx';
 import { CurrentToolProvider } from '../useCurrentTool.tsx';
 import { UnsavedChangesProvider } from '../UnsavedChangesContext.tsx';
 import { AutoSaveProvider, useAutoSave, type AutoSaveContextType } from '../AutoSaveContext.tsx';
@@ -11,6 +12,7 @@ import type { AutosaveMetadata } from '../autosave-storage.ts';
 import type { PsdDocument } from '../psd-utils.ts';
 import type { ImageLayerSource, Layer, LayersRecord } from '../layer-types.ts';
 import type { DocumentFrame } from '../document-frame.ts';
+import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
 
 // PEWORK-1425: a recovered copy belongs to the exact document its import opened, not to whichever document is live
 // when Recover resumes. The StoreProvider and the `useApp` import are real; the IndexedDB slot, the PSD codec and
@@ -155,9 +157,11 @@ interface Harness {
   store: StoreData;
   autoSave: AutoSaveContextType;
   app: UseAppType;
+  /** Null when the app is mounted without a workspace. */
+  workspace: EditorWorkspace | null;
 }
 
-function mountApp(): Harness {
+function mountApp(withWorkspace = false): Harness {
   const harness = {} as Harness;
   const Probe = () => {
     const [store] = useStore();
@@ -166,24 +170,37 @@ function mountApp(): Harness {
     harness.app = useApp();
     return null;
   };
-  const tree = (children: ReactNode) =>
-    createElement(
+  harness.workspace = null;
+  const WorkspaceProbe = () => {
+    harness.workspace = useEditorWorkspace();
+    return null;
+  };
+  const tree = (children: ReactNode) => {
+    const providers = createElement(
+      UnsavedChangesProvider,
+      null,
+      createElement(CurrentToolProvider, null, createElement(AutoSaveProvider, null, children))
+    );
+    return createElement(
       StoreProvider,
       null,
-      createElement(
-        UnsavedChangesProvider,
-        null,
-        createElement(CurrentToolProvider, null, createElement(AutoSaveProvider, null, children))
-      )
+      withWorkspace
+        ? createElement(
+            WorkspaceProvider,
+            null,
+            createElement(Fragment, null, createElement(WorkspaceProbe), providers)
+          )
+        : providers
     );
+  };
   render(tree(createElement(Probe)));
   return harness;
 }
 
 /** A browser reload: the React tree is gone, only the IndexedDB slot survives. */
-async function reload(): Promise<Harness> {
+async function reload(withWorkspace = false): Promise<Harness> {
   cleanup();
-  const harness = mountApp();
+  const harness = mountApp(withWorkspace);
   await waitFor(() => expect(harness.autoSave.isCheckingAutosave).toBe(false));
   return harness;
 }
@@ -243,10 +260,8 @@ async function open(app: Harness, fileName: string, layerId: string) {
   expect(app.store.fileName).toBe(fileName);
 }
 
-// The it.fails cases are the open PEWORK-1425 defect: its fix needs useApp.ts, which
-// PEWORK-1203 holds. Flip them to it() with the fix.
 describe('AutoSaveProvider recovery import receipt (PEWORK-1425)', () => {
-  it.fails('retires exactly copy A when its document is replaced before the import result arrives', async () => {
+  it('retires exactly copy A when its document is replaced before the import result arrives', async () => {
     const app = await reload();
     const a1 = await recoverUpToPublication(app);
 
@@ -261,7 +276,7 @@ describe('AutoSaveProvider recovery import receipt (PEWORK-1425)', () => {
     expect(app.autoSave.autosaveMetadata).toBeNull();
   });
 
-  it.fails('never makes the document opened after A1 the owner of copy A', async () => {
+  it('never makes the document opened after A1 the owner of copy A', async () => {
     const app = await reload();
     const a1 = await recoverUpToPublication(app);
     await open(app, 'b.psd', 'b-only');
@@ -276,7 +291,7 @@ describe('AutoSaveProvider recovery import receipt (PEWORK-1425)', () => {
     expect(storage.clears).toBe(0);
   });
 
-  it.fails('keeps copy A and its offer when A1 was replaced before it was ever shown', async () => {
+  it('keeps copy A and its offer when A1 was replaced before it was ever shown', async () => {
     const app = await reload();
     // B replaces A1 in the same batch: no commit of the provider ever saw A1.
     imports.afterPublication = async () => {
@@ -303,6 +318,134 @@ describe('AutoSaveProvider recovery import receipt (PEWORK-1425)', () => {
     expect(storedText()).toBe(A_BYTES);
 
     await open(app, 'b.psd', 'b-only');
+    expect(storedText()).toBeNull();
+    expect(storage.clears).toBe(1);
+  });
+
+  it('control: an import that fails after publication still binds copy A to the document it opened', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const app = await reload();
+    imports.afterPublication = async () => {
+      throw new Error('failed after publication');
+    };
+    await act(async () => {
+      await app.autoSave.recoverFromAutosave();
+      await flush();
+    });
+    expect(log).toHaveBeenCalledWith('AutoSave: Failed to recover document', expect.any(Error));
+    expect(Object.keys(app.store.layers)).toContain('a-stroke');
+    expect(app.autoSave.autosaveMetadata).toBeNull();
+    expect(storedText()).toBe(A_BYTES);
+
+    await open(app, 'b.psd', 'b-only');
+    expect(storedText()).toBeNull();
+    expect(storage.clears).toBe(1);
+  });
+
+  it('control: an import that published nothing leaves copy A, its offer and its ownership alone', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(false);
+    psd.documents.set(A_BYTES, () => psdDocument(['a-background', 'a-stroke'], ['unsupported']));
+    const app = await reload();
+    await act(async () => {
+      await app.autoSave.recoverFromAutosave();
+      await flush();
+    });
+    expect(app.store.hasImage).toBe(false);
+    expect(app.autoSave.autosaveMetadata).toEqual(A_METADATA);
+    expect(storedText()).toBe(A_BYTES);
+    expect(storage.clears).toBe(0);
+  });
+
+  it('autosaves the document that replaced A1 before the import result arrived', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const app = await reload();
+    const a1 = await recoverUpToPublication(app);
+    await act(async () => {
+      app.app.setBlankImage({ size: { ...SIZE }, name: 'b', backgroundColor: '#ffffff' } as never);
+      await flush();
+    });
+    await a1.finish();
+    expect(storedText()).toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    expect(storedText()).toMatch(/^replacement:1/);
+  });
+});
+
+/** Makes photo B live beside A1, which is parked and stays open. */
+async function addPhotoB(app: Harness, dirty: boolean) {
+  const layers = psdDocument(['b-only']).layers;
+  const payload: Extract<Action, { type: 'REPLACE_DOCUMENT' }>['payload'] = {
+    documentId: 'photo-b',
+    history: [
+      {
+        id: 'open-b',
+        actionName: OPEN_DOCUMENT_ACTION,
+        layerId: 'b-only',
+        documentSource: { layers, size: SIZE, frame: FRAME },
+      },
+    ],
+    historyIndex: 0,
+    updates: {
+      layers,
+      totalSize: SIZE,
+      documentFrame: FRAME,
+      activeLayerId: 'b-only',
+      fileName: 'b.psd',
+      hasImage: true,
+      hasUnsavedChanges: dirty,
+    },
+  };
+  await act(async () => {
+    expect(app.workspace!.addPhoto({ label: 'b.psd', payload })).toMatchObject({ ok: true });
+    await flush();
+  });
+  expect(app.store.documentId).toBe('photo-b');
+}
+
+describe('a second photo made active before the import result arrives (PEWORK-1425)', () => {
+  it.each([
+    ['clean', false],
+    ['dirty', true],
+  ])('a %s photo B is not bound to copy A, which stays stored, on offer and protected', async (_name, dirty) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const app = await reload(true);
+    const a1 = await recoverUpToPublication(app);
+    await addPhotoB(app, dirty);
+    expect(storedText()).toBe(A_BYTES);
+    await a1.finish();
+
+    expect(app.store.documentId).toBe('photo-b');
+    expect(app.store.hasUnsavedChanges).toBe(dirty);
+    expect(app.autoSave.autosaveMetadata).toEqual(A_METADATA);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    expect(storedText()).toBe(A_BYTES);
+
+    // B is replaced: had it been made the owner, copy A would go with it.
+    await open(app, 'c.psd', 'c-only');
+    expect(storedText()).toBe(A_BYTES);
+    expect(storage.clears).toBe(0);
+  });
+
+  it('binds copy A to A1 when A1 is live again by the time the result arrives', async () => {
+    const app = await reload(true);
+    const a1 = await recoverUpToPublication(app);
+    await addPhotoB(app, false);
+    const { sessions } = app.workspace!.workspace.getSnapshot();
+    const a1Session = sessions.find(({ data }) => data.documentId === a1.documentId)!;
+    await act(async () => {
+      await app.workspace!.workspace.switchTo(a1Session.id);
+      await flush();
+    });
+    expect(app.store.documentId).toBe(a1.documentId);
+    await a1.finish();
+
+    expect(app.autoSave.autosaveMetadata).toBeNull();
+    expect(storedText()).toBe(A_BYTES);
+    await open(app, 'c.psd', 'c-only');
     expect(storedText()).toBeNull();
     expect(storage.clears).toBe(1);
   });

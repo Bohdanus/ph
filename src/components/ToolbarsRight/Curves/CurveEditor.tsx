@@ -42,6 +42,9 @@ const CurveEditor: React.FC<CurveEditorProps> = ({ knots, onChange, label, strok
   };
 
   const handlePointerDown = (event: React.PointerEvent<SVGSVGElement>) => {
+    // Only the primary button of the primary pointer edits: a right-click or a second finger must
+    // not add a point. Browsers set `isPrimary` true for a mouse and for a first touch.
+    if (event.button > 0 || !event.isPrimary) return;
     const point = toCurveSpace(event);
     if (!point) return;
     let index = nearestKnot(knots, point.x, point.y, PICK_RADIUS);

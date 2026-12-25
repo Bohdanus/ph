@@ -1,4 +1,4 @@
-import { useEffect, useRef, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, type PointerEvent as ReactPointerEvent } from 'react';
 import { useStore } from '../contexts/StoreContext.tsx';
 import {
   absoluteViewZoom,
@@ -98,7 +98,8 @@ function isTextEntryTarget(target: EventTarget): boolean {
  * pointer through its existing `pointercancel` contract before the canvas takes capture.
  */
 export function useCanvasTouchNavigation() {
-  const [{ containerRef, documentFrame, hasImage, setViewState, viewStateRef }] = useStore();
+  const [{ containerRef, documentFrame, documentId, documentRevision, hasImage, setViewState, viewStateRef }] =
+    useStore();
   const fitScale = useWorkspaceFitScale();
   const devicePixelRatio = useDevicePixelRatio();
   const gestureRef = useRef<TouchGesture>({ ...IDLE_GESTURE, points: new Map() });
@@ -427,6 +428,15 @@ export function useCanvasTouchNavigation() {
     gesture.pinch = null;
     gesture.pan = null;
   };
+
+  // A pinch or pan started on a photo that has left the screen must not move the next one, so its contacts only drain.
+  useLayoutEffect(() => {
+    const gesture = gestureRef.current;
+    if (gesture.phase !== 'pinch' && gesture.phase !== 'pan') return;
+    gesture.phase = 'blocked';
+    gesture.pinch = null;
+    gesture.pan = null;
+  }, [documentId, documentRevision]);
 
   useEffect(() => {
     const handleDocumentPointer = (event: globalThis.PointerEvent) => {

@@ -332,7 +332,7 @@ so a 6016 x 4016 camera photo is taken whole); with a selection active the layer
 larger than 16,777,216 pixels, the selection-mask bound (`MAX_RASTER_SELECTION_PIXELS`), which this
 limit does not raise; the Background is held to the same rules. None of them refuses silently: the Curves and Filter Gallery
 options bars show the reason beside Apply, which is disabled when the reason is known in advance
-and enabled again after a refused commit; `Image ▸ Adjustments ▸ Invert` is disabled with the reason
+and enabled again after a refused commit (Curves also keeps it disabled while its commit is in flight); `Image ▸ Adjustments ▸ Invert` is disabled with the reason
 underneath; and `Ctrl+I` shows it in the footer (`src/hooks/raster-command-refusal.ts`). The pixel
 limit is shown with the layer's own pixel count. Above 25,000,000 pixels the work needs tiling, which
 is separate work (`docs/adr/0005-filter-execution-model.md`, "Pixel cap").
@@ -394,8 +394,8 @@ Help. Adobe says Photoshop's legacy 3D features were removed as of July 2024
 **This app:** six menu hosts — `file`, `tools`, `image`, `edit`, `view`, `window`
 (`DesktopHeader.tsx` — the six hosts `menuHostRefs` addresses). File has New, Open,
 Save. Tools lists every rail tool. Image carries one submenu, `Adjustments`, holding
-Adobe's item list, `Image Size…` and `Canvas Size…`. The submenu has **three enabled** — `Brightness/Contrast`, `Desaturate` and
-`Invert` — and nineteen **disabled** (`DesktopHeader.tsx` — `ADJUSTMENTS_ITEMS`); a disabled item
+Adobe's item list, `Image Size…` and `Canvas Size…`. The submenu has **four enabled** — `Brightness/Contrast`, `Curves`, `Desaturate` and
+`Invert` — and eighteen **disabled** (`DesktopHeader.tsx` — `ADJUSTMENTS_ITEMS`); a disabled item
 records a capability
 the app does not have rather than faking it. `Invert` is also disabled while the active layer
 cannot be inverted, and then names the reason under the item and in its tooltip. Edit holds one item, `Free Transform`,

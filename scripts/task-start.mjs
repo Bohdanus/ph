@@ -15,7 +15,12 @@ import {
 import { readOperations, unmergedPaths } from './lib/git-operation-state.mjs';
 import { acquire as acquirePhLock } from './lib/ph-lock/index.mjs';
 import { assertSupportedPlatform } from './lib/platform.mjs';
-import { assertNativeWslCaller, assertNativeWslFleet, isWslRuntime } from './lib/wsl-task-fleet.mjs';
+import {
+  assertNativeWslAdopt,
+  assertNativeWslCaller,
+  assertNativeWslFleet,
+  isWslRuntime,
+} from './lib/wsl-task-fleet.mjs';
 import { resolvePaths } from './main-landing.mjs';
 
 import { isEntryPoint } from './lib/entrypoint.mjs';
@@ -557,6 +562,7 @@ export async function provisionTask({
   verifyRelease = confirmLandReleased,
   resolveDesignation = resolvePaths,
   checkFleet = checkTaskFleet,
+  checkAdopt = assertNativeWslAdopt,
 } = {}) {
   assertSupportedPlatform({ commandName: 'task:start' });
   if (!['kilo', 'codex', 'copilot'].includes(host)) throw new Error('host must be kilo, codex, or copilot');
@@ -572,6 +578,7 @@ export async function provisionTask({
   }
   // Reject known foreign mounts before acquiring the lock or running Git in
   // any registered checkout. Repeat under the lock in case the fleet rotated.
+  if (adopt !== null) checkAdopt(repoRoot, adopt);
   checkFleet(repoRoot);
   const lock = await acquireLock('land', {
     cwd: repoRoot,
@@ -603,6 +610,7 @@ export async function provisionTask({
         'task:start was started from a checkout that no longer exists (the designated main may have rotated while it waited for the land lock). Re-run task:start from a live worktree.'
       );
     }
+    if (adopt !== null) checkAdopt(repoRoot, adopt);
     checkFleet(repoRoot);
     const paths = resolveDesignation(repoRoot);
     const designation = designationOf(paths);

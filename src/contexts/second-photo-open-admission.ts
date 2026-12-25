@@ -22,8 +22,12 @@ export type SecondPhotoDecodeEvidence = Readonly<{
   profile: DecodeProfile;
   qualification: ReviewedQualification;
   receipts: readonly unknown[];
-  runtime: QualificationRuntime;
+  /** The ratio the receipts were measured at: display canvases grow with its square, so no other ratio is covered. */
+  devicePixelRatio: number;
 }>;
+
+/** Reads this process's runtime when called. Null when it cannot be identified; never the reviewed record's own words. */
+export type SecondPhotoRuntimeObserver = () => QualificationRuntime | null;
 
 export type SecondPhotoAdmissionRefusal = Readonly<{
   ok: false;
@@ -34,14 +38,43 @@ export type SecondPhotoAdmissionRefusal = Readonly<{
 export type SecondPhotoAdmission = (OpenGrant & Readonly<{ isCurrent: () => boolean }>) | SecondPhotoAdmissionRefusal;
 
 let installedEvidence: SecondPhotoDecodeEvidence | null = null;
+let installedObserver: SecondPhotoRuntimeObserver | null = null;
 
 /**
  * Install only after a reviewer has bound a static-PNG profile to its receipts and exact runtime. No application
  * startup currently installs evidence, so the route is default-off. The setter is intentionally narrow and does not
  * mark an arbitrary profile qualified; every request is checked again by `qualifyDecodePlan`.
+ *
+ * Without `observeRuntime` every open is refused. The app has no such observer: nothing in it knows its own build id or
+ * graphics backend, so the route cannot be qualified until one exists.
  */
-export function installSecondPhotoDecodeEvidence(evidence: SecondPhotoDecodeEvidence | null): void {
+export function installSecondPhotoDecodeEvidence(
+  evidence: SecondPhotoDecodeEvidence | null,
+  observeRuntime: SecondPhotoRuntimeObserver | null = null
+): void {
   installedEvidence = evidence;
+  installedObserver = observeRuntime;
+}
+
+type Observation = Readonly<{ runtime: QualificationRuntime; devicePixelRatio: number }>;
+
+/** The live runtime and display, or null when either is unknown. */
+function observe(): Observation | null {
+  // Not `currentDevicePixelRatio`, which answers 1 for a ratio it cannot read.
+  const { devicePixelRatio } = window;
+  if (!Number.isFinite(devicePixelRatio) || devicePixelRatio <= 0) return null;
+  try {
+    const runtime = installedObserver?.();
+    return runtime ? { runtime: { ...runtime }, devicePixelRatio } : null;
+  } catch {
+    return null;
+  }
+}
+
+function sameObservation(a: Observation | null, b: Observation | null): boolean {
+  if (!a || !b || a.devicePixelRatio !== b.devicePixelRatio) return false;
+  const keys = new Set([...Object.keys(a.runtime), ...Object.keys(b.runtime)]) as Set<keyof QualificationRuntime>;
+  return [...keys].every((key) => a.runtime[key] === b.runtime[key]);
 }
 
 /** Whether the operator explicitly enabled the pilot, independent of runtime qualification. */
@@ -71,6 +104,7 @@ export async function reserveSecondPhotoOpen(file: File): Promise<SecondPhotoAdm
     );
   }
 
+  const observed = observe();
   let header: Uint8Array;
   try {
     header = new Uint8Array(await file.slice(0, PNG_HEADER_BYTES).arrayBuffer());
@@ -91,6 +125,17 @@ export async function reserveSecondPhotoOpen(file: File): Promise<SecondPhotoAdm
     return { ...refusal, message: openRefusalMessage(refusal, file.name) };
   }
 
+  if (!observed || !sameObservation(observed, observe())) {
+    return unqualified(
+      'Second-photo opening is disabled because the browser runtime is unknown or changed while the file was being checked.'
+    );
+  }
+  if (observed.devicePixelRatio !== evidence.devicePixelRatio) {
+    return unqualified(
+      'Second-photo opening is disabled because the profile was not reviewed at this display pixel ratio.'
+    );
+  }
+
   const qualified = qualifyDecodePlan({
     request: {
       format: 'png',
@@ -103,7 +148,7 @@ export async function reserveSecondPhotoOpen(file: File): Promise<SecondPhotoAdm
     profile: evidence.profile,
     qualification: evidence.qualification,
     receipts: evidence.receipts,
-    observedRuntime: evidence.runtime,
+    observedRuntime: observed.runtime,
   });
   if (qualified.kind !== 'qualified') {
     return unqualified(`Second-photo opening is disabled: ${qualified.kind}: ${qualified.detail}`);
@@ -129,7 +174,11 @@ export async function reserveSecondPhotoOpen(file: File): Promise<SecondPhotoAdm
   if (result.ok) {
     return {
       ...result,
-      isCurrent: () => secondPhotoOpenEnabled() && evidence === installedEvidence && ledger === getWorkspaceLedger(),
+      isCurrent: () =>
+        secondPhotoOpenEnabled() &&
+        evidence === installedEvidence &&
+        ledger === getWorkspaceLedger() &&
+        sameObservation(observed, observe()),
     };
   }
   return { ...result, message: openRefusalMessage(result, file.name) };
