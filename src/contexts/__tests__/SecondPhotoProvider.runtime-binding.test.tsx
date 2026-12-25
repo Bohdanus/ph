@@ -14,7 +14,6 @@ vi.mock('../image-load-save-utils.ts', async (importOriginal) => {
 });
 
 import { WorkspaceMemoryLedger, type Reservation } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
-import type { DecodeProfile } from '../../engine/memory/decode-peak-plan.ts';
 import {
   QUALIFICATION_SCHEMA,
   profileDigest,
@@ -30,7 +29,7 @@ import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import { loadDocumentFile } from '../image-load-save-utils.ts';
-import { installSecondPhotoDecodeEvidence } from '../second-photo-open-admission.ts';
+import { installSecondPhotoDecodeEvidence, type SecondPhotoDecodeProfile } from '../second-photo-open-admission.ts';
 import { useSecondPhotoOpen } from '../second-photo-open-context.ts';
 import { SecondPhotoProvider } from '../SecondPhotoProvider.tsx';
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
@@ -50,7 +49,8 @@ const RUNTIME: QualificationRuntime = {
   decoderPath: 'blob-url-image',
 };
 const PHASES = ['decode', 'surface-stage', 'document-publication', 'retained-workspace'];
-const PROFILE: DecodeProfile = {
+const PROFILE: SecondPhotoDecodeProfile = {
+  devicePixelRatio: 1,
   format: 'png',
   qualification: 'measured',
   measurementRef: 'run-0001',
@@ -98,7 +98,6 @@ function reviewedEvidence() {
     profile: PROFILE,
     receipts,
     runtime: RUNTIME,
-    devicePixelRatio: 1,
     qualification: {
       schema: QUALIFICATION_SCHEMA,
       profileDigest: profileDigest(PROFILE),
