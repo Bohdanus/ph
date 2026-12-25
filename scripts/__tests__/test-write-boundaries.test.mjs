@@ -443,8 +443,9 @@ const REVIEWED = {
     patterns: ``,
   },
   'find-session-id.test.mjs': {
-    scope: 'Database and file fixtures live under unique OS temporary directories.',
-    patterns: `database-open:DatabaseSync:write-capable=2 filesystem-write:mkdtempSync=19 filesystem-write:rmSync=19`,
+    scope:
+      'Database and file fixtures live under unique OS temporary directories. The command tests run the script under test as a child process, once per case, with KILO_DB pointing at a disposable database in that directory; the environment is passed to the child only, the script opens the database read-only, and nothing is written outside the temporary directory.',
+    patterns: `database-open:DatabaseSync:write-capable=2 filesystem-write:mkdtempSync=21 filesystem-write:rmSync=21 subprocess:spawnSync=1`,
   },
   'free-chat-search-agent.test.mjs': {
     scope: 'Subprocess invocation is part of the agent-runner contract; review its command and cwd.',
