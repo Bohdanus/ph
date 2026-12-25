@@ -6,8 +6,7 @@
  * other entry points do not, and `postComposite` records its sent-state BEFORE the post:
  *   start()          posts inside the Promise executor: a throw REJECTS the promise (the contract is a boolean), the start
  *                    timer and the half-started worker stay until the timeout.
- *   execute()        registers `pending` first, so a throw leaves an entry that only the next teardown settles, and
- *                    `stats().pending` stays inflated until then.
+ *   execute()        FIXED (PEWORK-1483): releases its pending entry and rethrows.
  *   composite()      keeps the revision and tile ids it believed it sent, so the next composite sends a REFERENCE to
  *                    content the worker never received (healed, at the cost of a round trip, by the `unknown-tile`
  *                    resend: see the control below), skews `tileStats()`, and an older operation can be called `stale`
@@ -232,7 +231,7 @@ describe('KNOWN DEFECTS (it.fails tripwires; flip to it when render-client.ts is
     }
   );
 
-  it.fails('execute() leaves no pending entry when the post throws', async () => {
+  it('execute() leaves no pending entry when the post throws', async () => {
     const r = await ready();
     r.failNext('execute');
     try {

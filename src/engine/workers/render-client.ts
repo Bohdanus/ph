@@ -13,6 +13,11 @@
  * and the caller resubmits from its own canonical store. `composite` does the same with every
  * tile it sends.
  *
+ * A request that cannot be sent leaves nothing behind (PEWORK-1483 for `execute`): a malformed
+ * one throws `WorkerProtocolError` before anything is copied or recorded, since the worker's
+ * answer to it names no operation and would leave it pending for good; and if `postMessage`
+ * itself throws, the pending entry and its queued bytes are released and the error is rethrown.
+ *
  * Composites (PEWORK-88 slice 4) end as exactly one of: a frame, `stale` (a newer revision
  * superseded it), `refused` (never a frame), `cancelled`, an error, `restarted` or `failed`. A
  * frame is used only if it answers the requested revision at the requested size with finite
@@ -81,6 +86,7 @@ import {
   type CompositeTile,
   type FrameResponse,
   type MessageIdentity,
+  parseOperation,
   parseWorkerRequest,
   parseWorkerResponse,
   type TileId,
@@ -410,6 +416,11 @@ export class RenderClient {
     return this.start();
   }
 
+  /**
+   * Runs one operation on a copy of `tile` in the worker. Throws `WorkerProtocolError` for a
+   * malformed tile or operation, before anything is sent. Only the fields the protocol knows are
+   * sent.
+   */
   execute(
     operation: TileOperation,
     tile: TilePayload,
@@ -424,10 +435,12 @@ export class RenderClient {
     }
     if (this.exhausted) return { operationId, done: Promise.resolve({ ...EXHAUSTED }) };
     assertTilePayload(tile);
+    // The caller's object is not used again: what was validated is what is sent.
+    const parsed = parseOperation(operation);
     const refused = this.refusal(tile.pixels.byteLength);
     if (refused) return { operationId, done: Promise.resolve(refused) };
     const copy = new Float32Array(tile.pixels);
-    const algorithmVersion = ALGORITHM_VERSIONS[operation.kind];
+    const algorithmVersion = ALGORITHM_VERSIONS[parsed.kind];
     const done = new Promise<ExecuteOutcome>((resolve) => {
       this.pending.set(operationId, {
         kind: 'execute',
@@ -444,17 +457,23 @@ export class RenderClient {
         resolve,
       });
     });
-    this.worker.postMessage(
-      {
-        ...this.identity(),
-        type: 'execute',
-        operationId,
-        algorithmVersion,
-        operation,
-        input: { width: tile.width, height: tile.height, pixels: copy },
-      },
-      [copy.buffer]
-    );
+    try {
+      this.worker.postMessage(
+        {
+          ...this.identity(),
+          type: 'execute',
+          operationId,
+          algorithmVersion,
+          operation: parsed,
+          input: { width: tile.width, height: tile.height, pixels: copy },
+        },
+        [copy.buffer]
+      );
+    } catch (e) {
+      // Nothing could ever settle this entry. The queued bytes are summed from pending entries, so they go with it.
+      this.pending.delete(operationId);
+      throw e;
+    }
     return { operationId, done };
   }
 
