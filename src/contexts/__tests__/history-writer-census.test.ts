@@ -101,7 +101,7 @@ const EXPECTED_WRITERS: readonly WriterSite[] = [
     symbol: 'commitDocumentFrame',
     action: 'COMMIT_DOCUMENT_EDIT',
     writerClass: 'durable-routed',
-    reason: 'crop and canvas size carry the planned document-frame operation',
+    reason: 'crop, canvas size and image size carry the planned document-frame operation',
   },
   {
     file: 'src/contexts/useLayer.ts',

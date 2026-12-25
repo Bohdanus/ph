@@ -374,6 +374,9 @@ describe('StoreContext layer action table', () => {
     const { getProbe, store, dispatch } = renderWithProbe();
 
     act(() => {
+      dispatch()({ type: 'SET_LAYERS', payload: { [layerId]: makeLayer() } });
+    });
+    act(() => {
       dispatch()({ type: 'SET_ACTIVE_LAYER', payload: layerId });
     });
     const before = getProbe().store;
@@ -392,6 +395,9 @@ describe('StoreContext layer action table', () => {
   it('SET_ACTIVE_LAYER moves the focus without invalidating a converted sidecar', () => {
     const { store, dispatch } = renderWithProbe();
 
+    act(() => {
+      dispatch()({ type: 'SET_LAYERS', payload: { [layerId]: makeLayer() } });
+    });
     act(() => {
       dispatch()({ type: 'SET_DURABLE_STATUS', payload: { status: 'current', diagnostics: [] } });
     });
@@ -756,6 +762,7 @@ describe('StoreContext durable staleness matrix', () => {
     // A selection update needs an existing record, so seed one that every
     // branch above can address without an ordering dependency.
     act(() => {
+      dispatch()({ type: 'SET_LAYERS', payload: { [layerId]: makeLayer() } });
       dispatch()({ type: 'COMMIT_SELECTION', payload: makeSelection('a') });
     });
     act(() => {

@@ -38,6 +38,7 @@ import {
 } from '../hooks/filter-gallery-draft.ts';
 import { assertWithinDocumentPixelBudget } from './raster-utils.ts';
 import { type CanvasAnchor, canvasSizeFrame, canvasSizeRefusal } from './canvas-size.ts';
+import { imageSizeRefusal, type ResampleMethod, resizeLayers } from './image-size.ts';
 
 import type { BlankImageParams, FileImageParams, FullArgs, ToolArgs, ToolName } from './tool-types.ts';
 import {
@@ -77,6 +78,7 @@ import {
   SET_LAYER_BLEND_MODE_ACTION,
   SET_LAYER_FILL_OPACITY_ACTION,
   SET_LAYER_OPACITY_ACTION,
+  RENAME_LAYER_ACTION,
   SHOW_LAYER_ACTION,
   TOOL_ACTION,
   UNLOCK_LAYER_ACTION,
@@ -88,10 +90,10 @@ import { normalizeBlurToolArgs } from '../tools/blur.ts';
 import { canvasRectToLocal } from '../util/rect.ts';
 import type { RepositionToolArgs } from '../tools/reposition.ts';
 import type { TransformToolArgs } from '../tools/transform.ts';
-import type { HistoryItem, NewHistoryItem } from './history-types.ts';
+import type { DocumentFrameHistoryArgs, HistoryItem, NewHistoryItem } from './history-types.ts';
 import { createHistoryItem } from './history-utils.ts';
 import { planHistoryAppend } from './history-append.ts';
-import { derivedLayerPropertyPatch, isSetLayerPropertiesAction } from './history-adapter.ts';
+import { derivedLayerPropertyPatch, isSetLayerPropertiesAction, layerPropertyKeyFor } from './history-adapter.ts';
 import type { LayerPresentationRequest } from './layer-presentation.ts';
 import {
   drawEvaluatedPresentation,
@@ -317,6 +319,42 @@ function numberOfSnapshot(snapshot: object): number {
     snapshotNumbers.set(snapshot, number);
   }
   return number;
+}
+
+/**
+ * Reads a layer property patch once, through its own data descriptors, and
+ * returns a fresh plain object holding exactly those values. Getters, proxies
+ * and a revoked proxy cannot change what the validator, the planner and the
+ * runtime layer see: they all use this snapshot and never the caller's object.
+ * A non-rename patch must carry only the property it names; a rename may carry
+ * extra data fields, which the derived operation ignores. Returns null on any
+ * refusal, including a throw while reflecting on the caller's object.
+ */
+function snapshotLayerPatch(patch: unknown, key: string, allowExtraFields: boolean): Partial<Layer> | null {
+  if (typeof patch !== 'object' || patch === null) return null;
+  try {
+    const keys = Reflect.ownKeys(patch);
+    if (!keys.includes(key)) return null;
+    if (!allowExtraFields && keys.length !== 1) return null;
+    const snapshot: Record<string, unknown> = {};
+    for (const own of keys) {
+      if (typeof own !== 'string') return null;
+      const descriptor = Object.getOwnPropertyDescriptor(patch, own);
+      if (!descriptor?.enumerable || !('value' in descriptor)) {
+        if (own === key || !allowExtraFields) return null;
+        continue;
+      }
+      Object.defineProperty(snapshot, own, {
+        value: descriptor.value,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return snapshot as Partial<Layer>;
+  } catch {
+    return null;
+  }
 }
 
 export const useLayers = () => {
@@ -1769,8 +1807,24 @@ export const useLayers = () => {
   const updateLayer = (id: LayerId, patch: Partial<Layer>, actionName: ActionType) => {
     const current = getCurrentLayerWriteState();
     if (!current) return;
+    if (typeof id !== 'string' || !Object.hasOwn(current.layers, id)) return;
     const layer = current.layers[id];
     if (!layer) return;
+    const key = layerPropertyKeyFor(actionName);
+    if (!key) return;
+    // Everything below reads this snapshot, never the caller's object again.
+    const snapshot = snapshotLayerPatch(patch, key, actionName === RENAME_LAYER_ACTION);
+    if (!snapshot) return;
+    const value: unknown = (snapshot as Record<string, unknown>)[key];
+    if (
+      ((key === 'opacity' || key === 'fillOpacity') &&
+        (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1)) ||
+      (key === 'blendMode' && !isLayerBlendMode(value)) ||
+      (key === 'visible' && value !== (actionName === SHOW_LAYER_ACTION)) ||
+      (key === 'locked' && value !== (actionName === LOCK_LAYER_ACTION))
+    ) {
+      return;
+    }
     if (
       (actionName === SET_LAYER_OPACITY_ACTION ||
         actionName === SET_LAYER_FILL_OPACITY_ACTION ||
@@ -1779,19 +1833,19 @@ export const useLayers = () => {
     ) {
       return;
     }
-    if (actionName === SET_LAYER_BLEND_MODE_ACTION && !isLayerBlendMode(patch.blendMode)) return;
+    if (actionName === SET_LAYER_BLEND_MODE_ACTION && !isLayerBlendMode(snapshot.blendMode)) return;
     if (
       actionName === SET_LAYER_FILL_OPACITY_ACTION &&
-      (typeof patch.fillOpacity !== 'number' ||
-        !Number.isFinite(patch.fillOpacity) ||
-        patch.fillOpacity < 0 ||
-        patch.fillOpacity > 1)
+      (typeof snapshot.fillOpacity !== 'number' ||
+        !Number.isFinite(snapshot.fillOpacity) ||
+        snapshot.fillOpacity < 0 ||
+        snapshot.fillOpacity > 1)
     ) {
       return;
     }
     if (
-      (actionName === LOCK_LAYER_ACTION && patch.locked !== true) ||
-      (actionName === UNLOCK_LAYER_ACTION && patch.locked !== false) ||
+      (actionName === LOCK_LAYER_ACTION && snapshot.locked !== true) ||
+      (actionName === UNLOCK_LAYER_ACTION && snapshot.locked !== false) ||
       ((actionName === LOCK_LAYER_ACTION || actionName === UNLOCK_LAYER_ACTION) && layer.isBedrock)
     ) {
       return;
@@ -1799,7 +1853,7 @@ export const useLayers = () => {
     if (actionName === LOCK_LAYER_ACTION && activeTextEditArgs()) {
       return;
     }
-    const item = { layerId: id, actionName, args: patch };
+    const item = { layerId: id, actionName, args: snapshot };
     let planned: ReturnType<typeof planHistoryAppend> | undefined;
     if (isSetLayerPropertiesAction(actionName)) {
       try {
@@ -1822,10 +1876,10 @@ export const useLayers = () => {
     // The runtime layer takes the DERIVED patch, not the caller's: the durable
     // entry is what the store will publish, and letting a caller reach the live
     // layer with fields legacy replay would ignore makes the layer change on
-    // commit and not revert. Falls back to the caller's patch only when the
+    // commit and not revert. Falls back to the validated snapshot only when the
     // derivation refused, which keeps the pre-derivation behaviour for a
     // malformed rename.
-    const runtimePatch = derivedLayerPropertyPatch(planned?.durableEntry) ?? patch;
+    const runtimePatch = derivedLayerPropertyPatch(planned?.durableEntry) ?? snapshot;
     const newLayers = { ...current.layers, [id]: { ...layer, ...runtimePatch } } as LayersRecord;
     dispatch({
       type: 'COMMIT_DOCUMENT_EDIT',
@@ -2437,11 +2491,15 @@ export const useLayers = () => {
     return drawResult;
   }
 
-  /** The one history writer for a document frame change, shared by Crop and Canvas Size. */
+  /** The one history writer for a document frame change, shared by Crop, Canvas Size and Image Size. */
   const commitDocumentFrame = (
     current: ReturnType<typeof getCurrentState>,
     nextFrame: DocumentFrame,
-    { documentTransform, command }: { documentTransform?: AffineTransform; command?: 'canvas-size' } = {}
+    {
+      documentTransform,
+      command,
+      resample,
+    }: { documentTransform?: AffineTransform } & Pick<DocumentFrameHistoryArgs, 'command' | 'resample'> = {}
   ): boolean => {
     const currentFrame = current.documentFrame ?? documentFrameFromSize(current.totalSize);
     // The append boundary derives the same durable entry as the adapter. The
@@ -2455,6 +2513,7 @@ export const useLayers = () => {
         nextFrame,
         ...(documentTransform ? { transform: documentTransform } : {}),
         ...(command ? { command } : {}),
+        ...(resample ? { resample } : {}),
       },
     } as const;
     let planned: ReturnType<typeof planHistoryAppend> | undefined;
@@ -2489,18 +2548,37 @@ export const useLayers = () => {
         return false;
       }
     }
+    if (resample) {
+      try {
+        nextLayers = resizeLayers(current.layers, currentFrame, nextFrame, resample);
+      } catch (error) {
+        console.warn('applyImageSize could not resample every layer, so nothing was changed', error);
+        return false;
+      }
+    }
     dispatch({
       type: 'COMMIT_DOCUMENT_EDIT',
       payload: {
         updates: {
           documentFrame: nextFrame,
           totalSize: documentFrameSize(nextFrame),
-          ...(documentTransform ? { layers: nextLayers } : {}),
+          ...(documentTransform || resample ? { layers: nextLayers } : {}),
+          // An unfinished selection is in the old coordinates; its tool drops it when the frame changes.
+          ...(resample ? { selectionDraft: { status: 'idle' as const } } : {}),
+          // Replay clears the selection at this entry too, so undo brings it back.
+          ...(resample && current.selections.length > 0
+            ? {
+                selections: [],
+                activeSelectionId: null,
+                selectionCleared: { status: 'cleared' as const, version: (current.selectionCleared?.version ?? 0) + 1 },
+              }
+            : {}),
         },
         historyItem: entry,
         ...(planned ? { durableEntry: planned.durableEntry, durableDiagnostics: planned.diagnostics } : {}),
       },
     });
+    if (resample) requestPresentations(Object.values(nextLayers));
     return true;
   };
 
@@ -2581,6 +2659,44 @@ export const useLayers = () => {
     const current = getCurrentState();
     const currentFrame = current.documentFrame ?? documentFrameFromSize(current.totalSize);
     return commitDocumentFrame(current, canvasSizeFrame(currentFrame, size, anchor), { command: 'canvas-size' });
+  };
+
+  /**
+   * `Image > Image Size`: resamples every layer, hidden and locked ones included, and scales its place,
+   * as one entry. Pixels outside the frame are kept. An active selection is cleared by the same entry.
+   *
+   * Returns null when it is done, or the reason nothing was changed. All sizes are checked before
+   * anything is allocated, and also before another tool's finished edit is committed: that edit can
+   * itself be what Image Size cannot resize. The edit then becomes its own entry, as for Canvas Size.
+   */
+  const applyImageSize = (size: Size, method: ResampleMethod): string | null => {
+    const busy = 'The image could not be resized now. Finish the current edit, then try again.';
+    const requested = getCurrentState();
+    if (!isStoreMounted() || isDocumentGestureOpen() || !renderSnapshotIsCurrent(requested)) return busy;
+    // A crop box is stored relative to the frame, and an open text box would become a text layer.
+    const toolArgs = currentArgsRef.current;
+    if ((toolArgs?.toolName === 'crop' || toolArgs?.toolName === 'text') && toolArgs.rect) return busy;
+    if (size.width === requested.totalSize.width && size.height === requested.totalSize.height) return null;
+
+    const refusalIn = (state: typeof requested, staged: LayersRecord) =>
+      imageSizeRefusal(size, state.documentFrame ?? documentFrameFromSize(state.totalSize), staged);
+    // A filter draft is discarded below, never committed, so it does not count.
+    const drafts = filterGalleryDraftPreviews();
+    const staged = { ...requested.layers };
+    for (const [id, preview] of Object.entries(previewLayersRef.current)) {
+      if (staged[id] && !drafts.has(preview)) staged[id] = preview.layer;
+    }
+    const refusal = refusalIn(requested, staged);
+    if (refusal !== null) return refusal;
+
+    discardFilterGalleryDraftsBeforeLayerCommand();
+    if (commitDirtyTool(false, undefined, { baseLayers: requested.layers }) === null) return busy;
+    const current = getCurrentState();
+    const committedRefusal = refusalIn(current, current.layers);
+    if (committedRefusal !== null) return committedRefusal;
+    const { x, y } = current.documentFrame ?? documentFrameFromSize(current.totalSize);
+    const applied = commitDocumentFrame(current, { x, y, ...size }, { command: 'image-size', resample: method });
+    return applied ? null : 'The image could not be resized. There may not be enough memory.';
   };
 
   async function mergeLayers(name: string): Promise<Layer | null> {
@@ -2944,6 +3060,7 @@ export const useLayers = () => {
     convertBedrockLayer,
     applyDocumentCrop,
     applyCanvasSize,
+    applyImageSize,
     publishSmallCapsTextDraftPreview,
     clearSmallCapsTextDraftPreview,
   };

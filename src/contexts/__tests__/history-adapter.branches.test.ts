@@ -431,6 +431,22 @@ describe('legacyHistoryToDurable per-action option branches', () => {
     registry.shutdown();
   });
 
+  it('withholds the durable document for a malformed Image Size, which legacy replay refuses too', () => {
+    const registry = new AssetRegistry();
+    const nextFrame = { ...baselineFrame, width: 14 };
+    for (const args of [
+      { previousFrame: baselineFrame, nextFrame, resample: 'bicubic' },
+      { nextFrame, resample: 'nearest' },
+    ]) {
+      const entry = { id: 'resize', actionName: SET_DOCUMENT_FRAME_ACTION, layerId: 'document', args };
+      const converted = convert([entry as never], registry);
+      expect(converted.document.history).toEqual([]);
+      // An ERROR diagnostic is what makes `convertLegacyHistorySafely` withhold the document.
+      expect(converted.diagnostics).toMatchObject([{ historyId: 'resize', severity: 'error' }]);
+    }
+    registry.shutdown();
+  });
+
   it('derives a rotated crop as one document-transform operation', () => {
     const registry = new AssetRegistry();
     const nextFrame = { x: 10, y: 10, width: 200, height: 150 };

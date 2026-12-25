@@ -5,7 +5,7 @@ import {
   SET_LAYER_OPACITY_ACTION,
   TOOL_ACTION,
 } from '../util/constants.ts';
-import type { DurableEntryProvenance, DurableOperation } from './history-model.ts';
+import type { DocumentFrameCommand, DurableEntryProvenance, DurableOperation } from './history-model.ts';
 import type { HistoryItem } from './history-types.ts';
 import { readSelectionMove } from '../tools/moveSelection.ts';
 import { getFilterDefinition, isRegisteredFilterType } from '../filters/filter-registry.ts';
@@ -26,13 +26,14 @@ export function selectionHistoryTitle(snapshot: unknown): string {
 }
 
 /** The command that wrote a document frame entry, or undefined for a crop, which carries no name. */
-function documentFrameCommand(args: unknown): 'canvas-size' | undefined {
-  return readDataProperty(args, 'command') === 'canvas-size' ? 'canvas-size' : undefined;
+function documentFrameCommand(args: unknown): DocumentFrameCommand | undefined {
+  const command = readDataProperty(args, 'command');
+  return command === 'canvas-size' || command === 'image-size' ? command : undefined;
 }
 
 /** The History panel's name for a document frame entry, from its args or its durable provenance. */
 export function documentFrameHistoryTitle(source: unknown): string {
-  return documentFrameCommand(source) === 'canvas-size' ? 'canvas size' : 'crop';
+  return documentFrameCommand(source)?.replace('-', ' ') ?? 'crop';
 }
 
 /**

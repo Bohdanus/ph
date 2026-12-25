@@ -11,6 +11,12 @@ import type { VectorToolName } from '../tool-types.ts';
 import { createMaterializationKey, materializeDocument, materializeLayer } from '../materialization.ts';
 import type { MaterializationRequest } from '../materialization.ts';
 import { toolProcessors } from '../../tools/toolProcessors.ts';
+import {
+  bitmapFrom,
+  imageDataFrom,
+  readPixelSource,
+  stubPixelOffscreenCanvas,
+} from '../../__tests__/fixtures/pixelCanvas.ts';
 
 const defaultFrame: DocumentFrame = { x: 0, y: 0, width: 400, height: 300 };
 
@@ -1843,5 +1849,53 @@ describe('durable raster backing restoration (reviewer proposals)', () => {
     });
     result.lease.release();
     registry.shutdown();
+  });
+});
+
+describe('a layer resized by Image Size', () => {
+  it('materializes the earlier layer, resamples it, and keys the result by both', async () => {
+    stubPixelOffscreenCanvas();
+    vi.stubGlobal('createImageBitmap', undefined);
+    const registry = new AssetRegistry();
+    const image = imageDataFrom(2, 1, [
+      [0, 0, 10, 20, 30],
+      [1, 0, 40, 50, 60],
+    ]);
+    const assetId = registry.registerBorrowed('doc', bitmapFrom(image));
+    const before: DurableReplayLayer = {
+      snapshot: makeSnapshot(
+        'a',
+        { kind: 'raster', assetId, width: 2, height: 1 },
+        {
+          x: 0,
+          y: 0,
+          width: 2,
+          height: 1,
+        }
+      ),
+      operations: [],
+    };
+    const resized = (method: 'nearest' | 'smooth'): DurableReplayLayer => ({
+      snapshot: { ...before.snapshot, pos: { x: 0, y: 0, width: 4, height: 2 } },
+      operations: [],
+      resampledFrom: { layer: before, size: { width: 4, height: 2 }, method },
+    });
+    const request = {
+      documentId: 'doc',
+      documentRevision: 0,
+      durableRevision: 0,
+      assetRegistry: registry,
+    } as unknown as MaterializationRequest;
+
+    const materialized = await materializeLayer(resized('nearest'), request);
+    const pixels = readPixelSource(materialized.bitmap)!;
+    expect([pixels.width, pixels.height]).toEqual([4, 2]);
+    expect(Array.from({ length: 8 }, (_, index) => pixels.data[index * 4])).toEqual([10, 10, 40, 40, 10, 10, 40, 40]);
+    materialized.lease.release();
+
+    const keys = [before, resized('nearest'), resized('smooth')].map((layer) =>
+      createMaterializationKey(layer, request)
+    );
+    expect(new Set(keys).size).toBe(3);
   });
 });

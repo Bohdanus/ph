@@ -30,6 +30,7 @@ import { classifyHistoryProcessor } from '../tools/historyProcessorClassificatio
 import type { ActionType } from '../util/constants.ts';
 import { requireCanvasFilter } from '../util/canvas-filter.ts';
 import type { RepositionToolArgs } from '../tools/reposition.ts';
+import { imageSizeRefusal, isResampleMethod, resizeLayers, resizeOrigin, type SkippedResize } from './image-size.ts';
 import { getTransformFromHistoryArgs, isTrapezoidOnlyTransform } from './affine-transform.ts';
 import {
   activeSelectionIdFromSnapshot,
@@ -187,10 +188,23 @@ export function replayHistory(
   let selections: Selection[] = selectionBaseline.selections.map((selection) => ({ ...selection }));
   let activeSelectionId: string | null = selectionBaseline.activeSelectionId;
   const diagnostics: ReplayDiagnostic[] = [];
+  let skippedResize: SkippedResize = null;
 
   for (let index = 0; index <= targetIndex; index += 1) {
     const item = history[index];
-    if (!item || item.disabled) continue;
+    if (!item) continue;
+    if (item.disabled) {
+      const frames = item.actionName === SET_DOCUMENT_FRAME_ACTION ? (item.args as DocumentFrameHistoryArgs) : null;
+      if (
+        frames?.resample !== undefined &&
+        isValidDocumentFrame(frames.previousFrame) &&
+        isValidDocumentFrame(frames.nextFrame)
+      ) {
+        const actual = resizeOrigin(frames.previousFrame, documentFrame, skippedResize);
+        skippedResize = { recorded: frames.nextFrame, actual };
+      }
+      continue;
+    }
 
     const { actionName, args, documentSource, layerId, layerSource } = item;
     const source = layerSource ?? (args as LayerSource | undefined);
@@ -232,6 +246,25 @@ export function replayHistory(
       const nextFrame = frameArgs?.nextFrame;
       if (!isValidDocumentFrame(nextFrame)) continue;
 
+      if (frameArgs?.resample !== undefined) {
+        const { previousFrame, resample, transform } = frameArgs;
+        try {
+          if (!isResampleMethod(resample) || !isValidDocumentFrame(previousFrame) || transform !== undefined) {
+            throw new TypeError('Image Size history value is malformed');
+          }
+          // Recomputed from the layers as replayed, so switching an earlier entry off or on is honoured.
+          const origin = resizeOrigin(previousFrame, documentFrame, skippedResize);
+          // Those layers can be larger than the ones the command admitted.
+          const refusal = imageSizeRefusal(documentFrameSize(nextFrame), origin, layers);
+          if (refusal !== null) throw new Error(refusal);
+          layers = resizeLayers(layers, origin, nextFrame, resample);
+        } catch (error) {
+          throw new HistoryReplayEntryError(item.id, actionName, error);
+        }
+        selections = [];
+        activeSelectionId = null;
+      }
+
       let transform = frameArgs?.transform;
       if (transform !== undefined) {
         try {
@@ -264,6 +297,7 @@ export function replayHistory(
         }
       }
       documentFrame = cloneDocumentFrame(nextFrame);
+      skippedResize = null;
       continue;
     }
 

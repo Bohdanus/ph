@@ -26,7 +26,8 @@ import {
   toLayerSnapshot,
 } from './history-model.ts';
 import { durableEntryProvenance } from './history-provenance.ts';
-import type { HistoryItem } from './history-types.ts';
+import type { DocumentFrameHistoryArgs, HistoryItem } from './history-types.ts';
+import { isResampleMethod, resizeOrigin, scaleLayerPos, type SkippedResize } from './image-size.ts';
 import {
   isLayerBlendMode,
   type Layer,
@@ -682,9 +683,15 @@ export function deriveSetDocumentFrameEntry(
   item: HistoryItem,
   currentFrame: DocumentFrame
 ): DurableHistoryEntry | null {
-  const args = item.args as
-    { previousFrame?: DocumentFrame; nextFrame?: DocumentFrame; transform?: AffineTransform } | undefined;
+  const args = item.args as Partial<DocumentFrameHistoryArgs> | undefined;
   if (!isValidDocumentFrame(args?.nextFrame)) return null;
+  // Legacy replay refuses the whole navigation for such an entry, so the shadow must not carry a plain frame change.
+  if (
+    args.resample !== undefined &&
+    (!isResampleMethod(args.resample) || !isValidDocumentFrame(args.previousFrame) || args.transform !== undefined)
+  ) {
+    throw new UnsupportedHistoryFeatureError(`Image Size entry ${item.id} is malformed`);
+  }
   let transform: AffineTransform | null = null;
   if (args?.transform !== undefined) {
     try {
@@ -698,7 +705,12 @@ export function deriveSetDocumentFrameEntry(
   const operation =
     transform && !isIdentityAffineTransform(transform)
       ? Object.freeze({ kind: 'transform-document' as const, previous, next, transform })
-      : Object.freeze({ kind: 'set-document-frame' as const, previous, next });
+      : Object.freeze({
+          kind: 'set-document-frame' as const,
+          previous,
+          next,
+          ...(args.resample !== undefined ? { resample: args.resample } : {}),
+        });
   return entry(item, operation, isEntryEnabled(item));
 }
 
@@ -1016,7 +1028,7 @@ function duplicateChangesLegacyState(
         ([layerId, order]) => layersBefore.get(layerId)?.order !== order
       );
     case 'set-document-frame':
-      return !isEqual(frameBefore, operation.next);
+      return operation.resample !== undefined || !isEqual(frameBefore, operation.next);
     case 'transform-document':
       return !isEqual(frameBefore, operation.next) || !isIdentityAffineTransform(operation.transform);
     case 'set-selection':
@@ -1244,6 +1256,7 @@ export function legacyHistoryToDurable(
   let currentLayers = new Map(initial.layers.map((layer) => [layer.id, layer]));
   let currentFrame = { ...initial.frame };
   let currentSelections: SelectionSnapshot = selectionBaseline;
+  let skippedResize: SkippedResize = null;
   const entries: DurableHistoryEntry[] = [];
   // Ids already claimed by an earlier legacy row. Two id-based resolvers exist
   // and both take the FIRST match, which is what a repeated id threatens:
@@ -1426,7 +1439,23 @@ export function legacyHistoryToDurable(
         const frameEntry = deriveSetDocumentFrameEntry(item, currentFrame);
         if (frameEntry) {
           operation = frameEntry.operation;
-          if (frameEntry.enabled) currentFrame = { ...(frameEntry.operation as { next: DocumentFrame }).next };
+          const resize: { origin: DocumentFrame; next: DocumentFrame } | null =
+            operation.kind === 'set-document-frame' && operation.resample !== undefined
+              ? { origin: resizeOrigin(operation.previous, currentFrame, skippedResize), next: operation.next }
+              : null;
+          if (frameEntry.enabled) {
+            currentFrame = { ...(frameEntry.operation as { next: DocumentFrame }).next };
+            skippedResize = null;
+            if (resize) {
+              for (const [id, layer] of currentLayers) {
+                const pos = scaleLayerPos(layer.pos, resize.origin, resize.next);
+                currentLayers.set(id, cloneLayerSnapshot({ ...layer, pos }));
+              }
+              currentSelections = selectionSnapshot();
+            }
+          } else if (resize) {
+            skippedResize = { recorded: resize.next, actual: resize.origin };
+          }
         } else {
           // `replayHistory` drops a frame action whose `nextFrame` is not valid:
           // its `SET_DOCUMENT_FRAME_ACTION` arm guards the assignment with

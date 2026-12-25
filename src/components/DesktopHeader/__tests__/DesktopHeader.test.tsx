@@ -84,6 +84,14 @@ const canvasSize = vi.hoisted(() => ({
   applyCanvasSize: vi.fn(() => true),
 }));
 
+const imageSize = vi.hoisted(() => ({
+  documentId: 'first-document',
+  currentSize: { width: 800, height: 600 },
+  refusal: null as string | null,
+  refusalFor: vi.fn(() => null),
+  applyImageSize: vi.fn(() => null),
+}));
+
 const selectionHistory = vi.hoisted(() => ({ clearSelections: vi.fn() }));
 
 const themeState = vi.hoisted(() => ({ theme: 'light' as 'light' | 'dark', toggleTheme: vi.fn() }));
@@ -114,6 +122,7 @@ vi.mock('../../../hooks/useInvertLayer.ts', () => ({
   useInvertLayer: () => ({ invertActiveLayer, refusal: invert.refusal }),
 }));
 vi.mock('../../../hooks/useCanvasSize.ts', () => ({ useCanvasSize: () => canvasSize }));
+vi.mock('../../../hooks/useImageSize.ts', () => ({ useImageSize: () => imageSize }));
 vi.mock('../../../hooks/useDevicePixelRatio.ts', () => ({ useDevicePixelRatio: () => 2 }));
 // The dialog's own behaviour is `FilterDialog.test.tsx`'s and `useFilterDialog.store.test.tsx`'s;
 // here it is only what the menu opens and closes.
@@ -1189,11 +1198,59 @@ describe('DesktopHeader menu commands', () => {
     expect(screen.queryByTestId('header-image-menu')).toBeNull();
   });
 
-  it('hides the unimplemented Image Size command by default', () => {
+  it('opens Image Size from the Image menu, applies it, and returns focus to the menu button', () => {
     renderHeader();
     openMenu('Image');
+    fireEvent.click(screen.getByTestId('image-menu-image-size-button'));
 
-    expect(screen.queryByTestId('image-menu-image-size-button')).toBeNull();
+    expect(screen.queryByTestId('header-image-menu')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Width'), { target: { value: '400' } });
+    fireEvent.click(screen.getByRole('button', { name: 'OK' }));
+
+    expect(imageSize.applyImageSize).toHaveBeenCalledExactlyOnceWith({ width: 400, height: 300 }, 'smooth');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByTestId('header-image-menu-button')).toHaveFocus();
+  });
+
+  it('disables Image Size without a document, and names the layer in the way with one', () => {
+    storeState.hasImage = false;
+    const { unmount } = renderHeader();
+    openMenu('Image');
+    expect(screen.getByTestId('image-menu-image-size-button')).toBeDisabled();
+    unmount();
+
+    storeState.hasImage = true;
+    imageSize.refusal = 'Layer "Title" is a text layer.';
+    try {
+      renderHeader();
+      openMenu('Image');
+      const item = screen.getByTestId('image-menu-image-size-button');
+      expect(item).toBeDisabled();
+      expect(item).toHaveAccessibleDescription('Layer "Title" is a text layer.');
+    } finally {
+      imageSize.refusal = null;
+    }
+  });
+
+  it('closes Image Size for a phone viewport and when another document takes its place', () => {
+    renderHeader();
+    const open = () => {
+      openMenu('Image');
+      fireEvent.click(screen.getByTestId('image-menu-image-size-button'));
+      expect(screen.getByRole('dialog', { name: 'Image Size' })).toBeInTheDocument();
+    };
+    open();
+    act(() => setViewportWidth(500));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    act(() => setViewportWidth(1280));
+    open();
+    try {
+      imageSize.documentId = 'second-document';
+      openMenu('View');
+      expect(screen.queryByRole('dialog', { name: 'Image Size' })).toBeNull();
+    } finally {
+      imageSize.documentId = 'first-document';
+    }
   });
 
   it('closes Canvas Size when another document takes the place of the one it was opened for', () => {

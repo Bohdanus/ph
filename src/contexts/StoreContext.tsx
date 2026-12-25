@@ -1089,7 +1089,13 @@ function reducer(state: StoreData, action: StoreAction): StoreData {
         ),
       };
     case 'SET_ACTIVE_LAYER':
-      if (state.activeLayerId === action.payload) {
+      if (
+        state.activeLayerId === action.payload ||
+        (action.payload !== null &&
+          (typeof action.payload !== 'string' ||
+            !Object.prototype.hasOwnProperty.call(state.layers, action.payload) ||
+            !state.layers[action.payload]))
+      ) {
         return state;
       }
       // Focus only. The converted document's active layer is derived from the
