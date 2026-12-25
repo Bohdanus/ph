@@ -46,6 +46,7 @@ export function durableLayerPresentationMismatch(
       .join(', ')})`;
   }
   if (replayLayer.resampledFrom) return 'a resampled layer is not pixel-parity approved';
+  if (replayLayer.clippedFrom) return 'a trimmed layer is not pixel-parity approved';
   if (
     !isEqual(
       {

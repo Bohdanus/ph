@@ -48,6 +48,7 @@ import { assertWithinDocumentPixelBudget } from './raster-utils.ts';
 import { type CanvasAnchor, canvasSizeFrame, canvasSizeRefusal } from './canvas-size.ts';
 import { toDocumentResolution, type DocumentResolution, type ResolutionChange } from './document-resolution.ts';
 import { imageSizeRefusal, type ResampleMethod, resizeLayers } from './image-size.ts';
+import { clipLayersToFrame, deleteCroppedCropRefusal, hasCroppedPixels } from './delete-cropped.ts';
 
 import type { BlankImageParams, FileImageParams, FullArgs, ToolArgs, ToolName } from './tool-types.ts';
 import {
@@ -2563,9 +2564,10 @@ export const useLayers = () => {
       command,
       resample,
       resolution,
+      deleteCropped,
     }: { documentTransform?: AffineTransform } & Pick<
       DocumentFrameHistoryArgs,
-      'command' | 'resample' | 'resolution'
+      'command' | 'resample' | 'resolution' | 'deleteCropped'
     > = {}
   ): boolean => {
     const currentFrame = current.documentFrame ?? documentFrameFromSize(current.totalSize);
@@ -2582,6 +2584,7 @@ export const useLayers = () => {
         ...(command ? { command } : {}),
         ...(resample ? { resample } : {}),
         ...(resolution ? { resolution } : {}),
+        ...(deleteCropped ? { deleteCropped } : {}),
       },
     } as const;
     let planned: ReturnType<typeof planHistoryAppend> | undefined;
@@ -2624,6 +2627,14 @@ export const useLayers = () => {
         return false;
       }
     }
+    if (deleteCropped) {
+      try {
+        nextLayers = clipLayersToFrame(current.layers, nextFrame);
+      } catch (error) {
+        console.warn('applyDocumentCrop could not delete the cropped pixels, so nothing was changed', error);
+        return false;
+      }
+    }
     dispatch({
       type: 'COMMIT_DOCUMENT_EDIT',
       payload: {
@@ -2631,7 +2642,7 @@ export const useLayers = () => {
           documentFrame: nextFrame,
           totalSize: documentFrameSize(nextFrame),
           ...(resolution ? { documentResolution: resolution.next } : {}),
-          ...(documentTransform || resample ? { layers: nextLayers } : {}),
+          ...(documentTransform || resample || deleteCropped ? { layers: nextLayers } : {}),
           // An unfinished selection is in the old coordinates; its tool drops it when the frame changes.
           ...(resample ? { selectionDraft: { status: 'idle' as const } } : {}),
           // Replay clears the selection at this entry too, so undo brings it back.
@@ -2647,7 +2658,9 @@ export const useLayers = () => {
         ...(planned ? { durableEntry: planned.durableEntry, durableDiagnostics: planned.diagnostics } : {}),
       },
     });
-    if (resample) requestPresentations(Object.values(nextLayers));
+    if (resample || deleteCropped) {
+      requestPresentations(Object.values(nextLayers).filter((layer) => layer !== current.layers[layer.id]));
+    }
     return true;
   };
 
@@ -2678,7 +2691,16 @@ export const useLayers = () => {
     });
   };
 
-  const applyDocumentCrop = (rect: { x1: number; y1: number; x2: number; y2: number }, angle = 0): boolean => {
+  /**
+   * The Crop tool's commit. Layers keep their pixels unless `deleteCropped` is on, which trims every
+   * raster layer to the new frame in the same entry. That option can be refused: `onRefused` then
+   * gets the reason, nothing changes and the caller keeps its crop box.
+   */
+  const applyDocumentCrop = (
+    rect: { x1: number; y1: number; x2: number; y2: number },
+    angle = 0,
+    { deleteCropped, onRefused }: { deleteCropped?: true; onRefused?: (reason: string) => void } = {}
+  ): boolean => {
     const current = getCurrentState();
     if (
       !isStoreMounted() ||
@@ -2700,7 +2722,7 @@ export const useLayers = () => {
     // and derives the extent from the rounded edges, so a rect reaching past an edge grows the
     // frame and a rect reaching before the origin anchors the frame negatively. A rect that
     // overlaps nothing is accepted too — Photoshop hands back an empty canvas, and undo restores
-    // this one because a crop here keeps the pixels instead of discarding them.
+    // this one: by default the pixels are kept, and Delete Cropped Pixels is undone by replay.
     const { x, y, width, height } = sortRoundRect(rect);
     if (width <= 0 || height <= 0) return false;
     if (
@@ -2719,17 +2741,40 @@ export const useLayers = () => {
 
     const nextFrame = canvasRectToDocumentFrame({ x, y, width, height }, currentFrame);
     if (!isValidDocumentFrame(nextFrame)) return false;
+    if (deleteCropped) {
+      // An edit that is still open would be left outside the trim, or commit its old pixels over it.
+      const reason =
+        isDocumentGestureOpen() || hasPendingDirtyToolState()
+          ? 'Delete Cropped Pixels cannot run now. Finish the current edit, then try again.'
+          : deleteCroppedCropRefusal(nextFrame, angle, current.layers);
+      if (reason !== null) {
+        onRefused?.(reason);
+        return false;
+      }
+    }
+    // A deleting crop is never rotated: a full turn is no turn.
     const transform =
-      angle === 0
+      angle === 0 || deleteCropped
         ? undefined
         : rotationAffineAroundPoint((-angle * Math.PI) / 180, {
             x: nextFrame.x + nextFrame.width / 2,
             y: nextFrame.y + nextFrame.height / 2,
           });
     const documentTransform = transform && !isIdentityAffineTransform(transform) ? transform : undefined;
-    if (!documentTransform && documentFrameEquals(currentFrame, nextFrame)) return false;
+    // The same frame still edits the document when a layer holds pixels outside it.
+    if (
+      !documentTransform &&
+      documentFrameEquals(currentFrame, nextFrame) &&
+      !(deleteCropped && hasCroppedPixels(current.layers, nextFrame))
+    ) {
+      return false;
+    }
 
-    return commitDocumentFrame(current, nextFrame, { documentTransform });
+    const applied = commitDocumentFrame(current, nextFrame, { documentTransform, deleteCropped });
+    if (!applied && deleteCropped) {
+      onRefused?.('The cropped pixels could not be deleted. There may not be enough memory.');
+    }
+    return applied;
   };
 
   /**

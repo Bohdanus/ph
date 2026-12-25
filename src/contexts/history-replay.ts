@@ -31,6 +31,7 @@ import type { ActionType } from '../util/constants.ts';
 import { requireCanvasFilter } from '../util/canvas-filter.ts';
 import type { RepositionToolArgs } from '../tools/reposition.ts';
 import { imageSizeRefusal, isResampleMethod, resizeLayers, resizeOrigin, type SkippedResize } from './image-size.ts';
+import { clipLayersToFrame } from './delete-cropped.ts';
 import {
   isResolutionChange,
   recordedResolutionChange,
@@ -304,6 +305,19 @@ export function replayHistory(
         }
         selections = [];
         activeSelectionId = null;
+      }
+
+      if (frameArgs?.deleteCropped !== undefined) {
+        const { deleteCropped, resample, transform } = frameArgs;
+        try {
+          if (deleteCropped !== true || resample !== undefined || transform !== undefined) {
+            throw new TypeError('Delete Cropped Pixels history value is malformed');
+          }
+          // Trimmed again from the layers as replayed, which can differ from those the command saw.
+          layers = clipLayersToFrame(layers, nextFrame);
+        } catch (error) {
+          throw new HistoryReplayEntryError(item.id, actionName, error);
+        }
       }
 
       let transform = frameArgs?.transform;

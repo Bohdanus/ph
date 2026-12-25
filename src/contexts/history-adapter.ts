@@ -701,6 +701,13 @@ export function deriveSetDocumentFrameEntry(
   ) {
     throw new UnsupportedHistoryFeatureError(`Image Size entry ${item.id} is malformed`);
   }
+  // Only a Crop deletes pixels: unrotated and never resampled. Legacy replay refuses any other shape.
+  if (
+    args.deleteCropped !== undefined &&
+    (args.deleteCropped !== true || args.resample !== undefined || args.transform !== undefined)
+  ) {
+    throw new UnsupportedHistoryFeatureError(`Delete Cropped Pixels entry ${item.id} is malformed`);
+  }
   // Only a resampling Image Size writes a resolution here; on its own it has its own action.
   if (args.resolution !== undefined && (args.resample === undefined || !isResolutionChange(args.resolution))) {
     throw new UnsupportedHistoryFeatureError(`The resolution of entry ${item.id} is malformed`);
@@ -723,6 +730,7 @@ export function deriveSetDocumentFrameEntry(
           previous,
           next,
           ...(args.resample !== undefined ? { resample: args.resample } : {}),
+          ...(args.deleteCropped !== undefined ? { deleteCropped: args.deleteCropped } : {}),
           ...(args.resolution !== undefined ? { resolution: args.resolution } : {}),
         });
   return entry(item, operation, isEntryEnabled(item));
@@ -1052,7 +1060,10 @@ function duplicateChangesLegacyState(
         ([layerId, order]) => layersBefore.get(layerId)?.order !== order
       );
     case 'set-document-frame':
-      return operation.resample !== undefined || !isEqual(frameBefore, operation.next);
+      // Trimming changes the layers even when the frame stays.
+      return (
+        operation.resample !== undefined || operation.deleteCropped === true || !isEqual(frameBefore, operation.next)
+      );
     case 'transform-document':
       return !isEqual(frameBefore, operation.next) || !isIdentityAffineTransform(operation.transform);
     case 'set-selection':

@@ -888,8 +888,8 @@ fields ("setting the aspect ratio or width and height values") without naming th
 
 ### Delete Cropped Pixels
 
-The one setting that decides whether a committed crop is reversible, and the app has no
-counterpart for it at all.
+The one setting that decides whether a committed crop is reversible. The app offers it, off by
+default.
 
 **What is Adobe's.** Adobe's crop-options page says Delete Cropped Pixels "**permanently removes
 areas outside the crop, but allows editing when turned off**". Adobe's current desktop
@@ -905,8 +905,9 @@ remain labeled as third-party rather than being inferred from the recovery workf
 Adobe says the unchecked option is unavailable for a Background-only document; it does not document
 a demotion as the mechanism for enabling hidden-pixel recovery.
 
-**App consequence.** The app always implements the non-destructive frame-change case. It has no
-Delete Cropped Pixels toggle or `Image ▸ Reveal All` command, but re-entering Crop after a frame
+**App consequence.** By default the app implements the non-destructive frame-change case. With
+Delete Cropped Pixels on, it trims every raster layer to the new frame in the same history entry, so
+only undo brings those pixels back. It has no `Image ▸ Reveal All` command, but re-entering Crop after a frame
 change exposes a crop box that can be expanded; retained source pixels appear immediately when the
 tool is re-entered. Adobe's tutorial asks the user to click the image after selecting Crop, so the
 immediate reveal is the app's chosen behavior rather than an exact interaction claim about
