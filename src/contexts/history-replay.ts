@@ -37,7 +37,11 @@ import {
   resolutionBaseline,
   type DocumentResolution,
 } from './document-resolution.ts';
-import { getTransformFromHistoryArgs, isTrapezoidOnlyTransform } from './affine-transform.ts';
+import {
+  getTransformFromHistoryArgs,
+  isTrapezoidOnlyTransform,
+  type RetainedTransformHistoryArgs,
+} from './affine-transform.ts';
 import {
   activeSelectionIdFromSnapshot,
   cloneSelection,
@@ -159,6 +163,18 @@ function canRematerializeLayerSource(layer: Layer): boolean {
   const source = layer.source;
   if (source?.kind === 'image') return hasUsableBitmap(layer.bitmap);
   return source?.kind === 'tool' && isToolSourceRematerializedAtBounds(source.args.toolName);
+}
+
+/** A matrix valid on its own, over a layer with extent: only the affine limits at this size can refuse it. */
+function refusedOnlyByLayerSize(args: ToolArgs, size: Size): boolean {
+  const { transform } = args as Partial<RetainedTransformHistoryArgs>;
+  if (!transform || !(size.width > 0 && size.height > 0)) return false;
+  try {
+    validateAffineTransform(transform);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function cloneLayer(layer: Layer): Layer {
@@ -555,14 +571,14 @@ export function replayHistory(
           },
         };
       } catch (error) {
-        // Invalid historical transforms are ignored rather than producing a
-        // corrupt replay state. Reachable, and unlike the two catches above this
-        // one loses a real edit: `getTransformFromHistoryArgs` validates the affine
-        // against `layer.pos` AS IT IS NOW, while it was validated at commit time
-        // against the pos the layer had then (`normalizeCommittedToolArgs` at
-        // `normalizeCommittedToolArgs()` writes the retained transform into the committed
-        // args), so a transform valid when committed can fail a bounds check here
-        // after the layer moved. Recorded, not logged — see `ReplayDiagnostic`.
+        // The affine is validated against `layer.pos` AS IT IS NOW; `normalizeCommittedToolArgs()`
+        // admitted it against the pos the layer had at commit. Switching an earlier resize off can
+        // make the limits refuse it here: that is a real edit, so the navigation fails and the last
+        // accepted state stays. A transform that could never have been committed is skipped instead.
+        if (refusedOnlyByLayerSize(toolArgs, layer.pos)) {
+          throw new HistoryReplayEntryError(item.id, actionName, error);
+        }
+        // Recorded, not logged — see `ReplayDiagnostic`.
         diagnostics.push({
           historyId: item.id,
           actionName,
