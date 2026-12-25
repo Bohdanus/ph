@@ -275,8 +275,9 @@ describe('a TALL layer is judged by its larger side, and a sliced run reports no
 
 describe('the selection reaches admission', () => {
   const selected = planOf({ ...GAUSS, hasSelection: true });
-  // processor 12N + mask N, then the larger of the run (4N + 52) and the end (4N result + 4N coverage output).
-  const needed = 12_000_000 + 1_000_000 + 8_000_000;
+  // processor 12N + mask N, then the largest of building the mask (11N), the run (4N + 52) and the end (4N result + 4N
+  // coverage output).
+  const needed = 12_000_000 + 1_000_000 + 11_000_000;
 
   it('admitFilterStack counts the mask and the coverage output', () => {
     expect(selected.cpuBytes).toBe(needed);
