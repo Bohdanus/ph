@@ -31,10 +31,10 @@ describe('classifyBisectExitCode', () => {
   it.each([
     [0, 'good'],
     [1, 'bad'],
-    [124, 'bad'],
+    [124, 'abort'],
     [BISECT_SKIP_EXIT_CODE, 'skip'],
-    [126, 'bad'],
-    [127, 'bad'],
+    [126, 'abort'],
+    [127, 'abort'],
     [BISECT_ABORT_MIN_EXIT_CODE, 'abort'],
     [128, 'abort'],
     [-1, 'abort'],
