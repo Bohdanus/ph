@@ -134,6 +134,13 @@ export const ACCEPTED_CONSOLE_ERRORS: readonly AcceptedConsoleError[] = [
       'of that spec. Delete this entry when that spec is deleted.',
   },
   {
+    match: 'Injected fault: history replay draw',
+    reason:
+      'The fault e2e/history-overlap-rollback.spec.ts deliberately throws from the draw of one history ' +
+      'navigation to force its rollback. The app reports the refused navigation with this text, and the ' +
+      'spec asserts the exact count. Delete this entry when that spec is deleted.',
+  },
+  {
     match: 'The Line tool needs a drag',
     reason:
       'The deliberate refusal at src/components/Main/ShapeToolArea.tsx, emitted when the Line ' +
