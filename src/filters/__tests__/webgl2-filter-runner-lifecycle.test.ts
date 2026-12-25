@@ -455,9 +455,20 @@ describe('the runner lifecycle wiring (audit A3)', () => {
     installCanvas(() => gl);
     getWebGL2FilterRunner();
     // An earlier failed run left INVALID_OPERATION on the flag.
-    gl.options.errors.push(GL.INVALID_OPERATION, GL.OUT_OF_MEMORY);
+    gl.options.errors.push(GL.INVALID_OPERATION);
     expect(gaussianRun()().backend).toBe('webgl2');
     expect(getGpuState().runFailures).toBe(0);
+  });
+
+  it('a stale OUT_OF_MEMORY is not benign: the next run is refused before allocating, and the one after goes through', () => {
+    const gl = fakeGl();
+    installCanvas(() => gl);
+    getWebGL2FilterRunner();
+    gl.options.errors.push(GL.INVALID_OPERATION, GL.OUT_OF_MEMORY);
+
+    expect(refusalOf(gaussianRun()).reason).toBe('out-of-memory');
+    expect(gl.calls.createTexture).toBe(0);
+    expect(gaussianRun()().backend).toBe('webgl2');
   });
 
   it('a stale flag drain is bounded: a context that always reports an error cannot hang the run', () => {
