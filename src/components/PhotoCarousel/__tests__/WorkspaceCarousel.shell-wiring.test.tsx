@@ -448,6 +448,30 @@ describe('an unfinished crop goes with the photo, and the offer says so', () => 
     expect(labels()).toEqual(['b']);
   });
 
+  // A real press begins before its click, so the wording noted at the start must be the one on the button.
+  it('closes on a pointer press that began on the crop warning', async () => {
+    const alone = await refused(false);
+    const button = cropOffer('Discard changes to "a" and close')!;
+    act(() => {
+      fireEvent.pointerDown(button);
+    });
+    await press(button);
+    expect(alone).toHaveBeenCalledTimes(1);
+    expect(labels()).toEqual(['b']);
+  });
+
+  it('closes nothing when the crop warning is gone by the click', async () => {
+    const alone = await refused(false);
+    const button = cropOffer('Discard changes to "a" and close')!;
+    act(() => {
+      fireEvent.pointerDown(button);
+    });
+    act(() => handle.dispatch({ type: 'SET_TOOL_NAME', payload: 'zoom' }));
+    await press(button);
+    expect(alone).not.toHaveBeenCalled();
+    expect(discardOffer('a')).toBeInTheDocument();
+  });
+
   it('says nothing of a crop when the crop tool has no box drawn', async () => {
     await refused(false, () => cropBox(null));
     expect(discardOffer('a')).toBeInTheDocument();
