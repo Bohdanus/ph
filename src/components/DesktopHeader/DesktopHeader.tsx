@@ -33,6 +33,7 @@ import { rasterCommandRefusal } from '../../hooks/raster-command-refusal.ts';
 import { filterMenuGpuRefusal } from '../../hooks/filter-gpu-refusal.ts';
 import { useGpuState } from '../../hooks/useGpuState.ts';
 import { useSecondPhotoOpen } from '../../contexts/second-photo-open-context.ts';
+import { useParkedShell } from '../../contexts/WorkspaceContext.tsx';
 import { getActiveSelection } from '../../util/selection.ts';
 import { FILTER_MENU, getFilterDefinition, type FilterMenuType } from '../../filters/filter-registry.ts';
 import FilterDialog from '../FilterDialog/FilterDialog.tsx';
@@ -230,6 +231,8 @@ const FILTER_SUBMENUS: readonly Readonly<{ label: string; items: readonly Filter
 
 const DesktopHeader = () => {
   const secondPhoto = useSecondPhotoOpen();
+  // With photos parked and none active the store refuses a new document, so New and Open are not offered (PEWORK-1421).
+  const parkedShell = useParkedShell();
   const [
     {
       fileName,
@@ -503,8 +506,9 @@ const DesktopHeader = () => {
             >
               <li>
                 <button
-                  className="w-full bg-transparent px-4 py-1 text-left text-gray-800 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-700"
+                  className="w-full bg-transparent px-4 py-1 text-left text-gray-800 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50 dark:text-gray-200 dark:hover:bg-gray-700"
                   type="button"
+                  disabled={parkedShell}
                   onClick={async () => {
                     try {
                       // Dismissing the menu is what activating an item means, so it happens
@@ -530,8 +534,9 @@ const DesktopHeader = () => {
               </li>
               <li>
                 <button
-                  className="w-full bg-transparent px-4 py-1 text-left text-gray-800 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-700"
+                  className="w-full bg-transparent px-4 py-1 text-left text-gray-800 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50 dark:text-gray-200 dark:hover:bg-gray-700"
                   type="button"
+                  disabled={parkedShell}
                   onClick={async () => {
                     try {
                       // Same ordering rule as New above, and for the same reason: the decline

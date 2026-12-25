@@ -19,7 +19,8 @@ export default function WorkspaceCarousel() {
     },
     []
   );
-  if (snapshot.sessions.length < 2) return null;
+  // With nothing active the carousel is the only way back to a parked photo, so one is enough (PEWORK-1421).
+  if (snapshot.sessions.length < (snapshot.activeId === null ? 1 : 2)) return null;
   const live = store.getCurrentState();
   const photos = snapshot.sessions.map((session) => ({
     id: session.id,
@@ -44,7 +45,10 @@ export default function WorkspaceCarousel() {
           void owner.workspace
             .switchTo(id)
             .then((outcome) => {
-              if (!outcome.ok && outcome.reason !== 'already-active' && outcome.reason !== 'superseded') fail();
+              if (outcome.ok || outcome.reason === 'already-active' || outcome.reason === 'superseded') return;
+              if (outcome.reason !== 'no-active-session') fail();
+              else if (request.current === sequence)
+                setError('Could not open this photo. It is still open and unchanged.');
             })
             .catch(fail);
         }}
