@@ -18,6 +18,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import App from '../../App.tsx';
+import type { UseAppType } from '../../hooks/useApp.ts';
 import { E2E_DEFAULT_DOCUMENT_STORAGE_KEY } from '../../testing/e2e-startup.ts';
 import { SET_LAYER_OPACITY_ACTION } from '../../util/constants.ts';
 import { renderExportCanvas } from '../export-canvas.ts';
@@ -32,7 +33,12 @@ type LayersApi = {
   updateLayer: (id: string, patch: object, action: string) => void;
 };
 
-const captured = vi.hoisted(() => ({ store: null as unknown, layers: null as unknown, history: null as unknown }));
+const captured = vi.hoisted(() => ({
+  store: null as unknown,
+  layers: null as unknown,
+  history: null as unknown,
+  app: null as unknown,
+}));
 const control = vi.hoisted(() => ({
   /** Park the next navigation at its publish step. */
   parkNext: false,
@@ -86,6 +92,10 @@ vi.mock('../useLayer.ts', async (importOriginal) => {
 vi.mock('../useHistory.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../useHistory.ts')>();
   return { ...actual, useHistory: () => (captured.history = actual.useHistory()) };
+});
+vi.mock('../../hooks/useApp.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../hooks/useApp.ts')>();
+  return { ...actual, useApp: () => (captured.app = actual.useApp()) };
 });
 vi.mock('../layer-renderer.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../layer-renderer.ts')>();
@@ -343,5 +353,100 @@ describe('manual Save while a History navigation is not accepted yet', () => {
     expect(control.exported).toEqual([A]);
     expect(screen.queryByTestId('save-dialog')).toBeNull();
     await settle();
+  });
+});
+
+describe('PEWORK-1429: a Save marks clean only the state it wrote', () => {
+  /** Starts a Save of accepted A and parks its encoder; the returned function lets the Save finish. */
+  async function parkSaveOfA(format: string) {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.mocked(saveImageToDisk).mockImplementation(() => gate);
+    vi.mocked(savePsd).mockImplementation(async (layers, _size, _frame, beforeRasterize) => {
+      control.exported.push(addedLayer(beforeRasterize?.() ?? layers).opacity);
+      await gate;
+      return new ArrayBuffer(8);
+    });
+    await mountAtA();
+    await openSave();
+    fireEvent.change(screen.getByTestId('save-dialog-format-select'), { target: { value: format } });
+    fireEvent.change(screen.getByTestId('save-dialog-filename-input'), { target: { value: 'written' } });
+    await pressSave();
+    expect(control.exported).toEqual([A]);
+    return async () => {
+      release();
+      await flush();
+      expect(control.exported).toEqual([A]);
+      expect(screen.queryByTestId('save-dialog')).toBeNull(); // the Save itself succeeded
+    };
+  }
+  const edit = () =>
+    act(() =>
+      (captured.layers as LayersApi).updateLayer(
+        addedLayer(live().layers).id,
+        { opacity: 0.2 },
+        SET_LAYER_OPACITY_ACTION
+      )
+    );
+
+  for (const format of ['image/png', 'psd']) {
+    it(`${format}: an unchanged document is marked clean`, async () => {
+      const finish = await parkSaveOfA(format);
+      await finish();
+      expect(live().hasUnsavedChanges).toBe(false);
+      expect(live().fileName).toBe('written');
+    });
+
+    it(`${format}: an Undo during the Save stays unsaved`, async () => {
+      const finish = await parkSaveOfA(format);
+      await act(() => history().undo());
+      await flush();
+      await finish();
+      expect(shown()).toBe(B);
+      expect(live().hasUnsavedChanges).toBe(true);
+      expect(live().fileName).toBe('written');
+    });
+
+    it(`${format}: an edit during the Save stays unsaved`, async () => {
+      const finish = await parkSaveOfA(format);
+      edit();
+      await flush();
+      await finish();
+      expect(shown()).toBe(0.2);
+      expect(live().hasUnsavedChanges).toBe(true);
+      expect(live().fileName).toBe('written');
+    });
+  }
+
+  it('an Undo that is still unaccepted when the Save finishes stays unsaved, also once it is accepted', async () => {
+    const finish = await parkSaveOfA('image/png');
+    const settle = await navigateParked('undo');
+    await finish();
+    expect(live().hasUnsavedChanges).toBe(true);
+    await settle();
+    expect(pending()).toBe(false);
+    expect(shown()).toBe(B);
+    expect(live().hasUnsavedChanges).toBe(true);
+  });
+
+  it('a document that replaced the saved one keeps its own name and unsaved state', async () => {
+    const finish = await parkSaveOfA('image/png');
+    const savedId = live().documentId;
+    act(() =>
+      (captured.app as UseAppType).setBlankImage({
+        color: '#ffffff',
+        opacity: 1,
+        size: { width: 8, height: 6 },
+        isBedrock: true,
+      } as Parameters<UseAppType['setBlankImage']>[0])
+    );
+    await flush();
+    expect(live().documentId).not.toBe(savedId);
+    const name = live().fileName;
+    await finish();
+    expect(live().hasUnsavedChanges).toBe(true);
+    expect(live().fileName).toBe(name);
   });
 });

@@ -104,7 +104,14 @@ export const useApp = (): UseAppType => {
     }
   }
 
-  function handleImageSave({ fileName }: ImageSaveResponse) {
+  function handleImageSave({ fileName, documentSinceSave }: ImageSaveResponse) {
+    // The file belongs to a document that is no longer live: neither its name nor its save state applies here.
+    if (documentSinceSave === 'replaced') return;
+    // The live state is newer than the file: it takes the name but stays unsaved (PEWORK-1429).
+    if (documentSinceSave === 'edited') {
+      _setFileName(fileName);
+      return;
+    }
     // Save state is the only thing a batch is allowed to carry.
     const metadata: StoreMetadataUpdates = { fileName, hasUnsavedChanges: false };
     dispatch({ type: 'BATCH_UPDATES', payload: metadata });

@@ -64,6 +64,11 @@ export type ImageSaveResponse = {
   fileName: string;
   format: string;
   quality?: number;
+  /**
+   * Set only when the live document is no longer the state the file holds (PEWORK-1429): `edited` when an edit or a
+   * History step landed while the Save ran, `replaced` when another document is live. Absent when nothing changed.
+   */
+  documentSinceSave?: 'edited' | 'replaced';
 };
 
 export interface FileContextType {
@@ -136,6 +141,24 @@ function currentLayersForFileInput(
   // dialog is open. Use the current records once their logical state is proven
   // identical, so export never reads the retired cache from the staged record.
   return current.layers;
+}
+
+/**
+ * Whether the live document moved on from the exported state while the encode ran. Uses the export's own freshness
+ * check, so a presentation-only change still counts as the same document and an unaccepted History step does not.
+ */
+function documentSinceSave(
+  current: StoreData | null,
+  opened: FileInputStoreSnapshot | null,
+  input: ImageSaveInput
+): ImageSaveResponse['documentSinceSave'] {
+  if (opened && current && current.documentId !== opened.documentId) return 'replaced';
+  try {
+    currentLayersForFileInput(current, opened, input);
+    return undefined;
+  } catch {
+    return 'edited';
+  }
 }
 
 /**
@@ -728,7 +751,13 @@ export const FileProvider = ({ children }: FileProviderProps) => {
         );
       }
       if (isCurrentRequest()) {
-        saveResolverRef.current?.(quality === undefined ? { fileName, format } : { fileName, format, quality });
+        const since = documentSinceSave(getCurrentStoreSnapshot(), openedStoreSnapshot, input);
+        saveResolverRef.current?.({
+          fileName,
+          format,
+          ...(quality === undefined ? {} : { quality }),
+          ...(since ? { documentSinceSave: since } : {}),
+        });
         saveResolverRef.current = null;
         // The teardown belongs to the success branch, NOT to `finally`. A `finally` runs on
         // every exit, so it conflated "the attempt finished" with "the save worked" and tore
