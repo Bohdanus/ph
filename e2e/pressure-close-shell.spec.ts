@@ -6,7 +6,7 @@ import { getWorkspaceCanvas } from './helpers/canvas-helpers';
 import { setForegroundColor } from './helpers/color-helpers';
 import { getRedoButton, getUndoButton } from './helpers/history-helpers';
 import { INTEGRATION_TEST_TIMEOUT_MS } from './export/helpers';
-import { clickToolButton } from './helpers/toolbar-helpers';
+import { clickToolButton, openToolFlyoutViaRightClick, selectFromFlyout } from './helpers/toolbar-helpers';
 
 /**
  * PEWORK-581: the way through the memory limit as a user takes it. The active photo's neighbour cannot be admitted, so the
@@ -252,6 +252,52 @@ async function expectReachableByTouch(page: Page, control: Locator): Promise<voi
   expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 }
+
+test.describe('what is unfinished when the active photo is closed at the memory limit', () => {
+  test.use({ deviceScaleFactor: 1 });
+
+  test('a drawn crop box is named as lost, and a lasso draft keeps the photo open', async ({ page }, testInfo) => {
+    test.setTimeout(INTEGRATION_TEST_TIMEOUT_MS);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await setUp(page, testInfo);
+    const canvas = getWorkspaceCanvas(page);
+    const at = async (x: number, y: number) => {
+      const box = (await canvas.boundingBox())!;
+      return [box.x + box.width * x, box.y + box.height * y] as const;
+    };
+    const plain = page.getByRole('button', {
+      name: 'Discard changes to "first.png" and close without opening another photo',
+      exact: true,
+    });
+    const warned = page.getByRole('button', {
+      name: 'Discard changes to "first.png" and close without opening another photo (the unfinished crop will be lost)',
+    });
+    const close = page.getByRole('button', { name: 'Close first.png and discard unsaved changes' });
+    const first = page.getByRole('tab', { name: /^first\.png/ });
+
+    await clickToolButton(page, 'crop');
+    await expect(page.locator('.cursor-crop')).toBeVisible();
+    await page.mouse.move(...(await at(0.2, 0.2)));
+    await page.mouse.down();
+    await page.mouse.move(...(await at(0.7, 0.7)), { steps: 8 });
+    await page.mouse.up();
+
+    await first.hover();
+    await close.click();
+    await expect(warned).toBeVisible();
+    await expect(plain).toHaveCount(0);
+    await page.screenshot({ path: testInfo.outputPath('crop-offer.png') });
+
+    await openToolFlyoutViaRightClick(page, 'freehand-lasso');
+    await selectFromFlyout(page, { toolName: 'polygonal-lasso', label: 'Polygonal Lasso Tool' });
+    await page.mouse.click(...(await at(0.3, 0.3)));
+    await page.mouse.click(...(await at(0.6, 0.3)));
+    await plain.click();
+    await expect(page.getByRole('alert').filter({ hasText: 'Finish the current edit' })).toBeVisible();
+    await expect(page.getByRole('tab')).toHaveCount(2);
+    await expect(first).toHaveAttribute('aria-selected', 'true');
+  });
+});
 
 const WAYS = [
   { name: 'by keyboard alone on a desktop', viewport: { width: 1280, height: 800 }, touch: false },

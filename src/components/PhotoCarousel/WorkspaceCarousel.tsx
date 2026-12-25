@@ -6,6 +6,7 @@ import PhotoCarousel from './PhotoCarousel.tsx';
 import { displayLabels } from './photoLabels.ts';
 import { usePressGuard } from './pressGuard.ts';
 import { thumbnailKey, useWorkspaceThumbnails } from './useWorkspaceThumbnails.ts';
+import { hasPendingCrop } from '../../util/typeGuards.ts';
 
 const SWITCH_BUSY = 'Could not switch photos. Finish the current edit and try again.';
 const OPEN_BUSY = 'Could not open this photo. Finish the current edit and try again.';
@@ -182,12 +183,13 @@ export default function WorkspaceCarousel() {
       });
   };
 
-  /** `named` is whether the button the user pressed said that unsaved changes are discarded. */
-  const closeAlone = (made: Offer, named: boolean) => {
+  /** `named` and `namedCrop` are what the button the user pressed said would be lost. */
+  const closeAlone = (made: Offer, named: boolean, namedCrop: boolean) => {
     const now = store.getCurrentState();
     if (now.documentId !== made.documentId) return setOffer(null);
-    // Unsaved changes the button did not name yet: let it name them, and discard only on the next press.
-    if (now.hasUnsavedChanges && !named) return setOffer({ ...made });
+    // A loss the button did not name yet: let it name it, and discard only on the next press.
+    if ((now.hasUnsavedChanges && !named) || (hasPendingCrop(store.currentArgs.current) && !namedCrop))
+      return setOffer({ ...made });
     const name = nameNow(made.sessionId);
     request.current++;
     setError('');
@@ -198,11 +200,13 @@ export default function WorkspaceCarousel() {
   };
 
   const discards = live.hasUnsavedChanges;
+  const losesCrop = hasPendingCrop(store.currentArgs.current);
   const offerWording =
     offer &&
     (discards
       ? `Discard changes to "${nameAt(offer.sessionId)}" and close without opening another photo`
-      : `Close "${nameAt(offer.sessionId)}" without opening another photo`);
+      : `Close "${nameAt(offer.sessionId)}" without opening another photo`) +
+      (losesCrop ? ' (the unfinished crop will be lost)' : '');
   const stuck = photos.filter((photo) => photo.unfinished);
 
   // Notices come first: the row below is what the pointer rests on, so it must not move when one appears or leaves.
@@ -232,7 +236,7 @@ export default function WorkspaceCarousel() {
               className={NOTICE_BUTTON}
               {...pressing.begins(offer.sessionId, offerWording)}
               onClick={(event) => {
-                if (pressing.counts(event, offer.sessionId, offerWording)) closeAlone(offer, discards);
+                if (pressing.counts(event, offer.sessionId, offerWording)) closeAlone(offer, discards, losesCrop);
               }}
             >
               {offerWording}
