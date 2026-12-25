@@ -194,3 +194,55 @@ describe('the other shape checks are unchanged', () => {
     refused(planDecodePeak(request(), profile({ terms })));
   });
 });
+
+describe('work bound: a huge phase list costs a bounded number of element accesses', () => {
+  /** Numeric `has` / `get` traps allowed in one plan. A dense three-name list needs well under this. */
+  const BUDGET = 64;
+
+  const isIndexKey = (key: string | symbol): boolean => typeof key === 'string' && /^(?:0|[1-9]\d*)$/.test(key);
+
+  /**
+   * A phase list of the given legal length with the given elements, whose numeric `has` and `get` traps are counted.
+   * Past the budget the trap throws a sentinel; the planner's own catch turns that into a refusal with a different
+   * detail, so an exhausted budget is visible both in `exhausted` and in the detail the test expects.
+   */
+  function countedList(length: number, present: Record<number, string>) {
+    const counts = { numeric: 0, exhausted: false };
+    const spend = (): void => {
+      counts.numeric += 1;
+      if (counts.numeric > BUDGET) {
+        counts.exhausted = true;
+        throw new Error('element access over the work budget');
+      }
+    };
+    const list = new Proxy(sparse(length, present), {
+      has(target, key) {
+        if (isIndexKey(key)) spend();
+        return Reflect.has(target, key);
+      },
+      get(target, key, receiver) {
+        if (isIndexKey(key)) spend();
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    return { list, counts };
+  }
+
+  it.each([
+    ['a few elements at the start of a huge length', { 0: 'read', 1: 'decode', 2: 'adopt' }],
+    ['no elements at all at the largest legal length', {}],
+  ])('%s is refused by its key count, without reading the length', (_name, present) => {
+    const { list, counts } = countedList(2 ** 32 - 1, present);
+    const outcome = refused(planDecodePeak(request(), profile({ phases: list })));
+    expect(outcome.detail).toMatch(/phases/);
+    expect(counts.exhausted).toBe(false);
+    expect(counts.numeric).toBeLessThanOrEqual(BUDGET);
+  });
+
+  it('a dense list wrapped in the same counting proxy still plans, within the budget', () => {
+    const { list, counts } = countedList(3, { 0: 'read', 1: 'decode', 2: 'adopt' });
+    expect(planDecodePeak(request(), profile({ phases: list }))).toEqual(planDecodePeak(request(), profile()));
+    expect(counts.exhausted).toBe(false);
+    expect(counts.numeric).toBeLessThanOrEqual(BUDGET);
+  });
+});
