@@ -84,10 +84,14 @@ export const setFilterEnabled = (stack: FilterStack, id: string, enabled: boolea
   filters: stack.filters.map((entry) => (entry.id === id ? { ...entry, enabled } : entry)),
 });
 
-/** Moves the entry at `from` to `to`, both clamped to the stack. */
+/**
+ * Moves the entry at `from` to `to`. A `from` outside the stack, and a `from` or `to` that is not a whole number, leave
+ * the stack as it is: `splice` would turn NaN into index zero and cut a fraction short. A whole `to` beyond either end
+ * is clamped to that end.
+ */
 export const moveFilter = (stack: FilterStack, from: number, to: number): FilterStack => {
   const filters = [...stack.filters];
-  if (from < 0 || from >= filters.length) return stack;
+  if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || from >= filters.length) return stack;
   const target = Math.max(0, Math.min(filters.length - 1, to));
   const [moved] = filters.splice(from, 1);
   filters.splice(target, 0, moved);
