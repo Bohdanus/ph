@@ -6,7 +6,8 @@ import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import { createFloodFillMask } from '../../util/floodFill.ts';
 import { composeDocumentSample } from '../../contexts/layer-renderer.ts';
 import { getSortedLayersArray } from '../../contexts/layer-utils.ts';
-import { MAX_RASTER_SELECTION_PIXELS } from '../../util/selection-mask.ts';
+import { isRasterSelectionSizeWithinBudget, MAX_RASTER_SELECTION_PIXELS } from '../../util/selection-mask.ts';
+import { clearCommandStatus, commandStatusScope, reportCommandRefusal } from '../../hooks/command-status-store.ts';
 import { createAllLayersFillMask, type FillToolArgs, type FillToolName } from '../../tools/fill.ts';
 import type { BitmapSource, Point, Pos, Size } from '../../contexts/general-types.ts';
 import type { Layer } from '../../contexts/layer-types.ts';
@@ -130,6 +131,10 @@ export const FillToolArea = ({ className }: FillToolAreaProps) => {
     documentFrame: currentFrame,
     selections,
     activeSelectionId,
+    documentId,
+    documentRevision,
+    branchRevision,
+    historyIndex,
   } = store;
   const documentFrame = currentFrame ?? documentFrameFromSize(totalSize);
   const { updateLayerByTool } = useLayers();
@@ -151,6 +156,7 @@ export const FillToolArea = ({ className }: FillToolAreaProps) => {
     if (!isFillToolName(args.toolName)) return;
 
     event.preventDefault();
+    clearCommandStatus();
 
     const seed = getLocalCoords(event);
     if (!isPointInsideImage(seed)) return;
@@ -255,6 +261,17 @@ export const FillToolArea = ({ className }: FillToolAreaProps) => {
    * there in the composite can still reach the layer's raster.
    */
   const matchesAllLayers = (layerBounds: Pos, size: Size, layerSeed: Point): boolean => {
+    // Asked before compositing: an over-budget document would allocate a full-size canvas only to refuse.
+    if (!isRasterSelectionSizeWithinBudget(documentFrame.width, documentFrame.height)) {
+      reportCommandRefusal(
+        {
+          code: 'over-pixel-limit',
+          message: 'This document is too large to fill from all layers. Turn All Layers off to fill the active layer.',
+        },
+        commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId })
+      );
+      return false;
+    }
     try {
       const sample = composeDocumentSample(getSortedLayersArray(layers), documentFrame);
       if (!sample) throw new Error('No 2D context for the document composite');

@@ -1,4 +1,5 @@
 import { act, fireEvent, render } from '@testing-library/react';
+import { useCommandStatus } from '../../../hooks/command-status-store.ts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useLayoutEffect } from 'react';
 
@@ -35,6 +36,15 @@ vi.mock('../../../contexts/useCurrentTool.tsx', async (importOriginal) => {
   return { ...actual, useCurrentTool: () => ({ toolArgs: toolState.toolArgs }) };
 });
 
+const budget = vi.hoisted(() => ({ over: false }));
+vi.mock('../../../util/selection-mask.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../util/selection-mask.ts')>();
+  return {
+    ...actual,
+    isRasterSelectionSizeWithinBudget: (width: number, height: number) =>
+      !budget.over && actual.isRasterSelectionSizeWithinBudget(width, height),
+  };
+});
 vi.mock('../../../hooks/usePointerPosition.ts', () => ({
   usePointerPosition: () => ({
     getLocalCoords: (event: PointerEvent) => ({ x: event.clientX, y: event.clientY }),
@@ -62,6 +72,7 @@ type Probe = {
   layers: ReturnType<typeof useLayers>;
   history: ReturnType<typeof useHistory>;
   selection: ReturnType<typeof useSelectionHistory>;
+  status: ReturnType<typeof useCommandStatus>;
 };
 const probeRef: { current: Probe | null } = { current: null };
 const ProbeHost = () => {
@@ -69,8 +80,9 @@ const ProbeHost = () => {
   const layers = useLayers();
   const history = useHistory();
   const selection = useSelectionHistory();
+  const status = useCommandStatus();
   useLayoutEffect(() => {
-    probeRef.current = { store, dispatch, layers, history, selection };
+    probeRef.current = { store, dispatch, layers, history, selection, status };
   });
   return null;
 };
@@ -371,5 +383,22 @@ describe('Paint Bucket All Layers', () => {
 
     expect(now().store.history).toHaveLength(entries);
     expect(consoleError).toHaveBeenCalledWith(FILL_TOOL_ALL_LAYERS_UNAVAILABLE, expect.any(String), expect.any(Error));
+  });
+
+  it('says why, with no history, when the document is too large to sample all layers', async () => {
+    const { click, arm } = await openDocument();
+    const entries = now().store.history.length;
+    arm(bucket());
+    budget.over = true;
+
+    await click(0, 0);
+    budget.over = false;
+
+    expect(now().store.history).toHaveLength(entries);
+    expect(now().status?.refusal.code).toBe('over-pixel-limit');
+
+    await click(0, 0);
+    expect(now().store.history).toHaveLength(entries + 1);
+    expect(now().status).toBeNull();
   });
 });
