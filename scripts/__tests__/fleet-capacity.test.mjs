@@ -5,20 +5,23 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  statfsSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import {
   ACTIVE_WINDOW_MS,
   PRESERVE_REASONS,
   buildFleetReport,
+  canonicalPath,
   classifyWorktree,
   inferFleetRoot,
+  isSameOrInside,
   parseIgnoredTopLevel,
   parseIndexFlags,
   parseLsofCwd,
@@ -182,6 +185,33 @@ describe('parsers', () => {
   });
 });
 
+describe('path comparison', () => {
+  const expandShortName = (p) => p.replace('RUNNER~1', 'runneradmin');
+
+  it('gives a Git path and a short-name path on Windows the same spelling', () => {
+    const options = { realpath: expandShortName, pathApi: win32 };
+    const fromGit = canonicalPath('C:/Users/runneradmin/fleet/a', options);
+    expect(fromGit).toBe('C:\\Users\\runneradmin\\fleet\\a');
+    expect(canonicalPath('C:\\Users\\RUNNER~1\\fleet\\a', options)).toBe(fromGit);
+  });
+
+  it('reports a path it cannot resolve instead of guessing its spelling', () => {
+    const realpath = () => {
+      throw new Error('ENOENT');
+    };
+    expect(canonicalPath('/gone', { realpath, pathApi: posix })).toBeNull();
+  });
+
+  it.each([
+    [posix, '/f/a', '/f/a-sibling', '/f/a/sub'],
+    [win32, 'C:\\f\\a', 'C:\\f\\a-sibling', 'C:\\f\\a\\sub'],
+  ])('does not accept a name prefix as containment (%#)', (pathApi, root, sibling, child) => {
+    expect(isSameOrInside(root, root, pathApi)).toBe(true);
+    expect(isSameOrInside(child, root, pathApi)).toBe(true);
+    expect(isSameOrInside(sibling, root, pathApi)).toBe(false);
+  });
+});
+
 describe('volume and summary', () => {
   it('derives bytes and inodes from statfs and records a failure instead of throwing', () => {
     const volume = readVolume('/x', () => ({ bsize: 4096, blocks: 1000, bavail: 10, files: 500, ffree: 7 }));
@@ -191,6 +221,13 @@ describe('volume and summary', () => {
         throw new Error('boom\nstack');
       })
     ).toEqual({ path: '/x', error: 'boom' });
+  });
+
+  it('reads a volume that reports no inodes at all as unavailable, not as exhausted', () => {
+    const volume = readVolume('/x', () => ({ bsize: 4096, blocks: 1000, bavail: 10, files: 0, ffree: 0 }));
+    expect(volume).toEqual({ path: '/x', totalBytes: 4096000, freeBytes: 40960, files: null, filesFree: null });
+    const summary = { ...summarizeFleet([], { volume }), registered: 0, inspected: 0 };
+    expect(formatReport({ summary, records: [] })).toMatch(/inode counts unavailable/);
   });
 
   it('aggregates classes, reasons and scratch producers', () => {
@@ -380,8 +417,8 @@ describe('fleet fixture', () => {
   it('names where the worktrees outside the fleet root live', () => {
     // The main checkout and the foreign worktree sit beside the fleet; the removed one cannot be resolved, so it counts as outside.
     expect(report.summary.otherRoots).toEqual([
-      { dir: realpathSync(base), count: 2 },
-      { dir: realpathSync(fleet), count: 1 },
+      { dir: realpathSync.native(base), count: 2 },
+      { dir: realpathSync.native(fleet), count: 1 },
     ]);
   });
 
@@ -401,7 +438,9 @@ describe('fleet fixture', () => {
 
   it('reads the volume and states its uncertainty', () => {
     expect(report.summary.volume.freeBytes).toBeGreaterThan(0);
-    expect(report.summary.volume.filesFree).toBeGreaterThan(0);
+    // Some file systems (Windows) count no inodes; that must read as unavailable.
+    if (statfsSync(main).files > 0) expect(report.summary.volume.filesFree).toBeGreaterThan(0);
+    else expect(report.summary.volume.filesFree).toBeNull();
     expect(formatReport(report)).toMatch(/preserved because:/);
     expect(formatReport(report)).toMatch(/upper bound/);
   });
@@ -460,6 +499,42 @@ describe('fleet fixture', () => {
       now: () => Date.now() + 5 * 3600_000,
     });
     expect(result.records.find((r) => r.name === 'clean-published').reasons).toEqual(['active-process']);
+  }, 60_000);
+
+  it('matches roots and working directories spelled differently from the paths Git reports', async () => {
+    // Stands in for a Windows 8.3 name: another spelling of the fixture directory that only `realpath` expands.
+    const alias = `${base}~1`;
+    const result = await buildFleetReport({
+      cwd: main,
+      roots: [join(alias, 'fleet')],
+      cwdPaths: [join(alias, 'fleet', 'active', 'sub')],
+      realpath: (p) => realpathSync.native(p.replace(alias, base)),
+      now: () => Date.now() + 5 * 3600_000,
+    });
+    const reasons = Object.fromEntries(result.records.map((r) => [r.name, r.reasons]));
+    expect(reasons['clean-published']).toEqual([]);
+    expect(reasons.active).toEqual(['active-process']);
+    expect(reasons.foreign).toEqual(['foreign-root']);
+  }, 60_000);
+
+  it('keeps a link inside the fleet that leads outside it foreign', async () => {
+    const escape = join(fleet, 'escape');
+    symlinkSync(join(base, 'foreign'), escape);
+    try {
+      const result = await buildFleetReport({
+        cwd: main,
+        roots: [fleet],
+        worktrees: [
+          { path: main, branch: 'main' },
+          { path: escape, branch: 'b-foreign', head: git(main, 'rev-parse', 'b-foreign') },
+        ],
+        cwdPaths: [],
+        now: () => Date.now() + 5 * 3600_000,
+      });
+      expect(result.records.find((r) => r.name === 'escape').reasons).toEqual(['foreign-root']);
+    } finally {
+      rmSync(escape, { force: true });
+    }
   }, 60_000);
 
   describe('a process listing that may be incomplete', () => {
