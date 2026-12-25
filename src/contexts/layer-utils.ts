@@ -262,6 +262,13 @@ export function deriveLayerNameAndOrder(
   return { name, order };
 }
 
+/**
+ * The name a layer has once its source is replaced by `replacement`. A type layer keeps its own:
+ * editing or converting its text is not a rename, and the user may have chosen the name.
+ */
+export const nameAfterSourceReplacement = (layer: Layer, replacement: Layer): string =>
+  replacement.source?.kind === 'tool' && replacement.source.args.toolName === 'text' ? layer.name : replacement.name;
+
 export function createLayerSource({
   layerId: idFromHistory,
   layers,

@@ -401,10 +401,7 @@ describe('caretAfterConversion against the model', () => {
       for (let at = 0; at <= args.text!.length; at += 1) {
         const caret = caretAfterConversion(args.text!, text, at);
         const span = caretSpan(model.pieces, at);
-        // A caret after the first of several spaces that end a line directly before a hard newline is a known
-        // defect, pinned in its own open-defect file; every other offset must sit inside the model's span.
-        const beforeHardBreak = /^[ \t]*\n/.test(args.text!.slice(at)) && /[ \t]{2}$/.test(args.text!.slice(0, at));
-        if (!beforeHardBreak && (caret < span.low || caret > span.high))
+        if (caret < span.low || caret > span.high)
           problems.push(`span ${JSON.stringify([args.text, width, at, caret, span])}`);
         if (caret < previous || caret > text.length) problems.push(`order ${JSON.stringify([args.text, at])}`);
         const pair = (value: string, i: number) =>
