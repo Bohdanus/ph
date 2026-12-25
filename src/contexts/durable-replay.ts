@@ -187,10 +187,9 @@ export function replayDurableDocument(document: DurableDocument, targetCursor = 
       case 'apply-raster-processor': {
         const layer = layers.get(operation.layerId);
         if (!layer) break;
-        const documentSample =
-          operation.processorId === 'smudge' && requiresDocumentSample(operation.args)
-            ? replayResult(layers, frame, selections, activeLayerId, index - 1)
-            : undefined;
+        const documentSample = requiresDocumentSample(operation.args)
+          ? replayResult(layers, frame, selections, activeLayerId, index - 1)
+          : undefined;
         layers.set(operation.layerId, addOperation(layer, operation, documentSample));
         // A selection move carries its outline along with the pixels.
         const moved = selectionsAfterToolArgs(selections.selections, operation.args);

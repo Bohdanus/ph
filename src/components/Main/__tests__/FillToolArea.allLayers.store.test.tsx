@@ -1,0 +1,375 @@
+import { act, fireEvent, render } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useLayoutEffect } from 'react';
+
+import { FILL_TOOL_ALL_LAYERS_UNAVAILABLE, FillToolArea } from '../FillToolArea.tsx';
+import { StoreProvider, useStore } from '../../../contexts/StoreContext.tsx';
+import { useLayers } from '../../../contexts/useLayer.ts';
+import { useHistory } from '../../../contexts/useHistory.ts';
+import { useSelectionHistory } from '../../../contexts/useSelectionHistory.ts';
+import { getAssetRegistry } from '../../../contexts/asset-registry.ts';
+import { replayDurableDocument } from '../../../contexts/durable-replay.ts';
+import { composeDurableDocument } from '../../../contexts/durable-compositor.ts';
+import { createCommittedRectangleSelection } from '../../../util/selection.ts';
+import { resetDocumentGestures } from '../../../hooks/document-gesture.ts';
+import type { FillToolArgs } from '../../../tools/fill.ts';
+import type { Pos, Selection } from '../../../contexts/general-types.ts';
+import {
+  bitmapFrom,
+  installPixelCanvasElement,
+  ownedBitmapFrom,
+  PixelContext,
+  readPixelSource,
+  stubPixelOffscreenCanvas,
+} from '../../../__tests__/fixtures/pixelCanvas.ts';
+
+/**
+ * PEWORK-1300, the Paint Bucket's All Layers, end to end over the REAL store, reducer, `useLayers`,
+ * `useHistory`, processors and durable compositor. The doubles are the pointer mapping (jsdom has no
+ * layout), the toolbar args and the pixel canvas.
+ */
+
+const toolState = vi.hoisted((): { toolArgs: unknown } => ({ toolArgs: null }));
+vi.mock('../../../contexts/useCurrentTool.tsx', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../contexts/useCurrentTool.tsx')>();
+  return { ...actual, useCurrentTool: () => ({ toolArgs: toolState.toolArgs }) };
+});
+
+vi.mock('../../../hooks/usePointerPosition.ts', () => ({
+  usePointerPosition: () => ({
+    getLocalCoords: (event: PointerEvent) => ({ x: event.clientX, y: event.clientY }),
+  }),
+}));
+
+const SIZE = { width: 8, height: 6 };
+const WHITE = [255, 255, 255, 255];
+const GREEN = [0, 255, 0, 255];
+const BLACK = [0, 0, 0, 255];
+const CLEAR = [0, 0, 0, 0];
+const RED = [255, 0, 0, 255];
+
+const raster = (width: number, height: number, colour: (x: number, y: number) => number[]) => {
+  const data = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) data.set(colour(x, y), (y * width + x) * 4);
+  }
+  return bitmapFrom({ data, width, height, colorSpace: 'srgb' } as unknown as ImageData);
+};
+
+type Probe = {
+  store: ReturnType<typeof useStore>[0];
+  dispatch: ReturnType<typeof useStore>[1];
+  layers: ReturnType<typeof useLayers>;
+  history: ReturnType<typeof useHistory>;
+  selection: ReturnType<typeof useSelectionHistory>;
+};
+const probeRef: { current: Probe | null } = { current: null };
+const ProbeHost = () => {
+  const [store, dispatch] = useStore();
+  const layers = useLayers();
+  const history = useHistory();
+  const selection = useSelectionHistory();
+  useLayoutEffect(() => {
+    probeRef.current = { store, dispatch, layers, history, selection };
+  });
+  return null;
+};
+const now = () => probeRef.current!;
+
+const run = (action: () => unknown) =>
+  act(async () => {
+    await action();
+  });
+
+type Added = { name: string; pos: Pos; colour: (x: number, y: number) => number[]; isBedrock?: boolean };
+
+const addLayer = async ({ name, pos, colour, isBedrock = false }: Added) => {
+  await run(() =>
+    now().layers.createLayerFromBitmap(
+      {
+        bitmap: raster(pos.width, pos.height, colour),
+        name,
+        pos,
+        isBedrock,
+        ...(isBedrock ? { size: SIZE } : {}),
+      } as never,
+      isBedrock
+    )
+  );
+  return now().store.activeLayerId!;
+};
+
+const full = { x: 0, y: 0, ...SIZE };
+
+/**
+ * Bottom to top: a white Background whose last row is green, a layer holding only a black column at
+ * x = 3, a HIDDEN layer holding a column at x = 1, and an empty active layer. So the region under
+ * document (0, 0) is x 0..2, y 0..4: bounded by two other layers, and not by the hidden one.
+ */
+async function openDocument(paintPos: Pos = full) {
+  const tree = () => (
+    <StoreProvider>
+      <ProbeHost />
+      <FillToolArea className="fill-area" />
+    </StoreProvider>
+  );
+  const view = render(tree());
+  act(() => {
+    now().store.canvasRef.current = document.createElement('canvas');
+    now().store.toolOverlayRef.current = document.createElement('canvas');
+    now().store.previewLayers.current = {};
+  });
+  const background = await addLayer({
+    name: 'Background',
+    pos: full,
+    colour: (_x, y) => (y === 5 ? GREEN : WHITE),
+    isBedrock: true,
+  });
+  const lines = await addLayer({ name: 'lines', pos: full, colour: (x) => (x === 3 ? BLACK : CLEAR) });
+  const hidden = await addLayer({ name: 'hidden', pos: full, colour: (x) => (x === 1 ? BLACK : CLEAR) });
+  await run(() => now().layers.toggleVisibility(hidden));
+  const paint = await addLayer({ name: 'paint', pos: paintPos, colour: () => CLEAR });
+  act(() => now().dispatch({ type: 'SET_COLOR', payload: '#ff0000' }));
+  const area = view.container.querySelector('.fill-area') as HTMLDivElement;
+  const click = (x: number, y: number) => run(() => fireEvent.pointerDown(area, { button: 0, clientX: x, clientY: y }));
+  /** The mocked toolbar is read at render, so a change of args re-renders the area. */
+  const arm = (args: FillToolArgs) => {
+    toolState.toolArgs = args;
+    view.rerender(tree());
+  };
+  return { background, lines, hidden, paint, click, arm };
+}
+
+const bucket = (overrides: Partial<FillToolArgs> = {}): FillToolArgs => ({
+  toolName: 'paint-bucket',
+  tolerance: 0,
+  contiguous: true,
+  alpha: 1,
+  color: '#000000',
+  pos: { x: 0, y: 0 },
+  sampleAllLayers: true,
+  ...overrides,
+});
+
+const pixelsOf = (id: string) => {
+  const layer = now().store.layers[id]!;
+  return Array.from(readPixelSource(layer.tmpCanvas ?? layer.bitmap)!.data);
+};
+
+/** The raster a layer at `pos` holds when the document cells `filled` accepts are red. */
+const expected = (pos: Pos, filled: (x: number, y: number) => boolean) => {
+  const out: number[] = [];
+  for (let y = 0; y < pos.height; y++) {
+    for (let x = 0; x < pos.width; x++) out.push(...(filled(pos.x + x, pos.y + y) ? RED : CLEAR));
+  }
+  return out;
+};
+
+const leftRegion = (x: number, y: number) => x < 3 && y < 5;
+
+const lastArgs = () => now().store.history.at(-1)!.args as unknown as Record<string, unknown>;
+
+/** The layer's pixels as the durable path rebuilds them from the recorded operations alone. */
+const durablePixels = async (id: string) => {
+  const { durableDocument, documentId, durableStatus } = now().store;
+  expect(durableStatus).toBe('current');
+  const composite = await composeDurableDocument(replayDurableDocument(durableDocument!), {
+    documentId,
+    baselineAssetGeneration: getAssetRegistry().getDocumentGeneration(documentId),
+    operationSetRevision: durableDocument!.durableRevision,
+    assetRegistry: getAssetRegistry(),
+  });
+  const pixels = Array.from(readPixelSource(composite.layers[id]!.bitmap)!.data);
+  composite.release();
+  return pixels;
+};
+
+let consoleError: ReturnType<typeof vi.spyOn>;
+
+beforeEach(() => {
+  stubPixelOffscreenCanvas();
+  installPixelCanvasElement();
+  vi.stubGlobal('createImageBitmap', async (source: unknown) => {
+    const { data, width, height } = readPixelSource(source)!;
+    return ownedBitmapFrom({ data, width, height, colorSpace: 'srgb' } as unknown as ImageData);
+  });
+  consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+});
+
+afterEach(() => {
+  resetDocumentGestures();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe('Paint Bucket All Layers', () => {
+  it('finds the region in the visible composite and paints only the active layer', async () => {
+    const { background, lines, paint, click, arm } = await openDocument();
+    const others = [pixelsOf(background), pixelsOf(lines)];
+    const entries = now().store.history.length;
+    arm(bucket());
+
+    await click(0, 0);
+
+    expect(now().store.history).toHaveLength(entries + 1);
+    expect(lastArgs()).toMatchObject({ sampleAllLayers: true, layerBounds: full, pos: { x: 0, y: 0 } });
+    expect(pixelsOf(paint)).toEqual(expected(full, leftRegion));
+    expect([pixelsOf(background), pixelsOf(lines)]).toEqual(others);
+    expect(consoleError).not.toHaveBeenCalled();
+  });
+
+  it('matches every similar composite pixel when Contiguous is off', async () => {
+    const { paint, click, arm } = await openDocument();
+    arm(bucket({ contiguous: false }));
+
+    await click(0, 0);
+
+    expect(pixelsOf(paint)).toEqual(expected(full, (x, y) => x !== 3 && y < 5));
+  });
+
+  it('leaves the args and the pixels as they were when the option is off', async () => {
+    const { paint, click, arm } = await openDocument();
+    // Never set, and set then cleared: neither records the field.
+    for (const sampleAllLayers of [undefined, false]) {
+      arm(bucket({ sampleAllLayers }));
+      await click(0, 0);
+      expect(Object.keys(lastArgs()).sort()).toEqual(['alpha', 'color', 'contiguous', 'pos', 'tolerance', 'toolName']);
+      // The empty layer matched itself: all of it. Replay captures no composite for it.
+      expect(pixelsOf(paint)).toEqual(expected(full, () => true));
+      expect(replayDurableDocument(now().store.durableDocument!).layers[paint]!.documentSamples).toBeUndefined();
+      await run(() => now().history.undo());
+    }
+  });
+
+  it('keeps the Magic Eraser on its own layer whatever the args carry', async () => {
+    const { lines, click, arm } = await openDocument();
+    await run(() => now().layers.setActiveLayer(lines));
+    arm(bucket({ toolName: 'magic-eraser' }));
+
+    await click(3, 0);
+
+    expect(Object.keys(lastArgs())).not.toContain('sampleAllLayers');
+    expect(pixelsOf(lines).every((value, index) => index % 4 !== 3 || value === 0)).toBe(true);
+  });
+
+  it('places a positioned active layer in the composite, from a click inside or beside it', async () => {
+    const pos = { x: 2, y: 1, width: 5, height: 4 };
+    const { paint, click, arm } = await openDocument(pos);
+    arm(bucket());
+
+    // Beside the layer: the region there reaches only the layer's first column. Nothing grows.
+    await click(0, 2);
+
+    expect(pixelsOf(paint)).toEqual(expected(pos, leftRegion));
+    expect(now().store.layers[paint]!.pos).toEqual(pos);
+    expect(await durablePixels(paint)).toEqual(pixelsOf(paint));
+    await run(() => now().history.undo());
+
+    await click(5, 2);
+    expect(pixelsOf(paint)).toEqual(expected(pos, (x, y) => x > 3 && y < 5));
+    const committed = pixelsOf(paint);
+    // A move afterwards must not move the region the fill found.
+    await run(() => now().layers.updateLayerByTool({ toolArgs: { toolName: 'reposition', move: { x: 0, y: 0 } } }));
+    await run(() => now().history.undo());
+    await run(() => now().history.redo());
+    expect(pixelsOf(paint)).toEqual(committed);
+    expect(await durablePixels(paint)).toEqual(committed);
+  });
+
+  it('writes no history when the region does not reach the active layer', async () => {
+    const pos = { x: 5, y: 0, width: 3, height: 3 };
+    const { click, arm } = await openDocument(pos);
+    const entries = now().store.history.length;
+    arm(bucket());
+
+    await click(0, 0);
+
+    expect(now().store.history).toHaveLength(entries);
+    expect(consoleError).not.toHaveBeenCalled();
+  });
+
+  it('refuses the Background as a target, as with the option off', async () => {
+    const { background, click, arm } = await openDocument();
+    await run(() => now().layers.setActiveLayer(background));
+    const entries = now().store.history.length;
+    const before = pixelsOf(background);
+    arm(bucket());
+
+    await click(0, 0);
+
+    expect(now().store.history).toHaveLength(entries);
+    expect(pixelsOf(background)).toEqual(before);
+  });
+
+  it('clips to the selection', async () => {
+    // The pixel canvas records a path without rasterising it; refusing the fill sends the selection to
+    // its CPU rasteriser.
+    vi.spyOn(PixelContext.prototype, 'fill').mockImplementation(() => {
+      throw new Error('no path rasteriser');
+    });
+    const { paint, click, arm } = await openDocument();
+    const rectangle = createCommittedRectangleSelection({
+      id: 'selection',
+      rect: { x1: 1, y1: 1, x2: 6, y2: 3 },
+      imageSize: SIZE,
+    })!;
+    await run(() =>
+      now().selection.commitSelection({ ...rectangle, metadata: { featherRadius: 0 } } as Selection, 'create')
+    );
+    arm(bucket());
+
+    await click(1, 1);
+
+    const clipped = expected(full, (x, y) => x >= 1 && x < 3 && y >= 1 && y < 3);
+    expect(pixelsOf(paint)).toEqual(clipped);
+    expect(await durablePixels(paint)).toEqual(clipped);
+  });
+
+  it('replays the same pixels through undo, redo and a later change to another layer', async () => {
+    const { lines, hidden, paint, click, arm } = await openDocument();
+    arm(bucket());
+    await click(0, 0);
+    const committed = expected(full, leftRegion);
+    expect(pixelsOf(paint)).toEqual(committed);
+    expect(await durablePixels(paint)).toEqual(committed);
+
+    await run(() => now().history.undo());
+    expect(pixelsOf(paint)).toEqual(expected(full, () => false));
+    await run(() => now().history.redo());
+    expect(pixelsOf(paint)).toEqual(committed);
+
+    // The boundary layer is hidden and the hidden one shown: a fill replayed against today's
+    // visibility would stop at x = 1 instead of x = 3.
+    await run(() => now().layers.toggleVisibility(lines));
+    await run(() => now().layers.toggleVisibility(hidden));
+    expect(pixelsOf(paint)).toEqual(committed);
+    expect(await durablePixels(paint)).toEqual(committed);
+
+    for (let step = 0; step < 3; step++) await run(() => now().history.undo());
+    for (let step = 0; step < 3; step++) await run(() => now().history.redo());
+    expect(pixelsOf(paint)).toEqual(committed);
+    expect(await durablePixels(paint)).toEqual(committed);
+    expect(consoleError).not.toHaveBeenCalled();
+  });
+
+  it('refuses aloud, with no history, when the composite cannot be read', async () => {
+    const { click, arm } = await openDocument();
+    const entries = now().store.history.length;
+    arm(bucket());
+    const Pixels = globalThis.OffscreenCanvas;
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class {
+        getContext() {
+          return null;
+        }
+      }
+    );
+
+    await click(0, 0);
+    vi.stubGlobal('OffscreenCanvas', Pixels);
+
+    expect(now().store.history).toHaveLength(entries);
+    expect(consoleError).toHaveBeenCalledWith(FILL_TOOL_ALL_LAYERS_UNAVAILABLE, expect.any(String), expect.any(Error));
+  });
+});

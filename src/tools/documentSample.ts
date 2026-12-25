@@ -1,6 +1,7 @@
 /**
- * Sample All Layers: the pixels a stroke READS come from the visible document composite, while the
- * pixels it WRITES stay on the active layer.
+ * Sample All Layers: the pixels an edit READS come from the visible document composite, while the
+ * pixels it WRITES stay on the active layer. The Smudge tool picks colour up from it; the Paint
+ * Bucket's All Layers finds its region in it (`createAllLayersFillMask` in `fill.ts`).
  *
  * Adobe's Smudge options: "Sample All Layers: Smudges by using color data from all visible layers.
  * If this is deselected, the Smudge tool uses colors from only the active layer." (Photoshop CS3
@@ -31,15 +32,17 @@ export type DocumentSample = Readonly<{
 }>;
 
 /**
- * Whether a recorded raster-processor stroke reads from the document composite. Only a version-2
- * Smudge stroke stamped with `sampleAllLayers: true` does; the version-1 renderer predates the
- * option and every record without the field keeps sampling its own layer.
+ * Whether a recorded raster-processor edit reads from the document composite. A version-2 Smudge
+ * stroke stamped with `sampleAllLayers: true` does (the version-1 renderer predates the option), and
+ * so does a Paint Bucket fill stamped with it. Every record without the field keeps reading its own
+ * layer.
  *
  * Takes plain record fields so the pure durable reducer can ask without importing the tool
  * registry.
  */
 export const requiresDocumentSample = (args: Readonly<Record<string, unknown>> | null | undefined): boolean =>
-  Boolean(args) && args?.toolName === 'smudge' && args.algorithm === 2 && args.sampleAllLayers === true;
+  args?.sampleAllLayers === true &&
+  (args.toolName === 'paint-bucket' || (args.toolName === 'smudge' && args.algorithm === 2));
 
 /** The error every path raises when a stroke that must read the composite was given none. */
 export class DocumentSampleMissingError extends Error {

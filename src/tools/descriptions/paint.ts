@@ -765,7 +765,8 @@ export const paintDescriptions: Record<
         control: 'All Layers',
         detail:
           'A checkbox. On fills based on the merged color data of all visible layers rather than the active layer alone, which is what lets the bucket fill an empty layer from the artwork beneath it.',
-        status: 'missing',
+        status: 'present',
+        appRef: 'src/components/ToolbarsRight/MagicEraser/MagicEraser.tsx',
       },
     ],
     modifiers: [],
@@ -785,7 +786,7 @@ export const paintDescriptions: Record<
       'src/components/Common/AppKeyboardShortcuts.tsx',
     ],
     appNotes:
-      'The Paint Bucket shares its flood-fill implementation with the Magic Eraser and both run the same mask code. Tolerance 0-255, Contiguous 4-connected, Opacity scales alpha added. Fill dropdown (Foreground/Pattern) present but Pattern fills use a hardcoded checkerboard. Mode missing (default Normal). Anti-alias inert (disabled checkbox, flood fill produces hard threshold). All Layers missing. No Sample All Layers equivalent for bucket. G shortcut selects Paint Bucket; Shift+G cycles to Gradient. Tool shares slot with Gradient in Photoshop; this app has them on separate tiles.',
+      'The Paint Bucket shares its flood-fill implementation with the Magic Eraser and both run the same mask code. Tolerance 0-255, Contiguous 4-connected, Opacity scales alpha added. Fill dropdown (Foreground/Pattern) present but Pattern fills use a hardcoded checkerboard. Mode missing (default Normal). Anti-alias inert (disabled checkbox, flood fill produces hard threshold). All Layers, off by default, matches on the visible composite and paints the active layer only; the fill never grows that layer, so matched area outside its raster is dropped. G shortcut selects Paint Bucket; Shift+G cycles to Gradient. Tool shares slot with Gradient in Photoshop; this app has them on separate tiles.',
     sources: [
       'https://helpx.adobe.com/photoshop/using/tool-techniques/paint-bucket-tool.html',
       'https://helpx.adobe.com/photoshop/desktop/repair-retouch/clean-restore-images/fill-selections-with-color-or-pattern.html',
