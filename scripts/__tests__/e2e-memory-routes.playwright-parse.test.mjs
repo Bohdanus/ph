@@ -128,4 +128,41 @@ describe('the guard agrees with the installed Playwright about what --list means
     expect(await playwrightDoes(['-gfoo', '--list'])).toBe('list');
     expect(guardChecks(['-gfoo', '--list'])).toBe(false);
   });
+
+  it('agrees with the real parser on every short bundle of up to three letters, with --list and other tokens around it', async () => {
+    // Every short flag of `test`, plus one letter no option uses, so unknown letters are covered too.
+    const letters = [...testCommand.options.filter((o) => o.short).map((o) => o.short.slice(1)), 'z'];
+    const bundles = [];
+    for (let length = 1; length <= 3; length += 1) {
+      const build = (prefix, depth) =>
+        depth === 0 ? bundles.push(`-${prefix}`) : letters.forEach((letter) => build(prefix + letter, depth - 1));
+      build('', length);
+    }
+    const mismatches = [];
+    let compared = 0;
+    let rejected = 0;
+    for (const bundle of bundles) {
+      for (const argv of [
+        [bundle, '--list'],
+        [bundle, 'pattern', '--list'],
+        [bundle, '--list', 'pattern'],
+        [bundle, '--', '--list'],
+      ]) {
+        const does = await playwrightDoes(argv);
+        if (does === 'rejected') {
+          rejected += 1;
+          continue;
+        }
+        compared += 1;
+        // Playwright lists only on 'list'; the guard skips the memory cap exactly then.
+        if (guardChecks(argv) !== (does !== 'list')) mismatches.push({ argv, playwright: does });
+      }
+    }
+    expect(compared).toBeGreaterThan(1000);
+    expect(
+      mismatches.length,
+      `argv the guard decides differently from Playwright, e.g. ${JSON.stringify(mismatches.slice(0, 5))}`
+    ).toBe(0);
+    expect(rejected + compared).toBe(bundles.length * 4);
+  });
 });

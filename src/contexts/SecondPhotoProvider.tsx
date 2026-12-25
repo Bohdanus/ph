@@ -142,7 +142,9 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
 
         // This loader performs the full static-PNG chunk validation after the reservation and before native image decode.
         // Other formats and APNG are rejected before `createImageBitmap` can materialize another retained raster.
-        const decoded = await loadDocumentFile(file);
+        // The importer also picks a decoder by name and type, and memory was granted for a PNG: neither may send these
+        // bytes to another one.
+        const decoded = await loadDocumentFile(new File([file], 'photo.png', { type: 'image/png' }));
         if ('document' in decoded) throw new Error('Only static PNG photos can be added to the open workspace.');
         image = decoded.image;
         if (operation !== operationRef.current || !admission.isCurrent()) {

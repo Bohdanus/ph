@@ -219,7 +219,7 @@ export function exportMemoryCoverage(policy: ExportMemoryPolicy | null | undefin
   return {
     active: true,
     gated: policy.formats ? Object.keys(policy.formats).sort() : ['all raster formats (policy defaults)'],
-    ungated: [...UNGATED_FORMATS],
+    ungated: [...RASTER_FORMATS, ...UNGATED_FORMATS].filter((format) => !isFormatGated(policy, format)),
   };
 }
 
