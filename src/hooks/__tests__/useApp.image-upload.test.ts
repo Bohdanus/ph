@@ -182,6 +182,26 @@ describe('useApp setImageFromUpload', () => {
     expect(harness.canvasSize).toEqual({ width: 80, height: 40 });
   });
 
+  it('passes the raster file resolution to the layer that replaces the document', async () => {
+    const image = createImage(80, 40);
+
+    await useApp().setImageFromUpload({ fileName: 'photo.png', image, resolution: 300 });
+
+    expect(layerMocks.createLayerFromBitmap).toHaveBeenCalledExactlyOnceWith(
+      {
+        bitmap: image,
+        name: 'photo.png',
+        size: { width: 80, height: 40 },
+        isBedrock: true,
+      },
+      true,
+      expect.any(Function),
+      undefined,
+      undefined,
+      300
+    );
+  });
+
   it('keeps the current canvas size until the new layer has been created', async () => {
     layerMocks.createLayerFromBitmap.mockImplementation(async () => {
       harness.events.push(`createLayerFromBitmap(canvas=${harness.canvasSize.width}x${harness.canvasSize.height})`);
