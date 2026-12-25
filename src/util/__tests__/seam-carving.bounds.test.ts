@@ -15,6 +15,7 @@ import {
   estimateSeamCarveMemory,
   estimateSeamCarveWork,
   findSeam,
+  insertSeams,
   resizeFromOrder,
   type SeamCarveOptions,
   type SeamImage,
@@ -297,5 +298,18 @@ describe('replay', () => {
     expect(refusal(() => carveSeams(image, count)).code).toBe('too-much-work');
     const replayed = applySeamRecord(image, record);
     expect([replayed.width, replayed.height]).toEqual([800, 1000]);
+  });
+});
+
+describe('insertSeams called on its own', () => {
+  it('refuses a result over the output limit before allocating it', () => {
+    const image: SeamImage = { width: 10, height: 4, data: new Uint8ClampedArray(160) };
+    const order = Uint32Array.from({ length: 40 }, (_, index) => index % 10);
+    const limits = { limits: { maxOutputPixels: 47 } };
+    expect(() => insertSeams(image, order, 'vertical', 2, limits)).toThrow(/supports a result of up to 47/);
+    expect(insertSeams(image, order, 'vertical', 1, limits).width).toBe(11);
+    expect(() => insertSeams(image, order, 'vertical', 1, { limits: { maxOutputPixels: Number.NaN } })).toThrow(
+      /maxOutputPixels/
+    );
   });
 });

@@ -947,7 +947,7 @@ export function insertSeams(
   order: Uint32Array,
   axis: SeamAxis,
   count: number,
-  limits: SeamLimitOptions = {}
+  limits: SeamLimitOptions & { limits?: Partial<SeamCarveLimits> } = {}
 ): SeamResultImage {
   checkImage(image, limits);
   const { width, height } = image;
@@ -956,6 +956,16 @@ export function insertSeams(
   const { lanes, laneLen } = laneGeometry(width, height, axis);
   if (count > laneLen - 1)
     fail('too-narrow', `count ${count} exceeds the ${laneLen - 1} seams a ${laneLen}-wide image can supply`);
+  // The one enlarging entry point that does not go through `admitSeamCarve`: it was given the seams already.
+  const maxOutputPixels = limits.limits?.maxOutputPixels ?? SEAM_CARVE_LIMITS.maxOutputPixels;
+  if (!Number.isFinite(maxOutputPixels) || maxOutputPixels <= 0)
+    fail('invalid-input', `maxOutputPixels must be a finite positive number, got ${String(maxOutputPixels)}`);
+  const outputPixels = width * height + count * (axis === 'vertical' ? height : width);
+  if (outputPixels > maxOutputPixels)
+    fail(
+      'output-too-large',
+      `The result would have ${grouped(outputPixels)} pixels; Content-Aware Scale supports a result of up to ${grouped(maxOutputPixels)}.`
+    );
   const out = allocateInsertion(image, axis, count);
   insertLanes(image, order, axis, count, out, 0, lanes);
   return out;
