@@ -199,6 +199,26 @@ describe('second-photo picker integration', () => {
     expect(loadDocumentFile).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['photo.avif', 'image/avif'],
+    ['photo.psd', 'image/vnd.adobe.photoshop'],
+    ['photo.tif', 'image/tiff'],
+    ['photo.svg', 'image/svg+xml'],
+  ])('hands the importer a PNG, whatever %s claims to be (PEWORK-628)', async (name, type) => {
+    renderHarness();
+    fireEvent.click(screen.getByRole('button', { name: 'Seed A' }));
+    await waitFor(() => expect(screen.getByTestId('live-document')).toHaveTextContent('photo-a'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add Photo' }));
+    const file = new File(['png bytes'], name, { type });
+    fireEvent.change(screen.getByTestId('second-photo-file-input'), { target: { files: [file] } });
+
+    // The photo keeps the name the user picked; only the decoder is chosen for it.
+    await waitFor(() => expect(screen.getByRole('tab', { name })).toBeInTheDocument());
+    const [[routed]] = vi.mocked(loadDocumentFile).mock.calls;
+    expect([routed.name, routed.type, routed.size]).toEqual(['photo.png', 'image/png', file.size]);
+  });
+
   it('opens, switches and closes the added photo through the live workspace', async () => {
     renderHarness();
     fireEvent.click(screen.getByRole('button', { name: 'Seed A' }));
@@ -211,7 +231,9 @@ describe('second-photo picker integration', () => {
     fireEvent.change(input, { target: { files: [file] } });
 
     await waitFor(() => expect(screen.getByRole('tab', { name: 'second.png' })).toBeInTheDocument());
-    expect(loadDocumentFile).toHaveBeenCalledExactlyOnceWith(file);
+    expect(loadDocumentFile).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ name: 'photo.png', type: 'image/png', size: file.size })
+    );
     expect(screen.getByTestId('live-file')).toHaveTextContent('second.png');
     expect(screen.getByTestId('live-size')).toHaveTextContent('3x2');
     expect(screen.getByTestId('live-dirty')).toHaveTextContent('false');
