@@ -19,6 +19,7 @@ import {
   bitmapFrom,
   installPixelCanvasElement,
   ownedBitmapFrom,
+  PixelContext,
   readPixelSource,
   stubPixelOffscreenCanvas,
 } from '../../../__tests__/fixtures/pixelCanvas.ts';
@@ -372,6 +373,31 @@ describe('Clone Stamp Sample', () => {
     await run(() => now().history.redo());
     expect(await durablePixels(target)).toEqual(committed);
   });
+
+  it.each(['current-and-below', 'all-layers'] as const)(
+    '%s reads the composite back once for a whole stroke, and afresh for the next one',
+    async (sample) => {
+      // A layer smaller than the document, so a document-sized readback can only be the composite's.
+      const { arm, press, move, release } = await openDocument({ paintPos: { x: 6, y: 1, width: 9, height: 8 } });
+      const readbacks = vi.spyOn(PixelContext.prototype, 'getImageData');
+      const composites = () =>
+        readbacks.mock.calls.filter(([, , width, height]) => width === SIZE.width && height === SIZE.height).length;
+      arm(clone({ sample }));
+
+      await press(START);
+      for (const x of [11, 12, 13]) await move({ x, y: 2 });
+      await release({ x: 13, y: 2 });
+
+      expect(now().store.history.at(-1)!.args).toMatchObject({ sample });
+      expect(composites()).toBe(1);
+
+      await press(START);
+      await move(END);
+      await release(END);
+
+      expect(composites()).toBe(2);
+    }
+  );
 
   it('takes the document’s nearest edge pixel for a read off the document', async () => {
     const { target, arm, stroke } = await openDocument();

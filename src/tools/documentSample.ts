@@ -34,6 +34,13 @@ export type DocumentSample = Readonly<{
 }>;
 
 /**
+ * Where a live stroke keeps the composite's pixels: its first render reads them back, and every later
+ * preview and the commit reuse them. The gesture owns it and drops it when the stroke ends. A replay
+ * has none, and reads once for its one history entry.
+ */
+export type DocumentSampleReadback = { pixels?: ImageData };
+
+/**
  * Whether a recorded raster-processor edit reads from the document composite. A version-2 Smudge
  * stroke stamped with `sampleAllLayers: true` does (the version-1 renderer predates the option), and
  * so does a Paint Bucket fill stamped with it, and a Clone Stamp stroke stamped with either composite

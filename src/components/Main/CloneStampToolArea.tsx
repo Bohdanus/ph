@@ -11,6 +11,7 @@ import { canvasToDocumentPoint, documentFrameFromSize, documentToCanvasPoint } f
 import type { DocumentFrame } from '../../contexts/document-frame.ts';
 import type { Point } from '../../contexts/general-types.ts';
 import { normalizeCloneStampFlow, type CloneStampSample, type CloneStampToolArgs } from '../../tools/cloneStamp.ts';
+import type { DocumentSampleReadback } from '../../tools/documentSample.ts';
 import { clearCommandStatus, commandStatusScope, reportCommandRefusal } from '../../hooks/command-status-store.ts';
 import type { RasterCommandRefusal } from '../../hooks/raster-command-refusal.ts';
 import { getActiveSelection, getSelectionProcessorSnapshot } from '../../util/selection.ts';
@@ -216,6 +217,8 @@ export const CloneStampToolArea = ({ className, overlayCtxRef }: cloneStampToolA
   const strokeOffsetRef = useRef<Point | null>(null);
   /** The Sample mode this stroke was pressed with: the one `sampleRefusal` admitted. */
   const strokeSampleRef = useRef<CloneStampSample | undefined>(undefined);
+  /** A composite-mode stroke's sample pixels, read by its first render and held until the stroke ends. */
+  const strokeReadbackRef = useRef<DocumentSampleReadback | null>(null);
 
   /**
    * Bedrock is the document's own backing image and is not addressable by a raster tool:
@@ -389,6 +392,7 @@ export const CloneStampToolArea = ({ className, overlayCtxRef }: cloneStampToolA
         previewLayerIdRef.current = activeLayerId;
         strokeOffsetRef.current = alignedOffset.current();
         strokeSampleRef.current = args.sample;
+        strokeReadbackRef.current = args.sample && args.sample !== 'current-layer' ? {} : null;
         const activeSelection = getActiveSelection(selections ?? [], activeSelectionId ?? null);
         selectionSnapshotRef.current = activeSelection
           ? {
@@ -404,9 +408,13 @@ export const CloneStampToolArea = ({ className, overlayCtxRef }: cloneStampToolA
         // `points` is the live array and keeps growing after this returns. `tempUpdateLayer`
         // runs the processor synchronously over the fresh array built above, which is the
         // documented way to consume it, and nothing here retains it.
-        tempUpdateLayer({ id: activeLayerId, toolArgs: layerArgs });
+        const documentReadback = strokeReadbackRef.current;
+        tempUpdateLayer({ id: activeLayerId, toolArgs: layerArgs, ...(documentReadback && { documentReadback }) });
       },
       onCommit: async (points) => {
+        // The commit keeps what it needs; the stroke is over, whatever the commit answers.
+        const documentReadback = strokeReadbackRef.current;
+        strokeReadbackRef.current = null;
         if (!activeLayerId) return;
         const layerArgs = buildLayerArgs(points);
         if (!layerArgs) return;
@@ -419,9 +427,13 @@ export const CloneStampToolArea = ({ className, overlayCtxRef }: cloneStampToolA
 
         // A fresh copy from the hook, so the history item this reaches does not alias a ref
         // the hook is about to reset.
-        await settleAfter(updateLayerByTool({ id: activeLayerId, toolArgs: layerArgs }), settleOffset);
+        await settleAfter(
+          updateLayerByTool({ id: activeLayerId, toolArgs: layerArgs, ...(documentReadback && { documentReadback }) }),
+          settleOffset
+        );
       },
       onCancel: () => {
+        strokeReadbackRef.current = null;
         selectionSnapshotRef.current = undefined;
         const layerId = previewLayerIdRef.current;
         previewLayerIdRef.current = null;

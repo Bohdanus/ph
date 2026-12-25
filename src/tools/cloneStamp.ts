@@ -9,7 +9,12 @@ import { blendPixel, clampPointToSize, forEachPixelInRect, pixelIndex, readRgba 
 import { createSelectionAlphaMask } from '../util/selection.ts';
 import { advanceFlowCoverage, FLOW_COVERAGE_SCALE } from '../util/flow-coverage.ts';
 import { PAINT_FLOW_MAX, PAINT_FLOW_MIN } from '../util/brush-airbrush.ts';
-import { DocumentSampleMissingError, requiresDocumentSample, type DocumentSample } from './documentSample.ts';
+import {
+  DocumentSampleMissingError,
+  requiresDocumentSample,
+  type DocumentSample,
+  type DocumentSampleReadback,
+} from './documentSample.ts';
 import type {
   Point,
   Pos,
@@ -140,17 +145,26 @@ const isFinitePoint = (point: Point | null | undefined): point is Point =>
  */
 type CloneSource = Readonly<Size & { data: Uint8ClampedArray; left: number; top: number }>;
 
+/** What a composite-mode stroke copies from, and where it keeps those pixels between renders. */
+type CompositeRead = Readonly<{ sample: DocumentSample; layerBounds: Point; readback: DocumentSampleReadback }>;
+
+const readComposite = ({ bitmap }: DocumentSample): ImageData => {
+  const { width, height } = bitmap;
+  const context = new OffscreenCanvas(width, height).getContext('2d')!;
+  context.drawImage(bitmap as CanvasImageSource, 0, 0);
+
+  return context.getImageData(0, 0, width, height);
+};
+
 /**
  * The composite as a clone source. Its pixel grid is the document's, so the raster's origin is
  * rounded to it once, like the stroke offset.
  */
-const compositeSource = (sample: DocumentSample, layerBounds: Point): CloneSource => {
-  const { width, height } = sample.bitmap;
-  const context = new OffscreenCanvas(width, height).getContext('2d')!;
-  context.drawImage(sample.bitmap as CanvasImageSource, 0, 0);
+const compositeSource = ({ sample, layerBounds, readback }: CompositeRead): CloneSource => {
+  const { data, width, height } = (readback.pixels ??= readComposite(sample));
 
   return {
-    data: context.getImageData(0, 0, width, height).data,
+    data,
     width,
     height,
     left: Math.round(layerBounds.x - sample.x),
@@ -334,7 +348,7 @@ const cloneStroke = (
   flow: number | undefined,
   settings: BrushTipSettings,
   selectionMask: Uint8Array | null,
-  composite: Readonly<{ sample: DocumentSample; layerBounds: Point }> | null
+  composite: CompositeRead | null
 ): void => {
   if (points.length === 0 || !(settings.opacity > 0) || settings.size <= 0) return;
 
@@ -369,7 +383,7 @@ const cloneStroke = (
   if (!offset) return;
 
   const from = composite
-    ? compositeSource(composite.sample, composite.layerBounds)
+    ? compositeSource(composite)
     : { data: baseData, width: raster.width, height: raster.height, left: 0, top: 0 };
 
   if (flow === undefined) {
@@ -436,7 +450,7 @@ const cloneStroke = (
  * holding the very object it already had, and the preview would show no edit at all.
  */
 export const cloneStamp =
-  ({ bitmap, size, documentSample }: ProcessorToolParams) =>
+  ({ bitmap, size, documentSample, documentReadback }: ProcessorToolParams) =>
   (args: CloneStampToolArgs): ToolResult => {
     const {
       size: tipSize,
@@ -451,10 +465,10 @@ export const cloneStamp =
       layerBounds,
     } = args;
     // Fail closed: copying from the layer instead would paint other pixels than the stroke showed.
-    let composite: Readonly<{ sample: DocumentSample; layerBounds: Point }> | null = null;
+    let composite: CompositeRead | null = null;
     if (requiresDocumentSample(args)) {
       if (!documentSample || !layerBounds) throw new DocumentSampleMissingError('clone-stamp');
-      composite = { sample: documentSample, layerBounds };
+      composite = { sample: documentSample, layerBounds, readback: documentReadback ?? {} };
     }
 
     const canvas = new OffscreenCanvas(size.width, size.height);
