@@ -528,6 +528,10 @@ type ReplayAnchor = {
   cursor: number;
   branch: number;
   entries: StoreData['history'];
+  /** A rollback for this attempt threw, so the store may still hold a state that was never painted. */
+  rollbackThrew?: boolean;
+  /** `rollback` was built on such a state: restoring it verifies nothing, only an accepted paint ends the attempt. */
+  unverified?: boolean;
 };
 type StoreContextState = StoreData & {
   replayAnchor?: { current: ReplayAnchor | null };
