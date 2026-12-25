@@ -6,6 +6,7 @@ import { COLOR_REPLACEMENT_MODES } from '../tools/colorReplacement.ts';
 import { CROP_OVERLAYS, GRID_DIVISIONS_MAX, GRID_DIVISIONS_MIN } from '../tools/crop.ts';
 import { isMarqueeStyle, isValidMarqueeRatio, isValidMarqueeSize } from '../tools/ellipticalSelection.ts';
 import { TRANSFORM_REFERENCE_POINTS } from '../contexts/affine-transform.ts';
+import { CLONE_STAMP_SAMPLES } from '../tools/cloneStamp.ts';
 import {
   FONT_FAMILIES,
   FONT_SIZE_MAX,
@@ -281,6 +282,7 @@ const TOOL_FIELDS: Partial<Record<ToolName, FieldValidators>> = {
     alpha: numberBetween(0, 1),
     flow: numberBetween(1, 100),
     aligned: isBoolean,
+    sample: oneOf(...CLONE_STAMP_SAMPLES.map(({ value }) => value)),
   },
   'red-eye': {
     pupilSize: numberBetween(0, 100),

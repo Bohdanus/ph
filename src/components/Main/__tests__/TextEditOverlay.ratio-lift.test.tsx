@@ -4,10 +4,6 @@ import { TextEditOverlay } from '../TextEditOverlay.tsx';
 import { TEXT_PADDING } from '../../../util/constants.ts';
 
 /**
- * OPEN DEFECT TRIPWIRE. The wrapped assertions describe the wanted behaviour and FAIL at HEAD, so the
- * cases are marked as expected failures; the day the editor lifts its text in ratio mode as well as for a
- * fixed leading, they pass, vitest reports the flip, and the marker has to be removed.
- *
  * The in-place editor's vertical numbers against an independent model.
  *
  * What CSS does with the numbers: the first baseline of a block whose `line-height` is `step` sits
@@ -149,7 +145,7 @@ const CASES: readonly (readonly [fontSize: number, ratio: number])[] = [
   [200, 1.2],
 ];
 
-describe('TextEditOverlay in ratio mode: a negative first-line shift (open defect)', () => {
+describe('TextEditOverlay in ratio mode: a negative first-line shift', () => {
   beforeEach(() => {
     containerOf(200);
   });
@@ -157,20 +153,12 @@ describe('TextEditOverlay in ratio mode: a negative first-line shift (open defec
     vi.unstubAllGlobals();
   });
 
-  it.fails.each(CASES)('carries the whole shift for size %s at ratio %s, as the raster draws it', (fontSize, ratio) => {
+  it.each(CASES)('carries the whole shift for size %s at ratio %s, as the raster draws it', (fontSize, ratio) => {
     h.toolOverlayRef.current = { getContext: () => metricContext() } as unknown as HTMLCanvasElement;
     toolArgs = args({ fontSize, lineHeight: ratio });
     render(<TextEditOverlay />);
     const wanted = (TEXT_PADDING - (fontSize * ratio - INK_PER_EM * fontSize) / 2) * 2;
     expect(wanted).toBeLessThan(0);
     expect(shiftOf(overlay()).net).toBeCloseTo(wanted, 6);
-  });
-
-  it('is a real shortfall at HEAD: the editor never asks for a lift while no fixed leading is set', () => {
-    h.toolOverlayRef.current = { getContext: () => metricContext() } as unknown as HTMLCanvasElement;
-    toolArgs = args({ fontSize: 64, lineHeight: 1.5 });
-    render(<TextEditOverlay />);
-    expect(overlay().className).toBe('');
-    expect(overlay().style.getPropertyValue('--text-lift')).toBe('');
   });
 });

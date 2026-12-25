@@ -1,6 +1,6 @@
 import type { BitmapSource, Point, Pos, Size } from '../contexts/general-types.ts';
 import type { ToolArgs, ToolArgsByName, ToolName } from '../contexts/tool-types.ts';
-import type { DocumentSample } from './documentSample.ts';
+import type { DocumentSample, DocumentSampleReadback } from './documentSample.ts';
 import { blur, isBlurStrokeArgs } from './blur.ts';
 import { cloneStamp } from './cloneStamp.ts';
 import { redEye } from './redEye.ts';
@@ -60,6 +60,8 @@ export type ProcessorToolParams = {
    * `requiresDocumentSample` (Sample All Layers). See `src/tools/documentSample.ts`.
    */
   documentSample?: DocumentSample;
+  /** A live stroke only: `documentSample`'s pixels, kept between its renders. Never supplied to a replay. */
+  documentReadback?: DocumentSampleReadback;
   /** Live Smudge preview only: state kept between pointer moves. Never supplied to a commit or a replay. */
   smudgePreview?: SmudgePreviewSession;
   /** Live preview of a selection move only: one cut reused for the whole drag. Never supplied to a commit or a replay. */

@@ -736,7 +736,14 @@ const realBarControlIds: readonly (readonly [ToolName, readonly string[]])[] = [
   ['eraser', ['eraser-flow', 'eraser-hardness', 'eraser-mode', 'eraser-opacity', 'eraser-size', 'eraser-spacing']],
   [
     'clone-stamp',
-    ['clone-stamp-aligned', 'clone-stamp-flow', 'clone-stamp-hardness', 'clone-stamp-opacity', 'clone-stamp-size'],
+    [
+      'clone-stamp-aligned',
+      'clone-stamp-flow',
+      'clone-stamp-hardness',
+      'clone-stamp-opacity',
+      'clone-stamp-sample',
+      'clone-stamp-size',
+    ],
   ],
   ['red-eye', ['red-eye-darken-amount', 'red-eye-pupil-size']],
   [

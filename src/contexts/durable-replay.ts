@@ -16,7 +16,7 @@ import { documentAffineToLayerLocal } from './affine-transform.ts';
 import type { DocumentResolution } from './document-resolution.ts';
 import { resizeOrigin, scaleLayerPos, type ResampleMethod, type SkippedResize } from './image-size.ts';
 import { setLayerMapEntryAfter } from './layer-utils.ts';
-import { requiresDocumentSample } from '../tools/documentSample.ts';
+import { documentSampleStack, requiresDocumentSample } from '../tools/documentSample.ts';
 import { selectionsAfterToolArgs } from '../tools/moveSelection.ts';
 
 export type DurableReplayLayer = Readonly<{
@@ -24,10 +24,11 @@ export type DurableReplayLayer = Readonly<{
   operations: readonly DurableOperation[];
   /**
    * Sample All Layers: for the index of each raster operation in `operations` that reads the
-   * document composite (`requiresDocumentSample`), the whole document replayed up to (not
-   * including) that operation. Materialization composites it with the durable compositor and
-   * hands it to the processor. The captured layers are the same frozen records this reducer
-   * already built, so capturing costs one map copy, not a pixel. Absent when no operation needs it.
+   * document composite (`requiresDocumentSample`), the document replayed up to (not including)
+   * that operation, cut to the layers it samples (`documentSampleStack`). Materialization
+   * composites it with the durable compositor and hands it to the processor. The captured layers
+   * are the same frozen records this reducer already built, so capturing costs one map copy, not a
+   * pixel. Absent when no operation needs it.
    */
   documentSamples?: Readonly<Record<number, DurableReplayResult>>;
   /**
@@ -95,6 +96,16 @@ function addOperation(
     ...(layer.resampledFrom ? { resampledFrom: layer.resampledFrom } : {}),
     ...(layer.clippedFrom ? { clippedFrom: layer.clippedFrom } : {}),
   });
+}
+
+/** The layer records a stroke on `layerId` composites, in the order the compositor stacks them. */
+function sampledLayers(
+  layers: ReadonlyMap<LayerId, DurableReplayLayer>,
+  layerId: LayerId,
+  args: Readonly<Record<string, unknown>>
+): Map<LayerId, DurableReplayLayer> {
+  const bottomToTop = [...layers].sort(([, left], [, right]) => left.snapshot.order - right.snapshot.order);
+  return new Map(documentSampleStack(bottomToTop, args, ([id]) => id === layerId));
 }
 
 /** Pure logical reducer. It never resolves an asset and never creates a canvas. */
@@ -188,7 +199,13 @@ export function replayDurableDocument(document: DurableDocument, targetCursor = 
         const layer = layers.get(operation.layerId);
         if (!layer) break;
         const documentSample = requiresDocumentSample(operation.args)
-          ? replayResult(layers, frame, selections, activeLayerId, index - 1)
+          ? replayResult(
+              sampledLayers(layers, operation.layerId, operation.args),
+              frame,
+              selections,
+              activeLayerId,
+              index - 1
+            )
           : undefined;
         layers.set(operation.layerId, addOperation(layer, operation, documentSample));
         // A selection move carries its outline along with the pixels.

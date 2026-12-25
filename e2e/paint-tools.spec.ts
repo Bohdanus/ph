@@ -135,6 +135,7 @@ const CLONE_STAMP_CONTROLS: readonly OptionsControl[] = [
   'slider:Opacity',
   'slider:Flow',
   'checkbox:Aligned',
+  'combobox:Sample',
 ];
 
 /**

@@ -38,7 +38,12 @@ import {
 import { composeDocumentSample, drawLayerSource, drawLayersToCanvas } from './layer-renderer.ts';
 import { markPaintedDocument } from './painted-document.ts';
 import { createSmudgePreviewSession, type SmudgePreviewSession } from '../tools/smudge-preview-session.ts';
-import { requiresDocumentSample, type DocumentSample } from '../tools/documentSample.ts';
+import {
+  documentSampleStack,
+  requiresDocumentSample,
+  type DocumentSample,
+  type DocumentSampleReadback,
+} from '../tools/documentSample.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 import { isDocumentGestureOpen } from '../hooks/document-gesture.ts';
 import {
@@ -165,6 +170,8 @@ export type LayerEditParams = {
   toolArgs: ToolArgs;
   /** Strict cache-commit path. A stale token refuses without changing any preview. */
   expectedPreview?: ExpectedLayerPreview;
+  /** A sampling stroke's kept composite pixels, handed to the processor. See `DocumentSampleReadback`. */
+  documentReadback?: DocumentSampleReadback;
 };
 
 function createPresentationCanvas(width: number, height: number): OffscreenCanvas | HTMLCanvasElement {
@@ -425,21 +432,33 @@ export const useLayers = () => {
   const smallCapsPresentationRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const smallCapsPresentationRetryAttemptRef = useRef(0);
   const bedrockConversionClaimsRef = useRef(new Set<string>());
-  // One slot: the Sample All Layers composite of the committed layers record a stroke is
-  // previewing against. Every pointer move of a stroke reuses it; the next commit replaces the
-  // record and the next stroke rebuilds it.
+  // One slot: the composite of the committed layers record a sampling stroke is previewing
+  // against. Every pointer move of a stroke reuses it; the next commit replaces the record and the
+  // next stroke rebuilds it. `depth` tells a Current & Below composite from a deeper one.
   const documentSampleRef = useRef<{
     layers: LayersRecord;
     frame: DocumentFrame;
+    depth: number;
     sample: DocumentSample | null;
   } | null>(null);
-  const documentSampleFor = (layersRecord: LayersRecord, frame: DocumentFrame): DocumentSample | undefined => {
+  const documentSampleFor = (
+    layersRecord: LayersRecord,
+    frame: DocumentFrame,
+    args: Readonly<Record<string, unknown>>,
+    paintedId: LayerId
+  ): DocumentSample | undefined => {
+    const stack = documentSampleStack(getSortedLayersArray(layersRecord), args, ({ id }) => id === paintedId);
     const cached = documentSampleRef.current;
-    if (cached && cached.layers === layersRecord && documentFrameEquals(cached.frame, frame)) {
+    if (
+      cached &&
+      cached.layers === layersRecord &&
+      cached.depth === stack.length &&
+      documentFrameEquals(cached.frame, frame)
+    ) {
       return cached.sample ?? undefined;
     }
-    const sample = composeDocumentSample(getSortedLayersArray(layersRecord), frame);
-    documentSampleRef.current = { layers: layersRecord, frame, sample };
+    const sample = composeDocumentSample(stack, frame);
+    documentSampleRef.current = { layers: layersRecord, frame, depth: stack.length, sample };
     return sample ?? undefined;
   };
   // Lets a live Smudge preview resume from the previous pointer move (`smudge-preview-session.ts`). It decides by
@@ -1019,6 +1038,7 @@ export const useLayers = () => {
     id = activeLayerId,
     toolArgs: inputToolArgs,
     expectedPreview,
+    documentReadback,
   }: LayerEditParams): Promise<boolean> => {
     let ownsStagedPreview = false;
     const refuse = () => {
@@ -1117,7 +1137,7 @@ export const useLayers = () => {
     if (!expectedPreview) {
       // The committed pixels are always rendered from the source, never from kept preview state.
       releasePreviewScratch();
-      if (!tempUpdateLayer({ id, toolArgs }, 'commit')) return refuse();
+      if (!tempUpdateLayer({ id, toolArgs, documentReadback }, 'commit')) return refuse();
       ownsStagedPreview = true;
     }
     // should pick that dirty later and do all hardening. `id` is the ownership scope: this
@@ -2028,7 +2048,7 @@ export const useLayers = () => {
   // only after this succeeds. Filter args are normalized before rendering, and the same args
   // are recorded in history.
   function tempUpdateLayer(
-    { id = activeLayerId, toolArgs: inputToolArgs }: LayerEditParams,
+    { id = activeLayerId, toolArgs: inputToolArgs, documentReadback }: LayerEditParams,
     purpose: 'preview' | 'commit' = 'preview'
   ): boolean {
     const toolArgs = normalizeToolArgs(inputToolArgs);
@@ -2160,11 +2180,14 @@ export const useLayers = () => {
         : null;
       // Sample All Layers reads the COMMITTED document (previews live outside state), so every
       // preview of a stroke and its commit see the same stroke-start composite.
+      const argsRecord = toolArgs as unknown as Record<string, unknown>;
       const documentSample =
-        input && requiresDocumentSample(toolArgs as unknown as Record<string, unknown>)
+        input && requiresDocumentSample(argsRecord)
           ? documentSampleFor(
               currentState.layers,
-              currentState.documentFrame ?? documentFrameFromSize(currentState.totalSize)
+              currentState.documentFrame ?? documentFrameFromSize(currentState.totalSize),
+              argsRecord,
+              id
             )
           : undefined;
       const liftOnce: LiftOnce = (selection, cut) => {
@@ -2179,7 +2202,7 @@ export const useLayers = () => {
             bitmap: input.bitmap,
             size: input.rasterSize,
             ...(input.backing ? { backing: input.backing.canvas } : {}),
-            ...(documentSample ? { documentSample } : {}),
+            ...(documentSample ? { documentSample, documentReadback } : {}),
             layerOrigin: { x: input.bounds.x, y: input.bounds.y },
             ...(toolArgsToolName === 'smudge' && purpose === 'preview'
               ? { smudgePreview: (smudgePreviewRef.current ??= createSmudgePreviewSession()) }

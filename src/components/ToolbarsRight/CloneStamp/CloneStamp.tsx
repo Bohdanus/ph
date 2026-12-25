@@ -5,7 +5,9 @@ import type { ToolPatch } from '../../../contexts/tool-types.ts';
 import {
   CLONE_STAMP_FLOW_MAX,
   CLONE_STAMP_FLOW_MIN,
+  CLONE_STAMP_SAMPLES,
   normalizeCloneStampFlow,
+  type CloneStampSample,
   type CloneStampToolArgs,
 } from '../../../tools/cloneStamp.ts';
 
@@ -17,20 +19,22 @@ import {
  * only — it has nothing for a range input or a select, and every existing slider
  * (`Levels.tsx`, `Paint.tsx`, `Tonal.tsx`) carries its own.
  *
- * `CHECKBOX_CLASS` is `Figures/Shape.tsx` verbatim, the bar's existing checkbox styling.
+ * `CHECKBOX_CLASS` is `Figures/Shape.tsx` verbatim, the bar's existing checkbox styling, and
+ * `SELECT_CLASS` is `Smudge/Smudge.tsx`'s.
  */
 const FIELD_CLASS = 'flex min-w-28 flex-col text-[10px] font-medium text-gray-700 dark:text-gray-300';
 const CAPTION_CLASS = 'flex items-baseline justify-between gap-1';
 const VALUE_CLASS = 'font-bold text-gray-900 dark:text-gray-200';
 const SLIDER_CLASS = 'h-1.5 w-28 cursor-pointer appearance-none rounded-lg bg-gray-200 dark:bg-gray-700';
 const CHECKBOX_CLASS = 'h-3.5 w-3.5 rounded border-gray-300 text-blue-600 focus:ring-blue-500';
+const SELECT_CLASS = 'h-7 rounded border border-gray-300 bg-white px-2 text-xs dark:border-gray-600 dark:bg-gray-800';
 
 const OPACITY_MAX = 100;
 const OPACITY_MIN = 0;
 const toPercent = (alpha: number): number => Math.round(alpha * 100);
 
 /**
- * The Photoshop Clone Stamp options bar: `Size`, `Hardness`, `Opacity`, `Flow`, `Aligned`.
+ * The Photoshop Clone Stamp options bar: `Size`, `Hardness`, `Opacity`, `Flow`, `Aligned`, `Sample`.
  *
  * Read through `getToolArgs('clone-stamp')` and not `toolArgs`, so the bar renders nothing
  * at all while another tool is active — the same contract `Paint.tsx` and
@@ -41,21 +45,20 @@ const toPercent = (alpha: number): number => Math.round(alpha * 100);
  *
  * A `<label>`'s text content IS the control's accessible name, so nesting "Size 40px" inside
  * the label — as `Paint.tsx` does — makes the range input's name "Size 40px", and the
- * name then changes on every drag. Keeping each readout a sibling gives the five controls the
- * exact, stable names `Size`, `Hardness`, `Opacity`, `Flow` and `Aligned`, which is what a test can
- * locate by role and name and what a screen reader announces as the user drags. `Tonal.tsx`
+ * name then changes on every drag. Keeping each readout a sibling gives the controls the
+ * exact, stable names `Size`, `Hardness`, `Opacity`, `Flow`, `Aligned` and `Sample`, which is what a
+ * test can locate by role and name and what a screen reader announces as the user drags. `Tonal.tsx`
  * makes the same choice.
  *
  * ## NOT rendered, and these are real omissions rather than oversights
  *
- * **`Mode`** (Photoshop: Normal / Multiply / Screen / …),
- * **`Sample: All Layers / Current & Below / Current Layer`** and **`Brush Preset Picker`**.
- * `CloneStampToolArgs` has no field for any of them, so a control for one would be a switch
+ * **`Mode`** (Photoshop: Normal / Multiply / Screen / …) and **`Brush Preset Picker`**.
+ * `CloneStampToolArgs` has no field for either of them, so a control for one would be a switch
  * that reads as set and is silently dropped on the next commit — strictly worse than its
  * absence, and the same reason `Tonal.tsx` refuses to render Protect Skin Tone. `Mode`
  * is the one that would change visible behaviour: the Clone Stamp is a `commit: 'raster'`
  * tool, so a blend mode is a composite against the layer beneath, and the processor's
- * `blendPixel` composite is `source-over` with no mode parameter. Adding any of the four
+ * `blendPixel` composite is `source-over` with no mode parameter. Adding either
  * needs an args field first, and the args type is owned outside this module.
  *
  * **A source readout.** Photoshop's bar does not show one either, and this bar does not
@@ -124,6 +127,10 @@ const CloneStamp: React.FC<{}> = () => {
 
   const handleAlignedChange = (event: ChangeEvent<HTMLInputElement>) => {
     patchToolArgs('clone-stamp', { aligned: event.target.checked });
+  };
+
+  const handleSampleChange = (event: ChangeEvent<HTMLSelectElement>) => {
+    patchToolArgs('clone-stamp', { sample: event.target.value as CloneStampSample });
   };
 
   return (
@@ -208,6 +215,23 @@ const CloneStamp: React.FC<{}> = () => {
           />
         </div>
       </div>
+
+      <label htmlFor="clone-stamp-sample" className={FIELD_CLASS}>
+        Sample
+        <select
+          id="clone-stamp-sample"
+          aria-label="Sample"
+          className={SELECT_CLASS}
+          value={args.sample ?? 'current-layer'}
+          onChange={handleSampleChange}
+        >
+          {CLONE_STAMP_SAMPLES.map((entry) => (
+            <option key={entry.value} value={entry.value}>
+              {entry.label}
+            </option>
+          ))}
+        </select>
+      </label>
     </div>
   );
 };
