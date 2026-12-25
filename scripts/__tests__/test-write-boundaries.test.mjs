@@ -784,6 +784,11 @@ const REVIEWED = {
       "Git and filesystem fixtures use a unique temporary repository; the real pre-push hook runs inside it with copies of the check and `npm`/`node` stubs written under that repository, all removed with it. Tests damage or make unreadable that repository's own main ref file (the permission change is restored in a finally block), one removes its `.git` to re-initialise it with 64-character object ids, and two run the check from empty temporary directories that are removed in finally blocks.",
     patterns: `subprocess:execFileSync=1 filesystem-write:writeFileSync=6 filesystem-write:mkdtempSync=3 filesystem-write:rmSync=4 subprocess:spawnSync=3 filesystem-write:mkdirSync=2 filesystem-write:chmodSync=2`,
   },
+  'ticket-prior-work.test.mjs': {
+    scope:
+      'Git fixtures (bare origin, author and caller clones, a detached worktree) live under one unique OS temporary directory with global and system config disabled, removed after the file; the script under test runs with its TMPDIR inside it.',
+    patterns: `filesystem-write:mkdtempSync=1 subprocess:execFileSync=1 filesystem-write:writeFileSync=4 subprocess:spawnSync=1 filesystem-write:mkdirSync=2 filesystem-write:rmSync=3`,
+  },
   'tsc-guard.test.mjs': {
     scope:
       'Fixtures are temporary; shared node_modules is read for resolution and writes are gated by physical checkout ownership.',

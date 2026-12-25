@@ -1,0 +1,354 @@
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { devNull, tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const SCRIPT = resolve('scripts/ticket-prior-work.mjs');
+vi.setConfig({ testTimeout: 60_000 });
+vi.setConfig({ hookTimeout: 60_000 });
+
+const root = mkdtempSync(join(tmpdir(), 'prior-work-test-'));
+const origin = join(root, 'origin.git');
+const author = join(root, 'author');
+const caller = join(root, 'caller');
+// Never used by another test, so a first write by the script cannot hide behind an earlier one.
+const untouched = join(root, 'untouched');
+const partial = join(root, 'partial');
+const scratch = join(root, 'script-tmp');
+const UNKNOWN = 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef';
+const env = {
+  PATH: process.env.PATH,
+  SystemRoot: process.env.SystemRoot,
+  HOME: root,
+  TMPDIR: scratch,
+  TEMP: scratch,
+  TMP: scratch,
+  GIT_CONFIG_GLOBAL: devNull,
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_AUTHOR_NAME: 'prior author',
+  GIT_AUTHOR_EMAIL: 'prior@example.invalid',
+  GIT_COMMITTER_NAME: 'prior author',
+  GIT_COMMITTER_EMAIL: 'prior@example.invalid',
+};
+const ids = {};
+
+const git = (cwd, ...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
+
+function commit(cwd, file, message) {
+  writeFileSync(join(cwd, file), `${message}\n`);
+  git(cwd, 'add', file);
+  git(cwd, 'commit', '-m', message);
+  return git(cwd, 'rev-parse', 'HEAD');
+}
+
+function run(args, { cwd = caller, extra = {} } = {}) {
+  const r = spawnSync(process.execPath, [SCRIPT, ...args], { cwd, env: { ...env, ...extra }, encoding: 'utf8' });
+  expect(r.stderr).toBe('');
+  expect(r.status).toBe(0);
+  return r.stdout;
+}
+
+/** Every file below a directory with its content hash and modification time. */
+function snapshot(directory) {
+  return readdirSync(directory, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => {
+      const path = join(entry.parentPath, entry.name);
+      const hash = createHash('sha256').update(readFileSync(path)).digest('hex');
+      return `${path} ${hash} ${statSync(path).mtimeMs}`;
+    })
+    .sort();
+}
+
+const objectFile = (gitDir, oid) => join(gitDir, 'objects', oid.slice(0, 2), oid.slice(2));
+
+/** Commits one file on a new branch of the author clone and publishes it. */
+function publish(branch, message) {
+  git(author, 'checkout', '-b', branch, 'main');
+  const oid = commit(author, `${branch.replace(/\W/g, '_')}.txt`, message);
+  git(author, 'push', 'origin', branch);
+  git(author, 'checkout', 'main');
+  return oid;
+}
+
+/** The part of the report belonging to one numbered section. */
+const section = (text, n) => text.split(/^(?=\d\. )/m).find((part) => part.startsWith(`${n}. `));
+
+beforeAll(() => {
+  mkdirSync(scratch);
+  git(root, 'init', '--bare', '-b', 'main', origin);
+  git(root, 'clone', origin, author);
+  git(author, 'checkout', '-b', 'main');
+  commit(author, 'base.txt', 'initial');
+  git(author, 'push', 'origin', 'main');
+  // Cloned before the task branches exist, so their objects are not in the caller's store.
+  git(root, 'clone', origin, caller);
+  git(root, 'clone', origin, untouched);
+  git(origin, 'config', 'uploadpack.allowFilter', 'true');
+  git(root, 'clone', '--filter=blob:none', pathToFileURL(origin).href, partial);
+
+  git(author, 'checkout', '-b', 'task/pework-12-open', 'main');
+  ids.open = commit(author, 'open.txt', 'unlanded attempt');
+  git(author, 'checkout', '-b', 'task/pework-12-landed', 'main');
+  ids.landed = commit(author, 'landed.txt', 'landed by rebase');
+  git(author, 'checkout', '-b', 'task/pework-120-other', 'main');
+  commit(author, 'other.txt', 'other ticket');
+  git(author, 'checkout', 'main');
+  ids.named = commit(author, 'named.txt', 'fix: the thing (PEWORK-12)');
+  commit(author, 'longer.txt', 'fix: unrelated (PEWORK-120)');
+  git(author, 'cherry-pick', ids.landed);
+  git(author, 'push', 'origin', 'main', 'task/pework-12-open', 'task/pework-12-landed', 'task/pework-120-other');
+
+  git(caller, 'checkout', '-b', 'task/batch-a');
+  ids.batch = commit(caller, 'batch.txt', 'batched change for PEWORK-12');
+  git(caller, 'checkout', '-b', 'task/pework-12-unpushed', 'main');
+  ids.unpushed = commit(caller, 'unpushed.txt', 'never pushed');
+  git(caller, 'checkout', 'main');
+  git(caller, 'worktree', 'add', '--detach', join(root, 'pework-12-detached'), 'main');
+
+  for (const branch of ['task/salvage-pework-55-x', 'recovery/pework-55-x', 'task/pework_55-x', 'task/pework-55b']) {
+    publish(branch, 'no code in this message');
+  }
+  ids.otherName = publish('task/pework-batch-a', 'batched: PEWORK-55');
+  publish('task/PEWORK-33-upper', 'upper case name');
+
+  // Tracked here, then deleted or moved on the server.
+  publish('task/pework-66-gone', 'gone from the server');
+  publish('task/unrelated-name', 'deleted work for PEWORK-66');
+  publish('task/pework-66-moved', 'first tip');
+  for (const branch of ['task/pework-66-gone', 'task/unrelated-name', 'task/pework-66-moved']) {
+    git(caller, 'fetch', 'origin', `refs/heads/${branch}:refs/remotes/origin/${branch}`);
+  }
+  git(author, 'push', 'origin', '--delete', 'task/pework-66-gone', 'task/unrelated-name');
+  git(author, 'checkout', 'task/pework-66-moved');
+  commit(author, 'moved.txt', 'second tip');
+  git(author, 'push', 'origin', 'task/pework-66-moved');
+  git(author, 'checkout', 'main');
+
+  // Names differing only by case can live together in packed refs, even on a case-insensitive disk.
+  const upper = publish('case/one', 'landed twin');
+  const lower = publish('case/two', 'open twin');
+  // -x keeps the copy a different commit even when it lands on the same parent in the same second.
+  git(author, 'cherry-pick', '-x', upper);
+  git(author, 'push', 'origin', 'main');
+  git(origin, 'update-ref', 'refs/heads/task/pework-44-A', upper);
+  git(origin, 'pack-refs', '--all');
+  git(origin, 'update-ref', 'refs/heads/task/pework-44-a', lower);
+  git(origin, 'pack-refs', '--all');
+  git(origin, 'update-ref', '-d', 'refs/heads/case/one');
+  git(origin, 'update-ref', '-d', 'refs/heads/case/two');
+});
+
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+describe('ticket-prior-work', () => {
+  it('reports remote branches with their patch status against main', () => {
+    const text = run(['PEWORK-12']);
+    const remote = section(text, 1);
+    expect(remote).toMatch(
+      new RegExp(`task/pework-12-open\\n +tip ${ids.open.slice(0, 9)} +\\d{4}-\\d\\d-\\d\\d +prior author`)
+    );
+    expect(remote).toMatch(/task\/pework-12-open\n.*\n +NOT on main: 1 of 1 commit\(s\) missing/);
+    expect(remote).toMatch(/task\/pework-12-landed\n.*\n +on main by patch identity: all 1 commit\(s\), 0 missing/);
+    expect(text).toMatch(/RESULT: prior work found for PEWORK-12\. Read it before starting\.\n$/);
+  });
+
+  it('does not confuse a code with a longer one that starts the same way', () => {
+    const text = run(['PEWORK-12']);
+    expect(text).not.toContain('pework-120');
+    expect(section(text, 2)).toContain('fix: the thing (PEWORK-12)');
+    expect(section(text, 2)).not.toContain('PEWORK-120');
+    const longer = run(['PEWORK-120']);
+    expect(longer).toContain('task/pework-120-other');
+    expect(longer).not.toContain('task/pework-12-open');
+  });
+
+  it('lists unpushed branches, batch commits and worktrees of this clone', () => {
+    const local = section(run(['PEWORK-12']), 3);
+    expect(local).toMatch(/branch task\/pework-12-unpushed\n.*never pushed\n +NOT on main: 1 of 1/);
+    expect(local).toMatch(/batched change for PEWORK-12\n +on task\/batch-a\n/);
+    expect(local).toMatch(/worktree .*pework-12-detached \(detached\)/);
+  });
+
+  it('separates work landed only on the local main, and does not count an empty worktree of its own', () => {
+    const fresh = join(root, 'pework-77-fresh');
+    git(caller, 'worktree', 'add', '-b', 'task/pework-77-fresh', fresh, 'main');
+    const empty = run(['PEWORK-77'], { cwd: fresh });
+    expect(section(empty, 3)).toContain('[THIS worktree ');
+    expect(empty).toMatch(/RESULT: no prior work seen for PEWORK-77\./);
+
+    const before = git(caller, 'rev-parse', 'main');
+    const tip = commit(fresh, 'fresh.txt', 'landed here only');
+    git(caller, 'merge', '--ff-only', tip);
+    try {
+      expect(section(run(['PEWORK-77']), 3)).toContain('all are on the local main here, not yet published');
+    } finally {
+      git(caller, 'reset', '--hard', before);
+      git(caller, 'worktree', 'remove', fresh);
+      git(caller, 'branch', '-D', 'task/pework-77-fresh');
+    }
+  });
+
+  it('says there is no branch only after looking', () => {
+    const text = run(['PEWORK-99']);
+    expect(section(text, 1)).toContain('origin: no matching branch');
+    expect(section(text, 2)).toContain('none');
+    expect(text).toMatch(/RESULT: no prior work seen for PEWORK-99\.\n$/);
+  });
+
+  it('reports an unreachable remote as not visible rather than empty', () => {
+    git(caller, 'remote', 'set-url', 'origin', join(root, 'missing.git'));
+    try {
+      const text = run(['PEWORK-99']);
+      expect(section(text, 1)).toMatch(/origin: not visible \(.+\)\. Its branches are UNKNOWN\./);
+      expect(text).not.toContain('no matching branch');
+      expect(text).toContain('MAY BE STALE');
+      expect(text).toMatch(/RESULT: .*INCOMPLETE \(.*origin not visible.*absence is not proof\.\n$/);
+    } finally {
+      git(caller, 'remote', 'set-url', 'origin', origin);
+    }
+  });
+
+  it('marks commit ids from a ticket text as reachable or not', () => {
+    const file = join(root, 'ticket.txt');
+    writeFileSync(
+      file,
+      `Earlier candidate ${UNKNOWN} and 179c99e5. Landed ${ids.named.slice(0, 8)}, open ${ids.open},\n` +
+        `local ${ids.unpushed.slice(0, 9)}, branch task/x-20261222, chat e7bbf65e-0584-4491-976f-5ff155fff1a2.\n`
+    );
+    const part = section(run(['PEWORK-12', '--ticket-file', file]), 4);
+    expect(part).toContain(`${UNKNOWN}: NOT reachable from this host`);
+    expect(part).toContain('179c99e5: NOT reachable from this host');
+    expect(part).toContain(`${ids.named.slice(0, 8)}: reachable, on main`);
+    expect(part).toContain(`${ids.open}: reachable, not on main, only on a remote`);
+    expect(part).toContain(`${ids.unpushed.slice(0, 9)}: reachable, not on main, on task/pework-12-unpushed`);
+    expect(part).not.toContain('20261222');
+    expect(part).not.toContain('e7bbf65e');
+    expect(part).not.toContain('5ff155fff1a2');
+    // Every server branch is fetched, so a run for another ticket finds it too.
+    const other = section(run(['PEWORK-99', '--ticket-file', file]), 4);
+    expect(other).toContain(`${ids.open}: reachable, not on main, only on a remote: origin/task/pework-12-open`);
+  });
+
+  it('finds unlanded work on a server branch under another name', () => {
+    const text = run(['PEWORK-55']);
+    for (const branch of ['task/salvage-pework-55-x', 'recovery/pework-55-x', 'task/pework_55-x', 'task/pework-55b']) {
+      expect(section(text, 1)).toContain(`origin: ${branch}\n`);
+    }
+    expect(section(text, 3)).toMatch(/batched: PEWORK-55\n +on origin\/task\/pework-batch-a\n/);
+    expect(text).toContain('RESULT: prior work found');
+  });
+
+  it('matches branch names whatever their case', () => {
+    expect(section(run(['PEWORK-33']), 1)).toContain('origin: task/PEWORK-33-upper\n');
+  });
+
+  it('searches remote-tracking branches that the server no longer has or has moved', () => {
+    const local = section(run(['PEWORK-66']), 3);
+    expect(local).toMatch(/tracking origin\/task\/pework-66-gone \(no longer on the server\)\n/);
+    expect(local).toMatch(/tracking origin\/task\/pework-66-moved \(the server now has a different tip\)\n/);
+    expect(local).toMatch(/deleted work for PEWORK-66\n +on origin\/task\/unrelated-name\n/);
+    git(caller, 'remote', 'set-url', 'origin', join(root, 'missing.git'));
+    try {
+      expect(section(run(['PEWORK-66']), 3)).toContain('origin/task/pework-66-gone (server not visible)');
+    } finally {
+      git(caller, 'remote', 'set-url', 'origin', origin);
+    }
+  });
+
+  it('compares branches whose names differ only by case separately', () => {
+    const remote = section(run(['PEWORK-44']), 1);
+    expect(remote).toMatch(/task\/pework-44-A\n.*landed twin\n +on main by patch identity/);
+    expect(remote).toMatch(/task\/pework-44-a\n.*open twin\n +NOT on main: 1 of 1/);
+  });
+
+  it('marks the result incomplete when history cannot be walked', () => {
+    const cut = join(root, 'cut');
+    git(root, 'init', '-b', 'main', cut);
+    const first = commit(cut, 'a.txt', 'zero');
+    commit(cut, 'b.txt', 'one');
+    git(cut, 'checkout', '-b', 'task/pework-88-cut');
+    const second = commit(cut, 'c.txt', 'two');
+    commit(cut, 'd.txt', 'three for PEWORK-88');
+    git(cut, 'checkout', 'main');
+    for (const oid of [first, second]) rmSync(objectFile(join(cut, '.git'), oid), { force: true });
+    const result = run(['PEWORK-88'], { cwd: cut }).trim().split('\n').at(-1);
+    expect(result).toContain('commits on main not checked');
+    expect(result).toContain('unlanded commits not checked');
+    expect(result).toContain('patch status not checked');
+  });
+
+  it('marks the result incomplete when a remote lists branches but cannot send them', () => {
+    const server = join(root, 'damaged.git');
+    const source = join(root, 'damaged-source');
+    const reader = join(root, 'damaged-reader');
+    git(root, 'init', '--bare', '-b', 'main', server);
+    git(root, 'init', '-b', 'main', source);
+    commit(source, 'x.txt', 'x');
+    git(source, 'push', server, 'main');
+    git(root, 'init', '-b', 'main', reader);
+    git(reader, 'remote', 'add', 'origin', server);
+    rmSync(objectFile(server, git(source, 'rev-parse', 'HEAD:x.txt')), { force: true });
+    const text = run(['PEWORK-88'], { cwd: reader });
+    expect(text.trim().split('\n').at(-1)).toContain('origin commits not fetched');
+  });
+
+  it('redacts credentials in commit text', () => {
+    git(caller, 'checkout', '-b', 'task/secret', 'main');
+    commit(caller, 'secret.txt', 'PEWORK-22 from https://someone:hunter2@example.invalid/x');
+    git(caller, 'checkout', 'main');
+    const text = run(['PEWORK-22']);
+    expect(text).toContain('https://***@example.invalid/x');
+    expect(text).not.toContain('hunter2');
+  });
+
+  it('does not let a partial clone fetch objects into itself', () => {
+    const file = join(root, 'partial-ticket.txt');
+    writeFileSync(file, `candidate ${ids.open}\n`);
+    const before = snapshot(partial);
+    expect(run(['PEWORK-12', '--ticket-file', file], { cwd: partial })).toContain(`${ids.open}: reachable`);
+    expect(snapshot(partial)).toEqual(before);
+  });
+
+  it('says so when the ticket file cannot be read', () => {
+    const text = run(['PEWORK-99', '--ticket-file', join(root, 'absent.txt')]);
+    expect(section(text, 4)).toContain('not checked: could not read the ticket file');
+    expect(text).toContain('INCOMPLETE');
+  });
+
+  it('leaves the caller, its object store and the remote untouched and removes its temporary repository', () => {
+    // A file the server will send that this clone already has: it must not even be re-timestamped.
+    writeFileSync(join(root, 'twin.txt'), 'unlanded attempt\n');
+    git(untouched, 'hash-object', '-w', join(root, 'twin.txt'));
+    const before = [snapshot(untouched), snapshot(origin)];
+    expect(run(['PEWORK-12'], { cwd: untouched })).toContain('task/pework-12-open');
+    expect([snapshot(untouched), snapshot(origin)]).toEqual(before);
+    expect(readdirSync(scratch)).toEqual([]);
+    expect(() => git(untouched, 'cat-file', '-e', ids.open)).toThrow();
+  });
+
+  it('ignores inherited variables that would point git at another object store', () => {
+    const elsewhere = join(root, 'elsewhere');
+    mkdirSync(elsewhere);
+    const text = run(['PEWORK-12'], { extra: { GIT_OBJECT_DIRECTORY: elsewhere, GIT_DIR: join(root, 'nowhere') } });
+    expect(text).toContain('task/pework-12-open');
+    expect(readdirSync(elsewhere)).toEqual([]);
+  });
+
+  it.each([['PEWORK-012'], ['PEWORK-'], ['pework-1;id'], ['--upload-pack=x'], ['PEWORK-1 PEWORK-2']])(
+    'refuses the ticket code %s without claiming anything',
+    (input) => {
+      const text = run(input.split(' '));
+      expect(text).toMatch(/^NOT CHECKED: .*This says nothing about prior work\./);
+      expect(text).not.toContain('RESULT');
+    }
+  );
+
+  it('does not claim anything outside a repository', () => {
+    const text = run(['PEWORK-12'], { cwd: scratch, extra: { GIT_CEILING_DIRECTORIES: root } });
+    expect(text).toMatch(/^NOT CHECKED: not a readable git repository/);
+  });
+});
