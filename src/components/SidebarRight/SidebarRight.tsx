@@ -94,7 +94,7 @@ const PANEL_GLYPHS: Record<PanelId, () => React.JSX.Element> = {
 };
 
 const SidebarRight = () => {
-  const [{ hasImage, toolName }] = useStore();
+  const [{ documentId, documentRevision, hasImage, toolName }] = useStore();
   const { isOpen } = useRightPanelVisibility();
   const layout = usePanelLayout();
 
@@ -347,7 +347,12 @@ const SidebarRight = () => {
           ) : null
         }
       >
-        {id === 'history' ? <HistoryTab /> : <LayersTab />}
+        {id === 'history' ? (
+          <HistoryTab />
+        ) : (
+          // Keyed so that a drag or rename held on one photo ends when another replaces it.
+          <LayersTab key={`${documentId}:${documentRevision}`} />
+        )}
       </PanelGroup>
     );
   };

@@ -26,6 +26,8 @@ import { reserveForHolder } from '../../engine/memory/workspace-holder-lease.ts'
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
 import { ColorSamplerToolArea } from '../../components/Main/ColorSamplerToolArea.tsx';
 import { RulerToolArea } from '../../components/Main/RulerToolArea.tsx';
+import SidebarRight from '../../components/SidebarRight/SidebarRight.tsx';
+import { liveDragCursorCount } from '../../hooks/dragCursorLock.ts';
 import { useFilterGallery } from '../../hooks/useFilterGallery.ts';
 import { addFilter, EMPTY_FILTER_STACK } from '../../filters/filter-stack.ts';
 import { addColorSampler, resetColorSamplersForTest, useColorSamplers } from '../../tools/color-sampler-store.ts';
@@ -79,7 +81,7 @@ function photoA(): Extract<Action, { type: 'REPLACE_DOCUMENT' }>['payload'] {
   };
 }
 
-type Tool = 'none' | 'color-sampler' | 'ruler' | 'gallery';
+type Tool = 'none' | 'color-sampler' | 'ruler' | 'gallery' | 'panels';
 
 function useEditor() {
   const [store, dispatch] = useStore();
@@ -110,6 +112,7 @@ function ToolArea({ tool }: { tool: Tool }) {
   const key = `${documentId}:${documentRevision}`;
   if (tool === 'color-sampler') return <ColorSamplerToolArea key={key} overlayCtxRef={overlayCtxRef} />;
   if (tool === 'ruler') return <RulerToolArea key={key} overlayCtxRef={overlayCtxRef} />;
+  if (tool === 'panels') return <SidebarRight />;
   return tool === 'gallery' ? <Gallery /> : null;
 }
 
@@ -614,6 +617,47 @@ describe('switching while something is open or running', () => {
     expect(h.live().documentId).toBe(PHOTO_A);
     expect(h.live().history).toHaveLength(2);
     await h.show(b);
+  });
+});
+
+describe('the Layers panel', () => {
+  const row = (index: number) => screen.getAllByTestId('layer-row')[index];
+  const handle = (index: number) => row(index).querySelector('[data-testid="layer-row-content"]')!;
+  const order = () => screen.getAllByTestId('layer-row').map((item) => item.getAttribute('data-layer-id'));
+  const dataTransfer = { setData: vi.fn(), setDragImage: vi.fn(), effectAllowed: '', dropEffect: '' };
+
+  async function withTwoLayersOnA() {
+    const h = mount('panels');
+    const b = await h.addB();
+    await h.show(PHOTO_A);
+    fireEvent.click(screen.getByTestId('layers-new-layer-button'));
+    fireEvent.click(screen.getByTestId('layers-new-layer-button'));
+    await waitFor(() => expect(screen.getAllByTestId('layer-row')).toHaveLength(3));
+    return { h, b };
+  }
+
+  it('a layer dropped in a new place is moved before the photo can leave the screen', async () => {
+    const { h, b } = await withTwoLayersOnA();
+    const [top, middle, base] = order();
+    fireEvent.dragStart(handle(0), { dataTransfer });
+    const bottom = screen.getByTestId('layers-bottom-drop-target');
+    fireEvent.dragOver(bottom, { dataTransfer });
+    fireEvent.drop(bottom, { dataTransfer });
+    expect(await h.switchTo(b)).toMatchObject({ ok: false });
+    await waitFor(() => expect(order()).toEqual([middle, base, top]));
+    await h.show(b);
+    await h.show(PHOTO_A);
+    expect(order()).toEqual([middle, base, top]);
+  });
+
+  it('a layer drag held while the other photo comes on screen ends there', async () => {
+    const { h, b } = await withTwoLayersOnA();
+    fireEvent.dragStart(handle(0), { dataTransfer });
+    expect(liveDragCursorCount()).toBe(1);
+    await h.show(b);
+    expect(liveDragCursorCount()).toBe(0);
+    await h.show(PHOTO_A);
+    expect(liveDragCursorCount()).toBe(0);
   });
 });
 
