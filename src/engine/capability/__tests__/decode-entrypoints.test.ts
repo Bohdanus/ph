@@ -407,6 +407,7 @@ const ALLOWED_SITES: readonly Entry[] = [
   readback('src/tools/gradient.ts', 2),
   readback('src/tools/healingBrush.ts', 2),
   readback('src/tools/invert.ts', 1),
+  readback('src/tools/moveSelection.ts', 1),
   readback('src/tools/patch.ts', 2),
   readback('src/tools/redEye.ts', 1),
   readback('src/tools/sharpen.ts', 3),

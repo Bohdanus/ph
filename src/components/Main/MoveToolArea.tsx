@@ -26,6 +26,7 @@ import {
 } from '../../contexts/affine-transform.ts';
 import { textLayerEditTarget } from '../../contexts/text-layer-edit.ts';
 import { DEFAULT_VIEW_STATE, effectiveViewZoom } from '../../contexts/view-state.ts';
+import { useMoveSelectionGesture } from '../../hooks/useMoveSelectionGesture.ts';
 
 const ROTATABLE_SHAPE_TOOL_NAMES: ReadonlySet<string> = new Set([
   'shape',
@@ -350,6 +351,11 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     },
   });
 
+  // Dragging inside an active selection moves the selected pixels; every other press stays here.
+  const moveSelection = useMoveSelectionGesture();
+  const documentPointOf = (event: React.PointerEvent<HTMLDivElement>) =>
+    canvasToDocumentPoint(getLocalCoords(event), documentFrame);
+
   useEffect(() => {
     selectedLayerIdRef.current = activeLayer && !activeLayer.isBedrock ? activeLayer.id : null;
   }, [activeLayer]);
@@ -364,6 +370,7 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
   // todo in future when optimizing this do cache all the layers below the active one and above, to only  reposition the current
 
   function handlePointerDown(event: React.PointerEvent<HTMLDivElement>) {
+    if (moveSelection.isDragging()) return;
     // useRect refuses a second pointer while the owner is still down. Its boolean result also
     // means "accepted, but not a drag handle", so do not use that return value as acceptance.
     // The wrapper must preserve its own layer and pointer snapshots when useRect rejects the press.
@@ -378,6 +385,12 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     // claim here either, or the claim would refuse every document-mutating
     // shortcut until some later drag happened to release it.
     const startsGesture = event.button === 0 && !isMouseDown.current;
+
+    if (startsGesture && moveSelection.start(event, documentPointOf(event))) {
+      hoveredLayerIdRef.current = null;
+      ants.clear();
+      return;
+    }
 
     // secondly, if we are still here, handle the layer selection
     const point = canvasToDocumentPoint(getLocalCoords(event), documentFrame);
@@ -429,6 +442,18 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
   }
 
   function handlePointerMove(event: React.PointerEvent<HTMLDivElement>) {
+    if (moveSelection.isDragging()) {
+      moveSelection.move(event, documentPointOf(event));
+      return;
+    }
+    if (!isMouseDown.current && moveSelection.contains(documentPointOf(event))) {
+      // A press here moves the selected pixels, so no layer or transform handle is the target.
+      event.currentTarget.style.cursor = moveSelection.isRefused ? 'not-allowed' : '';
+      hoveredLayerIdRef.current = null;
+      ants.clear();
+      return;
+    }
+
     // firstly, handle drag handles by useRect
     const isHandleHovered = handlePointerMove_useRect(event);
     if (isHandleHovered) return;
@@ -454,6 +479,11 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
   }
 
   function handlePointerUp(event: React.PointerEvent<HTMLDivElement>) {
+    if (moveSelection.isDragging()) {
+      void moveSelection.finish(event, documentPointOf(event));
+      return;
+    }
+
     // Whether this release is the one that owns the claim and the interaction
     // teardown, read BEFORE the delegation: `useRect`'s pointer-up nulls the
     // pointer it tracked, so after the call the id is gone and the comparison can
@@ -551,6 +581,11 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
   }
 
   function handlePointerCancel(event: React.PointerEvent<HTMLDivElement>) {
+    if (moveSelection.isDragging()) {
+      moveSelection.cancel(event);
+      return;
+    }
+
     // Let useRect reject a foreign cancel and reset its own pointer, RAF, and overlay state for
     // the pointer it owns. This wrapper also owns the layer preview and document claim.
     handlePointerCancel_useRect?.(event);
@@ -603,6 +638,7 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
       onPointerUp={handlePointerUp}
       onPointerLeave={handlePointerLeave}
       onPointerCancel={handlePointerCancel}
+      onLostPointerCapture={moveSelection.cancel}
       onDoubleClick={handleDoubleClick}
     />
   );

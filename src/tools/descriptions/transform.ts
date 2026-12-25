@@ -109,6 +109,8 @@ export const transformDescriptions: Record<
       'src/components/Main/MoveToolArea.tsx',
       'src/contexts/useLayer.ts',
       'src/tools/reposition.ts',
+      'src/tools/moveSelection.ts',
+      'src/hooks/useMoveSelectionGesture.ts',
       'src/tools/toolProcessors.ts',
       'src/components/ToolbarsRight/Move/Reposition.tsx',
       'src/components/Common/AppKeyboardShortcuts.tsx',
@@ -728,7 +730,8 @@ export const transformDescriptions: Record<
 // the shape-layer exception: rotation handles exist for rotatable shapes, not ordinary layers.
 transformDescriptions.reposition.appNotes = [
   'The app moves and resizes through a custom surface, not Photoshop’s Move options-bar controls. Auto-Select: Layer is effectively always on; there is no Group/Layer selector, Show Transform Controls checkbox, alignment/distribution group or align target. The overlay is a resize rectangle for ordinary layers; when the active layer is a rotatable shape, `activeLayerSupportsRotation` enables rotation handles through `useRect.rotationEnabled`. Numeric W/H, reference point and Photoshop’s transform-field bar are absent.',
-  'Arrow keys nudge the active unlocked non-bedrock layer by one document pixel, or ten with Shift, when no selection is active. Alt-drag duplication, Shift-axis constraint and Shift-click-to-extend are not implemented.',
+  'With an active selection, dragging inside it moves the selected pixels of the active layer instead, and the selection outline with them, as one history entry. Pixels dragged past the layer or the document are kept by growing the layer. Bedrock, locked, hidden, text and shape layers refuse with a message; there is no floating selection, so each drag cuts from the layer again. A press outside the selection still moves the layer under the pointer.',
+  'Arrow keys nudge the active unlocked non-bedrock layer by one document pixel, or ten with Shift, when no selection is active; with one, they move the selected pixels by the same step. Alt-drag duplication, Shift-axis constraint and Shift-click-to-extend are not implemented.',
 ].join(' ');
 
 transformDescriptions.transform.appNotes = `${transformDescriptions.transform.appNotes ?? ''} Rotation, skew, and Trapezoid default to zero; scale defaults to 100%. Their ranges are rotation ±90°, skew ±45°, Trapezoid ±85%, and scale 10–300%. Slider changes render a live layer preview through \`tempUpdateLayer\`; Escape cancels the preview. Trapezoid is a projective pixel transform, not corner-handle manipulation.`;

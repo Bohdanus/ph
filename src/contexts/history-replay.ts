@@ -25,6 +25,7 @@ import {
 } from './layer-types.ts';
 import type { NewBedrockSize, ToolArgs } from './tool-types.ts';
 import { commitKindForArgs, type ToolProcessorDefinition } from '../tools/toolProcessors.ts';
+import { selectionsAfterToolArgs } from '../tools/moveSelection.ts';
 import { classifyHistoryProcessor } from '../tools/historyProcessorClassification.ts';
 import type { ActionType } from '../util/constants.ts';
 import { requireCanvasFilter } from '../util/canvas-filter.ts';
@@ -545,6 +546,8 @@ export function replayHistory(
       throw new HistoryReplayEntryError(item.id, actionName, error);
     }
     layers = { ...layers, [layerId]: replayed };
+    // A selection move carries its outline along with the pixels.
+    selections = selectionsAfterToolArgs(selections, toolArgs);
   }
 
   const activeSelection = activeSelectionId && selections.some((selection) => selection.id === activeSelectionId);

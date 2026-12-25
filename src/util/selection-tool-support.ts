@@ -10,6 +10,8 @@ import type { ToolName } from '../contexts/tool-types.ts';
  * switching to one clears the selection instead of showing a constraint it would ignore.
  */
 export const SELECTION_PRESERVING_TOOL_NAMES: ReadonlySet<ToolName> = new Set([
+  // Dragging inside the selection moves the selected pixels.
+  'reposition',
   'polygonal-lasso',
   'freehand-lasso',
   'feather-magnetic-lasso',

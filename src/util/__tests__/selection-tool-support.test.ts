@@ -3,6 +3,7 @@ import { preservesSelectionOnToolSwitch } from '../selection-tool-support.ts';
 
 describe('preservesSelectionOnToolSwitch', () => {
   it.each([
+    'reposition',
     'polygonal-lasso',
     'rectangular-selection',
     'brush',
@@ -22,7 +23,7 @@ describe('preservesSelectionOnToolSwitch', () => {
     expect(preservesSelectionOnToolSwitch(toolName)).toBe(true);
   });
 
-  it.each(['draw', 'blur', 'smudge', 'reposition', 'crop'] as const)(
+  it.each(['draw', 'blur', 'smudge', 'crop'] as const)(
     'does not keep a selection for unsupported pixel tool %s',
     (toolName) => {
       expect(preservesSelectionOnToolSwitch(toolName)).toBe(false);

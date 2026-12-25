@@ -59,6 +59,12 @@ import { isTextToolArgs } from '../util/typeGuards.ts';
 import { isValidTextLayerGeometry } from './text-layer-edit.ts';
 import { getActiveSelection } from '../util/selection.ts';
 import {
+  readSelectionMove,
+  selectionsAfterToolArgs,
+  type LiftOnce,
+  type SelectionLift,
+} from '../tools/moveSelection.ts';
+import {
   type ActionType,
   HIDE_LAYER_ACTION,
   LOCK_LAYER_ACTION,
@@ -378,7 +384,13 @@ export const useLayers = () => {
   // Lets a live Smudge preview resume from the previous pointer move (`smudge-preview-session.ts`). It decides by
   // value whether its state still applies; releasing it here is only about giving the memory back.
   const smudgePreviewRef = useRef<SmudgePreviewSession | null>(null);
-  useEffect(() => () => smudgePreviewRef.current?.release(), [documentId, documentRevision, activeLayerId]);
+  /** The pixels a selection move is dragging, cut once from the committed layer it names. */
+  const selectionLiftRef = useRef<{ layer: Layer; selection: object; lift: SelectionLift | null } | null>(null);
+  const releasePreviewScratch = useCallback(() => {
+    smudgePreviewRef.current?.release();
+    selectionLiftRef.current = null;
+  }, []);
+  useEffect(() => releasePreviewScratch, [documentId, documentRevision, activeLayerId, releasePreviewScratch]);
   const keyboardNudgeContinuationRef = useRef<KeyboardNudgeContinuation | null>(null);
   const drawAllLayersRef = useRef<((reportFailure?: boolean) => LayerDrawResult) | null>(null);
 
@@ -928,6 +940,10 @@ export const useLayers = () => {
     // broken, and leave the user with a state they cannot reason about.
     if (isLayerLocked(layers[id])) return refuse();
     if (processor.commit === 'document-operation') return refuse();
+    // The entry moves pixels and outline together, so it needs the outline it names.
+    const selectionMove = readSelectionMove(toolArgs);
+    if (selectionMove && !initialState.selections.some((selection) => selection.id === selectionMove.selectionId))
+      return refuse();
 
     // Same reason as the lock above, and checked here for the same reason: `updateLayerByTool` is
     // the function that appends the `TOOL_ACTION` history entry, so a tool refused only at the
@@ -979,7 +995,7 @@ export const useLayers = () => {
     // Ordinary tool commits still stage their raster through `tempUpdateLayer` as before.
     if (!expectedPreview) {
       // The committed pixels are always rendered from the source, never from kept preview state.
-      smudgePreviewRef.current?.release();
+      releasePreviewScratch();
       if (!tempUpdateLayer({ id, toolArgs }, 'commit')) return refuse();
       ownsStagedPreview = true;
     }
@@ -1045,7 +1061,10 @@ export const useLayers = () => {
     dispatch({
       type: 'COMMIT_DOCUMENT_EDIT',
       payload: {
-        updates: { layers: outgoingLayers },
+        updates: {
+          layers: outgoingLayers,
+          ...(selectionMove ? { selections: selectionsAfterToolArgs(latestState.selections, toolArgs) } : {}),
+        },
         historyItem: planned?.entry ?? createHistoryItem(item),
         durableEntry: planned?.durableEntry,
         ...(planned ? { durableDiagnostics: planned.diagnostics } : {}),
@@ -1412,14 +1431,16 @@ export const useLayers = () => {
     // exact record an open gallery's draft installed out of the layers it returns and the history
     // it records, and keeps it previewing in its slot (PEWORK-262). Any other record is flushed.
     const galleryDrafts = ownedLayerId ? null : filterGalleryDraftPreviews();
-    const keptGalleryDrafts: Record<LayerId, LayerPreviewRecord> = {};
+    const keptDrafts: Record<LayerId, LayerPreviewRecord> = {};
     for (const [id, preview] of Object.entries(previewLayersRef.current)) {
       // The ownership scope, ahead of the publication boundary below: a preview the caller does
       // not own is still a draft, and a draft the caller did not stage must not become published
       // state on this caller's history entry.
       if (ownedLayerId && id !== ownedLayerId) continue;
-      if (galleryDrafts?.has(preview)) {
-        keptGalleryDrafts[id] = preview;
+      // So is a selection move still being dragged: its release commits pixels and outline together,
+      // and publishing the pixels alone here (Save mid-drag) would leave the outline behind.
+      if (galleryDrafts?.has(preview) || (!ownedLayerId && readSelectionMove(preview.toolArgs))) {
+        keptDrafts[id] = preview;
         continue;
       }
       // The publication boundary, not a second copy of the preview guard: `commitDirtyTool` is
@@ -1483,7 +1504,7 @@ export const useLayers = () => {
     // Autosave snapshots preserve previews because they return layers without publishing history.
     if (!preservePreviewState) {
       if (ownedLayerId) delete previewLayersRef.current[ownedLayerId];
-      else previewLayersRef.current = keptGalleryDrafts;
+      else previewLayersRef.current = keptDrafts;
     }
 
     // Find every remaining dirty layer and save detached copies. A document-scoped
@@ -1958,7 +1979,7 @@ export const useLayers = () => {
       return true;
     }
 
-    if (processor.commit === 'geometry') {
+    if (commit === 'geometry') {
       const { move, resize } = toolArgs as RepositionToolArgs;
       const positionPatch = resize ?? move;
       if (!positionPatch) return false;
@@ -2009,14 +2030,23 @@ export const useLayers = () => {
               currentState.documentFrame ?? documentFrameFromSize(currentState.totalSize)
             )
           : undefined;
+      const liftOnce: LiftOnce = (selection, cut) => {
+        const held = selectionLiftRef.current;
+        if (held?.layer === layer && held.selection === selection) return held.lift;
+        const lift = cut();
+        selectionLiftRef.current = { layer, selection, lift };
+        return lift;
+      };
       const processorParams: ProcessorToolParams | CreatorToolParams = input
         ? ({
             bitmap: input.bitmap,
             size: input.rasterSize,
+            ...(input.backing ? { backing: input.backing.canvas } : {}),
             ...(documentSample ? { documentSample } : {}),
             ...(toolArgsToolName === 'smudge' && purpose === 'preview'
               ? { smudgePreview: (smudgePreviewRef.current ??= createSmudgePreviewSession()) }
               : {}),
+            ...(purpose === 'preview' && readSelectionMove(toolArgs) ? { liftOnce } : {}),
           } as ProcessorToolParams)
         : ({ size: layer.pos } as CreatorToolParams);
       result = processor.imageProcessor(processorParams)(toolArgs);
@@ -2060,7 +2090,7 @@ export const useLayers = () => {
   }
 
   function cancelLayerPreview(id = activeLayerId) {
-    smudgePreviewRef.current?.release();
+    releasePreviewScratch();
     if (id) delete previewLayersRef.current[id];
     drawAllLayers();
   }
