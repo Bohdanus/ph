@@ -45,6 +45,14 @@ that skips the call can replace, and so destroy, the photo just added.
 Startup never restores automatically; it only reads metadata and shows a banner. The autosave write is not an open
 route.
 
+**Workspace shell (PEWORK-581).** While photos are parked and none is active, the store refuses edits, and every route
+above must also ask `isWorkspaceShell` (from the store provider's value) before it prompts, reads, decodes, resizes or
+reports success: `confirmDiscard` answers no, the New dialog and the picker are not shown, and `setBlankImage`,
+`setImageFromUpload`, `createBlankLayer`, `createLayerFromBitmap`, both pastes, drop, start-page presets and autosave
+recovery refuse. `FileProvider` sits above the store and asks through `SaveDialogLiveStoreBridge`. Add Photo is
+refused by its existing active-photo checks. A new route needs its own case in
+`contexts/__tests__/route-guards.shell.test.tsx`. No production caller enters the shell yet.
+
 ## Importer variants
 
 The first whole-file read is the decode entry; the `ImageBitmap` is always allocated later.

@@ -36,6 +36,7 @@ type StoreWithDispatch = MockStoreState & {
   dispatch: ReturnType<typeof vi.fn>;
   getCurrentState: () => MockStoreState;
   isStoreMounted: () => boolean;
+  isWorkspaceShell: () => boolean;
 };
 
 const { storeRef, uuidMock } = vi.hoisted(() => ({
@@ -79,6 +80,7 @@ function seedStore(overrides: Partial<MockStoreState> = {}) {
     previewLayers: PREVIEW_LAYERS_REF as unknown as MockStoreState['previewLayers'],
     dispatch: vi.fn(),
     isStoreMounted: () => true,
+    isWorkspaceShell: () => false,
   } as unknown as StoreWithDispatch;
   state.getCurrentState = () => state;
   storeRef.current = state;
