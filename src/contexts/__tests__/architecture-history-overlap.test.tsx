@@ -24,6 +24,7 @@
  *   - FAILURE BEFORE DISPATCH: the newer navigation fails while it composes its layers, so it never gets an attempt of
  *     its own; the accepted state is restored and the parked one is fenced.
  *   - ROLLBACK FAILURE: the rollback dispatch throws; the attempt stays pending and keeps the accepted rollback target.
+ *     An edit committed on top of that state is kept, but only an accepted paint ends the attempt (PEWORK-1435).
  *   - GUARDS: the anchor is reused only while the attempt, cursor, branch and every history row still match, one
  *     test per guard (each moves exactly the one thing that guard checks), and it is released on every way a
  *     navigation can end (accepted, refused, cancelled, a throwing finalizer).
@@ -836,6 +837,153 @@ describe('a rollback that throws: the unpainted state is never taken for an acce
     });
     expect(logicalState(p)).toEqual(accepted);
     expect(pending(p)).toBe(false);
+  });
+});
+
+describe('an edit on top of a failed rollback is never a verified rollback target', () => {
+  const commitEdit = (p: Probe, id: string, opacity: number) =>
+    act(() => {
+      const { layers } = p().store.getCurrentState();
+      p().dispatch({
+        type: 'COMMIT_DOCUMENT_EDIT',
+        payload: {
+          updates: { layers: { L: { ...layers.L, opacity } } },
+          historyItem: { id, layerId: 'L', actionName: SET_LAYER_OPACITY_ACTION, args: { opacity } },
+        },
+      });
+    });
+
+  /**
+   * C accepted, the Undo to B refused, its rollback throws: the store stays on the unpainted B. With `parkNext`, the
+   * publication after that one is held for the test to release.
+   */
+  async function stuckOnB(parkNext = false) {
+    const control = failDispatches(parkNext ? 2 : 0);
+    const holds = control.parked;
+    const p = mount();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    draw('false');
+    control.replaysAllowed = 1;
+    const stuck = () => {
+      const run = p().a.undo();
+      holds[0]?.release(); // the failing Undo itself is never left parked
+      return run;
+    };
+    expect(await rejection(stuck)).toEqual(new Error('rollback dispatch failed'));
+    control.replaysAllowed = Number.POSITIVE_INFINITY;
+    return { p, holds };
+  }
+
+  /** The same, then edit E is committed on the unpainted B. */
+  async function editedOnStuckB(parkNext = false) {
+    const stuck = await stuckOnB(parkNext);
+    commitEdit(stuck.p, 'E', 0.4);
+    return { ...stuck, edited: logicalState(stuck.p) };
+  }
+
+  it.each(['false', 'throw'] as const)(
+    'a later draw %s keeps the edit, its history and the dirty flag, and stays pending',
+    async (mode) => {
+      const { p, edited } = await editedOnStuckB();
+      expect(edited.hasUnsavedChanges).toBe(true);
+      draw(mode);
+      for (const consumer of ['b', 'c'] as const) {
+        await act(async () => {
+          await p()[consumer].undo(); // refused: E was never painted, so restoring it proves nothing
+        });
+        expect(logicalState(p)).toEqual(edited);
+        expect(pending(p)).toBe(true);
+      }
+      draw('ok');
+      await act(async () => {
+        await p().a.undo(); // accepted: this is what settles it
+      });
+      expect(view(p)).toEqual([2, 2, 0.8]);
+      expect(pending(p)).toBe(false);
+      expect(anchorOf(p)).toBeNull();
+    }
+  );
+
+  it('a navigation made stale by another edit does not settle it either', async () => {
+    const { p, holds } = await editedOnStuckB(true);
+    const spy = draw('ok');
+    spy.mockClear();
+    let parked!: Promise<void>;
+    await act(async () => {
+      parked = p().b.undo();
+    });
+    expect(holds).toHaveLength(2);
+    commitEdit(p, 'F', 0.3);
+    const edited = p().store.getCurrentState();
+    await act(async () => {
+      holds[1].release();
+      await parked;
+    });
+    expect(spy).not.toHaveBeenCalled();
+    const after = p().store.getCurrentState();
+    expect([after.history, after.historyIndex, after.layers.L.opacity, after.hasUnsavedChanges]).toEqual([
+      edited.history,
+      edited.historyIndex,
+      0.3,
+      true,
+    ]);
+    expect(pending(p)).toBe(true);
+  });
+
+  it.each(['it resumes', 'a third Undo is refused'] as const)(
+    'a second Undo parked over the stuck state keeps the thrown rollback: an edit lands, then %s, stays pending',
+    async (next) => {
+      const { p, holds } = await stuckOnB(true);
+      draw('ok');
+      let parked!: Promise<void>;
+      await act(async () => {
+        parked = p().b.undo(); // A, parked on a new anchor
+      });
+      expect(holds).toHaveLength(2);
+      commitEdit(p, 'F', 0.3); // on the unpainted A
+      const edited = logicalState(p);
+      if (next === 'a third Undo is refused') {
+        draw('false');
+        await act(async () => {
+          await p().c.undo();
+        });
+        expect(pending(p)).toBe(true);
+      }
+      await act(async () => {
+        holds[1].release();
+        await parked;
+      });
+      expect(logicalState(p).history).toEqual(edited.history);
+      expect(p().store.getCurrentState().layers.L.opacity).toBe(0.3);
+      expect(pending(p)).toBe(true);
+    }
+  );
+
+  it('control: an edit superseding a healthy parked replay is settled by that replay ending, not by the edit', async () => {
+    const held = holdPublishes(1);
+    const p = mount();
+    const spy = draw('ok');
+    let parked!: Promise<void>;
+    await act(async () => {
+      parked = p().a.undo();
+    });
+    commitEdit(p, 'E', 0.4);
+    const edited = logicalState(p);
+    expect(pending(p)).toBe(true); // the edit alone settles nothing
+    await act(async () => {
+      held[0].release();
+      await parked;
+    });
+    expect(spy).not.toHaveBeenCalled();
+    const after = p().store.getCurrentState();
+    expect([after.history, after.historyIndex, after.layers.L.opacity, after.hasUnsavedChanges]).toEqual([
+      edited.history,
+      edited.historyIndex,
+      0.4,
+      true,
+    ]);
+    expect(pending(p)).toBe(false);
+    expect(anchorOf(p)).toBeNull();
   });
 });
 
