@@ -602,7 +602,11 @@ export function assertTilePayload(value: unknown): asserts value is TilePayload 
   }
 }
 
-function parseOperation(value: unknown): TileOperation {
+/**
+ * The rule for an operation the worker can run: a new frozen object holding only the known
+ * fields, or `WorkerProtocolError`. A sender applies it before posting (PEWORK-1483).
+ */
+export function parseOperation(value: unknown): TileOperation {
   if (!isRecord(value)) throw new WorkerProtocolError('operation must be an object');
   if (value.kind === 'invert-rgb') return Object.freeze({ kind: 'invert-rgb' });
   if (value.kind === 'gain-rgb') {
