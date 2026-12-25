@@ -1,4 +1,12 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react';
 import { useStore } from './StoreContext.tsx';
 import { createStoreWorkspace, livePhotoSlot } from './store-workspace.ts';
 import { isDocumentGestureOpen } from '../hooks/document-gesture.ts';
@@ -90,4 +98,20 @@ export function useEditorWorkspace(): EditorWorkspace {
   const workspace = useContext(WorkspaceContext);
   if (!workspace) throw new Error('useEditorWorkspace must be used within WorkspaceProvider');
   return workspace;
+}
+
+const subscribeNothing = () => () => {};
+
+/**
+ * True while photos are open and none is active (PEWORK-1421). There is then no document to replace: the store refuses one, so
+ * New, Open and drop must say so instead of offering it. False outside a WorkspaceProvider.
+ */
+export function useParkedShell(): boolean {
+  const owner = useContext(WorkspaceContext);
+  const read = () => {
+    if (!owner) return false;
+    const { activeId, sessions } = owner.workspace.getSnapshot();
+    return activeId === null && sessions.length > 0;
+  };
+  return useSyncExternalStore(owner?.workspace.subscribe ?? subscribeNothing, read, read);
 }
