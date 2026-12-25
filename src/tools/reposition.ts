@@ -9,7 +9,11 @@ type RepositionPatch =
   | { selectionMove: SelectionMove; move?: never; resize?: never }
   | { move?: undefined; resize?: undefined; selectionMove?: undefined };
 
+/** One edit, as history records it. */
 export type RepositionToolArgs = RepositionPatch & { toolName: 'reposition' };
+
+/** The options bar's state. `autoSelect` is a preference and never part of an edit. */
+export type RepositionToolSettings = RepositionToolArgs & { autoSelect?: boolean };
 
 export const reposition =
   (params: ProcessorToolParams) =>

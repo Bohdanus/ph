@@ -496,14 +496,14 @@ export function assertProcessorStagingBudget(width: number, height: number, maxP
   }
 }
 
-function hasUsableRaster(bitmap: BitmapSource | null | undefined): bitmap is BitmapSource {
+export function hasUsableRaster(bitmap: BitmapSource | null | undefined): bitmap is BitmapSource {
   return Boolean(
     bitmap && Number.isFinite(bitmap.width) && bitmap.width > 0 && Number.isFinite(bitmap.height) && bitmap.height > 0
   );
 }
 
 /** The renderer uses this cache and skips layer operations when its raster is present. */
-function getBakedPresentationBounds(layer: Layer): Pos | null {
+export function getBakedPresentationBounds(layer: Layer): Pos | null {
   const bounds = layer.presentationBounds;
   if (!bounds) return null;
   const hasBakedRaster =

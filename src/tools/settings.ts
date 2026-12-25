@@ -17,7 +17,7 @@ import type { BlurToolArgs } from './blur.ts';
 import { DEFAULT_POLYGON_SIDES, DEFAULT_STAR_RATIO } from './shape.ts';
 import type { FigureType, ShapeToolSettings, ShapeToolArgs } from './shape.ts';
 import type { ToolArgsByName } from '../contexts/tool-types.ts';
-import type { RepositionToolArgs } from './reposition.ts';
+import type { RepositionToolSettings } from './reposition.ts';
 import type { LassoToolArgs, PolygonSelectionToolSettings } from './polygonSelection.ts';
 import type { RectangularSelectionToolArgs } from './rectangularSelection.ts';
 import type { SingleColumnMarqueeToolArgs, SingleRowMarqueeToolArgs } from './singleRowColumnMarquee.ts';
@@ -157,7 +157,7 @@ export const defaultSettings = {
 
     toolName: 'text',
   } satisfies TextToolArgs,
-  reposition: { move: { x: 0, y: 0 }, toolName: 'reposition' } satisfies RepositionToolArgs,
+  reposition: { move: { x: 0, y: 0 }, autoSelect: true, toolName: 'reposition' } satisfies RepositionToolSettings,
   'polygonal-lasso': {
     alpha: 1,
     lineWidth: 3,
@@ -481,7 +481,7 @@ export type SavedSettings =
   | CurvesToolArgs
   | TransformToolArgs
   | CropToolArgs
-  | RepositionToolArgs
+  | RepositionToolSettings
   | RectangularSelectionToolArgs
   | MagicWandToolSettings
   | FeatherMagneticLassoToolSettings

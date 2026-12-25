@@ -288,29 +288,27 @@ names a bar control for making it", and that is exactly what this pass falsified
 buttons" below for the three sources that put the control in the bar, and for why the row now
 describes two targets rather than the four the removed version claimed.
 
-**`reposition` has two `partial` rows, and they are `partial` on a behaviour, not on a control.**
-`Auto-Select` and `Show Transform Controls` have been through both wrong answers. The first pass
-filed them `partial` on the strength of the _behaviour_ each describes — the tool does hit-test to
-the layer under the pointer, and the shared `useRect` overlay does draw corner handles on the
-active layer — without noticing that the behaviour is _unconditional_, which is the whole point.
-A later pass then swung both to `missing` on the reading that the app does not render them. That
-is the opposite error, and the contract settles it: `types.ts` names "a control welded to one of its
-states" as an explicit marker of `partial` on the `implementation` value, and the
-`it('describes every control with a real status and a reference wherever one exists')` case in
-`src/tools/descriptions/__tests__/toolDescriptions.test.ts` only withholds the `appRef`
-requirement from a `missing` row. A checkbox that is permanently on is a behaviour the app has and
-the user cannot turn off, which is a divergence from Photoshop's default, not a capability the app
-lacks. Both rows are therefore `partial` again.
+**`reposition` has two `partial` rows, for different reasons.** `Show Transform Controls` is
+`partial` on a behaviour, not on a control: `useRect` always draws the handles on the active layer and
+nothing in the bar turns them off. `types.ts` names "a control welded to one of its states" as a
+marker of `partial`, so its `appRef` is the `useRect({ isMoveTool: true })` call in
+`MoveToolArea.tsx`.
 
-The Move options bar renders three items (`src/components/ToolbarsRight/Move/Reposition.tsx`: the
-active layer's name, a Merge all button and a hint), and a search of `src/` and `e2e/` for
-`auto-select` / `autoSelect` / `showTransformControls` finds no control anywhere — the only matches
-are this family's own prose. So there is no _control_ to cite, and the `appRef` on each row is the
-behaviour the app performs instead: `MoveToolArea.tsx` — `handlePointerDown()`, at the
-`layerUnderPointerId` hit test that resolves and activates the layer under the pointer, and
-`MoveToolArea.tsx` — at the `useRect({ isMoveTool: true })` call that draws
-the handles. `appNotes` says so on the record, because an `appRef` that is not a rendering of a
-control is otherwise indistinguishable from a mis-derived one.
+`Auto-Select` has a real checkbox since PEWORK-1307 (`Reposition.tsx`), stored with the other tool
+options and never written to history or the document. `getMoveTarget()` in `MoveToolArea.tsx` is the one
+answer that press, hover and cursor share, and `getLayerIdByPixel()` in
+`src/contexts/layer-pixel-hit.ts` is the pixel test. The row stays `partial` for these choices, none of
+which was measured in Photoshop:
+
+- It is on by default, which keeps what the app did before the checkbox existed.
+- When no layer has a pixel under the pointer, the topmost box that contains it is used. The
+  Background does not count as a pixel hit, because it is opaque almost everywhere and would leave a
+  hollow shape above it with no draggable interior.
+- A retained Blur is not applied to the test, so a layer is not hit by its blurred halo.
+- Command (Ctrl on Windows) inverts the setting and is read at the press only. On a Mac, Ctrl with the
+  primary button is the secondary click and starts no drag.
+- With the option off, a locked, hidden, Background or missing active layer refuses the press with a
+  `not-allowed` cursor and no message.
 
 **`levels` lost two `partial` rows in this pass too, and the census above follows the data file.**
 The per-tool table in "## `levels`" below previously marked `Input Levels: black point` and
@@ -337,17 +335,17 @@ Distribution**, to get the effect you want." Everything else in the bar has to b
 align, transform and keyboard pages, which is why half of this tool's rows are sourced from pages
 about other features.
 
-| control                    | what it is in Photoshop                                                                                                                       | status  | appRef                                                                         |
-| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------- | ------------------------------------------------------------------------------ |
-| Tool Preset Picker         | Tool icon + flyout at the far left; Control-click for Reset Tool / Reset All Tools. The escape hatch from per-tool stickiness                 | missing |                                                                                |
-| Auto-Select                | Checkbox; resolves the target by hit test to the topmost layer with pixels under the cursor, rather than moving the active layer              | partial | `MoveToolArea.tsx` — `handlePointerDown()`, the `layerUnderPointerId` hit test |
-| Auto-Select: Group / Layer | Menu beside the checkbox: Layer takes the individual layer, Group takes the whole group it belongs to                                         | missing |                                                                                |
-| Show Transform Controls    | Checkbox that puts the transform box and handles on the selected layer _without_ entering transform mode; dragging a handle is what starts it | partial | `MoveToolArea.tsx` — the `useRect({ isMoveTool: true })` call                  |
-| Align                      | Six buttons at 2+ selected: Top Edges, Vertical Centers, Bottom Edges, Left Edges, Horizontal Centers, Right Edges                            | missing |                                                                                |
-| Distribute                 | The distribute row at 3+ selected: the same six commands to space layers evenly, plus the Horizontally and Vertically spacing buttons         | missing |                                                                                |
-| Align to                   | Selection or Canvas — the control that chooses what the six align buttons align to, reached from the three-dot More control                   | missing |                                                                                |
-| Width                      | Numeric percent text box for layer width, with the Link icon on by default since 21.0                                                         | missing |                                                                                |
-| Height                     | Numeric percent text box for layer height, linked to Width                                                                                    | missing |                                                                                |
+| control                    | what it is in Photoshop                                                                                                                       | status  | appRef                                                        |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------- | ------------------------------------------------------------- |
+| Tool Preset Picker         | Tool icon + flyout at the far left; Control-click for Reset Tool / Reset All Tools. The escape hatch from per-tool stickiness                 | missing |                                                               |
+| Auto-Select                | Checkbox; resolves the target by hit test to the topmost layer with pixels under the cursor, rather than moving the active layer              | partial | `Reposition.tsx`; `getMoveTarget()` in `MoveToolArea.tsx`     |
+| Auto-Select: Group / Layer | Menu beside the checkbox: Layer takes the individual layer, Group takes the whole group it belongs to                                         | missing |                                                               |
+| Show Transform Controls    | Checkbox that puts the transform box and handles on the selected layer _without_ entering transform mode; dragging a handle is what starts it | partial | `MoveToolArea.tsx` — the `useRect({ isMoveTool: true })` call |
+| Align                      | Six buttons at 2+ selected: Top Edges, Vertical Centers, Bottom Edges, Left Edges, Horizontal Centers, Right Edges                            | missing |                                                               |
+| Distribute                 | The distribute row at 3+ selected: the same six commands to space layers evenly, plus the Horizontally and Vertically spacing buttons         | missing |                                                               |
+| Align to                   | Selection or Canvas — the control that chooses what the six align buttons align to, reached from the three-dot More control                   | missing |                                                               |
+| Width                      | Numeric percent text box for layer width, with the Link icon on by default since 21.0                                                         | missing |                                                               |
+| Height                     | Numeric percent text box for layer height, linked to Width                                                                                    | missing |                                                               |
 
 **Show Transform Controls** is the row that is easiest to get backwards, and the row that this pass
 corrected. The _Photoshop_ formulation is the one to keep: checking the box does _not_ start a
@@ -369,9 +367,7 @@ control, and that is what the row's `appRef` names. Selected vector-shape layers
 retained affine frames have a rotation grip and an outside rotation band; their cursor follows the
 pointer tangent in eight 45-degree steps and uses a white under-stroke for contrast. Skewed shapes,
 raster and text layers retain their existing Move behavior; text continues to rotate in the Text tool.
-There is no numeric W/H or reference point. **Auto-Select** is the same shape and is argued at length
-further down: the `layerUnderPointerId` hit test in `handlePointerDown()` always runs, and its `appRef`
-is that call for the same reason.
+There is no numeric W/H or reference point.
 
 **The align buttons** are where the pre-existing corpus had a single row of widget names and no
 behaviour, and the behaviour is the interesting part:
@@ -467,6 +463,7 @@ hand-written table. Modifiers, all sourced:
 
 | keys                           | action                                                                                                            |
 | ------------------------------ | ----------------------------------------------------------------------------------------------------------------- |
+| `Command` / `Ctrl` (Win)       | turn Auto-Select the other way for one press                                                                      |
 | `Alt` (Win) / `Option` (macOS) | drag a duplicate of the layer or selection, leaving the source in place                                           |
 | `Shift`                        | constrain the drag to one axis                                                                                    |
 | `Shift`                        | click a layer to add it to the selection; adjacent layers need Shift-click, noncontiguous need Ctrl/Command-click |
@@ -1286,6 +1283,5 @@ path is wrong: the file is `src/components/ToolbarsRight/Move/Reposition.tsx`, a
 button it pointed at is right inside it. The **real** list, re-derived from Adobe and the tree in
 this pass, is the nine rows in the `reposition` table below — Tool Preset Picker, Auto-Select,
 Auto-Select: Group / Layer, Show Transform Controls, Align, Distribute, Align to, Width, Height —
-of which **seven are `missing` and two are `partial`**, the two partials being the behaviours welded
-on, plus the four absent modifiers. `reposition` also has no entry in `HANDOFF.md` or
+of which **seven are `missing` and two are `partial`**, plus the four absent modifiers. `reposition` also has no entry in `HANDOFF.md` or
 `e2e/OPEN_PROBLEMS.md` tracking any of it, which is §120's actual complaint and is still true.

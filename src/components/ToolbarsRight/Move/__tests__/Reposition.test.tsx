@@ -22,7 +22,28 @@ vi.mock('../../../../contexts/useLayer.ts', () => ({
   }),
 }));
 
+const tool = vi.hoisted(() => ({
+  toolArgs: { toolName: 'reposition' } as { toolName: string; autoSelect?: boolean },
+  patchToolArgs: vi.fn(),
+}));
+
+vi.mock('../../../../contexts/useCurrentTool.tsx', () => ({ useCurrentTool: () => tool }));
+
 describe('Reposition toolbar', () => {
+  it.each([
+    [undefined, true],
+    [true, true],
+    [false, false],
+  ])('shows a stored Auto-Select of %s as %s and writes the opposite', (stored, shown) => {
+    tool.toolArgs = { toolName: 'reposition', autoSelect: stored };
+    render(<Reposition />);
+    const checkbox = screen.getByRole('checkbox', { name: 'Auto-Select' });
+    expect(checkbox).toHaveProperty('checked', shown);
+
+    fireEvent.click(checkbox);
+    expect(tool.patchToolArgs).toHaveBeenLastCalledWith('reposition', { autoSelect: !shown });
+  });
+
   beforeEach(() => {
     storeState.layers = {
       'layer-1': { name: 'Background' },

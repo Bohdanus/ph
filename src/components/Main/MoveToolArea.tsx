@@ -4,7 +4,8 @@ import { useStore } from '../../contexts/StoreContext.tsx';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import { useApp } from '../../hooks/useApp.ts';
 import { getLayerIdByPoint } from '../../contexts/layer-utils.ts';
-import type { Pos, RectXYSorted } from '../../contexts/general-types.ts';
+import { getLayerIdByPixel } from '../../contexts/layer-pixel-hit.ts';
+import type { Point, Pos, RectXYSorted } from '../../contexts/general-types.ts';
 import { useMarchingAnts } from '../../hooks/useAnts.ts';
 import { useContainScale } from '../../hooks/useContainScale.ts';
 import type { Layer, LayerId } from '../../contexts/layer-types.ts';
@@ -13,6 +14,7 @@ import { claimDocumentGesture, releaseDocumentGesture } from '../../hooks/docume
 import { posToSortedRect, rotatePointAround, sortedRectToPos } from '../../util/rect.ts';
 import type { RepositionToolArgs } from '../../tools/reposition.ts';
 import type { TransformToolArgs } from '../../tools/transform.ts';
+import { invertsAutoSelect, isAutoSelectOn, isSecondaryClick } from '../../tools/move-auto-select.ts';
 import {
   canvasToDocumentPoint,
   canvasToDocumentPos,
@@ -108,6 +110,18 @@ function getRotationToolArgs(degrees: number): TransformToolArgs {
   };
 }
 
+/** What a press would act on. */
+type MoveTarget = {
+  layerId: LayerId | null;
+  /** The press or hover is answered with `not-allowed` and moves nothing. */
+  isRefused: boolean;
+  /** Another layer is the target inside the active layer's box. */
+  ignoreInside: boolean;
+};
+
+/** The parts of a hover that a Cmd/Ctrl key press replays without a pointer event. */
+type HoverPoint = Pick<React.PointerEvent<HTMLDivElement>, 'clientX' | 'clientY' | 'currentTarget' | 'target'>;
+
 type moveToolAreaProps = {
   className?: string;
 };
@@ -127,7 +141,8 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
   ] = useStore();
   const documentFrame = currentFrame ?? documentFrameFromSize(totalSize);
   const { tempUpdateLayer, cancelLayerPreview, setActiveLayer, updateLayerByTool, beginTextLayerEdit } = useLayers();
-  const { setToolArgs } = useCurrentTool();
+  const { setToolArgs, toolArgs: toolSettings } = useCurrentTool();
+  const autoSelect = isAutoSelectOn(toolSettings);
   const { goToTool } = useApp();
   const containScale = useContainScale(containerRef, totalSize);
   const viewZoomRef = useRef(1);
@@ -141,13 +156,13 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
   const activeLayerSupportsRotation = isRotatableShapeLayer(activeLayer);
   const activeLayerRect = useMemo(
     () =>
-      activeLayer && !activeLayer.isBedrock && activeLayer.locked !== true
+      activeLayer && !activeLayer.isBedrock && activeLayer.locked !== true && activeLayer.visible !== false
         ? posToSortedRect(documentToCanvasPos(getLayerRect(activeLayer), documentFrame))
         : null,
     [activeLayer, documentFrame]
   );
 
-  const hoveredLayerIdRef = useRef<LayerId | null>(null);
+  const lastHoverRef = useRef<HoverPoint | null>(null);
   const selectedLayerIdRef = useRef<LayerId | null>(null);
   const interactionLayerIdRef = useRef<LayerId | null>(null);
   const interactionStartPosRef = useRef<Pos | null>(null);
@@ -360,6 +375,23 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     selectedLayerIdRef.current = activeLayer && !activeLayer.isBedrock ? activeLayer.id : null;
   }, [activeLayer]);
 
+  /**
+   * The one answer press, hover and release cursor share. With Auto-Select on it is the topmost layer
+   * with a pixel under the pointer, then the topmost layer whose box contains it; with it off, or
+   * inverted by the modifier, always the active layer.
+   */
+  function getMoveTarget(point: Point, isInverted: boolean): MoveTarget {
+    const isAuto = autoSelect !== isInverted;
+    const pixelLayerId = isAuto ? getLayerIdByPixel(layers, point) : null;
+    const layerId = isAuto ? (pixelLayerId ?? getLayerIdByPoint(layers, point)) : activeLayerId;
+    const layer = layerId ? layers[layerId] : null;
+    return {
+      layerId,
+      isRefused: layer ? layer.isBedrock || layer.locked === true || layer.visible === false : !isAuto,
+      ignoreInside: pixelLayerId !== null && pixelLayerId !== activeLayerId,
+    };
+  }
+
   function wasLayerResized(layerId: LayerId, newPos: Pos) {
     const oldPos = interactionStartBoundsRef.current ?? (layers[layerId] && getLayerRect(layers[layerId]));
     if (!oldPos) return false;
@@ -379,6 +411,9 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
       return;
     }
 
+    lastHoverRef.current = null;
+    if (isSecondaryClick(event)) return;
+
     // Whether this press could start a gesture at all, read BEFORE the delegation.
     // `useRect.onPointerDown` refuses a non-primary button and a second pointer, and
     // a press it refused starts nothing — so a right-click on a layer must not
@@ -387,25 +422,26 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     const startsGesture = event.button === 0 && !isMouseDown.current;
 
     if (startsGesture && moveSelection.start(event, documentPointOf(event))) {
-      hoveredLayerIdRef.current = null;
       ants.clear();
       return;
     }
 
     // secondly, if we are still here, handle the layer selection
     const point = canvasToDocumentPoint(getLocalCoords(event), documentFrame);
-    const layerUnderPointerId = getLayerIdByPoint(layers, point);
-    const layer = layers[layerUnderPointerId!] ?? null;
+    // Decided once: pressing or releasing the modifier during the drag changes nothing.
+    const { layerId: targetLayerId, isRefused, ignoreInside } = getMoveTarget(point, invertsAutoSelect(event));
+    const layer = layers[targetLayerId!] ?? null;
     const pointerId = getPointerId(event);
 
     const isLockedLayer = layer?.locked === true;
     const dragHandleClicked = handlePointerDown_useRect(
       event,
-      isLockedLayer
+      isRefused && !layer?.isBedrock
         ? undefined
         : layer
           ? { ...layer, pos: documentToCanvasPos(getLayerRect(layer), documentFrame) }
-          : layer
+          : layer,
+      ignoreInside
     );
     if (dragHandleClicked) {
       startLayerInteraction(selectedLayerIdRef.current, pointerId);
@@ -416,23 +452,22 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
       return;
     }
 
-    if (layer && (layer.isBedrock || isLockedLayer)) {
+    if (isRefused) {
       clearSelection();
-      selectedLayerIdRef.current = isLockedLayer ? layer.id : null;
+      selectedLayerIdRef.current = isLockedLayer ? targetLayerId : null;
       startLayerInteraction(null, pointerId);
       containerRef.current?.classList.remove('cursor-grabbing');
       event.currentTarget.style.cursor = 'not-allowed';
     } else {
-      selectedLayerIdRef.current = layerUnderPointerId;
-      startLayerInteraction(layerUnderPointerId, pointerId);
+      selectedLayerIdRef.current = targetLayerId;
+      startLayerInteraction(targetLayerId, pointerId);
       containerRef.current!.classList.add('cursor-grabbing');
     }
 
-    hoveredLayerIdRef.current = null;
     ants.clear();
 
-    if (layerUnderPointerId !== activeLayerId) {
-      setActiveLayer(layerUnderPointerId);
+    if (targetLayerId !== activeLayerId) {
+      setActiveLayer(targetLayerId);
     }
 
     // The selection half. A press on no layer and a press on the bedrock layer
@@ -441,42 +476,61 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     claimDocumentGestureForPress(pointerId, startsGesture);
   }
 
+  function updateHover(hover: HoverPoint, isInverted: boolean) {
+    // `useRect` reads only the pointer position and the targets of a hover.
+    const event = hover as React.PointerEvent<HTMLDivElement>;
+    const point = documentPointOf(event);
+    if (moveSelection.contains(point)) {
+      // A press here moves the selected pixels, so no layer or transform handle is the target.
+      event.currentTarget.style.cursor = moveSelection.isRefused ? 'not-allowed' : '';
+      ants.clear();
+      return;
+    }
+
+    const { layerId, isRefused, ignoreInside } = getMoveTarget(point, isInverted);
+    const isHandleHovered = handlePointerMove_useRect(event, ignoreInside);
+    const layer = layerId ? layers[layerId] : null;
+    if (!isHandleHovered) event.currentTarget.style.cursor = isRefused ? 'not-allowed' : '';
+    // The active layer already has its box, so with Auto-Select off there is nothing to outline.
+    if (isHandleHovered || !layer || layer.isBedrock || autoSelect === isInverted) ants.clear();
+    else ants.draw({ ...layer, pos: documentToCanvasPos(layer.pos, documentFrame) });
+  }
+
   function handlePointerMove(event: React.PointerEvent<HTMLDivElement>) {
     if (moveSelection.isDragging()) {
       moveSelection.move(event, documentPointOf(event));
       return;
     }
-    if (!isMouseDown.current && moveSelection.contains(documentPointOf(event))) {
-      // A press here moves the selected pixels, so no layer or transform handle is the target.
-      event.currentTarget.style.cursor = moveSelection.isRefused ? 'not-allowed' : '';
-      hoveredLayerIdRef.current = null;
-      ants.clear();
+    if (isMouseDown.current) {
+      handlePointerMove_useRect(event);
       return;
     }
 
-    // firstly, handle drag handles by useRect
-    const isHandleHovered = handlePointerMove_useRect(event);
-    if (isHandleHovered) return;
-
-    // secondly, if we are still here, handle the layer hovering
-    if (!isMouseDown.current) {
-      // if mouse is down then dont bother here
-      const point = canvasToDocumentPoint(getLocalCoords(event), documentFrame);
-
-      let hoveredLayerId = getLayerIdByPoint(layers, point);
-      const hoveredLayer = hoveredLayerId ? layers[hoveredLayerId] : null;
-      event.currentTarget.style.cursor = hoveredLayer?.isBedrock || hoveredLayer?.locked === true ? 'not-allowed' : '';
-      if (hoveredLayer?.isBedrock) {
-        hoveredLayerId = null;
-      }
-
-      if (hoveredLayerId) {
-        const layer = layers[hoveredLayerId];
-        ants.draw({ ...layer, pos: documentToCanvasPos(layer.pos, documentFrame) });
-      } else ants.clear();
-      hoveredLayerIdRef.current = hoveredLayerId;
-    }
+    const { clientX, clientY, currentTarget, target } = event;
+    lastHoverRef.current = { clientX, clientY, currentTarget, target };
+    updateHover(event, invertsAutoSelect(event));
   }
+
+  // Cmd/Ctrl changes what a press would select without moving the pointer, so the hover follows the key.
+  const refreshHoverRef = useRef<(event: KeyboardEvent) => void>(() => {});
+  useLayoutEffect(() => {
+    refreshHoverRef.current = (event) => {
+      const hover = lastHoverRef.current;
+      if (!hover || isMouseDown.current || moveSelection.isDragging()) return;
+      updateHover(hover, invertsAutoSelect(event));
+    };
+  });
+  useEffect(() => {
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === 'Meta' || event.key === 'Control') refreshHoverRef.current(event);
+    };
+    window.addEventListener('keydown', handleKey);
+    window.addEventListener('keyup', handleKey);
+    return () => {
+      window.removeEventListener('keydown', handleKey);
+      window.removeEventListener('keyup', handleKey);
+    };
+  }, []);
 
   function handlePointerUp(event: React.PointerEvent<HTMLDivElement>) {
     if (moveSelection.isDragging()) {
@@ -523,10 +577,8 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     if (!isOwningRelease) return;
 
     const point = canvasToDocumentPoint(getLocalCoords(event), documentFrame);
-    const hoveredLayerId = getLayerIdByPoint(layers, point);
-    const hoveredLayer = hoveredLayerId ? layers[hoveredLayerId] : null;
     event.currentTarget.style.cursor =
-      !interactionLayerIdRef.current && (hoveredLayer?.isBedrock || hoveredLayer?.locked === true) ? 'not-allowed' : '';
+      !interactionLayerIdRef.current && getMoveTarget(point, invertsAutoSelect(event)).isRefused ? 'not-allowed' : '';
 
     releaseDocumentClaim();
 
@@ -570,13 +622,13 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
   }
 
   function handlePointerLeave(event: React.PointerEvent<HTMLDivElement>) {
+    lastHoverRef.current = null;
     if (pointerIdRef.current !== event.pointerId) return;
 
     abandonInteraction();
     containerRef.current?.classList.remove('cursor-grabbing');
     event.currentTarget.style.cursor = '';
 
-    hoveredLayerIdRef.current = null;
     ants.clear();
   }
 
@@ -600,8 +652,11 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
       getLocalCoords(event as unknown as React.PointerEvent<HTMLDivElement>),
       documentFrame
     );
-    const layerId = getLayerIdByPoint(layers, point);
-    const layer = layerId ? layers[layerId] : undefined;
+    // The box, not the pixel, so a double-click between two glyphs still edits the text. With
+    // Auto-Select off only the active layer answers, as for a drag.
+    const isAuto = autoSelect !== invertsAutoSelect(event);
+    const layerId = getLayerIdByPoint(isAuto || !activeLayer ? layers : { [activeLayer.id]: activeLayer }, point);
+    const layer = layerId && (isAuto || layerId === activeLayerId) ? layers[layerId] : undefined;
     const target = layer ? textLayerEditTarget(layer, documentFrame) : null;
     if (!target) return;
     if (goToTool('text') === false) return;

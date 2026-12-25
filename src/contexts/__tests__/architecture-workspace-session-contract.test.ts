@@ -991,6 +991,10 @@ const MODULE_STATE: Readonly<Record<string, readonly [ModuleStateVerdict, string
     'app-global',
     'the one injected export-memory policy; off (null) by default and set by the owner, not per session',
   ],
+  'src/contexts/layer-pixel-hit.ts probeContext': [
+    'app-global',
+    'one 1x1 scratch surface, cleared before every read and holding no document state between reads',
+  ],
   'src/contexts/materialization.ts nextNestedKeyId': ['app-global', 'a monotonic key counter'],
   'src/contexts/render-telemetry.ts lastNotificationAt': ['app-global', 'telemetry'],
   'src/contexts/second-photo-open-admission.ts installedEvidence': [
@@ -1361,7 +1365,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const lets = moduleLevelLets();
     expect(lets.filter((l) => !Object.hasOwn(MODULE_STATE, l))).toEqual([]);
     expect(Object.keys(MODULE_STATE).filter((l) => !lets.includes(l))).toEqual([]);
-    expect(lets.length).toBe(25);
+    expect(lets.length).toBe(26);
     expect(read('src/contexts/useFile.tsx')).not.toMatch(/lastExportMarker|getLastExportMarker|exportMarkerSeq/);
   });
 
