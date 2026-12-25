@@ -574,7 +574,12 @@ test.describe('Tablet touch bottom bar', () => {
       // and stop early if the Layers tile is already fully visible.
       for (let swipe = 0; swipe < 3; swipe += 1) {
         if (await layersFitWithinBar()) break;
-        const scrollLeftBeforeSwipe = await bar.evaluate((element) => element.scrollLeft);
+        // The previous swipe can still be scrolling, and a bar that has reached its end cannot advance again.
+        const { scrollLeftBeforeSwipe, atEnd } = await bar.evaluate((element) => ({
+          scrollLeftBeforeSwipe: element.scrollLeft,
+          atEnd: element.scrollLeft >= element.scrollWidth - element.clientWidth - 1,
+        }));
+        if (atEnd) break;
         await swipeLeft();
         await expect
           .poll(() => bar.evaluate((element) => element.scrollLeft), {
