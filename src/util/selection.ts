@@ -22,6 +22,7 @@ import {
   isCanonicalRasterSelectionMask,
   isRasterSelectionPixelSelected,
   isRasterSelectionPixelSelectedAt,
+  MAX_RASTER_SELECTION_PIXELS,
 } from './selection-mask.ts';
 
 export const SELECTION_ANCHOR_RADIUS = 5;
@@ -1033,6 +1034,57 @@ export function createSelectionAlphaMask(
     antiAlias,
     rasterized.preservesCoverage
   );
+}
+
+/**
+ * The coverage a raster operation should receive, computed only over the pixels the selection can
+ * reach inside a `size` raster, halo included. `null` when it reaches none.
+ *
+ * Within `bounds` it equals `createSelectionAlphaMask` on the whole raster, without that function's
+ * whole-raster allocations. A region over the selection pixel limit is refused before allocating.
+ */
+export function createSelectionRegionMask(
+  selection: SelectionProcessorSnapshot,
+  size: Size
+): { alpha: Uint8Array; bounds: Pos } | null {
+  const { rasterMask, featherRadius, antiAlias } = selection;
+  const contours = selection.points.filter((contour) => contour.length >= 3);
+  const bounds = getMaskedCopyBounds(
+    rasterMask ? rectContour(rasterMask, rasterMask) : contours.flat(),
+    featherRadius,
+    size
+  );
+  if (!bounds) return null;
+  if (bounds.width * bounds.height > MAX_RASTER_SELECTION_PIXELS) {
+    throw new RangeError(
+      `The selected area is too large (${bounds.width}x${bounds.height}). Maximum is ${MAX_RASTER_SELECTION_PIXELS} pixels.`
+    );
+  }
+
+  const packed = rasterMask
+    ? decodeRasterSelectionMask({ width: rasterMask.width, height: rasterMask.height, data: rasterMask.data })
+    : null;
+  const rasterized =
+    rasterMask && packed
+      ? rasterizePackedMaskCoverage(
+          rasterMask,
+          packed,
+          { x: rasterMask.x - bounds.x, y: rasterMask.y - bounds.y },
+          bounds.width,
+          bounds.height
+        )
+      : rasterizeContoursInRegion(contours, bounds);
+  return {
+    bounds,
+    alpha: createFeatheredAlphaMask(
+      rasterized.values,
+      bounds.width,
+      bounds.height,
+      featherRadius,
+      antiAlias,
+      rasterized.preservesCoverage
+    ),
+  };
 }
 
 export function copyFeatheredPolygonToCanvas(

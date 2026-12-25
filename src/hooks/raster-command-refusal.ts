@@ -37,7 +37,11 @@ export type RasterCommandRefusalCode =
   | 'cancelled'
   | 'over-memory-budget'
   | 'over-time-budget'
-  | 'over-replay-freeze-ceiling';
+  | 'over-replay-freeze-ceiling'
+  | 'background-layer'
+  | 'hidden-layer'
+  | 'not-raster'
+  | 'empty-selection';
 
 export type RasterCommandRefusal = Readonly<{ code: RasterCommandRefusalCode; message: string }>;
 

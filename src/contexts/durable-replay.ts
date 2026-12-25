@@ -13,6 +13,7 @@ import type { Size } from './general-types.ts';
 import { documentAffineToLayerLocal } from './affine-transform.ts';
 import { setLayerMapEntryAfter } from './layer-utils.ts';
 import { requiresDocumentSample } from '../tools/documentSample.ts';
+import { selectionsAfterToolArgs } from '../tools/moveSelection.ts';
 
 export type DurableReplayLayer = Readonly<{
   snapshot: DurableLayerSnapshot;
@@ -154,6 +155,9 @@ export function replayDurableDocument(document: DurableDocument, targetCursor = 
             ? replayResult(layers, frame, selections, activeLayerId, index - 1)
             : undefined;
         layers.set(operation.layerId, addOperation(layer, operation, documentSample));
+        // A selection move carries its outline along with the pixels.
+        const moved = selectionsAfterToolArgs(selections.selections, operation.args);
+        if (moved !== selections.selections) selections = cloneSelectionSnapshot({ ...selections, selections: moved });
         break;
       }
       case 'set-document-frame':

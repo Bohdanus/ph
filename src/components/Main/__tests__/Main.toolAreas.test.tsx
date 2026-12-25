@@ -851,6 +851,7 @@ describe('Main tool-area routing', () => {
       'eraser',
       'clone-stamp',
       'patch',
+      'reposition',
       'text',
       'zoom',
       'eyedropper',
@@ -861,12 +862,9 @@ describe('Main tool-area routing', () => {
       expect(ants().style.display, `${toolName} must keep an existing selection visible`).toBe('block');
     }
 
-    for (const toolName of ['reposition', 'crop'] as const) {
-      storeState.toolName = toolName;
-      rerender(<GuardedMain />);
-
-      expect(ants().style.display, `${toolName} does not yet preserve or consume selections`).toBe('none');
-    }
+    storeState.toolName = 'crop';
+    rerender(<GuardedMain />);
+    expect(ants().style.display, 'crop does not yet preserve or consume selections').toBe('none');
 
     for (const toolName of ['brush', 'pencil'] as const) {
       storeState.toolName = toolName;

@@ -24,6 +24,12 @@ import { magicEraser, paintBucket } from './fill.ts';
 import { magicWand } from './magicWand.ts';
 import { quickSelection } from './quickSelection.ts';
 import { rectangularSelection } from './rectangularSelection.ts';
+import {
+  MAX_SELECTION_MOVE_PIXELS,
+  readSelectionMove,
+  validateSelectionMoveArgs,
+  type LiftOnce,
+} from './moveSelection.ts';
 import { reposition } from './reposition.ts';
 import { selection } from './selection.ts';
 import { shape } from './shape.ts';
@@ -47,6 +53,8 @@ export type ProcessorToolParams = {
   documentSample?: DocumentSample;
   /** Live Smudge preview only: state kept between pointer moves. Never supplied to a commit or a replay. */
   smudgePreview?: SmudgePreviewSession;
+  /** Live preview of a selection move only: one cut reused for the whole drag. Never supplied to a commit or a replay. */
+  liftOnce?: LiftOnce;
 };
 
 export type CreatorToolParams = {
@@ -172,11 +180,15 @@ export const findToolProcessor = (toolName: ToolName): ToolProcessorDefinition |
  *
  * It is a pure function of `processor.commit` and `args`, so the durable converter, the append
  * boundary, the legacy replay and the live layer writers cannot reach different answers for the same
- * recorded entry. Only a `layer-operation` processor is ever reclassified, and only for Blur's own
- * stroke shape; `null`, `undefined` and any other args answer the registered commit.
+ * recorded entry. Two shapes are reclassified: Blur's own stroke, and the Move tool's selection move
+ * (`readSelectionMove`), which rewrites pixels where every other `reposition` only moves the layer.
+ * `null`, `undefined` and any other args answer the registered commit.
  */
 export const commitKindForArgs = (processor: Pick<ToolProcessorDefinition, 'commit'>, args: unknown): ToolCommitKind =>
-  processor.commit === 'layer-operation' && isBlurStrokeArgs(args) ? 'raster' : processor.commit;
+  (processor.commit === 'layer-operation' && isBlurStrokeArgs(args)) ||
+  (processor.commit === 'geometry' && readSelectionMove(args))
+    ? 'raster'
+    : processor.commit;
 
 const buildDrawArgs = (args: ToolArgs, penType: 'pen' | 'spray', lineWidth?: number): DrawToolArgs =>
   ({
@@ -218,6 +230,9 @@ const typedProcessor = <TName extends PixelToolName>(
 
 export const toolProcessors: Record<PixelToolName, ToolProcessorDefinition> = {
   reposition: {
+    // Both apply to a selection move only: a whole-layer move stages no raster.
+    maxStagingPixelCount: MAX_SELECTION_MOVE_PIXELS,
+    validateStoredArgs: validateSelectionMoveArgs,
     commit: 'geometry',
     replay: replay('geometry', false),
     // @ts-expect-error Each processor narrows ToolArgs to its own registered name.
