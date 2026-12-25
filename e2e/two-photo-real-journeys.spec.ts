@@ -18,9 +18,12 @@ import { clickToolButton } from './helpers/toolbar-helpers';
  * Two photos through the REAL second-photo admission (PEWORK-1432).
  *
  * WHAT IS REAL. The editor, both file choosers, the browser's PNG decode, `reserveSecondPhotoOpen`,
- * `installSecondPhotoDecodeEvidence`, the workspace ledger class, Save and the downloaded bytes. Two things are
- * supplied by the test, because application startup supplies neither: the ledger's budget and the feature flag. The
- * flag is one build-time constant, changed in the served module's `import.meta.env`; the module's own code runs.
+ * `installSecondPhotoDecodeEvidence`, the workspace ledger class, Save and the downloaded bytes.
+ *
+ * WHAT THE TEST SUPPLIES, because application startup supplies none of it: the feature flag (one build-time constant,
+ * changed in the served module's `import.meta.env`), the ledger with its budget and export policy, and, in the second
+ * case, an evidence record wrapped around the repository's receipts. That record is a probe written here, not a
+ * review; the gate refuses it, and which check refuses it first is not what these tests pin.
  *
  * WHAT THIS DOES NOT COVER. No second photo opens here. Admission needs reviewed `browser-measurement` receipts that
  * claim a browser peak and cover the editor's own phases, and the repository has none, so the A/B isolation, export
@@ -90,13 +93,20 @@ async function expectCanvas(page: Page, expected: readonly number[], message: st
 const strokeCoreDistance = (pixels: readonly number[]) =>
   Math.max(...pixelAt(pixels, 49, STROKE.y).map((value, channel) => Math.abs(value - STROKE.rgba[channel])));
 
-/** The literal sentinels of photo A with its stroke: the stroke's core, both halves away from it, and the clear rows. */
+/** Rows and columns within this of the stroke may differ from the file; the brush and its soft edge stay inside. */
+const STROKE_REACH = 10;
+
+/** Photo A with its stroke: the stroke's core is painted, and every pixel away from the stroke is the file's own. */
 function expectStrokedA(pixels: readonly number[]): void {
   expect(strokeCoreDistance(pixels), 'the core of the stroke').toBeLessThanOrEqual(STROKE_CORE_DISTANCE);
-  expect(pixelAt(pixels, 10, STROKE.y), 'the left half').toEqual([...PHOTO_A.left]);
-  expect(pixelAt(pixels, 49, 44), 'the right half below the stroke').toEqual([...PHOTO_A.right]);
-  expect(pixelAt(pixels, 49, TRANSPARENT_FROM_Y - 1), 'the last opaque row').toEqual([...PHOTO_A.right]);
-  expect(pixelAt(pixels, 49, TRANSPARENT_FROM_Y), 'the first transparent row').toEqual([...TRANSPARENT]);
+  const file = photoPixels(PHOTO_A);
+  const awayFromStroke = pixels.map((value, index) => {
+    const x = Math.floor(index / 4) % SIZE;
+    const y = Math.floor(index / 4 / SIZE);
+    const near = x >= STROKE.fromX - STROKE_REACH && Math.abs(y - STROKE.y) <= STROKE_REACH;
+    return near ? file[index] : value;
+  });
+  expect(difference(awayFromStroke, file), 'every pixel away from the stroke').toBe('identical');
 }
 
 async function enableSecondPhotoFlag(page: Page): Promise<void> {
@@ -124,8 +134,8 @@ async function installWorkspaceLedger(page: Page): Promise<void> {
 }
 
 /**
- * Installs the repository's own PEWORK-319 receipts, unaltered, with a record that claims no more than they do: no
- * upper bound, their own phases, and this browser as the observed runtime. It is a probe of the gate, not a review.
+ * Installs the repository's own PEWORK-319 receipts, unaltered, with an unreviewed probe record, so that Add Photo
+ * reaches the gate with a real file.
  */
 async function installMeasuredReceipts(page: Page, testInfo: TestInfo): Promise<void> {
   const receipts = await Promise.all(
@@ -273,7 +283,7 @@ test.describe('two photos through the real second-photo admission', () => {
     await page.getByTestId('header-file-menu-button').click();
     await page.getByTestId('header-file-add-photo-button').click();
     await (await chooser).setFiles(pathB);
-    await expect(page.getByRole('status')).toContainText('Second-photo opening is disabled: runtime-mismatch');
+    await expect(page.getByRole('status')).toContainText('Second-photo opening is disabled');
     await expect(page.getByRole('tablist', { name: 'Open photos' })).toHaveCount(0);
     await expectCanvas(page, editedA, 'the refused photo leaves A as edited');
 
