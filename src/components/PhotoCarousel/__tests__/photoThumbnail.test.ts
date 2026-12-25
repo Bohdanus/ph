@@ -470,6 +470,203 @@ describe('ThumbnailCache keeps one decode in flight across dispose and reuse (PE
   });
 });
 
+describe('ThumbnailCache gives every waiting photo a turn (PEWORK-1471)', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  // Which photo a decode belongs to is read from the identity of the source it was given.
+  const owners = new Map<ThumbnailSource, string>();
+  const photo = (id: string, version = 1) => {
+    const request = req(id, version);
+    owners.set(request.source, id);
+    return request;
+  };
+  const started = (renders: { source: ThumbnailSource }[]) => renders.map((r) => owners.get(r.source));
+
+  it('starts B at the next turn although A changed before its encode settled', async () => {
+    const { deps, renders, created, revoked, decoders } = fakeDeps();
+    const cache = new ThumbnailCache(deps);
+    cache.sync([photo('a', 1)]);
+    cache.sync([photo('a', 1), photo('b')]);
+    cache.sync([photo('a', 2), photo('b')]);
+    renders[0].finish();
+    await flush();
+    expect(started(renders)).toEqual(['a', 'b']);
+    expect(revoked, 'the stale A is not published').toEqual(['blob:t1']);
+    expect(cache.getSnapshot().size).toBe(0);
+
+    cache.sync([photo('a', 3), photo('b')]);
+    renders[1].finish();
+    await flush();
+    expect([...cache.getSnapshot()]).toEqual([['b', 'blob:t2']]);
+    expect(created).toEqual(['blob:t1', 'blob:t2']);
+    expect(started(renders)).toEqual(['a', 'b', 'a']);
+    expect(decoders.peak).toBe(1);
+    cache.dispose();
+  });
+
+  it('publishes B once while A is edited before every one of 20 settlements', async () => {
+    const { deps, renders, live } = fakeDeps();
+    const cache = new ThumbnailCache(deps);
+    cache.sync([photo('a', 0)]);
+    cache.sync([photo('a', 0), photo('b')]);
+    for (let version = 1; version <= 20; version++) {
+      cache.sync([photo('a', version), photo('b')]);
+      renders[version - 1].finish();
+      await flush();
+    }
+    expect(started(renders)).toEqual(['a', 'b', ...Array<string>(19).fill('a')]);
+    expect([...cache.getSnapshot()]).toEqual([['b', 'blob:t2']]);
+    expect([...live]).toEqual(['blob:t2']);
+    cache.dispose();
+  });
+
+  it('keeps the last preview of a busy A, and its debounce, while B takes its turn', async () => {
+    const { deps, renders, live } = fakeDeps();
+    const cache = new ThumbnailCache(deps);
+    cache.sync([photo('a', 1)]);
+    renders[0].finish();
+    await flush();
+    cache.sync([photo('a', 2)]);
+    vi.advanceTimersByTime(REFRESH_DEBOUNCE_MS);
+    cache.sync([photo('a', 2), photo('b')]);
+    cache.sync([photo('a', 3), photo('b')]);
+    vi.advanceTimersByTime(REFRESH_DEBOUNCE_MS);
+    renders[1].finish();
+    await flush();
+    expect(started(renders)).toEqual(['a', 'a', 'b']);
+    expect([...cache.getSnapshot()]).toEqual([['a', 'blob:t1']]);
+
+    cache.sync([photo('a', 4), photo('b')]);
+    renders[2].finish();
+    await flush();
+    vi.advanceTimersByTime(REFRESH_DEBOUNCE_MS - 1);
+    expect(renders, 'A still waits for its edits to settle').toHaveLength(3);
+    vi.advanceTimersByTime(1);
+    expect(started(renders)).toEqual(['a', 'a', 'b', 'a']);
+    expect([...cache.getSnapshot()]).toEqual([
+      ['a', 'blob:t1'],
+      ['b', 'blob:t3'],
+    ]);
+    expect([...live].sort()).toEqual(['blob:t1', 'blob:t3']);
+    cache.dispose();
+  });
+
+  it('serves constantly edited photos in turn, and lets a newly opened one wait behind them', async () => {
+    const { deps, renders } = fakeDeps();
+    const cache = new ThumbnailCache(deps);
+    const open = ['a', 'b', 'c'];
+    let version = 0;
+    const editAll = () => {
+      version += 1;
+      cache.sync(open.map((id) => photo(id, version)));
+    };
+    const settle = async () => {
+      editAll();
+      renders[renders.length - 1].finish();
+      await flush();
+    };
+    editAll();
+    for (let i = 0; i < 4; i++) await settle();
+    expect(started(renders)).toEqual(['a', 'b', 'c', 'a', 'b']);
+    // Opened while B is encoding: C and A are already waiting, B is not yet back in the line.
+    open.push('d');
+    for (let i = 0; i < 4; i++) await settle();
+    expect(started(renders).slice(5)).toEqual(['c', 'a', 'd', 'b']);
+    cache.dispose();
+  });
+
+  it('never starts B when it closes while queued', async () => {
+    const { deps, renders, live } = fakeDeps();
+    const cache = new ThumbnailCache(deps);
+    cache.sync([photo('a', 1)]);
+    cache.sync([photo('a', 1), photo('b')]);
+    cache.sync([photo('a', 2)]);
+    renders[0].finish();
+    await flush();
+    renders[1].finish();
+    await flush();
+    expect(started(renders)).toEqual(['a', 'a']);
+    expect([...cache.getSnapshot()]).toEqual([['a', 'blob:t2']]);
+    expect([...live]).toEqual(['blob:t2']);
+    cache.dispose();
+  });
+
+  it('starts B after one turn of the new A when a retired A was still encoding at reuse', async () => {
+    const { deps, renders, revoked, decoders } = fakeDeps();
+    const cache = new ThumbnailCache(deps);
+    cache.sync([photo('a', 1)]);
+    cache.dispose();
+    cache.sync([photo('a', 1), photo('b')]);
+    renders[0].finish();
+    await flush();
+    cache.sync([photo('a', 2), photo('b')]);
+    renders[1].finish();
+    await flush();
+    expect(started(renders)).toEqual(['a', 'a', 'b']);
+    expect(revoked).toEqual(['blob:t1', 'blob:t2']);
+    renders[2].finish();
+    await flush();
+    expect([...cache.getSnapshot()]).toEqual([['b', 'blob:t3']]);
+    expect(decoders.peak).toBe(1);
+    cache.dispose();
+  });
+
+  it('starts B first when a pause ends, although A changed during the pause', async () => {
+    const { deps, renders } = fakeDeps();
+    const cache = new ThumbnailCache(deps);
+    cache.sync([photo('a', 1)]);
+    cache.sync([photo('a', 1), photo('b')], true);
+    cache.sync([photo('a', 2), photo('b')], true);
+    renders[0].finish();
+    await flush();
+    expect(renders).toHaveLength(1);
+    cache.sync([photo('a', 2), photo('b')]);
+    expect(started(renders)).toEqual(['a', 'b']);
+    cache.dispose();
+  });
+
+  it('redraws A alone once per settlement under frequent edits, then publishes the latest and goes quiet', async () => {
+    const { deps, renders, live, decoders } = fakeDeps();
+    const cache = new ThumbnailCache(deps);
+    cache.sync([photo('a', 0)]);
+    for (let version = 1; version <= 20; version++) {
+      cache.sync([photo('a', version)]);
+      renders[version - 1].finish();
+      await flush();
+      expect(renders).toHaveLength(version + 1);
+    }
+    renders[20].finish();
+    await flush();
+    expect(renders).toHaveLength(21);
+    expect([...cache.getSnapshot()]).toEqual([['a', 'blob:t21']]);
+    expect([...live]).toEqual(['blob:t21']);
+    expect(decoders).toEqual({ inFlight: 0, peak: 1, started: 21 });
+    expect(vi.getTimerCount()).toBe(0);
+    cache.dispose();
+  });
+
+  it('gives B the turn after A fails, retries A only for new pixels, and does not retry a failed B', async () => {
+    const { deps, renders } = fakeDeps();
+    const cache = new ThumbnailCache(deps);
+    cache.sync([photo('a', 1)]);
+    cache.sync([photo('a', 1), photo('b')]);
+    cache.sync([photo('a', 2), photo('b')]);
+    renders[0].fail();
+    await flush();
+    expect(started(renders)).toEqual(['a', 'b']);
+    renders[1].fail();
+    await flush();
+    expect(started(renders)).toEqual(['a', 'b', 'a']);
+    renders[2].fail();
+    await flush();
+    cache.sync([photo('a', 2), photo('b')]);
+    await flush();
+    expect(renders).toHaveLength(3);
+    cache.dispose();
+  });
+});
+
 describe('renderInBrowser resource handling (stubbed browser calls)', () => {
   type FakeCtx = { imageSmoothingEnabled: boolean; imageSmoothingQuality: string; drawImage: ReturnType<typeof vi.fn> };
   const encoded = new Blob(['thumb'], { type: 'image/webp' });
