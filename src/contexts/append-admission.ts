@@ -1,23 +1,42 @@
 /**
- * PEWORK-1443: admission for the mutable copy an append makes of its source, on the same ledger and with the same
- * retention as an open (`open-ticket.ts`). Reserved before the copy: the copy itself, plus the source that stands beside
- * it until the append settles. The source's share is returned then; the copy stays charged until its document is
- * disposed. Undo followed by a new edit closes the raster earlier than that; the charge stays, which only over-counts.
+ * PEWORK-1443: admission for the mutable copy an append makes of its source, on the same ledger as an open. Reserved
+ * before the copy: the copy itself, plus the source that stands beside it until the append settles. The source's share is
+ * returned then. The copy stays charged until it is closed, which the presentation scope does once no document names it.
  */
 import { LedgerError, rgba8Bytes } from '../engine/memory/architecture-workspace-memory-ledger.ts';
-import { reserveForHolder } from '../engine/memory/workspace-holder-lease.ts';
+import { reserveForHolder, type PendingHolder } from '../engine/memory/workspace-holder-lease.ts';
 import type { RasterCommandRefusal } from '../hooks/raster-command-refusal.ts';
-import { getAssetRegistry } from './asset-registry.ts';
 import type { ImageLayerSource } from './layer-types.ts';
 import { getWorkspaceLedger } from './open-admission-gate.ts';
-import { createOpenTicket, type OpenTicket } from './open-ticket.ts';
+
+export type AppendCharge = Readonly<{
+  /** Gives back everything still reserved; nothing once the copy is kept. */
+  abandon(): void;
+  /** Charges the published copy alone. The result closes it and only then returns the charge. */
+  keep(copy: ImageBitmap): (() => void) | undefined;
+}>;
 
 export type AppendAdmission =
-  Readonly<{ ok: true; ticket: OpenTicket }> | Readonly<{ ok: false; refusal: RasterCommandRefusal }>;
+  Readonly<{ ok: true; charge: AppendCharge }> | Readonly<{ ok: false; refusal: RasterCommandRefusal }>;
 
 const refused = (message: string): AppendAdmission => ({
   ok: false,
   refusal: { code: 'over-memory-budget', message },
+});
+
+const appendCharge = (pending: PendingHolder): AppendCharge => ({
+  abandon: () => {
+    if (pending.state === 'pending') pending.fail();
+  },
+  keep: (copy) => {
+    const acquired = pending.acquire(copy);
+    if (!acquired.ok) return undefined;
+    return () => {
+      // In this order, so that a close that throws leaves the bytes charged.
+      copy.close();
+      acquired.lease.release();
+    };
+  },
 });
 
 /** `null` when there is no ledger: the append is then not gated. Ask only for a source that will be copied. */
@@ -42,5 +61,5 @@ export function admitAppendCopy(source: ImageLayerSource['bitmap']): AppendAdmis
   if (!reserved.ok) {
     return refused('Layer not added: not enough memory. Try again when other work finishes, or close a photo.');
   }
-  return { ok: true, ticket: createOpenTicket(reserved.pending, getAssetRegistry()) };
+  return { ok: true, charge: appendCharge(reserved.pending) };
 }

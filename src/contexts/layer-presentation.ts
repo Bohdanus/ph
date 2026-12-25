@@ -5,6 +5,9 @@ import type { BitmapSource } from './general-types.ts';
 import type { Layer, LayerId, LayerSource, LayersRecord } from './layer-types.ts';
 import { isIdentityAffineTransform } from './affine-transform.ts';
 
+/** How an adopted raster is let go of: `release` runs instead of the close, under the document that published it. */
+export type BitmapLease = Readonly<{ documentId: string; release: () => void }>;
+
 /**
  * A request to promote a disposable presentation canvas into the published
  * runtime layer. `canvas` is the identity token: the promotion is refused

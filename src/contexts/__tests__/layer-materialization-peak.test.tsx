@@ -11,7 +11,8 @@ import * as historyUtils from '../history-utils.ts';
 import * as historyAppend from '../history-append.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
-import { captureDocumentSlice } from '../document-slice.ts';
+import { captureDocumentSlice, type DocumentSlice } from '../document-slice.ts';
+import { DocumentPresentationScope } from '../layer-presentation.ts';
 import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import Footer from '../../components/Footer/Footer.tsx';
 import type { ToolArgs } from '../tool-types.ts';
@@ -816,16 +817,28 @@ describe('append admission on the shared ledger (PEWORK-1443)', () => {
   );
   const footerCode = () => screen.queryByTestId('footer-command-status')?.getAttribute('data-code') ?? null;
   type Harness = ReturnType<typeof setup>;
-  const append = (harness: Harness, bitmap: unknown, name = 'Appended') => {
+  const append = (harness: Harness, bitmap: unknown, name = 'Appended', onAccepted?: () => void) => {
     let request!: Promise<boolean>;
     act(() => {
-      request = harness.result.current.layers.createLayerFromBitmap({
-        bitmap: bitmap as ImageBitmap,
-        name,
-        pos: box,
-      });
+      request = harness.result.current.layers.createLayerFromBitmap(
+        { bitmap: bitmap as ImageBitmap, name, pos: box },
+        false,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        onAccepted
+      );
     });
     return request;
+  };
+  /** Appends and waits, and returns the published copy. */
+  const appendCopy = async (harness: Harness, onAccepted?: () => void) => {
+    const request = append(harness, surface('#ff0000'), 'Appended', onAccepted);
+    await act(async () => {
+      expect(await request).toBe(true);
+    });
+    return harness.create.mock.results.at(-1)!.value as Promise<Bitmap>;
   };
   const settle = async (harness: Harness, index: number, request: Promise<boolean>, outcome = true) => {
     await act(async () => {
@@ -899,6 +912,7 @@ describe('append admission on the shared ledger (PEWORK-1443)', () => {
       expect(pending.map((item) => item.bitmap.close.mock.calls.length)).toEqual([0, 0]);
       expect(charged(ledger)).toEqual({ live: 2 * COPY, pending: 0 });
       harness.unmount();
+      expect(pending.map((item) => item.bitmap.close.mock.calls.length)).toEqual([1, 1]);
       expect(charged(ledger)).toEqual(nothing);
     } finally {
       done(harness, id);
@@ -1130,21 +1144,213 @@ describe('append admission on the shared ledger (PEWORK-1443)', () => {
     ],
     ['replaced', (harness: Harness, id: string) => act(() => replaceWith(harness, id + '-new'))],
     ['closed', (harness: Harness) => act(() => harness.result.current.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' }))],
-  ])('keeps the copy charged until its document is %s', async (name, leave) => {
+    ['unmounted', (harness: Harness) => harness.unmount()],
+    [
+      'reset under the same id',
+      (harness: Harness, id: string) =>
+        act(() =>
+          harness.result.current.dispatch({
+            type: 'REPLACE_DOCUMENT',
+            payload: {
+              documentId: id,
+              history: [],
+              historyIndex: -1,
+              updates: { layers: {}, activeLayerId: null, hasImage: true },
+            },
+          })
+        ),
+    ],
+  ])('closes the copy and returns its charge only when its document is %s', async (name, leave) => {
     const id = 'pe1443-retained-' + name;
     const ledger = installLedger(PEAK);
     const harness = setup(id);
     try {
-      const request = append(harness, surface('#ff0000'));
-      await act(async () => {
-        expect(await request).toBe(true);
-      });
+      const copy = await appendCopy(harness);
       expect(charged(ledger)).toEqual({ live: COPY, pending: 0 });
+      expect(copy.close).not.toHaveBeenCalled();
       leave(harness, id, ledger);
+      expect(copy.close).toHaveBeenCalledOnce();
       expect(charged(ledger)).toEqual(nothing);
     } finally {
       done(harness, id, id + '-new');
     }
+  });
+
+  it('keeps the charge while the append can be redone, and returns it when a new edit discards it', async () => {
+    const id = 'pe1443-truncated';
+    const ledger = installLedger(PEAK);
+    const harness = setup(id);
+    const { result } = harness;
+    try {
+      const copy = await appendCopy(harness);
+      const layerId = result.current.store.activeLayerId!;
+      const refused = append(harness, surface('#0000ff'));
+      await act(async () => {
+        expect(await refused).toBe(false);
+      });
+      await act(async () => {
+        await result.current.history.undo();
+      });
+      expect(result.current.store.layers[layerId]).toBeUndefined();
+      expect(copy.close).not.toHaveBeenCalled();
+      expect(charged(ledger)).toEqual({ live: COPY, pending: 0 });
+      await act(async () => {
+        await result.current.history.redo();
+      });
+      expect(pixels(result.current.store.layers[layerId]!.bitmap)).toEqual(pixels(surface('#ff0000')));
+      await act(async () => {
+        await result.current.history.undo();
+      });
+      stagePreview(harness);
+      act(() => {
+        result.current.layers.commitDirtyTool();
+      });
+      expect(copy.close).toHaveBeenCalledOnce();
+      expect(charged(ledger)).toEqual(nothing);
+      await appendCopy(harness);
+      expect(charged(ledger)).toEqual({ live: COPY, pending: 0 });
+    } finally {
+      done(harness, id);
+    }
+  });
+
+  it.each(['deleted', 'merged'] as const)('keeps the charge of a %s layer that history can bring back', async (how) => {
+    const id = 'pe1443-' + how;
+    const ledger = installLedger(PEAK);
+    const harness = setup(id);
+    const { result } = harness;
+    try {
+      result.current.store.canvasRef.current = document.createElement('canvas');
+      const copy = await appendCopy(harness);
+      const layerId = result.current.store.activeLayerId!;
+      await act(async () => {
+        if (how === 'deleted') result.current.layers.removeLayer(layerId);
+        else expect(await result.current.layers.mergeAllLayers()).not.toBeNull();
+      });
+      expect(result.current.store.layers[layerId]).toBeUndefined();
+      expect(copy.close).not.toHaveBeenCalled();
+      expect(charged(ledger)).toEqual({ live: COPY, pending: 0 });
+      await act(async () => {
+        await result.current.history.undo();
+      });
+      expect(pixels(result.current.store.layers[layerId]!.bitmap)).toEqual(pixels(surface('#ff0000')));
+      expect(charged(ledger)).toEqual({ live: COPY, pending: 0 });
+    } finally {
+      done(harness, id);
+    }
+  });
+
+  it('neither strands nor closes a copy whose adoption arrives in the workspace shell', async () => {
+    const id = 'pe1443-shell-adopt';
+    const ledger = installLedger(PEAK);
+    const harness = setup(id);
+    const { result } = harness;
+    let incoming!: DocumentSlice;
+    try {
+      const copy = await appendCopy(harness, () => {
+        incoming = captureDocumentSlice(result.current.store.getCurrentState());
+        result.current.dispatch({ type: 'PARK_LIVE_DOCUMENT' });
+      });
+      expect(result.current.store.getCurrentState().documentId).not.toBe(id);
+      expect(copy.close).not.toHaveBeenCalled();
+      expect(charged(ledger)).toEqual({ live: COPY, pending: 0 });
+      act(() => {
+        result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming } });
+      });
+      expect(result.current.store.getCurrentState().documentId).toBe(id);
+      expect(copy.close).not.toHaveBeenCalled();
+      expect(pixels(result.current.store.layers[result.current.store.activeLayerId!]!.bitmap)).toEqual(
+        pixels(surface('#ff0000'))
+      );
+      act(() => {
+        replaceWith(harness, id + '-new');
+      });
+      expect(copy.close).toHaveBeenCalledOnce();
+      expect(charged(ledger)).toEqual(nothing);
+    } finally {
+      done(harness, id, id + '-new');
+    }
+  });
+
+  it.each([
+    ['during the disposal of the live document', true],
+    ['for a document that is already gone', false],
+  ])('does not drop a leased adoption made %s', (_name, duringDisposal) => {
+    const id = 'pe1443-adopt-' + duringDisposal;
+    const harness = setup(id);
+    const bitmap = { width: 2, height: 2, close: vi.fn() } as unknown as ImageBitmap;
+    const release = vi.fn();
+    const adopt = () => harness.result.current.store.adoptLayerBitmaps([bitmap], { documentId: id, release });
+    try {
+      if (duringDisposal) getAssetRegistry().attachDocumentRelease(id, adopt);
+      act(() => {
+        replaceWith(harness, id + '-new');
+      });
+      if (!duringDisposal) act(adopt);
+      expect(release).toHaveBeenCalledOnce();
+    } finally {
+      done(harness, id, id + '-new');
+    }
+  });
+
+  it('hands the copy over even when the acceptance callback throws', async () => {
+    const id = 'pe1443-callback';
+    const ledger = installLedger(PEAK);
+    const harness = setup(id);
+    const failure = new Error('injected acceptance failure');
+    try {
+      const request = append(harness, surface('#ff0000'), 'Appended', () => {
+        throw failure;
+      });
+      await act(async () => {
+        await expect(request).rejects.toBe(failure);
+      });
+      expect(charged(ledger)).toEqual({ live: COPY, pending: 0 });
+      act(() => {
+        replaceWith(harness, id + '-new');
+      });
+      expect(charged(ledger)).toEqual(nothing);
+    } finally {
+      done(harness, id, id + '-new');
+    }
+  });
+
+  it('keeps the charge and reports when closing the copy throws', async () => {
+    const id = 'pe1443-close-throws';
+    const ledger = installLedger(PEAK);
+    const harness = setup(id);
+    const failure = new Error('injected close failure');
+    try {
+      const copy = await appendCopy(harness);
+      copy.close.mockImplementation(() => {
+        throw failure;
+      });
+      const reported = vi.spyOn(console, 'error').mockImplementation(() => {});
+      act(() => {
+        replaceWith(harness, id + '-new');
+      });
+      expect(reported).toHaveBeenCalledWith(expect.any(String), failure);
+      expect(charged(ledger)).toEqual({ live: COPY, pending: 0 });
+    } finally {
+      // The bytes are stuck by design, so the policy would refuse to be removed after this test.
+      vi.spyOn(ledger, 'snapshot').mockReturnValue({ ...ledger.snapshot(), liveAllocations: 0, openReservations: 0 });
+      done(harness, id, id + '-new');
+    }
+  });
+
+  it('runs a lease when the presentation scope is disposed, or already was', () => {
+    const scope = new DocumentPresentationScope();
+    const bitmap = () => ({ width: 1, height: 1, close: vi.fn() }) as unknown as ImageBitmap;
+    const held = bitmap();
+    const release = vi.fn();
+    const late = vi.fn();
+    scope.trackPublishedLease('one', held, release);
+    expect(release).not.toHaveBeenCalled();
+    scope.dispose();
+    scope.trackPublishedLease('two', bitmap(), late);
+    expect(release).toHaveBeenCalledOnce();
+    expect(late).toHaveBeenCalledOnce();
+    expect(held.close).not.toHaveBeenCalled();
   });
 
   it('returns the charge when the copy cannot be allocated, and a retry succeeds', async () => {

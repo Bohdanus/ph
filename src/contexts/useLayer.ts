@@ -103,7 +103,7 @@ import type {
 import { createHistoryItem } from './history-utils.ts';
 import { planHistoryAppend } from './history-append.ts';
 import { derivedLayerPropertyPatch, isSetLayerPropertiesAction, layerPropertyKeyFor } from './history-adapter.ts';
-import type { LayerPresentationRequest } from './layer-presentation.ts';
+import type { BitmapLease, LayerPresentationRequest } from './layer-presentation.ts';
 import {
   drawEvaluatedPresentation,
   evaluatePresentation,
@@ -460,10 +460,11 @@ export const useLayers = () => {
    * bitmap, so an import registered before its `REPLACE_DOCUMENT` would be filed
    * under the outgoing document id and closed by that document's release.
    */
-  const adoptLayerBitmaps = (bitmaps: readonly BitmapSource[]) => {
+  const adoptLayerBitmaps = (bitmaps: readonly BitmapSource[], lease?: BitmapLease) => {
     const distinct = [...new Set(bitmaps)];
     if (!distinct.length) return;
-    storeAdoptLayerBitmaps(distinct);
+    if (lease) storeAdoptLayerBitmaps(distinct, lease);
+    else storeAdoptLayerBitmaps(distinct);
   };
 
   /**
@@ -726,13 +727,21 @@ export const useLayers = () => {
       return false;
     }
     if (!replaceDocument) retireCommandStatusFor(documentStatusScope(requestState));
-    const ticket = admission?.ticket;
+    const charge = admission?.charge;
 
     let bitmap: ImageLayerSource['bitmap'] | undefined;
     let publication: { layerId: LayerId; history: ReturnType<typeof getCurrentState>['history'] } | null = null;
     let transferred = false;
-    const keepCharged = (copy: ImageLayerSource['bitmap']) =>
-      ticket?.adopt(requestDocumentId, copy as ImageBitmap, copy.width, copy.height);
+    // The published raster changes hands: the presentation scope gets it, and its charge with it.
+    const handOver = (published: ImageLayerSource['bitmap']) => {
+      const release = charge?.keep(published as ImageBitmap);
+      try {
+        onBitmapAccepted?.();
+      } finally {
+        // The layer, source and history aliases name the same raster.
+        adoptLayerBitmaps([published], release && { documentId: requestDocumentId, release });
+      }
+    };
     try {
       // When the render is stale but there is no staged tool work, the dirty
       // commit would be a no-op. Skip that stale closure and let the append below
@@ -793,24 +802,19 @@ export const useLayers = () => {
         currentLayers
       );
       transferred = true;
-      keepCharged(bitmap);
-      onBitmapAccepted?.();
-      // The layer, source and history aliases name the same raster.
-      adoptLayerBitmaps([bitmap]);
+      handOver(bitmap);
       return true;
     } finally {
       if (!transferred && bitmap) {
         if (publication && isPublishedImage(publication.layerId, bitmap, publication.history)) {
           // A post-publication failure leaves the new layer and history live.
-          keepCharged(bitmap);
-          onBitmapAccepted?.();
-          adoptLayerBitmaps([bitmap]);
+          handOver(bitmap);
         } else if (ownsMaterializedBitmap) {
           (bitmap as ImageBitmap).close();
         }
       }
-      // Only now that the copy is gone or was never made; a no-op once the charge moved to the document.
-      ticket?.fail();
+      // Only now that the copy is gone or was never made; a no-op once the charge moved to the published copy.
+      charge?.abandon();
     }
   };
   const buildLayerFromTool = (
