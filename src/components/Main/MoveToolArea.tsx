@@ -194,17 +194,11 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
    * A layer move and a layer resize both write the document from
    * `onChangeEnd`, which `useRect` calls on release, so the press-to-release
    * window is exactly the window a document-mutating shortcut would corrupt. The
-   * claim is taken only when an interaction is actually active AND the press was
-   * one `useRect` could have started: a press that hit no layer starts no gesture,
-   * and a non-primary or second press is refused by `useRect.onPointerDown` —
-   * but that refusal is not visible here, because its return value cannot tell
-   * "refused" from "swallowed the press as a layer selection", both of which are
-   * `false`. So the same rule is read directly, BEFORE the delegation flips
-   * `isMouseDown` and after which the flag can no longer tell the two apart. This
-   * is `RectangularSelectionToolArea`'s rule, for the same reason.
+   * claim is taken only when an interaction is actually active: a press that hit
+   * no layer starts no gesture. A non-primary or second press never gets this
+   * far — `handlePointerDown` returns before it selects or starts anything.
    */
-  function claimDocumentGestureForPress(pointerId: number | null, startsGesture: boolean) {
-    if (!startsGesture) return;
+  function claimDocumentGestureForPress(pointerId: number | null) {
     if (!isInteractionActiveRef.current) return;
     if (claimDocumentGesture('layer-transform', pointerId)) {
       claimedPointerIdRef.current = pointerId;
@@ -414,14 +408,15 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     lastHoverRef.current = null;
     if (isSecondaryClick(event)) return;
 
-    // Whether this press could start a gesture at all, read BEFORE the delegation.
-    // `useRect.onPointerDown` refuses a non-primary button and a second pointer, and
-    // a press it refused starts nothing — so a right-click on a layer must not
-    // claim here either, or the claim would refuse every document-mutating
-    // shortcut until some later drag happened to release it.
-    const startsGesture = event.button === 0 && !isMouseDown.current;
+    // Only the primary button selects or drags. `useRect` refuses any other press, so an interaction
+    // started for one would never end, and the next drag on empty canvas would resize that layer.
+    // `useRect` is still told: a refused press is where it sweeps what an earlier gesture left.
+    if (event.button !== 0) {
+      handlePointerDown_useRect(event);
+      return;
+    }
 
-    if (startsGesture && moveSelection.start(event, documentPointOf(event))) {
+    if (moveSelection.start(event, documentPointOf(event))) {
       ants.clear();
       return;
     }
@@ -448,7 +443,7 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
       // The resize half of the gesture, and the reason this claim is taken on
       // both exits of the press rather than at the end of this function: the
       // drag-handle branch returns here, and it is a drag like any other.
-      claimDocumentGestureForPress(pointerId, startsGesture);
+      claimDocumentGestureForPress(pointerId);
       return;
     }
 
@@ -473,7 +468,7 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     // The selection half. A press on no layer and a press on the bedrock layer
     // both leave `isInteractionActiveRef` false, so neither takes a claim: there
     // is no gesture here for the keyboard to wait on.
-    claimDocumentGestureForPress(pointerId, startsGesture);
+    claimDocumentGestureForPress(pointerId);
   }
 
   function updateHover(hover: HoverPoint, isInverted: boolean) {
