@@ -5,6 +5,9 @@ import Main from '../Main.tsx';
 import DesktopHeader from '../../DesktopHeader/DesktopHeader.tsx';
 import WorkspaceCarousel from '../../PhotoCarousel/WorkspaceCarousel.tsx';
 import { MobileMenuDrawer } from '../../Mobile/MobileMenuDrawer.tsx';
+import { MobileLayersDrawer } from '../../Mobile/MobileLayersDrawer.tsx';
+import { setExportMemoryPolicy } from '../../../contexts/export-memory-gate.ts';
+import { WorkspaceMemoryLedger } from '../../../engine/memory/architecture-workspace-memory-ledger.ts';
 import { StoreProvider, useStore, type Action } from '../../../contexts/StoreContext.tsx';
 import { WorkspaceProvider, useEditorWorkspace, type EditorWorkspace } from '../../../contexts/WorkspaceContext.tsx';
 import { UnsavedChangesProvider } from '../../../contexts/UnsavedChangesContext.tsx';
@@ -28,7 +31,9 @@ vi.mock('../../../contexts/ThemeContext.tsx', () => ({
   useTheme: () => ({ theme: 'light', toggleTheme: vi.fn() }),
 }));
 vi.mock('../../../contexts/AutoSaveContext.tsx', () => ({ useAutoSave: () => ({ isCheckingAutosave: false }) }));
-vi.mock('../../../contexts/useCurrentTool.tsx', () => ({ useCurrentTool: () => ({ patchToolArgs: vi.fn() }) }));
+vi.mock('../../../contexts/useCurrentTool.tsx', () => ({
+  useCurrentTool: () => ({ patchToolArgs: vi.fn(), toolArgs: { toolName: 'draw' } }),
+}));
 vi.mock('../../../hooks/useWorkspaceFitScale.ts', () => ({ useWorkspaceFitScale: () => 1 }));
 // The fixture's photos mount a tool area that needs the real tool provider; no tool is used here.
 vi.mock('../DrawToolArea.tsx', () => ({ DrawToolArea: () => null }));
@@ -115,9 +120,16 @@ const drop = () => {
   return fireEvent.drop(screen.getByRole('main'), { dataTransfer: { types: ['Files'], files: [file] } });
 };
 
-afterEach(() => {
+afterEach(async () => {
   loadDocumentFile.mockReset();
   vi.restoreAllMocks();
+  // An activation returns its memory after the paint; a policy cannot be removed before that.
+  await act(async () => {
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 40);
+    });
+  });
+  setExportMemoryPolicy(null);
 });
 
 describe('parked photos with nothing active', () => {
@@ -211,5 +223,73 @@ describe('parked photos with nothing active', () => {
       expect(item).toHaveAccessibleDescription(REASON);
     }
     expect(screen.getByText(REASON)).toBeInTheDocument();
+  });
+
+  it('disables Save, which would do nothing, in both menus', () => {
+    mount(<MobileMenuDrawer isOpen onClose={() => {}} />);
+    parkLive();
+    fileMenu();
+    for (const testId of ['header-file-save-button', 'mobile-menu-save-button']) {
+      expect(screen.getByTestId(testId)).toBeDisabled();
+      expect(screen.getByTestId(testId)).toHaveAccessibleDescription(REASON);
+    }
+  });
+
+  it('disables the Image adjustments and Free Transform, which would do nothing', () => {
+    mount();
+    parkLive();
+    fireEvent.click(screen.getByTestId('header-image-menu-button'));
+    fireEvent.click(screen.getByTestId('image-menu-adjustments-button'));
+    for (const slug of ['brightness-contrast', 'curves', 'desaturate', 'invert']) {
+      const item = screen.getByTestId(`image-menu-adjustments-${slug}-button`);
+      expect(item).toBeDisabled();
+      expect(item).toHaveAccessibleDescription(REASON);
+    }
+    expect(screen.getByText(REASON)).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('header-edit-menu-button'));
+    expect(screen.getByTestId('edit-menu-free-transform-button')).toBeDisabled();
+    expect(screen.getByTestId('edit-menu-free-transform-button')).toHaveAccessibleDescription(REASON);
+    expect(screen.getByText(REASON)).toBeInTheDocument();
+  });
+
+  it('leaves those commands as they were with a photo on screen', () => {
+    mount();
+    act(() => handle.dispatch({ type: 'REPLACE_DOCUMENT', payload: payload('a') }));
+    fireEvent.click(screen.getByTestId('header-file-menu-button'));
+    expect(screen.getByTestId('header-file-save-button')).toBeEnabled();
+    fireEvent.click(screen.getByTestId('header-edit-menu-button'));
+    expect(screen.getByTestId('edit-menu-free-transform-button')).toBeEnabled();
+    expect(screen.queryByText(REASON)).toBeNull();
+  });
+
+  it('disables New Layer in the mobile layers drawer, with the reason shown', () => {
+    mount(<MobileLayersDrawer isOpen onClose={() => {}} />);
+    parkLive();
+    const add = screen.getByTestId('mobile-add-layer-button');
+    expect(add).toBeDisabled();
+    expect(add).toHaveAccessibleDescription(REASON);
+    expect(screen.getByText(REASON)).toBeInTheDocument();
+  });
+
+  it('moves focus to the canvas area, not the body, when the only parked photo is opened', async () => {
+    setExportMemoryPolicy({
+      ledger: new WorkspaceMemoryLedger(1_000_000),
+      canvasCopies: 1,
+      encoderCopies: 0,
+      qualified: true,
+    });
+    mount(<WorkspaceCarousel />);
+    parkLive();
+    await act(async () => {
+      await handle.owner.closePhoto(handle.owner.workspace.getSnapshot().sessions[1]!.id, async () => 'discard');
+    });
+    const survivor = screen.getByRole('tab');
+    act(() => survivor.focus());
+    await act(async () => {
+      fireEvent.keyDown(survivor, { key: 'Enter' });
+    });
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(handle.store.getCurrentState().hasImage).toBe(true);
+    expect(screen.getByRole('main')).toHaveFocus();
   });
 });

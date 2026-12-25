@@ -189,6 +189,7 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
           <button
             type="button"
             disabled={!hasImage}
+            aria-describedby={parkedShell ? 'mobile-menu-parked-reason' : undefined}
             onClick={handleSave}
             data-testid="mobile-menu-save-button"
             className={ITEM_CLASS}

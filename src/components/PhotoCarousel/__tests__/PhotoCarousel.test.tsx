@@ -751,3 +751,49 @@ describe('wheelScroll rules', () => {
     expect(stripWheelDelta(wheel(-120), { ...strip, scrollLeft: 1200 })).toBe(-120);
   });
 });
+
+describe('a close control pressed twice, or renamed under the press', () => {
+  const lensClose = () =>
+    within(screen.getAllByTestId('photo-carousel-lens-item')[0]!).getByTestId('photo-carousel-lens-close');
+
+  it('ignores the second click of a double click, on the cell and on its magnified twin', () => {
+    mount([A, B, C]);
+    for (const control of [closers()[0]!, lensClose()]) {
+      fireEvent.click(control, { detail: 2 });
+      fireEvent.click(control, { detail: 3 });
+    }
+    expect(onRequestClose).not.toHaveBeenCalled();
+    fireEvent.click(closers()[0]!, { detail: 1 });
+    fireEvent.click(lensClose(), { detail: 1 });
+    expect(onRequestClose.mock.calls).toEqual([['a'], ['a']]);
+  });
+
+  it.each([
+    ['the cell, by pointer', () => closers()[0]!, (control: HTMLElement) => fireEvent.pointerDown(control)],
+    ['the cell, by Space', () => closers()[0]!, (control: HTMLElement) => fireEvent.keyDown(control, { key: ' ' })],
+    ['the twin', lensClose, (control: HTMLElement) => fireEvent.pointerDown(control)],
+  ])('asks for nothing when the photo turned dirty during a press on %s', (_, find, begin) => {
+    const { rerenderWith } = mount([A, B]);
+    const control = find();
+    begin(control);
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
+    fireEvent.click(control);
+    expect(onRequestClose).not.toHaveBeenCalled();
+    begin(control);
+    fireEvent.click(control);
+    expect(onRequestClose.mock.calls).toEqual([['a']]);
+  });
+});
+
+describe('a click with no press of its own', () => {
+  it('is judged by what the control says now, after an earlier press was refused', () => {
+    const { rerenderWith } = mount([A, B]);
+    fireEvent.pointerDown(closers()[0]!);
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
+    fireEvent.click(closers()[0]!);
+    expect(onRequestClose).not.toHaveBeenCalled();
+    // As assistive technology clicks: no pointer or key comes first.
+    fireEvent.click(closers()[0]!);
+    expect(onRequestClose.mock.calls).toEqual([['a']]);
+  });
+});
