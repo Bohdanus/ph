@@ -166,6 +166,16 @@ const REVIEWED = {
       'Pure console-probe tests over injected Chromium, context, page and listener fakes; the test performs no filesystem, network or subprocess operations.',
     patterns: ``,
   },
+  'agent-board-identity.test.mjs': {
+    scope:
+      'Pure identity-resolution tests over injected agent, environment and session values; the working directory is a path that does not exist, so no repository is read and no filesystem write, network or subprocess is performed by the test.',
+    patterns: ``,
+  },
+  'agent-board-identity.open-defect.test.mjs': {
+    scope:
+      'Pure identity-resolution tripwire over injected names; the working directory is a path that does not exist, so no repository is read and nothing is written.',
+    patterns: ``,
+  },
   'agent-board.test.mjs': {
     scope: 'Temporary board directories and in-memory/test-owned databases; CLI children use the test board.',
     patterns: `database-open:DatabaseSync:write-capable=9 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=13 filesystem-write:mkdirSync=30 filesystem-write:writeFileSync=2 subprocess:execFileSync=8 filesystem-write:symlinkSync=1 subprocess:spawn=2`,
@@ -276,6 +286,16 @@ const REVIEWED = {
     scope:
       'Writes only through the shared fixtures/ci-temp-repo.mjs helper (one throwaway repository in a unique OS temporary directory, removed in afterAll); this file itself only reads and hashes the files of that directory and calls the read-only range and history helpers. No direct filesystem write, hook, network or database access.',
     patterns: '',
+  },
+  'ci-reconcile-window-coverage.test.mjs': {
+    scope:
+      'Pure window-coverage reducer and fixture-parser tests over in-memory attempt, report and receipt fixtures and a fixed-seed generator; no filesystem, network or subprocess operations.',
+    patterns: ``,
+  },
+  'ci-reconcile-window-coverage.open-defect.test.mjs': {
+    scope:
+      'Pure window-coverage reducer tripwire that temporarily replaces String.prototype.localeCompare and restores it in finally; no filesystem, network or subprocess operations.',
+    patterns: ``,
   },
   'ci-reconcile.test.mjs': {
     scope:
@@ -1014,7 +1034,7 @@ const REVIEWED = {
   'main-landing-blocked-recovery.test.mjs': {
     scope:
       'Blocked-landing recovery tests create temporary Git repositories with fabricated lease records under unique OS temporary directories (mkdtempSync). afterEach thaws their recovery replacements before removing the fixtures.',
-    patterns: `filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=5 filesystem-write:writeFileSync=20 subprocess:spawnSync=3`,
+    patterns: `filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=8 filesystem-write:writeFileSync=21 subprocess:spawnSync=3`,
   },
   'kilo-project-boundary.test.mjs': {
     scope:
