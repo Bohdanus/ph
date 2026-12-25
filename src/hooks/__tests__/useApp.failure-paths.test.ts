@@ -1,6 +1,6 @@
 import { publishDocumentSurfaces, registerDocumentSurface } from '../../util/document-surfaces.ts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useApp, type UseAppType } from '../useApp.ts';
+import { useApp, type DocumentImportOptions, type UseAppType } from '../useApp.ts';
 import { createMockImageBitmap } from '@/__tests__/fixtures/canvas.ts';
 import { createMockLayer } from '@/__tests__/fixtures/layer.ts';
 import type { Selection } from '../../contexts/general-types.ts';
@@ -99,8 +99,8 @@ function createPsdDocument(): PsdDocument {
   return { size: { width: 20, height: 30 }, warnings: [], layers: { top: layer } };
 }
 
-function useUploadPsd(): Promise<boolean> {
-  return useApp().setImageFromUpload({ fileName: 'design.psd', document: createMutablePsdDocument() });
+function useUploadPsd(options?: DocumentImportOptions): Promise<boolean> {
+  return useApp().setImageFromUpload({ fileName: 'design.psd', document: createMutablePsdDocument() }, options);
 }
 
 describe('useApp failure paths', () => {
@@ -469,6 +469,52 @@ describe('useApp failure paths', () => {
       await expect(useUploadPsd()).resolves.toBe(true);
 
       expect(made[0]!.close).not.toHaveBeenCalled();
+      expect(harness.adoptLayerBitmaps).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      ['a normal import', () => publishOnReplace()],
+      [
+        'a dispatch that throws after it committed',
+        () =>
+          harness.dispatch.mockImplementation((action: { type: string; payload: { documentId: string } }) => {
+            harness.state.documentId = action.payload.documentId;
+            throw new Error('post-commit failure');
+          }),
+      ],
+      [
+        'an adoption that throws after publication',
+        () => {
+          publishOnReplace();
+          harness.adoptLayerBitmaps.mockImplementationOnce(() => {
+            throw new Error('adoption failed');
+          });
+        },
+      ],
+    ])('gives one receipt naming the published document for %s (PEWORK-1425)', async (_name, arrange) => {
+      stubRasters();
+      arrange();
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const onPublished = vi.fn();
+      await expect(useUploadPsd({ onPublished })).resolves.toBe(true);
+      expect(onPublished.mock.calls).toEqual([[{ documentId: harness.state.documentId }]]);
+      expect(harness.state.documentId).not.toBe('uninitialized');
+    });
+
+    it('gives no receipt when the store refused the document, and survives a receipt handler that throws (PEWORK-1425)', async () => {
+      const made = stubRasters();
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const onPublished = vi.fn(() => {
+        throw new Error('handler failed');
+      });
+      harness.dispatch.mockImplementation(() => undefined);
+      await expect(useUploadPsd({ onPublished })).rejects.toThrow('Document replacement was refused');
+      expect(onPublished).not.toHaveBeenCalled();
+
+      publishOnReplace();
+      await expect(useUploadPsd({ onPublished })).resolves.toBe(true);
+      expect(onPublished).toHaveBeenCalledOnce();
+      expect(made[1]!.close).not.toHaveBeenCalled();
       expect(harness.adoptLayerBitmaps).toHaveBeenCalledOnce();
     });
   });
