@@ -7,11 +7,14 @@
  * themselves, and the browser may re-decode when it evicts them. The editor already treats memory as the scarce thing
  * (a photo is closed under pressure rather than allocating another canvas), so the carousel must not add to it.
  *
- * WHAT IT COSTS INSTEAD. One decode per photo, ever, and the decode is asked to produce the small size directly
- * (`createImageBitmap` with resize options lets the decoder scale while decoding, which for JPEG is a fraction of a full
- * decode and runs off the main thread). The result is a bitmap of at most `THUMBNAIL_MAX_EDGE` px, about 100-250 KB
- * decoded and 5-20 KB encoded, so thirty photos add a few megabytes. Only the active photo can change, so a refresh
- * after edits is a single `drawImage` down-scale of the document's canvas into a small canvas, debounced.
+ * WHAT IT COSTS INSTEAD. The carousel's source is a canvas of at most `THUMBNAIL_MAX_EDGE` px copied from the live
+ * photo's document canvas (`useWorkspaceThumbnails.ts`), so no file is decoded for it. Each copy is at most 256 KB of
+ * pixels (its encoded WebP is kept beside it), so thirty photos add under ten megabytes of pixels. Only the active photo
+ * can change. A new copy of it is taken on every committed paint, not debounced, also while it is the only photo and the
+ * feature is on; only the encode is debounced.
+ *
+ * A Blob source is also accepted and decoded with resize options. That bounds what is kept, not what the decoder may
+ * allocate on the way: a browser is free to decode in full and then scale.
  *
  * RULES (the carousel contract): thumbnails are bounded derived data; nothing is allocated for a photo that was closed;
  * a result that arrives after a close or after newer pixels is thrown away; nothing new is started while `paused`
@@ -59,7 +62,7 @@ export async function renderInBrowser(source: ThumbnailSource, width: number, he
   let bitmap: ImageBitmap | null = null;
   let drawable: CanvasImageSource;
   if (typeof Blob !== 'undefined' && source instanceof Blob) {
-    // The decoder produces the small size itself; the full-size pixels never exist.
+    // Asks the decoder for the small size. This is a request, not a bound on the decoder's own peak memory.
     bitmap = await createImageBitmap(source, { resizeWidth: width, resizeHeight: height, resizeQuality: 'medium' });
     drawable = bitmap;
   } else {

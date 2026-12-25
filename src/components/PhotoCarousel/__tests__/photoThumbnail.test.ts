@@ -164,6 +164,30 @@ describe('ThumbnailCache', () => {
     cache.dispose();
   });
 
+  it.each([
+    ['settles during the pause', true],
+    ['is still held when the pause ends', false],
+  ])('renders a photo that became ready during a pause once, when the encode before it %s', async (_name, early) => {
+    const { deps, renders } = fakeDeps();
+    const cache = new ThumbnailCache(deps);
+    cache.sync([req('a', 7)]);
+    cache.sync([req('a', 7), req('b', 7)], true);
+    if (early) renders[0].finish();
+    await flush();
+    expect(renders).toHaveLength(1);
+    const resumed = [req('a', 7), req('b', 7)];
+    cache.sync(resumed);
+    renders[0].finish();
+    await flush();
+    expect(renders).toHaveLength(2);
+    renders[1].finish();
+    await flush();
+    cache.sync(resumed);
+    expect(renders).toHaveLength(2);
+    expect([...cache.getSnapshot().keys()]).toEqual(['a', 'b']);
+    cache.dispose();
+  });
+
   it('starts nothing while paused, and resumes afterwards', async () => {
     const { deps, renders } = fakeDeps();
     const cache = new ThumbnailCache(deps);
