@@ -71,7 +71,20 @@
  * a browser does later, so the stricter reading (the scheduling effect of the restored key finding its key already
  * booked and arming nothing) is not shown here; a mounted browser schedule would be needed for it.
  *
- * NOT COVERED (each needs something this harness lacks): a real IndexedDB transaction and reload (browser test);
+ * CHECKPOINT MAP (which group or title answers which place a save can be overtaken or fail):
+ *   capture      'checkpoint 1' titles; the throwing capture in 'a failed save of B'.
+ *   encode       'checkpoint 2' titles; 'begins while B is being encoded'; the rejected encode.
+ *   queue        'checkpoint 3' titles; 'begins while B waits behind a clear'; 'a write that was skipped'.
+ *   transaction  the 'checkpoint 4' groups; 'a failed write'; the aborted transaction.
+ *   booked as saved (time and dirty key)  'a failed save of B', 'a write that was skipped', 'a write refused'.
+ * Real IndexedDB and reload: `e2e/autosave-accepted-state.spec.ts` (accepted Undo) and
+ * `e2e/autosave-storage-native-abort.spec.ts` (aborted put keeps the earlier record).
+ *
+ * Negative controls (25 Dec 2026, on `AutoSaveContext.tsx`): capturing before the provisional check fails the
+ * 'not captured' test alone; booking a failed save in either catch block fails all six 'a failed save of B' tests;
+ * a provisional check that always says no fails 16 tests.
+ *
+ * NOT COVERED (each needs something this harness lacks):a real IndexedDB transaction and reload (browser test);
  * a real PSD encode (`psd-utils.test.ts`); the real store's provisional-state sequence (this file drives
  * `historyIndex` directly; the sequence itself is `architecture-history-overlap.test.tsx`); decline/retry and
  * multi-photo recovery policy, which are not decided here.
@@ -615,6 +628,16 @@ describe('PEWORK-302: a provisional state is never captured, encoded, queued or 
     expect(slotState()).toEqual(['C', 3]);
   });
 
+  it('checkpoint 1: a provisional B is not captured: the layers are not even read', async () => {
+    const p = await storedAThenB();
+    await provisional(p, 'B');
+    await advance(30_000);
+    expect(layersMock).toHaveBeenCalledTimes(1); // only A's capture
+    await settle();
+    await advance(2_000);
+    expect(layersMock).toHaveBeenCalledTimes(2); // B's, once it is accepted
+  });
+
   it('A stored, B provisional through the whole debounce and interval, then withdrawn to A: the slot never held B', async () => {
     const p = await storedAThenB();
     await provisional(p, 'B');
@@ -969,6 +992,65 @@ describe('a failed write', () => {
     await flush();
     await advance(120_000);
     expect(slotState()).toEqual(['B', 2]);
+  });
+});
+
+describe('a failed save of B, at each checkpoint, is not booked as a save', () => {
+  /** Arms one failure for the next save and names the message the provider logs when it happens. */
+  const FAILURES: [string, () => string][] = [
+    [
+      'checkpoint 1: the capture throws',
+      () => {
+        layersMock.mockImplementationOnce(() => {
+          throw new Error('capture');
+        });
+        return 'AutoSave: Failed to prepare document layers';
+      },
+    ],
+    [
+      'checkpoint 2: the encode rejects',
+      () => {
+        savePsdMock.mockRejectedValueOnce(new Error('encode'));
+        return 'AutoSave: Failed to serialize or store document';
+      },
+    ],
+    [
+      'checkpoint 4: the transaction aborts',
+      () => {
+        saveAutosaveMock.mockRejectedValueOnce(new Error('abort'));
+        return 'AutoSave: Failed to serialize or store document';
+      },
+    ],
+  ];
+
+  async function failedB(arm: () => string) {
+    const p = await storedAThenB();
+    const message = arm();
+    await p.show('B');
+    await advance(11_000);
+    // The injected failure really happened, once, and A is still what is stored.
+    expect(console.error).toHaveBeenCalledTimes(1);
+    expect(console.error).toHaveBeenCalledWith(message, expect.any(Error));
+    expect(world.writes).toEqual(['A']);
+    expect(slotState()).toEqual(['A', 1]);
+    return p;
+  }
+
+  it.each(FAILURES)('%s: the next state waits only for its debounce, not for the 10 s interval', async (_name, arm) => {
+    const p = await failedB(arm);
+    await p.show('C');
+    await advance(1_100);
+    expect(slotState()).toEqual(['C', 3]);
+  });
+
+  it.each(FAILURES)('%s: B is not marked saved, so returning to it writes it', async (_name, arm) => {
+    const p = await failedB(arm);
+    await p.show('A');
+    await advance(11_000); // nothing is left armed for the stored A
+    await p.show('B');
+    await advance(11_000);
+    expect(slotState()).toEqual(['B', 2]);
+    expect(world.writes).toEqual(['A', 'B']);
   });
 });
 
