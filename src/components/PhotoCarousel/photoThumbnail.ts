@@ -47,6 +47,19 @@ export function thumbnailSize(
   return { width: Math.max(1, Math.round(width * k)), height: Math.max(1, Math.round(height * k)) };
 }
 
+/**
+ * Gives back the pixels of a small canvas that a fault left unused; never one that anything still reads. It does not
+ * throw, so it cannot replace the fault being handled.
+ */
+export function releaseCanvas(canvas: HTMLCanvasElement): void {
+  try {
+    canvas.width = 0;
+    canvas.height = 0;
+  } catch {
+    // The collector gets it later.
+  }
+}
+
 /** The browser calls the cache uses, injectable so it can be tested without a browser. */
 export type ThumbnailDeps = {
   render: (source: ThumbnailSource, width: number, height: number) => Promise<Blob>;
@@ -68,8 +81,10 @@ export async function renderInBrowser(source: ThumbnailSource, width: number, he
   } else {
     drawable = source as CanvasImageSource;
   }
+  let canvas: HTMLCanvasElement | null = null;
+  let encoded = false;
   try {
-    const canvas = document.createElement('canvas');
+    canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
     const ctx = canvas.getContext('2d');
@@ -77,14 +92,18 @@ export async function renderInBrowser(source: ThumbnailSource, width: number, he
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(drawable, 0, 0, width, height);
-    return await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob(
-        (blob) => (blob ? resolve(blob) : reject(new Error('Thumbnail encoding failed'))),
+    const surface = canvas;
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      surface.toBlob(
+        (made) => (made ? resolve(made) : reject(new Error('Thumbnail encoding failed'))),
         'image/webp',
         0.82
       );
     });
+    encoded = true;
+    return blob;
   } finally {
+    if (canvas && !encoded) releaseCanvas(canvas);
     bitmap?.close();
   }
 }
@@ -155,7 +174,7 @@ export class ThumbnailCache {
     for (const [id, entry] of this.entries) {
       if (next.has(id)) continue;
       if (entry.timer !== null) clearTimeout(entry.timer);
-      if (entry.url !== null) this.deps.revokeObjectURL(entry.url);
+      if (entry.url !== null) this.revoke(entry.url);
       this.entries.delete(id);
       changed = true;
     }
@@ -187,12 +206,21 @@ export class ThumbnailCache {
     this.generation += 1;
     for (const entry of this.entries.values()) {
       if (entry.timer !== null) clearTimeout(entry.timer);
-      if (entry.url !== null) this.deps.revokeObjectURL(entry.url);
+      if (entry.url !== null) this.revoke(entry.url);
     }
     this.entries.clear();
     this.requests.clear();
     // A decode already running is not cancelled and is not forgotten: `inFlight` stays up until it settles.
     this.publish();
+  }
+
+  /** `sync` and `dispose` run in effects, where a throw would take the editor down. */
+  private revoke(url: string): void {
+    try {
+      this.deps.revokeObjectURL(url);
+    } catch (error) {
+      console.error('Unable to release a thumbnail URL', error);
+    }
   }
 
   private publish(): void {
@@ -229,9 +257,9 @@ export class ThumbnailCache {
       const url = this.deps.createObjectURL(blob);
       // Thrown away if the photo closed, the cache was disposed, or newer pixels were requested meanwhile.
       if (generation !== this.generation || this.entries.get(id) !== entry || entry.version !== version) {
-        this.deps.revokeObjectURL(url);
+        this.revoke(url);
       } else {
-        if (entry.url !== null) this.deps.revokeObjectURL(entry.url);
+        if (entry.url !== null) this.revoke(entry.url);
         entry.url = url;
         entry.renderedVersion = version;
         entry.failedVersion = undefined;

@@ -39,6 +39,10 @@ let holding = false;
 let encodes = 0;
 /** How many of the next encodes produce nothing, as a browser out of memory does. */
 let failing = 0;
+/** How the next copies of the document canvas fail; `null` while they work. */
+let copyFault: 'createElement' | 'height' | 'getContext throws' | 'no context' | 'drawImage' | null = null;
+/** The canvases those failed copies were being made on. */
+let faulted: (HTMLCanvasElement | null)[];
 /** Every draw of one canvas onto another, as `source size > target size`. */
 let draws: string[];
 /** Gives back the memory a test took, also when it failed part way. */
@@ -135,10 +139,19 @@ beforeEach(() => {
   encodes = 0;
   failing = 0;
   draws = [];
+  copyFault = null;
+  faulted = [];
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function getContext(this: HTMLCanvasElement) {
     return {
       ...createMockCanvasContext(this),
       drawImage: (source: object) => {
+        // Only the copy draws a wide canvas onto a small one; the renderer's own draws go on working.
+        const copying =
+          source instanceof HTMLCanvasElement && source.width > THUMBNAIL_MAX_EDGE && this.width <= THUMBNAIL_MAX_EDGE;
+        if (copying && copyFault === 'drawImage') {
+          faulted.push(this);
+          throw new Error('cannot allocate the copy');
+        }
         if (source instanceof HTMLCanvasElement)
           draws.push(`${source.width}x${source.height} > ${this.width}x${this.height}`);
         const word = pixels.get(source);
@@ -420,6 +433,102 @@ describe('workspace carousel thumbnails', () => {
 
     derivatives.update([b], b, canvas, 'doc-b');
     expect([...derivatives.getSnapshot().keys()]).toEqual([thumbnailKey(b)]);
+  });
+
+  it('keeps the editor and the last thumbnail when the copy fails, and copies the next paint', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    mount();
+    await open('doc-a', 'red');
+    await add('doc-b', 'blue');
+    await pastDebounce();
+
+    copyFault = 'drawImage';
+    await edit('green');
+    await pastDebounce();
+    expect(tiles()).toEqual(['red 256x128', 'blue 256x128']);
+    expect(faulted.map((canvas) => [canvas!.width, canvas!.height])).toEqual([[0, 0]]);
+    expect(logged).toHaveBeenCalledOnce();
+
+    copyFault = null;
+    await edit('cyan');
+    await pastDebounce();
+    expect(tiles()).toEqual(['red 256x128', 'cyan 256x128']);
+  });
+
+  /** Makes every copy fail in the way `copyFault` names, on a canvas recorded in `faulted`. */
+  function breakCopies(fault: NonNullable<typeof copyFault>) {
+    copyFault = fault;
+    const create = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
+      if (copyFault === 'createElement') {
+        faulted.push(null);
+        throw new Error('cannot allocate the copy');
+      }
+      const canvas = create(tag) as HTMLCanvasElement;
+      if (copyFault === 'height') {
+        faulted.push(canvas);
+        let height = canvas.height;
+        Object.defineProperty(canvas, 'height', {
+          get: () => height,
+          set: (value: number) => {
+            if (value > 0) throw new Error('cannot allocate the copy');
+            height = value;
+          },
+        });
+      }
+      if (copyFault === 'no context' || copyFault === 'getContext throws') {
+        faulted.push(canvas);
+        canvas.getContext = (() => {
+          if (copyFault === 'getContext throws') throw new Error('cannot allocate the copy');
+          return null;
+        }) as typeof canvas.getContext;
+      }
+      return canvas;
+    }) as typeof document.createElement);
+  }
+
+  it.each(['createElement', 'height', 'getContext throws', 'no context', 'drawImage'] as const)(
+    'releases a copy that fails (%s), tries that paint once, and keeps the accepted one',
+    (fault) => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const derivatives = new Derivatives();
+      const a = { id: 'session-a', data: { documentId: 'doc-a' } };
+      const canvas = picture('red');
+      markPaintedDocument(canvas, 'doc-a');
+      derivatives.update([a], a, canvas, 'doc-a');
+      const accepted = derivatives.getSnapshot().get(thumbnailKey(a))!;
+
+      markPaintedDocument(canvas, 'doc-a');
+      breakCopies(fault);
+      derivatives.update([a], a, canvas, 'doc-a');
+      derivatives.update([a], a, canvas, 'doc-a');
+      expect(faulted).toHaveLength(1);
+      expect(faulted[0] ? [faulted[0].width, faulted[0].height] : [0, 0]).toEqual([0, 0]);
+      expect(derivatives.getSnapshot().get(thumbnailKey(a))).toBe(accepted);
+      const { width, height } = accepted.source as HTMLCanvasElement;
+      expect([width, height]).toEqual([THUMBNAIL_MAX_EDGE, THUMBNAIL_MAX_EDGE / 2]);
+
+      copyFault = null;
+      markPaintedDocument(canvas, 'doc-a');
+      derivatives.update([a], a, canvas, 'doc-a');
+      expect(derivatives.getSnapshot().get(thumbnailKey(a))!.version).not.toBe(accepted.version);
+    }
+  );
+
+  it('forgets the failed paint of a photo that is no longer open', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const derivatives = new Derivatives();
+    const a = { id: 'session-a', data: { documentId: 'doc-a' } };
+    const canvas = picture('red');
+    markPaintedDocument(canvas, 'doc-a');
+    copyFault = 'drawImage';
+    derivatives.update([a], a, canvas, 'doc-a');
+    derivatives.update([], undefined, canvas, 'doc-a');
+
+    // The same key and paint again: only a record left behind would stop the copy.
+    copyFault = null;
+    derivatives.update([a], a, canvas, 'doc-a');
+    expect([...derivatives.getSnapshot().keys()]).toEqual([thumbnailKey(a)]);
   });
 
   it('keeps one cache from two photos to one and back', async () => {
