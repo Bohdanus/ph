@@ -215,38 +215,17 @@ const PhotoCarousel = ({ photos, activeId, onActivate, onRequestClose, magnify =
     tabRefs.current.get(id)?.focus();
   };
 
+  // Only Left and Right are handled here. Enter, Space and Tab are the buttons' own.
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (isEditableTarget(event.target)) return;
-    const target = event.target as HTMLElement;
-    const id = target.closest('[role="tab"]')?.getAttribute('data-photo-id');
-    if (!id || event.ctrlKey || event.metaKey || event.altKey) return;
-    const index = ids.indexOf(id);
+    const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+    if (!step || event.ctrlKey || event.metaKey || event.altKey || isEditableTarget(event.target)) return;
+    const id = (event.target as HTMLElement).closest('[role="tab"]')?.getAttribute('data-photo-id');
+    const index = id ? ids.indexOf(id) : -1;
     if (index < 0) return;
-    switch (event.key) {
-      case 'ArrowRight':
-        event.preventDefault();
-        moveFocus(ids[(index + 1) % ids.length]);
-        break;
-      case 'ArrowLeft':
-        event.preventDefault();
-        moveFocus(ids[(index - 1 + ids.length) % ids.length]);
-        break;
-      case 'Home':
-        event.preventDefault();
-        moveFocus(ids[0]);
-        break;
-      case 'End':
-        event.preventDefault();
-        moveFocus(ids[ids.length - 1]);
-        break;
-      case 'Enter':
-      case ' ':
-        // preventDefault stops the browser's synthesized click from activating a second time.
-        event.preventDefault();
-        onActivate(id);
-        break;
-      default:
-    }
+    // The editor's arrow commands listen further out, so a key the strip used must not reach them.
+    event.preventDefault();
+    event.stopPropagation();
+    moveFocus(ids[(index + step + ids.length) % ids.length]);
   };
 
   const scrollBy = (left: number) => {

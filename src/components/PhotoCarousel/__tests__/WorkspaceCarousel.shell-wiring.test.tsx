@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { useLayoutEffect } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StoreProvider, useStore, type Action } from '../../../contexts/StoreContext.tsx';
@@ -184,7 +185,8 @@ describe('choosing a photo while none is active', () => {
     const target = idOf('b');
     act(() => tab('b').focus());
     await act(async () => {
-      fireEvent.keyDown(tab('b'), { key: 'Enter' });
+      act(() => tab('b').focus());
+      await userEvent.setup().keyboard('{Enter}');
     });
     await waitFor(() => expect(activeLabel()).toBe('b'));
     expect(activate.mock.calls).toEqual([[target]]);

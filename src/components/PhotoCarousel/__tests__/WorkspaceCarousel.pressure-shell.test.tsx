@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { useEffect } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StoreProvider, useStore, type Action } from '../../../contexts/StoreContext.tsx';
@@ -147,8 +148,9 @@ describe('workspace carousel: parked photos with nothing active', () => {
     const before = sessions();
     const target = before.find((session) => session.label === 'b')!.id;
     const activate = vi.spyOn(handle.owner, 'activateFromShell');
-    // Enter must not also run the browser's synthesized click.
-    expect(fireEvent.keyDown(tab('b'), { key: 'Enter' })).toBe(false);
+    // Enter is the button's own: its click is the one activation.
+    act(() => tab('b').focus());
+    await userEvent.setup().keyboard('{Enter}');
     await waitFor(() =>
       expect(screen.getByRole('alert')).toHaveTextContent('Could not open this photo. It is still open and unchanged.')
     );
