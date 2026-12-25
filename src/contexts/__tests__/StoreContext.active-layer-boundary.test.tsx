@@ -84,4 +84,28 @@ describe('active layer reducer boundary', () => {
       expect(result.current[0]).toBe(before);
     }
   });
+
+  it('refuses cast malformed payloads (number, object, undefined) without changing state', () => {
+    const { result, focus } = setup();
+    focus('first');
+    const before = result.current[0];
+    for (const payload of [0, 1, 42, {}, { id: 'first' }, ['first'], undefined]) {
+      act(() => result.current[1]({ type: 'SET_ACTIVE_LAYER', payload: payload as unknown as string | null }));
+      expect(result.current[0]).toBe(before);
+    }
+  });
+
+  it('refuses the id of a layer that was just deleted without changing state', () => {
+    const { result, replace, focus } = setup();
+    focus('first');
+    replace('second');
+    focus('second');
+    // Deleting the active layer leaves the document without its id.
+    replace('third');
+    expect(result.current[0].layers).not.toHaveProperty('second');
+    const afterDelete = result.current[0];
+    focus('second');
+    expect(result.current[0]).toBe(afterDelete);
+    expect(result.current[0].activeLayerId).toBe(afterDelete.activeLayerId);
+  });
 });
