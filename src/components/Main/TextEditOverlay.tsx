@@ -641,9 +641,9 @@ export const TextEditOverlay = () => {
   }
 
   const css = domOverlayStyle(measureCtx, style, scale);
-  // CSS refuses a negative padding, which a fixed leading well above the ink asks for. An empty block
-  // before the text takes the negative part, so the box, its hit area and its rotation stay put.
-  const lift = style.leading === undefined ? 0 : Math.min(0, Number.parseFloat(css.paddingTop));
+  // CSS refuses a negative padding, which a line step well above the ink asks for. An empty block before
+  // the text takes the negative part, so the box, its hit area and its rotation stay put.
+  const lift = Math.min(0, Number.parseFloat(css.paddingTop));
   if (lift < 0) css.paddingTop = '0px';
 
   return (
