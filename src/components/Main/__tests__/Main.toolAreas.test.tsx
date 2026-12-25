@@ -264,7 +264,13 @@ beforeEach(() => {
   storeState.setViewState = vi.fn();
   storeState.currentArgs = { current: { toolName: 'brush' } as ToolArgs };
   loadDocumentFile.mockResolvedValue({ fileName: 'photo.png' });
-  openLane.current = createOpenDecodeLane(loadDocumentFile, { started: () => {}, dropped: () => {} });
+  const silent = () => {};
+  openLane.current = createOpenDecodeLane(loadDocumentFile, {
+    started: silent,
+    dropped: silent,
+    waiting: silent,
+    stuck: silent,
+  });
   setImageFromUpload.mockResolvedValue(undefined);
   setBlankImage.mockImplementation(() => {});
 });

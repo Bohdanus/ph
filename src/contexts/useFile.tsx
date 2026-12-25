@@ -102,6 +102,7 @@ interface WaitingUpload {
 function openDropMessage(fileName: string, reason: OpenDropReason): string {
   const notOpened = `"${fileName}" was not opened`;
   if (reason === 'replaced') return `${notOpened} because you chose another file while an image was still loading.`;
+  if (reason === 'stalled') return `${notOpened}: it took too long to load.`;
   if (reason === 'overtaken') {
     return `${notOpened} because the open document changed first. Choose it again if you still want it.`;
   }
@@ -418,16 +419,22 @@ export const FileProvider = ({ children }: FileProviderProps) => {
 
   // PEWORK-1504: one decode at a time across the picker and drops; what was dropped is said here.
   const [openNotices, setOpenNotices] = useState<string[]>([]);
-  const [openLane] = useState(() =>
-    createOpenDecodeLane((file) => loadDocumentFile(file), {
+  const [openWaiting, setOpenWaiting] = useState<{ fileName: string; stuck: boolean } | null>(null);
+  const [openLane] = useState(() => {
+    const say = (message: string) =>
+      setOpenNotices((shown) => (shown.includes(message) ? shown : [...shown, message].slice(-3)));
+    return createOpenDecodeLane((file) => loadDocumentFile(file), {
       started: () => setOpenNotices([]),
-      dropped: (fileName, reason) =>
-        setOpenNotices((shown) =>
-          // A lone failure stays as silent as it has been; after a dropped file it says why nothing opened.
-          reason === 'failed' && shown.length === 0 ? shown : [...shown, openDropMessage(fileName, reason)].slice(-3)
-        ),
-    })
-  );
+      waiting: (fileName) => setOpenWaiting(fileName === null ? null : { fileName, stuck: false }),
+      stuck: (fileName) => setOpenWaiting({ fileName, stuck: true }),
+      dropped: (fileName, reason) => {
+        if (reason !== 'failed') return say(openDropMessage(fileName, reason));
+        // A lone failure stays as silent as it has been; after a dropped file it says why nothing opened.
+        const message = openDropMessage(fileName, reason);
+        setOpenNotices((shown) => (shown.length === 0 || shown.includes(message) ? shown : [...shown, message]));
+      },
+    });
+  });
   useEffect(() => {
     openLane.mount();
     return () => openLane.unmount();
@@ -548,7 +555,7 @@ export const FileProvider = ({ children }: FileProviderProps) => {
         uploadResolverRef.current = {
           request,
           settle: (claim) => {
-            if (claim && request) holdUpload(claim.data, claim.release);
+            if (claim && request) holdUpload(claim);
             else claim?.release();
             resolve(claim?.data ?? null);
           },
@@ -890,21 +897,31 @@ export const FileProvider = ({ children }: FileProviderProps) => {
           onSave={handleImageSave}
         />
       )}
-      {openNotices.length > 0 && (
+      {(openNotices.length > 0 || openWaiting !== null) && (
         // At the top, clear of the footer's photo carousel.
         <div className="fixed top-14 left-1/2 z-[100] flex max-w-[min(90vw,32rem)] -translate-x-1/2 items-start gap-3 rounded bg-gray-900 px-4 py-2 text-sm text-white shadow-lg">
           <span role="status" aria-live="polite" data-testid="file-open-notice">
-            {openNotices.map((notice, index) => (
-              <span className="block" key={index}>
+            {openNotices.map((notice) => (
+              <span className="block" key={notice}>
                 {notice}
               </span>
             ))}
+            {openWaiting !== null && (
+              <span className="block">
+                {openWaiting.stuck
+                  ? `Opening is stuck on "${openWaiting.fileName}". Save your work and reload the page to open another file.`
+                  : `Waiting for "${openWaiting.fileName}" to finish opening.`}
+              </span>
+            )}
           </span>
           <button
             type="button"
             aria-label="Dismiss message"
             className="font-semibold"
-            onClick={() => setOpenNotices([])}
+            onClick={() => {
+              setOpenNotices([]);
+              setOpenWaiting(null);
+            }}
           >
             ×
           </button>

@@ -589,7 +589,9 @@ const DesktopHeader = () => {
                         isWanted: () => documentImportRevision() === startedAtRevision,
                       });
                       if (data)
-                        await publishUpload(data, () => setImageFromUpload(data, { startedAtRevision, approval }));
+                        await publishUpload(data, (guard) =>
+                          setImageFromUpload(data, { startedAtRevision, approval: guard(approval) })
+                        );
                     } catch (error) {
                       console.error('Unable to open document', error);
                     }

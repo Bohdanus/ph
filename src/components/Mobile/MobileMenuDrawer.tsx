@@ -75,7 +75,10 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
       const approval = await requestReplacement('open-document');
       if (!approval) return;
       const data = await openLoadImageDialog({ isWanted: () => documentImportRevision() === startedAtRevision });
-      if (data) await publishUpload(data, () => setImageFromUpload(data, { startedAtRevision, approval }));
+      if (data)
+        await publishUpload(data, (guard) =>
+          setImageFromUpload(data, { startedAtRevision, approval: guard(approval) })
+        );
     } catch (error) {
       console.error('Failed to open file:', error);
     }

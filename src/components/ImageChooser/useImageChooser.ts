@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useFile } from '../../contexts/useFile.tsx';
 import { publishUpload } from '../../contexts/open-decode-lane.ts';
+import type { ReplacementApproval } from '../../contexts/UnsavedChangesContext.tsx';
 import { documentImportRevision, useApp } from '../../hooks/useApp.ts';
 import type { StartImagePreset } from './imageChooserPresets.ts';
 
@@ -90,7 +91,9 @@ export function useImageChooser({ onComplete }: { onComplete?: () => void } = {}
       if (data) {
         setImporting(true);
         try {
-          if (await publishUpload(data, () => setImageFromUpload(data, { startedAtRevision }))) onComplete?.();
+          const publish = (guard: () => ReplacementApproval | undefined) =>
+            setImageFromUpload(data, { startedAtRevision, approval: guard() });
+          if (await publishUpload(data, publish)) onComplete?.();
         } finally {
           setImporting(false);
         }

@@ -80,9 +80,13 @@ test('a drop made while an opened file is still materialising is decoded only af
       })
   );
   expect(await decodes(page)).toBe(1);
+  await expect(page.getByTestId('file-open-notice')).toHaveText('Waiting for "first.png" to finish opening.');
 
   await page.evaluate(() => (window as unknown as ProbedWindow).__openProbe.release());
   await expect(page.getByTestId('footer-dimensions')).toHaveText('Dimensions: 47 × 29 px');
   expect(await decodes(page)).toBe(2);
-  await expect(page.getByTestId('file-open-notice')).toHaveCount(0);
+  // The later file won: the first one published nothing, and the page says so.
+  await expect(page.getByTestId('file-open-notice')).toHaveText(
+    '"first.png" was not opened because you chose another file while an image was still loading.'
+  );
 });

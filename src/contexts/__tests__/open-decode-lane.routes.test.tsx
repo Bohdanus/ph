@@ -2,7 +2,7 @@
 // UnsavedChangesProvider, useApp, DesktopHeader and Main; the decoder is a promise each test settles, and
 // createImageBitmap, the theme, the autosave status and the fit scale are stood in.
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { useLayoutEffect } from 'react';
+import { StrictMode, useLayoutEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Main from '../../components/Main/Main.tsx';
 import DesktopHeader from '../../components/DesktopHeader/DesktopHeader.tsx';
@@ -14,6 +14,8 @@ import { PanelLayoutProvider } from '../PanelLayout.tsx';
 import { RightPanelVisibilityProvider } from '../RightPanelVisibility.tsx';
 import { useApp } from '../../hooks/useApp.ts';
 import { useLayers } from '../useLayer.ts';
+import { SaveDialogLiveStoreBridge } from '../save-dialog-live-store.tsx';
+import { OPEN_STUCK_AFTER_MS } from '../open-decode-lane.ts';
 
 const loadDocumentFile = vi.hoisted(() => vi.fn());
 vi.mock('../image-load-save-utils.ts', async (importOriginal) => ({
@@ -27,18 +29,19 @@ vi.mock('../../hooks/useWorkspaceFitScale.ts', () => ({ useWorkspaceFitScale: ()
 
 type Probe = {
   store: ReturnType<typeof useStore>[0];
+  dispatch: ReturnType<typeof useStore>[1];
   app: ReturnType<typeof useApp>;
   files: ReturnType<typeof useFile>;
   layers: ReturnType<typeof useLayers>;
 };
 const probe = {} as Probe;
 function Probe() {
-  const [store] = useStore();
+  const [store, dispatch] = useStore();
   const app = useApp();
   const files = useFile();
   const layers = useLayers();
   useLayoutEffect(() => {
-    Object.assign(probe, { store, app, files, layers });
+    Object.assign(probe, { store, dispatch, app, files, layers });
   });
   return null;
 }
@@ -56,10 +59,17 @@ let bitmapGate: Promise<void> | null = null;
 
 const flush = () =>
   act(async () => {
+    if (vi.isFakeTimers()) return void (await vi.advanceTimersByTimeAsync(0));
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 0);
     });
   });
+/** Stands the clock still, so only `wait` moves the bound a waiting file is held to. */
+const holdClock = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+const wait = async (ms: number) => {
+  await act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+  await flush();
+};
 
 beforeEach(() => {
   decodes = [];
@@ -103,6 +113,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -110,6 +121,7 @@ afterEach(() => {
 const tree = (
   <FileProvider>
     <StoreProvider>
+      <SaveDialogLiveStoreBridge />
       <UnsavedChangesProvider>
         <CurrentToolProvider>
           <PanelLayoutProvider>
@@ -306,7 +318,7 @@ describe('one decode at a time across File > Open and drop', () => {
     fireEvent(pickerInput(), new Event('cancel'));
     await flush();
     expect(started()).toEqual(['a.png']);
-    expect(notice()).toBe('');
+    expect(notice()).not.toContain('was not opened');
 
     await decodes[0].finish();
     await decodes[1].finish();
@@ -451,5 +463,253 @@ describe('one decode at a time across File > Open and drop', () => {
     expect(started()).toEqual(['a.png']);
     expect(decodes[0].image.removeAttribute).toHaveBeenCalledWith('src');
     expect(materialised()).toEqual([]);
+  });
+
+  it('the same file chosen twice is not reported as dropped', async () => {
+    await mountWithDocument();
+    const twice = new File(['x'], 'a.png', { type: 'image/png', lastModified: 1 });
+    const dataTransfer = { types: ['Files'], files: [twice] };
+    fireEvent.drop(screen.getByRole('main'), { dataTransfer });
+    await flush();
+    fireEvent.drop(screen.getByRole('main'), { dataTransfer });
+    await flush();
+    await decodes[0].finish();
+    await decodes[1].finish();
+    expectOpened('a.png');
+    expect(screen.queryByTestId('file-open-notice')).toBeNull();
+  });
+});
+
+describe('what a superseded file may not do', () => {
+  function holdMaterialising() {
+    let release!: () => void;
+    bitmapGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return async () => {
+      bitmapGate = null;
+      await act(async () => release());
+      await flush();
+    };
+  }
+
+  it.each([
+    ['picker', pick],
+    ['drop', drop],
+  ])('a %s file superseded while materialising publishes nothing, though nothing was edited', async (_, open) => {
+    await mountWithDocument();
+    const before = live().documentId;
+    const release = holdMaterialising();
+    await open('a.png');
+    await decodes[0].finish();
+    await drop('b.png');
+    await release();
+    expect(live().documentId).toBe(before);
+    expect(bitmaps.find((bitmap) => bitmap.tag === 'a.png')!.close).toHaveBeenCalledTimes(1);
+    expect(decodes[0].image.removeAttribute).toHaveBeenCalledWith('src');
+    expect(notice()).toContain(replaced('a.png'));
+    await decodes[1].finish();
+    expectOpened('b.png');
+  });
+
+  it('a picker file superseded after an edit asks nothing', async () => {
+    await mountWithDocument();
+    const release = holdMaterialising();
+    await pick('a.png');
+    await decodes[0].finish();
+    editDocument();
+    await drop('b.png');
+    await answer('confirm');
+    await release();
+    expect(screen.queryByTestId('confirm-dialog')).toBeNull();
+    await decodes[1].finish();
+    expectOpened('b.png');
+  });
+
+  it('a yes given before the user kept their edits does not replace them without asking', async () => {
+    await mountWithDocument();
+    const release = holdMaterialising();
+    await pick('a.png');
+    await decodes[0].finish();
+    editDocument();
+    const edited = live().history;
+    // The later Open is approved while the edit is unsaved, and its picker is still up when the first file asks.
+    await openMenuOpen();
+    await answer('confirm');
+    await release();
+    expect(screen.getByTestId('confirm-dialog')).toBeTruthy();
+    await choose('b.png');
+    await answer('cancel');
+    await decodes[1].finish();
+    expect(screen.getByTestId('confirm-dialog')).toBeTruthy();
+    await answer('cancel');
+    expect(live().history).toBe(edited);
+    expect(materialised()).toEqual(['a.png', 'b.png']);
+    expect(bitmaps.filter((bitmap) => bitmap.tag).map((bitmap) => bitmap.close.mock.calls.length)).toEqual([1, 1]);
+  });
+});
+
+describe('a load that never settles', () => {
+  const waitingFor = (name: string) => `Waiting for "${name}" to finish opening.`;
+
+  it('says what a chosen file waits for, then stops waiting after the bound', async () => {
+    await mountWithDocument();
+    holdClock();
+    await drop('a.png');
+    expect(screen.queryByTestId('file-open-notice')).toBeNull();
+    await drop('b.png');
+    expect(notice()).toContain(waitingFor('a.png'));
+    await wait(OPEN_STUCK_AFTER_MS - 1);
+    expect(started()).toEqual(['a.png']);
+    await wait(1);
+    expect(started()).toEqual(['a.png', 'b.png']);
+    expect(notice()).toContain('"a.png" was not opened: it took too long to load.');
+    expect(notice()).not.toContain('Waiting for');
+
+    await decodes[1].finish();
+    expectOpened('b.png');
+    const opened = live().documentId;
+    await decodes[0].finish(); // it arrives after all
+    expect(live().documentId).toBe(opened);
+    expect(decodes[0].image.removeAttribute).toHaveBeenCalledWith('src');
+    expect(materialised()).toEqual(['b.png']);
+    expect(screen.queryByTestId('confirm-dialog')).toBeNull();
+  });
+
+  it('settles the request it gave up on', async () => {
+    await mountWithDocument();
+    holdClock();
+    const settled: unknown[] = [];
+    act(() => {
+      void probe.files.openLoadImageDialog().then((data) => settled.push(data));
+    });
+    await choose('a.png');
+    await drop('b.png');
+    await wait(OPEN_STUCK_AFTER_MS);
+    expect(settled).toEqual([null]);
+  });
+
+  it('gives up on one load only: a second stuck one asks for a reload, and no third decode starts', async () => {
+    await mountWithDocument();
+    holdClock();
+    await drop('a.png');
+    await drop('b.png');
+    await wait(OPEN_STUCK_AFTER_MS);
+    await drop('c.png');
+    expect(notice()).toContain(waitingFor('b.png'));
+    await wait(OPEN_STUCK_AFTER_MS);
+    expect(started()).toEqual(['a.png', 'b.png']);
+    expect(notice()).toContain('Opening is stuck on "b.png". Save your work and reload the page');
+    await drop('d.png');
+    await wait(OPEN_STUCK_AFTER_MS);
+    expect(started()).toEqual(['a.png', 'b.png']);
+
+    await decodes[1].finish();
+    expect(started()).toEqual(['a.png', 'b.png', 'd.png']);
+    await decodes[2].finish();
+    expectOpened('d.png');
+  });
+
+  it('proceeds as soon as the load it gave up on arrives, if the next one is overdue too', async () => {
+    await mountWithDocument();
+    holdClock();
+    await drop('a.png');
+    await drop('b.png');
+    await wait(OPEN_STUCK_AFTER_MS);
+    await drop('c.png');
+    await wait(OPEN_STUCK_AFTER_MS);
+    expect(notice()).toContain('Opening is stuck on "b.png"');
+    await decodes[0].finish();
+    expect(started()).toEqual(['a.png', 'b.png', 'c.png']);
+    expect(notice()).not.toContain('Opening is stuck');
+    await decodes[2].finish();
+    expectOpened('c.png');
+  });
+
+  it('does not give up on a file whose discard question is still unanswered', async () => {
+    await mountWithDocument();
+    holdClock();
+    let release!: () => void;
+    bitmapGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await pick('a.png');
+    await decodes[0].finish();
+    bitmapGate = null;
+    editDocument();
+    const edited = live().history;
+    await openMenuOpen();
+    await answer('confirm');
+    await act(async () => release());
+    await flush();
+    await choose('b.png'); // the first file's question is on screen
+    await wait(OPEN_STUCK_AFTER_MS * 3);
+    expect(started()).toEqual(['a.png']);
+    expect(live().history).toBe(edited);
+    await answer('cancel');
+    expect(started()).toEqual(['a.png', 'b.png']);
+  });
+
+  it('gives up on a publication that hangs, which then publishes nothing', async () => {
+    await mountWithDocument();
+    holdClock();
+    let release!: () => void;
+    bitmapGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await pick('a.png');
+    await decodes[0].finish();
+    bitmapGate = null;
+    await drop('b.png');
+    await wait(OPEN_STUCK_AFTER_MS);
+    await decodes[1].finish();
+    expectOpened('b.png');
+    const opened = live().documentId;
+    await act(async () => release());
+    await flush();
+    expect(live().documentId).toBe(opened);
+    expect(bitmaps.find((bitmap) => bitmap.tag === 'a.png')!.close).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the custody is handed back however a route ends', () => {
+  it.each([
+    ['dropped', drop],
+    ['picked', pick],
+  ])('after publishing a %s file throws', async (_, open) => {
+    await mountWithDocument();
+    const create = globalThis.createImageBitmap;
+    vi.stubGlobal(
+      'createImageBitmap',
+      vi.fn(async (source: { tag?: string }) => {
+        if (source.tag === 'a.png') throw new Error('no bitmap');
+        return create(source as ImageBitmap);
+      })
+    );
+    await open('a.png');
+    await decodes[0].finish();
+    await drop('b.png');
+    expect(started()).toEqual(['a.png', 'b.png']);
+  });
+
+  it('after StrictMode mounts the provider twice', async () => {
+    render(<StrictMode>{tree}</StrictMode>);
+    await flush();
+    newBlank();
+    await flush();
+    await drop('a.png');
+    expect(started()).toEqual(['a.png']);
+    await decodes[0].finish();
+    expect(live().fileName).toBe('a.png');
+  });
+
+  it('spends no decode on a waiting file once the photo has been parked', async () => {
+    await mountWithDocument();
+    await drop('a.png');
+    await drop('b.png');
+    act(() => probe.dispatch({ type: 'PARK_LIVE_DOCUMENT' }));
+    expect(probe.store.isWorkspaceShell()).toBe(true);
+    await decodes[0].finish();
+    expect(started()).toEqual(['a.png']);
   });
 });

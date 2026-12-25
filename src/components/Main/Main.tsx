@@ -370,14 +370,9 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
         const claim = await decodeForOpen(file, () => documentImportRevision() === startedAtRevision);
         if (!claim) return;
         try {
-          // Editing stays open while the file decodes, so the yes is re-checked where the document is replaced.
-          const renew = async () =>
-            // A drop superseded by a later choice asks nothing and opens nothing.
-            claim.isLatest() && (await approval.renew()) && claim.isLatest();
-          await setImageFromUpload(claim.data, {
-            startedAtRevision,
-            approval: { isCurrent: approval.isCurrent, renew },
-          });
+          // Editing stays open while the file decodes, so the yes is re-checked where the document is replaced. A drop
+          // superseded by a later choice asks nothing and opens nothing.
+          await setImageFromUpload(claim.data, { startedAtRevision, approval: claim.guard(approval) });
         } finally {
           claim.release();
         }
