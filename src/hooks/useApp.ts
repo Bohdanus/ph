@@ -89,6 +89,7 @@ export const useApp = (): UseAppType => {
       clearPreviewLayers,
       adoptLayerBitmaps,
       isStoreMounted,
+      isWorkspaceShell,
     },
     dispatch,
   ] = useStore();
@@ -111,6 +112,9 @@ export const useApp = (): UseAppType => {
   }
 
   function setBlankImage(params: NewDocumentBlankParams, options: { hasUnsavedChanges?: boolean } = {}) {
+    // PEWORK-581: with photos parked and none active the store refuses a new document, so nothing may be resized (that would
+    // re-allocate a released backing store) and no import in flight may be overtaken.
+    if (isWorkspaceShell()) return;
     assertWithinDocumentPixelBudget(params.size, 'Document');
     imageImportRevision++;
     handleImageCreate(params.size);
@@ -123,7 +127,8 @@ export const useApp = (): UseAppType => {
 
   async function setImageFromUpload(data: ImageUploadResponse, options: DocumentImportOptions = {}): Promise<boolean> {
     // A torn-down provider opens nothing, and its late call must not overtake a live provider's import.
-    if (!isStoreMounted()) return false;
+    // Nor does the workspace shell, where the store refuses the replacement: ask before prompting or materializing anything.
+    if (!isStoreMounted() || isWorkspaceShell()) return false;
     const { fileName } = data;
     if (options.startedAtRevision !== undefined && options.startedAtRevision !== imageImportRevision) return false;
     if ('document' in data) {
@@ -147,7 +152,7 @@ export const useApp = (): UseAppType => {
         closeOwnedRasters(createdRasters);
         throw failedRaster.reason;
       }
-      if (!isStoreMounted() || importRevision !== imageImportRevision) {
+      if (!isStoreMounted() || isWorkspaceShell() || importRevision !== imageImportRevision) {
         closeOwnedRasters(createdRasters);
         return false;
       }

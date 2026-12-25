@@ -22,6 +22,7 @@ const storeState = vi.hoisted(() => ({
   // `previewLayers.current` for an in-flight tool transaction. Without it the provider
   // throws `Cannot convert undefined or null to object` on `Object.keys`.
   previewLayers: { current: {} as Record<string, unknown> },
+  isWorkspaceShell: () => false,
   fileName: 'test.png',
   hasUnsavedChanges: false,
   totalSize: { width: 800, height: 600 },
@@ -145,6 +146,7 @@ const defaultStore = {
   canvasRef: { current: null as HTMLCanvasElement | null },
   currentArgs: { current: { toolName: 'draw' } as ToolArgs },
   previewLayers: { current: {} as Record<string, unknown> },
+  isWorkspaceShell: () => false,
   fileName: 'test.png',
   hasUnsavedChanges: false,
   totalSize: { width: 800, height: 600 },
