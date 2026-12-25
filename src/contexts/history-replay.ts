@@ -40,6 +40,7 @@ import {
 import {
   getTransformFromHistoryArgs,
   isTrapezoidOnlyTransform,
+  type AffineTransform,
   type RetainedTransformHistoryArgs,
 } from './affine-transform.ts';
 import {
@@ -165,10 +166,9 @@ function canRematerializeLayerSource(layer: Layer): boolean {
   return source?.kind === 'tool' && isToolSourceRematerializedAtBounds(source.args.toolName);
 }
 
-/** A matrix valid on its own, over a layer with extent: only the affine limits at this size can refuse it. */
-function refusedOnlyByLayerSize(args: ToolArgs, size: Size): boolean {
-  const { transform } = args as Partial<RetainedTransformHistoryArgs>;
-  if (!transform || !(size.width > 0 && size.height > 0)) return false;
+/** A matrix valid on its own, over layers with extent: only the affine limits at these sizes can refuse it. */
+function refusedOnlyByLayerSize(transform: AffineTransform | undefined, sizes: readonly Size[]): boolean {
+  if (!transform || !sizes.every((size) => size.width > 0 && size.height > 0)) return false;
   try {
     validateAffineTransform(transform);
     return true;
@@ -328,6 +328,11 @@ export function replayHistory(
             layers = Object.fromEntries(transformedLayers.map((layer) => [layer.id, layer]));
           }
         } catch (error) {
+          // As for a layer's affine below: an earlier row may have made a layer too large for it.
+          const sizes = Object.values(layers).map((layer) => layer.pos);
+          if (refusedOnlyByLayerSize(frameArgs?.transform, sizes)) {
+            throw new HistoryReplayEntryError(item.id, actionName, error);
+          }
           diagnostics.push({
             historyId: item.id,
             actionName,
@@ -575,7 +580,8 @@ export function replayHistory(
         // admitted it against the pos the layer had at commit. Switching an earlier resize off can
         // make the limits refuse it here: that is a real edit, so the navigation fails and the last
         // accepted state stays. A transform that could never have been committed is skipped instead.
-        if (refusedOnlyByLayerSize(toolArgs, layer.pos)) {
+        const recorded = (toolArgs as Partial<RetainedTransformHistoryArgs>).transform;
+        if (refusedOnlyByLayerSize(recorded, [layer.pos])) {
           throw new HistoryReplayEntryError(item.id, actionName, error);
         }
         // Recorded, not logged — see `ReplayDiagnostic`.
