@@ -11,7 +11,7 @@ import { useStore } from '../../contexts/StoreContext.tsx';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import type { Pos, RectXYSorted, Size } from '../../contexts/general-types.ts';
 import type { DocumentFrameHistoryArgs, HistoryItem } from '../../contexts/history-types.ts';
-import { scaleLayerPos } from '../../contexts/image-size.ts';
+import { resizeOrigin, scaleLayerPos, type SkippedResize } from '../../contexts/image-size.ts';
 import {
   documentFrameFromSize,
   documentFrameSize,
@@ -92,6 +92,8 @@ function getHistoryFrameBounds(
   currentFrame: DocumentFrame
 ): DocumentFrame {
   let bounds: DocumentFrame | null = null;
+  let frame: DocumentFrame | null = null;
+  let skippedResize: SkippedResize = null;
   const includeFrame = (candidate: unknown) => {
     if (!isValidDocumentFrame(candidate)) return;
     if (!bounds) {
@@ -110,15 +112,25 @@ function getHistoryFrameBounds(
     const args = item.args as DocumentFrameHistoryArgs | undefined;
     // A disabled frame action still establishes the replay baseline and its pixels remain in the
     // layer sources. Later active crops can therefore leave those original bounds recoverable.
-    includeFrame(args?.previousFrame);
-    if (args?.resample !== undefined) {
-      // Image Size scaled the retained pixels too, so the bounds before it are scaled with them.
-      if (item.disabled) continue;
-      if (bounds && isValidDocumentFrame(args.previousFrame) && isValidDocumentFrame(args.nextFrame)) {
-        bounds = scaleLayerPos(bounds, args.previousFrame, args.nextFrame);
+    if (!isValidDocumentFrame(args?.nextFrame)) continue;
+    const { previousFrame, nextFrame, resample } = args;
+    if (!frame && isValidDocumentFrame(previousFrame)) frame = previousFrame;
+    if (resample !== undefined && isValidDocumentFrame(previousFrame)) {
+      const origin = resizeOrigin(previousFrame, frame ?? previousFrame, skippedResize);
+      includeFrame(origin);
+      if (item.disabled) {
+        skippedResize = { recorded: nextFrame, actual: origin };
+        continue;
       }
+      // Image Size scaled the retained pixels too, so the bounds before it are scaled with them.
+      if (bounds) bounds = scaleLayerPos(bounds, origin, nextFrame);
+    } else {
+      includeFrame(previousFrame);
     }
-    includeFrame(args?.nextFrame);
+    includeFrame(nextFrame);
+    if (item.disabled) continue;
+    frame = nextFrame;
+    skippedResize = null;
   }
   includeFrame(currentFrame);
 

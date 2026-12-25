@@ -121,7 +121,9 @@ describe('resizeLayers', () => {
     const resized = resizeLayers(layers, FRAME, { ...FRAME, width: 14, height: 10 }, 'smooth');
 
     expect(Object.keys(resized)).toEqual(['b', 'a']);
-    expect(resized.b).toMatchObject({ id: 'b', ...kept, source: undefined, bitmap: null, operations: [] });
+    expect(resized.b).toMatchObject({ id: 'b', ...kept, source: undefined, operations: [] });
+    // Both raster fields: an edit that drops the preview raster falls back to `bitmap`.
+    expect(resized.b!.bitmap).toBe(resized.b!.tmpCanvas);
     expect(resized.a!.tmpCanvas).toMatchObject({ width: 10, height: 8 });
     expect(Object.values(layers).map(({ bitmap: _bitmap, ...rest }) => (void _bitmap, rest))).toEqual(before);
   });

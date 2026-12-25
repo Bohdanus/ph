@@ -27,7 +27,7 @@ import {
 } from './history-model.ts';
 import { durableEntryProvenance } from './history-provenance.ts';
 import type { DocumentFrameHistoryArgs, HistoryItem } from './history-types.ts';
-import { isResampleMethod, scaleLayerPos } from './image-size.ts';
+import { isResampleMethod, resizeOrigin, scaleLayerPos, type SkippedResize } from './image-size.ts';
 import {
   isLayerBlendMode,
   type Layer,
@@ -1256,6 +1256,7 @@ export function legacyHistoryToDurable(
   let currentLayers = new Map(initial.layers.map((layer) => [layer.id, layer]));
   let currentFrame = { ...initial.frame };
   let currentSelections: SelectionSnapshot = selectionBaseline;
+  let skippedResize: SkippedResize = null;
   const entries: DurableHistoryEntry[] = [];
   // Ids already claimed by an earlier legacy row. Two id-based resolvers exist
   // and both take the FIRST match, which is what a repeated id threatens:
@@ -1438,15 +1439,22 @@ export function legacyHistoryToDurable(
         const frameEntry = deriveSetDocumentFrameEntry(item, currentFrame);
         if (frameEntry) {
           operation = frameEntry.operation;
+          const resize: { origin: DocumentFrame; next: DocumentFrame } | null =
+            operation.kind === 'set-document-frame' && operation.resample !== undefined
+              ? { origin: resizeOrigin(operation.previous, currentFrame, skippedResize), next: operation.next }
+              : null;
           if (frameEntry.enabled) {
             currentFrame = { ...(frameEntry.operation as { next: DocumentFrame }).next };
-            if (operation.kind === 'set-document-frame' && operation.resample !== undefined) {
-              const { previous, next } = operation;
+            skippedResize = null;
+            if (resize) {
               for (const [id, layer] of currentLayers) {
-                currentLayers.set(id, cloneLayerSnapshot({ ...layer, pos: scaleLayerPos(layer.pos, previous, next) }));
+                const pos = scaleLayerPos(layer.pos, resize.origin, resize.next);
+                currentLayers.set(id, cloneLayerSnapshot({ ...layer, pos }));
               }
               currentSelections = selectionSnapshot();
             }
+          } else if (resize) {
+            skippedResize = { recorded: resize.next, actual: resize.origin };
           }
         } else {
           // `replayHistory` drops a frame action whose `nextFrame` is not valid:

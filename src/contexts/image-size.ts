@@ -1,4 +1,4 @@
-import type { DocumentFrame } from './document-frame.ts';
+import { documentFrameEquals, type DocumentFrame } from './document-frame.ts';
 import type { BitmapSource, Pos, Size } from './general-types.ts';
 import { RETAINED_PAINT_SOURCE_TOOL_NAMES, type Layer, type LayersRecord } from './layer-types.ts';
 import { MAX_IMAGE_SIZE_PIXELS, MAX_PSD_PIXELS, MAX_PSD_SIDE } from '../util/raster-limits.ts';
@@ -34,6 +34,25 @@ export function scaleLayerPos(pos: Pos, previous: DocumentFrame, next: DocumentF
   const [x, width] = scaleSpan(pos.x, pos.width, previous.x, previous.width, next.width);
   const [y, height] = scaleSpan(pos.y, pos.height, previous.y, previous.height, next.height);
   return { x, y, width, height };
+}
+
+/** The nearest switched-off Image Size: the frame it recorded, and the one the document kept instead. */
+export type SkippedResize = Readonly<{ recorded: DocumentFrame; actual: DocumentFrame }> | null;
+
+/**
+ * The frame an Image Size entry scales from. That is the `previous` frame it recorded, unless that is
+ * the result of an earlier Image Size that is now switched off: the layers were then never scaled to
+ * it, so the frame from before that one counts. A switched-off Crop changes no pixels, so the recorded
+ * frame still holds and the view stays the same.
+ *
+ * Every reader of the timeline must use this: both replays, the durable adapter and Crop's bounds.
+ * `current` is the frame at this point. On a switched-off Image Size, keep `{ recorded: next, actual }`
+ * with this result as `actual`; forget it at the next frame change that is switched on.
+ */
+export function resizeOrigin(previous: DocumentFrame, current: DocumentFrame, skipped: SkippedResize): DocumentFrame {
+  return skipped && documentFrameEquals(previous, skipped.recorded) && !documentFrameEquals(previous, current)
+    ? skipped.actual
+    : previous;
 }
 
 /**
@@ -127,7 +146,14 @@ export function imageSizeRefusal(size: Size, frame: DocumentFrame, layers: Layer
 
 /**
  * Every layer resampled and moved for a document that goes from `previous` to `next`. Only pixels and
- * place change; the result has one raster pixel per document pixel. The command and history replay
+ * place change; the result has one raster pixel per document pixel.
+ *
+ * Both raster fields hold the new canvas. Move, filters and Crop drop `tmpCanvas` and draw `bitmap`,
+ * and without a source nothing else could bring the pixels back. Sharing it is safe: a published
+ * raster is never drawn into, only an `ImageBitmap` is ever closed, and the promotion after the commit
+ * replaces both fields together.
+ *
+ * The command and history replay
  * both call this, so they agree. All or nothing: it throws, naming the layer, for one it cannot
  * resize, and on any failure it releases what it made.
  */
@@ -146,7 +172,7 @@ export function resizeLayers(
         const pos = scaleLayerPos(layer.pos, previous, next);
         const tmpCanvas = resampleRaster(layerRaster(layer)!, pos, method);
         made.push(tmpCanvas);
-        return [id, { ...layer, pos, tmpCanvas, bitmap: null, source: undefined, presentationBounds: null }];
+        return [id, { ...layer, pos, tmpCanvas, bitmap: tmpCanvas, source: undefined, presentationBounds: null }];
       })
     );
   } catch (error) {

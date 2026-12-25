@@ -2496,12 +2496,13 @@ export const useLayers = () => {
           documentFrame: nextFrame,
           totalSize: documentFrameSize(nextFrame),
           ...(documentTransform || resample ? { layers: nextLayers } : {}),
+          // An unfinished selection is in the old coordinates; its tool drops it when the frame changes.
+          ...(resample ? { selectionDraft: { status: 'idle' as const } } : {}),
           // Replay clears the selection at this entry too, so undo brings it back.
           ...(resample && current.selections.length > 0
             ? {
                 selections: [],
                 activeSelectionId: null,
-                selectionDraft: { status: 'idle' as const },
                 selectionCleared: { status: 'cleared' as const, version: (current.selectionCleared?.version ?? 0) + 1 },
               }
             : {}),

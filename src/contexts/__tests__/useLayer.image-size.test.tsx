@@ -7,6 +7,8 @@ import { useLayers } from '../useLayer.ts';
 import { getHistoryItemTitle, useHistory } from '../useHistory.ts';
 import { durableEntryTitle } from '../history-provenance.ts';
 import { replayDurableDocument } from '../durable-replay.ts';
+import { legacyHistoryToDurable } from '../history-adapter.ts';
+import { AssetRegistry } from '../asset-registry.ts';
 import { useSelectionHistory } from '../useSelectionHistory.ts';
 import { savePsd } from '../psd-utils.ts';
 import { claimDocumentGesture, resetDocumentGestures } from '../../hooks/document-gesture.ts';
@@ -217,6 +219,139 @@ describe('applyImageSize', () => {
       await result.current.history.redo();
     });
     expect(visibleState(result.current.store.layers)).toEqual(twice);
+  });
+
+  const opaque = (layer: LayersRecord[string]) => {
+    const { data } = readPixelSource(layer.tmpCanvas ?? layer.bitmap) ?? { data: new Uint8ClampedArray() };
+    return data.filter((value, index) => index % 4 === 3 && value > 0).length;
+  };
+  const edit = (result: Harness, toolArgs: unknown) =>
+    act(async () => {
+      const args = toolArgs as ToolArgs;
+      result.current.store.currentArgs.current = args;
+      result.current.layers.tempUpdateLayer({ id: result.current.store.activeLayerId!, toolArgs: args });
+      result.current.layers.commitDirtyTool();
+    });
+  const EDITS = [
+    ['move', { toolName: 'reposition', move: { x: 1, y: 1 } }],
+    ['resize', { toolName: 'reposition', resize: { x: 0, y: 0, width: 5, height: 4 } }],
+    ['transform', { ...defaultSettings.transform, toolName: 'transform', rotate: 90 }],
+    ['levels', { ...defaultSettings.levels, toolName: 'levels', brightness: 120 }],
+  ] as const;
+
+  describe.each(EDITS)('a %s after a resize', (_label, toolArgs) => {
+    const expectKept = async (result: Harness, pixels: number) => {
+      await edit(result, toolArgs);
+      const { layers, activeLayerId, totalSize, documentFrame, history } = result.current.store;
+      expect(getHistoryItemTitle(history.at(-1)!)).not.toBe('image size');
+      expect(opaque(layers[activeLayerId!]!)).toBe(pixels);
+      if (toolArgs.toolName === 'levels') return;
+      const psd = readPsd(await savePsd(layers, totalSize, documentFrame), { useImageData: true });
+      expect(psd.children![1]!.imageData!.data.some((value, index) => index % 4 === 3 && value > 0)).toBe(true);
+    };
+
+    it('keeps the pixels after undo and redo', async () => {
+      const result = await setup();
+      await resize(result, 14, 10);
+      const pixels = opaque(result.current.store.layers[result.current.store.activeLayerId!]!);
+      expect(pixels).toBeGreaterThan(0);
+      await act(async () => {
+        await result.current.history.undo();
+      });
+      await act(async () => {
+        await result.current.history.redo();
+      });
+      await expectKept(result, pixels);
+    });
+
+    it('keeps the pixels before the browser has made the layer bitmap', async () => {
+      const result = await setup();
+      vi.stubGlobal('createImageBitmap', () => new Promise(() => {}));
+      await resize(result, 14, 10);
+      await expectKept(result, opaque(result.current.store.layers[result.current.store.activeLayerId!]!));
+    });
+  });
+
+  it('replays a rotated crop made after a resize', async () => {
+    const result = await setup();
+    await resize(result, 14, 10);
+    await act(async () => {
+      expect(result.current.layers.applyDocumentCrop({ x1: 0, y1: 0, x2: 14, y2: 10 }, 90)).toBe(true);
+    });
+    const { historyIndex, documentFrame } = result.current.store;
+    act(() => result.current.layers.toggleVisibility(result.current.store.activeLayerId!));
+    await act(async () => {
+      await result.current.history.undo();
+    });
+    const { store } = result.current;
+    expect(store.historyIndex).toBe(historyIndex);
+    expect(store.documentFrame).toEqual(documentFrame);
+    expect(store.durableStatus).toBe('current');
+    for (const layer of Object.values(store.layers)) expect(opaque(layer)).toBeGreaterThan(0);
+  });
+
+  describe('with an earlier entry switched off', () => {
+    const toggle = (result: Harness, index: number) =>
+      act(async () => {
+        await Promise.resolve(result.current.history.toggleDisabled(result.current.store.history.at(index)!.id)).catch(
+          () => undefined
+        );
+      });
+    const expectDurableParity = (result: Harness) => {
+      const { durableDocument, layers, documentFrame, history } = result.current.store;
+      const replayed = replayDurableDocument(durableDocument!);
+      const rebuilt = replayDurableDocument(
+        legacyHistoryToDurable(history, { documentId: 'rebuilt', registry: new AssetRegistry() }).document
+      );
+      for (const durable of [replayed, rebuilt]) {
+        expect(durable.frame).toEqual(documentFrame);
+        expect(Object.values(durable.layers).map(({ snapshot }) => snapshot.pos)).toEqual(
+          Object.values(layers).map(({ pos }) => pos)
+        );
+      }
+    };
+
+    it('scales from the size the image really had when one or two resizes are off', async () => {
+      const result = await setup();
+      const before = visibleState(result.current.store.layers);
+      await resize(result, 14, 10);
+      await resize(result, 21, 15);
+      await resize(result, 7, 5);
+      await toggle(result, -3);
+      expect(visibleState(result.current.store.layers).map(({ pos }) => pos)).toEqual(before.map(({ pos }) => pos));
+      expectDurableParity(result);
+      await toggle(result, -2);
+      expect(visibleState(result.current.store.layers)).toEqual(before);
+      expect(result.current.store.totalSize).toEqual(DOC);
+      expectDurableParity(result);
+    });
+
+    it('keeps the same view when a crop before the resize is off', async () => {
+      const result = await setup();
+      await act(async () => {
+        result.current.layers.applyDocumentCrop({ x1: 2, y1: 1, x2: 6, y2: 4 });
+      });
+      await resize(result, 8, 6);
+      const cropped = visibleState(result.current.store.layers);
+      await toggle(result, -2);
+      expect(visibleState(result.current.store.layers)).toEqual(cropped);
+      expect(result.current.store.documentFrame).toEqual({ x: 2, y: 1, width: 8, height: 6 });
+      expectDurableParity(result);
+    });
+
+    it('refuses the switch when the resize would then pass the size limits', async () => {
+      const result = await setup();
+      // The layer is given its width at 700 px, so without that resize it grows 2,857 times, not 28.
+      await resize(result, 700, 5);
+      await edit(result, { toolName: 'reposition', resize: { x: 0, y: 0, width: 700, height: 1 } });
+      expect(await resize(result, 20000, 5)).toBeNull();
+      const { historyIndex } = result.current.store;
+      const before = visibleState(result.current.store.layers).map(({ pos }) => pos);
+      await toggle(result, -3);
+      expect(result.current.store.history.some(({ disabled }) => disabled)).toBe(false);
+      expect(result.current.store.historyIndex).toBe(historyIndex);
+      expect(visibleState(result.current.store.layers).map(({ pos }) => pos)).toEqual(before);
+    });
   });
 
   it('clears the selection in the same entry, and undo brings it back', async () => {

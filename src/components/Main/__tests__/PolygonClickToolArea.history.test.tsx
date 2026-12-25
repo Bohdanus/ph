@@ -113,3 +113,53 @@ describe('polygon anchor removal through real selection history (PEWORK-602)', (
     expect(apiRef.current!.store.history).toHaveLength(initialHistoryLength + 1);
   });
 });
+
+describe('an unfinished polygon when the document frame changes (PEWORK-1314)', () => {
+  it.each([
+    [
+      'Image Size',
+      (layers: ReturnType<typeof useLayers>) => layers.applyImageSize({ width: 400, height: 300 }, 'nearest'),
+    ],
+    [
+      'Canvas Size',
+      (layers: ReturnType<typeof useLayers>) => layers.applyCanvasSize({ width: 400, height: 300 }, 'center'),
+    ],
+  ])('drops the anchors on %s, whose coordinates belong to the old frame', (_label, change) => {
+    const apiRef = createRef<ReturnType<typeof useHarness>>();
+    function Harness({ api }: { api: Ref<ReturnType<typeof useHarness>> }) {
+      const current = useHarness();
+      useImperativeHandle(api, () => current, [current]);
+      return <PolygonClickToolArea overlayCtxRef={useRef<CanvasRenderingContext2D | null>(null)} />;
+    }
+    const { container } = render(
+      <StoreProvider>
+        <KeyboardEventsProvider>
+          <Harness api={apiRef} />
+        </KeyboardEventsProvider>
+      </StoreProvider>
+    );
+    const area = container.firstElementChild as HTMLElement;
+    act(() => {
+      apiRef.current!.store.canvasRef.current = document.createElement('canvas');
+      apiRef.current!.store.toolOverlayRef.current = document.createElement('canvas');
+    });
+    act(() => {
+      apiRef.current!.layers.createBlankLayer(
+        { color: '#ffffff', opacity: 1, isBedrock: true, size: { width: 800, height: 600 } },
+        true
+      );
+    });
+    for (const [x, y] of [
+      [10, 10],
+      [700, 10],
+      [700, 500],
+    ]) {
+      fireEvent(area, new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: x, clientY: y }));
+    }
+    act(() => void change(apiRef.current!.layers));
+    expect(apiRef.current!.store.totalSize).toEqual({ width: 400, height: 300 });
+    expect(apiRef.current!.store.selectionDraft.status).toBe('idle');
+    fireEvent.keyDown(document, { key: 'Enter' });
+    expect(apiRef.current!.store.selections).toEqual([]);
+  });
+});

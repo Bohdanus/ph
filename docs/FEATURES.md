@@ -98,7 +98,9 @@ and the reason names the layer. An active selection is cleared by the same histo
 undo brings it back. Before anything is allocated the command checks the PSD limits, which
 count the document and all its layers together because autosave writes a PSD, and a limit of
 134,217,728 pixels for the old and new layers together (`raster-limits.ts` —
-`MAX_IMAGE_SIZE_PIXELS`). Undo, redo and entry toggles compute the resize again.
+`MAX_IMAGE_SIZE_PIXELS`). Undo, redo and entry toggles compute the resize again from
+the size the image then has, under the same limits; a step that would pass them is refused. A
+lasso that is not finished when the frame changes is dropped.
 
 **Status:** `partial`
 

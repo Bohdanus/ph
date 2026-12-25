@@ -11,7 +11,7 @@ import {
 import type { LayerId } from './layer-types.ts';
 import type { Size } from './general-types.ts';
 import { documentAffineToLayerLocal } from './affine-transform.ts';
-import { scaleLayerPos, type ResampleMethod } from './image-size.ts';
+import { resizeOrigin, scaleLayerPos, type ResampleMethod, type SkippedResize } from './image-size.ts';
 import { setLayerMapEntryAfter } from './layer-utils.ts';
 import { requiresDocumentSample } from '../tools/documentSample.ts';
 import { selectionsAfterToolArgs } from '../tools/moveSelection.ts';
@@ -95,11 +95,19 @@ export function replayDurableDocument(document: DurableDocument, targetCursor = 
   let frame = Object.freeze({ ...document.baseline.frame });
   let selections = cloneSelectionSnapshot(document.baseline.selections);
   let activeLayerId = document.baseline.activeLayerId;
+  let skippedResize: SkippedResize = null;
 
   for (let index = 0; index <= normalizedCursor; index += 1) {
     const entry = document.history[index];
-    if (!entry?.enabled) continue;
+    if (!entry) continue;
     const operation = entry.operation;
+    if (!entry.enabled) {
+      if (operation.kind === 'set-document-frame' && operation.resample !== undefined) {
+        const actual = resizeOrigin(operation.previous, frame, skippedResize);
+        skippedResize = { recorded: operation.next, actual };
+      }
+      continue;
+    }
     switch (operation.kind) {
       case 'create-layer':
         setLayerMapEntryAfter(
@@ -169,10 +177,10 @@ export function replayDurableDocument(document: DurableDocument, targetCursor = 
         break;
       }
       case 'set-document-frame':
-        frame = Object.freeze({ ...operation.next });
         if (operation.resample !== undefined) {
+          const origin = resizeOrigin(operation.previous, frame, skippedResize);
           for (const [layerId, layer] of layers) {
-            const pos = scaleLayerPos(layer.snapshot.pos, operation.previous, operation.next);
+            const pos = scaleLayerPos(layer.snapshot.pos, origin, operation.next);
             layers.set(
               layerId,
               Object.freeze({
@@ -188,9 +196,12 @@ export function replayDurableDocument(document: DurableDocument, targetCursor = 
           }
           selections = cloneSelectionSnapshot({ selections: [], activeSelectionId: null });
         }
+        frame = Object.freeze({ ...operation.next });
+        skippedResize = null;
         break;
       case 'transform-document': {
         frame = Object.freeze({ ...operation.next });
+        skippedResize = null;
         for (const [layerId, layer] of layers) {
           const transform = documentAffineToLayerLocal(operation.transform, layer.snapshot.pos);
           const transformed = addOperation(
