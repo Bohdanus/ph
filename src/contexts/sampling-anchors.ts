@@ -1,11 +1,27 @@
+import { isEqual } from 'lodash-es';
 import { lastSavedSettings } from '../tools/settings.ts';
 import type { Point } from './general-types.ts';
+import type { ToolArgs } from './tool-types.ts';
 
 /** The tools that keep an Alt/Option-clicked source and the offset Aligned fixed from it. */
 const SAMPLING_TOOLS = ['clone-stamp', 'healing-brush'] as const;
 
 type SamplingTool = (typeof SAMPLING_TOOLS)[number];
 type Anchor = { source: Point | null; alignedOffset: Point | null };
+
+/**
+ * While a painted layer is selected, its settings are not promoted to the session. Where the user has just
+ * Alt-clicked is theirs rather than the layer's, so a change to the source or the offset still is.
+ */
+export function keepSamplingAnchorChange(previous: ToolArgs, next: ToolArgs): void {
+  const tool = SAMPLING_TOOLS.find((name) => name === next.toolName);
+  if (!tool || previous.toolName !== tool) return;
+  const before = previous as Partial<Anchor>;
+  const after = next as Partial<Anchor>;
+  if (isEqual(before.source, after.source) && isEqual(before.alignedOffset, after.alignedOffset)) return;
+  const settings = lastSavedSettings as Record<SamplingTool, Anchor>;
+  settings[tool] = { ...settings[tool], source: after.source ?? null, alignedOffset: after.alignedOffset ?? null };
+}
 
 /** Anchors of documents that are not live, by document and tool. */
 export type ParkedSamplingAnchors = Map<`${string}|${SamplingTool}`, Anchor>;

@@ -97,6 +97,9 @@ const {
       shape: makeSeedShapeSettings(),
       text: makeSeedTextSettings(),
       crop: makeSeedCropSettings(),
+      // A document replacement moves these two tools' sampling anchors out of the session.
+      'clone-stamp': { toolName: 'clone-stamp', source: null, alignedOffset: null },
+      'healing-brush': { toolName: 'healing-brush', source: null, alignedOffset: null },
     },
   };
 });

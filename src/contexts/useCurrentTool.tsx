@@ -9,7 +9,7 @@ import React, {
   useState,
 } from 'react';
 import { cloneDeep, isEqual } from 'lodash-es';
-import { moveSamplingAnchors, type ParkedSamplingAnchors } from './sampling-anchors.ts';
+import { keepSamplingAnchorChange, moveSamplingAnchors, type ParkedSamplingAnchors } from './sampling-anchors.ts';
 import { lastSavedSettings, savedDrawPerPen } from '../tools/settings.ts';
 import { clearTextDraftArgs } from '../tools/text.ts';
 import { isFigureType, normalizeFigure } from '../tools/shape.ts';
@@ -292,6 +292,7 @@ export const CurrentToolProvider = ({ children }: { children: React.ReactNode })
           // Existing layers can supply style fields for any tool. Persist only the
           // option fields the user changed, preserving other global defaults.
           saveDocumentBackedToolSettings(previousState.args, nextArgs);
+          keepSamplingAnchorChange(previousState.args, nextArgs);
         }
       }
       const previousLayerId =

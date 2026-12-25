@@ -1,6 +1,19 @@
 import { useLayoutEffect, useRef } from 'react';
 import type { Point } from '../contexts/general-types.ts';
 
+/** Answers `hold` with what the write said; a write that throws was refused. */
+export async function settleAfter(
+  write: boolean | Promise<boolean>,
+  settle: ((accepted: boolean) => void) | null
+): Promise<void> {
+  let accepted = false;
+  try {
+    accepted = await write;
+  } finally {
+    settle?.(accepted);
+  }
+}
+
 type AlignedOffsetParams = {
   /** The offset held in the tool's arguments; nothing before a stroke's write is accepted. */
   stored: Point | null | undefined;

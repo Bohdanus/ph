@@ -66,4 +66,18 @@ describe.each(['clone-stamp', 'healing-brush'] as const)('Aligned offset scope, 
 
     expect(rendered.result.current.tool.getToolArgs(tool)).toMatchObject({ source: null, alignedOffset: null });
   });
+
+  it('keeps an Alt-click made while a painted layer is selected', () => {
+    const rendered = renderHook(() => ({ tool: useCurrentTool(), store: useStore() }), { wrapper });
+    act(() => rendered.result.current.store[1]({ type: 'SET_TOOL_NAME', payload: tool }));
+    act(() =>
+      rendered.result.current.tool.setToolArgs(cloneDeep(defaultSettings[tool]), {
+        isDocumentBacked: true,
+        documentBackedLayerId: 'painted',
+      })
+    );
+    act(() => rendered.result.current.tool.patchToolArgs(tool, { source: { x: 7, y: 8 } } as never));
+
+    expect(lastSavedSettings[tool]).toMatchObject({ source: { x: 7, y: 8 }, alignedOffset: null });
+  });
 });

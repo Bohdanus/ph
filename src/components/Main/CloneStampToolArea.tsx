@@ -2,7 +2,7 @@ import { type PointerEvent, type RefObject, useCallback, useEffect, useRef, useS
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
-import { useAlignedOffset } from '../../hooks/useAlignedOffset.ts';
+import { settleAfter, useAlignedOffset } from '../../hooks/useAlignedOffset.ts';
 import { usePaintStroke } from '../../hooks/usePaintStroke.ts';
 import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
 import { processorPresentationBounds } from '../../contexts/presentation-evaluator.ts';
@@ -408,8 +408,7 @@ export const CloneStampToolArea = ({ className, overlayCtxRef }: cloneStampToolA
 
         // A fresh copy from the hook, so the history item this reaches does not alias a ref
         // the hook is about to reset.
-        const accepted = await updateLayerByTool({ id: activeLayerId, toolArgs: layerArgs });
-        settleOffset?.(accepted);
+        await settleAfter(updateLayerByTool({ id: activeLayerId, toolArgs: layerArgs }), settleOffset);
       },
       onCancel: () => {
         selectionSnapshotRef.current = undefined;

@@ -3,7 +3,7 @@
 import { renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { Point } from '../../contexts/general-types.ts';
-import { useAlignedOffset } from '../useAlignedOffset.ts';
+import { settleAfter, useAlignedOffset } from '../useAlignedOffset.ts';
 
 const A: Point = { x: 27, y: 50 };
 
@@ -20,5 +20,16 @@ describe('useAlignedOffset with refused writes', () => {
     expect(result.current.current()).toEqual(A);
     first(true);
     expect(publish).toHaveBeenCalledExactlyOnceWith(A);
+  });
+
+  it('counts a write that throws as refused, so it cannot hold a later refused offset', async () => {
+    const { result } = renderHook(() =>
+      useAlignedOffset({ stored: null, source: { x: 55, y: 157 }, scope: 'doc|layer', active: true, publish: vi.fn() })
+    );
+    const failed = settleAfter(Promise.reject(new Error('write failed')), result.current.hold(A));
+    await expect(failed).rejects.toThrow('write failed');
+    expect(result.current.current()).toBeNull();
+    await settleAfter(false, result.current.hold({ x: 1, y: 2 }));
+    expect(result.current.current()).toBeNull();
   });
 });
