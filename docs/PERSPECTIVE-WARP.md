@@ -127,8 +127,8 @@ method: it fits two global parameters and has no mesh, no content-preserving ter
 
 [design] Inputs: image size, optional principal point and focal length (half-diagonal units, default 1), and a list of
 `LineConstraint { kind: 'straight' | 'horizontal' | 'vertical', points, weight? }` with points in source pixels.
-Outputs: `WideAngleParams { k1, blend }` plus `rmsBefore`, `rmsAfter`, iteration count, `converged`,
-`jacobianCondition`, and a rectilinear correction (`correctPoint`, `sourcePointForOutput`, `renderWideAngleCorrected`).
+Outputs: `WideAngleParams { k1, blend }` plus `rmsBefore`, `rmsAfter`, iteration count, `converged`, `identifiable`,
+`jacobianCondition`, `ignoredConstraints` (lines with fewer than two points), and a rectilinear correction (`correctPoint`, `sourcePointForOutput`, `renderWideAngleCorrected`).
 The principal point and focal length are passed to the render as its third argument, `{ principal, focal }`, and must be the
 ones the fit was made with; without it the render uses the image centre and a focal length of 1.
 
@@ -146,6 +146,13 @@ ones the fit was made with; without it the render uses the image centre and a fo
 - **Solve:** Levenberg-Marquardt over `(k1, blend)` with finite-difference Jacobian and a tiny ridge (1e-6), started
   from the best point of a fixed 45-point grid whose first entry is the identity. Bounds: `k1` in [-0.6, 0.6]. No
   randomness; parameters under 1e-9 snap to zero.
+- **Invalid input** throws `RangeError`: an image size that is not a positive integer pair, a non-finite principal
+  point, focal length or constraint coordinate, a weight or `ridge` that is not a finite number >= 0, and a
+  `maxIterations` that is not an integer >= 0.
+- **Fit status:** `converged` is true only at a minimum within the bounds (a solver that cannot step, or is held
+  against the fold of the radial model while the cost still slopes, reports false). `identifiable` is false when the
+  data rows of the Jacobian, without the ridge, do not determine both parameters; `jacobianCondition` includes the
+  ridge and does not show this.
 - **Render:** output grid to source through the forward model, one alpha-weighted bilinear sample per pixel. Identity
   parameters copy the source byte for byte.
 
@@ -164,7 +171,8 @@ from 3.66 px to 0.0006 px, Jacobian condition about 50. Already-straight input r
 - Barrel models fold past `r^2 = 1 / (3 * |k1|)`; points beyond that return null and a candidate that cannot correct
   every constrained point is rejected.
 - The principal point and focal length are inputs, not estimated.
-- Straight constraints on one line with only two points constrain nothing; `horizontal` and `vertical` with two points do.
+- Straight constraints on one line with only two points constrain nothing. One two-point `horizontal` or `vertical` line
+  constrains only one combination of the two parameters (`identifiable` is false for either case).
 - No outlier handling: one wrong constraint pulls the fit (the weight test shows the pull is controllable, not removed).
 
 ### Corpus plan

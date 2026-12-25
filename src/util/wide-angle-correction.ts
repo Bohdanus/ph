@@ -33,7 +33,10 @@ export type LineConstraintKind = 'straight' | 'horizontal' | 'vertical';
 
 export type LineConstraint = Readonly<{
   kind: LineConstraintKind;
-  /** Points in SOURCE image pixels along the line the user marked, at least two. */
+  /**
+   * Points in SOURCE image pixels along the line the user marked, at least two (the fit ignores a shorter
+   * line and counts it). Every coordinate must be finite; `solveWideAngleCorrection` throws `RangeError`.
+   */
   points: readonly Point[];
   /**
    * Relative weight, default 1: it scales the squared residuals, so a weight of 4 counts like four identical
@@ -43,6 +46,7 @@ export type LineConstraint = Readonly<{
 }>;
 
 export type WideAngleGeometry = Readonly<{
+  /** Image size: positive integers. */
   width: number;
   height: number;
   /** Principal point in pixels, default the image centre. */
@@ -60,18 +64,31 @@ export const BLEND_RANGE = Object.freeze({ min: 0, max: 1 });
 
 const PARAM_SNAP = 1e-9;
 const DEFAULT_FOCAL = 1;
+/** Largest cosine between the residuals and a parameter's derivative that still counts as a minimum. */
+const STATIONARY_COSINE = 1e-3;
+/** A residual norm, in pixels, that is zero for the purpose of judging convergence. */
+const ZERO_RESIDUAL = 1e-6;
+/** Smallest ratio of the two singular values of the data Jacobian at which both parameters are determined. */
+const RANK_RATIO = 1e-6;
+/** Data sensitivity, per half diagonal and unit root weight, below which it is rounding noise. */
+const SENSITIVITY_NOISE = 1e-7;
 
 type Frame = Readonly<{ cx: number; cy: number; f: number; fn: number }>;
 
 function frameOf(g: WideAngleGeometry): Frame {
-  if (!(g.width > 0) || !(g.height > 0) || !Number.isFinite(g.width + g.height)) {
-    throw new RangeError('Wide angle correction needs a positive image size');
+  if (!Number.isInteger(g.width) || !Number.isInteger(g.height) || !(g.width > 0) || !(g.height > 0)) {
+    throw new RangeError('Wide angle correction needs a positive integer image size');
   }
   const fn = g.focal ?? DEFAULT_FOCAL;
   if (!(fn > 0) || !Number.isFinite(fn)) throw new RangeError('Wide angle focal length must be positive');
+  const cx = g.principal?.x ?? g.width / 2;
+  const cy = g.principal?.y ?? g.height / 2;
+  if (!Number.isFinite(cx) || !Number.isFinite(cy)) {
+    throw new RangeError('Wide angle principal point must be finite');
+  }
   return {
-    cx: g.principal?.x ?? g.width / 2,
-    cy: g.principal?.y ?? g.height / 2,
+    cx,
+    cy,
     f: Math.hypot(g.width, g.height) / 2,
     fn,
   };
@@ -282,10 +299,26 @@ export type WideAngleSolution =
       rmsBefore: number;
       rmsAfter: number;
       iterations: number;
+      /**
+       * True only when the solver stopped at a minimum within the parameter bounds. False when it ran out of
+       * iterations, could not take a step, or was held where the cost still slopes (for example against the
+       * fold of the radial model); `params` is then the best pair reached, not a fit.
+       */
       converged: boolean;
-      /** sqrt(largest / smallest eigenvalue) of J^T J at the solution; large means k1 and blend trade off. */
+      /**
+       * False when the constraints alone, without the ridge, do not determine both parameters (all weights
+       * zero, two-point `straight` lines, a single residual direction); `params` is then largely the ridge's
+       * choice.
+       */
+      identifiable: boolean;
+      /**
+       * sqrt(largest / smallest eigenvalue) of J^T J at the solution; large means k1 and blend trade off. J
+       * includes the ridge rows, so a finite value does not show that the data determine the parameters.
+       */
       jacobianCondition: number;
       residualCount: number;
+      /** Constraints left out of the fit because they have fewer than two points. */
+      ignoredConstraints: number;
     }>
   | Readonly<{ ok: false; reason: 'no-constraints' | 'uncorrectable' }>;
 
@@ -294,11 +327,39 @@ const clampParams = (k1: number, blend: number): WideAngleParams => ({
   blend: Math.min(BLEND_RANGE.max, Math.max(BLEND_RANGE.min, blend)),
 });
 
+/** Whether the cost is level along one parameter, or slopes only out of the bound it sits on. */
+function isLevel(
+  gradient: number,
+  curvature: number,
+  value: number,
+  range: Readonly<{ min: number; max: number }>,
+  residualNorm: number
+): boolean {
+  if ((value <= range.min && gradient > 0) || (value >= range.max && gradient < 0)) return true;
+  return Number.isFinite(curvature) && Math.abs(gradient) <= STATIONARY_COSINE * Math.sqrt(curvature) * residualNorm;
+}
+
+/** Whether the data rows of the Jacobian (columns k1, blend) have full rank above rounding noise. */
+function determinesBoth(k1Column: readonly number[], blendColumn: readonly number[], noise: number): boolean {
+  const h00 = sumSquares(k1Column);
+  const h11 = sumSquares(blendColumn);
+  if (!(h00 > 0)) return false;
+  const h01 = k1Column.reduce((t, v, i) => t + v * blendColumn[i], 0);
+  const largest = (h00 + h11) / 2 + Math.hypot((h00 - h11) / 2, h01);
+  // determinant / largest eigenvalue, with the determinant taken from the orthogonal part so it does not cancel
+  const orthogonal = sumSquares(blendColumn.map((v, i) => v - (h01 / h00) * k1Column[i]));
+  const smallest = h00 * (orthogonal / largest);
+  return Math.sqrt(smallest) > Math.max(RANK_RATIO * Math.sqrt(largest), noise);
+}
+
 /**
  * Fit (k1, blend) by Levenberg-Marquardt on the line-constraint residuals, started from the best point of a
  * fixed coarse grid (identity first, so ties keep the identity). Deterministic: no randomness, fixed
  * iteration order, finite-difference Jacobian with a fixed step. Constraints with fewer than two points are
- * ignored. Parameters closer than 1e-9 to zero are snapped to exactly zero.
+ * ignored and counted in `ignoredConstraints`. Parameters closer than 1e-9 to zero are snapped to exactly zero.
+ *
+ * Throws `RangeError` for invalid geometry, a non-finite point coordinate, a weight or `ridge` that is not a
+ * finite number >= 0, or a `maxIterations` that is not an integer >= 0.
  */
 export function solveWideAngleCorrection(
   geometry: WideAngleGeometry,
@@ -306,18 +367,25 @@ export function solveWideAngleCorrection(
   options: SolveOptions = {}
 ): WideAngleSolution {
   const frame = frameOf(geometry);
-  const usable = constraints.filter(
-    (c) => c.points.length >= 2 && c.points.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y))
-  );
-  if (usable.length === 0) return { ok: false, reason: 'no-constraints' };
-  for (const constraint of usable) {
+  const ridge = options.ridge ?? 1e-6;
+  if (!(Number.isFinite(ridge) && ridge >= 0)) {
+    throw new RangeError(`Wide angle ridge ${ridge} must be a finite number >= 0`);
+  }
+  const maxIterations = options.maxIterations ?? 60;
+  if (!(Number.isInteger(maxIterations) && maxIterations >= 0)) {
+    throw new RangeError(`Wide angle maxIterations ${maxIterations} must be an integer >= 0`);
+  }
+  for (const constraint of constraints) {
     const weight = constraint.weight;
     if (weight !== undefined && !(Number.isFinite(weight) && weight >= 0)) {
       throw new RangeError(`Wide angle constraint weight ${weight} must be a finite number >= 0`);
     }
+    if (!constraint.points.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y))) {
+      throw new RangeError('Wide angle constraint points must have finite coordinates');
+    }
   }
-  const ridge = options.ridge ?? 1e-6;
-  const maxIterations = options.maxIterations ?? 60;
+  const usable = constraints.filter((c) => c.points.length >= 2);
+  if (usable.length === 0) return { ok: false, reason: 'no-constraints' };
 
   const cost = (p: WideAngleParams) => {
     const r = residualVector(p, frame, usable, ridge);
@@ -359,6 +427,7 @@ export function solveWideAngleCorrection(
   let damping = 1e-3;
   let iterations = 0;
   let converged = false;
+  let stalled = false;
   let condition = 1;
   for (; iterations < maxIterations; iterations++) {
     const lin = jacobianAt(params);
@@ -378,6 +447,12 @@ export function solveWideAngleCorrection(
       break;
     }
     const currentCost = sumSquares(lin.r);
+    // Judged here, before the step, for the two ways of giving up below: neither implies a minimum.
+    const residualNorm = Math.sqrt(currentCost);
+    const atMinimum =
+      residualNorm <= ZERO_RESIDUAL ||
+      (isLevel(g0, h00, params.k1, K1_RANGE, residualNorm) &&
+        isLevel(g1, h11, params.blend, BLEND_RANGE, residualNorm));
     let accepted = false;
     for (let attempt = 0; attempt < 20; attempt++) {
       const a00 = h00 + damping * (h00 + 1e-12);
@@ -396,22 +471,32 @@ export function solveWideAngleCorrection(
         params = candidate;
         damping = Math.max(damping / 10, 1e-12);
         accepted = true;
-        if (move < 1e-13) converged = true;
+        stalled = move < 1e-13;
         break;
       }
       damping *= 10;
     }
-    if (!accepted) {
-      converged = true;
+    if (!accepted || stalled) {
+      converged = atMinimum;
       break;
     }
-    if (converged) break;
   }
 
   const snapped: WideAngleParams = {
     k1: Math.abs(params.k1) < PARAM_SNAP ? 0 : params.k1,
     blend: Math.abs(params.blend) < PARAM_SNAP ? 0 : params.blend,
   };
+  // Rank of the data rows alone (the last two rows are the ridge), at the identity if the solution has no
+  // correctable neighbourhood to difference.
+  const atSolution = jacobianAt(snapped) ?? jacobianAt(IDENTITY_WIDE_ANGLE);
+  const largestWeight = usable.reduce((largest, c) => Math.max(largest, c.weight ?? 1), 0);
+  const identifiable =
+    atSolution !== null &&
+    determinesBoth(
+      atSolution.j[0].slice(0, -2),
+      atSolution.j[1].slice(0, -2),
+      SENSITIVITY_NOISE * frame.f * Math.sqrt(largestWeight)
+    );
   return {
     ok: true,
     params: Object.freeze(snapped),
@@ -419,8 +504,10 @@ export function solveWideAngleCorrection(
     rmsAfter: constraintRms(snapped, geometry, usable),
     iterations,
     converged,
+    identifiable,
     jacobianCondition: condition,
     residualCount: usable.reduce((total, c) => total + c.points.length, 0),
+    ignoredConstraints: constraints.length - usable.length,
   };
 }
 
