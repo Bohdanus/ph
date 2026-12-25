@@ -1,9 +1,11 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useLayoutEffect } from 'react';
 import { describe, expect, it } from 'vitest';
 import { StoreProvider, useStore, type Action } from '../../../contexts/StoreContext.tsx';
 import { WorkspaceProvider, useEditorWorkspace } from '../../../contexts/WorkspaceContext.tsx';
 import { documentFrameFromSize } from '../../../contexts/document-frame.ts';
 import { createMockLayer } from '../../../__tests__/fixtures/layer.ts';
+import { useApp } from '../../../hooks/useApp.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../../util/constants.ts';
 import WorkspaceCarousel from '../WorkspaceCarousel.tsx';
 
@@ -22,9 +24,16 @@ function payload(id: string): Extract<Action, { type: 'REPLACE_DOCUMENT' }>['pay
   };
 }
 
+let workspaceOwner: ReturnType<typeof useEditorWorkspace>;
+let acknowledgeSave: ReturnType<typeof useApp>['handleImageSave'];
 function Harness() {
   const [store, dispatch] = useStore();
   const owner = useEditorWorkspace();
+  const { handleImageSave } = useApp();
+  useLayoutEffect(() => {
+    acknowledgeSave = handleImageSave;
+    workspaceOwner = owner;
+  });
   return (
     <>
       <button onClick={() => dispatch({ type: 'REPLACE_DOCUMENT', payload: payload('a') })}>Open A</button>
@@ -91,5 +100,46 @@ describe('workspace carousel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close a and discard unsaved changes' }));
     await waitFor(() => expect(screen.queryByRole('tablist', { name: 'Open photos' })).toBeNull());
     expect(screen.getByTestId('current-document')).toHaveTextContent('b');
+  });
+
+  const saved = (response: Omit<Parameters<typeof acknowledgeSave>[0], 'format'>) =>
+    act(() => acknowledgeSave({ format: 'image/png', ...response }));
+  const captions = () =>
+    screen.getAllByRole('tab').map((tab) => within(tab).getByTestId('photo-carousel-caption').textContent);
+  const switchTo = async (name: string, documentId: string) => {
+    fireEvent.click(screen.getByRole('tab', { name }));
+    await waitFor(() => expect(screen.getByTestId('current-document')).toHaveTextContent(documentId));
+  };
+
+  it('titles the photo with the name its save was accepted under, and only that photo', async () => {
+    renderHarness();
+    await openTwoPhotos();
+    await switchTo('a', 'a');
+    saved({ fileName: 'renamed.png' });
+    expect(captions()).toEqual(['renamed.png', 'b']);
+    // A newer edit keeps the photo unsaved, but the name is still accepted.
+    saved({ fileName: 'again.png', documentSinceSave: 'edited' });
+    expect(captions()).toEqual(['again.png', 'b']);
+
+    await switchTo('b', 'b');
+    expect(captions()).toEqual(['again.png', 'b']);
+    // The save of A settles after the switch: it names neither photo.
+    saved({ fileName: 'stale.png', documentSinceSave: 'replaced' });
+    expect(captions()).toEqual(['again.png', 'b']);
+
+    await switchTo('again.png', 'a');
+    expect(captions()).toEqual(['again.png', 'b']);
+    expect(screen.getByRole('button', { name: 'Close again.png' })).toHaveAttribute('title', 'Close again.png');
+    expect(screen.getByRole('button', { name: 'Close b' })).toBeInTheDocument();
+  });
+
+  it('writes a title once: unrelated changes to the live photo leave the registry alone', async () => {
+    renderHarness();
+    await openTwoPhotos();
+    saved({ fileName: 'renamed.png' });
+    const before = workspaceOwner.workspace.getSnapshot();
+    fireEvent.click(screen.getByRole('button', { name: 'Mark dirty' }));
+    expect(screen.getByRole('tab', { name: /^renamed\.png ?unsaved changes$/ })).toBeInTheDocument();
+    expect(workspaceOwner.workspace.getSnapshot()).toBe(before);
   });
 });
