@@ -6,7 +6,7 @@ import type { Point, Pos, Size } from '../../contexts/general-types.ts';
 import type { DocumentSample } from '../documentSample.ts';
 import {
   SMUDGE_PREVIEW_IDLE_MS,
-  SMUDGE_PREVIEW_MAX_PIXELS,
+  SMUDGE_PREVIEW_MAX_BYTES,
   createSmudgePreviewSession,
   type SmudgePreviewSession,
 } from '../smudge-preview-session.ts';
@@ -128,6 +128,63 @@ const feed = (
 const zigzag = (count: number): Point[] =>
   Array.from({ length: count }, (_, i) => ({ x: 20 + (i % 2) * 50 + i * 0.3, y: 20 + ((i * 7) % 40) }));
 
+/**
+ * One seeded gesture against ONE session: every move is compared with a full render, and between moves the
+ * stroke, its arguments or its pixels may change. Half the strokes run on whole pixels with a hard tip,
+ * where a dab's rim lands exactly on pixel centres and the last bit of a coordinate decides a whole pixel.
+ */
+const fuzzSeed = (seed: number) => {
+  const random = mulberry32(seed);
+  const int = (limit: number) => Math.floor(random() * limit);
+  const pick = <T>(values: readonly T[]): T => values[int(values.length)];
+  const grid = seed % 2 === 0;
+  const size = { width: 1 + int(70), height: 1 + int(70) };
+  const documentBounds = { x: pick([0, -17, 23]), y: pick([0, 11, -9]), width: 40 + int(90), height: 40 + int(90) };
+  const sampleAllLayers = random() < 0.3;
+  const sample = (from: number) => ({
+    bitmap: noise({ width: documentBounds.width, height: documentBounds.height }, from) as unknown as ImageBitmap,
+    x: documentBounds.x,
+    y: documentBounds.y,
+  });
+  let scene: Scene = { layer: noise(size, seed + 1), ...(sampleAllLayers ? { sample: sample(seed + 2) } : {}) };
+  let extra: Partial<SmudgeToolArgs> = {
+    size: pick([1, 2, 5, 9.5, 14, 23, 60]),
+    hardness: grid ? 100 : pick([0, 30, 70, 100]),
+    strength: pick([0, 1, 50, 85, 99, 100]),
+    mode: pick(['normal', 'darken', 'hue', 'luminosity'] as const),
+    fingerPainting: random() < 0.4,
+    sampleAllLayers,
+    layerBounds: { x: int(90) - 30 + (sampleAllLayers || grid ? 0 : pick([0, 0.5, 0.1])), y: int(90) - 30, ...size },
+    documentBounds,
+    clipToDocument: random() < 0.6,
+  };
+  const wander = (from: Point): Point => ({ x: from.x + random() * 30 - 15, y: from.y + random() * 30 - 15 });
+  const snap = (point: Point): Point => (grid ? { x: Math.round(point.x), y: Math.round(point.y) } : point);
+  let points: Point[] = [snap({ x: random() * size.width, y: random() * size.height })];
+  const own = createSmudgePreviewSession();
+  for (let move = 0; move < 9; move++) {
+    expectSame(scene, stroke(points, extra), own, `seed ${seed} move ${move}`);
+    const last = points[points.length - 1];
+    const step = random();
+    if (step < 0.1) points = [...points, { ...last }];
+    else if (step < 0.2) points = [...points, { ...points[Math.max(0, points.length - 2)] }];
+    else if (step < 0.3) points = [...points, snap({ x: random() * 400 - 150, y: random() * 400 - 150 })];
+    else if (step < 0.4 && grid) points = [...points, { x: last.x + int(30) - 15, y: last.y }];
+    else points = [...points, snap(wander(last))];
+    const event = random();
+    if (event < 0.04) own.release();
+    else if (event < 0.08) points = points.slice(0, 1 + int(points.length));
+    else if (event < 0.12) scene = { ...scene, layer: noise(size, seed * 100 + move) };
+    else if (event < 0.16) scene.layer.pixels[int(scene.layer.pixels.length)] ^= 0x41;
+    else if (event < 0.2 && scene.sample) scene = { ...scene, sample: sample(seed * 100 + move) };
+    else if (event < 0.26) extra = { ...extra, ...pick([{ size: 11 }, { strength: 77 }, { color: '#00ff00' }]) };
+  }
+  const stats = own.stats();
+  own.release();
+  expect(own.stats().residentBytes).toBe(0);
+  return stats;
+};
+
 const sized = { width: 100, height: 80 };
 let session: SmudgePreviewSession;
 
@@ -236,6 +293,39 @@ describe('Smudge preview session', () => {
     expect(grown).toBeGreaterThan(3);
   });
 
+  it('equals a full render through a gesture that is edited, restarted or given another raster on any move', () => {
+    // The seed is in the failure message; `fuzzSeed(seed)` alone reproduces it.
+    let resumed = 0;
+    let rebuilt = 0;
+    for (let seed = 1; seed <= 36; seed++) {
+      const stats = fuzzSeed(seed);
+      resumed += stats.resumed;
+      rebuilt += stats.rebuilt;
+    }
+    expect(resumed).toBeGreaterThan(120);
+    expect(rebuilt).toBeGreaterThan(45);
+  });
+
+  it('rounds a dab the same in the session and in full where a hard rim lands on pixel centres', () => {
+    // Left of the layer the region starts below 0. Shifting the dabs into the region there rounds them
+    // differently from layer coordinates, which moved whole rim pixels (one move in about 2000 of the fuzz).
+    const scene = { layer: noise({ width: 100, height: 80 }, 11) };
+    const extra = {
+      size: 12,
+      hardness: 100,
+      layerBounds: { x: 30, y: 20, width: 100, height: 80 },
+      documentBounds: { x: 0, y: 0, width: 160, height: 120 },
+    };
+    const points = [
+      { x: 7, y: 13 },
+      { x: 7, y: 25 },
+      { x: 17, y: 25 },
+      { x: -7, y: 25 },
+    ];
+    feed(scene, points, extra, session);
+    expect(session.stats()).toMatchObject({ rebuilt: 1, resumed: 3 });
+  });
+
   it('runs only the unstable end of the stroke, so engine work per move does not grow', () => {
     const scene = { layer: noise(sized, 7) };
     const points = zigzag(120);
@@ -333,15 +423,70 @@ describe('Smudge preview session', () => {
     expect(session.stats()).toMatchObject({ resumed: 1, rebuilt: 6 });
   });
 
-  it('keeps nothing for a stroke over its pixel limit, which still previews in full', () => {
+  it('never allocates more than its limit: whatever the limit, the preview is the full render', () => {
+    const scene = { layer: noise({ width: 500, height: 400 }, 17) };
+    const spiral = Array.from({ length: 12 }, (_, i) => ({
+      x: 250 + Math.cos(i * 0.9) * i * 18,
+      y: 200 + Math.sin(i * 0.9) * i * 15,
+    }));
+    feed(scene, spiral, { size: 4 }, session);
+    const { peakBytes, residentBytes } = session.stats();
+    // Growth and the copy of the stroke's end come on top of what is kept.
+    expect(peakBytes).toBeGreaterThan(residentBytes);
+
+    const outcomes = [1, 0.8, 0.5, 0.2, 0].map((share) => {
+      const limit = Math.floor(peakBytes * share);
+      const limited = createSmudgePreviewSession(limit);
+      for (let count = 1; count <= spiral.length; count++) {
+        expectSame(scene, stroke(spiral.slice(0, count), { size: 4 }), limited, `limit ${share}, ${count} points`);
+        const now = limited.stats();
+        expect(now.peakBytes).toBeLessThanOrEqual(limit);
+        expect(now.residentBytes).toBeLessThanOrEqual(now.peakBytes);
+      }
+      return limited.stats();
+    });
+    expect(outcomes[0]).toEqual(session.stats());
+    expect(outcomes[3].resumed).toBeGreaterThan(0);
+    expect(outcomes[3].residentBytes).toBe(0);
+    expect(outcomes[4]).toMatchObject({ resumed: 0, rebuilt: 0, peakBytes: 0 });
+  });
+
+  it('counts every buffer it allocates', () => {
+    const allocated: number[] = [];
+    const spy = <T extends typeof Float32Array | typeof Uint8Array>(type: T): T =>
+      new Proxy(type, {
+        construct(target, argv, newTarget) {
+          const made = Reflect.construct(target, argv, newTarget) as Float32Array | Uint8Array;
+          if (typeof argv[0] === 'number') allocated.push(made.byteLength);
+          return made;
+        },
+      });
+    const scene = { layer: noise({ width: 300, height: 200 }, 18) };
+    const points = zigzag(2);
+    const RealFloat32Array = Float32Array;
+    const RealUint8Array = Uint8Array;
+    vi.stubGlobal('Float32Array', spy(RealFloat32Array));
+    vi.stubGlobal('Uint8Array', spy(RealUint8Array));
+    render(scene, stroke(points), session);
+    vi.stubGlobal('Float32Array', RealFloat32Array);
+    vi.stubGlobal('Uint8Array', RealUint8Array);
+    const made = allocated.reduce((sum, bytes) => sum + bytes, 0);
+    // The byte planes (`source`, `encoded`) are clamped arrays, so the total must cover more than these.
+    expect(made).toBeGreaterThan(0);
+    expect(session.stats().peakBytes).toBeGreaterThan(made);
+  });
+
+  it('fits a stroke over a whole 4K canvas, and keeps nothing for one over its limit', () => {
     const points = [
       { x: 5, y: 5 },
       { x: 9, y: 5 },
     ];
+    expect(3840 * 2160 * 41 + 4 * 504 * 504 * 16).toBeLessThan(SMUDGE_PREVIEW_MAX_BYTES);
+    const width = Math.ceil(SMUDGE_PREVIEW_MAX_BYTES / 41);
     const plan = {
       dabs: [],
       stableDabCount: 1,
-      region: { x: 0, y: 0, width: SMUDGE_PREVIEW_MAX_PIXELS + 1, height: 1 },
+      region: { x: 0, y: 0, width, height: 1 },
       diameter: 1,
       hardness: 1,
       strength: 1,
@@ -352,7 +497,7 @@ describe('Smudge preview session', () => {
     expectSame({ layer: noise(sized, 14) }, stroke(points), session);
     expect(session.stats().residentBytes).toBeGreaterThan(0);
     const outcome = session.render({
-      pixels: new Uint8ClampedArray(4),
+      pixels: { length: width * 4 } as Uint8ClampedArray,
       plan,
       args: stroke(points),
       size: sized,

@@ -288,6 +288,9 @@ export const createSmudgeCarry = ({ diameter }: SmudgeRun): SmudgeCarry => {
   return { previous: new Float32Array(length), next: new Float32Array(length), dabCount: 0 };
 };
 
+/** Bytes of ONE of a carry's two buffers. */
+export const smudgeCarryBytes = ({ diameter }: SmudgeRun): number => carrySize(diameter) ** 2 * 16;
+
 /** Make `target` hold the same brush state as `source`. `next` is scratch the following dab overwrites. */
 export const copySmudgeCarry = (source: SmudgeCarry, target: SmudgeCarry): void => {
   target.previous.set(source.previous);
