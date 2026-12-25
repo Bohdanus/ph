@@ -315,7 +315,7 @@ describe('CloneStamp toolbar', () => {
         alpha: 1,
         flow: 100,
         source,
-        alignedSource: null,
+        alignedOffset: null,
         aligned: false,
         points: [],
       });

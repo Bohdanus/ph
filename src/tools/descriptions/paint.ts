@@ -846,7 +846,7 @@ export const paintDescriptions: Record<
       {
         control: 'Aligned',
         detail:
-          'Checkbox controlling how the source point advances between strokes. Photoshop’s current guide distinguishes the most recent sampling point (on) from restarting at the original point (off), but does not state the default. The app defaults off; when on, it advances the source by each committed stroke displacement.',
+          'Checkbox controlling how the source point advances between strokes. Photoshop’s current guide distinguishes the most recent sampling point (on) from restarting at the original point (off), but does not state the default. The app defaults off; when on, the first stroke after Alt/Option-click fixes the source-to-cursor offset and later strokes keep it.',
         status: 'present',
         appRef: 'src/components/ToolbarsRight/CloneStamp/CloneStamp.tsx',
       },
@@ -1085,7 +1085,7 @@ export const paintDescriptions: Record<
     summary:
       'Alt/Option-click to set a source, then drag to paint the sampled texture with luminance correction, like the Patch tool but stroke-based.',
     purpose:
-      "The Healing Brush is the stroke-based Patch tool: Alt-click sets a source point, then dragging paints the sampled texture with luminance correction so the repair blends into the destination's brightness. Aligned continues sampling from the most recent source position; with it off, each new stroke returns to the original Alt/Option-clicked source. Mode is the blend mode for the healed pixels. Sample chooses which layers the source is read from. Diffusion controls how far the sample pool extends. This app uses luminance correction like Patch tool. Alt/Option-click sets source point.",
+      "The Healing Brush is the stroke-based Patch tool: Alt-click sets a source point, then dragging paints the sampled texture with luminance correction so the repair blends into the destination's brightness. Aligned keeps the same source-to-cursor offset across strokes; with it off, each new stroke returns to the original Alt/Option-clicked source. Mode is the blend mode for the healed pixels. Sample chooses which layers the source is read from. Diffusion controls how far the sample pool extends. This app uses luminance correction like Patch tool. Alt/Option-click sets source point.",
     options: [
       {
         control: 'Tool Preset Picker',
@@ -1113,7 +1113,7 @@ export const paintDescriptions: Record<
       {
         control: 'Aligned',
         detail:
-          'A checkbox. With Aligned on, the app advances the source by each completed stroke displacement; with it off, each new stroke starts from the original Alt/Option-clicked source. Both modes keep the source offset fixed during a drag. New actions save that per-stroke offset for replay; older actions without it retain their original renderer.',
+          'A checkbox. With Aligned on, the first stroke after Alt/Option-click fixes the source-to-cursor offset and later strokes keep it; with it off, each new stroke starts from the original Alt/Option-clicked source. Both modes keep the source offset fixed during a drag. New actions save that per-stroke offset for replay; older actions without it retain their original renderer.',
         status: 'present',
         appRef: 'src/components/ToolbarsRight/HealingBrush/HealingBrush.tsx',
       },
@@ -1170,7 +1170,7 @@ export const paintDescriptions: Record<
       'src/components/Common/AppKeyboardShortcuts.tsx',
     ],
     appNotes:
-      'Healing Brush uses an Alt/Option-clicked source, copies texture with luminance correction and edits the active layer. Size, Hardness, Opacity and Aligned are present; Sample and Diffusion controls are absent, and Pattern source is unavailable. Aligned advances the source by each completed stroke displacement; with Aligned off, each stroke starts from the original Alt/Option source. Both modes use a fixed source offset within the stroke. New actions persist `samplingOffset` for deterministic history replay, while historical actions without that field keep their original renderer. J selects Healing Brush directly.',
+      'Healing Brush uses an Alt/Option-clicked source, copies texture with luminance correction and edits the active layer. Size, Hardness, Opacity and Aligned are present; Sample and Diffusion controls are absent, and Pattern source is unavailable. With Aligned on, the first stroke after Alt/Option-click fixes the source-to-cursor offset and later strokes keep it; with Aligned off, each stroke starts from the original Alt/Option source. Both modes use a fixed source offset within the stroke. New actions persist `samplingOffset` for deterministic history replay, while historical actions without that field keep their original renderer. J selects Healing Brush directly.',
     sources: [
       'https://helpx.adobe.com/photoshop/desktop/repair-retouch/clean-restore-images/healing-brush-tool.html',
       'https://helpx.adobe.com/photoshop/using/tool-techniques/healing-brush-tool.html',
