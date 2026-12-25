@@ -82,7 +82,7 @@ const MAX_RELEASE_FAILURES = 32;
  * A cache byte count or limit must be a non-negative safe integer. `NaN` would poison `cacheBytes` permanently
  * (every later comparison is false, so nothing is ever evicted), a negative size would under-count, and a value
  * past `Number.MAX_SAFE_INTEGER` loses the exactness that eviction arithmetic relies on. Zero is valid: a zero
- * byte budget evicts every released entry, and a zero-byte entry costs nothing.
+ * byte budget evicts every released entry.
  */
 function isValidByteCount(value: number): boolean {
   return Number.isSafeInteger(value) && value >= 0;
@@ -97,6 +97,13 @@ function requireByteCount(name: string, value: number): void {
 function bitmapDimension(bitmap: BitmapSource, dimension: 'width' | 'height'): number {
   const value = bitmap[dimension];
   return typeof value === 'number' && Number.isFinite(value) ? Math.max(1, Math.ceil(value)) : 1;
+}
+
+/** RGBA8 bytes of a produced bitmap, or NaN when its sides are not both positive integers. */
+function rasterByteCount(bitmap: BitmapSource): number {
+  const { width, height } = bitmap as Readonly<{ width: number; height: number }>;
+  const isSide = (side: number) => Number.isSafeInteger(side) && side > 0;
+  return isSide(width) && isSide(height) ? width * height * 4 : Number.NaN;
 }
 
 function sourceType(bitmap: BitmapSource): AssetRecord['sourceType'] {
@@ -447,9 +454,10 @@ export class AssetRegistry {
           throw new DOMException('Materialization invalidated by document disposal', 'AbortError');
         }
 
-        const byteSize =
-          input.byteSize ?? bitmapDimension(result.bitmap, 'width') * bitmapDimension(result.bitmap, 'height') * 4;
-        // A computed size can overflow the safe range, and adding it to the running total can too. The produced
+        // An override can raise the charge but never lower it below the pixels the cache would retain. `Math.max`
+        // keeps the NaN of invalid geometry, so a valid override cannot admit it.
+        const byteSize = Math.max(rasterByteCount(result.bitmap), input.byteSize ?? 0);
+        // Bad geometry or an overflowing size is only known now, and adding it to the running total can overflow too. The produced
         // bitmap was never adopted, so it is disposed exactly once here and nothing is inserted.
         if (!isValidByteCount(byteSize) || !Number.isSafeInteger(this.cacheBytes + byteSize)) {
           disposeOwnedBitmap(result.bitmap);

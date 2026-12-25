@@ -4,7 +4,7 @@
  * Edges of the GIF preflight that the landed gif-frame-admission.test.ts and signatures tests leave open. Mutants this kills (ids are the review's):
  *   GO04 file.type no longer marks a file as a GIF (only the detected MIME and the extension were exercised),
  *   GO08 GIF87a no longer preflighted,
- *   GO15 block budget `>` -> `>=`, GO17 block budget 65_536 -> 65_535 (the budget is pinned nowhere at its edge),
+ *   GO15 block budget `>` -> `>=`, GO17 block budget off by one (the budget is pinned nowhere at its edge),
  *   GO31 an unknown block introducer is accepted,
  *   GO42 the canvas union forgets the logical screen HEIGHT (the width variant, GO41, is covered),
  *   GO50 the local colour table size mask (only a 2-entry table is exercised).
@@ -91,22 +91,22 @@ describe('GIF preflight: what marks a file as a GIF', () => {
   });
 });
 
-describe('GIF preflight: the block budget is exactly 65,536', () => {
-  it('opens a GIF that uses exactly 65,536 counted blocks', async () => {
-    const bytes = gifBytes(8, 8, commentExtension(65_533)); // 1 introducer + 65,533 sub-blocks + 1 terminator + 1 trailer
+describe('GIF preflight: the block budget is exactly 1,048,576', () => {
+  it('opens a GIF that uses exactly 1,048,576 counted blocks', async () => {
+    const bytes = gifBytes(8, 8, commentExtension(1_048_573)); // 1 introducer + 1,048,573 sub-blocks + 1 terminator + 1 trailer
     const { image, create } = mockImageLoad();
     await expect(loadImageFile(file(bytes))).resolves.toMatchObject({ width: 8, height: 8 });
     expect(image).toHaveBeenCalledOnce();
     expect(create).toHaveBeenCalledOnce();
-  });
+  }, 30_000);
 
-  it('refuses a GIF that uses 65,537 counted blocks, before any URL or Image exists', async () => {
-    const bytes = gifBytes(8, 8, commentExtension(65_534));
+  it('refuses a GIF that uses 1,048,577 counted blocks, before any URL or Image exists', async () => {
+    const bytes = gifBytes(8, 8, commentExtension(1_048_574));
     const { image, create } = mockImageLoad();
     await expect(loadImageFile(file(bytes))).rejects.toThrow('GIF has too many blocks to inspect');
     expect(image).not.toHaveBeenCalled();
     expect(create).not.toHaveBeenCalled();
-  });
+  }, 30_000);
 });
 
 describe('GIF preflight: block structure', () => {

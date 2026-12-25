@@ -1388,20 +1388,49 @@ describe('AssetRegistry byte accounting inputs (PEWORK-1226)', () => {
     registry.shutdown();
   });
 
-  it('treats a zero-byte entry as free and a zero budget as evict-on-release', async () => {
-    const free = new AssetRegistry({ maxCacheBytes: 0 });
-    const zero = createOwnedBitmap();
-    const zeroLease = await free.materialize({ key: 'zero', producer: () => zero.bitmap, byteSize: 0 });
-    zeroLease.release();
-    // A zero-byte entry never exceeds a zero byte budget, so it stays cached.
-    expect(zero.close).not.toHaveBeenCalled();
+  it.each([0, 4, 63])('charges a real bitmap its pixels when the override is a smaller %i', async (byteSize) => {
+    const registry = new AssetRegistry({ maxCacheBytes: 63 });
+    const { bitmap, close } = createOwnedBitmap(4, 4);
 
-    const budgeted = new AssetRegistry({ maxCacheBytes: 0 });
-    const sized = createOwnedBitmap();
-    (await budgeted.materialize({ key: 'sized', producer: () => sized.bitmap, byteSize: 1 })).release();
-    expect(sized.close).toHaveBeenCalledOnce();
-    free.shutdown();
-    budgeted.shutdown();
+    const lease = await registry.materialize({ key: 'under', producer: () => bitmap, byteSize });
+    expect(lease.byteSize).toBe(64);
+    lease.release();
+
+    expect(close).toHaveBeenCalledOnce();
+    registry.shutdown();
+  });
+
+  it('keeps an override larger than the pixels', async () => {
+    const registry = new AssetRegistry();
+    const { bitmap } = createOwnedBitmap(4, 4);
+
+    const lease = await registry.materialize({ key: 'over', producer: () => bitmap, byteSize: 100 });
+
+    expect(lease.byteSize).toBe(100);
+    lease.release();
+    registry.shutdown();
+  });
+
+  it.each([
+    ['zero width', 0, 4],
+    ['zero height', 4, 0],
+    ['negative width', -4, 4],
+    ['fractional height', 4, 1.5],
+    ['NaN width', Number.NaN, 4],
+    ['infinite height', 4, Number.POSITIVE_INFINITY],
+    ['an unsafe pixel product', 2 ** 28, 2 ** 28],
+  ])('refuses %s even with a valid override, closing the result once and caching nothing', async (_label, w, h) => {
+    const registry = new AssetRegistry();
+    const bad = createOwnedBitmap(w, h);
+
+    await expect(registry.materialize({ key: 'geometry', producer: () => bad.bitmap, byteSize: 4 })).rejects.toThrow(
+      RangeError
+    );
+
+    expect(bad.close).toHaveBeenCalledOnce();
+    expect(registry.censusHoldings().cache).toEqual([]);
+    registry.shutdown();
+    expect(bad.close).toHaveBeenCalledOnce();
   });
 
   it('keeps an entry that is exactly at the byte limit and evicts one byte over it', async () => {
@@ -1413,7 +1442,7 @@ describe('AssetRegistry byte accounting inputs (PEWORK-1226)', () => {
     expect(exact.close).not.toHaveBeenCalled();
 
     (await registry.materialize({ key: 'over', producer: () => over.bitmap, byteSize: 1 })).release();
-    // 4 + 1 > 4, so the least recently used released entry goes, and only that one.
+    // Two 4-byte entries exceed 4, so the least recently used released entry goes, and only that one.
     expect(exact.close).toHaveBeenCalledOnce();
     expect(over.close).not.toHaveBeenCalled();
     registry.shutdown();

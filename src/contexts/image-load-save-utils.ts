@@ -14,7 +14,10 @@ const BMP_MIME_TYPES = new Set(['image/bmp', 'image/x-bmp', 'image/x-ms-bmp']);
 const ICO_MIME_TYPES = new Set(['image/ico', 'image/x-icon', 'image/vnd.microsoft.icon']);
 const BROWSER_IMAGE_EXTENSIONS = /\.(?:avif|bmp|gif|ico|jpe?g|png|svg|webp)$/i;
 const GIF_HEADER_BYTES = 13;
-const MAX_GIF_BLOCKS = 65_536;
+// Opening a GIF has no encoded file-size limit, so this bounds the preflight walk. A full data sub-block is 256 bytes on
+// the wire, so 2^20 counted blocks admit about 256 MiB of ordinary animation (the size of the JPEG scan bound), while a
+// file of tiny sub-blocks is still refused after a fixed amount of work.
+const MAX_GIF_BLOCKS = 1_048_576;
 const SVG_DEFAULT_WIDTH = 300;
 const SVG_DEFAULT_HEIGHT = 150;
 const MAX_PNG_CHUNKS = 65_536;
