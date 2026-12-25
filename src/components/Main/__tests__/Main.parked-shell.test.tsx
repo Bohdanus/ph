@@ -165,6 +165,19 @@ describe('parked photos with nothing active', () => {
     expect(handle.store.getCurrentState().hasImage).toBe(false);
   });
 
+  it('refuses it too where the drag types are a DOMStringList, which has no includes', () => {
+    mount();
+    parkLive();
+    const types = { length: 1, contains: (type: string) => type === 'Files' };
+    const file = new File(['x'], 'c.png', { type: 'image/png' });
+    const dataTransfer = { types, files: [file] };
+
+    expect(fireEvent.dragOver(screen.getByRole('main'), { dataTransfer })).toBe(false);
+    expect(fireEvent.drop(screen.getByRole('main'), { dataTransfer })).toBe(false);
+    expect(screen.getByRole('alert')).toHaveTextContent('Choose an open photo or close them all, then drop it again');
+    expect(loadDocumentFile).not.toHaveBeenCalled();
+  });
+
   it('returns to the start page once the last parked photo is closed, with no stale refusal', async () => {
     mount();
     parkLive();

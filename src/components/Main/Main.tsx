@@ -56,6 +56,7 @@ import { isDocumentGestureOpen, subscribeDocumentGesture } from '../../hooks/doc
 import { beginTemporaryHandFromSpace, setTemporaryHandActive } from '../../hooks/temporary-hand.ts';
 import { useCanvasTouchNavigation } from '../../hooks/useCanvasTouchNavigation.ts';
 import { SELECTION_PRESERVING_TOOL_NAMES } from '../../util/selection-tool-support.ts';
+import { carriesFiles } from '../../util/file-drop-guard.ts';
 
 /**
  * The interaction modes whose tool owns a selection, which is every mode that can have a
@@ -329,7 +330,7 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
   }, [rectOverlayRef, selectionAntsOverlayRef, toolOverlayRef, totalSize, dpr, documentId]);
 
   const handleDragOver = (event: React.DragEvent) => {
-    if (event.dataTransfer.types.includes('Files')) {
+    if (carriesFiles(event.dataTransfer.types)) {
       event.preventDefault();
       setIsDragging(true);
     }
@@ -340,7 +341,7 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
   };
 
   const handleDrop = async (event: React.DragEvent) => {
-    if (event.dataTransfer.types.includes('Files')) {
+    if (carriesFiles(event.dataTransfer.types)) {
       event.preventDefault();
       setIsDragging(false);
       const file = event.dataTransfer.files?.[0];

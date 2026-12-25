@@ -3201,6 +3201,7 @@ export const useLayers = () => {
         name: latestBedrock.name,
         pos: { ...sourcePosition },
         isBedrock: false,
+        fromBackground: true,
       };
 
       const converted = createLayerSource({ layerId: bedrockId, layers: latestState.layers, source });

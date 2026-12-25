@@ -1732,7 +1732,8 @@ after observing the corresponding behavior.
 it. It stays one `NEW_LAYER_ACTION` entry naming the bedrock layer's own id, and
 `deriveLayerNameAndOrder()` gives a create that names an existing layer that layer's order, in the
 live path, legacy replay and the durable shadow alike. It never flattens, and no reorder entry is
-added. A hidden Background and one retaining a Blur operation are still refused.
+added. With the opening image row switched off the named layer is gone at replay; the converted
+source says it came from the Background, so it still goes under the other layers. A hidden Background and one retaining a Blur operation are still refused.
 
 The paint and tonal tools still refuse the backing layer until that explicit action is taken;
 `e2e/sponge-tool.spec.ts` pins the refusal and the conversion route separately. Neither may be

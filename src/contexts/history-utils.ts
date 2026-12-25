@@ -30,7 +30,13 @@ function cloneLayerSource(source: LayerSource): LayerSource {
     case 'blank':
       return { kind: 'blank', color: source.color, opacity: source.opacity, ...layerData };
     case 'image':
-      return { kind: 'image', bitmap: source.bitmap, name: source.name, ...layerData };
+      return {
+        kind: 'image',
+        bitmap: source.bitmap,
+        name: source.name,
+        ...(source.fromBackground !== undefined ? { fromBackground: source.fromBackground } : {}),
+        ...layerData,
+      };
     case 'tool':
       return {
         kind: 'tool',

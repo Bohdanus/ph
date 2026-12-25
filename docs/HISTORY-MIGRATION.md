@@ -164,6 +164,8 @@ Layers above the Background are left alone (PEWORK-1345): a create that names a
 layer already in the document takes that layer's order instead of `maxOrder + 1`
 (`deriveLayerNameAndOrder()`, shared by legacy replay and the durable shadow), so
 the converted layer stays where the Background was with no second reorder entry.
+If the opening image row is switched off, the named layer is absent at replay; the conversion's image
+source carries `fromBackground`, which puts it underneath the other layers.
 
 ## Sequencing
 
