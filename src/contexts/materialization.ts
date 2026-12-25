@@ -4,7 +4,13 @@ import type { BitmapSource, Pos, Size } from './general-types.ts';
 import type { DocumentFrame } from './document-frame.ts';
 import type { DurableOperation } from './history-model.ts';
 import { AssetRegistry, type MaterializationLease } from './asset-registry.ts';
-import type { DurableReplayLayer, DurableReplayResult } from './durable-replay.ts';
+import {
+  operationAt,
+  placedAt,
+  startPos,
+  type DurableReplayLayer,
+  type DurableReplayResult,
+} from './durable-replay.ts';
 import { toolProcessors, type ToolProcessorDefinition } from '../tools/toolProcessors.ts';
 import { ProcessorVersionError, resolveToolProcessorVersion } from '../tools/processorVersions.ts';
 import { requireCanvasFilter } from '../util/canvas-filter.ts';
@@ -22,7 +28,7 @@ import {
 } from './presentation-evaluator.ts';
 import { toOwnedBitmap } from './materialization-bitmap.ts';
 import { finishDisposals } from './disposal-errors.ts';
-import { resampleRaster } from './image-size.ts';
+import { resampleRaster, scaleLayerPos } from './image-size.ts';
 import { clipRaster, keptRasterRect } from './delete-cropped.ts';
 // A cycle by design: a Sample All Layers stroke composites the document it was made over, and that
 // composite materializes layers. Only called at run time, never during module evaluation.
@@ -45,6 +51,8 @@ export type ResolvedLayerSourceBitmap = Readonly<{
   release: () => void;
   size: Size;
   borrowed: boolean;
+  /** Where the source arrives, when only its pixels could say (`DurablePlacement.start` is `null`). */
+  pos?: Pos;
 }>;
 
 export type MaterializedLayer = Readonly<{
@@ -112,10 +120,8 @@ function context2d(
 }
 
 function layerSize(layer: DurableReplayLayer): Size {
-  return {
-    width: layer.snapshot.pos.width,
-    height: layer.snapshot.pos.height,
-  };
+  const { width, height } = startPos(layer);
+  return { width, height };
 }
 
 function assertDocumentGeneration(request: MaterializationRequest): void {
@@ -193,9 +199,10 @@ function preflightFirstRasterProcessor(layer: DurableReplayLayer): void {
     if (isNoOpColorReplacement(operation)) continue;
     if (processor.maxStagingPixelCount === undefined) return;
 
+    const position = placedAt(startPos(layer), layer.placement, processorIndex);
     const evaluation = evaluatePresentation({
-      position: layer.snapshot.pos,
-      sourceSize: layerSize(layer),
+      position,
+      sourceSize: { width: position.width, height: position.height },
       operations: presentationOperations(layer.operations.slice(0, processorIndex)),
       mode: 'layer-bounds',
     });
@@ -217,11 +224,13 @@ export async function resolveLayerSourceBitmap(
   request: MaterializationRequest
 ): Promise<ResolvedLayerSourceBitmap> {
   if (layer.resampledFrom) {
-    const { layer: before, size, method } = layer.resampledFrom;
+    const { layer: before, size, method, frames } = layer.resampledFrom;
     const materialized = await materializeLayer(before, unframedRequest(request));
     try {
-      const bitmap = resampleRaster(materialized.bitmap, size, method);
-      return { bitmap, release: () => undefined, size, borrowed: false };
+      const pos = frames && scaleLayerPos(materialized.bounds, frames.previous, frames.next);
+      const target = pos ? { width: pos.width, height: pos.height } : size;
+      const bitmap = resampleRaster(materialized.bitmap, target, method);
+      return { bitmap, release: () => undefined, size: target, borrowed: false, ...(pos ? { pos } : {}) };
     } finally {
       materialized.lease.release();
     }
@@ -231,7 +240,9 @@ export async function resolveLayerSourceBitmap(
     const materialized = await materializeLayer(before, unframedRequest(request));
     try {
       const bitmap = clipRaster(materialized.bitmap, keptRasterRect(materialized.bounds, materialized.bitmap, frame));
-      return { bitmap, release: () => undefined, size: layerSize(layer), borrowed: false };
+      const pos = layer.placement ? materialized.bounds : undefined;
+      const size = pos ? { width: pos.width, height: pos.height } : layerSize(layer);
+      return { bitmap, release: () => undefined, size, borrowed: false, ...(pos ? { pos } : {}) };
     } finally {
       materialized.lease.release();
     }
@@ -438,6 +449,7 @@ function computeMaterializationKey(
     operationSetRevision: request.operationSetRevision,
     operations,
     pos: layer.snapshot.pos,
+    ...(layer.placement ? { placement: layer.placement } : {}),
     affineRevision: operations.filter(
       (operation) => (operation as { kind?: string }).kind === 'apply-affine-transform'
     ),
@@ -450,6 +462,7 @@ function computeMaterializationKey(
             internNestedKey(materializationKeyWithMemo(layer.resampledFrom.layer, unframedRequest(request), memo)),
             layer.resampledFrom.size,
             layer.resampledFrom.method,
+            ...(layer.resampledFrom.frames ? [layer.resampledFrom.frames] : []),
           ],
         }
       : {}),
@@ -481,11 +494,18 @@ export async function materializeLayer(
       preflightFirstRasterProcessor(layer);
       const source = await resolveLayerSourceBitmap(layer, request);
       let bitmap = source.bitmap;
-      // Layer.pos is the current logical presentation size. The source size
-      // remains intrinsic, while processors and final placement use the
-      // current geometry, matching the runtime layer renderer.
-      let size = layerSize(layer);
-      let origin = { x: layer.snapshot.pos.x, y: layer.snapshot.pos.y };
+      // The logical geometry the operations are walked from. The source size remains intrinsic, while
+      // processors and final placement use the geometry of their point in the timeline, as the runtime
+      // layer renderer does: a later move or resize applies only where `settle` reaches it.
+      const start = source.pos ?? startPos(layer);
+      let size: Size = { width: start.width, height: start.height };
+      let origin = { x: start.x, y: start.y };
+      const settle = (index: number) => {
+        const move = layer.placement?.moves[index];
+        if (!move) return;
+        origin = { x: move.x ?? origin.x, y: move.y ?? origin.y };
+        size = { width: move.width ?? size.width, height: move.height ?? size.height };
+      };
       let ownsBitmap = !source.borrowed;
       let frameSurface = sharedFrameSurface;
       let ownedFrameSurface: MaterializationCanvas | undefined;
@@ -614,8 +634,10 @@ export async function materializeLayer(
       let result: { bitmap: BitmapSource; metadata: Pos };
       try {
         let retainedOperations: DurableOperation[] = [];
-        for (const [operationIndex, operation] of layer.operations.entries()) {
+        for (let operationIndex = 0; operationIndex < layer.operations.length; operationIndex++) {
           if (request.signal?.aborted) throw new DOMException('Materialization aborted', 'AbortError');
+          settle(operationIndex);
+          const operation = operationAt(layer, operationIndex, { ...origin, ...size });
 
           if (operation.kind === 'apply-affine-transform' || operation.kind === 'apply-filter') {
             retainedOperations.push(operation);
@@ -746,6 +768,7 @@ export async function materializeLayer(
             height: patch?.height ?? size.height,
           };
         }
+        settle(layer.operations.length);
         const area = size.width * size.height;
         const requiresSurface =
           retainedOperations.length > 0 ||

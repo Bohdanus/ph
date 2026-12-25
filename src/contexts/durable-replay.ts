@@ -11,13 +11,50 @@ import {
 import { RETAINED_PAINT_SOURCE_TOOL_NAMES, type LayerId } from './layer-types.ts';
 import { reachesOutside } from './delete-cropped.ts';
 import type { ToolArgs } from './tool-types.ts';
-import type { Size } from './general-types.ts';
-import { documentAffineToLayerLocal } from './affine-transform.ts';
+import type { Pos, Size } from './general-types.ts';
+import { documentAffineToLayerLocal, type AffineTransform } from './affine-transform.ts';
 import type { DocumentResolution } from './document-resolution.ts';
 import { resizeOrigin, scaleLayerPos, type ResampleMethod, type SkippedResize } from './image-size.ts';
 import { setLayerMapEntryAfter } from './layer-utils.ts';
 import { documentSampleStack, requiresDocumentSample } from '../tools/documentSample.ts';
 import { selectionsAfterToolArgs } from '../tools/moveSelection.ts';
+
+/**
+ * A raster edit can grow its layer, and by how much depends on pixels, which this reducer never reads. So from a
+ * layer's first raster edit on, `snapshot.pos` is only where the layer would be had nothing grown: the reducer also
+ * keeps, by operation index, what changed its place afterwards, and materialization walks that beside the operations.
+ */
+export type DurablePlacement = Readonly<{
+  /** The layer's place at its first raster edit; `null`: where its source arrives (Image Size, Delete Cropped). */
+  start: Pos | null;
+  /** What moves and resizes set before the operation at that index (`operations.length`: after the last one). */
+  moves: Readonly<Record<number, Partial<Pos>>>;
+  /** A whole-document transform, kept in document space because its layer-local form depends on the place. */
+  documentTransforms: Readonly<Record<number, AffineTransform>>;
+}>;
+
+/** The place the layer's operations start from: its own, unless a raster edit may have grown it since. */
+export function startPos(layer: DurableReplayLayer): Pos {
+  return layer.placement?.start ?? layer.snapshot.pos;
+}
+
+/** The place of a layer that was at `start`, once the moves up to the operation at `index` are applied. */
+export function placedAt(start: Pos, placement: DurablePlacement | undefined, index = Infinity): Pos {
+  // Integer keys enumerate in ascending order, so the latest move wins.
+  return Object.entries(placement?.moves ?? {}).reduce(
+    (pos, [at, move]) => (Number(at) <= index ? { ...pos, ...move } : pos),
+    start
+  );
+}
+
+/** The operation at `index` as it applies to a layer standing at `pos`. */
+export function operationAt(layer: DurableReplayLayer, index: number, pos: Pos): DurableOperation {
+  const operation = layer.operations[index]!;
+  const transform = layer.placement?.documentTransforms[index];
+  return transform && operation.kind === 'apply-affine-transform'
+    ? { ...operation, transform: documentAffineToLayerLocal(transform, pos) }
+    : operation;
+}
 
 export type DurableReplayLayer = Readonly<{
   snapshot: DurableLayerSnapshot;
@@ -35,12 +72,20 @@ export type DurableReplayLayer = Readonly<{
    * Image Size: this layer's pixels are `layer` as it was then, operations included, resampled to
    * `size`. It takes the place of `snapshot.source`, which still says what the layer was made from.
    */
-  resampledFrom?: Readonly<{ layer: DurableReplayLayer; size: Size; method: ResampleMethod }>;
+  resampledFrom?: Readonly<{
+    layer: DurableReplayLayer;
+    size: Size;
+    method: ResampleMethod;
+    /** Present when `layer` may have grown: its real place is then scaled between these, and `size` is not used. */
+    frames?: Readonly<{ previous: DocumentFrame; next: DocumentFrame }>;
+  }>;
   /**
    * Delete Cropped Pixels: this layer's pixels are `layer` as it was then, operations included, with
    * what lay outside `frame` made transparent. It takes the place of `snapshot.source` likewise.
    */
   clippedFrom?: Readonly<{ layer: DurableReplayLayer; frame: DocumentFrame }>;
+  /** Present once the layer's place may differ from `snapshot.pos`. */
+  placement?: DurablePlacement;
 }>;
 
 /** The durable reading of `isRasterLayer`: a raster edit of a text or shape layer leaves pixels. */
@@ -78,7 +123,33 @@ function layerWithSnapshot(layer: DurableReplayLayer, snapshot: DurableLayerSnap
     ...(layer.documentSamples ? { documentSamples: layer.documentSamples } : {}),
     ...(layer.resampledFrom ? { resampledFrom: layer.resampledFrom } : {}),
     ...(layer.clippedFrom ? { clippedFrom: layer.clippedFrom } : {}),
+    ...(layer.placement ? { placement: layer.placement } : {}),
   });
+}
+
+function placementOf(
+  start: Pos | null,
+  documentTransforms: DurablePlacement['documentTransforms'] = {},
+  moves: DurablePlacement['moves'] = {}
+): DurablePlacement {
+  return Object.freeze({
+    start: start && Object.freeze({ ...start }),
+    moves: Object.freeze(moves),
+    documentTransforms: Object.freeze(documentTransforms),
+  });
+}
+
+/** `layer` with `change` made to its place, in its snapshot and, once that can be wrong, beside its operations. */
+function movedLayer(layer: DurableReplayLayer, change: Partial<Pos>): DurableReplayLayer {
+  const moved = layerWithSnapshot(
+    layer,
+    cloneLayerSnapshot({ ...layer.snapshot, pos: { ...layer.snapshot.pos, ...change } })
+  );
+  const { placement } = layer;
+  if (!placement) return moved;
+  const at = layer.operations.length;
+  const moves = { ...placement.moves, [at]: Object.freeze({ ...placement.moves[at], ...change }) };
+  return Object.freeze({ ...moved, placement: placementOf(placement.start, placement.documentTransforms, moves) });
 }
 
 function addOperation(
@@ -95,6 +166,7 @@ function addOperation(
     ...(documentSamples ? { documentSamples } : {}),
     ...(layer.resampledFrom ? { resampledFrom: layer.resampledFrom } : {}),
     ...(layer.clippedFrom ? { clippedFrom: layer.clippedFrom } : {}),
+    ...(layer.placement ? { placement: layer.placement } : {}),
   });
 }
 
@@ -161,24 +233,21 @@ export function replayDurableDocument(document: DurableDocument, targetCursor = 
       case 'set-layer-properties': {
         const layer = layers.get(operation.layerId);
         if (!layer) break;
-        const patch = operation.patch;
-        const snapshot = cloneLayerSnapshot({
-          ...layer.snapshot,
-          ...patch,
-          pos: patch.pos ? { ...patch.pos } : layer.snapshot.pos,
-        });
-        layers.set(operation.layerId, layerWithSnapshot(layer, snapshot));
+        const { pos, ...patch } = operation.patch;
+        const patched = layerWithSnapshot(layer, cloneLayerSnapshot({ ...layer.snapshot, ...patch }));
+        layers.set(operation.layerId, pos ? movedLayer(patched, pos) : patched);
         break;
       }
       case 'reposition-layer': {
         const layer = layers.get(operation.layerId);
         if (!layer) break;
-        const pos = {
-          ...layer.snapshot.pos,
-          ...(operation.move ? { x: operation.move.x, y: operation.move.y } : {}),
-          ...(operation.resize ? { ...operation.resize } : {}),
-        };
-        layers.set(operation.layerId, layerWithSnapshot(layer, cloneLayerSnapshot({ ...layer.snapshot, pos })));
+        layers.set(
+          operation.layerId,
+          movedLayer(layer, {
+            ...(operation.move ? { x: operation.move.x, y: operation.move.y } : {}),
+            ...(operation.resize ? { ...operation.resize } : {}),
+          })
+        );
         break;
       }
       case 'reorder-layers': {
@@ -207,7 +276,10 @@ export function replayDurableDocument(document: DurableDocument, targetCursor = 
               index - 1
             )
           : undefined;
-        layers.set(operation.layerId, addOperation(layer, operation, documentSample));
+        const placed = layer.placement
+          ? layer
+          : Object.freeze({ ...layer, placement: placementOf(layer.snapshot.pos) });
+        layers.set(operation.layerId, addOperation(placed, operation, documentSample));
         // A selection move carries its outline along with the pixels.
         const moved = selectionsAfterToolArgs(selections.selections, operation.args);
         if (moved !== selections.selections) selections = cloneSelectionSnapshot({ ...selections, selections: moved });
@@ -227,7 +299,11 @@ export function replayDurableDocument(document: DurableDocument, targetCursor = 
                   layer,
                   size: Object.freeze({ width: pos.width, height: pos.height }),
                   method: operation.resample,
+                  ...(layer.placement
+                    ? { frames: Object.freeze({ previous: origin, next: Object.freeze({ ...operation.next }) }) }
+                    : {}),
                 }),
+                ...(layer.placement ? { placement: placementOf(null) } : {}),
               })
             );
           }
@@ -235,13 +311,16 @@ export function replayDurableDocument(document: DurableDocument, targetCursor = 
         }
         if (operation.deleteCropped) {
           for (const [layerId, layer] of layers) {
-            if (!holdsPixels(layer) || !reachesOutside(layer.snapshot.pos, operation.next)) continue;
+            // A layer that may have grown can reach outside where its recorded place does not.
+            if (!holdsPixels(layer) || !(layer.placement || reachesOutside(layer.snapshot.pos, operation.next)))
+              continue;
             layers.set(
               layerId,
               Object.freeze({
                 snapshot: layer.snapshot,
                 operations: Object.freeze([]),
                 clippedFrom: Object.freeze({ layer, frame: Object.freeze({ ...operation.next }) }),
+                ...(layer.placement ? { placement: placementOf(null) } : {}),
               })
             );
           }
@@ -258,8 +337,19 @@ export function replayDurableDocument(document: DurableDocument, targetCursor = 
         skippedResize = null;
         for (const [layerId, layer] of layers) {
           const transform = documentAffineToLayerLocal(operation.transform, layer.snapshot.pos);
+          const { placement } = layer;
+          const placed = placement
+            ? Object.freeze({
+                ...layer,
+                placement: placementOf(
+                  placement.start,
+                  { ...placement.documentTransforms, [layer.operations.length]: operation.transform },
+                  placement.moves
+                ),
+              })
+            : layer;
           const transformed = addOperation(
-            layer,
+            placed,
             Object.freeze({ kind: 'apply-affine-transform', layerId, transform })
           );
           layers.set(layerId, transformed);
@@ -281,8 +371,13 @@ export function replayDurableDocument(document: DurableDocument, targetCursor = 
         layers.set(
           operation.layerId,
           layerWithSnapshot(
-            // A new source also replaces pixels that an earlier Image Size or crop made.
-            { ...layer, resampledFrom: undefined, clippedFrom: undefined },
+            // A new source also replaces pixels that an earlier Image Size or crop made, and the place they had.
+            {
+              ...layer,
+              resampledFrom: undefined,
+              clippedFrom: undefined,
+              placement: layer.placement && placementOf(operation.pos, layer.placement.documentTransforms),
+            },
             cloneLayerSnapshot({ ...layer.snapshot, pos: { ...operation.pos }, source: operation.source })
           )
         );

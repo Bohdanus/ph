@@ -1,6 +1,12 @@
 import type { BitmapSource } from './general-types.ts';
 import type { DocumentFrame } from './document-frame.ts';
-import type { DurableReplayLayer, DurableReplayResult } from './durable-replay.ts';
+import {
+  operationAt,
+  placedAt,
+  startPos,
+  type DurableReplayLayer,
+  type DurableReplayResult,
+} from './durable-replay.ts';
 import {
   materializeDocument,
   nestedMaterializationKeys,
@@ -123,13 +129,15 @@ async function drawDirectAffineSourceLayer(
   const source = await resolveLayerSourceBitmap(layer, request);
   try {
     assertCompositionCurrent(request);
-    const operations = layer.operations.map((operation) => {
+    const start = source.pos ?? startPos(layer);
+    const operations = layer.operations.map((_, index) => {
+      const operation = operationAt(layer, index, placedAt(start, layer.placement, index));
       if (operation.kind !== 'apply-affine-transform') {
         throw new Error(`Unexpected non-affine operation ${operation.kind} on layer ${layer.snapshot.id}`);
       }
       return { kind: 'affine-transform' as const, transform: operation.transform };
     });
-    const position = layer.snapshot.pos;
+    const position = placedAt(start, layer.placement);
     const evaluation = evaluatePresentationForDraw(
       {
         position,
