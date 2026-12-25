@@ -26,8 +26,10 @@ import { reserveForHolder } from '../../engine/memory/workspace-holder-lease.ts'
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
 import { ColorSamplerToolArea } from '../../components/Main/ColorSamplerToolArea.tsx';
 import { RulerToolArea } from '../../components/Main/RulerToolArea.tsx';
+import { MobileLayersDrawer } from '../../components/Mobile/MobileLayersDrawer.tsx';
 import SidebarRight from '../../components/SidebarRight/SidebarRight.tsx';
 import { liveDragCursorCount } from '../../hooks/dragCursorLock.ts';
+import { Zoom } from '../../components/ToolbarsRight/View/View.tsx';
 import { useFilterGallery } from '../../hooks/useFilterGallery.ts';
 import { addFilter, EMPTY_FILTER_STACK } from '../../filters/filter-stack.ts';
 import { addColorSampler, resetColorSamplersForTest, useColorSamplers } from '../../tools/color-sampler-store.ts';
@@ -81,7 +83,7 @@ function photoA(): Extract<Action, { type: 'REPLACE_DOCUMENT' }>['payload'] {
   };
 }
 
-type Tool = 'none' | 'color-sampler' | 'ruler' | 'gallery' | 'panels';
+type Tool = 'none' | 'color-sampler' | 'ruler' | 'gallery' | 'panels' | 'drawer' | 'zoom';
 
 function useEditor() {
   const [store, dispatch] = useStore();
@@ -113,6 +115,8 @@ function ToolArea({ tool }: { tool: Tool }) {
   if (tool === 'color-sampler') return <ColorSamplerToolArea key={key} overlayCtxRef={overlayCtxRef} />;
   if (tool === 'ruler') return <RulerToolArea key={key} overlayCtxRef={overlayCtxRef} />;
   if (tool === 'panels') return <SidebarRight />;
+  if (tool === 'drawer') return <MobileLayersDrawer isOpen onClose={() => undefined} />;
+  if (tool === 'zoom') return <Zoom />;
   return tool === 'gallery' ? <Gallery /> : null;
 }
 
@@ -658,6 +662,98 @@ describe('the Layers panel', () => {
     expect(liveDragCursorCount()).toBe(0);
     await h.show(PHOTO_A);
     expect(liveDragCursorCount()).toBe(0);
+  });
+});
+
+describe('a layer being renamed while the second photo is still decoding', () => {
+  /** The layer an added photo opens with. */
+  const NAME_IN_B = `${NAME} 1`;
+  const HELD = 'Finish the current edit before adding another photo.';
+  const surfaces = {
+    panels: {
+      begin: () => {
+        fireEvent.doubleClick(screen.getByTestId('layer-name'));
+        return screen.getByTestId('layer-name');
+      },
+      type: (field: HTMLElement, text: string) => {
+        field.textContent = text;
+      },
+      read: () => screen.getByTestId('layer-name').textContent,
+    },
+    drawer: {
+      begin: () => {
+        fireEvent.click(screen.getByRole('button', { name: /^Rename/ }));
+        return screen.getByRole('textbox');
+      },
+      type: (field: HTMLElement, text: string) => fireEvent.change(field, { target: { value: text } }),
+      read: () => (screen.getByRole('textbox') as HTMLInputElement).value,
+    },
+  };
+
+  async function renaming(surface: keyof typeof surfaces) {
+    const h = mount(surface);
+    const held = holdBitmaps();
+    h.pickB();
+    await waitFor(() => expect(held.calls).toHaveBeenCalled());
+    const field = surfaces[surface].begin();
+    surfaces[surface].type(field, 'Sky');
+    return { h, field, release: held.release };
+  }
+  const nameOf = (h: ReturnType<typeof mount>) => Object.values(h.live().layers).map((layer) => layer.name);
+
+  describe.each(['panels', 'drawer'] as const)('in the %s', (surface) => {
+    it('keeps the draft, says why the photo was not added, and commits once', async () => {
+      const { h, field, release } = await renaming(surface);
+      const entries = h.live().history.length;
+      await act(async () => release());
+      expect(await screen.findByText(HELD)).toBeInTheDocument();
+      expect(h.live().documentId).toBe(PHOTO_A);
+      expect(surfaces[surface].read()).toBe('Sky');
+
+      fireEvent.keyDown(field, { key: 'Enter' });
+      fireEvent.blur(field);
+      expect(nameOf(h)).toEqual(['Sky']);
+      expect(h.live().history).toHaveLength(entries + 1);
+
+      await h.addB();
+      expect(nameOf(h)).toEqual([NAME_IN_B]);
+      await h.show(PHOTO_A);
+      expect(nameOf(h)).toEqual(['Sky']);
+      expect(h.live().history).toHaveLength(entries + 1);
+    });
+
+    it.each(['Escape', 'an empty name'])('%s puts the old name back, records nothing and lets it in', async (how) => {
+      const { h, field, release } = await renaming(surface);
+      const entries = h.live().history.length;
+      if (how === 'Escape') fireEvent.keyDown(field, { key: 'Escape' });
+      else {
+        surfaces[surface].type(field, ' ');
+        fireEvent.blur(field);
+      }
+      expect(nameOf(h)).toEqual([NAME]);
+      expect(h.live().history).toHaveLength(entries);
+      await act(async () => release());
+      await waitFor(() => expect(h.sessions()).toHaveLength(2));
+      expect(h.live().documentId).not.toBe(PHOTO_A);
+      expect(nameOf(h)).toEqual([NAME_IN_B]);
+    });
+  });
+});
+
+describe('the Zoom slider', () => {
+  it('held while the other photo comes on screen neither moves it nor keeps its own lowest zoom', async () => {
+    const h = mount('zoom');
+    const b = await h.addB();
+    const unheld = (screen.getByRole('slider') as HTMLInputElement).value;
+    await h.show(PHOTO_A);
+    act(() => h.editor.current.store.setViewState({ zoom: 0.001, minimumZoomOverride: 0.001 }));
+    const slider = screen.getByRole('slider') as HTMLInputElement;
+    fireEvent.pointerDown(slider, { pointerId: 1 });
+    await h.show(b);
+    expect((screen.getByRole('slider') as HTMLInputElement).value).toBe(unheld);
+    const view = viewTransformOf(viewStateRef.current);
+    fireEvent.change(slider, { target: { value: '900' } });
+    expect(viewTransformOf(viewStateRef.current)).toEqual(view);
   });
 });
 
