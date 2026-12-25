@@ -759,6 +759,11 @@ const REVIEWED = {
     scope: 'Pure platform, version, and mount parsing predicates; no filesystem writes or subprocesses.',
     patterns: '',
   },
+  'qualify-filters-local-url.test.mjs': {
+    scope:
+      'Drives the local qualification command with an injected stand-in runner and a root path that does not exist: the refusal under test comes before any git or file access, so the test performs no filesystem write, network or subprocess operation.',
+    patterns: ``,
+  },
   'qualify-filters-source-identity.test.mjs': {
     scope:
       'Disposable git repositories under unique OS temporary directories, removed after each test; git is run only inside them and the GPU run is an injected stand-in.',
