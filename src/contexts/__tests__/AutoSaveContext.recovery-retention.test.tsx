@@ -226,6 +226,22 @@ describe('AutoSaveProvider recovery retention (real StoreProvider)', () => {
     expect(app.store.hasUnsavedChanges).toBe(true);
   });
 
+  // Add Photo compares this count when it publishes, which can be while the recovery still waits for an answer.
+  it('counts a recovery the moment it is asked for, before any prompt is answered', async () => {
+    const app = await reload();
+    const requests = documentRequestCount();
+    let recovering = Promise.resolve();
+
+    act(() => {
+      recovering = app.autoSave.recoverFromAutosave();
+    });
+
+    expect(documentRequestCount()).toBe(requests + 1);
+    await act(async () => {
+      await recovering;
+    });
+  });
+
   it('keeps the prompt and the stored bytes when the PSD warning is declined', async () => {
     psd.documents.set(A_BYTES, () => psdDocument(['a-background', 'a-stroke'], ['Masks are unsupported']));
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);

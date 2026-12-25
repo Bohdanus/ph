@@ -1182,6 +1182,41 @@ describe('in the editor provider', () => {
     expect(ledger.snapshot().openReservations).toBe(0);
   });
 
+  it('stops listening for the page to be hidden once the frame has come', async () => {
+    const [a, b] = openTwo('listener');
+    act(() => void workspace.closeActiveWithoutNeighbor(b));
+    const ledger = installLedger(shellActivationBytes(display, 1));
+    const listening = new Set<EventListenerOrEventListenerObject>();
+    const add = document.addEventListener.bind(document);
+    const remove = document.removeEventListener.bind(document);
+    vi.spyOn(document, 'addEventListener').mockImplementation(
+      (type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) => {
+        if (type === 'visibilitychange') listening.add(listener);
+        add(type, listener, options);
+      }
+    );
+    vi.spyOn(document, 'removeEventListener').mockImplementation(
+      (type: string, listener: EventListenerOrEventListenerObject, options?: boolean | EventListenerOptions) => {
+        if (type === 'visibilitychange') listening.delete(listener);
+        remove(type, listener, options);
+      }
+    );
+
+    await act(async () => {
+      await workspace.activateFromShell(a);
+    });
+    expect(listening.size).toBeGreaterThan(0);
+    await act(async () => {
+      frames.shift()!(0);
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 5);
+      });
+    });
+
+    expect(ledger.snapshot().openReservations).toBe(0);
+    expect(listening.size).toBe(0);
+  });
+
   it('overtakes imports, publishes staged canvases of the photo size, and frees the reservation after a painted frame', async () => {
     const [a, b] = openTwo('provider');
     const begun = documentImportRevision();
