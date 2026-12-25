@@ -222,8 +222,8 @@ describe('module caches', () => {
   it('counts the text of the registry cache keys, for the photo and for the workspace', async () => {
     const sources = open();
     const registry = getAssetRegistry();
-    // Any backing will do: what is measured is the key text.
-    const produce = () => new ArrayBuffer(4) as never;
+    // Any backing with sides will do: what is measured is the key text.
+    const produce = () => ({ width: 1, height: 1 }) as never;
     const before = census(sources).totals;
     const leases = [
       await registry.materialize({ key: 'p'.repeat(1_000_000), documentId: 'caches', producer: produce }),
