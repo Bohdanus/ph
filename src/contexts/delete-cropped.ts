@@ -52,9 +52,46 @@ function trimmedRect(layer: Layer, frame: DocumentFrame): Pos | null {
   return kept.width === raster.width && kept.height === raster.height ? null : kept;
 }
 
-/** Whether any layer would lose pixels, which makes a crop to the current frame an edit. */
+const releaseCanvas = (canvas: OffscreenCanvas) => {
+  canvas.width = 0;
+  canvas.height = 0;
+};
+
+/** Whether `raster` holds a visible pixel outside `kept`. A raster that cannot be read counts as holding one. */
+function holdsPixelsOutside(raster: BitmapSource, { x, y, width, height }: Pos): boolean {
+  const strips = [
+    [0, 0, raster.width, y],
+    [0, y + height, raster.width, raster.height - y - height],
+    [0, y, x, height],
+    [x + width, y, raster.width - x - width, height],
+  ] as const;
+  return strips.some(([left, top, across, down]) => {
+    if (across <= 0 || down <= 0) return false;
+    const canvas = new OffscreenCanvas(across, down);
+    try {
+      const context = canvas.getContext('2d', { willReadFrequently: true });
+      if (!context) return true;
+      context.drawImage(raster, left, top, across, down, 0, 0, across, down);
+      const { data } = context.getImageData(0, 0, across, down);
+      for (let alpha = 3; alpha < data.length; alpha += 4) if (data[alpha]) return true;
+      return false;
+    } catch {
+      return true;
+    } finally {
+      releaseCanvas(canvas);
+    }
+  });
+}
+
+/**
+ * Whether any layer would lose pixels, which makes a crop to the current frame an edit. A trimmed layer
+ * still reaches past the frame, so its pixels are read: deleting twice must not record an empty step.
+ */
 export const hasCroppedPixels = (layers: LayersRecord, frame: DocumentFrame): boolean =>
-  Object.values(layers).some((layer) => trimmedRect(layer, frame) !== null);
+  Object.values(layers).some((layer) => {
+    const kept = trimmedRect(layer, frame);
+    return kept !== null && holdsPixelsOutside(layerRaster(layer)!, kept);
+  });
 
 const area = ({ width, height }: Size) => width * height;
 
@@ -89,11 +126,6 @@ export function deleteCroppedCropRefusal(frame: DocumentFrame, angle: number, la
   }
   return deleteCroppedRefusal(layers, frame);
 }
-
-const releaseCanvas = (canvas: OffscreenCanvas) => {
-  canvas.width = 0;
-  canvas.height = 0;
-};
 
 /** A copy of `source` at its own size holding only the pixels in `kept`; the rest is transparent. */
 export function clipRaster(source: BitmapSource, kept: Pos): OffscreenCanvas {

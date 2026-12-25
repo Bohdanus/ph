@@ -369,6 +369,9 @@ describe('crop with Delete Cropped Pixels on', () => {
     expect(result.current.store.documentFrame).toEqual(FRAME);
     expect(pixelsOf(result.current.store.layers)).toEqual(expected);
     await expectDurableParity(result);
+    // The layers still reach past the frame but hold nothing there: no empty step, so Redo survives.
+    expect((await crop(result, same)).applied).toBe(false);
+    expect(result.current.store.history).toHaveLength(entries + 1);
     await undo(result);
     expect(pixelsOf(result.current.store.layers)).toEqual(pixelsOf(layers));
   });
