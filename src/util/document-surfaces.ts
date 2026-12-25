@@ -8,6 +8,9 @@ const owners = new WeakMap<CanvasRef, Owner>();
 type Prepared = {
   documentId: string;
   entries: { ref: CanvasRef; owner: Owner; old: HTMLCanvasElement; next: HTMLCanvasElement }[];
+  /** Set once the canvases are on screen or released; `waiting` runs then. */
+  settled: boolean;
+  waiting: (() => void)[];
 };
 const pending = new WeakMap<CanvasRef, Prepared>();
 const pendingKeys = new WeakMap<CanvasRef, CanvasRef>();
@@ -20,6 +23,11 @@ function release(canvas: HTMLCanvasElement) {
   } catch {
     /* GC remains the final owner if release fails. */
   }
+}
+
+function settle(prepared: Prepared) {
+  prepared.settled = true;
+  for (const run of prepared.waiting.splice(0)) run();
 }
 
 export function registerDocumentSurface(ref: CanvasRef, owner: Owner) {
@@ -35,6 +43,7 @@ export function registerDocumentSurface(ref: CanvasRef, owner: Owner) {
           pendingKeys.delete(entry.ref);
           release(entry.next);
         }
+        settle(prepared);
       }
     }
   };
@@ -61,7 +70,7 @@ export function prepareDocumentSurfaces(
   assertWithinDocumentPixelBudget(backing, 'Document display');
   if (!Number.isSafeInteger(backing.width) || !Number.isSafeInteger(backing.height))
     throw new Error('Invalid display dimensions');
-  const prepared: Prepared = { documentId, entries: [] };
+  const prepared: Prepared = { documentId, entries: [], settled: false, waiting: [] };
   try {
     for (const ref of refs) {
       const old = ref.current;
@@ -86,7 +95,15 @@ export function prepareDocumentSurfaces(
     for (const entry of prepared.entries) release(entry.next);
     throw new Error('Another document surface publication is pending');
   }
-  if (prepared.entries.length === 0) return { cancel() {} };
+  /** Runs `run` once these canvases are published or released: at once if they already are. */
+  const whenSettled = (run: () => void) => {
+    if (prepared.settled) run();
+    else prepared.waiting.push(run);
+  };
+  if (prepared.entries.length === 0) {
+    settle(prepared);
+    return { cancel() {}, whenSettled };
+  }
   pending.set(key, prepared);
   for (const entry of prepared.entries) pendingKeys.set(entry.ref, key);
   return {
@@ -97,7 +114,9 @@ export function prepareDocumentSurfaces(
         pendingKeys.delete(entry.ref);
         release(entry.next);
       }
+      settle(prepared);
     },
+    whenSettled,
   };
 }
 
@@ -111,6 +130,7 @@ export function publishDocumentSurfaces(key: CanvasRef, documentId: string) {
       pendingKeys.delete(entry.ref);
       release(entry.next);
     }
+    settle(prepared);
     return;
   }
   for (const entry of prepared.entries) {
@@ -120,6 +140,7 @@ export function publishDocumentSurfaces(key: CanvasRef, documentId: string) {
         pendingKeys.delete(staged.ref);
         release(staged.next);
       }
+      settle(prepared);
       throw new Error('Document canvas owner changed before publication');
     }
   }
@@ -145,5 +166,6 @@ export function publishDocumentSurfaces(key: CanvasRef, documentId: string) {
   } finally {
     pending.delete(key);
     for (const entry of prepared.entries) pendingKeys.delete(entry.ref);
+    settle(prepared);
   }
 }

@@ -64,6 +64,38 @@ describe('document surface preparation', () => {
     prepareDocumentSurfaces(refs, 'next', 21, 31, 1).cancel();
   });
 
+  it.each<[string, (refs: ReturnType<typeof group>['refs'], staged: { cancel(): void }) => void]>([
+    ['published', (refs) => publishDocumentSurfaces(refs[0], 'new')],
+    ['superseded', (refs) => publishDocumentSurfaces(refs[0], 'newer')],
+    ['cancelled', (_refs, staged) => staged.cancel()],
+    [
+      'refused because a live canvas changed',
+      (refs) => {
+        refs[1].current = document.createElement('canvas');
+        expect(() => publishDocumentSurfaces(refs[0], 'new')).toThrow('owner changed');
+      },
+    ],
+    [
+      'unregistered',
+      (refs) => {
+        const owner = { current: () => refs[2].current, replace: () => undefined };
+        registerDocumentSurface(refs[2], owner)();
+      },
+    ],
+  ])('reports staged canvases as settled once, only when they are %s', (_how, end) => {
+    const { refs } = group();
+    const settled = vi.fn();
+    const staged = prepareDocumentSurfaces(refs, 'new', 20, 30, 1);
+    staged.whenSettled(settled);
+    expect(settled).not.toHaveBeenCalled();
+    end(refs, staged);
+    expect(settled).toHaveBeenCalledTimes(1);
+    staged.cancel();
+    expect(settled).toHaveBeenCalledTimes(1);
+    staged.whenSettled(settled);
+    expect(settled).toHaveBeenCalledTimes(2);
+  });
+
   it('refuses unmanaged live canvases before they can be resized', () => {
     const old = document.createElement('canvas');
     const original = [old.width, old.height];
