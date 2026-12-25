@@ -12,9 +12,11 @@ const OPEN_UNCHANGED = 'Could not open this photo. It is still open and unchange
 const CLOSE_BUSY = 'Could not close photo. Finish the current edit and try again.';
 
 const NOTICE =
-  'border-t border-red-300 bg-red-50 px-3 py-1 text-sm text-red-800 dark:border-red-800 dark:bg-red-950 dark:text-red-200';
-// The docked panel lies over the right end of this row, so a notice with a control stays in a narrow column at the left.
-const NOTICE_COLUMN = 'flex max-w-md flex-col items-start gap-1 break-words';
+  'border-t border-red-300 bg-red-50 py-1 text-sm text-red-800 dark:border-red-800 dark:bg-red-950 dark:text-red-200';
+// The docked panel reaches down over this row and can be widened across it, so the text and its control are drawn above
+// the panel, on their own background (PEWORK-1421). The level stays under the header menus.
+const NOTICE_TEXT = 'relative z-[6] w-fit max-w-md break-words bg-red-50 px-3 dark:bg-red-950';
+const NOTICE_COLUMN = `${NOTICE_TEXT} flex flex-col items-start gap-1`;
 const NOTICE_BUTTON =
   'min-h-11 rounded border border-current px-3 py-1 text-left text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500';
 
@@ -51,10 +53,16 @@ export default function WorkspaceCarousel() {
     },
     []
   );
-  // The button that closed an unfinished photo leaves with it: keep the keyboard among the photos.
+  // The button that closed an unfinished photo leaves with it: keep the keyboard among the photos, or, when the row
+  // left too, give it to the canvas area.
   useEffect(() => {
     if (retried === 0 || document.activeElement !== document.body) return;
-    document.querySelector<HTMLElement>('[data-testid="photo-carousel"] [role="tab"][tabindex="0"]')?.focus();
+    const tab = document.querySelector<HTMLElement>('[data-testid="photo-carousel"] [role="tab"][tabindex="0"]');
+    if (tab) return tab.focus();
+    const area = document.querySelector<HTMLElement>('[data-testid="workspace-container"]');
+    if (!area) return;
+    area.tabIndex = -1;
+    area.focus();
   }, [retried]);
 
   const live = store.getCurrentState();
@@ -230,7 +238,7 @@ export default function WorkspaceCarousel() {
       )}
       {error && (
         <div role="alert" className={NOTICE}>
-          <div className="max-w-md break-words">{error}</div>
+          <div className={NOTICE_TEXT}>{error}</div>
         </div>
       )}
       <PhotoCarousel

@@ -630,6 +630,7 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
       // lets the e2e suite name that element instead of selecting a bare `main` tag and
       // trusting that it is the one the fit was computed from.
       data-testid="workspace-container"
+      data-file-drop-target=""
       data-view-pan-x={String((viewState ?? DEFAULT_VIEW_STATE).panX)}
       data-view-pan-y={String((viewState ?? DEFAULT_VIEW_STATE).panY)}
       data-view-zoom={String((viewState ?? DEFAULT_VIEW_STATE).zoom)}

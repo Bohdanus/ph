@@ -1,6 +1,6 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import App from './App';
 import { setViewportWidth } from './test/setup.ts';
 import type { useScreenMode } from './contexts/ScreenMode.tsx';
@@ -319,5 +319,67 @@ describe('App mobile surface reset', () => {
     const shell = screen.getByTestId('mobile-shell-props');
     expect(shell).toHaveAttribute('data-tool-sheet', 'false');
     expect(shell).toHaveAttribute('data-layers', 'false');
+  });
+});
+
+describe('a file dragged where nothing takes it', () => {
+  beforeEach(() => {
+    useStoreMock.mockImplementation(() => [storeState, dispatch]);
+    localStorage.clear();
+  });
+
+  /** An element of its own on the page, gone with the test. */
+  function place<K extends keyof HTMLElementTagNameMap>(tag: K, attributes: Record<string, string> = {}) {
+    const element = document.body.appendChild(document.createElement(tag));
+    for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value);
+    onTestFinished(() => element.remove());
+    return element;
+  }
+
+  /** Whether the browser's own default, opening the file, was left to run. */
+  function drag(target: Node, types: string[] = ['Files']) {
+    const over = { types, dropEffect: 'copy' };
+    const openedByDragOver = fireEvent.dragOver(target, { dataTransfer: over });
+    const openedByDrop = fireEvent.drop(target, { dataTransfer: { types, dropEffect: 'copy' } });
+    return { left: openedByDragOver && openedByDrop, cursor: over.dropEffect };
+  }
+
+  it.each([
+    ['the editor', 'true'],
+    ['the landing page', null],
+  ])('is refused on %s with a no-drop cursor, until the app goes', (_name, viewed) => {
+    if (viewed) localStorage.setItem('lightshopy_landing_viewed', viewed);
+    const { unmount } = render(<App />);
+    const header = place('div');
+
+    expect(drag(header)).toEqual({ left: false, cursor: 'none' });
+    expect(drag(header.appendChild(document.createTextNode('name')))).toEqual({ left: false, cursor: 'none' });
+    unmount();
+    expect(drag(header)).toEqual({ left: true, cursor: 'copy' });
+  });
+
+  it('refuses the drop itself, not only the hover', () => {
+    render(<App />);
+    expect(fireEvent.drop(place('div'), { dataTransfer: { types: ['Files'], dropEffect: 'copy' } })).toBe(false);
+  });
+
+  it('is refused under a handler that stops propagation', () => {
+    render(<App />);
+    const row = place('div');
+    for (const type of ['dragover', 'drop']) row.addEventListener(type, (event) => event.stopPropagation());
+
+    expect(drag(row)).toEqual({ left: false, cursor: 'none' });
+  });
+
+  it('leaves the canvas, an enabled file input and a drag without files alone', () => {
+    render(<App />);
+    const canvas = place('div', { 'data-file-drop-target': '' }).appendChild(document.createElement('canvas'));
+
+    const label = canvas.parentElement!.appendChild(document.createTextNode('name'));
+    for (const target of [canvas, label, place('input', { type: 'file' })]) {
+      expect(drag(target)).toEqual({ left: true, cursor: 'copy' });
+    }
+    expect(drag(place('div'), ['application/x-layer-id'])).toEqual({ left: true, cursor: 'copy' });
+    expect(drag(place('input', { type: 'file', disabled: '' }))).toEqual({ left: false, cursor: 'none' });
   });
 });

@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { useLayoutEffect, type ReactNode } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import Main from '../Main.tsx';
 import DesktopHeader from '../../DesktopHeader/DesktopHeader.tsx';
 import WorkspaceCarousel from '../../PhotoCarousel/WorkspaceCarousel.tsx';
@@ -16,6 +16,9 @@ import { documentFrameFromSize } from '../../../contexts/document-frame.ts';
 import { captureDocumentSlice } from '../../../contexts/document-slice.ts';
 import { createMockLayer } from '../../../__tests__/fixtures/layer.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../../util/constants.ts';
+import { guardStrayFileDrops } from '../../../util/file-drop-guard.ts';
+import { getAssetRegistry } from '../../../contexts/asset-registry.ts';
+import { SecondPhotoOpenContext } from '../../../contexts/second-photo-open-context.ts';
 
 /**
  * PEWORK-1421: the start page, the drop target and File > New/Open while photos are parked and none is active. FIXTURE, NOT THE
@@ -290,6 +293,74 @@ describe('parked photos with nothing active', () => {
     });
     expect(screen.queryByRole('tablist')).toBeNull();
     expect(handle.store.getCurrentState().hasImage).toBe(true);
+    expect(screen.getByRole('main')).toHaveFocus();
+  });
+
+  it('leaves the canvas its file drops under the guard for the rest of the page', () => {
+    onTestFinished(guardStrayFileDrops());
+    mount();
+    const over = (target: Element) => {
+      const dataTransfer = { types: ['Files'], dropEffect: 'copy' };
+      fireEvent.dragOver(target, { dataTransfer });
+      return dataTransfer.dropEffect;
+    };
+    expect(over(screen.getByRole('main'))).toBe('copy');
+    expect(over(screen.getByTestId('start-page'))).toBe('copy');
+    expect(over(screen.getByTestId('header-file-menu-button'))).toBe('none');
+  });
+
+  it('says why Add Photo is unavailable, in both menus', () => {
+    const secondPhoto = { enabled: true, available: true, busy: false, unavailableReason: '', openPicker: vi.fn() };
+    render(
+      <SecondPhotoOpenContext.Provider value={secondPhoto}>
+        <FileProvider>
+          <StoreProvider>
+            <WorkspaceProvider>
+              <UnsavedChangesProvider>
+                <Probe />
+                <DesktopHeader />
+                <MobileMenuDrawer isOpen onClose={() => {}} />
+              </UnsavedChangesProvider>
+            </WorkspaceProvider>
+          </StoreProvider>
+        </FileProvider>
+      </SecondPhotoOpenContext.Provider>
+    );
+    fileMenu();
+    const items = () =>
+      ['header-file-add-photo-button', 'mobile-menu-add-photo-button'].map((id) => screen.getByTestId(id));
+    for (const item of items()) expect(item).not.toHaveAttribute('aria-describedby');
+    parkLive();
+    for (const item of items()) {
+      expect(item).toBeDisabled();
+      expect(item).toHaveAccessibleDescription(REASON);
+    }
+  });
+
+  it('moves focus to the canvas area when closing again takes the photo row away', async () => {
+    setExportMemoryPolicy({
+      ledger: new WorkspaceMemoryLedger(1_000_000),
+      canvasCopies: 1,
+      encoderCopies: 0,
+      qualified: true,
+    });
+    mount(<WorkspaceCarousel />);
+    act(() => handle.dispatch({ type: 'REPLACE_DOCUMENT', payload: payload('a') }));
+    act(() => {
+      handle.owner.addPhoto({ label: 'b', payload: payload('b') });
+    });
+    vi.spyOn(getAssetRegistry(), 'disposeDocument').mockImplementationOnce(() => {
+      throw new Error('boom');
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^Close a/ }));
+    });
+    const retry = screen.getByRole('button', { name: 'Try closing again' });
+    act(() => retry.focus());
+    await act(async () => {
+      fireEvent.click(retry);
+    });
+    expect(screen.queryByRole('tablist')).toBeNull();
     expect(screen.getByRole('main')).toHaveFocus();
   });
 });

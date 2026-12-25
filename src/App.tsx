@@ -31,6 +31,7 @@ import { useApp } from './hooks/useApp.ts';
 import { E2E_DEFAULT_DOCUMENT_STORAGE_KEY } from './testing/e2e-startup.ts';
 import { LandingPage } from './components/LandingPage/LandingPage.tsx';
 import { FirstRunChooser } from './components/FirstRunChooser/FirstRunChooser.tsx';
+import { guardStrayFileDrops } from './util/file-drop-guard.ts';
 
 const LANDING_PAGE_VIEWED_KEY = 'lightshopy_landing_viewed';
 
@@ -290,6 +291,9 @@ function App() {
   // True only for the visit on which Start was clicked. Nothing about it is stored: the landing flag keeps its
   // meaning ("the intro was seen") and a later visit finds no trace of the chooser.
   const [firstRun, setFirstRun] = useState(false);
+
+  // Above the landing page and the editor: every state needs it.
+  useEffect(() => guardStrayFileDrops(), []);
 
   const handleStartClick = () => {
     setFirstRun(true);
