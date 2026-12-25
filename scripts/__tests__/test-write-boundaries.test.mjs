@@ -920,7 +920,7 @@ const REVIEWED = {
       'Rate-limit header and back-off arithmetic against an injected fake fetch and a fake clock; no network, filesystem or subprocess.',
     patterns: ``,
   },
-  'publication-guard.rate-limit-reason.open-defect.test.mjs': {
+  'publication-guard.rate-limit-reason.test.mjs': {
     scope: 'Injected wait rejection only; no filesystem, network or subprocess.',
     patterns: ``,
   },
