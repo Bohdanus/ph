@@ -97,6 +97,7 @@ import { captureDocumentSlice, applyDocumentSlice, isDocumentSlice, type Documen
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 import { hydrateToolSettingsFromStorage } from '../util/tool-settings-storage.ts';
 import {
+  type BitmapLease,
   closePresentationBitmap,
   DocumentPresentationScope,
   isSamePresentationCanvas,
@@ -266,7 +267,7 @@ export type StoreData = {
   /** Internal presentation publication; logical layer state is checked by the store. */
   publishRuntimePresentation: (layers: LayersRecord) => void;
   /** Internal adoption registration; the action is not part of public dispatch. */
-  adoptLayerBitmaps: (bitmaps: readonly BitmapSource[]) => void;
+  adoptLayerBitmaps: (bitmaps: readonly BitmapSource[], lease?: BitmapLease) => void;
   publishDurableNavigationPresentation: (attemptId?: number) => Promise<DurableNavigationPresentationOutcome>;
   /** Starts a unique replay attempt scoped to a document generation. */
   beginHistoryReplayPresentation: (documentId: string, documentRevision: number) => number;
@@ -516,7 +517,7 @@ export type Action =
 
 type InternalAction =
   | { type: 'PUBLISH_RUNTIME_PRESENTATION'; payload: { layers: LayersRecord } }
-  | { type: 'ADOPT_LAYER_BITMAPS'; payload: { bitmaps: readonly BitmapSource[] } }
+  | { type: 'ADOPT_LAYER_BITMAPS'; payload: { bitmaps: readonly BitmapSource[]; lease?: BitmapLease } }
   | {
       type: 'SET_DURABLE_PRESENTATION';
       payload: DurablePresentationPublication & { projection: DurableRenderProjection | null };
@@ -590,7 +591,7 @@ const INTERCEPTED_STORE_ACTIONS: ReadonlySet<StoreAction['type']> = new Set(INTE
  *  - the tool, the colours and the selection clipboard, which every photo shares and no document owns;
  *  - PROMOTE_LAYER_PRESENTATIONS, which matches no layer here and so closes the late bitmap instead of leaking it;
  *  - ADOPT_LAYER_BITMAPS, which changes no state but takes ownership of a raster whose edit was refused, so that it is closed
- *    when a photo becomes live unless another document owns it too.
+ *    when a photo becomes live unless another document owns it too. A leased one stays under the document it names.
  * The record is exhaustive, so a new kind does not compile until it is decided here.
  */
 export const SHELL_ACTION_POLICY = {
@@ -2014,7 +2015,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const dispatchAction = (action: StoreAction) => {
     // Legacy writers still submit HistoryItem; conversion and registry ownership
     // happen here so the reducer remains a pure atomic state transition.
-    if (liveDisposalRef.current && action.type !== 'RELEASE_PARKED_DOCUMENT') return;
+    // A leased adoption is never refused: dropping it would strand what its release holds.
+    const isLeasedAdoption = action.type === 'ADOPT_LAYER_BITMAPS' && action.payload.lease !== undefined;
+    if (liveDisposalRef.current && action.type !== 'RELEASE_PARKED_DOCUMENT' && !isLeasedAdoption) return;
     // Before anything else, so no route can edit, or publish a document, while no photo is active.
     if (isWorkspaceShell() && SHELL_ACTION_POLICY[action.type] !== 'allowed') return;
     const currentState = latestStateRef.current;
@@ -2072,8 +2075,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // forwarded to it. The writer dispatches this AFTER the edit that published
       // the layer, so a registration is never filed under the document that has
       // just been replaced.
-      for (const bitmap of action.payload.bitmaps) {
-        presentationScope.trackPublished(currentState.documentId, bitmap);
+      // A leased raster names its own document, which may be parked by now, or gone, and then nothing can reach it.
+      const { bitmaps, lease } = action.payload;
+      for (const bitmap of bitmaps) {
+        if (!lease) presentationScope.trackPublished(currentState.documentId, bitmap);
+        else if (isStillOpen(lease.documentId)) {
+          presentationScope.trackPublishedLease(lease.documentId, bitmap, lease.release);
+        } else lease.release();
       }
       return;
     }
@@ -2761,8 +2769,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   };
   const publishRuntimePresentation = (layers: LayersRecord) =>
     dispatchInternalAction({ type: 'PUBLISH_RUNTIME_PRESENTATION', payload: { layers } });
-  const adoptLayerBitmaps = (bitmaps: readonly BitmapSource[]) =>
-    dispatchInternalAction({ type: 'ADOPT_LAYER_BITMAPS', payload: { bitmaps } });
+  const adoptLayerBitmaps = (bitmaps: readonly BitmapSource[], lease?: BitmapLease) =>
+    dispatchInternalAction({ type: 'ADOPT_LAYER_BITMAPS', payload: { bitmaps, lease } });
   const promoteLayerPresentation = (request: LayerPresentationRequest | readonly LayerPresentationRequest[]) => {
     const requests = (Array.isArray(request) ? request : [request as LayerPresentationRequest]).filter(
       (candidate) => candidate.canvas

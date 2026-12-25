@@ -18,7 +18,7 @@ import type { RasterCommandRefusal, RasterCommandResult } from './raster-command
  * it (unlocking, a tool switch that commits a preview) retires it. The Background is not a reason:
  * Invert edits it in place.
  */
-export type CommandStatus = Readonly<{ refusal: RasterCommandRefusal; scope: string }>;
+export type CommandStatus = Readonly<{ refusal: RasterCommandRefusal; scope: string; append?: true }>;
 
 export type CommandStatusScopeInput = Readonly<{
   documentId: string;
@@ -66,6 +66,30 @@ export const clearCommandStatus = (): void => {
   if (current === null) return;
   current = null;
   emit();
+};
+
+/**
+ * A layer append refused as it was asked (PEWORK-1443). Its scope is the live state, which the footer may not have
+ * committed yet, so it is never dropped as stale.
+ */
+export const reportAppendRefusal = (refusal: RasterCommandRefusal, scope: string): void => {
+  current = Object.freeze({ refusal, scope, append: true });
+  emit();
+};
+
+/**
+ * An append that was in flight when that one was refused publishes a history step the reason has to survive, so the
+ * reason moves over that step. Any other step leaves it behind, like every command reason.
+ */
+export const carryAppendRefusal = (from: string, to: string): void => {
+  if (!current?.append || current.scope !== from) return;
+  current = Object.freeze({ ...current, scope: to });
+  emit();
+};
+
+/** An append that is admitted answers the refusal of an earlier one. */
+export const retireAppendRefusal = (): void => {
+  if (current?.append) clearCommandStatus();
 };
 
 /**

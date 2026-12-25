@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import {
+  clearCommandStatus,
   commandStatusScope,
   retireCommandStatusFor,
   setCommittedCommandScope,
@@ -29,7 +30,14 @@ const CommandStatus = () => {
     // Published after retiring, so a late report for a scope already left is refused instead of stored.
     setCommittedCommandScope(scope);
   }, [scope]);
-  useEffect(() => () => setCommittedCommandScope(null), []);
+  // No footer, no document on screen: a reason must not be waiting when one comes back (PEWORK-1443).
+  useEffect(
+    () => () => {
+      setCommittedCommandScope(null);
+      clearCommandStatus();
+    },
+    []
+  );
   if (!status) return null;
   if (status.scope !== scope) return null;
   // `leading-[18px]` plus the 1px border is the 20px line of the text beside it, so the footer, and

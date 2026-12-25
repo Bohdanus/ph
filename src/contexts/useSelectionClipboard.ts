@@ -2,7 +2,14 @@ import { useLayoutEffect, useRef } from 'react';
 import type { Pos, Selection, Size } from './general-types.ts';
 import { useStore } from './StoreContext.tsx';
 import { useLayers } from './useLayer.ts';
-import { cloneBitmapToCanvas, copySelectionToCanvas, getActiveSelection } from '../util/selection.ts';
+import {
+  cloneBitmapToCanvas,
+  copySelectionToCanvas,
+  getActiveSelection,
+  selectionCopySize,
+} from '../util/selection.ts';
+import { probeAppendCopy } from './append-admission.ts';
+import { commandStatusScope, reportAppendRefusal } from '../hooks/command-status-store.ts';
 import {
   canvasToDocumentPos,
   documentFrameFromSize,
@@ -167,6 +174,11 @@ export const useSelectionClipboard = () => {
 
   const activeSelection = getActiveSelection(selections, activeSelectionId);
 
+  const inCanvasSpace = (selection: Selection): Selection => ({
+    ...selection,
+    pos: documentToCanvasPos(selection.pos, documentFrame),
+  });
+
   function copySelectionSnapshot(selection: Selection) {
     const sourceCanvas = canvasRef.current;
     const imageSize = documentFrameSize(documentFrame);
@@ -185,8 +197,7 @@ export const useSelectionClipboard = () => {
             ? sourceCanvas.height / imageSize.height
             : 1,
     };
-    const canvasSelection = { ...selection, pos: documentToCanvasPos(selection.pos, documentFrame) };
-    return copySelectionToCanvas(sourceCanvas, canvasSelection, imageSize, sourceScale);
+    return copySelectionToCanvas(sourceCanvas, inCanvasSpace(selection), imageSize, sourceScale);
   }
 
   function copySelection(selection: Selection | null | undefined = activeSelection): boolean {
@@ -298,6 +309,15 @@ export const useSelectionClipboard = () => {
   async function layerViaCopy(scope = captureDocumentRequestScope()): Promise<boolean> {
     if (!isDocumentRequestCurrent(scope)) return false;
     if (!activeSelection) return false;
+
+    // PEWORK-1443: the discard below cannot be taken back, so a full ledger has to refuse before it. Nothing from
+    // here to the append's own admission awaits, so what is answered now is what that admission gets.
+    const size = selectionCopySize(inCanvasSpace(activeSelection), documentFrameSize(documentFrame));
+    const refusal = size && probeAppendCopy(size);
+    if (refusal) {
+      reportAppendRefusal(refusal, commandStatusScope(getCurrentState()));
+      return false;
+    }
 
     // The copy is taken from the composited canvas, so a Filter Gallery draft still on it would be
     // copied into the new layer and recorded with it. Discard the draft first, which also redraws
