@@ -103,6 +103,8 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
       let ticketAttached = false;
       let scratch: ScratchHold | undefined;
       let published = false;
+      // Published, but the store could not take ownership of it: nothing else will close it.
+      let untracked: ImageBitmap | null = null;
 
       const startedAtRevision = documentImportRevision();
       // An Open, New, drop or recovery asked for from here on was chosen after this photo, so it wins.
@@ -124,7 +126,19 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         const admission = await reserveSecondPhotoOpen(file);
         if (!admission.ok) throw new Error(admission.message);
         scratch = admission.scratch;
-        ticket = createOpenTicket(admission.pending, getAssetRegistry());
+        ticket = createOpenTicket(admission.pending, {
+          // The document's departure returns the charge. An untracked bitmap is closed first; if it will not close,
+          // the throw keeps the charge and the registry records it.
+          attachDocumentRelease: (id, release, generation) =>
+            getAssetRegistry().attachDocumentRelease(
+              id,
+              () => {
+                untracked?.close();
+                release();
+              },
+              generation
+            ),
+        });
 
         if (operation !== operationRef.current || !admission.isCurrent()) throw new Error(OUTDATED_REASON);
 
@@ -212,6 +226,7 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
             try {
               store.adoptLayerBitmaps([bitmap]);
             } catch {
+              untracked = bitmap;
               finish(operation, 'The photo opened, but its presentation cache could not be registered yet.');
               bitmap = null;
               return;
@@ -230,6 +245,7 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
           // Called after REPLACE_DOCUMENT so the presentation scope owns this bitmap under the new document id.
           store.adoptLayerBitmaps([bitmap]);
         } catch {
+          untracked = bitmap;
           finish(operation, 'The photo opened, but its presentation cache could not be registered yet.');
           bitmap = null;
           return;

@@ -274,6 +274,7 @@ async function runSequence(seed: number, steps: number, stats: Record<string, nu
     } else if (choice === 2) {
       const refused = open.ticket.adopt(newDoc(), fakeBitmap(open.w + 1, open.h), open.w, open.h);
       expect(refused).toMatchObject({ ok: false, code: 'size-mismatch' });
+      open.ticket.fail();
       settle(open);
       bump('settle:size-mismatch');
     } else if (choice === 3 && closedDocs.length > 0) {

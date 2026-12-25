@@ -27,8 +27,9 @@ export type OpenTicketAdoptResult = Readonly<{ ok: true }> | OpenTicketRefusal;
 export type OpenTicket = Readonly<{
   readonly state: OpenTicketState;
   /**
-   * Charge the decoded bitmap and bind its release to the document. A refusal leaves the bitmap uncharged and, unless
-   * the ticket was already settled or cancelled, returns the reservation. `expectedGeneration` is the document's
+   * Charge the decoded bitmap and bind its release to the document. A refusal leaves the bitmap uncharged and the
+   * reservation as it was: the bitmap is still decoded, so the caller closes it and only then calls `fail` (or
+   * `decodeSettled` after a cancel). `expectedGeneration` is the document's
    * `getDocumentGeneration` as the caller saw it once the document was live; if the document was disposed (or disposed
    * and reopened) since, the charge is released immediately and `ok` is still returned with `state` reading `released`.
    */
@@ -80,7 +81,6 @@ export function createOpenTicket(
       width !== identity.width ||
       height !== identity.height
     ) {
-      pending.fail();
       return {
         ...refuse(
           'size-mismatch',
@@ -92,8 +92,6 @@ export function createOpenTicket(
     }
     const acquired = pending.acquire(identity);
     if (!acquired.ok) {
-      // Any refusal other than a settled or cancelled reservation leaves it pending: return it so it cannot stay reserved.
-      if (pending.state === 'pending') pending.fail();
       const { ok, ...rest } = acquired;
       void ok;
       return { ok: false, ...rest };

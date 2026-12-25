@@ -36,9 +36,21 @@ type StoreHost = { store: ReturnType<typeof useStore>[0]; dispatch: ReturnType<t
 /** Resolves once the browser has painted what is in the page now. A hidden page paints nothing, so it only yields. */
 function nextPaint(): Promise<void> {
   return new Promise((resolve) => {
-    if (document.visibilityState === 'hidden') setTimeout(resolve, 0);
+    if (document.visibilityState === 'hidden') {
+      setTimeout(resolve, 0);
+      return;
+    }
+    const done = () => {
+      document.removeEventListener('visibilitychange', hidden);
+      setTimeout(resolve, 0);
+    };
+    // A page hidden while it waits is given no frame.
+    const hidden = () => {
+      if (document.visibilityState === 'hidden') done();
+    };
+    document.addEventListener('visibilitychange', hidden);
     // The frame's callbacks run before its paint; a task queued from one runs after it.
-    else requestAnimationFrame(() => setTimeout(resolve, 0));
+    requestAnimationFrame(done);
   });
 }
 

@@ -1,11 +1,13 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useEditorWorkspace } from '../../contexts/WorkspaceContext.tsx';
 import { useStore } from '../../contexts/StoreContext.tsx';
+import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import { getWorkspaceLedger } from '../../contexts/open-admission-gate.ts';
 import PhotoCarousel from './PhotoCarousel.tsx';
 import { displayLabels } from './photoLabels.ts';
 import { usePressGuard } from './pressGuard.ts';
 import { thumbnailKey, useWorkspaceThumbnails } from './useWorkspaceThumbnails.ts';
+import { hasPendingCrop } from '../../util/typeGuards.ts';
 
 const SWITCH_BUSY = 'Could not switch photos. Finish the current edit and try again.';
 const OPEN_BUSY = 'Could not open this photo. Finish the current edit and try again.';
@@ -23,6 +25,12 @@ const NOTICE_BUTTON =
 
 /** The offer made when the active photo's neighbour was refused: close that photo, and only that one, alone. */
 type Offer = Readonly<{ sessionId: string; documentId: string; neighbor: string }>;
+
+/** Mounted only with the offer, so the carousel follows the tool only while an offer is open. */
+function WithPendingCrop({ children }: { children: (losesCrop: boolean) => ReactNode }) {
+  const { toolArgs } = useCurrentTool();
+  return children(hasPendingCrop(toolArgs));
+}
 
 export default function WorkspaceCarousel() {
   const owner = useEditorWorkspace();
@@ -182,12 +190,13 @@ export default function WorkspaceCarousel() {
       });
   };
 
-  /** `named` is whether the button the user pressed said that unsaved changes are discarded. */
-  const closeAlone = (made: Offer, named: boolean) => {
+  /** `named` and `namedCrop` are what the button the user pressed said would be lost. */
+  const closeAlone = (made: Offer, named: boolean, namedCrop: boolean) => {
     const now = store.getCurrentState();
     if (now.documentId !== made.documentId) return setOffer(null);
-    // Unsaved changes the button did not name yet: let it name them, and discard only on the next press.
-    if (now.hasUnsavedChanges && !named) return setOffer({ ...made });
+    // A loss the button did not name yet: let it name it, and discard only on the next press.
+    if ((now.hasUnsavedChanges && !named) || (hasPendingCrop(store.currentArgs.current) && !namedCrop))
+      return setOffer({ ...made });
     const name = nameNow(made.sessionId);
     request.current++;
     setError('');
@@ -227,16 +236,23 @@ export default function WorkspaceCarousel() {
         <div role="alert" className={NOTICE}>
           <div className={NOTICE_COLUMN}>
             <span>{`Not enough memory to open "${offer.neighbor}". "${nameAt(offer.sessionId)}" is still open.`}</span>
-            <button
-              type="button"
-              className={NOTICE_BUTTON}
-              {...pressing.begins(offer.sessionId, offerWording)}
-              onClick={(event) => {
-                if (pressing.counts(event, offer.sessionId, offerWording)) closeAlone(offer, discards);
+            <WithPendingCrop>
+              {(losesCrop) => {
+                const wording = offerWording + (losesCrop ? ' (the unfinished crop will be lost)' : '');
+                return (
+                  <button
+                    type="button"
+                    className={NOTICE_BUTTON}
+                    {...pressing.begins(offer.sessionId, wording)}
+                    onClick={(event) => {
+                      if (pressing.counts(event, offer.sessionId, wording)) closeAlone(offer, discards, losesCrop);
+                    }}
+                  >
+                    {wording}
+                  </button>
+                );
               }}
-            >
-              {offerWording}
-            </button>
+            </WithPendingCrop>
           </div>
         </div>
       )}

@@ -17,6 +17,11 @@ export function hasPendingText(args: ToolArgs | null | undefined): boolean {
   return isTextToolArgs(args) && Boolean(args.text && args.rect);
 }
 
+/** True for a crop box drawn and not applied yet. */
+export function hasPendingCrop(args: ToolArgs | null | undefined): boolean {
+  return isCropToolArgs(args) && Boolean(args.rect);
+}
+
 export function isDrawToolArgs(args: ToolArgs | null | undefined): args is DrawToolArgs & { toolName: 'draw' } {
   return !!args && typeof args === 'object' && 'toolName' in args && args.toolName === 'draw';
 }
