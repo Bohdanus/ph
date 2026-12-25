@@ -216,6 +216,8 @@ describe('the surface contains what src/filters imports (static value-import clo
     'src/util/rect.ts': 'rectangle arithmetic of selection bounds, not pixel values',
     'src/util/canvas.ts': 'resetOverlayAlpha for the on-screen selection overlay, not filter output',
     'src/contexts/document-frame.ts': 'document-to-canvas coordinate mapping of selection paths',
+    'src/util/raster-limits.ts':
+      'selection.ts takes only MAX_CREATABLE_DOCUMENT_PIXELS, the size limit of a feathered selection copy; Invert does not read it',
   };
 
   const walk = (dir) =>

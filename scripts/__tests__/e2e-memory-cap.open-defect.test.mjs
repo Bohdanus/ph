@@ -44,7 +44,8 @@ describe.skipIf(process.platform === 'win32')(
       expect(guard(world, ['test'])).toMatch(/^refused/);
     });
 
-    it.fails.each([
+    // Fixed by PEWORK-1441: ordinary tests now.
+    it.each([
       ['--list as the value of --grep-invert', ['test', '--grep-invert', '--list']],
       ['--list as the value of -G', ['test', '-G', '--list', 'e2e/a.spec.ts']],
       ['--list as the value of --output', ['test', '--output', '--list']],
