@@ -692,10 +692,13 @@ describe('an ordinary switch at the memory limit (PEWORK-1449)', () => {
 
     await press(tab('b'));
     await settle();
+    // The choice back waits for the paint: nothing is refused, and nothing is taken back.
     await press(tab('a'));
-    expect(screen.getByRole('alert').textContent).toBe(denial('a'));
+    expect(screen.queryByRole('alert')).toBeNull();
     expect(activeLabel()).toBe('b');
+    expect(open()).toBe(1);
 
+    // Each of these is newer than the waiting choice, which is then dropped.
     await press(closeButton('c'));
     act(() => {
       handle.owner.addPhoto({ label: 'd', payload: payload('d') });

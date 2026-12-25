@@ -842,16 +842,111 @@ describe('an ordinary switch asks for memory before anything else (PEWORK-1449)'
     expect(ledger.snapshot().openReservations).toBe(0);
   });
 
-  it('a later choice cannot take back the memory of a photo that is live and not painted yet', async () => {
+  /** A is live and not painted yet, with room for one switch only; B is asked for again. */
+  async function switchBackBeforePaint() {
     const env = twoPhotos();
     const ledger = installLedger(needed);
     await expect(choose(env, env.a)).resolves.toEqual({ ok: true });
+    env.calls.length = 0;
+    const settled: Choice[] = [];
+    let back!: Promise<Choice>;
+    await act(async () => {
+      back = env.binding.workspace.switchTo(env.b);
+      void back.then((outcome) => settled.push(outcome));
+    });
+    return { env, ledger, back, settled };
+  }
 
-    await expect(choose(env, env.b)).resolves.toEqual({ ok: false, reason: 'memory-denied' });
+  it('a switch back before the paint waits for it, and takes back nothing meanwhile', async () => {
+    const { env, ledger, back, settled } = await switchBackBeforePaint();
+    expect(settled).toEqual([]);
+    expect(env.calls).toEqual([]);
+    expect(env.live().documentId).toBe(env.docA);
+    expect(ledger.snapshot()).toMatchObject({ availableBytes: 0, openReservations: 1 });
 
-    expect(ledger.snapshot().openReservations).toBe(1);
     await paint(env);
-    await expect(choose(env, env.b)).resolves.toEqual({ ok: true });
+
+    await expect(back).resolves.toEqual({ ok: true });
+    expect(env.live().documentId).toBe(env.docB);
+    expect(ledger.snapshot().openReservations).toBe(1);
+  });
+
+  it('a switch back is denied after the paint when there is still no room', async () => {
+    const { env, ledger, back, settled } = await switchBackBeforePaint();
+    // Something else takes the memory as the paint returns it.
+    vi.spyOn(ledger, 'tryReserve').mockReturnValue({ ok: false, code: 'over-budget', message: 'full' });
+
+    await paint(env);
+
+    await expect(back).resolves.toEqual({ ok: false, reason: 'memory-denied' });
+    expect(settled).toHaveLength(1);
+    expect(env.live().documentId).toBe(env.docA);
+  });
+
+  it.each([
+    'the photo on screen is chosen',
+    'the editor goes away',
+    'another photo is opened',
+    'the photo on screen is closed',
+  ])('a switch waiting for the paint is dropped when %s', async (what) => {
+    const { env, back } = await switchBackBeforePaint();
+    if (what === 'another photo is opened') addThird(env);
+    await act(async () => {
+      if (what === 'the photo on screen is chosen') void env.binding.workspace.switchTo(env.a);
+      if (what === 'the editor goes away') env.binding.cancelPendingOperations();
+      if (what === 'the photo on screen is closed') await env.binding.closePhoto(env.a, async () => 'discard');
+    });
+    env.calls.length = 0;
+
+    await paint(env);
+
+    await expect(back).resolves.toEqual({ ok: false, reason: 'superseded' });
+    expect(env.calls).toEqual([]);
+  });
+
+  it('closing the photo on screen takes over the memory of a switch still preparing', async () => {
+    const env = twoPhotos();
+    const ledger = installLedger(needed);
+    const finish = holdPreparation(env);
+    let choice!: Promise<Choice>;
+    let close!: ReturnType<Env['binding']['closePhoto']>;
+    await act(async () => {
+      choice = env.binding.workspace.switchTo(env.a);
+      close = env.binding.closePhoto(env.b, async () => 'discard');
+      // The close has asked and is preparing its own switch before either preparation ends.
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 0);
+      });
+      finish();
+      await Promise.all([choice, close]);
+    });
+
+    await expect(choice).resolves.toEqual({ ok: false, reason: 'superseded' });
+    await expect(close).resolves.toEqual({ ok: true, closedId: env.b, activeId: env.a });
+    await paint(env);
+    expect(ledger.snapshot().openReservations).toBe(0);
+  });
+
+  it('a denied close stops the switch whose memory it took over', async () => {
+    const env = twoPhotos();
+    const ledger = installLedger(needed);
+    const finish = holdPreparation(env);
+    const live = env.live();
+    let choice!: Promise<Choice>;
+    await act(async () => {
+      choice = env.binding.workspace.switchTo(env.a);
+    });
+    vi.spyOn(ledger, 'tryReserve').mockReturnValueOnce({ ok: false, code: 'over-budget', message: 'full' });
+
+    await expect(closeOrdinary(env, env.b)).resolves.toEqual({ ok: false, reason: 'neighbor-denied' });
+    await act(async () => {
+      finish();
+      await choice;
+    });
+
+    await expect(choice).resolves.toEqual({ ok: false, reason: 'superseded' });
+    expect(env.live()).toBe(live);
+    expect(ledger.snapshot().openReservations).toBe(0);
   });
 
   it('closing the photo on screen still asks only once', async () => {
@@ -1056,6 +1151,35 @@ describe('in the editor provider', () => {
     });
 
     await vi.waitFor(() => expect(ledger.snapshot().openReservations).toBe(0));
+  });
+
+  it('returns the memory when the page is hidden before the frame it waits for', async () => {
+    const [a, b] = openTwo('hidden');
+    act(() => void workspace.closeActiveWithoutNeighbor(b));
+    const ledger = installLedger(shellActivationBytes(display, 1));
+    await act(async () => {
+      await workspace.activateFromShell(a);
+    });
+    expect(frames).toHaveLength(1);
+    // Becoming visible is not a paint.
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 5);
+      });
+    });
+    expect(ledger.snapshot().openReservations).toBe(1);
+
+    // A hidden page is given no frames.
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 5);
+      });
+    });
+
+    expect(ledger.snapshot().openReservations).toBe(0);
   });
 
   it('overtakes imports, publishes staged canvases of the photo size, and frees the reservation after a painted frame', async () => {
