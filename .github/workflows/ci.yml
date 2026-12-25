@@ -143,12 +143,49 @@ jobs:
         run: npm ci
 
       - name: Reject new line-number citations
+        # The batch base is the pull request's base commit, or the push's `before`. A mirror dispatch carries no
+        # base field and an all-zero `before` (branch creation) names no commit, so both use the merge base with
+        # origin/main. The base must be an ancestor of the tested commit and differ from it; anything else fails,
+        # including a `before` that a force push left unreachable. The one exception is a dispatch of a commit
+        # origin/main already holds, which has no unpublished batch and says so in a notice.
+        # Failing is deliberate: an empty or unrelated range shows no citation because it shows no batch.
         env:
-          CITATION_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'origin/main' }}
+          CITATION_PR_BASE: ${{ github.event.pull_request.base.sha }}
+          CITATION_PUSH_BEFORE: ${{ github.event.before }}
+          CITATION_SOURCE_SHA: ${{ needs.validate-dispatch.outputs.source_sha }}
         shell: bash
         run: |
-          if [[ "$CITATION_DIFF_BASE" =~ ^0+$ ]]; then CITATION_DIFF_BASE=origin/main; fi
-          node scripts/check-new-line-citations.mjs --base "$CITATION_DIFF_BASE"
+          set -euo pipefail
+          refuse() { echo "::error::Line-number citations were not checked: $1" >&2; exit 1; }
+          head_sha="$(git rev-parse --verify 'HEAD^{commit}')"
+          source_sha="$(printf '%s' "$CITATION_SOURCE_SHA" | tr 'A-F' 'a-f')"
+          [[ "$head_sha" == "$source_sha" ]] || refuse "checked out $head_sha, expected '$source_sha'"
+          base=""
+          from_main=""
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) base="$CITATION_PR_BASE" ;;
+            push)
+              base="$CITATION_PUSH_BEFORE"
+              if [[ "$base" =~ ^0+$ ]]; then from_main=1; fi
+              ;;
+            repository_dispatch) from_main=1 ;;
+            *) refuse "no batch base is defined for the $GITHUB_EVENT_NAME event" ;;
+          esac
+          if [[ -n "$from_main" ]]; then
+            base="$(git merge-base refs/remotes/origin/main "$head_sha")" || refuse "$head_sha has no merge base with origin/main"
+            if [[ "$base" == "$head_sha" ]]; then
+              # A dispatched commit that main already holds has no unpublished batch: its push run checked it.
+              if [[ "$GITHUB_EVENT_NAME" == repository_dispatch ]]; then
+                echo "::notice::No line-number citation check: $head_sha is already in origin/main; its push run covers it"
+                exit 0
+              fi
+              refuse "$head_sha is already contained in origin/main, so no batch base can be derived"
+            fi
+          fi
+          [[ -n "$base" ]] || refuse "the $GITHUB_EVENT_NAME event supplied no base commit"
+          git cat-file -e "$base^{commit}" || refuse "base $base is not in this checkout (a force push can leave it unreachable)"
+          git merge-base --is-ancestor "$base" "$head_sha" || refuse "base $base is not an ancestor of $head_sha"
+          node scripts/check-new-line-citations.mjs --base "$base" --strict-range
 
       - name: Verify export baseline provenance
         # Post-push only: a pull request or mirror dispatch never reaches this check, and nothing here
