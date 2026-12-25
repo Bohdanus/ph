@@ -8,7 +8,9 @@ import {
   getActiveSelection,
   selectionCopySize,
 } from '../util/selection.ts';
-import { probeAppendCopy } from './append-admission.ts';
+import { admitAppendCopy, probeAppendCopy, type AppendCharge } from './append-admission.ts';
+import { getWorkspaceLedger } from './open-admission-gate.ts';
+import { admitPngHeader, PNG_HEADER_BYTES } from '../engine/memory/png-open-preflight.ts';
 import { commandStatusScope, reportAppendRefusal } from '../hooks/command-status-store.ts';
 import {
   canvasToDocumentPos,
@@ -44,8 +46,10 @@ const PREFLIGHTED_CLIPBOARD_MIME_TYPES = new Set([
   'image/x-ms-bmp',
 ]);
 
+const mimeEssence = (mimeType: string) => mimeType.split(';', 1)[0].trim().toLowerCase();
+
 async function decodePreflightedClipboardImage(blob: Blob, mimeType: string): Promise<ImageBitmap> {
-  const normalizedMimeType = mimeType.split(';', 1)[0].trim().toLowerCase();
+  const normalizedMimeType = mimeEssence(mimeType);
   if (!PREFLIGHTED_CLIPBOARD_MIME_TYPES.has(normalizedMimeType)) {
     throw new Error(`Clipboard image format cannot be safely preflighted (${normalizedMimeType})`);
   }
@@ -148,6 +152,7 @@ export const useSelectionClipboard = () => {
       selections,
       totalSize,
       documentFrame: currentFrame,
+      adoptLayerBitmaps,
     },
     dispatch,
   ] = useStore();
@@ -230,13 +235,23 @@ export const useSelectionClipboard = () => {
     const currentClipboard = currentState.selectionClipboard;
     if (!currentClipboard) return false;
 
+    // The paste's own surface. The append keeps an immutable copy of it, never the surface itself.
+    let copy: ReturnType<typeof cloneBitmapToCanvas> | undefined;
     try {
       const width = currentClipboard.pos.width || currentClipboard.bitmap.width;
       const height = currentClipboard.pos.height || currentClipboard.bitmap.height;
       assertWithinDocumentPixelBudget({ width, height }, 'Clipboard image');
+      // PEWORK-1484: a full ledger has to refuse before the surface is allocated. Nothing from here to the append's own
+      // admission awaits, so what is answered now is what that admission gets.
+      const refusal = probeAppendCopy(currentClipboard.bitmap);
+      if (refusal) {
+        reportAppendRefusal(refusal, commandStatusScope(currentState));
+        return false;
+      }
+      copy = cloneBitmapToCanvas(currentClipboard.bitmap);
       const created = await createLayerFromBitmapRef.current(
         {
-          bitmap: cloneBitmapToCanvas(currentClipboard.bitmap),
+          bitmap: copy,
           name: getNextLayerName(Object.values(currentState.layers ?? {})),
           pos: centredPastePos(currentState, width, height),
         },
@@ -248,6 +263,11 @@ export const useSelectionClipboard = () => {
     } catch (error) {
       console.error('Unable to paste selection clipboard', error);
       return false;
+    } finally {
+      if (copy) {
+        copy.width = 0;
+        copy.height = 0;
+      }
     }
 
     return true;
@@ -270,51 +290,99 @@ export const useSelectionClipboard = () => {
   }
 
   async function pasteSystemClipboardImageForScope(scope: DocumentRequestScope): Promise<boolean> {
-    const image = await readImageFromClipboard({
-      // The photo can be parked while the read waits on its permission prompt, so this asks again before decoding.
-      decodeImage: async (blob, mimeType) => {
-        if (isWorkspaceShell()) throw new Error('No photo is active to paste into');
-        return decodePreflightedClipboardImage(blob, mimeType);
-      },
-    });
-    if (!image) return false;
+    // What the returned PNG is charged, from before its decode until the document that takes it lets it go.
+    const png: { charge?: AppendCharge } = {};
+    // Set when a PNG is turned away before its decode: no other encoding of the image is decoded in its place.
+    let turnedAway = false;
 
-    if (!isDocumentRequestCurrent(scope)) {
-      image.bitmap.close();
-      return false;
+    // PEWORK-1487: the ledger answers from the header, before the browser is given the file. The append takes an
+    // ImageBitmap as it is and asks nothing for it, so this is the paste's only admission. Nothing without a ledger.
+    async function decodePng(blob: Blob, mimeType: string): Promise<ImageBitmap> {
+      const header = getWorkspaceLedger() ? new Uint8Array(await blob.slice(0, PNG_HEADER_BYTES).arrayBuffer()) : null;
+      if (isWorkspaceShell() || !isDocumentRequestCurrent(scope)) {
+        turnedAway = true;
+        throw new Error('The document to paste into is no longer active');
+      }
+
+      const size = header && admitPngHeader(header);
+      if (size && !size.ok) throw new Error('Clipboard PNG header cannot be measured');
+      const admission = size ? admitAppendCopy(size) : null;
+      if (admission && !admission.ok) {
+        turnedAway = true;
+        reportAppendRefusal(admission.refusal, commandStatusScope(getCurrentState()));
+        throw new Error(admission.refusal.message);
+      }
+
+      try {
+        const bitmap = await decodePreflightedClipboardImage(blob, mimeType);
+        if (size && bitmap.width * bitmap.height !== size.width * size.height) {
+          bitmap.close();
+          throw new Error('Clipboard PNG did not decode to the size in its header');
+        }
+        png.charge = admission?.charge;
+        return bitmap;
+      } catch (error) {
+        admission?.charge.abandon();
+        throw error;
+      }
     }
 
-    // Set once the published document owns the bitmap; from then on it is not this paste's to close.
-    let accepted = false;
     try {
-      const { bitmap } = image;
-      assertWithinDocumentPixelBudget({ width: bitmap.width, height: bitmap.height }, 'Clipboard image');
-      const created = await createLayerFromBitmapRef.current(
-        {
-          bitmap,
-          name: getNextLayerName(Object.values(getCurrentState().layers ?? {})),
-          pos: centredPastePos(getCurrentState(), bitmap.width, bitmap.height),
+      const image = await readImageFromClipboard({
+        // The photo can be parked while the read waits on its permission prompt, so this asks again before decoding.
+        decodeImage: async (blob, mimeType) => {
+          if (turnedAway) throw new Error('This clipboard image was turned away');
+          if (isWorkspaceShell()) throw new Error('No photo is active to paste into');
+          return mimeEssence(mimeType) === 'image/png'
+            ? decodePng(blob, mimeType)
+            : decodePreflightedClipboardImage(blob, mimeType);
         },
-        false,
-        undefined,
-        (latest) => centredPastePos(latest, bitmap.width, bitmap.height),
-        undefined,
-        undefined,
-        () => {
-          accepted = true;
-        }
-      );
-      if (!created) {
-        bitmap.close();
+      });
+      if (!image) return false;
+
+      if (!isDocumentRequestCurrent(scope)) {
+        image.bitmap.close();
         return false;
       }
-    } catch (error) {
-      if (!accepted) image.bitmap.close();
-      console.error('Unable to paste system clipboard image', error);
-      return accepted;
-    }
 
-    return true;
+      // Set once the published document owns the bitmap; from then on it is not this paste's to close.
+      let accepted = false;
+      try {
+        const { bitmap } = image;
+        assertWithinDocumentPixelBudget({ width: bitmap.width, height: bitmap.height }, 'Clipboard image');
+        const created = await createLayerFromBitmapRef.current(
+          {
+            bitmap,
+            name: getNextLayerName(Object.values(getCurrentState().layers ?? {})),
+            pos: centredPastePos(getCurrentState(), bitmap.width, bitmap.height),
+          },
+          false,
+          undefined,
+          (latest) => centredPastePos(latest, bitmap.width, bitmap.height),
+          undefined,
+          undefined,
+          () => {
+            accepted = true;
+            // The charge goes with the raster: its owner's release closes it and only then gives the bytes back.
+            const release = png.charge?.keep(bitmap);
+            if (release) adoptLayerBitmaps([bitmap], { documentId: scope.documentId, release });
+          }
+        );
+        if (!created) {
+          bitmap.close();
+          return false;
+        }
+      } catch (error) {
+        if (!accepted) image.bitmap.close();
+        console.error('Unable to paste system clipboard image', error);
+        return accepted;
+      }
+
+      return true;
+    } finally {
+      // A no-op once the charge moved to the published bitmap; otherwise that bitmap is closed by now or never existed.
+      png.charge?.abandon();
+    }
   }
 
   async function layerViaCopy(scope = captureDocumentRequestScope()): Promise<boolean> {
