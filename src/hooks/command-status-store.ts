@@ -28,6 +28,13 @@ export type CommandStatusScopeInput = Readonly<{
   activeLayerId: string | null;
 }>;
 
+/** For a reason that must outlive a history step, such as one reported while another command is still in flight. */
+export const documentStatusScope = ({
+  documentId,
+  documentRevision,
+}: Pick<CommandStatusScopeInput, 'documentId' | 'documentRevision'>): string =>
+  JSON.stringify([documentId, documentRevision]);
+
 /** The identity a reason is valid for: the document, its history position and the active layer. */
 export const commandStatusScope = ({
   documentId,
@@ -50,14 +57,14 @@ const emit = () => {
  * the command awaited its commit while the user moved on, so storing it would only show it later, when the scope
  * comes back, for a command that did not just run (PEWORK-606). Null (no footer yet) keeps every report.
  */
-let committedScope: string | null = null;
+let committedScope: readonly (string | undefined)[] | null = null;
 
-export const setCommittedCommandScope = (scope: string | null): void => {
-  committedScope = scope;
+export const setCommittedCommandScope = (scope: string | null, documentScope?: string): void => {
+  committedScope = scope === null ? null : [scope, documentScope];
 };
 
 export const reportCommandRefusal = (refusal: RasterCommandRefusal, scope: string): void => {
-  if (committedScope !== null && scope !== committedScope) return;
+  if (committedScope !== null && !committedScope.includes(scope)) return;
   current = Object.freeze({ refusal, scope });
   emit();
 };

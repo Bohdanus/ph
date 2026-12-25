@@ -7,6 +7,8 @@ import { useStore, type StoreData } from './StoreContext.tsx';
 import type { ReplacementApproval } from './UnsavedChangesContext.tsx';
 import type { BitmapSource, Ctx2D, Pos, RectXY, Size } from './general-types.ts';
 import { useSetToolArgs } from './set-tool-args.ts';
+import { admitAppendCopy } from './append-admission.ts';
+import { documentStatusScope, reportCommandRefusal, retireCommandStatusFor } from '../hooks/command-status-store.ts';
 import {
   isUnpromotedCropRasterLayer,
   isLayerBlendMode,
@@ -700,11 +702,12 @@ export const useLayers = () => {
     const requestState = getCurrentState();
     const requestDocumentId = requestState.documentId;
     const requestDocumentRevision = requestState.documentRevision;
+    const ownsMaterializedBitmap = typeof (params.bitmap as { close?: unknown }).close !== 'function';
+    const renderIsCurrent = !replaceDocument && renderSnapshotIsCurrent(requestState);
     if (!replaceDocument) {
       // Staged tool state belongs to this render, but cache-only publications may
       // have advanced the live layer records. Admit only the logical snapshot and
       // commit onto the live record so unrelated caches are preserved.
-      const renderIsCurrent = renderSnapshotIsCurrent(requestState);
       if (
         !isStoreMounted() ||
         requestState.documentId !== documentId ||
@@ -713,6 +716,24 @@ export const useLayers = () => {
       ) {
         return false;
       }
+    }
+
+    // PEWORK-1443: asked before the copy, and before the flush below, which a refusal could not take back.
+    const admission = !replaceDocument && ownsMaterializedBitmap ? admitAppendCopy(params.bitmap) : null;
+    if (admission && !admission.ok) {
+      // Kept for the document, not the history position: an append still in flight moves that at once.
+      reportCommandRefusal(admission.refusal, documentStatusScope(requestState));
+      return false;
+    }
+    if (!replaceDocument) retireCommandStatusFor(documentStatusScope(requestState));
+    const ticket = admission?.ticket;
+
+    let bitmap: ImageLayerSource['bitmap'] | undefined;
+    let publication: { layerId: LayerId; history: ReturnType<typeof getCurrentState>['history'] } | null = null;
+    let transferred = false;
+    const keepCharged = (copy: ImageLayerSource['bitmap']) =>
+      ticket?.adopt(requestDocumentId, copy as ImageBitmap, copy.width, copy.height);
+    try {
       // When the render is stale but there is no staged tool work, the dirty
       // commit would be a no-op. Skip that stale closure and let the append below
       // use the live layer record after raster materialization. A staged preview
@@ -722,13 +743,8 @@ export const useLayers = () => {
         discardFilterGalleryDraftsBeforeLayerCommand();
         if (commitDirtyTool(false, undefined, { baseLayers: requestState.layers }) === null) return false;
       }
-    }
+      bitmap = await immutableRaster(params.bitmap);
 
-    const ownsMaterializedBitmap = typeof (params.bitmap as { close?: unknown }).close !== 'function';
-    const bitmap = await immutableRaster(params.bitmap);
-    let publication: { layerId: LayerId; history: ReturnType<typeof getCurrentState>['history'] } | null = null;
-    let transferred = false;
-    try {
       // PEWORK-601: an edit made while the raster materialised is asked about. A request that can no longer open is not.
       while (
         approval &&
@@ -777,20 +793,24 @@ export const useLayers = () => {
         currentLayers
       );
       transferred = true;
+      keepCharged(bitmap);
       onBitmapAccepted?.();
       // The layer, source and history aliases name the same raster.
       adoptLayerBitmaps([bitmap]);
       return true;
     } finally {
-      if (!transferred) {
+      if (!transferred && bitmap) {
         if (publication && isPublishedImage(publication.layerId, bitmap, publication.history)) {
           // A post-publication failure leaves the new layer and history live.
+          keepCharged(bitmap);
           onBitmapAccepted?.();
           adoptLayerBitmaps([bitmap]);
         } else if (ownsMaterializedBitmap) {
           (bitmap as ImageBitmap).close();
         }
       }
+      // Only now that the copy is gone or was never made; a no-op once the charge moved to the document.
+      ticket?.fail();
     }
   };
   const buildLayerFromTool = (
