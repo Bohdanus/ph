@@ -11,6 +11,8 @@ import { EyeIcon } from '../Icons/EyeIcon.tsx';
 import { TrashIcon } from '../Icons/TrashIcon.tsx';
 import { RENAME_LAYER_ACTION, SET_LAYER_OPACITY_ACTION } from '../../util/constants.ts';
 import { useModalA11y } from './useModalA11y.ts';
+import { useParkedShell } from '../../contexts/WorkspaceContext.tsx';
+import { PARKED_SHELL_NEW_OPEN_REASON } from '../Common/parked-shell-reason.ts';
 import { LayerBlendModeSelect, LayerLockToggle } from '../SidebarRight/LayersTab.tsx';
 import ConfirmDialog from '../ConfirmDialog/ConfirmDialog.tsx';
 import LayerThumbnail from '../SidebarRight/LayerThumbnail.tsx';
@@ -33,6 +35,7 @@ export const MobileLayersDrawer: React.FC<MobileLayersDrawerProps> = ({ isOpen, 
     commitDirtyTool,
   } = useLayers();
   const { toolArgs } = useCurrentTool();
+  const parkedShell = useParkedShell();
   const textEditActive = toolArgs.toolName === 'text' && Boolean(toolArgs.rect);
   const textEditingLayerId = textEditActive && toolArgs.toolName === 'text' ? (toolArgs.editingLayerId ?? null) : null;
   const { resetHistoryTo, toggleDisabled, historyPanelProjection: storedProjection } = useHistory();
@@ -323,9 +326,16 @@ export const MobileLayersDrawer: React.FC<MobileLayersDrawerProps> = ({ isOpen, 
 
         {activeTab === 'layers' && (
           <div className="flex flex-col flex-1 overflow-hidden">
+            {parkedShell && (
+              <p className="px-4 py-2 text-xs text-gray-600 dark:text-gray-400" id="mobile-layers-parked-reason">
+                {PARKED_SHELL_NEW_OPEN_REASON}
+              </p>
+            )}
             <div className="flex items-center justify-between px-4 py-2 bg-gray-50 dark:bg-gray-800/60 border-b border-gray-200 dark:border-gray-800">
               <button
                 type="button"
+                disabled={parkedShell}
+                aria-describedby={parkedShell ? 'mobile-layers-parked-reason' : undefined}
                 onClick={() =>
                   createBlankLayer(
                     {
@@ -338,7 +348,7 @@ export const MobileLayersDrawer: React.FC<MobileLayersDrawerProps> = ({ isOpen, 
                   )
                 }
                 data-testid="mobile-add-layer-button"
-                className="flex min-h-11 min-w-11 items-center gap-1.5 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-sm"
+                className="flex min-h-11 min-w-11 items-center gap-1.5 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-sm disabled:opacity-40 disabled:pointer-events-none"
               >
                 <span aria-hidden="true">+</span>
                 <span>New Layer</span>

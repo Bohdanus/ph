@@ -35,9 +35,17 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { ANIMATION_MS, scaleAt, SIDE_ROOM_PX, THUMB_SIZE, useMagnification } from './magnification.ts';
 import { stripWheelDelta } from './wheelScroll.ts';
+import { displayLabels } from './photoLabels.ts';
 
 /** `thumbnailUrl` is optional, caller-made and already small; the carousel only displays it. */
-export type PhotoCarouselPhoto = Readonly<{ id: string; label: string; dirty: boolean; thumbnailUrl?: string }>;
+export type PhotoCarouselPhoto = Readonly<{
+  id: string;
+  label: string;
+  dirty: boolean;
+  thumbnailUrl?: string;
+  /** A close that failed part way: the photo is listed but cannot be opened. */
+  unfinished?: boolean;
+}>;
 
 export type PhotoCarouselProps = Readonly<{
   photos: readonly PhotoCarouselPhoto[];
@@ -59,32 +67,6 @@ function isEditableTarget(target: EventTarget | null): boolean {
   }
   const tag = target.tagName;
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
-}
-
-/**
- * Display names by position: a label shared by several photos gets " (n)" in order of appearance. Generated names
- * skip any name already shown, so a photo literally called "IMG (2)" can never collide with the second "IMG".
- */
-type DisplayLabel = Readonly<{ text: string; ordinal?: number }>;
-
-function displayLabels(photos: readonly PhotoCarouselPhoto[]): DisplayLabel[] {
-  const totals = new Map<string, number>();
-  for (const p of photos) totals.set(p.label, (totals.get(p.label) ?? 0) + 1);
-  const used = new Set<string>();
-  for (const [label, count] of totals) if (count < 2) used.add(label);
-  const seen = new Map<string, number>();
-  return photos.map((p) => {
-    if ((totals.get(p.label) ?? 0) < 2) return { text: p.label };
-    let n = seen.get(p.label) ?? 0;
-    let candidate: string;
-    do {
-      n += 1;
-      candidate = `${p.label} (${n})`;
-    } while (used.has(candidate));
-    seen.set(p.label, n);
-    used.add(candidate);
-    return { text: candidate, ordinal: n };
-  });
 }
 
 const CELL_BASE =
@@ -301,13 +283,14 @@ const PhotoCarousel = ({ photos, activeId, onActivate, onRequestClose }: PhotoCa
                   role="tab"
                   data-photo-id={photo.id}
                   aria-selected={active}
+                  aria-disabled={photo.unfinished || undefined}
                   tabIndex={photo.id === stopId ? 0 : -1}
                   title={name}
                   ref={(el) => {
                     if (el) tabRefs.current.set(photo.id, el);
                     else tabRefs.current.delete(photo.id);
                   }}
-                  className={`${CELL_BASE} ${active ? CELL_ACTIVE : CELL_IDLE}`}
+                  className={`${CELL_BASE} ${active ? CELL_ACTIVE : CELL_IDLE} ${photo.unfinished ? 'opacity-60' : ''}`}
                   onFocus={() => setFocusId(photo.id)}
                   onClick={() => onActivate(photo.id)}
                 >
@@ -328,6 +311,7 @@ const PhotoCarousel = ({ photos, activeId, onActivate, onRequestClose }: PhotoCa
                       <span className="sr-only">unsaved changes</span>
                     </>
                   ) : null}
+                  {photo.unfinished ? <span className="sr-only">could not finish closing</span> : null}
                 </button>
                 <button
                   type="button"
