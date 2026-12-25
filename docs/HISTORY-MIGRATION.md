@@ -128,8 +128,9 @@ Burn, Sponge, Dodge, Smudge, Clone Stamp, Gradient, Eraser, and Fill still
 refuse a bedrock layer through their tool-area enabled predicates and
 `usePaintStroke()`'s disabled path. New and opened documents start with one
 bedrock layer, and the desktop Layers panel now exposes an explicit conversion
-action for a lone bedrock record. Their pixel kernels and generic durable
-`apply-raster-processor` representation are not the blocker.
+action for a visible bedrock layer, with or without layers above it. Their pixel
+kernels and generic durable `apply-raster-processor` representation are not the
+blocker.
 
 Filter Gallery, Invert and Curves are the exception, by the operator decision of
 2026-12-11 below. As in Photoshop, they edit the bedrock layer in place: one

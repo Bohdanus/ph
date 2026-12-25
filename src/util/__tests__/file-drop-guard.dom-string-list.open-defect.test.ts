@@ -1,13 +1,7 @@
-// Goes next to file-drop-guard.ts (src/util/__tests__/). PEWORK-1421 review addition.
-//
-// OPEN DEFECT (low, old engines only): the guard asks `dataTransfer.types.includes('Files')`. Current browsers give a real
-// array there, but older engines gave a DOMStringList, which has `contains` and `item` and no `includes`. The listener then
-// throws before it cancels anything, so a file dropped outside the canvas is opened in place of the editor, which is what the
-// guard exists to stop. The canvas's own drop handler asks the same question the same way, so those engines already fail
-// there; this marks the guard's half.
-//
-// The `it.fails` case states what a fix should give. When the guard also reads the list through `contains`, it starts to
-// pass and the marker goes.
+// PEWORK-1421 review addition. Current browsers give `dataTransfer.types` as a real array, but older engines gave a
+// DOMStringList, which has `contains` and `item` and no `includes`. The guard once threw on it before cancelling anything, so a
+// file dropped outside the canvas was opened in place of the editor. The canvas's own drop handler still asks with `includes`;
+// this covers the guard's half. The defect is fixed; the file keeps its name.
 import { afterEach, describe, expect, it } from 'vitest';
 import { guardStrayFileDrops } from '../file-drop-guard.ts';
 
@@ -54,7 +48,7 @@ describe('a drag whose type list is a string list, not an array', () => {
     expect(arrayForm).toEqual({ notCancelled: false, dropEffect: 'none', reported: [] });
   });
 
-  it.fails('DEFECT: is refused outside the canvas like the array form', () => {
+  it('is refused outside the canvas like the array form', () => {
     removeGuard = guardStrayFileDrops();
     const place = document.body.appendChild(document.createElement('div'));
     const listForm = dropOnto(place, stringList('Files'));
