@@ -23,6 +23,7 @@ import { loadDocumentFile } from './image-load-save-utils.ts';
 import { preflightBmpFile } from './bmp-utils.ts';
 import { readImageFromClipboard } from '../util/clipboard.ts';
 import { discardFilterGalleryDraftsBeforeLayerCommand } from '../hooks/filter-gallery-draft.ts';
+import { beginLayerWork } from '../hooks/layer-work.ts';
 
 const SELECTION_LAYER_NAME = 'Selection copy';
 type DocumentRequestScope = { documentId: string; documentRevision: number };
@@ -259,6 +260,16 @@ export const useSelectionClipboard = () => {
   async function pasteSystemClipboardImage(scope = captureDocumentRequestScope()): Promise<boolean> {
     // PEWORK-581: the workspace shell takes no paste, so the clipboard is not read or decoded.
     if (isWorkspaceShell() || !isDocumentRequestCurrent(scope)) return false;
+    // Reading and decoding come before the layer is made, and the photo has to stay for them too.
+    const endWork = beginLayerWork(scope.documentId);
+    try {
+      return await pasteSystemClipboardImageForScope(scope);
+    } finally {
+      endWork();
+    }
+  }
+
+  async function pasteSystemClipboardImageForScope(scope: DocumentRequestScope): Promise<boolean> {
     const image = await readImageFromClipboard({
       // The photo can be parked while the read waits on its permission prompt, so this asks again before decoding.
       decodeImage: async (blob, mimeType) => {

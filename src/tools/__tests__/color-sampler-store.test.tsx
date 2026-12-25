@@ -4,11 +4,13 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { COLOR_SAMPLER_MAX_SAMPLES, type ColorSampler } from '../colorSampler.ts';
 import {
   addColorSampler,
+  captureColorSamplers,
   clearColorSamplers,
   colorSamplerAt,
   moveColorSampler,
   removeColorSampler,
   resetColorSamplersForTest,
+  restoreColorSamplers,
   syncColorSamplerFrame,
   colorSamplerEpoch,
   useColorSamplers,
@@ -346,6 +348,37 @@ describe('syncColorSamplerFrame identity (PEWORK-587)', () => {
 
     syncColorSamplerFrame(frame({ documentId: 'B' }));
     expect(colorSamplerEpoch()).toBe(first + 1);
+  });
+});
+
+describe('captureColorSamplers and restoreColorSamplers', () => {
+  beforeEach(() => resetColorSamplersForTest());
+  const frame = (documentId: string, width = 10) => ({ documentId, x: 0, y: 0, width, height: 10 });
+
+  it('puts back the very same list, which the frame it was placed on then keeps', () => {
+    syncColorSamplerFrame(frame('A'));
+    const placed = readThrough(() => addColorSampler({ x: 1, y: 1 }, SAMPLE));
+    const ofA = captureColorSamplers();
+    expect(readThrough(() => restoreColorSamplers())).toHaveLength(0);
+    syncColorSamplerFrame(frame('B'));
+    expect(readThrough(() => restoreColorSamplers(ofA))).toBe(placed);
+    expect(readThrough(() => syncColorSamplerFrame(frame('A')))).toBe(placed);
+  });
+
+  it.each([
+    ['another document', frame('B')],
+    ['another frame of its document', frame('A', 9)],
+  ])('still drops a restored list that belongs to %s', (_, now) => {
+    syncColorSamplerFrame(frame('A'));
+    addColorSampler({ x: 1, y: 1 }, SAMPLE);
+    restoreColorSamplers(captureColorSamplers());
+    expect(readThrough(() => syncColorSamplerFrame(now))).toHaveLength(0);
+  });
+
+  it('makes a drag that began before it stale', () => {
+    const before = colorSamplerEpoch();
+    restoreColorSamplers(captureColorSamplers());
+    expect(colorSamplerEpoch()).not.toBe(before);
   });
 });
 

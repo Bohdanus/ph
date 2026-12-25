@@ -11,10 +11,22 @@ import { useStore } from './StoreContext.tsx';
 import { createStoreWorkspace, livePhotoSlot } from './store-workspace.ts';
 import { isDocumentGestureOpen } from '../hooks/document-gesture.ts';
 import { hasFilterGalleryDraftOwners } from '../hooks/filter-gallery-draft.ts';
+import { hasLayerWork } from '../hooks/layer-work.ts';
 import { currentDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
+import { captureColorSamplers, restoreColorSamplers } from '../tools/color-sampler-store.ts';
+import { captureRulerMeasurement, restoreRulerMeasurement } from '../tools/ruler-measurement-store.ts';
+import { readClientViewportRect } from '../util/client-viewport.ts';
+import { containFit } from '../util/contain-fit.ts';
 import { prepareDocumentSurfaces } from '../util/document-surfaces.ts';
 import { MAX_CREATABLE_DOCUMENT_PIXELS } from '../util/raster-limits.ts';
 import { hasPendingText } from '../util/typeGuards.ts';
+import { documentFrameSize } from './document-frame.ts';
+import {
+  preserveViewScaleCompensationAcrossDisplayScaleChange,
+  viewStateForDocument,
+  viewStateRef,
+  viewTransformOf,
+} from './view-state.ts';
 
 export type EditorWorkspace = ReturnType<typeof createStoreWorkspace>;
 const WorkspaceContext = createContext<EditorWorkspace | null>(null);
@@ -28,6 +40,49 @@ function nextPaint(): Promise<void> {
     // The frame's callbacks run before its paint; a task queued from one runs after it.
     else requestAnimationFrame(() => setTimeout(resolve, 0));
   });
+}
+
+/** How the live photo is fitted into the canvas area now. Null while that area has no size. */
+function displayScale(store: StoreHost['store']): Readonly<{ fit: number; ratio: number }> | null {
+  const container = store.containerRef.current;
+  if (!container) return null;
+  const { width, height } = readClientViewportRect(container);
+  if (width <= 0 || height <= 0) return null;
+  const frame = documentFrameSize(store.getCurrentState().documentFrame);
+  return { fit: containFit({ width, height }, frame).scale, ratio: currentDevicePixelRatio() };
+}
+
+/** The view and the measurements of the live photo. The view preferences are the workspace's and are not included. */
+function capturePhotoView(host: () => StoreHost): () => void {
+  const transform = viewTransformOf(viewStateRef.current);
+  const before = displayScale(host().store);
+  const samplers = captureColorSamplers();
+  const ruler = captureRulerMeasurement();
+  return () => {
+    const now = displayScale(host().store);
+    // The canvas area may have changed size while the photo was away (the row of photos appears with the second one). As for a
+    // photo that stayed, one that is not fitted to the screen keeps its magnification.
+    const fitScaleCompensation =
+      transform.fitToScreen || !before || !now
+        ? transform.fitScaleCompensation
+        : preserveViewScaleCompensationAcrossDisplayScaleChange(
+            transform.zoom,
+            transform.fitScaleCompensation,
+            before.fit,
+            now.fit,
+            before.ratio,
+            now.ratio
+          );
+    viewStateRef.current = viewStateForDocument(viewStateRef.current, { ...transform, fitScaleCompensation });
+    restoreColorSamplers(samplers);
+    restoreRulerMeasurement(ruler);
+  };
+}
+
+function resetPhotoView(): void {
+  viewStateRef.current = viewStateForDocument(viewStateRef.current, undefined);
+  restoreColorSamplers();
+  restoreRulerMeasurement();
 }
 
 function makeOwner(initial: StoreHost) {
@@ -58,6 +113,7 @@ function makeOwner(initial: StoreHost) {
           !composing &&
           !isDocumentGestureOpen() &&
           !hasFilterGalleryDraftOwners() &&
+          !hasLayerWork(live.documentId) &&
           // The provider's own refs, which tools write. getCurrentState() holds the reducer's placeholders.
           !hasPendingText(current.store.currentArgs.current) &&
           Object.keys(current.store.previewLayers.current).length === 0 &&
@@ -80,6 +136,8 @@ function makeOwner(initial: StoreHost) {
         const { canvasRef, toolOverlayRef, rectOverlayRef } = current.store;
         return prepareDocumentSurfaces([canvasRef, toolOverlayRef, rectOverlayRef], documentId, width, height, ratio);
       },
+      capturePhotoView: () => capturePhotoView(() => current),
+      resetPhotoView,
       afterPaint: (documentId) =>
         new Promise<void>((resolve) => {
           if (committedId === null || committedId === documentId) resolve();

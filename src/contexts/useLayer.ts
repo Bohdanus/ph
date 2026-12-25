@@ -43,6 +43,7 @@ import {
   discardFilterGalleryDraftsBeforeLayerCommand,
   filterGalleryDraftPreviews,
 } from '../hooks/filter-gallery-draft.ts';
+import { beginLayerWork } from '../hooks/layer-work.ts';
 import { assertWithinDocumentPixelBudget } from './raster-utils.ts';
 import { type CanvasAnchor, canvasSizeFrame, canvasSizeRefusal } from './canvas-size.ts';
 import { toDocumentResolution, type DocumentResolution, type ResolutionChange } from './document-resolution.ts';
@@ -741,6 +742,8 @@ export const useLayers = () => {
       statusScope: string;
     } | null = null;
     let transferred = false;
+    // A new layer goes to the document it was asked for, so that one stays on screen until the raster is ready.
+    const endWork = replaceDocument ? undefined : beginLayerWork(requestDocumentId);
     // The published raster changes hands: the presentation scope gets it, and its charge with it.
     const handOver = (published: ImageLayerSource['bitmap']) => {
       const release = charge?.keep(published as ImageBitmap);
@@ -822,6 +825,7 @@ export const useLayers = () => {
       handOver(bitmap);
       return true;
     } finally {
+      endWork?.();
       if (!transferred && bitmap) {
         if (publication && isPublishedImage(publication.layerId, bitmap, publication.history)) {
           // A post-publication failure leaves the new layer and history live.
@@ -2954,7 +2958,12 @@ export const useLayers = () => {
   }
 
   async function mergeAllLayers(): Promise<Layer | null> {
-    return mergeLayers('Merged Layer');
+    const endWork = beginLayerWork(documentId);
+    try {
+      return await mergeLayers('Merged Layer');
+    } finally {
+      endWork();
+    }
   }
 
   /**
@@ -3012,6 +3021,7 @@ export const useLayers = () => {
     const claimKey = `${requestState.documentId}:${requestState.documentRevision}:${bedrockId}`;
     if (bedrockConversionClaimsRef.current.has(claimKey)) return null;
     bedrockConversionClaimsRef.current.add(claimKey);
+    const endWork = beginLayerWork(requestState.documentId);
 
     let bitmap: ImageLayerSource['bitmap'] | null = null;
     let ownsBitmap = false;
@@ -3173,6 +3183,7 @@ export const useLayers = () => {
       drawAllLayers();
       return converted;
     } finally {
+      endWork();
       bedrockConversionClaimsRef.current.delete(claimKey);
       if (rasterCanvas) {
         rasterCanvas.width = 0;

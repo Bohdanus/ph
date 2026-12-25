@@ -4,7 +4,7 @@
  * A background photo keeps its own document state while another is active. That state is exactly these fields: everything the
  * reducer derives from or publishes for a document (layers, history, durable projection, selections, frame, identity). What is
  * deliberately NOT here is shared by every photo: the DOM refs, the tool, the colours, the selection clipboard and the view
- * transform (PE620 owns the view; it is restored from the returning photo's own prior view in a later slice, never copied here).
+ * transform. The view transform and the measurements of a parked photo are kept by the workspace (`capturePhotoView`), not here.
  *
  * The slice is captured from, and applied onto, the store state by plain object projection, so a restore reinstates the SAME
  * document id, revision, branch revision and history cursor the photo had when it left. Nothing is minted: a restore is not a

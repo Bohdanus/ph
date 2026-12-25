@@ -382,28 +382,26 @@ describe('two photos in the real providers', () => {
     return { hook, a, b, finish };
   }
 
-  it('refuses a merge of A that finishes while B is live', async () => {
-    const { hook, a, b, finish } = await heldMergeOfA();
-    await switchTo(hook, 'pe1417-b');
+  it('refuses a merge of A that finishes after File > Open replaced A', async () => {
+    const { hook, b, finish } = await heldMergeOfA();
+    act(() => now(hook).dispatch({ type: 'REPLACE_DOCUMENT', payload: payload('pe1417-single', B, 2) }));
+    const opened = facts(live(hook));
     const shown = Array.from(readPixelSource(stage)!.data);
 
     expect(await finish()).toBeNull();
     expect(Array.from(readPixelSource(stage)!.data)).toEqual(shown);
 
-    expect(facts(live(hook))).toEqual(b);
-    expect(facts(session(hook, 'pe1417-a').data as DocumentSlice)).toEqual(a);
+    expect(facts(live(hook))).toEqual(opened);
+    expect(facts(session(hook, 'pe1417-b').data as DocumentSlice)).toEqual(b);
   });
 
-  // The request is A's own and A has not changed, so it is not refused for the visit to B.
-  it('publishes a merge of A that finishes after returning to A onto A alone', async () => {
+  it('keeps A on screen until a merge of A has finished, and publishes it onto A alone', async () => {
     const { hook, a, b, finish } = await heldMergeOfA();
-    const { captureLivePresentationToken, checkLivePresentationToken } = now(hook).workspace;
-    const token = captureLivePresentationToken()!;
-    expect(checkLivePresentationToken(token)).toEqual({ ok: true });
-    await switchTo(hook, 'pe1417-b');
-    await switchTo(hook, 'pe1417-a');
-    // What was on screen for the first visit is stale; the edit requested then is not.
-    expect(checkLivePresentationToken(token)).toEqual({ ok: false, reason: 'activation-changed' });
+    const { id } = session(hook, 'pe1417-b');
+    await act(async () => {
+      expect(await now(hook).workspace.workspace.switchTo(id)).toMatchObject({ ok: false });
+    });
+    expect(facts(live(hook))).toEqual(a);
 
     expect(await finish()).not.toBeNull();
 
@@ -415,6 +413,19 @@ describe('two photos in the real providers', () => {
     ).toEqual(a.entryIds);
     expect(Object.keys(live(hook).layers)).toHaveLength(1);
     expect(facts(session(hook, 'pe1417-b').data as DocumentSlice)).toEqual(b);
+    await switchTo(hook, 'pe1417-b');
+    expect(facts(live(hook))).toEqual(b);
+  });
+
+  it('what was on screen for one visit to A is stale on the next', async () => {
+    const { hook } = await twoEditedPhotos();
+    await switchTo(hook, 'pe1417-a');
+    const { captureLivePresentationToken, checkLivePresentationToken } = now(hook).workspace;
+    const token = captureLivePresentationToken()!;
+    expect(checkLivePresentationToken(token)).toEqual({ ok: true });
+    await switchTo(hook, 'pe1417-b');
+    await switchTo(hook, 'pe1417-a');
+    expect(checkLivePresentationToken(token)).toEqual({ ok: false, reason: 'activation-changed' });
   });
 
   const MARKER: Rgba = [9, 99, 199, 255];

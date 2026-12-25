@@ -65,7 +65,7 @@ function makeDocumentPayload(
       activeSelectionId: null,
       selectionDraft: { status: 'idle' },
       selectionCleared: null,
-      selectionClipboard: null,
+      // `selectionClipboard` is left out: it belongs to the workspace, so what was copied can be pasted into this photo.
     },
   };
   return payload;
