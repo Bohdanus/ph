@@ -42,7 +42,9 @@ export type PinRequest = Readonly<{ at: Point2; to: Point2 }>;
 
 export type MeshIssueCode =
   | 'empty-mesh'
+  | 'mesh-too-large'
   | 'non-finite-vertex'
+  | 'vertex-out-of-range'
   | 'triangle-index-out-of-range'
   | 'repeated-vertex-in-triangle'
   | 'degenerate-triangle'
@@ -53,8 +55,10 @@ export type MeshIssueCode =
 
 export type PinIssueCode =
   | 'no-pins'
+  | 'too-many-pins'
   | 'pin-vertex-out-of-range'
   | 'non-finite-pin-target'
+  | 'pin-target-out-of-range'
   | 'duplicate-pin'
   | 'pin-outside-mesh'
   | 'non-finite-pin-request';
@@ -107,10 +111,20 @@ const ABSOLUTE_ENERGY_FLOOR = 1e-26;
  * is O(nf^3) time and O(nf^2) memory, so larger meshes need the sparse solver.
  */
 export const MAX_FREE_VERTICES = 2000;
+/** Largest mesh accepted, pinned and held vertices included. Checked before the mesh is read. */
+export const MAX_VERTICES = 10_000;
+export const MAX_TRIANGLES = 20_000;
+/** Largest `maxIterations` accepted. */
+export const MAX_ITERATIONS = 10_000;
+/** Largest absolute vertex, pin target or warm-start coordinate, in layer pixels. */
+export const MAX_COORDINATE = 1e9;
 const POINT_LOCATION_TOLERANCE = 1e-9;
 const ROTATION_DEGENERATE_EPSILON = 1e-300;
 
 const isFinitePoint = (point: Point2): boolean => Number.isFinite(point.x) && Number.isFinite(point.y);
+
+const isInRange = (point: Point2): boolean =>
+  Math.abs(point.x) <= MAX_COORDINATE && Math.abs(point.y) <= MAX_COORDINATE;
 
 const cross2 = (ax: number, ay: number, bx: number, by: number): number => ax * by - ay * bx;
 
@@ -138,19 +152,34 @@ export function validateMesh(mesh: TriangleMesh, options: MeshValidationOptions 
   const issues: PuppetWarpIssue[] = [];
   const { vertices, triangles } = mesh;
 
+  if (vertices.length > MAX_VERTICES || triangles.length > MAX_TRIANGLES) {
+    return [
+      {
+        code: 'mesh-too-large',
+        message: `mesh has ${vertices.length} vertices and ${triangles.length} triangles, the limits are ${MAX_VERTICES} and ${MAX_TRIANGLES}`,
+      },
+    ];
+  }
+  if (!(minRelativeArea >= 0) || !Number.isFinite(minRelativeArea)) {
+    issues.push({ code: 'invalid-option', message: 'minRelativeArea must be a finite number >= 0' });
+  }
+
   if (vertices.length === 0 || triangles.length === 0) {
     issues.push({ code: 'empty-mesh', message: 'mesh needs at least one vertex and one triangle' });
   }
 
   const finiteVertex: boolean[] = [];
   for (let i = 0; i < vertices.length; i += 1) {
-    const ok = isFinitePoint(vertices[i]);
+    const finite = isFinitePoint(vertices[i]);
+    const ok = finite && isInRange(vertices[i]);
     finiteVertex.push(ok);
     if (!ok) {
       issues.push({
-        code: 'non-finite-vertex',
+        code: finite ? 'vertex-out-of-range' : 'non-finite-vertex',
         index: i,
-        message: `vertex ${i} has a non-finite coordinate`,
+        message: finite
+          ? `vertex ${i} has a coordinate beyond +/-${MAX_COORDINATE}`
+          : `vertex ${i} has a non-finite coordinate`,
       });
     }
   }
@@ -162,7 +191,7 @@ export function validateMesh(mesh: TriangleMesh, options: MeshValidationOptions 
 
   for (let t = 0; t < triangles.length; t += 1) {
     const tri = triangles[t];
-    let indicesOk = true;
+    let indicesOk = tri.length === 3;
     for (const v of tri) {
       if (!Number.isInteger(v) || v < 0 || v >= vertexCount) {
         indicesOk = false;
@@ -172,7 +201,7 @@ export function validateMesh(mesh: TriangleMesh, options: MeshValidationOptions 
       issues.push({
         code: 'triangle-index-out-of-range',
         index: t,
-        message: `triangle ${t} references a vertex index outside 0..${vertexCount - 1}`,
+        message: `triangle ${t} does not have three vertex indices within 0..${vertexCount - 1}`,
       });
       continue;
     }
@@ -330,6 +359,12 @@ export function validatePins(mesh: TriangleMesh, pins: readonly PuppetPin[]): Pu
         code: 'non-finite-pin-target',
         index: p,
         message: `pin ${p} has a non-finite target`,
+      });
+    } else if (!isInRange(pin.target)) {
+      issues.push({
+        code: 'pin-target-out-of-range',
+        index: p,
+        message: `pin ${p} has a target beyond +/-${MAX_COORDINATE}`,
       });
     }
     if (seen.has(pin.vertex)) {
@@ -901,11 +936,15 @@ function choleskySolve(l: Float64Array, n: number, rhs: Float64Array): void {
 }
 
 export type SolveOptions = Readonly<{
-  /** Maximum local-global iterations. Default 100. */
+  /** Maximum local-global iterations, at most `MAX_ITERATIONS`. Default 100. */
   maxIterations?: number;
+  /** Lower the size limits. Each defaults to, and cannot exceed, the exported constant. */
+  maxFreeVertices?: number;
+  maxVertices?: number;
+  maxTriangles?: number;
   /**
    * Stop when the energy decrease of one iteration is at most `tolerance` times the previous
-   * energy. Default 1e-10.
+   * energy. In [0, 1); 1 or more would accept any decrease. Default 1e-10.
    */
   tolerance?: number;
   /**
@@ -943,30 +982,51 @@ export type SolveResult = Readonly<{
  * the energy, so the history is non-increasing. This reaches a local minimum, not necessarily a
  * global one, because ARAP is non-convex in the rotations.
  *
- * Throws PuppetWarpValidationError for an invalid mesh, pins or options.
+ * Throws PuppetWarpValidationError for an invalid or oversize mesh, pins or options, and for a system
+ * that fails to factorise. Running out of iterations returns `converged: false`.
  */
 export function solveArap(mesh: TriangleMesh, pins: readonly PuppetPin[], options: SolveOptions = {}): SolveResult {
   const maxIterations = options.maxIterations ?? DEFAULT_MAX_ITERATIONS;
   const tolerance = options.tolerance ?? DEFAULT_TOLERANCE;
   const optionIssues: PuppetWarpIssue[] = [];
-  if (!Number.isInteger(maxIterations) || maxIterations < 0) {
-    optionIssues.push({
-      code: 'invalid-option',
-      message: 'maxIterations must be a non-negative integer',
-    });
+  const limit = (name: string, value: number | undefined, fallback: number, ceiling = fallback): number => {
+    const chosen = value ?? fallback;
+    if (Number.isInteger(chosen) && chosen >= 0 && chosen <= ceiling) {
+      return chosen;
+    }
+    optionIssues.push({ code: 'invalid-option', message: `${name} must be an integer in 0..${ceiling}` });
+    return fallback;
+  };
+  limit('maxIterations', maxIterations, DEFAULT_MAX_ITERATIONS, MAX_ITERATIONS);
+  const maxFreeVertices = limit('maxFreeVertices', options.maxFreeVertices, MAX_FREE_VERTICES);
+  const maxVertices = limit('maxVertices', options.maxVertices, MAX_VERTICES);
+  const maxTriangles = limit('maxTriangles', options.maxTriangles, MAX_TRIANGLES);
+  if (!(tolerance >= 0 && tolerance < 1)) {
+    optionIssues.push({ code: 'invalid-option', message: 'tolerance must be >= 0 and < 1' });
   }
-  if (!(tolerance >= 0) || !Number.isFinite(tolerance)) {
-    optionIssues.push({
-      code: 'invalid-option',
-      message: 'tolerance must be a finite number >= 0',
-    });
-  }
+
+  // Sizes first: nothing below may read or allocate in proportion to an oversize input.
   const n = mesh.vertices.length;
+  if (n > maxVertices || mesh.triangles.length > maxTriangles) {
+    throw new PuppetWarpValidationError([
+      {
+        code: 'mesh-too-large',
+        message: `mesh has ${n} vertices and ${mesh.triangles.length} triangles, the limits are ${maxVertices} and ${maxTriangles}`,
+      },
+    ]);
+  }
+  if (pins.length > MAX_VERTICES) {
+    throw new PuppetWarpValidationError([
+      { code: 'too-many-pins', message: `${pins.length} pins exceed the limit of ${MAX_VERTICES}` },
+    ]);
+  }
+
   const initial = options.initialPositions;
-  if (initial && (initial.length !== n || !initial.every(isFinitePoint))) {
+  // Array.from turns holes into undefined; `every` on the array itself would skip them.
+  if (initial && (initial.length !== n || !Array.from(initial).every((p) => p && isFinitePoint(p) && isInRange(p)))) {
     optionIssues.push({
       code: 'invalid-initial-positions',
-      message: `initialPositions must have ${n} finite points`,
+      message: `initialPositions must have ${n} finite points within +/-${MAX_COORDINATE}`,
     });
   }
   const issues = [...validateMesh(mesh), ...validatePins(mesh, pins), ...optionIssues];
@@ -974,13 +1034,29 @@ export function solveArap(mesh: TriangleMesh, pins: readonly PuppetPin[], option
     throw new PuppetWarpValidationError(issues);
   }
 
-  const adjacency = buildAdjacency(mesh);
   const { count: componentCount, componentOfVertex } = meshComponents(mesh);
   const pinOfVertex = new Map<number, Point2>(pins.map((pin) => [pin.vertex, pin.target]));
   const pinsOfComponent: PuppetPin[][] = Array.from({ length: componentCount }, () => []);
   for (const pin of pins) {
     pinsOfComponent[componentOfVertex[pin.vertex]].push(pin);
   }
+
+  // Free vertices are the unpinned ones of pinned components; they size the dense system.
+  let freeCount = 0;
+  for (let v = 0; v < n; v += 1) {
+    if (!pinOfVertex.has(v) && pinsOfComponent[componentOfVertex[v]].length > 0) {
+      freeCount += 1;
+    }
+  }
+  if (freeCount > maxFreeVertices) {
+    throw new PuppetWarpValidationError([
+      {
+        code: 'invalid-option',
+        message: `${freeCount} free vertices exceed the dense oracle limit of ${maxFreeVertices}`,
+      },
+    ]);
+  }
+  const adjacency = buildAdjacency(mesh);
 
   // Fixed vertices: pinned ones (at their target) and all vertices of pin-less components (at rest).
   const current = toFlat(mesh.vertices);
@@ -1050,14 +1126,6 @@ export function solveArap(mesh: TriangleMesh, pins: readonly PuppetPin[], option
     }
   }
   const nf = freeVertices.length;
-  if (nf > MAX_FREE_VERTICES) {
-    throw new PuppetWarpValidationError([
-      {
-        code: 'invalid-option',
-        message: `${nf} free vertices exceed the dense oracle limit of ${MAX_FREE_VERTICES}`,
-      },
-    ]);
-  }
 
   let factor: Float64Array | null = null;
   if (nf > 0) {
