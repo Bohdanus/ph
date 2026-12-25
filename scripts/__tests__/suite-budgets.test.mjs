@@ -132,6 +132,7 @@ const BUDGETED = [
   'main-landing-blocked-recovery.test.mjs',
   'main-landing-refreeze-landed.open-defect.test.mjs',
   'main-worktree-guard.test.mjs',
+  'main-worktree-guard-recipe.test.mjs',
   'mirror-e2e.test.mjs',
   'merge-release.test.mjs',
   'merge-takeover-guard.test.mjs',
