@@ -4,7 +4,7 @@
  *
  * The profile keeps 4 bytes per pixel (the bitmap) and peaks at 16: the bitmap and three display canvases at ratio 1.
  */
-import { useLayoutEffect } from 'react';
+import { Component, useLayoutEffect, type ReactNode } from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -13,7 +13,7 @@ vi.mock('../image-load-save-utils.ts', async (importOriginal) => {
   return { ...actual, loadDocumentFile: vi.fn() };
 });
 
-import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
+import { WorkspaceMemoryLedger, type Reservation } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import type { DecodeProfile } from '../../engine/memory/decode-peak-plan.ts';
 import {
   QUALIFICATION_SCHEMA,
@@ -180,6 +180,17 @@ function Editor() {
   );
 }
 
+/** Unmounts the editor when it throws, and leaves the providers alone. */
+class CrashScreen extends Component<{ children: ReactNode }> {
+  state = { crashed: false };
+  static getDerivedStateFromError() {
+    return { crashed: true };
+  }
+  render() {
+    return this.state.crashed ? 'Editor crashed' : this.props.children;
+  }
+}
+
 function held<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => {
@@ -200,8 +211,15 @@ describe('Add Photo bound to the live runtime', () => {
     ({ width: PHOTO_B.width, height: PHOTO_B.height, close: bitmapClose }) as unknown as ImageBitmap;
   const decodedB = () => ({ fileName: 'photo.png', image: document.createElement('img') });
 
+  let reservations: Reservation[];
   function install(budget: number) {
     ledger = new WorkspaceMemoryLedger(budget);
+    const reserve = ledger.tryReserve.bind(ledger);
+    vi.spyOn(ledger, 'tryReserve').mockImplementation((...args) => {
+      const result = reserve(...args);
+      if (result.ok) reservations.push(result.reservation);
+      return result;
+    });
     setExportMemoryPolicy({ ledger, canvasCopies: 1, encoderCopies: 0, qualified: true });
   }
 
@@ -230,7 +248,9 @@ describe('Add Photo bound to the live runtime', () => {
       <StoreProvider>
         <WorkspaceProvider>
           <SecondPhotoProvider>
-            <Editor />
+            <CrashScreen>
+              <Editor />
+            </CrashScreen>
           </SecondPhotoProvider>
         </WorkspaceProvider>
       </StoreProvider>
@@ -263,6 +283,7 @@ describe('Add Photo bound to the live runtime', () => {
     setRatio(1);
     observed = { ...RUNTIME };
     beforeSurfaces = () => undefined;
+    reservations = [];
     install(PEAK);
     installSecondPhotoDecodeEvidence(reviewedEvidence(), () => observed as QualificationRuntime);
     bitmapClose = vi.fn();
@@ -275,6 +296,8 @@ describe('Add Photo bound to the live runtime', () => {
   });
 
   afterEach(() => {
+    // A test may end with a charge kept on purpose; the next policy needs an idle ledger.
+    for (const reservation of reservations) if (reservation.state === 'pending') reservation.fail();
     vi.restoreAllMocks();
     installSecondPhotoDecodeEvidence(null);
     setRatio(1);
@@ -398,6 +421,100 @@ describe('Add Photo bound to the live runtime', () => {
     const freeBeforeSurfaces: number[] = [];
     start();
     beforeSurfaces = () => freeBeforeSurfaces.push(free());
+    pick();
+    await screen.findByRole('tab', { name: 'b.png' });
+    expect(freeBeforeSurfaces).toEqual([0]);
+    expect(free()).toBe(PEAK - RETAINED);
+  });
+
+  /** From here on `canvas` keeps its backing store whatever is asked of it. */
+  function refuseRelease(canvas: HTMLCanvasElement) {
+    const { width } = canvas;
+    Object.defineProperty(canvas, 'width', {
+      configurable: true,
+      get: () => width,
+      set: (value: number) => {
+        if (value === 0) throw new Error('release refused');
+      },
+    });
+  }
+
+  it('frees the outgoing canvases, so the next photo is admitted at the exact limit', async () => {
+    // Room for the peak of one photo beside the bitmap of another, and not a byte more.
+    install(RETAINED + PEAK);
+    start();
+    const outgoing = [store.canvasRef.current!, store.toolOverlayRef.current!, store.rectOverlayRef.current!];
+    pick();
+    await screen.findByRole('tab', { name: 'b.png' });
+    expect(outgoing.map(({ width, height }) => [width, height])).toEqual([
+      [0, 0],
+      [0, 0],
+      [0, 0],
+    ]);
+    expect(free()).toBe(PEAK);
+    pick();
+    await waitFor(() => expect(screen.getAllByRole('tab')).toHaveLength(3));
+    expect(free()).toBe(PEAK - RETAINED);
+    pick();
+    expect(await screen.findByRole('status')).toHaveTextContent('not enough memory');
+    expect(loadDocumentFile).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the scratch charged when an outgoing canvas cannot be freed, and shows the photo', async () => {
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    start();
+    refuseRelease(store.toolOverlayRef.current!);
+    pick();
+    await screen.findByRole('tab', { name: 'b.png' });
+    expect(free()).toBe(0);
+    expect(reported).toHaveBeenCalled();
+  });
+
+  it('keeps the scratch charged when staging fails and a staged canvas cannot be freed', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    start();
+    const create = document.createElement.bind(document);
+    let canvases = 0;
+    vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
+      const element = create(tag);
+      if (tag !== 'canvas') return element;
+      canvases += 1;
+      if (canvases === 2) throw new Error('no second canvas');
+      element.setAttribute('width', String(PHOTO_B.width));
+      refuseRelease(element as HTMLCanvasElement);
+      return element;
+    });
+    pick();
+    expect(await screen.findByRole('status')).toHaveTextContent('no second canvas');
+    expectAUntouched();
+    // The bitmap was closed and its charge returned; the canvases are the rest of the peak.
+    expect(bitmapClose).toHaveBeenCalledTimes(1);
+    expect(free()).toBe(RETAINED);
+  });
+
+  it('gives the scratch back when the editor goes away before the staged canvases are shown', async () => {
+    start();
+    const freeBeforeSurfaces: number[] = [];
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    // The first layout effect of the commit that would show them takes the editor down instead.
+    beforeSurfaces = () => {
+      freeBeforeSurfaces.push(free());
+      throw new Error('editor crashed');
+    };
+    pick();
+    await screen.findByText('Editor crashed');
+    expect(freeBeforeSurfaces).toEqual([0]);
+    await waitFor(() => expect(reservations.map(({ state }) => state)).not.toContain('pending'));
+    expect(free()).toBe(PEAK - RETAINED);
+  });
+
+  it('gives the scratch back once when the ratio changes between staging and the layout effect', async () => {
+    start();
+    const freeBeforeSurfaces: number[] = [];
+    beforeSurfaces = () => {
+      freeBeforeSurfaces.push(free());
+      setRatio(2);
+    };
     pick();
     await screen.findByRole('tab', { name: 'b.png' });
     expect(freeBeforeSurfaces).toEqual([0]);
