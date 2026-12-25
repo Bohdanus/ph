@@ -10,6 +10,11 @@
  * fixed size under 100 KB: the 1x1 hover probe, the sRGB lookup tables and the scratch arrays of the resamplers. The render
  * worker and the WebGPU caches are not started by the app. What components hold in React state cannot be reached.
  *
+ * Also left out, so the totals are not everything the page holds: the carousel's thumbnails (a canvas of at most 256 px a
+ * side and its encoded WebP for a photo), the layer panel's thumbnail canvases (48 x 32 for each listed layer), the AVIF
+ * encoder instance, which the file provider loads when it mounts, and an autosave encode in flight (the PSD being built and
+ * its buffer). No read-only signal the census can reach says that autosave is encoding, so it does not refuse during one.
+ *
  * Known refusals, left as they are: a photo after Levels, after a rotated crop, or after New Layer.
  */
 import type { AssetRegistry } from './asset-registry.ts';
@@ -43,6 +48,7 @@ export type PhotoCensusSources = Readonly<{
     | 'canvasRef'
     | 'toolOverlayRef'
     | 'rectOverlayRef'
+    | 'selectionAntsOverlayRef'
     | 'censusPresentationHoldings'
   >;
   registry: AssetRegistry;
@@ -103,7 +109,7 @@ export type PhotoCensus =
       totals: Readonly<Record<CensusOwner, Readonly<Record<CensusByteClass, number>>>>;
       /** Part of each owner's `cpu` total that no holding lists, because a string has no identity to adopt. */
       stringBytes: Readonly<Record<CensusOwner, number>>;
-      /** The display canvases the store names, apart from `holdings`. The marching-ants canvas is not among them. */
+      /** The display canvases the store names, the marching-ants overlay included, apart from `holdings`. */
       displayBytes: number;
       stamp: CensusStamp;
     }>
@@ -121,6 +127,7 @@ const NOT_DOCUMENT_DATA: ReadonlySet<string> = new Set([
   'canvasRef',
   'toolOverlayRef',
   'rectOverlayRef',
+  'selectionAntsOverlayRef',
   'containerRef',
   'currentArgs',
   'currentArgsForCommit',
@@ -386,12 +393,17 @@ function moduleCacheHoldings(): readonly unknown[] {
   ];
 }
 
+/** The canvases the store names. A hidden one still holds its backing store. */
+function displayRefs({ store }: PhotoCensusSources) {
+  return [store.canvasRef, store.toolOverlayRef, store.rectOverlayRef, store.selectionAntsOverlayRef];
+}
+
 /** Everything the walk starts from, as identities: any difference between two reads means the photo changed. */
 function readRoots(sources: PhotoCensusSources): unknown[] {
   const { store, registry } = sources;
   const state = store.getCurrentState();
   const held = registry.censusHoldings();
-  const canvases = [store.canvasRef.current, store.toolOverlayRef.current, store.rectOverlayRef.current];
+  const canvases = displayRefs(sources).map((ref) => ref.current);
   return [
     state,
     registry.getDocumentGeneration(state.documentId),
@@ -438,7 +450,7 @@ function requireIdle(sources: PhotoCensusSources) {
   if (held.releaseFailures) refuse('release-failure', 'registry');
   if (hasUnfreedDocumentSurfaces()) refuse('release-failure', 'document canvases');
   if (hasPrecomputedFilterResult()) refuse('pending-work', 'filter result');
-  if ([store.canvasRef, store.toolOverlayRef, store.rectOverlayRef].some(isDocumentSurfacePending)) {
+  if (displayRefs(sources).some(isDocumentSurfacePending)) {
     refuse('pending-work', 'staged canvases');
   }
   if (hasWebGL2FilterRunResources()) refuse('gpu-runner', 'textures of a run');
@@ -488,10 +500,10 @@ function walkSources(sources: PhotoCensusSources, documentId: string): Walk {
   return walk;
 }
 
-function displayCanvasBytes({ store }: PhotoCensusSources, holdings: ReadonlyMap<object, CensusHolding>): number {
+function displayCanvasBytes(sources: PhotoCensusSources, holdings: ReadonlyMap<object, CensusHolding>): number {
   let bytes = 0;
   const seen = new Set<object>(holdings.keys());
-  for (const ref of [store.canvasRef, store.toolOverlayRef, store.rectOverlayRef]) {
+  for (const ref of displayRefs(sources)) {
     const canvas = ref.current;
     if (!canvas || seen.has(canvas)) continue;
     seen.add(canvas);
@@ -522,6 +534,16 @@ function totalsOf(holdings: Iterable<CensusHolding>, stringBytes: Readonly<Recor
   return totals;
 }
 
+/** Looks at nothing but this module's own refusal: anything else thrown may throw again when it is read. */
+function refusalFor(thrown: unknown): PhotoCensus {
+  try {
+    if (thrown instanceof Refusal) return { ok: false, reason: thrown.reason, detail: thrown.detail };
+  } catch {
+    // A revoked proxy throws even from `instanceof`.
+  }
+  return { ok: false, reason: 'unreadable', detail: 'a source could not be read' };
+}
+
 /** Synchronous: a caller that must act on the result does so before yielding, or rechecks with `isPhotoCensusCurrent`. */
 export function takeOutgoingPhotoCensus(sources: PhotoCensusSources): PhotoCensus {
   try {
@@ -544,8 +566,7 @@ export function takeOutgoingPhotoCensus(sources: PhotoCensusSources): PhotoCensu
       stamp: Object.freeze({ roots: Object.freeze(roots) }),
     });
   } catch (error) {
-    if (error instanceof Refusal) return { ok: false, reason: error.reason, detail: error.detail };
-    return { ok: false, reason: 'unreadable', detail: error instanceof Error ? error.message : String(error) };
+    return refusalFor(error);
   }
 }
 

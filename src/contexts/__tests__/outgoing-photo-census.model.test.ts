@@ -56,8 +56,8 @@ type World = {
   assets: AssetModel[];
   cache: CacheModel[];
   presentation: PresentationModel[];
-  /** Node indices of the three display canvases the store names, or null. */
-  display: [number | null, number | null, number | null];
+  /** Node indices of the four display canvases the store names, or null. */
+  display: [number | null, number | null, number | null, number | null];
 };
 
 const DOC = 'doc-model';
@@ -319,7 +319,7 @@ function standard(nodes: ModelNode[], extra: [string, Ref][], rest: Partial<Worl
     assets: [],
     cache: [],
     presentation: [],
-    display: [null, null, null],
+    display: [null, null, null, null],
     ...rest,
   };
 }
@@ -505,6 +505,7 @@ function generate(seed: number): { world: World; injection: Injection } {
       rand() < 0.6 ? pick(surfaces) : null,
       rand() < 0.4 ? pick(surfaces) : null,
       rand() < 0.3 ? pick(surfaces) : null,
+      rand() < 0.5 ? pick(surfaces) : null,
     ];
   }
 
@@ -794,6 +795,7 @@ function sourcesOf(live: Live, limits: Partial<Limits> = {}): PhotoCensusSources
     canvasRef: ref(world.display[0]),
     toolOverlayRef: ref(world.display[1]),
     rectOverlayRef: ref(world.display[2]),
+    selectionAntsOverlayRef: ref(world.display[3]),
     censusPresentationHoldings: () => presentation,
   };
   const registry = { censusHoldings: () => held, getDocumentGeneration: () => 7 };
@@ -999,7 +1001,7 @@ describe('the census against an independent model', () => {
         assets: [{ bitmap: 3, docs: [DOC], retain: 1 }],
         cache: [{ bitmap: 0, metadata: NIL, key: 'k', cacheKey: 'c', doc: DOC }],
         presentation: [{ bitmap: 3, docs: [DOC], leases: 1 }],
-        display: [0, 0, 0],
+        display: [0, 0, 0, 0],
       }
     );
     const live = build(world);

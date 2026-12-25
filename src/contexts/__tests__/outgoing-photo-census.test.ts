@@ -283,6 +283,20 @@ describe('what the census counts', () => {
     expect(holdingOf(sources, canvas)).toHaveLength(0);
   });
 
+  it('counts the marching-ants overlay while it is hidden, and sees it resized', () => {
+    const { sources } = openOne();
+    const canvas = document.createElement('canvas');
+    canvas.width = 30;
+    canvas.height = 20;
+    canvas.style.display = 'none';
+    sources.store.selectionAntsOverlayRef.current = canvas;
+    const taken = census(sources);
+
+    expect(taken.displayBytes).toBe(2400);
+    canvas.width = 60;
+    expect(isPhotoCensusCurrent(taken, sources)).toBe(false);
+  });
+
   it('counts typed arrays by their backing buffer and blobs as encoded', () => {
     const { sources } = openOne();
     const buffer = new ArrayBuffer(64);

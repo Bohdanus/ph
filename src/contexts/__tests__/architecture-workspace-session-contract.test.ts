@@ -922,6 +922,7 @@ const FIELD_OWNERSHIP = {
   canvasRef: 'surface',
   toolOverlayRef: 'surface',
   rectOverlayRef: 'surface',
+  selectionAntsOverlayRef: 'surface',
   containerRef: 'surface',
   currentArgs: 'app',
   currentArgsForCommit: 'session',
@@ -1370,11 +1371,17 @@ describe('census: the store actions, fields and module state, classified', () =>
     }
   });
 
-  it('the four canvas refs are surface-bound, re-bound on activation and never session state', () => {
+  it('the surface refs are surface-bound, re-bound on activation and never session state', () => {
     const surface = Object.entries(FIELD_OWNERSHIP)
       .filter(([, v]) => v === 'surface')
       .map(([k]) => k);
-    expect(surface).toEqual(['canvasRef', 'toolOverlayRef', 'rectOverlayRef', 'containerRef']);
+    expect(surface).toEqual([
+      'canvasRef',
+      'toolOverlayRef',
+      'rectOverlayRef',
+      'selectionAntsOverlayRef',
+      'containerRef',
+    ]);
   });
 
   it('the scanner finds exported and plain module-level lets and nothing indented', () => {

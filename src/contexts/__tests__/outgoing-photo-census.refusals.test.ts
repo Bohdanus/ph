@@ -257,7 +257,7 @@ describe('each trigger, and the state next to it', () => {
     clearPrecomputedFilterResult();
     expect(reason(photo.sources)).toBe('ok');
 
-    for (const name of ['canvasRef', 'toolOverlayRef', 'rectOverlayRef'] as const) {
+    for (const name of ['canvasRef', 'toolOverlayRef', 'rectOverlayRef', 'selectionAntsOverlayRef'] as const) {
       const ref = photo.store()[name];
       const canvas = document.createElement('canvas');
       ref.current = canvas;
