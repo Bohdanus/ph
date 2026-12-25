@@ -375,12 +375,12 @@ const SidebarRight = () => {
     >
       {/* The dock's canvas-side edge, WITHIN the column rather than straddling it: `left-0` on an
           8px box puts it 1px inside the aside's 1px border, which is where the e2e measures it
-          and where the pointer is unambiguously on the divider. `z-20` keeps it above the panel
-          rows; the panel drag's blue line is a fixed overlay at `z-[60]` and outranks both. */}
+          and where the pointer is unambiguously on the divider. `z-[5]` keeps it above the panel
+          rows and under the photo notices that cross a widened dock. */}
       <div
         {...columnDrag.handleProps}
         aria-hidden="true"
-        className={`absolute top-0 z-20 h-full w-2 cursor-col-resize touch-none ${handleSideClass} ${
+        className={`absolute top-0 z-[5] h-full w-2 cursor-col-resize touch-none ${handleSideClass} ${
           columnDrag.isDragging ? 'border-blue-500' : 'border-transparent'
         }`}
         data-testid="dock-resize-handle"
