@@ -729,7 +729,10 @@ describe('deterministic CI evidence collector', () => {
 
   it('refuses to emit a truncated packet when normalized evidence exceeds one MiB', () => {
     const failureCount = 700;
-    const errorText = 'synthetic bounded assertion detail '.repeat(60);
+    // The excerpt of an error is cut at 768 characters, so text beyond that adds nothing to the packet and only makes the
+    // collector slow: 2.1 KB per error took about half a second per pass here and seconds under a busy gate, past the 5 s
+    // processing budget. 875 characters per error still takes the packet to about 1.4 MB, over the one MiB limit.
+    const errorText = 'synthetic bounded assertion detail '.repeat(25);
     const report = {
       stats: { expected: 0, unexpected: failureCount, flaky: 0, skipped: 0, interrupted: 0 },
       suites: [
