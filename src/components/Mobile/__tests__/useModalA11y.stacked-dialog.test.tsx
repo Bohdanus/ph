@@ -83,4 +83,33 @@ describe('a dialog stacked above the navigation drawer keeps its own keyboard', 
     press(recover, { key: 'Escape' });
     expect(onClose).not.toHaveBeenCalled();
   });
+
+  it.each([false, true])(
+    'Escape from the body does not close the drawer under a prompt that is recovering (ownsKeyboard: %s)',
+    (owns) => {
+      const onClose = vi.fn();
+      render(
+        <>
+          <Drawer owns={owns} onClose={onClose} />
+          <AutoSaveRecoveryBanner
+            metadata={metadata}
+            recovering
+            onRecover={async () => {}}
+            onDismiss={async () => {}}
+          />
+        </>
+      );
+      // Its buttons are disabled, so the focus a browser would have held on one of them is on the body.
+      const event = press(document.body, { key: 'Escape' });
+      expect(onClose).not.toHaveBeenCalled();
+      expect(event.defaultPrevented).toBe(true);
+    }
+  );
+
+  it('control: Escape from the body closes the drawer when nothing is stacked over it', () => {
+    const onClose = vi.fn();
+    render(<Drawer owns onClose={onClose} />);
+    press(document.body, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });
