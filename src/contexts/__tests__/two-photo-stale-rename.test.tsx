@@ -1,16 +1,7 @@
 /**
- * OPEN DEFECT (PEWORK-1464 review).
- *
- * FAILS ON PURPOSE at this source: the two cases that state the wanted behaviour are `it.fails`, so the file is green while the defect exists and
- * goes red the moment it is fixed, at which point `it.fails` becomes `it`.
- *
- * The defect: the Layers panel keeps the id of the layer being renamed in its own state. While that layer is gone
- * (removed, or taken away by an undo) the photo is not held, but the id is still there, so when the layer comes back (undo
- * of the removal, redo) its name is open for typing again with nothing focused, and the photo is held again: Add Photo,
- * switching and closing are refused with "Finish the current edit before adding another photo." until the user clicks
- * into that name and out of it. Nothing on screen says which edit is unfinished.
- *
- * Reproduction (found by the seeded journeys, shrunk): start renaming a layer | remove that layer | undo | add a photo.
+ * PEWORK-1464 review: the Layers panel keeps the id of the layer being renamed in its own state. If that layer goes
+ * away (removed, or taken away by an undo) the edit ends with it, so bringing the layer back neither opens its name
+ * for typing with nothing focused nor holds the photo.
  */
 import { useLayoutEffect } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -178,12 +169,12 @@ describe('a name that was being typed in a layer that went away and came back', 
     await waitFor(() => expect(h.sessions()).toHaveLength(2));
   });
 
-  it.fails('does not open its name for typing again', async () => {
+  it('does not open its name for typing again', async () => {
     await renameThenRemoveThenUndo();
     expect(document.querySelectorAll('[data-testid="layer-name"][contenteditable="true"]')).toHaveLength(0);
   });
 
-  it.fails('does not hold the photo, so another can be added', async () => {
+  it('does not hold the photo, so another can be added', async () => {
     const h = await renameThenRemoveThenUndo();
     act(() => h.editor.current.addPhoto.openPicker());
     fireEvent.change(screen.getByTestId('second-photo-file-input'), {
