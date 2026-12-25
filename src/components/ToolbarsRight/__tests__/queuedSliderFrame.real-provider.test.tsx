@@ -97,6 +97,7 @@ function controlledFrames() {
   });
   vi.stubGlobal('cancelAnimationFrame', (id: number) => void queued.delete(id));
   return {
+    due: () => queued.values(),
     pending: () => queued.size,
     run: () =>
       act(() => {
@@ -200,6 +201,33 @@ describe.each(bars)('the $tool slider', ({ tool, Bar, slider, field }) => {
 
     expect(bar.value()).toBe(before);
     expect(bar.previews()).toEqual([]);
+  });
+
+  it('drops a value whose frame runs after a layer switch that has not rendered yet', () => {
+    const bar = mount();
+    const before = bar.value();
+    bar.move(3);
+    const due = [...frames.due()];
+
+    act(() => {
+      live().dispatch({ type: 'SET_ACTIVE_LAYER', payload: 'A' });
+      due.forEach((callback) => callback(0));
+    });
+
+    expect(bar.value()).toBe(before);
+    expect(bar.previews()).toEqual([]);
+  });
+
+  it('keeps a waiting value when the same layer changes before the frame', () => {
+    const bar = mount();
+    bar.move(3);
+
+    const layers = live().store.getCurrentState().layers;
+    act(() => live().dispatch({ type: 'SET_LAYERS', payload: { ...layers, B: { ...layers['B']!, opacity: 0.5 } } }));
+    frames.run();
+
+    expect(bar.value()).toBe(3);
+    expect(bar.previews()).toEqual(['B']);
   });
 
   it('still works on the photo switched to', () => {

@@ -1,11 +1,11 @@
-import React, { useRef } from 'react';
+import React from 'react';
 import { type LevelsToolArgs } from '../../../tools/levels.ts';
 import { defaultSettings } from '../../../tools/settings.ts';
 import { BRIGHTNESS_SLIDER_RANGE, CONTRAST_SLIDER_RANGE } from '../../../tools/functions.ts';
 import { useLayers } from '../../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { useStore } from '../../../contexts/StoreContext.tsx';
-import { useDropQueuedFrame } from '../../../hooks/useDropQueuedFrame.ts';
+import { useSliderFrame } from '../../../hooks/useSliderFrame.ts';
 import { SECONDARY_BUTTON } from '../buttonStyles.ts';
 import { TouchSlider } from '../../Common/TouchSlider.tsx';
 
@@ -15,26 +15,13 @@ const Levels: React.FC<{}> = () => {
   const { toolArgs, setToolArgs } = useCurrentTool();
 
   const args = toolArgs as LevelsToolArgs;
-  const pendingUpdateRef = useRef<LevelsToolArgs | null>(null);
-  const rafIdRef = useRef<number | null>(null);
-
-  useDropQueuedFrame(rafIdRef, pendingUpdateRef);
-
-  const throttledOnChange = (newArgs: Partial<LevelsToolArgs>) => {
-    pendingUpdateRef.current = { ...(pendingUpdateRef.current ?? args), ...newArgs };
-
-    if (rafIdRef.current === null) {
-      rafIdRef.current = requestAnimationFrame(() => {
-        const pending = pendingUpdateRef.current;
-        if (pending !== null && activeLayerId !== null) {
-          // A refused preview applied nothing, so its value is not published either.
-          if (tempUpdateLayer({ id: activeLayerId, toolArgs: pending }) !== false) setToolArgs(pending);
-        }
-        pendingUpdateRef.current = null;
-        rafIdRef.current = null;
-      });
-    }
-  };
+  // A refused preview applied nothing, so its value is not published either.
+  const frame = useSliderFrame<LevelsToolArgs>((next) => {
+    if (activeLayerId !== null && tempUpdateLayer({ id: activeLayerId, toolArgs: next }) !== false) setToolArgs(next);
+  });
+  // Merged onto what already waits, so two sliders moved inside one frame both survive.
+  const throttledOnChange = (newArgs: Partial<LevelsToolArgs>) =>
+    frame.queue({ ...(frame.waiting() ?? args), ...newArgs });
 
   const handleBrightnessChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const brightness = Number(event.target.value);
@@ -80,11 +67,7 @@ const Levels: React.FC<{}> = () => {
    * is a document operation, and that is `Cmd+Z`'s.
    */
   const discardAdjustment = () => {
-    if (rafIdRef.current !== null) {
-      cancelAnimationFrame(rafIdRef.current);
-      rafIdRef.current = null;
-    }
-    pendingUpdateRef.current = null;
+    frame.cancel();
 
     cancelLayerPreview?.();
     setToolArgs({ ...defaultSettings.levels });

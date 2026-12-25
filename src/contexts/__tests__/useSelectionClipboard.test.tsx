@@ -593,14 +593,20 @@ describe('pasteSelectionClipboard', () => {
     storeState.documentFrame = { x: 12, y: 7, width: 100, height: 100 };
     const clipboardBitmap = createMockImageBitmap(30, 40);
     storeState.selectionClipboard = createClipboard({ bitmap: clipboardBitmap });
+    const appendedSizes: [number, number][] = [];
+    createLayerFromBitmapMock.mockImplementationOnce(async ({ bitmap }) => {
+      appendedSizes.push([bitmap.width, bitmap.height]);
+      return true;
+    });
     render(<ClipboardProbe />);
 
     await expect(paste()).resolves.toBe(true);
 
     expect(clonedCanvases).toHaveLength(1);
     expect(clonedCanvases[0].drawImage).toHaveBeenCalledExactlyOnceWith(clipboardBitmap, 0, 0);
-    expect(clonedCanvases[0].width).toBe(30);
-    expect(clonedCanvases[0].height).toBe(40);
+    expect(appendedSizes).toEqual([[30, 40]]);
+    // The paste's own surface is given back once the append has settled.
+    expect([clonedCanvases[0].width, clonedCanvases[0].height]).toEqual([0, 0]);
     // Canvas centre (35, 30) in the 100x100 visible frame, plus the frame origin (12, 7) once:
     // `createLayerSource` copies this DOCUMENT `pos` onto the layer verbatim, and the renderer
     // draws it at `pos - origin`, back at the canvas centre (PEWORK-1072).
