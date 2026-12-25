@@ -463,20 +463,36 @@ export function getProcessorRasterSize(bounds: Size): Size {
   };
 }
 
+/**
+ * The presented raster is larger than the processor's staging cap. The one expected refusal of
+ * staging: a tool that can show the user why it did nothing matches on this class, not on the text.
+ * Other `RangeError`s from staging are invalid inputs and stay plain.
+ */
+export class ProcessorStagingBudgetError extends RangeError {
+  readonly maxPixelCount: number;
+
+  constructor(maxPixelCount: number) {
+    super(`Presented raster exceeds the ${maxPixelCount} pixel staging budget`);
+    this.name = 'ProcessorStagingBudgetError';
+    this.maxPixelCount = maxPixelCount;
+  }
+}
+
 export function assertProcessorStagingBudget(width: number, height: number, maxPixelCount: number | undefined): void {
   if (maxPixelCount === undefined) return;
-  const pixelCount = width * height;
   if (
     !Number.isSafeInteger(maxPixelCount) ||
     maxPixelCount < 0 ||
     !Number.isSafeInteger(width) ||
     width < 0 ||
     !Number.isSafeInteger(height) ||
-    height < 0 ||
-    !Number.isSafeInteger(pixelCount) ||
-    pixelCount > maxPixelCount
+    height < 0
   ) {
-    throw new RangeError(`Presented raster exceeds the ${maxPixelCount} pixel staging budget`);
+    throw new RangeError('Presented raster has no valid size for the staging budget');
+  }
+  const pixelCount = width * height;
+  if (!Number.isSafeInteger(pixelCount) || pixelCount > maxPixelCount) {
+    throw new ProcessorStagingBudgetError(maxPixelCount);
   }
 }
 
