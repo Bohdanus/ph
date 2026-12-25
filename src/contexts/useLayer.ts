@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { isEqual } from 'lodash-es';
 import { useStore, type StoreData } from './StoreContext.tsx';
-import type { BitmapSource, Ctx2D, Pos, RectXY } from './general-types.ts';
+import type { BitmapSource, Ctx2D, Pos, RectXY, Size } from './general-types.ts';
 import { useSetToolArgs } from './set-tool-args.ts';
 import {
   isUnpromotedCropRasterLayer,
@@ -36,6 +36,7 @@ import {
   filterGalleryDraftPreviews,
 } from '../hooks/filter-gallery-draft.ts';
 import { assertWithinDocumentPixelBudget } from './raster-utils.ts';
+import { type CanvasAnchor, canvasSizeFrame, canvasSizeRefusal } from './canvas-size.ts';
 
 import type { BlankImageParams, FileImageParams, FullArgs, ToolArgs, ToolName } from './tool-types.ts';
 import {
@@ -110,6 +111,7 @@ import {
   rasterizeBounds,
   transformToolArgsToAffine,
   validateAffineTransform,
+  type AffineTransform,
 } from './affine-transform.ts';
 
 type LayerDrawResult = 'rendered' | 'deferred' | 'failed';
@@ -2384,6 +2386,73 @@ export const useLayers = () => {
     return drawResult;
   }
 
+  /** The one history writer for a document frame change, shared by Crop and Canvas Size. */
+  const commitDocumentFrame = (
+    current: ReturnType<typeof getCurrentState>,
+    nextFrame: DocumentFrame,
+    { documentTransform, command }: { documentTransform?: AffineTransform; command?: 'canvas-size' } = {}
+  ): boolean => {
+    const currentFrame = current.documentFrame ?? documentFrameFromSize(current.totalSize);
+    // The append boundary derives the same durable entry as the adapter. The
+    // store publishes it only when its preconditions prove the durable shadow
+    // still describes this legacy append; otherwise it rebuilds the shadow.
+    const item = {
+      layerId: 'document',
+      actionName: SET_DOCUMENT_FRAME_ACTION,
+      args: {
+        previousFrame: currentFrame,
+        nextFrame,
+        ...(documentTransform ? { transform: documentTransform } : {}),
+        ...(command ? { command } : {}),
+      },
+    } as const;
+    let planned: ReturnType<typeof planHistoryAppend> | undefined;
+    try {
+      planned = planHistoryAppend({
+        item,
+        timeline: {
+          entries: current.history,
+          cursor: current.historyIndex,
+          branchRevision: current.branchRevision ?? 0,
+        },
+        currentFrame,
+      });
+    } catch (error) {
+      // A frame change is a legacy document edit. If its optional durable plan fails,
+      // still append the exact frame change and let StoreContext rebuild the
+      // shadow from the authoritative history.
+      console.error('Unable to plan durable history for a document frame change', error);
+    }
+    const entry = planned?.entry ?? createHistoryItem(item);
+    let nextLayers = current.layers;
+    if (documentTransform) {
+      try {
+        nextLayers = Object.fromEntries(
+          Object.values(current.layers).map((layer) => [
+            layer.id,
+            transformLayerForDocument(layer, documentTransform, `${entry.id}:${layer.id}`),
+          ])
+        );
+      } catch (error) {
+        console.warn('applyDocumentCrop refused a document rotation that exceeds layer transform limits', error);
+        return false;
+      }
+    }
+    dispatch({
+      type: 'COMMIT_DOCUMENT_EDIT',
+      payload: {
+        updates: {
+          documentFrame: nextFrame,
+          totalSize: documentFrameSize(nextFrame),
+          ...(documentTransform ? { layers: nextLayers } : {}),
+        },
+        historyItem: entry,
+        ...(planned ? { durableEntry: planned.durableEntry, durableDiagnostics: planned.diagnostics } : {}),
+      },
+    });
+    return true;
+  };
+
   const applyDocumentCrop = (rect: { x1: number; y1: number; x2: number; y2: number }, angle = 0): boolean => {
     const current = getCurrentState();
     if (
@@ -2435,63 +2504,32 @@ export const useLayers = () => {
     const documentTransform = transform && !isIdentityAffineTransform(transform) ? transform : undefined;
     if (!documentTransform && documentFrameEquals(currentFrame, nextFrame)) return false;
 
-    // The append boundary derives the same durable entry as the adapter. The
-    // store publishes it only when its preconditions prove the durable shadow
-    // still describes this legacy append; otherwise it rebuilds the shadow.
-    const item = {
-      layerId: 'document',
-      actionName: SET_DOCUMENT_FRAME_ACTION,
-      args: {
-        previousFrame: currentFrame,
-        nextFrame,
-        ...(documentTransform ? { transform: documentTransform } : {}),
-      },
-    } as const;
-    let planned: ReturnType<typeof planHistoryAppend> | undefined;
-    try {
-      planned = planHistoryAppend({
-        item,
-        timeline: {
-          entries: current.history,
-          cursor: current.historyIndex,
-          branchRevision: current.branchRevision ?? 0,
-        },
-        currentFrame,
-      });
-    } catch (error) {
-      // Cropping is a legacy document edit. If its optional durable plan fails,
-      // still append the exact frame change and let StoreContext rebuild the
-      // shadow from the authoritative history.
-      console.error('Unable to plan durable history for a document frame change', error);
-    }
-    const entry = planned?.entry ?? createHistoryItem(item);
-    let nextLayers = current.layers;
-    if (documentTransform) {
-      try {
-        nextLayers = Object.fromEntries(
-          Object.values(current.layers).map((layer) => [
-            layer.id,
-            transformLayerForDocument(layer, documentTransform, `${entry.id}:${layer.id}`),
-          ])
-        );
-      } catch (error) {
-        console.warn('applyDocumentCrop refused a document rotation that exceeds layer transform limits', error);
-        return false;
-      }
-    }
-    dispatch({
-      type: 'COMMIT_DOCUMENT_EDIT',
-      payload: {
-        updates: {
-          documentFrame: nextFrame,
-          totalSize: documentFrameSize(nextFrame),
-          ...(documentTransform ? { layers: nextLayers } : {}),
-        },
-        historyItem: entry,
-        ...(planned ? { durableEntry: planned.durableEntry, durableDiagnostics: planned.diagnostics } : {}),
-      },
-    });
-    return true;
+    return commitDocumentFrame(current, nextFrame, { documentTransform });
+  };
+
+  /**
+   * `Image > Canvas Size`: gives the document frame a new size around `anchor`. No layer is read or
+   * written, so pixels left outside a smaller canvas stay on their layers, and the area a larger
+   * one adds is transparent wherever no layer has pixels, around a Background layer too.
+   *
+   * Returns false, with nothing changed, when the size is refused or the document is busy. A size
+   * equal to the current one is accepted and records nothing. Another tool's finished but
+   * uncommitted edit is committed first, as its own entry, as for the other document commands.
+   */
+  const applyCanvasSize = (size: Size, anchor: CanvasAnchor): boolean => {
+    const requested = getCurrentState();
+    if (!isStoreMounted() || isDocumentGestureOpen() || !renderSnapshotIsCurrent(requested)) return false;
+    if (canvasSizeRefusal(size, requested.totalSize) !== null) return false;
+    if (size.width === requested.totalSize.width && size.height === requested.totalSize.height) return true;
+    // A crop box is stored relative to the frame, so moving the frame would move it over the content.
+    const toolArgs = currentArgsRef.current;
+    if (toolArgs?.toolName === 'crop' && toolArgs.rect) return false;
+
+    discardFilterGalleryDraftsBeforeLayerCommand();
+    if (commitDirtyTool(false, undefined, { baseLayers: requested.layers }) === null) return false;
+    const current = getCurrentState();
+    const currentFrame = current.documentFrame ?? documentFrameFromSize(current.totalSize);
+    return commitDocumentFrame(current, canvasSizeFrame(currentFrame, size, anchor), { command: 'canvas-size' });
   };
 
   async function mergeLayers(name: string): Promise<Layer | null> {
@@ -2854,6 +2892,7 @@ export const useLayers = () => {
     mergeAllLayers,
     convertBedrockLayer,
     applyDocumentCrop,
+    applyCanvasSize,
     publishSmallCapsTextDraftPreview,
     clearSmallCapsTextDraftPreview,
   };

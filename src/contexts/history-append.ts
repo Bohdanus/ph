@@ -366,9 +366,10 @@ function durableEntryShapeProblem(value: unknown): string | null {
   if (Object.hasOwn(value, 'provenance')) {
     const provenance = value.provenance;
     if (
-      !hasCanonicalDataKeys(provenance, ['actionName'], ['toolName']) ||
+      !hasCanonicalDataKeys(provenance, ['actionName'], ['toolName', 'command']) ||
       typeof provenance.actionName !== 'string' ||
-      (provenance.toolName !== undefined && typeof provenance.toolName !== 'string')
+      (provenance.toolName !== undefined && typeof provenance.toolName !== 'string') ||
+      (provenance.command !== undefined && provenance.command !== 'canvas-size')
     ) {
       return malformed;
     }
@@ -1729,7 +1730,8 @@ function validatePlannedDurableEntryUnchecked(
     const expectedProvenance = durableEntryProvenance(entry);
     if (
       planned.provenance.actionName !== expectedProvenance.actionName ||
-      planned.provenance.toolName !== expectedProvenance.toolName
+      planned.provenance.toolName !== expectedProvenance.toolName ||
+      planned.provenance.command !== expectedProvenance.command
     ) {
       return 'the durable history provenance does not match the legacy entry';
     }

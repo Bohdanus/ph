@@ -78,11 +78,20 @@ pairs). Opening a
 file replaces the whole document and mints a new `documentId`
 (`useApp.ts` — `setImageFromUpload()`).
 
+`Image > Canvas Size` (`CanvasSizeDialog.tsx`, `useLayer.ts` — `applyCanvasSize()`)
+changes the document frame only: an absolute or Relative size in pixels, held at one of
+nine anchors (`canvas-size.ts` — `CANVAS_ANCHORS`). No layer is resampled or rewritten,
+pixels outside a smaller canvas are kept, and added canvas is transparent, around a
+Background layer too. An odd change at a centred anchor puts the extra pixel on the right
+and bottom, for growth and for shrinking (this app's rule: Adobe does not document one).
+Growth past the PSD limits, 30,000 pixels per side or 67,108,864 in total, is refused.
+
 **Status:** `partial`
 
-**Gap:** One document at a time. No colour mode or bit depth. No Image Size or
-Canvas Size dialog. DPI is a one-shot conversion at New time and is never stored on
-the document (`NewImageDialog.tsx` — `NewImageDialogProps`, whose comment records why
+**Gap:** One document at a time. No colour mode or bit depth. No Image Size dialog.
+Canvas Size has no units other than pixels and no canvas extension colour. DPI
+is a one-shot conversion at New time and is never stored on the document
+(`NewImageDialog.tsx` — `NewImageDialogProps`, whose comment records why
 there is deliberately no `dpi` field). The source mode of a grayscale PSD is not
 retained when it is converted to RGB on import (see Import), so mode-scoped Photoshop
 behaviour cannot be reproduced after import.
@@ -347,7 +356,7 @@ Help. Adobe says Photoshop's legacy 3D features were removed as of July 2024
 **This app:** six menu hosts — `file`, `tools`, `image`, `edit`, `view`, `window`
 (`DesktopHeader.tsx` — the six hosts `menuHostRefs` addresses). File has New, Open,
 Save. Tools lists every rail tool. Image carries one submenu, `Adjustments`, holding
-Adobe's item list with **three enabled** — `Brightness/Contrast`, `Desaturate` and
+Adobe's item list, and `Canvas Size…`. The submenu has **three enabled** — `Brightness/Contrast`, `Desaturate` and
 `Invert` — and nineteen **disabled** (`DesktopHeader.tsx` — `ADJUSTMENTS_ITEMS`); a disabled item
 records a capability
 the app does not have rather than faking it. `Invert` is also disabled while the active layer
@@ -359,9 +368,9 @@ the latter uses the active workspace fit and device-pixel ratio.
 **Status:** `divergent`
 
 **Gap:** The Layer, Type, Select, Filter and Help menus do not exist, and
-Image and Edit remain partial — Image has no Mode, Image Size, Canvas Size, Crop,
+Image and Edit remain partial — Image has no Mode, Image Size, Crop,
 Trim or Canvas Rotation, and Edit has nothing but Free Transform. So Undo, Cut, Copy,
-Paste, Image Size, Canvas Size, Layer Mask, Clipping Mask, Group, Merge, Select All,
+Paste, Image Size, Layer Mask, Clipping Mask, Group, Merge, Select All,
 Deselect (both on the keyboard only), Modify, the Filter gallery, Rulers, Guides and
 Print are unreachable from the menu bar — several are unreachable entirely. Legacy
 3D is not listed as a gap because Adobe removed those features.

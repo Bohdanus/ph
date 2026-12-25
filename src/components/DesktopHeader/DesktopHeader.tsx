@@ -37,6 +37,8 @@ import { useParkedShell } from '../../contexts/WorkspaceContext.tsx';
 import { getActiveSelection } from '../../util/selection.ts';
 import { FILTER_MENU, getFilterDefinition, type FilterMenuType } from '../../filters/filter-registry.ts';
 import FilterDialog from '../FilterDialog/FilterDialog.tsx';
+import CanvasSizeDialog from '../CanvasSizeDialog/CanvasSizeDialog.tsx';
+import { useCanvasSize } from '../../hooks/useCanvasSize.ts';
 
 const TOOL_MENU_ITEMS: Array<{ toolName: ToolName; label: string; figure?: FigureType }> = [
   { toolName: 'reposition', label: 'Reposition' },
@@ -255,6 +257,7 @@ const DesktopHeader = () => {
   const { clearSelections } = useSelectionHistory();
   const { confirmDiscard } = useUnsavedChanges();
   const { invertActiveLayer, refusal: invertRefusal } = useInvertLayer();
+  const canvasSize = useCanvasSize();
 
   const { theme, toggleTheme } = useTheme();
   const fitScale = useWorkspaceFitScale();
@@ -267,8 +270,11 @@ const DesktopHeader = () => {
   // The open filter command's dialog. The header stays mounted below 768px (only hidden), so the
   // phone viewport closes the dialog here: there is no phone layout for it. Unmounting it cancels.
   const [filterDialog, setFilterDialog] = useState<FilterMenuType | null>(null);
+  // The document the open Canvas Size dialog was opened for, so it never sizes the one that replaces it.
+  const [canvasSizeFor, setCanvasSizeFor] = useState<string | null>(null);
   const isMobile = useIsMobileViewport();
   if (isMobile && filterDialog !== null) setFilterDialog(null);
+  if (canvasSizeFor !== null && (isMobile || canvasSizeFor !== canvasSize.documentId)) setCanvasSizeFor(null);
   const toolsMenuRef = useRef<HTMLLIElement>(null);
   const fileMenuRef = useRef<HTMLLIElement>(null);
   const imageMenuRef = useRef<HTMLLIElement>(null);
@@ -391,6 +397,12 @@ const DesktopHeader = () => {
   const openFilterDialog = (type: FilterMenuType) => {
     closeMenus();
     setFilterDialog(type);
+  };
+
+  const canvasSizeRefusal = hasImage ? canvasSize.refusal : null;
+  const openCanvasSize = () => {
+    closeMenus();
+    setCanvasSizeFor(canvasSize.documentId);
   };
 
   const handleAdjustmentCommand = (command: AdjustmentCommand) => {
@@ -730,30 +742,47 @@ const DesktopHeader = () => {
                 )}
               </li>
               {toolVisibilityFlags.experimentalTools && (
-                <>
-                  <li>
-                    <button
-                      className={MENU_ITEM_BUTTON}
-                      type="button"
-                      disabled
-                      data-testid="image-menu-image-size-button"
-                    >
-                      Image Size
-                    </button>
-                  </li>
-                  <li>
-                    <button
-                      className={MENU_ITEM_BUTTON}
-                      type="button"
-                      disabled
-                      data-testid="image-menu-canvas-size-button"
-                    >
-                      Canvas Size
-                    </button>
-                  </li>
-                </>
+                <li>
+                  <button
+                    className={MENU_ITEM_BUTTON}
+                    type="button"
+                    disabled
+                    data-testid="image-menu-image-size-button"
+                  >
+                    Image Size
+                  </button>
+                </li>
               )}
+              <li>
+                <button
+                  className={MENU_ITEM_BUTTON}
+                  type="button"
+                  disabled={!hasImage || canvasSizeRefusal !== null}
+                  title={canvasSizeRefusal ?? undefined}
+                  aria-describedby={canvasSizeRefusal !== null ? 'image-menu-canvas-size-reason' : undefined}
+                  onClick={openCanvasSize}
+                  data-testid="image-menu-canvas-size-button"
+                >
+                  Canvas Size…
+                </button>
+                {canvasSizeRefusal !== null && (
+                  <p
+                    id="image-menu-canvas-size-reason"
+                    className="m-0 max-w-[260px] px-4 pb-1 text-[11px] leading-snug text-gray-600 dark:text-gray-300"
+                    data-testid="image-menu-canvas-size-reason"
+                  >
+                    {canvasSizeRefusal}
+                  </p>
+                )}
+              </li>
             </ul>
+          )}
+          {canvasSizeFor !== null && (
+            <CanvasSizeDialog
+              currentSize={canvasSize.currentSize}
+              onApply={canvasSize.applyCanvasSize}
+              onClose={() => setCanvasSizeFor(null)}
+            />
           )}
         </li>
         <li className="relative" ref={selectMenuRef}>

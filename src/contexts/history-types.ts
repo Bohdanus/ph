@@ -9,6 +9,8 @@ export type DocumentFrameHistoryArgs = {
   previousFrame?: DocumentFrame;
   nextFrame: DocumentFrame;
   transform?: AffineTransform;
+  /** The command that moved the frame, for the History panel's label. Absent means Crop. */
+  command?: 'canvas-size';
 };
 
 export type NewHistoryItem = {
