@@ -546,8 +546,9 @@ export const readLayerImageData = (
 ): ImageData | null => {
   if (size.width <= 0 || size.height <= 0) return null;
 
+  let sourceCanvas: OffscreenCanvas | null = null;
   try {
-    const sourceCanvas = new OffscreenCanvas(region.width, region.height);
+    sourceCanvas = new OffscreenCanvas(region.width, region.height);
     const context = sourceCanvas.getContext('2d') as CanvasRenderingContext2D | null;
     if (!context || typeof context.getImageData !== 'function') return null;
 
@@ -559,6 +560,19 @@ export const readLayerImageData = (
     return context.getImageData(0, 0, region.width, region.height);
   } catch {
     return null;
+  } finally {
+    // Scratch for this one read, given back now and not at some later collection; the ImageData does not borrow it.
+    if (sourceCanvas) releaseScratch(sourceCanvas);
+  }
+};
+
+/** Best effort: a surface that cannot be shrunk must not replace what the read answered. */
+const releaseScratch = (canvas: OffscreenCanvas) => {
+  try {
+    canvas.width = 0;
+    canvas.height = 0;
+  } catch {
+    // Left to the garbage collector.
   }
 };
 

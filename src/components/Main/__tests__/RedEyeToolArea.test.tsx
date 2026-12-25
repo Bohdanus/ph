@@ -205,6 +205,50 @@ describe('RedEyeToolArea', () => {
     ]);
   });
 
+  // The raster of this layer covers document x 100..<108.5 and y 100..<108: 9 x 8 pixels from (100, 100).
+  it.each([
+    ['left of it', 99.5, 104, false],
+    ['above it', 104, 99.5, false],
+    ['on its right edge', 109, 104, false],
+    ['on its bottom edge', 104, 108, false],
+    ['far from it', 1, 1, false],
+    ['on its first pixel', 100, 100, true],
+    ['just inside its fractional right edge', 108.75, 107.75, true],
+  ])('stages a transformed raster only for a press that can reach it: %s', (_name, clientX, clientY, reaches) => {
+    const allocations: Array<[number, number]> = [];
+    class CountingCanvas {
+      constructor(width: number, height: number) {
+        allocations.push([width, height]);
+      }
+
+      getContext() {
+        return null;
+      }
+    }
+    vi.stubGlobal('OffscreenCanvas', CountingCanvas);
+    const layer: Layer = {
+      ...makeLargeLayer(),
+      bitmap: { width: 4, height: 4 } as ImageBitmap,
+      pos: { x: 100, y: 100, width: 4.25, height: 4 },
+      presentationBounds: null,
+      operations: [
+        { id: 'scale', kind: 'affine-transform', transform: { a: 2, b: 0, c: 0, d: 2, e: 0, f: 0 }, enabled: true },
+      ],
+    };
+    storeState.layers = { large: layer };
+    storeState.activeLayerId = 'large';
+    toolState.toolArgs = { toolName: 'red-eye', pupilSize: 50, darkenAmount: 50 };
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { container } = render(<RedEyeToolArea className="area" />);
+
+    fireEvent.pointerDown(container.firstElementChild as HTMLElement, { button: 0, clientX, clientY });
+
+    expect(allocations.length > 0).toBe(reaches);
+    // The stub cannot draw, so a press that does stage says so; one that cannot reach the raster is silent.
+    expect(consoleErrorSpy.mock.calls.length > 0).toBe(reaches);
+    expect(updates).toHaveLength(0);
+  });
+
   it.each([
     ['drawn at its own size', { width: 2000, height: 1000 }, []],
     // Staging first redraws a resampled source at the layer's size, so the partial read is still 1:1.
