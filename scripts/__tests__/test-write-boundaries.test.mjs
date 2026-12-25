@@ -417,6 +417,16 @@ const REVIEWED = {
       'Pure ls-tree parsing, selection, digest and diff tests over hand-written tree text; git is a fake function. Read-only over the checkout: one test stats every surface pattern, and the import-closure tests readdir src/filters and read (readFileSync) the source files they parse; nothing is written or run.',
     patterns: ``,
   },
+  'filter-gpu-surface.review.test.mjs': {
+    scope:
+      'Pure tests of the surface selection, parsing and framing over in-memory tree text plus read-only reads of the checkout source files for the import-closure and pinned-list checks. No writes, subprocesses, network or browser.',
+    patterns: '',
+  },
+  'filter-gpu-surface.git.review.test.mjs': {
+    scope:
+      'Builds disposable git repositories under the OS temporary directory (mkdtemp, mkdir, file writes, one git child process per call) to read the surface digest back through readTreeEntries; removes them afterwards. Touches nothing else, no network or browser.',
+    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=3 filesystem-write:rmSync=1 filesystem-write:writeFileSync=3 subprocess:execFileSync=1`,
+  },
   'filter-qualification-run.test.mjs': {
     scope:
       'Pure decision tests of the qualification check and receipt assembly over in-memory trees, receipts and Playwright reports; no filesystem, git, browser or network.',
