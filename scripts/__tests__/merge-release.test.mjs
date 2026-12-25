@@ -989,7 +989,8 @@ describe('release custody — the checkout must still be what was examined', () 
   });
 
   it('releases from a worktree whose path has spaces and a newline', () => {
-    const odd = join(dir, ' odd name\nsecond line ');
+    // Windows file names cannot hold a newline or end in a space.
+    const odd = join(dir, process.platform === 'win32' ? ' odd name' : ' odd name\nsecond line ');
     git(['worktree', 'add', '-q', '-b', 'feat/odd', odd], repo);
     writeFileSync(join(odd, 'file.txt'), 'odd\n');
     git(['add', '.'], odd);

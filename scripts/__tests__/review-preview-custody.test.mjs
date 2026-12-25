@@ -254,7 +254,9 @@ describe('read-only review preview custody', () => {
     writeFileSync(config, Buffer.concat([readFileSync(config), section]));
     localInfo(f, 'attributes', raw('base.txt filter=\xffx\n'));
     writeFileSync(join(f.checkout, 'base.txt'), 'evil');
-    expect(reviewPreviewCustody(f).issues).toEqual(['filter-name-unsupported']);
+    // Git on Windows fails to read the undecodable name at all, which is refused one step earlier.
+    const refusal = process.platform === 'win32' ? 'unreadable-git-state' : 'filter-name-unsupported';
+    expect(reviewPreviewCustody(f).issues).toEqual([refusal]);
     expect(existsSync(ran)).toBe(false);
   });
 

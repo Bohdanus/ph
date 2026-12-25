@@ -39,7 +39,8 @@ const storeStateMock = vi.hoisted(() => ({
 }));
 
 vi.mock('../../../contexts/StoreContext.tsx', () => ({
-  useStore: () => [storeStateMock, dispatchMock],
+  // `getCurrentState`: an Open's approval (PEWORK-601) re-reads the store after the decode.
+  useStore: () => [{ ...storeStateMock, getCurrentState: () => storeStateMock }, dispatchMock],
 }));
 
 vi.mock('../../../hooks/useApp.ts', () => ({
@@ -262,7 +263,7 @@ describe('MobileMenuDrawer', () => {
       expect(screen.queryByTestId('confirm-dialog')).not.toBeInTheDocument();
       expect(setImageFromUploadMock).toHaveBeenCalledExactlyOnceWith(
         { fileName: 'loaded.png' },
-        { startedAtRevision: 0 }
+        { startedAtRevision: 0, approval: expect.any(Object) }
       );
     });
 
@@ -285,7 +286,10 @@ describe('MobileMenuDrawer', () => {
 
       // `setImageFromUpload` compares the token with its live counter and opens nothing, so the newer document stays.
       await waitFor(() => expect(setImageFromUploadMock).toHaveBeenCalledTimes(1));
-      expect(setImageFromUploadMock).toHaveBeenCalledWith({ fileName: 'slow.png' }, { startedAtRevision: 7 });
+      expect(setImageFromUploadMock).toHaveBeenCalledWith(
+        { fileName: 'slow.png' },
+        { startedAtRevision: 7, approval: expect.any(Object) }
+      );
     });
 
     it('takes the revision before the discard prompt, so a replacement during it overtakes the Open', async () => {
@@ -302,7 +306,10 @@ describe('MobileMenuDrawer', () => {
       await user.click(confirm);
 
       await waitFor(() => expect(setImageFromUploadMock).toHaveBeenCalledTimes(1));
-      expect(setImageFromUploadMock).toHaveBeenCalledWith({ fileName: 'loaded.png' }, { startedAtRevision: 5 });
+      expect(setImageFromUploadMock).toHaveBeenCalledWith(
+        { fileName: 'loaded.png' },
+        { startedAtRevision: 5, approval: expect.any(Object) }
+      );
     });
 
     it('refuses and opens nothing when there are unsaved changes and the user declines', async () => {

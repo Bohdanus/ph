@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { isEqual } from 'lodash-es';
 import { useStore, type StoreData } from './StoreContext.tsx';
+import type { ReplacementApproval } from './UnsavedChangesContext.tsx';
 import type { BitmapSource, Ctx2D, Pos, RectXY, Size } from './general-types.ts';
 import { useSetToolArgs } from './set-tool-args.ts';
 import {
@@ -670,7 +671,9 @@ export const useLayers = () => {
     // A position that depends on the document (a centred paste) is resolved from the state the layer
     // is published into: the frame can move (a crop) while the raster below is still materialising.
     // Kept out of `params`, which is recorded as the layer's source.
-    resolvePos?: (state: ReturnType<typeof getCurrentState>) => Pos
+    resolvePos?: (state: ReturnType<typeof getCurrentState>) => Pos,
+    // For a replacement only: the user's yes to discarding the document, re-checked at the point of publication.
+    approval?: ReplacementApproval
   ) => {
     // A document gesture owns its in-flight preview until its pointer-up/cancel
     // path decides whether to publish it. Do not let an append commit that draft
@@ -711,6 +714,17 @@ export const useLayers = () => {
     let publication: { layerId: LayerId; history: ReturnType<typeof getCurrentState>['history'] } | null = null;
     let transferred = false;
     try {
+      // PEWORK-601: an edit made while the raster materialised is asked about. A request that can no longer open is not.
+      while (
+        approval &&
+        !approval.isCurrent() &&
+        isStoreMounted() &&
+        !isWorkspaceShell() &&
+        (!isCurrentRequest || isCurrentRequest())
+      ) {
+        if (!(await approval.renew())) return false;
+      }
+
       const latestState = getCurrentState();
       const requestIsCurrent =
         latestState.documentId === requestDocumentId && latestState.documentRevision === requestDocumentRevision;

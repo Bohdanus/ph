@@ -15,6 +15,7 @@ import {
 import { clickToolButton } from './helpers/toolbar-helpers';
 
 type TestWindow = Window & {
+  __neighborMemory?: { fail(): void };
   __secondPhotoBitmapCalls?: number;
   __secondPhotoObjectUrlCalls?: number;
   __secondPhotoExportRelease?: () => void;
@@ -141,6 +142,22 @@ async function drainPngExport(page: Page): Promise<void> {
   });
 }
 
+/** Takes the memory that showing a neighbour needs, so that the rest of the ledger has room for one photo only. */
+async function holdNeighborMemory(page: Page): Promise<void> {
+  await page.evaluate(async (bytes) => {
+    const { getWorkspaceLedger } = await import(
+      new URL('/src/contexts/open-admission-gate.ts', window.location.origin).href
+    );
+    const held = getWorkspaceLedger().tryReserve(0, bytes);
+    if (!held.ok) throw new Error('The test ledger has no room for the neighbour');
+    (window as TestWindow).__neighborMemory = held.reservation;
+  }, TEST_NEIGHBOR_BYTES);
+}
+
+async function returnNeighborMemory(page: Page): Promise<void> {
+  await page.evaluate(() => (window as TestWindow).__neighborMemory!.fail());
+}
+
 async function openFirstPhoto(page: Page, filePath: string): Promise<void> {
   const chooser = page.waitForEvent('filechooser');
   await page.getByTestId('header-file-menu-button').click();
@@ -201,6 +218,8 @@ async function documentPixels(page: Page): Promise<{ width: number; height: numb
 
 const PNG_EXPORT: ExportFormat = { label: 'PNG', extension: '.png', verification: 'browser-pixels' };
 const TEST_OPEN_LEDGER_BUDGET_BYTES = 64 * 64 * 4;
+/** Closing the active photo shows a neighbour of the same size, which is estimated at six of its surfaces. */
+const TEST_NEIGHBOR_BYTES = 6 * TEST_OPEN_LEDGER_BUDGET_BYTES;
 const TEST_SAVE_LEDGER_BUDGET_BYTES = 2 * 1024 * 1024;
 
 async function setTestWorkspaceLedger(page: Page, budgetBytes: number): Promise<void> {
@@ -241,6 +260,8 @@ test.describe('real editor second-photo opening and closing', () => {
     page,
   }, testInfo) => {
     const { pngA, pngB } = await createSameNamePhotos(testInfo);
+    await setTestWorkspaceLedger(page, TEST_OPEN_LEDGER_BUDGET_BYTES + TEST_NEIGHBOR_BYTES);
+    await holdNeighborMemory(page);
 
     await openFirstPhoto(page, pngA);
     const cleanA = await settledCanvasDataUrl(page);
@@ -314,13 +335,21 @@ test.describe('real editor second-photo opening and closing', () => {
     await expect(tabs.nth(1)).toHaveAttribute('aria-selected', 'true');
     await expect.poll(() => canvasDataUrl(page)).toBe(dirtyB);
     await expect(getUndoButton(page)).toBeEnabled();
-    await page.getByRole('button', { name: 'Close photo.png (2) and discard unsaved changes' }).click();
+    const closeB = page.getByRole('button', { name: 'Close photo.png (2) and discard unsaved changes' });
+    await closeB.click();
+    await page.waitForTimeout(300);
+    await expect(tabs, 'without memory for its neighbour the active photo stays open').toHaveCount(2);
+    await expect(tabs.nth(1)).toHaveAttribute('aria-selected', 'true');
+    expect(await canvasDataUrl(page)).toBe(dirtyB);
+
+    await returnNeighborMemory(page);
+    await closeB.click();
 
     await expect(page.getByRole('tablist', { name: 'Open photos' })).toHaveCount(0);
     await expect.poll(() => canvasDataUrl(page)).toBe(dirtyA);
     await expect(getUndoButton(page)).toBeEnabled();
     await expect(page.getByRole('dialog')).toHaveCount(0);
-    await expect.poll(() => ledgerAvailableBytes(page)).toBe(baselineBytes);
+    await expect.poll(() => ledgerAvailableBytes(page)).toBe(baselineBytes + TEST_NEIGHBOR_BYTES);
   });
 
   test('closing a dirty parked photo leaves the dirty active photo and its history intact', async ({

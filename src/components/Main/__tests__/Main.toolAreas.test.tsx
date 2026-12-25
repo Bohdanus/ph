@@ -60,6 +60,8 @@ const storeState = vi.hoisted(
       // transaction", which is the default state of a document at rest.
       previewLayers: { current: {} },
       isWorkspaceShell: () => false,
+      // The drop's approval (PEWORK-601) re-reads the store after the decode.
+      getCurrentState: () => storeState,
       layers: {},
       selections: [],
       documentId: 'document-1',
@@ -1121,7 +1123,10 @@ describe('Main file drop', () => {
     dropOnMain(main);
 
     await waitFor(() =>
-      expect(setImageFromUpload).toHaveBeenCalledWith({ fileName: 'photo.png' }, { startedAtRevision: 0 })
+      expect(setImageFromUpload).toHaveBeenCalledWith(
+        { fileName: 'photo.png' },
+        { startedAtRevision: 0, approval: expect.any(Object) }
+      )
     );
     expect(loadDocumentFile).toHaveBeenCalledExactlyOnceWith(file);
     expect(main.className).not.toContain('border-dashed');
@@ -1166,7 +1171,10 @@ describe('Main file drop', () => {
       await waitFor(() => expect(setImageFromUpload).toHaveBeenCalledTimes(1));
       // The token is the one observed BEFORE the first await (7), not the current one (8): `setImageFromUpload`
       // compares it with its live counter and opens nothing, so B stays.
-      expect(setImageFromUpload).toHaveBeenCalledWith({ fileName: 'a.png' }, { startedAtRevision: 7 });
+      expect(setImageFromUpload).toHaveBeenCalledWith(
+        { fileName: 'a.png' },
+        { startedAtRevision: 7, approval: expect.any(Object) }
+      );
     });
 
     it('lets the later of two overlapping drops win even when the earlier one finishes decoding last', async () => {
@@ -1187,7 +1195,10 @@ describe('Main file drop', () => {
         await Promise.resolve();
       });
 
-      expect(setImageFromUpload).toHaveBeenCalledExactlyOnceWith({ fileName: 'second.png' }, { startedAtRevision: 7 });
+      expect(setImageFromUpload).toHaveBeenCalledExactlyOnceWith(
+        { fileName: 'second.png' },
+        { startedAtRevision: 7, approval: expect.any(Object) }
+      );
     });
 
     it('still opens an approved drop when a later drop is dropped while its prompt is open', async () => {
@@ -1221,7 +1232,10 @@ describe('Main file drop', () => {
       first.resolve({ fileName: 'first.png' });
 
       await waitFor(() => expect(setImageFromUpload).toHaveBeenCalledTimes(1));
-      expect(setImageFromUpload).toHaveBeenCalledWith({ fileName: 'first.png' }, { startedAtRevision: 7 });
+      expect(setImageFromUpload).toHaveBeenCalledWith(
+        { fileName: 'first.png' },
+        { startedAtRevision: 7, approval: expect.any(Object) }
+      );
     });
 
     it('does not decode at all when a replacement began while the discard prompt was open', async () => {
@@ -1364,7 +1378,10 @@ describe('Main file drop', () => {
     // and the decoder resolves the document `beforeEach` installed, so a handler that published
     // the `File`, a name string or the frame instead would fail here.
     await waitFor(() =>
-      expect(setImageFromUpload).toHaveBeenCalledExactlyOnceWith({ fileName: 'photo.png' }, { startedAtRevision: 0 })
+      expect(setImageFromUpload).toHaveBeenCalledExactlyOnceWith(
+        { fileName: 'photo.png' },
+        { startedAtRevision: 0, approval: expect.any(Object) }
+      )
     );
     expect(screen.queryByTestId('confirm-dialog')).not.toBeInTheDocument();
   });
@@ -1385,7 +1402,10 @@ describe('Main file drop', () => {
     // The published payload is the decoded document, not the dropped `File`: accepting the prompt
     // unblocks one `setImageFromUpload(await loadDocumentFile(file))`, so one drop publishes once.
     await waitFor(() =>
-      expect(setImageFromUpload).toHaveBeenCalledExactlyOnceWith({ fileName: 'photo.png' }, { startedAtRevision: 0 })
+      expect(setImageFromUpload).toHaveBeenCalledExactlyOnceWith(
+        { fileName: 'photo.png' },
+        { startedAtRevision: 0, approval: expect.any(Object) }
+      )
     );
     await waitFor(() => expect(screen.queryByTestId('confirm-dialog')).not.toBeInTheDocument());
   });

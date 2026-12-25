@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { devNull, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mechanismSignature } from '../lib/ci-failure-comparison.mjs';
@@ -296,7 +296,8 @@ describe('ancestry', () => {
     const env = {
       ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_'))),
       GIT_CONFIG_NOSYSTEM: '1',
-      GIT_CONFIG_GLOBAL: devNull,
+      // A path with no file, not the null device: Git on Windows cannot open `\\.\nul`.
+      GIT_CONFIG_GLOBAL: join(dir, 'no-gitconfig'),
       GIT_CEILING_DIRECTORIES: tmpdir(),
       GIT_AUTHOR_NAME: 'Fixture',
       GIT_AUTHOR_EMAIL: 'fixture@example.invalid',

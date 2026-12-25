@@ -246,6 +246,7 @@ jobs:
           --coverage.thresholds.branches=0
           --coverage.thresholds.statements=0
           --shard=${{ matrix.shard }}/4
+          --reporter=dot
           --reporter=blob
           --outputFile=vitest-reports/blob-${{ matrix.shard }}.json
 

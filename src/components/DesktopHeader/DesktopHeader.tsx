@@ -258,7 +258,7 @@ const DesktopHeader = () => {
   const { patchToolArgs } = useCurrentTool();
   const { openNewImageDialog, openLoadImageDialog, openSaveImageDialog } = useFile();
   const { clearSelections } = useSelectionHistory();
-  const { confirmDiscard } = useUnsavedChanges();
+  const { confirmDiscard, requestReplacement } = useUnsavedChanges();
   const { invertActiveLayer, refusal: invertRefusal } = useInvertLayer();
   const canvasSize = useCanvasSize();
   const imageSize = useImageSize();
@@ -582,9 +582,10 @@ const DesktopHeader = () => {
                       // newer document.
                       const startedAtRevision = documentImportRevision();
                       noteDocumentRequest();
-                      if (!(await confirmDiscard('open-document'))) return;
+                      const approval = await requestReplacement('open-document');
+                      if (!approval) return;
                       const data = await openLoadImageDialog();
-                      if (data) await setImageFromUpload(data, { startedAtRevision });
+                      if (data) await setImageFromUpload(data, { startedAtRevision, approval });
                     } catch (error) {
                       console.error('Unable to open document', error);
                     }

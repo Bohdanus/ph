@@ -129,7 +129,7 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
   }, [shellShown, containerRef]);
   const [dropRefused, setDropRefused] = useState(false);
   if (!parkedShell && dropRefused) setDropRefused(false);
-  const { confirmDiscard } = useUnsavedChanges();
+  const { requestReplacement } = useUnsavedChanges();
   const { drawAllLayers } = useLayers();
   const documentGestureOpen = useSyncExternalStore(subscribeDocumentGesture, isDocumentGestureOpen, () => false);
 
@@ -355,7 +355,8 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
         // `setImageFromUpload` then opens nothing instead of replacing the newer document (PEWORK-600, PEWORK-601).
         const startedAtRevision = documentImportRevision();
         noteDocumentRequest();
-        if (!(await confirmDiscard('open-document'))) return;
+        const approval = await requestReplacement('open-document');
+        if (!approval) return;
         // Overtaken while the prompt was open: do not spend a decode on a drop that can no longer open.
         if (documentImportRevision() !== startedAtRevision) return;
         // Latest APPROVED drop wins: the sequence is taken only once this drop has passed its prompt, so a later
@@ -364,7 +365,11 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
         const dropId = ++latestDropRef.current;
         const decoded = await loadDocumentFile(file);
         if (dropId !== latestDropRef.current) return;
-        await setImageFromUpload(decoded, { startedAtRevision });
+        // Editing stays open while the file decodes, so the yes is re-checked where the document is replaced.
+        const renew = async () =>
+          // A drop superseded by a later one asks nothing and opens nothing.
+          dropId === latestDropRef.current && (await approval.renew()) && dropId === latestDropRef.current;
+        await setImageFromUpload(decoded, { startedAtRevision, approval: { isCurrent: approval.isCurrent, renew } });
       } catch (error) {
         console.error('Failed to open file:', error);
       }
