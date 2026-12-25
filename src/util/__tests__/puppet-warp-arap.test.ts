@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  MAX_COORDINATE,
   MAX_FREE_VERTICES,
+  MAX_ITERATIONS,
+  MAX_TRIANGLES,
+  MAX_VERTICES,
   PuppetWarpValidationError,
   arapEnergy,
   findFoldedTriangles,
@@ -864,5 +868,103 @@ describe('review fixes (9 Dec 2026)', () => {
       { x: far, y: far + 1 },
     ];
     expect(validateSilhouette({ regions: [{ outer: ring, holes: [] }] })).toEqual([]);
+  });
+});
+
+describe('bounds and input refusal (PEWORK-1388)', () => {
+  const quad = gridMesh(1, 1);
+  const pin: PuppetPin = { vertex: 0, target: { x: 0, y: 0 } };
+  const issuesOf = (run: () => unknown): string[] => {
+    try {
+      run();
+    } catch (error) {
+      expect(error).toBeInstanceOf(PuppetWarpValidationError);
+      return codes((error as PuppetWarpValidationError).issues);
+    }
+    return [];
+  };
+
+  it('lets a caller lower the free-vertex, vertex and triangle limits, never raise them', () => {
+    expect(issuesOf(() => solveArap(quad, [pin], { maxFreeVertices: 2 }))).toEqual(['invalid-option']);
+    expect(issuesOf(() => solveArap(quad, [pin], { maxFreeVertices: 3 }))).toEqual([]);
+    expect(issuesOf(() => solveArap(quad, [pin], { maxVertices: 3 }))).toEqual(['mesh-too-large']);
+    expect(issuesOf(() => solveArap(quad, [pin], { maxTriangles: 1 }))).toEqual(['mesh-too-large']);
+    for (const options of [
+      { maxFreeVertices: MAX_FREE_VERTICES + 1 },
+      { maxVertices: MAX_VERTICES + 1 },
+      { maxTriangles: MAX_TRIANGLES + 1 },
+      { maxFreeVertices: Number.NaN },
+      { maxVertices: -1 },
+      { maxTriangles: 1.5 },
+    ]) {
+      expect(issuesOf(() => solveArap(quad, [pin], options))).toEqual(['invalid-option']);
+    }
+  });
+
+  it('refuses an oversize mesh or pin list without reading its elements', () => {
+    // Holes only: reading any element would fail with a different error.
+    const vertices = new Array<Point2>(MAX_VERTICES + 1);
+    const triangles = new Array<Triangle>(MAX_TRIANGLES + 1);
+    expect(codes(validateMesh({ vertices, triangles: quad.triangles }))).toEqual(['mesh-too-large']);
+    expect(codes(validateMesh({ vertices: quad.vertices, triangles }))).toEqual(['mesh-too-large']);
+    expect(issuesOf(() => solveArap({ vertices, triangles: quad.triangles }, [pin]))).toEqual(['mesh-too-large']);
+    expect(issuesOf(() => solveArap(quad, new Array<PuppetPin>(MAX_VERTICES + 1)))).toEqual(['too-many-pins']);
+  });
+
+  it('bounds maxIterations', () => {
+    expect(issuesOf(() => solveArap(quad, [pin], { maxIterations: MAX_ITERATIONS + 1 }))).toEqual(['invalid-option']);
+    expect(issuesOf(() => solveArap(quad, [pin], { maxIterations: MAX_ITERATIONS }))).toEqual([]);
+  });
+
+  it('refuses a tolerance that would report convergence without converging', () => {
+    for (const tolerance of [1, 5, -1, Number.NaN]) {
+      expect(issuesOf(() => solveArap(quad, [pin], { tolerance }))).toEqual(['invalid-option']);
+    }
+  });
+
+  it('refuses finite coordinates outside the supported range', () => {
+    // Both cross-product terms overflow to Infinity, so the area is NaN and passed every area test.
+    const huge: TriangleMesh = {
+      vertices: [
+        { x: 0, y: 0 },
+        { x: 1e200, y: 1e200 },
+        { x: 1e200, y: 2e200 },
+      ],
+      triangles: [[0, 1, 2]],
+    };
+    expect(codes(validateMesh(huge))).toEqual(['vertex-out-of-range', 'vertex-out-of-range']);
+    const far = { x: MAX_COORDINATE * 2, y: 0 };
+    expect(codes(validatePins(quad, [{ vertex: 0, target: far }]))).toEqual(['pin-target-out-of-range']);
+    expect(codes(validatePins(quad, [{ vertex: 0, target: { x: 0, y: -MAX_COORDINATE } }]))).toEqual([]);
+    const initialPositions = [...quad.vertices];
+    initialPositions[3] = far;
+    expect(issuesOf(() => solveArap(quad, [pin], { initialPositions }))).toEqual(['invalid-initial-positions']);
+  });
+
+  it('refuses sparse initialPositions and triangles without exactly three indices', () => {
+    expect(issuesOf(() => solveArap(quad, [pin], { initialPositions: new Array<Point2>(4) }))).toEqual([
+      'invalid-initial-positions',
+    ]);
+    for (const bad of [
+      [0, 1],
+      [0, 1, 3, 2],
+    ]) {
+      const mesh = { vertices: quad.vertices, triangles: [bad as unknown as Triangle, ...quad.triangles] };
+      expect(codes(validateMesh(mesh))).toContain('triangle-index-out-of-range');
+    }
+  });
+
+  it('refuses a negative or non-finite minRelativeArea, which let collinear triangles through', () => {
+    const collinear: TriangleMesh = {
+      vertices: [
+        { x: 0, y: 0 },
+        { x: 1, y: 0 },
+        { x: 2, y: 0 },
+      ],
+      triangles: [[0, 1, 2]],
+    };
+    for (const minRelativeArea of [Number.NaN, -1, Infinity]) {
+      expect(codes(validateMesh(collinear, { minRelativeArea }))).toContain('invalid-option');
+    }
   });
 });
