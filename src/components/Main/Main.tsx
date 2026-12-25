@@ -48,7 +48,11 @@ import { MoveToolArea } from './MoveToolArea.tsx';
 import { SelectionMarchingAnts } from './SelectionMarchingAnts.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useUnsavedChanges } from '../../contexts/UnsavedChangesContext.tsx';
-import { resizeCanvas } from '../../util/canvas.ts';
+import {
+  applyDisplayBacking,
+  disposeDisplayBacking,
+  useDisplayBackingRevision,
+} from '../../contexts/display-backing.ts';
 import { absoluteViewZoom, DEFAULT_VIEW_STATE, effectiveViewZoom } from '../../contexts/view-state.ts';
 import { useDevicePixelRatio } from '../../hooks/useDevicePixelRatio.ts';
 import { useWorkspaceFitScale } from '../../hooks/useWorkspaceFitScale.ts';
@@ -288,6 +292,7 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
     (SELECTION_PRESERVING_TOOL_NAMES.has(toolName) && selections.some((selection) => selection.isActive));
   const dpr = useDevicePixelRatio();
   const fitScale = useWorkspaceFitScale();
+  const backingRevision = useDisplayBackingRevision();
 
   useLayoutEffect(() => {
     publishDocumentSurfaces(canvasRef, documentId);
@@ -304,11 +309,13 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
     drawAllLayers();
   }, [canvasRef, documentFrame, drawAllLayers, hasImage, layers]);
 
+  useLayoutEffect(() => disposeDisplayBacking, []);
+
   useLayoutEffect(() => {
     const { width, height } = totalSize;
-    if (toolOverlayRef.current) {
-      resizeCanvas(toolOverlayRef.current, width, height, dpr);
+    applyDisplayBacking([toolOverlayRef, rectOverlayRef, selectionAntsOverlayRef], width, height, dpr);
 
+    if (toolOverlayRef.current) {
       const toolCtx = toolOverlayRef.current.getContext('2d');
       toolCtxRef.current = toolCtx;
       if (toolCtx) {
@@ -318,16 +325,12 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
     }
 
     if (rectOverlayRef.current) {
-      resizeCanvas(rectOverlayRef.current, width, height, dpr);
       const rectCtx = rectOverlayRef.current.getContext('2d');
       if (rectCtx) {
         rectCtx.imageSmoothingEnabled = false;
       }
     }
-    if (selectionAntsOverlayRef.current) {
-      resizeCanvas(selectionAntsOverlayRef.current, width, height, dpr);
-    }
-  }, [rectOverlayRef, selectionAntsOverlayRef, toolOverlayRef, totalSize, dpr, documentId]);
+  }, [rectOverlayRef, selectionAntsOverlayRef, toolOverlayRef, totalSize, dpr, documentId, backingRevision]);
 
   const handleDragOver = (event: React.DragEvent) => {
     if (carriesFiles(event.dataTransfer.types)) {
