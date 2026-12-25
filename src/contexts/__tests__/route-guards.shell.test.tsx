@@ -446,6 +446,36 @@ describe('adding pixels as a layer', () => {
     expect(readImageFromClipboard).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['decodes nothing once the photo is parked', true, 0],
+    ['is decoded while the photo stays active', false, 1],
+  ])('a system paste waiting on the clipboard %s', async (_name, parks, decodes) => {
+    renderEditor();
+    openPhoto();
+    const read = deferred<void>();
+    const copied = new Blob(['pixels'], { type: 'image/png' });
+    // jsdom's Blob has no `arrayBuffer`, which the signature check reads before any decode.
+    Object.defineProperty(copied, 'slice', { value: () => ({ arrayBuffer: async () => new ArrayBuffer(4) }) });
+    vi.mocked(readImageFromClipboard).mockImplementation(async ({ decodeImage }) => {
+      await read.promise;
+      // As the real reader does, an image that cannot be decoded is passed over.
+      await decodeImage(copied, 'image/png').catch(() => undefined);
+      return null;
+    });
+    let pasted: Promise<boolean> | undefined;
+    act(() => {
+      pasted = routes.clipboard.pasteSystemClipboardImage();
+    });
+    if (parks) park();
+
+    await act(async () => {
+      read.resolve();
+      await expect(pasted).resolves.toBe(false);
+    });
+
+    expect(loadDocumentFile).toHaveBeenCalledTimes(decodes);
+  });
+
   it('a selection paste builds no canvas from the clipboard the photos share', async () => {
     enterShell();
     send({

@@ -248,7 +248,13 @@ export const useSelectionClipboard = () => {
   async function pasteSystemClipboardImage(scope = captureDocumentRequestScope()): Promise<boolean> {
     // PEWORK-581: the workspace shell takes no paste, so the clipboard is not read or decoded.
     if (isWorkspaceShell() || !isDocumentRequestCurrent(scope)) return false;
-    const image = await readImageFromClipboard({ decodeImage: decodePreflightedClipboardImage });
+    const image = await readImageFromClipboard({
+      // The photo can be parked while the read waits on its permission prompt, so this asks again before decoding.
+      decodeImage: async (blob, mimeType) => {
+        if (isWorkspaceShell()) throw new Error('No photo is active to paste into');
+        return decodePreflightedClipboardImage(blob, mimeType);
+      },
+    });
     if (!image) return false;
 
     if (!isDocumentRequestCurrent(scope)) {
