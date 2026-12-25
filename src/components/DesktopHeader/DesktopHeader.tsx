@@ -267,10 +267,11 @@ const DesktopHeader = () => {
   // The open filter command's dialog. The header stays mounted below 768px (only hidden), so the
   // phone viewport closes the dialog here: there is no phone layout for it. Unmounting it cancels.
   const [filterDialog, setFilterDialog] = useState<FilterMenuType | null>(null);
-  const [canvasSizeOpen, setCanvasSizeOpen] = useState(false);
+  // The document the open Canvas Size dialog was opened for, so it never sizes the one that replaces it.
+  const [canvasSizeFor, setCanvasSizeFor] = useState<string | null>(null);
   const isMobile = useIsMobileViewport();
   if (isMobile && filterDialog !== null) setFilterDialog(null);
-  if (isMobile && canvasSizeOpen) setCanvasSizeOpen(false);
+  if (canvasSizeFor !== null && (isMobile || canvasSizeFor !== canvasSize.documentId)) setCanvasSizeFor(null);
   const toolsMenuRef = useRef<HTMLLIElement>(null);
   const fileMenuRef = useRef<HTMLLIElement>(null);
   const imageMenuRef = useRef<HTMLLIElement>(null);
@@ -398,7 +399,7 @@ const DesktopHeader = () => {
   const canvasSizeRefusal = hasImage ? canvasSize.refusal : null;
   const openCanvasSize = () => {
     closeMenus();
-    setCanvasSizeOpen(true);
+    setCanvasSizeFor(canvasSize.documentId);
   };
 
   const handleAdjustmentCommand = (command: AdjustmentCommand) => {
@@ -771,11 +772,11 @@ const DesktopHeader = () => {
               </li>
             </ul>
           )}
-          {canvasSizeOpen && (
+          {canvasSizeFor !== null && (
             <CanvasSizeDialog
               currentSize={canvasSize.currentSize}
               onApply={canvasSize.applyCanvasSize}
-              onClose={() => setCanvasSizeOpen(false)}
+              onClose={() => setCanvasSizeFor(null)}
             />
           )}
         </li>

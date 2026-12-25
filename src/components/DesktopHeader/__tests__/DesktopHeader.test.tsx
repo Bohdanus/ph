@@ -77,6 +77,7 @@ const invertActiveLayer = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 const invert = vi.hoisted(() => ({ refusal: null as { code: string; message: string } | null }));
 
 const canvasSize = vi.hoisted(() => ({
+  documentId: 'first-document',
   currentSize: { width: 800, height: 600 },
   refusal: null as string | null,
   applyCanvasSize: vi.fn(() => true),
@@ -1188,6 +1189,19 @@ describe('DesktopHeader menu commands', () => {
     openMenu('Image');
 
     expect(screen.queryByTestId('image-menu-image-size-button')).toBeNull();
+  });
+
+  it('closes Canvas Size when another document takes the place of the one it was opened for', () => {
+    renderHeader();
+    openMenu('Image');
+    fireEvent.click(screen.getByTestId('image-menu-canvas-size-button'));
+    try {
+      canvasSize.documentId = 'second-document';
+      openMenu('View');
+      expect(screen.queryByRole('dialog', { name: 'Canvas Size' })).toBeNull();
+    } finally {
+      canvasSize.documentId = 'first-document';
+    }
   });
 
   it('opens Canvas Size from the Image menu, applies it, and returns focus to the menu button', () => {

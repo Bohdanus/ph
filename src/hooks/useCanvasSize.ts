@@ -4,7 +4,7 @@ import { useCurrentTool } from '../contexts/useCurrentTool.tsx';
 
 /** `Image > Canvas Size` for the menu: the reason it is unavailable now, if any, and the command. */
 export const useCanvasSize = () => {
-  const [{ totalSize }] = useStore();
+  const [{ totalSize, documentId }] = useStore();
   const { applyCanvasSize } = useLayers();
   const { toolArgs } = useCurrentTool();
   const refusal =
@@ -12,5 +12,5 @@ export const useCanvasSize = () => {
       ? 'A crop is not finished. Apply or clear it, then use Canvas Size.'
       : null;
 
-  return { currentSize: totalSize, refusal, applyCanvasSize };
+  return { documentId, currentSize: totalSize, refusal, applyCanvasSize };
 };
