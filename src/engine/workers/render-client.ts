@@ -82,6 +82,7 @@ import {
   WorkerProtocolError,
   assertPremultipliedSamples,
   assertTilePayload,
+  requireId,
   requireTileStoreBytes,
   sameIdentity,
   WORKER_PROTOCOL_VERSION,
@@ -255,8 +256,9 @@ export class RenderClient {
   private startWaiter: { resolve: (ok: boolean) => void; timer: ReturnType<typeof setTimeout> } | null = null;
 
   constructor(options: RenderClientOptions) {
-    this.sessionId = options.sessionId;
-    this.documentId = options.documentId;
+    // Refused here: a worker that rejects `initialize` has no identity to answer as, so the start would only time out.
+    this.sessionId = requireId(options.sessionId, 'sessionId');
+    this.documentId = requireId(options.documentId, 'documentId');
     this.createWorker = options.createWorker ?? defaultCreateWorker;
     this.startTimeoutMs = options.startTimeoutMs ?? 10_000;
     this.maxTrackedTileIds = options.maxTrackedTileIds ?? MAX_TRACKED_TILE_IDS;
