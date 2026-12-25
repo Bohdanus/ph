@@ -23,10 +23,35 @@ vi.mock('../../util/document-surfaces.ts', async (importOriginal) => {
       return {
         ...staged,
         cancel: () => {
-          surfaces.cancel();
           staged.cancel();
+          surfaces.cancel();
         },
       };
+    },
+  };
+});
+
+const tickets = vi.hoisted(() => ({ wrap: undefined as undefined | ((ticket: OpenTicket) => OpenTicket) }));
+vi.mock('../open-ticket.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../open-ticket.ts')>();
+  return {
+    ...actual,
+    createOpenTicket: (...args: Parameters<typeof actual.createOpenTicket>) => {
+      const ticket = actual.createOpenTicket(...args);
+      return tickets.wrap?.(ticket) ?? ticket;
+    },
+  };
+});
+
+// Runs after a replacement has committed, so a throw here is a publication failure the store already accepted.
+const textCache = vi.hoisted(() => ({ clear: vi.fn() }));
+vi.mock('../../tools/text.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../tools/text.ts')>();
+  return {
+    ...actual,
+    clearTextRasterCache: () => {
+      textCache.clear();
+      actual.clearTextRasterCache();
     },
   };
 });
@@ -37,7 +62,8 @@ vi.mock('../image-load-save-utils.ts', async (importOriginal) => {
 });
 
 import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
-import { reserveForHolder, type PendingHolder } from '../../engine/memory/workspace-holder-lease.ts';
+import { acquireHolder, reserveForHolder, type PendingHolder } from '../../engine/memory/workspace-holder-lease.ts';
+import type { OpenTicket } from '../open-ticket.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
 import { WorkspaceProvider } from '../WorkspaceContext.tsx';
@@ -143,6 +169,9 @@ describe('second-photo picker integration', () => {
     admissionMock.available = true;
     admissionMock.reserve.mockReset();
     vi.mocked(loadDocumentFile).mockReset();
+    surfaces.cancel.mockReset();
+    textCache.clear.mockReset();
+    tickets.wrap = undefined;
     ledger = new WorkspaceMemoryLedger(1024);
     bitmapClose = vi.fn();
     const reservation = reserveForHolder(ledger, SECOND_SIZE.width * SECOND_SIZE.height * 4);
@@ -174,6 +203,7 @@ describe('second-photo picker integration', () => {
     if (pending?.state === 'pending') pending.fail();
     pending = undefined;
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it('keeps the picker unavailable when admission is off and does not decode', () => {
@@ -348,10 +378,11 @@ describe('second-photo picker integration', () => {
     fireEvent.change(input(), { target: { files: [new File(['png bytes'], name, { type: 'image/png' })] } });
   const bitmapOf = (width: number, height: number) => ({ width, height, close: bitmapClose }) as unknown as ImageBitmap;
 
-  function seedAndPick() {
+  function seedAndPick(seeded: () => void = () => undefined) {
     const view = renderHarness();
     click('Seed A');
     click('Mark A dirty');
+    seeded();
     click('Add Photo');
     pick();
     return view;
@@ -550,6 +581,209 @@ describe('second-photo picker integration', () => {
 
     await waitFor(() => expect(drained).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole('tab', { name: 'b.png' }) === null).toBe(overtaken);
+  });
+
+  const CHARGE = SECOND_SIZE.width * SECOND_SIZE.height * 4;
+  const OTHER_BYTES = 100;
+
+  function otherHolder() {
+    const other = acquireHolder(ledger, {}, OTHER_BYTES);
+    if (!other.ok) throw new Error('test holder failed');
+    return other.lease;
+  }
+
+  function grantAgain(wrap: (pending: PendingHolder) => PendingHolder = (held) => held) {
+    const next = reserveForHolder(ledger, CHARGE);
+    if (!next.ok) throw new Error('test reservation failed');
+    admissionMock.reserve.mockResolvedValue({
+      ok: true,
+      ...SECOND_SIZE,
+      finalBytes: CHARGE,
+      peakExtraBytes: 0,
+      pending: wrap(next.pending),
+      isCurrent: () => true,
+    });
+  }
+
+  /** The ticket adopts the bitmap, then `addPhoto` declines it because text is being composed. */
+  async function failAfterAdoption(inject: () => void = () => undefined) {
+    const finish = holdDecode();
+    // After the seed: seeding A also disposes a document, which must not take the fault.
+    seedAndPick(inject);
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalled());
+    fireEvent.compositionStart(document.body);
+    try {
+      await finish();
+      await screen.findByRole('status');
+    } finally {
+      fireEvent.compositionEnd(document.body);
+    }
+  }
+
+  /** A is as it was, `held` bytes stay charged beside the unrelated holder, and the next add works. */
+  async function expectRecovered(message: string, held: number, other: { state: string }) {
+    await expectRefusedKeeping(message, held);
+    expect(screen.getByTestId('live-dirty')).toHaveTextContent('true');
+    expect(other.state).toBe('active');
+
+    tickets.wrap = undefined;
+    grantAgain();
+    click('Add Photo');
+    pick('next.png');
+    await screen.findByRole('tab', { name: 'next.png' });
+    expect(ledger.snapshot().availableBytes).toBe(1024 - OTHER_BYTES - held - CHARGE);
+    fireEvent.click(screen.getByRole('tab', { name: /a\.png/ }));
+    await waitFor(() => expect(screen.getByTestId('live-document')).toHaveTextContent('photo-a'));
+    expect(screen.getByTestId('live-size')).toHaveTextContent('4x3');
+    expect(screen.getByTestId('live-dirty')).toHaveTextContent('true');
+  }
+
+  async function expectRefusedKeeping(message: string, held: number) {
+    expect(await screen.findByRole('status')).toHaveTextContent(message);
+    expect(screen.getByTestId('live-document')).toHaveTextContent('photo-a');
+    expect(screen.queryByRole('tab', { name: 'b.png' })).toBeNull();
+    expect(addButton()).toBeEnabled();
+    expect(ledger.snapshot().availableBytes).toBe(1024 - OTHER_BYTES - held);
+  }
+
+  const boom = new Error('cleanup fault');
+  const fail = () => {
+    throw boom;
+  };
+
+  it.each<[string, number, () => void]>([
+    [
+      'document disposal',
+      CHARGE,
+      () => {
+        const registry = getAssetRegistry();
+        const dispose = registry.disposeDocument.bind(registry);
+        vi.spyOn(registry, 'disposeDocument').mockImplementationOnce((id) => {
+          dispose(id);
+          fail();
+        });
+      },
+    ],
+    ['staged surface cancel', CHARGE, () => surfaces.cancel.mockImplementationOnce(fail)],
+    ['bitmap close', CHARGE, () => bitmapClose.mockImplementationOnce(fail)],
+    [
+      'ticket settlement',
+      0,
+      () => {
+        tickets.wrap = (ticket) => {
+          let reads = 0;
+          return {
+            ...ticket,
+            get state() {
+              // The first read after adoption is the provider's own check; the next one is cleanup's.
+              if (ticket.state !== 'pending' && ++reads > 1) fail();
+              return ticket.state;
+            },
+          };
+        };
+      },
+    ],
+  ])('recovers when %s throws after adoption', async (_step, held, inject) => {
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const other = otherHolder();
+
+    await failAfterAdoption(inject);
+
+    expect(surfaces.cancel).toHaveBeenCalledTimes(1);
+    expect(bitmapClose).toHaveBeenCalledTimes(1);
+    expect(reported).toHaveBeenCalledWith(expect.stringContaining('Add Photo cleanup failed'), boom);
+    await expectRecovered('Finish the current edit', held, other);
+  });
+
+  it('keeps the charge and records the fault when giving the charge back throws', async () => {
+    const other = otherHolder();
+    grantAgain((held) => ({
+      ...held,
+      get state() {
+        return held.state;
+      },
+      acquire: (identity) => {
+        const acquired = held.acquire(identity);
+        return acquired.ok ? { ok: true, lease: { ...acquired.lease, release: fail } } : acquired;
+      },
+    }));
+    // The reservation from `beforeEach` is not used here.
+    pending!.fail();
+
+    await failAfterAdoption();
+
+    expect(getAssetRegistry().releaseFailures.map((failure) => failure.error)).toContain(boom);
+    await expectRecovered('Finish the current edit', CHARGE, other);
+  });
+
+  it('recovers when settling a reservation that was never adopted throws', async () => {
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const other = otherHolder();
+    vi.mocked(loadDocumentFile).mockRejectedValueOnce(new Error('PNG decode failed.'));
+    tickets.wrap = (ticket) => ({
+      ...ticket,
+      get state() {
+        return ticket.state;
+      },
+      fail,
+    });
+
+    seedAndPick();
+
+    await screen.findByRole('status');
+    expect(reported).toHaveBeenCalledWith(expect.stringContaining('Add Photo cleanup failed'), boom);
+    await expectRecovered('PNG decode failed.', CHARGE, other);
+  });
+
+  it('keeps the reservation while a bitmap that was never adopted will not close', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const other = otherHolder();
+    vi.mocked(globalThis.createImageBitmap).mockResolvedValueOnce(bitmapOf(SECOND_SIZE.width, 4));
+    bitmapClose.mockImplementationOnce(fail);
+
+    seedAndPick();
+
+    await screen.findByRole('status');
+    await expectRecovered('did not match its PNG header', CHARGE, other);
+  });
+
+  it('keeps the accepted photo and its charge when publication throws after the store took it', async () => {
+    renderHarness();
+    click('Seed A');
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    click('Add Photo');
+    textCache.clear.mockImplementationOnce(fail);
+    pick();
+
+    expect(await screen.findByRole('status')).toHaveTextContent('workspace cleanup reported an error');
+    expect(screen.getByRole('tab', { name: 'b.png' })).toBeInTheDocument();
+    expect(screen.getByTestId('live-file')).toHaveTextContent('b.png');
+    expect(bitmapClose).not.toHaveBeenCalled();
+    expect(dispose).not.toHaveBeenCalled();
+    expect(ledger.snapshot().availableBytes).toBe(1024 - CHARGE);
+    expect(addButton()).toBeEnabled();
+  });
+
+  it('leaves a newer pick busy when an older one finishes late', async () => {
+    renderHarness();
+    click('Seed A');
+    const finishOld = holdDecode();
+    click('Add Photo');
+    pick('old.png');
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(1));
+    fireEvent(input(), new Event('cancel'));
+    grantAgain();
+    const finishNew = holdDecode();
+    click('Add Photo');
+    pick('new.png');
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(2));
+
+    await finishOld();
+
+    expect(addButton()).toBeDisabled();
+    expect(screen.queryByRole('status')).toBeNull();
+    await finishNew();
+    expect(await screen.findByRole('tab', { name: 'new.png' })).toBeInTheDocument();
   });
 
   it('takes the message away on its own', async () => {

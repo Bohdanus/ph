@@ -239,8 +239,8 @@ const REVIEWED = {
   },
   'ci-pinned-citation-range.test.mjs': {
     scope:
-      'Throwaway git repositories are created and written only inside unique OS temporary directories that are removed afterwards; spawned children are git and the citation checker under test.',
-    patterns: `filesystem-write:rmSync=1 filesystem-write:mkdtempSync=1 subprocess:execFileSync=3 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=1 subprocess:spawnSync=1`,
+      'Throwaway git repositories are created and written only inside unique OS temporary directories that are removed afterwards; spawned children are git, the citation checker under test, and bash running the citation step of ci.yml with its working directory set to such a repository. The step runs through a link to the real scripts directory, created inside the fixture and removed (the link, not its target) after each run.',
+    patterns: `filesystem-write:rmSync=2 filesystem-write:mkdtempSync=1 subprocess:execFileSync=3 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=1 subprocess:spawnSync=3 filesystem-write:symlinkSync=1`,
   },
   'check-ts-project-inventory.test.mjs': {
     scope:

@@ -685,7 +685,10 @@ export const useLayers = () => {
     // For a replacement only: the user's yes to discarding the document, re-checked at the point of publication.
     approval?: ReplacementApproval,
     // For a replacement only: the file's pixels per inch, which is the document's and not the layer's.
-    resolution?: number
+    resolution?: number,
+    // Called once the published document references the raster, which the caller must then leave open. This can happen
+    // before a later step throws, so a caller that closes a refused raster needs it as well as the result.
+    onBitmapAccepted?: () => void
   ) => {
     // A document gesture owns its in-flight preview until its pointer-up/cancel
     // path decides whether to publish it. Do not let an append commit that draft
@@ -774,6 +777,7 @@ export const useLayers = () => {
         currentLayers
       );
       transferred = true;
+      onBitmapAccepted?.();
       // The layer, source and history aliases name the same raster.
       adoptLayerBitmaps([bitmap]);
       return true;
@@ -781,6 +785,7 @@ export const useLayers = () => {
       if (!transferred) {
         if (publication && isPublishedImage(publication.layerId, bitmap, publication.history)) {
           // A post-publication failure leaves the new layer and history live.
+          onBitmapAccepted?.();
           adoptLayerBitmaps([bitmap]);
         } else if (ownsMaterializedBitmap) {
           (bitmap as ImageBitmap).close();

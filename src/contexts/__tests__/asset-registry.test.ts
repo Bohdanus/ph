@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { BitmapSource } from '../general-types.ts';
+import type { Layer } from '../layer-types.ts';
 import { AssetRegistry } from '../asset-registry.ts';
+import { convertLayer } from '../history-adapter.ts';
 
 function createOwnedBitmap(width = 1, height = 1) {
   const close = vi.fn();
@@ -1415,5 +1417,139 @@ describe('AssetRegistry byte accounting inputs (PEWORK-1226)', () => {
     expect(exact.close).toHaveBeenCalledOnce();
     expect(over.close).not.toHaveBeenCalled();
     registry.shutdown();
+  });
+});
+
+describe('AssetRegistry source identity (PEWORK-1225)', () => {
+  it('keeps the first snapshot of a redrawn canvas until the asset is released', () => {
+    const registry = new AssetRegistry();
+    const canvas = document.createElement('canvas');
+    canvas.width = 10;
+
+    const id = registry.registerBaseline('document-a', canvas);
+    canvas.width = 20;
+
+    expect(registry.registerBaseline('document-a', canvas)).toBe(id);
+    expect(registry.registerBaseline('document-b', canvas)).toBe(id);
+    expect(registry.getRecord(id)?.width).toBe(10);
+
+    registry.disposeDocument('document-a');
+    registry.disposeDocument('document-b');
+    const recaptured = registry.registerBaseline('document-a', canvas);
+    expect(recaptured).not.toBe(id);
+    expect(registry.getRecord(recaptured)?.width).toBe(20);
+    registry.shutdown();
+  });
+
+  it('does not recapture a redrawn canvas on async re-registration', async () => {
+    const registry = new AssetRegistry();
+    const canvas = document.createElement('canvas');
+    canvas.width = 10;
+    const capture = vi.fn((source: HTMLCanvasElement) => Promise.resolve(createOwnedBitmap(source.width).bitmap));
+    vi.stubGlobal('createImageBitmap', capture);
+
+    const id = await registry.registerBaselineAsync('document-a', canvas);
+    canvas.width = 20;
+
+    await expect(registry.registerBaselineAsync('document-a', canvas)).resolves.toBe(id);
+    expect(registry.getRecord(id)?.width).toBe(10);
+    expect(capture).toHaveBeenCalledOnce();
+    registry.shutdown();
+  });
+
+  it.each([
+    ['earlier', 0, 10],
+    ['later', 1, 20],
+  ])('gives both overlapping captures the %s one when it settles first', async (_label, winner, width) => {
+    const registry = new AssetRegistry();
+    const canvas = document.createElement('canvas');
+    const captures: Array<{ settle: () => void; close: ReturnType<typeof vi.fn> }> = [];
+    vi.stubGlobal('createImageBitmap', (source: HTMLCanvasElement) => {
+      const pending = deferred<ImageBitmap>();
+      const { bitmap, close } = createOwnedBitmap(source.width);
+      captures.push({ settle: () => pending.resolve(bitmap), close });
+      return pending.promise;
+    });
+
+    canvas.width = 10;
+    const earlier = registry.registerBaselineAsync('document-a', canvas);
+    canvas.width = 20;
+    const later = registry.registerBaselineAsync('document-b', canvas);
+    const registrations = [earlier, later];
+    captures[winner]!.settle();
+    const id = await registrations[winner]!;
+    captures[1 - winner]!.settle();
+
+    await expect(registrations[1 - winner]).resolves.toBe(id);
+    expect(registry.getRecord(id)?.width).toBe(width);
+    expect(captures[1 - winner]!.close).toHaveBeenCalledOnce();
+    expect(captures[winner]!.close).not.toHaveBeenCalled();
+
+    registry.disposeDocument('document-a');
+    expect(captures[winner]!.close).not.toHaveBeenCalled();
+    registry.disposeDocument('document-b');
+    expect(captures[winner]!.close).toHaveBeenCalledOnce();
+    expect(captures[1 - winner]!.close).toHaveBeenCalledOnce();
+  });
+
+  it('never closes a bitmap first borrowed, even when another document later asks to adopt it', () => {
+    const registry = new AssetRegistry();
+    const { bitmap, close } = createOwnedBitmap();
+
+    const id = registry.registerBaseline('document-a', bitmap, { ownership: 'borrow' });
+    expect(registry.registerBaseline('document-b', bitmap, { ownership: 'adopt' })).toBe(id);
+    expect(registry.getRecord(id)?.ownership).toBe('borrow');
+
+    registry.disposeDocument('document-a');
+    registry.disposeDocument('document-b');
+    registry.shutdown();
+    expect(registry.getRecord(id)).toBeUndefined();
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it('closes a bitmap first adopted once, only after every document and lease let go', async () => {
+    const registry = new AssetRegistry();
+    const { bitmap, close } = createOwnedBitmap();
+
+    const id = registry.registerBaseline('document-a', bitmap, { ownership: 'adopt' });
+    expect(registry.registerBaseline('document-b', bitmap, { ownership: 'borrow' })).toBe(id);
+    expect(registry.getRecord(id)?.ownership).toBe('adopt');
+    const lease = await registry.resolve(id);
+
+    registry.disposeDocument('document-a');
+    registry.disposeDocument('document-b');
+    expect(close).not.toHaveBeenCalled();
+    lease.release();
+    lease.release();
+    registry.shutdown();
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('borrows the layer raster that history conversion registers', () => {
+    const registry = new AssetRegistry();
+    const { bitmap, close } = createOwnedBitmap(4, 4);
+    const layer: Layer = {
+      id: 'layer',
+      name: 'Layer',
+      bitmap,
+      tmpCanvas: null,
+      isBedrock: false,
+      visible: true,
+      opacity: 1,
+      fillOpacity: 1,
+      locked: false,
+      blendMode: 'source-over',
+      order: 0,
+      pos: { x: 0, y: 0, width: 4, height: 4 },
+      presentationBounds: null,
+      operations: [],
+    };
+
+    const { source } = convertLayer(layer, 'document-a', registry);
+    if (source.kind !== 'raster') throw new Error(`Expected a raster source, got ${source.kind}`);
+    expect(registry.getRecord(source.assetId)?.ownership).toBe('borrow');
+
+    registry.shutdown();
+    expect(close).not.toHaveBeenCalled();
   });
 });

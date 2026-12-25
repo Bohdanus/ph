@@ -1472,4 +1472,33 @@ describe('a disposal that throws after the transition is published', () => {
     for (const cache of [cacheA, cacheB, survivor]) expect(closeOf(cache)).toHaveBeenCalledTimes(1);
     expect(reported).toHaveBeenCalledWith(expect.any(String), failure);
   });
+
+  it('publishes the valid promotion when closing a superseded one fails', async () => {
+    const stale = createMockImageBitmap(100, 80);
+    const live = createMockImageBitmap(100, 80);
+    const staged = createMockOffscreenCanvas(100, 80);
+    closeOf(stale).mockImplementationOnce(() => {
+      throw failure;
+    });
+    const probe = renderWithProbe();
+    replaceDocument(probe.dispatch(), { [layerId]: layerWithCanvas(layerId, staged) });
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    act(() => {
+      probe.dispatch()({
+        type: 'PROMOTE_LAYER_PRESENTATIONS',
+        payload: {
+          promotions: [
+            { layerId: secondLayerId, canvas: createMockOffscreenCanvas(100, 80), bitmap: stale },
+            { layerId, canvas: staged, bitmap: live },
+          ],
+        },
+      });
+    });
+
+    expect(probe.store().layers[layerId]?.bitmap).toBe(live);
+    expect(closeOf(stale)).toHaveBeenCalledTimes(1);
+    expect(closeOf(live)).not.toHaveBeenCalled();
+    expect(reported).toHaveBeenCalledWith(expect.any(String), failure);
+  });
 });
