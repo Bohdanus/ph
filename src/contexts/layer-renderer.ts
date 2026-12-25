@@ -10,6 +10,7 @@ import type { ToolArgs } from './tool-types.ts';
 import { findToolProcessor, type CreatorToolParams } from '../tools/toolProcessors.ts';
 import type { DocumentSample } from '../tools/documentSample.ts';
 import { documentFrameSize, type DocumentFrame } from './document-frame.ts';
+import { forgetPaintedDocument } from './painted-document.ts';
 import { recordLayerRenderTelemetry, type LayerRenderOutcome } from './render-telemetry.ts';
 import {
   CanvasFilterUnsupportedError,
@@ -702,6 +703,7 @@ function drawLayersToCanvasAttempt(
         return false;
       }
       needsRestore = true;
+      forgetPaintedDocument(canvas);
       resizeCanvas(canvas, size.width, size.height, backingScale);
       const context = canvas.getContext('2d');
       if (!context) {

@@ -35,6 +35,7 @@ import {
   insertLayerRecordAfter,
 } from './layer-utils.ts';
 import { composeDocumentSample, drawLayerSource, drawLayersToCanvas } from './layer-renderer.ts';
+import { markPaintedDocument } from './painted-document.ts';
 import { createSmudgePreviewSession, type SmudgePreviewSession } from '../tools/smudge-preview-session.ts';
 import { requiresDocumentSample, type DocumentSample } from '../tools/documentSample.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
@@ -2310,6 +2311,8 @@ export const useLayers = () => {
             canvas,
             previewLayerIds.some((id) => previewLayersRef.current[id]?.previewType === 'small-caps-text-draft')
           );
+          // A preview is provisional: only committed pixels may be read back as this document's.
+          if (!hasPreview) markPaintedDocument(canvas, documentId);
           setDevPaintState(durableProjection ? 'durable' : 'legacy', durableProjection?.historyCursor ?? historyIndex);
           return 'rendered';
         } else {

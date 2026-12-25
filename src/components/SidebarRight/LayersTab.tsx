@@ -536,6 +536,10 @@ export default function LayersTab() {
   const dragImageRef = useRef<HTMLDivElement>(null);
   const dragImageNameRef = useRef<HTMLSpanElement>(null);
 
+  // The photo stays on screen while a name is being typed: leaving would drop the draft.
+  const isRenaming = editingLayerId !== null && layers[editingLayerId] !== undefined;
+  useLayoutEffect(() => (isRenaming ? beginLayerWork(documentId) : undefined), [documentId, isRenaming]);
+
   useLayoutEffect(() => {
     if (!editingLayerId || !focusNameOnEditRef.current) return;
     focusNameOnEditRef.current = false;

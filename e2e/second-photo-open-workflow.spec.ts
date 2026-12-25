@@ -216,6 +216,36 @@ async function documentPixels(page: Page): Promise<{ width: number; height: numb
   });
 }
 
+/** The picture in a carousel tile, read back at points given as fractions of its size. */
+async function tileColors(page: Page, index: number, points: readonly (readonly [number, number])[]) {
+  return page
+    .getByRole('tab')
+    .nth(index)
+    .getByTestId('photo-carousel-thumb')
+    .evaluate(async (element, at) => {
+      const image = element as HTMLImageElement;
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      const context = canvas.getContext('2d')!;
+      context.drawImage(image, 0, 0);
+      return {
+        longestEdge: Math.max(image.naturalWidth, image.naturalHeight),
+        colors: at.map(([x, y]) => {
+          const [r, g, b] = context.getImageData(
+            Math.floor(x * canvas.width),
+            Math.floor(y * canvas.height),
+            1,
+            1
+          ).data;
+          // The thumbnail is lossy, so each channel is only told apart as dark or light.
+          return [r, g, b].map((channel) => (channel! > 127 ? 1 : 0)).join('');
+        }),
+      };
+    }, points);
+}
+
 const PNG_EXPORT: ExportFormat = { label: 'PNG', extension: '.png', verification: 'browser-pixels' };
 const TEST_OPEN_LEDGER_BUDGET_BYTES = 64 * 64 * 4;
 /** Closing the active photo shows a neighbour of the same size, which is estimated at six of its surfaces. */
@@ -360,6 +390,43 @@ test.describe('real editor second-photo opening and closing', () => {
     await expect(getUndoButton(page)).toBeEnabled();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect.poll(() => ledgerAvailableBytes(page)).toBe(baselineBytes + TEST_NEIGHBOR_BYTES);
+  });
+
+  test('each open photo has its own picture on its tile, refreshed by its own edits only', async ({
+    page,
+  }, testInfo) => {
+    const { pngA, pngB } = await createSameNamePhotos(testInfo);
+    await setTestWorkspaceLedger(page, TEST_OPEN_LEDGER_BUDGET_BYTES + TEST_NEIGHBOR_BYTES);
+    await openFirstPhoto(page, pngA);
+    await addSecondPhoto(page, pngB);
+
+    // Left and right of the upper part of each photo: red and blue for A, their negatives for B.
+    const halves = [
+      [0.25, 0.2],
+      [0.75, 0.2],
+    ] as const;
+    await expect(page.getByRole('tablist').getByTestId('photo-carousel-thumb')).toHaveCount(2);
+    await expect.poll(() => tileColors(page, 0, halves)).toEqual({ longestEdge: 64, colors: ['100', '001'] });
+    await expect.poll(() => tileColors(page, 1, halves)).toEqual({ longestEdge: 64, colors: ['011', '110'] });
+
+    const tabs = page.getByRole('tab');
+    await tabs.nth(0).click();
+    await expect(tabs.nth(0)).toHaveAttribute('aria-selected', 'true');
+    const stroke = [[0.4, 0.5]] as const;
+    expect((await tileColors(page, 0, stroke)).colors).toEqual(['100']);
+    await drawStroke(page, '#00ff00', 0.5);
+    await expect.poll(async () => (await tileColors(page, 0, stroke)).colors).toEqual(['010']);
+    expect((await tileColors(page, 1, halves)).colors).toEqual(['011', '110']);
+    // A History step repaints by another route; the tile follows it too.
+    await getUndoButton(page).click();
+    await expect.poll(async () => (await tileColors(page, 0, stroke)).colors).toEqual(['100']);
+    await getRedoButton(page).click();
+    await expect.poll(async () => (await tileColors(page, 0, stroke)).colors).toEqual(['010']);
+
+    await tabs.nth(1).click();
+    await expect(tabs.nth(1)).toHaveAttribute('aria-selected', 'true');
+    expect((await tileColors(page, 0, stroke)).colors).toEqual(['010']);
+    expect((await tileColors(page, 1, halves)).colors).toEqual(['011', '110']);
   });
 
   test('closing a dirty parked photo leaves the dirty active photo and its history intact', async ({

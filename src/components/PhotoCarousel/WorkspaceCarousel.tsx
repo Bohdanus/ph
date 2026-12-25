@@ -5,6 +5,7 @@ import { getWorkspaceLedger } from '../../contexts/open-admission-gate.ts';
 import PhotoCarousel from './PhotoCarousel.tsx';
 import { displayLabels } from './photoLabels.ts';
 import { usePressGuard } from './pressGuard.ts';
+import { thumbnailKey, useWorkspaceThumbnails } from './useWorkspaceThumbnails.ts';
 
 const SWITCH_BUSY = 'Could not switch photos. Finish the current edit and try again.';
 const OPEN_BUSY = 'Could not open this photo. Finish the current edit and try again.';
@@ -47,6 +48,8 @@ export default function WorkspaceCarousel() {
   const request = useRef(0);
   const opening = useRef(false);
   const pressing = usePressGuard();
+  // Nothing new while memory is short: after a refused close, and in the shell that closing without a neighbour leaves.
+  const thumbnails = useWorkspaceThumbnails(snapshot.sessions, offer !== null || snapshot.activeId === null);
   useEffect(
     () => () => {
       request.current++;
@@ -82,6 +85,7 @@ export default function WorkspaceCarousel() {
         ? live.hasUnsavedChanges
         : session.data.hasUnsavedChanges,
     unfinished: unfinished.includes(session.id),
+    thumbnailUrl: thumbnails.get(thumbnailKey(session)),
   }));
   const names = displayLabels(photos);
   const nameAt = (id: string) => names[photos.findIndex((photo) => photo.id === id)]?.text ?? '';

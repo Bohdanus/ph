@@ -255,7 +255,7 @@ const ALLOWED_SITES: readonly Entry[] = [
     count: 1,
     kind: 'preview-only',
     reason:
-      'Photo carousel thumbnails (PEWORK-1024): decodes a Blob at a size of at most 256 px on the long edge so a cell can show the photo, then encodes that to a small WebP for an object URL. It is a display preview: the result is never loaded into a document, a layer or a saved file, so a 16-bit source reduced to 8 bits here loses nothing that is kept. Nothing feeds it yet; the owner of the multi-image work chooses the source.',
+      'Photo carousel thumbnails (PEWORK-1024): decodes a Blob at a size of at most 256 px on the long edge so a cell can show the photo, then encodes that to a small WebP for an object URL. It is a display preview: the result is never loaded into a document, a layer or a saved file, so a 16-bit source reduced to 8 bits here loses nothing that is kept. The carousel does not feed it a Blob: its source is a small canvas copied from the live document canvas (useWorkspaceThumbnails.ts).',
   },
   // ---- OPEN and DROP: what happens to the decoded image ------------------------------------------
   {
