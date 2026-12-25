@@ -232,6 +232,33 @@ describe('paragraph text to point text', () => {
   });
 });
 
+describe('conversion with a fixed leading', () => {
+  const steps = (args: TextToolArgs) => {
+    const ys = drawn(args).map(({ y }) => y);
+    return ys.slice(1).map((y, index) => y - ys[index]!);
+  };
+
+  it.each(ALIGNMENTS)('keeps every baseline from point text and back (%s aligned)', (align) => {
+    const point = pointText({ text: 'one\ntwo\nthree', align, leading: 55 });
+    expect(steps(point)).toEqual([55, 55]);
+
+    const paragraph = converted(point);
+    expect(paragraph.leading).toBe(55);
+    expectSameDrawing(paragraph, point);
+    expectSameDrawing(converted(paragraph), point);
+  });
+
+  // 12 is under the measurer's 16 of ascent.
+  it.each([12, 55])('keeps every baseline from wrapped paragraph text (leading %s)', (leading) => {
+    const paragraph = paragraphText({ text: 'The quick brown fox jumps over the lazy dog', leading });
+    const point = converted(paragraph);
+
+    expect(steps(point)).toEqual([leading, leading, leading, leading]);
+    expectSameDrawing(point, paragraph);
+    expectSameDrawing(converted(point), paragraph);
+  });
+});
+
 describe('caretAfterConversion', () => {
   it.each([
     ['single space at a wrap', 'Hello world', 'Hello\nworld', 8, 8],

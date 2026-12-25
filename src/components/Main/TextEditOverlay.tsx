@@ -640,6 +640,12 @@ export const TextEditOverlay = () => {
     transformStr = `rotate(${args.angle}deg)`;
   }
 
+  const css = domOverlayStyle(measureCtx, style, scale);
+  // CSS refuses a negative padding, which a fixed leading well above the ink asks for. An empty block
+  // before the text takes the negative part, so the box, its hit area and its rotation stay put.
+  const lift = style.leading === undefined ? 0 : Math.min(0, Number.parseFloat(css.paddingTop));
+  if (lift < 0) css.paddingTop = '0px';
+
   return (
     <div
       ref={hostRef}
@@ -652,12 +658,14 @@ export const TextEditOverlay = () => {
       aria-multiline="true"
       aria-label="Type layer text"
       spellCheck={false}
+      className={lift < 0 ? "before:block before:content-[''] before:mb-[var(--text-lift)]" : undefined}
       onInput={handleInput}
       onPaste={handlePaste}
       onKeyDown={handleKeyDown}
       onKeyUp={handleKeyUp}
       onClick={handleClick}
       style={{
+        ...(lift < 0 ? { ['--text-lift' as string]: `${lift}px` } : {}),
         pointerEvents: 'auto',
         position: 'absolute',
         left: `${(fit?.offsetX ?? 0) + rect.x1 * scale}px`,
@@ -677,7 +685,7 @@ export const TextEditOverlay = () => {
         // top edge. Clipping it would show less type than Photoshop shows, and the paragraph box is
         // allowed to overflow in Adobe anyway — that is what the overflow icon reports.
         overflow: 'visible',
-        ...domOverlayStyle(measureCtx, style, scale),
+        ...css,
         ...(canvasOwnsSmallCapsPreview
           ? {
               color: 'transparent',

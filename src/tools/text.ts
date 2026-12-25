@@ -72,20 +72,19 @@ export const TRACKING_MAX = 1000;
  * `JustificationProperties.autoLeadingAmount` defaults to `120` and is configured in the
  * Paragraph panel's flyout under *Justification…*, not in Preferences
  * (https://developer.adobe.com/photoshop/uxp/2022/ps_reference/objects/options/justificationproperties/).
- * This app's `lineHeight` is a ratio rather than an absolute baseline-to-baseline distance, so
- * the default reproduces the 120% and the semantics stay divergent.
+ * This app's `lineHeight` is a ratio, so the default reproduces the 120%. A fixed distance is the
+ * separate `leading` field, and its absence is this app's Auto.
  */
 export const AUTO_LEADING = 1.2;
 export const NEUTRAL_TEXT_ANGLE = 0;
 
 /**
- * The leading range the options bar offers, and the bounds a corrupt record is folded into.
+ * The range of the Line Height RATIO the options bar offers.
  *
  * **A RECONSTRUCTION, NOT AN ADOBE FIGURE.** Adobe's leading is an absolute baseline-to-baseline
- * distance or *Auto*, not a multiplier, so there is no Adobe range to copy — the requirement doc
- * (`TEXT_TOOL_REQUIREMENTS.md` §5, §16 item 9) carries the divergence and the case for making it
- * a length. The numbers are the app's own, and they live here rather than inline in the bar
- * because `resolveTextStyle` needs the same two numbers to fold a corrupt record into, and two
+ * distance or *Auto*, not a multiplier, so there is no Adobe range to copy — the distance is the
+ * `leading` field, bounded by {@link LEADING_MAX}. The numbers are the app's own, and they live
+ * here rather than inline in the bar because the settings validator needs the same two, and two
  * copies of a range is one copy too many.
  *
  * The floor is not arbitrary in the way it looks: below roughly `0.85` the line step falls under
@@ -96,6 +95,14 @@ export const NEUTRAL_TEXT_ANGLE = 0;
  */
 export const MIN_LINE_HEIGHT = 0.5;
 export const MAX_LINE_HEIGHT = 2.25;
+
+/**
+ * A fixed leading is a baseline-to-baseline distance in the unit `fontSize` is in. The maximum is
+ * Adobe's `CharacterStyle.leading`, `0..4999.99`. Adobe's minimum is 0; this app's is the size
+ * field's, so that every value the field takes keeps the lines apart.
+ */
+export const LEADING_MIN = 0.01;
+export const LEADING_MAX = 4999.99;
 
 /**
  * The text a new type layer is born with, and the text that is **selected** when it appears.
@@ -196,6 +203,11 @@ export type TextToolArgs = {
   fontSize: number;
   italic: boolean;
   lineHeight: number;
+  /**
+   * A fixed baseline-to-baseline distance, in the unit of `fontSize`. Absent means the distance is
+   * `fontSize * lineHeight`. The key is stored only while the user has set a value.
+   */
+  leading?: number;
   text?: string;
   rect?: RectXYSorted | null;
   /** Per-layer rotation in degrees; the active tool resets it when the draft closes. */
@@ -246,6 +258,8 @@ export type ResolvedTextStyle = {
   fontFamily: string;
   fontSize: number;
   italic: boolean;
+  /** Present only when a fixed leading is set; read the line step through {@link textLineStep}. */
+  leading?: number;
   lineHeight: number;
   smallCaps: boolean;
   strikethrough: boolean;
@@ -293,6 +307,10 @@ function finiteInRangeOr(value: number | undefined, min: number, max: number, fa
 }
 
 export function resolveTextStyle(args: TextToolArgs): ResolvedTextStyle {
+  // A record with no usable number has no fixed leading; a number outside the range is clamped.
+  const leading = Number.isFinite(args.leading)
+    ? finiteInRangeOr(args.leading, LEADING_MIN, LEADING_MAX, LEADING_MIN)
+    : undefined;
   return {
     align: args.align,
     allCaps: args.allCaps ?? false,
@@ -309,6 +327,7 @@ export function resolveTextStyle(args: TextToolArgs): ResolvedTextStyle {
     // non-finite leading is undrawable, and it is undrawable SILENTLY: every baseline becomes
     // `NaN` and `fillText` draws nothing at all.
     lineHeight: finiteOr(args.lineHeight, AUTO_LEADING),
+    ...(leading === undefined ? {} : { leading }),
     smallCaps: args.smallCaps ?? false,
     strikethrough: args.strikethrough ?? false,
     // Range-folded too, and the reason is concrete: `tracking: 1e9` produced a `trackingPx` of
@@ -319,6 +338,11 @@ export function resolveTextStyle(args: TextToolArgs): ResolvedTextStyle {
     tracking: finiteInRangeOr(args.tracking, TRACKING_MIN, TRACKING_MAX, 0),
     underline: args.underline ?? false,
   };
+}
+
+/** The baseline-to-baseline distance: the fixed leading when one is set, else `fontSize * lineHeight`. */
+export function textLineStep(style: Pick<ResolvedTextStyle, 'fontSize' | 'lineHeight' | 'leading'>): number {
+  return style.leading ?? style.fontSize * style.lineHeight;
 }
 
 /**
@@ -570,7 +594,7 @@ function finiteMetric(value: number | undefined, fallbackEm: number, fontSize: n
 /**
  * Distance from the top of a line box down to that line's baseline.
  *
- * The line box is `fontSize * lineHeight` tall and the font's own ascent fills it from the top, so
+ * The font's own ascent fills the first line from the top, whatever the line step, so
  * the baseline is `ascent` below the line's top. `fontBoundingBoxAscent` is the font's ascent as
  * Chrome reports it (58px for Arial at 64px, 0.90625em) and it is size-dependent, which is why it
  * is measured per render rather than assumed to be a constant fraction.
@@ -961,6 +985,10 @@ export function layoutText(
 /**
  * The height a box has to be to hold `lineCount` lines of this type, padding included.
  *
+ * With a fixed leading the first line keeps the box it has without one, and each further line adds
+ * exactly one leading: a leading is the distance BETWEEN baselines, so it moves no single line, and
+ * a small one cannot crop the last line.
+ *
  * **The box has to contain the INK, and the ink is taller than the line spacing whenever the leading
  * is under the font's own ascent.** The first baseline sits at `y1 + TEXT_PADDING + ascent`, so a
  * leading whose step is under that ascent put the baseline BELOW the box the layer is sized from —
@@ -978,11 +1006,15 @@ export function requiredHeightForLines(
   style: ResolvedTextStyle,
   lineCount: number
 ): number {
-  const lineStep = style.fontSize * style.lineHeight;
   // Styled for the same reason `layoutText` is: the ink term is the font's own ascent, so measuring
   // it on an unstyled context returns the ascent of whatever face that context happens to wear.
   const ink = ctx ? withTextStyle(ctx, style, () => inkHeight(ctx, style)) : 0;
-  return Math.max(lineCount * lineStep, ink) + TEXT_PADDING * 2;
+  const lineStep = textLineStep(style);
+  const lines =
+    style.leading === undefined
+      ? Math.max(lineCount * lineStep, ink)
+      : (lineCount - 1) * lineStep + Math.max(style.fontSize * style.lineHeight, ink);
+  return lines + TEXT_PADDING * 2;
 }
 
 /**
@@ -1083,7 +1115,7 @@ function renderTextInto(
   applyTextStyle(ctx, style);
   ctx.fillStyle = style.color;
   const spacing = trackingPx(style);
-  const lineStep = style.fontSize * style.lineHeight;
+  const lineStep = textLineStep(style);
   const boxLeft = rect.x1 + TEXT_PADDING;
   const boxRight = rect.x2 - TEXT_PADDING;
   const underlineTop = UNDERLINE_BELOW_BASELINE_EM * style.fontSize;
@@ -1289,7 +1321,7 @@ export type DomOverlayStyle = {
  * families.
  */
 function overlayPaddingTop(ctx: Ctx2D, style: ResolvedTextStyle): number {
-  const lineStep = style.fontSize * style.lineHeight;
+  const lineStep = textLineStep(style);
   // Called from inside `withTextStyle`, so the ascent and descent it needs are the FONT's. An
   // unstyled context measures whatever face it happens to wear — the trap `layoutText` and
   // `requiredHeightForLines` are both written around.
@@ -1318,7 +1350,7 @@ function overlayPaddingTop(ctx: Ctx2D, style: ResolvedTextStyle): number {
  * controls are the thing to look at, not the ink.
  */
 export function domOverlayStyle(ctx: Ctx2D | null | undefined, style: ResolvedTextStyle, scale = 1): DomOverlayStyle {
-  const lineStep = style.fontSize * style.lineHeight;
+  const lineStep = textLineStep(style);
   const padding = TEXT_PADDING * scale;
   const decoration: string[] = [];
   if (style.underline) decoration.push('underline');
@@ -1380,6 +1412,7 @@ function textCacheKey(size: { width: number; height: number }, args: TextToolArg
     fontSize: args.fontSize,
     italic: args.italic,
     lineHeight: args.lineHeight,
+    leading: args.leading,
     allCaps: args.allCaps ?? false,
     smallCaps: args.smallCaps ?? false,
     strikethrough: args.strikethrough ?? false,

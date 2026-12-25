@@ -22,6 +22,8 @@ import {
   AUTO_LEADING,
   FONT_SIZE_MAX,
   FONT_SIZE_MIN,
+  LEADING_MAX,
+  LEADING_MIN,
   MAX_LINE_HEIGHT,
   MIN_LINE_HEIGHT,
   clearTextDraftArgs,
@@ -29,6 +31,7 @@ import {
   TRACKING_MIN,
   resolveTextKind,
   resolveTextStyle,
+  textLineStep,
 } from '../../../tools/text.ts';
 import {
   ICON_BUTTON,
@@ -65,6 +68,8 @@ const Text: React.FC<{}> = () => {
    * skipped instead of republishing the size the bar already had.
    */
   const [fontSizeDraft, setFontSizeDraft] = useState<string | null>(null);
+  /** The Leading field's draft, held for the same reasons as {@link fontSizeDraft}. */
+  const [leadingDraft, setLeadingDraft] = useState<string | null>(null);
   const fontSizeDraftScopeRef = useRef('');
   const fontSizeDraftScope = JSON.stringify([
     documentId,
@@ -77,6 +82,7 @@ const Text: React.FC<{}> = () => {
     if (fontSizeDraftScopeRef.current === fontSizeDraftScope) return;
     fontSizeDraftScopeRef.current = fontSizeDraftScope;
     setFontSizeDraft(null);
+    setLeadingDraft(null);
   }, [fontSizeDraftScope]);
 
   if (!isTextToolArgs(toolArgs)) {
@@ -120,6 +126,8 @@ const Text: React.FC<{}> = () => {
   ) => {
     const baseArgs = getToolArgsForCommit('text') ?? toolArgs;
     const newArgs = { ...baseArgs, ...changes };
+    // A cleared fixed leading is removed, not stored as `undefined`: these args are copied into history.
+    if ('leading' in changes && changes.leading === undefined) delete (newArgs as typeof toolArgs).leading;
     if (persistPreferences) saveTextToolPreferences(changes);
     const publishedArgs = { ...newArgs, rect: calculateNewRect(newArgs, canvasRef, totalSize) ?? rect };
     if (transientPreview) onChange(publishedArgs, { persistSettings: false, transientPreview: true });
@@ -184,21 +192,51 @@ const Text: React.FC<{}> = () => {
     }
   };
 
+  /**
+   * Publish the Leading draft on Enter or blur, as the Size field does. An emptied field removes the
+   * fixed leading. A number outside the range is clamped. Text that is not a number is dropped:
+   * the browser reports it as an empty value, so `badInput` is what tells it from a cleared field.
+   */
+  const handleLeadingCommit = (input: HTMLInputElement) => {
+    if (leadingDraft === null) return;
+    const draft = leadingDraft;
+    setLeadingDraft(null);
+    if (input.validity.badInput) return;
+    if (draft === '') {
+      if (style.leading !== undefined) publishStyle({ leading: undefined });
+      return;
+    }
+    const requested = Number(draft);
+    if (!Number.isFinite(requested)) return;
+    const leading = Math.min(LEADING_MAX, Math.max(LEADING_MIN, requested));
+    if (leading !== style.leading) publishStyle({ leading });
+  };
+
+  const handleLeadingKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      handleLeadingCommit(event.currentTarget);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      setLeadingDraft(null);
+    }
+  };
+
   const handleLineHeightChange = (event: ChangeEvent<HTMLInputElement>) => {
     publishStyle({ lineHeight: Number(event.target.value) });
   };
 
   /**
-   * Set the line-height ratio to the app's 120% preset.
+   * Set the line-height ratio to the app's 120% preset and remove any fixed leading.
    *
    * Adobe's `CharacterStyle.leading` is `null` for Auto.
    * `JustificationProperties.autoLeadingAmount` defaults to `120`.
-   * This app's `lineHeight` is a ratio, not a length or Auto mode (§5 and §6 of
-   * `TEXT_TOOL_REQUIREMENTS.md`). The preset matches the default value, but does
-   * not enable Adobe's Auto-leading mode.
+   * This app's Auto is an absent `leading`, which leaves the `lineHeight` ratio in charge
+   * (§5 and §6 of `TEXT_TOOL_REQUIREMENTS.md`).
    */
   const handleLineHeightPreset = () => {
-    publishStyle({ lineHeight: AUTO_LEADING });
+    setLeadingDraft(null);
+    publishStyle({ lineHeight: AUTO_LEADING, leading: undefined });
   };
 
   // FontSelect calls onChange for hover preview and rollback, so those updates must
@@ -513,14 +551,16 @@ const Text: React.FC<{}> = () => {
             step="0.05"
             value={style.lineHeight}
             onChange={handleLineHeightChange}
-            className="h-1.5 w-24 cursor-pointer appearance-none rounded-lg bg-gray-200 dark:bg-gray-700"
+            disabled={style.leading !== undefined}
+            aria-describedby={style.leading !== undefined ? 'line-height-help' : undefined}
+            className="h-1.5 w-24 cursor-pointer appearance-none rounded-lg bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-gray-700"
           />
           <span
             data-testid="line-height-readout"
             aria-hidden="true"
             className="text-[11px] font-mono text-gray-900 dark:text-gray-100 min-w-[1.75rem] text-right"
           >
-            {style.lineHeight.toFixed(1)}
+            {style.leading === undefined ? style.lineHeight.toFixed(1) : '—'}
           </span>
           <button
             type="button"
@@ -531,6 +571,36 @@ const Text: React.FC<{}> = () => {
           >
             {Math.round(AUTO_LEADING * 100)}%
           </button>
+        </div>
+        {style.leading !== undefined && (
+          <span id="line-height-help" className="sr-only">
+            Not used while Leading is set
+          </span>
+        )}
+        {/* Inside the Line Height group, so that the two move into More together, ahead of the style toggles. */}
+        <div className="flex items-center gap-1.5">
+          <label
+            htmlFor="leading-input"
+            className="text-[11px] font-medium text-gray-700 dark:text-gray-200 whitespace-nowrap"
+          >
+            Leading
+          </label>
+          <input
+            id="leading-input"
+            data-testid="leading-input"
+            type="number"
+            min={LEADING_MIN}
+            max={LEADING_MAX}
+            step="any"
+            title="Distance between baselines in px. Clear it to use Line Height."
+            // Empty means not fixed; the placeholder is then the distance Line Height gives.
+            placeholder={String(Number(textLineStep(style).toFixed(2)))}
+            value={leadingDraft ?? (style.leading === undefined ? '' : String(style.leading))}
+            onChange={(event) => setLeadingDraft(event.target.value)}
+            onBlur={(event) => handleLeadingCommit(event.currentTarget)}
+            onKeyDown={handleLeadingKeyDown}
+            className="w-16 h-7 rounded border border-gray-300 bg-white px-1 text-sm text-gray-900 focus:border-blue-500 focus:outline-none dark:border-gray-600 dark:bg-gray-700 dark:text-white"
+          />
         </div>
       </div>
 

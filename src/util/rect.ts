@@ -275,16 +275,18 @@ export const calculateNewRect = (
   // box at the document edge instead of half of one hanging off it.
   if (!text) {
     const inset = isParagraph ? 0 : 1;
+    // One line, so no fixed leading applies: a leading is only the distance between lines.
+    //
     // Raw `fontSize`/`lineHeight` would put a `NaN` from a corrupt settings record straight into
     // `y2`, and `createLayerSource` rejects only `=== 0`, so a negative extent reaches
     // `new OffscreenCanvas`. `resolveTextStyle` is the one seam that folds both, and every other
     // measurement in this file already goes through it.
-    const { fontSize: size, lineHeight: leading } = resolveTextStyle(newArgs);
+    const { fontSize: size, lineHeight } = resolveTextStyle(newArgs);
     const draft = atLeastMinParagraphWidth(
       trimRect2({ ...rect, x1: rect.x1 - inset, x2: rect.x2 + inset }, imageSize),
       isParagraph
     );
-    return { ...draft, y2: draft.y1 + size * leading + 2 * TEXT_PADDING };
+    return { ...draft, y2: draft.y1 + size * lineHeight + 2 * TEXT_PADDING };
   }
 
   // A paragraph box's width is the width the user dragged, so it is clamped BEFORE anything is
