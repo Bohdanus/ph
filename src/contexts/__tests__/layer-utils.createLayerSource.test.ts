@@ -95,6 +95,24 @@ describe('createLayerSource naming and ordering', () => {
     expect(maxLayerOrder({})).toBe(0);
   });
 
+  it('keeps the place of the layer whose id it is created under, and puts any other id on top', () => {
+    const base = existingLayers().low!;
+    const layers: LayersRecord = {
+      backing: { ...base, id: 'backing', order: 1 },
+      tied: { ...base, id: 'tied', order: 1 },
+      top: { ...base, id: 'top', order: 2 },
+    };
+
+    const replacement = createLayerSource({ layerId: 'backing', layers, source: bitmapSource() });
+    expect(replacement.order).toBe(1);
+    // Equal orders are read in record order, so the record position is kept as well.
+    expect(Object.keys(insertLayerRecordAfter(layers, replacement))).toEqual(['backing', 'tied', 'top']);
+
+    const added = createLayerSource({ layerId: 'new', layers, source: bitmapSource() });
+    expect(added.order).toBe(3);
+    expect(Object.keys(insertLayerRecordAfter(layers, added))).toEqual(['backing', 'tied', 'top', 'new']);
+  });
+
   it('inserts a layer directly above its anchor and keeps its name unique', () => {
     const layers = {
       bottom: { order: 0, name: 'Bottom' },

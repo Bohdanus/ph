@@ -1726,45 +1726,17 @@ then, do not change committed pixel/raster behavior or add tests that assume unv
 behavior. Keep the existing test for this editor's draft overlay; add Photoshop parity assertions only
 after observing the corresponding behavior.
 
-## 197. Multi-layer bedrock conversion remains intentionally unavailable
+## 197. Multi-layer bedrock conversion keeps the Background at the bottom
 
-**Problem.** New documents and opened images begin with one bedrock layer. The enabled predicates
-in `SpongeToolArea()`, `DodgeToolArea()`, `BurnToolArea()`, `SmudgeToolArea()`,
-`CloneStampToolArea()`, `GradientToolArea()`, `EraserToolArea()` and `FillToolArea()` refuse that
-layer, and `usePaintStroke()` returns without preview or commit when disabled. The desktop Layers
-panel now exposes `convertBedrockLayer()` for the lone-bedrock case, but refuses to flatten a
-multi-layer stack. A user who opens a multi-layer document and chooses Burn, Sponge, or a sibling
-pixel tool still gets the intentional no-op until a safe atomic conversion exists.
+**Resolved (PEWORK-1345).** `convertBedrockLayer()` converts the backing layer whatever sits above
+it. It stays one `NEW_LAYER_ACTION` entry naming the bedrock layer's own id, and
+`deriveLayerNameAndOrder()` gives a create that names an existing layer that layer's order, in the
+live path, legacy replay and the durable shadow alike. It never flattens, and no reorder entry is
+added. A hidden Background and one retaining a Blur operation are still refused.
 
-`e2e/sponge-tool.spec.ts` pins the refusal on the backing layer and the explicit
-conversion route separately. Neither may be weakened into an implicit flatten.
-
-The pixel processors and the durable `apply-raster-processor` operation are not the blocker: the
-same tools work on a non-bedrock layer, and the durable model already has the generic operation
-shape. `mergeAllLayers()` is an explicit Flatten-like command, not an automatic tool prerequisite.
-
-**What is needed.** Add an atomic durable conversion for a multi-layer stack without silently
-destroying layers. Keep the bedrock refusal and do not auto-merge from a rejected pointer gesture.
-The conversion must be durable-replayable and must not depend on a mutable presentation canvas. If
-the product instead chooses to relax the refusal or require flattening, that is an operator decision
-and must be recorded in `docs/OVERRIDES.md` before implementation; an agent must not make that
-deviation.
-
-The safe first slice is the one-layer case: `convertBedrockLayer()` reuses the existing
-`NEW_LAYER_ACTION` boundary while preserving the Background name, and refuses to flatten a
-multi-layer stack. It is `create-layer`, not `merge-document` — naming the bedrock layer's own id
-makes `replayHistory`'s create arm replace the record rather than add a second one, and the durable
-shadow derives the same `create-layer` operation from the same entry. A future multi-layer Background
-conversion cannot reuse `replace-layer-source` either: it admits only `EditableDurableLayerSource`,
-so it deliberately cannot carry the raster a Background conversion needs. That needs its own
-raster-admitting operation, or an equivalent atomic history action; reusing Flatten for it would
-silently destroy the stack.
-
-**Files.** `src/components/Main/SpongeToolArea.tsx`, `DodgeToolArea.tsx`, `BurnToolArea.tsx`,
-`SmudgeToolArea.tsx`, `CloneStampToolArea.tsx`, `GradientToolArea.tsx`, `EraserToolArea.tsx`,
-`FillToolArea.tsx`; `src/hooks/usePaintStroke.ts`; `src/components/SidebarRight/LayersTab.tsx`;
-`src/contexts/useLayer.ts` — `mergeAllLayers()`; `src/contexts/history-model.ts` —
-`DurableOperation`; `src/contexts/history-adapter.ts` — `legacyHistoryToDurable()`.
+The paint and tonal tools still refuse the backing layer until that explicit action is taken;
+`e2e/sponge-tool.spec.ts` pins the refusal and the conversion route separately. Neither may be
+weakened into an implicit conversion or flatten.
 
 ## 201. Brightness/Contrast pixel parity with Photoshop is unverified
 

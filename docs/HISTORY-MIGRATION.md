@@ -150,7 +150,7 @@ the bedrock gate for any other tool, or requiring flatten before every tonal
 edit, would be a product deviation and cannot be implemented without an operator
 decision; the 2026-12-11 decision covers Filter Gallery, Invert and Curves only.
 
-The first implementation slice deliberately supports a lone bedrock layer. It
+The conversion
 reuses the existing `NEW_LAYER_ACTION` boundary rather than Flatten: naming the
 bedrock layer's own id makes `replayHistory`'s create arm replace the record
 instead of adding a second one, so the panel keeps its row, `activeLayerId`
@@ -159,15 +159,10 @@ entry. The durable shadow derives the same `create-layer` operation from the sam
 entry. `pos` is copied verbatim and the document frame is never touched, which is
 what preserves the pixels.
 
-It refuses to flatten a multi-layer stack, and `convertBedrockLayer()` names why
-in its own doc comment: both layer constructors place a created layer at
-`maxOrder + 1`, so converting under any other layer would stack an opaque copy of
-the whole frame on top of it and do so identically on every replay. Atomic
-multi-layer Background conversion is therefore a separate requirement, and it is
-sharper than "a source-replacement requirement": `replace-layer-source` admits
-only `EditableDurableLayerSource`, so it deliberately cannot carry the raster a
-Background conversion needs. Widening the action needs a raster-admitting
-variant or an equivalent atomic history action.
+Layers above the Background are left alone (PEWORK-1345): a create that names a
+layer already in the document takes that layer's order instead of `maxOrder + 1`
+(`deriveLayerNameAndOrder()`, shared by legacy replay and the durable shadow), so
+the converted layer stays where the Background was with no second reorder entry.
 
 ## Sequencing
 

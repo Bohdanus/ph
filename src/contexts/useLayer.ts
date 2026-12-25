@@ -2935,14 +2935,11 @@ export const useLayers = () => {
    * touched, which is what preserves the pixels: a non-bedrock source is positioned
    * by `pos` alone, where `createLayerSource` re-pins a bedrock one to the origin.
    *
-   * Refused unless the backing layer is the entire stack. Both layer constructors
-   * place a created layer at `maxOrder + 1` (`createLayerSource` in the live path,
-   * `sourceToRuntimeLayer` in the durable one), so converting under any other layer
-   * would stack an opaque copy of the whole frame on top of it — and do so
-   * identically on every replay, which is what makes this a rule rather than a
-   * nicety. Widening it needs a stacking seam this one action does not have: either
-   * a second `REORDER_ACTION` entry, or a source-edit operation that admits a
-   * raster, which `replace-layer-source` deliberately does not.
+   * The layer keeps its place in the stack, as in Photoshop: a create that names a
+   * layer already there takes its order instead of `maxOrder + 1`
+   * (`deriveLayerNameAndOrder`, shared by `createLayerSource` in the live path and
+   * legacy replay and by `sourceToRuntimeLayer` in the durable one). So layers
+   * above stay above it, with no second reorder entry.
    */
   async function convertBedrockLayer(id?: LayerId | null): Promise<Layer | null> {
     const bedrockId = id ?? activeLayerId ?? undefined;
@@ -2960,8 +2957,7 @@ export const useLayers = () => {
       !renderSnapshotIsCurrent(requestState) ||
       renderSelector.source === 'pending' ||
       !requestLayer?.isBedrock ||
-      !requestLayer.visible ||
-      Object.keys(requestState.layers).length !== 1
+      !requestLayer.visible
     ) {
       return null;
     }
@@ -2996,7 +2992,6 @@ export const useLayers = () => {
         hasPendingDirtyToolState() ||
         conversionState.documentId !== requestState.documentId ||
         conversionState.documentRevision !== requestState.documentRevision ||
-        Object.keys(conversionState.layers).length !== 1 ||
         !bedrock?.isBedrock ||
         !layersDifferOnlyByPresentation(committedLayers, conversionState.layers)
       ) {
@@ -3103,7 +3098,6 @@ export const useLayers = () => {
         latestState.documentRevision !== conversionState.documentRevision ||
         !timelineUnchanged ||
         !documentGeometryUnchanged ||
-        Object.keys(latestState.layers).length !== 1 ||
         !latestBedrock?.isBedrock ||
         !layersDifferOnlyByPresentation(conversionState.layers, latestState.layers)
       ) {
