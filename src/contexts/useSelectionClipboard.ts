@@ -262,6 +262,8 @@ export const useSelectionClipboard = () => {
       return false;
     }
 
+    // Set once the published document owns the bitmap; from then on it is not this paste's to close.
+    let accepted = false;
     try {
       const { bitmap } = image;
       assertWithinDocumentPixelBudget({ width: bitmap.width, height: bitmap.height }, 'Clipboard image');
@@ -273,16 +275,21 @@ export const useSelectionClipboard = () => {
         },
         false,
         undefined,
-        (latest) => centredPastePos(latest, bitmap.width, bitmap.height)
+        (latest) => centredPastePos(latest, bitmap.width, bitmap.height),
+        undefined,
+        undefined,
+        () => {
+          accepted = true;
+        }
       );
       if (!created) {
         bitmap.close();
         return false;
       }
     } catch (error) {
-      image.bitmap.close();
+      if (!accepted) image.bitmap.close();
       console.error('Unable to paste system clipboard image', error);
-      return false;
+      return accepted;
     }
 
     return true;

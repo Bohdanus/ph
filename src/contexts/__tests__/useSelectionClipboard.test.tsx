@@ -295,6 +295,9 @@ describe('useSelectionClipboard', () => {
       },
       false,
       undefined,
+      expect.any(Function),
+      undefined,
+      undefined,
       expect.any(Function)
     );
     expect(bitmap.close).not.toHaveBeenCalled();
@@ -327,6 +330,9 @@ describe('useSelectionClipboard', () => {
         pos: { x: 0, y: 40, width: 20, height: 10 },
       },
       false,
+      undefined,
+      expect.any(Function),
+      undefined,
       undefined,
       expect.any(Function)
     );
@@ -399,6 +405,9 @@ describe('useSelectionClipboard', () => {
     expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ bitmap, pos: { x: 49, y: 49, width: 2, height: 2 } }),
       false,
+      undefined,
+      expect.any(Function),
+      undefined,
       undefined,
       expect.any(Function)
     );
@@ -945,6 +954,9 @@ describe('pasteSelectionClipboard', () => {
       expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ name: 'Layer 6' }),
         false,
+        undefined,
+        expect.any(Function),
+        undefined,
         undefined,
         expect.any(Function)
       );
