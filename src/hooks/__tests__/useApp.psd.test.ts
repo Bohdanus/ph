@@ -388,7 +388,9 @@ describe('useApp PSD replacement', () => {
         isBedrock: true,
       },
       true,
-      expect.any(Function)
+      expect.any(Function),
+      undefined,
+      undefined
     );
     expect(mocks.createLayerFromBitmap.mock.calls[0][2]?.()).toBe(true);
     expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: 'SET_FILE_NAME', payload: 'photo.png' });

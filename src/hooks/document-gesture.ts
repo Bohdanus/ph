@@ -104,6 +104,18 @@ export function subscribeDocumentGesture(listener: () => void): () => void {
   return () => documentGestureListeners.delete(listener);
 }
 
+/** Resolves once no claim is open: at once when none is, otherwise after the release. */
+export function documentGestureEnd(): Promise<void> {
+  if (openGesture === null) return Promise.resolve();
+  return new Promise((resolve) => {
+    const unsubscribe = subscribeDocumentGesture(() => {
+      if (openGesture !== null) return;
+      unsubscribe();
+      resolve();
+    });
+  });
+}
+
 /**
  * Claim the document for a gesture. First claim wins.
  *

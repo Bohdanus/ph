@@ -26,7 +26,7 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
   const { setBlankImage, setImageFromUpload, handleImageSave } = useApp();
   const { openNewImageDialog, openLoadImageDialog, openSaveImageDialog } = useFile();
   const { commitDirtyTool } = useLayers();
-  const { confirmDiscard } = useUnsavedChanges();
+  const { confirmDiscard, requestReplacement } = useUnsavedChanges();
   const { theme, toggleTheme } = useTheme();
   const secondPhoto = useSecondPhotoOpen();
   const parkedShell = useParkedShell();
@@ -71,9 +71,10 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
       // The revision this Open began under, taken before the prompt, the picker and the decode (see `DesktopHeader`).
       const startedAtRevision = documentImportRevision();
       noteDocumentRequest();
-      if (!(await confirmDiscard('open-document'))) return;
+      const approval = await requestReplacement('open-document');
+      if (!approval) return;
       const data = await openLoadImageDialog();
-      if (data) await setImageFromUpload(data, { startedAtRevision });
+      if (data) await setImageFromUpload(data, { startedAtRevision, approval });
     } catch (error) {
       console.error('Failed to open file:', error);
     }
