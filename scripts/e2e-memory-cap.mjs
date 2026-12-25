@@ -34,6 +34,43 @@ const writeJson = (path, value) => {
 };
 const signalCode = (signal) => 128 + (constants.signals[signal] || 1);
 
+// The temporary name is unique and created exclusively, so whatever is removed here was created here.
+function writeReceipt(path, value) {
+  const temporary = path + '.' + randomUUID() + '.tmp';
+  try {
+    writeFileSync(temporary, JSON.stringify(value) + '\n', { flag: 'wx', mode: 0o600 });
+    renameSync(temporary, path);
+  } catch (error) {
+    try {
+      rmSync(temporary, { force: true });
+    } catch {
+      /* The write failure is the one to report. */
+    }
+    throw error;
+  }
+}
+
+// Refuses a destination before any workload starts. It also removes a receipt left by an earlier attempt, which
+// must never stand in for this one.
+function prepareReceipt(path) {
+  try {
+    rmSync(path, { force: true });
+    writeReceipt(path, {});
+    rmSync(path);
+  } catch (error) {
+    throw new Error('Receipt path is not writable, no command was started: ' + error.message);
+  }
+}
+
+// A cleanup failure is reported, and never replaces the outcome of the run.
+function retire(directory) {
+  try {
+    rmSync(directory, { recursive: true, force: true });
+  } catch (error) {
+    console.error('E2E memory cap: could not remove ' + directory + ': ' + error.message);
+  }
+}
+
 // Linux process start time distinguishes a reused PID from the original supervisor.
 function processIdentity(pid) {
   const stat = readFileSync('/proc/' + pid + '/stat', 'utf8');
@@ -168,8 +205,7 @@ async function supervise(argv) {
     if (option === '--limit-bytes') limitBytes = Number(value);
     else if (option === '--receipt' && value) {
       receiptPath = resolve(value);
-      // A receipt left by an earlier attempt must never stand in for this one.
-      rmSync(receiptPath, { force: true });
+      prepareReceipt(receiptPath);
     } else throw new Error('Usage: e2e-memory-cap.mjs [--limit-bytes N] [--receipt PATH] -- command [args]');
   }
   if (
@@ -201,14 +237,24 @@ async function supervise(argv) {
     eventsDelta: null,
     exitCode: 1,
   };
-  const emit = () => {
-    if (receiptPath) writeJson(receiptPath, receipt);
+  // Publishing never throws, so it cannot hide the run's own error or skip cleanup. Returns the exit status: a run
+  // without its receipt is never a success, and a run that had already failed keeps its own status.
+  const publish = () => {
     console.error('E2E_MEMORY_CAP_RECEIPT ' + JSON.stringify(receipt));
+    try {
+      if (receiptPath) writeReceipt(receiptPath, receipt);
+    } catch (error) {
+      console.error(
+        `E2E memory cap: the run ended as ${receipt.classification} (exit ${receipt.exitCode}), ` +
+          `but its receipt could not be written: ${error.message}`
+      );
+      return receipt.exitCode || 1;
+    }
+    return receipt.exitCode;
   };
   if (process.platform === 'win32') {
     Object.assign(receipt, await superviseWindowsMemory(argv, limitBytes), { version: 2 });
-    emit();
-    return receipt.exitCode;
+    return publish();
   }
   if (process.platform !== 'linux') {
     receipt.classification = 'not-applicable';
@@ -233,13 +279,13 @@ async function supervise(argv) {
     process.off('SIGINT', onInt);
     process.off('SIGTERM', onTerm);
     process.off('SIGHUP', onHup);
-    emit();
-    return receipt.exitCode;
+    return publish();
   }
   const dir = mkdtempSync(join(tmpdir(), 'e2e-memory-cap-'));
   const unit = 'ph-e2e-cap-' + randomUUID() + '.service';
   let cancelled = 0;
   let service;
+  let status;
   const stop = () => spawnSync('systemctl', ['--user', 'stop', unit], { timeout: 15000, stdio: 'ignore' });
   const onSignal = (signal) => {
     cancelled = signalCode(signal);
@@ -337,15 +383,15 @@ async function supervise(argv) {
       receipt,
       classifyLinuxRun({ cancelled, delta: receipt.eventsDelta, peakBytes: receipt.peakBytes, done, serviceExit })
     );
-    return receipt.exitCode;
   } finally {
     stop();
     process.off('SIGINT', onInt);
     process.off('SIGTERM', onTerm);
     process.off('SIGHUP', onHup);
-    emit();
-    rmSync(dir, { recursive: true, force: true });
+    status = publish();
+    retire(dir);
   }
+  return status;
 }
 
 if (process.argv[2] === '--worker') {

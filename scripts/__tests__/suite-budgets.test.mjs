@@ -109,6 +109,7 @@ const BUDGETED = [
   'e2e-memory-cap.fake-linux.test.mjs',
   'e2e-memory-platforms.test.mjs',
   'e2e-memory-receipt.test.mjs',
+  'e2e-memory-receipt-failure.test.mjs',
   'e2e-run-grace.test.mjs',
   'e2e-run.test.mjs',
   'hook-dispatcher.test.mjs',

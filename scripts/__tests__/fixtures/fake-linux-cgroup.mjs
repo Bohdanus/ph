@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { execFileSync } from 'node:child_process';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 const root = process.env.PH_FAKE_LINUX_ROOT;
 if (root) {
@@ -55,5 +55,15 @@ if (root) {
     },
     { native: realpathSync.native }
   );
+  // A scratch directory that cannot be removed: every recursive removal of a matching name throws.
+  const refused = process.env.PH_FAKE_RM_FAILS;
+  if (refused) {
+    const { rmSync } = fs;
+    fs.rmSync = (path, options) => {
+      if (options?.recursive && basename(String(path)).startsWith(refused))
+        throw Object.assign(new Error(`EBUSY: resource busy or locked, rmdir '${path}'`), { code: 'EBUSY' });
+      return rmSync(path, options);
+    };
+  }
   syncBuiltinESMExports();
 }
