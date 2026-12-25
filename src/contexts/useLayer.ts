@@ -201,7 +201,12 @@ function transformLayerForDocument(
     return { ...layer, operations, tmpCanvas: null, presentationBounds: null };
   }
 
-  if (isUnpromotedCropRasterLayer(layer)) {
+  // Without `presentationBounds` the cache does not show the layer's operations (replay leaves one so), and a cache
+  // transformed by this one alone would hide them. The renderer applies them all to it.
+  if (
+    isUnpromotedCropRasterLayer(layer) ||
+    (!layer.presentationBounds && layer.operations.some(({ enabled }) => enabled))
+  ) {
     return { ...layer, operations, presentationBounds: null };
   }
 
