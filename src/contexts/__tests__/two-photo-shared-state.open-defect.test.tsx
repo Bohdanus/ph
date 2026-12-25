@@ -358,7 +358,7 @@ describe('switching while something is open or running', () => {
 });
 
 describe('the name of a photo in the row of open photos', () => {
-  it.fails('DEFECT: follows the name it was saved under', async () => {
+  it('follows the name it was saved under', async () => {
     const h = mount();
     await h.addB();
     // What `useApp` dispatches when a Save completes.

@@ -116,6 +116,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         label: live.fileName || 'Untitled',
         data: livePhotoSlot(live),
       });
+    } else if (active && live.fileName && active.label !== live.fileName) {
+      // An accepted save or a decoded import names the live photo without replacing its document. Its session follows; the
+      // slot is kept as it is, and a photo that has no name of its own keeps the title it was opened under.
+      workspace.workspace.update(active.id, { label: live.fileName, data: active.data });
     }
   }, [owner, store, dispatch, workspace]);
   useEffect(() => {

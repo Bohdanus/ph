@@ -21,6 +21,12 @@ function mount(photos: readonly PhotoCarouselPhoto[], activeId: string | null = 
 
 const tabs = () => screen.getAllByRole('tab');
 const closers = () => screen.getAllByTestId('photo-carousel-close');
+const captionsIn = (testId: string) =>
+  within(screen.getByTestId(testId))
+    .getAllByTestId('photo-carousel-caption')
+    .map((caption) => caption.textContent);
+/** The titles painted on the cells of the row. */
+const captions = () => captionsIn('photo-carousel');
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -117,6 +123,57 @@ describe('PhotoCarousel naming and identity', () => {
       ['x', 'cat.jpg (1)'],
       ['a', 'cat.jpg (2)'],
     ]);
+  });
+});
+
+describe('PhotoCarousel captions', () => {
+  it('paints the title on the cell and its lens twin, over a placeholder and over a thumbnail', () => {
+    mount([{ ...A, thumbnailUrl: 'blob:cat' }, B]);
+    expect(captions()).toEqual(['cat.jpg', 'dog.jpg']);
+    expect(captionsIn('photo-carousel-lens')).toEqual(['cat.jpg', 'dog.jpg']);
+    for (const caption of screen.getAllByTestId('photo-carousel-caption')) {
+      expect(caption.closest('.sr-only')).toBeNull();
+      expect(caption.querySelector('.sr-only')).toBeNull();
+    }
+  });
+
+  it('keeps the base title of duplicates and tells them apart, next to a literal "IMG (2)"', () => {
+    mount([
+      { id: '1', label: 'IMG', dirty: false },
+      { id: '2', label: 'IMG', dirty: false },
+      { id: '3', label: 'IMG (2)', dirty: false },
+    ]);
+    expect(captions()).toEqual(['IMG (1)', 'IMG (3)', 'IMG (2)']);
+    expect(captionsIn('photo-carousel-lens')).toEqual(captions());
+    expect(captions()).toEqual(tabs().map((tab) => tab.title));
+  });
+
+  it.each([
+    ['long Unicode', `${'写真🏞️'.repeat(40)}.png`],
+    ['right to left', 'صورة العائلة في الصيف الماضي عند البحر.png'],
+  ])('truncates only the base of a duplicated %s title', (_, label) => {
+    mount([
+      { id: '1', label, dirty: false },
+      { id: '2', label, dirty: false },
+    ]);
+    const [base, ordinal] = within(tabs()[1]).getByTestId('photo-carousel-caption').children;
+    expect(base).toHaveTextContent(label);
+    expect(base).toHaveClass('truncate', 'min-w-0');
+    expect(base).toHaveAttribute('dir', 'auto');
+    expect(ordinal).toHaveTextContent('(2)');
+    expect(ordinal).toHaveClass('shrink-0');
+    expect(tabs()[1]).toHaveAccessibleName(`${label} (2)`);
+  });
+
+  it('adds nothing to the accessible name and takes no pointer events', () => {
+    mount([{ ...A, dirty: true }, B]);
+    // jsdom applies no stylesheet, so it may join the two hidden texts without the space a browser puts between them.
+    expect(tabs()[0]).toHaveAccessibleName(/^cat\.jpg ?unsaved changes$/);
+    expect(tabs()[1]).toHaveAccessibleName('dog.jpg');
+    for (const caption of screen.getAllByTestId('photo-carousel-caption'))
+      expect(caption).toHaveClass('pointer-events-none');
+    expect(screen.getByTestId('photo-carousel-lens')).toHaveAttribute('aria-hidden', 'true');
+    expect(screen.getByTestId('photo-carousel-lens').querySelector('button, a, [tabindex]')).toBeNull();
   });
 });
 
@@ -394,15 +451,14 @@ describe('PhotoCarousel thumbnails and size', () => {
     expect(tabs()[0]).toHaveTextContent('cat.jpg');
   });
 
-  it('shows a neutral placeholder, not the file name, until a thumbnail is ready', () => {
+  it('shows a neutral placeholder under the caption until a thumbnail is ready', () => {
     mount([A, B]);
     expect(screen.queryByTestId('photo-carousel-thumb')).toBeNull();
     // One in the row and one in the lens for each of the two photos.
     const placeholders = screen.getAllByTestId('photo-carousel-placeholder');
     expect(placeholders).toHaveLength(4);
     expect(placeholders.every((n) => n.textContent === '')).toBe(true);
-    // The name stays available to assistive technology, but nothing paints it.
-    expect(tabs()[1].querySelector('.sr-only')).toHaveTextContent('dog.jpg');
+    expect(captions()).toEqual(['cat.jpg', 'dog.jpg']);
   });
 
   it('renders thirty photos as thirty cells of one fixed size', () => {

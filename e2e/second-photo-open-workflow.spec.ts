@@ -412,6 +412,8 @@ test.describe('real editor second-photo opening and closing', () => {
     expect(Array.from(savedB.data), 'manual Save must export the active photo B exactly').toEqual(dirtyB.rgba);
 
     const tabs = page.getByRole('tab');
+    const titles = page.getByTestId('photo-carousel').getByTestId('photo-carousel-caption');
+    await expect(titles, 'the accepted name titles B only').toHaveText(['photo.png', 'saved-photo-b']);
     await tabs.nth(0).click();
     await expect.poll(() => canvasDataUrl(page)).toBe(dirtyAUrl);
     expect(await documentPixels(page), 'saving B must not change parked photo A').toEqual(dirtyA);
