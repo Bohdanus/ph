@@ -8,6 +8,15 @@
  * beside the old one until that is released, which overcounts.
  *
  * WHAT IS NOT. Whatever the census leaves out (its header lists it), and anything the photo grows by after admission.
+ *
+ * The second photo's four live display canvases are NOT charged once its scratch drains after publication: the only
+ * display charge left is the outgoing one, at the outgoing photo's size, so the shortfall can reach about 192 MB at
+ * 12 MP and ratio 1. No caller may be wired to pass an outgoing photo until the canvases are re-accounted at drain
+ * (PEWORK-577 slice 3 / PEWORK-1466).
+ *
+ * ORDER OF ROLLBACK. The grant's `rollback()` must run after the scratch has drained; before that it returns false and
+ * releases nothing. A call placed only in a caller's `catch`, ahead of the `finally` that drains, would leave the outgoing
+ * photo's charge stranded.
  */
 import {
   takeOutgoingPhotoCensus,

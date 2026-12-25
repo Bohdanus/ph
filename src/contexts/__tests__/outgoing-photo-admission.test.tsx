@@ -368,6 +368,40 @@ describe('admission that charges the outgoing photo', () => {
     expect(ledger.snapshot()).toMatchObject({ liveBytes: 99, liveAllocations: 1, openReservations: 0 });
   });
 
+  it('gives back what it had taken when the ledger throws while charging A', async () => {
+    const a = openA();
+    install(1_000_000);
+    const adopt = ledger.adopt.bind(ledger);
+    let calls = 0;
+    vi.spyOn(ledger, 'adopt').mockImplementation((identity, bytes) => {
+      calls += 1;
+      if (calls === 3) throw new Error('adopt broke');
+      return adopt(identity, bytes);
+    });
+
+    await expect(reserve(fileB().file, a.picked())).rejects.toThrow('adopt broke');
+
+    expect(calls).toBe(3);
+    expect(ledger.snapshot()).toMatchObject(empty());
+    ledger.assertConsistent();
+  });
+
+  it('gives back the whole charge for A when reserving the second photo throws', async () => {
+    const a = openA();
+    install(1_000_000);
+    const reserving = vi.spyOn(ledger, 'tryReserve').mockImplementation(() => {
+      // A is charged by now, so there is something to give back.
+      expect(ledger.snapshot().liveBytes).toBeGreaterThan(0);
+      throw new Error('reserve broke');
+    });
+
+    await expect(reserve(fileB().file, a.picked())).rejects.toThrow('reserve broke');
+
+    expect(reserving).toHaveBeenCalledTimes(1);
+    expect(ledger.snapshot()).toMatchObject(empty());
+    ledger.assertConsistent();
+  });
+
   it.each([
     ['a second photo is parked', (a: ReturnType<typeof openA>) => void a.open.push('parked')],
     [
