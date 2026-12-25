@@ -267,6 +267,11 @@ const REVIEWED = {
       'Pure in-memory WSL mount, symlink and Git backlink fixtures; the filesystem interface is simulated and no real paths, processes or environment are accessed.',
     patterns: '',
   },
+  'wsl-task-fleet-windows-host.test.mjs': {
+    scope:
+      'The same pure in-memory WSL fixtures as wsl-task-fleet.test.mjs, run with the host path module replaced by its Windows functions through a module mock; no real paths, processes or environment are accessed.',
+    patterns: '',
+  },
   'task-start.sanitiser-gaps.test.mjs': {
     scope:
       'Pure string tests of the failure-text sanitiser exported by task-start.mjs over invented strings and a fixed fake 40-hex id; no filesystem, subprocess, network or database access, and the environment is passed in as an empty object.',
