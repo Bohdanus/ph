@@ -1,0 +1,382 @@
+/**
+ * PEWORK-584: editing two photos by the real pointer, keyboard, menus and downloads, judged by exact pixels.
+ *
+ * The photos share a file name and size and differ in every quadrant, so a photo found by either one, or an edit on the
+ * wrong photo, shows. Second-photo opening is off in the product: the memory admission is supplied here, everything else
+ * is the app. Defects found on this source are pinned as expected failures in
+ * `src/contexts/__tests__/two-photo-shared-state.open-defect.test.tsx`, because the e2e report gate rejects `test.fail`.
+ */
+import { mkdir, readFile } from 'node:fs/promises';
+import path from 'node:path';
+import sharp from 'sharp';
+import { expect, test, type Page, type TestInfo } from './fixtures/extended-test';
+import {
+  fillSaveDialog,
+  INTEGRATION_TEST_TIMEOUT_MS,
+  openSaveDialog,
+  submitSaveDialogForDownload,
+  type ExportFormat,
+} from './export/helpers';
+import { documentToCanvasOffset, getWorkspaceCanvas } from './helpers/canvas-helpers';
+import { setForegroundColor } from './helpers/color-helpers';
+import { getRedoButton, getUndoButton } from './helpers/history-helpers';
+import { clickToolButton } from './helpers/toolbar-helpers';
+
+const ADMISSION = `
+import { admitPngOpen } from '/src/engine/memory/open-admission.ts';
+import { getWorkspaceLedger } from '/src/contexts/open-admission-gate.ts';
+export const hasSecondPhotoOpenAdmission = () => getWorkspaceLedger() !== null;
+export const isSecondPhotoOpenFeatureEnabled = () => true;
+export async function reserveSecondPhotoOpen(file) {
+  const header = new Uint8Array(await file.slice(0, 33).arrayBuffer());
+  return { ...admitPngOpen(header, getWorkspaceLedger(), { peakExtraBytes: 0 }), isCurrent: () => true };
+}
+`;
+const SIZE = { width: 64, height: 48 } as const;
+const LEDGER_BYTES = 64 * 1024 * 1024;
+const PNG_EXPORT: ExportFormat = { label: 'PNG', extension: '.png', verification: 'browser-pixels' };
+
+type Rgb = readonly [number, number, number];
+type Photo = readonly [topLeft: Rgb, topRight: Rgb, bottomLeft: Rgb, bottomRight: Rgb];
+const A: Photo = [
+  [23, 167, 71],
+  [179, 61, 137],
+  [90, 90, 200],
+  [240, 220, 30],
+];
+const B: Photo = [
+  [211, 99, 5],
+  [8, 142, 230],
+  [60, 20, 20],
+  [150, 250, 190],
+];
+
+/** The quadrants meet off centre, so a flipped, turned or shifted photo differs from the original. */
+function photoPixels(photo: Photo): number[] {
+  return Array.from({ length: SIZE.width * SIZE.height }, (_, index) => {
+    const x = index % SIZE.width;
+    const y = Math.floor(index / SIZE.width);
+    return [...photo[(x < 24 ? 0 : 1) + (y < 16 ? 0 : 2)], 255];
+  }).flat();
+}
+const PIXELS_A = photoPixels(A);
+const PIXELS_B = photoPixels(B);
+const inverse = (pixels: readonly number[]) => pixels.map((value, index) => (index % 4 === 3 ? value : 255 - value));
+
+async function writePhoto(testInfo: TestInfo, folder: string, pixels: readonly number[]): Promise<string> {
+  const filePath = testInfo.outputPath(folder, 'photo.png');
+  await mkdir(path.dirname(filePath), { recursive: true });
+  await sharp(Buffer.from(pixels), { raw: { ...SIZE, channels: 4 } })
+    .png()
+    .toFile(filePath);
+  return filePath;
+}
+
+/** Compares in the page: `identical`, or the first difference. Another size is a difference, never a match. */
+async function expectCanvas(page: Page, expected: readonly number[], message: string): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        getWorkspaceCanvas(page).evaluate(
+          (element, { want, width, height }) => {
+            const canvas = element as HTMLCanvasElement;
+            if (canvas.width !== width || canvas.height !== height) return `canvas is ${canvas.width}x${canvas.height}`;
+            const { data } = canvas.getContext('2d')!.getImageData(0, 0, width, height);
+            const at = want.findIndex((value, index) => value !== data[index]);
+            if (at < 0) return 'identical';
+            const pixel = Math.floor(at / 4);
+            return `(${pixel % width}, ${Math.floor(pixel / width)}) is ${data.slice(pixel * 4, pixel * 4 + 4).join()}, expected ${want.slice(pixel * 4, pixel * 4 + 4).join()}`;
+          },
+          { want: [...expected], ...SIZE }
+        ),
+      { message }
+    )
+    .toBe('identical');
+}
+
+/** The canvas once it differs from `before` and two consecutive frames show the same pixels. */
+async function changedCanvas(page: Page, before: readonly number[], message: string): Promise<number[]> {
+  let pixels: number[] | null = null;
+  await expect
+    .poll(
+      async () => {
+        pixels = await getWorkspaceCanvas(page).evaluate(
+          async (element, { was, width, height }) => {
+            const canvas = element as HTMLCanvasElement;
+            const read = () => Array.from(canvas.getContext('2d')!.getImageData(0, 0, width, height).data);
+            if (canvas.width !== width || canvas.height !== height) return null;
+            const first = read();
+            await new Promise<void>((resolve) => {
+              requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+            });
+            const second = read();
+            const settled = first.every((value, index) => value === second[index]);
+            return settled && second.some((value, index) => value !== was[index]) ? second : null;
+          },
+          { was: [...before], ...SIZE }
+        );
+        return pixels !== null;
+      },
+      { message }
+    )
+    .toBe(true);
+  return pixels!;
+}
+
+const tab = (page: Page, index: number) => page.getByRole('tab').nth(index);
+
+async function chooseFile(page: Page, item: string, filePath: string): Promise<void> {
+  const chooser = page.waitForEvent('filechooser');
+  await page.getByTestId('header-file-menu-button').click();
+  await page.getByTestId(item).click();
+  await (await chooser).setFiles(filePath);
+}
+
+async function openA(page: Page, testInfo: TestInfo): Promise<void> {
+  await chooseFile(page, 'header-file-open-button', await writePhoto(testInfo, 'a', PIXELS_A));
+  await expectCanvas(page, PIXELS_A, 'A opens as its file');
+  await expect(getUndoButton(page)).toBeDisabled();
+}
+
+async function addB(page: Page, testInfo: TestInfo): Promise<void> {
+  await chooseFile(page, 'header-file-add-photo-button', await writePhoto(testInfo, 'b', PIXELS_B));
+  await expect(page.getByRole('tab')).toHaveCount(2);
+  await expect(tab(page, 1)).toHaveAttribute('aria-selected', 'true');
+  await expectCanvas(page, PIXELS_B, 'B opens as its file');
+}
+
+async function show(page: Page, index: number, pixels: readonly number[], message: string): Promise<void> {
+  await tab(page, index).click();
+  await expect(tab(page, index)).toHaveAttribute('aria-selected', 'true');
+  await expectCanvas(page, pixels, message);
+}
+
+async function drag(page: Page, from: readonly [number, number], to: readonly [number, number]): Promise<void> {
+  const box = (await getWorkspaceCanvas(page).boundingBox())!;
+  const at = ([x, y]: readonly [number, number]) => {
+    const offset = documentToCanvasOffset(box, x, y, SIZE);
+    return [box.x + offset.x, box.y + offset.y] as const;
+  };
+  await page.mouse.move(...at(from));
+  await page.mouse.down();
+  await page.mouse.move(...at(to), { steps: 8 });
+  await page.mouse.up();
+}
+
+async function stroke(page: Page, hex: string, y: number, before: readonly number[]): Promise<number[]> {
+  await clickToolButton(page, 'draw');
+  await setForegroundColor(page, hex, true);
+  await drag(page, [10, y], [50, y]);
+  await expect(getUndoButton(page)).toBeEnabled();
+  await getUndoButton(page).click();
+  await expectCanvas(page, before, 'Undo takes the stroke away');
+  await getRedoButton(page).click();
+  return changedCanvas(page, before, 'Redo brings the stroke back');
+}
+
+test.describe('editing two photos', () => {
+  test.describe.configure({ timeout: INTEGRATION_TEST_TIMEOUT_MS });
+  test.beforeEach(async ({ page }) => {
+    await page.route('**/src/contexts/second-photo-open-admission.ts*', (route) =>
+      route.fulfill({ status: 200, contentType: 'text/javascript', body: ADMISSION })
+    );
+    await page.goto('/');
+    await expect(getWorkspaceCanvas(page)).toBeVisible();
+    await page.evaluate(async (bytes) => {
+      const load = (modulePath: string) => import(new URL(modulePath, window.location.origin).href);
+      const { setExportMemoryPolicy } = await load('/src/contexts/export-memory-gate.ts');
+      const { WorkspaceMemoryLedger } = await load('/src/engine/memory/architecture-workspace-memory-ledger.ts');
+      const ledger = new WorkspaceMemoryLedger(bytes);
+      setExportMemoryPolicy({ ledger, canvasCopies: 1, encoderCopies: 0, qualified: true });
+    }, LEDGER_BYTES);
+  });
+
+  test('edits, Undo and Redo stay with their own photo through repeated switches', async ({ page }, testInfo) => {
+    await openA(page, testInfo);
+    const a1 = await stroke(page, '#ff0000', 8, PIXELS_A);
+    await addB(page, testInfo);
+    await expect(getUndoButton(page)).toBeDisabled();
+    const b1 = await stroke(page, '#00ffff', 30, PIXELS_B);
+    await show(page, 0, a1, 'A keeps its stroke');
+    const a2 = await stroke(page, '#0000ff', 40, a1);
+    await show(page, 1, b1, 'B keeps its stroke');
+    await getUndoButton(page).click();
+    await expectCanvas(page, PIXELS_B, 'undo B');
+    await expect(getUndoButton(page)).toBeDisabled();
+    await show(page, 0, a2, 'A unaffected by undo in B');
+    await getUndoButton(page).click();
+    await expectCanvas(page, a1, 'A undo one');
+    await show(page, 1, PIXELS_B, 'B undone');
+    await getRedoButton(page).click();
+    await expectCanvas(page, b1, 'B redo');
+    await show(page, 0, a1, 'A undone');
+    await getRedoButton(page).click();
+    await expectCanvas(page, a2, 'A redo');
+    await getUndoButton(page).click();
+    await expectCanvas(page, a1, 'A undo');
+    await getUndoButton(page).click();
+    await expectCanvas(page, PIXELS_A, 'A undo to file');
+  });
+
+  test('each photo keeps its own selection', async ({ page }, testInfo) => {
+    // Read by what an inversion changes: the ants are thinner than a pixel on a photo this small.
+    const invertAndUndo = async (before: readonly number[], message: string) => {
+      await page.keyboard.press('ControlOrMeta+i');
+      const inverted = await changedCanvas(page, before, message);
+      await getUndoButton(page).click();
+      await expectCanvas(page, before, `${message}, undone`);
+      return inverted;
+    };
+    await openA(page, testInfo);
+    await clickToolButton(page, 'rectangular-selection');
+    await drag(page, [5, 5], [20, 20]);
+    await expect(getUndoButton(page)).toBeEnabled();
+    const insideA = await invertAndUndo(PIXELS_A, 'A inverted inside its selection');
+    expect(insideA).not.toEqual(inverse(PIXELS_A));
+
+    await addB(page, testInfo);
+    expect(await invertAndUndo(PIXELS_B, 'B has no selection')).toEqual(inverse(PIXELS_B));
+    await clickToolButton(page, 'rectangular-selection');
+    await drag(page, [30, 20], [60, 40]);
+    await expect(getUndoButton(page)).toBeEnabled();
+    const insideB = await invertAndUndo(PIXELS_B, 'B inverted inside its selection');
+    expect(insideB).not.toEqual(inverse(PIXELS_B));
+
+    await show(page, 0, PIXELS_A, 'A');
+    expect(await invertAndUndo(PIXELS_A, 'A still has its selection')).toEqual(insideA);
+    await show(page, 1, PIXELS_B, 'B');
+    expect(await invertAndUndo(PIXELS_B, 'B still has its selection')).toEqual(insideB);
+  });
+
+  test('pixels copied in one open photo paste into the other as a layer of that photo only', async ({
+    page,
+  }, testInfo) => {
+    await openA(page, testInfo);
+    await addB(page, testInfo);
+    await show(page, 0, PIXELS_A, 'A');
+    await clickToolButton(page, 'rectangular-selection');
+    await drag(page, [5, 5], [20, 13]);
+    await expect(getUndoButton(page)).toBeEnabled();
+    await page.keyboard.press('ControlOrMeta+c');
+    await show(page, 1, PIXELS_B, 'B');
+    await page.keyboard.press('ControlOrMeta+v');
+    await expect(page.getByTestId('layer-row')).toHaveCount(2);
+    await show(page, 0, PIXELS_A, 'A');
+    await expect(page.getByTestId('layer-row')).toHaveCount(1);
+  });
+
+  test('a stroke in progress holds the switch and lands on the photo it was drawn on', async ({ page }, testInfo) => {
+    await openA(page, testInfo);
+    await addB(page, testInfo);
+    await show(page, 0, PIXELS_A, 'A');
+    await clickToolButton(page, 'draw');
+    await tab(page, 1).focus();
+    const box = (await getWorkspaceCanvas(page).boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + 40, box.y + box.height / 2, { steps: 4 });
+    await tab(page, 1).evaluate((el) => (el as HTMLElement).click());
+    await expect(page.getByRole('alert')).toContainText('Finish the current edit');
+    await page.mouse.up();
+    const a1 = await changedCanvas(page, PIXELS_A, 'stroke on A');
+    await show(page, 1, PIXELS_B, 'B');
+    await expect(getUndoButton(page)).toBeDisabled();
+    await show(page, 0, a1, 'A');
+  });
+
+  test('Save writes the visible photo under its own name', async ({ page }, testInfo) => {
+    await openA(page, testInfo);
+    const a1 = await stroke(page, '#ff0000', 8, PIXELS_A);
+    await addB(page, testInfo);
+    const b1 = await stroke(page, '#00ffff', 30, PIXELS_B);
+    for (const [index, name, pixels] of [
+      [0, 'save-a', a1],
+      [1, 'save-b', b1],
+    ] as const) {
+      await show(page, index, pixels, name);
+      await openSaveDialog(page);
+      await fillSaveDialog(page, name, PNG_EXPORT.label);
+      const download = await submitSaveDialogForDownload(page, PNG_EXPORT);
+      const saved = testInfo.outputPath(`${name}.png`);
+      await download.saveAs(saved);
+      const raw = await sharp(await readFile(saved))
+        .ensureAlpha()
+        .raw()
+        .toBuffer();
+      expect(raw.equals(Buffer.from(pixels))).toBe(true);
+      await expect(page.getByTestId('save-dialog')).toHaveCount(0);
+    }
+  });
+
+  test('an inversion is finished on its own photo when the other is shown at once', async ({ page }, testInfo) => {
+    await openA(page, testInfo);
+    await addB(page, testInfo);
+    await show(page, 0, PIXELS_A, 'A');
+    await page.keyboard.press('ControlOrMeta+i');
+    await show(page, 1, PIXELS_B, 'B is not inverted');
+    await expect(getUndoButton(page)).toBeDisabled();
+    await show(page, 0, inverse(PIXELS_A), 'A is inverted');
+    await expect(getUndoButton(page)).toBeEnabled();
+  });
+
+  test('a crop box drawn on one photo never crops the other', async ({ page }, testInfo) => {
+    await openA(page, testInfo);
+    await addB(page, testInfo);
+    await show(page, 0, PIXELS_A, 'A');
+    await clickToolButton(page, 'crop');
+    await drag(page, [10, 10], [40, 30]);
+    await show(page, 1, PIXELS_B, 'B is whole');
+    await page.keyboard.press('Enter');
+    await expectCanvas(page, PIXELS_B, 'Enter on B applies nothing of A');
+    await expect(getUndoButton(page)).toBeDisabled();
+    await show(page, 0, PIXELS_A, 'A is whole');
+  });
+
+  test('text being typed holds the switch', async ({ page }, testInfo) => {
+    await openA(page, testInfo);
+    await addB(page, testInfo);
+    await show(page, 0, PIXELS_A, 'A');
+    await clickToolButton(page, 'text');
+    await drag(page, [5, 5], [40, 30]);
+    await page.keyboard.type('Hi');
+    await tab(page, 1).click();
+    await expect(page.getByRole('alert')).toContainText('Finish the current edit');
+    await expect(tab(page, 0)).toHaveAttribute('aria-selected', 'true');
+  });
+
+  test('closing one edited photo leaves the other edited, undoable and guarded', async ({ page }, testInfo) => {
+    await openA(page, testInfo);
+    const a1 = await stroke(page, '#ff0000', 8, PIXELS_A);
+    await addB(page, testInfo);
+    await stroke(page, '#00ffff', 30, PIXELS_B);
+    await tab(page, 1).hover(); // The close button takes the pointer only while its photo is hovered.
+    await page.getByRole('button', { name: 'Close photo.png (2) and discard unsaved changes' }).click();
+    await expectCanvas(page, a1, 'A keeps its stroke');
+    await getUndoButton(page).click();
+    await expectCanvas(page, PIXELS_A, 'A undoes its stroke');
+    await getRedoButton(page).click();
+    await expectCanvas(page, a1, 'A redoes its stroke');
+    const [dialog] = await Promise.all([
+      page.waitForEvent('dialog').then(async (shown) => {
+        await shown.accept();
+        return shown;
+      }),
+      page.reload(),
+    ]);
+    expect(dialog.type()).toBe('beforeunload');
+  });
+
+  test('leaving the page is guarded while only the hidden photo has changes', async ({ page }, testInfo) => {
+    await openA(page, testInfo);
+    await stroke(page, '#ff0000', 8, PIXELS_A);
+    await addB(page, testInfo);
+    const [dialog] = await Promise.all([
+      page.waitForEvent('dialog').then(async (shown) => {
+        await shown.accept();
+        return shown;
+      }),
+      page.reload(),
+    ]);
+    expect(dialog.type()).toBe('beforeunload');
+  });
+});

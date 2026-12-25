@@ -7,13 +7,14 @@
  *
  * CONTRACT.
  *  - Plain props only: no store, registry or context. The caller owns every decision.
- *  - Identity is `id`. A label is display text. Two photos with the same label stay distinct, and the visible
- *    disambiguating ordinal is computed from position at render time and never used to find anything.
+ *  - Identity is `id`. A label is display text, shown as a caption over the bottom of every cell. Two photos with the
+ *    same label stay distinct: the caption adds an ordinal, which is never truncated, is computed from position at render
+ *    time and is never used to find anything.
  *  - No photo, or the one active photo, renders nothing; two or more photos, or one with nothing active (it has no other
  *    control), render the carousel, sized for one to thirty photos: fixed square cells, a horizontal scroller (wheel,
  *    scrollbar, chevron buttons) and the active photo scrolled into view.
  *  - Thumbnails are optional caller-supplied `thumbnailUrl` values. The carousel never reads pixels, allocates a canvas
- *    or decodes anything; a cell without a thumbnail shows a neutral placeholder, never the file name.
+ *    or decodes anything; a cell without a thumbnail shows a neutral placeholder under its caption.
  *  - Closing calls `onRequestClose(id)` for exactly that photo and never activates it. It is a REQUEST: the carousel
  *    removes nothing, and the caller decides whether a dirty photo goes through its Save/Discard flow before it leaves
  *    the list. A dirty photo's close control explicitly names the discard; the unsaved state is announced on
@@ -85,7 +86,7 @@ const CHEVRON_BUTTON =
 /** How far a chevron button scrolls: a few cells. */
 const CHEVRON_STEP = THUMB_SIZE * 3;
 
-/** What a cell shows: its thumbnail, or a neutral placeholder until the caller has one. Never the file name. */
+/** What a cell shows: its thumbnail, or a neutral placeholder until the caller has one. */
 const CellFace = ({ photo, name }: { photo: PhotoCarouselPhoto; name: string }) =>
   photo.thumbnailUrl ? (
     <img
@@ -103,6 +104,25 @@ const CellFace = ({ photo, name }: { photo: PhotoCarouselPhoto; name: string }) 
       className="h-full w-full animate-pulse bg-gray-500/40"
     />
   );
+
+/**
+ * The title painted over the bottom of a cell and of its magnified twin. Only the base name is truncated. It is hidden
+ * from assistive technology because the tab already carries the full name, and it lets every press through to the cell.
+ */
+const CellCaption = ({ title, ordinal }: { title: string; ordinal?: number }) => (
+  <span
+    aria-hidden="true"
+    data-testid="photo-carousel-caption"
+    className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-center bg-black/80 px-1 text-[11px] font-medium leading-4 text-white"
+  >
+    <span dir="auto" className="min-w-0 truncate">
+      {title}
+    </span>
+    {ordinal !== undefined ? (
+      <span data-testid="photo-carousel-ordinal" className="shrink-0 whitespace-pre">{` (${ordinal})`}</span>
+    ) : null}
+  </span>
+);
 
 const DirtyDot = () => (
   <span
@@ -298,15 +318,7 @@ const PhotoCarousel = ({ photos, activeId, onActivate, onRequestClose, magnify =
                   onClick={() => onActivate(photo.id)}
                 >
                   <CellFace photo={photo} name={name} />
-                  {label.ordinal !== undefined ? (
-                    <span
-                      aria-hidden="true"
-                      data-testid="photo-carousel-ordinal"
-                      className="absolute bottom-1 right-1 rounded bg-black/80 px-1 text-[10px] font-semibold leading-4 text-white shadow"
-                    >
-                      ({label.ordinal})
-                    </span>
-                  ) : null}
+                  <CellCaption title={photo.label} ordinal={label.ordinal} />
                   <span className="sr-only">{name}</span>
                   {photo.dirty ? (
                     <>
@@ -373,14 +385,7 @@ const PhotoCarousel = ({ photos, activeId, onActivate, onRequestClose, magnify =
               >
                 <div className={`${CELL_BASE} ${active ? CELL_ACTIVE : CELL_IDLE}`}>
                   <CellFace photo={photo} name={name} />
-                  {label.ordinal !== undefined ? (
-                    <span
-                      aria-hidden="true"
-                      className="absolute bottom-1 right-1 rounded bg-black/80 px-1 text-[10px] font-semibold leading-4 text-white shadow"
-                    >
-                      ({label.ordinal})
-                    </span>
-                  ) : null}
+                  <CellCaption title={photo.label} ordinal={label.ordinal} />
                   {photo.dirty ? <DirtyDot /> : null}
                 </div>
                 <div
