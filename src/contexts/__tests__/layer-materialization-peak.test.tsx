@@ -1120,6 +1120,27 @@ describe('append admission on the shared ledger (PEWORK-1443)', () => {
     }
   });
 
+  it("leaves another command's reason alone when an append starts", async () => {
+    const id = 'pe1443-start-other-reason';
+    const harness = setup(id, [], false, withFooter);
+    const { result, setHold } = harness;
+    const red = surface('#ff0000');
+    try {
+      setHold((source) => source === red);
+      act(() => {
+        reportCommandRefusal(
+          { code: 'locked', message: 'Another command was refused.' },
+          commandStatusScope(result.current.store.getCurrentState())
+        );
+      });
+      const first = append(harness, red);
+      expect(footerCode()).toBe('locked');
+      await settle(harness, 0, first);
+    } finally {
+      done(harness, id);
+    }
+  });
+
   it('does not carry a refusal into the document that replaces its own', async () => {
     const id = 'pe1443-carry-replacement';
     installLedger(0);
