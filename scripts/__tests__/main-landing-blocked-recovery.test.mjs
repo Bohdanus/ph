@@ -1862,6 +1862,89 @@ describe('landed commit with a failed refreeze', () => {
   });
 });
 
+describe('the watcher replacement keeps the lease when main moved and Git cannot say to what (PEWORK-1409)', () => {
+  /** The detached watcher creates its replacement; the landing there moves main to an unexpected commit, then the refreeze fails. */
+  async function replacementThatMovesMainElsewhere({ replaceLease = false } = {}) {
+    const f = makeFixture({ kind: 'none' });
+    const base = Date.now();
+    const tree = git(f.mainPath, ['rev-parse', 'HEAD^{tree}']);
+    writeFileSync(join(f.paths.mainGitDir, 'AUTO_MERGE'), tree + '\n');
+    f.writeOwner(
+      {
+        autoMergeRecoveryReady: true,
+        autoMergeSignature: f.mainSha + ':' + tree,
+        autoMergeObservedSince: iso(base - 20 * MIN),
+        autoMergeLastObservedAt: iso(base - 10_000),
+      },
+      base
+    );
+    const notes = [];
+    let replacement;
+    let polls = 0;
+    const outcome = await watch(f.paths, LEASE, {
+      sleep: async () => {
+        if (++polls > 1) throw new Error('stop watcher fixture');
+      },
+      now: () => base,
+      notifyIfDueImpl: () => {},
+      recoveryOptions: {
+        isDetachedWatcher: () => true,
+        acquireLandLock: async () => ({ protected: true, registerGroup: async () => true, release: async () => {} }),
+        startHeartbeat: () => null,
+        note: (_paths, text) => notes.push(text),
+        run: recoveryDeps(f, base).deps.run,
+        runLanding: async (paths) => {
+          replacement = paths;
+          // Main moves to a commit that is not the reviewed landing, and the refreeze then fails.
+          git(paths.mainPath, [
+            '-c',
+            'core.hooksPath=' + join(f.fixture, 'no-hooks'),
+            'reset',
+            '--hard',
+            '-q',
+            git(f.fixture, ['commit-tree', f.treeSha, '-p', f.mainSha, '-m', 'not the landing']),
+          ]);
+          corruptFreezeManifest(paths.mainGitDir);
+          if (replaceLease) {
+            // Another lease takes the directory, so recording this one as unverified cannot succeed.
+            const file = join(f.paths.lockDir, 'owner.json');
+            const lease = JSON.parse(readFileSync(file, 'utf8'));
+            writeFileSync(file, JSON.stringify({ ...lease, leaseId: '9f9f9f9f-1111-4222-8333-444455556666' }) + '\n');
+          }
+        },
+      },
+    }).then(
+      (code) => ({ code }),
+      (error) => ({ error: error.message })
+    );
+    rmSync(join(replacement.mainGitDir, 'ph-freeze.json'), { force: true });
+    return { f, notes, outcome };
+  }
+
+  it('marks the lease unverified and says main may have moved, instead of "failed, retry"', async () => {
+    const { f, notes, outcome } = await replacementThatMovesMainElsewhere();
+    expect(outcome).toEqual({ error: 'stop watcher fixture' });
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toContain('main may have moved');
+    expect(notes[0]).toContain('refreezing the replacement main checkout failed');
+    expect(notes[0]).toContain('from the replacement checkout');
+    expect(notes[0]).not.toContain('could not be updated');
+    expect(notes[0]).toContain([f.mainSha, f.incomingSha, f.treeSha].join(' '));
+    expect(notes[0]).not.toContain('LANDED');
+    expect(f.read().landingUnverified).toBe(true);
+    expect(f.read()).not.toHaveProperty('blockedRecoveryLandedSha');
+  });
+
+  it('still says so, and that the lease could not be updated, when the lease cannot be marked', async () => {
+    const { notes, outcome } = await replacementThatMovesMainElsewhere({ replaceLease: true });
+    // The lease the watcher was watching is gone, so the watcher ends; the note is what an operator still gets.
+    expect(outcome).toEqual({ code: 0 });
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toContain('main may have moved');
+    expect(notes[0]).toContain('the lease could not be updated to say so');
+  });
+});
+
 const corruptFreezeManifest = (gitDir) => writeFileSync(join(gitDir, 'ph-freeze.json'), '{"schema":9}\n');
 
 describe('observation clock rules, exhaustively (PEWORK-1408 review)', () => {
@@ -2082,9 +2165,51 @@ describe('a landed commit is recognised by its pinned parents and tree only (PEW
   ])('does not claim a landing for a commit with %s', async (_name, makeCommit) => {
     const { f, message } = await moveMainThenFailRefreeze(makeCommit);
     expect(git(f.fixture, ['rev-parse', 'refs/heads/main'])).not.toBe(f.mainSha);
+    // Main moved, but not to the reviewed landing: nothing is claimed, and nothing says "failed, retry" either.
     expect(message).not.toContain('LANDED');
-    expect(message).toContain('failed after creating replacement');
+    expect(message).toContain('main may have moved');
+    expect(message).toContain('refreezing the replacement main checkout failed');
+    expect(message).toContain('Do not run recover-blocked or the landing again');
+    expect(message).toContain('from the replacement checkout');
+    expect(message).toContain([f.mainSha, f.incomingSha, f.treeSha].join(' '));
     expect(f.read()).not.toHaveProperty('blockedRecoveryLandedSha');
+    expect(f.read().landingUnverified).toBe(true);
+  });
+
+  it('says the landing stopped with an error when the failure is not the refreeze and main moved somewhere unexpected', async () => {
+    const f = makeFixture();
+    const base = Date.now();
+    f.writeOwner(observing(f, base, 20), base);
+    const { deps } = recoveryDeps(f, base, {
+      runLanding: async (paths) => {
+        git(paths.mainPath, [
+          '-c',
+          'core.hooksPath=' + join(f.fixture, 'no-hooks'),
+          'reset',
+          '--hard',
+          '-q',
+          git(f.fixture, ['commit-tree', f.treeSha, '-p', f.mainSha, '-m', 'not the landing']),
+        ]);
+        throw new Error('injected landing failure');
+      },
+    });
+    const message = await failure(recoverBlocked(f.paths, confirmed, deps));
+    expect(message).toContain('the landing stopped with an error (injected landing failure)');
+    expect(message).toContain('Git could not confirm what refs/heads/main holds');
+    expect(message).not.toContain('LANDED');
+    expect(f.read().landingUnverified).toBe(true);
+    // A second attempt is refused, and the way out is named from the replacement checkout, not the damaged original.
+    const again = await failure(recoverBlocked(f.paths, confirmed, deps));
+    expect(again).toContain('nothing to recover');
+    expect(again).toContain('from the replacement checkout');
+    const chunks = [];
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      chunks.push(String(chunk));
+      return true;
+    });
+    expect(await main(['status'], { cwd: f.mainPath })).toBe(0);
+    write.mockRestore();
+    expect(chunks.join('')).toContain('from the replacement checkout');
   });
 
   it('leaves no half-finished recovery state on the lease it keeps after a landing', async () => {
@@ -2505,7 +2630,7 @@ describe('an ordinary landing whose refreeze fails after the commit (PEWORK-1409
 
     const lease = f.read();
     expect(stderr).toContain('main may have moved');
-    expect(stderr).toContain('could not be read back');
+    expect(stderr).toContain('could not confirm what refs/heads/main holds');
     expect(stderr).toContain('git show -s --format="%P %T" refs/heads/main');
     expect(stderr).toContain([f.mainSha, f.incomingSha, f.treeSha].join(' '));
     expect(stderr).toContain('Do not run the landing again');
@@ -2545,7 +2670,7 @@ describe('an ordinary landing whose refreeze fails after the commit (PEWORK-1409
     chunks.length = 0;
     expect(await main(['status'], { cwd: f.mainPath })).toBe(0);
     // The status sentence itself, not only the lease's step text that status also prints.
-    expect(chunks.join('')).toContain('the landing action finished but main could not be read back');
+    expect(chunks.join('')).toContain('a landing may have happened and Git could not confirm what main holds');
     expect(chunks.join('')).toContain([f.mainSha, f.incomingSha, f.treeSha].join(' '));
     expect(chunks.join('')).toContain('Do not run the landing again');
     write.mockRestore();
@@ -2614,6 +2739,65 @@ describe('an ordinary landing whose refreeze fails after the commit (PEWORK-1409
     expect(landedState(f.paths, pins)).toEqual({ state: 'unknown' });
   });
 
+  /**
+   * A `git` ahead of the real one on PATH. While `flag` exists it fails the legacy path's read of `HEAD^{commit}` (the
+   * first step after the landing action returned), and, while `flagMain` exists, the read-back of refs/heads/main too.
+   */
+  function failingGit(f) {
+    const dir = join(f.fixture, 'git-after-action');
+    mkdirSync(dir);
+    const flag = join(dir, 'fail-head-read');
+    const flagMain = join(dir, 'fail-main-read');
+    const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+    writeFileSync(
+      join(dir, 'git'),
+      [
+        '#!/bin/sh',
+        'for arg in "$@"; do',
+        `  if [ -f "${flag}" ] && [ "$arg" = "HEAD^{commit}" ]; then echo "fatal: injected failure" >&2; exit 128; fi`,
+        `  if [ -f "${flagMain}" ] && [ "$arg" = "refs/heads/main^{commit}" ]; then echo "fatal: injected failure" >&2; exit 128; fi`,
+        'done',
+        `exec "${realGit}" "$@"`,
+        '',
+      ].join('\n')
+    );
+    chmodSync(join(dir, 'git'), 0o755);
+    vi.stubEnv('PATH', dir + ':' + process.env.PATH);
+    return { flag, flagMain };
+  }
+
+  it.skipIf(process.platform === 'win32').each([[false], [true]])(
+    'reads Git back after a step that fails once the landing action has returned, not only a failed refreeze (main unreadable: %s)',
+    async (alsoMain) => {
+      // landWith builds the fixture inside the call, so the stand-in is installed from the action itself.
+      let flags;
+      const out = await landWith((fixture, paths) => {
+        flags = failingGit(fixture);
+        commitMerge(fixture)(paths);
+        writeFileSync(flags.flag, 'x');
+        if (alsoMain) writeFileSync(flags.flagMain, 'x');
+      });
+      const { f, code, stderr } = out;
+      // The refreeze worked this time, so the checkout is read-only again; thaw it so the fixture can be removed.
+      expect(freezeStatus({ cwd: f.mainPath, gitDir: f.paths.mainGitDir })).toBe('frozen');
+      thawCheckout({ cwd: f.mainPath, gitDir: f.paths.mainGitDir });
+      expect(code).toBe(1);
+      expect(mainSha(f)).not.toBe(f.mainSha);
+      expect(stderr).not.toContain('refreezing the main checkout failed');
+      expect(stderr).not.toContain('owner lease released');
+      expect(existsSync(f.paths.lockDir)).toBe(true);
+      if (alsoMain) {
+        expect(stderr).toContain('the landing action finished but a later step failed');
+        expect(stderr).toContain('could not confirm what refs/heads/main holds');
+        expect(f.read().landingUnverified).toBe(true);
+      } else {
+        expect(stderr).toContain('LANDED as ' + mainSha(f));
+        expect(stderr).toContain('a later step failed');
+        expect(f.read().blockedRecoveryLandedSha).toBe(mainSha(f));
+      }
+    }
+  );
+
   it.each([
     ['nothing', undefined],
     ['a landed answer with no commit', { state: 'landed' }],
@@ -2639,10 +2823,25 @@ describe('the watcher never releases a lease that records a landing (PEWORK-1409
    * Git read that decides "the orphan cleared" (`cleanMainImpl`) is where an ordinary landing that has just landed
    * records itself on the lease, so the watcher's own copy of the lease is older than the lease on disk.
    */
-  async function pollWhileLanding(marker) {
+  async function pollWhileLanding(marker, { landerAlive = false, beforePoll = null } = {}) {
     const f = makeFixture({ kind: 'none' });
     const base = Date.now();
-    f.writeOwner({ autoMergeObservedSince: iso(base - 5 * MIN), autoMergeLastObservedAt: iso(base - 10_000) }, base);
+    const self = { pid: process.pid, pidStartToken: processStartToken(process.pid) };
+    const recorded = ownerRecord(f, base, {}).owner;
+    // false: the recorded lander is gone. true: it is this process. 'child': the lander is gone but the child it
+    // started is this process. 'other-host': it is this process, recorded on a host this one cannot probe.
+    const lander =
+      landerAlive === true
+        ? { owner: { ...recorded, ...self } }
+        : landerAlive === 'child'
+          ? { owner: { ...recorded, childPid: self.pid, childStartToken: self.pidStartToken } }
+          : landerAlive === 'other-host'
+            ? { owner: { ...recorded, ...self, host: 'another-host.invalid' } }
+            : {};
+    f.writeOwner(
+      { autoMergeObservedSince: iso(base - 5 * MIN), autoMergeLastObservedAt: iso(base - 10_000), ...lander },
+      base
+    );
     // The watcher posts its retry note through the repository's board script; this stand-in records each note it is
     // asked to post, so "no retry note" is something the test can see.
     const boardLog = join(f.fixture, 'board-notes.log');
@@ -2657,6 +2856,7 @@ describe('the watcher never releases a lease that records a landing (PEWORK-1409
     const result = await watch(f.paths, LEASE, {
       sleep: async () => {
         if (++polls > 2) throw new Error('stop watcher fixture');
+        beforePoll?.(f, polls);
       },
       now: () => base,
       notifyIfDueImpl: () => {},
@@ -2684,6 +2884,50 @@ describe('the watcher never releases a lease that records a landing (PEWORK-1409
     expect(result).toEqual({ code: 0 });
     expect(existsSync(f.paths.lockDir)).toBe(false);
     expect(readFileSync(boardLog, 'utf8')).toContain('The landing lease was released; retry the same pinned landing');
+  });
+
+  it('leaves a lease alone while the lander that owns it is still running, even with no marker yet', async () => {
+    // A landing that has just committed looks like "an orphan that cleared": clean checkout, no AUTO_MERGE. The lander
+    // may be about to record itself, so the watcher does not release the lease under it and posts no retry note.
+    const { f, result, runLanding, boardLog } = await pollWhileLanding(null, { landerAlive: true });
+    expect(result).toEqual({ error: 'stop watcher fixture' });
+    expect(existsSync(f.paths.lockDir)).toBe(true);
+    expect(f.read().owner.pid).toBe(process.pid);
+    expect(runLanding).not.toHaveBeenCalled();
+    expect(existsSync(boardLog)).toBe(false);
+  });
+
+  it('releases it on a later poll once the lander that held it has stopped', async () => {
+    // The first poll clears the orphan observation and declines the release; the observation must be put back, or no
+    // later poll would look again and the lease would outlive its lander.
+    const { f, result } = await pollWhileLanding(null, {
+      landerAlive: true,
+      beforePoll: (fixture, poll) => {
+        if (poll !== 2) return;
+        const file = join(fixture.paths.lockDir, 'owner.json');
+        const lease = JSON.parse(readFileSync(file, 'utf8'));
+        writeFileSync(file, JSON.stringify({ ...lease, owner: { ...lease.owner, pid: 0x7fffffff } }) + '\n');
+      },
+    });
+    expect(result).toEqual({ code: 0 });
+    expect(existsSync(f.paths.lockDir)).toBe(false);
+  });
+
+  it('also holds it while only the child the lander started is still running', async () => {
+    const { f, result, boardLog } = await pollWhileLanding(null, { landerAlive: 'child' });
+    expect(result).toEqual({ error: 'stop watcher fixture' });
+    expect(existsSync(f.paths.lockDir)).toBe(true);
+    expect(existsSync(boardLog)).toBe(false);
+  });
+
+  it.each([
+    ['has stopped', false],
+    ['is recorded on a host this one cannot probe', 'other-host'],
+  ])('still releases an orphan that cleared once the lander %s, as before', async (_name, landerAlive) => {
+    // Only a lander that is positively running holds the lease: a stopped or unprobeable one does not.
+    const { f, result } = await pollWhileLanding(null, { landerAlive });
+    expect(result).toEqual({ code: 0 });
+    expect(existsSync(f.paths.lockDir)).toBe(false);
   });
 
   it.each([

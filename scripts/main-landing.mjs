@@ -374,6 +374,12 @@ export function recordedPidStates(
   };
 }
 
+/** True when the recorded lander, or the child it started, is a running process (not merely unknown). */
+function landerIsRunning(lease) {
+  const pids = recordedPidStates(lease?.owner);
+  return pids.owner === true || pids.child === true;
+}
+
 function processState(owner) {
   const pids = recordedPidStates(owner);
   if (!sameRuntime(owner)) return 'unknown: different host or runtime';
@@ -1037,18 +1043,20 @@ function cleanMain(paths) {
 }
 
 /**
- * Release the landing lease. With `keepHeldLanding`, a lease that records a landing, or an unverified one, is left in
- * place and the call returns false: the check happens here, under the owner-control lock, against the lease as it is
- * now, because the caller's own reading of it may be older than a landing that was recorded after it. The automatic
- * releases pass it; the owner-confirmed ones do not.
+ * Release the landing lease. With `keepActiveLanding`, a lease that records a landing (or an unverified one) or whose
+ * lander is still running is left in place and the call returns false: the check happens here, under the owner-control
+ * lock, against the lease as it is now, because the caller's own reading of it may be older than a landing that was
+ * recorded after it, and a lander that is still running may be about to record one (a clean checkout with no
+ * AUTO_MERGE marker is what a landing that just committed looks like too). The automatic releases pass it; the
+ * owner-confirmed ones do not.
  */
-function releaseLock(paths, leaseId, { keepHeldLanding = false } = {}) {
+function releaseLock(paths, leaseId, { keepActiveLanding = false } = {}) {
   const controlLock = acquireRecoveryControl(paths, { leaseId });
   try {
     const current = readOwner(paths);
     if (!current || current.leaseId !== leaseId)
       throw new Error('main landing lease token changed; refusing to release it');
-    if (keepHeldLanding && holdsLanding(current)) return false;
+    if (keepActiveLanding && (holdsLanding(current) || landerIsRunning(current))) return false;
     if (!cleanMain(paths))
       throw new Error('main still has Git operation markers or dirty files; preserving the owner record');
     rmSync(paths.lockDir, { recursive: true, force: false });
@@ -1293,8 +1301,8 @@ async function showStatus(paths, json = false) {
       }
       if (summary.landingUnverified) {
         process.stdout.write(
-          'the landing action finished but main could not be read back, so main may have moved. ' +
-            unverifiedNextAction(owner.leaseId, owner) +
+          'a landing may have happened and Git could not confirm what main holds, so main may have moved. ' +
+            unverifiedNextAction(owner.leaseId, owner, { ordinary: !owner.autoMergeRecoveryPath }) +
             '\n'
         );
       }
@@ -2284,6 +2292,9 @@ async function landWithPhLock(
   }
   acquire(paths, owner);
   const timer = beginHeartbeat(paths, owner);
+  // Set once the landing action itself has returned: from then on a failure of any later step leaves a commit that may
+  // be on main, exactly as a failed refreeze does.
+  let actionReturned = false;
   try {
     const watcherPid = await watcherStarter(paths, owner.leaseId);
     if (Number.isSafeInteger(watcherPid)) {
@@ -2324,6 +2335,7 @@ async function landWithPhLock(
     }
 
     await withWritableMainMirror(paths, () => runLanding(paths, owner, pins));
+    actionReturned = true;
     if (mode === 'legacy') {
       const commit = gitText(['rev-parse', 'HEAD^{commit}'], paths.mainPath);
       const shadow = recordCasShadow(
@@ -2339,12 +2351,13 @@ async function landWithPhLock(
   } catch (error) {
     clearInterval(timer);
     // A MainRefreezeError is thrown only after the landing action itself returned, so the commit may be on
-    // refs/heads/main and only putting the checkout back to read-only failed. Read what happened from Git, not from
+    // refs/heads/main and only putting the checkout back to read-only failed; any later step that fails after the
+    // action returned (recording the shadow outcome, for example) leaves the same possibility. Read what happened from Git, not from
     // how the call ended: a landing that is there is reported and kept; one that is provably not there is released as
     // before; and one that cannot be read back is kept too, because a checkout that just landed is clean, so the
     // clean-checkout release below would drop the lease while main may have moved.
     let landing = { state: 'not-landed' };
-    if (error instanceof MainRefreezeError) {
+    if (error instanceof MainRefreezeError || actionReturned) {
       try {
         const answer = readLanded(paths, pins);
         landing =
@@ -2360,7 +2373,7 @@ async function landWithPhLock(
       const recorded = recordUnverifiedLanding(paths, owner.leaseId);
       process.stderr.write(
         'main-landing: ' +
-          unverifiedReport(owner.leaseId, error, pins) +
+          unverifiedReport(owner.leaseId, error, pins, { actionReturned: true }) +
           (recorded ? '' : ' (the lease could not be updated to say so, so status will not show it)') +
           '\n'
       );
@@ -2979,8 +2992,8 @@ export async function recoverBlocked(
   }
   if (current.landingUnverified === true) {
     throw new Error(
-      'nothing to recover: the landing action finished but main could not be read back, so main may have moved. ' +
-        unverifiedNextAction(current.leaseId, current)
+      'nothing to recover: a landing may have happened and Git could not confirm what main holds, so main may have moved. ' +
+        unverifiedNextAction(current.leaseId, current, { ordinary: !current.autoMergeRecoveryPath })
     );
   }
   if (current.autoMergeFailoverAttempted === true || current.blockedRecoveryStartedAt) {
@@ -3147,10 +3160,19 @@ export async function recoverBlocked(
         'recover-blocked stopped before any replacement existed; the old checkout and lease are unchanged: ' + message
       );
     }
-    const landedSha = replacement ? landedCommit(replacement, pinsFromOwner(activeOwner)) : null;
-    if (landedSha) {
-      recordLandedLease(paths, token, landedSha);
-      throw new Error('recover-blocked: ' + landedReport(token, landedSha, error));
+    const landing = replacement ? landedState(replacement, pinsFromOwner(activeOwner)) : { state: 'not-landed' };
+    if (landing.state === 'landed') {
+      recordLandedLease(paths, token, landing.sha);
+      throw new Error('recover-blocked: ' + landedReport(token, landing.sha, error));
+    }
+    if (landing.state === 'unknown') {
+      // Git could not say whether the replacement landed: keep the lease and say so, never "failed, retry".
+      const recorded = recordUnverifiedLanding(paths, token);
+      throw new Error(
+        'recover-blocked: ' +
+          unverifiedReport(token, error, pinsFromOwner(activeOwner), { actionReturned: false, ordinary: false }) +
+          (recorded ? '' : ' (the lease could not be updated to say so, so status will not show it)')
+      );
     }
     try {
       updateOwnedRecord(paths, token, (latest) => {
@@ -3175,15 +3197,6 @@ export async function recoverBlocked(
   } finally {
     clearInterval(timer);
   }
-}
-
-/**
- * The sha of the reviewed landing commit when refs/heads/main already holds exactly it, else null.
- * Read from Git, not from how the landing call ended: a throw after the commit does not undo it.
- */
-function landedCommit(paths, pins) {
-  const landing = landedState(paths, pins);
-  return landing.state === 'landed' ? landing.sha : null;
 }
 
 /**
@@ -3225,18 +3238,22 @@ function landedNextAction(leaseId, { ordinary = false } = {}) {
 }
 
 /**
- * What an operator does when a landing finished but Git could not say whether main moved: compare main with the
- * pinned values, then release the lease the same way either answer, and never repeat the landing blind.
+ * What an operator does when a landing may have happened but Git could not confirm what main holds: compare main with
+ * the pinned values, then release the lease the same way either answer, and never repeat the landing blind. A
+ * recovery-created lease is released from the replacement checkout, as for a landed one.
  */
-function unverifiedNextAction(leaseId, pins) {
+function unverifiedNextAction(leaseId, pins, { ordinary = true } = {}) {
   const mainSha = safeText(pins?.mainSha ?? 'the reviewed main tip', 80);
   const landedAs = [pins?.mainSha, pins?.incomingSha, pins?.treeSha]
     .map((value) => safeText(value ?? '?', 80))
     .join(' ');
   return (
-    'Do not run the landing again. Run `git show -s --format="%P %T" refs/heads/main`: if it prints "' +
+    (ordinary ? 'Do not run the landing again.' : 'Do not run recover-blocked or the landing again.') +
+    ' Run `git show -s --format="%P %T" refs/heads/main`: if it prints "' +
     landedAs +
-    '" the commit landed, so run `npm run main:landing -- release-stale --token ' +
+    '" the commit landed, so from ' +
+    (ordinary ? 'the designated main checkout' : 'the replacement checkout') +
+    ' run `npm run main:landing -- release-stale --token ' +
     leaseId +
     ' --confirm-owner-stopped` and then `npm run main:freeze`; if refs/heads/main is still ' +
     mainSha +
@@ -3245,13 +3262,22 @@ function unverifiedNextAction(leaseId, pins) {
   );
 }
 
-function unverifiedReport(leaseId, error, pins) {
+function unverifiedReport(leaseId, error, pins, { actionReturned = true, ordinary = true } = {}) {
   const cause = safeText(error?.cause?.message ?? error?.cause ?? error?.message ?? error, 240);
+  const what =
+    error instanceof MainRefreezeError
+      ? ordinary
+        ? 'the landing action finished but refreezing the main checkout failed'
+        : 'the landing action finished but refreezing the replacement main checkout failed'
+      : actionReturned
+        ? 'the landing action finished but a later step failed'
+        : 'the landing stopped with an error';
   return (
-    'the landing action finished but refreezing the main checkout failed (' +
+    what +
+    ' (' +
     cause +
-    ') and refs/heads/main could not be read back, so main may have moved. The landing lease is retained. ' +
-    unverifiedNextAction(leaseId, pins)
+    ') and Git could not confirm what refs/heads/main holds, so main may have moved. The landing lease is retained. ' +
+    unverifiedNextAction(leaseId, pins, { ordinary })
   );
 }
 
@@ -3318,7 +3344,7 @@ function recordUnverifiedLanding(paths, leaseId) {
       restored.owner = { ...restored.owner, childPid: null, childStartToken: null };
       delete restored.previousOwner;
       restored.landingUnverified = true;
-      restored.step = 'LANDING UNVERIFIED: main may have moved and could not be read back, do not repeat it';
+      restored.step = 'LANDING UNVERIFIED: main may have moved and could not be confirmed, do not repeat it';
       restored.heartbeatAt = new Date().toISOString();
       return restored;
     });
@@ -3502,10 +3528,21 @@ async function recoverPersistentOrphanAutoMergeLocked(
     return true;
   } catch (error) {
     const message = safeText(error instanceof Error ? error.message : error, 240);
-    const landedSha = replacement ? landedCommit(replacement, pinsFromOwner(activeOwner)) : null;
-    if (landedSha) {
-      recordLandedLease(paths, leaseId, landedSha);
-      note(replacement, 'Automatic stale AUTO_MERGE recovery: ' + landedReport(leaseId, landedSha, error));
+    const landing = replacement ? landedState(replacement, pinsFromOwner(activeOwner)) : { state: 'not-landed' };
+    if (landing.state === 'landed') {
+      recordLandedLease(paths, leaseId, landing.sha);
+      note(replacement, 'Automatic stale AUTO_MERGE recovery: ' + landedReport(leaseId, landing.sha, error));
+      return false;
+    }
+    if (landing.state === 'unknown') {
+      // Git could not say whether the replacement landed: keep the lease, mark it, and say main may have moved.
+      const recorded = recordUnverifiedLanding(paths, leaseId);
+      note(
+        replacement,
+        'Automatic stale AUTO_MERGE recovery: ' +
+          unverifiedReport(leaseId, error, pinsFromOwner(activeOwner), { actionReturned: false, ordinary: false }) +
+          (recorded ? '' : ' (the lease could not be updated to say so, so status will not show it)')
+      );
       return false;
     }
     const recoveryPathExists = activeOwner.autoMergeRecoveryPath && existsSync(activeOwner.autoMergeRecoveryPath);
@@ -3613,6 +3650,14 @@ export async function watch(
           const state = mainGitStateImpl(currentPaths);
           const signature = orphanAutoMergeSignatureImpl(currentPaths, state);
           const wasObserving = Boolean(owner.autoMergeObservedSince);
+          // This poll clears the observation when the orphan is gone; a release declined for a running lander must put
+          // it back, or the next poll would not look again and the lease would outlive that lander.
+          const observationKeys = OBSERVATION_KEYS[BLOCK_KINDS.ORPHAN_AUTO_MERGE];
+          const observed = Object.fromEntries(
+            [observationKeys.signature, observationKeys.since, observationKeys.last]
+              .filter((key) => owner[key] !== undefined)
+              .map((key) => [key, owner[key]])
+          );
           if (signature || wasObserving) {
             owner = updateOwner((current) => observeOrphanAutoMerge(current, state, signature, now()));
           }
@@ -3622,8 +3667,9 @@ export async function watch(
           }
           if (!isOrphanAutoMergeState(state) && wasObserving && cleanMainImpl(currentPaths)) {
             // The release re-reads the lease under the owner-control lock: a landing recorded while this poll was
-            // reading Git must not be released as "an orphan that cleared", nor announced as a retry.
-            if (releaseLock(currentPaths, leaseId, { keepHeldLanding: true })) {
+            // reading Git, or a lander that is still running and may be about to record one, must not be released
+            // as "an orphan that cleared", nor announced as a retry.
+            if (releaseLock(currentPaths, leaseId, { keepActiveLanding: true })) {
               boardNote(
                 currentPaths,
                 'The orphan AUTO_MERGE state cleared before the 15-minute failover threshold. The landing lease was released; retry the same pinned landing from the clean main checkout.'
@@ -3632,6 +3678,9 @@ export async function watch(
             }
             owner = readOwnerImpl(paths);
             if (!owner || owner.leaseId !== leaseId) return 0;
+            if (!holdsLanding(owner)) {
+              owner = updateOwner((current) => (holdsLanding(current) ? current : { ...current, ...observed }));
+            }
           }
           if (signature && canRecoverOrphanAutoMergeImpl(owner, now())) {
             if (await recoverPersistentOrphanAutoMerge(currentPaths, owner, { ...recoveryOptions, now })) return 0;
