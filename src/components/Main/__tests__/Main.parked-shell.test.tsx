@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { useLayoutEffect, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import Main from '../Main.tsx';
@@ -288,8 +289,9 @@ describe('parked photos with nothing active', () => {
     });
     const survivor = screen.getByRole('tab');
     act(() => survivor.focus());
+    // Enter is the button's own, so the keypress has to be one a browser would turn into its click.
     await act(async () => {
-      fireEvent.keyDown(survivor, { key: 'Enter' });
+      await userEvent.setup().keyboard('{Enter}');
     });
     expect(screen.queryByRole('tablist')).toBeNull();
     expect(handle.store.getCurrentState().hasImage).toBe(true);
