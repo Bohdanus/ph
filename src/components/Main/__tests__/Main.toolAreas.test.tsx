@@ -51,6 +51,7 @@ const storeState = vi.hoisted(
       containerRef: { current: null },
       toolOverlayRef: { current: null },
       rectOverlayRef: { current: null },
+      selectionAntsOverlayRef: { current: null },
       hasImage: true,
       hasUnsavedChanges: false,
       currentArgs: { current: { toolName: 'brush' } as ToolArgs },

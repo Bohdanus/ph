@@ -96,6 +96,7 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
       containerRef,
       toolOverlayRef,
       rectOverlayRef,
+      selectionAntsOverlayRef,
       hasImage,
       documentId,
       documentRevision,
@@ -170,7 +171,6 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
   }, [hasImage, toolName]);
 
   const toolCtxRef = useRef<CanvasRenderingContext2D | null>(null);
-  const selectionAntsOverlayRef = useRef<HTMLCanvasElement | null>(null);
 
   let interactionMode = 'idle';
   if (toolName === 'reposition') {
@@ -326,7 +326,7 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
     if (selectionAntsOverlayRef.current) {
       resizeCanvas(selectionAntsOverlayRef.current, width, height, dpr);
     }
-  }, [rectOverlayRef, toolOverlayRef, totalSize, dpr, documentId]);
+  }, [rectOverlayRef, selectionAntsOverlayRef, toolOverlayRef, totalSize, dpr, documentId]);
 
   const handleDragOver = (event: React.DragEvent) => {
     if (event.dataTransfer.types.includes('Files')) {

@@ -284,7 +284,7 @@ function everything(photo: Photo): Record<string, unknown> {
     currentArgs: store().currentArgs,
     currentArgsForCommit: store().currentArgsForCommit,
     transientToolPreview: store().transientToolPreview,
-    refs: [store().canvasRef, store().toolOverlayRef, store().rectOverlayRef],
+    refs: [store().canvasRef, store().toolOverlayRef, store().rectOverlayRef, store().selectionAntsOverlayRef],
     registry: sources.registry,
     presentation: store().censusPresentationHoldings(),
     text: textRasterCacheHoldings(),

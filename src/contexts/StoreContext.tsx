@@ -251,6 +251,7 @@ export type StoreData = {
   canvasRef: RefObject<HTMLCanvasElement | null>;
   toolOverlayRef: RefObject<HTMLCanvasElement | null>;
   rectOverlayRef: RefObject<HTMLCanvasElement | null>;
+  selectionAntsOverlayRef: RefObject<HTMLCanvasElement | null>;
   containerRef: RefObject<HTMLDivElement | null>;
 
   currentArgs: React.RefObject<ToolArgs>;
@@ -649,6 +650,7 @@ const initialState: StoreData = {
   canvasRef: { current: null },
   toolOverlayRef: { current: null },
   rectOverlayRef: { current: null },
+  selectionAntsOverlayRef: { current: null },
   containerRef: { current: null },
   viewStateRef,
   viewState: DEFAULT_VIEW_STATE,
@@ -1572,6 +1574,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const toolOverlayRef = useRef<HTMLCanvasElement | null>(null);
   const rectOverlayRef = useRef<HTMLCanvasElement | null>(null);
+  const selectionAntsOverlayRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [, forceViewStateUpdate] = useState(0);
   const setViewState = (partial: Partial<ViewState>) => {
@@ -2892,6 +2895,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     canvasRef,
     toolOverlayRef,
     rectOverlayRef,
+    selectionAntsOverlayRef,
     containerRef,
     currentArgs: currentArgsRef,
     currentArgsForCommit: currentArgsForCommitRef,
