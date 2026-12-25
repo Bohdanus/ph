@@ -398,7 +398,7 @@ const ALLOWED_SITES: readonly Entry[] = [
   readback('src/hooks/filter-layer-raster.ts', 1),
   readback('src/hooks/useRect.ts', 1),
   readback('src/tools/blur.ts', 2),
-  readback('src/tools/cloneStamp.ts', 2),
+  readback('src/tools/cloneStamp.ts', 3),
   readback('src/tools/color-sampler-readback.ts', 2),
   readback('src/tools/colorReplacement.ts', 2),
   readback('src/tools/curves.ts', 1),

@@ -7,7 +7,7 @@ import type { ToolArgs } from './tool-types.ts';
 import { findToolProcessor } from '../tools/toolProcessors.ts';
 import { createLayerSource, getSortedLayersArray } from './layer-utils.ts';
 import { composeDocumentSample, drawLayersToCanvas } from './layer-renderer.ts';
-import { requiresDocumentSample } from '../tools/documentSample.ts';
+import { documentSampleStack, requiresDocumentSample } from '../tools/documentSample.ts';
 import { HistoryReplayEntryError, replayHistory } from './history-replay.ts';
 import {
   OPEN_DOCUMENT_ACTION,
@@ -436,8 +436,12 @@ export const useHistory = () => {
             const staged = stageProcessorInputForTool(layer, bitmap, processor, args.toolName !== 'transform');
             // Sample All Layers: the document as replayed up to this stroke, which is what the
             // live preview composited from the committed layers when the stroke was made.
-            const documentSample = requiresDocumentSample(args as unknown as Record<string, unknown>)
-              ? (composeDocumentSample(getSortedLayersArray(context.layers), context.documentFrame) ?? undefined)
+            const record = args as unknown as Record<string, unknown>;
+            const documentSample = requiresDocumentSample(record)
+              ? (composeDocumentSample(
+                  documentSampleStack(getSortedLayersArray(context.layers), record, ({ id }) => id === layer.id),
+                  context.documentFrame
+                ) ?? undefined)
               : undefined;
             const [canvas, patch] = processor.imageProcessor({
               bitmap: staged.bitmap,

@@ -10,8 +10,11 @@ import { documentPointToLayerLocal, documentPointsToLayerLocal } from '../../uti
 import { canvasToDocumentPoint, documentFrameFromSize, documentToCanvasPoint } from '../../contexts/document-frame.ts';
 import type { DocumentFrame } from '../../contexts/document-frame.ts';
 import type { Point } from '../../contexts/general-types.ts';
-import { normalizeCloneStampFlow, type CloneStampToolArgs } from '../../tools/cloneStamp.ts';
+import { normalizeCloneStampFlow, type CloneStampSample, type CloneStampToolArgs } from '../../tools/cloneStamp.ts';
+import { clearCommandStatus, commandStatusScope, reportCommandRefusal } from '../../hooks/command-status-store.ts';
+import type { RasterCommandRefusal } from '../../hooks/raster-command-refusal.ts';
 import { getActiveSelection, getSelectionProcessorSnapshot } from '../../util/selection.ts';
+import { isRasterSelectionSizeWithinBudget } from '../../util/selection-mask.ts';
 import { clearCanvasBackingStore } from '../../util/canvas.ts';
 
 type cloneStampToolAreaProps = {
@@ -195,7 +198,7 @@ const drawCloneSourceMarker = (
 export const CloneStampToolArea = ({ className, overlayCtxRef }: cloneStampToolAreaProps) => {
   const [store] = useStore();
   const { containerRef, activeLayerId, layers, totalSize, selections, activeSelectionId, documentId } = store;
-  const { documentFrame: currentFrame } = store;
+  const { documentFrame: currentFrame, documentRevision, branchRevision, historyIndex } = store;
   const documentFrame = currentFrame ?? documentFrameFromSize(totalSize);
   const { tempUpdateLayer, updateLayerByTool, cancelLayerPreview } = useLayers();
   const { toolArgs, patchToolArgs } = useCurrentTool();
@@ -211,6 +214,8 @@ export const CloneStampToolArea = ({ className, overlayCtxRef }: cloneStampToolA
   });
   /** The offset this stroke was pressed with: a write settling mid-drag must not move its source. */
   const strokeOffsetRef = useRef<Point | null>(null);
+  /** The Sample mode this stroke was pressed with: the one `sampleRefusal` admitted. */
+  const strokeSampleRef = useRef<CloneStampSample | undefined>(undefined);
 
   /**
    * Bedrock is the document's own backing image and is not addressable by a raster tool:
@@ -340,6 +345,10 @@ export const CloneStampToolArea = ({ className, overlayCtxRef }: cloneStampToolA
     // `alignedOffset` is interactive options state. Only the resolved per-stroke offset is
     // needed by the pure processor and durable history item.
     delete processorArgs.alignedOffset;
+    // Current Layer records nothing; a composite mode records itself and where the raster lay.
+    delete processorArgs.sample;
+    delete processorArgs.layerBounds;
+    const sample = strokeSampleRef.current;
 
     return {
       ...processorArgs,
@@ -348,6 +357,7 @@ export const CloneStampToolArea = ({ className, overlayCtxRef }: cloneStampToolA
       // continue through the processor's legacy compatibility path.
       samplingOffset,
       points: documentPointsToLayerLocal(points, origin),
+      ...(sample && sample !== 'current-layer' ? { sample, layerBounds: { ...origin } } : {}),
       ...(selectionSnapshotRef.current
         ? {
             selection: {
@@ -378,6 +388,7 @@ export const CloneStampToolArea = ({ className, overlayCtxRef }: cloneStampToolA
       onStart: () => {
         previewLayerIdRef.current = activeLayerId;
         strokeOffsetRef.current = alignedOffset.current();
+        strokeSampleRef.current = args.sample;
         const activeSelection = getActiveSelection(selections ?? [], activeSelectionId ?? null);
         selectionSnapshotRef.current = activeSelection
           ? {
@@ -419,6 +430,26 @@ export const CloneStampToolArea = ({ className, overlayCtxRef }: cloneStampToolA
     }
   );
 
+  /** Why the composite Sample modes cannot start a stroke here. Asked before anything is composited. */
+  const sampleRefusal = (): RasterCommandRefusal | null => {
+    if (!args.sample || args.sample === 'current-layer') return null;
+    // A transformed layer is painted through a resampled raster that replay is not held to, so
+    // other layers are not copied onto it.
+    if (activeLayer?.operations.some(({ kind, enabled }) => enabled && kind === 'affine-transform')) {
+      return {
+        code: 'transformed-layer',
+        message: 'Clone Stamp cannot sample other layers onto a transformed layer. Set Sample to Current Layer.',
+      };
+    }
+    if (!isRasterSelectionSizeWithinBudget(documentFrame.width, documentFrame.height)) {
+      return {
+        code: 'over-pixel-limit',
+        message: 'This document is too large to sample other layers. Set Sample to Current Layer.',
+      };
+    }
+    return null;
+  };
+
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     // `event.altKey` is the authority for the gesture. The state is the same modifier state
     // the marker tracks, and reading it too means a press the browser reported without the
@@ -436,6 +467,19 @@ export const CloneStampToolArea = ({ className, overlayCtxRef }: cloneStampToolA
       alignedOffset.reset();
       patchToolArgs('clone-stamp', { source, alignedOffset: null });
       return;
+    }
+
+    if (event.button === 0 && isEnabled) {
+      clearCommandStatus();
+      const refusal = sampleRefusal();
+      if (refusal) {
+        event.preventDefault();
+        reportCommandRefusal(
+          refusal,
+          commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId })
+        );
+        return;
+      }
     }
 
     onPointerDown(event);
