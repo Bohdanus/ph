@@ -207,7 +207,8 @@ describe('useApp document import', () => {
 
     expect([harness.state.canvasRef.current!.width, harness.state.canvasRef.current!.height]).toEqual([20, 30]);
     expect(harness.state.canvasRef.current).not.toBe(canvas);
-    expect([canvas.width, canvas.height]).toEqual([640, 480]);
+    // The replaced canvas is freed once nothing can roll back to it.
+    expect([canvas.width, canvas.height]).toEqual([0, 0]);
   });
 
   it('snapshots the baseline layers with copied positions', async () => {

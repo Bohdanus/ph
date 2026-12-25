@@ -2,7 +2,7 @@ import { documentRequestCount } from '../hooks/document-requests.ts';
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { OPEN_DOCUMENT_ACTION } from '../util/constants.ts';
-import { prepareDocumentSurfaces } from '../util/document-surfaces.ts';
+import { leftSurfacesUnfreed, prepareDocumentSurfaces } from '../util/document-surfaces.ts';
 import { createHistoryItem } from './history-utils.ts';
 import { documentFrameFromSize } from './document-frame.ts';
 import { createLayerSource } from './layer-utils.ts';
@@ -102,6 +102,7 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
       let stagedSurfaces: ReturnType<typeof prepareDocumentSurfaces> | undefined;
       let ticketAttached = false;
       let scratch: ScratchHold | undefined;
+      let surfacesUnfreed = false;
       let published = false;
       // Published, but the store could not take ownership of it: nothing else will close it.
       let untracked: ImageBitmap | null = null;
@@ -253,6 +254,7 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         bitmap = null;
         finish(operation);
       } catch (error) {
+        surfacesUnfreed = leftSurfacesUnfreed(error);
         const faults: unknown[] = [];
         // Each step is its own attempt: one that throws must not skip another, or leave the picker busy.
         const attempt = (step: () => void): boolean => {
@@ -299,7 +301,9 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
           }
         };
         // The scratch also covers the staged canvases, which a layout effect puts on screen after the photo is published.
+        // It stays charged while any of them, or a canvas they replaced, is not known to be freed.
         if (stagedSurfaces) stagedSurfaces.whenSettled(drain);
+        else if (surfacesUnfreed) console.error('Scratch stays charged: a staged canvas could not be freed');
         else drain();
       }
     },
