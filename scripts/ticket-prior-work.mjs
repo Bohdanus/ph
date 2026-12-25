@@ -131,21 +131,22 @@ function remotesOf(caller, root) {
   return [...byUrl.values()];
 }
 
-/** Lists each remote's matching heads and main, fetching them into the temporary repository. */
-function readRemote(git, remote, index, branchName) {
-  const state = { ...remote, visible: false, fetched: false, branches: [], main: null };
+/**
+ * Lists every head of a remote and fetches them all into the temporary repository: work for a
+ * ticket can sit under any branch name. Each goes to a numbered ref, because names differing only
+ * by case would share one file on a case-insensitive disk.
+ */
+function readRemote(git, remote, index) {
+  const state = { ...remote, visible: false, fetched: false, heads: [], main: null };
   if (!remote.url) return state;
   const listed = git(['ls-remote', '--heads', '--end-of-options', remote.url], { timeout: 30_000 });
   if (!listed.ok) return { ...state, reason: listed.reason };
   state.visible = true;
-  const heads = lines(listed.out)
-    .map((l) => l.split('\t'))
-    .map(([oid, ref]) => ({ oid, ref, name: ref.slice('refs/heads/'.length) }));
-  state.heads = heads;
-  state.branches = heads.filter((h) => branchName.test(h.name));
-  const wanted = [...state.branches, ...heads.filter((h) => h.name === 'main')];
-  if (!wanted.length) return state;
-  const specs = wanted.map((h) => `+${h.ref}:refs/prior/${index}/${h.name}`);
+  state.heads = lines(listed.out).map((line, i) => {
+    const [oid, ref] = line.split('\t');
+    return { oid, ref, name: ref.slice('refs/heads/'.length), local: `refs/prior/${index}/${i}` };
+  });
+  if (!state.heads.length) return state;
   const fetched = git(
     [
       'fetch',
@@ -153,30 +154,49 @@ function readRemote(git, remote, index, branchName) {
       '--no-tags',
       '--no-recurse-submodules',
       '--no-write-fetch-head',
+      '--stdin',
       '--end-of-options',
       remote.url,
-      ...specs,
     ],
-    { timeout: 180_000 }
+    { input: state.heads.map((h) => `+${h.ref}:${h.local}\n`).join(''), timeout: 180_000 }
   );
   if (!fetched.ok) return { ...state, reason: fetched.reason };
+  // A branch may have moved since it was listed; report what actually arrived.
+  const got = git(['for-each-ref', '--format=%(refname) %(objectname)', `refs/prior/${index}`]);
+  if (!got.ok) return { ...state, reason: got.reason };
+  const tips = new Map(lines(got.out).map((l) => l.split(' ')));
   state.fetched = true;
-  const tipOf = (name) => git(['rev-parse', '--verify', `refs/prior/${index}/${name}^{commit}`]).out.trim() || null;
-  state.branches = state.branches.map((b) => ({ ...b, oid: tipOf(b.name) ?? b.oid }));
-  state.main = wanted.some((h) => h.name === 'main') ? tipOf('main') : null;
+  state.heads = state.heads.map((h) => ({ ...h, oid: tips.get(h.local) ?? h.oid }));
+  state.main = state.heads.find((h) => h.name === 'main')?.oid ?? null;
   return state;
+}
+
+/** Remote-tracking branches naming the code that the server listing above does not already show. */
+function staleTracking(localRefs, states, namesCode) {
+  return [...localRefs].flatMap(([ref, oid]) => {
+    if (!ref.startsWith('refs/remotes/') || ref.endsWith('/HEAD')) return [];
+    const short = ref.slice('refs/remotes/'.length);
+    if (!namesCode.test(short)) return [];
+    const owns = (name) => short.startsWith(`${name}/`);
+    const state = states.find((s) => s.names.some(owns));
+    if (!state) return [{ short, oid, note: 'no such remote is configured' }];
+    if (!state.visible) return [{ short, oid, note: 'server not visible' }];
+    const remoteName = state.names.find(owns);
+    const head = state.heads.find((h) => h.name === short.slice(remoteName.length + 1));
+    if (!head) return [{ short, oid, note: 'no longer on the server' }];
+    return head.oid === oid ? [] : [{ short, oid, note: 'the server now has a different tip' }];
+  });
 }
 
 function report({ git, caller, root, number, ticketText, remotes, localRefs, worktrees }) {
   const code = `PEWORK-${number}`;
   const out = [];
   const namesCode = new RegExp(codeSource(number), 'i');
-  const branchName = new RegExp(`^task/pework-${number}(-|$)`, 'i');
   const grep = ['-E', '-i', `--grep=${codeSource(number)}`];
   const gaps = [];
   let found = 0;
 
-  const states = (remotes ?? []).map((remote, i) => readRemote(git, remote, i, branchName));
+  const states = (remotes ?? []).map((remote, i) => readRemote(git, remote, i));
   if (!remotes) gaps.push('remotes could not be listed');
   else if (!remotes.length) gaps.push('no remote is configured');
   const primary = states.find((s) => s.main);
@@ -191,10 +211,14 @@ function report({ git, caller, root, number, ticketText, remotes, localRefs, wor
     gaps.push('remote main was not visible');
   }
   const localMain = localRefs.get('refs/heads/main') ?? null;
-  const status = (tip) => compare(git, base, tip, localMain);
+  const status = (tip) => {
+    const text = compare(git, base, tip, localMain);
+    if (text.startsWith('not checked')) gaps.push('patch status not checked');
+    return text;
+  };
   out.push(`Prior work for ${code}`, `Main compared against: ${baseLabel || 'not visible'}`, '');
 
-  out.push(`1. Remote branches task/pework-${number}[-*]`);
+  out.push(`1. Remote branches naming ${code}`);
   if (!states.length) out.push('  not visible');
   for (const state of states) {
     const label = state.names.map(printable).join(', ');
@@ -203,9 +227,10 @@ function report({ git, caller, root, number, ticketText, remotes, localRefs, wor
       gaps.push(`${label} not visible`);
       continue;
     }
-    if (state.branches.length && !state.fetched) gaps.push(`${label} branch details not visible`);
-    if (!state.branches.length) out.push(`  ${label}: no matching branch`);
-    for (const branch of state.branches) {
+    if (state.heads.length && !state.fetched) gaps.push(`${label} commits not fetched`);
+    const branches = state.heads.filter((h) => namesCode.test(h.name));
+    if (!branches.length) out.push(`  ${label}: no matching branch`);
+    for (const branch of branches) {
       found += 1;
       out.push(`  ${label}: ${printable(branch.name)}`);
       if (state.fetched) {
@@ -243,6 +268,10 @@ function report({ git, caller, root, number, ticketText, remotes, localRefs, wor
     out.push(`    tip ${describe(git, oid)}`, `    ${status(oid)}`);
   }
   if (!matched.length) out.push(`  no local branch name contains ${code}`);
+  for (const { short, oid, note } of staleTracking(localRefs, states, namesCode)) {
+    found += 1;
+    out.push(`  tracking ${printable(short)} (${note})`, `    tip ${describe(git, oid)}`, `    ${status(oid)}`);
+  }
   const namedTrees = (worktrees ?? []).filter(
     (w) => w.path !== root && namesCode.test(basename(w.path ?? '')) && !matched.some(([ref]) => ref === w.ref)
   );
@@ -257,10 +286,14 @@ function report({ git, caller, root, number, ticketText, remotes, localRefs, wor
     gaps.push('worktrees not checked');
   }
 
-  out.push('', `  Commits here, not on main, whose message names ${code} (any branch or worktree):`);
-  const tips = [...new Set([...local.map(([, oid]) => oid), ...(worktrees ?? []).map((w) => w.head)])].filter(
-    (oid) => oid && !/^0+$/.test(oid)
-  );
+  out.push('', `  Commits not on main whose message names ${code} (server, tracking, local or worktree):`);
+  const tips = [
+    ...new Set([
+      ...states.flatMap((s) => (s.fetched ? s.heads.map((h) => h.oid) : [])),
+      ...localRefs.values(),
+      ...(worktrees ?? []).map((w) => w.head),
+    ]),
+  ].filter((oid) => oid && !/^0+$/.test(oid));
   const unlanded =
     base && tips.length
       ? git(['log', ...grep, `-n${LIST_LIMIT + 1}`, '--format=%H', '--stdin'], {
@@ -269,13 +302,13 @@ function report({ git, caller, root, number, ticketText, remotes, localRefs, wor
       : null;
   if (!base || (unlanded && !unlanded.ok)) {
     out.push(`    not checked: ${unlanded?.reason || 'main is not visible'}`);
-    gaps.push('local commits not checked');
+    gaps.push('unlanded commits not checked');
   } else {
     const ids = unlanded ? lines(unlanded.out) : [];
     found += ids.length;
     if (!ids.length) out.push('    none');
     for (const id of ids.slice(0, LIST_LIMIT)) {
-      out.push(`    ${describe(git, id)}`, `      ${holders(caller, id)}`);
+      out.push(`    ${describe(git, id)}`, `      ${holders(git, caller, id, states)}`);
     }
     if (ids.length > LIST_LIMIT) out.push(`    ... more than ${LIST_LIMIT}; only the newest are listed`);
   }
@@ -297,12 +330,8 @@ function report({ git, caller, root, number, ticketText, remotes, localRefs, wor
       listed += 1;
       if (type === 'ambiguous') out.push(`  ${id}: ambiguous short id; write more digits`);
       else if (type !== 'commit') {
-        const tips = states.flatMap((s) =>
-          (s.heads ?? []).filter((h) => h.oid.startsWith(id)).map((h) => `${s.names[0]}/${printable(h.name)}`)
-        );
-        const hint = tips.length ? `; it is the tip of ${tips.join(', ')}, not fetched` : '';
         const also = states.some((s) => !s.visible) ? '; some remotes were not visible' : '';
-        out.push(`  ${id}: NOT reachable from this host (not in this clone or on a fetched branch${hint}${also})`);
+        out.push(`  ${id}: NOT reachable from this host (not in this clone or on a fetched branch${also})`);
       } else out.push(`  ${id}: reachable, ${placement(git, caller, base, oid, states)}`);
     }
     if (!listed) out.push('  no commit id found in the text');
@@ -318,28 +347,29 @@ function report({ git, caller, root, number, ticketText, remotes, localRefs, wor
   return out.join('\n');
 }
 
-function holders(caller, oid) {
-  const r = caller(['for-each-ref', `--contains=${oid}`, '--format=%(refname:short)', 'refs/heads', 'refs/remotes']);
-  if (!r.ok) return 'on no branch of this clone that could be read';
-  const names = lines(r.out).map(printable);
-  if (!names.length) return 'on no local or remote-tracking branch';
-  const more = names.length > 4 ? ` and ${names.length - 4} more` : '';
-  return `on ${names.slice(0, 4).join(', ')}${more}`;
+/** Branches of this clone, tracking ones included, and of the fetched servers that contain `oid`. */
+function holders(git, caller, oid, states) {
+  const contains = (run, ...scopes) => run(['for-each-ref', `--contains=${oid}`, '--format=%(refname)', ...scopes]);
+  const here = contains(caller, 'refs/heads', 'refs/remotes');
+  const there = contains(git, 'refs/prior');
+  const names = new Set(here.ok ? lines(here.out).map((ref) => ref.replace(/^refs\/(heads|remotes)\//, '')) : []);
+  const fetched = new Set(there.ok ? lines(there.out) : []);
+  for (const state of states) {
+    for (const head of state.heads) if (fetched.has(head.local)) names.add(`${state.names[0]}/${head.name}`);
+  }
+  if (!names.size) return here.ok || there.ok ? 'on no branch' : 'on no branch that could be read';
+  const list = [...names].map(printable);
+  const more = list.length > 4 ? ` and ${list.length - 4} more` : '';
+  return `on ${list.slice(0, 4).join(', ')}${more}`;
 }
 
 function placement(git, caller, base, oid, states) {
   if (base && git(['merge-base', '--is-ancestor', oid, base]).status === 0) return 'on main';
   const patch = base ? git(['cherry', base, oid, `${oid}^`]) : null;
   const landed = patch?.ok && patch.out.startsWith('-') ? 'patch already on main, ' : 'not on main, ';
-  if (caller(['cat-file', '-e', `${oid}^{commit}`]).ok) return landed + holders(caller, oid);
-  const remote = states
-    .flatMap((s, i) => (s.fetched ? [{ s, i }] : []))
-    .flatMap(({ s, i }) =>
-      s.branches
-        .filter((b) => git(['merge-base', '--is-ancestor', oid, `refs/prior/${i}/${b.name}`]).status === 0)
-        .map((b) => `${s.names[0]}/${printable(b.name)}`)
-    );
-  return `${landed}only on a remote${remote.length ? `: ${remote.join(', ')}` : ''}`;
+  const where = holders(git, caller, oid, states);
+  if (caller(['cat-file', '-e', `${oid}^{commit}`]).ok) return landed + where;
+  return `${landed}only on a remote: ${where.replace(/^on /, '')}`;
 }
 
 function parseArgs(argv) {
@@ -364,7 +394,7 @@ export function inspect({ cwd, number, ticketFile, environment = process.env }) 
   if (!common.ok) throw new Error(`not a readable git repository (${common.reason})`);
   const top = caller(['rev-parse', '--show-toplevel']);
   const root = top.ok ? top.out.trim() : cwd;
-  const refs = caller(['for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads', 'refs/remotes/origin/main']);
+  const refs = caller(['for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads', 'refs/remotes']);
   if (!refs.ok) throw new Error(`local branches could not be read (${refs.reason})`);
   const localRefs = new Map(lines(refs.out).map((l) => l.split(' ')));
   const trees = caller(['worktree', 'list', '--porcelain', '-z']);

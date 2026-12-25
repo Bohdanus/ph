@@ -787,7 +787,7 @@ const REVIEWED = {
   'ticket-prior-work.test.mjs': {
     scope:
       'Git fixtures (bare origin, author and caller clones, a detached worktree) live under one unique OS temporary directory with global and system config disabled, removed after the file; the script under test runs with its TMPDIR inside it.',
-    patterns: `filesystem-write:mkdtempSync=1 subprocess:execFileSync=1 filesystem-write:writeFileSync=2 subprocess:spawnSync=1 filesystem-write:mkdirSync=2 filesystem-write:rmSync=1`,
+    patterns: `filesystem-write:mkdtempSync=1 subprocess:execFileSync=1 filesystem-write:writeFileSync=4 subprocess:spawnSync=1 filesystem-write:mkdirSync=2 filesystem-write:rmSync=3`,
   },
   'tsc-guard.test.mjs': {
     scope:
