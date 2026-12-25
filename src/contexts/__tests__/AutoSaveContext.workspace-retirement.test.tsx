@@ -36,6 +36,8 @@ const storage = vi.hoisted(() => ({
   log: [] as string[],
   /** Held writes, taken in call order. */
   saveGates: [] as Array<Promise<void>>,
+  /** Held encodes, taken in call order. */
+  encodeGates: [] as Array<Promise<void>>,
 }));
 
 vi.mock('../layer-renderer.ts', async (importOriginal) => {
@@ -67,14 +69,15 @@ vi.mock('../autosave-storage.ts', () => ({
 
 vi.mock('../psd-utils.ts', () => ({
   loadPsd: vi.fn(),
-  savePsd: vi.fn(
-    async (layers: LayersRecord) =>
-      new TextEncoder().encode(
-        Object.values(layers)
-          .map((layer) => layer.name)
-          .join(',')
-      ).buffer as ArrayBuffer
-  ),
+  savePsd: vi.fn(async (layers: LayersRecord) => {
+    const gate = storage.encodeGates.shift();
+    if (gate) await gate;
+    return new TextEncoder().encode(
+      Object.values(layers)
+        .map((layer) => layer.name)
+        .join(',')
+    ).buffer as ArrayBuffer;
+  }),
 }));
 
 const size = { width: 40, height: 30 };
@@ -161,6 +164,7 @@ beforeEach(() => {
   storage.slot = null;
   storage.log = [];
   storage.saveGates = [];
+  storage.encodeGates = [];
 });
 afterEach(() => {
   cleanup();
@@ -345,11 +349,36 @@ describe('the recovery copy across workspace transitions', () => {
     expect(stored()).toBe('a-pixels');
   });
 
-  // Today A has no copy until it is edited again: its version still counts as stored, so nothing rewrites it.
-  it.fails('still has a copy of a dirty photo after switching back to it', async () => {
+  it('still has a copy of a dirty photo after switching back to it', async () => {
     const h = await storedA();
     await addB(h, false);
     await switchTo(h, 'a');
+    await advance(30_000);
+    expect(stored()).toBe('a-pixels');
+  });
+
+  it('writes a photo again when it is switched back to while its earlier write is still held', async () => {
+    const { h, release } = await pendingA();
+    await addB(h, false);
+    await switchTo(h, 'a');
+    await release();
+    await advance(30_000);
+    expect(stored()).toBe('a-pixels');
+  });
+
+  it('writes a photo again when it is switched back to while the other photo is encoding', async () => {
+    const h = await storedA();
+    await addB(h, true);
+    let release!: () => void;
+    storage.encodeGates.push(
+      new Promise<void>((resolve) => {
+        release = resolve;
+      })
+    );
+    await advance(11_000);
+    expect(storage.encodeGates).toHaveLength(0);
+    await switchTo(h, 'a');
+    release();
     await advance(30_000);
     expect(stored()).toBe('a-pixels');
   });

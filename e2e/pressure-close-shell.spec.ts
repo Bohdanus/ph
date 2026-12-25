@@ -116,6 +116,14 @@ async function watchAllocations(page: Page): Promise<void> {
 
 const allocations = (page: Page) => page.evaluate(() => (window as TestWindow).__allocations!);
 
+/** The photo whose recovery copy autosave holds, or null. */
+const recoveryCopyOf = (page: Page) =>
+  page.evaluate(async () => {
+    const at = (modulePath: string) => new URL(modulePath, window.location.origin).href;
+    const { loadAutosave } = await import(at('/src/contexts/autosave-storage.ts'));
+    return ((await loadAutosave())?.metadata.fileName as string | undefined) ?? null;
+  });
+
 async function createPhotos(testInfo: TestInfo, firstName: string) {
   const root = testInfo.outputPath('photos');
   await mkdir(root, { recursive: true });
@@ -292,6 +300,8 @@ for (const way of WAYS) {
       else await expectUncovered(offer);
       await page.screenshot({ path: testInfo.outputPath('offer.png') });
 
+      // Autosave writes the dirty photo up to 11 s after the last change, and encoding it makes surfaces of its own.
+      await expect.poll(() => recoveryCopyOf(page), { timeout: 30_000 }).toBe('first.png');
       await watchAllocations(page);
       // Notices stand above the row, so from the row the keyboard goes back to the offer.
       await press(offer, 'Shift+Tab');
@@ -309,6 +319,8 @@ for (const way of WAYS) {
           })
       );
       expect(await allocations(page)).toEqual([]);
+      // Discarding takes the recovery copy with it: nothing is offered back after a reload.
+      await expect.poll(() => recoveryCopyOf(page)).toBeNull();
 
       // With the memory still held the activation is refused and the photo stays listed.
       const shellStrip = await strip.boundingBox();
