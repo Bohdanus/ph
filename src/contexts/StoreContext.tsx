@@ -2040,7 +2040,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           presentationScope.trackPublished(currentState.documentId, bitmap);
           return true;
         }
-        closePresentationBitmap(bitmap);
+        // A failed close must not abort the filter: the promotions after this one still have to publish.
+        try {
+          closePresentationBitmap(bitmap);
+        } catch (error) {
+          console.error('Unable to close a superseded presentation bitmap', error);
+        }
         return false;
       });
       if (!promotions.length) return;
