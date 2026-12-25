@@ -454,13 +454,15 @@ heartbeat; the owner's heartbeat and lease updates also retry a busy owner-contr
 A paid agent that has checked the owner process tree clears the blocker with one command:
 
 ```sh
+MODEL='<the model this agent runs on>'
 npm run main:landing -- recover-blocked --token "$LEASE" \
-  --chat "$CHAT_ID" --model gpt-6-luna --reasoning xhigh \
+  --chat "$CHAT_ID" --model "$MODEL" \
   --confirm-owner-stopped --confirm-paid-actor
 ```
 
-The attestation mirrors `takeover`: a native chat ID (see `CHAT-ID.md`), `gpt-6-luna` and `xhigh`,
-plus both confirmation flags. They are self-attested policy, not enforcement: nothing authenticates
+The attestation mirrors `takeover`: a native chat ID (see `CHAT-ID.md`), the model the agent runs on
+(any paid model, Haiku included) and, when its provider has one, `--reasoning`, plus the
+confirmation flags. They are self-attested policy, not enforcement: nothing authenticates
 the host or the model, so the launcher must really be a paid, confirmed agent. The chat, model and
 reasoning are recorded on the lease and printed in the receipt. Like the four-hour alert, the board
 notes do not print these arguments as a copy-paste default. The command works without waiting for four hours. It refuses (changing
@@ -508,7 +510,7 @@ next: `npm run main:freeze`, and for an unconfirmed landing a check that `refs/h
 (nothing landed) or that its parents and tree read as the pinned values (it landed), with the values spelled out,
 before any new landing. `status` names the action that works: `release-stale` for a landing lease, `release` once
 the lease was taken over (`release-stale` refuses a recovery lease). The 15-minute board alert for such a lease
-adds the record to its usual "do not wait or take over". The four-hour alert, instead of offering the Luna
+adds the record to its usual "do not wait or take over". The four-hour alert, instead of offering the paid
 recovery agent below, tells the reader not to run `recover-blocked` (and, for an unconfirmed landing, not to repeat
 the landing before main has been checked) and to finish with `release-stale` and `main:freeze`. A takeover is
 needed only when a recorded PID was reused by an unrelated process; it carries the record to the recovery lease.
@@ -571,15 +573,15 @@ preservation and recovery.
 At four hours, an agent that sees the alert must check the owning chat's structured host liveness
 and the full holder process tree without opening transcripts. The reported PIDs are direct
 processes, not proof that every descendant has exited. If the chat is confirmed dead and the
-landing process tree has stopped, launch the required Luna 6 (`gpt-6-luna`, `xhigh`) recovery subagent (not for a lease that records a landing:
+landing process tree has stopped, launch a paid recovery subagent, on any paid model (not for a lease that records a landing:
 see above, it is ended with `release-stale` after the checks described there). This is
 the user-authorized paid recovery exception; research and routine reviews remain free-first. The
-`takeover` command records a new recovery lease only after the agent supplies both confirmations
-and the old lease token. A live owner or child PID can be overridden only with its separate
+`takeover` command records a new recovery lease only after the agent supplies the confirmations
+(`--confirm-owner-stopped`, `--confirm-chat-dead` and `--confirm-paid-actor`) and the old lease token. A live owner or child PID can be overridden only with its separate
 `--confirm-owner-pid-reused` or `--confirm-child-pid-reused` flag after verifying that PID belongs to
 an unrelated process and the full landing process tree is stopped. The model and PID-reuse flags
 are assertions, not host authentication; the agent launcher must actually
-use Luna xhigh. Create and verify a dedicated recovery task worktree before launching Luna, and
+be a paid, confirmed agent: a free agent only observes and reports. Create and verify a dedicated recovery task worktree before launching it, and
 give it the absolute path, old lease token, and a recovery-only write set. Resolve the new chat ID
 with the current host's instructions in `docs/CHAT-ID.md`.
 
@@ -588,8 +590,8 @@ same lease and owner are still reported, main has only the exact orphan `AUTO_ME
 unmerged paths, the owner chat is dead, and the full landing-holder process tree is stopped. Preserve
 unrelated repository findings; use the scoped landing report before the eventual landing.
 
-From Luna's recovery task worktree, set `OLD_LEASE` to the exact `leaseId` from status,
-`RECOVERY_BRANCH` to the branch checked out in that task worktree, and `RECOVERY_CHAT_ID` to Luna's
+From the recovery agent's task worktree, set `OLD_LEASE` to the exact `leaseId` from status,
+`RECOVERY_BRANCH` to the branch checked out in that task worktree, and `RECOVERY_CHAT_ID` to the agent's
 verified host-native ID from `docs/CHAT-ID.md`. If a recorded owner/child PID exists but is proven to
 belong to an unrelated process, add only the matching PID-reuse confirmation flag after verifying
 the holder tree stopped. Replace the two quoted placeholders with the verified values; do not run
@@ -599,19 +601,20 @@ them literally. Then claim the lease with:
 OLD_LEASE='<verified leaseId from status>'
 RECOVERY_BRANCH="$(git branch --show-current)"
 RECOVERY_CHAT_ID='<verified native session ID from docs/CHAT-ID.md>'
-export RECOVERY_BRANCH RECOVERY_CHAT_ID
+RECOVERY_MODEL='<the model this agent runs on>'
+export RECOVERY_BRANCH RECOVERY_CHAT_ID RECOVERY_MODEL
 npm run main:landing -- takeover \
   --token "$OLD_LEASE" \
   --branch "$RECOVERY_BRANCH" \
   --chat "$RECOVERY_CHAT_ID" \
-  --model gpt-6-luna \
-  --reasoning xhigh \
+  --model "$RECOVERY_MODEL" \
   --confirm-owner-stopped \
-  --confirm-chat-dead
+  --confirm-chat-dead \
+  --confirm-paid-actor
 ```
 
 The takeover changes no Git files, refs, index, or operation markers. Verify that status now names
-Luna, its recovery branch, and the native chat ID. Preserve the old worktree and its administrative
+the paid recovery agent, its recovery branch, and the native chat ID. Preserve the old worktree and its administrative
 Git directory. Do not reuse `OLD_LEASE` as the new lease token. The
 preferred recovery is to establish a new clean main landing worktree while leaving the occupied
 worktree untouched:
@@ -640,7 +643,7 @@ git rev-parse --show-toplevel
 git rev-parse --git-dir --git-common-dir
 git status --short
 npm run main:landing -- status --json
-NEW_LEASE="$(npm run --silent main:landing -- status --json | node -e 'const s=JSON.parse(require("node:fs").readFileSync(0,"utf8")); if (!s.occupied || !s.leaseId || s.owner?.script !== "Luna recovery agent" || s.owner?.branch !== process.env.RECOVERY_BRANCH || s.owner?.chatId !== process.env.RECOVERY_CHAT_ID) process.exit(1); process.stdout.write(s.leaseId);')"
+NEW_LEASE="$(npm run --silent main:landing -- status --json | node -e 'const s=JSON.parse(require("node:fs").readFileSync(0,"utf8")); if (!s.occupied || !s.leaseId || s.owner?.script !== "paid recovery agent" || s.owner?.branch !== process.env.RECOVERY_BRANCH || s.owner?.chatId !== process.env.RECOVERY_CHAT_ID) process.exit(1); process.stdout.write(s.leaseId);')"
 test -n "$NEW_LEASE"
 ```
 
