@@ -1055,6 +1055,15 @@ const REVIEWED = {
     scope: 'Pure functions over in-memory prepared-merge states; no filesystem, network or subprocess operations.',
     patterns: ``,
   },
+  'e2e-memory-routes.playwright-parse.test.mjs': {
+    scope:
+      'Pure mocked memory-guard assertions and a read-only parse of the installed Playwright option table; no writes or subprocesses.',
+    patterns: ``,
+  },
+  'e2e-memory-routes.open-defect.test.mjs': {
+    scope: 'Pure mocked memory-guard assertions on argument lists; no writes or subprocesses.',
+    patterns: ``,
+  },
   'main-landing-blocked-recovery.test.mjs': {
     scope:
       'Blocked-landing recovery tests create temporary Git repositories with fabricated lease records under unique OS temporary directories (mkdtempSync). afterEach thaws their recovery replacements before removing the fixtures. The prepared-merge status tests also bump file modification times (utimesSync) and put an executable shell stand-in for git, made with chmodSync, ahead of the real one on PATH.',
