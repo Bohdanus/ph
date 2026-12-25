@@ -1,0 +1,554 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useLayoutEffect } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { StoreProvider, useStore, type Action } from '../../../contexts/StoreContext.tsx';
+import { WorkspaceProvider, useEditorWorkspace, type EditorWorkspace } from '../../../contexts/WorkspaceContext.tsx';
+import { documentFrameFromSize } from '../../../contexts/document-frame.ts';
+import { getAssetRegistry } from '../../../contexts/asset-registry.ts';
+import { setExportMemoryPolicy } from '../../../contexts/export-memory-gate.ts';
+import { WorkspaceMemoryLedger } from '../../../engine/memory/architecture-workspace-memory-ledger.ts';
+import { createMockLayer } from '../../../__tests__/fixtures/layer.ts';
+import { OPEN_DOCUMENT_ACTION } from '../../../util/constants.ts';
+import WorkspaceCarousel from '../WorkspaceCarousel.tsx';
+
+/**
+ * PEWORK-581: the carousel's side of the memory limit: coming back from the shell, the offer to close without a neighbour and a
+ * photo whose release failed. Through the real store, registry and workspace operations, with a test ledger.
+ */
+const size = { width: 4, height: 4 };
+const frame = documentFrameFromSize(size);
+function payload(id: string): Extract<Action, { type: 'REPLACE_DOCUMENT' }>['payload'] {
+  const layers = {
+    base: createMockLayer({ id: 'base', name: id, order: 0, isBedrock: true, pos: { x: 0, y: 0, ...size } }),
+  };
+  return {
+    documentId: id,
+    history: [
+      { id: `open-${id}`, actionName: OPEN_DOCUMENT_ACTION, layerId: 'base', documentSource: { layers, size, frame } },
+    ],
+    updates: { layers, totalSize: size, documentFrame: frame, fileName: id, hasImage: true },
+  };
+}
+
+type Handle = {
+  owner: EditorWorkspace;
+  store: ReturnType<typeof useStore>[0];
+  dispatch: ReturnType<typeof useStore>[1];
+};
+const handle = {} as Handle;
+function Harness() {
+  const [store, dispatch] = useStore();
+  const owner = useEditorWorkspace();
+  useLayoutEffect(() => {
+    Object.assign(handle, { owner, store, dispatch });
+  });
+  return <WorkspaceCarousel />;
+}
+
+const ROOM = 1_000_000;
+let ledger: WorkspaceMemoryLedger | null = null;
+let held: { fail: () => void } | null = null;
+
+function installLedger() {
+  ledger = new WorkspaceMemoryLedger(ROOM);
+  setExportMemoryPolicy({ ledger, canvasCopies: 1, encoderCopies: 0, qualified: true });
+}
+/** Leaves no room for any photo. */
+function exhaustMemory() {
+  const taken = ledger!.tryReserve(0, ledger!.snapshot().availableBytes);
+  if (!taken.ok) throw new Error('the ledger could not be exhausted');
+  held = taken.reservation;
+}
+function returnMemory() {
+  held?.fail();
+  held = null;
+}
+
+const settle = () =>
+  act(async () => {
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 40);
+    });
+  });
+
+afterEach(async () => {
+  returnMemory();
+  await settle();
+  vi.restoreAllMocks();
+  setExportMemoryPolicy(null);
+  ledger = null;
+});
+
+const dirty = (value: boolean) => act(() => handle.dispatch({ type: 'SET_HAS_UNSAVED_CHANGES', payload: value }));
+const snapshot = () => handle.owner.workspace.getSnapshot();
+const idOf = (label: string) => snapshot().sessions.find((session) => session.label === label)!.id;
+const labels = () => snapshot().sessions.map((session) => session.label);
+const activeLabel = () => snapshot().sessions.find((session) => session.id === snapshot().activeId)?.label ?? null;
+
+/** Opens the named photos, each dirty; the last is live. */
+function openPhotos(...names: string[]) {
+  render(
+    <StoreProvider>
+      <WorkspaceProvider>
+        <Harness />
+      </WorkspaceProvider>
+    </StoreProvider>
+  );
+  const [first, ...rest] = names;
+  act(() => handle.dispatch({ type: 'REPLACE_DOCUMENT', payload: payload(first!) }));
+  dirty(true);
+  for (const name of rest) {
+    act(() => {
+      handle.owner.addPhoto({ label: name, payload: payload(name) });
+    });
+    dirty(true);
+  }
+}
+
+/** A is live and B, C... are parked. */
+async function withActive(label: string, ...names: string[]) {
+  openPhotos(...names);
+  await act(async () => {
+    await handle.owner.workspace.switchTo(idOf(label));
+  });
+}
+
+const tab = (name: string) => screen.getByRole('tab', { name: new RegExp(`^${name}`) });
+const closeButton = (name: string) =>
+  screen.getByRole('button', { name: new RegExp(`^Close ${name}( and discard unsaved changes)?$`) });
+const cleanOffer = (name: string) =>
+  screen.queryByRole('button', { name: `Close "${name}" without opening another photo` });
+const discardOffer = (name: string) =>
+  screen.queryByRole('button', { name: `Discard changes to "${name}" and close without opening another photo` });
+const anyOffer = () => screen.queryByRole('button', { name: /without opening another photo/ });
+const alertText = () =>
+  screen
+    .queryAllByRole('alert')
+    .map((alert) => alert.textContent)
+    .join(' | ');
+
+async function press(element: HTMLElement) {
+  await act(async () => {
+    fireEvent.click(element);
+  });
+}
+
+/** Leaves the shell with `names` parked, by closing the extra photo X under memory pressure. */
+async function intoShell(...names: string[]) {
+  installLedger();
+  openPhotos(...names, 'x');
+  exhaustMemory();
+  await press(closeButton('x'));
+  await press(discardOffer('x')!);
+  expect(snapshot().activeId).toBeNull();
+  returnMemory();
+}
+
+describe('choosing a photo while none is active', () => {
+  it('asks activateFromShell, never a plain switch, and keeps the chosen tab focused', async () => {
+    await intoShell('a', 'b');
+    const activate = vi.spyOn(handle.owner, 'activateFromShell');
+    const switchTo = vi.spyOn(handle.owner.workspace, 'switchTo');
+    const target = idOf('b');
+    act(() => tab('b').focus());
+    await act(async () => {
+      fireEvent.keyDown(tab('b'), { key: 'Enter' });
+    });
+    await waitFor(() => expect(activeLabel()).toBe('b'));
+    expect(activate.mock.calls).toEqual([[target]]);
+    expect(switchTo).not.toHaveBeenCalled();
+    expect(tab('b')).toHaveFocus();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('says there is no memory, changes nothing and waits for the user', async () => {
+    await intoShell('a', 'b');
+    exhaustMemory();
+    const activate = vi.spyOn(handle.owner, 'activateFromShell');
+    const before = snapshot();
+    await press(tab('b'));
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Not enough memory to open "b". Close another photo or wait for an export to finish.'
+    );
+    expect(screen.getByRole('alert')).not.toHaveTextContent('Finish the current edit');
+    expect(snapshot()).toBe(before);
+    expect(labels()).toEqual(['a', 'b']);
+    expect(handle.store.getCurrentState().hasImage).toBe(false);
+
+    returnMemory();
+    await settle();
+    expect(activate).toHaveBeenCalledTimes(1);
+    expect(activeLabel()).toBeNull();
+
+    await press(tab('b'));
+    await waitFor(() => expect(activeLabel()).toBe('b'));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('keeps the edit wording only for an edit that is really in the way', async () => {
+    await intoShell('a', 'b');
+    vi.spyOn(handle.owner, 'activateFromShell').mockResolvedValueOnce({ ok: false, reason: 'busy' });
+    await press(tab('b'));
+    expect(screen.getByRole('alert')).toHaveTextContent('Finish the current edit and try again.');
+    vi.spyOn(handle.owner, 'activateFromShell').mockResolvedValueOnce({ ok: false, reason: 'no-active-session' });
+    await press(tab('b'));
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not open this photo. It is still open and unchanged.');
+  });
+
+  it('ignores a second choice while the first is still opening', async () => {
+    await intoShell('a', 'b');
+    const activate = vi.spyOn(handle.owner, 'activateFromShell');
+    await act(async () => {
+      fireEvent.click(tab('a'));
+      fireEvent.click(tab('b'));
+    });
+    await waitFor(() => expect(activeLabel()).toBe('a'));
+    expect(activate).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
+describe('closing the active photo when its neighbour cannot be admitted', () => {
+  async function refused(cleanA: boolean) {
+    installLedger();
+    await withActive('a', 'a', 'b');
+    if (cleanA) dirty(false);
+    exhaustMemory();
+    await press(closeButton('a'));
+  }
+
+  it('discards nothing and offers to close the clean photo alone', async () => {
+    await refused(true);
+    expect(alertText()).toContain('Not enough memory to open "b". "a" is still open.');
+    expect(alertText()).not.toContain('Finish the current edit');
+    expect(cleanOffer('a')).toBeInTheDocument();
+    expect(labels()).toEqual(['a', 'b']);
+    expect(activeLabel()).toBe('a');
+    expect(handle.store.getCurrentState().hasImage).toBe(true);
+  });
+
+  it('names the discard when the photo has unsaved changes, and only that button discards', async () => {
+    installLedger();
+    await withActive('a', 'a', 'b');
+    const alone = vi.spyOn(handle.owner, 'closeActiveWithoutNeighbor');
+    exhaustMemory();
+    await press(closeButton('a'));
+    await press(closeButton('a'));
+    expect(alone).not.toHaveBeenCalled();
+    expect(labels()).toEqual(['a', 'b']);
+    expect(cleanOffer('a')).toBeNull();
+
+    await press(discardOffer('a')!);
+    expect(alone.mock.calls).toEqual([[expect.any(String)]]);
+    expect(labels()).toEqual(['b']);
+    expect(activeLabel()).toBeNull();
+    expect(anyOffer()).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('rewords the offer as soon as the clean photo gets unsaved changes', async () => {
+    await refused(true);
+    dirty(true);
+    expect(cleanOffer('a')).toBeNull();
+    expect(discardOffer('a')).toBeInTheDocument();
+    expect(labels()).toEqual(['a', 'b']);
+  });
+
+  it('discards nothing on a click made before the new wording was drawn', async () => {
+    await refused(true);
+    const button = cleanOffer('a')!;
+    const alone = vi.spyOn(handle.owner, 'closeActiveWithoutNeighbor');
+    await act(async () => {
+      handle.dispatch({ type: 'SET_HAS_UNSAVED_CHANGES', payload: true });
+      fireEvent.click(button);
+    });
+    expect(alone).not.toHaveBeenCalled();
+    expect(labels()).toEqual(['a', 'b']);
+    expect(discardOffer('a')).toBeInTheDocument();
+  });
+
+  it('withdraws the offer for good when another photo becomes active', async () => {
+    await refused(true);
+    returnMemory();
+    await press(tab('b'));
+    await waitFor(() => expect(activeLabel()).toBe('b'));
+    expect(anyOffer()).toBeNull();
+    await press(tab('a'));
+    await waitFor(() => expect(activeLabel()).toBe('a'));
+    expect(anyOffer()).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('withdraws the offer when the live document is replaced in the same session', async () => {
+    await refused(true);
+    act(() => handle.dispatch({ type: 'REPLACE_DOCUMENT', payload: payload('z') }));
+    expect(anyOffer()).toBeNull();
+  });
+
+  it('withdraws the offer when another close starts', async () => {
+    installLedger();
+    await withActive('a', 'a', 'b', 'c');
+    exhaustMemory();
+    await press(closeButton('a'));
+    expect(anyOffer()).not.toBeNull();
+    await press(closeButton('c'));
+    expect(labels()).toEqual(['a', 'b']);
+    expect(anyOffer()).toBeNull();
+  });
+
+  it('keeps the offer and says to finish the edit when the close alone is busy', async () => {
+    await refused(false);
+    vi.spyOn(handle.owner, 'closeActiveWithoutNeighbor').mockReturnValueOnce({ ok: false, reason: 'busy' });
+    await press(discardOffer('a')!);
+    expect(alertText()).toContain('Finish the current edit and try again.');
+    expect(discardOffer('a')).toBeInTheDocument();
+    expect(labels()).toEqual(['a', 'b']);
+  });
+
+  it('offers it too when the neighbour fails to prepare', async () => {
+    installLedger();
+    await withActive('a', 'a', 'b');
+    vi.spyOn(handle.owner, 'closePhoto').mockResolvedValueOnce({ ok: false, reason: 'neighbor-failed' });
+    await press(closeButton('a'));
+    expect(discardOffer('a')).toBeInTheDocument();
+  });
+
+  it('changes nothing visible without a memory ledger', async () => {
+    await withActive('a', 'a', 'b');
+    vi.spyOn(handle.owner, 'closePhoto').mockResolvedValueOnce({ ok: false, reason: 'neighbor-failed' });
+    await press(closeButton('a'));
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Could not close photo. Finish the current edit and try again.'
+    );
+    expect(anyOffer()).toBeNull();
+  });
+});
+
+describe('a press is judged by what the button said when it began', () => {
+  async function refused(cleanA: boolean) {
+    installLedger();
+    await withActive('a', 'a', 'b');
+    if (cleanA) dirty(false);
+    exhaustMemory();
+    await press(closeButton('a'));
+    return vi.spyOn(handle.owner, 'closeActiveWithoutNeighbor');
+  }
+  const begins = [
+    ['a pointer', (button: HTMLElement) => fireEvent.pointerDown(button)],
+    ['Space', (button: HTMLElement) => fireEvent.keyDown(button, { key: ' ' })],
+    ['Enter', (button: HTMLElement) => fireEvent.keyDown(button, { key: 'Enter' })],
+  ] as const;
+
+  it.each(begins)(
+    'discards nothing when the offer was reworded under %s press, and discards on a fresh one',
+    async (_, begin) => {
+      const alone = await refused(true);
+      const button = cleanOffer('a')!;
+      act(() => {
+        begin(button);
+      });
+      dirty(true);
+      await press(button);
+      expect(alone).not.toHaveBeenCalled();
+      expect(labels()).toEqual(['a', 'b']);
+
+      act(() => {
+        begin(button);
+      });
+      await press(button);
+      expect(labels()).toEqual(['b']);
+    }
+  );
+
+  it('does nothing either when the discard wording is gone by the click', async () => {
+    const alone = await refused(false);
+    const button = discardOffer('a')!;
+    act(() => {
+      fireEvent.pointerDown(button);
+    });
+    dirty(false);
+    await press(button);
+    expect(alone).not.toHaveBeenCalled();
+    expect(cleanOffer('a')).toBeInTheDocument();
+  });
+
+  it('ignores the second click of a double click on the offer', async () => {
+    const alone = await refused(false);
+    await act(async () => {
+      fireEvent.click(discardOffer('a')!, { detail: 2 });
+    });
+    expect(alone).not.toHaveBeenCalled();
+    expect(labels()).toEqual(['a', 'b']);
+  });
+});
+
+describe('what a notice may not do', () => {
+  const failNextRelease = () =>
+    vi.spyOn(getAssetRegistry(), 'disposeDocument').mockImplementationOnce(() => {
+      throw new Error('boom');
+    });
+  const beforeStrip = (element: HTMLElement) =>
+    (element.compareDocumentPosition(screen.getByTestId('photo-carousel-root')) & Node.DOCUMENT_POSITION_FOLLOWING) !==
+    0;
+  const lens = () => screen.queryAllByTestId('photo-carousel-lens-item');
+
+  it('sits above the strip, which therefore does not move, and keeps the magnified cells off its buttons', async () => {
+    installLedger();
+    await withActive('a', 'a', 'b', 'c');
+    expect(lens()).toHaveLength(3);
+    failNextRelease();
+    await press(closeButton('c'));
+    expect(beforeStrip(screen.getByTestId('unfinished-close'))).toBe(true);
+    expect(lens()).toHaveLength(0);
+    await press(screen.getByRole('button', { name: 'Try closing again' }));
+    expect(lens()).toHaveLength(2);
+
+    exhaustMemory();
+    await press(closeButton('a'));
+    expect(beforeStrip(anyOffer()!)).toBe(true);
+    expect(lens()).toHaveLength(0);
+  });
+
+  it('puts an error above the strip too', async () => {
+    await withActive('a', 'a', 'b');
+    vi.spyOn(handle.owner, 'closePhoto').mockResolvedValueOnce({ ok: false, reason: 'neighbor-failed' });
+    await press(closeButton('a'));
+    expect(beforeStrip(screen.getByRole('alert'))).toBe(true);
+  });
+
+  it('does not tell the user to close another photo when the denied one is the only one', async () => {
+    await intoShell('a');
+    exhaustMemory();
+    await press(tab('a'));
+    expect(screen.getByRole('alert').textContent).toBe(
+      'Not enough memory to open "a". Wait for an export to finish, then try again.'
+    );
+  });
+});
+
+describe('what has moved on since it was asked', () => {
+  it('closes nothing when the document was replaced between the offer and the click', async () => {
+    installLedger();
+    await withActive('a', 'a', 'b');
+    dirty(false);
+    exhaustMemory();
+    await press(closeButton('a'));
+    const button = cleanOffer('a')!;
+    const alone = vi.spyOn(handle.owner, 'closeActiveWithoutNeighbor');
+    await act(async () => {
+      handle.dispatch({ type: 'REPLACE_DOCUMENT', payload: payload('z') });
+      fireEvent.click(button);
+    });
+    expect(alone).not.toHaveBeenCalled();
+    expect(labels()).toHaveLength(2);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('offers and says nothing when a refusal arrives after a later request', async () => {
+    installLedger();
+    await withActive('a', 'a', 'b', 'c');
+    let settleFirst: (outcome: { ok: false; reason: 'neighbor-denied' }) => void;
+    vi.spyOn(handle.owner, 'closePhoto').mockReturnValueOnce(
+      new Promise((resolve) => {
+        settleFirst = resolve;
+      })
+    );
+    await press(closeButton('a'));
+    await press(closeButton('c'));
+    await act(async () => {
+      settleFirst({ ok: false, reason: 'neighbor-denied' });
+    });
+    expect(anyOffer()).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
+describe('a photo whose release failed', () => {
+  const failNextRelease = () =>
+    vi.spyOn(getAssetRegistry(), 'disposeDocument').mockImplementationOnce(() => {
+      throw new Error('boom');
+    });
+  const retry = () => screen.queryByRole('button', { name: 'Try closing again' });
+
+  it('is listed as unfinished, cannot be opened, and can be closed again', async () => {
+    installLedger();
+    await withActive('a', 'a', 'b');
+    failNextRelease();
+    await press(closeButton('b'));
+    expect(labels()).toEqual(['a', 'b']);
+    expect(screen.getByTestId('unfinished-close')).toHaveTextContent('"b": Could not finish closing');
+    expect(alertText()).not.toContain('Finish the current edit');
+    expect(tab('b')).toHaveAttribute('aria-disabled', 'true');
+    expect(tab('b')).toHaveTextContent('could not finish closing');
+    expect(retry()).toHaveAccessibleDescription('"b": Could not finish closing');
+
+    const switchTo = vi.spyOn(handle.owner.workspace, 'switchTo');
+    await press(tab('b'));
+    expect(switchTo).not.toHaveBeenCalled();
+    expect(activeLabel()).toBe('a');
+    expect(screen.getByRole('alert')).toHaveTextContent('"b" could not finish closing, so it cannot be opened.');
+
+    await press(retry()!);
+    expect(labels()).toEqual(['a']);
+    expect(screen.queryByTestId('unfinished-close')).toBeNull();
+  });
+
+  it('left by a close without a neighbour it is not opened from the shell, and keeps the keyboard', async () => {
+    installLedger();
+    await withActive('a', 'a', 'b');
+    exhaustMemory();
+    await press(closeButton('a'));
+    failNextRelease();
+    await press(discardOffer('a')!);
+    returnMemory();
+    expect(activeLabel()).toBeNull();
+    expect(screen.getByTestId('unfinished-close')).toHaveTextContent('"a": Could not finish closing');
+    expect(anyOffer()).toBeNull();
+
+    const activate = vi.spyOn(handle.owner, 'activateFromShell');
+    await press(tab('a'));
+    expect(activate).not.toHaveBeenCalled();
+
+    act(() => retry()!.focus());
+    await press(retry()!);
+    expect(labels()).toEqual(['b']);
+    await waitFor(() => expect(tab('b')).toHaveFocus());
+  });
+
+  it('stays listed and says so when closing again fails too', async () => {
+    installLedger();
+    await withActive('a', 'a', 'b');
+    failNextRelease();
+    await press(closeButton('b'));
+    failNextRelease();
+    await press(retry()!);
+    expect(labels()).toEqual(['a', 'b']);
+    expect(screen.getByRole('alert')).toHaveTextContent('Still could not finish closing "b".');
+    expect(retry()).toBeInTheDocument();
+  });
+
+  it('offers no close alone when no other photo could be opened afterwards', async () => {
+    installLedger();
+    await withActive('a', 'a', 'b');
+    failNextRelease();
+    await press(closeButton('b'));
+    await press(closeButton('a'));
+    expect(anyOffer()).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'No other photo can be opened, so "a" is still open. Finish closing the others first.'
+    );
+    expect(labels()).toEqual(['a', 'b']);
+    expect(activeLabel()).toBe('a');
+  });
+
+  it('changes nothing visible without a memory ledger', async () => {
+    await withActive('a', 'a', 'b');
+    failNextRelease();
+    await press(closeButton('b'));
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Could not close photo. Finish the current edit and try again.'
+    );
+    expect(screen.queryByTestId('unfinished-close')).toBeNull();
+    expect(tab('b')).not.toHaveAttribute('aria-disabled');
+  });
+});

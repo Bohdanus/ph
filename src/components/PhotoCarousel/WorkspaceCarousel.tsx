@@ -1,7 +1,25 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useEditorWorkspace } from '../../contexts/WorkspaceContext.tsx';
 import { useStore } from '../../contexts/StoreContext.tsx';
+import { getWorkspaceLedger } from '../../contexts/open-admission-gate.ts';
 import PhotoCarousel from './PhotoCarousel.tsx';
+import { displayLabels } from './photoLabels.ts';
+import { usePressGuard } from './pressGuard.ts';
+
+const SWITCH_BUSY = 'Could not switch photos. Finish the current edit and try again.';
+const OPEN_BUSY = 'Could not open this photo. Finish the current edit and try again.';
+const OPEN_UNCHANGED = 'Could not open this photo. It is still open and unchanged.';
+const CLOSE_BUSY = 'Could not close photo. Finish the current edit and try again.';
+
+const NOTICE =
+  'border-t border-red-300 bg-red-50 px-3 py-1 text-sm text-red-800 dark:border-red-800 dark:bg-red-950 dark:text-red-200';
+// The docked panel lies over the right end of this row, so a notice with a control stays in a narrow column at the left.
+const NOTICE_COLUMN = 'flex max-w-md flex-col items-start gap-1 break-words';
+const NOTICE_BUTTON =
+  'min-h-11 rounded border border-current px-3 py-1 text-left text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500';
+
+/** The offer made when the active photo's neighbour was refused: close that photo, and only that one, alone. */
+type Offer = Readonly<{ sessionId: string; documentId: string; neighbor: string }>;
 
 export default function WorkspaceCarousel() {
   const owner = useEditorWorkspace();
@@ -11,17 +29,43 @@ export default function WorkspaceCarousel() {
     owner.workspace.getSnapshot,
     owner.workspace.getSnapshot
   );
+  // Read on every render: a failed release changes no snapshot. Without a ledger nothing is marked.
+  const readUnfinished = () =>
+    getWorkspaceLedger()
+      ? owner.workspace
+          .getSnapshot()
+          .sessions.filter((session) => owner.releaseFailed(session.id))
+          .map((session) => session.id)
+          .join(' ')
+      : '';
+  const unfinished = useSyncExternalStore(owner.workspace.subscribe, readUnfinished, readUnfinished).split(' ');
   const [error, setError] = useState('');
+  const [offer, setOffer] = useState<Offer | null>(null);
+  const [retried, setRetried] = useState(0);
   const request = useRef(0);
+  const opening = useRef(false);
+  const pressing = usePressGuard();
   useEffect(
     () => () => {
       request.current++;
     },
     []
   );
+  // The button that closed an unfinished photo leaves with it: keep the keyboard among the photos.
+  useEffect(() => {
+    if (retried === 0 || document.activeElement !== document.body) return;
+    document.querySelector<HTMLElement>('[data-testid="photo-carousel"] [role="tab"][tabindex="0"]')?.focus();
+  }, [retried]);
+
+  const live = store.getCurrentState();
+  // An offer is about one document while it is the active one; once that is over it does not come back.
+  if (
+    offer &&
+    (snapshot.sessions.length < 2 || snapshot.activeId !== offer.sessionId || live.documentId !== offer.documentId)
+  )
+    setOffer(null);
   // With nothing active the carousel is the only way back to a parked photo, so one is enough (PEWORK-1421).
   if (snapshot.sessions.length < (snapshot.activeId === null ? 1 : 2)) return null;
-  const live = store.getCurrentState();
   const photos = snapshot.sessions.map((session) => ({
     id: session.id,
     label: session.label,
@@ -29,51 +73,175 @@ export default function WorkspaceCarousel() {
       session.id === snapshot.activeId && session.data.documentId === live.documentId
         ? live.hasUnsavedChanges
         : session.data.hasUnsavedChanges,
+    unfinished: unfinished.includes(session.id),
   }));
+  const names = displayLabels(photos);
+  const nameAt = (id: string) => names[photos.findIndex((photo) => photo.id === id)]?.text ?? '';
+  /** The same names, read when a request is made or settles. */
+  const nameNow = (id: string) => {
+    const { sessions } = owner.workspace.getSnapshot();
+    return displayLabels(sessions)[sessions.findIndex((session) => session.id === id)]?.text ?? '';
+  };
+
+  /** Every request drops what the one before it said or offered. */
+  const begin = () => {
+    setError('');
+    setOffer(null);
+    const sequence = ++request.current;
+    return {
+      current: () => request.current === sequence,
+      say: (message: string) => {
+        if (request.current === sequence) setError(message);
+      },
+    };
+  };
+
+  const activate = (id: string) => {
+    if (opening.current) return;
+    const name = nameNow(id);
+    const { current, say } = begin();
+    const cannotOpen = `"${name}" could not finish closing, so it cannot be opened. Try closing it again.`;
+    if (getWorkspaceLedger() && owner.releaseFailed(id)) return say(cannotOpen);
+
+    if (owner.workspace.getSnapshot().activeId !== null) {
+      void owner.workspace
+        .switchTo(id)
+        .then((outcome) => {
+          if (outcome.ok || outcome.reason === 'already-active' || outcome.reason === 'superseded') return;
+          say(outcome.reason === 'no-active-session' ? OPEN_UNCHANGED : SWITCH_BUSY);
+        })
+        .catch(() => say(SWITCH_BUSY));
+      return;
+    }
+
+    // Nothing is active: the photo's memory has to be granted first. A refusal is left for the user to act on.
+    opening.current = true;
+    void owner
+      .activateFromShell(id)
+      .then((outcome) => {
+        if (outcome.ok || !current()) return;
+        const { reason } = outcome;
+        if (reason === 'superseded' || reason === 'closed' || reason === 'missing-target') return;
+        const alone = owner.workspace.getSnapshot().sessions.length === 1;
+        if (reason === 'memory-denied')
+          say(
+            `Not enough memory to open "${name}". ` +
+              (alone
+                ? 'Wait for an export to finish, then try again.'
+                : 'Close another photo or wait for an export to finish.')
+          );
+        else if (reason === 'release-failed') say(cannotOpen);
+        else say(reason === 'busy' ? OPEN_BUSY : OPEN_UNCHANGED);
+      })
+      .catch(() => say(OPEN_UNCHANGED))
+      .finally(() => {
+        opening.current = false;
+      });
+  };
+
+  const close = (id: string) => {
+    const name = nameNow(id);
+    const wasActive = owner.workspace.getSnapshot().activeId === id;
+    const wasUnfinished = getWorkspaceLedger() !== null && owner.releaseFailed(id);
+    const documentId = store.getCurrentState().documentId;
+    const { current, say } = begin();
+    void owner
+      .closePhoto(id, async () => 'discard')
+      .then((outcome) => {
+        if (outcome.ok) {
+          if (wasUnfinished) setRetried((count) => count + 1);
+          return;
+        }
+        const { reason } = outcome;
+        if (!current() || reason === 'cancelled' || reason === 'superseded') return;
+        const { activeId, sessions } = owner.workspace.getSnapshot();
+        const refused = reason === 'neighbor-denied' || reason === 'neighbor-failed';
+        if (!refused || !wasActive || activeId !== id || sessions.length < 2 || !getWorkspaceLedger())
+          return say(CLOSE_BUSY);
+        // With every other photo unfinished there is nothing to go back to, so nothing is offered.
+        const neighbor = owner.closeNeighbor(id);
+        if (neighbor) setOffer({ sessionId: id, documentId, neighbor: nameNow(neighbor.id) });
+        else say(`No other photo can be opened, so "${name}" is still open. Finish closing the others first.`);
+      })
+      .catch(() => {
+        if (!getWorkspaceLedger() || !owner.releaseFailed(id)) return say(CLOSE_BUSY);
+        // The list says it could not finish; only a failed second attempt needs saying again.
+        setRetried((count) => count + 1);
+        if (wasUnfinished) say(`Still could not finish closing "${name}".`);
+      });
+  };
+
+  /** `named` is whether the button the user pressed said that unsaved changes are discarded. */
+  const closeAlone = (made: Offer, named: boolean) => {
+    const now = store.getCurrentState();
+    if (now.documentId !== made.documentId) return setOffer(null);
+    // Unsaved changes the button did not name yet: let it name them, and discard only on the next press.
+    if (now.hasUnsavedChanges && !named) return setOffer({ ...made });
+    const name = nameNow(made.sessionId);
+    request.current++;
+    setError('');
+    const outcome = owner.closeActiveWithoutNeighbor(made.sessionId);
+    if (!outcome.ok && (outcome.reason === 'busy' || outcome.reason === 'history-pending')) return setError(CLOSE_BUSY);
+    setOffer(null);
+    if (!outcome.ok && outcome.reason !== 'release-failed') setError(`Could not close "${name}". It is still open.`);
+  };
+
+  const discards = live.hasUnsavedChanges;
+  const offerWording =
+    offer &&
+    (discards
+      ? `Discard changes to "${nameAt(offer.sessionId)}" and close without opening another photo`
+      : `Close "${nameAt(offer.sessionId)}" without opening another photo`);
+  const stuck = photos.filter((photo) => photo.unfinished);
+
+  // Notices come first: the row below is what the pointer rests on, so it must not move when one appears or leaves.
   return (
     <>
+      {stuck.map((photo) => (
+        <div key={photo.id} role="status" className={NOTICE} data-testid="unfinished-close">
+          <div className={NOTICE_COLUMN}>
+            <span id={`unfinished-close-${photo.id}`}>{`"${nameAt(photo.id)}": Could not finish closing`}</span>
+            <button
+              type="button"
+              className={NOTICE_BUTTON}
+              aria-describedby={`unfinished-close-${photo.id}`}
+              onClick={() => close(photo.id)}
+            >
+              Try closing again
+            </button>
+          </div>
+        </div>
+      ))}
+      {offer && offerWording && (
+        <div role="alert" className={NOTICE}>
+          <div className={NOTICE_COLUMN}>
+            <span>{`Not enough memory to open "${offer.neighbor}". "${nameAt(offer.sessionId)}" is still open.`}</span>
+            <button
+              type="button"
+              className={NOTICE_BUTTON}
+              {...pressing.begins(offer.sessionId, offerWording)}
+              onClick={(event) => {
+                if (pressing.counts(event, offer.sessionId, offerWording)) closeAlone(offer, discards);
+              }}
+            >
+              {offerWording}
+            </button>
+          </div>
+        </div>
+      )}
+      {error && (
+        <div role="alert" className={NOTICE}>
+          <div className="max-w-md break-words">{error}</div>
+        </div>
+      )}
       <PhotoCarousel
         photos={photos}
         activeId={snapshot.activeId}
-        onActivate={(id) => {
-          const sequence = ++request.current;
-          setError('');
-          const fail = () => {
-            if (request.current === sequence)
-              setError('Could not switch photos. Finish the current edit and try again.');
-          };
-          void owner.workspace
-            .switchTo(id)
-            .then((outcome) => {
-              if (outcome.ok || outcome.reason === 'already-active' || outcome.reason === 'superseded') return;
-              if (outcome.reason !== 'no-active-session') fail();
-              else if (request.current === sequence)
-                setError('Could not open this photo. It is still open and unchanged.');
-            })
-            .catch(fail);
-        }}
-        onRequestClose={(id) => {
-          const sequence = ++request.current;
-          setError('');
-          const fail = () => {
-            if (request.current === sequence) setError('Could not close photo. Finish the current edit and try again.');
-          };
-          void owner
-            .closePhoto(id, async () => 'discard')
-            .then((outcome) => {
-              if (!outcome.ok && outcome.reason !== 'cancelled' && outcome.reason !== 'superseded') fail();
-            })
-            .catch(fail);
-        }}
+        onActivate={activate}
+        onRequestClose={close}
+        // A magnified cell rises over the row above, where its Discard must not lie over a notice's button.
+        magnify={!offer && stuck.length === 0}
       />
-      {error && (
-        <div
-          role="alert"
-          className="border-t border-red-300 bg-red-50 px-3 py-1 text-sm text-red-800 dark:border-red-800 dark:bg-red-950 dark:text-red-200"
-        >
-          {error}
-        </div>
-      )}
     </>
   );
 }

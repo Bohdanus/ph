@@ -345,6 +345,16 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     }
   }
 
+  /** The photo `closePhoto` shows in place of this one: the next, else the one before, that can still be shown. */
+  function closeNeighbor(sessionId: string): SessionRecord<PhotoSlot> | undefined {
+    const { sessions } = workspace.getSnapshot();
+    const index = sessions.findIndex((session) => session.id === sessionId);
+    if (index < 0) return undefined;
+    return [...sessions.slice(index + 1), ...sessions.slice(0, index).reverse()].find(
+      (session) => !failedReleases.has(session.data.documentId)
+    );
+  }
+
   async function closePhoto(
     sessionId: unknown,
     decide: (record: SessionRecord<PhotoSlot>) => Promise<CloseDecision>
@@ -393,11 +403,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       workspace.close(record.id);
       return { ok: true, closedId: record.id, activeId: null };
     }
-    // The nearest photo after this one, or else before it, that can still be shown.
-    const index = now.sessions.findIndex((session) => session.id === record.id);
-    const neighbor = [...now.sessions.slice(index + 1), ...now.sessions.slice(0, index).reverse()].find(
-      (session) => !failedReleases.has(session.data.documentId)
-    );
+    const neighbor = closeNeighbor(record.id);
     // Asked last, about the photos as they are now. A denial ends here: only the user may choose to close without a neighbour.
     const neighborData = neighbor?.data;
     if (!neighbor || !isDocumentSlice(neighborData)) return { ok: false, reason: 'neighbor-failed' };
@@ -488,6 +494,12 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
      * only answer an explicit request for exactly that. The other photos stay parked as they are and none becomes active.
      */
     closeActiveWithoutNeighbor,
+    closeNeighbor,
+    /** True for a photo whose release failed part way: it stays listed, cannot become live and can only be closed again. */
+    releaseFailed(sessionId: string): boolean {
+      const record = getSession(workspace.getSnapshot(), sessionId);
+      return record !== undefined && record !== null && failedReleases.has(record.data.documentId);
+    },
     /** Makes a parked photo live while none is active. The memory it needs is reserved first and returned once it is on screen. */
     activateFromShell,
     /** Registers the photo that is live right now as the active session. */

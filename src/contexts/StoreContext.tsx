@@ -1518,6 +1518,9 @@ function collectLivePresentationBitmaps(
  * rasters: one can leave the store's reach through a history truncation without
  * ever appearing in a previous record. Candidacy now comes from the scope's own
  * published set, vetoed by the liveness set above.
+ *
+ * Every caller has already published its transition, so a failed disposal is
+ * reported here: thrown, it would make a committed edit look refused.
  */
 function retireDepartedPresentationBitmaps(
   presentationScope: DocumentPresentationScope,
@@ -1528,9 +1531,13 @@ function retireDepartedPresentationBitmaps(
   // record, and a document the scope has published nothing for has nothing to
   // retire, so walking the unbounded history to answer a question that cannot change
   // the outcome is the regression this defers behind the scope's ownership check.
-  presentationScope.retireUnreferenced(documentId, () =>
-    collectLivePresentationBitmaps(state.layers, state.history, state.durableRenderProjection)
-  );
+  try {
+    presentationScope.retireUnreferenced(documentId, () =>
+      collectLivePresentationBitmaps(state.layers, state.history, state.durableRenderProjection)
+    );
+  } catch (error) {
+    console.error('Unable to retire departed presentation bitmaps; the transition is committed', error);
+  }
 }
 
 /** Ids whose candidate record is not the stored record, added or removed ids included. */
@@ -1745,7 +1752,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const releasedDocumentId = storeState.documentId;
     return () => {
       if (isStillOpen(releasedDocumentId)) return;
-      presentationScope.releaseDocument(releasedDocumentId);
+      // The replacement is already committed; a cleanup that threw would take the tree down with it.
+      try {
+        presentationScope.releaseDocument(releasedDocumentId);
+      } catch (error) {
+        console.error('Unable to release the replaced document presentation', error);
+      }
     };
   }, [presentationScope, storeState.documentId, isStillOpen]);
   // Provider teardown ends every parked document too: nothing else holds them.

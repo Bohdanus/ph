@@ -186,6 +186,27 @@ enforce fleet-wide ownership or prevent every incorrect registration. Follow
 the current landing guard. PEWORK-1187 tracks additional executable barriers.
 Check its current status before relying on them.
 
+## Scratch space
+
+On WSL, `/tmp` is often memory-backed and shared by every agent, while `/var/tmp`
+is on the Linux disk. A full `/tmp` makes the temp-space preflight of
+`publish-main` refuse to start (exit 73; see [publication guard](PUBLICATION-GUARD.md)).
+
+- Make your own scratch directory for patches, probe output and copied trees with
+  `mktemp -d "${TMPDIR:-/var/tmp}/<purpose>.XXXXXX"`. Keep `TMPDIR` on a real disk and
+  outside your home directory; see the TMPDIR entry in
+  [lessons learned](LESSONS-LEARNED.md). Never use a fixed shared name such as
+  `/tmp/task.patch`.
+- Remove only a directory you created, after your child processes have exited. Do
+  not remove by age, owner id or name pattern: another agent's directory looks the
+  same. Anything you cannot prove is yours, or that holds the only durable copy of
+  unshipped work, stays in place and is reported.
+- Keep a patch until the commit made from it exists. After a failed or interrupted
+  apply it may be the only durable copy. The refusal that the main-worktree guard
+  prints shows the exact commands.
+- Do not delete `/tmp` wholesale, purge caches or stop processes to make room. The
+  `publish-main` temp-space preflight is unchanged.
+
 ## Notes
 
 - Keep the WSL checkout, `node_modules`, and Git operations inside the Linux

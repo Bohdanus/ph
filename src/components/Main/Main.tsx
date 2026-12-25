@@ -125,7 +125,13 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
     const focused = document.activeElement;
     // Focus still on something outside this region is the user's: leave it.
     if (focused && focused !== document.body && !containerRef.current?.contains(focused)) return;
-    (shellShown ? shellHeadingRef : startHeadingRef).current?.focus();
+    const heading = (shellShown ? shellHeadingRef : startHeadingRef).current;
+    if (heading) return heading.focus();
+    // A photo was opened and whatever chose it is gone (PEWORK-581): the canvas area takes the focus.
+    const container = containerRef.current;
+    if (!container) return;
+    container.tabIndex = -1;
+    container.focus();
   }, [shellShown, containerRef]);
   const [dropRefused, setDropRefused] = useState(false);
   if (!parkedShell && dropRefused) setDropRefused(false);

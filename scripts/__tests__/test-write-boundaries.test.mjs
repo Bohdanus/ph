@@ -364,6 +364,11 @@ const REVIEWED = {
       'Runs the supervisor on its uncapped route inside unique temporary directories and removes them; no other writes.',
     patterns: `subprocess:spawnSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=1`,
   },
+  'e2e-memory-receipt-failure.test.mjs': {
+    scope:
+      'Runs the real supervisor in the shared fake-Linux world, which is removed after each case; every write, the fake compiler included, is inside that world.',
+    patterns: `filesystem-write:mkdirSync=3 filesystem-write:writeFileSync=3 filesystem-write:renameSync=1 filesystem-write:chmodSync=1`,
+  },
   'e2e-memory-routes.test.mjs': {
     scope: 'Pure mocked memory-guard and read-only workflow routing assertions; no writes or subprocesses.',
     patterns: ``,
@@ -491,6 +496,12 @@ const REVIEWED = {
       'Git and hook fixtures use temporary repositories; review child cwd and any environment passed to subprocesses.',
     patterns: `filesystem-write:mkdtempSync=15 filesystem-write:mkdirSync=6 filesystem-write:rmSync=19 filesystem-write:writeFileSync=39 subprocess:execFileSync=1 subprocess:spawnSync=50`,
   },
+  'main-worktree-guard-recipe.test.mjs': {
+    scope:
+      "Each case creates disposable Git repositories and a linked worktree under a unique OS temporary directory, points TMPDIR at that directory so the recipe's unique patch directory lands there, runs the guard's printed recipe through bash and Git only inside those fixtures with every GIT_ variable removed from the environment, and removes the directory in finally; the refusal text is produced from a working directory that is not a repository, so no real checkout, index, ref, network or database is read or touched.",
+    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=6 filesystem-write:rmSync=6 filesystem-write:writeFileSync=12 subprocess:spawnSync=2`,
+  },
+
   'agent-commit-profile.test.mjs': {
     scope:
       'Each case creates and removes a disposable Git repository and linked task worktree under a unique OS temporary directory, copies scripts and hooks there, and runs real Git commits, merges and ref updates only in that fixture. Its node_modules link points to installed dependencies for module resolution; no production refs, network or database are touched.',
@@ -1048,6 +1059,15 @@ const REVIEWED = {
   },
   'blocked-recovery-status-summary.review.test.mjs': {
     scope: 'Pure functions over in-memory prepared-merge states; no filesystem, network or subprocess operations.',
+    patterns: ``,
+  },
+  'e2e-memory-routes.playwright-parse.test.mjs': {
+    scope:
+      'Pure mocked memory-guard assertions and a read-only parse of the installed Playwright option table; no writes or subprocesses.',
+    patterns: ``,
+  },
+  'e2e-memory-routes.open-defect.test.mjs': {
+    scope: 'Pure mocked memory-guard assertions on argument lists; no writes or subprocesses.',
     patterns: ``,
   },
   'main-landing-blocked-recovery.test.mjs': {

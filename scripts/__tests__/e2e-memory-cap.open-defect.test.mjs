@@ -12,7 +12,6 @@
 // `playwright test -G --list` (grep-invert "--list": every test runs) and `playwright test --output --list` (artifacts
 // go to a directory named "--list": every test runs) are full runs while the guard believes they only list tests. On
 // Linux that is a full e2e run outside the 8 GiB boundary that nothing refuses.
-import { existsSync, readdirSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { GUARD, createWorld, evaluate, setUnit } from './fixtures/fake-linux-world.mjs';
 
@@ -74,27 +73,3 @@ describe.skipIf(process.platform === 'win32')(
     });
   }
 );
-
-describe.skipIf(process.platform === 'win32')('E2E memory supervisor: a receipt that cannot be written', () => {
-  // Defect 3: the supervisor writes the receipt in the `finally` block before it removes its request directory, so a
-  // receipt path that cannot be written (missing parent directory, read-only mount) throws out of `finally` and the
-  // directory under TMPDIR is left behind. The command itself has already run to completion by then.
-  it.fails('removes its request directory even when the receipt file cannot be written', () => {
-    const world = createWorld();
-    worlds.push(world);
-    const marker = world.path('ran');
-    const result = world.supervise([
-      '--limit-bytes',
-      String(96 * 1024 ** 2),
-      '--receipt',
-      world.path('missing-directory', 'receipt.json'),
-      '--',
-      process.execPath,
-      '-e',
-      `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'x')`,
-    ]);
-    expect(existsSync(marker)).toBe(true);
-    expect(result.status).toBe(1);
-    expect(readdirSync(world.tmp)).toEqual([]);
-  });
-});

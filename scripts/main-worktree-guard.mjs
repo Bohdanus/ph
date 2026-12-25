@@ -210,11 +210,27 @@ const REFUSAL = `gate: refusing to record a commit in the primary or MAIN worktr
 
   Move what you have already written:
 
+    git --no-pager diff --cached --name-only     # anything listed was staged by somebody else
     git add <only your paths>                    # never -A: main moves under you
-    git diff --cached > /tmp/task.patch
+    PATCH_DIR=$(mktemp -d "\${TMPDIR:-/var/tmp}/task-patch.XXXXXX"); echo "$PATCH_DIR"
+    git diff --cached --binary --full-index -- <only your paths> > "\${PATCH_DIR:?run these lines in one shell}/task.patch"
+    test -s "\${PATCH_DIR:?}/task.patch"           # stop here if this fails: the patch is empty
     git worktree add -b fix/task .kilo/worktrees/task
-    git -C .kilo/worktrees/task apply --index /tmp/task.patch
+    git -C .kilo/worktrees/task apply --index "\${PATCH_DIR:?}/task.patch"
     git -C .kilo/worktrees/task commit -m "Fix: <summary>" -m "Chat: <native-session-id>"
+
+  The index of this checkout is shared. If the first command lists a path, somebody
+  else staged it: leave it staged, do not commit it or unstage it, and name only your
+  own paths after "--". Only what is staged is carried, so stage last; a rename needs
+  both the old and the new path after "--".
+
+  The patch directory is unique to this run (mode 0700) and, unless TMPDIR says
+  otherwise, on disk; a fixed /tmp file can be overwritten by another agent, and /tmp
+  is often memory backed. Run the lines in one shell, since PATCH_DIR is a shell
+  variable; the echo above tells you where the patch is if you do not. Keep that
+  directory until the commit exists in the worktree and remove only that one
+  directory afterwards. If the apply fails or is interrupted, the patch may be the
+  only durable copy of your work: read it before you delete anything.
 
   Not git stash: one refs/stash is shared by every worktree, so a pop here can
   take another agent's entry, silently.

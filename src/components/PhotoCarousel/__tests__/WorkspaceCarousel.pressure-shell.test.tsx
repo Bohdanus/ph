@@ -132,12 +132,12 @@ describe('workspace carousel: parked photos with nothing active', () => {
   it('keeps several parked survivors, and focus alone activates none', () => {
     openPhotos('a', 'b');
     parkLive();
-    const switchTo = vi.spyOn(handle.owner.workspace, 'switchTo');
+    const activate = vi.spyOn(handle.owner, 'activateFromShell');
     act(() => tab('a').focus());
     fireEvent.keyDown(tab('a'), { key: 'ArrowRight' });
     expect(document.activeElement).toBe(tab('b'));
     expect(tabs().map((t) => t.getAttribute('aria-selected'))).toEqual(['false', 'false']);
-    expect(switchTo).not.toHaveBeenCalled();
+    expect(activate).not.toHaveBeenCalled();
   });
 
   it('asks the owner once for the chosen photo and, when refused, says so and keeps every photo', async () => {
@@ -146,7 +146,7 @@ describe('workspace carousel: parked photos with nothing active', () => {
     await closeByLabel('c');
     const before = sessions();
     const target = before.find((session) => session.label === 'b')!.id;
-    const switchTo = vi.spyOn(handle.owner.workspace, 'switchTo');
+    const activate = vi.spyOn(handle.owner, 'activateFromShell');
     // Enter must not also run the browser's synthesized click.
     expect(fireEvent.keyDown(tab('b'), { key: 'Enter' })).toBe(false);
     await waitFor(() =>
@@ -154,7 +154,7 @@ describe('workspace carousel: parked photos with nothing active', () => {
     );
     // jsdom resolves no colours: the classes are what keep the text readable in both themes.
     expect(screen.getByRole('alert')).toHaveClass('bg-red-50', 'text-red-800', 'dark:bg-red-950', 'dark:text-red-200');
-    expect(switchTo.mock.calls).toEqual([[target]]);
+    expect(activate.mock.calls).toEqual([[target]]);
     expect(sessions()).toEqual(before);
     expect(tabs()).toHaveLength(2);
     expect(handle.store.getCurrentState().hasImage).toBe(false);
@@ -164,14 +164,14 @@ describe('workspace carousel: parked photos with nothing active', () => {
     openPhotos('a', 'b');
     parkLive();
     const survivor = sessions().find((session) => session.label === 'a');
-    const switchTo = vi.spyOn(handle.owner.workspace, 'switchTo');
+    const activate = vi.spyOn(handle.owner, 'activateFromShell');
     const check = watchRasters();
     fireEvent.click(screen.getByRole('button', { name: 'Close b and discard unsaved changes' }));
     await waitFor(() => expect(tabs()).toHaveLength(1));
     expect(sessions()).toEqual([survivor]);
     expect(handle.owner.workspace.getSnapshot().activeId).toBeNull();
     expect(handle.store.isWorkspaceShell()).toBe(true);
-    expect(switchTo).not.toHaveBeenCalled();
+    expect(activate).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Close a and discard unsaved changes' }));
     await waitFor(() => expect(screen.queryByRole('tablist')).toBeNull());
     expect(sessions()).toHaveLength(0);
