@@ -330,7 +330,7 @@ describe('E2E timeout contract', () => {
       'scripts/__tests__/worktree-inventory.test.mjs': 1,
     });
     expect(readConditionalTestSkipCounts(['scripts/__tests__'], WINDOWS_EXCLUDED_SKIP_PATTERN)).toEqual({
-      'scripts/__tests__/agent-board.test.mjs': 2,
+      'scripts/__tests__/agent-board.test.mjs': 3,
       'scripts/__tests__/ci-evidence-collector.test.mjs': 5,
       'scripts/__tests__/chat-search-zstd-ranking.test.mjs': 5,
       'scripts/__tests__/chat-search.tmpdir-allowlist.review.test.mjs': 1,

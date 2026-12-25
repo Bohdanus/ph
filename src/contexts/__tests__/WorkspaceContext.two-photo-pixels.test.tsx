@@ -363,11 +363,6 @@ describe('two photos in the real providers', () => {
     const { hook, b } = await twoEditedPhotos();
     await switchTo(hook, 'pe1417-a');
     const a = facts(live(hook));
-    // A canvas nothing has drawn on: the pixel fixture's clearRect clears nothing.
-    stage = document.createElement('canvas');
-    stage.width = size.width;
-    stage.height = size.height;
-    now(hook).store.canvasRef.current = stage;
     expect(drawLayersToCanvas(stage, Object.values(live(hook).layers), frame)).toBe(true);
 
     holdStageCopies = true;
@@ -435,12 +430,8 @@ describe('two photos in the real providers', () => {
       });
   }
   const shown = () => Array.from(readPixelSource(stage)!.data);
-  /** The fixture's clearRect clears nothing, so every accepted state is shown on a canvas nothing has drawn on. */
+  /** Repaints the one stage canvas with the live document. */
   function showLive(hook: Hook) {
-    stage = document.createElement('canvas');
-    stage.width = size.width;
-    stage.height = size.height;
-    now(hook).store.canvasRef.current = stage;
     expect(drawLayersToCanvas(stage, Object.values(live(hook).layers), frame)).toBe(true);
   }
 

@@ -171,14 +171,9 @@ const REVIEWED = {
       'Pure identity-resolution tests over injected agent, environment and session values; the working directory is a path that does not exist, so no repository is read and no filesystem write, network or subprocess is performed by the test.',
     patterns: ``,
   },
-  'agent-board-identity.open-defect.test.mjs': {
-    scope:
-      'Pure identity-resolution tripwire over injected names; the working directory is a path that does not exist, so no repository is read and nothing is written.',
-    patterns: ``,
-  },
   'agent-board.test.mjs': {
     scope: 'Temporary board directories and in-memory/test-owned databases; CLI children use the test board.',
-    patterns: `database-open:DatabaseSync:write-capable=9 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=13 filesystem-write:mkdirSync=30 filesystem-write:writeFileSync=2 subprocess:execFileSync=8 filesystem-write:symlinkSync=1 subprocess:spawn=2`,
+    patterns: `database-open:DatabaseSync:write-capable=9 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=13 filesystem-write:mkdirSync=31 filesystem-write:writeFileSync=4 subprocess:execFileSync=10 filesystem-write:symlinkSync=1 subprocess:spawn=2`,
   },
   'agents-citations.test.mjs': {
     scope: 'Subprocess invocation is part of the citation/tooling contract; review its command and cwd.',
