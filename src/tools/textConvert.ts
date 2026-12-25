@@ -129,3 +129,16 @@ export function convertTextKind(
   }
   return { ok: true, args: converted };
 }
+
+/**
+ * Where a caret at `offset` of `from` sits in `to`, the same text after a conversion: `to` differs only
+ * in whitespace that was dropped, or turned into a space or a line break.
+ */
+export function caretAfterConversion(from: string, to: string, offset: number): number {
+  let at = 0;
+  for (let index = 0; index < offset && index < from.length; index += 1) {
+    const standsIn = (to[at] === '\n' || to[at] === ' ') && /\s/.test(from[index]!);
+    if (to[at] === from[index] || standsIn) at += 1;
+  }
+  return at;
+}

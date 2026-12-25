@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { convertTextKind } from '../textConvert.ts';
+import { caretAfterConversion, convertTextKind } from '../textConvert.ts';
 import { renderText, type TextToolArgs } from '../text.ts';
 import {
   applyAffineTransform,
@@ -229,5 +229,19 @@ describe('paragraph text to point text', () => {
 
   it('refuses an empty box', () => {
     expect(refusalCode(paragraphText({ text: '' }))).toBe('nothing-to-apply');
+  });
+});
+
+describe('caretAfterConversion', () => {
+  it.each([
+    ['single space at a wrap', 'Hello world', 'Hello\nworld', 8, 8],
+    ['run of spaces at a wrap', 'Hello    world', 'Hello\nworld', 11, 8],
+    ['run inside a line', 'a    b c', 'a b\nc', 6, 3],
+    ['leading space dropped', '  hello', 'hello', 4, 2],
+    ['trailing space dropped', 'hello   ', 'hello', 8, 5],
+    ['nothing changed', 'a\n\nb', 'a\n\nb', 3, 3],
+    ['inside the swallowed run', 'Hello    world', 'Hello\nworld', 7, 6],
+  ])('keeps the caret by the same character: %s', (_name, from, to, offset, expected) => {
+    expect(caretAfterConversion(from, to, offset)).toBe(expected);
   });
 });

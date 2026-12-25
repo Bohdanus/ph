@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, MouseEvent } from 'react';
 import { domOverlayStyle, resolveTextKind, resolveTextStyle } from '../../tools/text.ts';
+import { caretAfterConversion } from '../../tools/textConvert.ts';
 import { calculateNewRect } from '../../util/rect.ts';
 import { containFit, type ContainDimensions } from '../../util/contain-fit.ts';
 import { readClientViewportRect } from '../../util/client-viewport.ts';
@@ -317,9 +318,11 @@ export const TextEditOverlay = () => {
     const seed = args?.text ?? '';
     if (converted) {
       const caret = caretOffsetRef.current;
-      if (host.textContent !== seed) host.textContent = seed;
+      const previous = host.textContent ?? '';
+      if (previous !== seed) host.textContent = seed;
       host.focus();
-      restoreCaretOffset(host, caret ?? seed.length);
+      // A wrap can swallow several spaces into one break, which moves every offset after it.
+      restoreCaretOffset(host, caret === null ? seed.length : caretAfterConversion(previous, seed, caret));
       caretOffsetRef.current = readCaretOffset(host);
       return;
     }

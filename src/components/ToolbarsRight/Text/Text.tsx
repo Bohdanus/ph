@@ -15,6 +15,7 @@ import {
 import { clearCommandStatus, commandStatusScope, reportCommandRefusal } from '../../../hooks/command-status-store.ts';
 import type { RasterCommandRefusal } from '../../../hooks/raster-command-refusal.ts';
 import { convertTextKind } from '../../../tools/textConvert.ts';
+import { isDocumentGestureOpen } from '../../../hooks/document-gesture.ts';
 import { isTextToolArgs } from '../../../util/typeGuards.ts';
 import FontSelect from './FontSelect.tsx';
 import {
@@ -365,7 +366,8 @@ const Text: React.FC<{}> = () => {
     if (!conversion.ok) return report(conversion.refusal);
     clearCommandStatus();
     if (draft) {
-      onChange(conversion.args);
+      // A committed conversion is refused mid-drag by the layer writer; the draft needs the same here.
+      if (!isDocumentGestureOpen()) onChange(conversion.args);
       return;
     }
 
