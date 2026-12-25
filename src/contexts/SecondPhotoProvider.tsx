@@ -74,14 +74,6 @@ function makeDocumentPayload(
 const STATUS_LIFETIME_MS = 8_000;
 const OUTDATED_REASON = 'Adding a photo became unavailable while it was loading. Try again.';
 
-function closeBitmap(bitmap: ImageBitmap | null): void {
-  try {
-    bitmap?.close();
-  } catch {
-    // ImageBitmap.close is idempotent in supported browsers; a failed release is not allowed to mask the open outcome.
-  }
-}
-
 export function SecondPhotoProvider({ children }: { children: ReactNode }) {
   const [store] = useStore();
   const owner = useEditorWorkspace();
@@ -134,11 +126,7 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         scratch = admission.scratch;
         ticket = createOpenTicket(admission.pending, getAssetRegistry());
 
-        if (operation !== operationRef.current || !admission.isCurrent()) {
-          ticket.fail();
-          finish(operation, OUTDATED_REASON);
-          return;
-        }
+        if (operation !== operationRef.current || !admission.isCurrent()) throw new Error(OUTDATED_REASON);
 
         // This loader performs the full static-PNG chunk validation after the reservation and before native image decode.
         // Other formats and APNG are rejected before `createImageBitmap` can materialize another retained raster.
@@ -147,12 +135,7 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         const decoded = await loadDocumentFile(new File([file], 'photo.png', { type: 'image/png' }));
         if ('document' in decoded) throw new Error('Only static PNG photos can be added to the open workspace.');
         image = decoded.image;
-        if (operation !== operationRef.current || !admission.isCurrent()) {
-          ticket.cancel();
-          ticket.decodeSettled();
-          finish(operation, OUTDATED_REASON);
-          return;
-        }
+        if (operation !== operationRef.current || !admission.isCurrent()) throw new Error(OUTDATED_REASON);
 
         if (typeof globalThis.createImageBitmap !== 'function') {
           throw new Error('This browser cannot create a stable photo bitmap.');
@@ -160,14 +143,7 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         bitmap = await globalThis.createImageBitmap(image);
         image.removeAttribute('src');
 
-        if (operation !== operationRef.current || !admission.isCurrent()) {
-          ticket.cancel();
-          ticket.decodeSettled();
-          closeBitmap(bitmap);
-          bitmap = null;
-          finish(operation, OUTDATED_REASON);
-          return;
-        }
+        if (operation !== operationRef.current || !admission.isCurrent()) throw new Error(OUTDATED_REASON);
 
         const size = { width: bitmap.width, height: bitmap.height };
         // An EXIF orientation may turn the decoded raster a quarter turn from the header; the bytes are the same.
@@ -187,17 +163,11 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
           documentImportRevision() !== startedAtRevision ||
           askedSince
         ) {
-          ticket.cancel();
-          ticket.decodeSettled();
-          closeBitmap(bitmap);
-          bitmap = null;
-          finish(
-            operation,
+          throw new Error(
             askedSince
               ? 'Another open or new image was started while this one was loading. Select it again to add the photo.'
               : 'The active photo changed while the new image was loading. Select it again to add the photo.'
           );
-          return;
         }
 
         documentId = uuidv4();
@@ -267,13 +237,36 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         bitmap = null;
         finish(operation);
       } catch (error) {
-        if (ticket?.state === 'pending') ticket.fail();
-        if (ticket?.state === 'cancelled') ticket.decodeSettled();
-        if (ticketAttached && !published && documentId) getAssetRegistry().disposeDocument(documentId);
+        const faults: unknown[] = [];
+        // Each step is its own attempt: one that throws must not skip another, or leave the picker busy.
+        const attempt = (step: () => void): boolean => {
+          try {
+            step();
+            return true;
+          } catch (fault) {
+            faults.push(fault);
+            return false;
+          }
+        };
         if (!published) {
-          stagedSurfaces?.cancel();
-          closeBitmap(bitmap);
+          const registry = getAssetRegistry();
+          const chargedId = ticketAttached ? documentId : undefined;
+          // The charge goes back only once the document, its surfaces and its bitmap are all gone.
+          if (chargedId) registry.holdDocumentReleases(chargedId);
+          const disposed = !chargedId || attempt(() => registry.disposeDocument(chargedId));
+          const cancelled = attempt(() => stagedSurfaces?.cancel());
+          const closed = attempt(() => bitmap?.close());
+          if (chargedId && disposed && cancelled && closed) registry.settleDocumentReleases(chargedId);
+          // Likewise a reservation not yet adopted stays charged if its bitmap would not close.
+          if (closed) {
+            attempt(() => {
+              if (ticket?.state === 'pending') ticket.fail();
+              if (ticket?.state === 'cancelled') ticket.decodeSettled();
+            });
+          }
         }
+        if (faults.length)
+          console.error('Add Photo cleanup failed; memory not confirmed freed stays charged', ...faults);
         finish(
           operation,
           error instanceof Error ? error.message : 'The photo could not be added. The current photo was kept.'
