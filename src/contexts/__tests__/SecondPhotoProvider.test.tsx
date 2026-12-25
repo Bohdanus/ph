@@ -139,6 +139,7 @@ function Harness() {
       <div data-testid="live-document">{store.getCurrentState().documentId}</div>
       <div data-testid="live-file">{store.getCurrentState().fileName}</div>
       <div data-testid="live-dirty">{String(store.getCurrentState().hasUnsavedChanges)}</div>
+      <div data-testid="live-resolution">{String(store.getCurrentState().documentResolution)}</div>
       <div data-testid="live-size">
         {store.getCurrentState().totalSize.width}x{store.getCurrentState().totalSize.height}
       </div>
@@ -482,6 +483,17 @@ describe('second-photo picker integration', () => {
     seedAndPick();
     await screen.findByRole('tab', { name: 'b.png' });
     expect(screen.getByTestId('live-size')).toHaveTextContent('2x3');
+  });
+
+  it('carries the file pixels per inch onto the added photo as its resolution', async () => {
+    vi.mocked(loadDocumentFile).mockResolvedValueOnce({
+      fileName: 'b.png',
+      image: document.createElement('img'),
+      resolution: 300,
+    });
+    seedAndPick();
+    await screen.findByRole('tab', { name: 'b.png' });
+    expect(screen.getByTestId('live-resolution')).toHaveTextContent('300');
   });
 
   it('refuses a raster that matches the header in neither orientation', async () => {
