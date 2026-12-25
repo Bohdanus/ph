@@ -1,3 +1,10 @@
+import {
+  capturePresentationToken,
+  checkPresentationToken,
+  type PresentationToken,
+  type SessionObservation,
+} from '../engine/workspace/session-identity.ts';
+
 import type { FilterAlgorithm, FilterParams, FilterRaster } from './filter-registry.ts';
 
 /**
@@ -85,4 +92,89 @@ export function takePrecomputedFilterResult(
   if (!sameRasterBytes(entry.input.data, raster.data)) return null;
   pending = null;
   return entry.output;
+}
+
+
+/** An opaque, one-shot job handle. Only the exact handle returned by offer can take or clear it. */
+export type ScopedPrecomputedFilterHandle = symbol;
+
+export type ScopedPrecomputedOffer =
+  | Readonly<{ ok: true; handle: ScopedPrecomputedFilterHandle }>
+  | Readonly<{ ok: false; reason: 'occupied' | 'stale' }>;
+
+export type ScopedPrecomputedTake =
+  | Readonly<{ ok: true; output: Uint8ClampedArray }>
+  | Readonly<{ ok: false; reason: 'missing' | 'foreign' | 'stale' | 'mismatch' }>;
+
+/**
+ * A bounded slot for a workspace-owned live sliced-filter handover. The caller supplies the
+ * current authoritative session observation at both boundaries. Only one result can be held;
+ * a new job must wait for the owner to consume or clear the previous one.
+ *
+ * The slot does not own memory reservations or workers. A caller must keep its reservation
+ * until its actual computation and transport have drained. A take transfers the output,
+ * whereas clear drops only this slot's references; neither asserts physical reclamation.
+ * Historical replay continues to use its explicit processor path, not this live handover.
+ */
+export function createScopedPrecomputedFilterSlot() {
+  let entry: Readonly<{
+    handle: ScopedPrecomputedFilterHandle;
+    token: PresentationToken;
+    result: PrecomputedFilterResult;
+  }> | null = null;
+
+  return {
+    offer(
+      result: PrecomputedFilterResult,
+      token: PresentationToken,
+      current: SessionObservation | null | undefined
+    ): ScopedPrecomputedOffer {
+      if (entry !== null) return { ok: false, reason: 'occupied' };
+      let captured: PresentationToken;
+      try {
+        if (token.kind !== 'presentation') return { ok: false, reason: 'stale' };
+        captured = capturePresentationToken(token);
+      } catch {
+        return { ok: false, reason: 'stale' };
+      }
+      if (!checkPresentationToken(captured, current).ok) return { ok: false, reason: 'stale' };
+      if (result.output.length !== result.input.data.length) {
+        throw new RangeError('The precomputed output must be as long as its input.');
+      }
+      const handle = Symbol('precomputed filter job');
+      entry = { handle, token: captured, result: { ...result, params: Object.freeze({ ...result.params }) } };
+      return { ok: true, handle };
+    },
+
+    take(
+      handle: ScopedPrecomputedFilterHandle,
+      current: SessionObservation | null | undefined,
+      algorithm: FilterAlgorithm,
+      raster: FilterRaster,
+      params: FilterParams
+    ): ScopedPrecomputedTake {
+      const held = entry;
+      if (held === null) return { ok: false, reason: 'missing' };
+      if (held.handle !== handle) return { ok: false, reason: 'foreign' };
+      if (!checkPresentationToken(held.token, current).ok) return { ok: false, reason: 'stale' };
+      const result = held.result;
+      if (
+        result.algorithm !== algorithm ||
+        result.input.width !== raster.width ||
+        result.input.height !== raster.height ||
+        !sameParams(result.params, params) ||
+        !sameRasterBytes(result.input.data, raster.data)
+      ) {
+        return { ok: false, reason: 'mismatch' };
+      }
+      entry = null;
+      return { ok: true, output: result.output };
+    },
+
+    clear(handle: ScopedPrecomputedFilterHandle): boolean {
+      if (entry === null || entry.handle !== handle) return false;
+      entry = null;
+      return true;
+    },
+  };
 }
