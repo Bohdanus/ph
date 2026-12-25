@@ -181,6 +181,7 @@ const BUDGETED = [
   'supervised-test.test.mjs',
   'sync-agent-skills.test.mjs',
   'test-staged.test.mjs',
+  'ticket-prior-work.test.mjs',
   'tsc-guard.test.mjs',
   'task-start.test.mjs',
   'tool-cache.test.mjs',

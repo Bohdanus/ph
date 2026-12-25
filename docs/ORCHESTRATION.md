@@ -193,6 +193,7 @@ hooks.
 ### Current task worktree and landing commands
 
 - Start in an isolated task worktree with `npm run task:start -- <slug> [--base main] [--host kilo|codex|copilot] [--deps none|ci] [--json]`. Use `--adopt <path>` for a host-created registered worktree. Continue only from the absolute worktree path the command prints.
+- Before claiming a ticket, run `node scripts/ticket-prior-work.mjs PEWORK-<n> [--ticket-file <path>]` to list remote and local branches and commits that already exist for it; it is read-only and always exits 0, so read its result line.
 - Reusing a worktree's owner record is allowed only when the requested host and native chat ID match exactly; conflicting ownership fails closed.
 - Make tracked edits and run npm/Git commands only in `.kilo/worktrees/`. Provisioning verifies the designated main checkout and freezes it as a read-only mirror. Do not edit files or resolve conflicts in main.
 - Check `npm run main:landing -- status --json` and the scoped `npm run repo:state -- --for-landing <branch>` before landing. Land only with `npm run main:landing -- land --main-sha ... --incoming-sha ... --tree-sha ... --branch ... --chat ...`; never run `git merge`, fast-forward, squash, or `update-ref` on main directly.
