@@ -114,7 +114,7 @@ export function normalizeLevelsAdjustment(value: unknown): LevelsAdjustment {
 }
 
 /** One channel's mapping in float, for a level in 0 to 255 (not necessarily a whole number). */
-function mapLevel(settings: LevelsChannelSettings, level: number): number {
+export function mapLevel(settings: LevelsChannelSettings, level: number): number {
   const scaled = clamp((level - settings.inputBlack) / (settings.inputWhite - settings.inputBlack), 0, 1);
   const lifted = Math.pow(scaled, 1 / settings.gamma);
   return settings.outputBlack + lifted * (settings.outputWhite - settings.outputBlack);
