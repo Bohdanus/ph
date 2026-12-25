@@ -58,9 +58,8 @@ const Gradient: React.FC<{}> = () => {
   const { getToolArgs, patchToolArgs } = useCurrentTool();
 
   const args = getToolArgs('gradient');
-  // The opacity not yet written, and the newest `patchToolArgs` the store handed out. A patch is
-  // laid over the args of the render that created it, so the frame that lands must use the NEWEST
-  // one, and must carry only what the user moved: a copy of the old args would write back a
+  // The opacity not yet written, and the newest `patchToolArgs` the store handed out. The frame
+  // that lands must carry only what the user moved: a copy of the old args would write back a
   // control changed since.
   const pendingRef = useRef<Partial<GradientToolArgs> | null>(null);
   const patchRef = useRef(patchToolArgs);
