@@ -433,6 +433,17 @@ describe('a grown layer: live against durable materialization', () => {
       await move(hook, { x: 10, y: 20 });
       expect(await difference(hook, id)).toBeNull();
     }));
+
+  // The trim happens to a layer nothing has grown, so its own place stands; the later edit must not restore the
+  // place it had when it was trimmed.
+  it('keeps a later move of a layer that was trimmed before any raster edit', () =>
+    onLayer('trim-move-edit', async (hook, documentId) => {
+      await crop(hook, { x1: 6, y1: 0, x2: 40, y2: 40 }, 0, true);
+      await move(hook, { x: 20, y: 25 });
+      await movePixels(hook, { x1: 14, y1: 25, x2: 15, y2: 26 }, { x: 1, y: 0 });
+      expect(bounds(hook).slice(0, 2)).toEqual([20, 25]);
+      expect(await difference(hook, documentId)).toBeNull();
+    }));
 });
 
 function rng(seed: number) {

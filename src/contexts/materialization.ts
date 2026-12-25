@@ -240,7 +240,8 @@ export async function resolveLayerSourceBitmap(
     const materialized = await materializeLayer(before, unframedRequest(request));
     try {
       const bitmap = clipRaster(materialized.bitmap, keptRasterRect(materialized.bounds, materialized.bitmap, frame));
-      const pos = layer.placement ? materialized.bounds : undefined;
+      // `before`, not `layer`: an edit made after the trim adds a placement to `layer`, whose place is then its own.
+      const pos = before.placement ? materialized.bounds : undefined;
       const size = pos ? { width: pos.width, height: pos.height } : layerSize(layer);
       return { bitmap, release: () => undefined, size, borrowed: false, ...(pos ? { pos } : {}) };
     } finally {
