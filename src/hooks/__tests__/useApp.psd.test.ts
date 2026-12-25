@@ -224,6 +224,26 @@ describe('useApp PSD replacement', () => {
     expect(mocks.createLayerFromBitmap).not.toHaveBeenCalled();
   });
 
+  it('shows every import warning before anything is replaced, and asks nothing when there is none (PEWORK-1334)', async () => {
+    const lossy = setup(['Masks are unsupported', 'Guides are not preserved.']);
+    const confirm = vi.spyOn(window, 'confirm').mockImplementation(() => {
+      expect(lossy.dispatch).not.toHaveBeenCalled();
+      return true;
+    });
+    await useApp().setImageFromUpload({ fileName: 'design.psd', document: lossy.document });
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(
+      'PSD import limitations:\n\nMasks are unsupported\nGuides are not preserved.\n\nOpen anyway?'
+    );
+    expect(lossy.dispatch).toHaveBeenCalled();
+
+    // So a loss without a warning reaches the user nowhere.
+    confirm.mockClear();
+    const silent = setup();
+    await useApp().setImageFromUpload({ fileName: 'design.psd', document: silent.document });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(silent.dispatch).toHaveBeenCalled();
+  });
+
   it('opens the PSD after its warnings are accepted', async () => {
     const { document, dispatch } = setup(['Text is rasterized']);
     vi.spyOn(window, 'confirm').mockReturnValue(true);
