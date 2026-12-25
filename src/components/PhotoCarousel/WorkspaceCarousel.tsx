@@ -16,8 +16,10 @@ const CLOSE_BUSY = 'Could not close photo. Finish the current edit and try again
 
 const NOTICE =
   'border-t border-red-300 bg-red-50 py-1 text-sm text-red-800 dark:border-red-800 dark:bg-red-950 dark:text-red-200';
-// The docked panel reaches down over this row and can be widened across it, so the text and its control are drawn above
-// the panel, on their own background (PEWORK-1421). The level stays under the header menus.
+// The docked panel reaches down over this row and can be widened across it (PEWORK-1421). While a notice marked
+// `data-photo-notice` is up, `App.tsx` ends a full-height dock above the row, so neither covers the other. A dock that
+// shares its side with the tools rail keeps its place, so the text and its control are still drawn above the panel, on
+// their own background. The level stays under the header menus.
 const NOTICE_TEXT = 'relative z-[6] w-fit max-w-md break-words bg-red-50 px-3 dark:bg-red-950';
 const NOTICE_COLUMN = `${NOTICE_TEXT} flex flex-col items-start gap-1`;
 const NOTICE_BUTTON =
@@ -218,7 +220,7 @@ export default function WorkspaceCarousel() {
   return (
     <>
       {stuck.map((photo) => (
-        <div key={photo.id} role="status" className={NOTICE} data-testid="unfinished-close">
+        <div key={photo.id} role="status" className={NOTICE} data-testid="unfinished-close" data-photo-notice>
           <div className={NOTICE_COLUMN}>
             <span id={`unfinished-close-${photo.id}`}>{`"${nameAt(photo.id)}": Could not finish closing`}</span>
             <button
@@ -233,7 +235,7 @@ export default function WorkspaceCarousel() {
         </div>
       ))}
       {offer && offerWording && (
-        <div role="alert" className={NOTICE}>
+        <div role="alert" className={NOTICE} data-photo-notice>
           <div className={NOTICE_COLUMN}>
             <span>{`Not enough memory to open "${offer.neighbor}". "${nameAt(offer.sessionId)}" is still open.`}</span>
             <WithPendingCrop>
@@ -257,7 +259,7 @@ export default function WorkspaceCarousel() {
         </div>
       )}
       {error && (
-        <div role="alert" className={NOTICE}>
+        <div role="alert" className={NOTICE} data-photo-notice>
           <div className={NOTICE_TEXT}>{error}</div>
         </div>
       )}

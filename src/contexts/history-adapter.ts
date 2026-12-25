@@ -370,7 +370,7 @@ export function asLegacyLayerSource(value: unknown): LayerSource | undefined {
       break;
     case 'image':
       requiredSourceKeys = ['bitmap'];
-      optionalSourceKeys = ['name'];
+      optionalSourceKeys = ['name', 'fromBackground'];
       break;
     case 'tool':
       requiredSourceKeys = ['args'];
@@ -413,6 +413,9 @@ export function asLegacyLayerSource(value: unknown): LayerSource | undefined {
   }
   if (kind === 'blank' && (typeof value.color !== 'string' || typeof value.opacity !== 'number')) return undefined;
   if (kind === 'image' && value.name !== undefined && typeof value.name !== 'string') return undefined;
+  if (kind === 'image' && value.fromBackground !== undefined && typeof value.fromBackground !== 'boolean') {
+    return undefined;
+  }
   if (kind === 'tool' && !hasSafeDataTree(value.args)) return undefined;
   if (
     kind === 'tool' &&

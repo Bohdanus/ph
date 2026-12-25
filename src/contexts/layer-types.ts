@@ -41,6 +41,11 @@ export type ImageLayerSource = {
   kind: 'image';
   bitmap: BitmapSource;
   name?: string;
+  /**
+   * Layer from Background made this source. If a replay no longer has the Background (its opening row
+   * is switched off), the layer goes to the bottom of the stack rather than on top.
+   */
+  fromBackground?: boolean;
 } & NewLayerData;
 
 export type ToolLayerSource = {
