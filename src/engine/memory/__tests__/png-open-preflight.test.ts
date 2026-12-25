@@ -471,6 +471,42 @@ describe('seeded randomized prefixes', () => {
   });
 });
 
+describe('work bound: the header preflight reads only its 33 bytes', () => {
+  /**
+   * A real Uint8Array with every numeric index read recorded. The preflight's type guard reads
+   * `Object.prototype.toString`, which reads `Symbol.toStringTag` through the proxy, so the proxy reports the tag a
+   * real Uint8Array has; every other access is forwarded to the real array. The preflight indexes bytes directly
+   * (no subarray or DataView), so the index reads are the honest thing to count.
+   */
+  function spyOnBytes(real: Uint8Array): { view: Uint8Array; reads: number[] } {
+    const reads: number[] = [];
+    const view = new Proxy(real, {
+      get(target, key) {
+        if (key === Symbol.toStringTag) return 'Uint8Array';
+        if (typeof key === 'string' && /^(?:0|[1-9]\d*)$/.test(key)) reads.push(Number(key));
+        return Reflect.get(target, key);
+      },
+    });
+    return { view, reads };
+  }
+
+  it('a header claiming the largest legal size is read at indexes 0..32 only, a bounded number of times', () => {
+    // 64 KiB behind the header, all hostile 0xff: nothing past byte 33 may influence or be read by the outcome.
+    const real = new Uint8Array(64 * 1024).fill(0xff);
+    real.set(header(PNG_MAX_DIMENSION, 1), 0);
+    const { view, reads } = spyOnBytes(real);
+    expect(preflightPngHeader(view)).toEqual({
+      kind: 'png',
+      width: PNG_MAX_DIMENSION,
+      height: 1,
+      rgba8Bytes: PNG_MAX_DIMENSION * 4,
+    });
+    expect(Math.max(...reads)).toBeLessThanOrEqual(PNG_HEADER_BYTES - 1);
+    expect(new Set(reads).size).toBe(PNG_HEADER_BYTES);
+    expect(reads.length).toBeLessThanOrEqual(64);
+  });
+});
+
 describe('source scan', () => {
   it('reuses the ledger checked arithmetic rather than a second implementation and has no decoder or DOM dependency', async () => {
     const { readFileSync } = await import('node:fs');
