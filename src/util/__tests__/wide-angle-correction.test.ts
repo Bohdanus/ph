@@ -442,6 +442,136 @@ describe('solveWideAngleCorrection: start grid and weights', () => {
   });
 });
 
+describe('solveWideAngleCorrection: invalid input is refused (PEWORK-1393)', () => {
+  const lines = () => throughLens(sceneLines(), TRUTH);
+
+  it.each([Number.NaN, Infinity, -Infinity])('throws for a constraint point coordinate of %s', (bad) => {
+    for (const point of [
+      { x: bad, y: 1 },
+      { x: 1, y: bad },
+    ]) {
+      const broken: LineConstraint = { kind: 'straight', points: [{ x: 0, y: 0 }, point, { x: 5, y: 5 }] };
+      expect(() => solveWideAngleCorrection(geometry, [...lines(), broken])).toThrow(RangeError);
+    }
+  });
+
+  it('checks the weight of a constraint that is too short to fit as well', () => {
+    const short: LineConstraint = { kind: 'straight', points: [{ x: 1, y: 1 }], weight: -1 };
+    expect(() => solveWideAngleCorrection(geometry, [...lines(), short])).toThrow(RangeError);
+  });
+
+  it('counts the constraints with fewer than two points that it ignored', () => {
+    const short: LineConstraint = { kind: 'straight', points: [{ x: 1, y: 1 }] };
+    const solution = solveWideAngleCorrection(geometry, [short, ...lines(), { kind: 'vertical', points: [] }]);
+    const clean = solveWideAngleCorrection(geometry, lines());
+    if (!solution.ok || !clean.ok) throw new Error('solve failed');
+    expect(clean.ignoredConstraints).toBe(0);
+    expect(solution.ignoredConstraints).toBe(2);
+    expect(solution.params).toEqual(clean.params);
+  });
+
+  it.each([
+    { x: Number.NaN, y: 1 },
+    { x: 1, y: Infinity },
+    { x: -Infinity, y: 1 },
+  ])('throws for the principal point %o at every entry point', (principal) => {
+    const bad = { ...geometry, principal };
+    const params = { k1: 0.1, blend: 0 };
+    expect(() => solveWideAngleCorrection(bad, lines())).toThrow(RangeError);
+    expect(() => correctPoint(params, bad, centre)).toThrow(RangeError);
+    expect(() => sourcePointForOutput(params, bad, centre)).toThrow(RangeError);
+    expect(() => constraintRms(params, bad, lines())).toThrow(RangeError);
+    expect(() => renderWideAngleCorrected({ ...geometry, data: [] } as never, params, { principal })).toThrow(
+      RangeError
+    );
+  });
+
+  it.each([
+    [40.5, 30],
+    [40, 0.25],
+  ])('throws for the non-integer image size %s x %s', (width, height) => {
+    expect(() => solveWideAngleCorrection({ width, height }, lines())).toThrow(RangeError);
+    expect(() => correctPoint({ k1: 0.1, blend: 0 }, { width, height }, centre)).toThrow(RangeError);
+  });
+
+  it.each([
+    { ridge: -1 },
+    { ridge: Number.NaN },
+    { ridge: Infinity },
+    { maxIterations: Infinity },
+    { maxIterations: Number.NaN },
+    { maxIterations: -1 },
+    { maxIterations: 2.5 },
+  ])('throws for the options %o', (options) => {
+    expect(() => solveWideAngleCorrection(geometry, lines(), options)).toThrow(RangeError);
+  });
+
+  it('control: a zero ridge and zero iterations are valid options', () => {
+    const exact = solveWideAngleCorrection(geometry, lines(), { ridge: 0 });
+    const grid = solveWideAngleCorrection(geometry, lines(), { maxIterations: 0 });
+    if (!exact.ok || !grid.ok) throw new Error('solve failed');
+    expect(exact.converged).toBe(true);
+    expect(exact.identifiable).toBe(true);
+    expect(grid.iterations).toBe(0);
+    expect(grid.converged).toBe(false);
+  });
+});
+
+describe('solveWideAngleCorrection: fit status (PEWORK-1393)', () => {
+  it('is not converged when not one step could be taken from the start and the gradient is not zero', () => {
+    // Weights this large overflow the determinant of the normal equations, so no step is ever computed.
+    const lines = throughLens(sceneLines(), TRUTH).map((line) => ({ ...line, weight: 1e160 }));
+    const solution = solveWideAngleCorrection(geometry, lines);
+    if (!solution.ok) throw new Error(solution.reason);
+    expect(solution.iterations).toBe(0);
+    expect(solution.converged).toBe(false);
+  });
+
+  it('is not converged when the steps only shrink to nothing while the cost still slopes', () => {
+    // blend sits on its lower bound and the joint step, clamped there, goes uphill until the damping
+    // leaves a step of under 1e-13. The gradient along k1 is still almost parallel to the residual.
+    const solution = solveWideAngleCorrection({ width: 1341, height: 2970 }, [
+      {
+        kind: 'vertical',
+        points: [
+          { x: 128.8, y: 1508.4 },
+          { x: 127.8, y: 339.2 },
+        ],
+      },
+    ]);
+    if (!solution.ok) throw new Error(solution.reason);
+    expect(solution.rmsAfter).toBeGreaterThan(0.01);
+    expect(solution.converged).toBe(false);
+    expect(solution.identifiable).toBe(false);
+  });
+
+  it('says a good fit is identifiable and converged, also for lines that are already straight', () => {
+    for (const lines of [sceneLines(), throughLens(sceneLines(), TRUTH)]) {
+      const solution = solveWideAngleCorrection(geometry, lines);
+      if (!solution.ok) throw new Error(solution.reason);
+      expect(solution.converged).toBe(true);
+      expect(solution.identifiable).toBe(true);
+    }
+  });
+
+  it.each<[string, LineConstraint[]]>([
+    ['all-zero weights', throughLens(sceneLines(), TRUTH).map((line) => ({ ...line, weight: 0 }))],
+    [
+      'two-point straight constraints',
+      throughLens(sceneLines(), TRUTH).map((line) => ({ kind: 'straight', points: [line.points[0], line.points[8]] })),
+    ],
+    [
+      'one two-point horizontal constraint, one number for two parameters',
+      [{ kind: 'horizontal', points: [outputPixel(-0.6, 0.3), outputPixel(0.5, 0.35)] }],
+    ],
+    ['a line through the principal point', [{ kind: 'straight', points: lineThrough([-0.6, -0.4], [0.6, 0.4]) }]],
+  ])('says %s cannot identify the parameters', (_, lines) => {
+    const solution = solveWideAngleCorrection(geometry, lines);
+    if (!solution.ok) throw new Error(solution.reason);
+    expect(solution.identifiable).toBe(false);
+  });
+});
+
 describe('renderWideAngleCorrected', () => {
   /** R = x, G = y, opaque: linear in position, so a bilinear sample of it reads back the position exactly. */
   const ramp = (width: number, height: number): ImageData => {
