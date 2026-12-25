@@ -540,6 +540,8 @@ type ReplayAnchor = {
 };
 type StoreContextState = StoreData & {
   replayAnchor?: { current: ReplayAnchor | null };
+  /** Read-only view, for a memory census, of what this store's presentation scope still holds. */
+  censusPresentationHoldings: () => ReturnType<DocumentPresentationScope['censusHoldings']>;
   getCurrentState: () => StoreData;
   isStoreMounted: () => boolean;
   /**
@@ -2883,6 +2885,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     // Consumers that cross an async boundary can check freshness against the
     // dispatcher's synchronous state, before React publishes the next render.
     replayAnchor,
+    censusPresentationHoldings: () => presentationScope.censusHoldings(),
     getCurrentState: () => latestStateRef.current,
     isStoreMounted: () => isStoreMountedRef.current,
     isWorkspaceShell,

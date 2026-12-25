@@ -209,6 +209,24 @@ export class DocumentPresentationScope {
   private readonly awaitingClose = new Map<string, () => void>();
   private disposed = false;
 
+  /**
+   * Read-only view, for a memory census, of every bitmap published here and not yet confirmed closed, with the documents
+   * that published it and the leases pinning it.
+   */
+  censusHoldings() {
+    const holdings = new Map<BitmapSource, Set<string>>();
+    for (const byDocument of [this.published, this.unclosed]) {
+      for (const [documentId, bitmaps] of byDocument) {
+        for (const bitmap of bitmaps) holdings.set(bitmap, (holdings.get(bitmap) ?? new Set()).add(documentId));
+      }
+    }
+    return [...holdings].map(([bitmap, documentIds]) => ({
+      bitmap,
+      documentIds: [...documentIds],
+      leases: this.leases.get(bitmap)?.size ?? 0,
+    }));
+  }
+
   /** Records a bitmap the store just published, keyed by owning document. */
   trackPublished(documentId: string, bitmap: BitmapSource): void {
     if (this.disposed) {

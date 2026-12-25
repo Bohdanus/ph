@@ -20,6 +20,11 @@ const DECODED_MASK_CACHE_LIMIT = 2;
 type DecodedMaskCacheEntry = { width: number; height: number; data: string; packed: Uint8Array };
 const decodedMaskCache: DecodedMaskCacheEntry[] = [];
 
+/** Read-only view of the decoded masks, their text and bytes, for a memory census. */
+export function decodedMaskCacheHoldings(): readonly unknown[] {
+  return decodedMaskCache.flatMap((entry) => [entry.data, entry.packed]);
+}
+
 function isPlainDataObject(value: unknown, requiredKeys: readonly string[]): value is Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const prototype = Object.getPrototypeOf(value);

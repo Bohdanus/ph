@@ -352,6 +352,11 @@ const nestedKeyIds = new Map<string, number>();
 let nextNestedKeyId = 0;
 const MAX_NESTED_KEY_IDS = 1024;
 
+/** Read-only view of the interned keys, for a memory census. */
+export function nestedMaterializationKeys(): readonly string[] {
+  return [...nestedKeyIds.keys()];
+}
+
 function internNestedKey(key: string): number {
   const existing = nestedKeyIds.get(key);
   if (existing !== undefined) {

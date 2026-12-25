@@ -204,6 +204,9 @@ export interface Fft1dPlan {
 const planCache = new Map<number, Fft1dPlan>();
 const PLAN_CACHE_LIMIT = 32;
 
+/** For a memory census: a cached plan keeps arrays inside its closure, where nothing can count them. */
+export const hasCachedFft1dPlans = (): boolean => planCache.size > 0;
+
 export const getFft1dPlan = (length: number): Fft1dPlan => {
   if (!Number.isInteger(length) || length < 1 || length > MAX_FFT_POINTS) {
     throw new RangeError(`FFT length must be an integer in [1, ${MAX_FFT_POINTS}], got ${length}`);

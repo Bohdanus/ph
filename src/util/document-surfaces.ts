@@ -19,7 +19,20 @@ type Prepared = {
 const pending = new WeakMap<CanvasRef, Prepared>();
 const pendingKeys = new WeakMap<CanvasRef, CanvasRef>();
 
+/** Whether replacement canvases are staged for this ref and not yet published or released. */
+export const isDocumentSurfacePending = (ref: CanvasRef): boolean => pendingKeys.has(ref);
+
 const unfreedFailures = new WeakSet<object>();
+
+/** Set once any canvas could not be confirmed freed. Nothing later can confirm it, so it stays set. */
+let unfreedCanvases = false;
+
+/** For a memory census: the canvases concerned are no longer referenced here, so they cannot be counted. */
+export const hasUnfreedDocumentSurfaces = (): boolean => unfreedCanvases;
+
+export function resetUnfreedDocumentSurfacesForTests() {
+  unfreedCanvases = false;
+}
 
 /** Whether `prepareDocumentSurfaces` threw this error and also could not free a canvas it had staged. */
 export function leftSurfacesUnfreed(error: unknown): boolean {
@@ -46,7 +59,10 @@ function settle(prepared: Prepared, freed: boolean) {
   prepared.state = freed ? 'settled' : 'unfreed';
   const waiting = prepared.waiting.splice(0);
   if (freed) for (const run of waiting) run();
-  else console.error('A document canvas could not be freed; memory held for it stays charged');
+  else {
+    unfreedCanvases = true;
+    console.error('A document canvas could not be freed; memory held for it stays charged');
+  }
 }
 
 /** Ends a publication that will not happen: the outgoing canvases stay, the staged ones go. */
@@ -111,6 +127,7 @@ export function prepareDocumentSurfaces(
     if (pending.has(key)) throw new Error('Another document surface publication is pending');
   } catch (error) {
     if (releaseStaged(prepared)) throw error;
+    unfreedCanvases = true;
     const failure = error instanceof Error ? error : new Error(String(error));
     unfreedFailures.add(failure);
     throw failure;
