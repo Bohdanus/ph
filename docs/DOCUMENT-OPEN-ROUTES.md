@@ -72,7 +72,7 @@ The first whole-file read is the decode entry; the `ImageBitmap` is always alloc
 
 ## Findings that matter for a second open
 
-> **Current status (PEWORK-628).** The former post-decode resolver lookup in the PEWORK-573 finding below is no longer
+> **Current status (PEWORK-628).** The former post-decode resolver lookup in finding 1 below (PEWORK-571) is no longer
 > current: the input-change handler captures the waiting resolver before decode, so a decode already in progress cannot
 > be delivered to a later Open. The handler does not bind a delayed native input-change or cancel event to the Open call
 > that caused it; see finding 1. `App` mounts `WorkspaceProvider`, `WorkspaceCarousel` and `SecondPhotoProvider`. The
