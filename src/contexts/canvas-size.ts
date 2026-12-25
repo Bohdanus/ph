@@ -48,7 +48,7 @@ function psdPixels(layer: Layer): number {
   try {
     box = getLayerPresentationBounds(layer);
   } catch {
-    // Too large to present under its transform; its own box already says it is over.
+    // Too large to present under its transform: its own box is the best that is known.
   }
   return (Math.ceil(box.x + box.width) - Math.floor(box.x)) * (Math.ceil(box.y + box.height) - Math.floor(box.y));
 }
