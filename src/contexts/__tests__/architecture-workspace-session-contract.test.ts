@@ -1070,6 +1070,10 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'app-global',
     'a key-string to id intern table, content-addressed (nearest verdict: app-global) and bounded by eviction',
   ],
+  'src/contexts/save-freshness.ts checks': [
+    'app-global',
+    'a WeakMap keyed by one Save result object; the check compares the document that result was written from',
+  ],
   'src/contexts/painted-document.ts painted': [
     'app-global',
     'a WeakMap keyed by canvas element identity; the value names the document drawn on it',
