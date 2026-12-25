@@ -109,12 +109,12 @@ function modelStack(ops: readonly Op[], disabled: ReadonlySet<number>, cursor: n
       stack = [...rest.slice(0, at + 1), moving, ...rest.slice(at + 1)];
     } else if (op.kind === 'flatten') stack = [{ id: op.id, bedrock: false }];
     else {
-      // A create naming a layer that is there replaces it where it sits; otherwise it is a new top layer.
+      // Layer from Background replaces it where it sits; with the Background switched off it still goes underneath.
       const at = stack.findIndex((slot) => slot.id === op.id);
       stack =
         at >= 0
           ? stack.map((slot, index) => (index === at ? { id: slot.id, bedrock: false } : slot))
-          : [...stack, { id: op.id, bedrock: false }];
+          : [{ id: op.id, bedrock: false }, ...stack];
     }
   }
   return stack;
