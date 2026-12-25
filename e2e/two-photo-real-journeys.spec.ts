@@ -212,6 +212,18 @@ async function openPhotoA(page: Page, filePath: string): Promise<void> {
   await page.getByTestId('header-file-menu-button').click();
   await page.getByTestId('header-file-open-button').click();
   await (await chooser).setFiles(filePath);
+  // Size first, which is cheap. Until A is adopted the canvas is still the 800x600 startup one, and reading
+  // all of its pixels can outlast the poll on a loaded machine.
+  await expect
+    .poll(
+      () =>
+        getWorkspaceCanvas(page).evaluate((element) => {
+          const { width, height } = element as HTMLCanvasElement;
+          return { width, height };
+        }),
+      { message: 'the canvas takes the size of A' }
+    )
+    .toEqual({ width: SIZE, height: SIZE });
   await expectCanvas(page, photoPixels(PHOTO_A), 'A opens with exactly the pixels of its file');
   await expect(getUndoButton(page)).toBeDisabled();
 }
