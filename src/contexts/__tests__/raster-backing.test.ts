@@ -85,22 +85,6 @@ describe('raster backing preservation', () => {
     expect(red(result)).toEqual([80, 80, 10, 11, 12, 13]);
   });
 
-  it('accepts whole-pixel growth of a layer at a fractional position', () => {
-    expect(-1.2 - (-1.2 - 1), 'the rounding this absorbs').not.toBe(1);
-    const original = new PixelCanvas(4, 1);
-    for (let x = 0; x < 4; x++) original.pixel(x, 0, 10 + x);
-    const logical = new PixelCanvas(2, 1).pixel(0, 0, 10).pixel(1, 0, 12);
-    const output = new PixelCanvas(3, 1).pixel(0, 0, 80).pixel(1, 0, 10).pixel(2, 0, 12);
-    const backing = captureRasterBacking(bitmap(original), bitmap(logical), { width: 2, height: 1 });
-    const result = restoreRasterBacking(
-      backing,
-      bitmap(output),
-      { x: -1.2, y: 0, width: 2, height: 1 },
-      { x: -1.2 - 1, width: 3 }
-    ) as unknown as PixelCanvas;
-    expect(red(result)).toEqual([80, 80, 10, 11, 12, 13]);
-  });
-
   it('anchors fractional backing cells when growing on the left', () => {
     const original = new PixelCanvas(5, 1);
     for (let x = 0; x < 5; x++) original.pixel(x, 0, 10 + x);

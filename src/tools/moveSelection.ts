@@ -1,7 +1,7 @@
 import type { BitmapSource, Point, Pos, Selection, Size } from '../contexts/general-types.ts';
 import { MAX_RASTER_FILTER_PIXELS } from '../util/raster-filter-limit.ts';
 import { createSelectionRegionMask, type SelectionProcessorSnapshot } from '../util/selection.ts';
-import type { ToolResult } from './toolProcessors.ts';
+import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
 
 /**
  * The Move tool dragged inside an active selection (PEWORK-1308): the selected pixels of one raster
@@ -64,7 +64,14 @@ export function selectionsAfterToolArgs<T extends readonly Selection[] | undefin
   ) as readonly Selection[] as T;
 }
 
-/** The two halves of the selected area, cut once from the source and placed at any offset. */
+/**
+ * The pixels to edit and the logical `size` they cover. The raster is the layer's full-resolution
+ * backing when it has one (drawn strokes, scaled-down photos): cutting the logical copy instead
+ * leaves behind the detail that copy does not show.
+ */
+export type SelectionMoveSource = { raster: BitmapSource; size: Size };
+
+/** The two halves of the selected area in raster pixels, cut once and placed at any offset. */
 export type SelectionLift = Readonly<{
   region: Pos;
   /** The region with the selected share of each pixel's alpha removed. */
@@ -80,31 +87,56 @@ const context2d = (canvas: OffscreenCanvas, options?: CanvasRenderingContext2DSe
   return ctx;
 };
 
+/** Raster pixels per logical pixel on each axis. */
+const rasterScale = ({ raster, size }: SelectionMoveSource): Point => ({
+  x: raster.width / size.width,
+  y: raster.height / size.height,
+});
+
 /**
- * Cut the selected pixels out of `bitmap` without changing it, or `null` when the selection covers
+ * Cut the selected pixels out of the source without changing it, or `null` when the selection covers
  * no visible pixel. A partly selected pixel is divided: the alpha that moves and the alpha that
  * stays always add up to the original.
  */
 export function liftSelectionPixels(
-  bitmap: BitmapSource,
-  size: Size,
+  source: SelectionMoveSource,
   selection: SelectionProcessorSnapshot
 ): SelectionLift | null {
-  const mask = createSelectionRegionMask(selection, size);
+  const mask = createSelectionRegionMask(selection, source.size);
   if (!mask) return null;
-  const { bounds: region, alpha } = mask;
+  const { bounds, alpha } = mask;
+  const { raster } = source;
+  const scale = rasterScale(source);
+  const x0 = Math.floor(bounds.x * scale.x);
+  const y0 = Math.floor(bounds.y * scale.y);
+  const region = {
+    x: x0,
+    y: y0,
+    width: Math.min(raster.width, Math.ceil((bounds.x + bounds.width) * scale.x)) - x0,
+    height: Math.min(raster.height, Math.ceil((bounds.y + bounds.height) * scale.y)) - y0,
+  };
+  /** Selection coverage of the logical cell a raster pixel belongs to. */
+  const coverageAt = (x: number, y: number): number => {
+    const column = Math.floor((region.x + x + 0.5) / scale.x) - bounds.x;
+    const row = Math.floor((region.y + y + 0.5) / scale.y) - bounds.y;
+    return column < 0 || row < 0 || column >= bounds.width || row >= bounds.height
+      ? 0
+      : alpha[row * bounds.width + column];
+  };
 
   const ctx = context2d(new OffscreenCanvas(region.width, region.height), { willReadFrequently: true });
-  ctx.drawImage(bitmap, -region.x, -region.y, size.width, size.height);
+  ctx.drawImage(raster, -region.x, -region.y);
   const rest = ctx.getImageData(0, 0, region.width, region.height);
-  const movedAlpha = new Uint8Array(alpha.length);
+  const movedAlpha = new Uint8Array(region.width * region.height);
   let left = region.width;
   let top = region.height;
   let right = -1;
   let bottom = -1;
   for (let y = 0, pixel = 0; y < region.height; y += 1) {
     for (let x = 0; x < region.width; x += 1, pixel += 1) {
-      const share = Math.round((rest.data[pixel * 4 + 3] * alpha[pixel]) / 255);
+      const present = rest.data[pixel * 4 + 3];
+      if (present === 0) continue;
+      const share = Math.round((present * coverageAt(x, y)) / 255);
       if (share === 0) continue;
       movedAlpha[pixel] = share;
       left = Math.min(left, x);
@@ -141,20 +173,26 @@ export function liftSelectionPixels(
 
 /**
  * Draw the lifted pixels at `delta` over what they left behind. Pixels that land outside the layer
- * grow it, inside the document or not, so moving them away and back loses nothing.
+ * grow it, inside the document or not, so moving them away and back loses nothing. The layer grows by
+ * whole logical pixels, and its raster by the same amount at the raster's own scale.
  */
 export function placeSelectionLift(
-  bitmap: BitmapSource,
-  size: Size,
+  source: SelectionMoveSource,
   { region, rest, moved, box }: SelectionLift,
   { delta, layerBounds }: Pick<SelectionMove, 'delta' | 'layerBounds'>
 ): ToolResult {
-  const targetX = box.x + delta.x;
-  const targetY = box.y + delta.y;
-  const left = Math.min(0, targetX);
-  const top = Math.min(0, targetY);
-  const width = Math.max(size.width, targetX + box.width) - left;
-  const height = Math.max(size.height, targetY + box.height) - top;
+  const { raster } = source;
+  const scale = rasterScale(source);
+  const targetX = box.x + Math.round(delta.x * scale.x);
+  const targetY = box.y + Math.round(delta.y * scale.y);
+  const growLeft = Math.max(0, Math.ceil(-targetX / scale.x));
+  const growTop = Math.max(0, Math.ceil(-targetY / scale.y));
+  const growRight = Math.max(0, Math.ceil((targetX + box.width - raster.width) / scale.x));
+  const growBottom = Math.max(0, Math.ceil((targetY + box.height - raster.height) / scale.y));
+  const originX = Math.round(growLeft * scale.x);
+  const originY = Math.round(growTop * scale.y);
+  const width = originX + raster.width + Math.round(growRight * scale.x);
+  const height = originY + raster.height + Math.round(growBottom * scale.y);
   if (!Number.isSafeInteger(width * height) || width * height > MAX_SELECTION_MOVE_PIXELS) {
     throw new RangeError(
       `Moving the selected pixels there needs a ${width}x${height} layer. Maximum is ${MAX_SELECTION_MOVE_PIXELS} pixels.`
@@ -163,35 +201,36 @@ export function placeSelectionLift(
 
   const canvas = new OffscreenCanvas(width, height);
   const ctx = context2d(canvas);
-  ctx.drawImage(bitmap, -left, -top, size.width, size.height);
-  ctx.putImageData(rest, region.x - left, region.y - top);
-  ctx.drawImage(moved, targetX - left, targetY - top);
-  if (width === size.width && height === size.height) return [canvas];
+  ctx.drawImage(raster, originX, originY);
+  ctx.putImageData(rest, region.x + originX, region.y + originY);
+  ctx.drawImage(moved, targetX + originX, targetY + originY);
+  if (!(growLeft || growTop || growRight || growBottom)) return [canvas];
 
   return [
     canvas,
     {
-      x: layerBounds.x + left,
-      y: layerBounds.y + top,
+      x: layerBounds.x - growLeft,
+      y: layerBounds.y - growTop,
       // Added to the logical size, which can be a fraction smaller than its whole-pixel raster.
-      width: layerBounds.width + width - size.width,
-      height: layerBounds.height + height - size.height,
+      width: layerBounds.width + growLeft + growRight,
+      height: layerBounds.height + growTop + growBottom,
     },
   ];
 }
 
 /**
- * Move the selected pixels of `bitmap`. `liftOnce` lets a live preview reuse one cut for the whole
+ * Move the selected pixels of the layer. `liftOnce` lets a live preview reuse one cut for the whole
  * drag; a commit and a replay never pass it. A replay whose earlier entries were disabled can find
  * nothing selected, which changes nothing rather than failing the navigation.
  */
 export function moveSelectionPixels(
-  { bitmap, size, liftOnce }: { bitmap: BitmapSource; size: Size; liftOnce?: LiftOnce },
+  { bitmap, size, backing, liftOnce }: Pick<ProcessorToolParams, 'bitmap' | 'size' | 'backing' | 'liftOnce'>,
   move: SelectionMove
 ): ToolResult {
-  const cut = () => liftSelectionPixels(bitmap, size, move.selection);
+  const source = { raster: backing ?? bitmap, size };
+  const cut = () => liftSelectionPixels(source, move.selection);
   const lift = liftOnce ? liftOnce(move.selection, cut) : cut();
-  return lift ? placeSelectionLift(bitmap, size, lift, move) : [bitmap];
+  return lift ? placeSelectionLift(source, lift, move) : [source.raster];
 }
 
 export type LiftOnce = (selection: SelectionProcessorSnapshot, cut: () => SelectionLift | null) => SelectionLift | null;

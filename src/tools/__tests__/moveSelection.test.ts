@@ -72,7 +72,7 @@ describe('moving selected pixels', () => {
     const big = { width: 14, height: 12 };
     const bitmap = source(big, 200);
     const selection = rect(4, 4, 5, 4, 2);
-    const lift = liftSelectionPixels(asBitmap(bitmap), big, selection)!;
+    const lift = liftSelectionPixels({ raster: asBitmap(bitmap), size: big }, selection)!;
     const mask = createSelectionAlphaMask(selection, big, selection);
 
     let partial = 0;
@@ -141,6 +141,29 @@ describe('moving selected pixels', () => {
       placed[y * big.width + x] = value;
     });
     expect(placed).toEqual(whole);
+  });
+
+  it('moves a finer backing raster whole, including detail its logical copy does not show', () => {
+    // A 6x4 layer kept at 2x. The logical copy is empty; one backing pixel per cell is not.
+    const backing = new PathPixelCanvas(12, 8);
+    const ink = [9, 9, 9, 255];
+    backing.pixels.set(ink, (3 * 12 + 3) * 4);
+    backing.pixels.set(ink, (7 * 12 + 11) * 4);
+    const [canvas, patch] = reposition({
+      bitmap: asBitmap(new PathPixelCanvas(6, 4)),
+      size,
+      backing: asBitmap(backing),
+    })(moveArgs(rect(1, 1, 2, 2), { x: -2, y: 1 }, { x: 10, y: 20, ...size }));
+
+    // Backing (3, 3) is 2 logical pixels further left: past the edge, so the layer grows by one.
+    expect(patch).toEqual({ x: 9, y: 20, width: 7, height: 4 });
+    expect(canvas).toMatchObject({ width: 14, height: 8 });
+    const inked = [];
+    for (let y = 0; y < 8; y += 1) for (let x = 0; x < 14; x += 1) if (pixel(canvas, x, y)[3]) inked.push([x, y]);
+    expect(inked).toEqual([
+      [1, 5],
+      [13, 7],
+    ]);
   });
 
   it('changes nothing when the selection holds no visible pixel', () => {

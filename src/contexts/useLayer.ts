@@ -2030,6 +2030,7 @@ export const useLayers = () => {
         ? ({
             bitmap: input.bitmap,
             size: input.rasterSize,
+            ...(input.backing ? { backing: input.backing.canvas } : {}),
             ...(documentSample ? { documentSample } : {}),
             ...(toolArgsToolName === 'smudge' && purpose === 'preview'
               ? { smudgePreview: (smudgePreviewRef.current ??= createSmudgePreviewSession()) }

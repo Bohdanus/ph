@@ -20,6 +20,7 @@ import type { Layer } from '../layer-types.ts';
 import type { BitmapSource } from '../general-types.ts';
 import type { ToolArgs } from '../tool-types.ts';
 import { toolProcessors } from '../../tools/toolProcessors.ts';
+import { encodeRasterSelectionMask } from '../../util/selection-mask.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
 
 const drawLayersToCanvas = vi.hoisted(() => vi.fn(() => true));
@@ -62,6 +63,11 @@ class SoftCanvas {
             canvas.data.set(source.data.subarray(from, from + 4), (ty * canvas.width + tx) * 4);
           }
       },
+      createImageData: (width: number, height: number) => ({
+        width,
+        height,
+        data: new Uint8ClampedArray(width * height * 4),
+      }),
       getImageData(x: number, y: number, width: number, height: number) {
         const data = new Uint8ClampedArray(width * height * 4);
         for (let row = 0; row < height; row++) {
@@ -308,6 +314,63 @@ describe('raster backing through the live commit and history replay', () => {
       expect(sizes.some((entry) => entry.phase === 'live')).toBe(true);
       expect(sizes.some((entry) => entry.phase === 'replay')).toBe(true);
       for (const entry of sizes) expect(entry.size, entry.phase).toEqual({ width: 3, height: 2 });
+    } finally {
+      hook.unmount();
+      getAssetRegistry().disposeDocument(id);
+    }
+  });
+
+  it('moves selected pixels at backing resolution, live and after undo/redo', async () => {
+    const id = 'raster-backing-live-replay-selection-move';
+    const hook = mount(id);
+    try {
+      const cell = { x: 0, y: 0, width: 1, height: 1 };
+      const rasterMask = { ...encodeRasterSelectionMask(Uint8Array.of(1), 1, 1, cell)!, x: 1, y: 0 };
+      act(() =>
+        hook.result.current.dispatch({
+          type: 'BATCH_UPDATES',
+          payload: {
+            selections: [{ id: 's', isActive: true, points: [], pos: { x: 11, y: 10, width: 1, height: 1 } }],
+          },
+        })
+      );
+      await act(async () => {
+        expect(
+          await hook.result.current.layers.updateLayerByTool({
+            id: 'raster',
+            toolArgs: {
+              toolName: 'reposition',
+              selectionMove: {
+                selectionId: 's',
+                selection: { points: [], rasterMask, featherRadius: 0, antiAlias: false },
+                delta: { x: 0, y: 1 },
+                layerBounds: bounds,
+                outlineOrigin: { x: 11, y: 11 },
+              },
+            },
+          })
+        ).toBe(true);
+      });
+      // Logical cell (1, 0) is physical x 2..3, y 0..1. Its four distinct pixels land two rows lower.
+      const expected = hook.original.slice();
+      for (const [x, y] of [
+        [2, 0],
+        [3, 0],
+        [2, 1],
+        [3, 1],
+      ] as const) {
+        expected.splice(((y + 2) * 6 + x) * 4, 4, ...hook.original.slice((y * 6 + x) * 4, (y * 6 + x) * 4 + 4));
+        expected.splice((y * 6 + x) * 4, 4, 0, 0, 0, 0);
+      }
+      expect(current(hook).pixels).toEqual(expected);
+      await act(async () => {
+        await hook.result.current.history.undo();
+      });
+      expect(current(hook).pixels).toEqual(hook.original);
+      await act(async () => {
+        await hook.result.current.history.redo();
+      });
+      expect(current(hook).pixels).toEqual(expected);
     } finally {
       hook.unmount();
       getAssetRegistry().disposeDocument(id);

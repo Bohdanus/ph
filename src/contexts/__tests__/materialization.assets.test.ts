@@ -1755,6 +1755,30 @@ describe('durable raster backing restoration (reviewer proposals)', () => {
     registry.shutdown();
   });
 
+  it('hands a selection move the backing and keeps the raster it returns', async () => {
+    const registry = new AssetRegistry();
+    zeroReads();
+    vi.spyOn(toolProcessors.draw, 'imageProcessor').mockImplementation(() => () => [new OffscreenCanvas(20, 20)]);
+    const move = vi.fn((params: { backing?: BitmapSource }) => () => [params.backing!] as [BitmapSource]);
+    vi.spyOn(toolProcessors.reposition, 'imageProcessor').mockImplementation(
+      move as unknown as typeof toolProcessors.reposition.imageProcessor
+    );
+    const layer = makeLayer('layer-1', paint(10, 10, 2), { x: 0, y: 0, width: 10, height: 10 }, [
+      {
+        ...smudgeOperation('reposition'),
+        args: { toolName: 'reposition', selectionMove: { selectionId: 's' } },
+      } as DurableOperation,
+    ]);
+    const result = await materializeLayer(layer, makeRequest(registry));
+    expect(move.mock.calls[0]![0]).toMatchObject({
+      size: { width: 10, height: 10 },
+      backing: { width: 20, height: 20 },
+    });
+    expect({ width: result.bitmap.width, height: result.bitmap.height }).toEqual({ width: 20, height: 20 });
+    result.lease.release();
+    registry.shutdown();
+  });
+
   it('stages a trapezoid transform at the logical grid without a backing', async () => {
     const registry = new AssetRegistry();
     zeroReads();

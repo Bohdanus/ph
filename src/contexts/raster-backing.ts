@@ -70,10 +70,6 @@ export function captureRasterBacking(
   };
 }
 
-/** Undo the rounding a fractional layer origin adds to a whole-pixel offset (-1.2 - (-1.2 - 1) is not exactly 1). */
-const wholeOffset = (offset: number): number =>
-  Math.abs(offset - Math.round(offset)) < 1e-6 ? Math.round(offset) : offset;
-
 /**
  * Copy changed logical pixels into the original backing grid. Pixels in
  * unchanged cells keep their original bytes, including subpixel detail.
@@ -88,8 +84,8 @@ export function restoreRasterBacking(
   if (!backing) return processed;
   const { baseline, scaleX, scaleY } = backing;
   assertBackingBudget(processed.width, processed.height, backing.limit);
-  const offsetX = wholeOffset(bounds.x - (patch?.x ?? bounds.x));
-  const offsetY = wholeOffset(bounds.y - (patch?.y ?? bounds.y));
+  const offsetX = bounds.x - (patch?.x ?? bounds.x);
+  const offsetY = bounds.y - (patch?.y ?? bounds.y);
   if (
     !Number.isInteger(offsetX) ||
     !Number.isInteger(offsetY) ||

@@ -436,6 +436,7 @@ export const useHistory = () => {
             const [canvas, patch] = processor.imageProcessor({
               bitmap: staged.bitmap,
               size: staged.rasterSize,
+              ...(staged.backing ? { backing: staged.backing.canvas } : {}),
               ...(documentSample ? { documentSample } : {}),
             })(args);
             // Published at the bounds that raster occupies, with the operations baked into it

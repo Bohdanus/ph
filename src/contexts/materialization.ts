@@ -613,6 +613,7 @@ export async function materializeLayer(
             [processed, patch] = processor.imageProcessor({
               bitmap,
               size: rasterSize,
+              ...(backing ? { backing: backing.canvas } : {}),
               ...(composite
                 ? { documentSample: { bitmap: composite.bitmap, x: composite.frame.x, y: composite.frame.y } }
                 : {}),

@@ -129,9 +129,13 @@ export function useMoveSelectionGesture() {
       const staged = stageProcessorInputForTool(
         drag.layer,
         (drag.layer.tmpCanvas ?? drag.layer.bitmap)!,
-        toolProcessors.reposition
+        toolProcessors.reposition,
+        true
       );
-      return liftSelectionPixels(staged.bitmap, staged.rasterSize, drag.base.selection)
+      return liftSelectionPixels(
+        { raster: staged.backing?.canvas ?? staged.bitmap, size: staged.rasterSize },
+        drag.base.selection
+      )
         ? null
         : refusal('empty-selection', 'The selected area is empty on this layer. Nothing was moved.');
     } catch (error) {

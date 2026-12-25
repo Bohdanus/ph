@@ -47,6 +47,11 @@ export type ProcessorToolParams = {
   bitmap: BitmapSource;
   backingScale?: number;
   /**
+   * The layer's own finer raster, when `bitmap` is a logical-size copy of it. Only a selection move reads it, and
+   * returns a raster at the same scale; every other processor edits `bitmap` and `restoreToolRasterBacking` merges.
+   */
+  backing?: BitmapSource;
+  /**
    * The visible document composite at stroke start, supplied only for a stroke that
    * `requiresDocumentSample` (Sample All Layers). See `src/tools/documentSample.ts`.
    */

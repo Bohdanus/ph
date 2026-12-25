@@ -313,6 +313,10 @@ describe('Move tool inside an active selection', () => {
     await pointer('pointerUp', 16, 13);
     expect(live().store.history).toHaveLength(entries + 1);
     expect(outline()).toMatchObject({ x: 15, y: 12 });
+    // The second finger's press did not arm a whole-layer drag that wakes up once this one is over.
+    await pointer('pointerMove', 28, 19, { pointerId: 2 });
+    await act(async () => void (await new Promise(requestAnimationFrame)));
+    expect(previewed()).toBeUndefined();
   });
 
   it('drops the drag when the document changed under it', async () => {
