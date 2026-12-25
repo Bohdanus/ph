@@ -10,7 +10,8 @@
  * WHAT IT COSTS INSTEAD. The carousel's source is a canvas of at most `THUMBNAIL_MAX_EDGE` px copied from the live
  * photo's document canvas (`useWorkspaceThumbnails.ts`), so no file is decoded for it. Each copy is at most 256 KB of
  * pixels (its encoded WebP is kept beside it), so thirty photos add under ten megabytes of pixels. Only the active photo
- * can change, so a refresh after edits is a new copy and a re-encode, debounced.
+ * can change. A new copy of it is taken on every committed paint, not debounced, also while it is the only photo and the
+ * feature is on; only the encode is debounced.
  *
  * A Blob source is also accepted and decoded with resize options. That bounds what is kept, not what the decoder may
  * allocate on the way: a browser is free to decode in full and then scale.

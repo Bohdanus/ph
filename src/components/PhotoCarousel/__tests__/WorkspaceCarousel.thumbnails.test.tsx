@@ -6,13 +6,14 @@ import { WorkspaceProvider, useEditorWorkspace, type EditorWorkspace } from '../
 import { documentFrameFromSize } from '../../../contexts/document-frame.ts';
 import { setExportMemoryPolicy } from '../../../contexts/export-memory-gate.ts';
 import { drawLayersToCanvas } from '../../../contexts/layer-renderer.ts';
-import { paintedDocument } from '../../../contexts/painted-document.ts';
+import { markPaintedDocument, paintedDocument } from '../../../contexts/painted-document.ts';
 import { useLayers } from '../../../contexts/useLayer.ts';
 import { WorkspaceMemoryLedger } from '../../../engine/memory/architecture-workspace-memory-ledger.ts';
 import { createMockLayer } from '../../../__tests__/fixtures/layer.ts';
 import { createMockCanvasContext } from '../../../test/setup.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../../util/constants.ts';
 import { REFRESH_DEBOUNCE_MS, THUMBNAIL_MAX_EDGE } from '../photoThumbnail.ts';
+import { Derivatives, thumbnailKey } from '../useWorkspaceThumbnails.ts';
 import WorkspaceCarousel from '../WorkspaceCarousel.tsx';
 
 // Leaving the shell stages display canvases through their React owners, which this harness does not have.
@@ -37,6 +38,8 @@ let holding = false;
 let encodes = 0;
 /** Every draw of one canvas onto another, as `source size > target size`. */
 let draws: string[];
+/** Gives back the memory a test took, also when it failed part way. */
+let returnMemory = () => {};
 
 const SIZE = { width: 1000, height: 500 };
 
@@ -166,6 +169,8 @@ beforeEach(() => {
 
 afterEach(async () => {
   cleanup();
+  returnMemory();
+  returnMemory = () => {};
   await settle();
   setExportMemoryPolicy(null);
   vi.restoreAllMocks();
@@ -357,6 +362,46 @@ describe('workspace carousel thumbnails', () => {
     drawLayersToCanvas(canvas, Object.values(baseLayer('blue')), documentFrameFromSize(SIZE));
     expect(pixels.get(canvas)).toBe('blue');
     expect(paintedDocument(canvas)).toBeNull();
+  });
+
+  it('takes no copy and starts no encode while a refused close offers to close without a neighbour', async () => {
+    const ledger = new WorkspaceMemoryLedger(1e9);
+    setExportMemoryPolicy({ ledger, canvasCopies: 1, encoderCopies: 0, qualified: true });
+    mount();
+    await open('doc-a', 'red');
+    await add('doc-b', 'blue');
+    const taken = ledger.tryReserve(0, ledger.snapshot().availableBytes);
+    if (!taken.ok) throw new Error('the ledger could not be exhausted');
+    returnMemory = () => taken.reservation.fail();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^Close photo\.png \(2\)/ }));
+    });
+    await settle();
+    expect(screen.getByRole('button', { name: /without opening another photo/ })).toBeTruthy();
+
+    draws = [];
+    const encodesBefore = encodes;
+    await edit('green');
+    await pastDebounce();
+    expect(pixels.get(handle.store.canvasRef.current!)).toBe('green');
+    expect(draws.filter((draw) => !draw.endsWith(`> ${SIZE.width}x${SIZE.height}`))).toEqual([]);
+    expect(encodes).toBe(encodesBefore);
+    expect(tiles()).toEqual(['red 256x128', 'blue 256x128']);
+  });
+
+  it('drops the copy of a photo that is no longer open', () => {
+    const derivatives = new Derivatives();
+    const a = { id: 'session-a', data: { documentId: 'doc-a' } };
+    const b = { id: 'session-b', data: { documentId: 'doc-b' } };
+    const canvas = picture('red');
+    markPaintedDocument(canvas, 'doc-a');
+    derivatives.update([a, b], a, canvas, 'doc-a');
+    markPaintedDocument(canvas, 'doc-b');
+    derivatives.update([a, b], b, canvas, 'doc-b');
+    expect([...derivatives.getSnapshot().keys()]).toEqual([thumbnailKey(a), thumbnailKey(b)]);
+
+    derivatives.update([b], b, canvas, 'doc-b');
+    expect([...derivatives.getSnapshot().keys()]).toEqual([thumbnailKey(b)]);
   });
 
   it('copies and encodes nothing for one photo while a second cannot be opened', async () => {

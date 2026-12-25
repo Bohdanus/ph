@@ -19,8 +19,8 @@ type Session = Readonly<{ id: string; data: Readonly<{ documentId: string }> }>;
 
 export const thumbnailKey = (session: Session): string => `${session.id}/${session.data.documentId}`;
 
-/** The small copies, one per open photo that has been on screen. */
-class Derivatives {
+/** The small copies, one per open photo that has been on screen. Exported for tests. */
+export class Derivatives {
   private copies: ReadonlyMap<string, ThumbnailRequest> = new Map();
   private listeners = new Set<() => void>();
 
