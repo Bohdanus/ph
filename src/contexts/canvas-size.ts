@@ -1,5 +1,7 @@
+import { getLayerPresentationBounds } from './affine-transform.ts';
 import type { DocumentFrame } from './document-frame.ts';
 import type { Size } from './general-types.ts';
+import type { Layer, LayersRecord } from './layer-types.ts';
 import { MAX_PSD_PIXELS, MAX_PSD_SIDE } from '../util/raster-limits.ts';
 
 /** The nine places `Image > Canvas Size` can hold the current canvas in the new one, in reading order. */
@@ -40,21 +42,34 @@ export function canvasSizeFrame(frame: DocumentFrame, size: Size, anchor: Canvas
   };
 }
 
+/** What a layer adds to a PSD: its presentation bounds rounded outwards, as `savePsd` counts them. */
+function psdPixels(layer: Layer): number {
+  let box = layer.pos;
+  try {
+    box = getLayerPresentationBounds(layer);
+  } catch {
+    // Too large to present under its transform; its own box already says it is over.
+  }
+  return (Math.ceil(box.x + box.width) - Math.floor(box.x)) * (Math.ceil(box.y + box.height) - Math.floor(box.y));
+}
+
 /**
  * Why the canvas cannot become `size`, or null when it can. The limits are the PSD ones, because
  * autosave writes a PSD: a canvas grown past them could no longer be autosaved or saved in layers.
- * A document that was opened above them may still shrink.
+ * The pixel total is the canvas and every layer together, hidden and off-canvas ones included.
+ * A document that was opened above the limits may still shrink.
  */
-export function canvasSizeRefusal(size: Size, current: Size): string | null {
+export function canvasSizeRefusal(size: Size, current: Size, layers: LayersRecord = {}): string | null {
   const { width, height } = size;
   if (![width, height].every((side) => Number.isInteger(side) && side >= 1)) {
     return 'The new width and height must each be a whole number of pixels, at least 1.';
   }
   const grows = width > current.width || height > current.height;
-  if (grows && (width > MAX_PSD_SIDE || height > MAX_PSD_SIDE || width * height > MAX_PSD_PIXELS)) {
+  const held = () => Object.values(layers).reduce((total, layer) => total + psdPixels(layer), 0);
+  if (grows && (width > MAX_PSD_SIDE || height > MAX_PSD_SIDE || width * height + held() > MAX_PSD_PIXELS)) {
     const side = MAX_PSD_SIDE.toLocaleString('en-US');
     const area = MAX_PSD_PIXELS.toLocaleString('en-US');
-    return `The new canvas is too large. The limit is ${side} pixels per side and ${area} pixels in total.`;
+    return `The new canvas is too large. The limit is ${side} pixels per side, and the canvas and its layers together may hold ${area} pixels.`;
   }
   return null;
 }
