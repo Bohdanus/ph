@@ -287,6 +287,25 @@ describe('second-photo picker integration', () => {
     expect(bitmapClose).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the added photo charged until Open has closed its bitmap (PEWORK-1457)', async () => {
+    const availableDuringClose: number[] = [];
+    bitmapClose.mockImplementation(() => availableDuringClose.push(ledger.snapshot().availableBytes));
+    renderHarness();
+    fireEvent.click(screen.getByRole('button', { name: 'Seed A' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add Photo' }));
+    fireEvent.change(screen.getByTestId('second-photo-file-input'), {
+      target: { files: [new File(['png bytes'], 'second.png', { type: 'image/png' })] },
+    });
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'second.png' })).toBeInTheDocument());
+
+    // A replacement that keeps nothing: the added photo departs.
+    fireEvent.click(screen.getByRole('button', { name: 'Replace with C' }));
+
+    await waitFor(() => expect(screen.getByTestId('live-document')).toHaveTextContent('photo-c'));
+    expect(availableDuringClose).toEqual([1024 - SECOND_SIZE.width * SECOND_SIZE.height * 4]);
+    expect(ledger.snapshot().availableBytes).toBe(1024);
+  });
+
   it('refuses before reading the whole file and leaves the active photo untouched', async () => {
     admissionMock.reserve.mockResolvedValue({ ok: false, reason: 'over-budget', message: 'Not enough memory.' });
     renderHarness();

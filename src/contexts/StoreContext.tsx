@@ -1719,6 +1719,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const activeReleasesRef = useRef<Set<string>>(new Set());
   // Photos with a release step that threw. Their memory charge stays until the provider goes.
   const failedReleasesRef = useRef<Set<string>>(new Set());
+  // Documents the dispatcher disposed whose memory charge waits for their bitmaps to close.
+  const departedDocumentsRef = useRef<Set<string>>(new Set());
   const liveDisposalRef = useRef(false);
   const isStoreMountedRef = useRef(true);
   const replayAnchor = useRef<ReplayAnchor | null>(null);
@@ -1759,19 +1761,51 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // admission uses the canvas identity token; resource release tracks all
   // document owners and closes only after the final owner exits.
   const presentationScope = useMemo(() => new DocumentPresentationScope(), []);
-  useEffect(() => () => presentationScope.dispose(), [presentationScope]);
+  // Teardown closes every bitmap, so each open document's charge first starts waiting for its own.
   useEffect(() => {
-    const releasedDocumentId = storeState.documentId;
+    const parked = parkedDocumentIdsRef.current;
+    const failed = failedReleasesRef.current;
+    const departed = departedDocumentsRef.current;
     return () => {
-      if (isStillOpen(releasedDocumentId)) return;
+      const registry = getAssetRegistry();
+      for (const documentId of new Set([latestStateRef.current.documentId, ...parked, ...departed])) {
+        // A release that already failed is settled by the parked teardown below.
+        if (failed.has(documentId)) continue;
+        registry.holdDocumentReleases(documentId);
+        presentationScope.whenClosed(documentId, () => registry.settleDocumentReleases(documentId));
+      }
+      departed.clear();
+      try {
+        presentationScope.dispose();
+      } catch (error) {
+        console.error('Unable to close every presentation bitmap at teardown; their memory stays charged', error);
+      }
+    };
+  }, [presentationScope]);
+  const releaseDepartedDocument = useCallback(
+    (documentId: string) => {
       // The replacement is already committed; a cleanup that threw would take the tree down with it.
       try {
-        presentationScope.releaseDocument(releasedDocumentId);
+        presentationScope.releaseDocument(documentId);
       } catch (error) {
         console.error('Unable to release the replaced document presentation', error);
       }
+      if (departedDocumentsRef.current.delete(documentId)) {
+        presentationScope.whenClosed(documentId, () => getAssetRegistry().settleDocumentReleases(documentId));
+      }
+    },
+    [presentationScope]
+  );
+  useEffect(() => {
+    const renderedDocumentId = storeState.documentId;
+    // A document replaced before it ever rendered has no cleanup of its own.
+    for (const documentId of departedDocumentsRef.current) {
+      if (documentId !== renderedDocumentId) releaseDepartedDocument(documentId);
+    }
+    return () => {
+      if (!isStillOpen(renderedDocumentId)) releaseDepartedDocument(renderedDocumentId);
     };
-  }, [presentationScope, storeState.documentId, isStillOpen]);
+  }, [releaseDepartedDocument, storeState.documentId, isStillOpen]);
   // Provider teardown ends every parked document too: nothing else holds them.
   useEffect(() => {
     const parked = parkedDocumentIdsRef.current;
@@ -1779,6 +1813,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return () => {
       // A failed release that a retry then removed is no longer parked, but its charge is still held.
       const ids = [...new Set([...parked, ...failed])];
+      const failures = new Set(failed);
       parked.clear();
       failed.clear();
       finishDisposals(
@@ -1786,7 +1821,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           () => getAssetRegistry().disposeDocument(documentId),
           () => presentationScope.releaseDocument(documentId),
           // A release that failed earlier left its charge held; teardown drops the last references.
-          () => getAssetRegistry().settleDocumentReleases(documentId),
+          () => {
+            if (failures.has(documentId)) getAssetRegistry().settleDocumentReleases(documentId);
+          },
         ])
       );
     };
@@ -2028,6 +2065,30 @@ export function StoreProvider({ children }: { children: ReactNode }) {
    */
   const publishDurableAppendPresentation = (state: StoreData, document: DurableDocument) =>
     publishDurablePresentation(state, document, document.cursor, true);
+
+  /**
+   * Disposes the live document that is being replaced or closed. Its memory charge stays held until the effect that
+   * follows the commit has closed its bitmaps. Throws if nothing was disposed; returns the fault of a disposal that
+   * started and then threw, for the caller to raise once it has committed the transition.
+   */
+  const disposeDepartingDocument = (documentId: string): { error: unknown } | undefined => {
+    const registry = getAssetRegistry();
+    const generation = registry.getDocumentGeneration(documentId);
+    registry.holdDocumentReleases(documentId);
+    liveDisposalRef.current = true;
+    try {
+      registry.disposeDocument(documentId);
+    } catch (error) {
+      // A tombstoned document cannot remain live after a partial disposal.
+      if (registry.getDocumentGeneration(documentId) === generation) throw error;
+      failedReleasesRef.current.add(documentId);
+      return { error };
+    } finally {
+      liveDisposalRef.current = false;
+    }
+    departedDocumentsRef.current.add(documentId);
+    return undefined;
+  };
 
   const dispatchAction = (action: StoreAction) => {
     // Legacy writers still submit HistoryItem; conversion and registry ownership
@@ -2568,24 +2629,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const parked = parkedDocumentIdsRef.current;
       // Project first: a projection that throws must leave the parked set and the outgoing document's assets untouched.
       const nextState = projectReplacedDocument(currentState, action.payload, converted);
-      let disposalFailed = false;
-      let disposalError: unknown;
+      let disposalFault: { error: unknown } | undefined;
       if (currentState.documentId !== action.payload.documentId) {
         if (action.payload.retainOutgoing && canPark(currentState)) {
           parked.add(currentState.documentId);
         } else {
-          const registry = getAssetRegistry();
-          const generation = registry.getDocumentGeneration(currentState.documentId);
-          liveDisposalRef.current = true;
-          try {
-            registry.disposeDocument(currentState.documentId);
-          } catch (error) {
-            if (registry.getDocumentGeneration(currentState.documentId) === generation) throw error;
-            disposalFailed = true;
-            disposalError = error;
-          } finally {
-            liveDisposalRef.current = false;
-          }
+          disposalFault = disposeDepartingDocument(currentState.documentId);
         }
       }
       latestStateRef.current = nextState;
@@ -2611,7 +2660,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       // Clear unbounded text raster cache on document replacement (ADR-0003: bounded cache)
       clearTextRasterCache();
-      if (disposalFailed) throw disposalError;
+      if (disposalFault) throw disposalFault.error;
       return;
     }
     if (action.type === 'SWITCH_DOCUMENT') {
@@ -2652,28 +2701,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // Compute first: a reducer that throws must leave the live document's assets undisposed.
       const next = reducer(currentState, action);
       if (liveDisposalRef.current) return;
-      liveDisposalRef.current = true;
-      const registry = getAssetRegistry();
-      const generation = registry.getDocumentGeneration(currentState.documentId);
-      let disposalFailed = false;
-      let disposalError: unknown;
-      try {
-        registry.disposeDocument(currentState.documentId);
-      } catch (error) {
-        // A tombstoned document cannot remain live after a partial disposal.
-        if (registry.getDocumentGeneration(currentState.documentId) === generation) throw error;
-        disposalFailed = true;
-        disposalError = error;
-      } finally {
-        liveDisposalRef.current = false;
-      }
+      const disposalFault = disposeDepartingDocument(currentState.documentId);
       latestStateRef.current = next;
       previewLayersRef.current = {};
       replayAnchor.current = null;
       viewStateRef.current = resetViewTransformPreservingPreferences(viewStateRef.current);
       rawDispatch(action);
       clearTextRasterCache();
-      if (disposalFailed) throw disposalError;
+      if (disposalFault) throw disposalFault.error;
       return;
     }
     if (action.type === 'PARK_LIVE_DOCUMENT') {
@@ -2724,7 +2759,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         ]);
         // The registry and the presentation scope forget a bitmap before closing it, so a retry after a failure
         // succeeds without closing anything again. It may remove the photo, but proves nothing was freed.
-        if (!failedReleasesRef.current.has(documentId)) registry.settleDocumentReleases(documentId);
+        // A bitmap another document still shows keeps the charge until that owner closes it.
+        if (!failedReleasesRef.current.has(documentId)) {
+          presentationScope.whenClosed(documentId, () => registry.settleDocumentReleases(documentId));
+        }
         parked.delete(documentId);
         releasing.delete(documentId);
       } catch (error) {
