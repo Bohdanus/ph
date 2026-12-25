@@ -2,6 +2,7 @@ import { documentFrameEquals, type DocumentFrame } from './document-frame.ts';
 import type { BitmapSource, Pos, Size } from './general-types.ts';
 import { RETAINED_PAINT_SOURCE_TOOL_NAMES, type Layer, type LayersRecord } from './layer-types.ts';
 import { MAX_IMAGE_SIZE_PIXELS, MAX_PSD_PIXELS, MAX_PSD_SIDE } from '../util/raster-limits.ts';
+import { retireCanvas } from './retire-canvas.ts';
 
 /**
  * How `Image > Image Size` makes the new pixels. Both are the browser's own canvas sampling:
@@ -57,15 +58,21 @@ export function resizeOrigin(previous: DocumentFrame, current: DocumentFrame, sk
 
 /**
  * `source` stretched over a new raster of `size`. `willReadFrequently` keeps the surface off the GPU,
- * so replaying the entry gives the same pixels as making it did.
+ * so replaying the entry gives the same pixels as making it did. The canvas belongs to this function
+ * until it returns, so a context or draw failure gives it back and the failure is what the caller sees.
  */
 export function resampleRaster(source: BitmapSource, size: Size, method: ResampleMethod): OffscreenCanvas {
   const canvas = new OffscreenCanvas(size.width, size.height);
-  const context = canvas.getContext('2d', { willReadFrequently: true });
-  if (!context) throw new Error('A 2D canvas context is required to resample a layer');
-  context.imageSmoothingEnabled = method !== 'nearest';
-  context.imageSmoothingQuality = 'high';
-  context.drawImage(source, 0, 0, size.width, size.height);
+  try {
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    if (!context) throw new Error('A 2D canvas context is required to resample a layer');
+    context.imageSmoothingEnabled = method !== 'nearest';
+    context.imageSmoothingQuality = 'high';
+    context.drawImage(source, 0, 0, size.width, size.height);
+  } catch (error) {
+    retireCanvas(canvas);
+    throw error;
+  }
   return canvas;
 }
 
@@ -176,10 +183,7 @@ export function resizeLayers(
       })
     );
   } catch (error) {
-    for (const canvas of made) {
-      canvas.width = 0;
-      canvas.height = 0;
-    }
+    made.forEach(retireCanvas);
     throw error;
   }
 }
