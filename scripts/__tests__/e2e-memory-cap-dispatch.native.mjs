@@ -38,7 +38,7 @@ test(
         assert.ifError(run.error);
         assert.equal(run.status, code, run.stderr);
         const receipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
-        assert.equal(receipt.version, 1);
+        assert.equal(receipt.version, 2);
         assert.equal(receipt.backend, 'windows-job-object');
         assert.equal(receipt.metric, 'job-committed-bytes');
         assert.equal(receipt.classification, code === 0 ? 'success' : 'failure');
