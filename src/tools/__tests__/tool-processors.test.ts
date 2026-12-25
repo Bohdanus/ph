@@ -742,6 +742,7 @@ const realBarControlIds: readonly (readonly [ToolName, readonly string[]])[] = [
   [
     'paint-bucket',
     [
+      'paint-bucket-all-layers',
       'paint-bucket-anti-aliased',
       'paint-bucket-contiguous',
       'paint-bucket-fill',

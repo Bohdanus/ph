@@ -1,10 +1,13 @@
 import { createFloodFillMask } from '../util/floodFill.ts';
 import { blendPixel } from '../util/pixels.ts';
 import { createSelectionAlphaMask } from '../util/selection.ts';
+import { isRasterSelectionSizeWithinBudget } from '../util/selection-mask.ts';
+import { DocumentSampleMissingError, requiresDocumentSample, type DocumentSample } from './documentSample.ts';
 import type { ToolArgs } from '../contexts/tool-types.ts';
 import type {
   BitmapSource,
   Point,
+  Pos,
   PositionedRasterSelectionMask,
   SelectionPointPaths,
   Size,
@@ -57,6 +60,17 @@ export type FillToolArgs = {
     antiAlias: boolean;
   };
   /**
+   * The Paint Bucket's All Layers: the region is matched on the visible document composite and painted
+   * on the active layer only. Recorded only when on. Without it the layer's own pixels are matched,
+   * which is every Magic Eraser click and every bucket record made before the option.
+   */
+  sampleAllLayers?: boolean;
+  /**
+   * All Layers only: the document bounds of the raster `pos` addresses, as they were at the click. A
+   * replay places that raster in the composite by them, so a layer moved since fills the same pixels.
+   */
+  layerBounds?: Pos;
+  /**
    * No `size`, and its absence is the same argument as `pos`'s presence inverted: both processors
    * read the geometry from the curried `ProcessorToolParams`, and the durable call site passes
    * `{ bitmap, size }` beside the stored args rather than inside them. A `size` here was written by
@@ -87,13 +101,71 @@ const readSourcePixels = (bitmap: BitmapSource, size: Size): ImageData => {
   return context.getImageData(0, 0, size.width, size.height);
 };
 
-type FillRegion = {
-  imageData: ImageData;
+type FillMatch = {
+  /** 1 = a raster pixel the fill replaces. */
   mask: Uint8Array;
   bounds: { left: number; top: number; right: number; bottom: number };
 };
 
-const resolveFillRegion = (bitmap: BitmapSource, size: Size, args: FillToolArgs): FillRegion | null => {
+type FillRegion = FillMatch & { imageData: ImageData };
+
+/**
+ * All Layers. Matching runs on the composite, in document coordinates, so Tolerance and Contiguous mean
+ * what the user sees: two parts of the layer joined only outside it are one region. Each raster pixel
+ * then takes the verdict of the document pixel under its centre. Matched area outside the raster is
+ * dropped (the bucket never grows a layer), and raster pixels outside the document match nothing.
+ * `null` when no raster pixel matched. Both the click and the processor ask this, so they cannot
+ * disagree.
+ */
+export const createAllLayersFillMask = (
+  sample: DocumentSample,
+  layerBounds: Pos,
+  size: Size,
+  args: Pick<FillToolArgs, 'pos' | 'tolerance' | 'contiguous'>
+): FillMatch | null => {
+  const { width, height } = sample.bitmap;
+  // The flood fill answers `null` for an over-budget image, which here would read as "nothing matched".
+  if (!isRasterSelectionSizeWithinBudget(width, height))
+    throw new RangeError('The document is too large to sample all layers for a fill');
+  const region = createFloodFillMask(
+    readSourcePixels(sample.bitmap, { width, height }),
+    { x: layerBounds.x + args.pos.x - sample.x, y: layerBounds.y + args.pos.y - sample.y },
+    { tolerance: args.tolerance, contiguous: args.contiguous }
+  );
+  if (!region) return null;
+
+  const mask = new Uint8Array(size.width * size.height);
+  const scaleX = layerBounds.width / size.width;
+  const scaleY = layerBounds.height / size.height;
+  const bounds = { left: size.width, top: size.height, right: -1, bottom: -1 };
+  for (let y = 0; y < size.height; y++) {
+    const row = Math.floor(layerBounds.y - sample.y + (y + 0.5) * scaleY);
+    if (row < 0 || row >= height) continue;
+    for (let x = 0; x < size.width; x++) {
+      const column = Math.floor(layerBounds.x - sample.x + (x + 0.5) * scaleX);
+      if (column < 0 || column >= width || !region.mask[row * width + column]) continue;
+      mask[y * size.width + x] = 1;
+      bounds.left = Math.min(bounds.left, x);
+      bounds.top = Math.min(bounds.top, y);
+      bounds.right = Math.max(bounds.right, x);
+      bounds.bottom = Math.max(bounds.bottom, y);
+    }
+  }
+
+  return bounds.right < 0 ? null : { mask, bounds };
+};
+
+const resolveFillRegion = (
+  { bitmap, size, documentSample }: ProcessorToolParams,
+  args: FillToolArgs
+): FillRegion | null => {
+  if (requiresDocumentSample(args)) {
+    // Fail closed: matching the layer instead would fill a different region from the one clicked.
+    if (!documentSample || !args.layerBounds) throw new DocumentSampleMissingError(args.toolName);
+    const match = createAllLayersFillMask(documentSample, args.layerBounds, size, args);
+    return match && { ...match, imageData: readSourcePixels(bitmap, size) };
+  }
+
   const imageData = readSourcePixels(bitmap, size);
   const region = createFloodFillMask(imageData, args.pos, {
     tolerance: args.tolerance,
@@ -129,7 +201,7 @@ const fillLayer =
     if (!('bitmap' in params)) return [canvas];
 
     const fillArgs = args as unknown as FillToolArgs;
-    const region = resolveFillRegion(params.bitmap, size, fillArgs);
+    const region = resolveFillRegion(params, fillArgs);
 
     if (!region) {
       ctx.drawImage(params.bitmap, 0, 0, size.width, size.height);
