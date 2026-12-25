@@ -148,7 +148,9 @@ Memory rules for showing a parked photo (PEWORK-581). They matter only while a w
 
 - **Closing the active photo asks first.** An ordinary close reserves what showing the neighbour takes before it switches. A
   denial leaves the photo active and unchanged; it never turns into a close without a neighbour, which only the user may ask
-  for. Plain switching between photos is not admitted yet.
+  for.
+- **Switching asks first too (PEWORK-1449).** A switch reserves the same amount for its target, once, before anything is
+  staged or dispatched. A denial changes nothing and also stops an earlier switch that is still preparing.
 - **The estimate counts every display canvas.** No ledger entry covers the canvases on screen, so `activation-admission.ts`
   counts them in full, old and new, and deducts nothing that is about to be freed. The reservation is returned after the
   photo is painted. Text and shape layers are drawn again from source, so each counts once for the photo when visible and once

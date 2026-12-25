@@ -81,6 +81,9 @@ function twoPhotos() {
     historyPending: false,
     refuse: null as Action['type'] | null,
     stageError: null as unknown,
+    /** While set, a switch stays in preparation until it resolves. */
+    preparing: null as Promise<void> | null,
+    paint: 'waits' as 'waits' | 'rejects' | 'throws',
   };
   const painted: typeof unpainted = [];
   unpainted = painted;
@@ -93,16 +96,23 @@ function twoPhotos() {
       if (action.type !== state.refuse) result.current.dispatch(action);
     },
     canTransition: () => !state.busy,
+    prepare: async (target) => {
+      await state.preparing;
+      return target.data;
+    },
     hasPendingHistory: () => state.historyPending,
     stageSurfaces: (photo) => {
       calls.push(`stage:${photo.documentId}`);
       if (state.stageError) throw state.stageError;
       return { cancel: cancelStaged };
     },
-    afterPaint: (documentId) =>
-      new Promise<void>((resolve) => {
+    afterPaint: (documentId) => {
+      if (state.paint === 'throws') throw BOOM;
+      if (state.paint === 'rejects') return Promise.reject(BOOM);
+      return new Promise<void>((resolve) => {
         painted.push({ documentId, resolve });
-      }),
+      });
+    },
   };
   const binding = createStoreWorkspace(host);
   const n = ++photoCount;
@@ -592,14 +602,265 @@ describe('ordinary close of the active photo asks for memory before it switches'
     await expect(closeOrdinary(env, env.a)).resolves.toEqual({ ok: true, closedId: env.a, activeId: null });
   });
 
-  it('switching photos and closing a parked one ask for nothing', async () => {
+  it('closing a parked one asks for nothing', async () => {
     const env = twoPhotos();
+    await act(async () => void (await env.binding.workspace.switchTo(env.a)));
+    await paint(env);
     const reserve = vi.spyOn(installLedger(0), 'tryReserve');
-    await act(async () => {
-      await expect(env.binding.workspace.switchTo(env.a)).resolves.toEqual({ ok: true });
-    });
     await expect(closeOrdinary(env, env.b)).resolves.toMatchObject({ ok: true });
     expect(reserve).not.toHaveBeenCalled();
+  });
+});
+
+describe('an ordinary switch asks for memory before anything else (PEWORK-1449)', () => {
+  const needed = neighborActivationBytes(display, display, 1);
+  type Choice = Awaited<ReturnType<Env['binding']['workspace']['switchTo']>>;
+
+  async function choose(env: Env, id: string) {
+    let outcome!: Choice;
+    await act(async () => {
+      outcome = await env.binding.workspace.switchTo(id);
+    });
+    return outcome;
+  }
+
+  /** Every switch from now on stays in preparation until the returned call. */
+  function holdPreparation(env: Env): () => void {
+    let finish!: () => void;
+    env.state.preparing = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    return finish;
+  }
+
+  function addThird(env: Env): string {
+    let c = '';
+    act(() => {
+      const added = env.binding.addPhoto({ label: 'c', payload: replacePayload(`${env.docA}-c`) });
+      if (added.ok) c = added.sessionId;
+    });
+    return c;
+  }
+
+  it('asks once, before it dispatches, and holds the memory until the paint', async () => {
+    const env = twoPhotos();
+    const ledger = installLedger(needed);
+    const ask = ledger.tryReserve.bind(ledger);
+    vi.spyOn(ledger, 'tryReserve').mockImplementation((...args) => {
+      env.calls.push('reserve');
+      return ask(...args);
+    });
+
+    await expect(choose(env, env.a)).resolves.toEqual({ ok: true });
+
+    expect(env.calls).toEqual(['reserve', 'SWITCH_DOCUMENT', 'overtake']);
+    expect(ledger.snapshot().availableBytes).toBe(0);
+    await paint(env);
+    expect(ledger.snapshot()).toMatchObject({ availableBytes: needed, openReservations: 0 });
+  });
+
+  it('a denial changes nothing, and the same choice works once the memory is free', async () => {
+    const env = twoPhotos();
+    const ledger = installLedger(needed);
+    const other = ledger.reserve(1);
+    const live = env.live();
+    const registry = env.snapshot();
+
+    await expect(choose(env, env.a)).resolves.toEqual({ ok: false, reason: 'memory-denied' });
+
+    expect(env.live()).toBe(live);
+    expect(env.snapshot()).toBe(registry);
+    expect(env.calls).toEqual([]);
+    expect(env.painted).toEqual([]);
+    expect(ledger.snapshot().openReservations).toBe(1);
+
+    other.fail();
+    await expect(choose(env, env.a)).resolves.toEqual({ ok: true });
+  });
+
+  it('a switch the store refuses returns the memory at once', async () => {
+    const env = twoPhotos();
+    const ledger = installLedger(needed);
+    env.state.refuse = 'SWITCH_DOCUMENT';
+
+    await expect(choose(env, env.a)).resolves.toMatchObject({ ok: false, reason: 'publish-failed' });
+
+    expect(ledger.snapshot().openReservations).toBe(0);
+    expect(env.live().documentId).toBe(env.docB);
+  });
+
+  it('a busy editor is refused as before, without asking', async () => {
+    const env = twoPhotos();
+    const reserve = vi.spyOn(installLedger(0), 'tryReserve');
+    env.state.busy = true;
+
+    await expect(choose(env, env.a)).resolves.toMatchObject({ ok: false, reason: 'prepare-failed' });
+
+    expect(reserve).not.toHaveBeenCalled();
+  });
+
+  it('without a ledger nothing is asked and no paint is waited for', async () => {
+    const env = twoPhotos();
+    setExportMemoryPolicy(null);
+
+    await expect(choose(env, env.a)).resolves.toEqual({ ok: true });
+
+    expect(env.painted).toEqual([]);
+  });
+
+  it.each([['rejects'], ['throws']] as const)('a wait for the paint that %s still returns the memory', async (how) => {
+    const env = twoPhotos();
+    const ledger = installLedger(needed);
+    env.state.paint = how;
+
+    await expect(choose(env, env.a)).resolves.toEqual({ ok: true });
+
+    await vi.waitFor(() => expect(ledger.snapshot().openReservations).toBe(0));
+  });
+
+  it('the same choice again while it prepares is given the memory of the first', async () => {
+    const env = twoPhotos();
+    const ledger = installLedger(needed);
+    const finish = holdPreparation(env);
+    let outcomes!: Choice[];
+    await act(async () => {
+      const first = env.binding.workspace.switchTo(env.a);
+      const second = env.binding.workspace.switchTo(env.a);
+      finish();
+      outcomes = await Promise.all([first, second]);
+    });
+
+    expect(outcomes).toEqual([{ ok: false, reason: 'superseded' }, { ok: true }]);
+    expect(ledger.snapshot().openReservations).toBe(1);
+    await paint(env);
+    expect(ledger.snapshot().openReservations).toBe(0);
+  });
+
+  it.each([['the photo on screen is chosen'], ['the editor goes away']])(
+    'a preparation that never ends returns its memory when %s',
+    async (what) => {
+      const env = twoPhotos();
+      const ledger = installLedger(needed);
+      holdPreparation(env);
+      await act(async () => {
+        void env.binding.workspace.switchTo(env.a);
+      });
+      expect(ledger.snapshot().openReservations).toBe(1);
+
+      await act(async () => {
+        if (what === 'the editor goes away') env.binding.cancelPendingOperations();
+        else void env.binding.workspace.switchTo(env.b);
+      });
+
+      expect(ledger.snapshot().openReservations).toBe(0);
+      expect(env.live().documentId).toBe(env.docB);
+    }
+  );
+
+  it('a return from the shell that never ends its preparation gives its memory back with the editor', async () => {
+    const env = twoPhotos();
+    closeActive(env, env.b);
+    const ledger = installLedger(needed);
+    holdPreparation(env);
+    await act(async () => {
+      void env.binding.activateFromShell(env.a);
+    });
+    expect(ledger.snapshot().openReservations).toBe(1);
+
+    env.binding.cancelPendingOperations();
+
+    expect(ledger.snapshot().openReservations).toBe(0);
+  });
+
+  it('a newer choice that is denied stops the one before it', async () => {
+    const env = twoPhotos();
+    addThird(env);
+    const ledger = installLedger(needed);
+    const finish = holdPreparation(env);
+    const live = env.live();
+    let first!: Promise<Choice>;
+    let second!: Promise<Choice>;
+    await act(async () => {
+      first = env.binding.workspace.switchTo(env.a);
+      makeUncountable(env, env.b);
+      second = env.binding.workspace.switchTo(env.b);
+      finish();
+      await Promise.all([first, second]);
+    });
+
+    await expect(first).resolves.toEqual({ ok: false, reason: 'superseded' });
+    await expect(second).resolves.toEqual({ ok: false, reason: 'memory-denied' });
+    expect(env.live()).toBe(live);
+    expect(ledger.snapshot().openReservations).toBe(0);
+  });
+
+  it.each([
+    ['its photo is closed', 'stale-target'],
+    ['another photo is opened', 'stale-active'],
+  ])('a preparation returns its memory when %s meanwhile', async (what, reason) => {
+    const env = twoPhotos();
+    const ledger = installLedger(needed);
+    const finish = holdPreparation(env);
+    let running!: Promise<Choice>;
+    await act(async () => {
+      running = env.binding.workspace.switchTo(env.a);
+    });
+
+    if (what === 'its photo is closed') await closeOrdinary(env, env.a);
+    else addThird(env);
+    await act(async () => {
+      finish();
+      await running;
+    });
+
+    await expect(running).resolves.toEqual({ ok: false, reason });
+    expect(ledger.snapshot().openReservations).toBe(0);
+  });
+
+  it('closing the photo on screen meanwhile asks once for itself and takes the place of the choice', async () => {
+    const env = twoPhotos();
+    const ledger = installLedger(needed * 2);
+    const reserve = vi.spyOn(ledger, 'tryReserve');
+    const finish = holdPreparation(env);
+    let choice!: Promise<Choice>;
+    let close!: ReturnType<Env['binding']['closePhoto']>;
+    let heldWhileBothPrepare = 0;
+    await act(async () => {
+      choice = env.binding.workspace.switchTo(env.a);
+      close = env.binding.closePhoto(env.b, async () => 'discard');
+      await Promise.resolve();
+      heldWhileBothPrepare = ledger.snapshot().openReservations;
+      finish();
+      await Promise.all([choice, close]);
+    });
+
+    await expect(choice).resolves.toEqual({ ok: false, reason: 'superseded' });
+    await expect(close).resolves.toEqual({ ok: true, closedId: env.b, activeId: env.a });
+    expect(reserve).toHaveBeenCalledTimes(2);
+    expect(heldWhileBothPrepare).toBe(1);
+    await paint(env);
+    expect(ledger.snapshot().openReservations).toBe(0);
+  });
+
+  it('a later choice cannot take back the memory of a photo that is live and not painted yet', async () => {
+    const env = twoPhotos();
+    const ledger = installLedger(needed);
+    await expect(choose(env, env.a)).resolves.toEqual({ ok: true });
+
+    await expect(choose(env, env.b)).resolves.toEqual({ ok: false, reason: 'memory-denied' });
+
+    expect(ledger.snapshot().openReservations).toBe(1);
+    await paint(env);
+    await expect(choose(env, env.b)).resolves.toEqual({ ok: true });
+  });
+
+  it('closing the photo on screen still asks only once', async () => {
+    const env = twoPhotos();
+    const reserve = vi.spyOn(installLedger(needed), 'tryReserve');
+
+    await expect(closeOrdinary(env, env.b)).resolves.toMatchObject({ ok: true });
+
+    expect(reserve).toHaveBeenCalledTimes(1);
   });
 });
 

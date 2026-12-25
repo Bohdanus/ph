@@ -107,7 +107,7 @@ trusting a figure stored here.
   parked. `PARK_LIVE_DOCUMENT` enters it, dispatched only by
   `closeActiveWithoutNeighbor()` in `src/contexts/store-workspace.ts`, which closes
   the active photo without the memory a neighbour would need. `activateFromShell()`
-  is the only way back. No control calls either yet. `dispatchAction()` then refuses every kind that `SHELL_ACTION_POLICY` does
+  is the only way back; `WorkspaceCarousel` calls both. `dispatchAction()` then refuses every kind that `SHELL_ACTION_POLICY` does
   not allow, `REPLACE_DOCUMENT` included, so no route can publish a document that
   no session owns.
 

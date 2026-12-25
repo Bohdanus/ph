@@ -8,7 +8,7 @@
 // Seeded random sequences of: open (reserve), adopt, adopt after the document was closed, adopt with a stale generation,
 // size mismatch, fail, cancel then settle, switch, rapid double switch, close (discard or cancel, parked or active), pending
 // close invalidated by owner cleanup, pending switch invalidated by owner cleanup, a busy gate, dirty edits. PEWORK-581 adds:
-// an ordinary close denied for lack of memory, closing the active photo without a neighbour, and every operation above tried
+// an ordinary close denied for lack of memory (PEWORK-1449: and an ordinary switch), closing the active photo without a neighbour, and every operation above tried
 // from the workspace shell that leaves, plus the activation that ends it. The ledger is the installed workspace ledger.
 // ORACLE: its own arithmetic. After EVERY step: ledger liveBytes, reserved bytes and open reservation count equal the model;
 // no value is negative or above the budget; the registry's sessions, active id and the live document agree with the model;
@@ -306,6 +306,9 @@ async function runSequence(seed: number, steps: number, stats: Record<string, nu
     }
   }
 
+  /** A switch that would show another photo asks for memory first (PEWORK-1449). */
+  const lacksRoomToShow = () => !blocked && activeDoc !== null && BUDGET - modelLive() - modelReserved() < SHOW_BYTES;
+
   async function opSwitch(rapid: boolean) {
     if (photos.length < 2) return;
     const others = photos.filter((p) => p.docId !== activeDoc);
@@ -321,10 +324,11 @@ async function runSequence(seed: number, steps: number, stats: Record<string, nu
       });
       expect(a, 'the earlier of two rapid switches never publishes').toMatchObject({
         ok: false,
-        reason: activeDoc === null ? 'no-active-session' : 'superseded',
+        reason: activeDoc === null ? 'no-active-session' : lacksRoomToShow() ? 'memory-denied' : 'superseded',
       });
       if (blocked || activeDoc === null) expect(b.ok).toBe(false);
       else if (second.docId === activeDoc) expect(b).toMatchObject({ ok: false, reason: 'already-active' });
+      else if (lacksRoomToShow()) expect(b).toEqual({ ok: false, reason: 'memory-denied' });
       else {
         expect(b).toEqual({ ok: true });
         activeDoc = second.docId;
@@ -344,6 +348,11 @@ async function runSequence(seed: number, steps: number, stats: Record<string, nu
     if (activeDoc === null) {
       expect(out, 'a plain switch cannot leave the shell').toEqual({ ok: false, reason: 'no-active-session' });
       bump('shell:switch-refused');
+      return;
+    }
+    if (lacksRoomToShow()) {
+      expect(out).toEqual({ ok: false, reason: 'memory-denied' });
+      bump('switch:denied');
       return;
     }
     expect(out).toEqual({ ok: true });
@@ -466,6 +475,7 @@ async function runSequence(seed: number, steps: number, stats: Record<string, nu
       }),
       open: () => open(),
     };
+    const denied = lacksRoomToShow();
     let pendingSwitch!: ReturnType<typeof ws.workspace.switchTo>;
     await act(async () => {
       pendingSwitch = ws.workspace.switchTo(target.sessionId);
@@ -475,7 +485,10 @@ async function runSequence(seed: number, steps: number, stats: Record<string, nu
     gate.open();
     gate = null;
     await act(async () => {
-      await expect(pendingSwitch).resolves.toMatchObject({ ok: false, reason: 'superseded' });
+      await expect(pendingSwitch).resolves.toMatchObject({
+        ok: false,
+        reason: denied ? 'memory-denied' : 'superseded',
+      });
     });
     bump('switch:invalidated-by-cleanup');
   }
@@ -556,9 +569,9 @@ async function runSequence(seed: number, steps: number, stats: Record<string, nu
 }
 
 describe('PEWORK-628 S2 composition model: real store + workspace binding + asset registry + ledger + ticket', () => {
-  it('150 seeded sequences keep the ledger exact, release every charge once, lose no unsaved edit, and return to zero', async () => {
+  it('300 seeded sequences keep the ledger exact, release every charge once, lose no unsaved edit, and return to zero', async () => {
     const stats: Record<string, number> = {};
-    for (let seed = 1; seed <= 150; seed += 1) await runSequence(seed, 40, stats);
+    for (let seed = 1; seed <= 300; seed += 1) await runSequence(seed, 40, stats);
     // Every branch the model exists to exercise must have been taken, or the run proves less than it says.
     for (const required of [
       'open:granted',
@@ -572,6 +585,7 @@ describe('PEWORK-628 S2 composition model: real store + workspace binding + asse
       'settle:adopt-stale-generation',
       'switch',
       'switch:rapid-double',
+      'switch:denied',
       'switch:invalidated-by-cleanup',
       'close:parked',
       'close:active-with-neighbour',

@@ -8,7 +8,8 @@
  *    registry step, after saving the outgoing photo's latest slice into its own session;
  *  - a switch saves the outgoing photo's latest slice, then dispatches SWITCH_DOCUMENT with the target's saved slice, and proves
  *    the store accepted it (the live id is the target's) before the switch counts. A store that refused throws, so the switcher
- *    rolls the registry back and A stays active;
+ *    rolls the registry back and A stays active. With a memory ledger it first asks for what showing the target takes
+ *    (PEWORK-1449), and a refusal stages and dispatches nothing;
  *  - `close` ends only a PARKED session and releases its assets (RELEASE_PARKED_DOCUMENT). The active photo is closed by
  *    `closePhoto` (PEWORK-579), which prepares a neighbour first, or, when there is no memory for that and the user asks for it,
  *    by `closeActiveWithoutNeighbor` (PEWORK-581), which leaves the workspace shell: photos open, none active, nothing live.
@@ -49,7 +50,7 @@ import {
   type StorePresentationToken,
 } from '../engine/workspace/store-session.ts';
 import type { SessionObservation, StaleReason, SynchronousResult } from '../engine/workspace/session-identity.ts';
-import type { SwitchRefusal } from '../engine/workspace/session-switch.ts';
+import type { SwitchOutcome, SwitchRefusal } from '../engine/workspace/session-switch.ts';
 import { createWorkspaceStore } from '../engine/workspace/workspace-store.ts';
 
 /**
@@ -143,6 +144,8 @@ export type ClosePhotoOutcome =
         | 'store-refused';
     }>;
 
+export type WorkspaceSwitchOutcome = SwitchOutcome | Readonly<{ ok: false; reason: 'memory-denied' }>;
+
 export type PressureCloseOutcome =
   | Readonly<{ ok: true; closedId: string }>
   | Readonly<{
@@ -184,6 +187,8 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
   let operationEpoch = 0;
   /** The session `activateFromShell` is bringing back. Only that one was admitted, so only that one may be published. */
   let activating: string | null = null;
+  /** Returns the memory granted to the switch that has not published yet. */
+  let releasePreparing: (() => void) | null = null;
   /** Documents whose release failed. The store keeps them parked and refuses to make them live again. */
   const failedReleases = new Set<string>();
   const canTransition = () => host.canTransition?.() ?? true;
@@ -198,6 +203,14 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       if (host.getCurrentState().documentId === target.data.documentId) overtakeDocumentImports();
     }
     if (host.getCurrentState().documentId !== target.data.documentId) throw new Error('the store refused the switch');
+    // Published: its memory now waits for the paint, and no later request may return it.
+    releasePreparing = null;
+  }
+
+  /** For a request that supersedes the one preparing, which therefore never publishes. */
+  function returnPreparingMemory(): void {
+    releasePreparing?.();
+    releasePreparing = null;
   }
 
   const registry = createWorkspaceStore<PhotoSlot, DocumentSlice>({
@@ -224,21 +237,54 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     },
   });
 
-  const workspace: typeof registry = {
-    ...registry,
-    /** With nothing active a plain switch is refused as such, before it prepares anything: it has asked for no memory. */
-    switchTo: (target) => {
-      const snapshot = registry.getSnapshot();
-      if (snapshot.activeId === null && getSession(snapshot, target))
-        return Promise.resolve({ ok: false, reason: 'no-active-session' });
-      return registry.switchTo(target);
-    },
-  };
+  type Granted = Extract<ActivationAdmission, { ok: true }>;
 
-  /** Returns the memory of an activation that has published, once its canvases are on screen. */
-  function releaseAfterPaint(documentId: string, admission: Extract<ActivationAdmission, { ok: true }>): void {
-    void (host.afterPaint?.(documentId) ?? Promise.resolve()).finally(admission.release);
+  /** Returns the memory of an activation that has published, once its canvases are on screen or can no longer get there. */
+  function releaseAfterPaint(documentId: string, admission: Granted): void {
+    // Through a promise of its own, so that a throw is a rejection too.
+    const painted = new Promise<void>((resolve) => {
+      resolve(host.afterPaint?.(documentId));
+    });
+    void painted.then(admission.release, admission.release);
   }
+
+  /** The switch an admission was granted for. The memory is returned after the paint, or at once if nothing published. */
+  async function switchAdmitted(sessionId: string, documentId: string, admission: Granted): Promise<SwitchOutcome> {
+    returnPreparingMemory();
+    releasePreparing = admission.release;
+    let published = false;
+    try {
+      const switched = await registry.switchTo(sessionId);
+      published = switched.ok;
+      return switched;
+    } finally {
+      if (published) releaseAfterPaint(documentId, admission);
+      else admission.release();
+    }
+  }
+
+  /** The ordinary switch: asks for the target's display memory before anything is staged, allocated or dispatched. */
+  function switchTo(target: unknown): Promise<WorkspaceSwitchOutcome> {
+    const snapshot = registry.getSnapshot();
+    const record = getSession(snapshot, target);
+    // With nothing active it is refused as such, before it prepares anything: only activateFromShell leaves the shell.
+    if (snapshot.activeId === null && record) return Promise.resolve({ ok: false, reason: 'no-active-session' });
+    // Every request supersedes the one preparing, so that one's memory is free for this one.
+    returnPreparingMemory();
+    // Only a switch to a parked photo asks. The registry refuses the others, and a busy editor, as it always has.
+    if (!getWorkspaceLedger() || !canTransition() || !record || !isDocumentSlice(record.data))
+      return registry.switchTo(target);
+    const admission = admitNeighborActivation(host.getCurrentState(), record.data);
+    if (admission.ok) return switchAdmitted(record.id, record.data.documentId, admission);
+    // The refused choice is still the newest one: the one before it must not publish.
+    registry.cancelPendingSwitch();
+    return Promise.resolve({ ok: false, reason: 'memory-denied' });
+  }
+
+  const workspace: Omit<typeof registry, 'switchTo'> & Readonly<{ switchTo: typeof switchTo }> = {
+    ...registry,
+    switchTo,
+  };
 
   // The registry can roll back its own session removal if dispatch throws.
   // Already closed resources are not rolled back; the store refuses switches
@@ -320,6 +366,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     const admission = admitShellActivation(data);
     if (!admission.ok) return { ok: false, reason: 'memory-denied' };
     activating = record.id;
+    releasePreparing = admission.release;
     let staged: Readonly<{ cancel: () => void }> | undefined;
     let published = false;
     try {
@@ -409,9 +456,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     if (!neighbor || !isDocumentSlice(neighborData)) return { ok: false, reason: 'neighbor-failed' };
     const admission = admitNeighborActivation(host.getCurrentState(), neighborData);
     if (!admission.ok) return { ok: false, reason: 'neighbor-denied' };
-    const switched = await workspace.switchTo(neighbor.id);
-    if (switched.ok) releaseAfterPaint(neighborData.documentId, admission);
-    else admission.release();
+    const switched = await switchAdmitted(neighbor.id, neighborData.documentId, admission);
     // A listener can cancel as the switch commits. In that case the neighbor is already live, but the requested
     // photo must remain parked and open; cancellation cannot undo the completed switch.
     if (requestEpoch !== operationEpoch)
@@ -458,6 +503,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     cancelPendingOperations(): void {
       operationEpoch++;
       workspace.cancelPendingSwitch();
+      returnPreparingMemory();
     },
     observeLive,
     /**

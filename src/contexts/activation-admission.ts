@@ -123,6 +123,6 @@ function admit(estimate: (ratio: number) => number): ActivationAdmission {
 /** For a photo made active while none is. */
 export const admitShellActivation = (target: PhotoToShow) => admit((ratio) => shellActivationBytes(target, ratio));
 
-/** For the neighbour that replaces a photo about to be closed. */
+/** For a photo that replaces the one on screen: a switch, or the neighbour shown before a close. */
 export const admitNeighborActivation = (outgoing: PhotoDisplaySize, target: PhotoToShow) =>
   admit((ratio) => neighborActivationBytes(outgoing, target, ratio));
