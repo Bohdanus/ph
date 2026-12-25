@@ -3,7 +3,9 @@
  * document is live). Session data is the photo's `DocumentSlice`.
  *
  * ONE ownership rule: the registry says WHICH photo is active; the store says what is LIVE; they are only ever changed together,
- * and a disagreement is a refusal, never a repair. Concretely:
+ * and a disagreement is a refusal, never a repair. The point of no return is the store naming the new photo as live
+ * (PEWORK-1500): a fault after that is reported and the registry keeps the photo; a fault before it changes nothing.
+ * Concretely:
  *  - `addPhoto` makes a new photo live (REPLACE_DOCUMENT, retaining the outgoing one) and registers it as the active session in one
  *    registry step, after saving the outgoing photo's latest slice into its own session;
  *  - a switch saves the outgoing photo's latest slice, then dispatches SWITCH_DOCUMENT with the target's saved slice, and proves
@@ -205,25 +207,36 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
   const failedReleases = new Set<string>();
   /** Puts back what each parked photo had on screen, by document id. */
   const parkedViews = new Map<string, () => void>();
+  /** For a fault after the store accepted a photo. Throwing it would roll the registry back from under the live photo. */
+  function reportAccepted(error: unknown): void {
+    console.error('The photo changed, but a later step failed', error);
+  }
   /** Another photo has become live: shows what it had on screen, or a clean start. `departed` is the photo it replaced. */
   function exchangeView(arrivedId: string, departed?: Readonly<{ documentId: string; view?: () => void }>): void {
     if (departed?.view) parkedViews.set(departed.documentId, departed.view);
     const restore = parkedViews.get(arrivedId) ?? host.resetPhotoView;
     parkedViews.delete(arrivedId);
-    restore?.();
+    try {
+      restore?.();
+    } catch (error) {
+      reportAccepted(error);
+    }
   }
   const canTransition = () => host.canTransition?.() ?? true;
   /** Makes a prepared photo live and proves that the store took it. Throws otherwise, inside the switch's transaction. */
   function publishLive(incoming: DocumentSlice, target: SessionRecord<PhotoSlot>): void {
     // The incoming slice is about to be live, so its registry copy goes. A refused switch restores it with the transaction.
     registry.update(target.id, { data: livePhotoSlot(incoming) });
+    const accepted = () => host.getCurrentState().documentId === target.data.documentId;
     try {
       host.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming } });
-    } finally {
-      // Whatever is still decoding was asked for before this photo was live; published now it would replace it.
-      if (host.getCurrentState().documentId === target.data.documentId) overtakeDocumentImports();
+    } catch (error) {
+      if (!accepted()) throw error;
+      reportAccepted(error);
     }
-    if (host.getCurrentState().documentId !== target.data.documentId) throw new Error('the store refused the switch');
+    if (!accepted()) throw new Error('the store refused the switch');
+    // Whatever is still decoding was asked for before this photo was live; published now it would replace it.
+    overtakeDocumentImports();
     // Published: its memory now waits for the paint, and no later request may return it.
     releasePreparing = null;
   }
