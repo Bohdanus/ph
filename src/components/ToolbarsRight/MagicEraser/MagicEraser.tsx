@@ -29,7 +29,7 @@ export const createFillToolbar =
     const args = getToolArgs(toolName);
     if (!args) return null;
 
-    const { alpha, contiguous, tolerance } = args as FillToolArgs;
+    const { alpha, contiguous, tolerance, sampleAllLayers } = args as FillToolArgs;
 
     const handleToleranceChange = (event: ChangeEvent<HTMLInputElement>) => {
       patchToolArgs(toolName, { tolerance: Number(event.target.value) });
@@ -37,6 +37,10 @@ export const createFillToolbar =
 
     const handleContiguousChange = (event: ChangeEvent<HTMLInputElement>) => {
       patchToolArgs(toolName, { contiguous: event.target.checked });
+    };
+
+    const handleAllLayersChange = (event: ChangeEvent<HTMLInputElement>) => {
+      patchToolArgs(toolName, { sampleAllLayers: event.target.checked });
     };
 
     // The slider is 0-100 because that is what the label reads, and `alpha` is 0-1, so the write
@@ -93,6 +97,20 @@ export const createFillToolbar =
             onChange={handleOpacityChange}
           />
         </label>
+
+        {/* The bucket only. Photoshop's Magic Eraser has its own `Sample All Layers`, not built here. */}
+        {toolName === 'paint-bucket' && (
+          <label htmlFor={`${toolName}-all-layers`} className={`${FIELD_CLASS} min-w-16`}>
+            All Layers
+            <input
+              checked={sampleAllLayers === true}
+              className={CHECKBOX_CLASS}
+              id={`${toolName}-all-layers`}
+              type="checkbox"
+              onChange={handleAllLayersChange}
+            />
+          </label>
+        )}
       </div>
     );
   };

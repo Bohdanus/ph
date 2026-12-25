@@ -481,6 +481,73 @@ describe('artifact inventory integrity (PEWORK-1266)', () => {
     expect(report.issues.find((entry) => entry.kind === reason).detail).toContain(reason.replace('observer-', ''));
   });
 
+  it.each([
+    ['an empty object', [{}]],
+    ['a row with an id and no name', [{ id: 900 }]],
+    ['a row with an empty name', [{ id: 900, name: '' }]],
+    ['an unrelated row with no id', [{ name: 'unrelated' }]],
+    ['a valid exact row beside an empty object', [boundaryArtifact(), {}]],
+  ])('treats %s as a malformed source inventory, never as an absent or present receipt', (_label, entries) => {
+    const report = inventoryRun({ sourceFor: () => entries });
+
+    expect(kinds(report)).toContain('source-boundary-incomplete');
+    expect(kinds(report)).not.toContain('source-boundary-missing');
+    expect(report.status).toBe('incomplete');
+  });
+
+  it('keeps a well-formed unrelated-only inventory a MISSING receipt', () => {
+    const report = inventoryRun({ sourceFor: () => [artifact('unrelated', 10)] });
+
+    expect(kinds(report)).toContain('source-boundary-missing');
+    expect(report.status).toBe('findings');
+  });
+
+  it('reports an id shared by the exact artifact and another name as ambiguous', () => {
+    const report = inventoryRun({
+      sourceFor: () => [boundaryArtifact({ id: 201 }), artifact('unrelated', 10, { id: 201 })],
+    });
+
+    expect(kinds(report)).toContain('source-boundary-ambiguous');
+    expect(report.status).toBe('incomplete');
+  });
+
+  it.each([
+    ['another run', { id: 11, head_sha: HEAD, head_branch: 'main' }],
+    ['another SHA', { id: 10, head_sha: 'f'.repeat(40), head_branch: 'main' }],
+    ['another branch', { id: 10, head_sha: HEAD, head_branch: 'other' }],
+  ])('reports an expired row for %s as an identity mismatch, not expired', (_label, workflowRun) => {
+    const report = inventoryRun({
+      sourceFor: () => [boundaryArtifact({ expired: true, workflow_run: workflowRun })],
+    });
+
+    expect(kinds(report)).toContain('source-boundary-identity-mismatch');
+    expect(kinds(report)).not.toContain('source-boundary-expired');
+  });
+
+  it.each([
+    ['no expired flag', { expired: undefined }],
+    ['a string expired flag', { expired: 'false' }],
+    ['no size', { size_in_bytes: undefined }],
+    ['a string size', { size_in_bytes: '512' }],
+    ['a negative size', { size_in_bytes: -1 }],
+    ['a fractional size', { size_in_bytes: 1.5 }],
+    ['an expired flag and no size', { expired: true, size_in_bytes: undefined }],
+  ])('treats a matching identity with %s as incomplete, not missing or expired', (_label, overrides) => {
+    const report = inventoryRun({ sourceFor: () => [boundaryArtifact(overrides)] });
+
+    expect(kinds(report)).toContain('source-boundary-incomplete');
+    expect(kinds(report)).not.toContain('source-boundary-missing');
+    expect(kinds(report)).not.toContain('source-boundary-expired');
+    expect(report.status).toBe('incomplete');
+  });
+
+  it('keeps a well-formed zero-byte exact artifact a MISSING receipt', () => {
+    const report = inventoryRun({ sourceFor: () => [boundaryArtifact({ size_in_bytes: 0 })] });
+
+    expect(kinds(report)).toContain('source-boundary-missing');
+    expect(report.status).toBe('findings');
+  });
+
   describe('across observer retry attempts', () => {
     const attemptName = (n) => `ci-failure-analysis-10-attempt-1-observer-30-attempt-${n}`;
     const twoAttempts = () => observerRun({ run_attempt: 2 });

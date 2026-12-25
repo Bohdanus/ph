@@ -313,6 +313,7 @@ const TOOL_FIELDS: Partial<Record<ToolName, FieldValidators>> = {
     tolerance: numberBetween(0, 255, true),
     alpha: numberBetween(0, 1),
     contiguous: isBoolean,
+    sampleAllLayers: isBoolean,
   },
   eyedropper: { sampleSize: oneOf(1, 3, 5, 11, 31, 51, 101) },
   'color-sampler': { sampleSize: oneOf(1, 3, 5, 11, 31, 51, 101) },

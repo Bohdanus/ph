@@ -1142,6 +1142,71 @@ describe('late failures and the same standard of proof as chronological closing 
   });
 });
 
+describe('job status and same-run attempt ordering (PEWORK-1294)', () => {
+  const fp = testFingerprint('e2e/a.spec.ts > case');
+  const openEpisode = { id: 3, scope_key: 'main|linux|e2e', fingerprint: fp, last_seen_run_id: 29 };
+  const proofJob = (extra = {}) => ({
+    name: LINUX_E2E,
+    conclusion: 'success',
+    passedFailureFingerprints: [fp],
+    ...extra,
+  });
+  const attempt = (number, conclusion, jobs) => ({ run: { ...run(30, conclusion, 'a'), attempt: number }, jobs });
+  const plan = (observations, extra = {}) => planLedger({ repo: REPO, workflowId: WF, observations, ...extra });
+
+  it.each(['in_progress', 'queued', 'cancelled', '', null])(
+    'accepts no proof from a success-concluded job whose status is %j',
+    (status) => {
+      const late = plan([failLinux(30, 'a'), attempt(2, 'success', [proofJob({ status })])]);
+      const chronological = plan([attempt(1, 'success', [proofJob({ status })])], {
+        ledger: { openEpisodes: [openEpisode] },
+      });
+
+      expect(fns(late, 'ci.open_episode')).toHaveLength(1);
+      expect(late.findings).not.toContainEqual(expect.objectContaining({ kind: 'superseded-failure-no-episode' }));
+      expect(fns(chronological, 'ci.close_episode')).toHaveLength(0);
+    }
+  );
+
+  it.each([
+    ['completed', { status: 'completed' }],
+    ['absent', {}],
+  ])('accepts proof from a success-concluded job whose status is %s', (_label, extra) => {
+    const late = plan([failLinux(30, 'a'), attempt(2, 'success', [proofJob(extra)])]);
+    const chronological = plan([attempt(1, 'success', [proofJob(extra)])], {
+      ledger: { openEpisodes: [openEpisode] },
+    });
+
+    expect(fns(late, 'ci.open_episode')).toHaveLength(0);
+    expect(fns(chronological, 'ci.close_episode')).toHaveLength(1);
+  });
+
+  it('lets a proven attempt 2 success close an attempt 1 failure in either arrival order', () => {
+    const failure = failLinux(30, 'a');
+    const success = attempt(2, 'success', [proofJob({ status: 'completed' })]);
+    const forward = plan([failure, success], { ledger: { openEpisodes: [openEpisode] } });
+    const backward = plan([success, failure], { ledger: { openEpisodes: [openEpisode] } });
+
+    expect(backward.ops).toEqual(forward.ops);
+    expect(backward.findings).toEqual(forward.findings);
+    expect(fns(forward, 'ci.open_episode')).toHaveLength(0);
+    expect(fns(forward, 'ci.close_episode')).toHaveLength(1);
+  });
+
+  it('does not let an attempt 1 success close anything when attempt 2 failed, in either arrival order', () => {
+    const success = attempt(1, 'success', [proofJob({ status: 'completed' })]);
+    const base = failLinux(30, 'a');
+    const failure = { ...base, run: { ...base.run, attempt: 2 } };
+    const forward = plan([success, failure], { ledger: { openEpisodes: [openEpisode] } });
+    const backward = plan([failure, success], { ledger: { openEpisodes: [openEpisode] } });
+
+    expect(backward.ops).toEqual(forward.ops);
+    expect(backward.findings).toEqual(forward.findings);
+    expect(fns(forward, 'ci.close_episode')).toHaveLength(0);
+    expect(fns(forward, 'ci.open_episode').map((op) => op.args.p_fp)).toEqual([fp]);
+  });
+});
+
 describe('review findings: only the authoritative workflow, event and repository count', () => {
   const ledger = { openEpisodes: [{ id: 7, scope_key: 'main|linux|e2e', fingerprint: 'x', last_seen_run_id: 1 }] };
 
