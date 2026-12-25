@@ -778,8 +778,9 @@ const REVIEWED = {
     patterns: `filesystem-write:chmodSync=2 filesystem-write:mkdirSync=5 filesystem-write:mkdtempSync=5 filesystem-write:rmSync=8 filesystem-write:symlinkSync=2 filesystem-write:writeFileSync=55 subprocess:execFileSync=2 subprocess:spawnSync=7`,
   },
   'repo-state-gate.test.mjs': {
-    scope: 'Git and filesystem fixtures use temporary repositories; review child cwd and environment.',
-    patterns: `filesystem-write:chmodSync=4 filesystem-write:mkdirSync=6 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=10 filesystem-write:symlinkSync=1 filesystem-write:utimesSync=1 filesystem-write:writeFileSync=27 subprocess:execFileSync=3 subprocess:spawnSync=13`,
+    scope:
+      'Git and filesystem fixtures use temporary repositories, and the scoped-landing cases damage only the private Git directory of a sibling worktree inside them; review child cwd and environment.',
+    patterns: `filesystem-write:chmodSync=4 filesystem-write:mkdirSync=7 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=12 filesystem-write:symlinkSync=1 filesystem-write:utimesSync=1 filesystem-write:writeFileSync=28 subprocess:execFileSync=3 subprocess:spawnSync=13`,
   },
   'session-db-snapshot.test.mjs': {
     scope: 'Snapshot fixtures use temporary databases; copies are explicitly opened read-only.',

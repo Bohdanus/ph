@@ -70,13 +70,15 @@ const USAGE = `repo:state — report operation markers and unresolved index entr
   node scripts/repo-state-gate.mjs            report, exit 1 if any worktree needs operation-state attention
   node scripts/repo-state-gate.mjs --json     the same findings as JSON on stdout
   node scripts/repo-state-gate.mjs --for-landing <source-branch> [--json]
-                                               report all operations; exit 1 only for landing-relevant or unknown state
+                                               report all operations; exit 1 only for the main checkout or the candidate
 
   By default, exits 0 only when the roster and operation state were read and no operation markers
   or unresolved index entries remain. Exits 1 otherwise, and distinguishes active operations,
   unpaired AUTO_MERGE markers, unresolved index paths, and unreadable state. With
-  --for-landing, only the registered main checkout, the candidate branch, or unreadable/
-  unknown worktree state blocks; all other findings are still reported but are non-blocking.
+  --for-landing, only the registered main checkout and the candidate worktree block, and so does a
+  main or candidate that cannot be identified or read. Every other finding, however damaged
+  (another branch's operation, a detached bisect or rebase, an unreadable or half-registered
+  sibling), is still reported but is non-blocking.
   Advisory: it never mutates or refuses anything on its own, and it is wired into no hook.
 `;
 
@@ -441,7 +443,8 @@ function landingScope(scanned, found, landing) {
     mainRecord?.branch === 'main' &&
     mainRecord.present === true &&
     !mainRecord.readError;
-  const sourceRecords = scanned.worktrees.filter((worktree) => worktree.branch === sourceBranch);
+  // No branch named means no record is the source; `null === null` must not make a detached sibling one.
+  const sourceRecords = sourceBranch ? scanned.worktrees.filter((worktree) => worktree.branch === sourceBranch) : [];
   const errors = [];
   if (typeof mainIdentity !== 'string' || mainIdentity.length === 0) {
     errors.push('registered main identity was not verified against its private Git directory');
@@ -462,6 +465,13 @@ function landingScope(scanned, found, landing) {
   if (sourceRecords.length !== 1 || sourceRecords[0]?.present !== true || sourceRecords[0]?.bare === true) {
     errors.push('source branch does not identify exactly one present, non-bare worktree');
   }
+  // A finding blocks only when it is one of the two checkouts the landing uses: the registered main checkout, or
+  // the source worktree, found by its branch or by sharing a path with a record on that branch. A sibling that
+  // cannot be read, has no branch (a detached bisect or rebase) or is half registered is not one of them, so it
+  // is reported and left alone however damaged it is. A damaged record that is the source still blocks: it names
+  // the source branch or shares the source path, and one that names no branch leaves no source record, which the
+  // errors above turn into a block.
+  const sourcePaths = sourceRecords.map((record) => record.path);
   const unrelated = [];
   const blockers = [];
   let mainAutoMergeRecovery = false;
@@ -471,7 +481,10 @@ function landingScope(scanned, found, landing) {
       mainAutoMergeRecovery = true;
       continue;
     }
-    if (finding.readError || !finding.branch || finding.branch === sourceBranch || inMain) blockers.push(finding);
+    const inSource =
+      (Boolean(sourceBranch) && finding.branch === sourceBranch) ||
+      sourcePaths.some((sourcePath) => samePath(finding.path, sourcePath));
+    if (inMain || inSource) blockers.push(finding);
     else unrelated.push(finding);
   }
   const ready = errors.length === 0 && blockers.length === 0;

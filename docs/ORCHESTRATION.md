@@ -1062,11 +1062,13 @@ Read the exact worktree paths and operation markers it reports. Do not run
 `--abort`, clear markers, resolve conflicts, or otherwise alter another worktree
 without first establishing its owner and following that worktree's recovery
 procedure. The `--for-landing` form still reports every finding, but exits non-zero only when
-the registered main checkout or selected candidate branch has operation state, or when a finding
-is unreadable or cannot be assigned to a known branch. An operation in another known branch remains
-visible and untouched; its index and operation markers are worktree-local. An unreadable finding,
-a finding without a known branch, or a missing/ambiguous main or candidate worktree remains a hard
-stop. A zero exit means only that the operation scope is clear; it does not certify a clean diff,
+the registered main checkout or the one selected candidate worktree has operation state or cannot
+be read, or when the main or candidate worktree is missing or ambiguous. Every other finding stays
+visible and untouched whatever its state: an operation in another branch, a detached checkout in a
+bisect or rebase, a worktree whose private Git directory or registration cannot be read. Its index and
+operation markers are worktree-local, so a damaged sibling does not stop an independent landing. A
+candidate that is itself damaged still stops it, and so does a scan that fails as a whole. A zero
+exit means only that the operation scope is clear; it does not certify a clean diff,
 passing gates, a reviewed candidate, or valid landing pins. The command also
 recognizes only the designated-main orphan `AUTO_MERGE` shape as eligible for the pinned
 `main:landing` recovery path; that wrapper revalidates the marker and all landing pins. Re-run the
