@@ -352,6 +352,7 @@ describe('E2E timeout contract', () => {
       'scripts/__tests__/ph-lock.test.mjs': 11,
       'scripts/__tests__/pinned-git-transport.test.mjs': 1,
       'scripts/__tests__/pinned-git-transport.review.test.mjs': 3,
+      'scripts/__tests__/process-candidates.test.mjs': 1,
       'scripts/__tests__/protection-profile.test.mjs': 1,
       'scripts/__tests__/publication-batch.test.mjs': 1,
       'scripts/__tests__/publication-graph.review.test.mjs': 2,
