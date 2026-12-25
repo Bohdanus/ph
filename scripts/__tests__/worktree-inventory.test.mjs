@@ -5991,4 +5991,114 @@ describe('readBoard reads one snapshot (PEWORK-1296)', () => {
     expect(board.available).toBe(false);
     expect(writer.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get().busy).toBe(0);
   });
+
+  // Commits `swap` from the second connection just before the reader prepares a statement matching `boundary`.
+  // A rollback-journal commit cannot finish while the reader holds its snapshot, so that error is returned, not thrown.
+  function readAcrossAt(boundary, swap) {
+    const original = DatabaseSync.prototype.prepare;
+    let swapped = false;
+    let swapError = null;
+    vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementation(function prepare(sql) {
+      if (!swapped && this !== writer && boundary.test(sql)) {
+        swapped = true;
+        try {
+          writer.exec(`BEGIN IMMEDIATE; ${swap}; COMMIT`);
+        } catch (error) {
+          swapError = error;
+          writer.exec('ROLLBACK');
+        }
+      }
+      return original.call(this, sql);
+    });
+    const board = readBoard(process.cwd(), { nowMs: NOW_MS, dbPath });
+    expect(swapped).toBe(true);
+    return { board, swapError };
+  }
+
+  const issueRow = (status) => `INSERT INTO issues VALUES ('I-1','title','scope','${status}','p','origin')`;
+  const lockAttribution = "INSERT INTO issue_locks VALUES ('I-1','a.ts','a1','2026-12-24T11:00:00.000Z')";
+  const liveAgent = "INSERT INTO agents VALUES ('a1','kilo','/w','b','run-1','2026-12-24T11:59:00.000Z')";
+
+  it('reads the issues in the same snapshot as the claims', () => {
+    writer.exec(`${issueRow('claimed')}; ${holdClaim}`);
+    const { board } = readAcrossAt(/FROM claims/, "UPDATE issues SET status = 'done'; DELETE FROM claims");
+    expect(board.issues.map((issue) => issue.status)).toEqual(['claimed']);
+    expect(board.claims.size).toBe(1);
+  });
+
+  it('reads the lock attribution in the same snapshot as the locks', () => {
+    writer.exec(`${holdLock}; ${lockAttribution}`);
+    const { board } = readAcrossAt(/FROM issue_locks/, 'DELETE FROM issue_locks');
+    expect(board.fileLocks.get('/w').map((lock) => lock.issueIds)).toEqual([['I-1']]);
+  });
+
+  it('reads the agents in the same snapshot as the locks', () => {
+    writer.exec(`${holdLock}; ${liveAgent}`);
+    const { board } = readAcrossAt(/FROM agents/, 'DELETE FROM agents; DELETE FROM file_locks');
+    expect(board.fileLocks.size).toBe(1);
+    expect(board.agents.get('/w')?.map((agent) => agent.agentId)).toEqual(['a1']);
+  });
+
+  describe('on a board that fell back to the rollback journal', () => {
+    beforeEach(() => {
+      expect(writer.prepare('PRAGMA journal_mode = DELETE').get().journal_mode).toBe('delete');
+    });
+
+    it('reads one whole state while ownership moves from a lock to a claim', () => {
+      writer.exec(holdLock);
+      const { board, swapError } = readAcrossAt(/FROM file_locks/, `DELETE FROM file_locks; ${holdClaim}`);
+      // The reader's shared lock keeps the commit from finishing, so the reader sees the state before it.
+      expect(String(swapError?.message)).toMatch(/locked/);
+      expect([board.claims.size, board.fileLocks.size]).toEqual([0, 1]);
+    });
+
+    it('is reported unavailable, not clear, while another connection holds the database locked', () => {
+      writer.exec(`${holdLock}; BEGIN EXCLUSIVE`);
+      try {
+        const board = readBoard(process.cwd(), { nowMs: NOW_MS, dbPath });
+        expect(board.available).toBe(false);
+        expect(board.error).toMatch(/locked/);
+        expect(board.fileLocks.size).toBe(0);
+      } finally {
+        writer.exec('ROLLBACK');
+      }
+      expect(readBoard(process.cwd(), { nowMs: NOW_MS, dbPath }).fileLocks.size).toBe(1);
+    });
+
+    it('releases its lock when a query inside the snapshot fails', () => {
+      writer.exec(holdClaim);
+      writer.exec('DROP TABLE agents');
+      expect(readBoard(process.cwd(), { nowMs: NOW_MS, dbPath }).available).toBe(false);
+      // A reader that kept its shared lock would make this commit report the database locked.
+      expect(() => writer.exec('BEGIN EXCLUSIVE; COMMIT')).not.toThrow();
+    });
+  });
+
+  it('is not held up by a writer that has a transaction open, and sees only what it committed', () => {
+    writer.exec(holdLock);
+    writer.exec(`BEGIN IMMEDIATE; DELETE FROM file_locks; ${holdClaim}`);
+    try {
+      const board = readBoard(process.cwd(), { nowMs: NOW_MS, dbPath });
+      expect(board.available).toBe(true);
+      expect([board.claims.size, board.fileLocks.size]).toEqual([0, 1]);
+    } finally {
+      writer.exec('ROLLBACK');
+    }
+  });
+
+  it('does not create a database that is missing', () => {
+    const missing = join(dir, 'absent.db');
+    const board = readBoard(process.cwd(), { nowMs: NOW_MS, dbPath: missing });
+    expect(board.available).toBe(false);
+    expect(existsSync(missing)).toBe(false);
+  });
+
+  it('reports a file that is not a database as unavailable, with the reason', () => {
+    const garbage = join(dir, 'garbage.db');
+    writeFileSync(garbage, 'this is not a sqlite database, and it is longer than the sixteen byte header\n'.repeat(8));
+    const board = readBoard(process.cwd(), { nowMs: NOW_MS, dbPath: garbage });
+    expect(board.available).toBe(false);
+    expect(board.error).toBeTruthy();
+    expect(board.claims.size + board.fileLocks.size).toBe(0);
+  });
 });
