@@ -19,18 +19,22 @@ import { isEntryPoint } from './lib/entrypoint.mjs';
  *   2. Otherwise, fall back to the single most recent top-level session.
  *
  * Design goals:
- *   - Quick: one read-only SQLite query, exits immediately. Phrase searches are
+ *   - Quick: a few read-only SQLite queries in one transaction, exits immediately. Phrase searches are
  *     time-bounded (default 7 days, override with `FIND_SESSION_DAYS`) so they
  *     do not scan the full multi-gigabyte `part` table on production databases.
  *   - Robust: built-in `node:sqlite` only — no dependency on node_modules.
  *     `openDb` guards the constructor; `main()` catches query errors.
  *   - Safe: opens the database read-only with `PRAGMA query_only = 1`.
  *   - Accessible: committed to the repo; invoke as `npm run session:id -- "phrase"`.
- *   - Testable: `find()` and `openDb()` are exported; entry point is guarded
- *     by `process.argv[1]` so the module can be imported by tests.
+ *   - Testable: `openDb()`, `find()`, `countUnreadableParts()`, `findUnreadableAhead()` and `lookup()` are exported; the
+ *     entry point is guarded so the module can be imported by tests.
  *
  * Output: prints the session ID to stdout (capturable in `$(...)` or backticks).
  *   Multiple matches and metadata go to stderr so stdout stays clean.
+ *
+ * Exit status: 0 an ID was printed; 1 no match, no database or a failed query; 2 the newest readable match cannot be
+ *   trusted because a record the search had to skip belongs to a session that ranks ahead of it. Nothing is printed
+ *   to stdout in the last two cases, so a caller that only captures stdout never acts on a guess.
  */
 
 const dbPath = resolveSessionDb(homedir());
@@ -103,6 +107,30 @@ const UNREADABLE_PARTS_QUERY = `
     AND json_valid(p.data, 11) = 0
 `;
 
+/**
+ * The top-level sessions that hold an unreadable part and rank AHEAD of the match `:bestId`, in the order the phrase
+ * query ranks matches: `time_updated`, then `id`, both newest first. An unreadable part cannot be inspected, so it may
+ * be a text part that holds the phrase, and then its session, not the match, is the answer. A session that ranks behind
+ * the match, the match itself and any child session cannot change the winner, so none of them is returned. The match
+ * came from the time window, so everything ranking ahead of it is inside the window too. The update time is compared
+ * inside SQLite, never through a JavaScript number, so a stored value too large for one cannot blur or break the order,
+ * and the id order is SQLite's own text order, the same one `ORDER BY` uses.
+ */
+const UNREADABLE_AHEAD_QUERY = `
+  WITH best(ms) AS (SELECT time_updated FROM session WHERE id = :bestId)
+  SELECT DISTINCT s.id, s.title, s.directory, s.parent_id,
+         datetime(s.time_updated / 1000, 'unixepoch') AS updated
+  FROM session s
+  CROSS JOIN best
+  JOIN message m ON m.session_id = s.id
+  JOIN part p ON p.message_id = m.id
+  WHERE s.parent_id IS NULL
+    AND json_valid(p.data, 11) = 0
+    AND (s.time_updated > best.ms OR (s.time_updated = best.ms AND s.id > :bestId))
+  ORDER BY s.time_updated DESC, s.id DESC
+  LIMIT 5
+`;
+
 const LATEST_QUERY = `
   SELECT s.id, s.title, s.directory, s.parent_id,
          datetime(s.time_updated / 1000, 'unixepoch') AS updated
@@ -141,6 +169,40 @@ export function countUnreadableParts(db, sinceMs = 0) {
   return Number(db.prepare(UNREADABLE_PARTS_QUERY).get({ sinceMs }).n);
 }
 
+/**
+ * The unreadable sessions that rank ahead of the match `best` (see `UNREADABLE_AHEAD_QUERY`). A non-empty result means
+ * `best` may not be the newest matching session.
+ */
+export function findUnreadableAhead(db, best) {
+  return db.prepare(UNREADABLE_AHEAD_QUERY).all({ bestId: best.id });
+}
+
+/**
+ * One lookup, read in one transaction so that a write landing between the reads cannot make them disagree: the
+ * matches, the count of skipped records and the sessions that rank ahead of the best match all describe the same
+ * database state.
+ *
+ * `rows` are the matches, newest first. `unreadable` counts the records skipped in the window. `ahead` lists the
+ * sessions with an unreadable record that rank ahead of `rows[0]`; when it is not empty, `rows[0]` is not authoritative.
+ * @returns {{rows: ReturnType<typeof find>, unreadable: number, ahead: ReturnType<typeof findUnreadableAhead>}}
+ */
+export function lookup(db, phrase, sinceMs = 0) {
+  db.exec('BEGIN');
+  try {
+    const rows = find(db, phrase, sinceMs);
+    const unreadable = phrase ? countUnreadableParts(db, sinceMs) : 0;
+    // With nothing skipped, nothing can rank ahead, so the third read is saved.
+    const ahead = rows.length > 0 && unreadable > 0 ? findUnreadableAhead(db, rows[0]) : [];
+    return { rows, unreadable, ahead };
+  } finally {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // Nothing was written, so there is nothing to undo.
+    }
+  }
+}
+
 function main() {
   const phrase = process.argv[2] || '';
   const rawDays = parseInt(process.env.FIND_SESSION_DAYS || '', 10);
@@ -162,9 +224,9 @@ function main() {
 
   let rows;
   let unreadable = 0;
+  let ahead = [];
   try {
-    rows = find(db, phrase, phrase ? sinceMs : 0);
-    if (phrase) unreadable = countUnreadableParts(db, sinceMs);
+    ({ rows, unreadable, ahead } = lookup(db, phrase, sinceMs));
   } catch (e) {
     console.error(`find-session-id: query failed: ${e.message}`);
     process.exitCode = 1;
@@ -188,11 +250,25 @@ function main() {
     process.exitCode = 1;
     return;
   }
+  const best = rows[0];
+  if (ahead.length > 0) {
+    // A skipped record in a session that ranks ahead of the match may be the phrase itself, so the match is a guess.
+    console.error(
+      `find-session-id: ${skipped}; ${ahead.length >= 5 ? 'at least 5' : ahead.length} session(s) with such a record ` +
+        `rank ahead of the newest readable match, so the newest matching session may be one of those. ` +
+        `No session ID is printed.`
+    );
+    for (const r of ahead) console.error(`  unreadable  ${r.id}  ${r.title}  ${r.directory}  ${r.updated}`);
+    console.error(`  newest readable match  ${best.id}  ${best.title}  ${best.directory}  ${best.updated}`);
+    process.exitCode = 2;
+    return;
+  }
   if (skipped) {
-    console.error(`find-session-id: warning: ${skipped}; a newer matching session may be missing from this result.`);
+    console.error(
+      `find-session-id: warning: ${skipped}, none in a session that ranks ahead of the match, so it stands.`
+    );
   }
 
-  const best = rows[0];
   console.log(best.id);
 
   if (process.env.FIND_SESSION_VERBOSE === '1' || rows.length > 1) {

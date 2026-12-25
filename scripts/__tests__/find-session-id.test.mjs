@@ -1,10 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
-import { openDb, find, countUnreadableParts } from '../find-session-id.mjs';
+import { openDb, find, countUnreadableParts, lookup } from '../find-session-id.mjs';
+
+const SCRIPT = resolve(import.meta.dirname ?? 'scripts/__tests__', '..', 'find-session-id.mjs');
+// The command tests start the script as a child process, so a test costs a process start, not a computation.
+vi.setConfig({ testTimeout: 30_000 });
 
 const NOW = 1_800_000_000_000;
 const DAY = 24 * 60 * 60 * 1000;
@@ -634,6 +639,390 @@ describe('find-session-id', () => {
           }
         );
       }
+    });
+  });
+
+  describe('an unreadable record that could change the winner (PEWORK-1468)', () => {
+    const T = NOW - 2 * DAY;
+
+    /** A top-level session with one readable text part. */
+    function readable(db, id, at, text) {
+      addSession(db, id, { at });
+      addMessage(db, `msg-${id}`, id, { at });
+      addPart(db, `part-${id}`, `msg-${id}`, id, { type: 'text', text }, { at });
+    }
+
+    /** A session whose only record is unreadable, so what it says cannot be searched. */
+    function unreadableSession(db, id, at, { parentId = null } = {}) {
+      addSession(db, id, { at, parentId });
+      addMessage(db, `msg-${id}`, id, { at });
+      db.prepare(
+        'INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, ?)'
+      ).run(`part-${id}`, `msg-${id}`, id, at, at, '{"type":"text","text":"needle');
+    }
+
+    function withDb(build, check, { wal = false } = {}) {
+      const dir = mkdtempSync(join(tmpdir(), 'fsi-test-'));
+      const dbPath = join(dir, 'test.db');
+      const db = createDb(dbPath);
+      if (wal) db.exec('PRAGMA journal_mode = WAL');
+      withTransaction(db, () => build(db));
+      const opened = openDb(dbPath);
+      expect(opened).not.toBeNull();
+      try {
+        check(opened, db);
+      } finally {
+        opened.close();
+        db.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+
+    const ids = (rows) => rows.map((row) => row.id);
+
+    it('lists a newer session with an unreadable record, ahead of an older readable match', () => {
+      withDb(
+        (db) => {
+          readable(db, 'ses_old', T - DAY, 'needle');
+          unreadableSession(db, 'ses_new', T);
+        },
+        (db) => {
+          const found = lookup(db, 'needle');
+          expect(ids(found.rows)).toEqual(['ses_old']);
+          expect(found.unreadable).toBe(1);
+          expect(ids(found.ahead)).toEqual(['ses_new']);
+        }
+      );
+    });
+
+    it('lists a newer session whose other records are readable and do not match', () => {
+      withDb(
+        (db) => {
+          readable(db, 'ses_old', T - DAY, 'needle');
+          readable(db, 'ses_new', T, 'something else');
+          db.prepare(
+            'INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, ?)'
+          ).run('part-new-broken', 'msg-ses_new', 'ses_new', T, T, '{broken');
+        },
+        (db) => {
+          expect(ids(lookup(db, 'needle').ahead)).toEqual(['ses_new']);
+        }
+      );
+    });
+
+    it('does not list an unreadable session that ranks behind the match', () => {
+      withDb(
+        (db) => {
+          readable(db, 'ses_new', T, 'needle');
+          unreadableSession(db, 'ses_old', T - DAY);
+        },
+        (db) => {
+          const found = lookup(db, 'needle');
+          expect(ids(found.rows)).toEqual(['ses_new']);
+          expect(found.unreadable).toBe(1);
+          expect(found.ahead).toEqual([]);
+        }
+      );
+    });
+
+    it('does not list the matching session itself, whatever else it holds', () => {
+      withDb(
+        (db) => {
+          readable(db, 'ses_old', T - DAY, 'needle');
+          readable(db, 'ses_same', T, 'needle');
+          db.prepare(
+            'INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, ?)'
+          ).run('part-same-broken', 'msg-ses_same', 'ses_same', T, T, '{broken');
+        },
+        (db) => {
+          const found = lookup(db, 'needle');
+          expect(ids(found.rows)).toEqual(['ses_same', 'ses_old']);
+          expect(found.unreadable).toBe(1);
+          expect(found.ahead).toEqual([]);
+        }
+      );
+    });
+
+    it('breaks an equal update time by id, the way the phrase query ranks matches', () => {
+      for (const [match, broken, listed] of [
+        ['ses_b', 'ses_c', ['ses_c']],
+        ['ses_b', 'ses_a', []],
+        // Ids are compared as bytes, as `ORDER BY` does: every uppercase letter sorts before every lowercase one.
+        ['ses_B', 'ses_a', ['ses_a']],
+        ['ses_a', 'ses_B', []],
+      ]) {
+        withDb(
+          (db) => {
+            readable(db, match, T, 'needle');
+            unreadableSession(db, broken, T);
+          },
+          (db) => {
+            const found = lookup(db, 'needle');
+            expect(ids(found.rows)).toEqual([match]);
+            expect(ids(found.ahead)).toEqual(listed);
+          }
+        );
+      }
+    });
+
+    it('ignores an unreadable record in a child session, which a phrase search never returns', () => {
+      withDb(
+        (db) => {
+          readable(db, 'ses_old', T - DAY, 'needle');
+          // One really unreadable root, behind the match, so that the sessions ahead are looked up at all.
+          unreadableSession(db, 'ses_broken_older', T - 2 * DAY);
+          unreadableSession(db, 'ses_child', T, { parentId: 'ses_old' });
+        },
+        (db) => {
+          const found = lookup(db, 'needle');
+          expect(ids(found.rows)).toEqual(['ses_old']);
+          expect(found.unreadable).toBe(1);
+          expect(found.ahead).toEqual([]);
+        }
+      );
+    });
+
+    it('does not list a newer session whose only records are JSON5 or JSONB, which are readable', () => {
+      withDb(
+        (db) => {
+          readable(db, 'ses_old', T - 2 * DAY, 'needle');
+          // One really unreadable record, so that the sessions ahead are looked up at all.
+          unreadableSession(db, 'ses_broken_older', T - 3 * DAY);
+          for (const [id, at, jsonb] of [
+            ['ses_json5', T, false],
+            ['ses_jsonb', T + 1, true],
+          ]) {
+            addSession(db, id, { at });
+            addMessage(db, `msg-${id}`, id, { at });
+            db.prepare(
+              `INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, ${jsonb ? 'jsonb(?)' : '?'})`
+            ).run(
+              `part-${id}`,
+              `msg-${id}`,
+              id,
+              at,
+              at,
+              jsonb ? '{"type":"text","text":"other"}' : "{type:'text',text:'other'}"
+            );
+          }
+        },
+        (db) => {
+          const found = lookup(db, 'needle');
+          expect(ids(found.rows)).toEqual(['ses_old']);
+          expect(found.unreadable).toBe(1);
+          expect(found.ahead).toEqual([]);
+        }
+      );
+    });
+
+    it('lists sessions that share an update time by id, newest id first', () => {
+      withDb(
+        (db) => {
+          readable(db, 'ses_old', T - DAY, 'needle');
+          for (const id of ['ses_x', 'ses_z', 'ses_y']) unreadableSession(db, id, T);
+        },
+        (db) => {
+          expect(ids(lookup(db, 'needle').ahead)).toEqual(['ses_z', 'ses_y', 'ses_x']);
+        }
+      );
+    });
+
+    it('lists no more than five, newest first', () => {
+      withDb(
+        (db) => {
+          readable(db, 'ses_old', T - DAY, 'needle');
+          for (let i = 1; i <= 7; i++) unreadableSession(db, `ses_new${i}`, T + i);
+        },
+        (db) => {
+          expect(ids(lookup(db, 'needle').ahead)).toEqual(['ses_new7', 'ses_new6', 'ses_new5', 'ses_new4', 'ses_new3']);
+        }
+      );
+    });
+
+    it('counts and lists a newer unreadable session when the window starts exactly at the match', () => {
+      withDb(
+        (db) => {
+          readable(db, 'ses_ancient', T - 3 * DAY, 'needle');
+          readable(db, 'ses_old', T - DAY, 'needle');
+          unreadableSession(db, 'ses_new', T);
+        },
+        (db) => {
+          const found = lookup(db, 'needle', T - DAY);
+          expect(ids(found.rows)).toEqual(['ses_old']);
+          expect(found.unreadable).toBe(1);
+          expect(ids(found.ahead)).toEqual(['ses_new']);
+        }
+      );
+    });
+
+    it('compares update times inside the database, so a value beyond a JavaScript number neither breaks nor blurs the order', () => {
+      // Both are above 2**53, so a JavaScript number cannot tell them apart, and reading either one back as a number
+      // throws. The newer one is unreadable and must still be named, and the readable match must still be found.
+      withDb(
+        (db) => {
+          readable(db, 'ses_match', 9223372036854775806n, 'needle');
+          unreadableSession(db, 'ses_newer', 9223372036854775807n);
+        },
+        (db) => {
+          const found = lookup(db, 'needle');
+          expect(ids(found.rows)).toEqual(['ses_match']);
+          expect(ids(found.ahead)).toEqual(['ses_newer']);
+        }
+      );
+    });
+
+    it('leaves the connection usable when a read fails part way', () => {
+      withDb(
+        (db) => {
+          readable(db, 'ses_old', T, 'needle');
+        },
+        (db) => {
+          const failing = new Proxy(db, {
+            get(target, property) {
+              if (property === 'prepare') {
+                return () => {
+                  throw new Error('read failed');
+                };
+              }
+              const member = Reflect.get(target, property, target);
+              return typeof member === 'function' ? member.bind(target) : member;
+            },
+          });
+          expect(() => lookup(failing, 'needle')).toThrow('read failed');
+          // The transaction it opened was closed, or this would fail to start another.
+          expect(ids(lookup(db, 'needle').rows)).toEqual(['ses_old']);
+        }
+      );
+    });
+
+    it('reports no uncertainty without a phrase, because that lookup never reads a record', () => {
+      withDb(
+        (db) => {
+          readable(db, 'ses_old', T - DAY, 'needle');
+          unreadableSession(db, 'ses_new', T);
+        },
+        (db) => {
+          const found = lookup(db, '');
+          expect(ids(found.rows)).toEqual(['ses_new']);
+          expect(found.unreadable).toBe(0);
+          expect(found.ahead).toEqual([]);
+        }
+      );
+    });
+
+    it('reads the matches, the count and the sessions ahead from one snapshot', () => {
+      withDb(
+        (db) => {
+          readable(db, 'ses_old', T - DAY, 'needle');
+        },
+        (db, writer) => {
+          let written = false;
+          // A session with an unreadable record is committed by another connection right after the matches are read.
+          const racing = new Proxy(db, {
+            get(target, property) {
+              if (property !== 'prepare') {
+                const member = Reflect.get(target, property, target);
+                return typeof member === 'function' ? member.bind(target) : member;
+              }
+              return (sql) => {
+                const statement = target.prepare(sql);
+                return {
+                  all: (...args) => {
+                    const result = statement.all(...args);
+                    if (!written) {
+                      written = true;
+                      unreadableSession(writer, 'ses_new', T);
+                    }
+                    return result;
+                  },
+                  get: (...args) => statement.get(...args),
+                };
+              };
+            },
+          });
+          const found = lookup(racing, 'needle');
+          expect(written).toBe(true);
+          expect(ids(found.rows)).toEqual(['ses_old']);
+          expect(found.unreadable).toBe(0);
+          expect(found.ahead).toEqual([]);
+          // The write is real: a later lookup sees it.
+          expect(ids(lookup(db, 'needle').ahead)).toEqual(['ses_new']);
+        },
+        { wal: true }
+      );
+    });
+
+    describe('the command', () => {
+      function run(build, args = ['needle'], env = {}) {
+        const dir = mkdtempSync(join(tmpdir(), 'fsi-cli-'));
+        const dbPath = join(dir, 'test.db');
+        const db = createDb(dbPath);
+        const now = Date.now();
+        withTransaction(db, () => build(db, now));
+        db.close();
+        try {
+          const result = spawnSync(process.execPath, [SCRIPT, ...args], {
+            encoding: 'utf8',
+            env: { ...process.env, KILO_DB: dbPath, FIND_SESSION_DAYS: '3650', NODE_NO_WARNINGS: '1', ...env },
+          });
+          return { stdout: result.stdout, stderr: result.stderr, status: result.status };
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      }
+
+      const hour = 60 * 60 * 1000;
+
+      it('prints no session ID and exits 2 when a newer session holds an unreadable record', () => {
+        const result = run((db, now) => {
+          readable(db, 'ses_old', now - 5 * hour, 'needle');
+          unreadableSession(db, 'ses_new', now - hour);
+        });
+        expect(result.stdout).toBe('');
+        expect(result.status).toBe(2);
+        expect(result.stderr).toContain('No session ID is printed');
+        expect(result.stderr).toMatch(/unreadable\s+ses_new/);
+        expect(result.stderr).toMatch(/newest readable match\s+ses_old/);
+      });
+
+      it('prints the ID and says what was skipped when only an older session holds an unreadable record', () => {
+        const result = run((db, now) => {
+          readable(db, 'ses_new', now - hour, 'needle');
+          unreadableSession(db, 'ses_old', now - 5 * hour);
+        });
+        expect(result.stdout).toBe('ses_new\n');
+        expect(result.status).toBe(0);
+        expect(result.stderr).toContain('1 unreadable (invalid JSON) record(s) were skipped');
+        expect(result.stderr).not.toContain('No session ID is printed');
+      });
+
+      it('prints the ID without a warning on a clean database', () => {
+        const result = run((db, now) => {
+          readable(db, 'ses_ok', now - hour, 'needle');
+        });
+        expect(result.stdout).toBe('ses_ok\n');
+        expect(result.status).toBe(0);
+        expect(result.stderr).not.toContain('unreadable');
+      });
+
+      it('keeps status 1 and an empty stdout for no match, and says the search may be incomplete', () => {
+        const result = run((db, now) => {
+          readable(db, 'ses_ok', now - hour, 'something else');
+          unreadableSession(db, 'ses_broken', now - 2 * hour);
+        });
+        expect(result.stdout).toBe('');
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain('may be incomplete');
+      });
+
+      it('still prints the newest session when no phrase is given', () => {
+        const result = run((db, now) => {
+          readable(db, 'ses_old', now - 5 * hour, 'needle');
+          unreadableSession(db, 'ses_new', now - hour);
+        }, []);
+        expect(result.stdout).toBe('ses_new\n');
+        expect(result.status).toBe(0);
+      });
     });
   });
 });
