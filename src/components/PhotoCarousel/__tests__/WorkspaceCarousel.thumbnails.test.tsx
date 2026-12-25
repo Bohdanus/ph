@@ -531,6 +531,21 @@ describe('workspace carousel thumbnails', () => {
     expect([...derivatives.getSnapshot().keys()]).toEqual([thumbnailKey(a)]);
   });
 
+  it('takes no copy while the active session and the live document name different photos', () => {
+    const derivatives = new Derivatives();
+    const a = { id: 'session-a', data: { documentId: 'doc-a' } };
+    const b = { id: 'session-b', data: { documentId: 'doc-b' } };
+    const canvas = picture('blue');
+    markPaintedDocument(canvas, 'doc-b');
+
+    // The store already shows B while the workspace snapshot still names A as active.
+    derivatives.update([a, b], a, canvas, 'doc-b');
+    expect(derivatives.getSnapshot().size).toBe(0);
+
+    derivatives.update([a, b], b, canvas, 'doc-b');
+    expect([...derivatives.getSnapshot().keys()]).toEqual([thumbnailKey(b)]);
+  });
+
   it('keeps one cache from two photos to one and back', async () => {
     holding = true;
     mount();

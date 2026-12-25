@@ -1,5 +1,5 @@
 /**
- * PEWORK-577 slice 1: a read-only memory census of the open photo. Nothing in production calls it yet.
+ * PEWORK-577: a read-only memory census of the open photo. No production caller reaches it yet.
  *
  * It walks what the page can reach synchronously and counts each backing object once, by identity. Byte counts are nominal
  * (RGBA8 for surfaces, buffer length for CPU memory, blob size for encoded data, 8 bytes for each number in a list of points,
@@ -11,9 +11,9 @@
  * worker and the WebGPU caches are not started by the app. What components hold in React state cannot be reached.
  *
  * Also left out, so the totals are not everything the page holds: the carousel's thumbnails (a canvas of at most 256 px a
- * side and its encoded WebP for a photo), the layer panel's thumbnail canvases (48 x 32 for each listed layer), the AVIF
- * encoder instance, which the file provider loads when it mounts, and an autosave encode in flight (the PSD being built and
- * its buffer). No read-only signal the census can reach says that autosave is encoding, so it does not refuse during one.
+ * side and its encoded WebP for a photo), the layer panel's thumbnail canvases (48 x 32 for each listed layer) and the
+ * AVIF encoder instance, which the file provider loads when it mounts. An autosave that is encoding or writing is a
+ * refusal; one that starts after the census is not counted.
  *
  * Known refusals, left as they are: a photo after Levels, after a rotated crop, or after New Layer.
  */
@@ -32,6 +32,7 @@ import { hasUnfreedDocumentSurfaces, isDocumentSurfacePending } from '../util/do
 import { hasWebGL2FilterRunResources } from '../filters/webgl2-filter-runner.ts';
 import { hasPrecomputedFilterResult } from '../filters/precomputed-filter-result.ts';
 import { UNINITIALIZED_DOCUMENT_ID } from '../engine/workspace/store-session.ts';
+import { isAutosaveRunning } from './autosave-activity.ts';
 
 type Store = ReturnType<typeof useStore>[0];
 
@@ -447,6 +448,7 @@ function requireIdle(sources: PhotoCensusSources) {
   if (!SUPPORTED_TOOLS.has(state.toolName)) refuse('unsupported-tool', state.toolName);
   const held = registry.censusHoldings();
   if (held.pendingMaterializations) refuse('pending-work', 'materialization');
+  if (isAutosaveRunning()) refuse('pending-work', 'autosave');
   if (held.releaseFailures) refuse('release-failure', 'registry');
   if (hasUnfreedDocumentSurfaces()) refuse('release-failure', 'document canvases');
   if (hasPrecomputedFilterResult()) refuse('pending-work', 'filter result');

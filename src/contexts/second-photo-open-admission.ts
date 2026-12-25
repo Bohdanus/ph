@@ -7,16 +7,29 @@ import {
   type QualificationRuntime,
   type ReviewedQualification,
 } from '../engine/memory/decode-profile-qualification.ts';
-import type { DecodeProfile } from '../engine/memory/decode-peak-plan.ts';
+import type { DecodePlan, DecodeProfile } from '../engine/memory/decode-peak-plan.ts';
 import { admitPngHeader } from '../engine/memory/png-open-preflight.ts';
 import { admitPngOpen, type OpenGrant, type OpenRefusal } from '../engine/memory/open-admission.ts';
 import { PNG_HEADER_BYTES } from '../engine/memory/png-open-preflight.ts';
-import type { WorkspaceMemoryLedger } from '../engine/memory/architecture-workspace-memory-ledger.ts';
+import {
+  LedgerError,
+  checkedAdd,
+  checkedMul,
+  type WorkspaceMemoryLedger,
+} from '../engine/memory/architecture-workspace-memory-ledger.ts';
 import { getWorkspaceLedger, openRefusalMessage } from './open-admission-gate.ts';
+import {
+  observeOutgoingPhoto,
+  type OutgoingCharge,
+  type OutgoingPhoto,
+  type OutgoingRefusal,
+} from './outgoing-photo-admission.ts';
 
 /** These phases make a decoder-only receipt insufficient to turn on a real editor route. */
 const REQUIRED_ROUTE_PHASES = ['surface-stage', 'document-publication', 'retained-workspace'] as const;
 const secondPhotoOpenEnabled = () => import.meta.env.VITE_ENABLE_SECOND_PHOTO_OPEN === 'true';
+/** The document canvas, the tool and rectangle overlays, and the marching ants. */
+const STAGED_CANVASES = 4;
 
 /**
  * A decode profile with the display ratio it was measured at: display canvases grow with its square, so no other ratio
@@ -35,12 +48,24 @@ export type SecondPhotoRuntimeObserver = () => QualificationRuntime | null;
 
 export type SecondPhotoAdmissionRefusal = Readonly<{
   ok: false;
-  reason: 'unqualified' | OpenRefusal['reason'];
+  reason: 'unqualified' | OpenRefusal['reason'] | OutgoingRefusal['reason'];
   message: string;
+}>;
+
+/**
+ * What an admission that was given the outgoing photo holds for it. Its document's disposal returns the photo's part.
+ * The caller owns the rest: `rollback` when the second photo was not added, `releaseWorkspace` when the workspace goes.
+ */
+export type OutgoingPhotoHold = Readonly<{
+  bytes: OutgoingCharge['bytes'];
+  /** Returns both parts. Answers false and returns nothing while the second photo's decode or scratch is unsettled. */
+  rollback: () => boolean;
+  releaseWorkspace: () => void;
 }>;
 
 export type SecondPhotoGrant = OpenGrant &
   Readonly<{
+    outgoing?: OutgoingPhotoHold;
     isCurrent: () => boolean;
     /** Whether the reviewed envelope also covers these decoded axes, which an orientation can turn from the header's. */
     qualifiesDecoded: (width: number, height: number) => boolean;
@@ -101,12 +126,59 @@ function unqualified(message: string): SecondPhotoAdmissionRefusal {
   return { ok: false, reason: 'unqualified', message };
 }
 
+function outgoingRefusal({ reason, detail }: OutgoingRefusal, fileName: string): SecondPhotoAdmissionRefusal {
+  const cause = {
+    'outgoing-unknown': `the memory used by the current photo cannot be counted (${detail})`,
+    'outgoing-changed': 'the current photo changed while the new one was being checked; try again',
+    'over-budget': 'there is not enough memory to keep the current photo open beside it',
+    'size-mismatch': 'the memory used by the current photo is already recorded at another size',
+  }[reason];
+  return { ok: false, reason, message: `Cannot open "${fileName}": ${cause}.` };
+}
+
+/**
+ * Whether the surface stage, and so the charge, holds the decoded raster plus the four canvases staged for it. Their
+ * axes are rounded one by one, as `prepareDocumentSurfaces` does; a quarter turn gives the same product.
+ */
+function coversStagedSurfaces(plan: DecodePlan, width: number, height: number, ratio: number): boolean {
+  try {
+    const canvas = checkedMul(checkedMul(Math.round(width * ratio), Math.round(height * ratio)), 4);
+    const needed = checkedAdd(plan.finalBytes, checkedMul(canvas, STAGED_CANVASES));
+    const stages = plan.phases.filter((phase) => phase.phase === 'surface-stage').map((phase) => phase.bytes);
+    const charged = plan.finalBytes + plan.peakExtraBytes;
+    return stages.length > 0 && [charged, ...stages].every((bytes) => Number.isSafeInteger(bytes) && bytes >= needed);
+  } catch (error) {
+    if (error instanceof LedgerError) return false;
+    throw error;
+  }
+}
+
+/** The hold that goes with a grant, its photo part already tied to the document it was counted from. */
+function holdFor(grant: OpenGrant, charge: OutgoingCharge, photo: OutgoingPhoto): OutgoingPhotoHold {
+  const { sources, documentId, generation } = photo;
+  sources.registry.attachDocumentRelease(documentId, charge.releasePhoto, generation);
+  return Object.freeze({
+    bytes: charge.bytes,
+    rollback: () => {
+      const { state } = grant.pending;
+      if (state === 'pending' || state === 'cancelled' || grant.scratch?.held) return false;
+      charge.releasePhoto();
+      charge.releaseWorkspace();
+      return true;
+    },
+    releaseWorkspace: charge.releaseWorkspace,
+  });
+}
+
 /**
  * Read the bounded PNG header, bind a plan to the exact encoded size/runtime, then reserve synchronously before any
  * full-file preflight or decode. Static-only is enforced by the existing importer before it calls the browser decoder;
  * animated PNGs are rejected while the reservation is still held and never enter decode.
+ *
+ * With `outgoing`, the open photo is counted before the header read, then recounted, charged and followed by the
+ * reservation in one synchronous block. Any refusal leaves the ledger as it was.
  */
-export async function reserveSecondPhotoOpen(file: File): Promise<SecondPhotoAdmission> {
+export async function reserveSecondPhotoOpen(file: File, outgoing?: OutgoingPhoto): Promise<SecondPhotoAdmission> {
   const evidence = installedEvidence;
   const ledger: WorkspaceMemoryLedger | null = getWorkspaceLedger();
   if (!secondPhotoOpenEnabled() || !evidence || !ledger) {
@@ -114,6 +186,9 @@ export async function reserveSecondPhotoOpen(file: File): Promise<SecondPhotoAdm
       'Second-photo opening is unavailable until a reviewed decoder profile and shared memory ledger are active.'
     );
   }
+
+  const counted = outgoing && observeOutgoingPhoto(outgoing);
+  if (counted && !counted.ok) return outgoingRefusal(counted, file.name);
 
   const observed = observe();
   let header: Uint8Array;
@@ -182,11 +257,32 @@ export async function reserveSecondPhotoOpen(file: File): Promise<SecondPhotoAdm
     );
   }
 
+  if (!coversStagedSurfaces(qualified.plan, headerResult.width, headerResult.height, observed.devicePixelRatio)) {
+    return unqualified(
+      'Second-photo opening is disabled because the profile does not cover the four canvases staged at this size.'
+    );
+  }
+
+  // Nothing below yields, so no other open can take the room between the charge and the reservation.
+  const charge = counted?.charge(ledger);
+  if (charge && !charge.ok) return outgoingRefusal(charge, file.name);
+  const giveBack = () => {
+    charge?.releasePhoto();
+    charge?.releaseWorkspace();
+  };
+
   // Scratch, not peak headroom: adopting the bitmap does not show that the decoder has let go of its buffers.
-  const result = admitPngOpen(header, ledger, { scratchBytes: qualified.plan.peakExtraBytes });
+  let result: ReturnType<typeof admitPngOpen>;
+  try {
+    result = admitPngOpen(header, ledger, { scratchBytes: qualified.plan.peakExtraBytes });
+  } catch (error) {
+    giveBack();
+    throw error;
+  }
   if (result.ok) {
     return {
       ...result,
+      ...(charge && outgoing ? { outgoing: holdFor(result, charge, outgoing) } : {}),
       isCurrent: () =>
         secondPhotoOpenEnabled() &&
         evidence === installedEvidence &&
@@ -195,5 +291,6 @@ export async function reserveSecondPhotoOpen(file: File): Promise<SecondPhotoAdm
       qualifiesDecoded: (width, height) => qualify(width, height).kind === 'qualified',
     };
   }
+  giveBack();
   return { ...result, message: openRefusalMessage(result, file.name) };
 }

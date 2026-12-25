@@ -26,6 +26,7 @@ import {
   isAutosaveAvailable,
 } from './autosave-storage.ts';
 import type { AutosaveMetadata } from './autosave-storage.ts';
+import { beginAutosaveActivity } from './autosave-activity.ts';
 import { textLayerEditTarget } from './text-layer-edit.ts';
 import AutoSaveRecoveryBanner from '../components/AutoSaveRecoveryBanner/AutoSaveRecoveryBanner.tsx';
 import { isTextToolArgs } from '../util/typeGuards.ts';
@@ -669,6 +670,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     }
     // The PSD cannot say which layer is the Background, so the record says it beside the PSD.
     const background = psdBackgroundMarker(autosaveLayers);
+    const endActivity = beginAutosaveActivity();
 
     void Promise.resolve()
       .then(() =>
@@ -747,6 +749,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         console.error('AutoSave: Failed to serialize or store document', error);
       })
       .finally(() => {
+        endActivity();
         savingRef.current = false;
         setPendingAutosave(false);
         const shouldSaveAgain = saveAgainRef.current;

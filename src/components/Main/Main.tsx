@@ -567,8 +567,8 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
           addressed by index in `Main.toolAreas.test.tsx`, and the ants belong
           above both so a border is never half-covered by a draft outline.
         */}
-        <canvas
-          ref={selectionAntsOverlayRef}
+        <DocumentSurface
+          surfaceRef={selectionAntsOverlayRef}
           data-testid="selection-ants-canvas"
           className="h-full w-full object-contain absolute pointer-events-none"
           style={{

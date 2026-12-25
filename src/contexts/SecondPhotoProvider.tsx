@@ -191,7 +191,7 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
 
         documentId = uuidv4();
         stagedSurfaces = prepareDocumentSurfaces(
-          [store.canvasRef, store.toolOverlayRef, store.rectOverlayRef],
+          [store.canvasRef, store.toolOverlayRef, store.rectOverlayRef, store.selectionAntsOverlayRef],
           documentId,
           size.width,
           size.height,

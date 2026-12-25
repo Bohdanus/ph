@@ -39,7 +39,8 @@ const SMALL = makeSyntheticPng({ width: 12, height: 9, pattern: 'gradient' });
 const PHOTO_B = makeSyntheticPng({ width: 24, height: 18, pattern: 'noise', seed: 7 });
 const PIXELS = PHOTO_B.width * PHOTO_B.height;
 const RETAINED = 4 * PIXELS;
-const PEAK = 16 * PIXELS;
+/** The bitmap and four canvases at ratio 1. */
+const PEAK = 20 * PIXELS;
 
 const RUNTIME: QualificationRuntime = {
   browserName: 'chromium',
@@ -57,7 +58,7 @@ const PROFILE: SecondPhotoDecodeProfile = {
   phases: PHASES,
   terms: [
     { name: 'bitmap', kind: 'retained', perPixel: 4, perEncodedByte: 0, fixed: 0, fromPhase: 0, toPhase: 3 },
-    { name: 'surfaces', kind: 'transient', perPixel: 12, perEncodedByte: 0, fixed: 0, fromPhase: 1, toPhase: 2 },
+    { name: 'surfaces', kind: 'transient', perPixel: 16, perEncodedByte: 0, fixed: 0, fromPhase: 1, toPhase: 2 },
   ],
 };
 
