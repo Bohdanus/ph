@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { IMAGE_FORMATS } from '../../constants/imageFormats.ts';
 import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import {
   ExportMemoryRefusal,
@@ -334,7 +335,12 @@ describe('PEDEC-27 admission profile', () => {
     expect(() =>
       reserveExportMemory(policy(1e9, { formats: { psd: { canvasCopies: 1, encoderCopies: 0 } } }), 10, 10)
     ).toThrow(TypeError);
-    expect(exportMemoryCoverage(p)).toEqual({ active: true, gated: ['image/png'], ungated: ['psd'] });
+    expect(exportMemoryCoverage(p)).toEqual({
+      active: true,
+      gated: ['image/png'],
+      ungated: [...IMAGE_FORMATS.map((f) => f.value).filter((v) => v !== 'image/png'), 'psd'],
+    });
+    expect(exportMemoryCoverage(policy(1e9)).ungated).toEqual(['psd']);
     expect(exportMemoryCoverage(null)).toEqual({ active: false, gated: [], ungated: [] });
   });
 

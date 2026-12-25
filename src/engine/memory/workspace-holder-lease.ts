@@ -241,7 +241,18 @@ export function reserveForHolderWithScratch(
     if (final.code !== 'over-budget') return final;
     return overBudget(finalBytes + peakExtraBytes + scratchBytes, final.available ?? 0);
   }
-  const granted = ledger.tryReserve(0, scratchBytes);
+  let granted: TryReserveResult;
+  try {
+    granted = ledger.tryReserve(0, scratchBytes);
+  } catch (error) {
+    // Only the first grant is known to exist. Give it back; a failed rollback must not replace the original error.
+    try {
+      final.pending.fail();
+    } catch {
+      /* the reservation error below is the one to report */
+    }
+    throw error;
+  }
   if (!granted.ok) {
     final.pending.fail();
     const { ok, ...rest } = granted;

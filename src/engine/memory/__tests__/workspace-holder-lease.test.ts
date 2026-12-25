@@ -8,10 +8,12 @@ import {
   WorkspaceMemoryLedger,
   type HolderCapability,
   type LedgerSnapshot,
+  type Reservation,
 } from '../architecture-workspace-memory-ledger.ts';
 import {
   acquireHolder,
   reserveForHolder,
+  reserveForHolderWithScratch,
   type HolderLease,
   type HolderLedger,
   ReleaseUncertainError,
@@ -354,6 +356,70 @@ describe('what a lease exposes and keeps (PEMSG-1715)', () => {
     if (!peaked.ok) throw new Error('expected a reservation');
     expect(peaked.pending.finalBytes).toBe(100);
     expect(peaked.pending.peakExtraBytes).toBe(40);
+  });
+});
+
+describe('a scratch reservation that throws rolls back the first grant (PEWORK-1415)', () => {
+  /** The real ledger, whose second `tryReserve` throws; the first grant's `fail` is counted and may throw after it. */
+  const faulty = (boom: Error, cleanupError?: Error) => {
+    const ledger = new WorkspaceMemoryLedger(1000);
+    const fails: number[] = [];
+    let calls = 0;
+    const reserving: ReservingLedger = {
+      adopt: (identity, bytes) => ledger.adopt(identity, bytes),
+      tryReserve(finalBytes, peakExtraBytes) {
+        calls += 1;
+        if (calls === 2) throw boom;
+        const granted = ledger.tryReserve(finalBytes, peakExtraBytes);
+        if (!granted.ok) return granted;
+        const real = granted.reservation;
+        return {
+          ok: true,
+          reservation: {
+            get state() {
+              return real.state;
+            },
+            finalBytes: real.finalBytes,
+            peakExtraBytes: real.peakExtraBytes,
+            materialize: (identity: object) => real.materialize(identity),
+            cancel: () => real.cancel(),
+            drain: () => real.drain(),
+            fail() {
+              fails.push(real.finalBytes);
+              real.fail();
+              if (cleanupError) throw cleanupError;
+            },
+          } as unknown as Reservation,
+        };
+      },
+    };
+    return { ledger, reserving, fails };
+  };
+
+  const thrownBy = (run: () => unknown): unknown => {
+    try {
+      run();
+    } catch (error) {
+      return error;
+    }
+    throw new Error('expected a throw');
+  };
+
+  it('fails the first grant once and rethrows the original error', () => {
+    const boom = new Error('scratch reservation defect');
+    const { ledger, reserving, fails } = faulty(boom);
+    expect(thrownBy(() => reserveForHolderWithScratch(reserving, 100, 50, 40))).toBe(boom);
+    expect(fails).toEqual([100]);
+    expect(counts(ledger)).toEqual(ZERO);
+    ledger.assertConsistent();
+  });
+
+  it('keeps the original error when the rollback itself throws', () => {
+    const boom = new Error('scratch reservation defect');
+    const { ledger, reserving, fails } = faulty(boom, new Error('cleanup defect'));
+    expect(thrownBy(() => reserveForHolderWithScratch(reserving, 100, 50))).toBe(boom);
+    expect(fails).toEqual([100]);
+    expect(counts(ledger)).toEqual(ZERO);
   });
 });
 
