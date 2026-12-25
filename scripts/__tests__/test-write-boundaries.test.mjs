@@ -509,7 +509,7 @@ const REVIEWED = {
   },
   'merge-release.test.mjs': {
     scope: 'Git and filesystem fixtures use a unique temporary repository.',
-    patterns: `filesystem-write:mkdirSync=4 filesystem-write:mkdtempSync=1 filesystem-write:renameSync=2 filesystem-write:rmSync=1 filesystem-write:writeFileSync=21 subprocess:execFileSync=4 subprocess:spawnSync=6`,
+    patterns: `filesystem-write:mkdirSync=5 filesystem-write:mkdtempSync=1 filesystem-write:renameSync=2 filesystem-write:rmSync=1 filesystem-write:writeFileSync=24 subprocess:execFileSync=5 subprocess:spawnSync=8`,
   },
   'install-no-hooks.test.mjs': {
     scope:
@@ -791,7 +791,7 @@ const REVIEWED = {
   'worktree-inventory.test.mjs': {
     scope:
       'Writable databases are test fixtures; the machine session database is explicitly opened read-only. The Git wrapper moves a test ref during conflict analysis to verify commit pinning.',
-    patterns: `database-open:DatabaseSync:readOnly=3 database-open:DatabaseSync:write-capable=12 filesystem-write:chmodSync=4 filesystem-write:mkdirSync=4 filesystem-write:mkdtempSync=19 filesystem-write:rmSync=65 filesystem-write:writeFileSync=30 process-env-write:assignment:<computed>=2 process-env-write:delete:<computed>=2 process-env-write:assignment:PATH=2 subprocess:execFileSync=91`,
+    patterns: `database-open:DatabaseSync:readOnly=3 database-open:DatabaseSync:write-capable=12 filesystem-write:chmodSync=4 filesystem-write:mkdirSync=4 filesystem-write:mkdtempSync=19 filesystem-write:rmSync=65 filesystem-write:writeFileSync=31 process-env-write:assignment:<computed>=2 process-env-write:delete:<computed>=2 process-env-write:assignment:PATH=2 subprocess:execFileSync=91`,
   },
   'board-post-cap.test.mjs': {
     scope: 'Read-only document checks; no filesystem mutations, subprocesses, or database access.',
