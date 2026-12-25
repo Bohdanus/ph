@@ -1,12 +1,15 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { CANVAS_ANCHORS, type CanvasAnchor, canvasSizeRefusal } from '../../contexts/canvas-size.ts';
+import type { LayersRecord } from '../../contexts/layer-types.ts';
 import type { Size } from '../../contexts/general-types.ts';
 import { useDialogFocusContainment } from '../../hooks/useDialogFocusContainment.ts';
 import { DIALOG_SECONDARY_BUTTON, PRIMARY_BUTTON } from '../ToolbarsRight/buttonStyles.ts';
 
 interface CanvasSizeDialogProps {
   currentSize: Size;
+  /** Counted against the PSD pixel limit with the canvas. */
+  layers?: LayersRecord;
   /** Returns false when the document could not take the change; the dialog then stays open. */
   onApply: (size: Size, anchor: CanvasAnchor) => boolean;
   onClose: () => void;
@@ -31,7 +34,7 @@ const FIELD_CLASS =
 /** A field is kept as text, so it can be emptied or hold a lone minus sign while it is edited. */
 const parseField = (value: string) => (value.trim() === '' ? Number.NaN : Number(value));
 
-const CanvasSizeDialog = ({ currentSize, onApply, onClose }: CanvasSizeDialogProps) => {
+const CanvasSizeDialog = ({ currentSize, layers, onApply, onClose }: CanvasSizeDialogProps) => {
   const [width, setWidth] = useState(String(currentSize.width));
   const [height, setHeight] = useState(String(currentSize.height));
   const [relative, setRelative] = useState(false);
@@ -43,7 +46,7 @@ const CanvasSizeDialog = ({ currentSize, onApply, onClose }: CanvasSizeDialogPro
     width: parseField(width) + (relative ? currentSize.width : 0),
     height: parseField(height) + (relative ? currentSize.height : 0),
   };
-  const sizeRefusal = canvasSizeRefusal(size, currentSize);
+  const sizeRefusal = canvasSizeRefusal(size, currentSize, layers);
   const problem =
     sizeRefusal ??
     (applyFailed ? 'The canvas size could not be changed now. Finish the current edit, then try again.' : null);

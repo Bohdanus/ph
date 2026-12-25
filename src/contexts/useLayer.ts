@@ -2740,7 +2740,7 @@ export const useLayers = () => {
   const applyCanvasSize = (size: Size, anchor: CanvasAnchor): boolean => {
     const requested = getCurrentState();
     if (!isStoreMounted() || isDocumentGestureOpen() || !renderSnapshotIsCurrent(requested)) return false;
-    if (canvasSizeRefusal(size, requested.totalSize) !== null) return false;
+    if (canvasSizeRefusal(size, requested.totalSize, requested.layers) !== null) return false;
     if (size.width === requested.totalSize.width && size.height === requested.totalSize.height) return true;
     // A crop box is stored relative to the frame, so moving the frame would move it over the content.
     const toolArgs = currentArgsRef.current;
@@ -2749,6 +2749,8 @@ export const useLayers = () => {
     discardFilterGalleryDraftsBeforeLayerCommand();
     if (commitDirtyTool(false, undefined, { baseLayers: requested.layers }) === null) return false;
     const current = getCurrentState();
+    // The edit just committed can have enlarged a layer.
+    if (canvasSizeRefusal(size, current.totalSize, current.layers) !== null) return false;
     const currentFrame = current.documentFrame ?? documentFrameFromSize(current.totalSize);
     return commitDocumentFrame(current, canvasSizeFrame(currentFrame, size, anchor), { command: 'canvas-size' });
   };

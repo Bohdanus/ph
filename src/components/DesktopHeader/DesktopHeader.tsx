@@ -836,6 +836,7 @@ const DesktopHeader = () => {
           {canvasSizeFor !== null && (
             <CanvasSizeDialog
               currentSize={canvasSize.currentSize}
+              layers={canvasSize.layers}
               onApply={canvasSize.applyCanvasSize}
               onClose={() => setCanvasSizeFor(null)}
             />

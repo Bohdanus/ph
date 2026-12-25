@@ -84,7 +84,8 @@ nine anchors (`canvas-size.ts` — `CANVAS_ANCHORS`). No layer is resampled or r
 pixels outside a smaller canvas are kept, and added canvas is transparent, around a
 Background layer too. An odd change at a centred anchor puts the extra pixel on the right
 and bottom, for growth and for shrinking (this app's rule: Adobe does not document one).
-Growth past the PSD limits, 30,000 pixels per side or 67,108,864 in total, is refused.
+Growth past the PSD limits, 30,000 pixels per side or 67,108,864 in total, is refused. The
+total counts the canvas and every layer together, because autosave writes them all.
 
 `Image > Image Size` (`ImageSizeDialog.tsx`, `useLayer.ts` — `applyImageSize()`,
 `image-size.ts`) resamples the whole document to a width and height in pixels, percent, inches or centimetres,
@@ -100,7 +101,8 @@ count the document and all its layers together because autosave writes a PSD, an
 134,217,728 pixels for the old and new layers together (`raster-limits.ts` —
 `MAX_IMAGE_SIZE_PIXELS`). Undo, redo and entry toggles compute the resize again from
 the size the image then has, under the same limits; a step that would pass them is refused. A
-lasso that is not finished when the frame changes is dropped.
+lasso that is not finished when the frame changes is dropped. The Clone Stamp and Healing
+Brush forget their sampled source when the image is resampled, so it has to be clicked again.
 
 A document has a resolution in pixels per inch, or none (`document-resolution.ts` —
 `DocumentResolution`). It belongs to the document, changes no pixel, and is not a printer's DPI.
