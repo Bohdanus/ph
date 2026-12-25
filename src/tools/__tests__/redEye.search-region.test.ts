@@ -33,6 +33,38 @@ function crop(image: Image, region: { x: number; y: number; width: number; heigh
   return { width: region.width, height: region.height, data };
 }
 
+/**
+ * Index of the first byte where the two arrays differ, or -1. One pass with no per-byte assertion, so a
+ * whole raster compares cheaply and still names the first byte that differs.
+ */
+function firstByteDifference(actual: Uint8ClampedArray, expected: Uint8ClampedArray): number {
+  if (actual.length !== expected.length) return Math.min(actual.length, expected.length);
+  for (let index = 0; index < actual.length; index++) {
+    if (actual[index] !== expected[index]) return index;
+  }
+  return -1;
+}
+
+/** Index of the first byte outside `region` where `data` differs from `original`, or -1. */
+function firstOutsideDifference(
+  data: Uint8ClampedArray,
+  original: Uint8ClampedArray,
+  width: number,
+  region: { x: number; y: number; width: number; height: number }
+): number {
+  for (let pixel = 0; pixel < data.length / 4; pixel++) {
+    const x = pixel % width;
+    const y = Math.floor(pixel / width);
+    const inside = x >= region.x && x < region.x + region.width && y >= region.y && y < region.y + region.height;
+    if (inside) continue;
+    for (let channel = 0; channel < 4; channel++) {
+      const offset = pixel * 4 + channel;
+      if (data[offset] !== original[offset]) return offset;
+    }
+  }
+  return -1;
+}
+
 describe('the red-eye search region', () => {
   it('answers like the whole raster for clicks everywhere, edges and fractional positions included', () => {
     const sizes = [
@@ -43,13 +75,19 @@ describe('the red-eye search region', () => {
       [300, 260],
     ] as const;
     let changed = 0;
+    let compared = 0;
     sizes.forEach(([width, height], sizeIndex) => {
       const original = noise(width, height, 7 + sizeIndex);
-      const xs = [0, 0.4, 0.5, 1.5, width / 2 + 0.5, width - 1, width - 0.5, width - 0.01];
-      const ys = [0, 0.5, 2.49, height / 2, height - 1.5, height - 0.5, height - 0.01];
+      // Duplicates on tiny rasters (for example 0.5 twice) are dropped: each coordinate is one case.
+      const xs = [...new Set([0, 0.4, 0.5, 1.5, width / 2 + 0.5, width - 1, width - 0.5, width - 0.01])].filter(
+        (value) => value < width
+      );
+      const ys = [...new Set([0, 0.5, 2.49, height / 2, height - 1.5, height - 0.5, height - 0.01])].filter(
+        (value) => value >= 0 && value < height
+      );
       for (const pupilSize of [0, 50, 100]) {
-        for (const x of xs.filter((value) => value < width)) {
-          for (const y of ys.filter((value) => value >= 0 && value < height)) {
+        for (const x of xs) {
+          for (const y of ys) {
             const region = redEyeSearchRegion(original, { x, y }, pupilSize)!;
             const full = { ...original, data: original.data.slice() };
             const fullResult = correctRedEyePixels(full, { x, y }, pupilSize, 60, 2);
@@ -65,19 +103,16 @@ describe('the red-eye search region', () => {
 
             const at = `${width}x${height} pupil ${pupilSize} at ${x},${y}`;
             expect(partResult, at).toEqual(fullResult);
-            expect(part.data, at).toEqual(crop(full, region).data);
+            expect(firstByteDifference(part.data, crop(full, region).data), `${at}: region byte`).toBe(-1);
             // Nothing outside the square was touched by the whole-raster correction.
-            const outside = { ...full, data: full.data.slice() };
-            for (let row = 0; row < region.height; row++) {
-              const start = ((region.y + row) * width + region.x) * 4;
-              outside.data.set(original.data.subarray(start, start + region.width * 4), start);
-            }
-            expect(outside.data, at).toEqual(original.data);
+            expect(firstOutsideDifference(full.data, original.data, width, region), `${at}: outside byte`).toBe(-1);
+            compared++;
             if (fullResult.status === 'changed') changed++;
           }
         }
       }
     });
+    expect(compared).toBeGreaterThan(0);
     expect(changed).toBeGreaterThan(100);
   });
 

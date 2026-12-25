@@ -279,8 +279,8 @@ const REVIEWED = {
   },
   'ci-bisect-hardening.test.mjs': {
     scope:
-      'Throwaway git repositories and a bisect wrapper script are written only inside unique OS temporary directories created by the shared fixture and removed afterwards; spawned children are the bisect CLI with fixed arguments and bash running that temporary wrapper.',
-    patterns: `filesystem-write:writeFileSync=4 filesystem-write:chmodSync=1 subprocess:spawnSync=2`,
+      'Throwaway git repositories (a shared fixture builds them in unique OS temporary directories, removed afterwards), a bisect wrapper script, counter files and a symlinked or junctioned directory are created only inside unique OS temporary directories that the test removes. The file writes into those repositories are fixture commits, a tracked-file edit, untracked files such as a note in the runner state directory or a file a bisected commit would overwrite, entries in the repository exclude file, the recorded bisect log (rewritten to tamper with it or to look like an older runner wrote it) and a stale Git index lock that the test removes itself. The tests also create a directory beside the state directory and a link to a second temporary directory to check that the runner refuses to write through links. Spawned children are the bisect CLI and the safety guard with fixed arguments, and bash running a temporary wrapper inside a throwaway repository; the bisected test scripts are shell snippets that run only in those repositories or write to counter files in a temporary directory.',
+    patterns: `filesystem-write:writeFileSync=15 filesystem-write:chmodSync=1 filesystem-write:rmSync=2 filesystem-write:symlinkSync=4 filesystem-write:mkdirSync=1 subprocess:spawnSync=6`,
   },
   'ci-issue-detect.test.mjs': {
     scope:
@@ -1041,10 +1041,19 @@ const REVIEWED = {
       'Main landing alert tests create temporary Git repositories and spawn child processes under unique OS temporary directories; cleaned up in afterEach.',
     patterns: `filesystem-write:linkSync=1 filesystem-write:mkdirSync=7 filesystem-write:mkdtempSync=28 filesystem-write:renameSync=1 filesystem-write:rmSync=2 filesystem-write:symlinkSync=2 filesystem-write:utimesSync=1 filesystem-write:writeFileSync=25 subprocess:spawn=2 subprocess:spawnSync=19`,
   },
+  'main-landing-refreeze-landed.open-defect.test.mjs': {
+    scope:
+      'Open-defect tripwires for the ordinary land path when only the refreeze fails: temporary Git repositories with fabricated lease records under unique OS temporary directories (mkdtempSync), a shell stand-in for git that fails one read, and cleanup in afterEach.',
+    patterns: `filesystem-write:chmodSync=1 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=5 filesystem-write:writeFileSync=11 subprocess:spawnSync=2`,
+  },
+  'blocked-recovery-status-summary.review.test.mjs': {
+    scope: 'Pure functions over in-memory prepared-merge states; no filesystem, network or subprocess operations.',
+    patterns: ``,
+  },
   'main-landing-blocked-recovery.test.mjs': {
     scope:
-      'Blocked-landing recovery tests create temporary Git repositories with fabricated lease records under unique OS temporary directories (mkdtempSync). afterEach thaws their recovery replacements before removing the fixtures.',
-    patterns: `filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=8 filesystem-write:writeFileSync=21 subprocess:spawnSync=3`,
+      'Blocked-landing recovery tests create temporary Git repositories with fabricated lease records under unique OS temporary directories (mkdtempSync). afterEach thaws their recovery replacements before removing the fixtures. The prepared-merge status tests also bump file modification times (utimesSync) and put an executable shell stand-in for git, made with chmodSync, ahead of the real one on PATH.',
+    patterns: `filesystem-write:chmodSync=1 filesystem-write:mkdirSync=5 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=14 filesystem-write:utimesSync=1 filesystem-write:writeFileSync=35 subprocess:spawnSync=4`,
   },
   'kilo-project-boundary.test.mjs': {
     scope:
