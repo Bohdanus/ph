@@ -449,27 +449,33 @@ describe('activateFromShell', () => {
     expect(env.calls).toEqual([]);
   });
 
-  it('a plain switch to another photo while one is coming back does not publish that other one', async () => {
-    const env = twoPhotos();
-    const added = { id: '' };
-    act(() => {
-      const outcome = env.binding.addPhoto({ label: 'c', payload: replacePayload(`${env.docA}-c`) });
-      if (outcome.ok) added.id = outcome.sessionId;
-    });
-    closeActive(env, added.id);
-    let running!: Promise<unknown>;
-    let plain!: Promise<unknown>;
-    await act(async () => {
-      running = env.binding.activateFromShell(env.a);
-      plain = env.binding.workspace.switchTo(env.b);
-      await Promise.all([running, plain]);
-    });
+  it.each([['the same'], ['another']])(
+    'a plain switch to %s photo while one is coming back is refused and disturbs nothing',
+    async (which) => {
+      const env = twoPhotos();
+      const added = { id: '' };
+      act(() => {
+        const outcome = env.binding.addPhoto({ label: 'c', payload: replacePayload(`${env.docA}-c`) });
+        if (outcome.ok) added.id = outcome.sessionId;
+      });
+      closeActive(env, added.id);
+      const ledger = installLedger(needed * 2);
+      let running!: Promise<unknown>;
+      let plain!: Promise<unknown>;
+      let heldWhileComingBack = 0;
+      await act(async () => {
+        running = env.binding.activateFromShell(env.a);
+        plain = env.binding.workspace.switchTo(which === 'the same' ? env.a : env.b);
+        heldWhileComingBack = ledger.snapshot().openReservations;
+        await Promise.all([running, plain]);
+      });
 
-    await expect(running).resolves.toEqual({ ok: false, reason: 'superseded' });
-    await expect(plain).resolves.toMatchObject({ ok: false });
-    expect(env.result.current.store.isWorkspaceShell()).toBe(true);
-    expect(env.snapshot().activeId).toBeNull();
-  });
+      await expect(plain).resolves.toEqual({ ok: false, reason: 'no-active-session' });
+      await expect(running).resolves.toMatchObject({ ok: true });
+      expect(heldWhileComingBack).toBe(1);
+      expect(env.snapshot().activeId).toBe(env.a);
+    }
+  );
 
   it('a plain switch cannot leave the shell, because it asked for no memory', async () => {
     const env = twoPhotos();
@@ -578,6 +584,8 @@ describe('ordinary close of the active photo asks for memory before it switches'
     await expect(activate(env, env.a)).resolves.toEqual({ ok: true });
 
     await expect(closeOrdinary(env, env.a)).resolves.toEqual({ ok: false, reason: 'neighbor-failed' });
+    // Nor into the shell: the only photo left there could not be opened again.
+    expect(closeActive(env, env.a)).toEqual({ ok: false, reason: 'no-survivor' });
     expect(env.live().documentId).toBe(env.docA);
 
     await expect(closeOrdinary(env, env.b)).resolves.toMatchObject({ ok: true });

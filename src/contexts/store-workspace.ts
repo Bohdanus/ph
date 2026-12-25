@@ -229,7 +229,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     /** With nothing active a plain switch is refused as such, before it prepares anything: it has asked for no memory. */
     switchTo: (target) => {
       const snapshot = registry.getSnapshot();
-      if (activating === null && snapshot.activeId === null && getSession(snapshot, target))
+      if (snapshot.activeId === null && getSession(snapshot, target))
         return Promise.resolve({ ok: false, reason: 'no-active-session' });
       return registry.switchTo(target);
     },
@@ -274,7 +274,9 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     const { documentId } = record.data;
     const live = host.getCurrentState();
     if (live.documentId !== documentId) return { ok: false, reason: 'live-mismatch' };
-    if (snapshot.sessions.length < 2) return { ok: false, reason: 'no-survivor' };
+    // A photo whose release failed cannot be opened again, so it leaves nothing to go back to.
+    const survives = snapshot.sessions.some((s) => s.id !== record.id && !failedReleases.has(s.data.documentId));
+    if (!survives) return { ok: false, reason: 'no-survivor' };
     if (!getWorkspaceLedger()) return { ok: false, reason: 'no-ledger' };
 
     const refused = new Error('the store refused to park the photo');
@@ -326,7 +328,8 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       } catch (error) {
         return { ok: false, reason: 'prepare-failed', error };
       }
-      const switched = await workspace.switchTo(record.id);
+      // The registry's own switch: the public one is refused with nothing active, even while this one is running.
+      const switched = await registry.switchTo(record.id);
       published = switched.ok;
       return switched;
     } finally {
