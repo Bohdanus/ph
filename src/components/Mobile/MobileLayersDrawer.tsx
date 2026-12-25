@@ -13,6 +13,7 @@ import { RENAME_LAYER_ACTION, SET_LAYER_OPACITY_ACTION } from '../../util/consta
 import { useModalA11y } from './useModalA11y.ts';
 import { useParkedShell } from '../../contexts/WorkspaceContext.tsx';
 import { PARKED_SHELL_NEW_OPEN_REASON } from '../Common/parked-shell-reason.ts';
+import { beginLayerWork } from '../../hooks/layer-work.ts';
 import { LayerBlendModeSelect, LayerLockToggle } from '../SidebarRight/LayersTab.tsx';
 import ConfirmDialog from '../ConfirmDialog/ConfirmDialog.tsx';
 import LayerThumbnail from '../SidebarRight/LayerThumbnail.tsx';
@@ -91,6 +92,10 @@ export const MobileLayersDrawer: React.FC<MobileLayersDrawerProps> = ({ isOpen, 
     opacityPointerOwnerRef.current = null;
     opacityInputPointerIdRef.current = null;
   }, [layers]);
+
+  // The photo stays on screen while a name is being typed: leaving would drop the draft.
+  const isRenaming = isOpen && editingLayerId !== null && layers[editingLayerId] !== undefined;
+  useLayoutEffect(() => (isRenaming ? beginLayerWork(documentId) : undefined), [documentId, isRenaming]);
 
   useModalA11y(isDrawerModalOpen, onClose, panelRef);
 

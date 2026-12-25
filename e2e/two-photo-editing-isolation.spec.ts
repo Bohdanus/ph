@@ -696,4 +696,182 @@ test.describe('editing two photos', () => {
     await show(page, 1, PIXELS_B, 'B stays rewound');
     await expect(getRedoButton(page)).toBeEnabled();
   });
+
+  test('a layer name being typed keeps its photo on screen until it is entered', async ({ page }, testInfo) => {
+    await openA(page, testInfo);
+    await addBHeld(page, testInfo);
+    const name = page.getByTestId('layer-name');
+    await name.dblclick();
+    await page.keyboard.type('Sky');
+    await page.evaluate(() => (globalThis as unknown as { releaseAdd: () => void }).releaseAdd());
+    await expect(page.getByText('Finish the current edit before adding another photo.')).toBeVisible();
+    await expect(name).toBeFocused();
+    await page.keyboard.type(' line');
+    await page.keyboard.press('Enter');
+    await expect(name).toHaveText('Sky line');
+    await addB(page, testInfo);
+    await expect(name).not.toContainText('Sky');
+    await expect(getUndoButton(page)).toBeDisabled();
+    await name.dblclick();
+    await page.keyboard.type('Sea');
+    await show(page, 0, PIXELS_A, 'A');
+    await expect(name).toHaveText('Sky line');
+    await getUndoButton(page).click();
+    await expect(name).not.toContainText('Sky');
+    await expect(getUndoButton(page)).toBeDisabled();
+    await show(page, 1, PIXELS_B, 'B');
+    await expect(name).toHaveText('Sea');
+  });
+
+  test('a Zoom slider held while the other photo is chosen does not zoom that one', async ({ page }, testInfo) => {
+    await openA(page, testInfo);
+    await addB(page, testInfo);
+    await clickToolButton(page, 'zoom');
+    const slider = page.locator('#view-zoom-slider');
+    const opened = await slider.inputValue();
+    await show(page, 0, PIXELS_A, 'A');
+    await clickToolButton(page, 'zoom');
+    const box = (await slider.boundingBox())!;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(box.x + box.width * 0.5, y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.3, y, { steps: 3 });
+    await expect(slider).not.toHaveValue(opened);
+    // As a second finger would.
+    await page.evaluate(() => (document.querySelectorAll('[role=tab]')[1] as HTMLElement).click());
+    await expect(tab(page, 1)).toHaveAttribute('aria-selected', 'true');
+    await expect(slider).toHaveValue(opened);
+    await page.mouse.move(box.x + box.width * 0.9, y, { steps: 4 });
+    await page.mouse.up();
+    await expect(slider).toHaveValue(opened);
+  });
+
+  test('wheel zoom and pan stay with the photo under the pointer', async ({ page }, testInfo) => {
+    await openA(page, testInfo);
+    await clickToolButton(page, 'hand');
+    const release = await addBHeld(page, testInfo);
+    const root = (await page.getByTestId('canvas-gesture-root').boundingBox())!;
+    const wheel = async (x: number, y: number, zoom: boolean) => {
+      await page.mouse.move(root.x + root.width / 2, root.y + root.height / 2);
+      if (zoom) await page.keyboard.down('Control');
+      await page.mouse.wheel(x, y);
+      if (zoom) await page.keyboard.up('Control');
+    };
+    const first = await shownView(page);
+    await wheel(0, 120, true);
+    await wheel(-40, -30, false);
+    await expect.poll(async () => (await shownView(page)).x).toBe(40);
+    const viewA = await shownView(page);
+    expect(viewA.width).toBeLessThan(first.width);
+    await release();
+    await clickToolButton(page, 'hand');
+    const fresh = await shownView(page);
+    expect(fresh).toMatchObject({ x: 0, y: 0 });
+    await wheel(15, 0, false);
+    await expect.poll(async () => (await shownView(page)).x).toBe(-15);
+    await show(page, 0, PIXELS_A, 'A');
+    await clickToolButton(page, 'hand');
+    await expect.poll(() => shownView(page)).toEqual(viewA);
+  });
+
+  for (const [menu, item] of [
+    ['noise', 'median'],
+    ['blur', 'gaussian-blur'],
+  ] as const) {
+    test(`${item} applied just before the other photo is chosen lands on its own photo once`, async ({
+      page,
+    }, testInfo) => {
+      await openA(page, testInfo);
+      await addB(page, testInfo);
+      await show(page, 0, PIXELS_A, 'A');
+      await page.getByTestId('header-filter-menu-button').click();
+      await page.getByTestId(`filter-menu-${menu}-button`).click();
+      await page.getByTestId(`filter-menu-${item}-button`).click();
+      await expect(page.getByTestId('filter-dialog-ok')).toBeEnabled();
+      await page.evaluate(() => {
+        (document.querySelector('[data-testid=filter-dialog-ok]') as HTMLElement).click();
+        (document.querySelectorAll('[role=tab]')[1] as HTMLElement).click();
+      });
+      await expect(page.getByTestId('filter-dialog')).toHaveCount(0);
+      await show(page, 1, PIXELS_B, 'B is not filtered');
+      await expect(getUndoButton(page)).toBeDisabled();
+      await tab(page, 0).click();
+      await changedCanvas(page, PIXELS_A, 'A is filtered');
+      await getUndoButton(page).click();
+      await expectCanvas(page, PIXELS_A, 'one Undo takes it away');
+      await expect(getUndoButton(page)).toBeDisabled();
+    });
+  }
+
+  test('a save still being written when the other photo is chosen writes its own photo', async ({ page }, testInfo) => {
+    await openA(page, testInfo);
+    const a1 = await stroke(page, '#ff0000', 8, PIXELS_A);
+    await addB(page, testInfo);
+    const b1 = await stroke(page, '#00ffff', 30, PIXELS_B);
+    await show(page, 0, a1, 'A');
+    await openSaveDialog(page);
+    await fillSaveDialog(page, 'held-a', PNG_EXPORT.label);
+    const downloading = page.waitForEvent('download');
+    await page.evaluate(() => {
+      // The encoder waits until B is on screen.
+      const encode = HTMLCanvasElement.prototype.toBlob;
+      HTMLCanvasElement.prototype.toBlob = function (...args) {
+        HTMLCanvasElement.prototype.toBlob = encode;
+        (document.querySelectorAll('[role=tab]')[1] as HTMLElement).click();
+        setTimeout(() => encode.apply(this, args), 500);
+      };
+    });
+    await page.getByTestId('save-dialog-submit-button').click();
+    await expect(tab(page, 1)).toHaveAttribute('aria-selected', 'true');
+    const saved = testInfo.outputPath('held-a.png');
+    const download = await downloading;
+    expect(download.suggestedFilename()).toBe('held-a.png');
+    await download.saveAs(saved);
+    const raw = await sharp(await readFile(saved))
+      .ensureAlpha()
+      .raw()
+      .toBuffer();
+    expect(raw.equals(Buffer.from(a1))).toBe(true);
+    await expectCanvas(page, b1, 'B');
+    await expect(tab(page, 1).getByTestId('photo-carousel-dirty')).toHaveCount(1);
+    await expect(tab(page, 1)).not.toContainText('held-a');
+  });
+
+  test('Free Transform and an eye pressed on one photo change nothing on the next', async ({ page }, testInfo) => {
+    await openA(page, testInfo);
+    await addB(page, testInfo);
+    await show(page, 0, PIXELS_A, 'A');
+    await page.getByTestId('header-edit-menu-button').click();
+    await page.getByTestId('edit-menu-free-transform-button').click();
+    const rotate = page.locator('#rotate-slider');
+    await expect(rotate).toBeVisible();
+    const box = (await rotate.boundingBox())!;
+    await page.mouse.move(box.x + box.width * 0.5, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.7, box.y + box.height / 2, { steps: 4 });
+    const chooseB = () => page.evaluate(() => (document.querySelectorAll('[role=tab]')[1] as HTMLElement).click());
+    await chooseB();
+    await expect(page.getByRole('alert')).toContainText('Finish the current edit');
+    await expect(tab(page, 0)).toHaveAttribute('aria-selected', 'true');
+    await page.mouse.up();
+    await expect(getUndoButton(page)).toBeEnabled();
+    await show(page, 1, PIXELS_B, 'B is not turned');
+    await expect(getUndoButton(page)).toBeDisabled();
+    await tab(page, 0).click();
+    await changedCanvas(page, PIXELS_A, 'A is turned');
+    await getUndoButton(page).click();
+    await expectCanvas(page, PIXELS_A, 'A straight again');
+    await expect(getUndoButton(page)).toBeDisabled();
+
+    const eye = (await page.getByRole('button', { name: 'Hide layer' }).boundingBox())!;
+    await page.mouse.move(eye.x + eye.width / 2, eye.y + eye.height / 2);
+    await page.mouse.down();
+    await chooseB();
+    await expect(tab(page, 1)).toHaveAttribute('aria-selected', 'true');
+    await page.mouse.up();
+    await expectCanvas(page, PIXELS_B, 'B stays visible');
+    await expect(getUndoButton(page)).toBeDisabled();
+    await show(page, 0, PIXELS_A, 'A stays visible');
+    await expect(getUndoButton(page)).toBeDisabled();
+  });
 });
