@@ -265,6 +265,44 @@ describe('an edit of the pixels, then a rotated crop, through undo and redo', ()
   });
 });
 
+// On a high-density screen a tool's raster has more pixels than the layer is large.
+describe('a high-density layer, turned by a crop', () => {
+  it('has the same geometry with and without an undo and redo before the crop', async () => {
+    const original = window.devicePixelRatio;
+    Object.defineProperty(window, 'devicePixelRatio', { value: 2, configurable: true });
+    try {
+      const turned: unknown[] = [];
+      for (const navigate of [false, true]) {
+        const hook = mount(`raster-hold-density-${navigate}`);
+        vi.spyOn(toolProcessors.draw, 'imageProcessor').mockImplementation(((params: {
+            size: Size;
+            backingScale?: number;
+          }) =>
+          () => {
+            const scale = params.backingScale ?? 1;
+            const out = new SoftCanvas(params.size.width * scale, params.size.height * scale);
+            out.data.fill(123);
+            return [out as unknown as BitmapSource];
+          }) as never);
+        await run(() =>
+          hook.result.current.layers.createLayerFromTool({
+            args: { toolName: 'draw' } as never,
+            pos: { x: 10, y: 12, width: 8, height: 4 },
+          })
+        );
+        const id = hook.result.current.store.activeLayerId!;
+        if (navigate) await undoRedo(hook);
+        await crop(hook, 90);
+        const layer = hook.result.current.store.layers[id]!;
+        turned.push({ pos: layer.pos, presentationBounds: layer.presentationBounds });
+      }
+      expect(turned[1]).toEqual(turned[0]);
+    } finally {
+      Object.defineProperty(window, 'devicePixelRatio', { value: original, configurable: true });
+    }
+  });
+});
+
 describe('an edit that follows undo and redo', () => {
   it.each([
     ['a move', move],
