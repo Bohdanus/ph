@@ -352,6 +352,12 @@ export const FileProvider = ({ children }: FileProviderProps) => {
     (snapshot: StoreData | null): StoreData | null => (latestStoreRef.current ? snapshot : null),
     []
   );
+  // PEWORK-581: asked before a dialog or picker is shown and before a picked file is decoded. The app's store sits below
+  // this provider, so the question reaches it over the same bridge as the live state.
+  const isWorkspaceShell = useCallback(
+    () => (latestStoreRef.current?.isWorkspaceShell ?? liveStoreReaderRef.current?.isWorkspaceShell)?.() === true,
+    []
+  );
   const fileInputRef = useRef<HTMLInputElement>(null);
   const fileInputStoreSnapshotRef = useRef<FileInputStoreSnapshot | null>(null);
 
@@ -417,6 +423,11 @@ export const FileProvider = ({ children }: FileProviderProps) => {
     // No request is waiting (it was superseded, cancelled or the provider is going away): nothing can publish this
     // file, so it is not decoded either.
     if (!resolver) return;
+    // The photo may have been parked while the picker was open: nothing can take this file, so it is not decoded.
+    if (isWorkspaceShell()) {
+      resolver(null);
+      return;
+    }
 
     try {
       resolver(await loadDocumentFile(file));
@@ -430,12 +441,13 @@ export const FileProvider = ({ children }: FileProviderProps) => {
     // One New dialog at a time. A second request while one is shown is refused with null instead of overwriting the
     // first resolver: overwritten, the first caller would never settle and Create could only reach the newer one
     // (PEWORK-613). The refused caller treats it like a cancel; the shown dialog keeps its own request.
-    if (newResolverRef.current) return Promise.resolve<NewDocumentBlankParams | null>(null);
+    // No dialog in the workspace shell either, which can create nothing.
+    if (newResolverRef.current || isWorkspaceShell()) return Promise.resolve<NewDocumentBlankParams | null>(null);
     setShowNewDialog(true);
     return new Promise<NewDocumentBlankParams | null>((resolve) => {
       newResolverRef.current = resolve;
     });
-  }, []);
+  }, [isWorkspaceShell]);
 
   // A provider that goes away with a New dialog waiting settles that request as cancelled rather than leaving the
   // caller's promise pending for good.
@@ -453,8 +465,9 @@ export const FileProvider = ({ children }: FileProviderProps) => {
       // A request still waiting for a picker that reported neither a choice nor a cancel is superseded by this one
       // and settles with null; it is never overwritten and left hanging.
       const input = fileInputRef.current;
-      if (!input) {
-        // No picker exists (the provider is unmounted): settle now rather than leave the request hanging.
+      if (!input || isWorkspaceShell()) {
+        // No picker exists (the provider is unmounted), or the workspace shell can open nothing: settle now rather than
+        // leave the request hanging.
         resolve(null);
         return;
       }
@@ -464,7 +477,7 @@ export const FileProvider = ({ children }: FileProviderProps) => {
       // trigger file picker
       input.click();
     });
-  }, [takeWaitingUpload]);
+  }, [isWorkspaceShell, takeWaitingUpload]);
 
   const openSaveImageDialog = useCallback(
     (input: ImageSaveInput) => {

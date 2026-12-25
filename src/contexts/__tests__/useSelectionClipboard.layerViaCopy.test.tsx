@@ -49,6 +49,7 @@ vi.mock('../StoreContext.tsx', () => ({
       canvasRef: storeState.canvasRef,
       getCurrentState: () => storeState,
       isStoreMounted: () => storeState.isStoreMounted,
+      isWorkspaceShell: () => false,
       documentId: storeState.documentId,
       documentRevision: storeState.documentRevision,
       documentFrame: storeState.documentFrame,

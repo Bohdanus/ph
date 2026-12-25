@@ -10,6 +10,7 @@ const storeState = vi.hoisted(() => ({
   hasUnsavedChanges: false,
   currentArgs: { current: { toolName: 'draw' } as ToolArgs },
   previewLayers: { current: {} as Record<string, unknown> },
+  isWorkspaceShell: () => false,
 }));
 
 vi.mock('../StoreContext.tsx', () => ({ useStore: () => [storeState, vi.fn()] }));

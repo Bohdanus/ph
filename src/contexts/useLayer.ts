@@ -319,6 +319,7 @@ export const useLayers = () => {
       canvasRef,
       getCurrentState,
       isStoreMounted,
+      isWorkspaceShell,
       toolOverlayRef,
       layers,
       activeLayerId,
@@ -550,6 +551,8 @@ export const useLayers = () => {
     insertAfterLayerId?: LayerId,
     newDocumentOptions: { hasUnsavedChanges?: boolean } = { hasUnsavedChanges: true }
   ) => {
+    // PEWORK-581: the store refuses both a new document and a new layer in the workspace shell.
+    if (isWorkspaceShell()) return;
     if ('size' in params && params.size.width > 0 && params.size.height > 0) {
       assertWithinDocumentPixelBudget(params.size, 'Document');
     }
@@ -623,6 +626,8 @@ export const useLayers = () => {
     // path decides whether to publish it. Do not let an append commit that draft
     // or change activeLayerId underneath the gesture.
     if (!replaceDocument && isDocumentGestureOpen()) return false;
+    // PEWORK-581: the store refuses the layer in the workspace shell, so materialize nothing and report nothing added.
+    if (isWorkspaceShell()) return false;
 
     const requestState = getCurrentState();
     const requestDocumentId = requestState.documentId;
@@ -661,6 +666,8 @@ export const useLayers = () => {
         latestState.documentId === requestDocumentId && latestState.documentRevision === requestDocumentRevision;
       if (
         !isStoreMounted() ||
+        // Parked while the raster was materialized: a replacement has no request identity of its own to catch this.
+        isWorkspaceShell() ||
         (isCurrentRequest && !isCurrentRequest()) ||
         (!replaceDocument && (!requestIsCurrent || isDocumentGestureOpen()))
       ) {

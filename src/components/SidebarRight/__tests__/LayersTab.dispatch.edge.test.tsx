@@ -19,6 +19,7 @@ type StoreWithDispatch = MockStoreState & {
   dispatch: ReturnType<typeof vi.fn>;
   getCurrentState: () => StoreWithDispatch;
   isStoreMounted: () => boolean;
+  isWorkspaceShell: () => boolean;
 };
 
 const { storeRef } = vi.hoisted(() => ({
@@ -57,6 +58,7 @@ function seedStore(overrides: Partial<MockStoreState> = {}) {
   } as unknown as StoreWithDispatch;
   state.getCurrentState = () => state;
   state.isStoreMounted = () => true;
+  state.isWorkspaceShell = () => false;
   storeRef.current = state;
   return state;
 }

@@ -59,6 +59,7 @@ const storeState = vi.hoisted(
       // throw inside the predicate instead of describing the document. Empty means "no live tool
       // transaction", which is the default state of a document at rest.
       previewLayers: { current: {} },
+      isWorkspaceShell: () => false,
       layers: {},
       selections: [],
       documentId: 'document-1',

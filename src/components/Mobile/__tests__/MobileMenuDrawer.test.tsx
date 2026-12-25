@@ -30,6 +30,7 @@ const storeStateMock = vi.hoisted(() => ({
   // question is asked, and a plain object would make the whole tree see an in-flight preview
   // transaction — a prompt with no possible answer but "Discard".
   previewLayers: { current: {} as Record<string, unknown> },
+  isWorkspaceShell: () => false,
   fileName: 'photo.jpg',
   totalSize: { width: 800, height: 600 },
   hasImage: true,

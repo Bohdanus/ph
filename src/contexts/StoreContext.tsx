@@ -1707,8 +1707,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       historyReplayAttemptDocumentRevisionRef.current = null;
     }
   };
-  const isWorkspaceShell = () =>
-    latestStateRef.current.documentId === UNINITIALIZED_DOCUMENT_ID && parkedDocumentIdsRef.current.size > 0;
+  // Stable, and reads refs only, so a route may keep it across renders and ask it again after an await.
+  const isWorkspaceShell = useCallback(
+    () => latestStateRef.current.documentId === UNINITIALIZED_DOCUMENT_ID && parkedDocumentIdsRef.current.size > 0,
+    []
+  );
   // For the effect cleanups below, which run after the dispatcher has moved on: a document that left the render may be parked,
   // or already live again (parked and reactivated before React flushed the cleanup). At unmount the live one goes too.
   const isStillOpen = useCallback(

@@ -105,6 +105,7 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
       totalSize,
       documentFrame,
       viewState,
+      isWorkspaceShell,
     },
   ] = useStore();
   const { theme } = useTheme();
@@ -325,8 +326,9 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
       setIsDragging(false);
       const file = event.dataTransfer.files?.[0];
       if (!file) return;
-      // Refused before any decode: with photos parked and none active the file would have no session (PEWORK-1421).
-      if (parkedShell) {
+      // Refused before any decode: with photos parked and none active the file would have no session (PEWORK-1421). The
+      // store is asked too (PEWORK-581), since it is what refuses the document.
+      if (parkedShell || isWorkspaceShell()) {
         setDropRefused(true);
         return;
       }
