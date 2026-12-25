@@ -7,7 +7,12 @@ import { usePaintStroke } from '../../hooks/usePaintStroke.ts';
 import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
 import { processorPresentationBounds } from '../../contexts/presentation-evaluator.ts';
 import { documentPointToLayerLocal, documentPointsToLayerLocal } from '../../util/layer-space.ts';
-import { canvasToDocumentPoint, documentFrameFromSize, documentToCanvasPoint } from '../../contexts/document-frame.ts';
+import {
+  canvasToDocumentPoint,
+  documentFrameFromSize,
+  documentToCanvasPoint,
+  documentFrameSize,
+} from '../../contexts/document-frame.ts';
 import type { DocumentFrame } from '../../contexts/document-frame.ts';
 import type { Point } from '../../contexts/general-types.ts';
 import { normalizeCloneStampFlow, type CloneStampSample, type CloneStampToolArgs } from '../../tools/cloneStamp.ts';
@@ -453,7 +458,8 @@ export const CloneStampToolArea = ({ className, overlayCtxRef }: cloneStampToolA
         message: 'Clone Stamp cannot sample other layers onto a transformed layer. Set Sample to Current Layer.',
       };
     }
-    if (!isRasterSelectionSizeWithinBudget(documentFrame.width, documentFrame.height)) {
+    const composite = documentFrameSize(documentFrame);
+    if (!isRasterSelectionSizeWithinBudget(composite.width, composite.height)) {
       return {
         code: 'over-pixel-limit',
         message: 'This document is too large to sample other layers. Set Sample to Current Layer.',

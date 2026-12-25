@@ -36,11 +36,14 @@ vi.mock('../../../contexts/useCurrentTool.tsx', async (importOriginal) => {
   return { ...actual, useCurrentTool: () => ({ toolArgs: toolState.toolArgs }) };
 });
 
-const budget = vi.hoisted(() => ({ over: false }));
+const budget = vi.hoisted(() => ({ over: false, stagingCap: null as number | null }));
 vi.mock('../../../util/selection-mask.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../util/selection-mask.ts')>();
   return {
     ...actual,
+    get MAX_RASTER_SELECTION_PIXELS() {
+      return budget.stagingCap ?? actual.MAX_RASTER_SELECTION_PIXELS;
+    },
     isRasterSelectionSizeWithinBudget: (width: number, height: number) =>
       !budget.over && actual.isRasterSelectionSizeWithinBudget(width, height),
   };
@@ -209,6 +212,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  budget.stagingCap = null;
   resetDocumentGestures();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -442,6 +446,38 @@ describe('Paint Bucket All Layers', () => {
 
     expect(now().store.history).toHaveLength(entries);
     expect(consoleError).toHaveBeenCalledWith(FILL_TOOL_ALL_LAYERS_UNAVAILABLE, expect.any(String), expect.any(Error));
+  });
+
+  it.each([
+    ['All Layers on', bucket(), /layer is too large to fill/],
+    ['All Layers off', bucket({ sampleAllLayers: false }), /layer is too large to fill/],
+    ['the Magic Eraser', bucket({ toolName: 'magic-eraser' }), /layer is too large to erase/],
+  ])('says why when the active layer itself is over the staging cap: %s', async (_name, args, message) => {
+    const env = await openDocument();
+    env.arm(args);
+    const history = now().store.history.length;
+    budget.stagingCap = 40;
+
+    await env.click(0, 0);
+
+    expect(now().status?.refusal.code).toBe('over-pixel-limit');
+    expect(now().status?.refusal.message).toMatch(message);
+    expect(now().store.history).toHaveLength(history);
+  });
+
+  it('fills a document whose frame is fractional and within the budget', async () => {
+    const env = await openDocument();
+    env.arm(bucket());
+    act(() =>
+      now().dispatch({ type: 'BATCH_UPDATES', payload: { documentFrame: { x: 0, y: 0, width: 7.5, height: 6 } } })
+    );
+    env.arm(bucket());
+    const history = now().store.history.length;
+
+    await env.click(0, 0);
+
+    expect(now().status?.refusal.code).not.toBe('over-pixel-limit');
+    expect(now().store.history).toHaveLength(history + 1);
   });
 
   it('says why, with no history, when the document is too large to sample all layers', async () => {
