@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useEditorWorkspace } from '../../contexts/WorkspaceContext.tsx';
 import { useStore } from '../../contexts/StoreContext.tsx';
+import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import { getWorkspaceLedger } from '../../contexts/open-admission-gate.ts';
 import PhotoCarousel from './PhotoCarousel.tsx';
 import { displayLabels } from './photoLabels.ts';
@@ -28,6 +29,7 @@ type Offer = Readonly<{ sessionId: string; documentId: string; neighbor: string 
 export default function WorkspaceCarousel() {
   const owner = useEditorWorkspace();
   const [store] = useStore();
+  const { toolArgs } = useCurrentTool();
   const snapshot = useSyncExternalStore(
     owner.workspace.subscribe,
     owner.workspace.getSnapshot,
@@ -200,7 +202,7 @@ export default function WorkspaceCarousel() {
   };
 
   const discards = live.hasUnsavedChanges;
-  const losesCrop = hasPendingCrop(store.currentArgs.current);
+  const losesCrop = hasPendingCrop(toolArgs);
   const offerWording =
     offer &&
     (discards

@@ -275,18 +275,28 @@ test.describe('what is unfinished when the active photo is closed at the memory 
     const close = page.getByRole('button', { name: 'Close first.png and discard unsaved changes' });
     const first = page.getByRole('tab', { name: /^first\.png/ });
 
-    await clickToolButton(page, 'crop');
-    await expect(page.locator('.cursor-crop')).toBeVisible();
-    await page.mouse.move(...(await at(0.2, 0.2)));
-    await page.mouse.down();
-    await page.mouse.move(...(await at(0.7, 0.7)), { steps: 8 });
-    await page.mouse.up();
+    const drawCrop = async () => {
+      await clickToolButton(page, 'crop');
+      await expect(page.locator('.cursor-crop')).toBeVisible();
+      await page.mouse.move(...(await at(0.2, 0.2)));
+      await page.mouse.down();
+      await page.mouse.move(...(await at(0.7, 0.7)), { steps: 8 });
+      await page.mouse.up();
+    };
+    await drawCrop();
 
     await first.hover();
     await close.click();
     await expect(warned).toBeVisible();
     await expect(plain).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath('crop-offer.png') });
+
+    // The offer stays open and follows the tool: another one drops the box, and a new box is named again.
+    await page.keyboard.press('z');
+    await expect(plain).toBeVisible();
+    await expect(warned).toHaveCount(0);
+    await drawCrop();
+    await expect(warned).toBeVisible();
 
     await openToolFlyoutViaRightClick(page, 'freehand-lasso');
     await selectFromFlyout(page, { toolName: 'polygonal-lasso', label: 'Polygonal Lasso Tool' });

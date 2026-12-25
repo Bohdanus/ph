@@ -53,11 +53,23 @@ const handle = {} as Handle;
 function Harness() {
   const [store, dispatch] = useStore();
   const owner = useEditorWorkspace();
+  useLayoutEffect(() => {
+    Object.assign(handle, { owner, store, dispatch });
+  });
+  return (
+    <>
+      <WorkspaceCarousel />
+      <ToolArgsHandle />
+    </>
+  );
+}
+/** A sibling, as the tool areas are in the app: a change of tool arguments must reach the carousel by itself. */
+function ToolArgsHandle() {
   const { setToolArgs } = useCurrentTool();
   useLayoutEffect(() => {
-    Object.assign(handle, { owner, store, dispatch, setToolArgs });
+    Object.assign(handle, { setToolArgs });
   });
-  return <WorkspaceCarousel />;
+  return null;
 }
 
 const ROOM = 1_000_000;
@@ -445,6 +457,14 @@ describe('an unfinished crop goes with the photo, and the offer says so', () => 
     drawCrop();
     expect(cropOffer('Discard changes to "a" and close')).toBeInTheDocument();
     expect(discardOffer('a')).toBeNull();
+  });
+
+  it('takes the warning back as soon as another tool drops the crop box', async () => {
+    await refused(false);
+    expect(cropOffer('Discard changes to "a" and close')).toBeInTheDocument();
+    act(() => handle.dispatch({ type: 'SET_TOOL_NAME', payload: 'zoom' }));
+    expect(cropOffer('Discard changes to "a" and close')).toBeNull();
+    expect(discardOffer('a')).toBeInTheDocument();
   });
 
   it('closes nothing on a click made before the warning was drawn', async () => {
