@@ -502,10 +502,15 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
         host.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' });
       } catch (error) {
         // A partial disposal may have committed the close before surfacing its error.
-        if (host.getCurrentState().documentId !== record.data.documentId) workspace.close(record.id);
+        if (host.getCurrentState().documentId !== record.data.documentId) {
+          overtakeDocumentImports();
+          workspace.close(record.id);
+        }
         throw error;
       }
       if (host.getCurrentState().documentId === record.data.documentId) return { ok: false, reason: 'store-refused' };
+      // An import still decoding was asked for on the photo that was just closed; it may not reopen the workspace.
+      overtakeDocumentImports();
       workspace.close(record.id);
       attemptView(host.resetPhotoView);
       return { ok: true, closedId: record.id, activeId: null };

@@ -166,3 +166,46 @@ describe('an import that is decoding while the user switches photos', () => {
     expect(env.live().fileName).toBe('incoming.psd');
   });
 });
+
+// PEWORK-1445 (PEMSG-6188): the last close leaves no photo and no shell, so only the close itself can overtake.
+describe('an import that is decoding while the last photo is closed', () => {
+  const discard = () => Promise.resolve('discard' as const);
+  const closeB = async (env: ReturnType<typeof mount>) => {
+    await act(async () => expect(await env.api().owner.closePhoto(env.idOf('a'), discard)).toMatchObject({ ok: true }));
+    await act(async () => expect(await env.api().owner.closePhoto(env.idOf('b'), discard)).toMatchObject({ ok: true }));
+    expect(env.api().owner.workspace.getSnapshot().sessions).toEqual([]);
+  };
+
+  it('publishes nothing into the empty workspace, and frees what it decoded', async () => {
+    const env = mount();
+    const decode = holdDecode();
+    let opened!: Promise<boolean>;
+    act(() => {
+      opened = env.api().app.setImageFromUpload(incoming());
+    });
+    await closeB(env);
+    const closed = env.live().documentId;
+
+    await act(async () => {
+      decode.release();
+      expect(await opened).toBe(false);
+    });
+
+    expect(env.live().documentId).toBe(closed);
+    expect(env.live().hasImage).toBe(false);
+    expect(decode.made).toHaveLength(1);
+    expect(decode.made[0]!.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('still opens an import started after the last close', async () => {
+    const env = mount();
+    await closeB(env);
+    holdDecode().release();
+
+    await act(async () => {
+      expect(await env.api().app.setImageFromUpload(incoming())).toBe(true);
+    });
+
+    expect(env.live().fileName).toBe('incoming.psd');
+  });
+});
