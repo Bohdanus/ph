@@ -2111,6 +2111,7 @@ export const useLayers = () => {
             size: input.rasterSize,
             ...(input.backing ? { backing: input.backing.canvas } : {}),
             ...(documentSample ? { documentSample } : {}),
+            layerOrigin: { x: input.bounds.x, y: input.bounds.y },
             ...(toolArgsToolName === 'smudge' && purpose === 'preview'
               ? { smudgePreview: (smudgePreviewRef.current ??= createSmudgePreviewSession()) }
               : {}),
