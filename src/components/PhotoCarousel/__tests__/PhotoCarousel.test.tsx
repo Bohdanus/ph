@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import PhotoCarousel, { type PhotoCarouselPhoto } from '../PhotoCarousel.tsx';
 import { DWELL_MS, SCALE_BY_DISTANCE, scaleAt, SIDE_ROOM_PX, THUMB_SIZE } from '../magnification.ts';
@@ -257,22 +258,29 @@ describe('PhotoCarousel keyboard', () => {
     expect(onRequestClose).not.toHaveBeenCalled();
   });
 
-  it('Home and End jump to the ends', () => {
-    mount([A, B, C], 'b');
-    tabs()[1].focus();
-    fireEvent.keyDown(tabs()[1], { key: 'End' });
-    expect(tabs()[2]).toHaveFocus();
-    fireEvent.keyDown(tabs()[2], { key: 'Home' });
-    expect(tabs()[0]).toHaveFocus();
+  it('keeps an arrow it used from reaching the editor behind it, and passes every other key on', () => {
+    mount([A, B, C], 'a');
+    const seen: string[] = [];
+    const listen = (event: Event) => seen.push((event as globalThis.KeyboardEvent).key);
+    document.addEventListener('keydown', listen);
+    try {
+      for (const key of ['ArrowRight', 'ArrowLeft'])
+        expect(fireEvent.keyDown(tabs()[0], { key }), `${key} is consumed`).toBe(false);
+      expect(seen).toEqual([]);
+      for (const key of ['Home', 'End', 'Enter', ' ', 'ArrowUp'])
+        expect(fireEvent.keyDown(tabs()[0], { key }), `${key} keeps its default`).toBe(true);
+      expect(seen).toEqual(['Home', 'End', 'Enter', ' ', 'ArrowUp']);
+    } finally {
+      document.removeEventListener('keydown', listen);
+    }
   });
 
-  it('Enter and Space activate the focused tab only', () => {
+  it.each(['{Enter}', ' '])('%j on a focused tab activates it exactly once, as on any button', async (key) => {
+    const user = userEvent.setup();
     mount([A, B, C], 'a');
-    fireEvent.keyDown(tabs()[1], { key: 'Enter' });
-    expect(onActivate).toHaveBeenLastCalledWith('b');
-    fireEvent.keyDown(tabs()[2], { key: ' ' });
-    expect(onActivate).toHaveBeenLastCalledWith('c');
-    expect(onActivate).toHaveBeenCalledTimes(2);
+    act(() => tabs()[1].focus());
+    await user.keyboard(key);
+    expect(onActivate.mock.calls).toEqual([['b']]);
     expect(onRequestClose).not.toHaveBeenCalled();
   });
 
