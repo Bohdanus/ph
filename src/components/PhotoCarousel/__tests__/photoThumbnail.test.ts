@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   REFRESH_DEBOUNCE_MS,
   THUMBNAIL_MAX_EDGE,
+  releaseCanvas,
   renderInBrowser,
   ThumbnailCache,
   thumbnailSize,
@@ -38,6 +39,28 @@ describe('thumbnailSize', () => {
 });
 
 /** Deferred renders so a test decides when each finishes. */
+describe('releaseCanvas', () => {
+  it('never throws, so it cannot replace the fault it is cleaning up after', () => {
+    const hostile = {} as HTMLCanvasElement;
+    for (const side of ['width', 'height']) {
+      Object.defineProperty(hostile, side, {
+        set() {
+          throw new Error('cannot resize');
+        },
+      });
+    }
+    expect(() => releaseCanvas(hostile)).not.toThrow();
+  });
+
+  it('gives back both sides of an ordinary canvas', () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 64;
+    canvas.height = 32;
+    releaseCanvas(canvas);
+    expect([canvas.width, canvas.height]).toEqual([0, 0]);
+  });
+});
+
 function fakeDeps() {
   let n = 0;
   const live = new Set<string>();
@@ -168,6 +191,58 @@ describe('ThumbnailCache', () => {
     expect(() => cache.dispose()).not.toThrow();
     expect(revoke).toHaveBeenCalledTimes(2);
     expect(cache.getSnapshot().size).toBe(0);
+    logged.mockRestore();
+  });
+
+  it('says so when a thumbnail URL cannot be released, and still closes the photo', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { deps, renders } = fakeDeps();
+    const cache = new ThumbnailCache({
+      ...deps,
+      revokeObjectURL: () => {
+        throw new Error('cannot revoke');
+      },
+    });
+    cache.sync([req('a')]);
+    renders[0].finish();
+    await flush();
+    cache.sync([]);
+    expect(logged).toHaveBeenCalledOnce();
+    expect(logged).toHaveBeenCalledWith(
+      'Unable to release a thumbnail URL',
+      expect.objectContaining({ message: 'cannot revoke' })
+    );
+    expect(cache.getSnapshot().size).toBe(0);
+    logged.mockRestore();
+  });
+
+  it('still shows the new picture when the URL of the old one cannot be released', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { deps, renders, created } = fakeDeps();
+    let refuse = false;
+    const cache = new ThumbnailCache({
+      ...deps,
+      revokeObjectURL: (url) => {
+        if (refuse) throw new Error('cannot revoke');
+        deps.revokeObjectURL(url);
+      },
+    });
+    cache.sync([req('a', 1)]);
+    renders[0].finish();
+    await flush();
+    expect(cache.getSnapshot().get('a')).toBe(created[0]);
+    refuse = true;
+    cache.sync([req('a', 2)]);
+    vi.advanceTimersByTime(REFRESH_DEBOUNCE_MS);
+    renders[1].finish();
+    await flush();
+    expect(cache.getSnapshot().get('a')).toBe(created[1]);
+    // The failed release is no reason to draw this version again.
+    cache.sync([req('a', 2)]);
+    vi.advanceTimersByTime(REFRESH_DEBOUNCE_MS);
+    expect(renders).toHaveLength(2);
+    expect(logged).toHaveBeenCalledOnce();
+    cache.dispose();
     logged.mockRestore();
   });
 
