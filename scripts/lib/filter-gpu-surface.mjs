@@ -38,6 +38,9 @@ export const FILTER_GPU_SURFACE_PATTERNS = Object.freeze([
   'src/tools/invert.ts',
   'src/util/selection.ts',
   'src/util/selection-mask.ts',
+  // The size limit selection.ts refuses a feathered copy with: it decides what the selection code outputs
+  // (PEWORK-1448).
+  'src/util/raster-limits.ts',
   'src/util/defringe.ts',
   'src/util/blend-mode-registry.ts',
   // Imported by the filter memory plan and the budget-profile digest (PEWORK-1028): the plan's byte

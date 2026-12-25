@@ -195,6 +195,19 @@ describe('the reviewed pattern list', () => {
     }
   });
 
+  it('a change to the raster size limits changes the digest, so earlier receipts stop matching (PEWORK-1448)', () => {
+    const tree = (limits, other) =>
+      parseLsTree(
+        lsTree([
+          ['100644', 'blob', limits, 'src/util/raster-limits.ts'],
+          ['100644', 'blob', other, 'src/util/zip.ts'],
+        ])
+      );
+    const base = computeSurfaceDigest(tree(A, B)).digest;
+    expect(computeSurfaceDigest(tree(C, B)).digest).not.toBe(base);
+    expect(computeSurfaceDigest(tree(A, C)).digest).toBe(base);
+  });
+
   it('includes the runner, the qualification definition and every qualification spec, and no unit test', () => {
     const list = [...FILTER_GPU_SURFACE_PATTERNS];
     expect(list).toContain('src/filters/**');
@@ -216,8 +229,6 @@ describe('the surface contains what src/filters imports (static value-import clo
     'src/util/rect.ts': 'rectangle arithmetic of selection bounds, not pixel values',
     'src/util/canvas.ts': 'resetOverlayAlpha for the on-screen selection overlay, not filter output',
     'src/contexts/document-frame.ts': 'document-to-canvas coordinate mapping of selection paths',
-    'src/util/raster-limits.ts':
-      'selection.ts takes only MAX_CREATABLE_DOCUMENT_PIXELS, the size limit of a feathered selection copy; Invert does not read it',
   };
 
   const walk = (dir) =>
