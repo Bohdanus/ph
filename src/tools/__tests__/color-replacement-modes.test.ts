@@ -17,8 +17,10 @@ import {
   type ColorReplacementMode,
   type ColorReplacementToolArgs,
 } from '../colorReplacement.ts';
+import { createModeSubstitution } from '../colorReplacementModes.ts';
 import { defaultSettings } from '../settings.ts';
 import { findToolProcessor } from '../toolProcessors.ts';
+import { colorBlend, hueBlend, luminosityBlend, saturationBlend } from '../../util/blend-mode-registry.ts';
 import { legacyHistoryToDurable } from '../../contexts/history-adapter.ts';
 import { replayDurableDocument } from '../../contexts/durable-replay.ts';
 import { OPEN_DOCUMENT_ACTION, TOOL_ACTION } from '../../util/constants.ts';
@@ -231,6 +233,77 @@ describe('Color Replacement Mode', () => {
 
   it('the sweep can tell: the math without a mode drifts far past rounding', () => {
     expect(worstDrift(sweep([255, 0, 0], undefined), lum)).toBeGreaterThan(20);
+  });
+});
+
+/** The tool runs its own scalar form of the blends; the registry's is the definition. */
+describe('the scalar blends against the registry’s', () => {
+  const REGISTRY = { hue: hueBlend, saturation: saturationBlend, color: colorBlend, luminosity: luminosityBlend };
+
+  /** Extremes, and every way two or three channels can tie. */
+  const EDGES = [0, 1, 127, 128, 254, 255];
+  const edges: Triple[] = EDGES.flatMap((r) => EDGES.flatMap((g) => EDGES.map((b): Triple => [r, g, b])));
+
+  let state = 0x2545f491;
+  const byte = () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state >>> 24;
+  };
+  const random = (count: number) => Array.from({ length: count }, (): Triple => [byte(), byte(), byte()]);
+
+  /** Each foreground with the pixels it is checked on. */
+  const PAIRS: ReadonlyArray<readonly [Triple, Triple[]]> = [
+    ...edges.map((foreground) => [foreground, edges] as const),
+    ...random(400).map((foreground) => [foreground, random(400)] as const),
+  ];
+
+  it.each(COLOR_REPLACEMENT_MODES)('%s gives the same doubles, bit for bit', (mode) => {
+    const out: Triple = [0, 0, 0];
+    const mismatches: string[] = [];
+    for (const [foreground, pixels] of PAIRS) {
+      const source: Triple = [foreground[0] / 255, foreground[1] / 255, foreground[2] / 255];
+      const substitute = createModeSubstitution(mode, ...foreground);
+      for (const [r, g, b] of pixels) {
+        const expected = REGISTRY[mode]([r / 255, g / 255, b / 255], source);
+        substitute(r, g, b, out);
+        if (expected.some((channel, index) => !Object.is(channel * 255, out[index]))) {
+          mismatches.push(`${r},${g},${b} with ${foreground.join()}`);
+        }
+      }
+    }
+
+    expect(mismatches.slice(0, 5)).toEqual([]);
+  });
+
+  it.each(COLOR_REPLACEMENT_MODES)('%s writes the registry’s bytes through a soft, partial stroke', (mode) => {
+    const size = 48;
+    const image = imageDataFrom(size, size, []);
+    image.data.set(Uint8ClampedArray.from({ length: image.data.length }, byte));
+    const before = Uint8ClampedArray.from(image.data);
+    const foreground: Triple = [200, 50, 50];
+    const source: Triple = [200 / 255, 50 / 255, 50 / 255];
+    const args = argsFor([128, 128, 128], foreground, mode, {
+      alpha: 0.7,
+      tolerance: 100,
+      smoothness: 20,
+      points: [{ x: 20, y: 24 }],
+    });
+    const plan = createColorReplacementPlan(image, args)!;
+    applyColorReplacementPlan(image, plan, args);
+
+    const expected = Uint8ClampedArray.from(before);
+    plan.strength.forEach((strength, index) => {
+      if (strength <= 0) return;
+      const at = index * 4;
+      const blended = REGISTRY[mode]([before[at] / 255, before[at + 1] / 255, before[at + 2] / 255], source);
+      const amount = strength * 0.7;
+      blended.forEach((channel, c) => {
+        expected[at + c] = Math.round(channel * 255 * amount + before[at + c] * (1 - amount));
+      });
+    });
+
+    expect(plan.strength.some((strength) => strength > 0 && strength < 1)).toBe(true);
+    expect(image.data).toEqual(expected);
   });
 });
 

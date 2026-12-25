@@ -1,14 +1,7 @@
 import type { RgbaColor } from '../util/magicWand.ts';
 import type { ToolArgs } from '../contexts/tool-types.ts';
 import type { BitmapSource, Point, Size } from '../contexts/general-types.ts';
-import {
-  colorBlend,
-  hueBlend,
-  luminosityBlend,
-  saturationBlend,
-  type BlendFunction,
-  type Rgb,
-} from '../util/blend-mode-registry.ts';
+import { createModeSubstitution, type Substitution } from './colorReplacementModes.ts';
 import type { CreatorToolParams, ProcessorToolParams, ToolResult } from './toolProcessors.ts';
 
 /**
@@ -36,18 +29,11 @@ export type ColorReplacementSampling = 'current-layer' | 'all-layers';
 
 /**
  * Photoshop's Mode: which components of the foreground the stroke transfers. Each is the W3C non-separable
- * blend of that name, shared with the layer blend modes, with the pixel as backdrop and the foreground as source.
+ * blend of that name, as the layer blend modes define it, with the pixel as backdrop and the foreground as source.
  * Color takes hue and saturation, and Hue and Saturation take one of them; all three keep the pixel's
  * luminosity (`lum`, weights 0.3/0.59/0.11). Luminosity takes the foreground's and keeps the pixel's colour.
  */
 export type ColorReplacementMode = 'hue' | 'saturation' | 'color' | 'luminosity';
-
-const MODE_BLENDS: Readonly<Record<ColorReplacementMode, BlendFunction>> = {
-  hue: hueBlend,
-  saturation: saturationBlend,
-  color: colorBlend,
-  luminosity: luminosityBlend,
-};
 
 /** Photoshop's order. */
 export const COLOR_REPLACEMENT_MODES: readonly ColorReplacementMode[] = ['hue', 'saturation', 'color', 'luminosity'];
@@ -257,41 +243,43 @@ export const replaceColorPreservingLuminance = (
   ];
 };
 
-/** A pixel's colour at full strength, in 0..255 and not yet rounded. */
-type Substitution = (red: number, green: number, blue: number) => Rgb;
-
 const createSubstitution = (args: ColorReplacementToolArgs): Substitution => {
   validateColorReplacementArgs(args);
   const [replacementRed, replacementGreen, replacementBlue] = parseHexColor(args.color);
-
-  if (args.mode === undefined) {
-    return (red, green, blue) =>
-      replaceColorPreservingLuminance(red, green, blue, replacementRed, replacementGreen, replacementBlue);
+  if (args.mode !== undefined) {
+    return createModeSubstitution(args.mode, replacementRed, replacementGreen, replacementBlue);
   }
 
-  const blend = MODE_BLENDS[args.mode];
-  const source: Rgb = [replacementRed / 255, replacementGreen / 255, replacementBlue / 255];
-  return (red, green, blue) => {
-    const [nextRed, nextGreen, nextBlue] = blend([red / 255, green / 255, blue / 255], source);
-    return [nextRed * 255, nextGreen * 255, nextBlue * 255];
+  return (red, green, blue, out) => {
+    const [nextRed, nextGreen, nextBlue] = replaceColorPreservingLuminance(
+      red,
+      green,
+      blue,
+      replacementRed,
+      replacementGreen,
+      replacementBlue
+    );
+    out[0] = nextRed;
+    out[1] = nextGreen;
+    out[2] = nextBlue;
   };
 };
 
+/** Writes the pixel's new bytes into `out`, which each pass reuses so that a pixel allocates nothing. */
 const blendReplacementPixel = (
   red: number,
   green: number,
   blue: number,
   substitute: Substitution,
   strength: number,
-  alpha: number
-): [number, number, number] => {
-  const [replacedRed, replacedGreen, replacedBlue] = substitute(red, green, blue);
+  alpha: number,
+  out: [number, number, number]
+): void => {
+  substitute(red, green, blue, out);
   const blend = strength * alpha;
-  return [
-    Math.round(replacedRed * blend + red * (1 - blend)),
-    Math.round(replacedGreen * blend + green * (1 - blend)),
-    Math.round(replacedBlue * blend + blue * (1 - blend)),
-  ];
+  out[0] = Math.round(out[0] * blend + red * (1 - blend));
+  out[1] = Math.round(out[1] * blend + green * (1 - blend));
+  out[2] = Math.round(out[2] * blend + blue * (1 - blend));
 };
 
 /** A separable box blur over a per-pixel strength field, with the edges clamped. */
@@ -520,6 +508,7 @@ export const createColorReplacementPlan = (
   const blurred = blurStrength(coverage, width, height, smoothnessRadius(args.smoothness));
 
   let changedPixelCount = 0;
+  const next: [number, number, number] = [0, 0, 0];
   for (let index = 0; index < blurred.length; index++) {
     // `Math.min` is what stops a sum of overlapping ones exceeding 1 at a seam.
     blurred[index] = eligible[index] === 1 ? Math.min(1, blurred[index]) : 0;
@@ -527,15 +516,16 @@ export const createColorReplacementPlan = (
     if (effectiveStrength <= 0) continue;
 
     const dataIndex = index * 4;
-    const [red, green, blue] = blendReplacementPixel(
+    blendReplacementPixel(
       data[dataIndex],
       data[dataIndex + 1],
       data[dataIndex + 2],
       substitute,
       effectiveStrength,
-      alpha
+      alpha,
+      next
     );
-    if (red !== data[dataIndex] || green !== data[dataIndex + 1] || blue !== data[dataIndex + 2])
+    if (next[0] !== data[dataIndex] || next[1] !== data[dataIndex + 1] || next[2] !== data[dataIndex + 2])
       changedPixelCount += 1;
   }
 
@@ -605,20 +595,17 @@ export const applyColorReplacementPlan = (
   const { data } = imageData;
   const substitute = createSubstitution(args);
   const alpha = clamp(Number.isFinite(args.alpha) ? args.alpha : 1, 0, 1);
+  const next: [number, number, number] = [0, 0, 0];
 
   for (let index = 0; index < plan.strength.length; index++) {
     const strength = plan.strength[index];
     if (strength <= 0) continue;
 
     const dataIndex = index * 4;
-    const red = data[dataIndex];
-    const green = data[dataIndex + 1];
-    const blue = data[dataIndex + 2];
-
-    const [nextRed, nextGreen, nextBlue] = blendReplacementPixel(red, green, blue, substitute, strength, alpha);
-    data[dataIndex] = nextRed;
-    data[dataIndex + 1] = nextGreen;
-    data[dataIndex + 2] = nextBlue;
+    blendReplacementPixel(data[dataIndex], data[dataIndex + 1], data[dataIndex + 2], substitute, strength, alpha, next);
+    data[dataIndex] = next[0];
+    data[dataIndex + 1] = next[1];
+    data[dataIndex + 2] = next[2];
     // The pixel is a substitution, not an erasure: its own alpha is the source's alpha, and a
     // partially transparent layer stays partially transparent.
   }
