@@ -36,6 +36,8 @@ let revoked: string[];
 let held: (() => void)[];
 let holding = false;
 let encodes = 0;
+/** How many of the next encodes produce nothing, as a browser out of memory does. */
+let failing = 0;
 /** Every draw of one canvas onto another, as `source size > target size`. */
 let draws: string[];
 /** Gives back the memory a test took, also when it failed part way. */
@@ -128,6 +130,7 @@ beforeEach(() => {
   holding = false;
   repaint = true;
   encodes = 0;
+  failing = 0;
   draws = [];
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function getContext(this: HTMLCanvasElement) {
     return {
@@ -146,6 +149,11 @@ beforeEach(() => {
     callback: BlobCallback
   ) {
     encodes += 1;
+    if (failing > 0) {
+      failing -= 1;
+      callback(null);
+      return;
+    }
     const made = `${pixels.get(this) ?? 'blank'} ${this.width}x${this.height}`;
     const finish = () => {
       const blob = new Blob([made]);
@@ -400,8 +408,61 @@ describe('workspace carousel thumbnails', () => {
     derivatives.update([a, b], b, canvas, 'doc-b');
     expect([...derivatives.getSnapshot().keys()]).toEqual([thumbnailKey(a), thumbnailKey(b)]);
 
+    // What the cache is given to keep is a bounded copy of its own, never the canvas it was taken from.
+    for (const { source } of derivatives.getSnapshot().values()) {
+      expect(source).not.toBe(canvas);
+      const { width, height } = source as HTMLCanvasElement;
+      expect([width, height]).toEqual([THUMBNAIL_MAX_EDGE, THUMBNAIL_MAX_EDGE / 2]);
+    }
+
     derivatives.update([b], b, canvas, 'doc-b');
     expect([...derivatives.getSnapshot().keys()]).toEqual([thumbnailKey(b)]);
+  });
+
+  it('keeps one cache from two photos to one and back', async () => {
+    holding = true;
+    mount();
+    await open('doc-a', 'red');
+    await add('doc-b', 'blue');
+    await act(async () => {
+      await handle.owner.closePhoto(sessionAt(1), async () => 'discard');
+    });
+    await settle();
+    expect(screen.queryByRole('tablist', { name: 'Open photos' })).toBeNull();
+    await add('doc-c', 'cyan');
+    // The encode started before the close is still held: a second cache would have started another beside it.
+    expect(encodes).toBe(1);
+    await release();
+    expect(tiles()).toEqual(['red 256x128', 'cyan 256x128']);
+  });
+
+  it.each([
+    [
+      'its next paint',
+      async () => {
+        await edit('green');
+        await add('doc-b', 'blue');
+      },
+      'green 256x128',
+    ],
+    [
+      'its next activation',
+      async () => {
+        await add('doc-b', 'blue');
+        await switchTo(0);
+      },
+      'red 256x128',
+    ],
+  ])('tries a failed encode again at %s, and not before', async (_name, repaintA, expected) => {
+    failing = 1;
+    mount();
+    await open('doc-a', 'red');
+    await pastDebounce();
+    expect(encodes).toBe(1);
+    expect(urls.size).toBe(0);
+    await repaintA();
+    await pastDebounce();
+    expect(tiles()).toEqual([expected, 'blue 256x128']);
   });
 
   it('copies and encodes nothing for one photo while a second cannot be opened', async () => {
