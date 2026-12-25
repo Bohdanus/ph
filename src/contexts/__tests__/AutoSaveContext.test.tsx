@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 
 import { AutoSaveProvider, useAutoSave } from '../AutoSaveContext.tsx';
+import { isAutosaveRunning } from '../autosave-activity.ts';
 import type { AutosaveMetadata, AutosaveRecord } from '../autosave-storage.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
 import type { Size } from '../general-types.ts';
@@ -524,6 +525,40 @@ describe('AutoSaveProvider: save trigger', () => {
       await Promise.resolve();
     });
     expect(clearAutosaveMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['succeeds', (finish: (buffer: ArrayBuffer) => void) => finish(new ArrayBuffer(8))],
+    ['fails', (_finish: unknown, fail: (error: Error) => void) => fail(new Error('encode failed'))],
+  ])('says an autosave is running until its encode %s', async (_label, settle) => {
+    let finish!: (buffer: ArrayBuffer) => void;
+    let fail!: (error: Error) => void;
+    savePsdMock.mockImplementation(
+      () =>
+        new Promise<ArrayBuffer>((resolve, reject) => {
+          finish = resolve;
+          fail = reject;
+        })
+    );
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await mountChecked(() => {
+      storeState.hasUnsavedChanges = true;
+    });
+    expect(isAutosaveRunning()).toBe(false);
+
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+      await Promise.resolve();
+    });
+    expect(savePsdMock).toHaveBeenCalledTimes(1);
+    expect(isAutosaveRunning()).toBe(true);
+
+    await act(async () => {
+      settle(finish, fail);
+      for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
+    });
+    expect(isAutosaveRunning()).toBe(false);
+    logged.mockRestore();
   });
 
   it('does not persist a text draft when it is cancelled during serialization', async () => {

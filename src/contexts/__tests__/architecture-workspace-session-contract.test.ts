@@ -999,6 +999,10 @@ const MODULE_STATE: Readonly<Record<string, readonly [ModuleStateVerdict, string
   'src/contexts/materialization.ts nextNestedKeyId': ['app-global', 'a monotonic key counter'],
   'src/contexts/painted-document.ts paints': ['app-global', 'a monotonic count of marked canvas paints'],
   'src/contexts/render-telemetry.ts lastNotificationAt': ['app-global', 'telemetry'],
+  'src/contexts/autosave-activity.ts running': [
+    'app-global',
+    'how many autosaves are encoding or writing, whichever photo they were taken from',
+  ],
   'src/contexts/second-photo-open-admission.ts installedEvidence': [
     'app-global',
     'the reviewed decoder evidence for this browser, shared by every photo',
@@ -1402,7 +1406,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const lets = moduleLevelLets();
     expect(lets.filter((l) => !Object.hasOwn(MODULE_STATE, l))).toEqual([]);
     expect(Object.keys(MODULE_STATE).filter((l) => !lets.includes(l))).toEqual([]);
-    expect(lets.length).toBe(28);
+    expect(lets.length).toBe(29);
     expect(read('src/contexts/useFile.tsx')).not.toMatch(/lastExportMarker|getLastExportMarker|exportMarkerSeq/);
   });
 

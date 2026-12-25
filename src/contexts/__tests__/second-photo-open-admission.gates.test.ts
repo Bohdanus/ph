@@ -10,6 +10,7 @@ vi.mock('../../engine/memory/decode-profile-qualification.ts', () => ({
 }));
 
 import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
+import { makeSyntheticPng } from '../../engine/memory/decoder-qualification-fixture.ts';
 import type { QualificationRuntime } from '../../engine/memory/decode-profile-qualification.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import {
@@ -28,9 +29,15 @@ const evidenceWith = (claimsUpperBound: boolean, requiredPhases: string[]) =>
 /** The qualification is replaced here, so any identified runtime will do. */
 const observeRuntime = () => ({}) as QualificationRuntime;
 const install = (evidence: SecondPhotoDecodeEvidence) => installSecondPhotoDecodeEvidence(evidence, observeRuntime);
-const qualified = (finalBytes: number) => ({
+/** By default the surface stage covers the 3 x 2 raster and the four 3 x 2 canvases staged for it, 120 bytes. */
+const qualified = (finalBytes: number, peakExtraBytes = 100, stage = finalBytes + peakExtraBytes) => ({
   kind: 'qualified',
-  plan: { finalBytes, rgba8FloorBytes: 24, peakExtraBytes: 100 },
+  plan: {
+    finalBytes,
+    rgba8FloorBytes: 24,
+    peakExtraBytes,
+    phases: [{ phase: 'surface-stage', bytes: stage }],
+  },
 });
 
 /** The signature and IHDR of a 3x2 RGBA PNG: all that is read before the reservation. */
@@ -132,5 +139,109 @@ describe('second-photo admission of a qualified plan', () => {
     result.scratch?.drained();
     change();
     expect(result.isCurrent()).toBe(false);
+  });
+});
+
+/**
+ * The floor under the charge: the decoded raster plus four canvases whose axes are rounded one by one. The canvas sizes
+ * are written out by hand, not computed the way the gate computes them.
+ */
+describe('second-photo admission floor for the staged canvases', () => {
+  const ROWS = [
+    { width: 3, height: 3, ratio: 1, canvas: [3, 3] },
+    { width: 3, height: 3, ratio: 1.5, canvas: [5, 5] },
+    { width: 5, height: 7, ratio: 1.25, canvas: [6, 9] },
+    { width: 3, height: 3, ratio: 2.5, canvas: [8, 8] },
+    { width: 7, height: 5, ratio: 1.75, canvas: [12, 9] },
+    { width: 1, height: 1, ratio: 1.5, canvas: [2, 2] },
+    { width: 101, height: 33, ratio: 1.1, canvas: [111, 36] },
+  ] as const;
+
+  /** Gives back what the previous grant holds: a ledger that is charged cannot be replaced. */
+  let giveBack = () => undefined as void;
+
+  async function open(width: number, height: number, ratio: number, budget = 1_000_000) {
+    giveBack();
+    giveBack = () => undefined;
+    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, writable: true, value: ratio });
+    ledger = new WorkspaceMemoryLedger(budget);
+    setExportMemoryPolicy(null);
+    setExportMemoryPolicy(policy(ledger));
+    install({
+      profile: { devicePixelRatio: ratio },
+      qualification: { claimsUpperBound: true, requiredPhases: PHASES },
+      receipts: [],
+    } as unknown as SecondPhotoDecodeEvidence);
+    const png = makeSyntheticPng({ width, height, pattern: 'flat' }).bytes;
+    const result = await reserveSecondPhotoOpen({
+      name: 'b.png',
+      size: png.length,
+      slice: (start: number, end: number) => ({ arrayBuffer: async () => png.slice(start, end).buffer }),
+    } as unknown as File);
+    if (result.ok) {
+      giveBack = () => {
+        result.pending.fail();
+        result.scratch?.drained();
+      };
+    }
+    return result;
+  }
+
+  afterEach(() => {
+    giveBack();
+    giveBack = () => undefined;
+    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, writable: true, value: 1 });
+  });
+
+  it.each(ROWS)('at $ratio, $width x $height', async ({ width, height, ratio, canvas }) => {
+    const retained = width * height * 4;
+    const floor = canvas[0] * canvas[1] * 4 * 4;
+
+    const sized = (...args: Parameters<typeof qualified>) => {
+      const sound = qualified(...args);
+      return { ...sound, plan: { ...sound.plan, rgba8FloorBytes: retained } };
+    };
+
+    judged.result = sized(retained, floor);
+    const exact = await open(width, height, ratio, retained + floor);
+    expect(exact).toMatchObject({ ok: true });
+    expect(ledger.snapshot().availableBytes).toBe(0);
+
+    // One byte less of budget, of measured stage, or of charged scratch.
+    const over = await open(width, height, ratio, retained + floor - 1);
+    expect(over).toMatchObject({ ok: false, reason: 'over-budget' });
+    expect(ledger.snapshot().availableBytes).toBe(retained + floor - 1);
+    for (const plan of [
+      sized(retained, floor - 1),
+      sized(retained, floor, retained + floor - 1),
+      sized(retained, floor - 1, retained + floor),
+    ]) {
+      judged.result = plan;
+      const refused = await open(width, height, ratio);
+      expect(refused).toMatchObject({ ok: false, reason: 'unqualified' });
+      expect(ledger.snapshot().availableBytes).toBe(1_000_000);
+    }
+  });
+
+  it.each([
+    ['has no surface stage', { phases: [{ phase: 'decode', bytes: 1000 }] }],
+    ['has one surface stage too small', { phases: [124, 119].map((bytes) => ({ phase: 'surface-stage', bytes })) }],
+    ['states a stage that is not a number', { phases: [{ phase: 'surface-stage', bytes: Number.NaN }] }],
+    ['states scratch that is not a number', { peakExtraBytes: Number.NaN }],
+    ['states a charge past the safe integers', { peakExtraBytes: Number.MAX_SAFE_INTEGER }],
+  ])('refuses a plan that %s', async (_label, broken) => {
+    const sound = qualified(24, 100);
+    judged.result = { ...sound, plan: { ...sound.plan, ...broken } };
+
+    expect(await refusal()).toContain('four canvases');
+  });
+
+  it('refuses a ratio at which the canvases cannot be counted', async () => {
+    judged.result = qualified(24, 100);
+
+    const result = await open(3, 2, 1e300);
+
+    expect(result).toMatchObject({ ok: false, reason: 'unqualified' });
+    expect(ledger.snapshot().availableBytes).toBe(1_000_000);
   });
 });
