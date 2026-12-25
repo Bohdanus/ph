@@ -122,13 +122,15 @@ describe('a switch overtakes imports that are still decoding only when the photo
   it('overtakes when the dispatch throws after the photo became live, because that photo is on screen', async () => {
     const env = twoPhotos();
     env.state.mode = 'throw-after';
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => {});
     const before = documentImportRevision();
+    // PEWORK-1500: the store took the switch, so it succeeded; the fault is reported and the registry follows the store.
     await act(async () => {
-      await expect(env.binding.workspace.switchTo(env.a)).resolves.toMatchObject({
-        ok: false,
-        reason: 'publish-failed',
-      });
+      await expect(env.binding.workspace.switchTo(env.a)).resolves.toEqual({ ok: true });
     });
+    expect(env.binding.workspace.getSnapshot().activeId).toBe(env.a);
+    expect(reported).toHaveBeenCalledWith(expect.any(String), new Error('boom after the switch took effect'));
+    reported.mockRestore();
     expect(env.live()).toBe('photo-a');
     expect(env.calls).toEqual(['SWITCH_DOCUMENT', 'overtake']);
     expect(documentImportRevision()).toBe(before + 1);
