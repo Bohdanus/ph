@@ -25,6 +25,7 @@
  * ledger are active.
  */
 import { captureDocumentSlice, isDocumentSlice, type DocumentSlice } from './document-slice.ts';
+import { overtakeDocumentImports } from '../hooks/useApp.ts';
 import type { Action, StoreData } from './StoreContext.tsx';
 import { checkDataToken } from '../engine/workspace/session-identity.ts';
 import {
@@ -146,7 +147,12 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       workspace.update(outgoing.id, { data: captureDocumentSlice(live) });
       // The incoming slice is about to be live, so its registry copy goes. A refused switch restores it with the transaction.
       workspace.update(target.id, { data: livePhotoSlot(incoming) });
-      host.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming } });
+      try {
+        host.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming } });
+      } finally {
+        // Whatever is still decoding was asked for on the photo just left; published now it would replace this one.
+        if (host.getCurrentState().documentId === target.data.documentId) overtakeDocumentImports();
+      }
       if (host.getCurrentState().documentId !== target.data.documentId) throw new Error('the store refused the switch');
     },
   });
