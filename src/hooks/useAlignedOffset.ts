@@ -20,6 +20,8 @@ export function useAlignedOffset({ stored, source, scope, active, publish }: Ali
   const heldRef = useRef<Point | null>(stored ?? null);
   const acceptedRef = useRef<Point | null>(stored ?? null);
   const epochRef = useRef(0);
+  // Strokes of this epoch whose write has not answered. They all read at the one held offset.
+  const pendingRef = useRef(0);
   const latestRef = useRef({ active, publish });
 
   useLayoutEffect(() => {
@@ -29,6 +31,7 @@ export function useAlignedOffset({ stored, source, scope, active, publish }: Ali
   /** Takes from every write still pending its right to fix the offset. */
   const invalidate = () => {
     epochRef.current++;
+    pendingRef.current = 0;
   };
 
   const storedX = stored?.x;
@@ -57,10 +60,14 @@ export function useAlignedOffset({ stored, source, scope, active, publish }: Ali
     hold: (offset: Point) => {
       const epoch = epochRef.current;
       heldRef.current = offset;
+      pendingRef.current++;
       return (accepted: boolean) => {
-        if (epoch !== epochRef.current || !latestRef.current.active) return;
+        if (epoch !== epochRef.current) return;
+        pendingRef.current--;
+        if (!latestRef.current.active) return;
         if (!accepted) {
-          heldRef.current = acceptedRef.current;
+          // An earlier write still pending lent the same offset, so it stays held.
+          if (pendingRef.current === 0) heldRef.current = acceptedRef.current;
           return;
         }
         if (acceptedRef.current) return;
