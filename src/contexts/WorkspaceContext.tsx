@@ -214,6 +214,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   return <WorkspaceContext.Provider value={workspace}>{children}</WorkspaceContext.Provider>;
 }
 
+/** The workspace, or null outside a WorkspaceProvider, for state that is kept per open photo. */
+export function useOptionalWorkspace(): EditorWorkspace | null {
+  return useContext(WorkspaceContext);
+}
+
 export function useEditorWorkspace(): EditorWorkspace {
   const workspace = useContext(WorkspaceContext);
   if (!workspace) throw new Error('useEditorWorkspace must be used within WorkspaceProvider');

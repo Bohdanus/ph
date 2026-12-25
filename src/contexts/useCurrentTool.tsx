@@ -13,9 +13,11 @@ import {
   dropSamplingAnchors,
   keepSamplingAnchorChange,
   moveSamplingAnchors,
+  pruneSamplingAnchors,
   resampleKey,
   type ParkedSamplingAnchors,
 } from './sampling-anchors.ts';
+import { useOptionalWorkspace } from './WorkspaceContext.tsx';
 import { lastSavedSettings, savedDrawPerPen } from '../tools/settings.ts';
 import { clearTextDraftArgs } from '../tools/text.ts';
 import { isFigureType, normalizeFigure } from '../tools/shape.ts';
@@ -350,6 +352,21 @@ export const CurrentToolProvider = ({ children }: { children: React.ReactNode })
     [currentArgsRef, currentArgsForCommitRef, transientToolPreviewRef, documentId]
   );
 
+  // Anchors are kept for photos that can be switched back to. A closed or replaced one is dropped when the registry
+  // says so. Without a workspace there is nothing to ask, and they stay as they are.
+  const workspaceOwner = useOptionalWorkspace();
+  const forgetClosedAnchors = useCallback(() => {
+    if (!workspaceOwner) return;
+    const { sessions } = workspaceOwner.workspace.getSnapshot();
+    const open = new Set(sessions.map(({ data }) => data.documentId));
+    pruneSamplingAnchors(parkedSamplingAnchorsRef.current, open);
+  }, [workspaceOwner]);
+  // A layout effect, so the listener is in place before the workspace provider records a replaced document.
+  useLayoutEffect(
+    () => workspaceOwner?.workspace.subscribe(forgetClosedAnchors),
+    [workspaceOwner, forgetClosedAnchors]
+  );
+
   useLayoutEffect(() => {
     const previous = documentScopeRef.current;
     documentScopeRef.current = { documentId, documentRevision };
@@ -357,6 +374,7 @@ export const CurrentToolProvider = ({ children }: { children: React.ReactNode })
     if (!documentWasReplaced) return;
     // Before the saved settings are read back below.
     moveSamplingAnchors(parkedSamplingAnchorsRef.current, previous.documentId, documentId);
+    forgetClosedAnchors();
     const hydrated = getNavigationToolArgs(activeLayerId, toolName);
 
     // A replacement may reuse both its document and selected-layer IDs. Its revision
@@ -375,6 +393,7 @@ export const CurrentToolProvider = ({ children }: { children: React.ReactNode })
       hydrated !== null ? activeLayerId : null
     );
   }, [
+    forgetClosedAnchors,
     activeLayerId,
     documentId,
     documentFrame,

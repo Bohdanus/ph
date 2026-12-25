@@ -55,10 +55,24 @@ export type ParkedSamplingAnchors = Map<`${string}|${SamplingTool}`, Anchor>;
  */
 export function moveSamplingAnchors(parked: ParkedSamplingAnchors, outgoing: string, incoming: string): void {
   const settings = lastSavedSettings as Record<SamplingTool, Anchor>;
+  const replaced = outgoing === incoming;
   for (const tool of SAMPLING_TOOLS) {
     const current = settings[tool];
-    parked.set(`${outgoing}|${tool}`, { source: current.source, alignedOffset: current.alignedOffset });
-    const restored = outgoing === incoming ? undefined : parked.get(`${incoming}|${tool}`);
+    if (!replaced && (current.source || current.alignedOffset)) {
+      parked.set(`${outgoing}|${tool}`, { source: current.source, alignedOffset: current.alignedOffset });
+    } else {
+      parked.delete(`${outgoing}|${tool}`);
+    }
+    const restored = replaced ? undefined : parked.get(`${incoming}|${tool}`);
+    // The session settings hold the live document's anchors, so no copy of them stays parked.
+    parked.delete(`${incoming}|${tool}`);
     settings[tool] = { ...current, source: restored?.source ?? null, alignedOffset: restored?.alignedOffset ?? null };
+  }
+}
+
+/** A document that is no longer open will not come back, so neither will its anchors. */
+export function pruneSamplingAnchors(parked: ParkedSamplingAnchors, open: ReadonlySet<string>): void {
+  for (const key of parked.keys()) {
+    if (!open.has(key.slice(0, key.lastIndexOf('|')))) parked.delete(key);
   }
 }
