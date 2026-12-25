@@ -5,7 +5,8 @@ import { gradient } from '../gradient.ts';
 import { makeMockImageData } from '../../__tests__/canvas-mock.ts';
 import { createMockCanvasContext } from '../../__tests__/fixtures/canvas.ts';
 import type { BitmapSource, Point } from '../../contexts/general-types.ts';
-import type { GradientToolArgs } from '../gradient.ts';
+import type { GradientToolArgs, GradientType } from '../gradient.ts';
+import { blendPixel, fromHex } from '../../util/pixels.ts';
 
 type MockCtx = ReturnType<typeof createMockCanvasContext>;
 
@@ -342,5 +343,236 @@ describe('gradient rasterization', () => {
 
     expect(canvas.ctx.putImageData).not.toHaveBeenCalled();
     expect(canvas.at(0, 0)).toEqual(OPAQUE_GREY);
+  });
+});
+
+const ALL_TYPES: readonly GradientType[] = ['linear', 'radial', 'angle', 'reflected', 'diamond'];
+const BLACK_TO_WHITE = { colorA: '#000000', colorB: '#ffffff' } as const;
+
+/**
+ * Where a pixel falls between the stops, worked out independently of the processor: the pixel is
+ * turned into the drag's own frame by angle, with y pointing UP as it is seen on screen, so a
+ * positive turn is counterclockwise.
+ */
+const oraclePosition = (type: GradientType, from: Point, to: Point, x: number, y: number): number => {
+  const length = Math.hypot(to.x - from.x, to.y - from.y);
+  const distance = Math.hypot(x - from.x, y - from.y);
+  const turn = Math.atan2(from.y - y, x - from.x) - Math.atan2(from.y - to.y, to.x - from.x);
+  const along = (distance * Math.cos(turn)) / length;
+  const across = (distance * Math.sin(turn)) / length;
+  const onStartRay = distance === 0 || (Math.abs(Math.sin(turn)) < 1e-9 && Math.cos(turn) > 0);
+  const position = {
+    linear: along,
+    radial: distance / length,
+    angle: onStartRay ? 0 : (turn / (2 * Math.PI) + 2) % 1,
+    reflected: Math.abs(along),
+    diamond: Math.abs(along) + Math.abs(across),
+  }[type];
+
+  return Math.min(1, Math.max(0, position));
+};
+
+/** The largest channel difference between a black-to-white fill and the oracle, over every pixel. */
+const worstAgainstOracle = (canvas: PixelRecordingOffscreenCanvas, type: GradientType, from: Point, to: Point) => {
+  let worst = 0;
+  for (let y = 0; y < canvas.height; y++) {
+    for (let x = 0; x < canvas.width; x++) {
+      const [r, g, b, a] = canvas.at(x, y);
+      const expected = 255 * oraclePosition(type, from, to, x, y);
+      worst = Math.max(worst, Math.abs(r - expected), Math.abs(g - expected), Math.abs(b - expected), 255 - a);
+    }
+  }
+  return worst;
+};
+
+const grey = (level: number) => [level, level, level, 255];
+
+describe('gradient types', () => {
+  /**
+   * An off-centre drag of length 10, turned away from both image axes: right and up. The offsets
+   * that matter are whole pixels: `(6, -8)` along the drag and `(-8, -6)` a quarter turn
+   * counterclockwise from it on screen.
+   */
+  const from = { x: 10, y: 12 };
+  const to = { x: 16, y: 4 };
+  const POINTS: readonly (readonly [string, number, number])[] = [
+    ['start', 10, 12],
+    ['middle of the drag', 13, 8],
+    ['drag end', 16, 4],
+    ['beyond the end', 19, 0],
+    ['half the drag behind the start', 7, 16],
+    ['beyond, behind the start', 1, 24],
+    ['a quarter turn counterclockwise', 2, 6],
+    ['a quarter turn clockwise', 18, 18],
+    ['half along plus half across', 9, 5],
+  ];
+
+  // Grey levels of a black-to-white fill at POINTS: 0.125 -> 32, 0.25 -> 64, 0.5 -> 128, sqrt(0.5) -> 180.
+  it.each([
+    ['linear', [0, 128, 255, 255, 0, 0, 0, 0, 128]],
+    ['radial', [0, 128, 255, 255, 128, 255, 255, 255, 180]],
+    ['angle', [0, 0, 0, 0, 128, 128, 64, 191, 32]],
+    ['reflected', [0, 128, 255, 255, 128, 255, 0, 0, 128]],
+    ['diamond', [0, 128, 255, 255, 128, 255, 255, 255, 255]],
+  ] as const)('%s: pins the hand-worked levels of a turned, off-centre drag', (type, levels) => {
+    const canvas = runGradient(flatField(24, 26, TRANSPARENT), { type, from, to, ...BLACK_TO_WHITE });
+
+    POINTS.forEach(([name, x, y], index) => {
+      expect(canvas.at(x, y), `${type}: ${name}`).toEqual(grey(levels[index]!));
+    });
+  });
+
+  it.each(ALL_TYPES)('%s: agrees with an independent formula at every pixel, for drags in every direction', (type) => {
+    const drags: readonly (readonly [Point, Point])[] = [
+      [from, to],
+      // Up and left, down and left, down and right: the signs that move an angle's branch cut.
+      [
+        { x: 14, y: 9 },
+        { x: 7, y: 6 },
+      ],
+      [
+        { x: 9, y: 15 },
+        { x: 4, y: 21 },
+      ],
+      [
+        { x: 5, y: 3 },
+        { x: 11, y: 20 },
+      ],
+      // Fractional ends, as a zoomed view hands over, with the start outside the raster.
+      [
+        { x: -3.4, y: 30.7 },
+        { x: 12.9, y: 11.2 },
+      ],
+    ];
+    for (const [start, end] of drags) {
+      const canvas = runGradient(flatField(24, 26, TRANSPARENT), { type, from: start, to: end, ...BLACK_TO_WHITE });
+
+      expect(worstAgainstOracle(canvas, type, start, end), JSON.stringify([start, end])).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it('keeps the whole start ray of an angle gradient at the first colour despite rounding', () => {
+    // (1,3), (2,6) and (3,9) lie on this ray, and `x * 0.3 - y * 0.1` comes out a hair negative there.
+    const canvas = runGradient(flatField(4, 10, TRANSPARENT), {
+      type: 'angle',
+      from: { x: 0, y: 0 },
+      to: { x: 0.1, y: 0.3 },
+      ...BLACK_TO_WHITE,
+    });
+
+    for (const step of [0, 1, 2, 3]) expect(canvas.at(step, step * 3), `step ${step}`).toEqual(grey(0));
+  });
+
+  it('has its only hard edge along the start ray of an angle gradient', () => {
+    const centre = { x: 20, y: 20 };
+    const end = { x: 27, y: 23 };
+    const canvas = runGradient(flatField(41, 41, TRANSPARENT), {
+      type: 'angle',
+      from: centre,
+      to: end,
+      ...BLACK_TO_WHITE,
+    });
+    /** Positive on the clockwise side of the start ray, where the sweep ends. */
+    const side = (x: number, y: number) => (end.x - centre.x) * (y - centre.y) - (end.y - centre.y) * (x - centre.x);
+    const ahead = (x: number, y: number) =>
+      (end.x - centre.x) * (x - centre.x) + (end.y - centre.y) * (y - centre.y) > 0;
+    let edges = 0;
+
+    for (let y = 0; y < 40; y++) {
+      for (let x = 0; x < 40; x++) {
+        // Near the centre neighbouring pixels are far apart in angle.
+        if (Math.hypot(x - centre.x, y - centre.y) < 6) continue;
+        for (const [nx, ny] of [
+          [x + 1, y],
+          [x, y + 1],
+        ] as const) {
+          if (Math.abs(canvas.at(x, y)[0] - canvas.at(nx, ny)[0]) < 20) continue;
+          edges++;
+          expect(ahead(x, y), `edge behind the start at ${x},${y}`).toBe(true);
+          expect(side(x, y) > 0, `edge off the start ray at ${x},${y}`).not.toBe(side(nx, ny) > 0);
+        }
+      }
+    }
+    expect(edges).toBeGreaterThan(10);
+  });
+
+  it.each(['reflected', 'diamond'] as const)('%s: has no seam anywhere', (type) => {
+    const canvas = runGradient(flatField(41, 41, TRANSPARENT), {
+      type,
+      from: { x: 19, y: 21 },
+      to: { x: 31, y: 16 },
+      ...BLACK_TO_WHITE,
+    });
+    // One pixel step moves the position by at most sqrt(2) / length, the length here being 13.
+    const bound = Math.ceil((255 * Math.SQRT2) / 13) + 1;
+
+    for (let y = 0; y < 40; y++) {
+      for (let x = 0; x < 40; x++) {
+        expect(Math.abs(canvas.at(x, y)[0] - canvas.at(x + 1, y)[0])).toBeLessThanOrEqual(bound);
+        expect(Math.abs(canvas.at(x, y)[0] - canvas.at(x, y + 1)[0])).toBeLessThanOrEqual(bound);
+      }
+    }
+  });
+
+  it.each(ALL_TYPES)('%s: reverse is the exact swap of the two colours', (type) => {
+    const args = { type, from, to, alpha: 0.7 };
+    const source = flatField(24, 26, OPAQUE_GREY);
+    const plain = runGradient(source, args);
+    const reversed = runGradient(source, { ...args, reverse: true });
+    const swapped = runGradient(source, { ...args, colorA: '#304850', colorB: '#102030' });
+
+    expect(reversed.data).toEqual(swapped.data);
+    expect(reversed.data).not.toEqual(plain.data);
+  });
+
+  it.each(ALL_TYPES)('%s: opacity scales the fill over the source', (type) => {
+    const canvas = runGradient(flatField(24, 26, OPAQUE_GREY), { type, from, to, alpha: 0.5, ...BLACK_TO_WHITE });
+
+    for (const [x, y] of [
+      [13, 8],
+      [9, 5],
+      [1, 24],
+      [2, 6],
+    ] as const) {
+      const expected = 128 * 0.5 + 255 * oraclePosition(type, from, to, x, y) * 0.5;
+      expect(Math.abs(canvas.at(x, y)[0] - expected), `${x},${y}`).toBeLessThanOrEqual(1);
+      expect(canvas.at(x, y)[3]).toBe(255);
+    }
+  });
+
+  it.each(ALL_TYPES)('%s: a zero-length drag leaves the layer alone', (type) => {
+    const canvas = runGradient(flatField(4, 4, OPAQUE_GREY), { type, from, to: from, reverse: true });
+
+    expect(canvas.ctx.putImageData).not.toHaveBeenCalled();
+  });
+
+  it.each(['linear', 'radial'] as const)('%s: paints the bytes it painted before the other types', (type) => {
+    // The arithmetic the two original shapes shipped with, restated: recorded history must replay unchanged.
+    const start = { x: 7.3, y: 4.9 };
+    const end = { x: 31.1, y: 17.45 };
+    const width = 40;
+    const height = 30;
+    const source = makeField(width, height, (x, y) => [x * 6, y * 8, 90, 40 + x * 5]);
+    const canvas = runGradient(source, { type, from: start, to: end, alpha: 0.63 });
+    const expected = new Uint8ClampedArray(source.data);
+    const a = fromHex('#102030');
+    const b = fromHex('#304850');
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    const lengthSquared = dx * dx + dy * dy;
+
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const projected =
+          type === 'radial'
+            ? Math.sqrt((x - start.x) * (x - start.x) + (y - start.y) * (y - start.y)) / Math.sqrt(lengthSquared)
+            : ((x - start.x) * dx + (y - start.y) * dy) / lengthSquared;
+        const t = Math.min(1, Math.max(0, projected));
+        const stop = { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: 255 };
+        blendPixel(expected, (y * width + x) * 4, stop, 0.63);
+      }
+    }
+
+    expect(canvas.data).toEqual(expected);
   });
 });

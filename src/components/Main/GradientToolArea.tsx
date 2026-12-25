@@ -107,9 +107,12 @@ export const GradientToolArea = ({ className }: gradientToolAreaProps) => {
     const first = points[0];
     if (!first) return null;
     const last = points[points.length - 1] ?? first;
+    // Reverse is recorded only when on: unchecking the box leaves an `undefined` key in the tool args.
+    const { reverse, ...settings } = args;
 
     return {
-      ...args,
+      ...settings,
+      ...(reverse ? { reverse } : {}),
       from: documentPointToLayerLocal(first, rasterBounds),
       to: documentPointToLayerLocal(last, rasterBounds),
       ...(selectionRef.current ? { selection: selectionRef.current } : {}),

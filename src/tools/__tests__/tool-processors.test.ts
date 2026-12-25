@@ -749,7 +749,7 @@ const realBarControlIds: readonly (readonly [ToolName, readonly string[]])[] = [
       'paint-bucket-tolerance',
     ],
   ],
-  ['gradient', ['gradient-color-a', 'gradient-color-b', 'gradient-opacity', 'gradient-type']],
+  ['gradient', ['gradient-color-a', 'gradient-color-b', 'gradient-opacity', 'gradient-reverse', 'gradient-type']],
   ['sharpen', ['sharpen-amount', 'sharpen-radius']],
   [
     'smudge',
