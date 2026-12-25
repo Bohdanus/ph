@@ -15,7 +15,6 @@ vi.mock('../image-load-save-utils.ts', async (importOriginal) => {
 });
 
 import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
-import type { DecodeProfile } from '../../engine/memory/decode-peak-plan.ts';
 import {
   QUALIFICATION_SCHEMA,
   profileDigest,
@@ -32,7 +31,11 @@ import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
 import { claimDocumentGesture, resetDocumentGestures } from '../../hooks/document-gesture.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import { loadDocumentFile } from '../image-load-save-utils.ts';
-import { installSecondPhotoDecodeEvidence } from '../second-photo-open-admission.ts';
+import {
+  installSecondPhotoDecodeEvidence,
+  type SecondPhotoDecodeEvidence,
+  type SecondPhotoDecodeProfile,
+} from '../second-photo-open-admission.ts';
 import { useSecondPhotoOpen } from '../second-photo-open-context.ts';
 import { SecondPhotoProvider } from '../SecondPhotoProvider.tsx';
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
@@ -40,6 +43,8 @@ import { WorkspaceProvider } from '../WorkspaceContext.tsx';
 
 const SMALL = makeSyntheticPng({ width: 12, height: 9, pattern: 'gradient' });
 const PHOTO_B = makeSyntheticPng({ width: 24, height: 18, pattern: 'noise', seed: 7 });
+/** The size of B after a quarter turn. */
+const TALL = makeSyntheticPng({ width: 18, height: 24, pattern: 'noise', seed: 7 });
 const PIXELS = PHOTO_B.width * PHOTO_B.height;
 const RETAINED = 4 * PIXELS;
 const SURFACE_BYTES = 12 * 4;
@@ -53,7 +58,8 @@ const RUNTIME: QualificationRuntime = {
   decoderPath: 'blob-url-image',
 };
 const PHASES = ['decode', 'surface-stage', 'document-publication', 'retained-workspace'];
-const PROFILE: DecodeProfile = {
+const PROFILE: SecondPhotoDecodeProfile = {
+  devicePixelRatio: 2,
   format: 'png',
   qualification: 'measured',
   measurementRef: 'run-0001',
@@ -102,13 +108,13 @@ const receipt = (fixture: SyntheticPng) => ({
   provenance: { tool: 'test', runId: 'run-0001', collectedAt: '2026-12-13T09:30:00.000Z' },
 });
 
-/** Evidence reviewed at a display ratio of 2. */
-function reviewedEvidence() {
-  const receipts = [receipt(SMALL), receipt(PHOTO_B)];
+/** Evidence reviewed at a display ratio of 2, with an envelope as large as the measured fixtures allow. */
+function reviewedEvidence(fixtures: SyntheticPng[] = [SMALL, PHOTO_B]) {
+  const receipts = fixtures.map(receipt);
+  const encoded = fixtures.map((fixture) => fixture.encodedBytes);
   return {
     profile: PROFILE,
     receipts,
-    devicePixelRatio: 2,
     qualification: {
       schema: QUALIFICATION_SCHEMA,
       profileDigest: profileDigest(PROFILE),
@@ -117,12 +123,12 @@ function reviewedEvidence() {
       runtime: RUNTIME,
       envelope: {
         format: 'png',
-        maxWidth: PHOTO_B.width,
-        maxHeight: PHOTO_B.height,
+        maxWidth: Math.max(...fixtures.map((fixture) => fixture.width)),
+        maxHeight: Math.max(...fixtures.map((fixture) => fixture.height)),
         minPixels: SMALL.width * SMALL.height,
         maxPixels: PIXELS,
-        minEncodedBytes: Math.min(SMALL.encodedBytes, PHOTO_B.encodedBytes),
-        maxEncodedBytes: Math.max(SMALL.encodedBytes, PHOTO_B.encodedBytes),
+        minEncodedBytes: Math.min(...encoded),
+        maxEncodedBytes: Math.max(...encoded),
         animated: false,
       },
       requiredPhases: PHASES,
@@ -216,6 +222,7 @@ describe('Add Photo reviewed at a display ratio of 2', () => {
   const free = () => ledger.snapshot().availableBytes;
   const bitmapB = () =>
     ({ width: PHOTO_B.width, height: PHOTO_B.height, close: bitmapClose }) as unknown as ImageBitmap;
+  const turnedB = () => ({ width: TALL.width, height: TALL.height, close: bitmapClose }) as unknown as ImageBitmap;
   const decodedB = () => ({ fileName: 'photo.png', image: document.createElement('img') });
 
   function install(budget: number) {
@@ -327,6 +334,49 @@ describe('Add Photo reviewed at a display ratio of 2', () => {
       cleanup();
       vi.mocked(loadDocumentFile).mockClear();
     }
+  });
+
+  it.each<[string, () => object]>([
+    ['beside the profile', () => ({ ...reviewedEvidence(), devicePixelRatio: 1 })],
+    [
+      'inside the profile',
+      () => {
+        const evidence = reviewedEvidence();
+        return { ...evidence, profile: { ...evidence.profile, devicePixelRatio: 1 } };
+      },
+    ],
+  ])('refuses the ratio 2 measurement relabelled %s as ratio 1 on a ratio 1 display', async (_where, relabelled) => {
+    installSecondPhotoDecodeEvidence(relabelled() as SecondPhotoDecodeEvidence, () => observed as QualificationRuntime);
+    setRatio(1);
+    start();
+    pick();
+    await expectRefusedBeforeDecode();
+  });
+
+  it('refuses a photo that decodes turned out of the reviewed envelope before staging it, and admits a retry', async () => {
+    vi.mocked(globalThis.createImageBitmap).mockResolvedValueOnce(turnedB());
+    start();
+    const create = vi.spyOn(document, 'createElement');
+    pick();
+    expect(await screen.findByRole('status')).toHaveTextContent('turned');
+    expect(create.mock.calls.filter(([tag]) => tag === 'canvas')).toEqual([]);
+    expectAUntouched();
+    expect(bitmapClose).toHaveBeenCalledTimes(1);
+    expect(free()).toBe(PEAK);
+
+    pick();
+    await screen.findByRole('tab', { name: 'b.png' });
+    expect(free()).toBe(PEAK - RETAINED);
+  });
+
+  it('admits a photo that decodes turned but stays inside the reviewed envelope', async () => {
+    installSecondPhotoDecodeEvidence(reviewedEvidence([SMALL, PHOTO_B, TALL]), () => observed as QualificationRuntime);
+    vi.mocked(globalThis.createImageBitmap).mockResolvedValueOnce(turnedB());
+    start();
+    pick();
+    await screen.findByRole('tab', { name: 'b.png' });
+    expect(store.canvasRef.current).toMatchObject({ width: 2 * TALL.width, height: 2 * TALL.height });
+    expect(free()).toBe(PEAK - RETAINED);
   });
 
   it('publishes the canvases it staged even when the ratio changes before the layout effect, and keeps the charge it made', async () => {

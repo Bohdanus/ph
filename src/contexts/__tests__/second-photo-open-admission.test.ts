@@ -9,10 +9,9 @@ import {
 import type { SecondPhotoDecodeEvidence } from '../second-photo-open-admission.ts';
 
 const evidence = {
-  profile: {},
+  profile: { devicePixelRatio: 1 },
   qualification: {},
   receipts: [],
-  devicePixelRatio: 1,
 } as unknown as SecondPhotoDecodeEvidence;
 
 function enableTestGate(ledger: WorkspaceMemoryLedger) {

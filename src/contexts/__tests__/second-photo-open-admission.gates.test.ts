@@ -21,10 +21,9 @@ import {
 const PHASES = ['surface-stage', 'document-publication', 'retained-workspace'];
 const evidenceWith = (claimsUpperBound: boolean, requiredPhases: string[]) =>
   ({
-    profile: {},
+    profile: { devicePixelRatio: 1 },
     qualification: { claimsUpperBound, requiredPhases },
     receipts: [],
-    devicePixelRatio: 1,
   }) as unknown as SecondPhotoDecodeEvidence;
 /** The qualification is replaced here, so any identified runtime will do. */
 const observeRuntime = () => ({}) as QualificationRuntime;

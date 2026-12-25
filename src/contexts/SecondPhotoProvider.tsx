@@ -167,6 +167,10 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         if (!upright && !turned) {
           throw new Error('The decoded photo size did not match its PNG header.');
         }
+        // Only the header's axes were qualified, and the envelope limits width and height separately.
+        if (!upright && !admission.qualifiesDecoded(size.width, size.height)) {
+          throw new Error('The photo is turned by its orientation to a size the reviewed profile does not cover.');
+        }
 
         const askedSince = documentRequestCount() !== requestsAtPick;
         const latest = owner.workspace.getSnapshot();

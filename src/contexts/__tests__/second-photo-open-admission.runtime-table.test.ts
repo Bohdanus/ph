@@ -51,7 +51,7 @@ const HEADER = Uint8Array.from([
 
 const evidenceAt = (devicePixelRatio: number) =>
   ({
-    profile: {},
+    profile: { devicePixelRatio },
     qualification: {
       claimsUpperBound: true,
       requiredPhases: ['surface-stage', 'document-publication', 'retained-workspace'],
@@ -59,7 +59,6 @@ const evidenceAt = (devicePixelRatio: number) =>
     },
     receipts: [],
     runtime: DECLARED,
-    devicePixelRatio,
   }) as unknown as SecondPhotoDecodeEvidence;
 
 function rng(seed: number) {

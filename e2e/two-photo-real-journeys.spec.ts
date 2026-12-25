@@ -158,6 +158,7 @@ async function installMeasuredReceipts(page: Page, testInfo: TestInfo): Promise<
         .map((receipt: { provenance: { runId: string } }) => receipt.provenance.runId)
         .join(' ');
       const profile = {
+        devicePixelRatio: window.devicePixelRatio,
         format: 'png',
         qualification: 'measured',
         measurementRef,
@@ -177,7 +178,6 @@ async function installMeasuredReceipts(page: Page, testInfo: TestInfo): Promise<
       const evidence = {
         profile,
         receipts: measured,
-        devicePixelRatio: window.devicePixelRatio,
         qualification: {
           schema: QUALIFICATION_SCHEMA,
           profileDigest: profileDigest(profile),

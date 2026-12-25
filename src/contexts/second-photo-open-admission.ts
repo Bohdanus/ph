@@ -18,12 +18,16 @@ import { getWorkspaceLedger, openRefusalMessage } from './open-admission-gate.ts
 const REQUIRED_ROUTE_PHASES = ['surface-stage', 'document-publication', 'retained-workspace'] as const;
 const secondPhotoOpenEnabled = () => import.meta.env.VITE_ENABLE_SECOND_PHOTO_OPEN === 'true';
 
+/**
+ * A decode profile with the display ratio it was measured at: display canvases grow with its square, so no other ratio
+ * is covered. The ratio is part of the profile so that `profileDigest` covers it. Receipts do not record it.
+ */
+export type SecondPhotoDecodeProfile = DecodeProfile & Readonly<{ devicePixelRatio: number }>;
+
 export type SecondPhotoDecodeEvidence = Readonly<{
-  profile: DecodeProfile;
+  profile: SecondPhotoDecodeProfile;
   qualification: ReviewedQualification;
   receipts: readonly unknown[];
-  /** The ratio the receipts were measured at: display canvases grow with its square, so no other ratio is covered. */
-  devicePixelRatio: number;
 }>;
 
 /** Reads this process's runtime when called. Null when it cannot be identified; never the reviewed record's own words. */
@@ -35,7 +39,14 @@ export type SecondPhotoAdmissionRefusal = Readonly<{
   message: string;
 }>;
 
-export type SecondPhotoAdmission = (OpenGrant & Readonly<{ isCurrent: () => boolean }>) | SecondPhotoAdmissionRefusal;
+export type SecondPhotoGrant = OpenGrant &
+  Readonly<{
+    isCurrent: () => boolean;
+    /** Whether the reviewed envelope also covers these decoded axes, which an orientation can turn from the header's. */
+    qualifiesDecoded: (width: number, height: number) => boolean;
+  }>;
+
+export type SecondPhotoAdmission = SecondPhotoGrant | SecondPhotoAdmissionRefusal;
 
 let installedEvidence: SecondPhotoDecodeEvidence | null = null;
 let installedObserver: SecondPhotoRuntimeObserver | null = null;
@@ -130,26 +141,28 @@ export async function reserveSecondPhotoOpen(file: File): Promise<SecondPhotoAdm
       'Second-photo opening is disabled because the browser runtime is unknown or changed while the file was being checked.'
     );
   }
-  if (observed.devicePixelRatio !== evidence.devicePixelRatio) {
+  if (observed.devicePixelRatio !== evidence.profile.devicePixelRatio) {
     return unqualified(
       'Second-photo opening is disabled because the profile was not reviewed at this display pixel ratio.'
     );
   }
 
-  const qualified = qualifyDecodePlan({
-    request: {
-      format: 'png',
-      width: headerResult.width,
-      height: headerResult.height,
-      encodedBytes: file.size,
-      // The loader performs bounded static/APNG validation after this reservation and before decoder entry.
-      animated: false,
-    },
-    profile: evidence.profile,
-    qualification: evidence.qualification,
-    receipts: evidence.receipts,
-    observedRuntime: observed.runtime,
-  });
+  const qualify = (width: number, height: number) =>
+    qualifyDecodePlan({
+      request: {
+        format: 'png',
+        width,
+        height,
+        encodedBytes: file.size,
+        // The loader performs bounded static/APNG validation after this reservation and before decoder entry.
+        animated: false,
+      },
+      profile: evidence.profile,
+      qualification: evidence.qualification,
+      receipts: evidence.receipts,
+      observedRuntime: observed.runtime,
+    });
+  const qualified = qualify(headerResult.width, headerResult.height);
   if (qualified.kind !== 'qualified') {
     return unqualified(`Second-photo opening is disabled: ${qualified.kind}: ${qualified.detail}`);
   }
@@ -179,6 +192,7 @@ export async function reserveSecondPhotoOpen(file: File): Promise<SecondPhotoAdm
         evidence === installedEvidence &&
         ledger === getWorkspaceLedger() &&
         sameObservation(observed, observe()),
+      qualifiesDecoded: (width, height) => qualify(width, height).kind === 'qualified',
     };
   }
   return { ...result, message: openRefusalMessage(result, file.name) };

@@ -499,10 +499,13 @@ describe('second-photo picker integration', () => {
   });
 
   it('opens a photo whose orientation turns it a quarter turn from the header', async () => {
+    const qualifiesDecoded = vi.fn(() => true);
+    admissionMock.reserve.mockResolvedValue({ ...(await admissionMock.reserve()), qualifiesDecoded });
     vi.mocked(globalThis.createImageBitmap).mockResolvedValueOnce(bitmapOf(SECOND_SIZE.height, SECOND_SIZE.width));
     seedAndPick();
     await screen.findByRole('tab', { name: 'b.png' });
     expect(screen.getByTestId('live-size')).toHaveTextContent('2x3');
+    expect(qualifiesDecoded).toHaveBeenCalledWith(SECOND_SIZE.height, SECOND_SIZE.width);
   });
 
   it('carries the file pixels per inch onto the added photo as its resolution', async () => {
