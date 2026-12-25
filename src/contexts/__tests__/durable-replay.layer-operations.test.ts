@@ -486,6 +486,46 @@ describe('replayDurableDocument layer operation semantics (P1.8)', () => {
     void registry;
   });
 
+  it('a resampling set-document-frame wraps every layer as it was and scales its pos', () => {
+    const registry = new AssetRegistry();
+    const next = { ...baselineFrame, width: baselineFrame.width * 2, height: baselineFrame.height * 2 };
+    const { document } = legacyHistoryToDurable(
+      [
+        {
+          id: 'baseline',
+          actionName: OPEN_DOCUMENT_ACTION,
+          layerId,
+          documentSource: {
+            layers: { [layerId]: createBaselineLayer() },
+            size: initialSize,
+            frame: baselineFrame,
+          },
+        },
+        {
+          id: 'resize',
+          actionName: SET_DOCUMENT_FRAME_ACTION,
+          layerId: 'document',
+          args: { previousFrame: baselineFrame, nextFrame: next, command: 'image-size', resample: 'nearest' },
+        },
+      ],
+      { documentId: 'resize-test', registry }
+    );
+    const before = replayDurableDocument(document, -1).layers[layerId]!;
+    const after = replayDurableDocument(document).layers[layerId]!;
+    expect(after.snapshot.pos).toEqual({
+      x: layerPos.x * 2,
+      y: layerPos.y * 2,
+      width: layerPos.width * 2,
+      height: layerPos.height * 2,
+    });
+    expect(after.operations).toEqual([]);
+    expect(after.resampledFrom).toEqual({
+      layer: before,
+      size: { width: layerPos.width * 2, height: layerPos.height * 2 },
+      method: 'nearest',
+    });
+  });
+
   it('set-document-frame changes the frame without rewriting layer pos', () => {
     const registry = new AssetRegistry();
     const croppedFrame = { x: 10, y: 20, width: 200, height: 150 };

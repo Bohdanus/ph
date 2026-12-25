@@ -11,6 +11,7 @@ import {
 import type { LayerId } from './layer-types.ts';
 import type { Size } from './general-types.ts';
 import { documentAffineToLayerLocal } from './affine-transform.ts';
+import { resizeOrigin, scaleLayerPos, type ResampleMethod, type SkippedResize } from './image-size.ts';
 import { setLayerMapEntryAfter } from './layer-utils.ts';
 import { requiresDocumentSample } from '../tools/documentSample.ts';
 import { selectionsAfterToolArgs } from '../tools/moveSelection.ts';
@@ -26,6 +27,11 @@ export type DurableReplayLayer = Readonly<{
    * already built, so capturing costs one map copy, not a pixel. Absent when no operation needs it.
    */
   documentSamples?: Readonly<Record<number, DurableReplayResult>>;
+  /**
+   * Image Size: this layer's pixels are `layer` as it was then, operations included, resampled to
+   * `size`. It takes the place of `snapshot.source`, which still says what the layer was made from.
+   */
+  resampledFrom?: Readonly<{ layer: DurableReplayLayer; size: Size; method: ResampleMethod }>;
 }>;
 
 export type DurableReplayResult = Readonly<{
@@ -51,6 +57,7 @@ function layerWithSnapshot(layer: DurableReplayLayer, snapshot: DurableLayerSnap
     snapshot: cloneLayerSnapshot(snapshot),
     operations: Object.freeze([...layer.operations]),
     ...(layer.documentSamples ? { documentSamples: layer.documentSamples } : {}),
+    ...(layer.resampledFrom ? { resampledFrom: layer.resampledFrom } : {}),
   });
 }
 
@@ -66,6 +73,7 @@ function addOperation(
     snapshot: layer.snapshot,
     operations: Object.freeze([...layer.operations, operation]),
     ...(documentSamples ? { documentSamples } : {}),
+    ...(layer.resampledFrom ? { resampledFrom: layer.resampledFrom } : {}),
   });
 }
 
@@ -87,11 +95,19 @@ export function replayDurableDocument(document: DurableDocument, targetCursor = 
   let frame = Object.freeze({ ...document.baseline.frame });
   let selections = cloneSelectionSnapshot(document.baseline.selections);
   let activeLayerId = document.baseline.activeLayerId;
+  let skippedResize: SkippedResize = null;
 
   for (let index = 0; index <= normalizedCursor; index += 1) {
     const entry = document.history[index];
-    if (!entry?.enabled) continue;
+    if (!entry) continue;
     const operation = entry.operation;
+    if (!entry.enabled) {
+      if (operation.kind === 'set-document-frame' && operation.resample !== undefined) {
+        const actual = resizeOrigin(operation.previous, frame, skippedResize);
+        skippedResize = { recorded: operation.next, actual };
+      }
+      continue;
+    }
     switch (operation.kind) {
       case 'create-layer':
         setLayerMapEntryAfter(
@@ -161,10 +177,31 @@ export function replayDurableDocument(document: DurableDocument, targetCursor = 
         break;
       }
       case 'set-document-frame':
+        if (operation.resample !== undefined) {
+          const origin = resizeOrigin(operation.previous, frame, skippedResize);
+          for (const [layerId, layer] of layers) {
+            const pos = scaleLayerPos(layer.snapshot.pos, origin, operation.next);
+            layers.set(
+              layerId,
+              Object.freeze({
+                snapshot: cloneLayerSnapshot({ ...layer.snapshot, pos }),
+                operations: Object.freeze([]),
+                resampledFrom: Object.freeze({
+                  layer,
+                  size: Object.freeze({ width: pos.width, height: pos.height }),
+                  method: operation.resample,
+                }),
+              })
+            );
+          }
+          selections = cloneSelectionSnapshot({ selections: [], activeSelectionId: null });
+        }
         frame = Object.freeze({ ...operation.next });
+        skippedResize = null;
         break;
       case 'transform-document': {
         frame = Object.freeze({ ...operation.next });
+        skippedResize = null;
         for (const [layerId, layer] of layers) {
           const transform = documentAffineToLayerLocal(operation.transform, layer.snapshot.pos);
           const transformed = addOperation(
@@ -190,7 +227,8 @@ export function replayDurableDocument(document: DurableDocument, targetCursor = 
         layers.set(
           operation.layerId,
           layerWithSnapshot(
-            layer,
+            // A new source also replaces pixels that an earlier Image Size made.
+            { ...layer, resampledFrom: undefined },
             cloneLayerSnapshot({ ...layer.snapshot, pos: { ...operation.pos }, source: operation.source })
           )
         );

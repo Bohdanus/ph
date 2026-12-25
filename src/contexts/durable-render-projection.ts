@@ -45,6 +45,7 @@ export function durableLayerPresentationMismatch(
       .map(({ kind }) => kind)
       .join(', ')})`;
   }
+  if (replayLayer.resampledFrom) return 'a resampled layer is not pixel-parity approved';
   if (
     !isEqual(
       {

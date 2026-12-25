@@ -19,7 +19,12 @@ import {
   type MagneticPathOptions,
   type MagneticSegmentResult,
 } from '../../util/magneticLasso.ts';
-import { canvasToDocumentPoint, documentFrameFromSize, type DocumentFrame } from '../../contexts/document-frame.ts';
+import {
+  canvasToDocumentPoint,
+  documentFrameEquals,
+  documentFrameFromSize,
+  type DocumentFrame,
+} from '../../contexts/document-frame.ts';
 import { clearCanvasBackingStore, resetOverlayAlpha } from '../../util/canvas.ts';
 
 const MIN_POINTS_FOR_SELECTION = 3;
@@ -603,9 +608,14 @@ export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: Feath
     redrawOverlay();
   }, [redrawOverlay]);
 
+  const draftFrameRef = useRef(documentFrame);
   useLayoutEffect(() => {
     renderSelectorSourceRef.current = renderSelector.source;
-    if (renderSelectorSourceRef.current === 'pending') cancelSelectionDraft();
+    // The anchors and the edge map belong to the frame they were made in, which Image Size, Canvas
+    // Size and undo can change between two clicks.
+    const frameChanged = !documentFrameEquals(draftFrameRef.current, documentFrame);
+    draftFrameRef.current = documentFrame;
+    if (frameChanged || renderSelectorSourceRef.current === 'pending') cancelSelectionDraft();
   });
 
   useEffect(() => {

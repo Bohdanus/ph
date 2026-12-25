@@ -4,13 +4,17 @@ import type { Size } from './general-types.ts';
 import type { ActionType } from '../util/constants.ts';
 import type { DocumentFrame } from './document-frame.ts';
 import type { AffineTransform } from './affine-transform.ts';
+import type { DocumentFrameCommand } from './history-model.ts';
+import type { ResampleMethod } from './image-size.ts';
 
 export type DocumentFrameHistoryArgs = {
   previousFrame?: DocumentFrame;
   nextFrame: DocumentFrame;
   transform?: AffineTransform;
   /** The command that moved the frame, for the History panel's label. Absent means Crop. */
-  command?: 'canvas-size';
+  command?: DocumentFrameCommand;
+  /** Image Size: every layer is resampled this way, from `previousFrame` to `nextFrame`. */
+  resample?: ResampleMethod;
 };
 
 export type NewHistoryItem = {

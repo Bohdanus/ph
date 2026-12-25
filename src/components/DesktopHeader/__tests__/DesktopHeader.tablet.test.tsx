@@ -15,6 +15,7 @@ const storeState = vi.hoisted(() => ({
   fileName: 'test.png',
   hasUnsavedChanges: false,
   totalSize: { width: 800, height: 600 },
+  layers: {},
   documentFrame: { x: 0, y: 0, width: 800, height: 600 },
   hasImage: true,
   toolName: 'draw' as ToolName,
