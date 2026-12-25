@@ -430,12 +430,8 @@ describe('Color Merge all against the real provider (PEWORK-595)', () => {
   });
 });
 
-// OPEN DEFECT (PEWORK-595, independent review): flushPendingUpdate publishes the queued payload through the CURRENT render's
-// tempUpdateLayer, so an adjustment queued on layer B lands on layer A (or in a replacement document) when the layer switch or the
-// replacement happens inside the same animation frame as Merge all. The card requires "never apply to B". These tests state the
-// required behaviour and fail at ae0018a1e, so they are `it.fails`; when the flush is made target-aware, flip them to `it`.
-describe('OPEN DEFECT: a queued colour adjustment never lands on a layer or document it was not made for', () => {
-  it.fails('layer switch inside the frame: the adjustment queued on B is not staged or committed on A', async () => {
+describe('a queued colour adjustment never lands on a layer or document it was not made for', () => {
+  it('layer switch inside the frame: the adjustment queued on B is not staged or committed on A', async () => {
     mount();
     move(/Grayscale/, '30');
     expect(frames.pending()).toBe(1);
@@ -451,21 +447,18 @@ describe('OPEN DEFECT: a queued colour adjustment never lands on a layer or docu
     expect(captured.filter((layer) => layer.id === 'A').flatMap((layer) => layer.grayscale)).toEqual([]);
   });
 
-  it.fails(
-    'document replaced inside the frame: the adjustment queued in the old document is not committed in the replacement',
-    async () => {
-      mount();
-      move(/Grayscale/, '30');
-      expect(frames.pending()).toBe(1);
+  it('document replaced inside the frame: the adjustment queued in the old document is not committed in the replacement', async () => {
+    mount();
+    move(/Grayscale/, '30');
+    expect(frames.pending()).toBe(1);
 
-      act(() => openDocument('doc-two', { C: makeLayer('C', 0) }));
-      clickMerge();
-      await settle();
+    act(() => openDocument('doc-two', { C: makeLayer('C', 0) }));
+    clickMerge();
+    await settle();
 
-      expect(live().store.documentId).toBe('doc-two');
-      expect(toolEntryGrayscale()).toEqual([]);
-      const captured: ShownLayer[] = JSON.parse(capture.captures()[0] ?? '[]');
-      expect(captured.flatMap((layer) => layer.grayscale)).toEqual([]);
-    }
-  );
+    expect(live().store.documentId).toBe('doc-two');
+    expect(toolEntryGrayscale()).toEqual([]);
+    const captured: ShownLayer[] = JSON.parse(capture.captures()[0] ?? '[]');
+    expect(captured.flatMap((layer) => layer.grayscale)).toEqual([]);
+  });
 });
