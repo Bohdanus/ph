@@ -80,11 +80,13 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
 
   const args = toolArgs as ColorReplacementToolArgs;
   /**
-   * The notice belongs to one document, one active layer and this tool. `scopeKey` names that scope,
-   * and the notice holds the scope it was raised in: a change of scope drops it during render, so it
-   * never carries over to another photo or layer, and a return to the same layer does not revive it.
+   * The notice belongs to one document, one layer and this tool. `noticeScope` names that scope, and the
+   * notice holds the scope of the layer that was refused: it shows only while that layer is the active one, a
+   * change of scope drops it during render, so it never carries over to another photo or layer, and a return
+   * to the same layer does not revive it.
    */
-  const scopeKey = `${store.documentId}\u0000${activeLayerId ?? ''}\u0000${args.toolName}`;
+  const noticeScope = (layerId: string) => `${store.documentId}\u0000${layerId}\u0000${args.toolName}`;
+  const scopeKey = noticeScope(activeLayerId ?? '');
   const [sizeNotice, setSizeNotice] = useState<string | null>(null);
   const [sizeNoticeScope, setSizeNoticeScope] = useState(scopeKey);
   if (sizeNoticeScope !== scopeKey) {
@@ -170,7 +172,8 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
       return staged;
     } catch (error) {
       if (error instanceof ProcessorStagingBudgetError) {
-        setSizeNotice(scopeKey);
+        // Not `scopeKey`: a drag keeps the layer it began on, which may no longer be the active one at the release.
+        setSizeNotice(noticeScope(layer.id));
         return null;
       }
       console.error(

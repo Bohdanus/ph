@@ -26,6 +26,12 @@
  * `dispose` (an effect cleanup and its re-run: a development double mount, a hidden and shown subtree) waits for the
  * retired decode to settle before it starts the next one, and the retired decode never publishes. The guarantee is per
  * cache instance: two separate caches, such as a fresh one made by a real unmount and mount, do not coordinate.
+ *
+ * TURNS (PEWORK-1471). The encoder takes the due photo that has waited longest. A photo joins the back of the line when
+ * it is opened and again when its own encode settles (published, stale or failed), so one that is edited faster than it
+ * encodes cannot hold the others back. THE BOUND: with N photos open, a photo that is due and stays due starts after at
+ * most N - 1 other encodes, the one already running included. A pause adds time, not turns. It costs one number per
+ * open photo.
  */
 import { useEffect, useState, useSyncExternalStore } from 'react';
 
@@ -134,6 +140,8 @@ type Entry = {
   failedVersion?: number | string;
   timer: ReturnType<typeof setTimeout> | null;
   ready: boolean;
+  /** Place in the line for the encoder; the smallest due one goes next. */
+  turn: number;
 };
 
 /**
@@ -147,6 +155,8 @@ export class ThumbnailCache {
   private snapshot: ReadonlyMap<string, string> = new Map();
   /** Decodes that have started and not yet settled, whatever generation started them. At most one. */
   private inFlight = 0;
+  /** The last place in line given out. */
+  private turns = 0;
   private paused = false;
   private generation = 0;
 
@@ -182,7 +192,8 @@ export class ThumbnailCache {
     for (const request of requests) {
       const entry = this.entries.get(request.id);
       if (!entry) {
-        this.entries.set(request.id, { version: request.version, url: null, timer: null, ready: true });
+        const turn = ++this.turns;
+        this.entries.set(request.id, { version: request.version, url: null, timer: null, ready: true, turn });
       } else if (entry.version !== request.version) {
         entry.version = request.version;
         // New pixels: keep showing the old thumbnail and redraw once edits have settled. A photo that never had one
@@ -230,16 +241,19 @@ export class ThumbnailCache {
     for (const listener of this.listeners) listener();
   }
 
-  /** Starts the next render, if one is due and no decode is still in flight, whichever generation started it. */
+  /**
+   * Starts the due render that has waited longest, if no decode is still in flight, whichever generation started it.
+   */
   private pump(): void {
     if (this.inFlight > 0 || this.paused) return;
+    let next: { id: string; entry: Entry; request: ThumbnailRequest } | null = null;
     for (const [id, entry] of this.entries) {
       const request = this.requests.get(id);
       if (!request || !entry.ready || entry.failedVersion === entry.version) continue;
       if (entry.url !== null && entry.renderedVersion === entry.version) continue;
-      void this.render(id, entry, request);
-      return;
+      if (next === null || entry.turn < next.entry.turn) next = { id, entry, request };
     }
+    if (next !== null) void this.render(next.id, next.entry, next.request);
   }
 
   private async render(id: string, entry: Entry, request: ThumbnailRequest): Promise<void> {
@@ -269,6 +283,8 @@ export class ThumbnailCache {
       if (generation === this.generation && this.entries.get(id) === entry) entry.failedVersion = version;
     } finally {
       this.inFlight -= 1;
+      // To the back of the line, behind whatever started waiting while this one was encoding.
+      entry.turn = ++this.turns;
       // Also for a retired generation: a cache reused after `dispose` has requests waiting for exactly this.
       this.pump();
     }
