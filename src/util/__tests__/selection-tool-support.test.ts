@@ -13,6 +13,7 @@ describe('preservesSelectionOnToolSwitch', () => {
     'eraser',
     'clone-stamp',
     'gradient',
+    'curves',
     'dodge',
     'burn',
     'sponge',
