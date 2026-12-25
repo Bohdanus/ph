@@ -2,7 +2,10 @@ import type { DocumentFrame } from '../document-frame.ts';
 import type { Selection, Size } from '../general-types.ts';
 import type { HistoryItem } from '../history-types.ts';
 import type { Layer, LayerSource, LayersRecord } from '../layer-types.ts';
+import type { CurvesToolArgs } from '../../tools/curves.ts';
 import type { SharpenToolArgs } from '../../tools/sharpen.ts';
+import { IDENTITY_CURVES } from '../../util/curves-adjust.ts';
+import { encodeRasterSelectionMask } from '../../util/selection-mask.ts';
 import type { TextToolArgs } from '../../tools/text.ts';
 import type { ShapeToolArgs } from '../../tools/shape.ts';
 import type { TransformToolArgs } from '../../tools/transform.ts';
@@ -193,6 +196,65 @@ export const transformArgs: TransformToolArgs = {
 
 const sharpenArgs: SharpenToolArgs = { toolName: 'sharpen', amount: 120, radius: 1 };
 
+/**
+ * A Curves apply that visibly moves every quadrant of `rasterLayer()`'s baseline: a composite lift
+ * plus a blue-channel cut, so the composite and channel stages both act. The layer is 120 x 80 at
+ * (20, 30); the red, green and blue values are 10 or 240, 20 or 200, and 30.
+ */
+export const curvesArgs: CurvesToolArgs = {
+  toolName: 'curves',
+  curves: {
+    ...IDENTITY_CURVES,
+    rgb: [
+      [0, 0],
+      [0.5, 0.75],
+      [1, 1],
+    ],
+    blue: [
+      [0, 0],
+      [0.5, 0.3],
+      [1, 1],
+    ],
+  },
+};
+
+/** The same adjustment clipped to the left half of the layer (x < 60 in layer-local pixels). */
+export const curvesClippedArgs: CurvesToolArgs = {
+  ...curvesArgs,
+  selection: {
+    points: [
+      [
+        { x: 0, y: 0 },
+        { x: 60, y: 0 },
+        { x: 60, y: 80 },
+        { x: 0, y: 80 },
+      ],
+    ],
+    featherRadius: 0,
+    antiAlias: false,
+  },
+};
+
+/** The layer the raster scenarios share, so a test can say where its pixels are in the document. */
+export const rasterScenarioLayerPos = { x: 20, y: 30, width: 120, height: 80 } as const;
+
+/**
+ * The left half of the layer as a packed raster selection. Unlike a polygon, a raster mask is decoded
+ * in plain JS, so the harness's fake canvas (which fills no paths) cannot empty it: this clipped apply
+ * really clips, on both replay authorities.
+ */
+const leftHalfMask = (() => {
+  const { width, height } = rasterScenarioLayerPos;
+  const bytes = new Uint8Array(width * height);
+  for (let y = 0; y < height; y += 1) bytes.fill(1, y * width, y * width + width / 2);
+  return encodeRasterSelectionMask(bytes, width, height, { x: 0, y: 0, width: width / 2, height })!;
+})();
+
+export const curvesRasterClippedArgs: CurvesToolArgs = {
+  ...curvesArgs,
+  selection: { points: [], rasterMask: { ...leftHalfMask, x: 0, y: 0 }, featherRadius: 0, antiAlias: false },
+};
+
 export type ReplayParityScenario = Readonly<{
   name: string;
   history: readonly HistoryItem[];
@@ -372,6 +434,45 @@ export const rasterProcessorScenarios: readonly ReplayParityScenario[] = [
     history: [
       baselineEntry({ [layerA]: rasterLayer(layerA, 0, { x: 20, y: 30, width: 120, height: 80 }) }),
       historyItem('sharpen', TOOL_ACTION, layerA, sharpenArgs),
+    ],
+  },
+  {
+    name: 'curves on a non-flat baseline',
+    history: [
+      baselineEntry({ [layerA]: rasterLayer(layerA, 0, { ...rasterScenarioLayerPos }) }),
+      historyItem('curves', TOOL_ACTION, layerA, curvesArgs),
+    ],
+  },
+  {
+    name: 'curves clipped by a selection',
+    history: [
+      baselineEntry({ [layerA]: rasterLayer(layerA, 0, { ...rasterScenarioLayerPos }) }),
+      historyItem('curves-clipped', TOOL_ACTION, layerA, curvesClippedArgs),
+    ],
+  },
+  {
+    name: 'curves applied twice',
+    history: [
+      baselineEntry({ [layerA]: rasterLayer(layerA, 0, { ...rasterScenarioLayerPos }) }),
+      historyItem('curves-first', TOOL_ACTION, layerA, curvesArgs),
+      historyItem('curves-second', TOOL_ACTION, layerA, curvesArgs),
+    ],
+  },
+  {
+    name: 'curves clipped by a raster selection',
+    history: [
+      baselineEntry({ [layerA]: rasterLayer(layerA, 0, { ...rasterScenarioLayerPos }) }),
+      historyItem('curves-raster-clipped', TOOL_ACTION, layerA, curvesRasterClippedArgs),
+    ],
+  },
+  {
+    name: 'curves on the second layer only',
+    history: [
+      baselineEntry({
+        [layerA]: rasterLayer(layerA, 0, { ...rasterScenarioLayerPos }),
+        [layerB]: rasterLayer(layerB, 1, { ...rasterScenarioLayerPos, x: 220 }),
+      }),
+      historyItem('curves-second-layer', TOOL_ACTION, layerB, curvesArgs),
     ],
   },
 ];

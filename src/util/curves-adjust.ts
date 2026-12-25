@@ -23,7 +23,12 @@ export type CurvesChannel = keyof CurvesAdjustment;
 
 export const CURVES_CHANNELS: readonly CurvesChannel[] = Object.freeze(['rgb', 'red', 'green', 'blue']);
 
-/** Photoshop's Curves dialog allows 16 points per curve; replay input is held to the same bound. */
+/**
+ * Most knots one curve may hold, end knots included: 14 points added between the two ends. Adobe
+ * documents "up to 14" control points (`docs/TOOLS-TOO-HARD.md`, Curves). Whether Adobe's 14 counts
+ * the two end points is not established here, so this reads it as 14 added points plus both ends.
+ * Replayed history is held to the same bound so corrupt data cannot make the bake arbitrarily large.
+ */
 export const MAX_CURVE_KNOTS = 16;
 
 const IDENTITY_KNOTS: ReadonlyArray<CurveKnot> = Object.freeze([
@@ -50,14 +55,34 @@ function isKnotArray(value: unknown): value is ReadonlyArray<CurveKnot> {
 }
 
 /**
+ * Thin a knot list to at most `max` entries by taking evenly spaced ones, always keeping the first
+ * and the last. Dropping from one end instead would discard the (1, 1) end knot and flatten the
+ * whole upper range of the curve.
+ *
+ * `max` must be an integer of at least 2 (both ends are kept). Anything else throws a `RangeError`
+ * instead of misbehaving: a cap of 1 divides by zero (index `NaN`), a cap of 2.5 indexes past the end,
+ * and a cap of 0, a negative or `NaN` quietly returned an empty list.
+ */
+export function limitKnots(knots: ReadonlyArray<CurveKnot>, max: number = MAX_CURVE_KNOTS): CurveKnot[] {
+  if (!Number.isInteger(max) || max < 2)
+    throw new RangeError(`limitKnots needs an integer cap of at least 2, got ${max}`);
+  if (knots.length <= max) return knots.map((knot): CurveKnot => [knot[0], knot[1]]);
+  const last = knots.length - 1;
+  const kept: CurveKnot[] = [];
+  for (let slot = 0; slot < max; slot++) {
+    const knot = knots[Math.round((slot * last) / (max - 1))]!;
+    kept.push([knot[0], knot[1]]);
+  }
+  return kept;
+}
+
+/**
  * Normalise one channel's knots. Not an array, or nothing usable, gives the identity curve. More
- * than `MAX_CURVE_KNOTS` points keeps the first ones after sorting, so a corrupt entry cannot
- * make the bake arbitrarily large.
+ * than `MAX_CURVE_KNOTS` points are thinned by `limitKnots`, keeping both ends.
  */
 export function normalizeChannelKnots(knots: unknown): CurveKnot[] {
   if (!isKnotArray(knots)) return [...IDENTITY_KNOTS];
-  const normalized = normalizeCurveKnots(knots);
-  return normalized.length > MAX_CURVE_KNOTS ? normalized.slice(0, MAX_CURVE_KNOTS) : normalized;
+  return limitKnots(normalizeCurveKnots(knots));
 }
 
 export function normalizeCurvesAdjustment(value: unknown): CurvesAdjustment {
