@@ -1,14 +1,6 @@
-// OPEN DEFECT (PEWORK-1307 review). These two tests are written with it.fails ON PURPOSE: they describe the
-// behaviour that is wanted and fail at HEAD, so the file passes while the defect stands and goes red the day
-// it is fixed (then drop `.fails`).
-//
-// The defect: a press with a button other than the primary one (a right-click, a two-finger tap) is refused
-// by useRect, yet handlePointerDown goes on to start a layer interaction for it, and its release does not
-// end that interaction. The next primary press on empty canvas is then handed to useRect as a fresh
-// rubber-band drag, and the layer of the stale interaction is RESIZED to that rectangle and a history entry
-// is written. It is the same at the parent of the Auto-Select commit when the right-click lands on a layer;
-// with Auto-Select off the right-click picks the active layer wherever it lands, so the Background no longer
-// protects it.
+// A press with a button other than the primary one (a right-click, a two-finger tap) is refused by useRect, so
+// the Move tool must start no layer interaction for it: one would never end, and the next drag on empty canvas
+// would resize that layer and write a history entry.
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { useLayoutEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -169,24 +161,28 @@ afterEach(() => {
 });
 
 describe('Move tool: a secondary-button press', () => {
-  it.fails.each([
-    ['on a layer, Auto-Select on', true, 28, 15],
-    ['on the Background, Auto-Select off', false, 36.5, 28.5],
-  ])('leaves nothing behind for the next drag on empty canvas: %s', async (_name, autoSelect, x, y) => {
-    await mount();
-    if (!autoSelect) await act(async () => fireEvent.click(screen.getByRole('checkbox', { name: 'Auto-Select' })));
-    act(() => live().layers.setActiveLayer(ids.low));
-    const { history } = live().store;
-    const before = { ...layerOf('low').pos };
+  it.each([
+    // Off, the next drag moves the active layer from anywhere; on, that empty point drags nothing.
+    ['on a layer, Auto-Select on', true, 28, 15, { dx: 0, dy: 0, entries: 0 }],
+    ['on the Background, Auto-Select off', false, 36.5, 28.5, { dx: 2, dy: 3, entries: 1 }],
+  ])(
+    'leaves nothing behind for the next drag on empty canvas: %s',
+    async (_name, autoSelect, x, y, { dx, dy, entries }) => {
+      await mount();
+      if (!autoSelect) await act(async () => fireEvent.click(screen.getByRole('checkbox', { name: 'Auto-Select' })));
+      act(() => live().layers.setActiveLayer(ids.low));
+      const { history } = live().store;
+      const before = { ...layerOf('low').pos };
 
-    await fire('pointerDown', x, y, { button: 2, buttons: 2 });
-    await fire('pointerUp', x, y, { button: 2, buttons: 0 });
-    await fire('pointerDown', 35.5, 3.5);
-    await fire('pointerMove', 37.5, 6.5);
-    await fire('pointerUp', 37.5, 6.5, { buttons: 0 });
+      await fire('pointerDown', x, y, { button: 2, buttons: 2 });
+      await fire('pointerUp', x, y, { button: 2, buttons: 0 });
+      await fire('pointerDown', 35.5, 3.5);
+      await fire('pointerMove', 37.5, 6.5);
+      await fire('pointerUp', 37.5, 6.5, { buttons: 0 });
 
-    // Wanted: the layer is where it was and nothing was written. At HEAD it is resized to 2x3 at (35.5, 3.5).
-    expect(layerOf('low').pos).toEqual(before);
-    expect(live().store.history).toBe(history);
-  });
+      // Never resized: with the defect it became 2x3 at (35.5, 3.5).
+      expect(layerOf('low').pos).toEqual({ ...before, x: before.x + dx, y: before.y + dy });
+      expect(live().store.history).toHaveLength(history.length + entries);
+    }
+  );
 });
