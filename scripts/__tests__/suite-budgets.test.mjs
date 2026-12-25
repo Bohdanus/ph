@@ -82,6 +82,7 @@ const MINIMUM_FACTOR = 3;
 
 /** The suites this guard knows about, kept so the derived set has something to equal. */
 const BUDGETED = [
+  'fleet-capacity.test.mjs',
   'review-preview-custody.test.mjs',
   'agent-board.test.mjs',
   'agent-commit-profile.test.mjs',
