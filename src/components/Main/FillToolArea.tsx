@@ -11,10 +11,14 @@ import { clearCommandStatus, commandStatusScope, reportCommandRefusal } from '..
 import { createAllLayersFillMask, type FillToolArgs, type FillToolName } from '../../tools/fill.ts';
 import type { BitmapSource, Point, Pos, Size } from '../../contexts/general-types.ts';
 import type { Layer } from '../../contexts/layer-types.ts';
-import { stageProcessorInput, type ProcessorStaging } from '../../contexts/presentation-evaluator.ts';
+import {
+  ProcessorStagingBudgetError,
+  stageProcessorInput,
+  type ProcessorStaging,
+} from '../../contexts/presentation-evaluator.ts';
 import { documentPointToLayerLocal } from '../../util/layer-space.ts';
 import { getActiveSelection, getSelectionProcessorSnapshot } from '../../util/selection.ts';
-import { canvasToDocumentPoint, documentFrameFromSize } from '../../contexts/document-frame.ts';
+import { canvasToDocumentPoint, documentFrameFromSize, documentFrameSize } from '../../contexts/document-frame.ts';
 
 type FillToolAreaProps = {
   className?: string;
@@ -50,9 +54,13 @@ export const FILL_TOOL_ALL_LAYERS_UNAVAILABLE = 'fill-tool-all-layers-unavailabl
  * `null` is a refusal rather than a throw because this runs inside a pointer handler, and it is
  * loud for the same reason the two names above are: the decision this gate protects is "does this
  * click replace anything", and a tool that cannot ask must not write a history row that changed
- * nothing.
+ * nothing. A layer over the cap is also reported to the user, through `onOverBudget`.
  */
-const stageLayerPresentation = (layer: Layer, bitmap: NonNullable<Layer['bitmap']>): ProcessorStaging | null => {
+const stageLayerPresentation = (
+  layer: Layer,
+  bitmap: NonNullable<Layer['bitmap']>,
+  onOverBudget: () => void
+): ProcessorStaging | null => {
   try {
     return stageProcessorInput(layer, bitmap, { maxPixelCount: MAX_RASTER_SELECTION_PIXELS });
   } catch (error) {
@@ -61,6 +69,7 @@ const stageLayerPresentation = (layer: Layer, bitmap: NonNullable<Layer['bitmap'
       `the active layer ${layer.id} cannot be staged for a fill`,
       error
     );
+    if (error instanceof ProcessorStagingBudgetError) onOverBudget();
     return null;
   }
 };
@@ -180,7 +189,9 @@ export const FillToolArea = ({ className }: FillToolAreaProps) => {
     // transform or a filter is staged at its evaluated extent first, so a mask computed from the
     // raw pixels would be both the wrong pixels and the wrong size, and it would disagree with the
     // commit that follows it about whether the gesture replaced anything.
-    const staged = stageLayerPresentation(layer, bitmap);
+    const staged = stageLayerPresentation(layer, bitmap, () =>
+      reportOverLimit(`This layer is too large to ${args.toolName === 'magic-eraser' ? 'erase' : 'fill'}.`)
+    );
     if (!staged) return;
 
     const size = staged.rasterSize;
@@ -237,6 +248,13 @@ export const FillToolArea = ({ className }: FillToolAreaProps) => {
     updateLayerByTool({ toolArgs: commitArgs });
   };
 
+  const reportOverLimit = (message: string): void => {
+    reportCommandRefusal(
+      { code: 'over-pixel-limit', message },
+      commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId })
+    );
+  };
+
   /** Whether the click replaces anything when the bucket or eraser matches the layer's own pixels. */
   const matchesLayer = (staged: ProcessorStaging, layerSeed: Point): boolean => {
     const size = staged.rasterSize;
@@ -262,13 +280,10 @@ export const FillToolArea = ({ className }: FillToolAreaProps) => {
    */
   const matchesAllLayers = (layerBounds: Pos, size: Size, layerSeed: Point): boolean => {
     // Asked before compositing: an over-budget document would allocate a full-size canvas only to refuse.
-    if (!isRasterSelectionSizeWithinBudget(documentFrame.width, documentFrame.height)) {
-      reportCommandRefusal(
-        {
-          code: 'over-pixel-limit',
-          message: 'This document is too large to fill from all layers. Turn All Layers off to fill the active layer.',
-        },
-        commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId })
+    const composite = documentFrameSize(documentFrame);
+    if (!isRasterSelectionSizeWithinBudget(composite.width, composite.height)) {
+      reportOverLimit(
+        'This document is too large to fill from all layers. Turn All Layers off to fill the active layer.'
       );
       return false;
     }
