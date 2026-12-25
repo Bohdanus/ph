@@ -10,11 +10,13 @@ import {
 } from 'react';
 import ConfirmDialog from '../components/ConfirmDialog/ConfirmDialog.tsx';
 import { useStore } from './StoreContext.tsx';
+import { documentGestureEnd, isDocumentGestureOpen } from '../hooks/document-gesture.ts';
 import {
   hasDiscardableWork,
   workspaceHasDiscardableWork,
   type WorkspaceDirtinessSnapshot,
 } from '../util/document-dirty.ts';
+import { hasPendingText } from '../util/typeGuards.ts';
 
 /**
  * Which replacement the user is about to perform. The prompt's copy is the message the
@@ -42,6 +44,23 @@ const DISCARD_PROMPTS: Record<DiscardReason, DiscardPrompt> = {
   },
 };
 
+/**
+ * A yes that covers only the content it was given for (PEWORK-601). For a route that does async work between the answer
+ * and the replacement: check `isCurrent` at the point of no return, and `renew` until it holds.
+ */
+export interface ReplacementApproval {
+  /**
+   * Synchronous: no gesture is open and the content is still what the user was asked about. An append, undo, redo,
+   * history toggle, pending text or live preview changes it.
+   */
+  isCurrent: () => boolean;
+  /**
+   * Waits out an open gesture, or else asks again about the content as it is now (a prompt only when dirty). `false`
+   * refuses the replacement; after `true`, check `isCurrent` again.
+   */
+  renew: () => Promise<boolean>;
+}
+
 export interface UnsavedChangesContextType {
   /**
    * Whether replacing the document right now would destroy work. A FUNCTION, not a value:
@@ -56,6 +75,8 @@ export interface UnsavedChangesContextType {
    * needs no dirty check of its own and cannot forget the "no document" case.
    */
   confirmDiscard: (reason: DiscardReason) => Promise<boolean>;
+  /** `confirmDiscard` for a replacement that happens later: `null` when declined. */
+  requestReplacement: (reason: DiscardReason) => Promise<ReplacementApproval | null>;
 }
 
 const UnsavedChangesContext = createContext<UnsavedChangesContextType | undefined>(undefined);
@@ -83,7 +104,8 @@ export const UnsavedChangesProvider = ({
   children,
   workspace,
 }: PropsWithChildren<{ workspace?: UnsavedChangesWorkspaceSource }>) => {
-  const [{ currentArgs, documentId, hasImage, hasUnsavedChanges, isWorkspaceShell, previewLayers }] = useStore();
+  const [{ currentArgs, documentId, getCurrentState, hasImage, hasUnsavedChanges, isWorkspaceShell, previewLayers }] =
+    useStore();
   const [prompt, setPrompt] = useState<DiscardReason | null>(null);
   const resolverRef = useRef<((answer: boolean) => void) | null>(null);
 
@@ -167,11 +189,11 @@ export const UnsavedChangesProvider = ({
     []
   );
 
-  const confirmDiscard = useCallback(
-    (reason: DiscardReason) => {
+  const ask = useCallback(
+    (reason: DiscardReason, isDirty: () => boolean) => {
       // PEWORK-581: in the workspace shell no replacement is safe, although nothing there is dirty.
       if (isWorkspaceShell()) return Promise.resolve(false);
-      if (!isDocumentDirty()) return Promise.resolve(true);
+      if (!isDirty()) return Promise.resolve(true);
       // One question at a time. A second caller arriving while the prompt is up is NOT a
       // second question — it is the same one, asked by a surface that has already closed
       // itself behind the first (the File menu and the mobile drawer both do), and
@@ -184,10 +206,63 @@ export const UnsavedChangesProvider = ({
         setPrompt(reason);
       });
     },
-    [isDocumentDirty, isWorkspaceShell]
+    [isWorkspaceShell]
   );
 
-  const value = useMemo(() => ({ isDocumentDirty, confirmDiscard }), [isDocumentDirty, confirmDiscard]);
+  const confirmDiscard = useCallback((reason: DiscardReason) => ask(reason, isDocumentDirty), [ask, isDocumentDirty]);
+
+  const requestReplacement = useCallback(
+    async (reason: DiscardReason): Promise<ReplacementApproval | null> => {
+      const readContent = (): readonly unknown[] => {
+        const { documentId: id, documentRevision, history, historyIndex } = getCurrentState();
+        const args = currentArgs.current;
+        return [
+          id,
+          documentRevision,
+          history,
+          historyIndex,
+          hasPendingText(args) ? JSON.stringify(args) : '',
+          ...Object.values(previewLayers.current),
+        ];
+      };
+      // Asked after an await, when this callback's render may be behind the store.
+      const isDirtyNow = () => {
+        const state = getCurrentState();
+        return hasDiscardableWork({
+          hasImage: state.hasImage,
+          hasUnsavedChanges: state.hasUnsavedChanges,
+          currentArgs: currentArgs.current,
+          pendingPreviewCount: Object.keys(previewLayers.current).length,
+        });
+      };
+      let approved: readonly unknown[] = [];
+      const isCurrent = () => {
+        if (isDocumentGestureOpen()) return false;
+        const content = readContent();
+        return content.length === approved.length && content.every((part, index) => part === approved[index]);
+      };
+      const approve = async (isDirty: () => boolean) => {
+        const asked = readContent();
+        if (!(await ask(reason, isDirty))) return false;
+        approved = asked;
+        return true;
+      };
+      if (!(await approve(isDocumentDirty))) return null;
+      const renew = async () => {
+        // A stroke's points exist only in its tool area until it ends, so there is nothing to ask about before that.
+        if (!isDocumentGestureOpen()) return approve(isDirtyNow);
+        await documentGestureEnd();
+        return true;
+      };
+      return { isCurrent, renew };
+    },
+    [ask, currentArgs, getCurrentState, isDocumentDirty, previewLayers]
+  );
+
+  const value = useMemo(
+    () => ({ isDocumentDirty, confirmDiscard, requestReplacement }),
+    [isDocumentDirty, confirmDiscard, requestReplacement]
+  );
 
   return (
     <UnsavedChangesContext.Provider value={value}>

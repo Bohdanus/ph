@@ -2,6 +2,7 @@ import { prepareDocumentSurfaces } from '../util/document-surfaces.ts';
 import { currentDevicePixelRatio } from './useDevicePixelRatio.ts';
 import type { BitmapSource, Size } from '../contexts/general-types.ts';
 import { useStore, type StoreMetadataUpdates } from '../contexts/StoreContext.tsx';
+import type { ReplacementApproval } from '../contexts/UnsavedChangesContext.tsx';
 import type { Layer, LayersRecord } from '../contexts/layer-types.ts';
 import type { NewDocumentBlankParams, ToolName } from '../contexts/tool-types.ts';
 import { useLayers } from '../contexts/useLayer.ts';
@@ -60,6 +61,8 @@ export interface DocumentImportOptions {
    * document replacement has begun since, this import has been overtaken and opens nothing.
    */
   startedAtRevision?: number;
+  /** The user's yes to discarding the current document. Content that changed since is asked about again (PEWORK-601). */
+  approval?: ReplacementApproval;
 }
 
 /** A token that changes whenever a document replacement (open, import, new) begins. */
@@ -152,7 +155,13 @@ export const useApp = (): UseAppType => {
         closeOwnedRasters(createdRasters);
         throw failedRaster.reason;
       }
-      if (!isStoreMounted() || isWorkspaceShell() || importRevision !== imageImportRevision) {
+      const isOvertaken = () => !isStoreMounted() || isWorkspaceShell() || importRevision !== imageImportRevision;
+      // PEWORK-601: the commit point. Once the approval holds, nothing below awaits before the replacement.
+      let declined = false;
+      while (!declined && !isOvertaken() && options.approval && !options.approval.isCurrent()) {
+        declined = !(await options.approval.renew());
+      }
+      if (declined || isOvertaken()) {
         closeOwnedRasters(createdRasters);
         return false;
       }
@@ -274,7 +283,9 @@ export const useApp = (): UseAppType => {
     const created = await createLayerFromBitmap(
       { bitmap: image, name: fileName, size, isBedrock: true },
       true,
-      () => importRevision === imageImportRevision
+      () => importRevision === imageImportRevision,
+      undefined,
+      options.approval
     );
     if (!created) return false;
     handleImageCreate(size);

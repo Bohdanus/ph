@@ -122,7 +122,13 @@ vi.mock('../useLayer.ts', () => ({
 }));
 
 vi.mock('../UnsavedChangesContext.tsx', () => ({
-  useUnsavedChanges: () => ({ confirmDiscard: confirmDiscardMock, isDocumentDirty: () => false }),
+  useUnsavedChanges: () => ({
+    confirmDiscard: confirmDiscardMock,
+    isDocumentDirty: () => false,
+    // Recovery asks through this (PEWORK-601); the answer is still `confirmDiscardMock`'s.
+    requestReplacement: async (reason: string) =>
+      (await confirmDiscardMock(reason)) ? { isCurrent: () => true, renew: async () => true } : null,
+  }),
 }));
 
 vi.mock('../useCurrentTool.tsx', () => ({
@@ -929,7 +935,7 @@ describe('AutoSaveProvider: recoverFromAutosave', () => {
     expect(loadPsdMock).toHaveBeenCalledWith(new ArrayBuffer(8), { background: undefined });
     expect(setImageFromUploadMock).toHaveBeenCalledWith(
       { fileName: baseMetadata.fileName, document: { size: TOTAL_SIZE, layers: psdLayers, warnings: [] } },
-      { hasUnsavedChanges: true, startedAtRevision: 0 }
+      { hasUnsavedChanges: true, startedAtRevision: 0, approval: expect.any(Object) }
     );
     expect(clearAutosaveMock).not.toHaveBeenCalled();
     expect(api.autosaveMetadata).toBe(null);

@@ -174,7 +174,9 @@ describe('useApp setImageFromUpload', () => {
         isBedrock: true,
       },
       true,
-      expect.any(Function)
+      expect.any(Function),
+      undefined,
+      undefined
     );
     expect(harness.dispatch).toHaveBeenCalledExactlyOnceWith({ type: 'SET_FILE_NAME', payload: 'photo.png' });
     expect(harness.canvasSize).toEqual({ width: 80, height: 40 });

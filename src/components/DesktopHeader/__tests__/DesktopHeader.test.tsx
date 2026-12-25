@@ -98,7 +98,10 @@ vi.mock('../../../tools/tool-visibility.ts', async (importOriginal) => {
   };
 });
 vi.mock('../../../contexts/useCurrentTool.tsx', () => ({ useCurrentTool: () => ({ patchToolArgs: vi.fn() }) }));
-vi.mock('../../../contexts/StoreContext.tsx', () => ({ useStore: () => [storeState, dispatch] }));
+// `getCurrentState`: an Open's approval (PEWORK-601) re-reads the store after the decode.
+vi.mock('../../../contexts/StoreContext.tsx', () => ({
+  useStore: () => [{ ...storeState, getCurrentState: () => storeState }, dispatch],
+}));
 vi.mock('../../../hooks/useApp.ts', () => ({
   useApp: () => app,
   documentImportRevision: () => importRevision.current,
@@ -1422,7 +1425,10 @@ describe('DesktopHeader File > Open', () => {
 
     await waitFor(() => expect(file.openLoadImageDialog).toHaveBeenCalledTimes(1));
     await waitFor(() =>
-      expect(app.setImageFromUpload).toHaveBeenCalledExactlyOnceWith(upload, { startedAtRevision: 0 })
+      expect(app.setImageFromUpload).toHaveBeenCalledExactlyOnceWith(upload, {
+        startedAtRevision: 0,
+        approval: expect.any(Object),
+      })
     );
     expect(screen.queryByTestId('header-file-open-button')).toBeNull();
   });
@@ -1454,7 +1460,10 @@ describe('DesktopHeader File > Open', () => {
 
       // `setImageFromUpload` compares the token with its live counter and opens nothing, so the newer document stays.
       await waitFor(() => expect(app.setImageFromUpload).toHaveBeenCalledTimes(1));
-      expect(app.setImageFromUpload).toHaveBeenCalledWith(upload, { startedAtRevision: 7 });
+      expect(app.setImageFromUpload).toHaveBeenCalledWith(upload, {
+        startedAtRevision: 7,
+        approval: expect.any(Object),
+      });
     });
 
     it('gives each of two overlapping Open requests the revision of its own click', async () => {
@@ -1480,8 +1489,14 @@ describe('DesktopHeader File > Open', () => {
       });
 
       await waitFor(() => expect(app.setImageFromUpload).toHaveBeenCalledTimes(2));
-      expect(app.setImageFromUpload).toHaveBeenNthCalledWith(1, fast, { startedAtRevision: 3 });
-      expect(app.setImageFromUpload).toHaveBeenNthCalledWith(2, slow, { startedAtRevision: 3 });
+      expect(app.setImageFromUpload).toHaveBeenNthCalledWith(1, fast, {
+        startedAtRevision: 3,
+        approval: expect.any(Object),
+      });
+      expect(app.setImageFromUpload).toHaveBeenNthCalledWith(2, slow, {
+        startedAtRevision: 3,
+        approval: expect.any(Object),
+      });
     });
 
     it('takes the revision before the discard prompt, so a replacement during it overtakes the Open', async () => {
@@ -1496,7 +1511,10 @@ describe('DesktopHeader File > Open', () => {
       await acceptDiscard();
 
       await waitFor(() => expect(app.setImageFromUpload).toHaveBeenCalledTimes(1));
-      expect(app.setImageFromUpload).toHaveBeenCalledWith(upload, { startedAtRevision: 5 });
+      expect(app.setImageFromUpload).toHaveBeenCalledWith(upload, {
+        startedAtRevision: 5,
+        approval: expect.any(Object),
+      });
     });
   });
 

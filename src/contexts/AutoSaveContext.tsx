@@ -169,10 +169,12 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
 
   const { setImageFromUpload } = useApp();
   const setImageFromUploadRef = useRef(setImageFromUpload);
-  const { confirmDiscard } = useUnsavedChanges();
-  const confirmDiscardRef = useRef(confirmDiscard);
+  const { requestReplacement } = useUnsavedChanges();
+  const requestReplacementRef = useRef(requestReplacement);
 
   const [autosaveMetadata, setAutosaveMetadata] = useState<AutosaveMetadata | null>(null);
+  // Set when an edit takes the offer down, so a Recover that then opens nothing can put it back.
+  const offerTakenDownRef = useRef(false);
   const [isCheckingAutosave, setIsCheckingAutosave] = useState(() => isAutosaveAvailable());
   // PEWORK-66: the stored slot may hold a copy from an earlier session that the user has not been able
   // to act on yet. While this hold is set, nothing in this session may overwrite or delete that slot:
@@ -269,7 +271,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     hasPendingReplayRef.current = hasPendingHistoryReplayPresentation;
     getLayersForAutosaveRef.current = getLayersForAutosave;
     setImageFromUploadRef.current = setImageFromUpload;
-    confirmDiscardRef.current = confirmDiscard;
+    requestReplacementRef.current = requestReplacement;
     getCurrentStateRef.current = getCurrentState;
   }, [
     hasImage,
@@ -288,7 +290,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     hasPendingHistoryReplayPresentation,
     getLayersForAutosave,
     setImageFromUpload,
-    confirmDiscard,
+    requestReplacement,
     getCurrentState,
   ]);
 
@@ -477,6 +479,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     // effect body, which `react-hooks/set-state-in-effect` rejects.
     const dismissRecoveryBanner = () => {
       if (autosaveMetadata) {
+        offerTakenDownRef.current = true;
         setAutosaveMetadata(null);
         setDismissError(null); // defensive, as in the clean branch above
       }
@@ -688,22 +691,29 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     noteDocumentRequest();
     // Under the recovery hold the current document's unsaved work was never autosaved, so replacing
     // it silently would lose it: ask exactly as opening any other document does.
-    setAskingDiscard(true);
-    let discard: boolean;
-    try {
-      discard = await confirmDiscardRef.current('open-document');
-    } finally {
-      setAskingDiscard(false);
-    }
-    if (!discard || recoveringRef.current) return;
+    // The banner steps aside for the question, here and when it is asked again.
+    const whileAsking = async <T,>(question: () => Promise<T>): Promise<T> => {
+      setAskingDiscard(true);
+      try {
+        return await question();
+      } finally {
+        setAskingDiscard(false);
+      }
+    };
+    const approval = await whileAsking(() => requestReplacementRef.current('open-document'));
+    if (!approval || recoveringRef.current) return;
 
     // Any document replacement the user starts after this point wins over this recovery.
     const startedAtRevision = documentImportRevision();
     setDismissError(null);
     setRecovering(true);
     recoveringRef.current = true;
+    offerTakenDownRef.current = false;
+    // Until the copy is opened, or found to be gone, it is still the one on offer.
+    let copyUnopened = true;
     try {
       const record = await loadAutosave();
+      if (!record) copyUnopened = false;
       // Parked while the copy was read: decode nothing.
       if (!record || isWorkspaceShell()) return;
 
@@ -719,10 +729,16 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       // or explicitly dismisses. Clearing it here lost the work on the next reload.
       const opened = await setImageFromUploadRef.current(
         { fileName: record.metadata.fileName, document: { size, layers: psdLayers, warnings } },
-        { hasUnsavedChanges: true, startedAtRevision }
+        {
+          hasUnsavedChanges: true,
+          startedAtRevision,
+          // Editing stays open while the copy decodes, so the yes is re-checked where the document is replaced.
+          approval: { isCurrent: approval.isCurrent, renew: () => whileAsking(approval.renew) },
+        }
       );
       // A declined import warning or a newer open replaced nothing: keep the prompt and the copy.
       if (opened) {
+        copyUnopened = false;
         // The recovered copy is the opened document's only durable copy until its own autosave replaces it, so it
         // is that document's to retire if it is replaced in turn.
         ownedCopyRef.current = { documentId: getCurrentStateRef.current().documentId, metadata: record.metadata };
@@ -732,6 +748,12 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     } catch (error) {
       console.error('AutoSave: Failed to recover document', error);
     } finally {
+      // Declined, cancelled or failed after an edit: that edit's autosave must not take the slot of the copy the user
+      // asked to recover, so hold the copy and offer it again.
+      if (copyUnopened && offerTakenDownRef.current) {
+        setRecoveryHold(true);
+        setAutosaveMetadata(autosaveMetadata);
+      }
       recoveringRef.current = false;
       setRecovering(false);
     }

@@ -114,8 +114,10 @@ The first whole-file read is the decode entry; the `ImageBitmap` is always alloc
    `src/hooks/__tests__/useApp.image-upload.test.ts` pin that an import already in progress is dropped when another
    replacement begins, and that among two Opens with the same starting revision, the first one to enter the replacement
    path wins. This token is not a request-order lock: it does not cancel decoding and does not guarantee that the
-   latest-started Open wins. A replacement that begins after an Open's discard prompt can still replace edits made
-   while its file decodes, because edits do not advance the import revision.
+   latest-started Open wins. Edits do not advance the import revision, so drop, File > Open (desktop, mobile) and
+   autosave recovery also pass `setImageFromUpload` a `ReplacementApproval` (`requestReplacement`): content that
+   changed since the yes is asked about again at the publication point, after any open gesture has ended. A recovery
+   that opens nothing after an edit keeps its copy under the recovery hold. The start-page Open passes none: it runs only with no document.
 3. **Drop ordering is separate.** `Main.handleDrop` checks the import revision after the prompt and increments
    `latestDropRef` only for an approved drop. After decode it drops a superseded sequence before calling
    `setImageFromUpload`; the later approved drop wins regardless of decode completion order. This is a source-level
