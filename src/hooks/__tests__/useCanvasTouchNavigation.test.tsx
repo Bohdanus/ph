@@ -30,6 +30,7 @@ const state = vi.hoisted(() => {
   return {
     containerRef: { current: null as HTMLDivElement | null },
     documentFrame: { x: 0, y: 0, width: 800, height: 600 },
+    documentId: 'a',
     hasImage: true,
     devicePixelRatio: 1,
     fitScale: 0.5,
@@ -143,6 +144,7 @@ beforeEach(() => {
   state.hasImage = true;
   state.devicePixelRatio = 1;
   state.fitScale = 0.5;
+  state.documentId = 'a';
   state.viewStateRef.current = {
     zoom: 1,
     fitScaleCompensation: 1,
@@ -368,6 +370,31 @@ describe('useCanvasTouchNavigation', () => {
     expect(state.setViewState).not.toHaveBeenCalled();
     expect(toolEvents.downs).toEqual([4, 9]);
     expect(toolEvents.ups).toEqual([4, 9]);
+  });
+
+  it.each(['pinch', 'one-finger pan'])('a %s held while another photo comes on screen does not move it', (kind) => {
+    const { rerender, surface, tool } = renderHarness();
+    touchDown(tool, 1, 100, 100);
+    touchDown(tool, 2, 200, 100);
+    touchMove(surface, 2, 260, 100);
+    if (kind !== 'pinch') touchUp(surface, 2, 260, 100);
+    expect(state.setViewState).toHaveBeenCalled();
+
+    state.documentId = 'b';
+    rerender(<Harness />);
+    state.setViewState.mockClear();
+    touchMove(surface, 1, 60, 140);
+    if (kind === 'pinch') {
+      touchMove(surface, 2, 320, 160);
+      touchUp(surface, 2, 320, 160);
+    }
+    touchUp(surface, 1, 60, 140);
+    expect(state.setViewState).not.toHaveBeenCalled();
+
+    touchDown(tool, 3, 100, 100);
+    touchDown(tool, 4, 200, 100);
+    touchMove(surface, 4, 260, 100);
+    expect(state.setViewState).toHaveBeenCalled();
   });
 
   it('clears the gesture on window blur during an active pinch', () => {
