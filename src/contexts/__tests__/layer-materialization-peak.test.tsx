@@ -1,5 +1,5 @@
 import { act, renderHook, screen } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { useLayoutEffect, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { StoreProvider, useStore } from '../StoreContext.tsx';
@@ -13,6 +13,10 @@ import { documentFrameFromSize } from '../document-frame.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import { captureDocumentSlice, type DocumentSlice } from '../document-slice.ts';
 import { DocumentPresentationScope } from '../layer-presentation.ts';
+import { useSelectionClipboard } from '../useSelectionClipboard.ts';
+import { useFilterGallery } from '../../hooks/useFilterGallery.ts';
+import { commandStatusScope, reportCommandRefusal } from '../../hooks/command-status-store.ts';
+import { createCommittedRectangleSelection } from '../../util/selection.ts';
 import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import Footer from '../../components/Footer/Footer.tsx';
 import type { ToolArgs } from '../tool-types.ts';
@@ -994,8 +998,8 @@ describe('append admission on the shared ledger (PEWORK-1443)', () => {
     }
   });
 
-  it('does not bring a refusal back when its document is returned to', async () => {
-    const id = 'pe1443-return';
+  it.each(['replaced', 'parked'])('does not bring a refusal back to a document that was %s', async (how) => {
+    const id = 'pe1443-return-' + how;
     installLedger(0);
     const harness = setup(id, [], false, withFooter);
     try {
@@ -1006,7 +1010,8 @@ describe('append admission on the shared ledger (PEWORK-1443)', () => {
       expect(footerCode()).toBe('over-memory-budget');
       const incoming = captureDocumentSlice(harness.result.current.store.getCurrentState());
       act(() => {
-        replaceWith(harness, id + '-other', true);
+        if (how === 'parked') harness.result.current.dispatch({ type: 'PARK_LIVE_DOCUMENT' });
+        else replaceWith(harness, id + '-other', true);
       });
       expect(footerCode()).toBeNull();
       act(() => {
@@ -1016,6 +1021,254 @@ describe('append admission on the shared ledger (PEWORK-1443)', () => {
       expect(footerCode()).toBeNull();
     } finally {
       done(harness, id, id + '-other');
+    }
+  });
+
+  const refusedAppend = async (harness: Harness) => {
+    const request = append(harness, surface('#0000ff'), 'Refused');
+    await act(async () => {
+      expect(await request).toBe(false);
+    });
+    expect(footerCode()).toBe('over-memory-budget');
+  };
+  const editAgain = (harness: Harness) => {
+    stagePreview(harness);
+    act(() => {
+      harness.result.current.layers.commitDirtyTool();
+    });
+  };
+
+  it('drops a refusal at the next edit when nothing was in flight', async () => {
+    const id = 'pe1443-next-edit';
+    installLedger(0);
+    const harness = setup(id, [], false, withFooter);
+    try {
+      await refusedAppend(harness);
+      editAgain(harness);
+      expect(footerCode()).toBeNull();
+      await act(async () => {
+        await harness.result.current.history.undo();
+      });
+      expect(footerCode()).toBeNull();
+    } finally {
+      done(harness, id);
+    }
+  });
+
+  it('retires a refusal as soon as a later append is admitted', async () => {
+    const id = 'pe1443-admitted';
+    installLedger(PEAK - 1);
+    const harness = setup(id, [], false, withFooter);
+    const { setHold } = harness;
+    const red = surface('#ff0000');
+    try {
+      await refusedAppend(harness);
+      setExportMemoryPolicy(null);
+      installLedger(PEAK);
+      setHold((source) => source === red);
+      const retry = append(harness, red);
+      expect(footerCode()).toBeNull();
+      await settle(harness, 0, retry);
+      expect(footerCode()).toBeNull();
+    } finally {
+      done(harness, id);
+    }
+  });
+
+  it('keeps a refusal over every append it was refused behind, and no longer', async () => {
+    const id = 'pe1443-behind';
+    installLedger(2 * PEAK);
+    const harness = setup(id, [], false, withFooter);
+    const { pending, setHold } = harness;
+    const sources = [surface('#ff0000'), surface('#00ff00')];
+    try {
+      setHold((source) => sources.includes(source as OffscreenCanvas));
+      const requests = sources.map((source) => append(harness, source));
+      expect(pending).toHaveLength(2);
+      await refusedAppend(harness);
+      await settle(harness, 0, requests[0]!);
+      expect(footerCode()).toBe('over-memory-budget');
+      await settle(harness, 1, requests[1]!);
+      expect(footerCode()).toBe('over-memory-budget');
+      editAgain(harness);
+      expect(footerCode()).toBeNull();
+    } finally {
+      done(harness, id);
+    }
+  });
+
+  it('carries only an append refusal over an append in flight', async () => {
+    const id = 'pe1443-other-reason';
+    installLedger(PEAK);
+    const harness = setup(id, [], false, withFooter);
+    const { result, setHold } = harness;
+    const red = surface('#ff0000');
+    try {
+      setHold((source) => source === red);
+      const first = append(harness, red);
+      act(() => {
+        reportCommandRefusal(
+          { code: 'locked', message: 'Another command was refused.' },
+          commandStatusScope(result.current.store.getCurrentState())
+        );
+      });
+      expect(footerCode()).toBe('locked');
+      await settle(harness, 0, first);
+      expect(footerCode()).toBeNull();
+    } finally {
+      done(harness, id);
+    }
+  });
+
+  it('does not carry a refusal into the document that replaces its own', async () => {
+    const id = 'pe1443-carry-replacement';
+    installLedger(0);
+    const harness = setup(id, [], false, withFooter);
+    const { result, setHold } = harness;
+    const opened = surface('#ff0000');
+    let openedId = id;
+    try {
+      setHold((source) => source === opened);
+      let replacement!: Promise<boolean>;
+      act(() => {
+        replacement = result.current.layers.createLayerFromBitmap(
+          { bitmap: opened as unknown as ImageBitmap, name: 'Opened', size, isBedrock: true },
+          true
+        );
+      });
+      await refusedAppend(harness);
+      await settle(harness, 0, replacement);
+      openedId = result.current.store.documentId;
+      expect(openedId).not.toBe(id);
+      expect(footerCode()).toBeNull();
+    } finally {
+      done(harness, id, openedId);
+    }
+  });
+
+  it('shows a refusal made before the footer has rendered the edit ahead of it', async () => {
+    const id = 'pe1443-unrendered';
+    installLedger(0);
+    const harness = setup(id, [], false, withFooter);
+    const { result } = harness;
+    try {
+      stagePreview(harness);
+      let request!: Promise<boolean>;
+      act(() => {
+        const { layers } = result.current;
+        layers.commitDirtyTool();
+        request = layers.createLayerFromBitmap({
+          bitmap: surface('#0000ff') as unknown as ImageBitmap,
+          name: 'Refused',
+          pos: box,
+        });
+      });
+      await act(async () => {
+        expect(await request).toBe(false);
+      });
+      expect(result.current.store.history).toHaveLength(2);
+      expect(footerCode()).toBe('over-memory-budget');
+    } finally {
+      done(harness, id);
+    }
+  });
+
+  it('neither gates nor charges a replacement, and leaves the new document its raster', async () => {
+    const id = 'pe1443-replacement';
+    const ledger = installLedger(PEAK);
+    const harness = setup(id);
+    const { result, create } = harness;
+    let openedId = id;
+    try {
+      let replacement!: Promise<boolean>;
+      act(() => {
+        replacement = result.current.layers.createLayerFromBitmap(
+          { bitmap: surface('#ff0000') as unknown as ImageBitmap, name: 'Opened', size, isBedrock: true },
+          true
+        );
+      });
+      await act(async () => {
+        expect(await replacement).toBe(true);
+      });
+      openedId = result.current.store.documentId;
+      const copy = (await create.mock.results.at(-1)!.value) as Bitmap;
+      expect(result.current.store.layers[result.current.store.activeLayerId!]!.bitmap).toBe(copy);
+      expect(copy.close).not.toHaveBeenCalled();
+      expect(charged(ledger)).toEqual(nothing);
+    } finally {
+      done(harness, id, openedId);
+    }
+  });
+
+  it('refuses Layer via Copy before it discards a filter draft, and copies once there is room', async () => {
+    const id = 'pe1443-via-copy';
+    const short = installLedger(PEAK - 1);
+    const probes = {} as {
+      gallery: ReturnType<typeof useFilterGallery>;
+      clipboard: ReturnType<typeof useSelectionClipboard>;
+    };
+    const Probe = () => {
+      const gallery = useFilterGallery({ gpuAvailable: () => true, gpuMaxSide: () => 4096 });
+      const clipboard = useSelectionClipboard();
+      useLayoutEffect(() => {
+        Object.assign(probes, { gallery, clipboard });
+      });
+      return null;
+    };
+    const harness = setup(id, [], false, ({ children }: { children: ReactNode }) => (
+      <StoreProvider>
+        {children}
+        <Probe />
+        <Footer />
+      </StoreProvider>
+    ));
+    const { result, create } = harness;
+    vi.spyOn(toolProcessors.filter, 'imageProcessor').mockImplementation((() => () => [
+      surface('#00ff00', 4, 4),
+    ]) as never);
+    try {
+      act(() => {
+        const composite = document.createElement('canvas');
+        composite.width = 2;
+        composite.height = 2;
+        result.current.store.canvasRef.current = composite;
+        result.current.dispatch({
+          type: 'COMMIT_SELECTION',
+          payload: createCommittedRectangleSelection({
+            id: 'selection',
+            rect: { x1: 0, y1: 0, x2: 2, y2: 2 },
+            imageSize: size,
+          })!,
+        });
+      });
+      act(() => {
+        expect(
+          probes.gallery.previewStack({ version: 1, filters: [{ id: 'f1', type: 'adjustment.invert', enabled: true }] })
+        ).toEqual({ ok: true });
+      });
+      const draft = result.current.store.previewLayers.current['background'];
+      expect(draft).toBeDefined();
+      const calls = create.mock.calls.length;
+
+      await act(async () => {
+        expect(await probes.clipboard.layerViaCopy()).toBe(false);
+      });
+      expect(result.current.store.previewLayers.current['background']).toBe(draft);
+      expect(create.mock.calls).toHaveLength(calls);
+      expect(charged(short)).toEqual(nothing);
+      expect(footerCode()).toBe('over-memory-budget');
+
+      setExportMemoryPolicy(null);
+      const roomy = installLedger(PEAK);
+      await act(async () => {
+        expect(await probes.clipboard.layerViaCopy()).toBe(true);
+      });
+      expect(result.current.store.previewLayers.current).toEqual({});
+      expect(Object.keys(result.current.store.layers)).toHaveLength(2);
+      expect(charged(roomy)).toEqual({ live: COPY, pending: 0 });
+      expect(footerCode()).toBeNull();
+    } finally {
+      done(harness, id);
     }
   });
 

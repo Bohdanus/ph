@@ -18,7 +18,7 @@ import type { RasterCommandRefusal, RasterCommandResult } from './raster-command
  * it (unlocking, a tool switch that commits a preview) retires it. The Background is not a reason:
  * Invert edits it in place.
  */
-export type CommandStatus = Readonly<{ refusal: RasterCommandRefusal; scope: string }>;
+export type CommandStatus = Readonly<{ refusal: RasterCommandRefusal; scope: string; append?: true }>;
 
 export type CommandStatusScopeInput = Readonly<{
   documentId: string;
@@ -27,13 +27,6 @@ export type CommandStatusScopeInput = Readonly<{
   historyIndex: number;
   activeLayerId: string | null;
 }>;
-
-/** For a reason that must outlive a history step, such as one reported while another command is still in flight. */
-export const documentStatusScope = ({
-  documentId,
-  documentRevision,
-}: Pick<CommandStatusScopeInput, 'documentId' | 'documentRevision'>): string =>
-  JSON.stringify([documentId, documentRevision]);
 
 /** The identity a reason is valid for: the document, its history position and the active layer. */
 export const commandStatusScope = ({
@@ -57,14 +50,14 @@ const emit = () => {
  * the command awaited its commit while the user moved on, so storing it would only show it later, when the scope
  * comes back, for a command that did not just run (PEWORK-606). Null (no footer yet) keeps every report.
  */
-let committedScope: readonly (string | undefined)[] | null = null;
+let committedScope: string | null = null;
 
-export const setCommittedCommandScope = (scope: string | null, documentScope?: string): void => {
-  committedScope = scope === null ? null : [scope, documentScope];
+export const setCommittedCommandScope = (scope: string | null): void => {
+  committedScope = scope;
 };
 
 export const reportCommandRefusal = (refusal: RasterCommandRefusal, scope: string): void => {
-  if (committedScope !== null && !committedScope.includes(scope)) return;
+  if (committedScope !== null && scope !== committedScope) return;
   current = Object.freeze({ refusal, scope });
   emit();
 };
@@ -73,6 +66,30 @@ export const clearCommandStatus = (): void => {
   if (current === null) return;
   current = null;
   emit();
+};
+
+/**
+ * A layer append refused as it was asked (PEWORK-1443). Its scope is the live state, which the footer may not have
+ * committed yet, so it is never dropped as stale.
+ */
+export const reportAppendRefusal = (refusal: RasterCommandRefusal, scope: string): void => {
+  current = Object.freeze({ refusal, scope, append: true });
+  emit();
+};
+
+/**
+ * An append that was in flight when that one was refused publishes a history step the reason has to survive, so the
+ * reason moves over that step. Any other step leaves it behind, like every command reason.
+ */
+export const carryAppendRefusal = (from: string, to: string): void => {
+  if (!current?.append || current.scope !== from) return;
+  current = Object.freeze({ ...current, scope: to });
+  emit();
+};
+
+/** An append that is admitted answers the refusal of an earlier one. */
+export const retireAppendRefusal = (): void => {
+  if (current?.append) clearCommandStatus();
 };
 
 /**

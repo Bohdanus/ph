@@ -1,8 +1,8 @@
 import { useEffect, useRef } from 'react';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import {
+  clearCommandStatus,
   commandStatusScope,
-  documentStatusScope,
   retireCommandStatusFor,
   setCommittedCommandScope,
   useCommandStatus,
@@ -22,22 +22,24 @@ const CommandStatus = () => {
   // comes back when the scope does: select layer B then A again, or undo then redo, with no command run.
   // Committed scope only (an effect), and only the scope just left, so a reason already reported for the new
   // scope is kept.
-  const documentScope = documentStatusScope({ documentId, documentRevision });
   const previousScope = useRef(scope);
-  const previousDocumentScope = useRef(documentScope);
   useEffect(() => {
     const left = previousScope.current;
     previousScope.current = scope;
     if (left !== scope) retireCommandStatusFor(left);
-    const leftDocument = previousDocumentScope.current;
-    previousDocumentScope.current = documentScope;
-    if (leftDocument !== documentScope) retireCommandStatusFor(leftDocument);
     // Published after retiring, so a late report for a scope already left is refused instead of stored.
-    setCommittedCommandScope(scope, documentScope);
-  }, [scope, documentScope]);
-  useEffect(() => () => setCommittedCommandScope(null), []);
+    setCommittedCommandScope(scope);
+  }, [scope]);
+  // No footer, no document on screen: a reason must not be waiting when one comes back (PEWORK-1443).
+  useEffect(
+    () => () => {
+      setCommittedCommandScope(null);
+      clearCommandStatus();
+    },
+    []
+  );
   if (!status) return null;
-  if (status.scope !== scope && status.scope !== documentScope) return null;
+  if (status.scope !== scope) return null;
   // `leading-[18px]` plus the 1px border is the 20px line of the text beside it, so the footer, and
   // with it the workspace above, keeps its height when a reason appears.
   return (

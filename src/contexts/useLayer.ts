@@ -8,7 +8,12 @@ import type { ReplacementApproval } from './UnsavedChangesContext.tsx';
 import type { BitmapSource, Ctx2D, Pos, RectXY, Size } from './general-types.ts';
 import { useSetToolArgs } from './set-tool-args.ts';
 import { admitAppendCopy } from './append-admission.ts';
-import { documentStatusScope, reportCommandRefusal, retireCommandStatusFor } from '../hooks/command-status-store.ts';
+import {
+  carryAppendRefusal,
+  commandStatusScope,
+  reportAppendRefusal,
+  retireAppendRefusal,
+} from '../hooks/command-status-store.ts';
 import {
   isUnpromotedCropRasterLayer,
   isLayerBlendMode,
@@ -722,19 +727,26 @@ export const useLayers = () => {
     // PEWORK-1443: asked before the copy, and before the flush below, which a refusal could not take back.
     const admission = !replaceDocument && ownsMaterializedBitmap ? admitAppendCopy(params.bitmap) : null;
     if (admission && !admission.ok) {
-      // Kept for the document, not the history position: an append still in flight moves that at once.
-      reportCommandRefusal(admission.refusal, documentStatusScope(requestState));
+      reportAppendRefusal(admission.refusal, commandStatusScope(requestState));
       return false;
     }
-    if (!replaceDocument) retireCommandStatusFor(documentStatusScope(requestState));
+    if (!replaceDocument) retireAppendRefusal();
     const charge = admission?.charge;
 
     let bitmap: ImageLayerSource['bitmap'] | undefined;
-    let publication: { layerId: LayerId; history: ReturnType<typeof getCurrentState>['history'] } | null = null;
+    let publication: {
+      layerId: LayerId;
+      history: ReturnType<typeof getCurrentState>['history'];
+      statusScope: string;
+    } | null = null;
     let transferred = false;
     // The published raster changes hands: the presentation scope gets it, and its charge with it.
     const handOver = (published: ImageLayerSource['bitmap']) => {
       const release = charge?.keep(published as ImageBitmap);
+      // A replacement leaves the document a reason was about, so it takes none with it.
+      if (publication && !replaceDocument) {
+        carryAppendRefusal(publication.statusScope, commandStatusScope(getCurrentState()));
+      }
       try {
         onBitmapAccepted?.();
       } finally {
@@ -787,7 +799,11 @@ export const useLayers = () => {
         bitmap,
       };
       const newLayer = createLayerSource({ layers: currentLayers, source });
-      publication = { layerId: newLayer.id, history: latestState.history };
+      publication = {
+        layerId: newLayer.id,
+        history: latestState.history,
+        statusScope: commandStatusScope(latestState),
+      };
       _addLayer(
         newLayer,
         { layerId: newLayer.id, actionName: NEW_LAYER_ACTION, layerSource: source },

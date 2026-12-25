@@ -6,6 +6,7 @@
 import { LedgerError, rgba8Bytes } from '../engine/memory/architecture-workspace-memory-ledger.ts';
 import { reserveForHolder, type PendingHolder } from '../engine/memory/workspace-holder-lease.ts';
 import type { RasterCommandRefusal } from '../hooks/raster-command-refusal.ts';
+import type { Size } from './general-types.ts';
 import type { ImageLayerSource } from './layer-types.ts';
 import { getWorkspaceLedger } from './open-admission-gate.ts';
 
@@ -40,7 +41,7 @@ const appendCharge = (pending: PendingHolder): AppendCharge => ({
 });
 
 /** `null` when there is no ledger: the append is then not gated. Ask only for a source that will be copied. */
-export function admitAppendCopy(source: ImageLayerSource['bitmap']): AppendAdmission | null {
+export function admitAppendCopy(source: ImageLayerSource['bitmap'] | Size): AppendAdmission | null {
   const ledger = getWorkspaceLedger();
   if (!ledger) return null;
   // An image element's `width` is its layout width; the copy is made at the natural size.
@@ -62,4 +63,16 @@ export function admitAppendCopy(source: ImageLayerSource['bitmap']): AppendAdmis
     return refused('Layer not added: not enough memory. Try again when other work finishes, or close a photo.');
   }
   return { ok: true, charge: appendCharge(reserved.pending) };
+}
+
+/**
+ * The same question for a caller that must refuse before doing something it cannot take back. Holds nothing, so it
+ * answers for the append's own admission only when nothing in between awaits.
+ */
+export function probeAppendCopy(size: Size): RasterCommandRefusal | null {
+  const admission = admitAppendCopy(size);
+  if (!admission) return null;
+  if (!admission.ok) return admission.refusal;
+  admission.charge.abandon();
+  return null;
 }

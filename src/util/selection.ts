@@ -1331,6 +1331,36 @@ export function copySelectionToCanvas(
   return copyPolygonContoursSelectionToCanvas(sourceCanvas, contours, { imageSize, sourceScale });
 }
 
+/**
+ * The size of the canvas `copySelectionToCanvas` would return, without allocating it; `null` when it would copy
+ * nothing. Admission has to ask before the copy (PEWORK-1443).
+ */
+export function selectionCopySize(selection: Selection, imageSize: Size): Size | null {
+  const featherRadius = selection.metadata?.featherRadius ?? 0;
+  if (!Number.isFinite(featherRadius)) return null;
+  const sized = ({ width, height }: Size): Size | null =>
+    width > 0 && height > 0 ? { width: Math.max(1, Math.ceil(width)), height: Math.max(1, Math.ceil(height)) } : null;
+  const boundsSize = (bounds: Pos | null) => bounds && sized(bounds);
+
+  if (selection.geometry === 'rectangle') {
+    if (!(featherRadius > 0)) return sized(trimRect(sortRect(getSelectionRect(selection)), imageSize));
+    return boundsSize(getMaskedCopyBounds(rectContour(selection.pos, selection.pos), featherRadius, imageSize));
+  }
+  if (selection.rasterMask) {
+    return boundsSize(getMaskedCopyBounds(rectContour(selection.pos, selection.rasterMask), featherRadius, imageSize));
+  }
+  const contours = getSelectionAbsoluteContours(selection);
+  const points = contours.filter((contour) => contour.length >= 3).flat();
+  if (featherRadius > 0) return boundsSize(getMaskedCopyBounds(points, featherRadius, imageSize));
+  const isLasso =
+    selection.sourceTool === 'feather-magnetic-lasso' ||
+    selection.sourceTool === 'polygonal-lasso' ||
+    selection.sourceTool === 'freehand-lasso';
+  // A single lasso outline is copied through the mask path, whose bounds hold the anti-aliased edge.
+  const padding = isLasso && contours.length === 1 ? featheredBoundsPadding(selectionAntiAlias(selection), 0) : 0;
+  return boundsSize(getSelectionCanvasBounds(points, padding, imageSize));
+}
+
 function canvasToBlob(canvas: ClipboardCanvas): Promise<Blob> {
   if ('convertToBlob' in canvas) {
     return canvas.convertToBlob({ type: 'image/png' });
