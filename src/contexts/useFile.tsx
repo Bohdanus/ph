@@ -8,6 +8,7 @@ import React, {
   useState,
   type PropsWithChildren,
 } from 'react';
+import { rememberSaveFreshness } from './save-freshness.ts';
 import { downloadBlob, loadDocumentFile, saveImageToDisk } from './image-load-save-utils.ts';
 import { exportCanvasSize, renderExportCanvas } from './export-canvas.ts';
 import {
@@ -751,13 +752,15 @@ export const FileProvider = ({ children }: FileProviderProps) => {
         );
       }
       if (isCurrentRequest()) {
-        const since = documentSinceSave(getCurrentStoreSnapshot(), openedStoreSnapshot, input);
-        saveResolverRef.current?.({
+        const sinceNow = () => documentSinceSave(getCurrentStoreSnapshot(), openedStoreSnapshot, input);
+        const since = sinceNow();
+        const response: ImageSaveResponse = {
           fileName,
           format,
           ...(quality === undefined ? {} : { quality }),
           ...(since ? { documentSinceSave: since } : {}),
-        });
+        };
+        saveResolverRef.current?.(rememberSaveFreshness(response, sinceNow));
         saveResolverRef.current = null;
         // The teardown belongs to the success branch, NOT to `finally`. A `finally` runs on
         // every exit, so it conflated "the attempt finished" with "the save worked" and tore

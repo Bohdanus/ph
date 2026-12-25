@@ -1,4 +1,5 @@
 import { prepareDocumentSurfaces } from '../util/document-surfaces.ts';
+import { documentSinceSaveAtApply } from '../contexts/save-freshness.ts';
 import { currentDevicePixelRatio } from './useDevicePixelRatio.ts';
 import type { BitmapSource, Size } from '../contexts/general-types.ts';
 import { useStore, type StoreMetadataUpdates } from '../contexts/StoreContext.tsx';
@@ -116,7 +117,9 @@ export const useApp = (): UseAppType => {
     }
   }
 
-  function handleImageSave({ fileName, documentSinceSave }: ImageSaveResponse) {
+  function handleImageSave(response: ImageSaveResponse) {
+    const { fileName } = response;
+    const documentSinceSave = documentSinceSaveAtApply(response);
     // The file belongs to a document that is no longer live: neither its name nor its save state applies here.
     if (documentSinceSave === 'replaced') return;
     // The live state is newer than the file: it takes the name but stays unsaved (PEWORK-1429).

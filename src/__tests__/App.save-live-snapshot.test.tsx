@@ -39,7 +39,26 @@ const captured = vi.hoisted(() => ({
   layers: null as unknown,
   history: null as unknown,
   optionalStoreResults: [] as unknown[],
+  /** When set, `handleImageSave` calls are parked here instead of running, to hold the acknowledgement. */
+  heldAcknowledgements: null as null | Array<() => void>,
 }));
+
+vi.mock('../hooks/useApp.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../hooks/useApp.ts')>();
+  return {
+    ...actual,
+    useApp: () => {
+      const value = actual.useApp();
+      return {
+        ...value,
+        handleImageSave: (data: Parameters<typeof value.handleImageSave>[0]) => {
+          if (captured.heldAcknowledgements) captured.heldAcknowledgements.push(() => value.handleImageSave(data));
+          else value.handleImageSave(data);
+        },
+      };
+    },
+  };
+});
 
 vi.mock('../contexts/StoreContext.tsx', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../contexts/StoreContext.tsx')>();
@@ -501,6 +520,38 @@ describe('(5) an export already accepted keeps going; a stale acknowledgement do
 
     expect(saveImageToDisk).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId('save-dialog')).toBeNull();
+    expect(live().hasUnsavedChanges).toBe(true);
+  });
+
+  async function finishEncodeHoldingAcknowledgement() {
+    captured.heldAcknowledgements = [];
+    await finishEncode();
+    expect(captured.heldAcknowledgements).toHaveLength(1);
+    const [deliver] = captured.heldAcknowledgements;
+    captured.heldAcknowledgements = null;
+    return () => act(() => deliver!());
+  }
+
+  it('the photo changes after the encode but before the acknowledgement: the other photo is left alone', async () => {
+    await startAcceptedRasterExport();
+    const deliver = await finishEncodeHoldingAcknowledgement();
+    const binding = workspaceOverLiveStore();
+    act(() => {
+      binding.adoptLive('a.png');
+      expect(binding.addPhoto({ label: 'b.png', payload: replacementPayload('photo-b', true) }).ok).toBe(true);
+    });
+    await deliver();
+    expect(live().documentId).toBe('photo-b');
+    expect(live().hasUnsavedChanges).toBe(true);
+    expect(live().fileName).toBe('photo-b.png');
+  });
+
+  it('an edit made after the encode but before the acknowledgement stays unsaved', async () => {
+    await startAcceptedRasterExport();
+    const deliver = await finishEncodeHoldingAcknowledgement();
+    dispatch({ type: 'SET_HAS_UNSAVED_CHANGES', payload: false });
+    realEdit();
+    await deliver();
     expect(live().hasUnsavedChanges).toBe(true);
   });
 
