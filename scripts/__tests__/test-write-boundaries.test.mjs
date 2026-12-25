@@ -1072,8 +1072,8 @@ const REVIEWED = {
   },
   'main-landing-blocked-recovery.test.mjs': {
     scope:
-      'Blocked-landing recovery tests create temporary Git repositories with fabricated lease records under unique OS temporary directories (mkdtempSync). afterEach thaws their recovery replacements before removing the fixtures. The prepared-merge status tests also bump file modification times (utimesSync) and put an executable shell stand-in for git, made with chmodSync, ahead of the real one on PATH.',
-    patterns: `filesystem-write:chmodSync=1 filesystem-write:mkdirSync=5 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=14 filesystem-write:utimesSync=1 filesystem-write:writeFileSync=35 subprocess:spawnSync=4`,
+      'Blocked-landing recovery tests create temporary Git repositories with fabricated lease records under unique OS temporary directories (mkdtempSync), plus one plain temporary directory that is not a repository and a stand-in board script inside a fixture that appends to a log in that fixture. afterEach thaws their recovery replacements before removing the fixtures. The prepared-merge status tests also bump file modification times (utimesSync) and put an executable shell stand-in for git, made with chmodSync, ahead of the real one on PATH.',
+    patterns: `filesystem-write:chmodSync=1 filesystem-write:mkdirSync=6 filesystem-write:mkdtempSync=2 filesystem-write:rmSync=17 filesystem-write:utimesSync=1 filesystem-write:writeFileSync=37 subprocess:spawnSync=4`,
   },
   'kilo-project-boundary.test.mjs': {
     scope:
