@@ -27,6 +27,7 @@ import {
   copySmudgeCarry,
   createSmudgeCarry,
   resolveSmudgeRun,
+  smudgeCarryBytes,
   unionDirty,
   type DirtyRect,
   type FloatRaster,
@@ -44,11 +45,22 @@ import {
 } from './smudgePickup.ts';
 
 /**
- * Largest raster window a session keeps, enough for a stroke over a whole 3840 x 2160 canvas. At 41 bytes
- * a pixel (two float rasters, two byte rasters, one mask) that is about 344 MB, close to what one full
- * render of the same region allocates on every move. A larger stroke previews by full render.
+ * The most bytes a session may have allocated at any moment, scratch and read-backs included. It is checked
+ * BEFORE each allocation; a stroke that would pass it keeps nothing and previews by full render. A stroke over a
+ * whole 3840 x 2160 canvas holds 324 MiB (41 bytes a pixel), or 340 with the largest brush, so it still fits.
+ * This is a count of live buffers: one that was just dropped stays in the process until the collector runs.
  */
-export const SMUDGE_PREVIEW_MAX_PIXELS = 8_388_608;
+export const SMUDGE_PREVIEW_MAX_BYTES = 384 * 1024 * 1024;
+
+/** Bytes per window pixel of `source`, `encoded`, `raster`, `pickup` and `touched`, in the order `growCapacity` moves them. */
+const PLANE_BYTES = [4, 4, 16, 16, 1] as const;
+const STATE_BYTES = PLANE_BYTES.reduce((sum, bytes) => sum + bytes, 0);
+/** `snapshotBox` copies `raster`, `encoded` and `touched`. */
+const SNAPSHOT_BYTES = 16 + 4 + 1;
+/** `readLayer` and `sample.read` each build a canvas and read it back. */
+const READ_BYTES = 4 + 4;
+/** One kept dab: an object with three boxed numbers. */
+const DAB_BYTES = 96;
 
 /** A session nobody has rendered with for this long drops its state; the next move rebuilds it. */
 export const SMUDGE_PREVIEW_IDLE_MS = 5_000;
@@ -78,7 +90,10 @@ export type SmudgePreviewStats = {
   resumed: number;
   /** Renders that started from dab 0. */
   rebuilt: number;
+  /** What is held now. */
   residentBytes: number;
+  /** The most that was allocated at once since the session was created. */
+  peakBytes: number;
 };
 
 export type SmudgePreviewSession = {
@@ -115,6 +130,9 @@ type State = {
   dirty: DirtyRect | null;
 };
 
+/** Bytes a render needs beside the planes: `fixed` always, `tail` while the end of the stroke runs. */
+type Needs = Readonly<{ fixed: number; tail: number }>;
+
 const rectOf = (left: number, top: number, right: number, bottom: number): PixelRect => ({
   x: left,
   y: top,
@@ -138,7 +156,9 @@ const union = (a: PixelRect, b: PixelRect): PixelRect =>
     Math.max(a.y + a.height, b.y + b.height) - 1
   );
 
-/** `rect` with room on each side where it outgrew `previous`, inside `window`; exactly `rect` if that is too big. */
+const areaOf = ({ width, height }: PixelRect): number => width * height;
+
+/** `rect` with room on each side where it outgrew `previous`, inside `window`. */
 const paddedCapacity = (rect: PixelRect, previous: PixelRect | null, window: DirtyRect): PixelRect => {
   const padX = Math.max(GROWTH_PAD_MIN, rect.width >> 2);
   const padY = Math.max(GROWTH_PAD_MIN, rect.height >> 2);
@@ -152,8 +172,19 @@ const paddedCapacity = (rect: PixelRect, previous: PixelRect | null, window: Dir
     Math.min(window.bottom, bottom + grows(!previous || bottom >= previous.y + previous.height, padY))
   );
   // Never smaller than what is already allocated: the arrays are copied into the new window.
-  const merged = previous ? union(padded, previous) : padded;
-  return merged.width * merged.height <= SMUDGE_PREVIEW_MAX_PIXELS ? merged : rect;
+  return previous ? union(padded, previous) : padded;
+};
+
+/** Most plane bytes alive at once while `growCapacity` moves the planes from `from` pixels to `to`, one at a time. */
+const growthPeak = (from: number, to: number): number => {
+  let live = from * STATE_BYTES;
+  let peak = live;
+  for (const bytes of PLANE_BYTES) {
+    live += to * bytes;
+    peak = Math.max(peak, live);
+    live -= from * bytes;
+  }
+  return peak;
 };
 
 const words = (bytes: Uint8ClampedArray): Uint32Array => {
@@ -301,12 +332,21 @@ const encodeTouched = (state: State, box: DirtyRect | null): void => {
   }
 };
 
-export const createSmudgePreviewSession = (): SmudgePreviewSession => {
+export const createSmudgePreviewSession = (maxBytes = SMUDGE_PREVIEW_MAX_BYTES): SmudgePreviewSession => {
   let state: State | null = null;
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   let dabsRun = 0;
   let resumed = 0;
   let rebuilt = 0;
+  let peakBytes = 0;
+
+  /** Whether every one of these totals is within the limit; only then is anything allocated for them. */
+  const admit = (...totals: number[]): boolean => {
+    const most = Math.max(...totals);
+    if (!(most <= maxBytes)) return false;
+    peakBytes = Math.max(peakBytes, most);
+    return true;
+  };
 
   const release = (): void => {
     state = null;
@@ -315,14 +355,16 @@ export const createSmudgePreviewSession = (): SmudgePreviewSession => {
   };
 
   /** A state holding the pixels of `plan.region` and no dabs yet. */
-  const build = (job: SmudgePreviewJob, key: string): State | null => {
+  const build = (job: SmudgePreviewJob, key: string, run: SmudgeRun, needs: Needs): State | null => {
     const { plan, window, pixels, sample } = job;
-    const run = resolveSmudgeRun(smudgeEngineParams(plan, job.args));
-    if (!run) return null;
+    const reads = sample ? areaOf(plan.region) * READ_BYTES : 0;
+    const capacity = [paddedCapacity(plan.region, null, window), plan.region].find((rect) =>
+      admit(areaOf(rect) * STATE_BYTES + needs.fixed + Math.max(reads, needs.tail))
+    );
+    if (!capacity) return null;
     const picked = sample ? sample.read(plan.region) : null;
     if (sample && !picked) return null;
-    const capacity = paddedCapacity(plan.region, null, window);
-    const area = capacity.width * capacity.height;
+    const area = areaOf(capacity);
     const next: State = {
       key,
       sample: sample?.source,
@@ -344,17 +386,25 @@ export const createSmudgePreviewSession = (): SmudgePreviewSession => {
   };
 
   /** Extend the loaded pixels to cover `plan.region`. False when they cannot be read or would not fit. */
-  const extend = (current: State, job: SmudgePreviewJob): boolean => {
+  const extend = (current: State, job: SmudgePreviewJob, needs: Needs): boolean => {
     const { region } = job.plan;
-    if (contains(current.loaded, region)) return true;
+    const held = areaOf(current.capacity);
+    if (contains(current.loaded, region)) return admit(held * STATE_BYTES + needs.fixed + needs.tail);
     const rect = union(current.loaded, region);
-    if (rect.width * rect.height > SMUDGE_PREVIEW_MAX_PIXELS) return false;
-    const layer = sameRect(rect, region) ? job.pixels : job.readLayer(rect);
+    const readsLayer = !sameRect(rect, region);
+    const reads = areaOf(rect) * READ_BYTES * (Number(readsLayer) + Number(job.sample !== undefined));
+    const choices = contains(current.capacity, rect)
+      ? [current.capacity]
+      : [paddedCapacity(rect, current.capacity, job.window), rect];
+    const capacity = choices.find((next) => {
+      const planes = next === current.capacity ? held * STATE_BYTES : growthPeak(held, areaOf(next));
+      return admit(planes + needs.fixed + reads, areaOf(next) * STATE_BYTES + needs.fixed + needs.tail);
+    });
+    if (!capacity) return false;
+    const layer = readsLayer ? job.readLayer(rect) : job.pixels;
     const picked = job.sample ? job.sample.read(rect) : null;
     if (!layer || (job.sample && !picked)) return false;
-    if (!contains(current.capacity, rect)) {
-      growCapacity(current, paddedCapacity(rect, current.capacity, job.window));
-    }
+    if (capacity !== current.capacity) growCapacity(current, capacity);
     loadPixels(current, rect, layer, picked, current.loaded);
     return true;
   };
@@ -381,6 +431,14 @@ export const createSmudgePreviewSession = (): SmudgePreviewSession => {
     const { plan, pixels, sample } = job;
     const { dabs, region } = plan;
     const key = keyOf(job);
+    const run = resolveSmudgeRun(smudgeEngineParams(plan, job.args));
+    if (!run) return 'unsupported';
+    const planned = Math.min(plan.stableDabCount ?? 0, dabs.length);
+    const tailBox = depositBounds(dabs, planned, run.diameter / 2, region);
+    const needs: Needs = {
+      fixed: 4 * smudgeCarryBytes(run) + dabs.length * DAB_BYTES,
+      tail: tailBox ? (tailBox.right - tailBox.left + 1) * (tailBox.bottom - tailBox.top + 1) * SNAPSHOT_BYTES : 0,
+    };
 
     if (
       state &&
@@ -390,20 +448,20 @@ export const createSmudgePreviewSession = (): SmudgePreviewSession => {
         state.sample?.y !== sample?.source.y ||
         !consumedIsPrefix(state.consumed, dabs) ||
         !sourceUnchanged(state, pixels, region) ||
-        !extend(state, job))
+        !extend(state, job, needs))
     ) {
       state = null;
     }
     if (state) resumed += 1;
     else {
-      state = build(job, key);
+      state = build(job, key, run, needs);
       if (!state) return 'unsupported';
       rebuilt += 1;
     }
 
     const current = state;
     const { capacity, consumed } = current;
-    const stable = Math.max(consumed.length, Math.min(plan.stableDabCount ?? 0, dabs.length));
+    const stable = Math.max(consumed.length, planned);
     current.dirty = unionDirty(current.dirty, advance(current, dabs, consumed.length, stable, current.carry));
     for (let index = consumed.length; index < stable; index++) consumed.push(dabs[index]);
 
@@ -440,7 +498,6 @@ export const createSmudgePreviewSession = (): SmudgePreviewSession => {
       job.args.preserveTexture === true ||
       // Nothing is stable (the planner widened the spacing): keeping state would only cost memory.
       stableDabCount === 0 ||
-      region.width * region.height > SMUDGE_PREVIEW_MAX_PIXELS ||
       job.pixels.length !== region.width * region.height * 4
     ) {
       release();
@@ -473,8 +530,10 @@ export const createSmudgePreviewSession = (): SmudgePreviewSession => {
         state.raster.byteLength +
         state.pickup.byteLength +
         state.touched.byteLength +
-        (state.carry.previous.byteLength + state.tailCarry.previous.byteLength) * 2
+        4 * smudgeCarryBytes(state.run) +
+        state.consumed.length * DAB_BYTES
       : 0,
+    peakBytes,
   });
 
   return { render, release, stats };
