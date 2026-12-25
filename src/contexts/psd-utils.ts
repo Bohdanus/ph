@@ -6,7 +6,7 @@ import { LAYER_BLEND_MODES, type LayersRecord } from './layer-types.ts';
 import { drawLayerSource } from './layer-renderer.ts';
 import { getLayerPresentationBounds } from './affine-transform.ts';
 import { documentFrameSize, resolveDocumentFrame, type DocumentFrame } from './document-frame.ts';
-import { MAX_PSD_PIXELS } from '../util/raster-limits.ts';
+import { MAX_PSD_PIXELS, MAX_PSD_SIDE } from '../util/raster-limits.ts';
 import { psdLayerOrder, readPsdBackgroundMarker, type PsdBackgroundMarker } from './psd-background.ts';
 import { visitPsdRecords } from './psd-preflight.ts';
 import { inflatePsdChannel } from './psd-zip-channel.ts';
@@ -32,8 +32,8 @@ function validateSize({ width, height }: Size) {
     !Number.isInteger(height) ||
     width < 1 ||
     height < 1 ||
-    width > 30000 ||
-    height > 30000 ||
+    width > MAX_PSD_SIDE ||
+    height > MAX_PSD_SIDE ||
     width * height > MAX_PSD_PIXELS
   )
     throw new Error('Unsupported PSD dimensions (1..30000 pixels per side, at most 64 megapixels)');

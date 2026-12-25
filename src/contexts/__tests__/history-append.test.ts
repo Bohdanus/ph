@@ -1057,6 +1057,16 @@ describe('decideDurableAppend', () => {
       { ...planned, provenance: { actionName: RENAME_LAYER_ACTION } },
       'the durable history provenance does not match the legacy entry',
     ],
+    [
+      'a crop recorded as a canvas size',
+      { ...planned, provenance: { actionName: SET_DOCUMENT_FRAME_ACTION, command: 'canvas-size' } },
+      'the durable history provenance does not match the legacy entry',
+    ],
+    [
+      'an unknown frame command',
+      { ...planned, provenance: { actionName: SET_DOCUMENT_FRAME_ACTION, command: 'trim' } },
+      'the planned durable history operation is missing or malformed',
+    ],
     ['a different schema version', { ...planned, schemaVersion: 99 }, 'durable schema version 99'],
     [
       'a flipped enabled state',

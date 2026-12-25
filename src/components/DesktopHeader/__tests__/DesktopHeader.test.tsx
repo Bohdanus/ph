@@ -76,6 +76,12 @@ const layers = vi.hoisted(() => ({
 const invertActiveLayer = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 const invert = vi.hoisted(() => ({ refusal: null as { code: string; message: string } | null }));
 
+const canvasSize = vi.hoisted(() => ({
+  currentSize: { width: 800, height: 600 },
+  refusal: null as string | null,
+  applyCanvasSize: vi.fn(() => true),
+}));
+
 const selectionHistory = vi.hoisted(() => ({ clearSelections: vi.fn() }));
 
 const themeState = vi.hoisted(() => ({ theme: 'light' as 'light' | 'dark', toggleTheme: vi.fn() }));
@@ -102,6 +108,7 @@ vi.mock('../../../contexts/useSelectionHistory.ts', () => ({ useSelectionHistory
 vi.mock('../../../hooks/useInvertLayer.ts', () => ({
   useInvertLayer: () => ({ invertActiveLayer, refusal: invert.refusal }),
 }));
+vi.mock('../../../hooks/useCanvasSize.ts', () => ({ useCanvasSize: () => canvasSize }));
 vi.mock('../../../hooks/useDevicePixelRatio.ts', () => ({ useDevicePixelRatio: () => 2 }));
 // The dialog's own behaviour is `FilterDialog.test.tsx`'s and `useFilterDialog.store.test.tsx`'s;
 // here it is only what the menu opens and closes.
@@ -1176,12 +1183,57 @@ describe('DesktopHeader menu commands', () => {
     expect(screen.queryByTestId('header-image-menu')).toBeNull();
   });
 
-  it('hides unimplemented Image Size and Canvas Size commands by default', () => {
+  it('hides the unimplemented Image Size command by default', () => {
     renderHeader();
     openMenu('Image');
 
     expect(screen.queryByTestId('image-menu-image-size-button')).toBeNull();
-    expect(screen.queryByTestId('image-menu-canvas-size-button')).toBeNull();
+  });
+
+  it('opens Canvas Size from the Image menu, applies it, and returns focus to the menu button', () => {
+    canvasSize.applyCanvasSize.mockClear();
+    renderHeader();
+    openMenu('Image');
+    fireEvent.click(screen.getByTestId('image-menu-canvas-size-button'));
+
+    expect(screen.queryByTestId('header-image-menu')).toBeNull();
+    expect(screen.getByRole('dialog', { name: 'Canvas Size' })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Width (px)'), { target: { value: '900' } });
+    fireEvent.click(screen.getByRole('button', { name: 'OK' }));
+
+    expect(canvasSize.applyCanvasSize).toHaveBeenCalledExactlyOnceWith({ width: 900, height: 600 }, 'center');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByTestId('header-image-menu-button')).toHaveFocus();
+  });
+
+  it('disables Canvas Size without a document, and names the reason it is unavailable with one', () => {
+    storeState.hasImage = false;
+    const { unmount } = renderHeader();
+    openMenu('Image');
+    expect(screen.getByTestId('image-menu-canvas-size-button')).toBeDisabled();
+    unmount();
+
+    storeState.hasImage = true;
+    canvasSize.refusal = 'A crop is not finished.';
+    try {
+      renderHeader();
+      openMenu('Image');
+      const item = screen.getByTestId('image-menu-canvas-size-button');
+      expect(item).toBeDisabled();
+      expect(item).toHaveAccessibleDescription('A crop is not finished.');
+    } finally {
+      canvasSize.refusal = null;
+    }
+  });
+
+  it('closes Canvas Size when the viewport becomes a phone, which has no layout for it', () => {
+    renderHeader();
+    openMenu('Image');
+    fireEvent.click(screen.getByTestId('image-menu-canvas-size-button'));
+    act(() => setViewportWidth(500));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    act(() => setViewportWidth(1280));
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('routes Select > Deselect through the selection-history writer and closes the menu', () => {

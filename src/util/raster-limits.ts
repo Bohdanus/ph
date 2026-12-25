@@ -13,6 +13,9 @@ export const MAX_AFFINE_PIXELS = 64 * 1024 * 1024;
 /** Maximum combined retained and per-allocation PSD raster area. */
 export const MAX_PSD_PIXELS = 64 * 1024 * 1024;
 
+/** Longest side of a PSD document or layer. */
+export const MAX_PSD_SIDE = 30_000;
+
 /** AVIF remains capped at 80 MP for both open and save. */
 export const MAX_AVIF_PIXELS = 80_000_000;
 
