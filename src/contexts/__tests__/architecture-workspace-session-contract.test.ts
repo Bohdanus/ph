@@ -1001,6 +1001,10 @@ const MODULE_STATE: Readonly<Record<string, readonly [ModuleStateVerdict, string
     'app-global',
     'the reviewed decoder evidence for this browser, shared by every photo',
   ],
+  'src/contexts/second-photo-open-admission.ts installedObserver': [
+    'app-global',
+    'reads the live browser runtime, installed with the evidence it is compared to',
+  ],
   'src/contexts/render-telemetry.ts latestSummary': ['app-global', 'telemetry'],
   'src/contexts/render-telemetry.ts nextWriteIndex': ['app-global', 'telemetry'],
   'src/contexts/useLayer.ts snapshotsNumbered': [
@@ -1378,7 +1382,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const lets = moduleLevelLets();
     expect(lets.filter((l) => !Object.hasOwn(MODULE_STATE, l))).toEqual([]);
     expect(Object.keys(MODULE_STATE).filter((l) => !lets.includes(l))).toEqual([]);
-    expect(lets.length).toBe(26);
+    expect(lets.length).toBe(27);
     expect(read('src/contexts/useFile.tsx')).not.toMatch(/lastExportMarker|getLastExportMarker|exportMarkerSeq/);
   });
 

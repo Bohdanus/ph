@@ -275,11 +275,16 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         // Every decode step has settled and the source buffers are unreferenced. JavaScript cannot observe more than
         // that; the reviewed profile's retained-workspace phase is what measures that nothing else stays.
         image?.removeAttribute('src');
-        try {
-          scratch?.drained();
-        } catch (error) {
-          console.error('Decoder scratch stays charged: its release failed', error);
-        }
+        const drain = () => {
+          try {
+            scratch?.drained();
+          } catch (error) {
+            console.error('Decoder scratch stays charged: its release failed', error);
+          }
+        };
+        // The scratch also covers the staged canvases, which a layout effect puts on screen after the photo is published.
+        if (stagedSurfaces) stagedSurfaces.whenSettled(drain);
+        else drain();
       }
     },
     [finish, owner, store]

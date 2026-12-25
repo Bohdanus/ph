@@ -10,6 +10,7 @@ vi.mock('../../engine/memory/decode-profile-qualification.ts', () => ({
 }));
 
 import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
+import type { QualificationRuntime } from '../../engine/memory/decode-profile-qualification.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import {
   installSecondPhotoDecodeEvidence,
@@ -23,8 +24,11 @@ const evidenceWith = (claimsUpperBound: boolean, requiredPhases: string[]) =>
     profile: {},
     qualification: { claimsUpperBound, requiredPhases },
     receipts: [],
-    runtime: {},
+    devicePixelRatio: 1,
   }) as unknown as SecondPhotoDecodeEvidence;
+/** The qualification is replaced here, so any identified runtime will do. */
+const observeRuntime = () => ({}) as QualificationRuntime;
+const install = (evidence: SecondPhotoDecodeEvidence) => installSecondPhotoDecodeEvidence(evidence, observeRuntime);
 const qualified = (finalBytes: number) => ({
   kind: 'qualified',
   plan: { finalBytes, rgba8FloorBytes: 24, peakExtraBytes: 100 },
@@ -54,7 +58,7 @@ beforeEach(() => {
   vi.stubEnv('VITE_ENABLE_SECOND_PHOTO_OPEN', 'true');
   ledger = new WorkspaceMemoryLedger(1024);
   setExportMemoryPolicy(policy(ledger));
-  installSecondPhotoDecodeEvidence(evidenceWith(true, PHASES));
+  install(evidenceWith(true, PHASES));
   judged.result = qualified(24);
 });
 afterEach(() => {
@@ -97,12 +101,12 @@ describe('second-photo admission of a qualified plan', () => {
   });
 
   it('refuses a profile that claims no upper bound', async () => {
-    installSecondPhotoDecodeEvidence(evidenceWith(false, PHASES));
+    install(evidenceWith(false, PHASES));
     expect(await refusal()).toContain('upper bound');
   });
 
   it.each(PHASES)('refuses a profile that did not measure %s', async (missing) => {
-    installSecondPhotoDecodeEvidence(
+    install(
       evidenceWith(
         true,
         PHASES.filter((phase) => phase !== missing)
@@ -118,7 +122,7 @@ describe('second-photo admission of a qualified plan', () => {
 
   it.each([
     ['the flag is turned off', () => vi.stubEnv('VITE_ENABLE_SECOND_PHOTO_OPEN', 'false')],
-    ['the evidence is replaced', () => installSecondPhotoDecodeEvidence(evidenceWith(true, PHASES))],
+    ['the evidence is replaced', () => install(evidenceWith(true, PHASES))],
     ['the ledger is replaced', () => setExportMemoryPolicy(policy(new WorkspaceMemoryLedger(1024)))],
   ])('stops being current when %s', async (_when, change) => {
     const result = await reserveSecondPhotoOpen(file());

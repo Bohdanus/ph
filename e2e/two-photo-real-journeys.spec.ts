@@ -174,10 +174,10 @@ async function installMeasuredReceipts(page: Page, testInfo: TestInfo): Promise<
           },
         ],
       };
-      installSecondPhotoDecodeEvidence({
+      const evidence = {
         profile,
         receipts: measured,
-        runtime: { ...runtime, browserVersion: version, build: 'the checkout under test' },
+        devicePixelRatio: window.devicePixelRatio,
         qualification: {
           schema: QUALIFICATION_SCHEMA,
           profileDigest: profileDigest(profile),
@@ -201,7 +201,12 @@ async function installMeasuredReceipts(page: Page, testInfo: TestInfo): Promise<
           claimsUpperBound: false,
           review: { reviewer: 'none (test probe)', reviewedAt: '2026-12-25T00:00:00.000Z' },
         },
-      });
+      };
+      installSecondPhotoDecodeEvidence(evidence, () => ({
+        ...runtime,
+        browserVersion: version,
+        build: 'the checkout under test',
+      }));
     },
     { measured: receipts, version: browserVersion }
   );

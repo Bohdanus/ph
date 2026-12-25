@@ -12,7 +12,7 @@ const evidence = {
   profile: {},
   qualification: {},
   receipts: [],
-  runtime: {},
+  devicePixelRatio: 1,
 } as unknown as SecondPhotoDecodeEvidence;
 
 function enableTestGate(ledger: WorkspaceMemoryLedger) {
