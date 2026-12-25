@@ -1,8 +1,10 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { useLayoutEffect } from 'react';
+import { useLayoutEffect, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import Main from '../Main.tsx';
 import DesktopHeader from '../../DesktopHeader/DesktopHeader.tsx';
+import WorkspaceCarousel from '../../PhotoCarousel/WorkspaceCarousel.tsx';
+import { MobileMenuDrawer } from '../../Mobile/MobileMenuDrawer.tsx';
 import { StoreProvider, useStore, type Action } from '../../../contexts/StoreContext.tsx';
 import { WorkspaceProvider, useEditorWorkspace, type EditorWorkspace } from '../../../contexts/WorkspaceContext.tsx';
 import { UnsavedChangesProvider } from '../../../contexts/UnsavedChangesContext.tsx';
@@ -31,6 +33,7 @@ vi.mock('../../../hooks/useWorkspaceFitScale.ts', () => ({ useWorkspaceFitScale:
 // The fixture's photos mount a tool area that needs the real tool provider; no tool is used here.
 vi.mock('../DrawToolArea.tsx', () => ({ DrawToolArea: () => null }));
 
+const REASON = 'To start or open another image, first choose an open photo or close them all.';
 const size = { width: 4, height: 4 };
 const frame = documentFrameFromSize(size);
 function payload(id: string): Extract<Action, { type: 'REPLACE_DOCUMENT' }>['payload'] {
@@ -61,7 +64,7 @@ function Probe() {
   return null;
 }
 
-function mount() {
+function mount(extra?: ReactNode) {
   render(
     <FileProvider>
       <StoreProvider>
@@ -70,6 +73,7 @@ function mount() {
             <Probe />
             <DesktopHeader />
             <Main />
+            {extra}
           </UnsavedChangesProvider>
         </WorkspaceProvider>
       </StoreProvider>
@@ -129,7 +133,7 @@ describe('parked photos with nothing active', () => {
     parkLive();
     expect(screen.queryByTestId('start-page')).toBeNull();
     expect(screen.queryByText('Create a new image')).toBeNull();
-    expect(screen.getByTestId('parked-shell')).toHaveTextContent('Your photos are still open');
+    expect(screen.getByTestId('parked-shell')).toHaveTextContent('These photos are still open');
     for (const item of fileMenu()) expect(item).toBeDisabled();
   });
 
@@ -139,7 +143,7 @@ describe('parked photos with nothing active', () => {
     const before = handle.owner.workspace.getSnapshot();
     expect(screen.queryByRole('alert')).toBeNull();
     expect(drop()).toBe(false);
-    expect(screen.getByRole('alert')).toHaveTextContent('Files cannot be opened');
+    expect(screen.getByRole('alert')).toHaveTextContent('Choose an open photo or close them all, then drop it again');
     expect(loadDocumentFile).not.toHaveBeenCalled();
     expect(handle.owner.workspace.getSnapshot()).toBe(before);
     expect(handle.store.getCurrentState().hasImage).toBe(false);
@@ -154,5 +158,58 @@ describe('parked photos with nothing active', () => {
     expect(screen.queryByTestId('parked-shell')).toBeNull();
     parkLive();
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('names the state in a heading and moves focus to it', () => {
+    mount();
+    expect(document.activeElement).toBe(document.body);
+    parkLive();
+    const heading = screen.getByRole('heading', { name: 'No photo is active' });
+    expect(heading).toHaveFocus();
+    expect(screen.getByTestId('parked-shell')).toHaveTextContent(
+      'These photos are still open. Choose one to continue, or close photos to free memory.'
+    );
+  });
+
+  it('leaves focus that sits outside the canvas region where it is', () => {
+    mount();
+    const menu = screen.getByTestId('header-file-menu-button');
+    act(() => menu.focus());
+    parkLive();
+    expect(menu).toHaveFocus();
+  });
+
+  it('moves focus to the start page when the keyboard closes the last parked photo', async () => {
+    mount(<WorkspaceCarousel />);
+    parkLive();
+    for (const remaining of [1, 0]) {
+      const close = screen.getAllByTestId('photo-carousel-close')[0]!;
+      act(() => close.focus());
+      await act(async () => {
+        fireEvent.click(close);
+      });
+      expect(screen.queryAllByRole('tab')).toHaveLength(remaining);
+    }
+    expect(screen.getByRole('heading', { name: 'Create a new image' })).toHaveFocus();
+  });
+
+  it('says why File > New and Open are unavailable', () => {
+    mount();
+    parkLive();
+    for (const item of fileMenu()) expect(item).toHaveAccessibleDescription(REASON);
+    expect(screen.getByText(REASON)).toBeInTheDocument();
+  });
+
+  it('disables New and Open in the mobile menu, with the reason shown', () => {
+    mount(<MobileMenuDrawer isOpen onClose={() => {}} />);
+    const items = () => [screen.getByTestId('mobile-menu-new-button'), screen.getByTestId('mobile-menu-open-button')];
+    for (const item of items()) expect(item).toBeEnabled();
+    expect(screen.queryByText(REASON)).toBeNull();
+    parkLive();
+    for (const item of items()) {
+      expect(item).toBeDisabled();
+      expect(item).toHaveAccessibleDescription(REASON);
+    }
+    expect(screen.getByText(REASON)).toBeInTheDocument();
   });
 });

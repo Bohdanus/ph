@@ -66,7 +66,14 @@ export default function WorkspaceCarousel() {
             .catch(fail);
         }}
       />
-      {error && <div role="alert">{error}</div>}
+      {error && (
+        <div
+          role="alert"
+          className="border-t border-red-300 bg-red-50 px-3 py-1 text-sm text-red-800 dark:border-red-800 dark:bg-red-950 dark:text-red-200"
+        >
+          {error}
+        </div>
+      )}
     </>
   );
 }

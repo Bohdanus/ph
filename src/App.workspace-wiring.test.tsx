@@ -113,6 +113,15 @@ describe('App mounts the multi-photo workspace pieces', () => {
     const cell = mount.parentElement!;
     expect(cell).toHaveAttribute('data-chrome', 'footer');
     expect(cell.className).toContain('[grid-area:footer]');
+    // Below 768px the template has no footer area: the cell takes the bottom row, clear of the fixed bar.
+    expect(cell).toHaveClass(
+      'max-md:[grid-area:bottom]',
+      'max-md:relative',
+      'max-md:-mt-[calc(4rem+env(safe-area-inset-bottom,0px))]',
+      'max-md:mb-[calc(4rem+env(safe-area-inset-bottom,0px))]',
+      // The store mock has a document and a tool, so the collapsed tool sheet is up.
+      'max-md:has-[[data-testid=photo-carousel-root]]:mb-[calc(7.5rem+env(safe-area-inset-bottom,0px))]'
+    );
     expect(cell.parentElement).toBe(container.firstElementChild);
     expect(Array.from(cell.children).map((child) => child.textContent)).toEqual(['', 'Footer']);
   });
