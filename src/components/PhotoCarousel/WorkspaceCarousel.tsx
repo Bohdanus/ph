@@ -4,6 +4,7 @@ import { useStore } from '../../contexts/StoreContext.tsx';
 import { getWorkspaceLedger } from '../../contexts/open-admission-gate.ts';
 import PhotoCarousel from './PhotoCarousel.tsx';
 import { displayLabels } from './photoLabels.ts';
+import { usePressGuard } from './pressGuard.ts';
 
 const SWITCH_BUSY = 'Could not switch photos. Finish the current edit and try again.';
 const OPEN_BUSY = 'Could not open this photo. Finish the current edit and try again.';
@@ -43,6 +44,7 @@ export default function WorkspaceCarousel() {
   const [retried, setRetried] = useState(0);
   const request = useRef(0);
   const opening = useRef(false);
+  const pressing = usePressGuard();
   useEffect(
     () => () => {
       request.current++;
@@ -120,8 +122,14 @@ export default function WorkspaceCarousel() {
         if (outcome.ok || !current()) return;
         const { reason } = outcome;
         if (reason === 'superseded' || reason === 'closed' || reason === 'missing-target') return;
+        const alone = owner.workspace.getSnapshot().sessions.length === 1;
         if (reason === 'memory-denied')
-          say(`Not enough memory to open "${name}". Close another photo or wait for an export to finish.`);
+          say(
+            `Not enough memory to open "${name}". ` +
+              (alone
+                ? 'Wait for an export to finish, then try again.'
+                : 'Close another photo or wait for an export to finish.')
+          );
         else if (reason === 'release-failed') say(cannotOpen);
         else say(reason === 'busy' ? OPEN_BUSY : OPEN_UNCHANGED);
       })
@@ -178,34 +186,45 @@ export default function WorkspaceCarousel() {
     if (!outcome.ok && outcome.reason !== 'release-failed') setError(`Could not close "${name}". It is still open.`);
   };
 
+  const discards = live.hasUnsavedChanges;
+  const offerWording =
+    offer &&
+    (discards
+      ? `Discard changes to "${nameAt(offer.sessionId)}" and close without opening another photo`
+      : `Close "${nameAt(offer.sessionId)}" without opening another photo`);
+  const stuck = photos.filter((photo) => photo.unfinished);
+
+  // Notices come first: the row below is what the pointer rests on, so it must not move when one appears or leaves.
   return (
     <>
-      <PhotoCarousel photos={photos} activeId={snapshot.activeId} onActivate={activate} onRequestClose={close} />
-      {photos
-        .filter((photo) => photo.unfinished)
-        .map((photo) => (
-          <div key={photo.id} role="status" className={NOTICE} data-testid="unfinished-close">
-            <div className={NOTICE_COLUMN}>
-              <span id={`unfinished-close-${photo.id}`}>{`"${nameAt(photo.id)}": Could not finish closing`}</span>
-              <button
-                type="button"
-                className={NOTICE_BUTTON}
-                aria-describedby={`unfinished-close-${photo.id}`}
-                onClick={() => close(photo.id)}
-              >
-                Try closing again
-              </button>
-            </div>
+      {stuck.map((photo) => (
+        <div key={photo.id} role="status" className={NOTICE} data-testid="unfinished-close">
+          <div className={NOTICE_COLUMN}>
+            <span id={`unfinished-close-${photo.id}`}>{`"${nameAt(photo.id)}": Could not finish closing`}</span>
+            <button
+              type="button"
+              className={NOTICE_BUTTON}
+              aria-describedby={`unfinished-close-${photo.id}`}
+              onClick={() => close(photo.id)}
+            >
+              Try closing again
+            </button>
           </div>
-        ))}
-      {offer && (
+        </div>
+      ))}
+      {offer && offerWording && (
         <div role="alert" className={NOTICE}>
           <div className={NOTICE_COLUMN}>
             <span>{`Not enough memory to open "${offer.neighbor}". "${nameAt(offer.sessionId)}" is still open.`}</span>
-            <button type="button" className={NOTICE_BUTTON} onClick={() => closeAlone(offer, live.hasUnsavedChanges)}>
-              {live.hasUnsavedChanges
-                ? `Discard changes to "${nameAt(offer.sessionId)}" and close without opening another photo`
-                : `Close "${nameAt(offer.sessionId)}" without opening another photo`}
+            <button
+              type="button"
+              className={NOTICE_BUTTON}
+              {...pressing.begins(offer.sessionId, offerWording)}
+              onClick={(event) => {
+                if (pressing.counts(event, offer.sessionId, offerWording)) closeAlone(offer, discards);
+              }}
+            >
+              {offerWording}
             </button>
           </div>
         </div>
@@ -215,6 +234,14 @@ export default function WorkspaceCarousel() {
           <div className="max-w-md break-words">{error}</div>
         </div>
       )}
+      <PhotoCarousel
+        photos={photos}
+        activeId={snapshot.activeId}
+        onActivate={activate}
+        onRequestClose={close}
+        // A magnified cell rises over the row above, where its Discard must not lie over a notice's button.
+        magnify={!offer && stuck.length === 0}
+      />
     </>
   );
 }

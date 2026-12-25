@@ -22,6 +22,8 @@
  *  - Moving focus never activates or closes anything. Arrow keys, Home and End move focus (roving tabindex);
  *    Enter and Space activate the focused cell. The close control of the current stop is itself tabbable, so the
  *    keyboard can close a photo, but nothing closes on a single key press from a cell.
+ *  - A close control does nothing on the second click of a multi-click, or if its wording changed during the press
+ *    (see ./pressGuard.ts).
  *  - Keyboard handling ignores events whose target is an editable element.
  *  - Magnification (see ./magnification.ts) starts only after the pointer rests on a cell for 700 ms, then follows the
  *    pointer; it is off for touch and for keyboard focus, and has no reduced-motion branch by owner decision.
@@ -32,10 +34,11 @@
  *    paints above its siblings (z-index 50), so the canvas above the row must not use a higher one.
  *  - The wheel scrolls the row sideways wherever it is over the carousel, lens twins included (see ./wheelScroll.ts).
  */
-import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { ANIMATION_MS, scaleAt, SIDE_ROOM_PX, THUMB_SIZE, useMagnification } from './magnification.ts';
 import { stripWheelDelta } from './wheelScroll.ts';
 import { displayLabels } from './photoLabels.ts';
+import { usePressGuard } from './pressGuard.ts';
 
 /** `thumbnailUrl` is optional, caller-made and already small; the carousel only displays it. */
 export type PhotoCarouselPhoto = Readonly<{
@@ -53,6 +56,8 @@ export type PhotoCarouselProps = Readonly<{
   onActivate: (id: string) => void;
   /** The user asked to close this photo. The caller decides what that means for unsaved changes. */
   onRequestClose: (id: string) => void;
+  /** False while the caller shows something above the row that the magnified cells must not cover. */
+  magnify?: boolean;
 }>;
 
 /** True for text-entry targets, where arrow, Home, End, Space and Delete belong to the field. */
@@ -107,7 +112,8 @@ const DirtyDot = () => (
   />
 );
 
-const PhotoCarousel = ({ photos, activeId, onActivate, onRequestClose }: PhotoCarouselProps) => {
+const PhotoCarousel = ({ photos, activeId, onActivate, onRequestClose, magnify = true }: PhotoCarouselProps) => {
+  const closing = usePressGuard();
   const tabRefs = useRef(new Map<string, HTMLButtonElement>());
   const [focusId, setFocusId] = useState<string | null>(null);
   const [inside, setInside] = useState(false);
@@ -266,10 +272,7 @@ const PhotoCarousel = ({ photos, activeId, onActivate, onRequestClose }: PhotoCa
             const label = labels[i];
             const name = label.text;
             const active = photo.id === activeId;
-            const handleClose = (event: MouseEvent<HTMLButtonElement>) => {
-              event.stopPropagation();
-              onRequestClose(photo.id);
-            };
+            const closeLabel = photo.dirty ? `Close ${name} and discard unsaved changes` : `Close ${name}`;
             return (
               <div
                 key={photo.id}
@@ -317,11 +320,15 @@ const PhotoCarousel = ({ photos, activeId, onActivate, onRequestClose }: PhotoCa
                   type="button"
                   tabIndex={photo.id === stopId ? 0 : -1}
                   data-testid="photo-carousel-close"
-                  aria-label={photo.dirty ? `Close ${name} and discard unsaved changes` : `Close ${name}`}
-                  title={photo.dirty ? `Close ${name} and discard unsaved changes` : `Close ${name}`}
+                  aria-label={closeLabel}
+                  title={closeLabel}
                   className={`${CLOSE_BUTTON} ${photo.dirty ? 'w-auto px-2' : ''}`}
                   onFocus={() => setFocusId(photo.id)}
-                  onClick={handleClose}
+                  {...closing.begins(photo.id, closeLabel)}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    if (closing.counts(event, photo.id, closeLabel)) onRequestClose(photo.id);
+                  }}
                 >
                   <span aria-hidden="true">{photo.dirty ? 'Discard' : '×'}</span>
                 </button>
@@ -337,7 +344,7 @@ const PhotoCarousel = ({ photos, activeId, onActivate, onRequestClose }: PhotoCa
           className="pointer-events-none absolute left-0 top-0 z-50 w-full"
           style={{ height: THUMB_SIZE, clipPath: 'inset(-1000px 0 0 0)' }}
         >
-          {photos.map((photo, i) => {
+          {(magnify ? photos : []).map((photo, i) => {
             const label = labels[i];
             const name = label.text;
             const active = photo.id === activeId;
@@ -379,9 +386,10 @@ const PhotoCarousel = ({ photos, activeId, onActivate, onRequestClose }: PhotoCa
                 <div
                   data-testid="photo-carousel-lens-close"
                   className={`${CLOSE_BUTTON} cursor-pointer ${photo.dirty ? 'w-auto px-2' : ''}`}
+                  {...closing.begins(photo.id, photo.dirty ? 'discard' : 'close')}
                   onClick={(event) => {
                     event.stopPropagation();
-                    onRequestClose(photo.id);
+                    if (closing.counts(event, photo.id, photo.dirty ? 'discard' : 'close')) onRequestClose(photo.id);
                   }}
                 >
                   <span aria-hidden="true">{photo.dirty ? 'Discard' : '×'}</span>

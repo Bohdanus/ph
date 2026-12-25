@@ -116,14 +116,16 @@ async function watchAllocations(page: Page): Promise<void> {
 
 const allocations = (page: Page) => page.evaluate(() => (window as TestWindow).__allocations!);
 
-async function createPhotos(testInfo: TestInfo): Promise<{ first: string; second: string }> {
+async function createPhotos(testInfo: TestInfo, firstName: string) {
   const root = testInfo.outputPath('photos');
   await mkdir(root, { recursive: true });
-  const first = path.join(root, 'first.png');
+  const first = path.join(root, firstName);
   const second = path.join(root, 'second.png');
+  const third = path.join(root, 'third.png');
   await copyFile(path.join(testInfo.config.rootDir, 'fixtures/split-half-red-blue.png'), first);
   await sharp(first).negate({ alpha: false }).png().toFile(second);
-  return { first, second };
+  await copyFile(second, third);
+  return { first, second, third };
 }
 
 async function drawStroke(page: Page, color: string, verticalPosition: number): Promise<void> {
@@ -139,11 +141,8 @@ async function drawStroke(page: Page, color: string, verticalPosition: number): 
 
 const layerNames = (page: Page) => page.getByTestId('layers-list').getByTestId('layer-name').allTextContents();
 
-/**
- * A dirty first photo is live, a second is parked behind it with two layers of its own, one of them undone. The ledger has
- * room for what showing a photo takes, and it is all held elsewhere.
- */
-async function setUp(page: Page, testInfo: TestInfo) {
+/** The editor on a test ledger of `budget` bytes, with the first photo open and settled. */
+async function openFirst(page: Page, testInfo: TestInfo, budget: number, firstName = 'first.png') {
   await page.route('**/src/contexts/second-photo-open-admission.ts*', (route) =>
     route.fulfill({ status: 200, contentType: 'text/javascript', body: ADMISSION })
   );
@@ -161,8 +160,8 @@ async function setUp(page: Page, testInfo: TestInfo) {
       encoderCopies: 0,
       qualified: true,
     });
-  }, PHOTO_BYTES + SHOWING_BYTES);
-  const photos = await createPhotos(testInfo);
+  }, budget);
+  const photos = await createPhotos(testInfo, firstName);
 
   const open = async (testId: string, file: string) => {
     const chooser = page.waitForEvent('filechooser');
@@ -174,14 +173,33 @@ async function setUp(page: Page, testInfo: TestInfo) {
   await expect(getUndoButton(page)).toBeDisabled();
   // The canvas may still be moving into place under the photo just opened, and a drag then draws nothing.
   await settledPixels(page);
+  return { photos, open };
+}
+
+/** Adds a photo and waits until it is the one on screen. */
+async function addPhoto(
+  page: Page,
+  open: (testId: string, file: string) => Promise<void>,
+  file: string,
+  count: number
+) {
+  await open('header-file-add-photo-button', file);
+  await expect(page.getByRole('tab')).toHaveCount(count);
+  await expect(getUndoButton(page)).toBeDisabled();
+  return settledPixels(page);
+}
+
+/**
+ * A dirty first photo is live, a second is parked behind it with two layers of its own, one of them undone. The ledger has
+ * room for what showing a photo takes, and it is all held elsewhere.
+ */
+async function setUp(page: Page, testInfo: TestInfo) {
+  const { photos, open } = await openFirst(page, testInfo, PHOTO_BYTES + SHOWING_BYTES);
   await drawStroke(page, '#ff0000', 0.5);
   await expect(getUndoButton(page)).toBeEnabled();
   const dirtyFirst = await settledPixels(page);
 
-  await open('header-file-add-photo-button', photos.second);
-  await expect(page.getByRole('tab')).toHaveCount(2);
-  await expect(getUndoButton(page)).toBeDisabled();
-  const opened = await settledPixels(page);
+  const opened = await addPhoto(page, open, photos.second, 2);
   await drawStroke(page, '#00ff00', 0.25);
   const oneStroke = await settledPixels(page);
   await drawStroke(page, '#ffff00', 0.75);
@@ -199,10 +217,10 @@ async function setUp(page: Page, testInfo: TestInfo) {
 }
 
 /** Walks the page's tab order until `target` has the focus. */
-async function tabTo(page: Page, target: Locator): Promise<void> {
+async function tabTo(page: Page, target: Locator, key: 'Tab' | 'Shift+Tab' = 'Tab'): Promise<void> {
   for (let presses = 0; presses < 80; presses += 1) {
     if (await target.evaluate((element) => element === document.activeElement)) return;
-    await page.keyboard.press('Tab');
+    await page.keyboard.press(key);
   }
   await expect(target).toBeFocused();
 }
@@ -247,11 +265,14 @@ for (const way of WAYS) {
 
       const first = page.getByRole('tab', { name: /^first\.png/ });
       const second = page.getByRole('tab', { name: /^second\.png/ });
-      const press = async (target: Locator) => {
+      const press = async (target: Locator, key?: 'Shift+Tab') => {
         if (way.touch) return target.tap();
-        await tabTo(page, target);
+        await tabTo(page, target, key);
         await page.keyboard.press('Enter');
       };
+
+      const strip = page.getByTestId('photo-carousel-root');
+      const stripBefore = await strip.boundingBox();
 
       // The plain close is refused and discards nothing.
       if (way.touch) await first.tap();
@@ -266,12 +287,14 @@ for (const way of WAYS) {
       );
       await expect(page.getByRole('tab')).toHaveCount(2);
       await expect(first).toHaveAttribute('aria-selected', 'true');
+      expect(await strip.boundingBox()).toEqual(stripBefore);
       if (way.touch) await expectReachableByTouch(page, offer);
       else await expectUncovered(offer);
       await page.screenshot({ path: testInfo.outputPath('offer.png') });
 
       await watchAllocations(page);
-      await press(offer);
+      // Notices stand above the row, so from the row the keyboard goes back to the offer.
+      await press(offer, 'Shift+Tab');
       const heading = page.getByRole('heading', { name: 'No photo is active' });
       await expect(heading).toBeVisible();
       await expect(heading).toBeFocused();
@@ -288,10 +311,16 @@ for (const way of WAYS) {
       expect(await allocations(page)).toEqual([]);
 
       // With the memory still held the activation is refused and the photo stays listed.
+      const shellStrip = await strip.boundingBox();
+      // The offer has gone and the row is where it was. A narrow tablet loses the tool sheet with the photo, which lowers
+      // the row, away from where the offer stood.
+      if (way.viewport.width >= 768) expect(shellStrip).toEqual(stripBefore);
+      else expect(shellStrip!.y).toBeGreaterThanOrEqual(stripBefore!.y);
       await press(second);
       await expect(page.getByRole('alert')).toHaveText(
-        'Not enough memory to open "second.png". Close another photo or wait for an export to finish.'
+        'Not enough memory to open "second.png". Wait for an export to finish, then try again.'
       );
+      expect(await strip.boundingBox()).toEqual(shellStrip);
       await expect(page.getByRole('tab')).toHaveCount(1);
       await expect(heading).toBeVisible();
       expect(await allocations(page)).toEqual([]);
@@ -326,3 +355,180 @@ for (const way of WAYS) {
     });
   });
 }
+
+const offerButton = (page: Page) => page.getByRole('button', { name: /without opening another photo/ });
+
+/** Two presses at one spot, as fast as a double click or double tap. */
+async function twice(page: Page, x: number, y: number, touch: boolean): Promise<void> {
+  if (!touch) return page.mouse.dblclick(x, y, { delay: 40 });
+  await page.touchscreen.tap(x, y);
+  await page.waitForTimeout(120);
+  await page.touchscreen.tap(x, y);
+}
+
+const PRESSES = [
+  // A long name makes the notice as tall as it gets.
+  {
+    name: 'a double click at 1280px',
+    viewport: { width: 1280, height: 800 },
+    touch: false,
+    long: '-holiday'.repeat(12),
+  },
+  { name: 'a double tap at 744px', viewport: { width: 744, height: 1133 }, touch: true, long: '' },
+  { name: 'a double tap at 1024px', viewport: { width: 1024, height: 768 }, touch: true, long: '-holiday'.repeat(12) },
+] as const;
+
+for (const way of PRESSES) {
+  test.describe(`${way.name} takes one photo only`, () => {
+    test.use({ hasTouch: way.touch, deviceScaleFactor: 1 });
+
+    test('on the offer to close without a neighbour', async ({ page }, testInfo) => {
+      test.setTimeout(INTEGRATION_TEST_TIMEOUT_MS);
+      await page.setViewportSize({ width: 1280, height: 800 });
+      const { photos, open } = await openFirst(page, testInfo, PHOTO_BYTES + SHOWING_BYTES, `first${way.long}.png`);
+      await drawStroke(page, '#ff0000', 0.5);
+      await expect(getUndoButton(page)).toBeEnabled();
+      await addPhoto(page, open, photos.second, 2);
+      // The other photo has something to lose, and its Discard is the wide button in the row.
+      await drawStroke(page, '#00ff00', 0.25);
+      await expect(getUndoButton(page)).toBeEnabled();
+      const first = page.getByRole('tab', { name: /^first/ });
+      await first.click();
+      await expect(first).toHaveAttribute('aria-selected', 'true');
+      await holdMemory(page);
+      await page.setViewportSize(way.viewport);
+      if (way.touch) await first.tap();
+      else await first.hover();
+      const close = page.getByRole('button', { name: /^Close first/ });
+      // Where this button is, the next photo's is once the first has gone, if the row has not been moved by the notice.
+      const slot = (await close.boundingBox())!;
+      if (way.touch) await close.tap();
+      else await close.click();
+      const offer = offerButton(page);
+      await expect(offer).toBeVisible();
+      const box = (await offer.boundingBox())!;
+      // Without the tool sheet of a photo on screen the row stands lower on a narrow tablet.
+      const lower = way.viewport.width < 768 ? 56 : 0;
+      const within = (value: number, start: number, length: number) =>
+        Math.min(Math.max(value, start + 4), start + length - 4);
+      await twice(
+        page,
+        // A Discard ends where this button does and is wider, so its middle is further left.
+        within(slot.x + slot.width - 30, box.x, box.width),
+        within(slot.y + slot.height / 2 + lower, box.y, box.height),
+        way.touch
+      );
+      await expect(page.getByRole('heading', { name: 'No photo is active' })).toBeVisible();
+      await page.waitForTimeout(300);
+      await expect(page.getByRole('tab', { name: /^second\.png/ })).toHaveCount(1);
+      await expect(page.getByRole('tab')).toHaveCount(1);
+    });
+
+    test('on a close button in the row, where the next photo slides under it', async ({ page }, testInfo) => {
+      test.setTimeout(INTEGRATION_TEST_TIMEOUT_MS);
+      await page.setViewportSize({ width: 1280, height: 800 });
+      // Room for two parked photos and for showing one.
+      const { photos, open } = await openFirst(page, testInfo, 2 * PHOTO_BYTES + SHOWING_BYTES);
+      await addPhoto(page, open, photos.second, 2);
+      await addPhoto(page, open, photos.third, 3);
+      const first = page.getByRole('tab', { name: /^first/ });
+      await first.click();
+      await expect(first).toHaveAttribute('aria-selected', 'true');
+      await page.setViewportSize(way.viewport);
+      if (way.touch) await first.tap();
+      else await first.hover();
+      const close = page.getByRole('button', { name: /^Close first/ });
+      await expect(close).toHaveCSS('opacity', '1');
+      const box = (await close.boundingBox())!;
+      await twice(page, box.x + box.width / 2, box.y + box.height / 2, way.touch);
+      await expect(page.getByRole('tab', { name: /^first/ })).toHaveCount(0);
+      await page.waitForTimeout(500);
+      await expect(page.getByRole('tab')).toHaveCount(2);
+    });
+  });
+}
+
+test.describe('an edit that commits as the button is pressed', () => {
+  test.use({ deviceScaleFactor: 1 });
+
+  /** Leaves a layer's name being typed: it is committed, and the photo becomes unsaved, when the focus leaves. */
+  async function startRename(page: Page): Promise<void> {
+    await page.getByTestId('layers-list').getByTestId('layer-name').first().dblclick();
+    await page.keyboard.type('renamed');
+  }
+
+  async function cleanPair(page: Page, testInfo: TestInfo) {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const { photos, open } = await openFirst(page, testInfo, PHOTO_BYTES + SHOWING_BYTES);
+    await addPhoto(page, open, photos.second, 2);
+    const first = page.getByRole('tab', { name: /^first\.png/ });
+    await first.click();
+    await expect(first).toHaveAttribute('aria-selected', 'true');
+    await expect(first).not.toContainText('unsaved changes');
+    return first;
+  }
+
+  async function expectNothingDiscarded(page: Page): Promise<void> {
+    await expect(page.getByRole('tab', { name: /^first\.png/ })).toContainText('unsaved changes');
+    await page.waitForTimeout(500);
+    await expect(page.getByRole('tab')).toHaveCount(2);
+    await expect.poll(() => layerNames(page)).toContain('renamed');
+  }
+
+  test('discards nothing from the offer, which then names the discard', async ({ page }, testInfo) => {
+    test.setTimeout(INTEGRATION_TEST_TIMEOUT_MS);
+    const first = await cleanPair(page, testInfo);
+    await holdMemory(page);
+    await first.hover();
+    await page.getByRole('button', { name: 'Close first.png', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Close "first.png" without opening another photo' })).toBeVisible();
+
+    await startRename(page);
+    await offerButton(page).click();
+    await expectNothingDiscarded(page);
+    const discard = page.getByRole('button', {
+      name: 'Discard changes to "first.png" and close without opening another photo',
+    });
+    await expect(discard).toBeVisible();
+    await discard.click();
+    await expect(page.getByRole('heading', { name: 'No photo is active' })).toBeVisible();
+  });
+
+  test('discards nothing from the close button in the row', async ({ page }, testInfo) => {
+    test.setTimeout(INTEGRATION_TEST_TIMEOUT_MS);
+    const first = await cleanPair(page, testInfo);
+    await startRename(page);
+    await first.hover();
+    await page.getByRole('button', { name: 'Close first.png', exact: true }).click();
+    await expectNothingDiscarded(page);
+  });
+});
+
+test('a notice leaving does not move the row, and no magnified cell lies over its button', async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(INTEGRATION_TEST_TIMEOUT_MS);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const { photos, open } = await openFirst(page, testInfo, PHOTO_BYTES + SHOWING_BYTES);
+  await addPhoto(page, open, photos.second, 2);
+  const first = page.getByRole('tab', { name: /^first\.png/ });
+  await first.click();
+  await expect(first).toHaveAttribute('aria-selected', 'true');
+  await holdMemory(page);
+  const strip = page.getByTestId('photo-carousel-root');
+  const stripBefore = await strip.boundingBox();
+  await first.hover();
+  await page.getByRole('button', { name: 'Close first.png', exact: true }).click();
+  const offer = offerButton(page);
+  await expect(offer).toBeVisible();
+  expect(await strip.boundingBox()).toEqual(stripBefore);
+  // The pointer stays on the row for longer than magnification waits.
+  await page.waitForTimeout(1200);
+  await expectUncovered(offer);
+
+  await returnMemory(page);
+  await page.getByRole('tab', { name: /^second\.png/ }).click();
+  await expect(page.getByRole('tab', { name: /^second\.png/ })).toHaveAttribute('aria-selected', 'true');
+  await expect(offer).toHaveCount(0);
+  await expect.poll(() => strip.boundingBox()).toEqual(stripBefore);
+});

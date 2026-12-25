@@ -324,6 +324,145 @@ describe('closing the active photo when its neighbour cannot be admitted', () =>
   });
 });
 
+describe('a press is judged by what the button said when it began', () => {
+  async function refused(cleanA: boolean) {
+    installLedger();
+    await withActive('a', 'a', 'b');
+    if (cleanA) dirty(false);
+    exhaustMemory();
+    await press(closeButton('a'));
+    return vi.spyOn(handle.owner, 'closeActiveWithoutNeighbor');
+  }
+  const begins = [
+    ['a pointer', (button: HTMLElement) => fireEvent.pointerDown(button)],
+    ['Space', (button: HTMLElement) => fireEvent.keyDown(button, { key: ' ' })],
+    ['Enter', (button: HTMLElement) => fireEvent.keyDown(button, { key: 'Enter' })],
+  ] as const;
+
+  it.each(begins)(
+    'discards nothing when the offer was reworded under %s press, and discards on a fresh one',
+    async (_, begin) => {
+      const alone = await refused(true);
+      const button = cleanOffer('a')!;
+      act(() => {
+        begin(button);
+      });
+      dirty(true);
+      await press(button);
+      expect(alone).not.toHaveBeenCalled();
+      expect(labels()).toEqual(['a', 'b']);
+
+      act(() => {
+        begin(button);
+      });
+      await press(button);
+      expect(labels()).toEqual(['b']);
+    }
+  );
+
+  it('does nothing either when the discard wording is gone by the click', async () => {
+    const alone = await refused(false);
+    const button = discardOffer('a')!;
+    act(() => {
+      fireEvent.pointerDown(button);
+    });
+    dirty(false);
+    await press(button);
+    expect(alone).not.toHaveBeenCalled();
+    expect(cleanOffer('a')).toBeInTheDocument();
+  });
+
+  it('ignores the second click of a double click on the offer', async () => {
+    const alone = await refused(false);
+    await act(async () => {
+      fireEvent.click(discardOffer('a')!, { detail: 2 });
+    });
+    expect(alone).not.toHaveBeenCalled();
+    expect(labels()).toEqual(['a', 'b']);
+  });
+});
+
+describe('what a notice may not do', () => {
+  const failNextRelease = () =>
+    vi.spyOn(getAssetRegistry(), 'disposeDocument').mockImplementationOnce(() => {
+      throw new Error('boom');
+    });
+  const beforeStrip = (element: HTMLElement) =>
+    (element.compareDocumentPosition(screen.getByTestId('photo-carousel-root')) & Node.DOCUMENT_POSITION_FOLLOWING) !==
+    0;
+  const lens = () => screen.queryAllByTestId('photo-carousel-lens-item');
+
+  it('sits above the strip, which therefore does not move, and keeps the magnified cells off its buttons', async () => {
+    installLedger();
+    await withActive('a', 'a', 'b', 'c');
+    expect(lens()).toHaveLength(3);
+    failNextRelease();
+    await press(closeButton('c'));
+    expect(beforeStrip(screen.getByTestId('unfinished-close'))).toBe(true);
+    expect(lens()).toHaveLength(0);
+    await press(screen.getByRole('button', { name: 'Try closing again' }));
+    expect(lens()).toHaveLength(2);
+
+    exhaustMemory();
+    await press(closeButton('a'));
+    expect(beforeStrip(anyOffer()!)).toBe(true);
+    expect(lens()).toHaveLength(0);
+  });
+
+  it('puts an error above the strip too', async () => {
+    await withActive('a', 'a', 'b');
+    vi.spyOn(handle.owner, 'closePhoto').mockResolvedValueOnce({ ok: false, reason: 'neighbor-failed' });
+    await press(closeButton('a'));
+    expect(beforeStrip(screen.getByRole('alert'))).toBe(true);
+  });
+
+  it('does not tell the user to close another photo when the denied one is the only one', async () => {
+    await intoShell('a');
+    exhaustMemory();
+    await press(tab('a'));
+    expect(screen.getByRole('alert').textContent).toBe(
+      'Not enough memory to open "a". Wait for an export to finish, then try again.'
+    );
+  });
+});
+
+describe('what has moved on since it was asked', () => {
+  it('closes nothing when the document was replaced between the offer and the click', async () => {
+    installLedger();
+    await withActive('a', 'a', 'b');
+    dirty(false);
+    exhaustMemory();
+    await press(closeButton('a'));
+    const button = cleanOffer('a')!;
+    const alone = vi.spyOn(handle.owner, 'closeActiveWithoutNeighbor');
+    await act(async () => {
+      handle.dispatch({ type: 'REPLACE_DOCUMENT', payload: payload('z') });
+      fireEvent.click(button);
+    });
+    expect(alone).not.toHaveBeenCalled();
+    expect(labels()).toHaveLength(2);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('offers and says nothing when a refusal arrives after a later request', async () => {
+    installLedger();
+    await withActive('a', 'a', 'b', 'c');
+    let settleFirst: (outcome: { ok: false; reason: 'neighbor-denied' }) => void;
+    vi.spyOn(handle.owner, 'closePhoto').mockReturnValueOnce(
+      new Promise((resolve) => {
+        settleFirst = resolve;
+      })
+    );
+    await press(closeButton('a'));
+    await press(closeButton('c'));
+    await act(async () => {
+      settleFirst({ ok: false, reason: 'neighbor-denied' });
+    });
+    expect(anyOffer()).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
 describe('a photo whose release failed', () => {
   const failNextRelease = () =>
     vi.spyOn(getAssetRegistry(), 'disposeDocument').mockImplementationOnce(() => {
