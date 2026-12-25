@@ -281,6 +281,39 @@ describe('hasCroppedPixels reads every strip outside what the frame keeps', () =
   });
 });
 
+describe('hasCroppedPixels on a large layer', () => {
+  // 2600 x 2100 with a 4 x 4 layer corner kept: every strip past it is larger than one tile.
+  const PLACE = { x: 4, y: 4, width: 2600, height: 2100 };
+
+  it.each([
+    ['nothing', null, false],
+    ['one pixel in the last tile of the bottom strip', [2599, 2099], true],
+    ['one pixel past the first tile of the right strip', [1500, 2], true],
+  ] as const)('reads it in bounded tiles and finds %s', (_name, at, expected) => {
+    const layer = layerOf(
+      'l',
+      PLACE,
+      raster(PLACE.width, PLACE.height, (column, row) =>
+        at && column === at[0] && row === at[1] ? [0, 0, 0, 1] : CLEAR
+      )
+    );
+    const Working = PixelOffscreenCanvas;
+    const sizes: number[] = [];
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class extends Working {
+        constructor(width: number, height: number) {
+          super(width, height);
+          sizes.push(width, height);
+        }
+      } as never
+    );
+
+    expect(hasCroppedPixels({ l: layer } as LayersRecord, FRAME)).toBe(expected);
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(1024);
+  });
+});
+
 describe('the memory budget', () => {
   const sized = (width: number, height: number) => ({ width, height }) as unknown as NonNullable<Layer['bitmap']>;
   // One layer reaching outside the frame: it is counted twice, the old raster and its trimmed copy.

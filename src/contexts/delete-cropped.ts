@@ -57,7 +57,35 @@ const releaseCanvas = (canvas: OffscreenCanvas) => {
   canvas.height = 0;
 };
 
-/** Whether `raster` holds a visible pixel outside `kept`. A raster that cannot be read counts as holding one. */
+/** The most the empty-step check reads at once, per side: a 4 MB readback whatever the layer's size. */
+const SCAN_TILE = 1024;
+
+/** Whether this part of `raster` has a visible pixel, read a tile at a time. Unreadable counts as yes. */
+function hasVisiblePixel(raster: BitmapSource, left: number, top: number, across: number, down: number): boolean {
+  let canvas: OffscreenCanvas | null = null;
+  try {
+    canvas = new OffscreenCanvas(Math.min(across, SCAN_TILE), Math.min(down, SCAN_TILE));
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    if (!context) return true;
+    for (let row = 0; row < down; row += SCAN_TILE) {
+      for (let column = 0; column < across; column += SCAN_TILE) {
+        const width = Math.min(SCAN_TILE, across - column);
+        const height = Math.min(SCAN_TILE, down - row);
+        // No clear between tiles: the scan stops at the first tile that leaves anything behind.
+        context.drawImage(raster, left + column, top + row, width, height, 0, 0, width, height);
+        const { data } = context.getImageData(0, 0, width, height);
+        for (let alpha = 3; alpha < data.length; alpha += 4) if (data[alpha]) return true;
+      }
+    }
+    return false;
+  } catch {
+    return true;
+  } finally {
+    if (canvas) releaseCanvas(canvas);
+  }
+}
+
+/** Whether `raster` holds a visible pixel outside `kept`. */
 function holdsPixelsOutside(raster: BitmapSource, { x, y, width, height }: Pos): boolean {
   const strips = [
     [0, 0, raster.width, y],
@@ -65,22 +93,9 @@ function holdsPixelsOutside(raster: BitmapSource, { x, y, width, height }: Pos):
     [0, y, x, height],
     [x + width, y, raster.width - x - width, height],
   ] as const;
-  return strips.some(([left, top, across, down]) => {
-    if (across <= 0 || down <= 0) return false;
-    const canvas = new OffscreenCanvas(across, down);
-    try {
-      const context = canvas.getContext('2d', { willReadFrequently: true });
-      if (!context) return true;
-      context.drawImage(raster, left, top, across, down, 0, 0, across, down);
-      const { data } = context.getImageData(0, 0, across, down);
-      for (let alpha = 3; alpha < data.length; alpha += 4) if (data[alpha]) return true;
-      return false;
-    } catch {
-      return true;
-    } finally {
-      releaseCanvas(canvas);
-    }
-  });
+  return strips.some(
+    ([left, top, across, down]) => across > 0 && down > 0 && hasVisiblePixel(raster, left, top, across, down)
+  );
 }
 
 /**
