@@ -1597,6 +1597,8 @@ export function useRect({
     },
     rectHandles: {
       redraw,
+      /** Where a canvas point lands on the current box, asked before a press is handed over. Records nothing. */
+      edgeAtPoint,
       clearSelection: () => {
         startRectRef.current = null;
         rectUnsortedRef.current = null;

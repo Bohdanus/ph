@@ -53,6 +53,12 @@ const h = vi.hoisted(() => ({
   // `'inside'` or an edge name for a press on an existing box. The component reads it to decide
   // whether the gesture may change what KIND of box the draft is.
   currentEdgeRef: { current: null as string | null },
+  // Where a press at a point would land on an open draft's box, as `useRect` answers it before any
+  // press is handed to it: `null` for empty canvas.
+  edgeAtPoint: vi.fn((): string | null => null),
+  isMouseDown: { current: false },
+  reportCommandRefusal: vi.fn(),
+  clearCommandStatus: vi.fn(),
   useRectProps: { current: null as UseRectProps | null },
   containerRef: { current: document.createElement('div') },
   toolOverlayRef: { current: document.createElement('canvas') },
@@ -137,6 +143,13 @@ vi.mock('../../../contexts/useLayer.ts', () => ({
   }),
 }));
 
+vi.mock('../../../hooks/command-status-store.ts', async () => {
+  const actual = await vi.importActual<typeof import('../../../hooks/command-status-store.ts')>(
+    '../../../hooks/command-status-store.ts'
+  );
+  return { ...actual, reportCommandRefusal: h.reportCommandRefusal, clearCommandStatus: h.clearCommandStatus };
+});
+
 vi.mock('../../../hooks/useRect.ts', () => ({
   useRect: (props: UseRectProps) => {
     h.useRectProps.current = props;
@@ -146,9 +159,10 @@ vi.mock('../../../hooks/useRect.ts', () => ({
         onPointerMove: h.pointerMove,
         onPointerUp: h.pointerUp,
       },
-      rectHandles: { redraw: h.redraw, clearSelection: vi.fn() },
+      rectHandles: { redraw: h.redraw, clearSelection: vi.fn(), edgeAtPoint: h.edgeAtPoint },
       pointerState: {
         currentEdgeRef: h.currentEdgeRef,
+        isMouseDown: h.isMouseDown,
         getLocalCoords: (event: PointerEvent) => ({ x: event.clientX, y: event.clientY }),
       },
     };
@@ -227,6 +241,11 @@ describe('TextToolArea', () => {
     h.pointerMove.mockReset();
     h.pointerUp.mockReset();
     h.currentEdgeRef.current = null;
+    h.edgeAtPoint.mockReset();
+    h.edgeAtPoint.mockReturnValue(null);
+    h.isMouseDown.current = false;
+    h.reportCommandRefusal.mockReset();
+    h.clearCommandStatus.mockReset();
     h.useRectProps.current = null;
     h.color = '#000000';
     h.isDocumentBacked = false;
@@ -381,6 +400,267 @@ describe('TextToolArea', () => {
       expect(h.setToolArgs).not.toHaveBeenCalled();
       expect(h.requestTextEditFocus).not.toHaveBeenCalled();
       expect(h.pointerDown).toHaveBeenCalledOnce();
+    });
+  });
+
+  /**
+   * What a press is aimed at. Photoshop is documented to edit the topmost visible type layer under
+   * the pointer, to refuse on a locked one rather than start a new layer, to ignore hidden ones, and
+   * to start new type on Shift+click. Nothing here was measured in Photoshop.
+   */
+  describe('type targeting', () => {
+    // Every layer here covers (0, 0) to (40, 20); the press point is inside it.
+    const at = { clientX: 12, clientY: 8 };
+    const outside = { clientX: 80, clientY: 60 };
+    const box = { x: 0, y: 0, width: 40, height: 20 };
+    const textLayer = (id: string, order: number, overrides: Record<string, unknown> = {}) => ({
+      id,
+      name: id,
+      isBedrock: false,
+      tmpCanvas: null,
+      bitmap: null,
+      visible: true,
+      opacity: 1,
+      locked: false,
+      blendMode: 'source-over',
+      order,
+      pos: box,
+      presentationBounds: null,
+      source: {
+        kind: 'tool',
+        args: makeTextArgs({ text: `${id} words`, rect: { x1: 0, y1: 0, x2: 40, y2: 20 } }),
+      },
+      operations: [],
+      ...overrides,
+    });
+    const rasterLayer = (id: string, order: number) =>
+      textLayer(id, order, { source: { kind: 'blank', color: '#fff', opacity: 1, pos: box } });
+    const filter = { id: 'blur-1', kind: 'filter', args: { toolName: 'blur', radius: 4 }, enabled: true };
+
+    const areaOf = (rendered: { container: HTMLElement }) => rendered.container.firstElementChild as HTMLElement;
+    /** A primary press; `false` when the component claimed it with `preventDefault`. */
+    const press = (area: HTMLElement, init: Record<string, unknown> = at) =>
+      fireEvent.pointerDown(area, { button: 0, ...init });
+
+    const expectNothingChanged = () => {
+      expect(h.pointerDown, 'the press reached the box gesture').not.toHaveBeenCalled();
+      expect(h.setToolArgs).not.toHaveBeenCalled();
+      expect(h.setActiveLayer).not.toHaveBeenCalled();
+      expect(h.beginTextLayerEdit).not.toHaveBeenCalled();
+      expect(h.requestTextEditFocus).not.toHaveBeenCalled();
+      expect(h.commitDirtyTool).not.toHaveBeenCalled();
+      expect(h.dispatch).not.toHaveBeenCalled();
+    };
+
+    const expectEdits = (layerId: string) => {
+      expect(h.beginTextLayerEdit).toHaveBeenCalledExactlyOnceWith(layerId);
+      expect(h.setActiveLayer).toHaveBeenCalledExactlyOnceWith(layerId);
+      expect(h.reportCommandRefusal).not.toHaveBeenCalled();
+      expect(h.pointerDown).not.toHaveBeenCalled();
+    };
+
+    it.each([
+      ['a locked text layer', { locked: true }, 'locked'],
+      ['a text layer with an enabled filter', { operations: [filter] }, 'filtered-text'],
+      ['a text layer with unusable geometry', { source: undefinedRect() }, 'text-not-editable'],
+    ] as const)('refuses a press on %s without placing new text', (_name, overrides, code) => {
+      h.layers = { text: textLayer('text', 2, overrides) };
+      const area = areaOf(renderArea());
+
+      expect(press(area)).toBe(false);
+      fireEvent.pointerUp(area, { button: 0, ...at });
+
+      expectNothingChanged();
+      expect(h.reportCommandRefusal).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ code }),
+        expect.any(String)
+      );
+      expect(area.style.cursor).toBe('not-allowed');
+    });
+
+    function undefinedRect() {
+      return { kind: 'tool', args: makeTextArgs({ text: 'broken', rect: null }) };
+    }
+
+    it('edits a text layer whose filter is disabled', () => {
+      h.layers = { text: textLayer('text', 2, { operations: [{ ...filter, enabled: false }] }) };
+
+      press(areaOf(renderArea()));
+
+      expectEdits('text');
+    });
+
+    it.each([false, true])('does not target a hidden text layer (locked: %s), so the press places text', (locked) => {
+      h.layers = { text: textLayer('text', 2, { visible: false, locked }) };
+
+      expect(press(areaOf(renderArea()))).toBe(true);
+
+      expect(h.pointerDown).toHaveBeenCalledOnce();
+      expect(h.beginTextLayerEdit).not.toHaveBeenCalled();
+      expect(h.reportCommandRefusal).not.toHaveBeenCalled();
+    });
+
+    it('edits the topmost of two overlapping text layers, not the active one underneath', () => {
+      h.layers = { under: textLayer('under', 2), over: textLayer('over', 3) };
+      h.activeLayerId = 'under';
+
+      press(areaOf(renderArea()));
+
+      expectEdits('over');
+    });
+
+    it('refuses a locked text layer on top instead of editing the one underneath', () => {
+      h.layers = { under: textLayer('under', 2), over: textLayer('over', 3, { locked: true }) };
+      h.activeLayerId = 'under';
+
+      press(areaOf(renderArea()));
+
+      expectNothingChanged();
+      expect(h.reportCommandRefusal).toHaveBeenCalledOnce();
+    });
+
+    it('edits text that a raster layer covers', () => {
+      h.layers = { text: textLayer('text', 2), paint: rasterLayer('paint', 3) };
+      h.activeLayerId = 'paint';
+
+      press(areaOf(renderArea()));
+
+      expectEdits('text');
+    });
+
+    it('refuses locked text that a raster layer covers', () => {
+      h.layers = { text: textLayer('text', 2, { locked: true }), paint: rasterLayer('paint', 3) };
+
+      press(areaOf(renderArea()));
+
+      expectNothingChanged();
+      expect(h.reportCommandRefusal).toHaveBeenCalledOnce();
+    });
+
+    it.each([false, true])('places new text on Shift+press over existing text (locked: %s)', (locked) => {
+      h.layers = { text: textLayer('text', 2, { locked }) };
+
+      expect(press(areaOf(renderArea()), { ...at, shiftKey: true })).toBe(true);
+
+      expect(h.pointerDown).toHaveBeenCalledOnce();
+      expect(h.beginTextLayerEdit).not.toHaveBeenCalled();
+      expect(h.setActiveLayer).not.toHaveBeenCalled();
+      expect(h.reportCommandRefusal).not.toHaveBeenCalled();
+    });
+
+    it('retires an earlier refusal when a press is accepted', () => {
+      h.layers = { text: textLayer('text', 2) };
+      const area = areaOf(renderArea());
+
+      press(area, outside);
+
+      expect(h.clearCommandStatus).toHaveBeenCalledOnce();
+    });
+
+    it('ignores a secondary button on locked text', () => {
+      h.layers = { text: textLayer('text', 2, { locked: true }) };
+
+      press(areaOf(renderArea()), { ...at, button: 2 });
+
+      expect(h.reportCommandRefusal).not.toHaveBeenCalled();
+    });
+
+    describe('with a draft open', () => {
+      const openDraft = (overrides: Partial<TextArgs> = {}) =>
+        makeTextArgs({ text: 'typed so far', rect: { x1: 60, y1: 40, x2: 99, y2: 70 }, ...overrides });
+
+      it('refuses a press on locked text and leaves the draft exactly as it was', () => {
+        toolArgs = openDraft();
+        h.layers = { text: textLayer('text', 2, { locked: true }) };
+        const area = areaOf(renderArea());
+
+        expect(press(area), 'the editor would lose focus').toBe(false);
+        fireEvent.pointerMove(area, { clientX: 30, clientY: 18 });
+        fireEvent.pointerUp(area, { button: 0, clientX: 30, clientY: 18 });
+
+        expectNothingChanged();
+        expect(h.reportCommandRefusal).toHaveBeenCalledOnce();
+      });
+
+      it('asks the box gesture first: a press on the draft box or a handle is not a refusal', () => {
+        toolArgs = openDraft();
+        h.layers = { text: textLayer('text', 2, { locked: true }) };
+        h.edgeAtPoint.mockReturnValue('top-left');
+
+        press(areaOf(renderArea()));
+
+        expect(h.edgeAtPoint).toHaveBeenCalledWith({ x: at.clientX, y: at.clientY });
+        expect(h.pointerDown).toHaveBeenCalledOnce();
+        expect(h.reportCommandRefusal).not.toHaveBeenCalled();
+      });
+
+      it('does not count the layer being edited, which the draft stands in for', () => {
+        toolArgs = openDraft({ editingLayerId: 'edited' });
+        h.layers = { under: textLayer('under', 2, { locked: true }), edited: textLayer('edited', 3) };
+
+        press(areaOf(renderArea()));
+
+        expectNothingChanged();
+        expect(h.reportCommandRefusal).toHaveBeenCalledOnce();
+      });
+
+      it('lets Shift+press over locked text place new text', () => {
+        toolArgs = openDraft();
+        h.layers = { text: textLayer('text', 2, { locked: true }) };
+
+        press(areaOf(renderArea()), { ...at, shiftKey: true });
+
+        expect(h.pointerDown).toHaveBeenCalledOnce();
+        expect(h.reportCommandRefusal).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('hover', () => {
+      it('shows not-allowed over text that would refuse, and only there', () => {
+        h.layers = { text: textLayer('text', 2, { locked: true }) };
+        const area = areaOf(renderArea());
+
+        fireEvent.pointerMove(area, at);
+        expect(area.style.cursor).toBe('not-allowed');
+        fireEvent.pointerMove(area, outside);
+        expect(area.style.cursor).toBe('');
+        fireEvent.pointerMove(area, { ...at, shiftKey: true });
+        expect(area.style.cursor).toBe('');
+        expect(h.reportCommandRefusal, 'hovering reports nothing').not.toHaveBeenCalled();
+      });
+
+      it('leaves editable text with the text cursor', () => {
+        h.layers = { text: textLayer('text', 2) };
+        const area = areaOf(renderArea());
+
+        fireEvent.pointerMove(area, at);
+
+        expect(area.style.cursor).toBe('');
+        expect(area).toHaveClass('cursor-text');
+      });
+
+      it('leaves the cursor of a draft box handle alone', () => {
+        h.layers = { text: textLayer('text', 2, { locked: true }) };
+        h.pointerMove.mockImplementation((event: { currentTarget: HTMLElement }) => {
+          event.currentTarget.style.cursor = 'move';
+          return true;
+        });
+        const area = areaOf(renderArea());
+
+        fireEvent.pointerMove(area, at);
+
+        expect(area.style.cursor).toBe('move');
+      });
+
+      it('leaves the cursor to the box gesture while a button is held', () => {
+        h.layers = { text: textLayer('text', 2, { locked: true }) };
+        h.isMouseDown.current = true;
+        const area = areaOf(renderArea());
+
+        fireEvent.pointerMove(area, at);
+
+        expect(area.style.cursor).toBe('');
+      });
     });
   });
 

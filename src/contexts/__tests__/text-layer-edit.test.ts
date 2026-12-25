@@ -5,7 +5,7 @@ import { IDENTITY_AFFINE_TRANSFORM, type AffineTransform } from '../affine-trans
 import type { Layer } from '../layer-types.ts';
 import type { TextToolArgs } from '../../tools/text.ts';
 import type { RectXY } from '../general-types.ts';
-import { textLayerEditTarget } from '../text-layer-edit.ts';
+import { getTextLayerByPoint, textLayerEditRefusal, textLayerEditTarget } from '../text-layer-edit.ts';
 
 const frame: DocumentFrame = { x: 0, y: 0, width: 800, height: 600 };
 
@@ -263,5 +263,67 @@ describe('textLayerEditTarget rect placement', () => {
     const target = textLayerEditTarget(layer, offsetFrame);
     expect(target).not.toBeNull();
     expect(target!.args.rect).toEqual({ x1: 150, y1: 125, x2: 250, y2: 175 });
+  });
+});
+
+describe('getTextLayerByPoint', () => {
+  // Every fixture layer spans (100, 100) to (200, 150) in document space.
+  const inside = { x: 150, y: 120 };
+  const raster = (id: string, order: number) =>
+    makeTextLayer(id, {
+      order,
+      source: { kind: 'blank', color: '#fff', opacity: 1, pos: { x: 100, y: 100, width: 100, height: 50 } },
+    });
+
+  it('takes the topmost of two overlapping text layers, whatever the record order', () => {
+    const layers = { top: makeTextLayer('top', { order: 3 }), bottom: makeTextLayer('bottom', { order: 2 }) };
+    expect(getTextLayerByPoint(layers, inside)?.id).toBe('top');
+  });
+
+  it('looks through layers that are not type, however high they sit', () => {
+    const layers = { text: makeTextLayer('text', { order: 2 }), paint: raster('paint', 3) };
+    expect(getTextLayerByPoint(layers, inside)?.id).toBe('text');
+  });
+
+  it('never targets a hidden text layer', () => {
+    const layers = {
+      shown: makeTextLayer('shown', { order: 2 }),
+      hidden: makeTextLayer('hidden', { order: 3, visible: false }),
+    };
+    expect(getTextLayerByPoint(layers, inside)?.id).toBe('shown');
+    expect(getTextLayerByPoint({ hidden: layers.hidden }, inside)).toBeNull();
+  });
+
+  it('still targets a locked or filtered text layer, so the press is refused rather than passed on', () => {
+    const under = makeTextLayer('under', { order: 2 });
+    expect(
+      getTextLayerByPoint({ under, locked: makeTextLayer('locked', { order: 3, locked: true }) }, inside)?.id
+    ).toBe('locked');
+    expect(getTextLayerByPoint({ under, filtered: { ...makeFilterLayer('filtered'), order: 3 } }, inside)?.id).toBe(
+      'filtered'
+    );
+  });
+
+  it('skips the excluded layer, whose committed pixels an open draft hides', () => {
+    const layers = { top: makeTextLayer('top', { order: 3 }), bottom: makeTextLayer('bottom', { order: 2 }) };
+    expect(getTextLayerByPoint(layers, inside, 'top')?.id).toBe('bottom');
+  });
+
+  it('returns null away from every text box', () => {
+    expect(getTextLayerByPoint({ text: makeTextLayer('text') }, { x: 10, y: 10 })).toBeNull();
+  });
+});
+
+describe('textLayerEditRefusal', () => {
+  it.each([
+    ['locked', makeTextLayer('a', { locked: true }), /locked/i],
+    ['filtered-text', makeFilterLayer('b'), /filter/i],
+    ['text-not-editable', makeTextLayer('c', { pos: { x: 0, y: 0, width: 0, height: 0 } }), /cannot be edited/i],
+  ] as const)('names the reason %s for a layer the gate refuses', (code, layer, message) => {
+    expect(textLayerEditTarget(layer, frame)).toBeNull();
+    const refusal = textLayerEditRefusal(layer);
+    expect(refusal.code).toBe(code);
+    expect(refusal.message).toMatch(message);
+    expect(refusal.message).toContain('Shift-click');
   });
 });

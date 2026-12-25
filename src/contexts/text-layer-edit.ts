@@ -1,8 +1,10 @@
 import { documentToCanvasPos, type DocumentFrame } from './document-frame.ts';
-import { getLayerAffineTransform, type AffineTransform } from './affine-transform.ts';
-import type { Layer, LayerId, LayerOperation, ToolLayerSource } from './layer-types.ts';
-import type { Pos } from './general-types.ts';
+import { getLayerAffineTransform, isPointInLayer, type AffineTransform } from './affine-transform.ts';
+import { getSortedLayersArray } from './layer-utils.ts';
+import type { Layer, LayerId, LayerOperation, LayersRecord, ToolLayerSource } from './layer-types.ts';
+import type { Point, Pos } from './general-types.ts';
 import type { TextToolArgs } from '../tools/text.ts';
+import type { RasterCommandRefusal } from '../hooks/raster-command-refusal.ts';
 
 export type TextLayerEditTarget = {
   layerId: LayerId;
@@ -105,4 +107,39 @@ export function textLayerEditTarget(layer: Layer, frame: DocumentFrame): TextLay
 
 export function isTextLayerSource(source: Layer['source']): source is ToolLayerSource & { args: TextToolArgs } {
   return Boolean(source && source.kind === 'tool' && source.args.toolName === 'text');
+}
+
+/**
+ * The text layer a Type tool press at `point` (document space) is aimed at: the topmost visible one
+ * whose box contains it. Layers that are not type do not block it, and hidden ones are never targets.
+ * Whether it can be edited is `textLayerEditTarget`'s answer, not this one's: a locked or filtered
+ * layer is still the target, so the press can be refused instead of falling through to new text.
+ */
+export function getTextLayerByPoint(layers: LayersRecord, point: Point, excludedLayerId?: LayerId): Layer | null {
+  for (const layer of getSortedLayersArray(layers).reverse()) {
+    if (!layer.visible || layer.id === excludedLayerId || !isTextLayerSource(layer.source)) continue;
+    try {
+      if (isPointInLayer(layer, point)) return layer;
+    } catch {
+      // Invalid historical geometry must not make pointer hit testing fail.
+    }
+  }
+  return null;
+}
+
+/** Why `textLayerEditTarget` refused a text layer, in words for the person who pressed on it. */
+export function textLayerEditRefusal(layer: Layer): RasterCommandRefusal {
+  if (layer.locked) {
+    return {
+      code: 'locked',
+      message: 'This text layer is locked. Unlock it to edit it, or Shift-click to add new text.',
+    };
+  }
+  if (hasFilterOperation(layer.operations ?? [])) {
+    return {
+      code: 'filtered-text',
+      message: 'This text layer has a filter, so its text cannot be edited. Shift-click to add new text.',
+    };
+  }
+  return { code: 'text-not-editable', message: 'This text layer cannot be edited. Shift-click to add new text.' };
 }
