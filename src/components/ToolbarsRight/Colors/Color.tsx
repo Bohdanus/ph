@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useRef } from 'react';
 import { type ColorsToolArgs } from '../../../tools/colors.ts';
 import { defaultSettings } from '../../../tools/settings.ts';
 import { useLayers } from '../../../contexts/useLayer.ts';
@@ -9,10 +9,17 @@ import { SECONDARY_BUTTON } from '../buttonStyles.ts';
 const Color: React.FC<{}> = () => {
   const { tempUpdateLayer, cancelLayerPreview, mergeAllLayers } = useLayers();
   const { toolArgs, setToolArgs } = useCurrentTool();
-  const [{ activeLayerId, previewLayers }] = useStore();
+  const [{ activeLayerId, documentId, previewLayers }] = useStore();
 
   const args = toolArgs as ColorsToolArgs;
-  const pendingUpdateRef = useRef<ColorsToolArgs | null>(null);
+  // A queued value belongs to the document and layer the slider was moved on. The preview write addresses whatever is
+  // active when it runs, so a value queued for another target is dropped rather than published there.
+  const target = JSON.stringify([documentId, activeLayerId]);
+  const targetRef = useRef(target);
+  useLayoutEffect(() => {
+    targetRef.current = target;
+  }, [target]);
+  const pendingUpdateRef = useRef<{ args: ColorsToolArgs; target: string } | null>(null);
   const rafIdRef = useRef<number | null>(null);
   const mergePendingRef = useRef(false);
 
@@ -36,20 +43,26 @@ const Color: React.FC<{}> = () => {
    * `discardAdjustment()` on reset, so the ref holds the unpublished edits and
    * nothing else.
    */
+  const queuedArgs = (): ColorsToolArgs | null => {
+    const pending = pendingUpdateRef.current;
+    return pending !== null && pending.target === targetRef.current ? pending.args : null;
+  };
+
   const throttledOnChange = (newArgs: ColorsToolArgs) => {
     // A merge in flight captures the canvas asynchronously: a frame publishing a new preview during that capture
     // would make the merge refuse as dirty state, or land on the merged layer. Input waits for the merge to end.
     if (mergePendingRef.current) return;
-    pendingUpdateRef.current = newArgs;
+    pendingUpdateRef.current = { args: newArgs, target: targetRef.current };
 
     if (rafIdRef.current === null) {
       rafIdRef.current = requestAnimationFrame(() => {
-        if (pendingUpdateRef.current !== null) {
-          tempUpdateLayer({ toolArgs: pendingUpdateRef.current });
-          setToolArgs(pendingUpdateRef.current);
-          pendingUpdateRef.current = null;
-        }
+        const queued = queuedArgs();
+        pendingUpdateRef.current = null;
         rafIdRef.current = null;
+        if (queued !== null) {
+          tempUpdateLayer({ toolArgs: queued });
+          setToolArgs(queued);
+        }
       });
     }
   };
@@ -65,9 +78,9 @@ const Color: React.FC<{}> = () => {
       cancelAnimationFrame(rafIdRef.current);
       rafIdRef.current = null;
     }
-    if (pendingUpdateRef.current !== null) {
-      const queued = pendingUpdateRef.current;
-      pendingUpdateRef.current = null;
+    const queued = queuedArgs();
+    pendingUpdateRef.current = null;
+    if (queued !== null) {
       // A refused preview (locked layer, stale document, filter refusal) stages nothing, so publishing the args
       // would show values that were never applied and the merge would bake an older preview or none.
       if (tempUpdateLayer({ toolArgs: queued }) === false) return false;
@@ -78,19 +91,19 @@ const Color: React.FC<{}> = () => {
 
   const handleGrayscaleChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const grayscale = Number(event.target.value);
-    const base = pendingUpdateRef.current ?? args;
+    const base = queuedArgs() ?? args;
     throttledOnChange({ ...base, grayscale });
   };
 
   const handleSepiaChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const sepia = Number(event.target.value);
-    const base = pendingUpdateRef.current ?? args;
+    const base = queuedArgs() ?? args;
     throttledOnChange({ ...base, sepia });
   };
 
   const handleSaturationChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const saturation = Number(event.target.value);
-    const base = pendingUpdateRef.current ?? args;
+    const base = queuedArgs() ?? args;
     throttledOnChange({ ...base, saturation });
   };
 
