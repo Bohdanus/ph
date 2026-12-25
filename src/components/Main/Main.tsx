@@ -114,6 +114,19 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
   const latestDropRef = useRef(0);
   const imageChooser = useImageChooser();
   const parkedShell = useParkedShell();
+  const shellHeadingRef = useRef<HTMLHeadingElement>(null);
+  const startHeadingRef = useRef<HTMLHeadingElement>(null);
+  const wasShellShown = useRef(false);
+  const shellShown = !hasImage && !isCheckingAutosave && parkedShell;
+  // The shell replaces the canvas and, once its last photo closes, the start page replaces it: lost focus follows.
+  useEffect(() => {
+    if (shellShown === wasShellShown.current) return;
+    wasShellShown.current = shellShown;
+    const focused = document.activeElement;
+    // Focus still on something outside this region is the user's: leave it.
+    if (focused && focused !== document.body && !containerRef.current?.contains(focused)) return;
+    (shellShown ? shellHeadingRef : startHeadingRef).current?.focus();
+  }, [shellShown, containerRef]);
   const [dropRefused, setDropRefused] = useState(false);
   if (!parkedShell && dropRefused) setDropRefused(false);
   const { confirmDiscard } = useUnsavedChanges();
@@ -630,11 +643,24 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
             Loading your workspace…
           </div>
         ) : parkedShell ? (
-          <section className="px-6 text-center text-sm text-gray-600 dark:text-gray-300" data-testid="parked-shell">
-            <p>Your photos are still open. Choose one from the row below, or close it.</p>
+          <section
+            aria-labelledby="parked-shell-title"
+            className="px-6 text-center text-sm text-gray-600 dark:text-gray-300"
+            data-testid="parked-shell"
+          >
+            <h1
+              className="text-xl font-semibold text-gray-900 dark:text-gray-100"
+              id="parked-shell-title"
+              ref={shellHeadingRef}
+              tabIndex={-1}
+            >
+              No photo is active
+            </h1>
+            <p className="mt-2">These photos are still open. Choose one to continue, or close photos to free memory.</p>
             {dropRefused && (
-              <p className="mt-2" role="alert">
-                Files cannot be opened while no photo is active.
+              <p className="mt-2 text-red-700 dark:text-red-300" role="alert">
+                That file was not opened because no photo is active. Choose an open photo or close them all, then drop
+                it again.
               </p>
             )}
           </section>
@@ -651,6 +677,8 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
               <h1
                 className="text-3xl font-semibold tracking-tight text-gray-900 dark:text-gray-100"
                 id="start-page-title"
+                ref={startHeadingRef}
+                tabIndex={-1}
               >
                 Create a new image
               </h1>

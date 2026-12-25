@@ -191,7 +191,17 @@ function AppContainer({ firstRun }: { firstRun: boolean }) {
         >
           <SidebarRight />
         </ErrorBoundary>
-        <div data-chrome="footer" className="[grid-area:footer] min-w-0">
+        {/* Below 768px the carousel takes the bottom row. The margins lift it clear of the fixed bar, over the
+          padding <main> already reserves for that bar; with no carousel they cancel out. The collapsed tool sheet
+          (present with a document and a tool) floats above the bar, so a carousel clears that too. */}
+        <div
+          data-chrome="footer"
+          className={`[grid-area:footer] min-w-0 max-md:relative max-md:-mt-[calc(4rem+env(safe-area-inset-bottom,0px))] max-md:mb-[calc(4rem+env(safe-area-inset-bottom,0px))] max-md:[grid-area:bottom] ${
+            toolName && hasImage
+              ? 'max-md:has-[[data-testid=photo-carousel-root]]:mb-[calc(7.5rem+env(safe-area-inset-bottom,0px))]'
+              : ''
+          }`}
+        >
           <WorkspaceCarousel />
           <Footer />
         </div>

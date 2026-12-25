@@ -152,6 +152,8 @@ describe('workspace carousel: parked photos with nothing active', () => {
     await waitFor(() =>
       expect(screen.getByRole('alert')).toHaveTextContent('Could not open this photo. It is still open and unchanged.')
     );
+    // jsdom resolves no colours: the classes are what keep the text readable in both themes.
+    expect(screen.getByRole('alert')).toHaveClass('bg-red-50', 'text-red-800', 'dark:bg-red-950', 'dark:text-red-200');
     expect(switchTo.mock.calls).toEqual([[target]]);
     expect(sessions()).toEqual(before);
     expect(tabs()).toHaveLength(2);
