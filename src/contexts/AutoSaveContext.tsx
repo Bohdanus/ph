@@ -415,6 +415,11 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       const retireOffered =
         hasImage && !hasUnsavedWork && !recoveringRef.current && !recoveryHoldRef.current ? autosaveMetadata : null;
       retireReplacedCopy(replacedDocumentId, retireOffered);
+      // PEWORK-1422: the retired copy is no longer stored. A photo switched back to has the same dirty key as
+      // before and must be written again; the generation keeps a write still in flight from marking it stored.
+      autosaveGenerationRef.current += 1;
+      storedVersionRef.current = null;
+      lastSavedVersionRef.current = null;
     }
 
     if (!hasImage) {

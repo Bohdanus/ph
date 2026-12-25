@@ -487,6 +487,27 @@ describe('collector', () => {
     expect(no.reasons).toEqual(['cwd-outside-repository']);
   });
 
+  it('keeps POSIX path rules when the machine evaluating the collection is Windows', async () => {
+    vi.resetModules();
+    vi.doMock('node:path', async () => {
+      const actual = await vi.importActual('node:path');
+      const host = { ...actual.default, resolve: actual.win32.resolve, sep: actual.win32.sep };
+      return { ...actual, default: host, resolve: host.resolve, sep: host.sep };
+    });
+    try {
+      const onWindows = await import('../lib/process-candidates.mjs');
+      const m = machine([{ ...base, pid: 500, ppid: 1 }], {
+        cwds: { 500: '/repo/.kilo/worktrees/w1' },
+        tokens: { 500: START },
+      });
+      const [c] = (await onWindows.inspectProcesses({ ...m, receipts: [{ pid: 500, startToken: START }] })).candidates;
+      expect(c).toMatchObject({ cwdInRepository: true, verdict: 'abandoned-owned' });
+    } finally {
+      vi.doUnmock('node:path');
+      vi.resetModules();
+    }
+  });
+
   it('does not confuse /repo with /repo2, and finds none when git cannot list worktrees', async () => {
     const sibling = machine([{ ...base, pid: 500, ppid: 1 }], { cwds: { 500: '/repo2/x' }, tokens: { 500: START } });
     expect((await inspectProcesses(sibling)).candidates[0].cwdInRepository).toBe(false);

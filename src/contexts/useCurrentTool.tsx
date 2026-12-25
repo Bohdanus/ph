@@ -9,7 +9,13 @@ import React, {
   useState,
 } from 'react';
 import { cloneDeep, isEqual } from 'lodash-es';
-import { keepSamplingAnchorChange, moveSamplingAnchors, type ParkedSamplingAnchors } from './sampling-anchors.ts';
+import {
+  dropSamplingAnchors,
+  keepSamplingAnchorChange,
+  moveSamplingAnchors,
+  resampleKey,
+  type ParkedSamplingAnchors,
+} from './sampling-anchors.ts';
 import { lastSavedSettings, savedDrawPerPen } from '../tools/settings.ts';
 import { clearTextDraftArgs } from '../tools/text.ts';
 import { isFigureType, normalizeFigure } from '../tools/shape.ts';
@@ -179,6 +185,8 @@ export const CurrentToolProvider = ({ children }: { children: React.ReactNode })
       durableDocument,
       durableStatus,
       previewLayers,
+      history,
+      historyIndex,
     },
   ] = useStore();
   const [toolState, setToolState] = useState<ToolState>(() => ({
@@ -195,6 +203,8 @@ export const CurrentToolProvider = ({ children }: { children: React.ReactNode })
   const documentScopeRef = useRef({ documentId, documentRevision });
   const documentBackedSourceRef = useRef<DocumentBackedSourceSnapshot | null>(null);
   const parkedSamplingAnchorsRef = useRef<ParkedSamplingAnchors>(new Map());
+  const resample = useMemo(() => resampleKey(history, historyIndex), [history, historyIndex]);
+  const resampleRef = useRef({ documentId, documentRevision, key: resample });
   const navigationHydrationRef = useRef<NavigationHydrationSnapshot | null>(null);
   const navigationToolArgsCacheRef = useRef<{
     documentId: string;
@@ -374,6 +384,19 @@ export const CurrentToolProvider = ({ children }: { children: React.ReactNode })
     getNavigationToolArgs,
     toolName,
   ]);
+
+  useLayoutEffect(() => {
+    const previous = resampleRef.current;
+    resampleRef.current = { documentId, documentRevision, key: resample };
+    // Another document brings its own anchors; only a resample of this one invalidates them.
+    if (previous.documentId !== documentId || previous.documentRevision !== documentRevision) return;
+    if (previous.key === resample) return;
+    dropSamplingAnchors();
+    const args = toolStateRef.current.args;
+    if (args.toolName === 'clone-stamp' || args.toolName === 'healing-brush') {
+      _setToolArgs({ ...args, source: null, alignedOffset: null });
+    }
+  }, [_setToolArgs, documentId, documentRevision, resample]);
 
   const requestTextEditFocus = useCallback((target: TextEditFocusTarget) => {
     const id = ++textEditFocusRequestId.current;

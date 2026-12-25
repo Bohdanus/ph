@@ -1,13 +1,5 @@
-// Goes to: src/contexts/__tests__/canvas-size.psd-budget.open-defect.test.ts (a new file under src/, no registration needed).
-//
-// OPEN DEFECT, pinned with `it.fails`. `canvasSizeRefusal` says in its own comment that a canvas grown past the
-// PSD limits "could no longer be autosaved", and refuses past 30,000 pixels a side and 67,108,864 pixels for the
-// frame. But `savePsd`, which autosave and Save as PSD use, counts the frame AND every layer against that one
-// budget. So the command accepts sizes whose document no PSD can hold, and autosave then fails silently with
-// a console error. Image Size does count the layers (`imageSizeRefusal`); Canvas Size does not.
-//
-// When the defect is fixed (the command refusing such a growth, or the budget changing), the two `it.fails`
-// cases start passing as ordinary tests and Vitest reports them, which is the cue to delete the wrappers.
+// Canvas Size refuses a growth whose document no PSD could hold: `savePsd`, which autosave uses, counts the canvas
+// and every layer against one pixel budget.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { canvasSizeRefusal } from '../canvas-size.ts';
@@ -65,21 +57,25 @@ describe('Canvas Size and the PSD budget that autosave writes', () => {
     );
   });
 
-  it.fails(
-    'DESIRED: a size the command accepts for a 5000 x 5000 layer can be written as a PSD (7000 x 7000)',
-    async () => {
-      const accepted = canvasSizeRefusal({ width: 7000, height: 7000 }, { width: 5000, height: 5000 }) === null;
-      const verdict = await psdVerdict(layerAt(5000, 5000), { width: 7000, height: 7000 });
-      expect(accepted && verdict !== 'saved', `accepted, but ${verdict}`).toBe(false);
-    }
-  );
+  it('a size the command accepts for a 5000 x 5000 layer can be written as a PSD (7000 x 7000)', async () => {
+    const accepted =
+      canvasSizeRefusal({ width: 7000, height: 7000 }, { width: 5000, height: 5000 }, layerAt(5000, 5000)) === null;
+    const verdict = await psdVerdict(layerAt(5000, 5000), { width: 7000, height: 7000 });
+    expect(accepted && verdict !== 'saved', `accepted, but ${verdict}`).toBe(false);
+  });
 
-  it.fails(
-    'DESIRED: the largest frame the command accepts leaves room for even a single 1 x 1 layer (8192 x 8192)',
-    async () => {
-      const accepted = canvasSizeRefusal({ width: 8192, height: 8192 }, { width: 100, height: 100 }) === null;
-      const verdict = await psdVerdict(layerAt(1, 1), { width: 8192, height: 8192 });
-      expect(accepted && verdict !== 'saved', `accepted, but ${verdict}`).toBe(false);
-    }
-  );
+  it('the largest frame the command accepts leaves room for even a single 1 x 1 layer (8192 x 8192)', async () => {
+    const accepted =
+      canvasSizeRefusal({ width: 8192, height: 8192 }, { width: 100, height: 100 }, layerAt(1, 1)) === null;
+    const verdict = await psdVerdict(layerAt(1, 1), { width: 8192, height: 8192 });
+    expect(accepted && verdict !== 'saved', `accepted, but ${verdict}`).toBe(false);
+  });
+
+  it('allows the exact total, refuses one more row, and still lets an over-limit canvas shrink', () => {
+    const current = { width: 100, height: 100 };
+    const layers = layerAt(4096, 4096);
+    expect(canvasSizeRefusal({ width: 4096, height: 12288 }, current, layers)).toBeNull();
+    expect(canvasSizeRefusal({ width: 4096, height: 12289 }, current, layers)).toMatch(/layers together/);
+    expect(canvasSizeRefusal({ width: 99, height: 100 }, current, layerAt(9000, 9000))).toBeNull();
+  });
 });
