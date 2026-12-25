@@ -43,7 +43,10 @@ export type RasterCommandRefusalCode =
   | 'not-raster'
   | 'empty-selection'
   | 'filtered-text'
-  | 'text-not-editable';
+  | 'text-not-editable'
+  | 'text-overflow'
+  | 'text-transformed'
+  | 'text-outside-canvas';
 
 export type RasterCommandRefusal = Readonly<{ code: RasterCommandRefusalCode; message: string }>;
 

@@ -303,9 +303,10 @@ rename and delete
 through the shared `drawLayerSource()` presentation path; the tablet drawer currently has no preview.
 Selecting a matching tool layer hydrates its arguments, and selecting text can re-enter text editing
 (`textLayerEditTarget()` / `beginTextLayerEdit()`), including for retained affine operations. Layers
-with filter operations remain outside that overlay path. Desktop and tablet expose opacity, the
-supported blend-mode menu, and one full-layer lock control; desktop also exposes `Layer from
-Background` for the lone backing layer.
+with filter operations remain outside that overlay path. The Type options bar converts a draft or a type layer
+between point and paragraph text without moving a line, or says why it cannot (`textConvert.ts` —
+`convertTextKind()`). Desktop and tablet expose opacity, the supported blend-mode menu, and one full-layer lock
+control; desktop also exposes `Layer from Background` for the lone backing layer.
 
 **Status:** `partial`
 

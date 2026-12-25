@@ -1513,6 +1513,7 @@ describe('Text toolbar', () => {
         screen.getByRole('button', { name: 'Small Caps' }),
         screen.getByRole('button', { name: 'Underline' }),
         screen.getByRole('button', { name: 'Strikethrough' }),
+        screen.getByRole('button', { name: 'Convert to Point Text' }),
         screen.getByRole('button', { name: 'Commit' }),
         screen.getByRole('button', { name: 'Cancel' }),
       ];

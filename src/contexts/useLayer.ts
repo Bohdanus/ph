@@ -216,6 +216,8 @@ type EditableToolLayerSource = {
   args: ToolArgs;
   pos: Layer['pos'];
   isBedrock?: false;
+  /** Raster scale of the source being replaced, when the replacement must keep it. */
+  backingScale?: number;
 };
 
 function isTransformArgs(args: ToolArgs): args is TransformToolArgs {

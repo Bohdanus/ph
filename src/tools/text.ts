@@ -793,6 +793,8 @@ function trimTrailingCollapsibleSpace(candidate: string): string {
 /** One hard-broken line's greedy wrap, and whether any token in it outgrew the box. */
 type WrapLineResult = {
   lines: string[];
+  /** The same lines cut from the text as typed, before All Caps uppercased what is measured. */
+  sourceLines: string[];
   /** True when a single token is wider than `wrapWidth` and so had to overflow unbroken. */
   widthOverflowed: boolean;
 };
@@ -825,31 +827,87 @@ type WrapLineResult = {
  *   Photoshop's Every-line and Single-line composers are paragraph-level and are not exposed in
  *   Adobe's API at all. Measured cost of the naive breaker on this path is ~2µs per paragraph.
  */
-function wrapLine(ctx: Ctx2D, line: string, wrapWidth: number, spacing: number): WrapLineResult {
+function wrapLine(ctx: Ctx2D, line: string, source: string, wrapWidth: number, spacing: number): WrapLineResult {
   const fits = (candidate: string) => inkWidth(ctx, trimTrailingCollapsibleSpace(candidate), spacing) <= wrapWidth;
-  if (fits(line)) return { lines: [line], widthOverflowed: false };
+  if (fits(line)) return { lines: [line], sourceLines: [source], widthOverflowed: false };
 
   // A single token that cannot fit is not broken. It is emitted alone and overflows, and the
   // caller is told so — this is Adobe's off-by-default hyphenation, not a failure, and the
   // overflow flag is what puts Adobe's overflow icon on screen for it.
   const tokens = line.split(BREAK_OPPORTUNITY);
+  // Uppercasing neither makes nor removes whitespace, so the two splits stay in step.
+  const sourceTokens = source.split(BREAK_OPPORTUNITY);
   const wrapped: string[] = [];
+  const wrappedSource: string[] = [];
   let current = '';
+  let currentSource = '';
   let widthOverflowed = false;
-  for (const token of tokens) {
+  tokens.forEach((token, index) => {
+    const sourceToken = sourceTokens[index]!;
     const candidate = current === '' ? token : `${current}${BREAK_OPPORTUNITY_REPLACEMENT}${token}`;
     if (current !== '' && !fits(candidate)) {
       wrapped.push(current);
+      wrappedSource.push(currentSource);
       current = token;
+      currentSource = sourceToken;
     } else {
+      currentSource = current === '' ? sourceToken : `${currentSource}${BREAK_OPPORTUNITY_REPLACEMENT}${sourceToken}`;
       current = candidate;
     }
     // The token is never subdivided, so a NBSP inside it keeps it whole without a further check:
     // `BREAK_OPPORTUNITY` does not match NBSP.
     if (!fits(token)) widthOverflowed = true;
-  }
+  });
   wrapped.push(current);
-  return { lines: wrapped, widthOverflowed };
+  wrappedSource.push(currentSource);
+  return { lines: wrapped, sourceLines: wrappedSource, widthOverflowed };
+}
+
+/**
+ * Every hard-broken line wrapped, or `null` when there is nothing to wrap against: an unbounded
+ * width (point type), or a box with no usable interior.
+ */
+function wrapHardLines(ctx: Ctx2D, style: ResolvedTextStyle, text: string, wrapWidth: number): WrapLineResult[] | null {
+  // `wrapWidth > 0` and not merely finite. A box narrower than twice `TEXT_PADDING` makes
+  // `textWrapWidth` NEGATIVE, and `fits('')` is then false — so an empty hard-break line reported a
+  // width overflow it could not possibly have, and Adobe's icon appeared for a body with no ink in
+  // it. A box with no usable interior cannot overflow horizontally. `calculateNewRect` floors a
+  // paragraph box at that padding anyway, so this is a guard on the public function rather than on
+  // the production path.
+  if (!Number.isFinite(wrapWidth) || wrapWidth <= 0) return null;
+  const spacing = trackingPx(style);
+  const sources = text.split('\n');
+  const measured = (style.allCaps ? text.toUpperCase() : text).split('\n');
+  // Styled here rather than left to the caller, because this is the layout AUTHORITY and it
+  // measures: `wrapLine` calls `measureText`, and a context still wearing the workspace canvas's
+  // `10px sans-serif` wraps a 1042px line at 163px. `withTextStyle` brackets, so a caller that has
+  // already styled — `renderText` draws in the draft's face and `getTextWidth` measures in it — gets
+  // its own styling back rather than this function's.
+  return withTextStyle(ctx, style, () =>
+    measured.map((line, index) => wrapLine(ctx, line, sources[index]!, wrapWidth, spacing))
+  );
+}
+
+/**
+ * A paragraph's lines as point text holds them: each soft wrap a real line break, in the text's own
+ * case. A line that wraps loses what the paragraph never drew: the whitespace at the break, any
+ * before its first word, and all but one space of a run inside it. A line that fits is kept as typed.
+ */
+export function unwrapParagraphText(ctx: Ctx2D, style: ResolvedTextStyle, text: string, wrapWidth: number): string {
+  return (
+    wrapHardLines(ctx, style, text, wrapWidth)
+      ?.flatMap((result) => result.sourceLines)
+      .join('\n') ?? text
+  );
+}
+
+/** The narrowest wrap width that wraps none of the text's hard lines. */
+export function widestUnwrappedLine(ctx: Ctx2D, style: ResolvedTextStyle, text: string): number {
+  const spacing = trackingPx(style);
+  const lines = (style.allCaps ? text.toUpperCase() : text).split('\n');
+  return withTextStyle(ctx, style, () =>
+    lines.reduce((widest, line) => Math.max(widest, inkWidth(ctx, trimTrailingCollapsibleSpace(line), spacing)), 0)
+  );
 }
 
 /**
@@ -874,28 +932,14 @@ export function layoutText(
   wrapWidth: number,
   boxHeight?: number
 ): TextLayout {
-  const spacing = trackingPx(style);
   // An unbounded width makes every line fit by construction, so the breaker is not merely a no-op
   // there — running it would measure each line twice, once to prove it fits and once to place it,
   // and the measurement is the expensive half. Point type therefore skips it entirely and the
   // caller's single measurement per line stands.
-  const hardBroken = (style.allCaps ? text.toUpperCase() : text).split('\n');
-  // Styled here rather than left to the caller, because this is the layout AUTHORITY and it
-  // measures: `wrapLine` calls `measureText`, and a context still wearing the workspace canvas's
-  // `10px sans-serif` wraps a 1042px line at 163px. `withTextStyle` brackets, so a caller that has
-  // already styled — `renderText` draws in the draft's face and `getTextWidth` measures in it — gets
-  // its own styling back rather than this function's.
-  // `wrapWidth > 0` and not merely finite. A box narrower than twice `TEXT_PADDING` makes
-  // `textWrapWidth` NEGATIVE, and `fits('')` is then false — so an empty hard-break line reported a
-  // width overflow it could not possibly have, and Adobe's icon appeared for a body with no ink in
-  // it. A box with no usable interior cannot overflow horizontally. `calculateNewRect` floors a
-  // paragraph box at that padding anyway, so this is a guard on the public function rather than on
-  // the production path.
-  const wrapped =
-    Number.isFinite(wrapWidth) && wrapWidth > 0
-      ? withTextStyle(ctx, style, () => hardBroken.flatMap((line) => wrapLine(ctx, line, wrapWidth, spacing)))
-      : null;
-  const lines = wrapped ? wrapped.flatMap((result) => result.lines) : hardBroken;
+  const wrapped = wrapHardLines(ctx, style, text, wrapWidth);
+  const lines = wrapped
+    ? wrapped.flatMap((result) => result.lines)
+    : (style.allCaps ? text.toUpperCase() : text).split('\n');
 
   // Adobe's condition is "more text than can fit within a paragraph boundary", which is about the
   // BOUNDARY and not about the number of lines: a single token too wide for the box overflows it
