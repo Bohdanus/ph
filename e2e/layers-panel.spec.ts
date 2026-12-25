@@ -16,6 +16,7 @@ import { cssPointToImage, type Point } from './helpers/screenshot-scale';
 import { captureCanvasScreenshot } from './helpers/cdp-helpers';
 import { clickToolButton } from './helpers/toolbar-helpers';
 import { setForegroundColor } from './helpers/color-helpers';
+import { getRedoButton, getUndoButton } from './helpers/history-helpers';
 import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
 
 /**
@@ -1219,24 +1220,41 @@ test.describe('Layers panel', () => {
   });
 
   /**
-   * A drawn stroke creates a second layer on top of the bedrock, so `canConvertBackground`
-   * (`LayersTab.tsx:110`) is `Object.keys(layers).length === 1` — false — and the button
-   * must stay hidden. The sponge-tool spec covers the VISIBILITY of the button on a lone
-   * background; this test pins the opposite guard: the button vanishes the moment a second
-   * layer exists.
+   * The button belongs to the active Background, whatever sits above it, and converting keeps the
+   * Background at the bottom (PEWORK-1345): the upper stroke still reads over it, through Undo and
+   * Redo too, which replay the history.
    */
-  test('the Layer from Background button is absent when the document has more than one layer', async ({ page }) => {
+  test('Layer from Background under another layer keeps the Background at the bottom', async ({ page }, testInfo) => {
     test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
 
-    const { stroke } = await setup(page);
-    // Before any stroke: one layer, bedrock. The button is visible.
-    await expect(page.getByTestId('layers-convert-background-button')).toBeVisible();
-
+    const { stroke, capture, hasRed } = await setup(page);
     await stroke('#ff0000', RED_STROKE);
-    await expect(page.getByTestId(LAYER_ROW)).toHaveCount(2);
+    const rows = page.getByTestId(LAYER_ROW);
+    await expect(rows).toHaveCount(2);
+    const names = () => rows.getByTestId(LAYER_NAME).allInnerTexts();
+    const [upper] = await names();
+    const convert = page.getByTestId('layers-convert-background-button');
+    await expect(convert, 'absent while the upper layer is active').toHaveCount(0);
 
-    // After the stroke: two layers. The button must not be present.
-    await expect(page.getByTestId('layers-convert-background-button')).toHaveCount(0);
+    await rows.last().getByTestId('layer-row-content').click();
+    await convert.click();
+    await expect(convert, 'consumed by the conversion').toHaveCount(0);
+    await expect(page.getByTitle(HISTORY_ROW_TITLE)).toHaveCount(3);
+
+    // The converted layer is opaque white, so the stroke reads only while it stays underneath.
+    const expectUpperOnTop = async (name: string) => {
+      await expect(rows).toHaveCount(2);
+      expect((await names())[0]).toBe(upper);
+      await expect.poll(async () => hasRed(await capture(name, testInfo))).toBe(true);
+    };
+    await expectUpperOnTop('converted');
+
+    await getUndoButton(page).click();
+    await expect(convert, 'Undo restores the Background').toBeVisible();
+    await expectUpperOnTop('undone');
+    await getRedoButton(page).click();
+    await expect(convert, 'Redo converts it again').toHaveCount(0);
+    await expectUpperOnTop('redone');
   });
 
   /**

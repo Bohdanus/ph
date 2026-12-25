@@ -1854,7 +1854,7 @@ export function sourceToRuntimeLayer(
   } else {
     for (const [layerId, layer] of Object.entries(layers)) orders[layerId as LayerId] = layer;
   }
-  const { name, order } = deriveLayerNameAndOrder(orders, source, insertAfterLayerId);
+  const { name, order } = deriveLayerNameAndOrder(orders, source, insertAfterLayerId, id);
   return {
     id,
     name,

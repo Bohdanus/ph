@@ -161,6 +161,20 @@ describe('board agent identity', () => {
     expect(id).toBe(`${raw.replace(/[^A-Za-z0-9._/@+-]/g, '_')}~${digest(raw)}`);
   });
 
+  it('keeps names that differ only in an unpaired surrogate or U+FFFD as different agents', () => {
+    const names = ['a\ud800', 'a\udc00', 'a\ufffd', 'a\ud800\ud800', '\udc00\ud800', '\ufffd\ufffd'];
+    const identities = names.map((name) => named(name));
+    expect(new Set(identities).size).toBe(names.length);
+    for (const [index, name] of names.entries()) {
+      expect(fromEnv(name)).toBe(identities[index]);
+      expect(named(identities[index])).toBe(identities[index]);
+    }
+    // Only ill-formed names are digested differently: well-formed ones, paired surrogates included,
+    // keep the identity the board already stores.
+    expect(named('a\ufffd')).toBe(`a_~${digest('a\ufffd')}`);
+    expect(named('a\ud83d\ude00')).toBe(`a__~${digest('a\ud83d\ude00')}`);
+  });
+
   it('stringifies a non-string name before judging it, and treats empty and missing names as absent', () => {
     expect(named(123)).toBe('123');
     expect(named('', { AGENT_BOARD_AGENT: 'from-env' })).toBe('from-env');

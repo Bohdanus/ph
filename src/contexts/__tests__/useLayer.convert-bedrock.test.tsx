@@ -9,6 +9,8 @@ import { replayHistory } from '../history-replay.ts';
 import { createHistoryItem } from '../history-utils.ts';
 import type { Layer, LayersRecord, LayerOperation } from '../layer-types.ts';
 import { createLayerSource } from '../layer-utils.ts';
+import { legacyHistoryToDurable } from '../history-adapter.ts';
+import { replayDurableDocument } from '../durable-replay.ts';
 import { NEW_LAYER_ACTION } from '../../util/constants.ts';
 import type { ToolProcessorDefinition } from '../../tools/toolProcessors.ts';
 
@@ -145,19 +147,6 @@ describe('useLayers convertBedrockLayer', () => {
     const result = setup({
       layers: { 'regular-layer': makeNonBedrockLayer('regular-layer') },
       activeLayerId: 'regular-layer',
-    });
-
-    const converted = await act(async () => result.current.layers.convertBedrockLayer());
-    expect(converted).toBeNull();
-  });
-
-  it('returns null when there is more than one layer (stack > 1)', async () => {
-    const result = setup({
-      layers: {
-        'bedrock-layer': makeLayer('bedrock-layer'),
-        'layer-2': makeNonBedrockLayer('layer-2'),
-      },
-      activeLayerId: 'bedrock-layer',
     });
 
     const converted = await act(async () => result.current.layers.convertBedrockLayer());
@@ -780,5 +769,192 @@ describe('useLayers convertBedrockLayer', () => {
     expect(historyEntry).toBeDefined();
     expect(historyEntry!.layerSource?.kind).toBe('image');
     expect(historyEntry!.layerId).toBeDefined();
+  });
+});
+
+type Harness = ReturnType<typeof setup>;
+
+/** Bottom-first ids, the order the panel and the compositor read. */
+function stack(layers: Readonly<Record<string, { order: number }>>): string[] {
+  return Object.entries(layers)
+    .sort(([, left], [, right]) => left.order - right.order)
+    .map(([id]) => id);
+}
+
+/** A document opened and grown through the real commands, so every layer has a history entry to replay. */
+async function openStack(upperLayers = 2) {
+  const result = setup();
+  await act(async () => {
+    await result.current.layers.createLayerFromBitmap(
+      { bitmap: new OffscreenCanvas(size.width, size.height), name: 'Background', isBedrock: true, size },
+      true
+    );
+  });
+  for (let index = 0; index < upperLayers; index += 1) addBlank(result);
+  const background = stack(result.current.store.layers)[0]!;
+  act(() => result.current.layers.setActiveLayer(background));
+  return { result, background };
+}
+
+function addBlank(result: Harness, insertAfterLayerId?: string) {
+  const before = new Set(Object.keys(result.current.store.layers));
+  act(() => {
+    result.current.layers.createBlankLayer(
+      { color: '#ffffff', opacity: 0, pos: { x: 0, y: 0, width: 10, height: 10 }, isBedrock: false },
+      false,
+      insertAfterLayerId
+    );
+  });
+  return Object.keys(result.current.store.layers).find((id) => !before.has(id))!;
+}
+
+async function convert(result: Harness, id: string) {
+  return act(async () => result.current.layers.convertBedrockLayer(id));
+}
+
+function replayFromScratch(result: Harness) {
+  const { history, historyIndex, totalSize, documentFrame } = result.current.store;
+  return replayHistory(
+    history,
+    historyIndex,
+    totalSize,
+    { createLayer: createLayerSource, applyRasterTool: (layer) => layer },
+    documentFrame
+  );
+}
+
+function durableReplay(result: Harness) {
+  const { history, historyIndex, documentId, totalSize, documentFrame } = result.current.store;
+  const converted = legacyHistoryToDurable(history.slice(0, historyIndex + 1), {
+    documentId,
+    initialSize: totalSize,
+    initialFrame: documentFrame,
+  });
+  expect(converted.diagnostics).toEqual([]);
+  const replayed = replayDurableDocument(converted.document);
+  return Object.fromEntries(Object.entries(replayed.layers).map(([id, layer]) => [id, layer.snapshot]));
+}
+
+describe('Layer from Background keeps the stacking position', () => {
+  beforeEach(() => {
+    mockDrawLayersToCanvas.mockReturnValue(true);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.resetAllMocks();
+  });
+
+  it('converts under two layers as one history entry, leaving the upper layers untouched', async () => {
+    const { result, background } = await openStack(2);
+    const before = result.current.store.layers;
+    const orderBefore = stack(before);
+    const entriesBefore = result.current.store.history.length;
+
+    await expect(convert(result, background)).resolves.not.toBeNull();
+
+    const { layers, history, activeLayerId } = result.current.store;
+    expect(stack(layers)).toEqual(orderBefore);
+    expect(Object.keys(layers)).toEqual(Object.keys(before));
+    expect(layers[background]).toMatchObject({ isBedrock: false, locked: false, visible: true });
+    expect(layers[background]!.order).toBe(before[background]!.order);
+    expect(layers[background]!.pos).toEqual(before[background]!.pos);
+    for (const id of orderBefore.slice(1)) expect(layers[id]!.order).toBe(before[id]!.order);
+    expect(activeLayerId).toBe(background);
+    expect(history).toHaveLength(entriesBefore + 1);
+    expect(history.at(-1)).toMatchObject({ actionName: NEW_LAYER_ACTION, layerId: background });
+  });
+
+  it('keeps the order through undo, redo, replay from scratch and the durable replay', async () => {
+    const { result, background } = await openStack(2);
+    const orderBefore = stack(result.current.store.layers);
+    await convert(result, background);
+
+    await act(async () => result.current.history.undo());
+    expect(stack(result.current.store.layers)).toEqual(orderBefore);
+    expect(result.current.store.layers[background]!.isBedrock).toBe(true);
+
+    await act(async () => result.current.history.redo());
+    expect(stack(result.current.store.layers)).toEqual(orderBefore);
+    expect(result.current.store.layers[background]!.isBedrock).toBe(false);
+
+    const replayed = replayFromScratch(result).layers;
+    expect(stack(replayed)).toEqual(orderBefore);
+    expect(replayed[background]!.isBedrock).toBe(false);
+
+    const durable = durableReplay(result);
+    expect(stack(durable)).toEqual(orderBefore);
+    expect(durable[background]!.isBedrock).toBe(false);
+  });
+
+  it('keeps the position under a layer inserted between it and the top, and under later layers', async () => {
+    const { result, background } = await openStack(1);
+    const between = addBlank(result, background);
+    const orderBefore = stack(result.current.store.layers);
+    expect(orderBefore[1]).toBe(between);
+
+    await convert(result, background);
+    expect(stack(result.current.store.layers)).toEqual(orderBefore);
+    const top = addBlank(result);
+    const expected = [...orderBefore, top];
+    expect(stack(result.current.store.layers)).toEqual(expected);
+    expect(stack(replayFromScratch(result).layers)).toEqual(expected);
+    expect(stack(durableReplay(result))).toEqual(expected);
+
+    // It is an ordinary layer now: another may be moved below it.
+    act(() => result.current.layers.setActiveLayer(between));
+    act(() => result.current.layers.arrangeLayer('send-to-back'));
+    const moved = [between, ...expected.filter((id) => id !== between)];
+    expect(stack(result.current.store.layers)).toEqual(moved);
+    expect(stack(replayFromScratch(result).layers)).toEqual(moved);
+    expect(stack(durableReplay(result))).toEqual(moved);
+  });
+
+  it('still refuses a hidden Background under other layers', async () => {
+    const { result, background } = await openStack(1);
+    act(() => result.current.layers.toggleVisibility(background));
+    const { history } = result.current.store;
+
+    await expect(convert(result, background)).resolves.toBeNull();
+    expect(result.current.store.layers[background]).toMatchObject({ isBedrock: true, visible: false });
+    expect(result.current.store.history).toBe(history);
+  });
+
+  it('still refuses an ordinary layer above the Background', async () => {
+    const { result } = await openStack(1);
+    const { history } = result.current.store;
+    const top = stack(result.current.store.layers)[1]!;
+
+    await expect(convert(result, top)).resolves.toBeNull();
+    expect(result.current.store.history).toBe(history);
+  });
+
+  it('refuses when a layer is added while the raster materialises', async () => {
+    const { result, background } = await openStack(1);
+    let release!: (bitmap: ImageBitmap) => void;
+    const pending = new Promise<ImageBitmap>((resolve) => {
+      release = resolve;
+    });
+    const converted = { ...size, close: vi.fn() } as ImageBitmap;
+    vi.stubGlobal(
+      'createImageBitmap',
+      vi.fn(() => Promise.resolve({ ...size, close: vi.fn() } as ImageBitmap)).mockImplementationOnce(() => pending)
+    );
+
+    let request!: Promise<Layer | null>;
+    act(() => {
+      request = result.current.layers.convertBedrockLayer(background);
+    });
+    const added = addBlank(result);
+    expect(added).toBeDefined();
+    await act(async () => {
+      release(converted);
+      await request;
+    });
+
+    await expect(request).resolves.toBeNull();
+    expect(result.current.store.layers[background]!.isBedrock).toBe(true);
+    expect(result.current.store.history.filter((entry) => entry.layerId === background)).toHaveLength(1);
+    expect(converted.close).toHaveBeenCalledOnce();
   });
 });

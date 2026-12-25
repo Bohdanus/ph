@@ -391,9 +391,9 @@ async function appendWhileHeld(photo: Photo, refusedFirst: boolean) {
   await settle();
   factory.holding = true;
   act(() => void photo.api().layers.updateLayer('L', { name: 'C' }, RENAME_LAYER_ACTION));
-  await settle();
+  // The request can take more than one task under load.
+  await vi.waitFor(() => expect(factory.parked.length).toBeGreaterThan(0));
   const append = factory.parked.splice(0);
-  expect(append.length).toBeGreaterThan(0);
   factory.holding = false;
   if (refusedFirst) {
     drawAccepted = false;
@@ -418,7 +418,7 @@ async function appendWhileHeld(photo: Photo, refusedFirst: boolean) {
   await act(async () => {
     navigation = photo.api().history.redo();
   });
-  await settle();
+  await vi.waitFor(() => expect(factory.parked.length).toBeGreaterThan(0));
   const held = factory.parked.splice(0);
   factory.holding = false;
   await act(async () => {

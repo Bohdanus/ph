@@ -1095,6 +1095,17 @@ describe('LayersTab', () => {
     expect(screen.queryByTestId('layers-convert-background-button')).not.toBeInTheDocument();
   });
 
+  it('offers Layer from Background under other layers only while the backing layer is active', () => {
+    seed(mockLayers, 'layer-1');
+    const { unmount } = render(<LayersTab />);
+    expect(screen.getByTestId('layers-convert-background-button')).toBeInTheDocument();
+    unmount();
+
+    seed(mockLayers, 'layer-2');
+    render(<LayersTab />);
+    expect(screen.queryByTestId('layers-convert-background-button')).not.toBeInTheDocument();
+  });
+
   it('uses the row itself as the drag target without an extra handle glyph', () => {
     render(<LayersTab />);
     const layerDivs = getLayerDivs();

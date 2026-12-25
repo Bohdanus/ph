@@ -171,14 +171,9 @@ const REVIEWED = {
       'Pure identity-resolution tests over injected agent, environment and session values; the working directory is a path that does not exist, so no repository is read and no filesystem write, network or subprocess is performed by the test.',
     patterns: ``,
   },
-  'agent-board-identity.open-defect.test.mjs': {
-    scope:
-      'Pure identity-resolution tripwire over injected names; the working directory is a path that does not exist, so no repository is read and nothing is written.',
-    patterns: ``,
-  },
   'agent-board.test.mjs': {
     scope: 'Temporary board directories and in-memory/test-owned databases; CLI children use the test board.',
-    patterns: `database-open:DatabaseSync:write-capable=9 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=13 filesystem-write:mkdirSync=30 filesystem-write:writeFileSync=2 subprocess:execFileSync=8 filesystem-write:symlinkSync=1 subprocess:spawn=2`,
+    patterns: `database-open:DatabaseSync:write-capable=9 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=13 filesystem-write:mkdirSync=31 filesystem-write:writeFileSync=4 subprocess:execFileSync=10 filesystem-write:symlinkSync=1 subprocess:spawn=2`,
   },
   'agents-citations.test.mjs': {
     scope: 'Subprocess invocation is part of the citation/tooling contract; review its command and cwd.',
@@ -788,6 +783,11 @@ const REVIEWED = {
     scope:
       "Git and filesystem fixtures use a unique temporary repository; the real pre-push hook runs inside it with copies of the check and `npm`/`node` stubs written under that repository, all removed with it. Tests damage or make unreadable that repository's own main ref file (the permission change is restored in a finally block), one removes its `.git` to re-initialise it with 64-character object ids, and two run the check from empty temporary directories that are removed in finally blocks.",
     patterns: `subprocess:execFileSync=1 filesystem-write:writeFileSync=6 filesystem-write:mkdtempSync=3 filesystem-write:rmSync=4 subprocess:spawnSync=3 filesystem-write:mkdirSync=2 filesystem-write:chmodSync=2`,
+  },
+  'ticket-prior-work.test.mjs': {
+    scope:
+      'Git fixtures (bare origin, author and caller clones, a detached worktree) live under one unique OS temporary directory with global and system config disabled, removed after the file; the script under test runs with its TMPDIR inside it.',
+    patterns: `filesystem-write:mkdtempSync=1 subprocess:execFileSync=1 filesystem-write:writeFileSync=4 subprocess:spawnSync=1 filesystem-write:mkdirSync=2 filesystem-write:rmSync=3`,
   },
   'tsc-guard.test.mjs': {
     scope:

@@ -2501,6 +2501,46 @@ describe('identity defaults to the branch, which is the unit of work', () => {
     owner.releaseClaim(id);
   });
 
+  /** A repository whose HEAD names a branch given as raw bytes, which no command line can spell. */
+  const resolveOnBranchBytes = (repo, branch) => {
+    const sha = execFileSync('git', ['rev-parse', 'refs/heads/main'], { cwd: repo, encoding: 'utf8' }).trim();
+    const ref = Buffer.concat([Buffer.from('refs/heads/'), Buffer.from(branch)]);
+    // packed-refs rather than a ref file: some filesystems refuse a file name that is not UTF-8.
+    writeFileSync(join(repo, '.git', 'packed-refs'), Buffer.concat([Buffer.from(`${sha} `), ref, Buffer.from('\n')]));
+    writeFileSync(join(repo, '.git', 'HEAD'), Buffer.concat([Buffer.from('ref: '), ref, Buffer.from('\n')]));
+    return resolveIdentity({ cwd: repo, env: {} });
+  };
+
+  // Windows Git converts ref names through UTF-16, so the bytes cannot be set up there.
+  it.skipIf(process.platform === 'win32')(
+    'keeps real branches apart when they differ only in bytes that decoding would merge (PEWORK-1295)',
+    () => {
+      const repo = join(dir, 'bytes-repo');
+      mkdirSync(repo);
+      const git = (...args) => execFileSync('git', args, { cwd: repo, stdio: 'ignore' });
+      git('init', '-q', '-b', 'main');
+      git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'x');
+
+      // Two invalid bytes, and the U+FFFD that both of them decode to.
+      const replacement = resolveOnBranchBytes(repo, [0x61, 0xef, 0xbf, 0xbd]);
+      const ids = [
+        resolveOnBranchBytes(repo, [0x61, 0xff]).agentId,
+        resolveOnBranchBytes(repo, [0x61, 0xfe]).agentId,
+        replacement.agentId,
+      ];
+      expect(new Set(ids).size).toBe(3);
+      for (const id of ids) expect(id).toMatch(/^a_~[0-9a-f]{12}$/);
+      // A valid branch keeps the identity of its name, and the same bytes stay the same agent.
+      expect(replacement.agentId).toBe(named('a\ufffd'));
+      expect(replacement.branch).toBe('a\ufffd');
+      expect(resolveOnBranchBytes(repo, [0x61, 0xff]).agentId).toBe(ids[0]);
+      // A trailing non-breaking space is part of the branch name, not padding around the output.
+      const padded = resolveOnBranchBytes(repo, [0x61, 0xc2, 0xa0]);
+      expect(padded.branch).toBe('a\u00a0');
+      expect(padded.agentId).not.toBe(resolveOnBranchBytes(repo, [0x61]).agentId);
+    }
+  );
+
   it('falls back to the session id when there is no repository at all', () => {
     const identity = resolveIdentity({ cwd: dir, env: { KILO_RUN_ID: '720a1945-a960-4ddc-ab57-5a5bc1b92960' } });
     expect(identity.agentId).toBe('session-720a1945');

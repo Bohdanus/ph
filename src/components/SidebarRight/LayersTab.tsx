@@ -624,7 +624,7 @@ export default function LayersTab() {
   // Keep the affordance in step with `convertBedrockLayer()` so hidden or
   // non-exclusive backing layers never show an action that would be refused. The predicate is
   // shared with the raster commands' refusal text, which points at this control only when it shows.
-  const canConvertBackground = canConvertBackgroundLayer(activeLayer, layers);
+  const canConvertBackground = canConvertBackgroundLayer(activeLayer);
 
   function handleConvertBackground(layerId: LayerId) {
     // `createImageBitmap` is the only step that can reject, and it rejects out of
