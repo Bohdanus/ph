@@ -63,4 +63,26 @@ test.describe('Move tool Auto-Select', () => {
     await expectInk(page, { x: 200, y: 460 }, false);
     await expectInk(page, { x: 360, y: 300 }, true);
   });
+
+  test('clicks through the empty part of a text box to the ink underneath', async ({ page }) => {
+    await page.goto('/');
+    await expect(getWorkspaceCanvas(page)).toBeVisible();
+
+    await clickToolButton(page, 'draw');
+    await draw(page, { x: 300, y: 300 }, { x: 380, y: 300 });
+    // A wide text box over the line, holding one narrow glyph at its left end.
+    await clickToolButton(page, 'text');
+    await expect(page.locator('#text-color')).toBeVisible();
+    await drag(page, { x: 100, y: 250 }, { x: 500, y: 350 });
+    await expect(page.getByTestId('text-edit-overlay')).toBeVisible();
+    await page.keyboard.type('l');
+    await page.getByRole('button', { name: 'Commit', exact: true }).click();
+    await expect(page.getByTestId('text-edit-overlay')).toBeHidden();
+
+    await clickToolButton(page, 'reposition');
+    await expectInk(page, { x: 340, y: 300 }, true);
+    await drag(page, { x: 340, y: 300 }, { x: 340, y: 420 });
+    await expectInk(page, { x: 340, y: 420 }, true);
+    await expectInk(page, { x: 340, y: 300 }, false);
+  });
 });
