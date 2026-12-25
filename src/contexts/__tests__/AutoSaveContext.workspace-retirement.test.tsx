@@ -383,6 +383,19 @@ describe('the recovery copy across workspace transitions', () => {
     expect(stored()).toBe('a-pixels');
   });
 
+  it('leaves another tab copy alone when a photo is switched back to without an edit', async () => {
+    const h = await storedA();
+    const otherTab = storage.slot!;
+    storage.slot = {
+      metadata: { ...otherTab.metadata, documentId: 'other-tab', savedAt: 7 },
+      buffer: new TextEncoder().encode('other-tab-pixels').buffer as ArrayBuffer,
+    };
+    await addB(h, false);
+    await switchTo(h, 'a');
+    await advance(30_000);
+    expect(stored()).toBe('other-tab-pixels');
+  });
+
   it.fails('keeps a write that was still pending when its photo was parked', async () => {
     const { h, release } = await pendingA();
     await addB(h, false);

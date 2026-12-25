@@ -379,6 +379,19 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         if (result.status !== 'error') {
           if (owned && ownedCopyRef.current === owned) ownedCopyRef.current = null;
           if (failedRetireRef.current === earlierFailure) failedRetireRef.current = null;
+          // PEWORK-1422: with the slot left empty, nothing counts as stored, so a photo switched back to (same dirty
+          // key as before) is written again. Another tab's copy in the slot is left alone.
+          if (result.status !== 'other-copy') {
+            storedVersionRef.current = null;
+            lastSavedVersionRef.current = null;
+            if (hasUnsavedWorkRef.current && !saveTimerRef.current) {
+              setPendingAutosave(true);
+              saveTimerRef.current = setTimeout(() => {
+                saveTimerRef.current = null;
+                performAutosaveRef.current?.();
+              }, AUTOSAVE_DEBOUNCE_MS);
+            }
+          }
           return;
         }
         console.error('AutoSave: Failed to retire the replaced document’s recovery copy', result.cause);
@@ -415,11 +428,6 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       const retireOffered =
         hasImage && !hasUnsavedWork && !recoveringRef.current && !recoveryHoldRef.current ? autosaveMetadata : null;
       retireReplacedCopy(replacedDocumentId, retireOffered);
-      // PEWORK-1422: the retired copy is no longer stored. A photo switched back to has the same dirty key as
-      // before and must be written again; the generation keeps a write still in flight from marking it stored.
-      autosaveGenerationRef.current += 1;
-      storedVersionRef.current = null;
-      lastSavedVersionRef.current = null;
     }
 
     if (!hasImage) {
