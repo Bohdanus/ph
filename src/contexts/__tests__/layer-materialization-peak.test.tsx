@@ -445,17 +445,19 @@ describe('layer materialization peak and ownership', () => {
         });
         expect(pending).toHaveLength(1);
         // The store's whole-timeline fallback can throw while retiring resources
-        // after it has already published the new layer.
+        // after it has already published the new layer; the store reports it and the command succeeds.
+        const reported = vi.spyOn(console, 'error').mockImplementation(() => {});
         vi.spyOn(historyAppend, 'decideDurableAppend').mockReturnValueOnce({
           outcome: 'preconditions',
           reason: 'injected fallback',
         });
         await act(async () => {
           pending[0]!.release();
-          await expect(request).rejects.toBe(failure);
+          await expect(request).resolves.toBeTruthy();
         });
         const bitmap = pending[0]!.bitmap;
         expect(orphan.close).toHaveBeenCalledOnce();
+        expect(reported).toHaveBeenCalledWith(expect.any(String), failure);
         const published = Object.values(result.current.store.layers).find((layer) => layer.bitmap === bitmap);
         expect(published).toBeDefined();
         expect(pixels(bitmap)).toEqual(pixels(mutable));
