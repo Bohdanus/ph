@@ -31,6 +31,7 @@ describe('E2E memory boundary integration', () => {
     const checked = [
       ['test', '--grep-invert', '--list'],
       ['test', '-G', '--list'],
+      ['test', '-xg', '--list'],
       ['test', '--output', '--list'],
       ['test', '--', '--list'],
       ['test', '--grep', '--list'],

@@ -38,7 +38,8 @@ function hasListFlag(testArgs) {
     const token = testArgs[i];
     if (token === '--') return false;
     if (token === '--list') return true;
-    if (!token.includes('=') && VALUE_OPTIONS.has(token)) i += 1;
+    // Bundled short flags hand the next token to their last letter: `-xg <pattern>`.
+    if (!token.includes('=') && (VALUE_OPTIONS.has(token) || /^-[a-zA-Z]+[cgGj]$/.test(token))) i += 1;
   }
   return false;
 }
