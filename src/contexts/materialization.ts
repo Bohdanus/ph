@@ -21,6 +21,7 @@ import {
   type PresentationOperation,
 } from './presentation-evaluator.ts';
 import { toOwnedBitmap } from './materialization-bitmap.ts';
+import { finishDisposals } from './disposal-errors.ts';
 import { resampleRaster } from './image-size.ts';
 // A cycle by design: a Sample All Layers stroke composites the document it was made over, and that
 // composite materializes layers. Only called at run time, never during module evaluation.
@@ -302,6 +303,15 @@ function closeOwnedBitmap(bitmap: BitmapSource) {
   }
 }
 
+/** Cleanup after a failure: every step runs, and a refusal is reported so it never replaces that failure. */
+function disposeAfterFailure(steps: Iterable<() => void>) {
+  try {
+    finishDisposals(steps);
+  } catch (error) {
+    console.error('Unable to release every materialization resource', error);
+  }
+}
+
 /** The request a resampled layer's earlier state is materialized under: its own bounds, on no frame's grid. */
 function unframedRequest(request: MaterializationRequest): MaterializationRequest {
   const { frame: _frame, pixelGridFrame: _pixelGridFrame, ...rest } = request;
@@ -459,11 +469,12 @@ export async function materializeLayer(
       const replaceOwnedBitmap = (next: BitmapSource) => {
         const previous = bitmap;
         const previousWasOwned = ownsBitmap;
-        if (previousWasOwned && previous !== next) closeOwnedBitmap(previous);
         bitmap = next;
         // A processor may return its input unchanged. Preserve the input's
         // ownership in that case rather than claiming a borrowed source.
         ownsBitmap = previous === next ? previousWasOwned : true;
+        // Adopt first: if closing the previous raster throws, the cleanup below still owns the next one.
+        if (previousWasOwned && previous !== next) closeOwnedBitmap(previous);
       };
 
       const getFrameSurface = (frame: DocumentFrame): MaterializationCanvas => {
@@ -563,6 +574,20 @@ export async function materializeLayer(
           : { width: evaluation.bounds.width, height: evaluation.bounds.height };
       };
 
+      // Whatever this producer still owns when it ends, one independent step each.
+      const releaseInputs = [
+        () => source.release(),
+        () => {
+          if (ownsBitmap) closeOwnedBitmap(bitmap);
+        },
+        () => {
+          if (ownedFrameSurface) {
+            ownedFrameSurface.width = 1;
+            ownedFrameSurface.height = 1;
+          }
+        },
+      ];
+      let result: { bitmap: BitmapSource; metadata: Pos };
       try {
         let retainedOperations: DurableOperation[] = [];
         for (const [operationIndex, operation] of layer.operations.entries()) {
@@ -646,8 +671,16 @@ export async function materializeLayer(
                 : {}),
               layerOrigin: { x: origin.x, y: origin.y },
             })(operation.args as ToolArgs);
-          } finally {
+          } catch (error) {
+            disposeAfterFailure([() => composite?.release()]);
+            throw error;
+          }
+          try {
             composite?.release();
+          } catch (error) {
+            const stranded = processed;
+            if (stranded && stranded !== bitmap) disposeAfterFailure([() => closeOwnedBitmap(stranded)]);
+            throw error;
           }
           if (!processed) throw new Error(`Raster processor ${operation.processorId} produced no raster`);
           let restored: BitmapSource;
@@ -664,11 +697,19 @@ export async function materializeLayer(
           } catch (error) {
             // The processor can return a distinct owned bitmap. Restoration has
             // not adopted it yet, so the outer bitmap cleanup cannot retire it.
-            if (processed !== bitmap) closeOwnedBitmap(processed);
+            const refused = processed;
+            if (refused !== bitmap) disposeAfterFailure([() => closeOwnedBitmap(refused)]);
             throw error;
           }
-          replaceOwnedBitmap(restored);
-          if (restored !== processed && processed !== bitmap) closeOwnedBitmap(processed);
+          // An output that aliases the input is retired by the replacement, so compare against the input.
+          const input = bitmap;
+          const output = processed;
+          finishDisposals([
+            () => replaceOwnedBitmap(restored),
+            () => {
+              if (restored !== output && output !== input) closeOwnedBitmap(output);
+            },
+          ]);
           origin = {
             x: patch?.x ?? origin.x,
             y: patch?.y ?? origin.y,
@@ -705,17 +746,15 @@ export async function materializeLayer(
         // source is copied into one the cache owns; a bitmap created here (a
         // blank or creator source) and anything an operation already replaced
         // are published as they are.
-        const publishesBorrowedSource = !ownsBitmap && source.borrowed;
-        const presentation = publishesBorrowedSource
-          ? await copyOwnedBitmap(bitmap, { width: bitmap.width, height: bitmap.height })
-          : bitmap;
-        const presentationIsOwned = ownsBitmap || publishesBorrowedSource;
-        ownsBitmap = false;
-        if (!request.frame) {
-          return { bitmap: presentation, metadata: bounds };
+        if (!ownsBitmap && source.borrowed) {
+          replaceOwnedBitmap(await copyOwnedBitmap(bitmap, { width: bitmap.width, height: bitmap.height }));
         }
-
-        try {
+        const presentation = bitmap;
+        if (!request.frame) {
+          // Handed to the cache, so the cleanup below must leave it alone.
+          ownsBitmap = false;
+          result = { bitmap: presentation, metadata: bounds };
+        } else {
           const frameRenderSurface = createCanvas(request.frame.width, request.frame.height);
           const frameContext = context2d(frameRenderSurface);
           const pixelGridFrame = request.pixelGridFrame;
@@ -747,7 +786,7 @@ export async function materializeLayer(
               frame: request.frame,
             });
           }
-          return {
+          result = {
             bitmap: await toOwnedBitmap(frameRenderSurface),
             metadata: {
               x: request.frame.x,
@@ -756,17 +795,19 @@ export async function materializeLayer(
               height: request.frame.height,
             },
           };
-        } finally {
-          if (presentationIsOwned) closeOwnedBitmap(presentation);
         }
-      } finally {
-        source.release();
-        if (ownsBitmap) closeOwnedBitmap(bitmap);
-        if (ownedFrameSurface) {
-          ownedFrameSurface.width = 1;
-          ownedFrameSurface.height = 1;
-        }
+      } catch (error) {
+        disposeAfterFailure(releaseInputs);
+        throw error;
       }
+      try {
+        finishDisposals(releaseInputs);
+      } catch (error) {
+        // The producer is about to reject, so nothing will ever adopt the result.
+        disposeAfterFailure([() => closeOwnedBitmap(result.bitmap)]);
+        throw error;
+      }
+      return result;
     },
   });
   if (request.signal?.aborted) {
@@ -782,6 +823,10 @@ export async function materializeLayer(
     blendMode: layer.snapshot.blendMode,
     lease,
   };
+}
+
+function leaseReleases(layers: Readonly<Record<string, MaterializedLayer>>): Array<() => void> {
+  return Object.values(layers).map((layer) => () => layer.lease.release());
 }
 
 export async function materializeDocument(
@@ -827,7 +872,7 @@ export async function materializeDocument(
       assertDocumentGeneration(request);
     }
   } catch (error) {
-    for (const layer of Object.values(materialized)) layer.lease.release();
+    disposeAfterFailure(leaseReleases(materialized));
     throw error;
   } finally {
     if (ownsFrameSurface && frameSurface) {
@@ -842,7 +887,7 @@ export async function materializeDocument(
     release: () => {
       if (released) return;
       released = true;
-      for (const layer of Object.values(materialized)) layer.lease.release();
+      finishDisposals(leaseReleases(materialized));
     },
   };
 }
