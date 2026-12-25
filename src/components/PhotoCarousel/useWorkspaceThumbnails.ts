@@ -7,13 +7,16 @@
  * canvas's own paint mark (see `painted-document.ts`) all name the same document. The cache never holds the document
  * canvas, so a render that is queued behind a switch still draws the photo it was asked for. The key carries the session
  * and document ids, so a closed or replaced photo's thumbnail cannot pass to another.
+ *
+ * A COPY THAT FAILS IS NOT AN ERROR OF THE EDITOR. It is taken in an effect of a component that no ErrorBoundary covers,
+ * so nothing may escape: the tile keeps its last thumbnail, and that paint is not tried again, only the next one.
  */
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useEditorWorkspace } from '../../contexts/WorkspaceContext.tsx';
 import { paintedDocument } from '../../contexts/painted-document.ts';
 import { isSecondPhotoOpenFeatureEnabled } from '../../contexts/second-photo-open-admission.ts';
-import { thumbnailSize, usePhotoThumbnails, type ThumbnailRequest } from './photoThumbnail.ts';
+import { releaseCanvas, thumbnailSize, usePhotoThumbnails, type ThumbnailRequest } from './photoThumbnail.ts';
 
 type Session = Readonly<{ id: string; data: Readonly<{ documentId: string }> }>;
 
@@ -22,6 +25,8 @@ export const thumbnailKey = (session: Session): string => `${session.id}/${sessi
 /** The small copies, one per open photo that has been on screen. Exported for tests. */
 export class Derivatives {
   private copies: ReadonlyMap<string, ThumbnailRequest> = new Map();
+  /** By photo, the paint that could not be copied: trying it on every commit would allocate again each time. */
+  private failedPaints = new Map<string, number>();
   private listeners = new Set<() => void>();
 
   subscribe = (listener: () => void): (() => void) => {
@@ -41,10 +46,13 @@ export class Derivatives {
     const open = new Set(sessions.map(thumbnailKey));
     const next = new Map([...this.copies].filter(([key]) => open.has(key)));
     let changed = next.size !== this.copies.size;
+    for (const key of this.failedPaints.keys()) if (!open.has(key)) this.failedPaints.delete(key);
     const painted = canvas && paintedDocument(canvas);
     if (active && canvas && painted && painted.documentId === liveId && active.data.documentId === liveId) {
       const key = thumbnailKey(active);
-      const copy = next.get(key)?.version === painted.paint ? null : shrink(canvas);
+      const tried = next.get(key)?.version === painted.paint || this.failedPaints.get(key) === painted.paint;
+      const copy = tried ? null : shrink(canvas);
+      if (!tried && !copy) this.failedPaints.set(key, painted.paint);
       if (copy) {
         next.set(key, {
           id: key,
@@ -62,18 +70,29 @@ export class Derivatives {
   }
 }
 
+/** A small copy of `canvas`, or null if none can be made. Does not throw. */
 function shrink(canvas: HTMLCanvasElement): HTMLCanvasElement | null {
   const size = thumbnailSize(canvas.width, canvas.height);
   if (!size) return null;
-  const copy = document.createElement('canvas');
-  copy.width = size.width;
-  copy.height = size.height;
-  const context = copy.getContext('2d');
-  if (!context) return null;
-  context.imageSmoothingEnabled = true;
-  context.imageSmoothingQuality = 'high';
-  context.drawImage(canvas, 0, 0, size.width, size.height);
-  return copy;
+  let copy: HTMLCanvasElement | null = null;
+  let drawn = false;
+  try {
+    copy = document.createElement('canvas');
+    copy.width = size.width;
+    copy.height = size.height;
+    const context = copy.getContext('2d');
+    if (!context) return null;
+    context.imageSmoothingEnabled = true;
+    context.imageSmoothingQuality = 'high';
+    context.drawImage(canvas, 0, 0, size.width, size.height);
+    drawn = true;
+    return copy;
+  } catch (error) {
+    console.error('Unable to copy the photo for its thumbnail', error);
+    return null;
+  } finally {
+    if (copy && !drawn) releaseCanvas(copy);
+  }
 }
 
 /**

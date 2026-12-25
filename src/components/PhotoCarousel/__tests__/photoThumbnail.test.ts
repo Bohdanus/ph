@@ -152,6 +152,25 @@ describe('ThumbnailCache', () => {
     expect(live.size).toBe(0);
   });
 
+  it('lets no failed URL release escape a close or a dispose', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { deps, renders } = fakeDeps();
+    const revoke = vi.fn(() => {
+      throw new Error('cannot revoke');
+    });
+    const cache = new ThumbnailCache({ ...deps, revokeObjectURL: revoke });
+    cache.sync([req('a'), req('b')]);
+    renders[0].finish();
+    await flush();
+    renders[1].finish();
+    await flush();
+    expect(() => cache.sync([req('b')])).not.toThrow();
+    expect(() => cache.dispose()).not.toThrow();
+    expect(revoke).toHaveBeenCalledTimes(2);
+    expect(cache.getSnapshot().size).toBe(0);
+    logged.mockRestore();
+  });
+
   it('throws away a result that arrives after the photo closed', async () => {
     const { deps, renders, live } = fakeDeps();
     const cache = new ThumbnailCache(deps);
@@ -515,6 +534,26 @@ describe('renderInBrowser resource handling (stubbed browser calls)', () => {
     await expect(renderInBrowser(new Blob(['png']), 10, 10)).rejects.toThrow('Thumbnail encoding failed');
     expect(bitmap.close).toHaveBeenCalledOnce();
   });
+
+  it.each(['no context', 'getContext throws', 'drawImage throws', 'toBlob throws', 'toBlob gives nothing'])(
+    'releases its encode surface and leaves the source alone when %s',
+    async (fault) => {
+      const fail = () => {
+        throw new Error('out of memory');
+      };
+      const { ctx, canvas } = stubBrowser({
+        ...(fault === 'no context' && { ctx: null }),
+        ...(fault === 'toBlob gives nothing' && { blob: null }),
+      });
+      if (fault === 'getContext throws') canvas.getContext.mockImplementation(fail);
+      if (fault === 'drawImage throws') ctx!.drawImage.mockImplementation(fail);
+      if (fault === 'toBlob throws') canvas.toBlob.mockImplementation(fail);
+      const source = { width: 256, height: 128 } as unknown as HTMLCanvasElement;
+      await expect(renderInBrowser(source, 192, 96)).rejects.toThrow();
+      expect([canvas.width, canvas.height]).toEqual([0, 0]);
+      expect([source.width, source.height]).toEqual([256, 128]);
+    }
+  );
 
   it('closes nothing it did not open when the decoder itself fails', async () => {
     const { bitmap, createImageBitmapStub } = stubBrowser();
