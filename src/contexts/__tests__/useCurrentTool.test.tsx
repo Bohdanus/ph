@@ -1021,6 +1021,24 @@ describe('useCurrentTool', () => {
       });
     });
 
+    it('keeps what was written after the patching closure was made', () => {
+      const { result } = renderForShape();
+      act(() => {
+        result.current.tool.setToolArgs({ ...shapeArgs, figure: 'rectangle' });
+      });
+      // What a frame-delayed slider holds: the patch function of the render it moved in.
+      const heldPatch = result.current.tool.patchToolArgs;
+
+      act(() => {
+        result.current.tool.patchToolArgs('shape', { figure: 'oval' });
+      });
+      act(() => {
+        heldPatch('shape', { lineWidth: 10 });
+      });
+
+      expect(result.current.tool.getToolArgs('shape')).toMatchObject({ figure: 'oval', lineWidth: 10 });
+    });
+
     it('creates new args from saved settings when tool does not match', () => {
       const { result } = renderWithProviders();
       act(() => {

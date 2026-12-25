@@ -2,6 +2,7 @@ import { expect, type Page, test } from './fixtures/extended-test';
 import { documentToCanvasOffset, drawLineFromDocument, getWorkspaceCanvas } from './helpers/canvas-helpers';
 import { setForegroundColor } from './helpers/color-helpers';
 import { sampleDocumentPoint } from './helpers/document-sampling';
+import { historyRows } from './helpers/filter-gallery-layers';
 import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
 import { clickToolButton, expectToolSelected, withBarMore } from './helpers/toolbar-helpers';
 
@@ -78,9 +79,12 @@ test.describe('Clone Stamp Sample', () => {
       withBarMore(page, async () => {
         await page.getByRole('combobox', { name: 'Sample' }).selectOption({ label });
       });
+    // On the empty layer a stroke can change no pixel, so the pixels alone cannot tell a stroke that copied nothing
+    // from one that never happened (no source, or refused). Its History entry becoming current can.
     const cloneAtTarget = async () => {
       const target = await atDocument(page, TARGET);
       await page.mouse.click(target.x, target.y);
+      await expect(historyRows(page).filter({ hasText: '👈' }), 'the stroke is recorded').toContainText('clone-stamp');
     };
     await withBarMore(page, async () => {
       await expect(page.getByRole('combobox', { name: 'Sample' })).toHaveValue('current-layer');

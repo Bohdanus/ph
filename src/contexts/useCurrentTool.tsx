@@ -499,10 +499,13 @@ export const CurrentToolProvider = ({ children }: { children: React.ReactNode })
 
   const patchToolArgs = useCallback(
     <TName extends ToolName>(name: TName, patch: ToolPatch<TName>) => {
-      const base = toolArgs.toolName === name ? (toolArgs as ToolArgsFor<TName>) : cloneSavedToolArgs(name);
+      // The latest args, not this render's: a slider publishes a frame later through the closure it was made with,
+      // which would put back whatever was written in between, such as an Alt-clicked sample source.
+      const latest = toolStateRef.current;
+      const base = latest.toolName === name ? (latest.args as ToolArgsFor<TName>) : cloneSavedToolArgs(name);
       _setToolArgs({ ...base, ...patch, toolName: name } as ToolArgsFor<TName>);
     },
-    [_setToolArgs, toolArgs]
+    [_setToolArgs]
   );
 
   const value = useMemo(
