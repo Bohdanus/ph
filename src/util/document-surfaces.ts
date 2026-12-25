@@ -19,6 +19,9 @@ type Prepared = {
 const pending = new WeakMap<CanvasRef, Prepared>();
 const pendingKeys = new WeakMap<CanvasRef, CanvasRef>();
 
+/** Whether replacement canvases are staged for this ref and not yet published or released. */
+export const isDocumentSurfacePending = (ref: CanvasRef): boolean => pendingKeys.has(ref);
+
 const unfreedFailures = new WeakSet<object>();
 
 /** Whether `prepareDocumentSurfaces` threw this error and also could not free a canvas it had staged. */

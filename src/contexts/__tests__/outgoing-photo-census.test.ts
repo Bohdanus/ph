@@ -3,15 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { StoreProvider, useStore } from '../StoreContext.tsx';
 import { getAssetRegistry, AssetRegistry } from '../asset-registry.ts';
-import { DocumentPresentationScope } from '../layer-presentation.ts';
 import { isPhotoCensusCurrent, takeOutgoingPhotoCensus, type PhotoCensusSources } from '../outgoing-photo-census.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
 import type { BitmapSource } from '../general-types.ts';
 import { claimDocumentGesture, releaseDocumentGesture } from '../../hooks/document-gesture.ts';
 import { clearSelectionDragPreview, publishSelectionDragPreview } from '../../hooks/selection-drag-preview.ts';
-import { clearTextRasterCache, text } from '../../tools/text.ts';
-import { NEW_LAYER_ACTION, OPEN_DOCUMENT_ACTION, type ActionType } from '../../util/constants.ts';
+import { clearTextRasterCache, text, textRasterCacheHoldings } from '../../tools/text.ts';
+import { NEW_LAYER_ACTION, OPEN_DOCUMENT_ACTION, TOOL_ACTION, type ActionType } from '../../util/constants.ts';
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
 
 /**
@@ -48,9 +47,14 @@ function imageLayer(id: string, source: BitmapSource, extra: Partial<Layer> = {}
   } as Layer;
 }
 
-type OpenOptions = { layers: LayersRecord; deletedLayers?: LayersRecord; redoSource?: BitmapSource };
+type OpenOptions = {
+  layers: LayersRecord;
+  deletedLayers?: LayersRecord;
+  redoSource?: BitmapSource;
+  strokes?: readonly object[];
+};
 
-function open({ layers, deletedLayers = {}, redoSource }: OpenOptions) {
+function open({ layers, deletedLayers = {}, redoSource, strokes = [] }: OpenOptions) {
   const documentId = `census-${++sequence}`;
   const { result } = renderHook(() => useStore(), { wrapper: StoreProvider });
   act(() => {
@@ -65,6 +69,12 @@ function open({ layers, deletedLayers = {}, redoSource }: OpenOptions) {
             layerId: 'base',
             documentSource: { layers, size, frame },
           },
+          ...strokes.map((args, index) => ({
+            id: `stroke-${index}-${documentId}`,
+            actionName: TOOL_ACTION as ActionType,
+            layerId: 'base',
+            args,
+          })),
           // Behind the cursor: only history names this raster.
           ...(redoSource
             ? [
@@ -77,21 +87,19 @@ function open({ layers, deletedLayers = {}, redoSource }: OpenOptions) {
               ]
             : []),
         ],
-        historyIndex: 0,
+        historyIndex: strokes.length,
         updates: { layers, deletedLayers, totalSize: size, documentFrame: frame, hasImage: true },
       },
     });
   });
-  const scope = new DocumentPresentationScope();
   const sources: PhotoCensusSources = {
     get store() {
       return result.current[0];
     },
     registry: getAssetRegistry(),
-    presentationScope: scope,
     openDocumentIds: () => [documentId],
   };
-  return { documentId, sources, scope, dispatch: result.current[1], store: () => result.current[0] };
+  return { documentId, sources, dispatch: result.current[1], store: () => result.current[0] };
 }
 
 /** One layer over one bitmap. */
@@ -135,16 +143,16 @@ describe('what the census counts', () => {
   it('counts a backing once however many aliases it has, and equal-sized separate backings separately', () => {
     const shared = bitmap(20, 10);
     const twin = bitmap(20, 10);
-    const { sources, scope, documentId } = open({
+    const { sources, store } = open({
       layers: { base: imageLayer('base', shared), top: imageLayer('top', twin, { tmpCanvas: shared }) },
     });
-    scope.trackPublished(documentId, shared);
+    store().adoptLayerBitmaps([shared]);
 
     expect(holdingOf(sources, shared)).toEqual([
       { identity: shared, bytes: 800, byteClass: 'gpu-or-display', owner: 'photo' },
     ]);
     expect(holdingOf(sources, twin)).toHaveLength(1);
-    expect(census(sources).totals.photo).toEqual({ cpu: 0, 'gpu-or-display': 1600, encoded: 0 });
+    expect(census(sources).totals.photo).toMatchObject({ 'gpu-or-display': 1600, encoded: 0 });
   });
 
   it('counts a deleted layer and a raster only retained history still names', () => {
@@ -205,19 +213,36 @@ describe('what the census counts', () => {
     registry.clearMaterializations();
   });
 
-  it('counts scope bitmaps, pinned leases and a bitmap whose close failed', () => {
-    const { sources, scope, documentId } = openOne();
+  it('counts what the store itself published, a pinned lease and a bitmap whose close failed', () => {
+    const { sources, store, documentId } = openOne();
     const published = bitmap(2, 2);
     const pinned = bitmap(3, 2);
     const stuck = bitmap(4, 2);
-    scope.trackPublished(documentId, published);
-    scope.trackPublishedLease(documentId, pinned, () => undefined);
-    scope.trackPublishedLease(documentId, stuck, () => {
-      throw new Error('close failed');
-    });
-    expect(() => scope.retireUnreferenced(documentId, () => new Set([published, pinned]))).toThrow();
+    store().adoptLayerBitmaps([published]);
+    store().adoptLayerBitmaps([pinned], { documentId, release: () => undefined });
+    for (const held of [published, pinned]) expect(holdingOf(sources, held)).toHaveLength(1);
 
-    for (const held of [published, pinned, stuck]) expect(holdingOf(sources, held)).toHaveLength(1);
+    store().adoptLayerBitmaps([stuck], {
+      documentId,
+      release: () => {
+        throw new Error('close failed');
+      },
+    });
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { documentRevision, branchRevision, historyIndex } = store().getCurrentState();
+    const attemptId = store().beginHistoryReplayPresentation(documentId, documentRevision);
+    store().finalizeHistoryReplayPresentation({
+      attemptId,
+      documentId,
+      documentRevision,
+      branchRevision,
+      historyIndex,
+    });
+    expect(logged).toHaveBeenCalled();
+    logged.mockRestore();
+
+    expect(holdingOf(sources, stuck)).toHaveLength(1);
+    expect(holdingOf(sources, published)).toHaveLength(0);
   });
 
   it('marks the clipboard workspace-owned, also where the photo aliases it', () => {
@@ -265,7 +290,8 @@ describe('what the census counts', () => {
     plant(sources, [new Uint8Array(buffer, 0, 4), new Uint32Array(buffer, 8, 2), new Map([['b', blob]])]);
 
     expect(holdingOf(sources, buffer)).toEqual([expect.objectContaining({ bytes: 64, byteClass: 'cpu' })]);
-    expect(census(sources).totals.photo).toMatchObject({ cpu: 64, encoded: 5 });
+    const { totals, stringBytes } = census(sources);
+    expect(totals.photo).toMatchObject({ cpu: 64 + stringBytes.photo, encoded: 5 });
   });
 
   it('allocates, reads and closes no raster', () => {
@@ -297,8 +323,8 @@ describe('what the census refuses', () => {
     expect(reason({ ...sources, openDocumentIds: () => [documentId, 'parked'] })).toBe('multiple-photos');
   });
 
-  it('a registry asset, a cache entry or a scope bitmap that belongs to another photo', async () => {
-    const { sources, scope } = openOne();
+  it('a registry asset or a cache entry that belongs to another photo', async () => {
+    const { sources } = openOne();
     const registry = new AssetRegistry();
     const withRegistry = { ...sources, registry };
     expect(reason(withRegistry)).toBe('ok');
@@ -308,9 +334,36 @@ describe('what the census refuses', () => {
     const cached = new AssetRegistry();
     await cached.materialize({ key: 'k', documentId: 'other', producer: () => bitmap() });
     expect(reason({ ...sources, registry: cached })).toBe('foreign-holding');
+  });
 
-    scope.trackPublished('other', bitmap());
-    expect(reason(sources)).toBe('foreign-holding');
+  it('a bitmap the store still publishes for a parked photo', () => {
+    const { sources, store, dispatch, documentId } = openOne();
+    const next = `${documentId}-next`;
+    const after = { ...sources, registry: new AssetRegistry(), openDocumentIds: () => [next] };
+    const parkAndOpen = () =>
+      act(() =>
+        dispatch({
+          type: 'REPLACE_DOCUMENT',
+          payload: {
+            documentId: next,
+            retainOutgoing: true,
+            history: [],
+            updates: { layers: {}, totalSize: size, documentFrame: frame, hasImage: true },
+          },
+        })
+      );
+    store().adoptLayerBitmaps([bitmap()]);
+    parkAndOpen();
+
+    expect(takeOutgoingPhotoCensus(after)).toEqual({ ok: false, reason: 'foreign-holding', detail: 'presentation' });
+  });
+
+  it('a store that cannot show its presentation scope', () => {
+    const { sources, store } = openOne();
+    expect(reason(sources)).toBe('ok');
+    expect(reason({ ...sources, store: { ...store(), censusPresentationHoldings: undefined as never } })).toBe(
+      'no-presentation-scope'
+    );
   });
 
   it('pending history replay', () => {
@@ -422,12 +475,24 @@ describe('what the census refuses', () => {
   it('more nodes than its budget, before listing a huge array', () => {
     const { sources } = openOne();
     expect(reason({ ...sources, maxNodes: 5_000 })).toBe('ok');
-    plant(sources, new Array(10_000).fill(0));
+    plant(sources, new Array(10_000).fill('a'));
     const listed = vi.spyOn(Reflect, 'ownKeys');
     expect(reason({ ...sources, maxNodes: 5_000 })).toBe('node-limit');
     expect(listed.mock.calls.some(([value]) => Array.isArray(value) && value.length === 10_000)).toBe(false);
     plant(sources, new Set(Array.from({ length: 10_000 }, (_, index) => index)));
     expect(reason({ ...sources, maxNodes: 5_000 })).toBe('node-limit');
+    plant(sources, Object.fromEntries(Array.from({ length: 10_000 }, (_, index) => [`k${index}`, 1])));
+    expect(reason({ ...sources, maxNodes: 5_000 })).toBe('node-limit');
+  });
+
+  it('a Map or a Set carrying properties of its own', () => {
+    const { sources } = openOne();
+    for (const container of [new Map(), new Set()]) {
+      plant(sources, container);
+      expect(reason(sources)).toBe('ok');
+      plant(sources, Object.assign(container, { raster: bitmap() }));
+      expect(reason(sources)).toBe('unknown-instance');
+    }
   });
 
   it('state that moves during the walk', () => {
@@ -466,6 +531,105 @@ describe('what the census refuses', () => {
   });
 });
 
+describe('strings and stroke points', () => {
+  it('counts two bytes for each character of each distinct string, keys included', () => {
+    const { sources } = openOne();
+    const cpu = (value: unknown) => {
+      plant(sources, value);
+      return census(sources).totals.photo.cpu;
+    };
+    const empty = cpu(['']);
+    const long = 'a'.repeat(1_000_000);
+
+    expect(cpu([long]) - empty).toBe(2_000_000);
+    expect(cpu([long, long]) - empty).toBe(2_000_000);
+    expect(cpu({ ['k'.repeat(1_000)]: '' }) - cpu({ '': '' })).toBe(2_000);
+  });
+
+  const stroke = (points: number, seed: number) => ({
+    toolName: 'draw',
+    color: '#000000',
+    lineWidth: 4,
+    points: Array.from({ length: points }, (_, index) => ({ x: seed + index, y: index })),
+    pointTimes: Array.from({ length: points }, (_, index) => index),
+  });
+
+  it('counts a long Draw history as bytes instead of refusing it for its points', () => {
+    const strokes = Array.from({ length: 200 }, (_, index) => stroke(500, index));
+    const { sources } = open({ layers: { base: imageLayer('base', bitmap()) }, strokes });
+
+    const result = census(sources);
+    const first = result.holdings.filter(({ identity }) => identity === strokes[0]!.points);
+    expect(first).toEqual([{ identity: strokes[0]!.points, bytes: 8_000, byteClass: 'cpu', owner: 'photo' }]);
+    expect(result.totals.photo.cpu).toBeGreaterThanOrEqual(200 * 500 * 3 * 8);
+  });
+
+  it('bounds the points and their bytes', () => {
+    const { sources } = openOne();
+    plant(sources, [stroke(600, 0), stroke(600, 1)]);
+    expect(reason(sources)).toBe('ok');
+    expect(reason({ ...sources, maxPointElements: 1_000 })).toBe('point-limit');
+    expect(reason({ ...sources, maxPointBytes: 1_000 })).toBe('point-limit');
+  });
+
+  it('still refuses or counts whatever hides in an array of points', () => {
+    const { sources } = openOne();
+    const points = () => Array.from({ length: 50 }, (_, index) => ({ x: index, y: index }) as object);
+    const hostile = points();
+    const get = vi.fn(() => 1);
+    hostile.push(Object.defineProperty({}, 'x', { get, enumerable: true }));
+    plant(sources, hostile);
+    expect(reason(sources)).toBe('accessor');
+    expect(get).not.toHaveBeenCalled();
+
+    plant(sources, [...points(), { x: () => 1 }]);
+    expect(reason(sources)).toBe('function');
+
+    const tagged = bitmap(3, 3);
+    plant(sources, Object.assign(points(), { raster: tagged }));
+    expect(holdingOf(sources, tagged)).toHaveLength(1);
+  });
+});
+
+describe('what else the walk reaches', () => {
+  it('counts a backing only the commit arguments name', () => {
+    const { sources } = openOne();
+    const only = bitmap(5, 2);
+    sources.store.currentArgsForCommit.current = { toolName: 'draw', planted: only } as never;
+
+    expect(holdingOf(sources, only)).toHaveLength(1);
+  });
+
+  it('counts ImageData by its pixel buffer', () => {
+    class FakeImageData {
+      private readonly pixels = new Uint8ClampedArray(4 * 6);
+      get data() {
+        return this.pixels;
+      }
+    }
+    vi.stubGlobal('ImageData', FakeImageData);
+    const { sources } = openOne();
+    const image = new FakeImageData();
+    plant(sources, image);
+
+    expect(holdingOf(sources, image.data.buffer)).toEqual([expect.objectContaining({ bytes: 24, byteClass: 'cpu' })]);
+  });
+
+  it('counts a canvas once however many places name it', () => {
+    const { sources } = openOne();
+    const canvas = document.createElement('canvas');
+    canvas.width = 10;
+    canvas.height = 10;
+    sources.store.canvasRef.current = canvas;
+    sources.store.toolOverlayRef.current = canvas;
+    expect(census(sources).displayBytes).toBe(400);
+
+    plant(sources, canvas);
+    expect(census(sources).displayBytes).toBe(0);
+    expect(holdingOf(sources, canvas)).toHaveLength(1);
+  });
+});
+
 describe('rechecking a census', () => {
   it('holds while nothing moves and fails after a store, registry or in-place change', () => {
     const { sources, documentId, dispatch } = openOne();
@@ -485,5 +649,91 @@ describe('rechecking a census', () => {
     const second = census(sources);
     act(() => dispatch({ type: 'SET_FILE_NAME', payload: 'renamed.png' }));
     expect(isPhotoCensusCurrent(second, sources)).toBe(false);
+  });
+
+  /** Takes a census, makes one change and asks whether the census still holds. */
+  function holdsAfter(sources: PhotoCensusSources, change: () => void) {
+    const before = census(sources);
+    expect(isPhotoCensusCurrent(before, sources)).toBe(true);
+    change();
+    return isPhotoCensusCurrent(before, sources);
+  }
+
+  it('fails when one backing is swapped for another of the same size', () => {
+    const { sources } = openOne();
+    const list: unknown[] = [new ArrayBuffer(8)];
+    plant(sources, list);
+    expect(holdsAfter(sources, () => (list[0] = new ArrayBuffer(8)))).toBe(false);
+  });
+
+  it('fails when a backing changes size', () => {
+    const { sources } = openOne();
+    const canvas = document.createElement('canvas');
+    plant(sources, canvas);
+    expect(holdsAfter(sources, () => (canvas.width += 1))).toBe(false);
+  });
+
+  it('fails when a backing changes owner', () => {
+    const { sources, dispatch } = open({ layers: {} });
+    // The walk reaches a later key first, so the backing keeps its place among the holdings and only its owner moves.
+    const clip = { copiedAt: 1, bitmap: bitmap(), name: 'n', pos: { x: 0, y: 0, ...size }, sourceSelectionId: 's' };
+    act(() => dispatch({ type: 'SET_SELECTION_CLIPBOARD', payload: clip }));
+    const buffer = new ArrayBuffer(8);
+    plant(sources, buffer);
+    expect(holdingOf(sources, buffer)[0]?.owner).toBe('photo');
+    expect(holdsAfter(sources, () => (clip.copiedAt = buffer as never))).toBe(false);
+  });
+
+  it('fails when a display canvas changes size', () => {
+    const { sources } = openOne();
+    const canvas = document.createElement('canvas');
+    sources.store.canvasRef.current = canvas;
+    expect(holdsAfter(sources, () => (canvas.width += 1))).toBe(false);
+  });
+
+  it('fails when a string appears in place', () => {
+    const { sources } = openOne();
+    const list: unknown[] = [];
+    plant(sources, list);
+    expect(holdsAfter(sources, () => list.push('appeared'))).toBe(false);
+  });
+
+  it('fails on a new lease in the registry or in the presentation scope, with the same backings', async () => {
+    const { sources, store, documentId } = openOne();
+    const registry = getAssetRegistry();
+    const extra = bitmap();
+    const id = registry.registerBorrowed(documentId, extra);
+    const before = census(sources);
+    const lease = await registry.resolve(id);
+    expect(isPhotoCensusCurrent(before, sources)).toBe(false);
+    lease.release();
+
+    store().adoptLayerBitmaps([extra]);
+    expect(
+      holdsAfter(sources, () => store().adoptLayerBitmaps([extra], { documentId, release: () => undefined }))
+    ).toBe(false);
+  });
+
+  it('fails when the text cache lets go of a surface something else still holds', () => {
+    const { sources, dispatch } = openOne();
+    text({ size: { width: 4, height: 4 } })({ toolName: 'text', text: 'a', fontSize: 12 } as never);
+    const surface = textRasterCacheHoldings().find((held) => typeof held !== 'string') as OffscreenCanvas;
+    act(() =>
+      dispatch({
+        type: 'SET_SELECTION_CLIPBOARD',
+        payload: { bitmap: surface, copiedAt: 1, name: 'n', pos: { x: 0, y: 0, ...size }, sourceSelectionId: 's' },
+      })
+    );
+    const before = census(sources);
+    const stillCounted = () => holdingOf(sources, surface);
+    clearTextRasterCache();
+    expect(stillCounted()).toHaveLength(1);
+    expect(isPhotoCensusCurrent(before, sources)).toBe(false);
+  });
+
+  it('fails when a display canvas is replaced by another of the same size', () => {
+    const { sources } = openOne();
+    sources.store.canvasRef.current = document.createElement('canvas');
+    expect(holdsAfter(sources, () => (sources.store.canvasRef.current = document.createElement('canvas')))).toBe(false);
   });
 });

@@ -1,17 +1,28 @@
 /**
  * PEWORK-577 slice 1: a read-only memory census of the open photo. Nothing in production calls it yet.
  *
- * It walks what the page can reach synchronously and counts each backing object once, by identity. Byte counts are a nominal
- * floor (RGBA8 for surfaces, buffer length for CPU memory, blob size for encoded data): they are not process memory. It never
- * reads pixels, copies a raster or calls a getter it does not know, and anything it cannot account for is a refusal.
+ * It walks what the page can reach synchronously and counts each backing object once, by identity. Byte counts are nominal
+ * (RGBA8 for surfaces, buffer length for CPU memory, blob size for encoded data, 8 bytes for each number in a list of points,
+ * 2 bytes for each character of each distinct string): they are not process memory. It never reads pixels, copies a raster or
+ * calls a getter it does not know, and anything it cannot account for is a refusal.
+ *
+ * Module caches are walked as workspace memory, or refuse while they hold anything it cannot reach. Left out because each is a
+ * fixed size under 100 KB: the 1x1 hover probe, the sRGB lookup tables and the scratch arrays of the resamplers. The render
+ * worker and the WebGPU caches are not started by the app. What components hold in React state cannot be reached.
  */
 import type { AssetRegistry } from './asset-registry.ts';
-import type { DocumentPresentationScope } from './layer-presentation.ts';
 import type { useStore } from './StoreContext.tsx';
 import { RETAINED_PAINT_SOURCE_TOOL_NAMES } from './layer-types.ts';
 import { isDocumentGestureOpen } from '../hooks/document-gesture.ts';
 import { readSelectionDragPreview } from '../hooks/selection-drag-preview.ts';
-import { textRasterCacheSurfaces } from '../tools/text.ts';
+import { textRasterCacheHoldings } from '../tools/text.ts';
+import { selectionOutlineCacheHoldings } from '../hooks/useSelectionAnts.ts';
+import { decodedMaskCacheHoldings } from '../util/selection-mask.ts';
+import { bandLutCacheHoldings } from '../util/scene-linear-tonal.ts';
+import { hasCachedFft1dPlans } from '../util/fft2d.ts';
+import { isDocumentSurfacePending } from '../util/document-surfaces.ts';
+import { hasWebGL2FilterRunnerInstance } from '../filters/webgl2-filter-runner.ts';
+import { hasPrecomputedFilterResult } from '../filters/precomputed-filter-result.ts';
 import { UNINITIALIZED_DOCUMENT_ID } from '../engine/workspace/store-session.ts';
 
 type Store = ReturnType<typeof useStore>[0];
@@ -29,12 +40,15 @@ export type PhotoCensusSources = Readonly<{
     | 'canvasRef'
     | 'toolOverlayRef'
     | 'rectOverlayRef'
+    | 'censusPresentationHoldings'
   >;
   registry: AssetRegistry;
-  presentationScope: DocumentPresentationScope;
   /** Every photo the workspace holds, parked ones included. The registry cannot list a photo that owns no raster. */
   openDocumentIds: () => readonly string[];
   maxNodes?: number;
+  /** Bounds on lists of points, which are counted as bytes without spending a node on each point. */
+  maxPointElements?: number;
+  maxPointBytes?: number;
 }>;
 
 export type CensusByteClass = 'cpu' | 'gpu-or-display' | 'encoded';
@@ -55,6 +69,10 @@ export type CensusRefusalReason =
   | 'pending-history'
   | 'pending-work'
   | 'release-failure'
+  | 'no-presentation-scope'
+  | 'gpu-runner'
+  | 'filter-plans'
+  | 'point-limit'
   | 'selection'
   | 'preview'
   | 'gesture'
@@ -80,6 +98,8 @@ export type PhotoCensus =
       generation: number;
       holdings: readonly CensusHolding[];
       totals: Readonly<Record<CensusOwner, Readonly<Record<CensusByteClass, number>>>>;
+      /** Part of each owner's `cpu` total that no holding lists, because a string has no identity to adopt. */
+      stringBytes: Readonly<Record<CensusOwner, number>>;
       /** The display canvases the store names, apart from `holdings`. The marching-ants canvas is not among them. */
       displayBytes: number;
       stamp: CensusStamp;
@@ -87,6 +107,10 @@ export type PhotoCensus =
   | Readonly<{ ok: false; reason: CensusRefusalReason; detail: string }>;
 
 const DEFAULT_MAX_NODES = 250_000;
+const DEFAULT_MAX_POINT_ELEMENTS = 2_000_000;
+const DEFAULT_MAX_POINT_BYTES = 64 * 1024 * 1024;
+/** A point is `{x, y}` with at most a few more measurements. */
+const MAX_POINT_KEYS = 8;
 const SUPPORTED_TOOLS: ReadonlySet<string> = new Set(['draw', 'reposition']);
 
 /** Reducer-state slots that hold refs, functions or view settings. The live refs are read from the store value instead. */
@@ -212,18 +236,45 @@ function backingOf(value: object, prototype: object | null, label: string): Back
   return null;
 }
 
+/** How many numbers `element` holds if it is a number or a small record of numbers, else null. No getter is called. */
+function numbersIn(element: unknown, keys: string[]): number | null {
+  if (typeof element === 'number') return 1;
+  if (typeof element !== 'object' || element === null) return null;
+  const prototype = Object.getPrototypeOf(element) as object | null;
+  if (prototype !== Object.prototype && prototype !== null) return null;
+  const own = Reflect.ownKeys(element);
+  if (!own.length || own.length > MAX_POINT_KEYS) return null;
+  for (const key of own) {
+    if (typeof key !== 'string') return null;
+    const descriptor = Object.getOwnPropertyDescriptor(element, key)!;
+    if (!('value' in descriptor) || typeof descriptor.value !== 'number') return null;
+    keys.push(key);
+  }
+  return own.length;
+}
+
 class Walk {
   readonly holdings = new Map<object, CensusHolding>();
+  /** Keyed by value, so a string many places name is counted once. */
+  readonly strings = new Map<string, CensusOwner>();
   private readonly visited = new Set<object>();
   private nodes: number;
+  private pointElements: number;
+  private pointBytes: number;
 
-  constructor(maxNodes: number) {
-    this.nodes = maxNodes;
+  constructor({ maxNodes, maxPointElements, maxPointBytes }: PhotoCensusSources) {
+    this.nodes = maxNodes ?? DEFAULT_MAX_NODES;
+    this.pointElements = maxPointElements ?? DEFAULT_MAX_POINT_ELEMENTS;
+    this.pointBytes = maxPointBytes ?? DEFAULT_MAX_POINT_BYTES;
   }
 
   private spend(nodes: number, label: string) {
     this.nodes -= nodes;
     if (this.nodes < 0) refuse('node-limit', label);
+  }
+
+  private string(value: string, owner: CensusOwner) {
+    if (!this.strings.has(value)) this.strings.set(value, owner);
   }
 
   /** The first owner to reach a backing keeps it, so workspace roots are walked before photo roots. */
@@ -232,13 +283,42 @@ class Walk {
     while (stack.length) this.visit(stack.pop(), owner, label, stack);
   }
 
+  /**
+   * Counts a list of numbers or points as one holding. False leaves the list to the ordinary walk, which refuses or counts
+   * whatever in it is something else.
+   */
+  private points(list: readonly unknown[], owner: CensusOwner, label: string): boolean {
+    // An accessor's descriptor has no value, so it reads as not a point and reaches the walk, which refuses it uncalled.
+    const at = (index: number) => Object.getOwnPropertyDescriptor(list, index)?.value as unknown;
+    if (numbersIn(at(0), []) === null) return false;
+    if (list.length > this.pointElements) refuse('point-limit', label);
+    const keys: string[] = [];
+    let bytes = 0;
+    for (let index = 0; index < list.length; index += 1) {
+      keys.length = 0;
+      const numbers = numbersIn(at(index), keys);
+      if (numbers === null) return false;
+      for (const key of keys) this.string(key, owner);
+      bytes += numbers * 8;
+      if (bytes > this.pointBytes) refuse('point-limit', label);
+    }
+    // An extra property on the list could be anything, a raster included.
+    if (Reflect.ownKeys(list).length !== list.length + 1) return false;
+    this.pointElements -= list.length;
+    this.pointBytes -= bytes;
+    this.holdings.set(list, Object.freeze({ identity: list, bytes, byteClass: 'cpu', owner }));
+    return true;
+  }
+
   private visit(value: unknown, owner: CensusOwner, label: string, stack: unknown[]) {
     if (typeof value === 'function') refuse('function', label);
+    if (typeof value === 'string') this.string(value, owner);
     if (typeof value !== 'object' || value === null || this.visited.has(value)) return;
     this.visited.add(value);
     this.spend(1, label);
     const prototype = Object.getPrototypeOf(value) as object | null;
     const isArray = Array.isArray(value) && prototype === Array.prototype;
+    if (isArray && this.points(value as unknown[], owner, label)) return;
     if (isArray || (!Array.isArray(value) && (prototype === Object.prototype || prototype === null))) {
       // Refused before the key list of a huge array is allocated.
       if (isArray) this.spend((value as unknown[]).length, label);
@@ -249,7 +329,10 @@ class Walk {
         if (typeof key !== 'string') refuse('symbol-key', label);
         const descriptor = Object.getOwnPropertyDescriptor(value, key)!;
         if (!('value' in descriptor)) refuse('accessor', `${label}.${key}`);
-        if (!isArray) data[key] = descriptor.value;
+        if (!isArray) {
+          data[key] = descriptor.value;
+          this.string(key, owner);
+        }
         stack.push(descriptor.value);
       }
       if (!isArray) checkLayerData(data, label);
@@ -283,9 +366,25 @@ function checkLayerData(data: Record<string, unknown>, label: string) {
   if (!RETAINED_PAINT_SOURCE_TOOL_NAMES.has(toolName as never)) refuse('unsupported-layer', `${label} tool source`);
 }
 
+function presentationHoldings({ store }: PhotoCensusSources) {
+  // Without the store's own scope its bitmaps would be missed without a trace.
+  if (typeof store.censusPresentationHoldings !== 'function') refuse('no-presentation-scope', 'store');
+  return store.censusPresentationHoldings();
+}
+
+/** Caches that belong to no document and so survive closing the photo. */
+function moduleCacheHoldings(): readonly unknown[] {
+  return [
+    ...textRasterCacheHoldings(),
+    ...selectionOutlineCacheHoldings(),
+    ...decodedMaskCacheHoldings(),
+    ...bandLutCacheHoldings(),
+  ];
+}
+
 /** Everything the walk starts from, as identities: any difference between two reads means the photo changed. */
 function readRoots(sources: PhotoCensusSources): unknown[] {
-  const { store, registry, presentationScope } = sources;
+  const { store, registry } = sources;
   const state = store.getCurrentState();
   const held = registry.censusHoldings();
   const canvases = [store.canvasRef.current, store.toolOverlayRef.current, store.rectOverlayRef.current];
@@ -301,9 +400,10 @@ function readRoots(sources: PhotoCensusSources): unknown[] {
     held.releaseFailures,
     ...held.assets.flatMap((asset) => [asset.bitmap, asset.retainCount, asset.baselineDocumentIds.join()]),
     ...held.cache.flatMap((entry) => [entry.bitmap, entry.metadata, entry.retainCount, entry.documentId]),
-    ...presentationScope.censusHoldings().flatMap((entry) => [entry.bitmap, entry.documentIds.join(), entry.leases]),
-    ...textRasterCacheSurfaces(),
-    ...canvases.flatMap((canvas) => [canvas, canvas?.width, canvas?.height]),
+    ...presentationHoldings(sources).flatMap((entry) => [entry.bitmap, entry.documentIds.join(), entry.leases]),
+    ...moduleCacheHoldings(),
+    // Their sizes are compared as `displayBytes`.
+    ...canvases,
   ];
 }
 
@@ -332,11 +432,17 @@ function requireIdle(sources: PhotoCensusSources) {
   const held = registry.censusHoldings();
   if (held.pendingMaterializations) refuse('pending-work', 'materialization');
   if (held.releaseFailures) refuse('release-failure', 'registry');
+  if (hasPrecomputedFilterResult()) refuse('pending-work', 'filter result');
+  if ([store.canvasRef, store.toolOverlayRef, store.rectOverlayRef].some(isDocumentSurfacePending)) {
+    refuse('pending-work', 'staged canvases');
+  }
+  if (hasWebGL2FilterRunnerInstance()) refuse('gpu-runner', 'WebGL2 filters');
+  if (hasCachedFft1dPlans()) refuse('filter-plans', 'FFT');
 }
 
 function walkSources(sources: PhotoCensusSources, documentId: string): Walk {
-  const { store, registry, presentationScope } = sources;
-  const walk = new Walk(sources.maxNodes ?? DEFAULT_MAX_NODES);
+  const { store, registry } = sources;
+  const walk = new Walk(sources);
   const state = store.getCurrentState();
   const held = registry.censusHoldings();
   const foreign = (ids: readonly (string | undefined)[], label: string) => {
@@ -344,7 +450,7 @@ function walkSources(sources: PhotoCensusSources, documentId: string): Walk {
   };
 
   walk.root(state.selectionClipboard, 'workspace', 'clipboard');
-  for (const surface of textRasterCacheSurfaces()) walk.root(surface, 'workspace', 'text cache');
+  for (const cached of moduleCacheHoldings()) walk.root(cached, 'workspace', 'module caches');
   for (const entry of held.cache) {
     foreign([entry.documentId], 'registry cache');
     if (entry.documentId === undefined) walk.root([entry.bitmap, entry.metadata], 'workspace', 'global cache');
@@ -368,7 +474,7 @@ function walkSources(sources: PhotoCensusSources, documentId: string): Walk {
   for (const entry of held.cache) {
     if (entry.documentId !== undefined) walk.root([entry.bitmap, entry.metadata], 'photo', 'registry cache');
   }
-  for (const entry of presentationScope.censusHoldings()) {
+  for (const entry of presentationHoldings(sources)) {
     foreign(entry.documentIds, 'presentation');
     walk.root(entry.bitmap, 'photo', 'presentation');
   }
@@ -389,13 +495,22 @@ function displayCanvasBytes({ store }: PhotoCensusSources, holdings: ReadonlyMap
   return bytes;
 }
 
-function totalsOf(holdings: Iterable<CensusHolding>) {
+function stringBytesOf(strings: ReadonlyMap<string, CensusOwner>) {
+  const bytes: Record<CensusOwner, number> = { photo: 0, workspace: 0 };
+  for (const [value, owner] of strings) bytes[owner] = safeBytes(bytes[owner] + value.length * 2, 'strings');
+  return bytes;
+}
+
+function totalsOf(holdings: Iterable<CensusHolding>, stringBytes: Readonly<Record<CensusOwner, number>>) {
   const totals: Record<CensusOwner, Record<CensusByteClass, number>> = {
     photo: { cpu: 0, 'gpu-or-display': 0, encoded: 0 },
     workspace: { cpu: 0, 'gpu-or-display': 0, encoded: 0 },
   };
   for (const { owner, byteClass, bytes } of holdings) {
     totals[owner][byteClass] = safeBytes(totals[owner][byteClass] + bytes, 'total');
+  }
+  for (const owner of ['photo', 'workspace'] as const) {
+    totals[owner].cpu = safeBytes(totals[owner].cpu + stringBytes[owner], 'total');
   }
   return totals;
 }
@@ -408,7 +523,8 @@ export function takeOutgoingPhotoCensus(sources: PhotoCensusSources): PhotoCensu
     const { documentId } = sources.store.getCurrentState();
     const walk = walkSources(sources, documentId);
     const displayBytes = displayCanvasBytes(sources, walk.holdings);
-    const totals = totalsOf(walk.holdings.values());
+    const stringBytes = stringBytesOf(walk.strings);
+    const totals = totalsOf(walk.holdings.values(), stringBytes);
     if (!sameRoots(roots, readRoots(sources))) refuse('changed', 'during the walk');
     return Object.freeze({
       ok: true,
@@ -416,6 +532,7 @@ export function takeOutgoingPhotoCensus(sources: PhotoCensusSources): PhotoCensu
       generation: sources.registry.getDocumentGeneration(documentId),
       holdings: Object.freeze([...walk.holdings.values()]),
       totals,
+      stringBytes,
       displayBytes,
       stamp: Object.freeze({ roots: Object.freeze(roots) }),
     });
@@ -435,6 +552,8 @@ export function isPhotoCensusCurrent(census: PhotoCensus, sources: PhotoCensusSo
   return (
     now.ok &&
     now.displayBytes === census.displayBytes &&
+    now.stringBytes.photo === census.stringBytes.photo &&
+    now.stringBytes.workspace === census.stringBytes.workspace &&
     sameRoots(census.stamp.roots, now.stamp.roots) &&
     now.holdings.length === census.holdings.length &&
     now.holdings.every((holding, index) => {

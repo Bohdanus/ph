@@ -734,6 +734,9 @@ type RunnerInstance = Readonly<{
 }>;
 
 let instance: RunnerInstance | null = null;
+
+/** For a memory census: a live runner keeps GPU memory that cannot be measured. */
+export const hasWebGL2FilterRunnerInstance = (): boolean => instance !== null;
 /** A context was created once: a later `getContext` that returns null is a GPU going away, not no WebGL2. */
 let hadContext = false;
 const gpuStateListeners = new Set<(snapshot: GpuLifecycleSnapshot) => void>();
