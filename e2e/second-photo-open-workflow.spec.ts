@@ -326,6 +326,13 @@ test.describe('real editor second-photo opening and closing', () => {
     await getRedoButton(page).click();
     await expect.poll(() => canvasDataUrl(page)).toBe(dirtyB);
 
+    // Showing A needs memory too: without it B stays on screen, unchanged.
+    await tabs.nth(0).click();
+    await expect(page.getByRole('alert')).toContainText('Not enough memory to open');
+    await expect(tabs.nth(1)).toHaveAttribute('aria-selected', 'true');
+    expect(await canvasDataUrl(page)).toBe(dirtyB);
+
+    await returnNeighborMemory(page);
     await tabs.nth(0).click();
     await expect(tabs.nth(0)).toHaveAttribute('aria-selected', 'true');
     await expect.poll(() => canvasDataUrl(page)).toBe(dirtyA);
@@ -335,6 +342,9 @@ test.describe('real editor second-photo opening and closing', () => {
     await expect(tabs.nth(1)).toHaveAttribute('aria-selected', 'true');
     await expect.poll(() => canvasDataUrl(page)).toBe(dirtyB);
     await expect(getUndoButton(page)).toBeEnabled();
+    // The switch gives its memory back once B is painted; only then can it be held again.
+    await expect.poll(() => ledgerAvailableBytes(page)).toBe(TEST_NEIGHBOR_BYTES);
+    await holdNeighborMemory(page);
     const closeB = page.getByRole('button', { name: 'Close photo.png (2) and discard unsaved changes' });
     await closeB.click();
     await page.waitForTimeout(300);
