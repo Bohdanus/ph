@@ -1785,6 +1785,39 @@ describe('durable raster backing restoration (reviewer proposals)', () => {
     registry.shutdown();
   });
 
+  it('tells a selection move where the layer sits at that step, after an earlier step moved it', async () => {
+    const registry = new AssetRegistry();
+    zeroReads();
+    vi.spyOn(toolProcessors.draw, 'imageProcessor').mockImplementation(() => () => [new OffscreenCanvas(10, 10)]);
+    const origins: unknown[] = [];
+    const patches = [{ x: 7, y: 9 }, undefined];
+    vi.spyOn(toolProcessors.reposition, 'imageProcessor').mockImplementation(((params: {
+        bitmap: BitmapSource;
+        layerOrigin?: unknown;
+      }) =>
+      () => {
+        origins.push(params.layerOrigin);
+        const patch = patches.shift();
+        return patch ? [params.bitmap, patch] : [params.bitmap];
+      }) as unknown as typeof toolProcessors.reposition.imageProcessor);
+    const moveOperation = {
+      ...smudgeOperation('reposition'),
+      args: { toolName: 'reposition', selectionMove: { selectionId: 's', layerBounds: { x: 50, y: 60 } } },
+    } as DurableOperation;
+    const layer = makeLayer('layer-1', paint(10, 10, 1), { x: 3, y: 4, width: 10, height: 10 }, [
+      moveOperation,
+      moveOperation,
+    ]);
+    const result = await materializeLayer(layer, makeRequest(registry));
+    // Not the (50, 60) the move recorded: the step before it put the layer at (7, 9), and that is where it grows from.
+    expect(origins).toEqual([
+      { x: 3, y: 4 },
+      { x: 7, y: 9 },
+    ]);
+    result.lease.release();
+    registry.shutdown();
+  });
+
   it('stages a trapezoid transform at the logical grid without a backing', async () => {
     const registry = new AssetRegistry();
     zeroReads();

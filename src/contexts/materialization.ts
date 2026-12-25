@@ -644,6 +644,7 @@ export async function materializeLayer(
               ...(composite
                 ? { documentSample: { bitmap: composite.bitmap, x: composite.frame.x, y: composite.frame.y } }
                 : {}),
+              layerOrigin: { x: origin.x, y: origin.y },
             })(operation.args as ToolArgs);
           } finally {
             composite?.release();

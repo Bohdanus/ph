@@ -231,13 +231,22 @@ export function placeSelectionLift(
  * nothing selected, which changes nothing rather than failing the navigation.
  */
 export function moveSelectionPixels(
-  { bitmap, size, backing, liftOnce }: Pick<ProcessorToolParams, 'bitmap' | 'size' | 'backing' | 'liftOnce'>,
+  {
+    bitmap,
+    size,
+    backing,
+    liftOnce,
+    layerOrigin,
+  }: Pick<ProcessorToolParams, 'bitmap' | 'size' | 'backing' | 'liftOnce' | 'layerOrigin'>,
   move: SelectionMove
 ): ToolResult {
   const source = { raster: backing ?? bitmap, size };
   const cut = () => liftSelectionPixels(source, move.selection);
   const lift = liftOnce ? liftOnce(move.selection, cut) : cut();
-  return lift ? placeSelectionLift(source, lift, move) : [source.raster];
+  // The layer grows from where it sits now. A replay whose earlier entries were switched off can hold the layer
+  // somewhere else than at press, and the recorded position would drag the whole layer back there.
+  const layerBounds = layerOrigin ? { ...move.layerBounds, x: layerOrigin.x, y: layerOrigin.y } : move.layerBounds;
+  return lift ? placeSelectionLift(source, lift, { delta: move.delta, layerBounds }) : [source.raster];
 }
 
 export type LiftOnce = (selection: SelectionProcessorSnapshot, cut: () => SelectionLift | null) => SelectionLift | null;
