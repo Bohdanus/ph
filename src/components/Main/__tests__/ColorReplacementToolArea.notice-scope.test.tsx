@@ -1,11 +1,7 @@
-// FOLLOWUP: fails on purpose against the current implementation (each case is written as `it.fails`, so this file passes
-// while the defect exists and goes red the day it is fixed; then change `it.fails` to `it`).
-// Goes to: src/components/Main/__tests__/ColorReplacementToolArea.open-defect.test.tsx (a new file under src/: no registration entry is needed).
-//
-// Defect: the notice is stamped with the scope of the render that handles the pointer-up, not with the layer that was refused.
-// A Color Replacement drag begun on an over-cap layer keeps its own layer (`gesture.layerId`) if the active layer changes before
-// the release (a keyboard shortcut, say). The release then refuses the OLD layer, but the notice is raised under the NEW
-// active layer's scope, so it says "this layer is larger" over a small layer that the user is looking at.
+// The over-budget notice belongs to the layer that was refused (PEWORK-1446). A Color Replacement drag begun on an
+// over-cap layer keeps its own layer (`gesture.layerId`) if the active layer changes before the release (a keyboard
+// shortcut, say). The release then refuses the OLD layer, so the notice must not say "this layer is larger" over the
+// small layer that the user is now looking at.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render } from '@testing-library/react';
 
@@ -111,34 +107,31 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('Color Replacement notice scope (open defect)', () => {
-  it.fails(
-    'does not tell the user that the small active layer is too large when the drag began on another layer',
-    () => {
-      vi.spyOn(console, 'error').mockImplementation(() => {});
-      const big = layerOfSize(3000, 3000, 'big');
-      const small = layerOfSize(SIZE, SIZE, 'small');
-      storeState.layers = { big, small };
-      storeState.activeLayerId = 'big';
-      toolState.toolArgs = {
-        ...defaultSettings['color-replacement'],
-        sampleColor: { r: 200, g: 200, b: 10, a: 255 },
-        lineWidth: 4,
-        smoothness: 0,
-        limits: 'discontinuous',
-      };
-      const { container, queryByRole, rerender } = render(<ColorReplacementToolArea className="area" />);
-      const area = container.firstElementChild as HTMLElement;
+describe('Color Replacement notice scope', () => {
+  it('does not tell the user that the small active layer is too large when the drag began on another layer', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const big = layerOfSize(3000, 3000, 'big');
+    const small = layerOfSize(SIZE, SIZE, 'small');
+    storeState.layers = { big, small };
+    storeState.activeLayerId = 'big';
+    toolState.toolArgs = {
+      ...defaultSettings['color-replacement'],
+      sampleColor: { r: 200, g: 200, b: 10, a: 255 },
+      lineWidth: 4,
+      smoothness: 0,
+      limits: 'discontinuous',
+    };
+    const { container, queryByRole, rerender } = render(<ColorReplacementToolArea className="area" />);
+    const area = container.firstElementChild as HTMLElement;
 
-      fireEvent.pointerDown(area, { button: 0, clientX: 4, clientY: 4 });
-      fireEvent.pointerMove(area, { clientX: 5, clientY: 5 });
-      storeState.activeLayerId = 'small';
-      rerender(<ColorReplacementToolArea className="area" />);
-      fireEvent.pointerUp(area, { clientX: 5, clientY: 5 });
+    fireEvent.pointerDown(area, { button: 0, clientX: 4, clientY: 4 });
+    fireEvent.pointerMove(area, { clientX: 5, clientY: 5 });
+    storeState.activeLayerId = 'small';
+    rerender(<ColorReplacementToolArea className="area" />);
+    fireEvent.pointerUp(area, { clientX: 5, clientY: 5 });
 
-      expect(updates).not.toHaveBeenCalled();
-      // Either no notice, or one that belongs to 'big'; never one over the small layer the user is looking at.
-      expect(queryByRole('status')).toBeNull();
-    }
-  );
+    expect(updates).not.toHaveBeenCalled();
+    // Either no notice, or one that belongs to 'big'; never one over the small layer the user is looking at.
+    expect(queryByRole('status')).toBeNull();
+  });
 });

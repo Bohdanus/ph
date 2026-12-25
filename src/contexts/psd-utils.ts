@@ -391,9 +391,15 @@ export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {})
         operations: [],
       };
       warnings.push('No leaf layers; imported the flattened composite image.');
-      // The codec reads the first extra channel as alpha, even if it is a saved selection, and skips the rest.
-      if ((psd.channels ?? 0) > 3) {
-        warnings.push('Extra channels are not preserved, and the first is applied to the composite as transparency.');
+      // An RGB file has three colour channels, a grayscale one has one. From four channels on the codec reads the first
+      // extra one as alpha, even if it is a saved selection, and skips the rest; with fewer it skips every extra one.
+      const channels = psd.channels ?? 0;
+      if (channels > (psd.colorMode === 1 ? 1 : 3)) {
+        warnings.push(
+          channels > 3
+            ? 'Extra channels are not preserved, and the first is applied to the composite as transparency.'
+            : 'Extra channels are not preserved.'
+        );
       }
     }
   }

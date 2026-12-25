@@ -340,7 +340,7 @@ describe('a file with no layer records imports its composite', () => {
     expect(pixelsOf(imported)).toEqual([[10, 30, 50, 0, 20, 40, 60, 128]]);
   });
 
-  it('grayscale is converted, and its extra channel is dropped without damage', async () => {
+  it('grayscale is converted, and its extra channel is dropped without damage and is named', async () => {
     const imported = await loadPsd(
       flattened(
         [
@@ -350,7 +350,11 @@ describe('a file with no layer records imports its composite', () => {
         1
       )
     );
-    expect(imported.warnings).toEqual(['Grayscale PSD converted to RGB.', COMPOSITE]);
+    expect(imported.warnings).toEqual([
+      'Grayscale PSD converted to RGB.',
+      COMPOSITE,
+      'Extra channels are not preserved.',
+    ]);
     expect(pixelsOf(imported)).toEqual([[10, 10, 10, 255, 20, 20, 20, 255]]);
   });
 
