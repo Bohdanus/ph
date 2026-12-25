@@ -3,7 +3,10 @@
  * document is live). Session data is the photo's `DocumentSlice`.
  *
  * ONE ownership rule: the registry says WHICH photo is active; the store says what is LIVE; they are only ever changed together,
- * and a disagreement is a refusal, never a repair. Concretely:
+ * and a disagreement is a refusal, never a repair. For Add Photo and for a switch, leaving the shell included, the point of no
+ * return is the store naming the new photo as live (PEWORK-1500): a fault after that is reported and the registry keeps the
+ * photo; a fault before it changes nothing. Parking is not covered: a PARK_LIVE_DOCUMENT dispatch that acts and then throws
+ * still rolls the registry back. No known route does that. Concretely:
  *  - `addPhoto` makes a new photo live (REPLACE_DOCUMENT, retaining the outgoing one) and registers it as the active session in one
  *    registry step, after saving the outgoing photo's latest slice into its own session;
  *  - a switch saves the outgoing photo's latest slice, then dispatches SWITCH_DOCUMENT with the target's saved slice, and proves
@@ -205,25 +208,40 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
   const failedReleases = new Set<string>();
   /** Puts back what each parked photo had on screen, by document id. */
   const parkedViews = new Map<string, () => void>();
+  /** For a fault after the store took a change. Throwing it would undo or misreport what has already happened. */
+  function reportAccepted(error: unknown): void {
+    console.error('The photo changed, but a later step failed', error);
+  }
+  /** Shows or clears what a photo has on screen. The photos have moved by now, so a fault here is only reported. */
+  function attemptView(step: (() => void) | undefined): void {
+    try {
+      step?.();
+    } catch (error) {
+      reportAccepted(error);
+    }
+  }
   /** Another photo has become live: shows what it had on screen, or a clean start. `departed` is the photo it replaced. */
   function exchangeView(arrivedId: string, departed?: Readonly<{ documentId: string; view?: () => void }>): void {
     if (departed?.view) parkedViews.set(departed.documentId, departed.view);
     const restore = parkedViews.get(arrivedId) ?? host.resetPhotoView;
     parkedViews.delete(arrivedId);
-    restore?.();
+    attemptView(restore);
   }
   const canTransition = () => host.canTransition?.() ?? true;
   /** Makes a prepared photo live and proves that the store took it. Throws otherwise, inside the switch's transaction. */
   function publishLive(incoming: DocumentSlice, target: SessionRecord<PhotoSlot>): void {
     // The incoming slice is about to be live, so its registry copy goes. A refused switch restores it with the transaction.
     registry.update(target.id, { data: livePhotoSlot(incoming) });
+    const accepted = () => host.getCurrentState().documentId === target.data.documentId;
     try {
       host.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming } });
-    } finally {
-      // Whatever is still decoding was asked for before this photo was live; published now it would replace it.
-      if (host.getCurrentState().documentId === target.data.documentId) overtakeDocumentImports();
+    } catch (error) {
+      if (!accepted()) throw error;
+      reportAccepted(error);
     }
-    if (host.getCurrentState().documentId !== target.data.documentId) throw new Error('the store refused the switch');
+    if (!accepted()) throw new Error('the store refused the switch');
+    // Whatever is still decoding was asked for before this photo was live; published now it would replace it.
+    overtakeDocumentImports();
     // Published: its memory now waits for the paint, and no later request may return it.
     releasePreparing = null;
   }
@@ -377,7 +395,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     }
     // An import still decoding was asked for on the photo that just left; it may not publish into the shell.
     overtakeDocumentImports();
-    host.resetPhotoView?.();
+    attemptView(host.resetPhotoView);
     // A step of its own: a release that fails must not undo the park, since the store cannot make this photo live again.
     try {
       if (!closeParked(record.id, documentId)) return { ok: false, reason: 'closed' };
@@ -489,7 +507,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       }
       if (host.getCurrentState().documentId === record.data.documentId) return { ok: false, reason: 'store-refused' };
       workspace.close(record.id);
-      host.resetPhotoView?.();
+      attemptView(host.resetPhotoView);
       return { ok: true, closedId: record.id, activeId: null };
     }
     const neighbor = closeNeighbor(record.id);
