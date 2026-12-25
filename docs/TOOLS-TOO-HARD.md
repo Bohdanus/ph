@@ -489,16 +489,26 @@ and dragging **control points** reshapes the curve, up to **14** of them, with p
 presets, an on-image adjustment tool, and a histogram behind the graph.
 <https://helpx.adobe.com/photoshop/using/curves-adjustment.html>
 
-**What this app does.** Nothing. `Image ▸ Adjustments ▸ Curves` is a **disabled** menu item
-(`DesktopHeader.tsx` — `ADJUSTMENTS_ITEMS`'s `{ label: 'Curves' }` entry). There is no curve type, no
-control-point model, and no evaluator anywhere in `src`.
+**What this app does.** A partial Curves. `Image ▸ Adjustments ▸ Curves` is an enabled menu item
+(`DesktopHeader.tsx` — `ADJUSTMENTS_ITEMS`'s `{ label: 'Curves', toolName: 'curves' }` entry) that opens a
+panel with a composite RGB curve and one curve each for red, green and blue, edited as draggable points
+on a plot: up to 14 added points plus the two ends, joined by a monotone cubic spline
+(`src/util/pchip-curve.ts`) that cannot overshoot between points, and baked into three 8-bit lookup
+tables (`src/util/curves-adjust.ts`). Apply commits one raster history state to the active layer, clipped
+to the active selection, and empties the panel. It is destructive, as the menu command is in Photoshop;
+there is no adjustment layer. **Not built:** the Preset menu, Auto, the on-image adjustment tool, the
+three eyedroppers, Show Clipping, the histogram behind the graph, numeric readouts, and a live preview
+(the adjustment is computed once, on Apply). The end points cannot slide horizontally. It works on 8-bit
+sRGB values only. The order in which the composite curve and the channel curves combine (composite first)
+is an unverified assumption: no Adobe statement was found.
 
-**Why it is too hard.** Curves is the same missing primitive as Levels with a worse control surface: a
-monotone spline through N points, evaluated per input level, per channel. The evaluator is a day; the
-editor — draggable points on a graph over a live histogram, with channel switching, numeric readouts
-and preset curves — is the work, and it needs the same histogram as the Levels entry above.
+**Why the rest is too hard.** The evaluator and the point editor exist now. What is left is everything
+around the curve: a live histogram behind the graph (the same missing primitive as the Levels entry
+above), a live preview of an adjustment that is only computed on Apply, and the on-image tool and
+eyedroppers, which read the pixel under the pointer.
 
-**What the app does instead.** The disabled item. Nothing is rendered inert, so nothing pretends.
+**What the app does instead.** The destructive Apply above. The other `Image ▸ Adjustments` items stay
+disabled; nothing is rendered inert, so nothing pretends.
 
 ### Adjustment layers, and the Properties panel that edits them
 

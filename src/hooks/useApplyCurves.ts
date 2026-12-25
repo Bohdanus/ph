@@ -88,7 +88,15 @@ export const useApplyCurves = () => {
       }
 
       const toolArgs: CurvesToolArgs = { toolName: 'curves', curves: normalized, ...(selection ? { selection } : {}) };
-      const committed = await updateLayerByTool({ id: target.id, toolArgs });
+      let committed: boolean;
+      try {
+        committed = await updateLayerByTool({ id: target.id, toolArgs });
+      } catch (error) {
+        // A throw from the store would otherwise reject the promise the panel does not await, so
+        // neither the user nor the panel's restore of the curve would ever see it.
+        console.error(`Curves could not be applied to layer ${target.id}`, error);
+        return { ok: false, refusal: rasterCommandFailure('curves', 'commit-refused') };
+      }
       return committed ? RASTER_COMMAND_OK : { ok: false, refusal: rasterCommandFailure('curves', 'commit-refused') };
     },
     [activeLayerId, activeSelectionId, layers, previewLayers, selections, updateLayerByTool]
@@ -96,12 +104,26 @@ export const useApplyCurves = () => {
 
   const applyCurves = useCallback(
     async (curves: CurvesAdjustment): Promise<RasterCommandResult> => {
-      const result = await run(curves);
+      let result: RasterCommandResult;
+      try {
+        result = await run(curves);
+      } catch (error) {
+        // Whatever threw outside the layer edit (reading the selection, normalising) is still a refusal
+        // the panel can restore from and the notice can show, never a rejection nobody awaits.
+        console.error('Curves could not be applied', error);
+        result = { ok: false, refusal: rasterCommandFailure('curves', 'commit-refused') };
+      }
       record(result, scope);
       return result;
     },
     [record, run, scope]
   );
 
-  return { applyCurves, refusal, status: refusal ?? failure };
+  // What a late refusal must still match to be put back: the document (its id and its revision, since
+  // a replacement document may reuse the id) and the layer it was pressed on. The history position is
+  // left out on purpose: a commit is also refused because history moved under it, and then the user's
+  // curve is exactly what should come back.
+  const fence = JSON.stringify([documentId, documentRevision, activeLayerId]);
+
+  return { applyCurves, refusal, status: refusal ?? failure, fence };
 };
