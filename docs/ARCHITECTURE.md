@@ -104,8 +104,10 @@ trusting a figure stored here.
   outside React against the current state before `rawDispatch`, so a second
   dispatch in the same batch sees the first transition.
 - **The workspace shell** is the state with no live document while others are
-  parked. `PARK_LIVE_DOCUMENT` enters it; nothing in production dispatches it
-  yet. `dispatchAction()` then refuses every kind that `SHELL_ACTION_POLICY` does
+  parked. `PARK_LIVE_DOCUMENT` enters it, dispatched only by
+  `closeActiveWithoutNeighbor()` in `src/contexts/store-workspace.ts`, which closes
+  the active photo without the memory a neighbour would need. `activateFromShell()`
+  is the only way back. No control calls either yet. `dispatchAction()` then refuses every kind that `SHELL_ACTION_POLICY` does
   not allow, `REPLACE_DOCUMENT` included, so no route can publish a document that
   no session owns.
 

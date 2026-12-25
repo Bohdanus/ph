@@ -143,3 +143,14 @@ Two ownership rules the session owner now keeps:
 - **Only accepted state is parked (PEWORK-1419).** Adding a photo, and any replacement that retains the outgoing document,
   is refused while a History navigation of the live photo is still pending, as switching and closing it already were.
   Closing an unrelated parked photo and a replacement that discards the outgoing document are not held up.
+
+Memory rules for showing a parked photo (PEWORK-581). They apply only while a workspace memory ledger is active:
+
+- **Closing the active photo asks first.** An ordinary close reserves what showing the neighbour takes before it switches. A
+  denial leaves the photo active and unchanged; it never turns into a close without a neighbour, which only the user may ask
+  for. Plain switching between photos is not admitted yet.
+- **The estimate counts every display canvas.** No ledger entry covers the canvases on screen, so `activation-admission.ts`
+  counts them in full, old and new, and deducts nothing that is about to be freed. The reservation is returned after the
+  photo is painted.
+- **A failed release keeps the photo open.** Leaving the screen and releasing are two registry steps, so a photo whose release
+  failed stays listed, cannot be activated, and can be closed again.

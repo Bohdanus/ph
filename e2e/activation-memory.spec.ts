@@ -1,0 +1,271 @@
+import { mkdir } from 'node:fs/promises';
+import path from 'node:path';
+import sharp from 'sharp';
+import { expect, test, type Page, type TestInfo } from './fixtures/extended-test';
+import { INTEGRATION_TEST_TIMEOUT_MS } from './export/helpers';
+import { getWorkspaceCanvas } from './helpers/canvas-helpers';
+import { getUndoButton } from './helpers/history-helpers';
+import { clickToolButton } from './helpers/toolbar-helpers';
+
+/**
+ * PEWORK-581: what putting a parked photo on screen really allocates, against what `activation-admission.ts` reserves for it.
+ * Every RGBA8 surface the page creates is counted by its size from the moment its size is set until the page itself sets it to
+ * nothing or closes it. A canvas resized in place counts at both sizes while it is resized. That is the page's own account of
+ * its surfaces, not the browser's or the GPU's memory.
+ */
+type Meter = {
+  live: number;
+  peak: number;
+  log: string[];
+  reset: () => void;
+};
+type Photos = Readonly<{ active: readonly [number, number]; parked: readonly [number, number]; text?: boolean }>;
+type MeterWindow = Window & { __surfaceMeter: Meter };
+type Workspace = {
+  workspace: { getSnapshot: () => { activeId: string | null; sessions: { id: string; data: unknown }[] } };
+  closePhoto: (id: string, decide: () => Promise<'discard'>) => Promise<{ ok: boolean }>;
+  closeActiveWithoutNeighbor: (id: string) => { ok: boolean };
+  activateFromShell: (id: string) => Promise<{ ok: boolean }>;
+};
+
+function installSurfaceMeter() {
+  const meter: Meter = {
+    live: 0,
+    peak: 0,
+    log: [],
+    reset() {
+      meter.peak = meter.live;
+      meter.log = [];
+    },
+  };
+  (window as unknown as MeterWindow).__surfaceMeter = meter;
+  const sizes = new WeakMap<object, number>();
+  const measure = (surface: object, kind: string, bytes: number) => {
+    const before = sizes.get(surface) ?? 0;
+    if (before === bytes) return;
+    // The old backing is still there while the new one is made.
+    meter.peak = Math.max(meter.peak, meter.live + bytes);
+    meter.live += bytes - before;
+    sizes.set(surface, bytes);
+    if (bytes > 65536 || before > 65536) meter.log.push(`${kind} ${before}->${bytes} live=${meter.live}`);
+  };
+  for (const [prototype, kind] of [
+    [HTMLCanvasElement.prototype, 'canvas'],
+    [OffscreenCanvas.prototype, 'offscreen'],
+  ] as const) {
+    for (const side of ['width', 'height'] as const) {
+      const native = Object.getOwnPropertyDescriptor(prototype, side)!;
+      Object.defineProperty(prototype, side, {
+        ...native,
+        set(this: HTMLCanvasElement, value: number) {
+          native.set!.call(this, value);
+          measure(this, `${kind}[${this.dataset?.testid ?? ''}]`, this.width * this.height * 4);
+        },
+      });
+    }
+  }
+  window.OffscreenCanvas = new Proxy(OffscreenCanvas, {
+    construct(target, args, newTarget) {
+      const canvas = Reflect.construct(target, args, newTarget) as OffscreenCanvas;
+      measure(canvas, 'offscreen', canvas.width * canvas.height * 4);
+      return canvas;
+    },
+  });
+  const createBitmap = window.createImageBitmap;
+  window.createImageBitmap = async (...args: unknown[]) => {
+    const bitmap = await (createBitmap as (...input: unknown[]) => Promise<ImageBitmap>)(...args);
+    measure(bitmap, 'bitmap', bitmap.width * bitmap.height * 4);
+    return bitmap;
+  };
+  const close = ImageBitmap.prototype.close;
+  ImageBitmap.prototype.close = function () {
+    close.call(this);
+    measure(this, 'bitmap', 0);
+  };
+  for (const prototype of [CanvasRenderingContext2D.prototype, OffscreenCanvasRenderingContext2D.prototype]) {
+    const read = prototype.getImageData;
+    prototype.getImageData = function (this: CanvasRenderingContext2D, ...args: Parameters<typeof read>) {
+      const pixels = read.apply(this, args);
+      measure(pixels, 'readback', pixels.data.byteLength);
+      return pixels;
+    } as typeof read;
+  }
+}
+
+const CASES = [
+  { name: 'the same size', active: [1000, 800], parked: [1000, 800] },
+  { name: 'larger', active: [500, 400], parked: [1000, 800] },
+  { name: 'smaller', active: [1000, 800], parked: [500, 400] },
+  { name: 'turned a quarter', active: [400, 1000], parked: [1000, 400] },
+  { name: 'the same size with a text layer', active: [1000, 800], parked: [1000, 800], text: true },
+] as const;
+
+for (const ratio of [1, 2]) {
+  test.describe(`at ${ratio}x`, () => {
+    test.use({ deviceScaleFactor: ratio });
+    for (const photos of CASES) {
+      for (const way of ['neighbor', 'shell'] as const) {
+        test(`${way}: showing a photo that is ${photos.name} stays within its estimate`, async ({ page }, testInfo) => {
+          test.setTimeout(INTEGRATION_TEST_TIMEOUT_MS);
+          await openPhotos(page, testInfo, photos);
+          const result = await measureActivation(page, way, ratio);
+          await testInfo.attach('surfaces.json', {
+            body: JSON.stringify(result, null, 2),
+            contentType: 'application/json',
+          });
+
+          expect(result.outcome).toMatchObject({ ok: true });
+          expect(result.allocated, result.log.join('\n')).toBeLessThanOrEqual(result.estimate);
+          // The staging canvas and its copy at least: a meter that saw nothing would pass the line above.
+          expect(result.allocated).toBeGreaterThan(result.shown);
+        });
+      }
+    }
+  });
+}
+
+/** The photo that is activated is B, opened first and parked; A is active on top of it. */
+async function openPhotos(page: Page, testInfo: TestInfo, { active: a, parked: b, ...photo }: Photos) {
+  await page.addInitScript(installSurfaceMeter);
+  await page.route('**/src/contexts/second-photo-open-admission.ts*', (route) =>
+    route.fulfill({ status: 200, contentType: 'text/javascript', body: ADMISSION })
+  );
+  await page.goto('/');
+  await expect(getWorkspaceCanvas(page)).toBeAttached({ timeout: 60_000 });
+  await page.evaluate(async () => {
+    const at = (modulePath: string) => new URL(modulePath, window.location.origin).href;
+    const [{ setExportMemoryPolicy }, { WorkspaceMemoryLedger }] = await Promise.all([
+      import(at('/src/contexts/export-memory-gate.ts')),
+      import(at('/src/engine/memory/architecture-workspace-memory-ledger.ts')),
+    ]);
+    setExportMemoryPolicy({
+      ledger: new WorkspaceMemoryLedger(2 ** 31),
+      canvasCopies: 1,
+      encoderCopies: 0,
+      qualified: true,
+    });
+  });
+  const dir = testInfo.outputPath(`${a.join('x')}-${b.join('x')}`);
+  await mkdir(dir, { recursive: true });
+  const file = async (label: string, [width, height]: readonly [number, number], color: string) => {
+    const target = path.join(dir, `${label}.png`);
+    await sharp({ create: { width, height, channels: 4, background: color } })
+      .png()
+      .toFile(target);
+    return target;
+  };
+  const first = page.waitForEvent('filechooser');
+  await page.getByTestId('header-file-menu-button').click();
+  await page.getByTestId('header-file-open-button').click();
+  await (await first).setFiles(await file('b', b, '#3366cc'));
+  await expect(page.getByTestId('header-file-menu-button')).toBeVisible();
+  await expect.poll(() => cornerPixel(page)).toEqual([51, 102, 204, 255]);
+  if (photo.text) {
+    await clickToolButton(page, 'text');
+    const commit = page.getByRole('button', { name: 'Commit', exact: true });
+    // The canvas may still be moving into place under the photo that was just opened, and a drag then opens no draft or loses it.
+    await expect(async () => {
+      const box = (await getWorkspaceCanvas(page).boundingBox())!;
+      await page.mouse.move(box.x + box.width * 0.35, box.y + box.height * 0.35);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width * 0.65, box.y + box.height * 0.6, { steps: 5 });
+      await page.mouse.up();
+      await commit.click({ timeout: 2000 });
+      await expect(getUndoButton(page)).toBeEnabled({ timeout: 2000 });
+    }).toPass({ timeout: 30_000 });
+  }
+  const second = page.waitForEvent('filechooser');
+  await page.getByTestId('header-file-menu-button').click();
+  await page.getByTestId('header-file-add-photo-button').click();
+  await (await second).setFiles(await file('a', a, '#cc6633'));
+  await expect(page.getByRole('tab')).toHaveCount(2);
+  await expect.poll(() => cornerPixel(page)).toEqual([204, 102, 51, 255]);
+}
+
+/** The photos are one flat colour each, so a corner tells which one is drawn, whatever lies in the middle. */
+const cornerPixel = (page: Page) =>
+  getWorkspaceCanvas(page).evaluate((canvas) =>
+    Array.from((canvas as HTMLCanvasElement).getContext('2d')!.getImageData(2, 2, 1, 1).data)
+  );
+
+const ADMISSION = `
+import { admitPngOpen } from '/src/engine/memory/open-admission.ts';
+import { getWorkspaceLedger } from '/src/contexts/open-admission-gate.ts';
+export const hasSecondPhotoOpenAdmission = () => getWorkspaceLedger() !== null;
+export const isSecondPhotoOpenFeatureEnabled = () => true;
+export async function reserveSecondPhotoOpen(file) {
+  const ledger = getWorkspaceLedger();
+  const header = new Uint8Array(await file.slice(0, 33).arrayBuffer());
+  return { ...admitPngOpen(header, ledger, { peakExtraBytes: 0 }), isCurrent: () => true };
+}
+`;
+
+/**
+ * `allocated` is the peak over what was held before, plus the display canvases on screen then, which the estimate counts because
+ * nothing else does. `shown` is those canvases alone, or for the shell the photo's own four.
+ */
+async function measureActivation(page: Page, way: 'neighbor' | 'shell', pixelRatio: number) {
+  return page.evaluate(
+    async ({ how, ratio }) => {
+      // No control for the shell exists yet, so the workspace is taken from the React tree that owns it.
+      const root = document.getElementById('root')!;
+      const key = Object.keys(root).find((name) => name.startsWith('__reactContainer$'))!;
+      type Fiber = { memoizedProps?: { value?: unknown }; child: Fiber | null; sibling: Fiber | null };
+      const find = (fiber: Fiber | null): Workspace | null => {
+        for (let node = fiber; node; node = node.sibling) {
+          const value = node.memoizedProps?.value as Workspace | undefined;
+          if (value && typeof value === 'object' && 'activateFromShell' in value) return value;
+          const inner = find(node.child);
+          if (inner) return inner;
+        }
+        return null;
+      };
+      const workspace = find((root as unknown as Record<string, Fiber>)[key]!)!;
+      const meter = (window as unknown as MeterWindow).__surfaceMeter;
+      const settle = () =>
+        new Promise<void>((resolve) => {
+          setTimeout(resolve, 700);
+        });
+      const { shellActivationBytes, neighborActivationBytes } = await import(
+        new URL('/src/contexts/activation-admission.ts', window.location.origin).href
+      );
+      const sizeOf = (canvas: HTMLCanvasElement) => canvas.width * canvas.height * 4;
+      const display = () =>
+        [...document.querySelectorAll<HTMLCanvasElement>('[data-testid="canvas-gesture-root"] canvas')]
+          .map(sizeOf)
+          .reduce((sum, bytes) => sum + bytes, 0);
+      const { activeId, sessions } = workspace.workspace.getSnapshot();
+      const { id: parked, data: target } = sessions.find((session) => session.id !== activeId)!;
+      const main = document.querySelector<HTMLCanvasElement>('[data-testid="workspace-canvas"]')!;
+      const outgoingSize = { width: main.width / ratio, height: main.height / ratio };
+      const outgoing = { totalSize: outgoingSize, documentFrame: { x: 0, y: 0, ...outgoingSize } };
+      let outcome: { ok: boolean };
+      let before: number;
+      let onScreen: number;
+      if (how === 'shell') {
+        workspace.closeActiveWithoutNeighbor(activeId!);
+        await settle();
+        onScreen = display();
+        before = meter.live;
+        meter.reset();
+        outcome = await workspace.activateFromShell(parked);
+      } else {
+        onScreen = display();
+        before = meter.live;
+        meter.reset();
+        outcome = await workspace.closePhoto(activeId!, async () => 'discard');
+      }
+      await settle();
+      return {
+        outcome,
+        estimate: (how === 'shell'
+          ? shellActivationBytes(target, ratio)
+          : neighborActivationBytes(outgoing, target, ratio)) as number,
+        allocated: meter.peak - before + onScreen,
+        shown: how === 'shell' ? display() : onScreen,
+        log: meter.log,
+      };
+    },
+    { how: way, ratio: pixelRatio }
+  );
+}

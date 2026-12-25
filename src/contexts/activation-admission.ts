@@ -1,0 +1,119 @@
+/**
+ * PEWORK-581: may a parked photo be put on screen? Asked before anything is allocated, on the shared workspace ledger.
+ * The bytes are a planning estimate over RGBA8 surfaces in device pixels, not a promise about what a browser holds.
+ * `e2e/activation-memory.spec.ts` holds it against what the page really allocates.
+ */
+import {
+  LedgerError,
+  checkedAdd,
+  checkedMul,
+  rgba8Bytes,
+  type WorkspaceMemoryLedger,
+} from '../engine/memory/architecture-workspace-memory-ledger.ts';
+import { currentDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
+import type { DocumentSlice } from './document-slice.ts';
+import { documentFrameSize } from './document-frame.ts';
+import type { Size } from './general-types.ts';
+import { isToolSourceRematerializedAtBounds } from './layer-types.ts';
+import { getWorkspaceLedger } from './open-admission-gate.ts';
+
+export type PhotoDisplaySize = Pick<DocumentSlice, 'totalSize' | 'documentFrame'>;
+/** A photo to put on screen: its size, and the layers that are drawn. */
+export type PhotoToShow = PhotoDisplaySize & Pick<DocumentSlice, 'layers'>;
+
+/** The document canvas, the tool and rectangle overlays, and the marching ants. No ledger entry covers any of them. */
+const DISPLAY_CANVASES = 4;
+
+/**
+ * The backing size of a photo's display canvases. The document canvas follows the frame and the overlays follow the size; they
+ * normally agree, and the larger side counts when they do not.
+ */
+function displaySize(photo: PhotoDisplaySize, ratio: number): Size {
+  const frame = documentFrameSize(photo.documentFrame);
+  const side = (size: number, framed: number) => Math.max(1, Math.round(Math.max(size, framed) * ratio));
+  return {
+    width: side(photo.totalSize.width, frame.width),
+    height: side(photo.totalSize.height, frame.height),
+  };
+}
+
+/** Text and shapes are drawn again from their source, each on a surface of its own that only garbage collection may free. */
+function redrawnLayerBytes(layers: PhotoToShow['layers'], ratio: number): number {
+  let bytes = 0;
+  for (const { visible, source, pos } of Object.values(layers)) {
+    if (!visible || source?.kind !== 'tool' || !isToolSourceRematerializedAtBounds(source.args.toolName)) continue;
+    if (!(pos.width > 0 && pos.height > 0)) continue;
+    bytes = checkedAdd(bytes, rgba8Bytes(Math.ceil(pos.width * ratio), Math.ceil(pos.height * ratio)));
+  }
+  return bytes;
+}
+
+/**
+ * With nothing on screen: the four display canvases, then the compositor's staging canvas and its copy of the canvas it
+ * replaces, which by then already has the new size.
+ */
+export function shellActivationBytes(target: PhotoToShow, ratio: number): number {
+  const { width, height } = displaySize(target, ratio);
+  return checkedAdd(
+    checkedMul(rgba8Bytes(width, height), DISPLAY_CANVASES + 2),
+    redrawnLayerBytes(target.layers, ratio)
+  );
+}
+
+/**
+ * With `outgoing` on screen: its four display canvases, the compositor's staging canvas at the new size and its copy of the
+ * document canvas at the old one. Canvases of another size are resized in place, which makes four new backings; what they
+ * replace is not deducted. Width is set before height, so one of them passes through the new width at the old height.
+ */
+export function neighborActivationBytes(outgoing: PhotoDisplaySize, target: PhotoToShow, ratio: number): number {
+  const from = displaySize(outgoing, ratio);
+  const to = displaySize(target, ratio);
+  const oldBytes = rgba8Bytes(from.width, from.height);
+  const newBytes = rgba8Bytes(to.width, to.height);
+  const resized =
+    from.width === to.width && from.height === to.height
+      ? 0
+      : checkedAdd(checkedMul(newBytes, DISPLAY_CANVASES - 1), Math.max(newBytes, rgba8Bytes(to.width, from.height)));
+  return [
+    checkedMul(oldBytes, DISPLAY_CANVASES + 1),
+    newBytes,
+    resized,
+    redrawnLayerBytes(target.layers, ratio),
+  ].reduce(checkedAdd);
+}
+
+/** `release` returns the memory; calling it again does nothing. */
+export type ActivationAdmission = Readonly<{ ok: true; release: () => void }> | Readonly<{ ok: false }>;
+
+const UNGATED: ActivationAdmission = Object.freeze({ ok: true, release: () => undefined });
+
+function admit(estimate: (ratio: number) => number): ActivationAdmission {
+  const ledger: WorkspaceMemoryLedger | null = getWorkspaceLedger();
+  if (!ledger) return UNGATED;
+  let bytes: number;
+  try {
+    bytes = estimate(currentDevicePixelRatio());
+  } catch (error) {
+    // A size that cannot be counted cannot be admitted.
+    if (error instanceof LedgerError) return { ok: false };
+    throw error;
+  }
+  const granted = ledger.tryReserve(0, bytes);
+  if (!granted.ok) return { ok: false };
+  let held = true;
+  return {
+    ok: true,
+    release: () => {
+      if (!held) return;
+      held = false;
+      granted.reservation.fail();
+    },
+  };
+}
+
+/** For a photo made active while none is. */
+export const admitShellActivation = (target: PhotoToShow) => admit((ratio) => shellActivationBytes(target, ratio));
+
+/** For the neighbour that replaces a photo about to be closed. */
+export const admitNeighborActivation = (outgoing: PhotoDisplaySize, target: PhotoToShow) =>
+  admit((ratio) => neighborActivationBytes(outgoing, target, ratio));

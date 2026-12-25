@@ -7,7 +7,9 @@
 // AssetRegistry (RELEASE_PARKED_DOCUMENT and CLOSE_LIVE_DOCUMENT dispose documents through it) and the REAL ledger + ticket.
 // Seeded random sequences of: open (reserve), adopt, adopt after the document was closed, adopt with a stale generation,
 // size mismatch, fail, cancel then settle, switch, rapid double switch, close (discard or cancel, parked or active), pending
-// close invalidated by owner cleanup, pending switch invalidated by owner cleanup, a busy gate, dirty edits.
+// close invalidated by owner cleanup, pending switch invalidated by owner cleanup, a busy gate, dirty edits. PEWORK-581 adds:
+// an ordinary close denied for lack of memory, closing the active photo without a neighbour, and every operation above tried
+// from the workspace shell that leaves, plus the activation that ends it. The ledger is the installed workspace ledger.
 // ORACLE: its own arithmetic. After EVERY step: ledger liveBytes, reserved bytes and open reservation count equal the model;
 // no value is negative or above the budget; the registry's sessions, active id and the live document agree with the model;
 // a photo that is dirty in the model is still dirty in the store/session (no unsaved edit is lost without an explicit
@@ -18,6 +20,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { getAssetRegistry } from '../asset-registry.ts';
 import { createStoreWorkspace } from '../store-workspace.ts';
+import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
@@ -42,9 +45,12 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-const size = { width: 64, height: 48 };
+// One pixel, so that showing a photo costs about as much as the rasters the model opens.
+const size = { width: 1, height: 1 };
 const frame = documentFrameFromSize(size);
 const BUDGET = 400;
+/** Six surfaces of one RGBA8 pixel: four display canvases, the staging canvas and the copy of the canvas it replaces. */
+const SHOW_BYTES = 24;
 
 function photoLayers(tag: string): LayersRecord {
   const make = (id: string, order: number, isBedrock: boolean): Layer =>
@@ -104,6 +110,7 @@ async function runSequence(seed: number, steps: number, stats: Record<string, nu
   const registry = getAssetRegistry();
   const releaseFailuresBefore = registry.releaseFailures.length;
   const ledger = new WorkspaceMemoryLedger(BUDGET);
+  setExportMemoryPolicy({ ledger, canvasCopies: 1, encoderCopies: 0, qualified: true });
   const { result, unmount } = renderHook(useHarness, { wrapper: StoreProvider });
   let blocked = false;
   let busyLeft = 0;
@@ -180,6 +187,15 @@ async function runSequence(seed: number, steps: number, stats: Record<string, nu
 
   /** Opens `docId` as a new live photo exactly as a route would: parks the active one, or adopts into an empty workspace. */
   function makeLive(docId: string): boolean {
+    if (activeDoc === null && photos.length > 0) {
+      // The workspace shell: neither route may leave a live photo beside the parked ones.
+      act(() => result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: replacePayload(docId) }));
+      expect(live().documentId, 'the shell publishes no document').toBe('uninitialized');
+      expect(ws.adoptLive(`${docId}.png`)).toBeNull();
+      expect(ws.addPhoto({ label: docId, payload: replacePayload(docId) }).ok).toBe(false);
+      bump('shell:open-refused');
+      return false;
+    }
     if (activeDoc === null) {
       act(() => result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: replacePayload(docId) }));
       const sessionId = ws.adoptLive(`${docId}.png`);
@@ -304,7 +320,7 @@ async function runSequence(seed: number, steps: number, stats: Record<string, nu
         [a, b] = await Promise.all([pa, pb]);
       });
       expect(a, 'the earlier of two rapid switches never publishes').toMatchObject({ ok: false, reason: 'superseded' });
-      if (blocked) expect(b.ok).toBe(false);
+      if (blocked || activeDoc === null) expect(b.ok).toBe(false);
       else if (second.docId === activeDoc) expect(b).toMatchObject({ ok: false, reason: 'already-active' });
       else {
         expect(b).toEqual({ ok: true });
@@ -320,6 +336,11 @@ async function runSequence(seed: number, steps: number, stats: Record<string, nu
     if (blocked) {
       expect(out.ok, 'a busy store refuses the switch').toBe(false);
       bump('switch:busy-refused');
+      return;
+    }
+    if (activeDoc === null) {
+      expect(out, 'a plain switch cannot leave the shell').toMatchObject({ ok: false, reason: 'publish-failed' });
+      bump('shell:switch-refused');
       return;
     }
     expect(out).toEqual({ ok: true });
@@ -345,14 +366,63 @@ async function runSequence(seed: number, steps: number, stats: Record<string, nu
       bump('close:cancel');
       return;
     }
-    expect(out.ok, `close ${target.docId}`).toBe(true);
     const index = photos.indexOf(target);
     const wasActive = target.docId === activeDoc;
+    if (wasActive && photos.length > 1 && SHOW_BYTES > BUDGET - modelLive() - modelReserved()) {
+      expect(out).toEqual({ ok: false, reason: 'neighbor-denied' });
+      bump('close:neighbour-denied');
+      return;
+    }
+    expect(out.ok, `close ${target.docId}`).toBe(true);
     if (wasActive && photos.length > 1) activeDoc = (photos[index + 1] ?? photos[index - 1])!.docId;
     else if (wasActive) activeDoc = null;
     photos.splice(index, 1);
     closedDocs.push(target.docId);
     bump(wasActive ? (photos.length === 0 ? 'close:last' : 'close:active-with-neighbour') : 'close:parked');
+  }
+
+  function opPressureClose() {
+    const target = photos.find((p) => p.docId === activeDoc);
+    if (!target) return;
+    let out!: ReturnType<typeof ws.closeActiveWithoutNeighbor>;
+    act(() => {
+      out = ws.closeActiveWithoutNeighbor(target.sessionId);
+    });
+    if (blocked) {
+      expect(out).toEqual({ ok: false, reason: 'busy' });
+      return;
+    }
+    if (photos.length === 1) {
+      expect(out).toEqual({ ok: false, reason: 'no-survivor' });
+      bump('pressure:no-survivor');
+      return;
+    }
+    expect(out).toEqual({ ok: true, closedId: target.sessionId });
+    photos.splice(photos.indexOf(target), 1);
+    closedDocs.push(target.docId);
+    activeDoc = null;
+    bump('pressure:closed');
+  }
+
+  async function opActivate() {
+    const target = photos[pick(photos.length)]!;
+    let out!: Awaited<ReturnType<typeof ws.activateFromShell>>;
+    await act(async () => {
+      out = await ws.activateFromShell(target.sessionId);
+    });
+    if (blocked) {
+      expect(out).toEqual({ ok: false, reason: 'busy' });
+      return;
+    }
+    if (SHOW_BYTES > BUDGET - modelLive() - modelReserved()) {
+      expect(out).toEqual({ ok: false, reason: 'memory-denied' });
+      bump('activate:denied');
+      return;
+    }
+    expect(out).toEqual({ ok: true });
+    activeDoc = target.docId;
+    expect(live().hasUnsavedChanges, 'the photo comes back with its own dirty flag').toBe(target.dirty);
+    bump('activate');
   }
 
   async function opCleanupDuringClose() {
@@ -383,7 +453,7 @@ async function runSequence(seed: number, steps: number, stats: Record<string, nu
   }
 
   async function opCleanupDuringSwitch() {
-    if (photos.length < 2 || blocked) return;
+    if (photos.length < 2 || blocked || activeDoc === null) return;
     const others = photos.filter((p) => p.docId !== activeDoc);
     const target = others[pick(others.length)]!;
     let open!: () => void;
@@ -420,7 +490,13 @@ async function runSequence(seed: number, steps: number, stats: Record<string, nu
     if (busyLeft > 0) busyLeft -= 1;
     const roll = pick(100);
     let op: string;
-    if (roll < 20) {
+    if (activeDoc === null && photos.length > 0 && roll % 3 === 0) {
+      op = 'activate';
+      await opActivate();
+    } else if (roll >= 98) {
+      op = 'pressure-close';
+      opPressureClose();
+    } else if (roll < 20) {
       op = 'open';
       opOpen();
     } else if (roll < 44) {
@@ -472,6 +548,7 @@ async function runSequence(seed: number, steps: number, stats: Record<string, nu
     availableBytes: BUDGET,
     cancelledBytes: 0,
   });
+  setExportMemoryPolicy(null);
   unmount();
 }
 
@@ -500,6 +577,13 @@ describe('PEWORK-628 S2 composition model: real store + workspace binding + asse
       'close:invalidated-by-cleanup',
       'close:busy-refused',
       'dirty',
+      'close:neighbour-denied',
+      'pressure:closed',
+      'pressure:no-survivor',
+      'activate',
+      'activate:denied',
+      'shell:open-refused',
+      'shell:switch-refused',
     ]) {
       expect(stats[required] ?? 0, `branch ${required} was exercised`).toBeGreaterThan(0);
     }
