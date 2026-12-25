@@ -337,6 +337,19 @@ describe('ColorReplacementToolArea', () => {
     expect(r).toBeGreaterThan(b + 30);
   });
 
+  it.each([
+    ['the chosen mode', 'luminosity', 'luminosity'],
+    ['Color when the settings carry none', undefined, 'color'],
+  ] as const)('records %s on the committed stroke', (_name, mode, recorded) => {
+    setLayer(layerWith([200, 200, 10]));
+    argsWith({ sampleColor: { r: 200, g: 200, b: 10, a: 255 }, mode });
+    const { container } = render(<ColorReplacementToolArea className="area" />);
+
+    drag(container, { x: 4, y: 4 });
+
+    expect(committed.map(({ toolArgs }) => toolArgs.mode)).toEqual([recorded]);
+  });
+
   it('reads the foreground AT THE GESTURE, not the colour the args happened to carry', () => {
     setLayer(layerWith([200, 200, 10]));
     // The args carry a STALE blue, the store says red. The commit must use the store's red: this

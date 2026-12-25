@@ -8,7 +8,11 @@ import { spotHealing } from './spotHealing.ts';
 import { healingBrush } from './healingBrush.ts';
 import { patch } from './patch.ts';
 import { colors } from './colors.ts';
-import { colorReplacement, COLOR_REPLACEMENT_MAX_STAGING_PIXELS } from './colorReplacement.ts';
+import {
+  colorReplacement,
+  COLOR_REPLACEMENT_MAX_STAGING_PIXELS,
+  validateColorReplacementArgs,
+} from './colorReplacement.ts';
 import { crop } from './crop.ts';
 import { burn, dodge } from './dodgeBurn.ts';
 import { draw, drawPaintWithSelection, type DrawToolArgs, type PaintToolArgs } from './draw.ts';
@@ -490,6 +494,7 @@ export const toolProcessors: Record<PixelToolName, ToolProcessorDefinition> = {
     // params to the registry's own union and its args to the registry's own `ToolArgs`, so the
     // signature already matches without a cast. That is what a real processor looks like.
     imageProcessor: colorReplacement,
+    validateStoredArgs: validateColorReplacementArgs,
   },
   eraser: {
     commit: 'raster',

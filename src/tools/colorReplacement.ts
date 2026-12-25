@@ -1,6 +1,14 @@
 import type { RgbaColor } from '../util/magicWand.ts';
 import type { ToolArgs } from '../contexts/tool-types.ts';
 import type { BitmapSource, Point, Size } from '../contexts/general-types.ts';
+import {
+  colorBlend,
+  hueBlend,
+  luminosityBlend,
+  saturationBlend,
+  type BlendFunction,
+  type Rgb,
+} from '../util/blend-mode-registry.ts';
 import type { CreatorToolParams, ProcessorToolParams, ToolResult } from './toolProcessors.ts';
 
 /**
@@ -25,6 +33,27 @@ export type ColorReplacementLimits = 'contiguous' | 'discontinuous';
  * than absent, so turning it on is a rendering change and not a schema change.
  */
 export type ColorReplacementSampling = 'current-layer' | 'all-layers';
+
+/**
+ * Photoshop's Mode: which components of the foreground the stroke transfers. Each is the W3C non-separable
+ * blend of that name, shared with the layer blend modes, with the pixel as backdrop and the foreground as source.
+ * Color takes hue and saturation, and Hue and Saturation take one of them; all three keep the pixel's
+ * luminosity (`lum`, weights 0.3/0.59/0.11). Luminosity takes the foreground's and keeps the pixel's colour.
+ */
+export type ColorReplacementMode = 'hue' | 'saturation' | 'color' | 'luminosity';
+
+const MODE_BLENDS: Readonly<Record<ColorReplacementMode, BlendFunction>> = {
+  hue: hueBlend,
+  saturation: saturationBlend,
+  color: colorBlend,
+  luminosity: luminosityBlend,
+};
+
+/** Photoshop's order. */
+export const COLOR_REPLACEMENT_MODES: readonly ColorReplacementMode[] = ['hue', 'saturation', 'color', 'luminosity'];
+
+/** The mode of a new stroke. */
+export const COLOR_REPLACEMENT_MODE_DEFAULT: ColorReplacementMode = 'color';
 
 /**
  * This tool uses a local 0-100 percentage input, separate from the fill tool's 0-255 input
@@ -83,6 +112,11 @@ export type ColorReplacementToolArgs = {
   color: string;
   /** Photoshop's Size: the replacement brush's radius in pixels. */
   lineWidth: number;
+  /**
+   * Absent only on a stroke recorded before Mode existed, which replays with `replaceColorPreservingLuminance`.
+   * Every new stroke carries one, so absent must not be read as the default.
+   */
+  mode?: ColorReplacementMode;
   /** 0..100. See `COLOR_REPLACEMENT_TOLERANCE_MAX`. */
   tolerance: number;
   limits: ColorReplacementLimits;
@@ -172,7 +206,16 @@ const matchesSampleColor = (
   return dr * dr + dg * dg + db * db <= distanceSquared;
 };
 
+/** Refuses a recorded `mode` that names no mode, rather than rendering it as some other one. */
+export const validateColorReplacementArgs = (args: ToolArgs): void => {
+  const { mode } = args as { mode?: unknown };
+  if (mode === undefined || COLOR_REPLACEMENT_MODES.some((known) => known === mode)) return;
+  throw new Error(`Color Replacement has no mode ${JSON.stringify(mode)}`);
+};
+
 /**
+ * The substitution of a stroke with no `mode`, kept byte for byte so those strokes replay unchanged.
+ *
  * Substitutes the replacement colour for a pixel while keeping the PIXEL's own luminance, which is
  * the whole difference between this tool and a brush: Photoshop's Color Replacement "retains the
  * texture and shading of the image", so a lit sphere stays lit after the colour changes.
@@ -214,24 +257,35 @@ export const replaceColorPreservingLuminance = (
   ];
 };
 
+/** A pixel's colour at full strength, in 0..255 and not yet rounded. */
+type Substitution = (red: number, green: number, blue: number) => Rgb;
+
+const createSubstitution = (args: ColorReplacementToolArgs): Substitution => {
+  validateColorReplacementArgs(args);
+  const [replacementRed, replacementGreen, replacementBlue] = parseHexColor(args.color);
+
+  if (args.mode === undefined) {
+    return (red, green, blue) =>
+      replaceColorPreservingLuminance(red, green, blue, replacementRed, replacementGreen, replacementBlue);
+  }
+
+  const blend = MODE_BLENDS[args.mode];
+  const source: Rgb = [replacementRed / 255, replacementGreen / 255, replacementBlue / 255];
+  return (red, green, blue) => {
+    const [nextRed, nextGreen, nextBlue] = blend([red / 255, green / 255, blue / 255], source);
+    return [nextRed * 255, nextGreen * 255, nextBlue * 255];
+  };
+};
+
 const blendReplacementPixel = (
   red: number,
   green: number,
   blue: number,
-  replacementRed: number,
-  replacementGreen: number,
-  replacementBlue: number,
+  substitute: Substitution,
   strength: number,
   alpha: number
 ): [number, number, number] => {
-  const [replacedRed, replacedGreen, replacedBlue] = replaceColorPreservingLuminance(
-    red,
-    green,
-    blue,
-    replacementRed,
-    replacementGreen,
-    replacementBlue
-  );
+  const [replacedRed, replacedGreen, replacedBlue] = substitute(red, green, blue);
   const blend = strength * alpha;
   return [
     Math.round(replacedRed * blend + red * (1 - blend)),
@@ -369,6 +423,7 @@ export const createColorReplacementPlan = (
       `Color Replacement is limited to ${COLOR_REPLACEMENT_MAX_STAGING_PIXELS.toLocaleString()} pixels`
     );
   }
+  const substitute = createSubstitution(args);
   const data = imageData.data;
 
   const sampleColor = args.sampleColor;
@@ -464,7 +519,6 @@ export const createColorReplacementPlan = (
   // see: the brush's rim under Discontinuous, the region's boundary under Contiguous.
   const blurred = blurStrength(coverage, width, height, smoothnessRadius(args.smoothness));
 
-  const [replacementRed, replacementGreen, replacementBlue] = parseHexColor(args.color);
   let changedPixelCount = 0;
   for (let index = 0; index < blurred.length; index++) {
     // `Math.min` is what stops a sum of overlapping ones exceeding 1 at a seam.
@@ -477,9 +531,7 @@ export const createColorReplacementPlan = (
       data[dataIndex],
       data[dataIndex + 1],
       data[dataIndex + 2],
-      replacementRed,
-      replacementGreen,
-      replacementBlue,
+      substitute,
       effectiveStrength,
       alpha
     );
@@ -541,9 +593,9 @@ export const samplePixelAt = (imageData: ImageData, point: Point): RgbaColor | n
  * Writes the plan into a copy of the layer's pixels.
  *
  * `Opacity` is the strength of the substitution, not a canvas `globalAlpha`: a partially replaced
- * pixel keeps part of its ORIGINAL colour, and because the substitution preserves luminance, a
- * 50% replacement is a half-tint of the same shading rather than a half-transparent wash of a
- * solid. Exported so a test can assert the arithmetic on real `ImageData` without a canvas.
+ * pixel keeps part of its ORIGINAL colour, and because Color, Hue and Saturation preserve luminosity,
+ * a 50% replacement in those modes is a half-tint of the same shading rather than a half-transparent wash
+ * of a solid. Exported so a test can assert the arithmetic on real `ImageData` without a canvas.
  */
 export const applyColorReplacementPlan = (
   imageData: ImageData,
@@ -551,7 +603,7 @@ export const applyColorReplacementPlan = (
   args: ColorReplacementToolArgs
 ): ImageData => {
   const { data } = imageData;
-  const [replacementRed, replacementGreen, replacementBlue] = parseHexColor(args.color);
+  const substitute = createSubstitution(args);
   const alpha = clamp(Number.isFinite(args.alpha) ? args.alpha : 1, 0, 1);
 
   for (let index = 0; index < plan.strength.length; index++) {
@@ -563,16 +615,7 @@ export const applyColorReplacementPlan = (
     const green = data[dataIndex + 1];
     const blue = data[dataIndex + 2];
 
-    const [nextRed, nextGreen, nextBlue] = blendReplacementPixel(
-      red,
-      green,
-      blue,
-      replacementRed,
-      replacementGreen,
-      replacementBlue,
-      strength,
-      alpha
-    );
+    const [nextRed, nextGreen, nextBlue] = blendReplacementPixel(red, green, blue, substitute, strength, alpha);
     data[dataIndex] = nextRed;
     data[dataIndex + 1] = nextGreen;
     data[dataIndex + 2] = nextBlue;

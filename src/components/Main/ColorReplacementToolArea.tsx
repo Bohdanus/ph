@@ -9,6 +9,7 @@ import {
   readLayerImageData,
   samplePixelAt,
   COLOR_REPLACEMENT_MAX_STAGING_PIXELS,
+  COLOR_REPLACEMENT_MODE_DEFAULT,
   type ColorReplacementToolArgs,
 } from '../../tools/colorReplacement.ts';
 import type { Point } from '../../contexts/general-types.ts';
@@ -328,7 +329,13 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
     const lastPoint = points[points.length - 1];
     if (!lastPoint || lastPoint.x !== coords.x || lastPoint.y !== coords.y) points.push(coords);
 
-    const commitArgs: ColorReplacementToolArgs = { ...gestureArgs, color: current.color, points };
+    // A new stroke always records its mode: an absent one means "drawn before Mode existed" to replay.
+    const commitArgs: ColorReplacementToolArgs = {
+      ...gestureArgs,
+      mode: gestureArgs.mode ?? COLOR_REPLACEMENT_MODE_DEFAULT,
+      color: current.color,
+      points,
+    };
 
     // Whether the drag replaced anything is decided HERE, on the same pixels, with the same
     // predicate and the same settings the processor will use. A drag that matched nothing ends the

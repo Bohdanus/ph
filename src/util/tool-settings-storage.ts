@@ -2,6 +2,7 @@ import { cloneDeep } from 'lodash-es';
 
 import { savedDrawPerPen, defaultSettings, lastSavedSettings } from '../tools/settings.ts';
 import { isPaintBlendMode } from '../tools/brush.ts';
+import { COLOR_REPLACEMENT_MODES } from '../tools/colorReplacement.ts';
 import { CROP_OVERLAYS, GRID_DIVISIONS_MAX, GRID_DIVISIONS_MIN } from '../tools/crop.ts';
 import { isMarqueeStyle, isValidMarqueeRatio, isValidMarqueeSize } from '../tools/ellipticalSelection.ts';
 import { TRANSFORM_REFERENCE_POINTS } from '../contexts/affine-transform.ts';
@@ -303,6 +304,7 @@ const TOOL_FIELDS: Partial<Record<ToolName, FieldValidators>> = {
     tolerance: numberBetween(0, 100),
     smoothness: numberBetween(0, 50),
     limits: oneOf('contiguous', 'discontinuous'),
+    mode: oneOf(...COLOR_REPLACEMENT_MODES),
   },
   'magic-eraser': {
     tolerance: numberBetween(0, 255, true),

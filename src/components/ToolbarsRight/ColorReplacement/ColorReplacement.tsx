@@ -2,9 +2,12 @@ import { type ChangeEvent } from 'react';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { useStore } from '../../../contexts/StoreContext.tsx';
 import {
+  COLOR_REPLACEMENT_MODE_DEFAULT,
+  COLOR_REPLACEMENT_MODES,
   COLOR_REPLACEMENT_SMOOTHNESS_MAX,
   COLOR_REPLACEMENT_TOLERANCE_MAX,
   type ColorReplacementLimits,
+  type ColorReplacementMode,
   type ColorReplacementSampling,
   type ColorReplacementToolArgs,
 } from '../../../tools/colorReplacement.ts';
@@ -16,6 +19,13 @@ const SLIDER_CLASS = 'h-1.5 w-28 cursor-pointer appearance-none rounded-lg bg-gr
 const SELECT_CLASS =
   'rounded border border-gray-300 bg-white px-3 py-1 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-700 dark:text-white';
 const DISABLED_CLASS = 'opacity-50';
+
+const MODE_LABELS: Readonly<Record<ColorReplacementMode, string>> = {
+  hue: 'Hue',
+  saturation: 'Saturation',
+  color: 'Color',
+  luminosity: 'Luminosity',
+};
 
 const LIMITS_OPTIONS: readonly { value: ColorReplacementLimits; label: string }[] = [
   { value: 'contiguous', label: 'Contiguous' },
@@ -58,7 +68,16 @@ const ColorReplacement: ToolbarRightComponent = () => {
   const args = getToolArgs('color-replacement');
   if (!args) return null;
 
-  const { alpha, lineWidth, limits, sampling, smoothness, sampleColor, tolerance } = args as ColorReplacementToolArgs;
+  const {
+    alpha,
+    lineWidth,
+    limits,
+    mode = COLOR_REPLACEMENT_MODE_DEFAULT,
+    sampling,
+    smoothness,
+    sampleColor,
+    tolerance,
+  } = args as ColorReplacementToolArgs;
 
   const handleToleranceChange = (event: ChangeEvent<HTMLInputElement>) => {
     patchToolArgs('color-replacement', { tolerance: Number(event.target.value) });
@@ -76,6 +95,10 @@ const ColorReplacement: ToolbarRightComponent = () => {
     patchToolArgs('color-replacement', { alpha: Number(event.target.value) / 100 });
   };
 
+  const handleModeChange = (event: ChangeEvent<HTMLSelectElement>) => {
+    patchToolArgs('color-replacement', { mode: event.target.value as ColorReplacementMode });
+  };
+
   const handleLimitsChange = (event: ChangeEvent<HTMLSelectElement>) => {
     patchToolArgs('color-replacement', { limits: event.target.value as ColorReplacementLimits });
   };
@@ -86,6 +109,33 @@ const ColorReplacement: ToolbarRightComponent = () => {
 
   return (
     <div className="flex h-full flex-row items-center gap-5">
+      {/* First, where Photoshop puts its Brush Preset picker. It also keeps Size on the bar: when the row is too
+          narrow, sliders move into More from the end. */}
+      <label className={FIELD_CLASS} htmlFor="color-replacement-size">
+        Size <span className={VALUE_CLASS}>{Math.round(lineWidth)}px</span>
+        <input
+          className={SLIDER_CLASS}
+          id="color-replacement-size"
+          max="200"
+          min="1"
+          onChange={handleSizeChange}
+          step="1"
+          type="range"
+          value={Math.round(lineWidth)}
+        />
+      </label>
+
+      <label className={`${FIELD_CLASS} min-w-32`} htmlFor="color-replacement-mode">
+        Mode
+        <select className={SELECT_CLASS} id="color-replacement-mode" onChange={handleModeChange} value={mode}>
+          {COLOR_REPLACEMENT_MODES.map((value) => (
+            <option key={value} value={value}>
+              {MODE_LABELS[value]}
+            </option>
+          ))}
+        </select>
+      </label>
+
       <label className={`${FIELD_CLASS} min-w-32 ${DISABLED_CLASS}`} htmlFor="color-replacement-sampling">
         Sampling
         {/* Uncontrolled and disabled on purpose: no read path can change it, so a controlled
@@ -140,20 +190,6 @@ const ColorReplacement: ToolbarRightComponent = () => {
           step="1"
           type="range"
           value={smoothness}
-        />
-      </label>
-
-      <label className={FIELD_CLASS} htmlFor="color-replacement-size">
-        Size <span className={VALUE_CLASS}>{Math.round(lineWidth)}px</span>
-        <input
-          className={SLIDER_CLASS}
-          id="color-replacement-size"
-          max="200"
-          min="1"
-          onChange={handleSizeChange}
-          step="1"
-          type="range"
-          value={Math.round(lineWidth)}
         />
       </label>
 

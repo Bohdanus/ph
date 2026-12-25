@@ -781,6 +781,7 @@ const realBarControlIds: readonly (readonly [ToolName, readonly string[]])[] = [
     'color-replacement',
     [
       'color-replacement-limits',
+      'color-replacement-mode',
       'color-replacement-opacity',
       'color-replacement-sampling',
       'color-replacement-size',
