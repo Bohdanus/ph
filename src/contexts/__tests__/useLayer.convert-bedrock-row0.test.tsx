@@ -1,13 +1,9 @@
 // Goes next to useLayer.convert-bedrock.test.tsx (src/contexts/__tests__/). PEWORK-1345 review additions.
 //
-// OPEN DEFECT (low): a JPEG or PNG import writes its first history row as an ordinary bedrock "new layer", and that row can
-// be switched off in the History panel. Layer from Background then names a layer the replay no longer has, so the create
-// arm builds a new top layer instead of replacing one in place: with layers added before the conversion, the converted
-// image ends up above them. Nothing is lost and switching the row back on restores the stack. A PSD open starts with an
-// "open document" row, which cannot be switched off, so it is not affected.
-//
-// The `it.fails` case states the behaviour a fix should give and passes only while the defect is there: when the
-// converted image stays under the layers that were above the Background, the case starts to fail and the marker goes.
+// A JPEG or PNG import writes its first history row as an ordinary bedrock "new layer", and that row can be switched off
+// in the History panel. Layer from Background then names a layer the replay no longer has: its source says it came from
+// the Background, so it still goes under the layers that were above it. A PSD open starts with an "open document" row,
+// which cannot be switched off.
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -17,6 +13,9 @@ import { useHistory } from '../useHistory.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import { createHistoryItem } from '../history-utils.ts';
 import { createLayerSource } from '../layer-utils.ts';
+import { legacyHistoryToDurable } from '../history-adapter.ts';
+import { replayDurableDocument } from '../durable-replay.ts';
+import { AssetRegistry } from '../asset-registry.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
 
 const mockStoreAdoptLayerBitmaps = vi.hoisted(() => vi.fn());
@@ -119,12 +118,30 @@ describe('Layer from Background after the opening row is switched off', () => {
     expect(stack(result.current.store.layers)).toEqual([background, lower, upper]);
   });
 
-  it.fails('DEFECT: the converted image stays under the layers that were above the Background', async () => {
+  it('keeps the converted image under the layers that were above the Background', async () => {
     const { result, background, lower, upper } = await importedImageWithLayers();
 
     await act(async () => result.current.history.toggleDisabled(result.current.store.history[0]!.id));
 
     expect(stack(result.current.store.layers)).toEqual([background, lower, upper]);
+  });
+
+  it('keeps it underneath in the durable document too', async () => {
+    const { result, background, lower, upper } = await importedImageWithLayers();
+    const [opening, ...rest] = result.current.store.history;
+    const registry = new AssetRegistry();
+
+    const converted = legacyHistoryToDurable([{ ...opening!, disabled: true }, ...rest], {
+      documentId: 'imported-document',
+      registry,
+      initialFrame: frame,
+    });
+    const replayed = replayDurableDocument(converted.document);
+
+    expect(converted.diagnostics.filter(({ severity }) => severity === 'error')).toEqual([]);
+    const orders = Object.entries(replayed.layers).map(([id, layer]) => [id, layer.snapshot]);
+    expect(stack(Object.fromEntries(orders))).toEqual([background, lower, upper]);
+    registry.shutdown();
   });
 
   it('an opened document row cannot be switched off, so a PSD open is not affected', async () => {

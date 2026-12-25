@@ -60,7 +60,7 @@ export function layersArrayToRecord(layersArray: Layer[]): Record<LayerId, Layer
   }, Object.create(null));
 }
 
-export const minLayerOrder = (layers: LayersRecord) => {
+export const minLayerOrder = (layers: LayerOrderRecord) => {
   const values = Object.values(layers);
   if (values.length === 0) return 0;
   return values.reduce((min, layer) => Math.min(min, layer.order), Infinity);
@@ -247,10 +247,12 @@ export function deriveLayerNameAndOrder(
   const maxOrder = maxLayerOrder(layers);
   // A create naming a layer that is already there replaces it where it sits (Layer from Background).
   const replaced = layerId !== undefined && Object.hasOwn(layers, layerId) ? layers[layerId] : undefined;
+  // With the Background's opening row switched off there is nothing to replace: it still goes underneath.
+  const underneath = source.kind === 'image' && source.fromBackground === true && Object.keys(layers).length > 0;
   const order =
     insertAfterLayerId !== undefined
       ? orderImmediatelyAfter(layers, insertAfterLayerId)
-      : (replaced?.order ?? maxOrder + 1);
+      : (replaced?.order ?? (underneath ? minLayerOrder(layers) - 1 : maxOrder + 1));
   const existingNames = new Set(Object.values(layers).flatMap((layer) => (layer.name ? [layer.name] : [])));
   const baseName = getNameFromSource(source);
   let nameOrder = Math.max(1, Math.ceil(maxOrder + 1));
