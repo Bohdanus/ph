@@ -160,14 +160,26 @@ function artifactIdentityMatches(artifact, workflowRunId, headSha) {
   );
 }
 
+/**
+ * Judge one exact-name row. Identity and metadata come first: neither expiry nor presence means anything for a row that
+ * fails them. Only `expired` and a well-formed empty row (`missing`) say the artifact is not there.
+ */
+function artifactState(artifact, workflowRunId, headSha) {
+  if (!artifactIdentityMatches(artifact, workflowRunId, headSha)) return 'identity-mismatch';
+  if (
+    typeof artifact.expired !== 'boolean' ||
+    !Number.isSafeInteger(artifact.size_in_bytes) ||
+    artifact.size_in_bytes < 0
+  ) {
+    return 'metadata-malformed';
+  }
+  if (artifact.expired) return 'expired';
+  return artifact.size_in_bytes > 0 ? 'present' : 'missing';
+}
+
 function exactArtifact(artifacts, name, workflowRunId, headSha) {
   return artifacts.find(
-    (artifact) =>
-      artifact?.name === name &&
-      artifact.expired === false &&
-      Number.isSafeInteger(artifact.size_in_bytes) &&
-      artifact.size_in_bytes > 0 &&
-      artifactIdentityMatches(artifact, workflowRunId, headSha)
+    (artifact) => artifact?.name === name && artifactState(artifact, workflowRunId, headSha) === 'present'
   );
 }
 
@@ -269,17 +281,9 @@ function findSourceBoundary({ repo, attempt, getJson }) {
   if (inventory.state === 'incomplete') return { boundary: 'incomplete', reason: inventory.reason };
   const [artifact] = inventory.exact;
   if (!artifact) return { boundary: 'missing' };
-  // Identity and metadata come first: neither expiry nor presence means anything for a row that fails them.
-  if (!artifactIdentityMatches(artifact, attempt.runId, attempt.headSha)) return { boundary: 'identity-mismatch' };
-  if (
-    typeof artifact.expired !== 'boolean' ||
-    !Number.isSafeInteger(artifact.size_in_bytes) ||
-    artifact.size_in_bytes < 0
-  ) {
-    return { boundary: 'incomplete', reason: 'artifact-metadata-malformed' };
-  }
-  if (artifact.expired) return { boundary: 'expired' };
-  return { boundary: artifact.size_in_bytes > 0 ? 'present' : 'missing' };
+  const state = artifactState(artifact, attempt.runId, attempt.headSha);
+  if (state === 'metadata-malformed') return { boundary: 'incomplete', reason: 'artifact-metadata-malformed' };
+  return { boundary: state };
 }
 
 function trustedObserverRuns({ repo, workflowId, attempt, runs }) {
@@ -306,8 +310,9 @@ function hasObserverReport({ repo, attempt, observer, getJson, maxObserverAttemp
   // An exact usable attempt anywhere in the scanned history of ONE observer wins, even if another attempt's
   // inventory is unreadable (the retry cap is checked first, and across observers an unresolved one still marks
   // the run incomplete: both conservative, neither can produce a pass). An
-  // attempt whose inventory is ambiguous or incomplete is NOT known absent: it is remembered and, when nothing
-  // usable turns up, reported as incomplete with its own reason instead of as a missing artifact.
+  // attempt whose inventory is ambiguous or incomplete, or whose exact-name row has the wrong identity or malformed
+  // metadata, is NOT known absent: it is remembered and, when nothing usable turns up, reported as incomplete with its
+  // own reason instead of as a missing artifact.
   let unresolved = null;
   for (let observerAttempt = 1; observerAttempt <= observerAttemptCount; observerAttempt += 1) {
     const name =
@@ -324,8 +329,12 @@ function hasObserverReport({ repo, attempt, observer, getJson, maxObserverAttemp
       unresolved ??= inventory.state === 'ambiguous' ? 'observer-artifact-ambiguous' : `observer-${inventory.reason}`;
       continue;
     }
-    if (exactArtifact(inventory.exact, name, observer.id, attempt.headSha)) {
-      return { present: true, incomplete: false, observerAttempt };
+    const [artifact] = inventory.exact;
+    if (!artifact) continue;
+    const state = artifactState(artifact, observer.id, attempt.headSha);
+    if (state === 'present') return { present: true, incomplete: false, observerAttempt };
+    if (state === 'identity-mismatch' || state === 'metadata-malformed') {
+      unresolved ??= `observer-artifact-${state}`;
     }
   }
   if (unresolved) return { present: false, incomplete: true, reason: unresolved };

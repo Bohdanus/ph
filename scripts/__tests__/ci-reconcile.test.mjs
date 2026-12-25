@@ -487,6 +487,9 @@ describe('artifact inventory integrity (PEWORK-1266)', () => {
     ['a row with an empty name', [{ id: 900, name: '' }]],
     ['an unrelated row with no id', [{ name: 'unrelated' }]],
     ['a valid exact row beside an empty object', [boundaryArtifact(), {}]],
+    ['a valid exact row beside an unrelated null name', [boundaryArtifact(), { id: 900, name: null }]],
+    ['a valid exact row beside an unrelated numeric name', [boundaryArtifact(), { id: 900, name: 42 }]],
+    ['a valid exact row beside an unrelated object name', [boundaryArtifact(), { id: 900, name: {} }]],
   ])('treats %s as a malformed source inventory, never as an absent or present receipt', (_label, entries) => {
     const report = inventoryRun({ sourceFor: () => entries });
 
@@ -539,6 +542,81 @@ describe('artifact inventory integrity (PEWORK-1266)', () => {
     expect(kinds(report)).not.toContain('source-boundary-missing');
     expect(kinds(report)).not.toContain('source-boundary-expired');
     expect(report.status).toBe('incomplete');
+  });
+
+  it('names malformed metadata when a matching row has no expired flag', () => {
+    const report = inventoryRun({ sourceFor: () => [boundaryArtifact({ expired: undefined })] });
+
+    expect(report.issues.find((entry) => entry.kind === 'source-boundary-incomplete').detail).toContain(
+      'artifact-metadata-malformed'
+    );
+  });
+
+  it('matches artifact head SHAs without regard to letter case', () => {
+    const upper = (runId) => ({ workflow_run: { id: runId, head_sha: HEAD.toUpperCase(), head_branch: 'main' } });
+    const report = inventoryRun({
+      sourceFor: () => [boundaryArtifact(upper(10))],
+      observerFor: () => [reportArtifact(upper(30))],
+    });
+
+    expect(report.status).toBe('pass');
+    expect(report.issues).toEqual([]);
+  });
+
+  describe('an exact-name observer artifact that cannot be used (PEWORK-1467)', () => {
+    const observerRow = (overrides) => inventoryRun({ observerFor: () => [reportArtifact(overrides)] });
+    const elsewhere = (overrides) => ({ workflow_run: { id: 30, head_sha: HEAD, head_branch: 'main', ...overrides } });
+    const identity = 'observer-artifact-identity-mismatch';
+    const metadata = 'observer-artifact-metadata-malformed';
+
+    it.each([
+      ['another run', elsewhere({ id: 31 }), identity],
+      ['another SHA', elsewhere({ head_sha: 'f'.repeat(40) }), identity],
+      ['another branch', elsewhere({ head_branch: 'other' }), identity],
+      ['no workflow run', { workflow_run: undefined }, identity],
+      ['an expired row for another SHA', { expired: true, ...elsewhere({ head_sha: 'f'.repeat(40) }) }, identity],
+      ['no expired flag', { expired: undefined }, metadata],
+      ['a null expired flag', { expired: null }, metadata],
+      ['a string expired flag', { expired: 'false' }, metadata],
+      ['no size', { size_in_bytes: undefined }, metadata],
+      ['a string size', { size_in_bytes: '512' }, metadata],
+      ['a negative size', { size_in_bytes: -1 }, metadata],
+      ['a fractional size', { size_in_bytes: 1.5 }, metadata],
+      ['an expired flag and no size', { expired: true, size_in_bytes: undefined }, metadata],
+    ])('is incomplete, not missing, for %s', (_label, overrides, reason) => {
+      const report = observerRow(overrides);
+
+      expect(kinds(report)).toEqual([reason]);
+      expect(report.issues[0].detail).toContain(reason);
+      expect(report).toMatchObject({ status: 'incomplete', complete: false });
+      expect(report.attemptReceipts.inspected[0]).toMatchObject({ status: 'incomplete', observer: null });
+    });
+
+    it.each([
+      ['a truly expired row', [reportArtifact({ expired: true })]],
+      ['a well-formed zero-byte row', [reportArtifact({ size_in_bytes: 0 })]],
+      ['only an unrelated row', [artifact('unrelated', 30)]],
+    ])('stays plainly missing for %s', (_label, entries) => {
+      const report = inventoryRun({ observerFor: () => entries });
+
+      expect(kinds(report)).toEqual(['analysis-artifact-missing']);
+      expect(report.status).toBe('findings');
+    });
+
+    it.each([
+      ['earlier', 1],
+      ['later', 2],
+    ])('lets a usable %s attempt win over an unusable one', (_label, usable) => {
+      const report = inventoryRun({
+        observer: observerRun({ run_attempt: 2 }),
+        observerFor: (name) => [
+          reportArtifact({ name, ...(name.endsWith(`-attempt-${usable}`) ? {} : { expired: null }) }),
+        ],
+      });
+
+      expect(report.status).toBe('pass');
+      expect(report.issues).toEqual([]);
+    });
   });
 
   it('keeps a well-formed zero-byte exact artifact a MISSING receipt', () => {
