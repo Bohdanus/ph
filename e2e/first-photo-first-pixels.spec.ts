@@ -96,6 +96,12 @@ async function expectPhoto(page: Page): Promise<void> {
     .toBe('identical');
 }
 
+/** Each test calls this itself: a navigation in a before hook would run on the hook's budget. */
+async function startEditor(page: Page): Promise<void> {
+  await page.goto('/');
+  await expect(getWorkspaceCanvas(page)).toBeVisible();
+}
+
 async function openPhoto(page: Page, testInfo: TestInfo): Promise<void> {
   const filePath = testInfo.outputPath('photo.png');
   await sharp(Buffer.from(PHOTO), { raw: { width: SIZE, height: SIZE, channels: 4 } })
@@ -134,12 +140,8 @@ async function holdOpen(page: Page) {
 }
 
 test.describe('the first photo after File > Open', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/');
-    await expect(getWorkspaceCanvas(page)).toBeVisible();
-  });
-
   test('is shown with exactly the pixels of its file', async ({ page }, testInfo) => {
+    await startEditor(page);
     await openPhoto(page, testInfo);
     await expectPhoto(page);
   });
@@ -147,6 +149,7 @@ test.describe('the first photo after File > Open', () => {
   test('is not there yet while the open is held: the canvas is still the previous document', async ({
     page,
   }, testInfo) => {
+    await startEditor(page);
     const open = await holdOpen(page);
     await openPhoto(page, testInfo);
     await open.reached();
@@ -158,6 +161,7 @@ test.describe('the first photo after File > Open', () => {
   });
 
   test('a planted stale pixel fails the comparison and is located', async ({ page }, testInfo) => {
+    await startEditor(page);
     await openPhoto(page, testInfo);
     await expectPhoto(page);
     const planted = await readCanvas(page, PLANTED);
