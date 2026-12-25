@@ -11,16 +11,40 @@ import { useStore } from './StoreContext.tsx';
 import { createStoreWorkspace, livePhotoSlot } from './store-workspace.ts';
 import { isDocumentGestureOpen } from '../hooks/document-gesture.ts';
 import { hasFilterGalleryDraftOwners } from '../hooks/filter-gallery-draft.ts';
+import { currentDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
+import { prepareDocumentSurfaces } from '../util/document-surfaces.ts';
+import { MAX_CREATABLE_DOCUMENT_PIXELS } from '../util/raster-limits.ts';
 import { hasPendingText } from '../util/typeGuards.ts';
 
 export type EditorWorkspace = ReturnType<typeof createStoreWorkspace>;
 const WorkspaceContext = createContext<EditorWorkspace | null>(null);
 
 type StoreHost = { store: ReturnType<typeof useStore>[0]; dispatch: ReturnType<typeof useStore>[1] };
+
+/** Resolves once the browser has painted what is in the page now. A hidden page paints nothing, so it only yields. */
+function nextPaint(): Promise<void> {
+  return new Promise((resolve) => {
+    if (document.visibilityState === 'hidden') setTimeout(resolve, 0);
+    // The frame's callbacks run before its paint; a task queued from one runs after it.
+    else requestAnimationFrame(() => setTimeout(resolve, 0));
+  });
+}
+
 function makeOwner(initial: StoreHost) {
   let current = initial;
   let composing = false;
+  /** The document React last committed. Null once the provider is gone. */
+  let committedId: string | null = null;
+  /** Photos published since that commit. The next one draws whichever is live by then, so it ends every wait. */
+  let awaitingCommit: (() => void)[] = [];
   return {
+    /** The canvas area has drawn the document React just committed: this provider's layout effects run after its children's. */
+    committed(documentId: string | null) {
+      committedId = documentId;
+      const waiting = awaitingCommit;
+      awaitingCommit = [];
+      for (const resolve of waiting) resolve();
+    },
     setComposing(value: boolean) {
       composing = value;
     },
@@ -47,6 +71,20 @@ function makeOwner(initial: StoreHost) {
       },
       getCurrentState: () => current.store.getCurrentState(),
       dispatch: (action) => current.dispatch(action),
+      stageSurfaces: ({ documentId, totalSize: { width, height } }) => {
+        const ratio = currentDevicePixelRatio();
+        // Such a photo can be opened and shown, but is too large to stage. It must not be stranded, so its canvases are
+        // resized in place after the switch, as an ordinary switch does. They take the same memory.
+        if (Math.round(width * ratio) * Math.round(height * ratio) > MAX_CREATABLE_DOCUMENT_PIXELS)
+          return { cancel: () => undefined };
+        const { canvasRef, toolOverlayRef, rectOverlayRef } = current.store;
+        return prepareDocumentSurfaces([canvasRef, toolOverlayRef, rectOverlayRef], documentId, width, height, ratio);
+      },
+      afterPaint: (documentId) =>
+        new Promise<void>((resolve) => {
+          if (committedId === null || committedId === documentId) resolve();
+          else awaitingCommit.push(resolve);
+        }).then(nextPaint),
     }),
   };
 }
@@ -58,6 +96,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const { workspace } = owner;
   useLayoutEffect(() => {
     owner.update({ store, dispatch });
+    owner.committed(store.documentId);
     const live = store.getCurrentState();
     if (!live.hasImage || live.documentId === 'uninitialized') return;
 
@@ -89,6 +128,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       document.removeEventListener('compositionend', end, true);
       owner.setComposing(false);
       workspace.cancelPendingOperations();
+      owner.committed(null);
     };
   }, [owner, workspace]);
   return <WorkspaceContext.Provider value={workspace}>{children}</WorkspaceContext.Provider>;

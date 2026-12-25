@@ -9,8 +9,10 @@
  *  - a switch saves the outgoing photo's latest slice, then dispatches SWITCH_DOCUMENT with the target's saved slice, and proves
  *    the store accepted it (the live id is the target's) before the switch counts. A store that refused throws, so the switcher
  *    rolls the registry back and A stays active;
- *  - `close` ends only a PARKED session and releases its assets (RELEASE_PARKED_DOCUMENT). Closing the active photo is refused
- *    here: that is the close slice (PEWORK-579), which has to prepare a neighbour first.
+ *  - `close` ends only a PARKED session and releases its assets (RELEASE_PARKED_DOCUMENT). The active photo is closed by
+ *    `closePhoto` (PEWORK-579), which prepares a neighbour first, or, when there is no memory for that and the user asks for it,
+ *    by `closeActiveWithoutNeighbor` (PEWORK-581), which leaves the workspace shell: photos open, none active, nothing live.
+ *    `activateFromShell` is the only way back from there.
  *
  * The active session holds no document content (PEWORK-1414): its slot is a `LivePhotoSlot`, and the live store is the only
  * owner of the live photo's layers, history and presentations. A full `DocumentSlice` exists only for a PARKED photo; it is
@@ -27,6 +29,8 @@
 import { captureDocumentSlice, isDocumentSlice, type DocumentSlice } from './document-slice.ts';
 import { overtakeDocumentImports } from '../hooks/useApp.ts';
 import type { Action, StoreData } from './StoreContext.tsx';
+import { admitNeighborActivation, admitShellActivation, type ActivationAdmission } from './activation-admission.ts';
+import { getWorkspaceLedger } from './open-admission-gate.ts';
 import { checkDataToken } from '../engine/workspace/session-identity.ts';
 import {
   closeSession,
@@ -41,9 +45,11 @@ import {
   checkStoreDataToken,
   checkStorePresentationToken,
   observeStoreSession,
+  UNINITIALIZED_DOCUMENT_ID,
   type StorePresentationToken,
 } from '../engine/workspace/store-session.ts';
 import type { SessionObservation, StaleReason, SynchronousResult } from '../engine/workspace/session-identity.ts';
+import type { SwitchRefusal } from '../engine/workspace/session-switch.ts';
 import { createWorkspaceStore } from '../engine/workspace/workspace-store.ts';
 
 /**
@@ -83,6 +89,13 @@ export type StoreWorkspaceHost = Readonly<{
   canTransition?: () => boolean;
   /** True while a History navigation of the live photo is not accepted yet: its cursor and layers may still be rolled back. */
   hasPendingHistory?: () => boolean;
+  /**
+   * Allocates the display canvases of a photo about to become live, without touching the ones on screen. May throw. `cancel`
+   * frees them; once the photo is live they belong to the display.
+   */
+  stageSurfaces?: (photo: DocumentSlice) => Readonly<{ cancel: () => void }>;
+  /** Resolves when the photo is on screen, or can no longer get there. Default: at once. */
+  afterPaint?: (documentId: string) => Promise<void>;
 }>;
 
 /** `history-pending`: a History navigation of the live photo is not accepted yet, so its content is not final. */
@@ -124,14 +137,70 @@ export type ClosePhotoOutcome =
         | 'edited-while-switching'
         | 'live-mismatch'
         | 'neighbor-failed'
+        /** There is no memory to show the neighbour. Nothing changed: the photo is still active. */
+        | 'neighbor-denied'
         | 'superseded'
         | 'store-refused';
     }>;
 
+export type PressureCloseOutcome =
+  | Readonly<{ ok: true; closedId: string }>
+  | Readonly<{
+      ok: false;
+      reason:
+        | 'missing-target'
+        | 'closed'
+        | 'busy'
+        | 'history-pending'
+        | 'not-active'
+        | 'live-mismatch'
+        /** It is the only open photo: `closePhoto` ends it without needing a neighbour. */
+        | 'no-survivor'
+        /** Nobody accounts for memory, so nobody could admit the way back: `closePhoto` closes it as usual. */
+        | 'no-ledger'
+        | 'store-refused';
+    }>
+  /** The photo left the screen but could not be released. It stays open, parked, and can only be closed again. */
+  | Readonly<{ ok: false; reason: 'release-failed'; error: unknown }>;
+
+export type ShellActivationOutcome =
+  | Readonly<{ ok: true }>
+  | Readonly<{
+      ok: false;
+      reason:
+        | 'busy'
+        /** A photo is active, or there is none to activate. */
+        | 'not-shell'
+        /** An earlier release of this photo failed part way: it can only be closed again. */
+        | 'release-failed'
+        | 'memory-denied'
+        /** Nobody accounts for memory, so nobody can admit it. */
+        | 'no-ledger'
+        | SwitchRefusal;
+      error?: unknown;
+    }>;
+
 export function createStoreWorkspace(host: StoreWorkspaceHost) {
   let operationEpoch = 0;
+  /** The session `activateFromShell` is bringing back. Only that one was admitted, so only that one may be published. */
+  let activating: string | null = null;
+  /** Documents whose release failed. The store keeps them parked and refuses to make them live again. */
+  const failedReleases = new Set<string>();
   const canTransition = () => host.canTransition?.() ?? true;
-  const workspace = createWorkspaceStore<PhotoSlot, DocumentSlice>({
+  /** Makes a prepared photo live and proves that the store took it. Throws otherwise, inside the switch's transaction. */
+  function publishLive(incoming: DocumentSlice, target: SessionRecord<PhotoSlot>): void {
+    // The incoming slice is about to be live, so its registry copy goes. A refused switch restores it with the transaction.
+    registry.update(target.id, { data: livePhotoSlot(incoming) });
+    try {
+      host.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming } });
+    } finally {
+      // Whatever is still decoding was asked for before this photo was live; published now it would replace it.
+      if (host.getCurrentState().documentId === target.data.documentId) overtakeDocumentImports();
+    }
+    if (host.getCurrentState().documentId !== target.data.documentId) throw new Error('the store refused the switch');
+  }
+
+  const registry = createWorkspaceStore<PhotoSlot, DocumentSlice>({
     onListenerError: host.onListenerError,
     prepare: async (target, signal) => {
       if (!canTransition()) throw new Error('document transition is busy');
@@ -144,18 +213,32 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       const live = host.getCurrentState();
       if (live.documentId !== outgoing.data.documentId) throw new Error('the live photo is not the active session');
       // Save the slice the outgoing photo leaves with BEFORE the store switches, so nothing that can throw runs after it has.
-      workspace.update(outgoing.id, { data: captureDocumentSlice(live) });
-      // The incoming slice is about to be live, so its registry copy goes. A refused switch restores it with the transaction.
-      workspace.update(target.id, { data: livePhotoSlot(incoming) });
-      try {
-        host.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming } });
-      } finally {
-        // Whatever is still decoding was asked for on the photo just left; published now it would replace this one.
-        if (host.getCurrentState().documentId === target.data.documentId) overtakeDocumentImports();
-      }
-      if (host.getCurrentState().documentId !== target.data.documentId) throw new Error('the store refused the switch');
+      registry.update(outgoing.id, { data: captureDocumentSlice(live) });
+      publishLive(incoming, target);
+    },
+    publishFromEmpty: (incoming, target) => {
+      if (activating !== target.id)
+        throw new Error('a photo leaves the workspace shell only through activateFromShell');
+      if (!canTransition()) throw new Error('document transition is busy');
+      publishLive(incoming, target);
     },
   });
+
+  const workspace: typeof registry = {
+    ...registry,
+    /** With nothing active a plain switch is refused as such, before it prepares anything: it has asked for no memory. */
+    switchTo: (target) => {
+      const snapshot = registry.getSnapshot();
+      if (snapshot.activeId === null && getSession(snapshot, target))
+        return Promise.resolve({ ok: false, reason: 'no-active-session' });
+      return registry.switchTo(target);
+    },
+  };
+
+  /** Returns the memory of an activation that has published, once its canvases are on screen. */
+  function releaseAfterPaint(documentId: string, admission: Extract<ActivationAdmission, { ok: true }>): void {
+    void (host.afterPaint?.(documentId) ?? Promise.resolve()).finally(admission.release);
+  }
 
   // The registry can roll back its own session removal if dispatch throws.
   // Already closed resources are not rolled back; the store refuses switches
@@ -164,9 +247,102 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     let closed = false;
     workspace.commit(() => {
       closed = workspace.close(sessionId);
-      if (closed) host.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId } });
+      if (!closed) return;
+      try {
+        host.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId } });
+        failedReleases.delete(documentId);
+      } catch (error) {
+        failedReleases.add(documentId);
+        throw error;
+      }
     });
     return closed;
+  }
+
+  function missingReason(sessionId: unknown): 'closed' | 'missing-target' {
+    const probe = closeSession(workspace.getSnapshot(), sessionId);
+    return !probe.ok && probe.reason === 'closed' ? 'closed' : 'missing-target';
+  }
+
+  function closeActiveWithoutNeighbor(sessionId: string): PressureCloseOutcome {
+    if (!canTransition()) return { ok: false, reason: 'busy' };
+    if (host.hasPendingHistory?.()) return { ok: false, reason: 'history-pending' };
+    const snapshot = workspace.getSnapshot();
+    const record = getSession(snapshot, sessionId);
+    if (!record) return { ok: false, reason: missingReason(sessionId) };
+    if (snapshot.activeId !== record.id) return { ok: false, reason: 'not-active' };
+    const { documentId } = record.data;
+    const live = host.getCurrentState();
+    if (live.documentId !== documentId) return { ok: false, reason: 'live-mismatch' };
+    // A photo whose release failed cannot be opened again, so it leaves nothing to go back to.
+    const survives = snapshot.sessions.some((s) => s.id !== record.id && !failedReleases.has(s.data.documentId));
+    if (!survives) return { ok: false, reason: 'no-survivor' };
+    if (!getWorkspaceLedger()) return { ok: false, reason: 'no-ledger' };
+
+    const refused = new Error('the store refused to park the photo');
+    try {
+      workspace.commit(() => {
+        workspace.parkActive(record.id, captureDocumentSlice(live));
+        host.dispatch({ type: 'PARK_LIVE_DOCUMENT' });
+        if (host.getCurrentState().documentId === documentId) throw refused;
+      });
+    } catch (error) {
+      if (error !== refused) throw error;
+      return { ok: false, reason: 'store-refused' };
+    }
+    // An import still decoding was asked for on the photo that just left; it may not publish into the shell.
+    overtakeDocumentImports();
+    // A step of its own: a release that fails must not undo the park, since the store cannot make this photo live again.
+    try {
+      if (!closeParked(record.id, documentId)) return { ok: false, reason: 'closed' };
+    } catch (error) {
+      return { ok: false, reason: 'release-failed', error };
+    }
+    return { ok: true, closedId: record.id };
+  }
+
+  async function activateFromShell(sessionId: string): Promise<ShellActivationOutcome> {
+    if (activating !== null || !canTransition()) return { ok: false, reason: 'busy' };
+    const snapshot = workspace.getSnapshot();
+    if (
+      snapshot.activeId !== null ||
+      snapshot.sessions.length === 0 ||
+      host.getCurrentState().documentId !== UNINITIALIZED_DOCUMENT_ID
+    )
+      return { ok: false, reason: 'not-shell' };
+    const record = getSession(snapshot, sessionId);
+    if (!record) return { ok: false, reason: missingReason(sessionId) };
+    const { data } = record;
+    if (failedReleases.has(data.documentId)) return { ok: false, reason: 'release-failed' };
+    if (!isDocumentSlice(data)) return { ok: false, reason: 'prepare-failed' };
+
+    if (!getWorkspaceLedger()) return { ok: false, reason: 'no-ledger' };
+    const admission = admitShellActivation(data);
+    if (!admission.ok) return { ok: false, reason: 'memory-denied' };
+    activating = record.id;
+    let staged: Readonly<{ cancel: () => void }> | undefined;
+    let published = false;
+    try {
+      try {
+        staged = host.stageSurfaces?.(data);
+      } catch (error) {
+        return { ok: false, reason: 'prepare-failed', error };
+      }
+      // The registry's own switch: the public one is refused with nothing active, even while this one is running.
+      const switched = await registry.switchTo(record.id);
+      published = switched.ok;
+      return switched;
+    } finally {
+      activating = null;
+      if (published) releaseAfterPaint(data.documentId, admission);
+      else {
+        try {
+          staged?.cancel();
+        } finally {
+          admission.release();
+        }
+      }
+    }
   }
 
   async function closePhoto(
@@ -177,10 +353,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     if (!canTransition()) return { ok: false, reason: 'busy' };
     const start = workspace.getSnapshot();
     const record = getSession(start, sessionId);
-    if (!record) {
-      const probe = closeSession(start, sessionId);
-      return { ok: false, reason: !probe.ok && probe.reason === 'closed' ? 'closed' : 'missing-target' };
-    }
+    if (!record) return { ok: false, reason: missingReason(sessionId) };
     const wasActive = start.activeId === record.id;
     // What the user is about to decide about: the registry's lifetime for a parked photo, the live document for the active one.
     const live = host.getCurrentState();
@@ -208,10 +381,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       return { ok: true, closedId: record.id, activeId: now.activeId };
     }
 
-    const order = now.sessions.map((session) => session.id);
-    const index = order.indexOf(record.id);
-    const neighbor = order[index + 1] ?? order[index - 1] ?? null;
-    if (neighbor === null) {
+    if (now.sessions.length === 1) {
       try {
         host.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' });
       } catch (error) {
@@ -223,7 +393,19 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       workspace.close(record.id);
       return { ok: true, closedId: record.id, activeId: null };
     }
-    const switched = await workspace.switchTo(neighbor);
+    // The nearest photo after this one, or else before it, that can still be shown.
+    const index = now.sessions.findIndex((session) => session.id === record.id);
+    const neighbor = [...now.sessions.slice(index + 1), ...now.sessions.slice(0, index).reverse()].find(
+      (session) => !failedReleases.has(session.data.documentId)
+    );
+    // Asked last, about the photos as they are now. A denial ends here: only the user may choose to close without a neighbour.
+    const neighborData = neighbor?.data;
+    if (!neighbor || !isDocumentSlice(neighborData)) return { ok: false, reason: 'neighbor-failed' };
+    const admission = admitNeighborActivation(host.getCurrentState(), neighborData);
+    if (!admission.ok) return { ok: false, reason: 'neighbor-denied' };
+    const switched = await workspace.switchTo(neighbor.id);
+    if (switched.ok) releaseAfterPaint(neighborData.documentId, admission);
+    else admission.release();
     // A listener can cancel as the switch commits. In that case the neighbor is already live, but the requested
     // photo must remain parked and open; cancellation cannot undo the completed switch.
     if (requestEpoch !== operationEpoch)
@@ -295,14 +477,24 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
      * photo; after the wait the target is judged against a fresh reading, so a photo edited, closed or replaced while the user was
      * deciding is `stale-target`/`closed`, never closed on the strength of an answer about other content.
      *  - parked photo: its session ends and its assets are released; the active photo is untouched;
-     *  - active photo with a neighbour: the neighbour is made active first through the switcher (a failed preparation keeps this
-     *    photo open and active), then this photo, now parked, is released;
+     *  - active photo with a neighbour: the neighbour is made active first through the switcher (a failed preparation, or no
+     *    memory for it, keeps this photo open and active), then this photo, now parked, is released;
      *  - the last photo: the live document is closed and the workspace is empty.
      * Closing never writes another session's slice.
      */
     closePhoto,
+    /**
+     * Closes the ACTIVE photo without preparing a neighbour, so it allocates nothing (PEWORK-581). It discards the photo and must
+     * only answer an explicit request for exactly that. The other photos stay parked as they are and none becomes active.
+     */
+    closeActiveWithoutNeighbor,
+    /** Makes a parked photo live while none is active. The memory it needs is reserved first and returned once it is on screen. */
+    activateFromShell,
     /** Registers the photo that is live right now as the active session. */
     adoptLive(label: string): string | null {
+      const { activeId, sessions } = workspace.getSnapshot();
+      // In the workspace shell a live document would be one that no session opened.
+      if (activeId === null && sessions.length > 0) return null;
       const live = host.getCurrentState();
       if (!isDocumentSlice(captureDocumentSlice(live))) return null;
       return workspace.openActive({ label, data: livePhotoSlot(live) });
