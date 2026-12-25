@@ -68,6 +68,23 @@ opt-in launcher receive none of its supervision. See [the documented limits](REV
 
 - Use the supervised fixture for mutating checks, inspect timeout and drain results, and investigate surviving processes
   by PID, parent, start time and command before terminating them.
+- **Housekeeping check (PEWORK-1438).** One agent per host runs `node scripts/process-housekeeping.mjs` at a task
+  boundary, after a timeout, or about hourly in a long session. It is read-only and never signals. It lists Node
+  processes that stayed busy across several samples, with pid and start token, parent, group, age, sampled CPU,
+  redacted command, working directory and live descendants. Parent pid 1, high CPU, age, the name `node`, a missing
+  heartbeat or an expired claim never prove a process is abandoned, and a zombie uses no CPU. A process is marked
+  `abandoned-owned` only when an exact receipt (`--receipt`, a JSON array of `{ pid, startToken, ticket, attempt,
+launcher }`) names the pid **and** the start token it had, the working directory is in this repository, the parent is
+  gone and nothing live runs under it. Everything else is `preserve-report`: tell its owner or an operator and leave
+  it. Browsers, editors, dev servers and other agents are excluded.
+- **The one manual step.** Save the `--json` output, then run `--revalidate <file> --pid <pid>` immediately before
+  acting. It refuses if the pid, start token, command, parent or group changed (a recycled pid), if the process is gone,
+  or if it is no longer proven. Only when it allows may a person run `kill -TERM <that pid>`, wait, confirm the
+  process is gone, and write down the before and after, the reason and the signal. Never `pkill`, `killall` or
+  `taskkill /IM node`, never a blanket group signal, and never remove a lock. If it is still alive after a bounded
+  wait, revalidate again before any stronger signal. Native Windows is diagnosis-only here: list candidates with
+  `Get-CimInstance Win32_Process`, check the creation time and parent, and ask the owner; WSL is Linux and uses the
+  same command inside the distribution.
 - Evaluate OS-level containment and resource budgets for untrusted or expensive commands. On Windows the supervisor
   requires WSL. Never treat a successful receipt as proof that an escaped process was contained.
 
