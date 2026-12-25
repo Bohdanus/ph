@@ -261,6 +261,12 @@ const compileShader = (gl: WebGL2RenderingContext, type: number, source: string,
   }
 };
 
+/** Runs that hold pixel-sized textures. A runner between runs keeps only compiled programs and a vertex array. */
+let liveRunResources = 0;
+
+/** For a memory census: textures of a run in flight, or of one whose disposal failed, cannot be measured. */
+export const hasWebGL2FilterRunResources = (): boolean => liveRunResources > 0;
+
 /**
  * One run's GPU resources: the uploaded source, optional mask and weights, and a pool of render
  * targets reused by format. Everything is deleted by `dispose`.
@@ -276,6 +282,7 @@ class RunResources {
     this.gl = gl;
     this.width = width;
     this.height = height;
+    liveRunResources += 1;
   }
 
   texture(
@@ -339,6 +346,7 @@ class RunResources {
     gl.bindVertexArray(null);
     for (const target of this.targets) gl.deleteFramebuffer(target.framebuffer);
     for (const texture of this.textures) gl.deleteTexture(texture);
+    liveRunResources -= 1;
   }
 }
 
@@ -735,8 +743,6 @@ type RunnerInstance = Readonly<{
 
 let instance: RunnerInstance | null = null;
 
-/** For a memory census: a live runner keeps GPU memory that cannot be measured. */
-export const hasWebGL2FilterRunnerInstance = (): boolean => instance !== null;
 /** A context was created once: a later `getContext` that returns null is a GPU going away, not no WebGL2. */
 let hadContext = false;
 const gpuStateListeners = new Set<(snapshot: GpuLifecycleSnapshot) => void>();

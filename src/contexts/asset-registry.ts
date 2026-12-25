@@ -515,6 +515,8 @@ export class AssetRegistry {
         retainCount: entry.retainCount,
       })),
       cache: [...this.cache.values()].map((entry) => ({
+        cacheKey: entry.cacheKey,
+        key: entry.key,
         bitmap: entry.bitmap,
         documentId: entry.documentId,
         metadata: entry.metadata,

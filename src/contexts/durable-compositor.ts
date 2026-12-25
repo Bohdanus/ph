@@ -3,11 +3,15 @@ import type { DocumentFrame } from './document-frame.ts';
 import type { DurableReplayLayer, DurableReplayResult } from './durable-replay.ts';
 import {
   materializeDocument,
+  nestedMaterializationKeys,
   resolveLayerSourceBitmap,
   type MaterializationRequest,
   type MaterializedDocument,
   type MaterializedLayer,
 } from './materialization.ts';
+
+/** For the memory census, which may not import the materializer itself. */
+export { nestedMaterializationKeys };
 import { toOwnedBitmap } from './materialization-bitmap.ts';
 import { drawEvaluatedPresentation, evaluatePresentationForDraw } from './presentation-evaluator.ts';
 

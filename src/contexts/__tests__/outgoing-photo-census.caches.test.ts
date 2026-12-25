@@ -5,6 +5,7 @@ import { StoreProvider, useStore } from '../StoreContext.tsx';
 import { getAssetRegistry } from '../asset-registry.ts';
 import { takeOutgoingPhotoCensus, type PhotoCensusSources } from '../outgoing-photo-census.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
+import { createMaterializationKey } from '../materialization.ts';
 import type { RasterSelectionMask } from '../general-types.ts';
 import { createSelectionRasterOutlineCanvas } from '../../hooks/useSelectionAnts.ts';
 import { decodeRasterSelectionMask, encodeRasterSelectionMask } from '../../util/selection-mask.ts';
@@ -77,6 +78,7 @@ function changedDuringWalk(sources: PhotoCensusSources, change: () => void) {
 
 afterEach(() => {
   clearPrecomputedFilterResult();
+  resetWebGL2FilterRunnerForTests();
   vi.unstubAllGlobals();
 });
 
@@ -140,14 +142,22 @@ describe('module caches', () => {
     unregister();
   });
 
-  it('refuses a live GPU filter runner', () => {
-    const sources = open();
-    const gl = {
-      isContextLost: () => false,
-      createVertexArray: () => ({}),
-      getParameter: () => 16384,
-      getError: () => 0,
-    };
+  /** Enough of WebGL2 for one fragment pass. `onReadback` runs while the run's textures are still allocated. */
+  function fakeGl(onReadback: () => void = () => undefined) {
+    const constants: Record<string, number> = { NO_ERROR: 0 };
+    const gl = new Proxy(
+      {
+        isContextLost: () => false,
+        getError: () => 0,
+        getParameter: () => 16384,
+        checkFramebufferStatus: () => 1,
+        readPixels: onReadback,
+      } as Record<string, unknown>,
+      {
+        get: (target, key: string) =>
+          target[key] ?? (/^[A-Z0-9_]+$/.test(key) ? (constants[key] ?? 1) : () => ({ key })),
+      }
+    );
     vi.stubGlobal(
       'OffscreenCanvas',
       class {
@@ -156,10 +166,53 @@ describe('module caches', () => {
         }
       }
     );
-    expect(getWebGL2FilterRunner()).not.toBeNull();
-    expect(reason(sources)).toBe('gpu-runner');
-    resetWebGL2FilterRunnerForTests();
+  }
+
+  it('admits a GPU runner that was only probed, and refuses one holding the textures of a run', () => {
+    const sources = open();
+    let during = 'not run';
+    fakeGl(() => (during = reason(sources)));
+    const runner = getWebGL2FilterRunner()!;
     expect(reason(sources)).toBe('ok');
+
+    runner.runFragment(new Uint8ClampedArray(4), 1, 1, 'test');
+
+    expect(during).toBe('gpu-runner');
+    expect(reason(sources)).toBe('ok');
+  });
+
+  it('counts the text of the registry cache keys, for the photo and for the workspace', async () => {
+    const sources = open();
+    const registry = getAssetRegistry();
+    // Any backing will do: what is measured is the key text.
+    const produce = () => new ArrayBuffer(4) as never;
+    const before = census(sources).totals;
+    const leases = [
+      await registry.materialize({ key: 'p'.repeat(1_000_000), documentId: 'caches', producer: produce }),
+      await registry.materialize({ key: 'w'.repeat(1_000_000), producer: produce }),
+    ];
+
+    // The key and the composed cache key are separate strings.
+    const after = census(sources).totals;
+    expect(after.photo.cpu - before.photo.cpu).toBeGreaterThanOrEqual(4_000_000);
+    expect(after.workspace.cpu - before.workspace.cpu).toBeGreaterThanOrEqual(4_000_000);
+    for (const lease of leases) lease.release();
+    registry.clearMaterializations();
+  });
+
+  it('counts the nested materialization keys it keeps', () => {
+    const sources = open();
+    const before = census(sources).totals.workspace.cpu;
+    const layer = (color: string) => ({
+      snapshot: { source: { kind: 'blank', color }, pos: { x: 0, y: 0, width: 1, height: 1 } },
+      operations: [],
+    });
+    createMaterializationKey(
+      { ...layer('a'), clippedFrom: { layer: layer('n'.repeat(100_000)), frame: {} } } as never,
+      { documentId: 'caches', assetRegistry: getAssetRegistry() } as never
+    );
+
+    expect(census(sources).totals.workspace.cpu - before).toBeGreaterThanOrEqual(200_000);
   });
 
   it('notices a cache that changes during the walk', () => {

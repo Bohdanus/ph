@@ -1140,6 +1140,10 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'app-global',
     'the shared WebGL2 runner with its canvas and context listeners, created on first use and replaced within the lifecycle budget; a device resource, not session data',
   ],
+  'src/filters/webgl2-filter-runner.ts liveRunResources': [
+    'app-global',
+    'how many GPU runs hold textures right now, read by the memory census; a device resource, not session data',
+  ],
   'src/filters/webgl2-filter-runner.ts lifecycle': [
     'app-global',
     'the GPU lifecycle (available, lost, restoring, blocked) and its creation budget; a device state, not session data',

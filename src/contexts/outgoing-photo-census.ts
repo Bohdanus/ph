@@ -9,8 +9,11 @@
  * Module caches are walked as workspace memory, or refuse while they hold anything it cannot reach. Left out because each is a
  * fixed size under 100 KB: the 1x1 hover probe, the sRGB lookup tables and the scratch arrays of the resamplers. The render
  * worker and the WebGPU caches are not started by the app. What components hold in React state cannot be reached.
+ *
+ * Known refusals, left as they are: a photo after Levels, after a rotated crop, or after New Layer.
  */
 import type { AssetRegistry } from './asset-registry.ts';
+import { nestedMaterializationKeys } from './durable-compositor.ts';
 import type { useStore } from './StoreContext.tsx';
 import { RETAINED_PAINT_SOURCE_TOOL_NAMES } from './layer-types.ts';
 import { isDocumentGestureOpen } from '../hooks/document-gesture.ts';
@@ -21,7 +24,7 @@ import { decodedMaskCacheHoldings } from '../util/selection-mask.ts';
 import { bandLutCacheHoldings } from '../util/scene-linear-tonal.ts';
 import { hasCachedFft1dPlans } from '../util/fft2d.ts';
 import { isDocumentSurfacePending } from '../util/document-surfaces.ts';
-import { hasWebGL2FilterRunnerInstance } from '../filters/webgl2-filter-runner.ts';
+import { hasWebGL2FilterRunResources } from '../filters/webgl2-filter-runner.ts';
 import { hasPrecomputedFilterResult } from '../filters/precomputed-filter-result.ts';
 import { UNINITIALIZED_DOCUMENT_ID } from '../engine/workspace/store-session.ts';
 
@@ -379,6 +382,7 @@ function moduleCacheHoldings(): readonly unknown[] {
     ...selectionOutlineCacheHoldings(),
     ...decodedMaskCacheHoldings(),
     ...bandLutCacheHoldings(),
+    ...nestedMaterializationKeys(),
   ];
 }
 
@@ -436,7 +440,7 @@ function requireIdle(sources: PhotoCensusSources) {
   if ([store.canvasRef, store.toolOverlayRef, store.rectOverlayRef].some(isDocumentSurfacePending)) {
     refuse('pending-work', 'staged canvases');
   }
-  if (hasWebGL2FilterRunnerInstance()) refuse('gpu-runner', 'WebGL2 filters');
+  if (hasWebGL2FilterRunResources()) refuse('gpu-runner', 'textures of a run');
   if (hasCachedFft1dPlans()) refuse('filter-plans', 'FFT');
 }
 
@@ -453,7 +457,8 @@ function walkSources(sources: PhotoCensusSources, documentId: string): Walk {
   for (const cached of moduleCacheHoldings()) walk.root(cached, 'workspace', 'module caches');
   for (const entry of held.cache) {
     foreign([entry.documentId], 'registry cache');
-    if (entry.documentId === undefined) walk.root([entry.bitmap, entry.metadata], 'workspace', 'global cache');
+    if (entry.documentId !== undefined) continue;
+    walk.root([entry.bitmap, entry.metadata, entry.key, entry.cacheKey], 'workspace', 'global cache');
   }
 
   for (const key of Reflect.ownKeys(state)) {
@@ -472,7 +477,8 @@ function walkSources(sources: PhotoCensusSources, documentId: string): Walk {
     walk.root(asset.bitmap, 'photo', 'registry asset');
   }
   for (const entry of held.cache) {
-    if (entry.documentId !== undefined) walk.root([entry.bitmap, entry.metadata], 'photo', 'registry cache');
+    if (entry.documentId === undefined) continue;
+    walk.root([entry.bitmap, entry.metadata, entry.key, entry.cacheKey], 'photo', 'registry cache');
   }
   for (const entry of presentationHoldings(sources)) {
     foreign(entry.documentIds, 'presentation');
@@ -506,11 +512,11 @@ function totalsOf(holdings: Iterable<CensusHolding>, stringBytes: Readonly<Recor
     photo: { cpu: 0, 'gpu-or-display': 0, encoded: 0 },
     workspace: { cpu: 0, 'gpu-or-display': 0, encoded: 0 },
   };
-  for (const { owner, byteClass, bytes } of holdings) {
+  const strings = (['photo', 'workspace'] as const).map(
+    (owner) => ({ owner, byteClass: 'cpu', bytes: stringBytes[owner] }) as const
+  );
+  for (const { owner, byteClass, bytes } of [...holdings, ...strings]) {
     totals[owner][byteClass] = safeBytes(totals[owner][byteClass] + bytes, 'total');
-  }
-  for (const owner of ['photo', 'workspace'] as const) {
-    totals[owner].cpu = safeBytes(totals[owner].cpu + stringBytes[owner], 'total');
   }
   return totals;
 }
