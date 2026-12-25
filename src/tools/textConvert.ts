@@ -130,15 +130,45 @@ export function convertTextKind(
   return { ok: true, args: converted };
 }
 
+/** A run, possibly empty, of whitespace a wrap may drop or rewrite: every `\s` but NBSP, hard breaks included. */
+const WHITESPACE_RUN = /[^\S\u00A0]*/y;
+
+const whitespaceAt = (text: string, index: number): string => {
+  WHITESPACE_RUN.lastIndex = index;
+  return WHITESPACE_RUN.exec(text)![0];
+};
+
+/** Where a caret `offset` characters into the whitespace `run` sits in what a conversion `kept` of it. */
+function caretInRun(run: string, kept: string, offset: number): number {
+  const passed = run.slice(0, offset).split('\n');
+  const breaks = kept.split('\n');
+  // Hard breaks survive. A break the wrap added comes before them, so they are matched from the end.
+  const added = breaks.length - run.split('\n').length;
+  const lines = [breaks.slice(0, added + 1).join('\n'), ...breaks.slice(added + 1)];
+  const line = passed.length - 1;
+  const start = lines.slice(0, line).reduce((total, before) => total + before.length + 1, 0);
+  return start + Math.min(passed[line]!.length, lines[line]!.length);
+}
+
 /**
  * Where a caret at `offset` of `from` sits in `to`, the same text after a conversion: `to` differs only
- * in whitespace that was dropped, or turned into a space or a line break.
+ * in whitespace that was dropped, or turned into a space or a line break. A hard break of `from` is
+ * always one of `to`, so a caret never crosses it.
  */
 export function caretAfterConversion(from: string, to: string, offset: number): number {
+  let index = 0;
   let at = 0;
-  for (let index = 0; index < offset && index < from.length; index += 1) {
-    const standsIn = (to[at] === '\n' || to[at] === ' ') && /\s/.test(from[index]!);
-    if (to[at] === from[index] || standsIn) at += 1;
+  while (index < offset && index < from.length) {
+    const run = whitespaceAt(from, index);
+    if (!run) {
+      if (to[at] === from[index]) at += 1;
+      index += 1;
+      continue;
+    }
+    const kept = whitespaceAt(to, at);
+    if (offset < index + run.length) return at + caretInRun(run, kept, offset - index);
+    index += run.length;
+    at += kept.length;
   }
   return at;
 }

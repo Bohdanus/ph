@@ -31,6 +31,7 @@ import {
   createAffineLayerOperation,
   createLayerSource,
   deriveLayerNameAndOrder,
+  nameAfterSourceReplacement,
   getSortedLayersArray,
   insertLayerRecordAfter,
 } from './layer-utils.ts';
@@ -951,7 +952,7 @@ export const useLayers = () => {
     }
     return {
       ...layer,
-      name: rebuilt.name,
+      name: nameAfterSourceReplacement(layer, rebuilt),
       source: rebuilt.source,
       pos: { ...rebuilt.pos },
       bitmap: rebuilt.bitmap,

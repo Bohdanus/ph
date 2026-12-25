@@ -186,7 +186,9 @@ export const gradient =
 
       // Clamp rather than skip: a projection below 0 or above 1 is a defined position on the
       // axis (behind `from`, past `to`), and Photoshop holds the nearest end colour there.
-      const t = projected < 0 ? 0 : projected > 1 ? 1 : projected;
+      // Written so that the NaN of an astronomically distant drag (-Infinity + Infinity) takes the
+      // first colour instead of being painted as black.
+      const t = projected > 0 ? (projected < 1 ? projected : 1) : 0;
       blendPixel(imageData.data, offset, sampleStop(a, b, t), alpha * selectionCoverage);
     });
 
