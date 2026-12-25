@@ -519,5 +519,52 @@ describe('Curves panel', () => {
       fireEvent.pointerMove(plot, { clientX: 70, clientY: 10, pointerId: 1 });
       expect(mockSetToolArgs).not.toHaveBeenCalled();
     });
+
+    it('lets only the pointer that started a drag move or end it', () => {
+      state.toolArgs = { toolName: 'curves', curves: lifted };
+      render(<Curves />);
+      const plot = screen.getByTestId('curve-editor');
+
+      fireEvent.pointerDown(plot, { clientX: 50, clientY: 30, pointerId: 1, isPrimary: true });
+      fireEvent.pointerMove(plot, { clientX: 90, clientY: 90, pointerId: 2 });
+      fireEvent.pointerUp(plot, { pointerId: 2 });
+      expect(mockSetToolArgs).not.toHaveBeenCalled();
+
+      fireEvent.pointerMove(plot, { clientX: 55, clientY: 20, pointerId: 1, isPrimary: true });
+      expect(mockSetToolArgs).toHaveBeenCalledTimes(1);
+    });
+
+    // The press captures the pointer on the plot, so a browser aims `dblclick` at the plot, not at the point.
+    it('removes the point under a double-click that the plot receives', () => {
+      state.toolArgs = { toolName: 'curves', curves: lifted };
+      render(<Curves />);
+      const plot = screen.getByTestId('curve-editor');
+      const at = { clientX: 50, clientY: 30, pointerId: 1, isPrimary: true };
+
+      fireEvent.pointerDown(plot, at);
+      fireEvent.pointerUp(plot, at);
+      fireEvent.pointerDown(plot, at);
+      fireEvent.pointerUp(plot, at);
+      fireEvent.doubleClick(plot, at);
+
+      const rgb = (mockSetToolArgs.mock.calls.at(-1)![0] as { curves: CurvesAdjustment }).curves.rgb;
+      expect(rgb).toHaveLength(2);
+    });
+
+    it('keeps the point that a double-click on the empty plot adds', () => {
+      render(<Curves />);
+      const plot = screen.getByTestId('curve-editor');
+      const at = { clientX: 50, clientY: 30, pointerId: 1, isPrimary: true };
+
+      fireEvent.pointerDown(plot, at);
+      fireEvent.pointerUp(plot, at);
+      mockSetToolArgs.mockClear();
+      fireEvent.pointerDown(plot, at);
+      fireEvent.pointerUp(plot, at);
+      mockSetToolArgs.mockClear();
+      fireEvent.doubleClick(plot, at);
+
+      expect(mockSetToolArgs).not.toHaveBeenCalled();
+    });
   });
 });

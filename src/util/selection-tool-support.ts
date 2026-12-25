@@ -28,6 +28,8 @@ export const SELECTION_PRESERVING_TOOL_NAMES: ReadonlySet<ToolName> = new Set([
   'eraser',
   'clone-stamp',
   'gradient',
+  // Image > Adjustments > Curves clips its preview and Apply to the selection.
+  'curves',
   'dodge',
   'burn',
   'sponge',
