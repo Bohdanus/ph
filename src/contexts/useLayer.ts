@@ -76,6 +76,7 @@ import {
   SET_LAYER_BLEND_MODE_ACTION,
   SET_LAYER_FILL_OPACITY_ACTION,
   SET_LAYER_OPACITY_ACTION,
+  RENAME_LAYER_ACTION,
   SHOW_LAYER_ACTION,
   TOOL_ACTION,
   UNLOCK_LAYER_ACTION,
@@ -316,6 +317,42 @@ function numberOfSnapshot(snapshot: object): number {
     snapshotNumbers.set(snapshot, number);
   }
   return number;
+}
+
+/**
+ * Reads a layer property patch once, through its own data descriptors, and
+ * returns a fresh plain object holding exactly those values. Getters, proxies
+ * and a revoked proxy cannot change what the validator, the planner and the
+ * runtime layer see: they all use this snapshot and never the caller's object.
+ * A non-rename patch must carry only the property it names; a rename may carry
+ * extra data fields, which the derived operation ignores. Returns null on any
+ * refusal, including a throw while reflecting on the caller's object.
+ */
+function snapshotLayerPatch(patch: unknown, key: string, allowExtraFields: boolean): Partial<Layer> | null {
+  if (typeof patch !== 'object' || patch === null) return null;
+  try {
+    const keys = Reflect.ownKeys(patch);
+    if (!keys.includes(key)) return null;
+    if (!allowExtraFields && keys.length !== 1) return null;
+    const snapshot: Record<string, unknown> = {};
+    for (const own of keys) {
+      if (typeof own !== 'string') return null;
+      const descriptor = Object.getOwnPropertyDescriptor(patch, own);
+      if (!descriptor?.enumerable || !('value' in descriptor)) {
+        if (own === key || !allowExtraFields) return null;
+        continue;
+      }
+      Object.defineProperty(snapshot, own, {
+        value: descriptor.value,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return snapshot as Partial<Layer>;
+  } catch {
+    return null;
+  }
 }
 
 export const useLayers = () => {
@@ -1755,17 +1792,16 @@ export const useLayers = () => {
   const updateLayer = (id: LayerId, patch: Partial<Layer>, actionName: ActionType) => {
     const current = getCurrentLayerWriteState();
     if (!current) return;
-    if (!Object.hasOwn(current.layers, id)) return;
+    if (typeof id !== 'string' || !Object.hasOwn(current.layers, id)) return;
     const layer = current.layers[id];
     if (!layer) return;
     const key = layerPropertyKeyFor(actionName);
-    if (!key || !patch || typeof patch !== 'object') return;
-    const keys = Reflect.ownKeys(patch);
-    const property = Object.getOwnPropertyDescriptor(patch, key);
-    if (keys.length !== 1 || keys[0] !== key || !property?.enumerable || !('value' in property)) return;
-    const value: unknown = property.value;
+    if (!key) return;
+    // Everything below reads this snapshot, never the caller's object again.
+    const snapshot = snapshotLayerPatch(patch, key, actionName === RENAME_LAYER_ACTION);
+    if (!snapshot) return;
+    const value: unknown = (snapshot as Record<string, unknown>)[key];
     if (
-      (key === 'name' && typeof value !== 'string') ||
       ((key === 'opacity' || key === 'fillOpacity') &&
         (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1)) ||
       (key === 'blendMode' && !isLayerBlendMode(value)) ||
@@ -1782,19 +1818,19 @@ export const useLayers = () => {
     ) {
       return;
     }
-    if (actionName === SET_LAYER_BLEND_MODE_ACTION && !isLayerBlendMode(patch.blendMode)) return;
+    if (actionName === SET_LAYER_BLEND_MODE_ACTION && !isLayerBlendMode(snapshot.blendMode)) return;
     if (
       actionName === SET_LAYER_FILL_OPACITY_ACTION &&
-      (typeof patch.fillOpacity !== 'number' ||
-        !Number.isFinite(patch.fillOpacity) ||
-        patch.fillOpacity < 0 ||
-        patch.fillOpacity > 1)
+      (typeof snapshot.fillOpacity !== 'number' ||
+        !Number.isFinite(snapshot.fillOpacity) ||
+        snapshot.fillOpacity < 0 ||
+        snapshot.fillOpacity > 1)
     ) {
       return;
     }
     if (
-      (actionName === LOCK_LAYER_ACTION && patch.locked !== true) ||
-      (actionName === UNLOCK_LAYER_ACTION && patch.locked !== false) ||
+      (actionName === LOCK_LAYER_ACTION && snapshot.locked !== true) ||
+      (actionName === UNLOCK_LAYER_ACTION && snapshot.locked !== false) ||
       ((actionName === LOCK_LAYER_ACTION || actionName === UNLOCK_LAYER_ACTION) && layer.isBedrock)
     ) {
       return;
@@ -1802,7 +1838,7 @@ export const useLayers = () => {
     if (actionName === LOCK_LAYER_ACTION && activeTextEditArgs()) {
       return;
     }
-    const item = { layerId: id, actionName, args: patch };
+    const item = { layerId: id, actionName, args: snapshot };
     let planned: ReturnType<typeof planHistoryAppend> | undefined;
     if (isSetLayerPropertiesAction(actionName)) {
       try {
@@ -1825,10 +1861,10 @@ export const useLayers = () => {
     // The runtime layer takes the DERIVED patch, not the caller's: the durable
     // entry is what the store will publish, and letting a caller reach the live
     // layer with fields legacy replay would ignore makes the layer change on
-    // commit and not revert. Falls back to the caller's patch only when the
+    // commit and not revert. Falls back to the validated snapshot only when the
     // derivation refused, which keeps the pre-derivation behaviour for a
     // malformed rename.
-    const runtimePatch = derivedLayerPropertyPatch(planned?.durableEntry) ?? patch;
+    const runtimePatch = derivedLayerPropertyPatch(planned?.durableEntry) ?? snapshot;
     const newLayers = { ...current.layers, [id]: { ...layer, ...runtimePatch } } as LayersRecord;
     dispatch({
       type: 'COMMIT_DOCUMENT_EDIT',

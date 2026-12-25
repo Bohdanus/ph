@@ -1043,6 +1043,67 @@ describe('useLayers layer-property writers', () => {
     expect(result.current.store.layers[id]?.name).toBe('Renamed');
   });
 
+  it('publishes the descriptor value of a proxy whose get trap disagrees, never the second read', () => {
+    const result = setupWithEditableLayer();
+    const id = Object.keys(result.current.store.layers)[0]!;
+    const proxy = new Proxy({ opacity: 0.5 }, { get: () => 2 }) as Partial<Layer>;
+    act(() => result.current.layers.updateLayer(id, proxy, SET_LAYER_OPACITY_ACTION));
+    const store = result.current.store;
+    expect(store.layers[id]?.opacity).toBe(0.5);
+    expect(store.history.at(-1)).toMatchObject({ actionName: SET_LAYER_OPACITY_ACTION, args: { opacity: 0.5 } });
+    expect(replayDurableDocument(store.durableDocument!).layers[id]?.snapshot.opacity).toBe(0.5);
+  });
+
+  it('keeps the descriptor value on the fallback path when the planner returns nothing', () => {
+    const result = setupWithEditableLayer();
+    const id = Object.keys(result.current.store.layers)[0]!;
+    planHistoryAppend.mockImplementationOnce(() => undefined as never);
+    const proxy = new Proxy({ opacity: 0.5 }, { get: () => 2 }) as Partial<Layer>;
+    act(() => result.current.layers.updateLayer(id, proxy, SET_LAYER_OPACITY_ACTION));
+    const store = result.current.store;
+    expect(store.layers[id]?.opacity).toBe(0.5);
+    expect(store.history.at(-1)).toMatchObject({ actionName: SET_LAYER_OPACITY_ACTION, args: { opacity: 0.5 } });
+  });
+
+  it('refuses a revoked proxy patch without throwing or changing anything', () => {
+    const result = setupWithEditableLayer();
+    const before = result.current.store;
+    const id = Object.keys(before.layers)[0]!;
+    const { proxy, revoke } = Proxy.revocable({ opacity: 0.5 }, {});
+    revoke();
+    expect(() =>
+      act(() => result.current.layers.updateLayer(id, proxy as Partial<Layer>, SET_LAYER_OPACITY_ACTION))
+    ).not.toThrow();
+    expect(result.current.store.layers).toBe(before.layers);
+    expect(result.current.store.history).toBe(before.history);
+    expect(result.current.store.hasUnsavedChanges).toBe(before.hasUnsavedChanges);
+    expect(result.current.store.documentRevision).toBe(before.documentRevision);
+  });
+
+  it('refuses an out-of-range opacity with no history entry, dirty flag or redraw', () => {
+    const result = setupWithEditableLayer();
+    const before = result.current.store;
+    const id = Object.keys(before.layers)[0]!;
+    const draws = drawLayersToCanvas.mock.calls.length;
+    act(() => result.current.layers.updateLayer(id, { opacity: 1.5 }, SET_LAYER_OPACITY_ACTION));
+    expect(result.current.store.layers).toBe(before.layers);
+    expect(result.current.store.history).toBe(before.history);
+    expect(result.current.store.hasUnsavedChanges).toBe(before.hasUnsavedChanges);
+    expect(result.current.store.documentRevision).toBe(before.documentRevision);
+    expect(drawLayersToCanvas).toHaveBeenCalledTimes(draws);
+  });
+
+  it('refuses a non-primitive layer id instead of coercing it', () => {
+    const result = setupWithEditableLayer();
+    const before = result.current.store;
+    const id = Object.keys(before.layers)[0]!;
+    act(() =>
+      result.current.layers.updateLayer(new String(id) as unknown as string, { opacity: 0.5 }, SET_LAYER_OPACITY_ACTION)
+    );
+    expect(result.current.store.layers).toBe(before.layers);
+    expect(result.current.store.history).toBe(before.history);
+  });
+
   it('routes opacity through the append boundary and publishes one canonical entry', () => {
     const result = setupWithEditableLayer();
     const id = Object.keys(result.current.store.layers)[0]!;
@@ -1397,10 +1458,9 @@ describe('useLayers layer-property writers', () => {
     expect(replayDurableDocument(store.durableDocument!).layers[id]?.snapshot.visible).toBe(true);
   });
 
-  it('refuses a rename containing unrelated properties', () => {
+  it('applies only the derived property to the runtime layer, not every field the caller passed', () => {
     const result = setupWithDocument();
-    const before = result.current.store;
-    const id = Object.keys(before.layers)[0]!;
+    const id = Object.keys(result.current.store.layers)[0]!;
 
     act(() => {
       result.current.layers.updateLayer(
@@ -1411,26 +1471,41 @@ describe('useLayers layer-property writers', () => {
     });
 
     const store = result.current.store;
-    expect(store.layers).toBe(before.layers);
+    // A rename's durable operation is the name and nothing else, so the runtime
+    // record is patched with the derived property rather than the caller's
+    // `Partial<Layer>`. Otherwise an unrelated field in the patch would reach
+    // the layer with no durable entry to replay it from.
+    expect(store.layers[id].name).toBe('Renamed');
     expect(store.layers[id].visible).toBe(true);
     expect(store.layers[id].opacity).toBe(1);
-    expect(store.history).toBe(before.history);
-    expect(store.durableDocument).toBe(before.durableDocument);
+    // The legacy record keeps the caller's arguments verbatim: the timeline stays
+    // the replay authority, and only the runtime layer and the shadow are
+    // narrowed to the derived property.
+    expect(store.history[1]!.args).toEqual({ name: 'Renamed', visible: false, opacity: 0.5 });
+    expect(store.durableDocument!.history[0]).toMatchObject({
+      operation: { kind: 'set-layer-properties', layerId: id, patch: { name: 'Renamed' } },
+    });
   });
 
-  it('refuses an unreadable rename before changing the timeline', () => {
+  it('keeps the caller patch and drops the durable branch when the rename value is unreadable', () => {
     const result = setupWithDocument();
-    const before = result.current.store;
-    const id = Object.keys(before.layers)[0]!;
+    const id = Object.keys(result.current.store.layers)[0]!;
 
     act(() => {
       result.current.layers.updateLayer(id, { name: 42 as unknown as string }, RENAME_LAYER_ACTION);
     });
 
     const store = result.current.store;
-    expect(store.layers).toBe(before.layers);
-    expect(store.history).toBe(before.history);
-    expect(store.durableDocument).toBe(before.durableDocument);
+    // A boundary that cannot read the value plans no entry, so the writer keeps
+    // the caller's patch: refusing the durable branch never rejects the edit.
+    expect(store.layers[id].name).toBe(42);
+    expect(store.history).toHaveLength(2);
+    expect(store.history[1]).toMatchObject({ actionName: RENAME_LAYER_ACTION, layerId: id, args: { name: 42 } });
+    // Nothing is manufactured to satisfy the cursor: the shadow stays on the
+    // baseline while the legacy timeline keeps the entry.
+    expect(store.durableStatus).toBe('current');
+    expect(store.durableDocument!.history).toHaveLength(0);
+    expect(store.durableDocument!.cursor).toBe(-1);
   });
 
   it('publishes the boundary plan instead of letting the store reconvert it', () => {
