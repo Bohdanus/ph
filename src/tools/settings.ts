@@ -33,6 +33,7 @@ import {
   COLOR_REPLACEMENT_SMOOTHNESS_DEFAULT,
   COLOR_REPLACEMENT_TOLERANCE_DEFAULT,
   type ColorReplacementToolArgs,
+  COLOR_REPLACEMENT_MODE_DEFAULT,
 } from './colorReplacement.ts';
 import type { EyedropperToolArgs } from './eyedropper.ts';
 import type { ColorSamplerToolArgs } from './colorSampler.ts';
@@ -245,6 +246,7 @@ export const defaultSettings = {
     alpha: 1,
     lineWidth: 18,
     color: '#000000',
+    mode: COLOR_REPLACEMENT_MODE_DEFAULT,
     tolerance: COLOR_REPLACEMENT_TOLERANCE_DEFAULT,
     limits: 'contiguous',
     sampling: 'current-layer',
