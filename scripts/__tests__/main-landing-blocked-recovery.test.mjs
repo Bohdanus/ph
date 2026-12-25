@@ -26,6 +26,7 @@ import {
   mayPostRecoverableNote,
   observeSignature,
   recoveryCommand,
+  summarizeFullStatus,
   summarizeStatusEntries,
 } from '../lib/landing/blocked-recovery.mjs';
 import {
@@ -56,6 +57,7 @@ const fixtures = [];
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   for (const dir of fixtures.splice(0)) {
     // Recovery freezes clean replacements. Restore their recorded modes before
     // removing this test-owned fixture, including when an assertion failed.
@@ -94,7 +96,7 @@ function thawFixtureReplacement(cwd, fixture) {
  * A real repository whose designated main checkout holds a prepared merge, with a fabricated lease.
  * kind: clean (prepared merge), conflict (merge with conflicts), none (no merge, clean main).
  */
-function makeFixture({ kind = 'clean' } = {}) {
+function makeFixture({ kind = 'clean', stagedFiles = 1, conflictFile = 'base.txt', specialNames = false } = {}) {
   const fixture = realpathSync(mkdtempSync(join(tmpdir(), 'main-landing-blocked-')));
   fixtures.push(fixture);
   mkdirSync(join(fixture, '.kilo', 'worktrees'), { recursive: true });
@@ -102,19 +104,40 @@ function makeFixture({ kind = 'clean' } = {}) {
   writeFileSync(join(fixture, '.kilo', 'marker'), 'test project\n');
   writeFileSync(join(fixture, '.gitignore'), '.kilo/worktrees/\n');
   writeFileSync(join(fixture, 'base.txt'), 'base\n');
+  // A conflict in a path that sorts after every staged file, so the conflicted row is past a display cap.
+  if (conflictFile !== 'base.txt') writeFileSync(join(fixture, conflictFile), 'base\n');
+  if (specialNames) writeFileSync(join(fixture, 'old-name.txt'), 'content that git will see as renamed\n');
   git(fixture, ['init', '-q', '-b', 'main']);
   git(fixture, ['config', 'user.name', 'Blocked Recovery Test']);
   git(fixture, ['config', 'user.email', 'blocked-recovery@example.invalid']);
   git(fixture, ['add', '-A']);
   git(fixture, ['commit', '-qm', 'base']);
   git(fixture, ['switch', '-qc', 'feature-lane']);
-  writeFileSync(join(fixture, kind === 'conflict' ? 'base.txt' : 'feature.txt'), 'reviewed feature\n');
+  if (stagedFiles === 1) {
+    writeFileSync(join(fixture, kind === 'conflict' ? conflictFile : 'feature.txt'), 'reviewed feature\n');
+  } else {
+    // Many staged paths: the feature adds `stagedFiles` files, zero-padded so porcelain order is stable.
+    mkdirSync(join(fixture, 'lane'));
+    const names = Array.from({ length: stagedFiles }, (_, i) => `lane/f${String(i + 1).padStart(3, '0')}.txt`);
+    if (specialNames) {
+      // Paths Git quotes onto one porcelain line: a space, and (where the file system allows) a tab and a newline.
+      names.splice(
+        0,
+        3,
+        'lane/with space.txt',
+        ...(process.platform === 'win32' ? [] : ['lane/tab\there.txt', 'lane/new\nline.txt'])
+      );
+    }
+    for (const name of names) writeFileSync(join(fixture, name), 'reviewed feature ' + name + '\n');
+    if (kind === 'conflict') writeFileSync(join(fixture, conflictFile), 'reviewed feature\n');
+    if (specialNames) git(fixture, ['mv', 'old-name.txt', 'lane/renamed.txt']);
+  }
   git(fixture, ['add', '-A']);
   git(fixture, ['commit', '-qm', 'feature']);
   const incomingSha = git(fixture, ['rev-parse', 'HEAD']);
   git(fixture, ['switch', '-q', 'main']);
   if (kind === 'conflict') {
-    writeFileSync(join(fixture, 'base.txt'), 'main side\n');
+    writeFileSync(join(fixture, conflictFile), 'main side\n');
     git(fixture, ['add', '-A']);
     git(fixture, ['commit', '-qm', 'main side']);
   }
@@ -410,6 +433,9 @@ describe('windows (pure)', () => {
       false
     );
     expect(canRecoverOrphanAutoMerge(live(15 * MIN), 15 * MIN, { owner: false, child: null })).toBe(true);
+    // A lease that records a landed commit is never an orphan merge to recover, whatever else it says.
+    const landed = { ...live(15 * MIN), blockedRecoveryLandedSha: 'd'.repeat(40) };
+    expect(canRecoverOrphanAutoMerge(landed, 15 * MIN, { owner: false, child: null })).toBe(false);
   });
 });
 
@@ -476,6 +502,168 @@ describe('continuity and classification (pure)', () => {
       BLOCK_KINDS.DIRTY_MERGE
     );
     expect(classifyMergeBlock(mergeState({ statusEntryCount: 500 }), facts, pins).kind).toBe(BLOCK_KINDS.DIRTY_MERGE);
+  });
+
+  // PEWORK-1405: a clean prepared merge with more staged paths than the 100-entry display must still be
+  // judged on ALL of its paths. These build the state exactly as `mainGitState` does: the summary comes
+  // from the whole list, then the display is capped.
+  const stagedRows = (count) =>
+    Array.from({ length: count }, (_, index) => `M  lane/f${String(index + 1).padStart(3, '0')}.txt`);
+  const cappedState = (rows, extra = {}) =>
+    mergeState({
+      statusEntries: rows.slice(0, 100),
+      statusEntryCount: rows.length,
+      statusSummary: summarizeFullStatus(rows),
+      ...extra,
+    });
+
+  it('summarises the whole porcelain list before any display cap and freezes the result', () => {
+    const rows = [...stagedRows(137), ' M tail.txt', '?? stray.txt', 'UU conflict.txt', 'R  old.txt -> new.txt'];
+    const summary = summarizeFullStatus(rows);
+    expect(summary).toEqual({ complete: true, total: 141, conflicts: 1, dirtyTracked: 1, untracked: 1 });
+    expect(Object.isFrozen(summary)).toBe(true);
+    // Quoted names and renames stay one entry each: classification reads only the two status columns.
+    expect(
+      summarizeFullStatus([
+        'A  "tab\\there.txt"',
+        'A  "new\\nline.txt"',
+        'R  "old name.txt" -> "new name.txt"',
+        '?? "a b"',
+      ])
+    ).toEqual({ complete: true, total: 4, conflicts: 0, dirtyTracked: 0, untracked: 1 });
+  });
+
+  it.each([1, 99, 100, 101, 137, 5000])(
+    'recognises a clean prepared merge of %i staged paths whatever the display cap',
+    (count) => {
+      const rows = stagedRows(count);
+      const state = cappedState(rows);
+      expect(state.statusEntries.length).toBe(Math.min(count, 100));
+      const clean = classifyMergeBlock(state, facts, pins);
+      expect(clean).toMatchObject({ kind: BLOCK_KINDS.CLEAN_MERGE_HEAD, recoverable: true });
+      expect(clean.signature).toBe(pins.mainSha + ':' + pins.incomingSha + ':' + pins.treeSha);
+    }
+  );
+
+  it.each([
+    ['an unstaged change to a tracked file', ' M lane/f137.txt', BLOCK_KINDS.DIRTY_MERGE, '1 tracked'],
+    ['a staged file that was edited again', 'MM lane/f137.txt', BLOCK_KINDS.DIRTY_MERGE, '1 tracked'],
+    ['an untracked file', '?? stray.txt', BLOCK_KINDS.DIRTY_MERGE, '1 untracked'],
+    ['a deleted tracked file', ' D lane/f137.txt', BLOCK_KINDS.DIRTY_MERGE, '1 tracked'],
+    ['a staged add that was deleted again', 'AD lane/f137.txt', BLOCK_KINDS.DIRTY_MERGE, '1 tracked'],
+    ['a rename that was edited again', 'RM old.txt -> lane/f137.txt', BLOCK_KINDS.DIRTY_MERGE, '1 tracked'],
+    ['a type change in the work tree', ' T lane/f137.txt', BLOCK_KINDS.DIRTY_MERGE, '1 tracked'],
+    ['an unmerged path the probe did not list', 'UU lane/f137.txt', BLOCK_KINDS.CONFLICTED_MERGE, '1 unmerged'],
+  ])('refuses %s that sits past the display cap', (_name, tailRow, kind, detail) => {
+    const rows = [...stagedRows(136), tailRow];
+    const state = cappedState(rows);
+    // The offending row is NOT on display: only the summary can know about it.
+    expect(state.statusEntries).not.toContain(tailRow);
+    const result = classifyMergeBlock(state, facts, pins);
+    expect(result).toMatchObject({ kind, recoverable: false, signature: null });
+    expect(result.detail).toContain(detail);
+  });
+
+  it.each(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU'])(
+    'refuses the %s conflict code past the display cap through the summary alone',
+    (code) => {
+      const rows = [...stagedRows(136), `${code} lane/f137.txt`];
+      const state = cappedState(rows);
+      expect(state.unmerged).toEqual([]);
+      expect(state.statusEntries).not.toContain(rows.at(-1));
+      expect(classifyMergeBlock(state, facts, pins)).toMatchObject({
+        kind: BLOCK_KINDS.CONFLICTED_MERGE,
+        recoverable: false,
+        signature: null,
+      });
+    }
+  );
+
+  it('never fills in a status summary: every missing, malformed or inconsistent one fails closed', () => {
+    const rows = stagedRows(137);
+    const good = summarizeFullStatus(rows);
+    const refused = (extra) => {
+      const result = classifyMergeBlock(cappedState(rows, extra), facts, pins);
+      expect(result, JSON.stringify(extra)).toMatchObject({ recoverable: false, signature: null });
+      expect(result.kind, JSON.stringify(extra)).not.toBe(BLOCK_KINDS.CLEAN_MERGE_HEAD);
+      return result;
+    };
+    // Old shape, count above the entries on display: truncated, so not provably clean.
+    expect(refused({ statusSummary: undefined })).toMatchObject({ kind: BLOCK_KINDS.DIRTY_MERGE });
+    expect(refused({ statusSummary: undefined }).detail).toContain('truncated');
+    for (const statusSummary of [
+      null,
+      'complete',
+      [],
+      {},
+      { ...good, complete: false },
+      { ...good, complete: 'true' },
+      { ...good, total: '137' },
+      { ...good, total: Number.NaN },
+      { ...good, total: Number.POSITIVE_INFINITY },
+      { ...good, total: -1 },
+      { ...good, total: 137.5 },
+      { ...good, total: 136 },
+      { ...good, total: 138 },
+      { ...good, conflicts: '0' },
+      { ...good, dirtyTracked: undefined },
+      { ...good, untracked: null },
+      { ...good, conflicts: 200 },
+      { ...good, dirtyTracked: -1 },
+    ]) {
+      expect(refused({ statusSummary }).kind).toBe(BLOCK_KINDS.OTHER);
+    }
+    // The count is not coerced either, and a missing count is not zero.
+    for (const statusEntryCount of ['137', 137.5, Number.NaN, -1, null, undefined, 136, 138]) {
+      expect(refused({ statusEntryCount }).kind).toBe(BLOCK_KINDS.OTHER);
+    }
+    // A summary cannot vouch for entries on display that say otherwise, and the display cannot outgrow it.
+    expect(refused({ statusEntries: [...rows.slice(0, 99), ' M lane/f100.txt'] }).kind).toBe(BLOCK_KINDS.DIRTY_MERGE);
+    const whole = stagedRows(50);
+    const lying = mergeState({
+      statusEntries: whole,
+      statusEntryCount: 50,
+      statusSummary: { complete: true, total: 50, conflicts: 0, dirtyTracked: 1, untracked: 0 },
+    });
+    expect(classifyMergeBlock(lying, facts, pins)).toMatchObject({ kind: BLOCK_KINDS.OTHER, recoverable: false });
+    expect(
+      classifyMergeBlock(
+        mergeState({
+          statusEntries: whole,
+          statusEntryCount: 50,
+          statusSummary: { ...summarizeFullStatus(whole), total: 40 },
+        }),
+        facts,
+        pins
+      ).recoverable
+    ).toBe(false);
+    // A display longer than the whole list is inconsistent even when the recorded count agrees with the summary.
+    const longDisplay = mergeState({
+      statusEntries: stagedRows(50),
+      statusEntryCount: 40,
+      statusSummary: { complete: true, total: 40, conflicts: 0, dirtyTracked: 0, untracked: 0 },
+    });
+    expect(classifyMergeBlock(longDisplay, facts, pins)).toMatchObject({ kind: BLOCK_KINDS.OTHER, recoverable: false });
+    // An entry that is not a string is refused even when it would stringify like a clean row.
+    expect(refused({ statusEntries: [...rows.slice(0, 99), ['A  x']] }).kind).toBe(BLOCK_KINDS.OTHER);
+    // Missing or malformed entry lists and probe answers are unknown, never "empty".
+    for (const extra of [
+      { statusEntries: undefined },
+      { statusEntries: 'M  a.txt' },
+      { statusEntries: [...rows.slice(0, 99), 7] },
+      { unmerged: undefined },
+      { unmerged: null },
+      { unmerged: 'none' },
+    ]) {
+      refused(extra);
+    }
+  });
+
+  it('still trusts an untruncated state from before the summary existed, and only that', () => {
+    expect(classifyMergeBlock(mergeState(), facts, pins).recoverable).toBe(true);
+    expect(classifyMergeBlock(mergeState({ statusEntryCount: 1 }), facts, pins).recoverable).toBe(false);
+    expect(classifyMergeBlock(mergeState({ statusEntryCount: '2' }), facts, pins).recoverable).toBe(false);
+    expect(classifyMergeBlock(mergeState({ statusEntryCount: undefined }), facts, pins).recoverable).toBe(false);
   });
 
   it('does not treat other operations or another branch as a prepared merge', () => {
@@ -739,6 +927,81 @@ describe('detection and reporting on a real prepared merge', () => {
   });
 });
 
+describe('a prepared merge with more staged paths than the status display (PEWORK-1405)', () => {
+  const observedFor = (f, base) => f.writeOwner(observing(f, base, 20), base);
+  const porcelain = (f) =>
+    git(f.mainPath, ['status', '--porcelain=v1', '--untracked-files=all']).split('\n').filter(Boolean);
+  const report = (f, base) =>
+    reportBlockedRecovery(f.paths, { now: base, post: () => true, selfProcessStartTokenImpl: () => 'fixture-token' });
+
+  it.each([100, 101, 137])('is recoverable for %i clean staged paths and changes nothing on disk', (count) => {
+    const f = makeFixture({ stagedFiles: count });
+    const base = Date.now();
+    observedFor(f, base);
+    expect(porcelain(f)).toHaveLength(count);
+    expect(porcelain(f).every((row) => row.startsWith('A  '))).toBe(true);
+    const before = snapshot(f.mainPath, f.paths.mainGitDir);
+    const result = report(f, base);
+    expect(result).toMatchObject({ kind: BLOCK_KINDS.CLEAN_MERGE_HEAD, recoverable: true, eligible: true });
+    expect(result.command).toBe(recoveryCommand(LEASE));
+    // Detection stays read only, however many paths it classified.
+    expect(snapshot(f.mainPath, f.paths.mainGitDir)).toEqual(before);
+  });
+
+  it('keeps names with spaces, tabs, newlines and a rename on one entry each', () => {
+    const f = makeFixture({ stagedFiles: 137, specialNames: true });
+    const base = Date.now();
+    observedFor(f, base);
+    const rows = porcelain(f);
+    expect(rows.length).toBeGreaterThan(100);
+    expect(rows.some((row) => row.startsWith('R  old-name.txt -> lane/renamed.txt'))).toBe(true);
+    if (process.platform !== 'win32') expect(rows.some((row) => row.includes('\\n'))).toBe(true);
+    expect(report(f, base)).toMatchObject({ kind: BLOCK_KINDS.CLEAN_MERGE_HEAD, recoverable: true, eligible: true });
+  });
+
+  it.each([
+    [
+      'an unstaged edit to a tracked file',
+      (f) => writeFileSync(join(f.mainPath, 'lane/f137.txt'), 'edited after the merge was prepared\n'),
+      BLOCK_KINDS.DIRTY_MERGE,
+      /1 tracked/,
+    ],
+    [
+      'an untracked file',
+      (f) => writeFileSync(join(f.mainPath, 'zz-stray.txt'), 'untracked\n'),
+      BLOCK_KINDS.DIRTY_MERGE,
+      /1 untracked/,
+    ],
+  ])('refuses %s after row 100 and never recovers it', async (_name, dirty, kind, detail) => {
+    const f = makeFixture({ stagedFiles: 137 });
+    const base = Date.now();
+    observedFor(f, base);
+    dirty(f);
+    const rows = porcelain(f);
+    expect(rows.length).toBeGreaterThan(100);
+    expect(rows.slice(0, 100).every((row) => row.startsWith('A  '))).toBe(true);
+    const result = report(f, base);
+    expect(result).toMatchObject({ kind, recoverable: false, command: null });
+    expect(result.detail).toMatch(detail);
+    await expect(recoverBlocked(f.paths, confirmed, recoveryDeps(f, base).deps)).rejects.toThrow(new RegExp(kind));
+  });
+
+  // The independent unmerged-path probe is what refuses this real conflict; the summary's own conflict path is
+  // pinned by the pure `refuses the <code> conflict code past the display cap through the summary alone` cases.
+  it('refuses a conflict in the last row (via the unmerged probe) and a prepared merge whose index no longer matches', async () => {
+    const f = makeFixture({ kind: 'conflict', stagedFiles: 137, conflictFile: 'zz-tail.txt' });
+    const base = Date.now();
+    observedFor(f, base);
+    expect(porcelain(f).length).toBeGreaterThan(100);
+    expect(report(f, base)).toMatchObject({ kind: BLOCK_KINDS.CONFLICTED_MERGE, recoverable: false });
+
+    const g = makeFixture({ stagedFiles: 137 });
+    g.writeOwner({ ...observing(g, base, 20), treeSha: 'e'.repeat(40) }, base);
+    expect(report(g, base)).toMatchObject({ kind: BLOCK_KINDS.MERGE_PIN_MISMATCH, recoverable: false });
+    await expect(recoverBlocked(g.paths, confirmed, recoveryDeps(g, base).deps)).rejects.toThrow(/merge-pin-mismatch/);
+  });
+});
+
 describe('recover-blocked (paid, confirmed actor)', () => {
   it.each([
     ['both flags', { flags: new Set(), token: LEASE, ...attestation }],
@@ -913,7 +1176,7 @@ describe('recover-blocked (paid, confirmed actor)', () => {
     });
     await expect(recoverBlocked(f.paths, confirmed, failing.deps)).rejects.toThrow(/before any replacement existed/);
     const lease = f.read();
-    expect(lease.autoMergeFailoverAttempted).toBe(false);
+    expect(lease.autoMergeFailoverAttempted).toBeFalsy();
     expect(lease).not.toHaveProperty('previousOwner');
     expect(lease).not.toHaveProperty('blockedRecoveryStartedAt');
     expect(lease.owner.pid).toBe(0x7fffffff);
@@ -1154,7 +1417,7 @@ describe('recover-blocked attestation and time-of-check races', () => {
     expect(landed).toHaveLength(0);
     expect(noReplacement(f)).toEqual([]);
     const lease = f.read();
-    expect(lease.autoMergeFailoverAttempted).toBe(false);
+    expect(lease.autoMergeFailoverAttempted).toBeFalsy();
     expect(lease.owner.pid).toBe(0x7fffffff);
     expect(lease).not.toHaveProperty('blockedRecoveryStartedAt');
     expect(git(f.fixture, ['worktree', 'list']).split('\n')).toHaveLength(2);
@@ -1532,5 +1795,239 @@ describe('landed commit with a failed refreeze', () => {
     expect(f.read().autoMergeFailoverAttempted).toBe(true);
     expect(f.read().step).toContain('LANDED as');
     rmSync(join(replacement.mainGitDir, 'ph-freeze.json'));
+  });
+});
+
+describe('an ordinary landing whose refreeze fails after the commit (PEWORK-1409)', () => {
+  const commitMerge = (f) => (paths) => {
+    git(paths.mainPath, [
+      '-c',
+      'core.hooksPath=' + join(f.fixture, 'no-hooks'),
+      'merge',
+      '--no-ff',
+      '--no-edit',
+      f.incomingSha,
+    ]);
+  };
+  // freezeCheckout refuses a manifest it did not write, so this fails the refreeze for real.
+  const breakFreeze = (paths) => writeFileSync(join(paths.mainGitDir, 'ph-freeze.json'), '{"schema":9}\n');
+  const mainSha = (f) => git(f.fixture, ['rev-parse', 'refs/heads/main']);
+  const options = (f) => ({
+    'main-sha': f.mainSha,
+    'incoming-sha': f.incomingSha,
+    'tree-sha': f.treeSha,
+    branch: 'feature-lane',
+    chat: CHAT,
+  });
+
+  /** Runs the ordinary land path on a clean main, with `inside` standing in for the pinned landing. */
+  async function landWith(inside) {
+    const f = makeFixture({ kind: 'none' });
+    // The fixture pre-creates an empty lease directory; the ordinary path creates its own.
+    rmSync(f.paths.lockDir, { recursive: true });
+    // The ordinary legacy path, whatever the host environment says.
+    vi.stubEnv('PH_LANDING_MODE', 'legacy');
+    vi.stubEnv('PH_LANDING_REQUIRE_FENCE', '');
+    const stderr = [];
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      stderr.push(String(chunk));
+      return true;
+    });
+    const code = await land(f.paths, options(f), f.mainPath, {
+      watcherStarter: async () => {},
+      acquireLock: async () => ({ protected: true, release: async () => {} }),
+      runLanding: async (paths) => inside(f, paths),
+    });
+    return { f, code, stderr: stderr.join('') };
+  }
+
+  it('says the commit landed, keeps the lease and names the next action', async () => {
+    const { f, code, stderr } = await landWith((fixture, paths) => {
+      commitMerge(fixture)(paths);
+      breakFreeze(paths);
+    });
+    const landedSha = mainSha(f);
+    expect(code).toBe(1);
+    expect(landedSha).not.toBe(f.mainSha);
+    expect(git(f.fixture, ['rev-list', '--parents', '-n', '1', landedSha])).toBe(
+      [landedSha, f.mainSha, f.incomingSha].join(' ')
+    );
+
+    const lease = f.read();
+    expect(stderr).toContain('LANDED as ' + landedSha);
+    expect(stderr).toContain('only refreezing the main checkout failed');
+    expect(stderr).toContain('release-stale --token ' + lease.leaseId + ' --confirm-owner-stopped');
+    expect(stderr).toContain('npm run main:freeze');
+    expect(stderr).toContain('Do not run the landing again');
+    expect(stderr).toContain('The landing lease is retained');
+    // This is the normal land path: nothing here is about a recover-blocked replacement.
+    expect(stderr).not.toMatch(/recover-blocked|replacement/);
+    expect(stderr).not.toContain('owner lease released');
+    // One cause, said once: not "only refreezing the main checkout failed: refreezing the main checkout failed: ...".
+    expect(stderr).not.toContain('failed: refreezing');
+
+    // Custody: the lease stays, records the landed commit, and says not to repeat the landing.
+    expect(existsSync(f.paths.lockDir)).toBe(true);
+    expect(lease.blockedRecoveryLandedSha).toBe(landedSha);
+    expect(lease.landedByOrdinaryLanding).toBe(true);
+    // Nothing here is an AUTO_MERGE recovery, so the lease does not claim one.
+    expect(lease.autoMergeFailoverAttempted).toBeFalsy();
+    expect(lease.step).toContain('LANDED as ' + landedSha);
+    expect(lease.owner.pid).toBe(process.pid);
+    expect(lease.owner.childPid).toBeNull();
+
+    // A second landing is refused by the retained lease and changes nothing.
+    const landAgain = vi.fn();
+    await expect(
+      land(f.paths, options(f), f.mainPath, {
+        watcherStarter: async () => {},
+        acquireLock: async () => ({ protected: true, release: async () => {} }),
+        runLanding: landAgain,
+      })
+    ).rejects.toThrow(/LANDED as/);
+    expect(landAgain).not.toHaveBeenCalled();
+    expect(mainSha(f)).toBe(landedSha);
+    expect(f.read()).toEqual(lease);
+
+    // `status` tells the same story, in the same words.
+    const chunks = [];
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      chunks.push(String(chunk));
+      return true;
+    });
+    expect(await main(['status', '--json'], { cwd: f.mainPath })).toBe(0);
+    expect(JSON.parse(chunks.join('')).landedCommit).toBe(landedSha);
+    chunks.length = 0;
+    expect(await main(['status'], { cwd: f.mainPath })).toBe(0);
+    expect(chunks.join('')).toContain('LANDED as ' + landedSha);
+    expect(chunks.join('')).toContain('Do not run the landing again');
+    expect(chunks.join('')).not.toContain('recover-blocked');
+    expect(chunks.join('')).not.toContain('AUTO_MERGE');
+
+    // recover-blocked says the same thing, in the same words, for this lease.
+    const refused = await recoverBlocked(
+      f.paths,
+      { ...confirmed, token: lease.leaseId },
+      recoveryDeps(f, Date.now()).deps
+    ).then(
+      () => '',
+      (error) => error.message
+    );
+    expect(refused).toContain('LANDED as ' + landedSha);
+    expect(refused).toContain('Do not run the landing again');
+    expect(refused).not.toContain('replacement checkout');
+
+    // The advised actions, in the advised order. The landing process has exited, so its pid no longer runs.
+    const acquireLock = async () => ({ protected: true, release: async () => {} });
+    // main:freeze refuses while the lease exists, which is why release-stale comes first. The broken manifest that made
+    // the refreeze fail is cleared first, so the refusal can only be about the lease.
+    rmSync(join(f.paths.mainGitDir, 'ph-freeze.json'));
+    const refusal = [];
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      refusal.push(String(chunk));
+      return true;
+    });
+    expect(await mainFreeze(['freeze'], { cwd: f.mainPath, acquireLock })).toBe(1);
+    stderrSpy.mockRestore();
+    expect(refusal.join('')).toContain('landing owner state exists');
+    expect(existsSync(f.paths.lockDir)).toBe(true);
+    writeFileSync(
+      join(f.paths.lockDir, 'owner.json'),
+      JSON.stringify({ ...lease, owner: { ...lease.owner, pid: 0x7fffffff, pidStartToken: 'recorded-token' } }) + '\n'
+    );
+    const release = ['release-stale', '--token', lease.leaseId, '--confirm-owner-stopped'];
+    expect(await main(release, { cwd: f.mainPath })).toBe(0);
+    expect(existsSync(f.paths.lockDir)).toBe(false);
+    expect(await mainFreeze(['freeze'], { cwd: f.mainPath, acquireLock })).toBe(0);
+    write.mockRestore();
+    expect(freezeStatus({ cwd: f.mainPath, gitDir: f.paths.mainGitDir })).toBe('frozen');
+    thawCheckout({ cwd: f.mainPath, gitDir: f.paths.mainGitDir });
+  });
+
+  it('says so when the lease could not be updated to record the landing', async () => {
+    const { f, code, stderr } = await landWith((fixture, paths) => {
+      commitMerge(fixture)(paths);
+      breakFreeze(paths);
+      // The lease is replaced under the landing, so recording the commit on it must be refused.
+      const file = join(paths.lockDir, 'owner.json');
+      const lease = JSON.parse(readFileSync(file, 'utf8'));
+      writeFileSync(file, JSON.stringify({ ...lease, leaseId: '9f9f9f9f-1111-4222-8333-444455556666' }) + '\n');
+    });
+    expect(code).toBe(1);
+    expect(stderr).toContain('LANDED as ' + mainSha(f));
+    expect(stderr).toContain('the lease could not be updated');
+    expect(f.read()).not.toHaveProperty('blockedRecoveryLandedSha');
+    rmSync(join(f.paths.mainGitDir, 'ph-freeze.json'));
+  });
+
+  it('keeps the watcher away from a landed lease, even with an orphan AUTO_MERGE on the checkout', async () => {
+    const f = makeFixture({ kind: 'none' });
+    const base = Date.now();
+    const tree = git(f.mainPath, ['rev-parse', 'HEAD^{tree}']);
+    writeFileSync(join(f.paths.mainGitDir, 'AUTO_MERGE'), tree + '\n');
+    f.writeOwner(
+      {
+        landedByOrdinaryLanding: true,
+        blockedRecoveryLandedSha: 'd'.repeat(40),
+        autoMergeRecoveryReady: true,
+        autoMergeSignature: f.mainSha + ':' + tree,
+        autoMergeObservedSince: iso(base - 20 * MIN),
+        autoMergeLastObservedAt: iso(base - 10_000),
+      },
+      base
+    );
+    const before = f.read();
+    const notes = [];
+    const runLanding = vi.fn(async () => {});
+    let polls = 0;
+    await expect(
+      watch(f.paths, LEASE, {
+        sleep: async () => {
+          if (++polls > 1) throw new Error('stop watcher fixture');
+        },
+        now: () => base,
+        notifyIfDueImpl: () => {},
+        recoveryOptions: {
+          isDetachedWatcher: () => true,
+          acquireLandLock: async () => ({ protected: true, registerGroup: async () => true, release: async () => {} }),
+          startHeartbeat: () => null,
+          note: (_paths, text) => notes.push(text),
+          run: recoveryDeps(f, base).deps.run,
+          runLanding,
+        },
+      })
+    ).rejects.toThrow('stop watcher fixture');
+    expect(runLanding).not.toHaveBeenCalled();
+    expect(notes).toEqual([]);
+    const after = f.read();
+    expect(after.blockedRecoveryLandedSha).toBe(before.blockedRecoveryLandedSha);
+    expect(after.autoMergeFailoverAttempted).toBeFalsy();
+    expect(after.autoMergeObservedSince).toBe(before.autoMergeObservedSince);
+    expect(existsSync(f.paths.lockDir)).toBe(true);
+  });
+
+  it('leaves a failure that is not the refreeze to the ordinary handling, even after the commit', async () => {
+    const { f, code, stderr } = await landWith((fixture, paths) => {
+      commitMerge(fixture)(paths);
+      throw new Error('injected post-commit failure');
+    });
+    expect(code).toBe(1);
+    expect(mainSha(f)).not.toBe(f.mainSha);
+    expect(stderr).toContain('injected post-commit failure');
+    expect(stderr).not.toContain('LANDED');
+    expect(existsSync(f.paths.lockDir)).toBe(false);
+    // The action failed, so the wrapper put the checkout back to read-only; the fixture must be removable.
+    thawCheckout({ cwd: f.mainPath, gitDir: f.paths.mainGitDir });
+  });
+
+  it('does not claim a landing when the refreeze fails and main never moved', async () => {
+    const { f, code, stderr } = await landWith((_fixture, paths) => breakFreeze(paths));
+    expect(code).toBe(1);
+    expect(mainSha(f)).toBe(f.mainSha);
+    expect(stderr).toContain('refreezing the main checkout failed');
+    expect(stderr).not.toContain('LANDED');
+    // Nothing landed, so nothing is held back: the lease is released as before.
+    expect(existsSync(f.paths.lockDir)).toBe(false);
+    rmSync(join(f.paths.mainGitDir, 'ph-freeze.json'));
   });
 });
