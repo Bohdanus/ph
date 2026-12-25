@@ -213,6 +213,39 @@ describe('moving selected pixels', () => {
   });
 });
 
+describe('the layer grows from where it sits now (PEWORK-1450)', () => {
+  const size = { width: 6, height: 4 };
+  // Where the layer sat at press. A replay with an earlier entry switched off can hold it elsewhere.
+  const recorded = { x: 10, y: 10, ...size };
+  const run = (layerOrigin: Point | undefined, selection: SelectionProcessorSnapshot, delta: Point) =>
+    reposition({ bitmap: asBitmap(source(size)), size, ...(layerOrigin ? { layerOrigin } : {}) })(
+      moveArgs(selection, delta, recorded)
+    );
+
+  it('grows left and up from the origin it is given, not from the one recorded at press', () => {
+    const [, patch] = run({ x: 0, y: 0 }, rect(0, 0, 1, 1), { x: -2, y: -1 });
+    expect(patch).toEqual({ x: -2, y: -1, width: 8, height: 5 });
+  });
+
+  it('keeps the origin it is given on an axis that grows only on the far side', () => {
+    const [, patch] = run({ x: 3.5, y: -7 }, rect(5, 3, 1, 1), { x: 2, y: 1 });
+    expect(patch).toEqual({ x: 3.5, y: -7, width: 8, height: 5 });
+  });
+
+  it('moves one axis from the given origin and leaves the other where the layer sits', () => {
+    expect(run({ x: 4, y: 20 }, rect(0, 0, 1, 1), { x: -3, y: 0 })[1]).toEqual({ x: 1, y: 20, width: 9, height: 4 });
+    expect(run({ x: 4, y: 20 }, rect(0, 0, 1, 1), { x: 0, y: -2 })[1]).toEqual({ x: 4, y: 18, width: 6, height: 6 });
+  });
+
+  it('uses the recorded position when the caller gives no origin', () => {
+    expect(run(undefined, rect(0, 0, 1, 1), { x: -2, y: -1 })[1]).toEqual({ x: 8, y: 9, width: 8, height: 5 });
+  });
+
+  it('returns no position when nothing grows, wherever the layer sits', () => {
+    expect(run({ x: 99, y: -99 }, rect(1, 1, 1, 1), { x: 1, y: 1 })[1]).toBeUndefined();
+  });
+});
+
 describe('the recorded selection move', () => {
   const args = moveArgs(rect(0, 0, 1, 1), { x: 1, y: 0 }, { x: 0, y: 0, width: 1, height: 1 });
 

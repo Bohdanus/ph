@@ -1,4 +1,4 @@
-import type { BitmapSource, Pos, Size } from '../contexts/general-types.ts';
+import type { BitmapSource, Point, Pos, Size } from '../contexts/general-types.ts';
 import type { ToolArgs, ToolArgsByName, ToolName } from '../contexts/tool-types.ts';
 import type { DocumentSample } from './documentSample.ts';
 import { blur, isBlurStrokeArgs } from './blur.ts';
@@ -60,6 +60,12 @@ export type ProcessorToolParams = {
   smudgePreview?: SmudgePreviewSession;
   /** Live preview of a selection move only: one cut reused for the whole drag. Never supplied to a commit or a replay. */
   liftOnce?: LiftOnce;
+  /**
+   * Where the staged raster sits in the document right now: at a commit, the layer's presented position; in a replay,
+   * where THAT replay has put the layer. Only a selection move reads it: it grows the layer from here, because the
+   * position it recorded at press is stale once an earlier entry that moved the layer is switched off (PEWORK-1450).
+   */
+  layerOrigin?: Point;
 };
 
 export type CreatorToolParams = {

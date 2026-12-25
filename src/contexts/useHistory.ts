@@ -444,6 +444,7 @@ export const useHistory = () => {
               size: staged.rasterSize,
               ...(staged.backing ? { backing: staged.backing.canvas } : {}),
               ...(documentSample ? { documentSample } : {}),
+              layerOrigin: { x: staged.bounds.x, y: staged.bounds.y },
             })(args);
             // Published at the bounds that raster occupies, with the operations baked into it
             // dropped from the list the renderer evaluates again. Keeping both was the double
