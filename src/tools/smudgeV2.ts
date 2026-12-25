@@ -297,9 +297,12 @@ const LAYER_ORIGIN: Point = { x: 0, y: 0 };
  * The version-2 processor. Returns a fresh canvas the size of the (possibly grown) layer, and a
  * position patch in DOCUMENT coordinates when the layer grew. The patch is absolute, which is what
  * the preview, history replay and durable materialization all merge over the staged bounds.
+ *
+ * The layer grows from `layerOrigin`, where it sits now. A replay whose earlier entries were switched off can
+ * hold it somewhere else than at the stroke, and the recorded `layerBounds` would leave it there.
  */
 export const smudgeV2 =
-  ({ bitmap, size, documentSample, smudgePreview }: ProcessorToolParams) =>
+  ({ bitmap, size, documentSample, smudgePreview, layerOrigin }: ProcessorToolParams) =>
   (args: SmudgeToolArgs): ToolResult => {
     const width = extent(size.width);
     const height = extent(size.height);
@@ -410,9 +413,10 @@ export const smudgeV2 =
     const grew = finalLeft !== 0 || finalTop !== 0 || finalWidth !== width || finalHeight !== height;
     if (!grew || !args.layerBounds) return [output];
 
+    const origin = layerOrigin ?? args.layerBounds;
     const patch: Pos = {
-      x: args.layerBounds.x + finalLeft,
-      y: args.layerBounds.y + finalTop,
+      x: origin.x + finalLeft,
+      y: origin.y + finalTop,
       width: finalWidth,
       height: finalHeight,
     };

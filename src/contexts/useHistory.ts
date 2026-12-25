@@ -1,7 +1,7 @@
 import { restoreToolRasterBacking } from './raster-processor-backing.ts';
 import { useStore } from './StoreContext.tsx';
 import { useLayers } from './useLayer.ts';
-import type { LayersRecord } from './layer-types.ts';
+import { isToolSourceRematerializedAtBounds, type Layer, type LayersRecord } from './layer-types.ts';
 import type { HistoryItem } from './history-types.ts';
 import type { ToolArgs } from './tool-types.ts';
 import { findToolProcessor } from '../tools/toolProcessors.ts';
@@ -30,6 +30,18 @@ import {
 import { operationsRetainedAfterBake, stageProcessorInputForTool } from './presentation-evaluator.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 import { isTextToolArgs } from '../util/typeGuards.ts';
+
+/**
+ * A live commit moves its raster from `tmpCanvas` into `bitmap` (`PROMOTE_LAYER_PRESENTATIONS`), and every later edit
+ * treats `tmpCanvas` as a cache it may drop: a move, a filter, a transform, a rotated crop. Replay promotes nothing, so
+ * a raster that only `tmpCanvas` holds goes into both fields, as `resizeLayers` does.
+ */
+function holdRaster(layer: Layer): Layer {
+  const { source, tmpCanvas } = layer;
+  // A text or shape source redraws its own raster, at whatever size the layer is given.
+  if (!tmpCanvas || (source?.kind === 'tool' && isToolSourceRematerializedAtBounds(source.args.toolName))) return layer;
+  return { ...layer, bitmap: tmpCanvas };
+}
 
 /** Undo/redo timing for Phase 0 replay budget measurement (ADR-0003). */
 const undoRedoTimings: number[] = [];
@@ -415,11 +427,12 @@ export const useHistory = () => {
         targetIndex,
         current.totalSize,
         {
-          // Replay layers keep their tmpCanvas: a cache is promoted only when the
-          // user commits an edit, and the renderer draws from the canvas.
+          // Replay layers keep their tmpCanvas, and the renderer draws from it.
           createLayer: ({ layerId, layers: runtimeLayers, source, insertAfterLayerId }) => {
             const backingScale = source.kind === 'tool' ? (source.backingScale ?? dpr) : dpr;
-            return createLayerSource({ layerId, layers: runtimeLayers, source, insertAfterLayerId, backingScale });
+            return holdRaster(
+              createLayerSource({ layerId, layers: runtimeLayers, source, insertAfterLayerId, backingScale })
+            );
           },
           applyRasterTool: (layer, args, context) => {
             const bitmap = layer.tmpCanvas ?? layer.bitmap;
@@ -456,7 +469,7 @@ export const useHistory = () => {
             // re-evaluated a transform and a filter the canvas already carried, at the layer's
             // original `pos` instead of the evaluated one. The disabled entries survive, so
             // `toggleDisabled()` still governs them.
-            return {
+            return holdRaster({
               ...layer,
               pos: patch ? { ...staged.bounds, ...patch } : { ...staged.bounds },
               operations: operationsRetainedAfterBake(layer),
@@ -471,7 +484,7 @@ export const useHistory = () => {
                 staged.rasterSize
               ),
               presentationBounds: null,
-            };
+            });
           },
         },
         initialFrame,

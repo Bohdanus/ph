@@ -201,7 +201,13 @@ function transformLayerForDocument(
     return { ...layer, operations, tmpCanvas: null, presentationBounds: null };
   }
 
-  if (isUnpromotedCropRasterLayer(layer)) {
+  // Without `presentationBounds` the cache is not a picture at its own size: it is the layer's raster, held in `bitmap`
+  // too (replay leaves one so) and possibly in device pixels, or it does not show the layer's operations. Transforming
+  // it by this one alone would misplace it or hide them. The renderer applies the operations to it.
+  if (
+    isUnpromotedCropRasterLayer(layer) ||
+    (!layer.presentationBounds && (layer.bitmap === layer.tmpCanvas || layer.operations.some(({ enabled }) => enabled)))
+  ) {
     return { ...layer, operations, presentationBounds: null };
   }
 
