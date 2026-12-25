@@ -1,6 +1,6 @@
 # Push gate slimming plan
 
-Status: proposal, no code changed. Another agent owns test parallelism, so everything here is a plan to be picked up after that work lands, not a refactor.
+Status: superseded in part by PEWORK-1402. The push gate no longer runs the whole unit suite (see [testing](TESTING.md)); the measurements and the rest of the plan below are historical.
 
 ## Where the time goes
 

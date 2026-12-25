@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMockImageBitmap, createMockOffscreenCanvas } from '../../__tests__/fixtures/canvas.ts';
 import { createImageHistoryItem } from '../../__tests__/fixtures/history.ts';
 import { createMockLayer, createMockLayers } from '../../__tests__/fixtures/layer.ts';
+import { AssetRegistry } from '../asset-registry.ts';
 import type { ImageLayerSource, Layer, LayerId, LayersRecord } from '../layer-types.ts';
 import type { BitmapSource } from '../general-types.ts';
 import type { HistoryItem } from '../history-types.ts';
@@ -547,6 +548,51 @@ describe('DocumentPresentationScope ownership', () => {
     expect(shared.close).not.toHaveBeenCalled();
 
     scope.releaseDocument('doc-new');
+
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(shared.close).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['retireUnreferenced', (scope: DocumentPresentationScope) => scope.retireUnreferenced('A', () => new Set())],
+    ['releaseDocument', (scope: DocumentPresentationScope) => scope.releaseDocument('A')],
+  ])('keeps a lease republished from inside a release callback during %s', async (_, retire) => {
+    // Zero cache entries: the registry closes a materialization with its last lease.
+    const registry = new AssetRegistry({ maxCacheEntries: 0 });
+    const raster = createMockImageBitmap();
+    const materializeY = () => registry.materialize({ key: 'y', producer: () => raster });
+    const x = await registry.materialize({ key: 'x', producer: () => createMockImageBitmap() });
+    const [first, second] = [await materializeY(), await materializeY()];
+    const releaseFirst = vi.fn(first.release);
+    const releaseSecond = vi.fn(second.release);
+    const scope = new DocumentPresentationScope();
+    scope.trackPublishedLease('A', x.bitmap, () => {
+      x.release();
+      scope.trackPublishedLease('A', raster, releaseSecond);
+    });
+    scope.trackPublishedLease('A', raster, releaseFirst);
+
+    retire(scope);
+
+    expect(releaseSecond).not.toHaveBeenCalled();
+    expect(raster.close).not.toHaveBeenCalled();
+
+    scope.releaseDocument('A');
+
+    expect(releaseFirst).toHaveBeenCalledTimes(1);
+    expect(releaseSecond).toHaveBeenCalledTimes(1);
+    expect(raster.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases a shared lease once when a release callback drops its other owner', () => {
+    const scope = new DocumentPresentationScope();
+    const shared = createMockImageBitmap();
+    const release = vi.fn();
+    scope.trackPublishedLease('A', createMockImageBitmap(), () => scope.releaseDocument('B'));
+    scope.trackPublishedLease('A', shared, release);
+    scope.trackPublished('B', shared);
+
+    scope.releaseDocument('A');
 
     expect(release).toHaveBeenCalledTimes(1);
     expect(shared.close).not.toHaveBeenCalled();

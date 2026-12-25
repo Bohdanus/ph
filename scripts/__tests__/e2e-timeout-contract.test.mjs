@@ -336,6 +336,8 @@ describe('E2E timeout contract', () => {
       'scripts/__tests__/chat-search.tmpdir-allowlist.review.test.mjs': 1,
       'scripts/__tests__/check-ts-project-inventory.test.mjs': 1,
       'scripts/__tests__/ci-bisect.test.mjs': 1,
+      'scripts/__tests__/e2e-memory-cap.fake-linux.test.mjs': 1,
+      'scripts/__tests__/e2e-memory-cap.open-defect.test.mjs': 3,
       'scripts/__tests__/e2e-run-grace.test.mjs': 1,
       'scripts/__tests__/e2e-run.test.mjs': 1,
       'scripts/__tests__/free-chat-search-agent.test.mjs': 1,

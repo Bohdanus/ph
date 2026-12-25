@@ -25,8 +25,10 @@ as described in [`E2E-MIRROR.md`](E2E-MIRROR.md).
 
 ## Unit Test Offload
 
-The EC2 host can run the repository's full push test gate to free up local
-resources. The script locks concurrent offloads and uses an isolated remote worktree.
+The EC2 host can run the full unit suite with repository metadata and performance
+checks to free up local resources. This on-demand diagnostic profile is separate
+from both the lightweight feature-push gate and the protected publication profile.
+The script locks concurrent offloads and uses an isolated remote worktree.
 
 ### Quick start
 
@@ -49,7 +51,7 @@ node scripts/ec2-unit-offload.mjs [<full-commit-sha-or-local-branch>] [--timeout
 
 3. **Install** — Runs `npm ci` to install dependencies.
 
-4. **Test** — Runs `npm run gate:push`, which runs `npm run test` and `npm run test:performance`, and streams output back.
+4. **Test** — Runs `test:meta`, the full `npm run test` unit suite, and the serialized `test:performance` check, then streams output back. It does not replace the publication profile's TypeScript/build checks or hosted CI.
 
 5. **Report** — Exits with the same code as the test run (0 = pass, 1 = fail).
 
@@ -63,7 +65,8 @@ The historical EC2 attempt recorded in the Nov 29 deployment chat ran one file
 (74 brush-engine tests, 4.11 seconds total). The full test command reached the
 shell tool's 120-second limit and did not complete; no remote typecheck, build,
 or E2E run was recorded. That timeout is not a full-suite result. The script
-now invokes `gate:push` so a complete remote push-gate result can be measured.
+now invokes the explicit metadata, full-unit, and performance profile so the full
+unit suite remains available on demand without making it part of each push gate.
 
 ### Prerequisites
 
@@ -75,7 +78,9 @@ now invokes `gate:push` so a complete remote push-gate result can be measured.
 
 - ARM64 architecture: some native modules may behave differently than x64 CI
 - 2GB RAM: tests run with `--maxWorkers=1` via vitest config; large test suites may need swap
-- This runs the push unit-test gate only. It does not run `tsc`, `build`, or E2E tests.
+- This runs the on-demand metadata, full unit-test, and performance profile. It is not the feature-push or
+  protected-publication gate and does not create their local pass or publication proofs. It does not run `tsc`,
+  `build`, or E2E tests.
 - Not a substitute for CI: GitHub Actions on `ubuntu-latest` (x64) remains the source of truth
 
 ## Safe use and billing

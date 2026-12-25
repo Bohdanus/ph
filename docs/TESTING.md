@@ -144,7 +144,7 @@ drop.
 - `npm run test` is `pool: 'vmThreads'`, `maxWorkers: 4`. Flood-fill scaling is a
   timing-sensitive measurement, so its dedicated spec is excluded from the parallel suite
   and run through `npm run test:performance` with one Vitest worker after the unit suite in
-  the push gate and Linux app CI job. The 900/2250 dimensions compare 6.25-fold pixel growth using Node 24 per-thread CPU time; the small-size batch is repeated until it measures at least 16ms, then both sizes use the same repeat count with a 24x median paired-ratio bound.
+  the Linux app CI job. The 900/2250 dimensions compare 6.25-fold pixel growth using Node 24 per-thread CPU time; the small-size batch is repeated until it measures at least 16ms, then both sizes use the same repeat count with a 24x median paired-ratio bound.
 
 ### Windows / WSL test execution
 
@@ -159,8 +159,8 @@ CRLF-sensitive fixtures. Full runs consume shared resources.
 - Use `npm run test:e2e:mirror` for headless Playwright on Linux runners
 - For local iteration, run focused tests only: `npx vitest run src/path/to/specific.test.ts`
 
-The pre-push hook runs the full suite by default. On Windows this will hang.
-Run focused tests while you work: `npm run test:staged` or `npx vitest related`. They do not replace the hook; it still runs the full suite on push.
+The pre-push hook does not run the full suite.
+Run focused tests while you work: `npm run test:staged` or `npx vitest related`. They do not replace the hook or hosted CI.
 
 The commit gate (`npm run gate:commit`) intentionally runs **no app unit tests** —
 only lint, typecheck, and build. This is the correct local gate.
@@ -308,14 +308,19 @@ of linked worktrees. Hook opt-out remains restricted to standalone clones.
   repository, and so does any diagnostic git writes to stderr during that check (`GIT_TRACE=1`, for example),
   because the check cannot then tell an absent `main` from a damaged one.
 
-- **The push gate is not run twice for one tree.** After a full `gate:push` pass on a clean checkout,
+- **The push gate's list depends on the push.** A push that updates a `main` (`PH_HEAVY_REQUIRE_PROTECTION=1`,
+  set by the hook and by the publisher) runs `test:meta`, `tsc`, `build` and `test:smoke`
+  (`scripts/gate-smoke.mjs`, whose manifest names the smoke tests). Any other push runs `test:meta` alone and
+  is not CI-tested by it. Neither runs `npm test` or `test:performance`; hosted CI does, on the published SHA.
+- **The push gate is not run twice for one tree.** After a `gate:push` pass on a clean checkout,
   `scripts/gate-push.mjs` writes a pass stamp for the commit's tree under the repository's common git
   directory (`ph-push-gate-stamps/`, shared by every worktree). The next push whose every pushed ref has a tip
-  commit with a fresh stamped tree ends in the hook without re-running the suite: that is the mirror push right
-  after the origin push of the same commit, or a repeat push after a network failure. (Only each ref's tip
+  commit with a fresh stamped tree ends in the hook without re-running the gate: a repeat push after a network
+  failure, for example. (Only each ref's tip
   commit is considered, which is what git gives the hook; the gate never tested the commits in between.) A stamp
   is valid for two hours, for the same platform, architecture and Node major version, and for the same gate
-  definition (`PUSH_GATE_COMMANDS`). It is not written when git reports uncommitted changes at the start or end
+  definition (the command list that push needs, so a feature-push stamp never vouches for a push to
+  `main`). It is not written when git reports uncommitted changes at the start or end
   of the gate (including files marked assume-unchanged or skip-worktree, and unmerged entries), or when HEAD
   moved. Anything else (no stamp, another tree, an older stamp, a deletion-only push, any token that is not a
   full object id) runs the gate exactly as before; `PH_PUSH_GATE_FORCE=1` always runs it. A reused pass still
@@ -327,13 +332,13 @@ of linked worktrees. Hook opt-out remains restricted to standalone clones.
   not part of the tree. See `scripts/lib/push-gate-stamp.mjs`.
 
 - The commit and push gates buffer successful subprocess output. Lint, typecheck, build,
-  and unit-test output is replayed on failure, so a successful hook stays quiet (apart from the one-line pass-stamp
+  meta and smoke test output is replayed on failure, so a successful hook stays quiet (apart from the one-line pass-stamp
   messages from `pre-push`) without hiding diagnostics from a failed check.
 
 - `test:e2e:unit` is a Node Vitest suite for e2e helpers, not a browser run or
   commit-gate step. It is the blocking `e2e-unit` CI job; run it when touching
   `e2e/`.
-- **The commit gate runs no app unit test, and that is deliberate.** `npm run test` is the whole-tree unit check; `gate:push` runs it followed by the dedicated `npm run test:performance` scaling spec. Run either script on demand. The scoped fan-out that used to sit in the gate is a command now — see below. Accepted cost: a test that was already failing before the commit started is caught at push, in CI, or when someone runs the suite.
+- **The commit gate runs no app unit test, and that is deliberate.** `npm run test` is the whole-tree unit check and `npm run test:performance` the dedicated scaling spec; hosted CI runs both and neither local gate does. Run either script on demand. The scoped fan-out that used to sit in the gate is a command now — see below. Accepted cost: a test that was already failing before the commit started is caught in CI, or when someone runs the suite.
 - `*.{ts,tsx}` uses ESLint + Prettier;
   `*.{js,jsx,mjs,cjs,scss,css,jsonc,yml,yaml,md,json}` uses Prettier only. **Do
   not add ESLint for the latter group**: no config covers it, and doing so breaks
@@ -403,9 +408,8 @@ publishes next. A change to any of those nine files' subjects (a new test under
 tool description) should run it before landing.
 
 It runs without the heavy slot on purpose: it is seconds of work and must not queue
-behind a gate. It is the first command of the push gate, so drift fails in seconds
-instead of after the full suite; the same files run again inside `npm test`, so
-nothing was removed from the gate. Pair it with `npm run test:staged` (or
+behind a gate. It is the first command of both push gate lists, so drift fails in seconds,
+and the same files run again inside hosted CI's unit suite. Pair it with `npm run test:staged` (or
 `vitest related <files> --run`) for the tests that import what you changed. Neither
 replaces the whole-tree run.
 

@@ -291,7 +291,27 @@ type KeyboardNudgeContinuation = {
   expectedLayers: LayersRecord;
 };
 
+/**
+ * Renders are numbered by the store snapshot they saw, and each preview record keeps the number it
+ * was staged from. A refused edit uses this to leave alone a preview staged from a later snapshot
+ * than its own. Comparing store values cannot tell that: a store that changes and changes back makes
+ * an old render look current again. A record that is not listed here is treated as leftover.
+ */
+const snapshotNumbers = new WeakMap<object, number>();
+const previewStagedFrom = new WeakMap<LayerPreviewRecord, number>();
+let snapshotsNumbered = 0;
+function numberOfSnapshot(snapshot: object): number {
+  let number = snapshotNumbers.get(snapshot);
+  if (number === undefined) {
+    snapshotsNumbered += 1;
+    number = snapshotsNumbered;
+    snapshotNumbers.set(snapshot, number);
+  }
+  return number;
+}
+
 export const useLayers = () => {
+  const storeContext = useStore();
   const [
     {
       canvasRef,
@@ -320,7 +340,8 @@ export const useLayers = () => {
       adoptLayerBitmaps: storeAdoptLayerBitmaps,
     },
     dispatch,
-  ] = useStore();
+  ] = storeContext;
+  const renderedFrom = numberOfSnapshot(storeContext[0]);
 
   const setToolArgs = useSetToolArgs();
   const setFallbackToolArgs = (args: ToolArgs) => {
@@ -514,6 +535,11 @@ export const useLayers = () => {
       current.totalSize.height === totalSize.height &&
       documentFrameEquals(currentFrame, documentFrame)
     );
+  };
+
+  const installPreview = (layerId: LayerId, record: LayerPreviewRecord) => {
+    previewStagedFrom.set(record, renderedFrom);
+    previewLayersRef.current[layerId] = record;
   };
 
   const createBlankLayer = (
@@ -855,12 +881,19 @@ export const useLayers = () => {
     let ownsStagedPreview = false;
     const refuse = () => {
       const current = getCurrentState();
+      const record = id ? previewLayersRef.current[id] : undefined;
+      // A writer the store has moved past may drop its leftovers, but not a preview staged from a
+      // later snapshot than its own: that one belongs to a newer edit.
+      const replaced =
+        record !== undefined &&
+        (previewStagedFrom.get(record) ?? 0) > renderedFrom &&
+        !renderSnapshotIsCurrent(current);
       if (
         !expectedPreview &&
         id &&
         current.documentId === documentId &&
         current.documentRevision === documentRevision &&
-        (ownsStagedPreview || previewLayersRef.current[id])
+        (ownsStagedPreview || (record && !replaced))
       ) {
         cancelLayerPreview(id);
       }
@@ -1895,7 +1928,7 @@ export const useLayers = () => {
           tmpCanvas: null,
           presentationBounds: null,
         };
-        previewLayersRef.current[id] = { layer: previewLayer, baseLayer: previewBaseLayer, toolArgs };
+        installPreview(id, { layer: previewLayer, baseLayer: previewBaseLayer, toolArgs });
         drawAllLayers();
         return true;
       } catch (error) {
@@ -1911,7 +1944,7 @@ export const useLayers = () => {
         tmpCanvas: null,
         presentationBounds: null,
       };
-      previewLayersRef.current[id] = { layer: previewLayer, baseLayer: previewBaseLayer, toolArgs };
+      installPreview(id, { layer: previewLayer, baseLayer: previewBaseLayer, toolArgs });
       drawAllLayers();
       return true;
     }
@@ -1926,7 +1959,7 @@ export const useLayers = () => {
         tmpCanvas: null,
         presentationBounds: null,
       };
-      previewLayersRef.current[id] = { layer: previewLayer, baseLayer: previewBaseLayer, toolArgs };
+      installPreview(id, { layer: previewLayer, baseLayer: previewBaseLayer, toolArgs });
       drawAllLayers();
       return true;
     }
@@ -2011,7 +2044,7 @@ export const useLayers = () => {
       tmpCanvas: canvas,
       presentationBounds: null,
     };
-    previewLayersRef.current[id] = { layer: previewLayer, baseLayer: previewBaseLayer, toolArgs };
+    installPreview(id, { layer: previewLayer, baseLayer: previewBaseLayer, toolArgs });
 
     drawAllLayers();
     return true;
@@ -2026,7 +2059,7 @@ export const useLayers = () => {
   const beginTextLayerEdit = (id: LayerId) => {
     const layer = layers[id];
     if (!layer || isLayerLocked(layer)) return;
-    previewLayersRef.current[id] = {
+    installPreview(id, {
       // Hide the committed source while its live editor preview is visible. Clearing only the
       // runtime raster lets drawLayerSource recreate retained text from its source args, which
       // leaves the old glyphs underneath newly typed text; the visibility override exists only in
@@ -2039,7 +2072,7 @@ export const useLayers = () => {
         presentationBounds: null,
       },
       toolArgs: undefined,
-    };
+    });
     drawAllLayers();
   };
 
@@ -2174,7 +2207,7 @@ export const useLayers = () => {
             preview.toolArgs === undefined &&
             preview.previewType === undefined;
           if (!alreadyHidden) {
-            previewLayersRef.current[editingLayerId] = {
+            const hidden: LayerPreviewRecord = {
               layer: {
                 ...layer,
                 visible: false,
@@ -2184,13 +2217,15 @@ export const useLayers = () => {
               },
               toolArgs: undefined,
             };
+            previewStagedFrom.set(hidden, snapshotsNumbered);
+            previewLayersRef.current[editingLayerId] = hidden;
             changed = true;
           }
         } else if (layer && editLayerMode === 'show-committed' && preview) {
           delete previewLayersRef.current[editingLayerId];
           changed = true;
         } else if (preview && layer && preview.layer.tmpCanvas === smallCapsDraftCanvasRef.current) {
-          previewLayersRef.current[editingLayerId] = {
+          const hidden: LayerPreviewRecord = {
             layer: {
               ...layer,
               visible: false,
@@ -2200,6 +2235,8 @@ export const useLayers = () => {
             },
             toolArgs: undefined,
           };
+          previewStagedFrom.set(hidden, snapshotsNumbered);
+          previewLayersRef.current[editingLayerId] = hidden;
           changed = true;
         }
       }
@@ -2321,7 +2358,7 @@ export const useLayers = () => {
     if (!layerId || !layer) {
       return clearAndReportUnavailable();
     }
-    previewLayersRef.current[layerId] = {
+    installPreview(layerId, {
       layer: {
         ...layer,
         pos: { ...position },
@@ -2332,7 +2369,7 @@ export const useLayers = () => {
       },
       toolArgs: undefined,
       previewType: 'small-caps-text-draft',
-    };
+    });
     const drawResult = drawAllLayers();
     if (drawResult === 'failed') {
       const canvas = canvasRef.current;
