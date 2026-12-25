@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import { release } from 'node:os';
-import { isAbsolute, join, posix } from 'node:path';
+import { posix } from 'node:path';
 
 export function isWslRuntime() {
   return process.platform === 'linux' && /microsoft|wsl/i.test(release());
@@ -139,6 +139,17 @@ export function assertNativeWslCaller(
   }
 }
 
+// Check an explicit adoption path before any existence or realpath probe.
+// Match task:start's relative-path resolution before following native symlinks.
+export function assertNativeWslAdopt(repoRoot, adopt, { wsl = isWslRuntime(), io = fs, mountInfo = null } = {}) {
+  if (!wsl || adopt === null) return;
+  if (typeof adopt !== 'string' || !adopt || adopt.includes('\0')) throw new Error('invalid native adoption path');
+  if (windowsSpelling(adopt)) refuse();
+  const mounts = windowsMounts(mountInfo ?? io.readFileSync('/proc/self/mountinfo', 'utf8'));
+  const absolute = posix.isAbsolute(adopt) ? adopt : posix.resolve(repoRoot, adopt);
+  assertNativePath(absolute, mounts, io);
+}
+
 export function assertNativeWslFleet(
   { repoRoot, commonDir, mainPath, mainGitDir },
   { wsl = isWslRuntime(), io = fs, mountInfo = null } = {}
@@ -148,7 +159,8 @@ export function assertNativeWslFleet(
   for (const path of [repoRoot, commonDir, mainPath, mainGitDir, mainPath + '/.kilo/worktrees']) {
     assertNativePath(path, mounts, io);
   }
-  const roster = join(commonDir, 'worktrees');
+  // These are WSL paths on any host that runs this code: only the POSIX path functions apply, never the host's own.
+  const roster = posix.join(commonDir, 'worktrees');
   assertNativePath(roster, mounts, io);
   let entries;
   try {
@@ -159,14 +171,14 @@ export function assertNativeWslFleet(
   }
   for (const entry of entries) {
     if (!entry.isDirectory() || entry.isSymbolicLink()) throw new Error('ambiguous native worktree metadata');
-    const gitDir = join(roster, entry.name);
-    const backlink = join(gitDir, 'gitdir');
-    assertNativePath(backlink, mounts, io);
-    const target = io.readFileSync(backlink, 'utf8').trim();
+    const gitDir = posix.join(roster, entry.name);
+    const backlink = posix.join(gitDir, 'gitdir');
+    // Only a regular file of bounded size is read, so a FIFO or device left in the roster cannot block the preflight.
+    const target = nativePointer(backlink, mounts, io);
     if (!target || target.includes('\n') || target.includes('\0')) throw new Error('invalid native worktree backlink');
     if (windowsSpelling(target)) refuse();
     // Git permits a backlink relative to its private worktree Git directory.
-    const absolute = isAbsolute(target) ? target : gitDir + '/' + target;
+    const absolute = posix.isAbsolute(target) ? target : gitDir + '/' + target;
     assertNativePath(absolute, mounts, io);
   }
 }

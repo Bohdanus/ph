@@ -267,6 +267,11 @@ const REVIEWED = {
       'Pure in-memory WSL mount, symlink and Git backlink fixtures; the filesystem interface is simulated and no real paths, processes or environment are accessed.',
     patterns: '',
   },
+  'wsl-task-fleet-windows-host.test.mjs': {
+    scope:
+      'The same pure in-memory WSL fixtures as wsl-task-fleet.test.mjs, run with the host path module replaced by its Windows functions through a module mock; no real paths, processes or environment are accessed.',
+    patterns: '',
+  },
   'task-start.sanitiser-gaps.test.mjs': {
     scope:
       'Pure string tests of the failure-text sanitiser exported by task-start.mjs over invented strings and a fixed fake 40-hex id; no filesystem, subprocess, network or database access, and the environment is passed in as an empty object.',
@@ -1082,8 +1087,8 @@ const REVIEWED = {
   },
   'main-landing-blocked-recovery.test.mjs': {
     scope:
-      'Blocked-landing recovery tests create temporary Git repositories with fabricated lease records under unique OS temporary directories (mkdtempSync). afterEach thaws their recovery replacements before removing the fixtures. The prepared-merge status tests also bump file modification times (utimesSync) and put an executable shell stand-in for git, made with chmodSync, ahead of the real one on PATH.',
-    patterns: `filesystem-write:chmodSync=1 filesystem-write:mkdirSync=5 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=14 filesystem-write:utimesSync=1 filesystem-write:writeFileSync=35 subprocess:spawnSync=4`,
+      'Blocked-landing recovery tests create temporary Git repositories with fabricated lease records under unique OS temporary directories (mkdtempSync), plus one plain temporary directory that is not a repository and a stand-in board script inside a fixture that appends to a log in that fixture. afterEach thaws their recovery replacements before removing the fixtures. The prepared-merge status tests also bump file modification times (utimesSync) and put an executable shell stand-in for git, made with chmodSync, ahead of the real one on PATH; the post-landing-step tests do the same with a stand-in inside their fixture that fails one named read while a flag file exists. The owner-confirmed release and takeover tests replace the board script of the fixture repository with the same kind of stand-in.',
+    patterns: `filesystem-write:chmodSync=2 filesystem-write:mkdirSync=8 filesystem-write:mkdtempSync=2 filesystem-write:rmSync=18 filesystem-write:utimesSync=1 filesystem-write:writeFileSync=44 subprocess:spawnSync=5`,
   },
   'kilo-project-boundary.test.mjs': {
     scope:
