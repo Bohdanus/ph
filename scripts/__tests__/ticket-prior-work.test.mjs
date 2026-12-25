@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { devNull, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -26,7 +26,8 @@ const env = {
   TMPDIR: scratch,
   TEMP: scratch,
   TMP: scratch,
-  GIT_CONFIG_GLOBAL: devNull,
+  // A file that does not exist: Git for Windows cannot read the null device as a config file.
+  GIT_CONFIG_GLOBAL: join(root, 'no-gitconfig'),
   GIT_CONFIG_NOSYSTEM: '1',
   GIT_AUTHOR_NAME: 'prior author',
   GIT_AUTHOR_EMAIL: 'prior@example.invalid',

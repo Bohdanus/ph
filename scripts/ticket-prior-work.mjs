@@ -14,7 +14,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { devNull, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import { isEntryPoint } from './lib/entrypoint.mjs';
 
@@ -415,7 +415,8 @@ export function inspect({ cwd, number, ticketFile, environment = process.env }) 
     if (!init.ok) throw new Error(`could not create the temporary repository (${init.reason})`);
     writeFileSync(join(temp, 'objects', 'info', 'alternates'), join(common.out.trim(), 'objects') + '\n');
     const settings = [
-      `core.hooksPath=${devNull}`,
+      // A directory that is never made: Git for Windows cannot take the null device as a path.
+      `core.hooksPath=${join(temp, 'no-hooks')}`,
       `core.sshCommand=${ssh}`,
       'gc.auto=0',
       'maintenance.auto=false',
