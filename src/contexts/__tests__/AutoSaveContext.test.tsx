@@ -111,6 +111,7 @@ vi.mock('../StoreContext.tsx', () => ({
       backgroundColor: storeState.backgroundColor,
       layers: storeState.layers,
       getCurrentState: () => storeState,
+      isWorkspaceShell: () => false,
     },
     vi.fn(),
   ],

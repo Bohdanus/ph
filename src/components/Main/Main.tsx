@@ -4,6 +4,7 @@ import { publishDocumentSurfaces } from '../../util/document-surfaces.ts';
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Ref } from 'react';
 import { ImageChooserOptions } from '../ImageChooser/ImageChooser.tsx';
 import { useImageChooser } from '../ImageChooser/useImageChooser.ts';
+import { useParkedShell } from '../../contexts/WorkspaceContext.tsx';
 import { IMAGE_CHOOSER_DESCRIPTION } from '../ImageChooser/imageChooserPresets.ts';
 import { CropToolArea } from './CropToolArea.tsx';
 import { DrawToolArea } from './DrawToolArea.tsx';
@@ -104,6 +105,7 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
       totalSize,
       documentFrame,
       viewState,
+      isWorkspaceShell,
     },
   ] = useStore();
   const { theme } = useTheme();
@@ -111,6 +113,9 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
   const { setImageFromUpload } = useApp();
   const latestDropRef = useRef(0);
   const imageChooser = useImageChooser();
+  const parkedShell = useParkedShell();
+  const [dropRefused, setDropRefused] = useState(false);
+  if (!parkedShell && dropRefused) setDropRefused(false);
   const { confirmDiscard } = useUnsavedChanges();
   const { drawAllLayers } = useLayers();
   const documentGestureOpen = useSyncExternalStore(subscribeDocumentGesture, isDocumentGestureOpen, () => false);
@@ -321,6 +326,12 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
       setIsDragging(false);
       const file = event.dataTransfer.files?.[0];
       if (!file) return;
+      // Refused before any decode: with photos parked and none active the file would have no session (PEWORK-1421). The
+      // store is asked too (PEWORK-581), since it is what refuses the document.
+      if (parkedShell || isWorkspaceShell()) {
+        setDropRefused(true);
+        return;
+      }
       // The one destructive entry point a bare gesture reaches on a populated document:
       // unlike the empty-state buttons below, the drop handler is not gated on `!hasImage`.
       // Inside the `try`, so a rejection from the guard is reported through the same channel
@@ -618,6 +629,15 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
           >
             Loading your workspace…
           </div>
+        ) : parkedShell ? (
+          <section className="px-6 text-center text-sm text-gray-600 dark:text-gray-300" data-testid="parked-shell">
+            <p>Your photos are still open. Choose one from the row below, or close it.</p>
+            {dropRefused && (
+              <p className="mt-2" role="alert">
+                Files cannot be opened while no photo is active.
+              </p>
+            )}
+          </section>
         ) : (
           <section
             aria-labelledby="start-page-title"

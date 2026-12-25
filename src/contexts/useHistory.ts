@@ -21,7 +21,12 @@ import { updateHistoryTimeline } from './history-timeline.ts';
 import { documentFrameFromSize, type DocumentFrame } from './document-frame.ts';
 import type { MigrationDiagnostic } from './history-adapter.ts';
 import type { DurableDocument } from './history-model.ts';
-import { durableEntryTitle, selectionHistoryTitle, toolArgsHistoryTitle } from './history-provenance.ts';
+import {
+  durableEntryTitle,
+  documentFrameHistoryTitle,
+  selectionHistoryTitle,
+  toolArgsHistoryTitle,
+} from './history-provenance.ts';
 import { operationsRetainedAfterBake, stageProcessorInputForTool } from './presentation-evaluator.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 import { isTextToolArgs } from '../util/typeGuards.ts';
@@ -70,7 +75,7 @@ export function getHistoryItemTitle(item: HistoryItem) {
     return toolArgsHistoryTitle(args) ?? (args as ToolArgs).toolName;
   }
 
-  if (actionName === SET_DOCUMENT_FRAME_ACTION) return 'crop';
+  if (actionName === SET_DOCUMENT_FRAME_ACTION) return documentFrameHistoryTitle(args);
   if (actionName === SELECTION_ACTION) {
     const selectionArgs = args as { nextSelectionState?: unknown } | null | undefined;
     return selectionHistoryTitle(selectionArgs?.nextSelectionState);

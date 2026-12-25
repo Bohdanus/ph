@@ -9,8 +9,9 @@
  *  - Plain props only: no store, registry or context. The caller owns every decision.
  *  - Identity is `id`. A label is display text. Two photos with the same label stay distinct, and the visible
  *    disambiguating ordinal is computed from position at render time and never used to find anything.
- *  - Zero or one photo renders nothing; two or more render the carousel, sized for one to thirty photos: fixed square
- *    cells, a horizontal scroller (wheel, scrollbar, chevron buttons) and the active photo scrolled into view.
+ *  - No photo, or the one active photo, renders nothing; two or more photos, or one with nothing active (it has no other
+ *    control), render the carousel, sized for one to thirty photos: fixed square cells, a horizontal scroller (wheel,
+ *    scrollbar, chevron buttons) and the active photo scrolled into view.
  *  - Thumbnails are optional caller-supplied `thumbnailUrl` values. The carousel never reads pixels, allocates a canvas
  *    or decodes anything; a cell without a thumbnail shows a neutral placeholder, never the file name.
  *  - Closing calls `onRequestClose(id)` for exactly that photo and never activates it. It is a REQUEST: the carousel
@@ -154,7 +155,7 @@ const PhotoCarousel = ({ photos, activeId, onActivate, onRequestClose }: PhotoCa
   }, [activeId, photos.length]);
 
   // Which chevrons to offer: only while there is more strip to scroll to in that direction.
-  const stripVisible = photos.length >= 2;
+  const stripVisible = photos.length >= (activeId === null ? 1 : 2);
   useEffect(() => {
     const el = stripRef.current;
     if (!stripVisible || !el) return;

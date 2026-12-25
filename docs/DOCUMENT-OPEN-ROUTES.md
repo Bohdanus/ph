@@ -45,6 +45,14 @@ that skips the call can replace, and so destroy, the photo just added.
 Startup never restores automatically; it only reads metadata and shows a banner. The autosave write is not an open
 route.
 
+**Workspace shell (PEWORK-581).** While photos are parked and none is active, the store refuses edits, and every route
+above must also ask `isWorkspaceShell` (from the store provider's value) before it prompts, reads, decodes, resizes or
+reports success: `confirmDiscard` answers no, the New dialog and the picker are not shown, and `setBlankImage`,
+`setImageFromUpload`, `createBlankLayer`, `createLayerFromBitmap`, both pastes, drop, start-page presets and autosave
+recovery refuse. `FileProvider` sits above the store and asks through `SaveDialogLiveStoreBridge`. Add Photo is
+refused by its existing active-photo checks. A new route needs its own case in
+`contexts/__tests__/route-guards.shell.test.tsx`. No production caller enters the shell yet.
+
 ## Importer variants
 
 The first whole-file read is the decode entry; the `ImageBitmap` is always allocated later.
@@ -64,7 +72,7 @@ The first whole-file read is the decode entry; the `ImageBitmap` is always alloc
 
 ## Findings that matter for a second open
 
-> **Current status (PEWORK-628).** The former post-decode resolver lookup in the PEWORK-573 finding below is no longer
+> **Current status (PEWORK-628).** The former post-decode resolver lookup in finding 1 below (PEWORK-571) is no longer
 > current: the input-change handler captures the waiting resolver before decode, so a decode already in progress cannot
 > be delivered to a later Open. The handler does not bind a delayed native input-change or cancel event to the Open call
 > that caused it; see finding 1. `App` mounts `WorkspaceProvider`, `WorkspaceCarousel` and `SecondPhotoProvider`. The

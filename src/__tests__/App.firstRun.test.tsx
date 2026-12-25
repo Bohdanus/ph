@@ -16,7 +16,7 @@ const openNewImageDialog = vi.hoisted(() => vi.fn());
 const openLoadImageDialog = vi.hoisted(() => vi.fn());
 const storeState = vi.hoisted(() => {
   const state = { hasImage: false, toolName: null as string | null, documentId: 'uninitialized' };
-  return Object.assign(state, { getCurrentState: () => state });
+  return Object.assign(state, { getCurrentState: () => state, isWorkspaceShell: () => false });
 });
 const autosaveState = vi.hoisted(() => ({
   isCheckingAutosave: false,

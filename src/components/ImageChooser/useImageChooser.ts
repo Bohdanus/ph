@@ -42,7 +42,8 @@ export function useImageChooser({ onComplete }: { onComplete?: () => void } = {}
   const busy = useRef(false);
 
   const createPreset: ImageChooserController['createPreset'] = ({ width, height }) => {
-    if (busy.current || store.hasImage) return;
+    // PEWORK-581: the workspace shell shows no image either, but creates none, so it must not complete.
+    if (busy.current || store.hasImage || store.isWorkspaceShell()) return;
     setError(null);
     try {
       setBlankImage({ color: '#ffffff', opacity: 1, size: { width, height }, isBedrock: true });

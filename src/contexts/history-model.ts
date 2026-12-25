@@ -204,6 +204,8 @@ export type DurableHistoryEntry<Op extends DurableOperation = DurableOperation> 
 export type DurableEntryProvenance = Readonly<{
   actionName: ActionType;
   toolName?: string;
+  /** Which command moved the document frame. Absent means Crop. */
+  command?: 'canvas-size';
 }>;
 
 export type HistoryEntry = DurableHistoryEntry;

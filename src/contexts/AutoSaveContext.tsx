@@ -118,6 +118,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       backgroundColor,
       layers,
       hasPendingHistoryReplayPresentation,
+      isWorkspaceShell,
     },
   ] = useStore();
   const { toolArgs, getToolArgsForCommit } = useCurrentTool();
@@ -682,7 +683,8 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
   }, [performAutosave]);
 
   const recoverFromAutosave = useCallback(async () => {
-    if (!autosaveMetadata || recoveringRef.current) return;
+    // PEWORK-581: the workspace shell takes no recovered document; the offer and its copy stay.
+    if (!autosaveMetadata || recoveringRef.current || isWorkspaceShell()) return;
     noteDocumentRequest();
     // Under the recovery hold the current document's unsaved work was never autosaved, so replacing
     // it silently would lose it: ask exactly as opening any other document does.
@@ -702,7 +704,8 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     recoveringRef.current = true;
     try {
       const record = await loadAutosave();
-      if (!record) return;
+      // Parked while the copy was read: decode nothing.
+      if (!record || isWorkspaceShell()) return;
 
       const {
         size,
@@ -732,7 +735,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       recoveringRef.current = false;
       setRecovering(false);
     }
-  }, [autosaveMetadata, setRecoveryHold]);
+  }, [autosaveMetadata, isWorkspaceShell, setRecoveryHold]);
 
   const dismissAutosave = useCallback(async () => {
     // Deleting mid-recovery could destroy the only copy if that recovery is then declined or fails.

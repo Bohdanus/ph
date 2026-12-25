@@ -94,6 +94,7 @@ function Harness() {
         Seed A
       </button>
       <button onClick={() => dispatch({ type: 'SET_HAS_UNSAVED_CHANGES', payload: true })}>Mark A dirty</button>
+      <button onClick={() => dispatch({ type: 'PARK_LIVE_DOCUMENT' })}>Park A</button>
       <button onClick={() => dispatch({ type: 'REPLACE_DOCUMENT', payload: payload('photo-c', 'c.png', FIRST_SIZE) })}>
         Replace with C
       </button>
@@ -180,6 +181,21 @@ describe('second-photo picker integration', () => {
     renderHarness();
     fireEvent.click(screen.getByRole('button', { name: 'Seed A' }));
     expect(screen.getByRole('button', { name: 'Add Photo' })).toBeDisabled();
+    expect(loadDocumentFile).not.toHaveBeenCalled();
+  });
+
+  it('opens no picker and reserves nothing in the workspace shell (PEWORK-581)', () => {
+    renderHarness();
+    fireEvent.click(screen.getByRole('button', { name: 'Seed A' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Park A' }));
+    const input = screen.getByTestId('second-photo-file-input') as HTMLInputElement;
+    const click = vi.spyOn(input, 'click');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add Photo' }));
+    fireEvent.change(input, { target: { files: [new File(['png'], 'second.png', { type: 'image/png' })] } });
+
+    expect(click).not.toHaveBeenCalled();
+    expect(admissionMock.reserve).not.toHaveBeenCalled();
     expect(loadDocumentFile).not.toHaveBeenCalled();
   });
 

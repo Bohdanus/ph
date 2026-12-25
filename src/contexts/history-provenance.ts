@@ -24,6 +24,16 @@ export function selectionHistoryTitle(snapshot: unknown): string {
   return selections.length === 0 ? 'deselect' : 'change selection';
 }
 
+/** The command that wrote a document frame entry, or undefined for a crop, which carries no name. */
+function documentFrameCommand(args: unknown): 'canvas-size' | undefined {
+  return readDataProperty(args, 'command') === 'canvas-size' ? 'canvas-size' : undefined;
+}
+
+/** The History panel's name for a document frame entry, from its args or its durable provenance. */
+export function documentFrameHistoryTitle(source: unknown): string {
+  return documentFrameCommand(source) === 'canvas-size' ? 'canvas size' : 'crop';
+}
+
 /**
  * Carries only the legacy identity needed to reproduce a history-panel label.
  * It is metadata for the durable entry, not another replay operation.
@@ -39,9 +49,12 @@ export function durableEntryProvenance(item: HistoryItem): DurableEntryProvenanc
         ? readDataProperty(readDataProperty(item, 'args'), 'toolName')
         : undefined;
   const toolName = typeof sourceToolName === 'string' ? sourceToolName : undefined;
+  const command =
+    actionName === SET_DOCUMENT_FRAME_ACTION ? documentFrameCommand(readDataProperty(item, 'args')) : undefined;
   return Object.freeze({
     actionName: actionName as HistoryItem['actionName'],
     ...(toolName !== undefined ? { toolName } : {}),
+    ...(command !== undefined ? { command } : {}),
   });
 }
 
@@ -78,7 +91,7 @@ export function durableEntryTitle(
       : provenance.toolName;
   }
   if (provenance.actionName === TOOL_ACTION) return undefined;
-  if (provenance.actionName === SET_DOCUMENT_FRAME_ACTION) return 'crop';
+  if (provenance.actionName === SET_DOCUMENT_FRAME_ACTION) return documentFrameHistoryTitle(provenance);
   if (provenance.actionName === SELECTION_ACTION) {
     if (operation?.kind === 'set-selection') return selectionHistoryTitle(operation.after);
     return SELECTION_HISTORY_TITLE;
