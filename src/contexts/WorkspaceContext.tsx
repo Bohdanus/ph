@@ -11,7 +11,6 @@ import { useStore } from './StoreContext.tsx';
 import { createStoreWorkspace, livePhotoSlot } from './store-workspace.ts';
 import { isDocumentGestureOpen } from '../hooks/document-gesture.ts';
 import { hasFilterGalleryDraftOwners } from '../hooks/filter-gallery-draft.ts';
-import { overtakeDocumentImports } from '../hooks/useApp.ts';
 import { currentDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 import { prepareDocumentSurfaces } from '../util/document-surfaces.ts';
 import { MAX_CREATABLE_DOCUMENT_PIXELS } from '../util/raster-limits.ts';
@@ -72,7 +71,6 @@ function makeOwner(initial: StoreHost) {
       },
       getCurrentState: () => current.store.getCurrentState(),
       dispatch: (action) => current.dispatch(action),
-      overtakeImports: overtakeDocumentImports,
       stageSurfaces: ({ documentId, totalSize: { width, height } }) => {
         const ratio = currentDevicePixelRatio();
         // Such a photo can be opened and shown, but is too large to stage. It must not be stranded, so its canvases are

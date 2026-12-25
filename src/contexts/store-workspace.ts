@@ -89,8 +89,6 @@ export type StoreWorkspaceHost = Readonly<{
   canTransition?: () => boolean;
   /** True while a History navigation of the live photo is not accepted yet: its cursor and layers may still be rolled back. */
   hasPendingHistory?: () => boolean;
-  /** Overtakes imports still decoding, so none publishes into a workspace that moved after they were asked for. */
-  overtakeImports?: () => void;
   /**
    * Allocates the display canvases of a photo about to become live, without touching the ones on screen. May throw. `cancel`
    * frees them; once the photo is live they belong to the display.
@@ -189,7 +187,20 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
   /** Documents whose release failed. The store keeps them parked and refuses to make them live again. */
   const failedReleases = new Set<string>();
   const canTransition = () => host.canTransition?.() ?? true;
-  const workspace = createWorkspaceStore<PhotoSlot, DocumentSlice>({
+  /** Makes a prepared photo live and proves that the store took it. Throws otherwise, inside the switch's transaction. */
+  function publishLive(incoming: DocumentSlice, target: SessionRecord<PhotoSlot>): void {
+    // The incoming slice is about to be live, so its registry copy goes. A refused switch restores it with the transaction.
+    registry.update(target.id, { data: livePhotoSlot(incoming) });
+    try {
+      host.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming } });
+    } finally {
+      // Whatever is still decoding was asked for before this photo was live; published now it would replace it.
+      if (host.getCurrentState().documentId === target.data.documentId) overtakeDocumentImports();
+    }
+    if (host.getCurrentState().documentId !== target.data.documentId) throw new Error('the store refused the switch');
+  }
+
+  const registry = createWorkspaceStore<PhotoSlot, DocumentSlice>({
     onListenerError: host.onListenerError,
     prepare: async (target, signal) => {
       if (!canTransition()) throw new Error('document transition is busy');
@@ -202,28 +213,27 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       const live = host.getCurrentState();
       if (live.documentId !== outgoing.data.documentId) throw new Error('the live photo is not the active session');
       // Save the slice the outgoing photo leaves with BEFORE the store switches, so nothing that can throw runs after it has.
-      workspace.update(outgoing.id, { data: captureDocumentSlice(live) });
-      // The incoming slice is about to be live, so its registry copy goes. A refused switch restores it with the transaction.
-      workspace.update(target.id, { data: livePhotoSlot(incoming) });
-      try {
-        host.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming } });
-      } finally {
-        // Whatever is still decoding was asked for on the photo just left; published now it would replace this one.
-        if (host.getCurrentState().documentId === target.data.documentId) overtakeDocumentImports();
-      }
-      if (host.getCurrentState().documentId !== target.data.documentId) throw new Error('the store refused the switch');
+      registry.update(outgoing.id, { data: captureDocumentSlice(live) });
+      publishLive(incoming, target);
     },
     publishFromEmpty: (incoming, target) => {
       if (activating !== target.id)
         throw new Error('a photo leaves the workspace shell only through activateFromShell');
       if (!canTransition()) throw new Error('document transition is busy');
-      workspace.update(target.id, { data: livePhotoSlot(incoming) });
-      host.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming } });
-      if (host.getCurrentState().documentId !== target.data.documentId) throw new Error('the store refused the switch');
-      // Here and not after the switch settles: an import begun in the shell could publish over this photo in between.
-      host.overtakeImports?.();
+      publishLive(incoming, target);
     },
   });
+
+  const workspace: typeof registry = {
+    ...registry,
+    /** With nothing active a plain switch is refused as such, before it prepares anything: it has asked for no memory. */
+    switchTo: (target) => {
+      const snapshot = registry.getSnapshot();
+      if (activating === null && snapshot.activeId === null && getSession(snapshot, target))
+        return Promise.resolve({ ok: false, reason: 'no-active-session' });
+      return registry.switchTo(target);
+    },
+  };
 
   /** Returns the memory of an activation that has published, once its canvases are on screen. */
   function releaseAfterPaint(documentId: string, admission: Extract<ActivationAdmission, { ok: true }>): void {
@@ -278,7 +288,8 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       if (error !== refused) throw error;
       return { ok: false, reason: 'store-refused' };
     }
-    host.overtakeImports?.();
+    // An import still decoding was asked for on the photo that just left; it may not publish into the shell.
+    overtakeDocumentImports();
     // A step of its own: a release that fails must not undo the park, since the store cannot make this photo live again.
     try {
       if (!closeParked(record.id, documentId)) return { ok: false, reason: 'closed' };

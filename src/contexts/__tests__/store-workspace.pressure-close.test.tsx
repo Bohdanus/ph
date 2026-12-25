@@ -17,12 +17,23 @@ import type { Layer, LayersRecord } from '../layer-types.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import { useLayers } from '../useLayer.ts';
 import { useHistory } from '../useHistory.ts';
-import { documentImportRevision, useApp } from '../../hooks/useApp.ts';
+import { documentImportRevision } from '../../hooks/useApp.ts';
 import { DocumentSurface } from '../../components/Main/DocumentSurface.tsx';
 import { publishDocumentSurfaces } from '../../util/document-surfaces.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
 
+const imports = vi.hoisted(() => ({ onOvertaken: (): unknown => undefined }));
+vi.mock('../../hooks/useApp.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../hooks/useApp.ts')>();
+  return {
+    ...actual,
+    overtakeDocumentImports: () => {
+      imports.onOvertaken();
+      actual.overtakeDocumentImports();
+    },
+  };
+});
 vi.mock('../layer-renderer.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../layer-renderer.ts')>();
   return { ...actual, drawLayersToCanvas: vi.fn(() => true) };
@@ -74,6 +85,7 @@ function twoPhotos() {
   const painted: typeof unpainted = [];
   unpainted = painted;
   const cancelStaged = vi.fn();
+  imports.onOvertaken = () => calls.push('overtake');
   const host: StoreWorkspaceHost = {
     getCurrentState: () => result.current.store.getCurrentState(),
     dispatch: (action) => {
@@ -82,7 +94,6 @@ function twoPhotos() {
     },
     canTransition: () => !state.busy,
     hasPendingHistory: () => state.historyPending,
-    overtakeImports: () => calls.push('overtake'),
     stageSurfaces: (photo) => {
       calls.push(`stage:${photo.documentId}`);
       if (state.stageError) throw state.stageError;
@@ -438,6 +449,28 @@ describe('activateFromShell', () => {
     expect(env.calls).toEqual([]);
   });
 
+  it('a plain switch to another photo while one is coming back does not publish that other one', async () => {
+    const env = twoPhotos();
+    const added = { id: '' };
+    act(() => {
+      const outcome = env.binding.addPhoto({ label: 'c', payload: replacePayload(`${env.docA}-c`) });
+      if (outcome.ok) added.id = outcome.sessionId;
+    });
+    closeActive(env, added.id);
+    let running!: Promise<unknown>;
+    let plain!: Promise<unknown>;
+    await act(async () => {
+      running = env.binding.activateFromShell(env.a);
+      plain = env.binding.workspace.switchTo(env.b);
+      await Promise.all([running, plain]);
+    });
+
+    await expect(running).resolves.toEqual({ ok: false, reason: 'superseded' });
+    await expect(plain).resolves.toMatchObject({ ok: false });
+    expect(env.result.current.store.isWorkspaceShell()).toBe(true);
+    expect(env.snapshot().activeId).toBeNull();
+  });
+
   it('a plain switch cannot leave the shell, because it asked for no memory', async () => {
     const env = twoPhotos();
     closeActive(env, env.b);
@@ -447,7 +480,7 @@ describe('activateFromShell', () => {
       outcome = await env.binding.workspace.switchTo(env.a);
     });
 
-    expect(outcome).toMatchObject({ ok: false, reason: 'publish-failed' });
+    expect(outcome).toEqual({ ok: false, reason: 'no-active-session' });
     expect(env.calls).toEqual([]);
     expect(env.result.current.store.isWorkspaceShell()).toBe(true);
   });
@@ -476,7 +509,7 @@ describe('ordinary close of the active photo asks for memory before it switches'
 
     await expect(closeOrdinary(env, env.b)).resolves.toEqual({ ok: true, closedId: env.b, activeId: env.a });
 
-    expect(env.calls).toEqual(['SWITCH_DOCUMENT', 'RELEASE_PARKED_DOCUMENT']);
+    expect(env.calls).toEqual(['SWITCH_DOCUMENT', 'overtake', 'RELEASE_PARKED_DOCUMENT']);
     expect(ledger.snapshot().availableBytes).toBe(0);
     await paint(env);
     expect(ledger.snapshot()).toMatchObject({ availableBytes: needed, openReservations: 0 });
@@ -644,15 +677,12 @@ describe('in the editor provider', () => {
   let workspace!: EditorWorkspace;
   let store!: ReturnType<typeof useStore>[0];
   let dispatch!: ReturnType<typeof useStore>[1];
-  let app!: ReturnType<typeof useApp>;
 
   /** The display canvases of the editor, published the way its canvas area publishes them. */
   function Surfaces(): ReactNode {
     const [current, send] = useStore();
     const owner = useEditorWorkspace();
-    const imports = useApp();
     useLayoutEffect(() => {
-      app = imports;
       store = current;
       dispatch = send;
       workspace = owner;
@@ -700,38 +730,17 @@ describe('in the editor provider', () => {
     expect(store.canvasRef.current).toBe(before);
   });
 
-  it('an import that was decoding in the shell does not replace the photo that came back', async () => {
+  it('an import that got past the shell guards is overtaken by the photo that comes back', async () => {
     const [a, b] = openTwo('import');
     act(() => void workspace.closeActiveWithoutNeighbor(b));
-    let decoded!: () => void;
-    const decoding = new Promise<void>((resolve) => {
-      decoded = resolve;
-    });
-    vi.stubGlobal('createImageBitmap', async () => {
-      await decoding;
-      return { ...size, close: () => undefined };
-    });
-    const layer = createMockLayer({
-      id: 'late',
-      isBedrock: true,
-      pos: { x: 0, y: 0, ...size },
-      source: { kind: 'image', bitmap: size } as unknown as Layer['source'],
-    });
-    const upload = { fileName: 'late.psd', document: { size, layers: { late: layer }, warnings: [] } };
-    let imported!: Promise<unknown>;
-    act(() => {
-      imported = app.setImageFromUpload(upload as unknown as Parameters<typeof app.setImageFromUpload>[0]);
-    });
+    // What an import holds from its start and compares before it publishes.
+    const begun = documentImportRevision();
+
     await act(async () => {
       await expect(workspace.activateFromShell(a)).resolves.toEqual({ ok: true });
     });
 
-    await act(async () => {
-      decoded();
-      await imported.catch(() => undefined);
-    });
-
-    expect(store.getCurrentState()).toMatchObject({ documentId: 'import-a', fileName: 'import-a.png' });
+    expect(documentImportRevision()).toBeGreaterThan(begun);
   });
 
   it('waits for the photo to be committed before it waits for the paint', async () => {
@@ -782,11 +791,11 @@ describe('in the editor provider', () => {
 
   it('overtakes imports, publishes staged canvases of the photo size, and frees the reservation after a painted frame', async () => {
     const [a, b] = openTwo('provider');
-    const imports = documentImportRevision();
+    const begun = documentImportRevision();
     act(() => {
       expect(workspace.closeActiveWithoutNeighbor(b)).toEqual({ ok: true, closedId: b });
     });
-    expect(documentImportRevision()).toBeGreaterThan(imports);
+    expect(documentImportRevision()).toBeGreaterThan(begun);
     expect(store.isWorkspaceShell()).toBe(true);
 
     const before = store.canvasRef.current;

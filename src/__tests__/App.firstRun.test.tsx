@@ -31,6 +31,7 @@ const passthrough = vi.hoisted(
 vi.mock('../hooks/useApp.ts', () => ({
   useApp: () => ({ setBlankImage, setImageFromUpload: vi.fn() }),
   documentImportRevision: () => 0,
+  overtakeDocumentImports: vi.fn(),
 }));
 vi.mock('../contexts/useFile.tsx', () => ({
   FileProvider: passthrough,

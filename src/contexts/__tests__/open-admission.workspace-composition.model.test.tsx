@@ -319,7 +319,10 @@ async function runSequence(seed: number, steps: number, stats: Record<string, nu
         const pb = ws.workspace.switchTo(second.sessionId);
         [a, b] = await Promise.all([pa, pb]);
       });
-      expect(a, 'the earlier of two rapid switches never publishes').toMatchObject({ ok: false, reason: 'superseded' });
+      expect(a, 'the earlier of two rapid switches never publishes').toMatchObject({
+        ok: false,
+        reason: activeDoc === null ? 'no-active-session' : 'superseded',
+      });
       if (blocked || activeDoc === null) expect(b.ok).toBe(false);
       else if (second.docId === activeDoc) expect(b).toMatchObject({ ok: false, reason: 'already-active' });
       else {
@@ -339,7 +342,7 @@ async function runSequence(seed: number, steps: number, stats: Record<string, nu
       return;
     }
     if (activeDoc === null) {
-      expect(out, 'a plain switch cannot leave the shell').toMatchObject({ ok: false, reason: 'publish-failed' });
+      expect(out, 'a plain switch cannot leave the shell').toEqual({ ok: false, reason: 'no-active-session' });
       bump('shell:switch-refused');
       return;
     }
