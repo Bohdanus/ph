@@ -551,6 +551,40 @@ describe('the live photo keeps its memory charge until its bitmap is closed (PEW
     expect(view.memory.canReserve()).toBe(true);
   });
 
+  it('keeps the charge until teardown when the closing disposal tombstones and then throws', () => {
+    const view = mount();
+    const photo = openCharged(view.result, view.memory, 'p1457-partial');
+    const registry = getAssetRegistry();
+    const dispose = registry.disposeDocument.bind(registry);
+    vi.spyOn(registry, 'disposeDocument').mockImplementationOnce((id) => {
+      dispose(id);
+      throw BOOM;
+    });
+
+    act(() => {
+      expect(() => view.result.current.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' })).toThrow(BOOM);
+    });
+
+    expect(photo.bitmap.close).toHaveBeenCalledTimes(1);
+    expect(photo.ticket.state).toBe('adopted');
+    expect(view.memory.canReserve()).toBe(false);
+    view.unmount();
+    expect(view.memory.canReserve()).toBe(true);
+  });
+
+  it('returns the charge when the provider goes before the close has rendered', () => {
+    const view = mount();
+    const photo = openCharged(view.result, view.memory, 'p1457-unrendered-close');
+
+    act(() => {
+      view.result.current.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' });
+      view.unmount();
+    });
+
+    expect(photo.admittedDuringClose).toEqual([false]);
+    expect(view.memory.canReserve()).toBe(true);
+  });
+
   it('closes and pays back a photo that was replaced before it ever rendered', () => {
     const view = mount();
     openPhoto(view.result, 'p1457-batch-a', 'A', false);

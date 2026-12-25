@@ -1798,7 +1798,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
   useEffect(() => {
     const renderedDocumentId = storeState.documentId;
-    // A document replaced before it ever rendered has no cleanup of its own.
+    // A document that departed before it ever rendered has no cleanup of its own. It is drained here when the rendered
+    // id changes; a batch that leaves that id unchanged is not drained until the next document change.
     for (const documentId of departedDocumentsRef.current) {
       if (documentId !== renderedDocumentId) releaseDepartedDocument(documentId);
     }
