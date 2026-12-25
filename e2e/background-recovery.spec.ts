@@ -15,7 +15,7 @@ import { AUTOSAVE_RECOVERY_TEST_TIMEOUT_MS } from './helpers/timeouts';
  * the Filter Gallery run on the Background in place, so a successful filter no longer tells the
  * two apart. Identity is proved through what the Background still refuses or offers: it cannot be
  * moved or reordered, its blend mode, opacity and lock are locked, Layer from Background is
- * offered while it is the only layer, and it is the active layer it was. Then pixels, and that one
+ * offered while it is the active layer, and it is the active layer it was. Then pixels, and that one
  * edit is one Undo and one Redo.
  *
  * The controls: a converted Background (Layer from Background), renamed "Background" and then
@@ -287,9 +287,15 @@ test.describe('Background identity survives autosave recovery', () => {
     expect(await layerRows(page).first().getByTestId('layer-row-content').getAttribute('draggable')).toBe('true');
     await expect.poll(() => pixels(page)).toBe(edited);
 
-    // The bottom layer is still the Background (Layer from Background needs a lone Background).
+    // The bottom layer is still the Background, which offers Layer from Background under other layers.
     await layerRows(page).last().getByTestId('layer-row-content').click();
-    expect(await bottomLayer(page)).toMatchObject({ ...BACKGROUND, layers: 2, name, activeName: name });
+    expect(await bottomLayer(page)).toMatchObject({
+      ...BACKGROUND,
+      layers: 2,
+      name,
+      activeName: name,
+      fromBackgroundOffered: 1,
+    });
     expect(stored.background).toEqual({ version: 1, layerCount: 2, backgroundIndex: 0 });
   });
 });

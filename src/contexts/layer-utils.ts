@@ -19,9 +19,10 @@ export function getSortedLayersArray(layersRecord: Record<LayerId, Layer>): Laye
 }
 
 export function insertLayerRecordAfter(layers: LayersRecord, layer: Layer, afterLayerId?: LayerId): LayersRecord {
-  const entries = Object.entries(layers).filter(([id]) => id !== layer.id);
-  if (afterLayerId === undefined) return Object.fromEntries([...entries, [layer.id, layer]]);
+  // A record replacing one with its own id keeps that key's position, which breaks equal-order ties.
+  if (afterLayerId === undefined) return { ...layers, [layer.id]: layer };
 
+  const entries = Object.entries(layers).filter(([id]) => id !== layer.id);
   const anchorIndex = entries.findIndex(([id]) => id === afterLayerId);
   if (anchorIndex < 0) throw new Error(`Cannot insert a layer after missing layer "${afterLayerId}"`);
   entries.splice(anchorIndex + 1, 0, [layer.id, layer]);
@@ -237,9 +238,19 @@ function orderImmediatelyAfter(layers: LayerOrderRecord, afterLayerId: LayerId):
   return target.order;
 }
 
-export function deriveLayerNameAndOrder(layers: LayerOrderRecord, source: LayerSource, insertAfterLayerId?: LayerId) {
+export function deriveLayerNameAndOrder(
+  layers: LayerOrderRecord,
+  source: LayerSource,
+  insertAfterLayerId?: LayerId,
+  layerId?: LayerId
+) {
   const maxOrder = maxLayerOrder(layers);
-  const order = insertAfterLayerId !== undefined ? orderImmediatelyAfter(layers, insertAfterLayerId) : maxOrder + 1;
+  // A create naming a layer that is already there replaces it where it sits (Layer from Background).
+  const replaced = layerId !== undefined && Object.hasOwn(layers, layerId) ? layers[layerId] : undefined;
+  const order =
+    insertAfterLayerId !== undefined
+      ? orderImmediatelyAfter(layers, insertAfterLayerId)
+      : (replaced?.order ?? maxOrder + 1);
   const existingNames = new Set(Object.values(layers).flatMap((layer) => (layer.name ? [layer.name] : [])));
   const baseName = getNameFromSource(source);
   let nameOrder = Math.max(1, Math.ceil(maxOrder + 1));
@@ -261,7 +272,7 @@ export function createLayerSource({
   const { kind, isBedrock } = source;
   const backingScale = requestedBackingScale ?? (source.kind === 'tool' ? (source.backingScale ?? 1) : 1);
   const id = idFromHistory ?? uuidv4(); // when layer is re-created from history it should get the saved id
-  const { name, order } = deriveLayerNameAndOrder(layers, source, insertAfterLayerId);
+  const { name, order } = deriveLayerNameAndOrder(layers, source, insertAfterLayerId, idFromHistory);
 
   let pos: Pos;
   if (isBedrock) {

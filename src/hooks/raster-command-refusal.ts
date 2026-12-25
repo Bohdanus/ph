@@ -59,12 +59,12 @@ const COMMAND_LABELS: Record<RasterCommand, string> = {
 
 /**
  * Whether the Layers panel offers `Layer from Background` for `layer`. `LayersTab` renders the
- * control from this predicate. It mirrors `convertBedrockLayer()`'s own refusals: a hidden backing
- * layer, or one with any other layer in the document, is refused there. No raster command depends
- * on it: Invert, Curves and Filter Gallery edit the Background in place.
+ * control from this predicate. A hidden backing layer is refused, as `convertBedrockLayer()`
+ * refuses it. No raster command depends on it: Invert, Curves and Filter Gallery edit the
+ * Background in place.
  */
-export function canConvertBackgroundLayer(layer: Layer | null | undefined, layers: LayersRecord): boolean {
-  return Boolean(layer?.isBedrock && layer.visible && Object.keys(layers).length === 1);
+export function canConvertBackgroundLayer(layer: Layer | null | undefined): boolean {
+  return Boolean(layer?.isBedrock && layer.visible);
 }
 
 /** The raster the command would stage for `layer`, in pixels: the size `tempUpdateLayer` checks. */
