@@ -384,7 +384,7 @@ function requireString(value: unknown, field: string): string {
 }
 
 /** An identifier that replies repeat, so its size is bounded where it enters. */
-function requireId(value: unknown, field: string): string {
+export function requireId(value: unknown, field: string): string {
   const id = requireString(value, field);
   if (id.length > MAX_ID_LENGTH) throw new WorkerProtocolError(`${field} exceeds ${MAX_ID_LENGTH} characters`);
   return id;
