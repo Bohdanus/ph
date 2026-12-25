@@ -30,6 +30,7 @@ import { captureDocumentSlice, isDocumentSlice, type DocumentSlice } from './doc
 import { overtakeDocumentImports } from '../hooks/useApp.ts';
 import type { Action, StoreData } from './StoreContext.tsx';
 import { admitNeighborActivation, admitShellActivation, type ActivationAdmission } from './activation-admission.ts';
+import { getWorkspaceLedger } from './open-admission-gate.ts';
 import { checkDataToken } from '../engine/workspace/session-identity.ts';
 import {
   closeSession,
@@ -157,6 +158,8 @@ export type PressureCloseOutcome =
         | 'live-mismatch'
         /** It is the only open photo: `closePhoto` ends it without needing a neighbour. */
         | 'no-survivor'
+        /** Nobody accounts for memory, so nobody could admit the way back: `closePhoto` closes it as usual. */
+        | 'no-ledger'
         | 'store-refused';
     }>
   /** The photo left the screen but could not be released. It stays open, parked, and can only be closed again. */
@@ -173,6 +176,8 @@ export type ShellActivationOutcome =
         /** An earlier release of this photo failed part way: it can only be closed again. */
         | 'release-failed'
         | 'memory-denied'
+        /** Nobody accounts for memory, so nobody can admit it. */
+        | 'no-ledger'
         | SwitchRefusal;
       error?: unknown;
     }>;
@@ -215,6 +220,8 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       workspace.update(target.id, { data: livePhotoSlot(incoming) });
       host.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming } });
       if (host.getCurrentState().documentId !== target.data.documentId) throw new Error('the store refused the switch');
+      // Here and not after the switch settles: an import begun in the shell could publish over this photo in between.
+      host.overtakeImports?.();
     },
   });
 
@@ -258,6 +265,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     const live = host.getCurrentState();
     if (live.documentId !== documentId) return { ok: false, reason: 'live-mismatch' };
     if (snapshot.sessions.length < 2) return { ok: false, reason: 'no-survivor' };
+    if (!getWorkspaceLedger()) return { ok: false, reason: 'no-ledger' };
 
     const refused = new Error('the store refused to park the photo');
     try {
@@ -295,6 +303,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     if (failedReleases.has(data.documentId)) return { ok: false, reason: 'release-failed' };
     if (!isDocumentSlice(data)) return { ok: false, reason: 'prepare-failed' };
 
+    if (!getWorkspaceLedger()) return { ok: false, reason: 'no-ledger' };
     const admission = admitShellActivation(data);
     if (!admission.ok) return { ok: false, reason: 'memory-denied' };
     activating = record.id;
@@ -358,10 +367,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       return { ok: true, closedId: record.id, activeId: now.activeId };
     }
 
-    const order = now.sessions.map((session) => session.id);
-    const index = order.indexOf(record.id);
-    const neighbor = order[index + 1] ?? order[index - 1] ?? null;
-    if (neighbor === null) {
+    if (now.sessions.length === 1) {
       try {
         host.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' });
       } catch (error) {
@@ -373,12 +379,17 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       workspace.close(record.id);
       return { ok: true, closedId: record.id, activeId: null };
     }
+    // The nearest photo after this one, or else before it, that can still be shown.
+    const index = now.sessions.findIndex((session) => session.id === record.id);
+    const neighbor = [...now.sessions.slice(index + 1), ...now.sessions.slice(0, index).reverse()].find(
+      (session) => !failedReleases.has(session.data.documentId)
+    );
     // Asked last, about the photos as they are now. A denial ends here: only the user may choose to close without a neighbour.
-    const neighborData = getSession(now, neighbor)!.data;
-    if (!isDocumentSlice(neighborData)) return { ok: false, reason: 'neighbor-failed' };
+    const neighborData = neighbor?.data;
+    if (!neighbor || !isDocumentSlice(neighborData)) return { ok: false, reason: 'neighbor-failed' };
     const admission = admitNeighborActivation(host.getCurrentState(), neighborData);
     if (!admission.ok) return { ok: false, reason: 'neighbor-denied' };
-    const switched = await workspace.switchTo(neighbor);
+    const switched = await workspace.switchTo(neighbor.id);
     if (switched.ok) releaseAfterPaint(neighborData.documentId, admission);
     else admission.release();
     // A listener can cancel as the switch commits. In that case the neighbor is already live, but the requested

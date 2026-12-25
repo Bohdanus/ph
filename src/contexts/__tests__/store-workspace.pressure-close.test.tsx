@@ -17,7 +17,7 @@ import type { Layer, LayersRecord } from '../layer-types.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import { useLayers } from '../useLayer.ts';
 import { useHistory } from '../useHistory.ts';
-import { documentImportRevision } from '../../hooks/useApp.ts';
+import { documentImportRevision, useApp } from '../../hooks/useApp.ts';
 import { DocumentSurface } from '../../components/Main/DocumentSurface.tsx';
 import { publishDocumentSurfaces } from '../../util/document-surfaces.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
@@ -114,6 +114,8 @@ function twoPhotos() {
     result.current.layers.removeLayer('target');
   });
   calls.length = 0;
+  // Room for anything; a test about the budget installs its own.
+  installLedger(1_000_000_000);
   const live = () => result.current.store.getCurrentState();
   const snapshot = () => binding.workspace.getSnapshot();
   const record = (id: string) => snapshot().sessions.find((session) => session.id === id);
@@ -150,6 +152,18 @@ function installLedger(budget: number): WorkspaceMemoryLedger {
   const ledger = new WorkspaceMemoryLedger(budget);
   setExportMemoryPolicy({ ledger, canvasCopies: 1, encoderCopies: 0, qualified: true });
   return ledger;
+}
+
+function failNextRelease() {
+  vi.spyOn(getAssetRegistry(), 'disposeDocument').mockImplementationOnce(() => {
+    throw BOOM;
+  });
+}
+
+/** Gives a parked photo a size whose bytes are no safe integer. */
+function makeUncountable(env: Env, id: string) {
+  const data = env.record(id)!.data;
+  env.binding.workspace.update(id, { data: { ...data, totalSize: { width: 1e9, height: 1e9 } } });
 }
 
 /** Paints finished: everything the workspace was waiting for resolves. */
@@ -271,6 +285,19 @@ describe('closeActiveWithoutNeighbor', () => {
   });
 });
 
+it('closeActiveWithoutNeighbor is refused without a ledger: there would be no way back from the shell', () => {
+  const env = twoPhotos();
+  setExportMemoryPolicy(null);
+  const registry = env.snapshot();
+  const live = env.live();
+
+  expect(closeActive(env, env.b)).toEqual({ ok: false, reason: 'no-ledger' });
+
+  expect(env.calls).toEqual([]);
+  expect(env.snapshot()).toBe(registry);
+  expect(env.live()).toBe(live);
+});
+
 describe('activateFromShell', () => {
   const needed = shellActivationBytes(display, 1);
 
@@ -285,7 +312,7 @@ describe('activateFromShell', () => {
     await expect(activate(env, env.a)).resolves.toEqual({ ok: true });
 
     expect(reserve).toHaveBeenCalledExactlyOnceWith(0, needed);
-    expect(env.calls).toEqual([`stage:${env.docA}`, 'SWITCH_DOCUMENT']);
+    expect(env.calls).toEqual([`stage:${env.docA}`, 'SWITCH_DOCUMENT', 'overtake']);
     expect(env.cancelStaged).not.toHaveBeenCalled();
     expect(env.snapshot().activeId).toBe(env.a);
     const live = env.live() as unknown as Record<string, unknown>;
@@ -310,6 +337,29 @@ describe('activateFromShell', () => {
     expect(env.calls).toEqual([]);
     expect(env.snapshot()).toBe(registry);
     expect(ledger.snapshot().openReservations).toBe(0);
+  });
+
+  it('is refused without a ledger, which leaves nobody to ask: nothing is staged and the photo stays parked', async () => {
+    const env = twoPhotos();
+    closeActive(env, env.b);
+    env.calls.length = 0;
+    setExportMemoryPolicy(null);
+    const registry = env.snapshot();
+
+    await expect(activate(env, env.a)).resolves.toEqual({ ok: false, reason: 'no-ledger' });
+
+    expect(env.calls).toEqual([]);
+    expect(env.snapshot()).toBe(registry);
+    expect(env.result.current.store.isWorkspaceShell()).toBe(true);
+  });
+
+  it('is denied for a photo of a size that cannot be counted', async () => {
+    const env = twoPhotos();
+    makeUncountable(env, env.a);
+    closeActive(env, env.b);
+    env.calls.length = 0;
+    await expect(activate(env, env.a)).resolves.toEqual({ ok: false, reason: 'memory-denied' });
+    expect(env.calls).toEqual([]);
   });
 
   it('refuses a second activation while one is running, and the first still finishes', async () => {
@@ -460,7 +510,45 @@ describe('ordinary close of the active photo asks for memory before it switches'
 
   it('without a ledger it closes as before', async () => {
     const env = twoPhotos();
+    setExportMemoryPolicy(null);
     await expect(closeOrdinary(env, env.b)).resolves.toEqual({ ok: true, closedId: env.b, activeId: env.a });
+  });
+
+  it('a neighbour of a size that cannot be counted is denied', async () => {
+    const env = twoPhotos();
+    makeUncountable(env, env.a);
+    await expect(closeOrdinary(env, env.b)).resolves.toEqual({ ok: false, reason: 'neighbor-denied' });
+    expect(env.live().documentId).toBe(env.docB);
+  });
+
+  it('passes over a neighbour whose release failed', async () => {
+    const env = twoPhotos();
+    let c = '';
+    act(() => {
+      const added = env.binding.addPhoto({ label: 'c', payload: replacePayload(`${env.docA}-c`) });
+      if (added.ok) c = added.sessionId;
+    });
+    // In order: A, B whose release failed, C active. B is the nearest neighbour.
+    await act(async () => void (await env.binding.workspace.switchTo(env.b)));
+    failNextRelease();
+    expect(closeActive(env, env.b)).toMatchObject({ reason: 'release-failed' });
+    await expect(activate(env, c)).resolves.toEqual({ ok: true });
+
+    await expect(closeOrdinary(env, c)).resolves.toEqual({ ok: true, closedId: c, activeId: env.a });
+    expect(env.record(env.b)).toBeDefined();
+  });
+
+  it('with nothing but failed releases beside it, the photo stays open until one of them is closed again', async () => {
+    const env = twoPhotos();
+    failNextRelease();
+    expect(closeActive(env, env.b)).toMatchObject({ reason: 'release-failed' });
+    await expect(activate(env, env.a)).resolves.toEqual({ ok: true });
+
+    await expect(closeOrdinary(env, env.a)).resolves.toEqual({ ok: false, reason: 'neighbor-failed' });
+    expect(env.live().documentId).toBe(env.docA);
+
+    await expect(closeOrdinary(env, env.b)).resolves.toMatchObject({ ok: true });
+    await expect(closeOrdinary(env, env.a)).resolves.toEqual({ ok: true, closedId: env.a, activeId: null });
   });
 
   it('switching photos and closing a parked one ask for nothing', async () => {
@@ -512,16 +600,29 @@ describe('what showing a photo is estimated to take', () => {
     expect(neighborActivationBytes(sized(60, 80), display, 1)).toBe(5 * RASTER + 4 * RASTER + 80 * 80 * 4);
   });
 
-  it('adds a surface for each visible text or shape layer, and nothing for hidden or painted ones', () => {
-    const layer = (toolName: string, visible = true) =>
+  it('adds the surfaces that text and shape layers are drawn again on, for the photo and for the layer list', () => {
+    const layer = (toolName: string, visible = true, bitmap: unknown = null) =>
       createMockLayer({
         visible,
+        bitmap: bitmap as Layer['bitmap'],
         pos: { x: 0, y: 0, width: 10.5, height: 10 },
         source: { kind: 'tool', args: { toolName } } as unknown as Layer['source'],
       });
-    const layers = { a: layer('text'), b: layer('shape'), c: layer('text', false), d: layer('draw') };
-    expect(shellActivationBytes({ ...display, layers }, 2)).toBe(24 * RASTER + 2 * (21 * 20 * 4));
-    expect(neighborActivationBytes(display, { ...display, layers }, 1)).toBe(6 * RASTER + 2 * (11 * 10 * 4));
+    const extra = (item: Layer, ratio: number) =>
+      shellActivationBytes({ ...display, layers: { item } }, ratio) - shellActivationBytes(display, ratio);
+    const listed = 11 * 10 * 4;
+
+    expect(extra(layer('text'), 1)).toBe(2 * listed);
+    expect(extra(layer('text'), 2)).toBe(21 * 20 * 4 + listed);
+    expect(extra(layer('text', false), 2), 'the layer list draws hidden layers too, never above 1x').toBe(listed);
+    expect(extra(layer('shape', false), 2)).toBe(listed);
+    // Comparing a shape with its bitmap draws it once and reads both back.
+    expect(extra(layer('shape', false, { width: 21, height: 20 }), 2)).toBe(listed + 3 * (21 * 20 * 4));
+    expect(extra(layer('text', false, { width: 21, height: 20 }), 2), 'text is not compared').toBe(listed);
+    expect(extra(layer('draw'), 2)).toBe(0);
+    expect(neighborActivationBytes(display, { ...display, layers: { a: layer('text'), b: layer('shape') } }, 1)).toBe(
+      6 * RASTER + 4 * listed
+    );
   });
 });
 
@@ -531,17 +632,27 @@ describe('in the editor provider', () => {
     frames = [];
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback));
   });
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(async () => {
+    vi.unstubAllGlobals();
+    // Photos still waiting for a frame hold memory.
+    for (const callback of frames.splice(0)) callback(0);
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 5);
+    });
+  });
 
   let workspace!: EditorWorkspace;
   let store!: ReturnType<typeof useStore>[0];
   let dispatch!: ReturnType<typeof useStore>[1];
+  let app!: ReturnType<typeof useApp>;
 
   /** The display canvases of the editor, published the way its canvas area publishes them. */
   function Surfaces(): ReactNode {
     const [current, send] = useStore();
     const owner = useEditorWorkspace();
+    const imports = useApp();
     useLayoutEffect(() => {
+      app = imports;
       store = current;
       dispatch = send;
       workspace = owner;
@@ -570,6 +681,7 @@ describe('in the editor provider', () => {
     act(() => {
       workspace.addPhoto({ label: 'b', payload: replacePayload(`${prefix}-b`) });
     });
+    installLedger(1_000_000_000);
     return workspace.workspace.getSnapshot().sessions.map((session) => session.id) as [string, string];
   }
 
@@ -578,6 +690,7 @@ describe('in the editor provider', () => {
     act(() => void workspace.closeActiveWithoutNeighbor(b));
     const before = store.canvasRef.current;
     vi.stubGlobal('devicePixelRatio', 200);
+    installLedger(shellActivationBytes(display, 200));
 
     await act(async () => {
       await expect(workspace.activateFromShell(a)).resolves.toEqual({ ok: true });
@@ -585,6 +698,40 @@ describe('in the editor provider', () => {
 
     expect(store.documentId).toBe('oversized-a');
     expect(store.canvasRef.current).toBe(before);
+  });
+
+  it('an import that was decoding in the shell does not replace the photo that came back', async () => {
+    const [a, b] = openTwo('import');
+    act(() => void workspace.closeActiveWithoutNeighbor(b));
+    let decoded!: () => void;
+    const decoding = new Promise<void>((resolve) => {
+      decoded = resolve;
+    });
+    vi.stubGlobal('createImageBitmap', async () => {
+      await decoding;
+      return { ...size, close: () => undefined };
+    });
+    const layer = createMockLayer({
+      id: 'late',
+      isBedrock: true,
+      pos: { x: 0, y: 0, ...size },
+      source: { kind: 'image', bitmap: size } as unknown as Layer['source'],
+    });
+    const upload = { fileName: 'late.psd', document: { size, layers: { late: layer }, warnings: [] } };
+    let imported!: Promise<unknown>;
+    act(() => {
+      imported = app.setImageFromUpload(upload as unknown as Parameters<typeof app.setImageFromUpload>[0]);
+    });
+    await act(async () => {
+      await expect(workspace.activateFromShell(a)).resolves.toEqual({ ok: true });
+    });
+
+    await act(async () => {
+      decoded();
+      await imported.catch(() => undefined);
+    });
+
+    expect(store.getCurrentState()).toMatchObject({ documentId: 'import-a', fileName: 'import-a.png' });
   });
 
   it('waits for the photo to be committed before it waits for the paint', async () => {

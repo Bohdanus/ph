@@ -5,7 +5,7 @@ import { expect, test, type Page, type TestInfo } from './fixtures/extended-test
 import { INTEGRATION_TEST_TIMEOUT_MS } from './export/helpers';
 import { getWorkspaceCanvas } from './helpers/canvas-helpers';
 import { getUndoButton } from './helpers/history-helpers';
-import { clickToolButton } from './helpers/toolbar-helpers';
+import { clickToolButton, openToolFlyout, selectFromFlyout } from './helpers/toolbar-helpers';
 
 /**
  * PEWORK-581: what putting a parked photo on screen really allocates, against what `activation-admission.ts` reserves for it.
@@ -19,10 +19,19 @@ type Meter = {
   log: string[];
   reset: () => void;
 };
-type Photos = Readonly<{ active: readonly [number, number]; parked: readonly [number, number]; text?: boolean }>;
+type Photos = Readonly<{
+  active: readonly [number, number];
+  parked: readonly [number, number];
+  layers?: 'text' | 'shape';
+}>;
 type MeterWindow = Window & { __surfaceMeter: Meter };
+type LayerData = { source?: { kind: string; args?: object }; [key: string]: unknown };
+type PhotoData = { layers: Record<string, LayerData>; totalSize: { width: number; height: number } };
 type Workspace = {
-  workspace: { getSnapshot: () => { activeId: string | null; sessions: { id: string; data: unknown }[] } };
+  workspace: {
+    getSnapshot: () => { activeId: string | null; sessions: { id: string; data: PhotoData }[] };
+    update: (id: string, patch: { data: PhotoData }) => boolean;
+  };
   closePhoto: (id: string, decide: () => Promise<'discard'>) => Promise<{ ok: boolean }>;
   closeActiveWithoutNeighbor: (id: string) => { ok: boolean };
   activateFromShell: (id: string) => Promise<{ ok: boolean }>;
@@ -97,7 +106,11 @@ const CASES = [
   { name: 'larger', active: [500, 400], parked: [1000, 800] },
   { name: 'smaller', active: [1000, 800], parked: [500, 400] },
   { name: 'turned a quarter', active: [400, 1000], parked: [1000, 400] },
-  { name: 'the same size with a text layer', active: [1000, 800], parked: [1000, 800], text: true },
+  { name: 'the same size with a text layer', active: [1000, 800], parked: [1000, 800], layers: 'text' },
+  // The layer is made by hand and then repeated, half of the copies hidden.
+  { name: 'full of large text layers', active: [1000, 800], parked: [1000, 800], layers: 'text', copies: 8 },
+  { name: 'small, full of large text layers', active: [1000, 800], parked: [500, 400], layers: 'text', copies: 8 },
+  { name: 'full of large shape layers', active: [1000, 800], parked: [1000, 800], layers: 'shape', copies: 8 },
 ] as const;
 
 for (const ratio of [1, 2]) {
@@ -108,7 +121,7 @@ for (const ratio of [1, 2]) {
         test(`${way}: showing a photo that is ${photos.name} stays within its estimate`, async ({ page }, testInfo) => {
           test.setTimeout(INTEGRATION_TEST_TIMEOUT_MS);
           await openPhotos(page, testInfo, photos);
-          const result = await measureActivation(page, way, ratio);
+          const result = await measureActivation(page, way, ratio, 'copies' in photos ? photos.copies : 0);
           await testInfo.attach('surfaces.json', {
             body: JSON.stringify(result, null, 2),
             contentType: 'application/json',
@@ -116,6 +129,11 @@ for (const ratio of [1, 2]) {
 
           expect(result.outcome).toMatchObject({ ok: true });
           expect(result.allocated, result.log.join('\n')).toBeLessThanOrEqual(result.estimate);
+          if ('copies' in photos) {
+            // One for each copy at least, hidden ones included: at 1x a text shares its surface between photo and layer list.
+            const drawn = result.log.filter((line) => line.startsWith('offscreen 0->')).length;
+            expect(drawn, result.log.join('\n')).toBeGreaterThanOrEqual(photos.copies);
+          }
           // The staging canvas and its copy at least: a meter that saw nothing would pass the line above.
           expect(result.allocated).toBeGreaterThan(result.shown);
         });
@@ -160,7 +178,17 @@ async function openPhotos(page: Page, testInfo: TestInfo, { active: a, parked: b
   await (await first).setFiles(await file('b', b, '#3366cc'));
   await expect(page.getByTestId('header-file-menu-button')).toBeVisible();
   await expect.poll(() => cornerPixel(page)).toEqual([51, 102, 204, 255]);
-  if (photo.text) {
+  if (photo.layers === 'shape') {
+    await openToolFlyout(page, 'shape');
+    await selectFromFlyout(page, { toolName: 'shape', label: 'Rectangle Tool' });
+    const box = (await getWorkspaceCanvas(page).boundingBox())!;
+    await page.mouse.move(box.x + box.width * 0.1, box.y + box.height * 0.1);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.9, box.y + box.height * 0.9, { steps: 5 });
+    await page.mouse.up();
+    await expect(getUndoButton(page)).toBeEnabled();
+  }
+  if (photo.layers === 'text') {
     await clickToolButton(page, 'text');
     const commit = page.getByRole('button', { name: 'Commit', exact: true });
     // The canvas may still be moving into place under the photo that was just opened, and a drag then opens no draft or loses it.
@@ -204,9 +232,9 @@ export async function reserveSecondPhotoOpen(file) {
  * `allocated` is the peak over what was held before, plus the display canvases on screen then, which the estimate counts because
  * nothing else does. `shown` is those canvases alone, or for the shell the photo's own four.
  */
-async function measureActivation(page: Page, way: 'neighbor' | 'shell', pixelRatio: number) {
+async function measureActivation(page: Page, way: 'neighbor' | 'shell', pixelRatio: number, copyCount: number) {
   return page.evaluate(
-    async ({ how, ratio }) => {
+    async ({ how, ratio, copies }) => {
       // No control for the shell exists yet, so the workspace is taken from the React tree that owns it.
       const root = document.getElementById('root')!;
       const key = Object.keys(root).find((name) => name.startsWith('__reactContainer$'))!;
@@ -235,7 +263,25 @@ async function measureActivation(page: Page, way: 'neighbor' | 'shell', pixelRat
           .map(sizeOf)
           .reduce((sum, bytes) => sum + bytes, 0);
       const { activeId, sessions } = workspace.workspace.getSnapshot();
-      const { id: parked, data: target } = sessions.find((session) => session.id !== activeId)!;
+      const { id: parked, data } = sessions.find((session) => session.id !== activeId)!;
+      const layers = { ...data.layers };
+      const drawn = Object.values(data.layers).find((layer) => layer.source?.kind === 'tool');
+      for (let copy = 0; copy < copies; copy += 1) {
+        const id = `copy-${copy}`;
+        const pos = { x: 0, y: 0, ...data.totalSize };
+        // A source and a text of its own, so nothing that is remembered about the first layer answers for a copy.
+        layers[id] = {
+          ...drawn!,
+          id,
+          name: id,
+          order: 100 + copy,
+          visible: copy % 2 === 0,
+          pos,
+          source: { ...drawn!.source!, args: { ...drawn!.source!.args, text: id } },
+        };
+      }
+      const target = { ...data, layers };
+      workspace.workspace.update(parked, { data: target });
       const main = document.querySelector<HTMLCanvasElement>('[data-testid="workspace-canvas"]')!;
       const outgoingSize = { width: main.width / ratio, height: main.height / ratio };
       const outgoing = { totalSize: outgoingSize, documentFrame: { x: 0, y: 0, ...outgoingSize } };
@@ -266,6 +312,6 @@ async function measureActivation(page: Page, way: 'neighbor' | 'shell', pixelRat
         log: meter.log,
       };
     },
-    { how: way, ratio: pixelRatio }
+    { how: way, ratio: pixelRatio, copies: copyCount }
   );
 }

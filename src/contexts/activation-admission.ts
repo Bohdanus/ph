@@ -37,13 +37,22 @@ function displaySize(photo: PhotoDisplaySize, ratio: number): Size {
   };
 }
 
-/** Text and shapes are drawn again from their source, each on a surface of its own that only garbage collection may free. */
+/**
+ * Text and shapes are drawn again from their source, each on a surface of its own that only garbage collection may free: once
+ * for the photo if the layer is visible, and once, never above 1x, for its row in the layer list even if it is hidden. A shape
+ * with a bitmap is also compared with it, which draws it at the size of the bitmap and reads both back.
+ */
 function redrawnLayerBytes(layers: PhotoToShow['layers'], ratio: number): number {
   let bytes = 0;
-  for (const { visible, source, pos } of Object.values(layers)) {
-    if (!visible || source?.kind !== 'tool' || !isToolSourceRematerializedAtBounds(source.args.toolName)) continue;
-    if (!(pos.width > 0 && pos.height > 0)) continue;
-    bytes = checkedAdd(bytes, rgba8Bytes(Math.ceil(pos.width * ratio), Math.ceil(pos.height * ratio)));
+  const add = (width: number, height: number, surfaces = 1) => {
+    if (width > 0 && height > 0)
+      bytes = checkedAdd(bytes, checkedMul(rgba8Bytes(Math.ceil(width), Math.ceil(height)), surfaces));
+  };
+  for (const { visible, source, pos, bitmap } of Object.values(layers)) {
+    if (source?.kind !== 'tool' || !isToolSourceRematerializedAtBounds(source.args.toolName)) continue;
+    if (visible) add(pos.width * ratio, pos.height * ratio);
+    add(pos.width, pos.height);
+    if (bitmap && source.args.toolName !== 'text') add(bitmap.width, bitmap.height, 3);
   }
   return bytes;
 }
