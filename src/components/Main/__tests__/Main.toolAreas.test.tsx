@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createOpenDecodeLane } from '../../../contexts/open-decode-lane.ts';
 import Main, { SELECTION_INTERACTION_MODES } from '../Main.tsx';
 import { DummyToolArea } from '../DummyToolArea.tsx';
 import type { ToolArgs, ToolName } from '../../../contexts/tool-types.ts';
@@ -93,7 +94,16 @@ vi.mock('../../../hooks/useApp.ts', () => ({
   useApp: () => ({ setBlankImage, setImageFromUpload }),
   documentImportRevision: () => importRevision.current,
 }));
-vi.mock('../../../contexts/useFile.tsx', () => ({ useFile: () => ({ openLoadImageDialog, openNewImageDialog }) }));
+// The drop's decode custody is the real one (PEWORK-1504), over the mocked decoder.
+const openLane = vi.hoisted(() => ({
+  current: null as null | import('../../../contexts/open-decode-lane.ts').OpenDecodeLane,
+}));
+const decodeForOpen = vi.hoisted(
+  () => (file: File, isWanted: () => boolean) => openLane.current!.enter(file, isWanted)
+);
+vi.mock('../../../contexts/useFile.tsx', () => ({
+  useFile: () => ({ openLoadImageDialog, openNewImageDialog, decodeForOpen }),
+}));
 vi.mock('../../../contexts/AutoSaveContext.tsx', () => ({ useAutoSave: () => ({ isCheckingAutosave: false }) }));
 vi.mock('../../../contexts/useLayer.ts', () => ({ useLayers: () => ({ drawAllLayers }) }));
 vi.mock('../../../hooks/useWorkspaceFitScale.ts', () => ({ useWorkspaceFitScale: () => fitScaleHarness.value }));
@@ -254,6 +264,7 @@ beforeEach(() => {
   storeState.setViewState = vi.fn();
   storeState.currentArgs = { current: { toolName: 'brush' } as ToolArgs };
   loadDocumentFile.mockResolvedValue({ fileName: 'photo.png' });
+  openLane.current = createOpenDecodeLane(loadDocumentFile, { started: () => {}, dropped: () => {} });
   setImageFromUpload.mockResolvedValue(undefined);
   setBlankImage.mockImplementation(() => {});
 });
@@ -988,10 +999,11 @@ describe('Main empty-document actions', () => {
     render(<GuardedMain />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Open image' }));
-    // `Main` reads the dialog with `const data = await openLoadImageDialog();` — the click opens
-    // it and nothing else, so the handler makes exactly that one argument-less call. The bare
-    // form could not tell that from a handler that passed a path, a filter or the click event on.
-    await vi.waitFor(() => expect(openLoadImageDialog).toHaveBeenCalledExactlyOnceWith());
+    // The click opens the dialog and nothing else: its one argument says whether the file is still wanted
+    // (PEWORK-1504), never a path, a filter or the click event.
+    await vi.waitFor(() =>
+      expect(openLoadImageDialog).toHaveBeenCalledExactlyOnceWith({ isWanted: expect.any(Function) })
+    );
 
     expect(setImageFromUpload).not.toHaveBeenCalled();
   });
@@ -1178,7 +1190,7 @@ describe('Main file drop', () => {
       );
     });
 
-    it('lets the later of two overlapping drops win even when the earlier one finishes decoding last', async () => {
+    it('lets the later of two overlapping drops win, decoding it only after the earlier one', async () => {
       const first = deferred<{ fileName: string }>();
       const second = deferred<{ fileName: string }>();
       loadDocumentFile.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
@@ -1188,13 +1200,15 @@ describe('Main file drop', () => {
       dropOnMain(main);
       await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(1));
       dropOnMain(main);
-      await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(2));
-      second.resolve({ fileName: 'second.png' });
-      await waitFor(() => expect(setImageFromUpload).toHaveBeenCalledTimes(1));
-      first.resolve({ fileName: 'first.png' });
       await act(async () => {
         await Promise.resolve();
       });
+      // PEWORK-1504: the second waits for the first decode, whose result is then discarded unpublished.
+      expect(loadDocumentFile).toHaveBeenCalledTimes(1);
+      second.resolve({ fileName: 'second.png' });
+      first.resolve({ fileName: 'first.png' });
+      await waitFor(() => expect(setImageFromUpload).toHaveBeenCalledTimes(1));
+      expect(loadDocumentFile).toHaveBeenCalledTimes(2);
 
       expect(setImageFromUpload).toHaveBeenCalledExactlyOnceWith(
         { fileName: 'second.png' },
