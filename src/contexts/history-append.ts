@@ -1443,7 +1443,7 @@ function numericArg(args: Record<string, unknown>, key: string, fallback: number
  * `history-append.tool.test.ts`, which is what keeps a second copy from drifting
  * into a check that refuses correct plans.
  *
- * `e` and `f` are NOT derived here, and cannot be: `aroundCenter` needs the layer
+ * `e` and `f` are NOT derived here, and cannot be: `aroundPoint` needs the layer
  * box, and the plan was built against the store's LIVE record while the only
  * layer boxes reaching this module are the durable pre-append snapshots — a
  * different source that can disagree, and grading against it would report a

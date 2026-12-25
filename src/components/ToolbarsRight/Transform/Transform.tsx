@@ -1,14 +1,29 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useId, useRef } from 'react';
 import type { TransformToolArgs } from '../../../tools/transform.ts';
+import { TRANSFORM_REFERENCE_POINTS, type TransformReferencePoint } from '../../../contexts/affine-transform.ts';
 import { useLayers } from '../../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { ICON_BUTTON, SMALL_TOGGLE_BUTTON_ACTIVE, SMALL_TOGGLE_BUTTON_INACTIVE } from '../buttonStyles.ts';
 import { TouchSlider } from '../../Common/TouchSlider.tsx';
 
+const REFERENCE_POINT_LABELS: Record<TransformReferencePoint, string> = {
+  'top-left': 'Top left',
+  top: 'Top',
+  'top-right': 'Top right',
+  left: 'Left',
+  center: 'Center',
+  right: 'Right',
+  'bottom-left': 'Bottom left',
+  bottom: 'Bottom',
+  'bottom-right': 'Bottom right',
+};
+
 const Transform: React.FC<{}> = () => {
   const { tempUpdateLayer, cancelLayerPreview, commitDirtyTool } = useLayers();
   const { toolArgs, setToolArgs } = useCurrentTool();
   const barRef = useRef<HTMLDivElement>(null);
+  // The bar is also mounted in the mobile sheet; a shared radio name would join the two groups.
+  const referencePointName = useId();
 
   const args = toolArgs as TransformToolArgs;
 
@@ -21,6 +36,8 @@ const Transform: React.FC<{}> = () => {
     trapezoid: 0,
     resizeX: 100,
     resizeY: 100,
+    // An option of the tool rather than part of the pending edit, so Escape keeps it.
+    ...(args.referencePoint ? { referencePoint: args.referencePoint } : {}),
     toolName: 'transform',
   };
 
@@ -125,6 +142,14 @@ const Transform: React.FC<{}> = () => {
   //   setCrop(sorted);
   // }
 
+  // Picking a point edits no pixels; the next gesture uses it.
+  const chooseReferencePoint = (point: TransformReferencePoint) => {
+    const next: TransformToolArgs = { ...args };
+    if (point === 'center') delete next.referencePoint;
+    else next.referencePoint = point;
+    setToolArgs(next);
+  };
+
   const handleRotateLeft = () => {
     let newRotate = rotate - 90;
     if (newRotate < 0) newRotate += 360;
@@ -187,6 +212,21 @@ const Transform: React.FC<{}> = () => {
 
   return (
     <div ref={barRef} className="flex w-full flex-row items-center gap-4 h-full">
+      <div role="radiogroup" aria-label="Reference point location" className="grid shrink-0 grid-cols-3 gap-px">
+        {TRANSFORM_REFERENCE_POINTS.map((point) => (
+          <input
+            key={point}
+            type="radio"
+            name={referencePointName}
+            aria-label={REFERENCE_POINT_LABELS[point]}
+            title={REFERENCE_POINT_LABELS[point]}
+            checked={(args.referencePoint ?? 'center') === point}
+            onChange={() => chooseReferencePoint(point)}
+            className="m-0 h-3 w-3 cursor-pointer accent-blue-600 md:any-pointer-coarse:h-7 md:any-pointer-coarse:w-7"
+          />
+        ))}
+      </div>
+
       <div className="flex flex-col">
         <div className="flex gap-1">
           <button
