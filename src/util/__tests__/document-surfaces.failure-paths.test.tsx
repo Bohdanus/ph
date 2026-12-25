@@ -89,7 +89,8 @@ describe('a replacement that throws part-way', () => {
 });
 
 describe('giving staged canvases back', () => {
-  it('settles when a canvas cannot be resized to zero, and does not throw', () => {
+  // PEWORK-1456: whoever waits holds memory for these canvases, so it keeps it when freeing them is not confirmed.
+  it('does not settle when a canvas cannot be resized to zero, and does not throw', () => {
     const { refs } = group();
     const settled = vi.fn();
     const staged = prepareDocumentSurfaces(refs, 'new', 20, 30, 1);
@@ -101,12 +102,15 @@ describe('giving staged canvases back', () => {
         throw new Error('cannot resize');
       },
     });
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       expect(() => staged.cancel()).not.toThrow();
     } finally {
       Object.defineProperty(HTMLCanvasElement.prototype, 'width', descriptor);
     }
-    expect(settled).toHaveBeenCalledTimes(1);
+    expect(settled).not.toHaveBeenCalled();
+    expect(logged).toHaveBeenCalledWith('A document canvas could not be freed; memory held for it stays charged');
+    logged.mockRestore();
     prepareDocumentSurfaces(refs, 'next', 21, 31, 1).cancel();
   });
 
