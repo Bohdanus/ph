@@ -544,3 +544,125 @@ test('a notice leaving does not move the row, and no magnified cell lies over it
   await expect(offer).toHaveCount(0);
   await expect.poll(() => strip.boundingBox()).toEqual(stripBefore);
 });
+
+/** Nothing lies over any corner, edge or the middle of the element, so all of it can be read and pressed. */
+async function expectWhole(element: Locator): Promise<void> {
+  await expect(element).toBeInViewport({ ratio: 1 });
+  const covering = await element.evaluate((node) => {
+    const { left, right, top, bottom } = node.getBoundingClientRect();
+    const found: string[] = [];
+    for (let x = left + 3; x < right - 3; x += 8) {
+      for (const y of [top + 3, (top + bottom) / 2, bottom - 3]) {
+        const hit = document.elementFromPoint(x, y);
+        if (!node.contains(hit)) found.push(`${Math.round(x)},${Math.round(y)} ${hit?.outerHTML.slice(0, 80)}`);
+      }
+    }
+    return found.slice(0, 3);
+  });
+  expect(covering).toEqual([]);
+}
+
+/** PEWORK-1421: the panel reaches down over the photo row and its notices, and can be 640px wide on a tablet. */
+for (const width of [768, 1024]) {
+  test.describe(`with the panels widened as far as they go at ${width}px`, () => {
+    test.use({ hasTouch: true, deviceScaleFactor: 1 });
+
+    test('every notice and its button stay whole, and the stored width is kept', async ({ page }, testInfo) => {
+      test.setTimeout(INTEGRATION_TEST_TIMEOUT_MS);
+      await page.addInitScript(() => localStorage.setItem('panelLayout', JSON.stringify({ dockWidth: 640 })));
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await setUp(page, testInfo);
+      await page.setViewportSize({ width, height: 1024 });
+      if (width < 1024) await page.getByTestId('right-panel-toggle').tap();
+      const panel = page.locator('#right-panel');
+      expect((await panel.boundingBox())!.width).toBe(640);
+
+      const first = page.getByRole('tab', { name: /^first\.png/ });
+      await first.tap();
+      await page.getByRole('button', { name: 'Close first.png and discard unsaved changes' }).tap();
+      const offer = offerButton(page);
+      await expect(offer).toBeVisible();
+      // The panel does reach the offer: without that this would prove nothing.
+      expect((await panel.boundingBox())!.x).toBeLessThan((await offer.boundingBox())!.x + 448);
+      await expectWhole(offer);
+      await expectWhole(page.getByRole('alert').locator('span'));
+      await page.screenshot({ path: testInfo.outputPath('widened-offer.png') });
+
+      await offer.tap();
+      await expect(page.getByRole('heading', { name: 'No photo is active' })).toBeVisible();
+      await page.getByRole('tab', { name: /^second\.png/ }).tap();
+      const refusal = page.getByRole('alert');
+      await expect(refusal).toContainText('Not enough memory to open "second.png".');
+      expect((await panel.boundingBox())!.width).toBe(640);
+      await expectWhole(refusal.locator('> div'));
+      await page.screenshot({ path: testInfo.outputPath('widened-refusal.png') });
+      expect(await page.evaluate(() => JSON.parse(localStorage.getItem('panelLayout')!).dockWidth)).toBe(640);
+    });
+  });
+}
+
+/** Drags a real file from outside the page and lets it go, through the browser's own drag handling. */
+async function dropFile(page: Page, target: Locator, file: string): Promise<void> {
+  const box = (await target.boundingBox())!;
+  const session = await page.context().newCDPSession(page);
+  const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  const data = { items: [], files: [file], dragOperationsMask: 1 };
+  for (const type of ['dragEnter', 'dragOver', 'drop'] as const) {
+    await session.send('Input.dispatchDragEvent', { type, ...at, data });
+  }
+  await session.detach();
+}
+
+/**
+ * Records what each file drag was told. Headless Chrome does not itself open a dropped file, so a page that stays put
+ * proves nothing: what a headed browser acts on is whether the drag's default was prevented.
+ */
+async function watchDrags(page: Page): Promise<() => Promise<string[]>> {
+  await page.evaluate(() => {
+    const log: string[] = [];
+    (window as Window & { __drags?: string[] }).__drags = log;
+    // Added after the app's own capture listener, so it sees what that one decided.
+    window.addEventListener(
+      'dragover',
+      (event) => log.push(`${event.defaultPrevented ? 'held' : 'left'} ${event.dataTransfer!.dropEffect}`),
+      true
+    );
+  });
+  /** The different answers given since the last call that returned any. */
+  return async () => {
+    const seen = () => page.evaluate(() => (window as Window & { __drags?: string[] }).__drags!);
+    await expect.poll(async () => (await seen()).length).toBeGreaterThan(0);
+    return page.evaluate(() => [...new Set((window as Window & { __drags?: string[] }).__drags!.splice(0))]);
+  };
+}
+
+test.describe('a file dropped outside the canvas', () => {
+  test.use({ deviceScaleFactor: 1 });
+
+  test('does not replace the editor with the file, and the canvas still takes one', async ({ page }, testInfo) => {
+    test.setTimeout(INTEGRATION_TEST_TIMEOUT_MS);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto('/');
+    await expect(getWorkspaceCanvas(page)).toBeVisible();
+    const file = path.join(testInfo.config.rootDir, 'fixtures/landscape-photo.jpg');
+    const dimensions = page.getByTestId('footer-dimensions');
+    await expect(dimensions).toHaveText('Dimensions: 800 × 600 px');
+    const address = page.url();
+    const drags = await watchDrags(page);
+
+    for (const target of [
+      page.getByTestId('header-file-menu-button'),
+      page.getByTestId('layers-list').getByTestId('layer-row-content').first(),
+      dimensions,
+    ]) {
+      await dropFile(page, target, file);
+      expect(await drags()).toEqual(['held none']);
+      expect(page.url()).toBe(address);
+      await expect(dimensions).toHaveText('Dimensions: 800 × 600 px');
+    }
+
+    await dropFile(page, getWorkspaceCanvas(page), file);
+    await expect(dimensions).toHaveText('Dimensions: 960 × 640 px');
+    expect(page.url()).toBe(address);
+  });
+});

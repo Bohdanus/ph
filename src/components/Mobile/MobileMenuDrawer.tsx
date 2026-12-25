@@ -172,6 +172,7 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
               type="button"
               disabled={!hasImage || !secondPhoto.available || secondPhoto.busy}
               title={!secondPhoto.available ? secondPhoto.unavailableReason : undefined}
+              aria-describedby={parkedShell ? 'mobile-menu-parked-reason' : undefined}
               onClick={() => {
                 onClose();
                 secondPhoto.openPicker();

@@ -602,6 +602,7 @@ const DesktopHeader = () => {
                     type="button"
                     disabled={!hasImage || !secondPhoto.available || secondPhoto.busy}
                     title={!secondPhoto.available ? secondPhoto.unavailableReason : undefined}
+                    aria-describedby={parkedShell ? 'header-file-parked-reason' : undefined}
                     onClick={() => {
                       setOpenMenu(null);
                       secondPhoto.openPicker();

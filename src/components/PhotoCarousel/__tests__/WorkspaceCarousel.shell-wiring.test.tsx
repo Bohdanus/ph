@@ -424,6 +424,21 @@ describe('what a notice may not do', () => {
     expect(lens()).toHaveLength(0);
   });
 
+  it('draws what it says, and its control, above a panel widened across it', async () => {
+    installLedger();
+    await withActive('a', 'a', 'b', 'c');
+    failNextRelease();
+    await press(closeButton('c'));
+    // jsdom has no layout: e2e/pressure-close-shell.spec.ts checks what covers what.
+    const above = ['relative', 'z-[6]', 'bg-red-50', 'dark:bg-red-950'];
+    expect(screen.getByRole('button', { name: 'Try closing again' }).parentElement).toHaveClass(...above);
+    exhaustMemory();
+    await press(closeButton('a'));
+    expect(anyOffer()!.parentElement).toHaveClass(...above);
+    await press(tab('c'));
+    expect(screen.getByRole('alert').firstElementChild).toHaveClass(...above);
+  });
+
   it('puts an error above the strip too', async () => {
     await withActive('a', 'a', 'b');
     vi.spyOn(handle.owner, 'closePhoto').mockResolvedValueOnce({ ok: false, reason: 'neighbor-failed' });
