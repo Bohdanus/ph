@@ -236,7 +236,7 @@ const FILTER_SUBMENUS: readonly Readonly<{ label: string; items: readonly Filter
 
 const DesktopHeader = () => {
   const secondPhoto = useSecondPhotoOpen();
-  // With photos parked and none active the store refuses a new document, so New and Open are not offered (PEWORK-1421).
+  // With photos parked and none active there is no document: New, Open and every command on one are not offered (PEWORK-1421).
   const parkedShell = useParkedShell();
   const [
     {
@@ -614,8 +614,10 @@ const DesktopHeader = () => {
               )}
               <li>
                 <button
-                  className="w-full bg-transparent px-4 py-1 text-left text-gray-800 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-700"
+                  className="w-full bg-transparent px-4 py-1 text-left text-gray-800 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50 dark:text-gray-200 dark:hover:bg-gray-700"
                   type="button"
+                  disabled={parkedShell}
+                  aria-describedby={parkedShell ? 'header-file-parked-reason' : undefined}
                   onClick={async () => {
                     try {
                       if (!hasImage) return;
@@ -720,6 +722,14 @@ const DesktopHeader = () => {
                     className="absolute left-full top-0 z-20 m-0 min-w-[220px] list-none rounded border border-gray-300 bg-white py-2 shadow-lg dark:border-gray-600 dark:bg-gray-800"
                     data-testid="image-menu-adjustments"
                   >
+                    {parkedShell && (
+                      <li
+                        className="max-w-[260px] px-4 py-1 text-xs text-gray-600 dark:text-gray-400"
+                        id="image-menu-parked-reason"
+                      >
+                        {PARKED_SHELL_NEW_OPEN_REASON}
+                      </li>
+                    )}
                     {ADJUSTMENTS_ITEMS.filter(
                       (item) =>
                         toolVisibilityFlags.experimentalTools ||
@@ -738,9 +748,13 @@ const DesktopHeader = () => {
                           <button
                             className={MENU_ITEM_BUTTON}
                             type="button"
-                            disabled={(toolName === undefined && command === undefined) || refusal !== null}
+                            disabled={
+                              parkedShell || (toolName === undefined && command === undefined) || refusal !== null
+                            }
                             title={refusal ?? undefined}
-                            aria-describedby={refusal !== null ? reasonId : undefined}
+                            aria-describedby={
+                              parkedShell ? 'image-menu-parked-reason' : refusal !== null ? reasonId : undefined
+                            }
                             onClick={() => {
                               if (command !== undefined) handleAdjustmentCommand(command);
                               else if (toolName !== undefined) handleToolSelection(toolName);
@@ -997,10 +1011,20 @@ const DesktopHeader = () => {
               className="absolute left-0 top-full z-10 m-0 min-w-[160px] list-none rounded bg-white py-2 shadow-lg dark:bg-gray-800"
               data-testid="header-edit-menu"
             >
+              {parkedShell && (
+                <li
+                  className="max-w-[220px] px-4 py-1 text-xs text-gray-600 dark:text-gray-400"
+                  id="header-edit-parked-reason"
+                >
+                  {PARKED_SHELL_NEW_OPEN_REASON}
+                </li>
+              )}
               <li>
                 <button
                   className={MENU_ITEM_BUTTON}
                   type="button"
+                  disabled={parkedShell}
+                  aria-describedby={parkedShell ? 'header-edit-parked-reason' : undefined}
                   onClick={handleFreeTransform}
                   data-testid="edit-menu-free-transform-button"
                 >
