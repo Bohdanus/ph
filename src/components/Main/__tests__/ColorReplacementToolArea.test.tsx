@@ -976,6 +976,42 @@ describe('over-budget size notice', () => {
     expect(committed).toHaveLength(0);
   });
 
+  it('stages a layer of exactly the cap without the size notice, and refuses one pixel more', () => {
+    const allocations = stubCountingCanvas();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    argsWith({ sampleColor: NOTICE_SAMPLE, lineWidth: 4, smoothness: 0, limits: 'discontinuous' });
+
+    setLayer(layerOfSize(4096, 2048));
+    const atCap = render(<ColorReplacementToolArea className="area" />);
+    drag(atCap.container, { x: 4, y: 4 });
+    expect(atCap.queryByRole('status')).toBeNull();
+    atCap.unmount();
+
+    allocations.length = 0;
+    setLayer(layerOfSize(8_388_609, 1));
+    const overCap = render(<ColorReplacementToolArea className="area" />);
+    drag(overCap.container, { x: 4, y: 0 });
+    expect(overCap.getByRole('status').textContent).toContain('8,388,608 pixels');
+    expect(allocations).toEqual([]);
+  });
+
+  it('refuses a small layer whose scale presents it over the cap, before any surface exists', () => {
+    const allocations = stubCountingCanvas();
+    const layer = layerOfSize(100, 100);
+    layer.operations = [
+      { enabled: true, kind: 'affine-transform', transform: { a: 40, b: 0, c: 0, d: 40, e: 0, f: 0 } },
+    ] as unknown as typeof layer.operations;
+    setLayer(layer);
+    argsWith({ sampleColor: NOTICE_SAMPLE, lineWidth: 4, smoothness: 0, limits: 'discontinuous' });
+    const { container, getByRole } = render(<ColorReplacementToolArea className="area" />);
+
+    drag(container, { x: 4, y: 4 });
+
+    expect(getByRole('status').textContent).toContain('8,388,608 pixels');
+    expect(allocations).toEqual([]);
+    expect(committed).toHaveLength(0);
+  });
+
   it('shows no notice for a layer inside the cap that the stroke replaces', () => {
     setLayer(layerWith([200, 200, 10]));
     argsWith({ sampleColor: NOTICE_SAMPLE, lineWidth: 4, smoothness: 0, limits: 'discontinuous' });
