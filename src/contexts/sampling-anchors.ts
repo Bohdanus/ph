@@ -1,6 +1,8 @@
 import { isEqual } from 'lodash-es';
 import { lastSavedSettings } from '../tools/settings.ts';
+import { SET_DOCUMENT_FRAME_ACTION } from '../util/constants.ts';
 import type { Point } from './general-types.ts';
+import type { HistoryItem } from './history-types.ts';
 import type { ToolArgs } from './tool-types.ts';
 
 /** The tools that keep an Alt/Option-clicked source and the offset Aligned fixed from it. */
@@ -21,6 +23,26 @@ export function keepSamplingAnchorChange(previous: ToolArgs, next: ToolArgs): vo
   if (isEqual(before.source, after.source) && isEqual(before.alignedOffset, after.alignedOffset)) return;
   const settings = lastSavedSettings as Record<SamplingTool, Anchor>;
   settings[tool] = { ...settings[tool], source: after.source ?? null, alignedOffset: after.alignedOffset ?? null };
+}
+
+/** Changes when the Image Size entries in force do: apply, undo, redo, or switching one off. */
+export function resampleKey(history: readonly HistoryItem[], historyIndex: number): string {
+  return history
+    .slice(0, historyIndex + 1)
+    .filter(
+      (item) =>
+        !item.disabled &&
+        item.actionName === SET_DOCUMENT_FRAME_ACTION &&
+        (item.args as { command?: unknown } | undefined)?.command === 'image-size'
+    )
+    .map((item) => item.id)
+    .join('|');
+}
+
+/** A resampled document has other content at those points, so the source has to be clicked again. */
+export function dropSamplingAnchors(): void {
+  const settings = lastSavedSettings as Record<SamplingTool, Anchor>;
+  for (const tool of SAMPLING_TOOLS) settings[tool] = { ...settings[tool], source: null, alignedOffset: null };
 }
 
 /** Anchors of documents that are not live, by document and tool. */

@@ -1,17 +1,5 @@
-// Goes to: src/contexts/__tests__/useLayer.aligned-offset-document-commands.open-defect.test.tsx
-// Registration: none (src/ test, not scripts/__tests__).
-//
-// OPEN DEFECT, pinned with it.fails: it passes while the defect exists and starts failing the day it is fixed;
-// then turn it into a plain it.
-//
-// The Clone Stamp and the Healing Brush keep the Alt-clicked source, and the Aligned offset it fixes, as document
-// points in the tool arguments. Image Size resamples the document, so every layer moves and scales about the frame
-// origin, but nothing rescales or clears those two values: the next stroke samples from a place that was chosen
-// at the old scale. The source point had this before the offset replaced the advancing sample point.
-//
-// Canvas Size moves only the frame, and a whole-layer move changes only where the layer's pixels sit in the same
-// document space, so a document point stays a document point there: the tests of those two commands pass and
-// say so.
+// The Clone Stamp and Healing Brush source and Aligned offset are document points. Image Size resamples the content
+// under them, so they are dropped; Canvas Size moves only the frame, so they stay.
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -114,20 +102,15 @@ async function withStoredSource(tool: 'clone-stamp' | 'healing-brush') {
   return result;
 }
 
-const scaled = (point: { x: number; y: number }, factor: number) => ({ x: point.x * factor, y: point.y * factor });
-
 describe.each(['clone-stamp', 'healing-brush'] as const)('the stored source and Aligned offset, %s', (tool) => {
-  it.fails('are rescaled or dropped when Image Size doubles the document', async () => {
+  it('are dropped when Image Size doubles the document', async () => {
     const result = await withStoredSource(tool);
     expect(await imageSize(result, { width: 24, height: 12 }, 'nearest')).toBeNull();
     const { source, alignedOffset } = result.current.tool.getToolArgs(tool) as {
       source: { x: number; y: number } | null;
       alignedOffset: { x: number; y: number } | null;
     };
-    expect(source === null || (source.x === scaled(SOURCE, 2).x && source.y === scaled(SOURCE, 2).y)).toBe(true);
-    expect(
-      alignedOffset === null || (alignedOffset.x === scaled(OFFSET, 2).x && alignedOffset.y === scaled(OFFSET, 2).y)
-    ).toBe(true);
+    expect({ source, alignedOffset }).toEqual({ source: null, alignedOffset: null });
   });
 
   it('stay as they were when Canvas Size moves only the frame, and the layers keep their document position', async () => {
