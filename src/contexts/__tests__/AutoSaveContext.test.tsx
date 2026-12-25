@@ -9,6 +9,7 @@ import type { Size } from '../general-types.ts';
 import type { DocumentFrame } from '../document-frame.ts';
 import type { ToolName } from '../tool-types.ts';
 import type { TextToolArgs } from '../../tools/text.ts';
+import type { DocumentImportOptions } from '../../hooks/useApp.ts';
 
 const TOTAL_SIZE: Size = { width: 800, height: 600 };
 const DOCUMENT_FRAME: DocumentFrame = { x: 0, y: 0, width: 800, height: 600 };
@@ -219,7 +220,10 @@ function setupCommonMocks() {
   clearAutosaveMock.mockResolvedValue(undefined);
   clearAutosaveIfCurrentMock.mockReset();
   clearAutosaveIfCurrentMock.mockResolvedValue({ status: 'deleted', deleted: baseMetadata });
-  setImageFromUploadMock.mockResolvedValue(true);
+  setImageFromUploadMock.mockImplementation(async (_data: unknown, options?: DocumentImportOptions) => {
+    options?.onPublished?.({ documentId: storeState.documentId });
+    return true;
+  });
   confirmDiscardMock.mockResolvedValue(true);
   loadPsdMock.mockResolvedValue({ size: TOTAL_SIZE, layers: {}, warnings: [] });
   // Drop queued once-values a failed test left behind, so it cannot feed the next test's startup read.
@@ -943,7 +947,7 @@ describe('AutoSaveProvider: recoverFromAutosave', () => {
     expect(loadPsdMock).toHaveBeenCalledWith(new ArrayBuffer(8), { background: undefined });
     expect(setImageFromUploadMock).toHaveBeenCalledWith(
       { fileName: baseMetadata.fileName, document: { size: TOTAL_SIZE, layers: psdLayers, warnings: [] } },
-      { hasUnsavedChanges: true, startedAtRevision: 0, approval: expect.any(Object) }
+      { hasUnsavedChanges: true, startedAtRevision: 0, approval: expect.any(Object), onPublished: expect.any(Function) }
     );
     expect(clearAutosaveMock).not.toHaveBeenCalled();
     expect(api.autosaveMetadata).toBe(null);
@@ -1421,9 +1425,10 @@ describe('AutoSaveProvider: startup check window', () => {
     expect(api.autosaveMetadata).toEqual(baseMetadata);
 
     loadAutosaveMock.mockResolvedValue(STORED_A);
-    setImageFromUploadMock.mockImplementation(async () => {
+    setImageFromUploadMock.mockImplementation(async (_data: unknown, options: DocumentImportOptions) => {
       storeState.documentId = 'recovered-a';
       storeState.historyIndex = 7;
+      options.onPublished?.({ documentId: 'recovered-a' });
       return true;
     });
     await act(async () => {

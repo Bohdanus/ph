@@ -14,6 +14,7 @@ import { useStore } from './StoreContext.tsx';
 import { useUnsavedChanges } from './UnsavedChangesContext.tsx';
 import { useLayers } from './useLayer.ts';
 import { useCurrentTool } from './useCurrentTool.tsx';
+import { useEditorWorkspace, type EditorWorkspace } from './WorkspaceContext.tsx';
 import { documentImportRevision, useApp } from '../hooks/useApp.ts';
 import { savePsd, loadPsd } from './psd-utils.ts';
 import { psdBackgroundMarker } from './psd-background.ts';
@@ -75,6 +76,21 @@ function sameTextRect(left: TextToolArgs['rect'], right: TextToolArgs['rect']): 
   return left.x1 === right.x1 && left.y1 === right.y1 && left.x2 === right.x2 && left.y2 === right.y2;
 }
 
+/** The document a Recover published, and the stored copy it was opened from (PEWORK-1425). */
+interface RecoveredImport {
+  readonly documentId: string;
+  readonly metadata: AutosaveMetadata;
+}
+
+/** The multi-photo workspace, or null where the provider is mounted without one. */
+function useOptionalWorkspace(): EditorWorkspace | null {
+  try {
+    return useEditorWorkspace();
+  } catch {
+    return null;
+  }
+}
+
 export interface AutoSaveContextType {
   isAutosaveAvailable: boolean;
   isCheckingAutosave: boolean;
@@ -103,7 +119,6 @@ function useVersionedDirtyKey(
 export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
   const [
     {
-      getCurrentState,
       hasImage,
       hasUnsavedChanges,
       fileName,
@@ -174,6 +189,13 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
   const { requestReplacement } = useUnsavedChanges();
   const requestReplacementRef = useRef(requestReplacement);
 
+  const workspace = useOptionalWorkspace();
+  // PEWORK-1425: set when a Recover publishes its document, until the save effect has decided whose the copy is. It is
+  // decided from committed documents compared with the receipt's own id, never from whichever document is live later.
+  const pendingImportRef = useRef<RecoveredImport | null>(null);
+  // The import whose Recover has finished. The commit that carries it shows every replacement made before that point.
+  const [finishedImport, setFinishedImport] = useState<RecoveredImport | null>(null);
+
   const [autosaveMetadata, setAutosaveMetadata] = useState<AutosaveMetadata | null>(null);
   // Set when an edit takes the offer down, so a Recover that then opens nothing can put it back.
   const offerTakenDownRef = useRef(false);
@@ -227,7 +249,6 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
   // replaced (an explicit Discard then New, Open or drop, or a Recover of another copy) exactly this copy is retired,
   // by an atomic compare-delete, whether or not the replacement is itself unsaved work. Nothing else is deleted.
   const ownedCopyRef = useRef<{ documentId: string; metadata: AutosaveMetadata } | null>(null);
-  const getCurrentStateRef = useRef(getCurrentState);
   // PEWORK-1067: a replaced document's copy whose retirement FAILED while newer unsaved work was live. There is no
   // non-blocking notice surface in the app, and the recovery prompt is a modal, so it is not put over that work.
   // Instead the copy stays in the slot (a reload still offers it), the failure is logged, and it is retried: the
@@ -275,7 +296,6 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     getLayersForAutosaveRef.current = getLayersForAutosave;
     setImageFromUploadRef.current = setImageFromUpload;
     requestReplacementRef.current = requestReplacement;
-    getCurrentStateRef.current = getCurrentState;
   }, [
     hasImage,
     hasUnsavedChanges,
@@ -295,7 +315,6 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     getLayersForAutosave,
     setImageFromUpload,
     requestReplacement,
-    getCurrentState,
   ]);
 
   useEffect(() => {
@@ -422,6 +441,37 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
 
     const replacedDocumentId = prevDocumentIdRef.current;
     const documentChanged = replacedDocumentId !== documentId;
+
+    const imported = pendingImportRef.current;
+    if (imported) {
+      const wasReplaced =
+        documentChanged &&
+        replacedDocumentId === imported.documentId &&
+        // A parked photo is still open: leaving it is not giving up its copy.
+        !workspace?.workspace.getSnapshot().sessions.some(({ data }) => data.documentId === imported.documentId);
+      if (wasReplaced || finishedImport === imported) {
+        pendingImportRef.current = null;
+        recoveringRef.current = false;
+        if (wasReplaced || documentId === imported.documentId) {
+          if (wasReplaced) {
+            // Shown, then replaced before Recover finished: its copy goes with it, as for any replaced document.
+            retireReplacedCopy(imported.documentId, imported.metadata);
+          } else {
+            // The recovered copy is the opened document's only durable copy until its own autosave replaces it, so it
+            // is that document's to retire if it is replaced in turn.
+            ownedCopyRef.current = { documentId: imported.documentId, metadata: imported.metadata };
+          }
+          setAutosaveMetadata(null);
+          setRecoveryHold(false);
+        } else {
+          // Another document is live and the imported one was parked or never shown. The copy belongs to neither the live
+          // document nor this session, so it is offered again and nothing may write over it until the user answers.
+          setRecoveryHold(true);
+          setAutosaveMetadata(imported.metadata);
+        }
+      }
+    }
+
     // A replaced document's copy is retired now, also when the replacement is itself unsaved work (File > New starts
     // dirty): waiting for the replacement's first write left the discarded copy in the slot for up to 11 s, and a
     // reload in that window offered it again (PEWORK-1067). The copy on offer is retired with it only on the
@@ -536,6 +586,9 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     clearStoredAutosave,
     retireReplacedCopy,
     recoveryHold,
+    setRecoveryHold,
+    finishedImport,
+    workspace,
   ]);
 
   /** True while a History navigation of the current document has moved the state but not yet had its pixels accepted. */
@@ -738,6 +791,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     offerTakenDownRef.current = false;
     // Until the copy is opened, or found to be gone, it is still the one on offer.
     let copyUnopened = true;
+    let published: RecoveredImport | null = null;
     try {
       const record = await loadAutosave();
       if (!record) copyUnopened = false;
@@ -755,24 +809,21 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       // The recovered document is still unsaved work, so the stored copy is kept: it is the only
       // durable copy until a newer autosave of this document commits over it, or the user saves
       // or explicitly dismisses. Clearing it here lost the work on the next reload.
-      const opened = await setImageFromUploadRef.current(
+      // A declined import warning or a newer open publishes nothing: keep the prompt and the copy.
+      await setImageFromUploadRef.current(
         { fileName: record.metadata.fileName, document: { size, layers: psdLayers, warnings, resolution } },
         {
           hasUnsavedChanges: true,
           startedAtRevision,
           // Editing stays open while the copy decodes, so the yes is re-checked where the document is replaced.
           approval: { isCurrent: approval.isCurrent, renew: () => whileAsking(approval.renew) },
+          onPublished: ({ documentId: publishedId }) => {
+            copyUnopened = false;
+            published = { documentId: publishedId, metadata: record.metadata };
+            pendingImportRef.current = published;
+          },
         }
       );
-      // A declined import warning or a newer open replaced nothing: keep the prompt and the copy.
-      if (opened) {
-        copyUnopened = false;
-        // The recovered copy is the opened document's only durable copy until its own autosave replaces it, so it
-        // is that document's to retire if it is replaced in turn.
-        ownedCopyRef.current = { documentId: getCurrentStateRef.current().documentId, metadata: record.metadata };
-        setAutosaveMetadata(null);
-        setRecoveryHold(false);
-      }
     } catch (error) {
       console.error('AutoSave: Failed to recover document', error);
     } finally {
@@ -782,7 +833,10 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         setRecoveryHold(true);
         setAutosaveMetadata(autosaveMetadata);
       }
-      recoveringRef.current = false;
+      // Published, also when the import then failed: the save effect decides whose the copy is and ends the recovery. Until
+      // then nothing may write or clear the slot. With nothing left to decide, the effect still runs and re-arms autosave.
+      if (published) setFinishedImport(published);
+      if (!pendingImportRef.current) recoveringRef.current = false;
       setRecovering(false);
     }
   }, [autosaveMetadata, isWorkspaceShell, setRecoveryHold]);

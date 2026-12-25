@@ -53,6 +53,11 @@ function closeOwnedRasters(rasters: readonly { bitmap: BitmapSource; owned: bool
 
 let imageImportRevision = 0;
 
+/** Names the document an import made live. The id is minted for that import, so no other document ever has it. */
+export interface DocumentImportReceipt {
+  readonly documentId: string;
+}
+
 export interface DocumentImportOptions {
   /** Open a layered document as unsaved work instead of a clean file (crash recovery). */
   hasUnsavedChanges?: boolean;
@@ -63,6 +68,13 @@ export interface DocumentImportOptions {
   startedAtRevision?: number;
   /** The user's yes to discarding the current document. Content that changed since is asked about again (PEWORK-601). */
   approval?: ReplacementApproval;
+  /**
+   * Called once, synchronously, when the store has accepted the document of a layered (`document`) import, and never for an
+   * import that published nothing. By the time the import's promise resolves another document may be live, so a caller
+   * that binds something to the imported document uses this and not the live one (PEWORK-1425). A single-image import
+   * publishes inside `useLayers` and reports no receipt.
+   */
+  onPublished?: (receipt: DocumentImportReceipt) => void;
 }
 
 /** A token that changes whenever a document replacement (open, import, new) begins. */
@@ -200,6 +212,16 @@ export const useApp = (): UseAppType => {
         })
       ) as LayersRecord;
       const documentId = uuidv4();
+      let receiptGiven = false;
+      const reportPublished = () => {
+        if (receiptGiven) return;
+        receiptGiven = true;
+        try {
+          options.onPublished?.({ documentId });
+        } catch (receiptError) {
+          console.error('A document import receipt handler failed; the document stays open', receiptError);
+        }
+      };
       let surfaces: ReturnType<typeof prepareDocumentSurfaces> | undefined;
       try {
         const activeLayerId = Object.values(immutableLayers).sort((a, b) => b.order - a.order)[0]?.id ?? null;
@@ -246,6 +268,7 @@ export const useApp = (): UseAppType => {
           },
         });
         if (getCurrentState().documentId !== documentId) throw new Error('Document replacement was refused');
+        reportPublished();
         setRefValue(currentArgsRef, {} as typeof currentArgsRef.current);
         clearPreviewLayers?.();
         // Every raster this import produced is adopted into the store's presentation
@@ -270,6 +293,7 @@ export const useApp = (): UseAppType => {
           closeOwnedRasters(createdRasters);
           throw error;
         }
+        reportPublished();
         try {
           setRefValue(currentArgsRef, {} as typeof currentArgsRef.current);
           clearPreviewLayers?.();
