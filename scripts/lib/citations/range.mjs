@@ -2,9 +2,9 @@
  * Is `base...head` a range that can show what a batch added?
  *
  * The line-number citation guard reads `git diff base...head`, which is the diff from the merge base of
- * the two to `head`. A pinned CI checkout (a repository_dispatch source SHA) has no pull-request base and
- * no `before`, so the workflow falls back to the moving `origin/main`. Once that has reached or passed the
- * pinned SHA, the merge base IS `head`, the range is empty, and a prohibited citation in the batch is
+ * the two to `head`. A pinned checkout (a repository_dispatch source SHA) has no pull-request base and
+ * no `before`; against a moving `origin/main` that has reached or passed the pinned SHA, the merge base IS
+ * `head`, the range is empty, and a prohibited citation in the batch is
  * invisible. That is an unverified comparison, not a clean one.
  *
  * `verified` means only that the base precedes HEAD, so the range can show additions. It does not prove the base
