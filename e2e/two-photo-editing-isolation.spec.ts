@@ -833,12 +833,15 @@ test.describe('editing two photos', () => {
     await fillSaveDialog(page, 'held-a', PNG_EXPORT.label);
     const downloading = page.waitForEvent('download');
     await page.evaluate(() => {
-      // The encoder waits until B is on screen.
+      // The Save's encoder waits until B is on screen. Only the PNG one: the row of photos encodes WebP thumbnails
+      // on its own schedule, and holding one of those would switch photos before the Save had started.
       const encode = HTMLCanvasElement.prototype.toBlob;
-      HTMLCanvasElement.prototype.toBlob = function (...args) {
+      HTMLCanvasElement.prototype.toBlob = function (callback, type, quality) {
+        if (type !== 'image/png') return encode.call(this, callback, type, quality);
         HTMLCanvasElement.prototype.toBlob = encode;
+        document.body.dataset.heldSaves = String(Number(document.body.dataset.heldSaves ?? 0) + 1);
         (document.querySelectorAll('[role=tab]')[1] as HTMLElement).click();
-        setTimeout(() => encode.apply(this, args), 500);
+        setTimeout(() => encode.call(this, callback, type, quality), 500);
       };
     });
     await page.getByTestId('save-dialog-submit-button').click();
@@ -846,6 +849,7 @@ test.describe('editing two photos', () => {
     const saved = testInfo.outputPath('held-a.png');
     const download = await downloading;
     expect(download.suggestedFilename()).toBe('held-a.png');
+    await expect(page.locator('body'), 'the Save was the encode that was held').toHaveAttribute('data-held-saves', '1');
     await download.saveAs(saved);
     const raw = await sharp(await readFile(saved))
       .ensureAlpha()
