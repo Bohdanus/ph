@@ -279,6 +279,8 @@ the comment above the `useMemo` that builds one `presentationScope` in
 `StoreContext.tsx`. Document teardown uses
 `DocumentPresentationScope.releaseDocument()`, and normal transitions retire only
 unreferenced identities through `DocumentPresentationScope.retireUnreferenced()`.
+A promotion or a background append publication also counts the layers of the held
+navigation's `replayAnchor` as referenced, because a refused draw restores them.
 When multiple documents publish the same bitmap, its leases and bitmap remain live
 until the final owning document releases it; same-id replacement retires against
 the replacement record because the document-change effect does not run.

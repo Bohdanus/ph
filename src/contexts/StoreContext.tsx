@@ -1485,7 +1485,8 @@ function isEligibleSourceBackedCreateAppend(history: readonly HistoryItem[], cur
 function collectLivePresentationBitmaps(
   next: LayersRecord,
   history: readonly HistoryItem[],
-  projection: DurableRenderProjection | null
+  projection: DurableRenderProjection | null,
+  held: LayersRecord = {}
 ): Set<BitmapSource> {
   const live = new Set<BitmapSource>();
   const add = (bitmap: BitmapSource | null | undefined) => {
@@ -1497,6 +1498,7 @@ function collectLivePresentationBitmaps(
     add(imageSourceBitmap(layer.source));
   };
   for (const layer of Object.values(next)) addLayerAliases(layer);
+  for (const layer of Object.values(held)) addLayerAliases(layer);
   if (projection) {
     for (const layer of Object.values(projection.layers)) addLayerAliases(layer);
   }
@@ -1522,11 +1524,15 @@ function collectLivePresentationBitmaps(
  *
  * Every caller has already published its transition, so a failed disposal is
  * reported here: thrown, it would make a committed edit look refused.
+ *
+ * `held` is the rollback anchor of an unaccepted navigation. A publication that keeps the timeline passes it, because that
+ * navigation can still restore those layers. An edit or a replacement ends that possibility and does not.
  */
 function retireDepartedPresentationBitmaps(
   presentationScope: DocumentPresentationScope,
   documentId: string,
-  state: StoreData
+  state: StoreData,
+  held?: ReplayAnchor | null
 ): void {
   // The thunk is the cost control, not a style choice: `state` is the post-transition
   // record, and a document the scope has published nothing for has nothing to
@@ -1534,7 +1540,12 @@ function retireDepartedPresentationBitmaps(
   // the outcome is the regression this defers behind the scope's ownership check.
   try {
     presentationScope.retireUnreferenced(documentId, () =>
-      collectLivePresentationBitmaps(state.layers, state.history, state.durableRenderProjection)
+      collectLivePresentationBitmaps(
+        state.layers,
+        state.history,
+        state.durableRenderProjection,
+        held?.rollback.updates.layers
+      )
     );
   } catch (error) {
     console.error('Unable to retire departed presentation bitmaps; the transition is committed', error);
@@ -1980,7 +1991,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // that their ImageBitmaps were already closed. The accepted append path
       // remains safe to retire here because its legacy frame is already visible.
       if (allowLegacySelector) {
-        retireDepartedPresentationBitmaps(presentationScope, state.documentId, latestStateRef.current);
+        // A late append can be accepted while a navigation back to its cursor is held.
+        retireDepartedPresentationBitmaps(
+          presentationScope,
+          state.documentId,
+          latestStateRef.current,
+          replayAnchor.current
+        );
       }
       detached = undefined;
       return { status: 'durable', layers: projection.layers, frame: projection.frame, cursor: durableCursor };
@@ -2065,7 +2082,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // reference a history entry retains, so `history-replay` reads it back on
       // undo. Retiring by name here closed it under a live history entry, and
       // the next undo of the import then drew from a closed bitmap.
-      retireDepartedPresentationBitmaps(presentationScope, currentState.documentId, latestStateRef.current);
+      retireDepartedPresentationBitmaps(
+        presentationScope,
+        currentState.documentId,
+        latestStateRef.current,
+        replayAnchor.current
+      );
       return;
     }
     if (action.type === 'ADOPT_LAYER_BITMAPS') {
