@@ -5,7 +5,17 @@ import { useLayers } from '../../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { saveTextToolPreferences } from '../../../util/settings.ts';
 import { canvasToDocumentPos, documentFrameFromSize } from '../../../contexts/document-frame.ts';
-import { isValidTextLayerGeometry, isValidTextRect } from '../../../contexts/text-layer-edit.ts';
+import {
+  isTextLayerSource,
+  isValidTextLayerGeometry,
+  isValidTextRect,
+  textLayerEditRefusal,
+  textLayerEditTarget,
+} from '../../../contexts/text-layer-edit.ts';
+import { clearCommandStatus, commandStatusScope, reportCommandRefusal } from '../../../hooks/command-status-store.ts';
+import type { RasterCommandRefusal } from '../../../hooks/raster-command-refusal.ts';
+import { convertTextKind } from '../../../tools/textConvert.ts';
+import { isDocumentGestureOpen } from '../../../hooks/document-gesture.ts';
 import { isTextToolArgs } from '../../../util/typeGuards.ts';
 import FontSelect from './FontSelect.tsx';
 import {
@@ -30,7 +40,17 @@ import {
 
 const Text: React.FC<{}> = () => {
   const [
-    { canvasRef, totalSize, documentFrame: currentDocumentFrame, activeLayerId, layers, documentId, documentRevision },
+    {
+      canvasRef,
+      totalSize,
+      documentFrame: currentDocumentFrame,
+      activeLayerId,
+      layers,
+      documentId,
+      documentRevision,
+      branchRevision,
+      historyIndex,
+    },
   ] = useStore();
   const { createLayerFromTool, replaceLayerSource, cancelLayerPreview } = useLayers();
   const { toolArgs, setToolArgs: onChange, toolArgsSourceRevision, getToolArgsForCommit } = useCurrentTool();
@@ -321,6 +341,59 @@ const Text: React.FC<{}> = () => {
     }
     appliedArgsRef.current = commitArgs;
     onChange(clearTextDraftArgs(persistedArgs));
+  };
+
+  /** The open draft, or else the active text layer: what Convert to Point / Paragraph Text acts on. */
+  const activeSource = activeLayerId ? layers[activeLayerId]?.source : undefined;
+  const convertible = editing ? toolArgs : isTextLayerSource(activeSource) ? activeSource.args : null;
+
+  /**
+   * A draft is rewritten in place and is committed or cancelled like any other draft change. A
+   * committed layer is rewritten in one history entry, and keeps its bounds and raster scale, so its
+   * pixels cannot move; the next text edit fits the bounds to the box again.
+   */
+  const handleConvert = () => {
+    const scope = commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId });
+    const report = (refusal: RasterCommandRefusal) => reportCommandRefusal(refusal, scope);
+    const draft = editing ? (getToolArgsForCommit('text') ?? toolArgs) : null;
+    const layerId = draft ? draft.editingLayerId : activeLayerId;
+    const layer = layerId ? layers[layerId] : undefined;
+    const target = layer ? textLayerEditTarget(layer, currentDocumentFrame ?? documentFrameFromSize(totalSize)) : null;
+    if (layer && !target) return report(textLayerEditRefusal(layer));
+    const args = draft ?? target?.args;
+    if (!args) return;
+    const conversion = convertTextKind(args, canvasRef, totalSize, target?.affine);
+    if (!conversion.ok) return report(conversion.refusal);
+    clearCommandStatus();
+    if (draft) {
+      // A committed conversion is refused mid-drag by the layer writer; the draft needs the same here.
+      if (!isDocumentGestureOpen()) onChange(conversion.args);
+      return;
+    }
+
+    if (!layer || !isTextLayerSource(layer.source)) return;
+    const { kind, text: convertedText, rect: to } = conversion.args;
+    const from = args.rect;
+    const local = layer.source.args.rect;
+    if (!from || !to || !local) return;
+    const replaced = replaceLayerSource(layer.id, {
+      kind: 'tool',
+      args: {
+        ...layer.source.args,
+        kind,
+        text: convertedText,
+        // Applied as a change to the layer-local box, so an edge that did not move stays exactly put.
+        rect: {
+          x1: local.x1 + (to.x1 - from.x1),
+          y1: local.y1 + (to.y1 - from.y1),
+          x2: local.x2 + (to.x2 - from.x2),
+          y2: local.y2 + (to.y2 - from.y2),
+        },
+      },
+      pos: { ...layer.pos },
+      backingScale: layer.source.backingScale,
+    });
+    if (!replaced) report({ code: 'commit-refused', message: 'The text could not be converted. Nothing was changed.' });
   };
 
   const clear = () => {
@@ -623,6 +696,13 @@ const Text: React.FC<{}> = () => {
           <span className="line-through">S</span>
         </button>
       </div>
+
+      {/* Last before Commit/Cancel, so that a narrow bar moves it into More before it moves the toggles. */}
+      {convertible && (
+        <button type="button" className={SECONDARY_BUTTON} disabled={!convertible.text} onClick={handleConvert}>
+          {resolveTextKind(convertible) === 'point' ? 'Convert to Paragraph Text' : 'Convert to Point Text'}
+        </button>
+      )}
 
       <div className="h-6 w-px bg-gray-300 dark:bg-gray-600 mx-1" aria-hidden="true" />
 
