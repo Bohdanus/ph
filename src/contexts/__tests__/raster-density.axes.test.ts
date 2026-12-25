@@ -1,13 +1,5 @@
-// Goes to: src/contexts/__tests__/raster-density.axes.open-defect.test.ts
-// Registration: none (src/ test, not scripts/__tests__).
-//
-// OPEN DEFECT, pinned with it.fails: it passes while the defect exists and starts failing the day it is fixed;
-// then turn it into a plain it.
-//
-// A PNG whose two pHYs axes are one unit (a pixel per metre) apart is meant to read as that resolution: the
-// tolerance that says so is 0.03 ppi. But a value within half a unit of a whole ppi is shown as the whole ppi, and
-// when only one of the two axes is that close the gap grows to up to 0.038 ppi, over the tolerance. The file then
-// reads as having no resolution. 72 ppi (2835 against 2836 per metre) is one of the affected values.
+// A PNG whose two pHYs axes are one unit (a pixel per metre) apart describes one resolution, including where only
+// one axis is close enough to a whole ppi to read back as it.
 import { deflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 
@@ -50,7 +42,7 @@ const png = (x: number, y: number) =>
   );
 
 describe('PNG axes one unit apart', () => {
-  it.fails('read as the resolution they describe for every whole ppi from 1 to 2400', async () => {
+  it('read as the resolution they describe for every whole ppi from 1 to 2400', async () => {
     const unread: number[] = [];
     for (let ppi = 1; ppi <= 2400; ppi += 1) {
       const perMetre = Math.round(ppi / METRE);

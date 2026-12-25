@@ -9,6 +9,7 @@ import React, {
   useState,
 } from 'react';
 import { cloneDeep, isEqual } from 'lodash-es';
+import { keepSamplingAnchorChange, moveSamplingAnchors, type ParkedSamplingAnchors } from './sampling-anchors.ts';
 import { lastSavedSettings, savedDrawPerPen } from '../tools/settings.ts';
 import { clearTextDraftArgs } from '../tools/text.ts';
 import { isFigureType, normalizeFigure } from '../tools/shape.ts';
@@ -193,6 +194,7 @@ export const CurrentToolProvider = ({ children }: { children: React.ReactNode })
   const textEditFocusRequestId = useRef(0);
   const documentScopeRef = useRef({ documentId, documentRevision });
   const documentBackedSourceRef = useRef<DocumentBackedSourceSnapshot | null>(null);
+  const parkedSamplingAnchorsRef = useRef<ParkedSamplingAnchors>(new Map());
   const navigationHydrationRef = useRef<NavigationHydrationSnapshot | null>(null);
   const navigationToolArgsCacheRef = useRef<{
     documentId: string;
@@ -290,6 +292,7 @@ export const CurrentToolProvider = ({ children }: { children: React.ReactNode })
           // Existing layers can supply style fields for any tool. Persist only the
           // option fields the user changed, preserving other global defaults.
           saveDocumentBackedToolSettings(previousState.args, nextArgs);
+          keepSamplingAnchorChange(previousState.args, nextArgs);
         }
       }
       const previousLayerId =
@@ -342,6 +345,8 @@ export const CurrentToolProvider = ({ children }: { children: React.ReactNode })
     documentScopeRef.current = { documentId, documentRevision };
     const documentWasReplaced = previous.documentId !== documentId || previous.documentRevision !== documentRevision;
     if (!documentWasReplaced) return;
+    // Before the saved settings are read back below.
+    moveSamplingAnchors(parkedSamplingAnchorsRef.current, previous.documentId, documentId);
     const hydrated = getNavigationToolArgs(activeLayerId, toolName);
 
     // A replacement may reuse both its document and selected-layer IDs. Its revision

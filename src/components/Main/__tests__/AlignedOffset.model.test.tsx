@@ -74,14 +74,7 @@ vi.mock('../../../hooks/usePointerPosition.ts', () => ({
   }),
 }));
 
-/**
- * The model: what the card says, kept apart from the hook's own bookkeeping.
- *
- * `forgetOnRefusal` mirrors one known deviation: when a write is refused, the offset a still pending
- * earlier write lent to later strokes is forgotten too (see the open-defect test next to this file).
- * With it off the model is the strict reading of the card: a stroke pressed while any write is pending
- * and not refused reads at that write's offset.
- */
+/** The model: what the card says, kept apart from the hook's own bookkeeping. */
 class OffsetModel {
   aligned: boolean;
   source: Point | null = null;
@@ -89,19 +82,13 @@ class OffsetModel {
   fixed: Point | null = null;
   epoch = 0;
   pending: { id: number; offset: Point; epoch: number }[] = [];
-  /** Only used when `forgetOnRefusal` is on: the last offset lent, until a refusal takes it back. */
-  lent: Point | null = null;
-  readonly forgetOnRefusal: boolean;
-
-  constructor(aligned: boolean, forgetOnRefusal: boolean) {
+  constructor(aligned: boolean) {
     this.aligned = aligned;
-    this.forgetOnRefusal = forgetOnRefusal;
   }
 
   altClick(point: Point) {
     this.source = point;
     this.fixed = null;
-    this.lent = null;
     this.epoch++;
     this.pending = [];
   }
@@ -109,8 +96,14 @@ class OffsetModel {
   /** A layer or document switch, a tool switch away: writes still pending lose the right to fix. */
   scopeChange() {
     this.epoch++;
-    this.lent = this.fixed;
     this.pending = [];
+  }
+
+  /** Another document: it has its own source, none yet. */
+  documentReplaced() {
+    this.scopeChange();
+    this.source = null;
+    this.fixed = null;
   }
 
   /** What a stroke pressed at `start` reads at. */
@@ -118,7 +111,6 @@ class OffsetModel {
     const own = { x: this.source!.x - start.x, y: this.source!.y - start.y };
     if (!this.aligned) return own;
     if (this.fixed) return this.fixed;
-    if (this.forgetOnRefusal) return this.lent ?? own;
     // A write still pending lends its offset to a stroke pressed meanwhile.
     return this.pending.at(-1)?.offset ?? own;
   }
@@ -126,21 +118,13 @@ class OffsetModel {
   release(id: number, offset: Point) {
     if (!this.aligned) return;
     this.pending.push({ id, offset, epoch: this.epoch });
-    this.lent = offset;
   }
 
   settle(id: number, accepted: boolean) {
     const entry = this.pending.find((candidate) => candidate.id === id);
     this.pending = this.pending.filter((candidate) => candidate.id !== id);
     if (!entry || entry.epoch !== this.epoch) return;
-    if (!accepted) {
-      this.lent = this.fixed;
-      return;
-    }
-    if (!this.fixed) {
-      this.fixed = entry.offset;
-      this.lent = entry.offset;
-    }
+    if (accepted) this.fixed ??= entry.offset;
   }
 }
 
@@ -282,7 +266,7 @@ function runSequence(tool: ToolKey, seed: number, length: number, trace?: string
     }
   );
   const initialAligned = (lastSavedSettings[tool] as { aligned: boolean }).aligned;
-  const model = new OffsetModel(initialAligned, process.env.ALIGNED_MODEL !== 'strict');
+  const model = new OffsetModel(initialAligned);
   let pointerId = 1;
   let activeLayer = 'a';
   let away = false;
@@ -388,7 +372,7 @@ function runSequence(tool: ToolKey, seed: number, length: number, trace?: string
         if (away) continue;
         activeLayer = 'a';
         await act(async () => replaceDocument(handles, 'a'));
-        model.scopeChange();
+        model.documentReplaced();
         log('doc');
       } else if (kind === 'toolAway') {
         if (!away) {
@@ -648,7 +632,14 @@ describe.each(['clone-stamp', 'healing-brush'] as const)(
 
         expect(stored().alignedOffset ?? null).toBeNull();
         // A stale write must not bring back the source it was drawn from either.
-        expect(stored().source).toEqual(change === 'alt-click' ? { x: 50, y: 60 } : { x: 100, y: 100 });
+        // Another document starts without one.
+        const source = {
+          'alt-click': { x: 50, y: 60 },
+          document: null,
+          layer: { x: 100, y: 100 },
+          tool: { x: 100, y: 100 },
+        };
+        expect(stored().source).toEqual(source[change]);
       }
     );
   }

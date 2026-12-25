@@ -2,7 +2,7 @@ import { useRef, type PointerEvent, type RefObject } from 'react';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
-import { useAlignedOffset } from '../../hooks/useAlignedOffset.ts';
+import { settleAfter, useAlignedOffset } from '../../hooks/useAlignedOffset.ts';
 import { usePaintStroke } from '../../hooks/usePaintStroke.ts';
 import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
 import { processorPresentationBounds } from '../../contexts/presentation-evaluator.ts';
@@ -97,8 +97,7 @@ export const HealingBrushToolArea = ({ className }: HealingBrushToolAreaProps) =
         previewLayerIdRef.current = null;
         if (!layerArgs || !sampling) return;
         const settleOffset = sampling.aligned ? alignedOffset.hold(sampling.samplingOffset) : null;
-        const accepted = await updateLayerByTool({ id: activeLayerId, toolArgs: layerArgs });
-        settleOffset?.(accepted);
+        await settleAfter(updateLayerByTool({ id: activeLayerId, toolArgs: layerArgs }), settleOffset);
       },
       onCancel: () => {
         strokeSamplingRef.current = null;
