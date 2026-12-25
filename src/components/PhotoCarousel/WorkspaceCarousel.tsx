@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useEditorWorkspace } from '../../contexts/WorkspaceContext.tsx';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
@@ -26,10 +26,15 @@ const NOTICE_BUTTON =
 /** The offer made when the active photo's neighbour was refused: close that photo, and only that one, alone. */
 type Offer = Readonly<{ sessionId: string; documentId: string; neighbor: string }>;
 
+/** Mounted only with the offer, so the carousel follows the tool only while an offer is open. */
+function WithPendingCrop({ children }: { children: (losesCrop: boolean) => ReactNode }) {
+  const { toolArgs } = useCurrentTool();
+  return children(hasPendingCrop(toolArgs));
+}
+
 export default function WorkspaceCarousel() {
   const owner = useEditorWorkspace();
   const [store] = useStore();
-  const { toolArgs } = useCurrentTool();
   const snapshot = useSyncExternalStore(
     owner.workspace.subscribe,
     owner.workspace.getSnapshot,
@@ -202,13 +207,11 @@ export default function WorkspaceCarousel() {
   };
 
   const discards = live.hasUnsavedChanges;
-  const losesCrop = hasPendingCrop(toolArgs);
   const offerWording =
     offer &&
     (discards
       ? `Discard changes to "${nameAt(offer.sessionId)}" and close without opening another photo`
-      : `Close "${nameAt(offer.sessionId)}" without opening another photo`) +
-      (losesCrop ? ' (the unfinished crop will be lost)' : '');
+      : `Close "${nameAt(offer.sessionId)}" without opening another photo`);
   const stuck = photos.filter((photo) => photo.unfinished);
 
   // Notices come first: the row below is what the pointer rests on, so it must not move when one appears or leaves.
@@ -233,16 +236,23 @@ export default function WorkspaceCarousel() {
         <div role="alert" className={NOTICE}>
           <div className={NOTICE_COLUMN}>
             <span>{`Not enough memory to open "${offer.neighbor}". "${nameAt(offer.sessionId)}" is still open.`}</span>
-            <button
-              type="button"
-              className={NOTICE_BUTTON}
-              {...pressing.begins(offer.sessionId, offerWording)}
-              onClick={(event) => {
-                if (pressing.counts(event, offer.sessionId, offerWording)) closeAlone(offer, discards, losesCrop);
+            <WithPendingCrop>
+              {(losesCrop) => {
+                const wording = offerWording + (losesCrop ? ' (the unfinished crop will be lost)' : '');
+                return (
+                  <button
+                    type="button"
+                    className={NOTICE_BUTTON}
+                    {...pressing.begins(offer.sessionId, wording)}
+                    onClick={(event) => {
+                      if (pressing.counts(event, offer.sessionId, wording)) closeAlone(offer, discards, losesCrop);
+                    }}
+                  >
+                    {wording}
+                  </button>
+                );
               }}
-            >
-              {offerWording}
-            </button>
+            </WithPendingCrop>
           </div>
         </div>
       )}

@@ -8,7 +8,6 @@ import { captureDocumentSlice } from '../../../contexts/document-slice.ts';
 import { createMockLayer } from '../../../__tests__/fixtures/layer.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../../util/constants.ts';
 import WorkspaceCarousel from '../WorkspaceCarousel.tsx';
-import { CurrentToolProvider } from '../../../contexts/useCurrentTool.tsx';
 
 /**
  * PEWORK-1421: parked photos with nothing active must stay reachable. FIXTURE, NOT THE MOUNTED RUNTIME TRANSITION: nothing in
@@ -41,11 +40,7 @@ function Harness() {
   useEffect(() => {
     Object.assign(handle, { owner, store, dispatch });
   });
-  return (
-    <CurrentToolProvider>
-      <WorkspaceCarousel />
-    </CurrentToolProvider>
-  );
+  return <WorkspaceCarousel />;
 }
 
 const sessions = () => handle.owner.workspace.getSnapshot().sessions;

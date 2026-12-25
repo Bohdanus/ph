@@ -76,7 +76,6 @@ import { documentImportRevision, overtakeDocumentImports } from '../../hooks/use
 import { noteDocumentRequest } from '../../hooks/document-requests.ts';
 import { loadDocumentFile } from '../image-load-save-utils.ts';
 import WorkspaceCarousel from '../../components/PhotoCarousel/WorkspaceCarousel.tsx';
-import { CurrentToolProvider } from '../useCurrentTool.tsx';
 
 const FIRST_SIZE = { width: 4, height: 3 };
 const SECOND_SIZE = { width: 3, height: 2 };
@@ -145,9 +144,7 @@ function Harness() {
       <div data-testid="live-size">
         {store.getCurrentState().totalSize.width}x{store.getCurrentState().totalSize.height}
       </div>
-      <CurrentToolProvider>
-        <WorkspaceCarousel />
-      </CurrentToolProvider>
+      <WorkspaceCarousel />
     </>
   );
 }

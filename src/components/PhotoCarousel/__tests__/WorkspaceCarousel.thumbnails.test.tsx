@@ -15,6 +15,7 @@ import { OPEN_DOCUMENT_ACTION } from '../../../util/constants.ts';
 import { REFRESH_DEBOUNCE_MS, THUMBNAIL_MAX_EDGE } from '../photoThumbnail.ts';
 import { Derivatives, thumbnailKey } from '../useWorkspaceThumbnails.ts';
 import WorkspaceCarousel from '../WorkspaceCarousel.tsx';
+import { CurrentToolProvider } from '../../../contexts/useCurrentTool.tsx';
 
 // Leaving the shell stages display canvases through their React owners, which this harness does not have.
 vi.mock('../../../util/document-surfaces.ts', async (importOriginal) => ({
@@ -108,7 +109,9 @@ function Harness() {
   return (
     <>
       <canvas ref={canvasRef} />
-      <WorkspaceCarousel />
+      <CurrentToolProvider>
+        <WorkspaceCarousel />
+      </CurrentToolProvider>
     </>
   );
 }

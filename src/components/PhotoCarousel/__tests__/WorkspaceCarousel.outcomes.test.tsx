@@ -10,7 +10,6 @@ import { documentFrameFromSize } from '../../../contexts/document-frame.ts';
 import { createMockLayer } from '../../../__tests__/fixtures/layer.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../../util/constants.ts';
 import WorkspaceCarousel from '../WorkspaceCarousel.tsx';
-import { CurrentToolProvider } from '../../../contexts/useCurrentTool.tsx';
 
 const size = { width: 4, height: 4 };
 const frame = documentFrameFromSize(size);
@@ -38,9 +37,7 @@ function Harness() {
     <>
       <button onClick={() => dispatch({ type: 'REPLACE_DOCUMENT', payload: payload('a') })}>Open A</button>
       <button onClick={() => owner.addPhoto({ label: 'b', payload: payload('b') })}>Open B</button>
-      <CurrentToolProvider>
-        <WorkspaceCarousel />
-      </CurrentToolProvider>
+      <WorkspaceCarousel />
     </>
   );
 }
