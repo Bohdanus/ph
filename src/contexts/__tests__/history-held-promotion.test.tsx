@@ -284,6 +284,34 @@ describe('a promotion published while an Undo is held', () => {
     expect(factory.minted.map(({ closes }) => closes)).toEqual(factory.minted.map(() => 1));
   });
 
+  it('a refused draw restores every layer, not only the first, with usable pixels', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const photo = await openComposed('held-promotion-two-layers', ['L', 'M']);
+    await photo.stroke(10);
+    await photo.stroke(20);
+    act(() => void photo.api().app.goToTool('hand')); // promotes M as well, so both layers hold a closable bitmap
+    await settle();
+    const bitmapsOf = () => ['L', 'M'].map((id) => photo.state().layers[id].bitmap!);
+    const rollback = bitmapsOf();
+    expect(rollback.every((bitmap) => (bitmap as unknown) instanceof SoftBitmap)).toBe(true);
+    expect(rollback[0]).not.toBe(rollback[1]);
+
+    const { accepted, resume } = await holdUndo(photo, true, 10);
+    const promoted = bitmapsOf();
+    expect(promoted.some((bitmap) => rollback.includes(bitmap))).toBe(false); // both layers were replaced
+    expect(closesOf(rollback)).toEqual([0, 0]);
+
+    drawAccepted = false;
+    await resume();
+    expect(photo.pending()).toBe(false);
+    expect(photo.state().layers).toEqual(accepted.layers);
+    expect(bitmapsOf().map(bytesOf)).toEqual([paint(20), paint(255)]);
+    expect(closesOf(promoted)).toEqual([1, 1]);
+    photo.unmount();
+    expect(closesOf(rollback)).toEqual([1, 1]);
+    expect(factory.minted.map(({ closes }) => closes)).toEqual(factory.minted.map(() => 1));
+  });
+
   it('an accepted Undo closes the rollback bitmaps once, when it releases the anchor', async () => {
     const photo = await openComposed('held-promotion-accepted');
     const { rollbackCaches, resume } = await promoteWhileHeld(photo);
