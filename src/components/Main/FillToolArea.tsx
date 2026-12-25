@@ -272,14 +272,22 @@ export const FillToolArea = ({ className }: FillToolAreaProps) => {
       );
       return false;
     }
+    let sample: ReturnType<typeof composeDocumentSample> = null;
     try {
-      const sample = composeDocumentSample(getSortedLayersArray(layers), documentFrame);
+      sample = composeDocumentSample(getSortedLayersArray(layers), documentFrame);
       if (!sample) throw new Error('No 2D context for the document composite');
       const { tolerance, contiguous } = args;
       return createAllLayersFillMask(sample, layerBounds, size, { pos: layerSeed, tolerance, contiguous }) !== null;
     } catch (error) {
       console.error(FILL_TOOL_ALL_LAYERS_UNAVAILABLE, 'the visible layers cannot be sampled for a fill', error);
       return false;
+    } finally {
+      // Only this question read the composite; the fill composes its own.
+      if (sample) {
+        const surface = sample.bitmap as OffscreenCanvas;
+        surface.width = 0;
+        surface.height = 0;
+      }
     }
   };
 
