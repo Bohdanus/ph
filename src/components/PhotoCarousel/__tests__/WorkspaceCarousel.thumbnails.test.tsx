@@ -1,0 +1,384 @@
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { StrictMode, useLayoutEffect } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { StoreProvider, useStore, type Action } from '../../../contexts/StoreContext.tsx';
+import { WorkspaceProvider, useEditorWorkspace, type EditorWorkspace } from '../../../contexts/WorkspaceContext.tsx';
+import { documentFrameFromSize } from '../../../contexts/document-frame.ts';
+import { setExportMemoryPolicy } from '../../../contexts/export-memory-gate.ts';
+import { drawLayersToCanvas } from '../../../contexts/layer-renderer.ts';
+import { paintedDocument } from '../../../contexts/painted-document.ts';
+import { useLayers } from '../../../contexts/useLayer.ts';
+import { WorkspaceMemoryLedger } from '../../../engine/memory/architecture-workspace-memory-ledger.ts';
+import { createMockLayer } from '../../../__tests__/fixtures/layer.ts';
+import { createMockCanvasContext } from '../../../test/setup.ts';
+import { OPEN_DOCUMENT_ACTION } from '../../../util/constants.ts';
+import { REFRESH_DEBOUNCE_MS, THUMBNAIL_MAX_EDGE } from '../photoThumbnail.ts';
+import WorkspaceCarousel from '../WorkspaceCarousel.tsx';
+
+// Leaving the shell stages display canvases through their React owners, which this harness does not have.
+vi.mock('../../../util/document-surfaces.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../util/document-surfaces.ts')>()),
+  prepareDocumentSurfaces: () => ({ cancel: () => undefined }),
+}));
+
+/**
+ * PEWORK-1453: each tile shows its own photo. jsdom draws nothing, so a canvas here holds a word naming its pixels:
+ * `drawImage` carries the word from source to target, `clearRect` drops it, and an encoded thumbnail records the word
+ * and the size of the canvas it was encoded from. The store, workspace, renderer and cache are the real ones.
+ */
+const pixels = new WeakMap<object, string>();
+/** What each object URL was made from, and which are still alive. */
+let encoded: Map<Blob, string>;
+let urls: Map<string, string>;
+let revoked: string[];
+/** Encodes waiting for the test while `holding`. */
+let held: (() => void)[];
+let holding = false;
+let encodes = 0;
+/** Every draw of one canvas onto another, as `source size > target size`. */
+let draws: string[];
+
+const SIZE = { width: 1000, height: 500 };
+
+function picture(word: string): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = SIZE.width;
+  canvas.height = SIZE.height;
+  pixels.set(canvas, word);
+  return canvas;
+}
+
+function baseLayer(word: string) {
+  return {
+    base: createMockLayer({
+      id: 'base',
+      order: 0,
+      isBedrock: true,
+      pos: { x: 0, y: 0, ...SIZE },
+      bitmap: picture(word) as unknown as ImageBitmap,
+    }),
+  };
+}
+
+function payload(
+  documentId: string,
+  word: string,
+  name: string
+): Extract<Action, { type: 'REPLACE_DOCUMENT' }>['payload'] {
+  const layers = baseLayer(word);
+  const frame = documentFrameFromSize(SIZE);
+  return {
+    documentId,
+    history: [
+      {
+        id: `open-${documentId}`,
+        actionName: OPEN_DOCUMENT_ACTION,
+        layerId: 'base',
+        documentSource: { layers, size: SIZE, frame },
+      },
+    ],
+    updates: { layers, totalSize: SIZE, documentFrame: frame, fileName: name, hasImage: true },
+  };
+}
+
+const handle = {} as {
+  owner: EditorWorkspace;
+  store: ReturnType<typeof useStore>[0];
+  dispatch: ReturnType<typeof useStore>[1];
+  draw: () => void;
+};
+/** False leaves the canvas as it is across a commit, as a deferred or refused repaint does. */
+let repaint = true;
+
+/** The canvas area's part: paint the live document in a layout effect. */
+function Harness() {
+  const [store, dispatch] = useStore();
+  const owner = useEditorWorkspace();
+  const { drawAllLayers } = useLayers();
+  const { canvasRef } = store;
+  useLayoutEffect(() => {
+    Object.assign(handle, { owner, store, dispatch, draw: drawAllLayers });
+    if (repaint && store.hasImage) drawAllLayers();
+  }, [owner, store, dispatch, drawAllLayers]);
+  return (
+    <>
+      <canvas ref={canvasRef} />
+      <WorkspaceCarousel />
+    </>
+  );
+}
+
+const settle = (ms = 20) =>
+  act(async () => {
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, ms);
+    });
+  });
+const pastDebounce = () => settle(REFRESH_DEBOUNCE_MS + 100);
+
+beforeEach(() => {
+  vi.stubEnv('VITE_ENABLE_SECOND_PHOTO_OPEN', 'true');
+  encoded = new Map();
+  urls = new Map();
+  revoked = [];
+  held = [];
+  holding = false;
+  repaint = true;
+  encodes = 0;
+  draws = [];
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function getContext(this: HTMLCanvasElement) {
+    return {
+      ...createMockCanvasContext(this),
+      drawImage: (source: object) => {
+        if (source instanceof HTMLCanvasElement)
+          draws.push(`${source.width}x${source.height} > ${this.width}x${this.height}`);
+        const word = pixels.get(source);
+        if (word !== undefined) pixels.set(this, word);
+      },
+      clearRect: () => pixels.delete(this),
+    } as unknown as CanvasRenderingContext2D;
+  } as unknown as typeof HTMLCanvasElement.prototype.getContext);
+  vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function toBlob(
+    this: HTMLCanvasElement,
+    callback: BlobCallback
+  ) {
+    encodes += 1;
+    const made = `${pixels.get(this) ?? 'blank'} ${this.width}x${this.height}`;
+    const finish = () => {
+      const blob = new Blob([made]);
+      encoded.set(blob, made);
+      callback(blob);
+    };
+    if (holding) held.push(finish);
+    else finish();
+  });
+  let next = 0;
+  vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
+    const url = `blob:thumb-${++next}`;
+    urls.set(url, encoded.get(blob as Blob) ?? 'unknown');
+    return url;
+  });
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation((url) => {
+    revoked.push(url);
+    urls.delete(url);
+  });
+});
+
+afterEach(async () => {
+  cleanup();
+  await settle();
+  setExportMemoryPolicy(null);
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
+
+function mount(strict = false) {
+  const tree = (
+    <StoreProvider>
+      <WorkspaceProvider>
+        <Harness />
+      </WorkspaceProvider>
+    </StoreProvider>
+  );
+  render(strict ? <StrictMode>{tree}</StrictMode> : tree);
+}
+
+const open = async (documentId: string, word: string, name = 'photo.png') => {
+  act(() => handle.dispatch({ type: 'REPLACE_DOCUMENT', payload: payload(documentId, word, name) }));
+  await settle();
+};
+const add = async (documentId: string, word: string, name = 'photo.png') => {
+  act(() => {
+    handle.owner.addPhoto({ label: name, payload: payload(documentId, word, name) });
+  });
+  await settle();
+};
+const sessionAt = (index: number) => handle.owner.workspace.getSnapshot().sessions[index]!.id;
+const switchTo = async (index: number) => {
+  await act(async () => {
+    await handle.owner.workspace.switchTo(sessionAt(index));
+  });
+  await settle();
+};
+/** What each tile's picture was encoded from, in order; `none` is the placeholder. */
+const tiles = () =>
+  screen.getAllByRole('tab').map((tab) => urls.get(tab.querySelector('img')?.getAttribute('src') ?? '') ?? 'none');
+const release = async () => {
+  // One encode runs at a time, so each release lets the next one start.
+  while (held.length > 0) {
+    held.shift()!();
+    await settle();
+  }
+};
+
+/** A new committed picture for the live photo. */
+async function edit(word: string) {
+  await act(async () => {
+    handle.dispatch({ type: 'SET_LAYERS', payload: baseLayer(word) });
+  });
+  await settle();
+}
+
+describe('workspace carousel thumbnails', () => {
+  it.each([
+    ['a plain mount', false],
+    ['a StrictMode mount', true],
+  ])('shows each photo its own bounded picture through switches and edits (%s)', async (_name, strict) => {
+    mount(strict);
+    await open('doc-a', 'red');
+    await add('doc-b', 'blue');
+    const small = `${THUMBNAIL_MAX_EDGE}x${THUMBNAIL_MAX_EDGE / 2}`;
+    expect(tiles()).toEqual([`red ${small}`, `blue ${small}`]);
+    // Besides the full-size composite: one bounded copy of the document canvas, and that copy onto its encode surface.
+    const full = `${SIZE.width}x${SIZE.height}`;
+    expect(new Set(draws)).toEqual(new Set([`${full} > ${full}`, `${full} > ${small}`, `${small} > ${small}`]));
+
+    await switchTo(0);
+    await pastDebounce();
+    expect(tiles()).toEqual([`red ${small}`, `blue ${small}`]);
+
+    await edit('green');
+    expect(tiles()[0]).toBe(`red ${small}`);
+    await pastDebounce();
+    expect(tiles()).toEqual([`green ${small}`, `blue ${small}`]);
+
+    await switchTo(1);
+    await pastDebounce();
+    expect(tiles()).toEqual([`green ${small}`, `blue ${small}`]);
+    expect(urls.size).toBe(2);
+  });
+
+  it('never takes a photo from a canvas that still shows the one switched away from', async () => {
+    mount();
+    await open('doc-a', 'red');
+    await add('doc-b', 'blue');
+    repaint = false;
+    await switchTo(0);
+    await pastDebounce();
+    expect(pixels.get(handle.store.canvasRef.current!)).toBe('blue');
+    expect(tiles()).toEqual(['red 256x128', 'blue 256x128']);
+  });
+
+  it('never takes a picture that includes an uncommitted preview', async () => {
+    mount();
+    await open('doc-a', 'red');
+    await add('doc-b', 'blue');
+    const layer = handle.store.getCurrentState().layers.base!;
+    handle.store.previewLayers.current = {
+      base: { layer: { ...layer, bitmap: picture('provisional') as unknown as ImageBitmap }, toolArgs: undefined },
+    };
+    act(() => {
+      handle.draw();
+    });
+    await edit('blue');
+    await pastDebounce();
+    expect(pixels.get(handle.store.canvasRef.current!)).toBe('provisional');
+    expect(tiles()).toEqual(['red 256x128', 'blue 256x128']);
+  });
+
+  it('draws the photo a queued render was asked for, after switches made while it waited', async () => {
+    holding = true;
+    mount();
+    await open('doc-a', 'red');
+    await add('doc-b', 'blue');
+    await switchTo(0);
+    await edit('green');
+    await switchTo(1);
+    expect(tiles()).toEqual(['none', 'none']);
+    await release();
+    await pastDebounce();
+    await release();
+    expect(tiles()).toEqual(['green 256x128', 'blue 256x128']);
+  });
+
+  it('publishes nothing for a photo closed during its encode, and a reopened name gets its own picture', async () => {
+    holding = true;
+    mount();
+    await open('doc-a', 'red');
+    await add('doc-b', 'blue');
+    await add('doc-c', 'cyan');
+    await act(async () => {
+      await handle.owner.closePhoto(sessionAt(0), async () => 'discard');
+    });
+    await add('doc-a2', 'yellow');
+    await release();
+    expect(tiles()).toEqual(['blue 256x128', 'cyan 256x128', 'yellow 256x128']);
+    expect([...urls.values()].sort()).toEqual(['blue 256x128', 'cyan 256x128', 'yellow 256x128']);
+    expect(revoked).toHaveLength(1);
+  });
+
+  it('starts nothing in the shell left by closing without a neighbour, and resumes when a photo is shown', async () => {
+    setExportMemoryPolicy({
+      ledger: new WorkspaceMemoryLedger(1e9),
+      canvasCopies: 1,
+      encoderCopies: 0,
+      qualified: true,
+    });
+    holding = true;
+    mount();
+    await open('doc-a', 'red');
+    await add('doc-b', 'blue');
+    await add('doc-c', 'cyan');
+    expect(encodes).toBe(1);
+    draws = [];
+    await act(async () => {
+      expect(handle.owner.closeActiveWithoutNeighbor(sessionAt(2)).ok).toBe(true);
+    });
+    await release();
+    expect(encodes).toBe(1);
+    expect(draws.filter((draw) => !draw.endsWith(`> ${SIZE.width}x${SIZE.height}`))).toEqual([]);
+    expect(tiles()).toEqual(['red 256x128', 'none']);
+
+    await act(async () => {
+      expect((await handle.owner.activateFromShell(sessionAt(1))).ok).toBe(true);
+    });
+    await settle();
+    await release();
+    expect(tiles()).toEqual(['red 256x128', 'blue 256x128']);
+  });
+
+  it('drops the old picture when the live document is replaced under the same session', async () => {
+    mount();
+    await open('doc-a', 'red');
+    await add('doc-b', 'blue');
+    const session = sessionAt(1);
+    await open('doc-b2', 'pink');
+    expect(sessionAt(1)).toBe(session);
+    expect(tiles()).toEqual(['red 256x128', 'pink 256x128']);
+    expect(urls.size).toBe(2);
+  });
+
+  it('leaves a canvas unclaimed once another route has painted it', async () => {
+    mount();
+    await open('doc-a', 'red');
+    const canvas = handle.store.canvasRef.current!;
+    expect(paintedDocument(canvas)?.documentId).toBe('doc-a');
+    // History replay paints through the renderer alone, for whichever document it was composed from.
+    drawLayersToCanvas(canvas, Object.values(baseLayer('blue')), documentFrameFromSize(SIZE));
+    expect(pixels.get(canvas)).toBe('blue');
+    expect(paintedDocument(canvas)).toBeNull();
+  });
+
+  it('copies and encodes nothing for one photo while a second cannot be opened', async () => {
+    vi.stubEnv('VITE_ENABLE_SECOND_PHOTO_OPEN', 'false');
+    mount();
+    await open('doc-a', 'red');
+    await edit('green');
+    await pastDebounce();
+    expect(encodes).toBe(0);
+    expect(urls.size).toBe(0);
+  });
+
+  it('keeps each picture through quick A, B, A clicks', async () => {
+    mount();
+    await open('doc-a', 'red');
+    await add('doc-b', 'blue');
+    fireEvent.click(screen.getAllByRole('tab')[0]!);
+    await settle();
+    fireEvent.click(screen.getAllByRole('tab')[1]!);
+    await settle();
+    fireEvent.click(screen.getAllByRole('tab')[0]!);
+    await pastDebounce();
+    expect(tiles()).toEqual(['red 256x128', 'blue 256x128']);
+  });
+});

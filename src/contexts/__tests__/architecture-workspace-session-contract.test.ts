@@ -996,6 +996,7 @@ const MODULE_STATE: Readonly<Record<string, readonly [ModuleStateVerdict, string
     'one 1x1 scratch surface, cleared before every read and holding no document state between reads',
   ],
   'src/contexts/materialization.ts nextNestedKeyId': ['app-global', 'a monotonic key counter'],
+  'src/contexts/painted-document.ts paints': ['app-global', 'a monotonic count of marked canvas paints'],
   'src/contexts/render-telemetry.ts lastNotificationAt': ['app-global', 'telemetry'],
   'src/contexts/second-photo-open-admission.ts installedEvidence': [
     'app-global',
@@ -1068,6 +1069,10 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
   'src/contexts/materialization.ts nestedKeyIds': [
     'app-global',
     'a key-string to id intern table, content-addressed (nearest verdict: app-global) and bounded by eviction',
+  ],
+  'src/contexts/painted-document.ts painted': [
+    'app-global',
+    'a WeakMap keyed by canvas element identity; the value names the document drawn on it',
   ],
   'src/contexts/render-telemetry.ts listeners': ['app-global', 'subscribers to render telemetry'],
   'src/contexts/render-telemetry.ts ring': ['app-global', 'a fixed-size telemetry ring buffer'],
@@ -1382,7 +1387,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const lets = moduleLevelLets();
     expect(lets.filter((l) => !Object.hasOwn(MODULE_STATE, l))).toEqual([]);
     expect(Object.keys(MODULE_STATE).filter((l) => !lets.includes(l))).toEqual([]);
-    expect(lets.length).toBe(27);
+    expect(lets.length).toBe(28);
     expect(read('src/contexts/useFile.tsx')).not.toMatch(/lastExportMarker|getLastExportMarker|exportMarkerSeq/);
   });
 
@@ -1407,7 +1412,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const containers = moduleLevelContainers();
     expect(containers.filter((c) => !Object.hasOwn(MODULE_CONTAINERS, c))).toEqual([]);
     expect(Object.keys(MODULE_CONTAINERS).filter((c) => !containers.includes(c))).toEqual([]);
-    expect(containers.length).toBe(48);
+    expect(containers.length).toBe(49);
   });
 
   it('the known mutable tables are still declared in source', () => {
