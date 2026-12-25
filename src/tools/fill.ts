@@ -94,11 +94,17 @@ const parseHexColor = (color: string): [number, number, number] => {
 
 const readSourcePixels = (bitmap: BitmapSource, size: Size): ImageData => {
   const sourceCanvas = new OffscreenCanvas(size.width, size.height);
-  const context = sourceCanvas.getContext('2d')!;
-  context.imageSmoothingEnabled = true;
-  context.imageSmoothingQuality = 'high';
-  context.drawImage(bitmap, 0, 0, size.width, size.height);
-  return context.getImageData(0, 0, size.width, size.height);
+  try {
+    const context = sourceCanvas.getContext('2d')!;
+    context.imageSmoothingEnabled = true;
+    context.imageSmoothingQuality = 'high';
+    context.drawImage(bitmap, 0, 0, size.width, size.height);
+    return context.getImageData(0, 0, size.width, size.height);
+  } finally {
+    // Scratch for this one read; the ImageData does not borrow it.
+    sourceCanvas.width = 0;
+    sourceCanvas.height = 0;
+  }
 };
 
 type FillMatch = {

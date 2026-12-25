@@ -500,6 +500,9 @@ export function composeDocumentSample(layers: readonly Layer[], documentFrame: D
       drawLayer(context, layer, documentFrame, false, 1);
     } catch (error) {
       if (error instanceof FilterArgumentUnrenderableError || error instanceof CanvasFilterUnsupportedError) continue;
+      // No caller receives the surface, so nothing else can release it.
+      canvas.width = 0;
+      canvas.height = 0;
       throw error;
     }
   }

@@ -300,6 +300,65 @@ describe('Paint Bucket All Layers', () => {
     expect(consoleError).not.toHaveBeenCalled();
   });
 
+  describe('releases the canvases its own question made', () => {
+    const track = () => {
+      const made: { width: number; height: number }[] = [];
+      const Base = globalThis.OffscreenCanvas;
+      vi.stubGlobal(
+        'OffscreenCanvas',
+        class extends Base {
+          constructor(width: number, height: number) {
+            super(width, height);
+            made.push(this);
+          }
+        }
+      );
+      return () => made.map(({ width, height }) => `${width}x${height}`);
+    };
+
+    it('when nothing on the active layer matched', async () => {
+      const { click, arm } = await openDocument({ x: 5, y: 0, width: 3, height: 3 });
+      arm(bucket());
+      const sizes = track();
+
+      await click(0, 0);
+
+      // The composite and its readback.
+      expect(sizes()).toEqual(['0x0', '0x0']);
+    });
+
+    it('when the fill goes ahead', async () => {
+      const { paint, click, arm } = await openDocument();
+      arm(bucket());
+      const sizes = track();
+
+      await click(0, 0);
+
+      expect(sizes().slice(0, 2)).toEqual(['0x0', '0x0']);
+      expect(pixelsOf(paint)).toEqual(expected(full, leftRegion));
+    });
+
+    it('when the readback throws', async () => {
+      const { click, arm } = await openDocument();
+      const entries = now().store.history.length;
+      arm(bucket());
+      const sizes = track();
+      vi.spyOn(PixelContext.prototype, 'getImageData').mockImplementation(() => {
+        throw new Error('no readback');
+      });
+
+      await click(0, 0);
+
+      expect(sizes()).toEqual(['0x0', '0x0']);
+      expect(now().store.history).toHaveLength(entries);
+      expect(consoleError).toHaveBeenCalledWith(
+        FILL_TOOL_ALL_LAYERS_UNAVAILABLE,
+        expect.any(String),
+        expect.objectContaining({ message: 'no readback' })
+      );
+    });
+  });
+
   it('refuses the Background as a target, as with the option off', async () => {
     const { background, click, arm } = await openDocument();
     await run(() => now().layers.setActiveLayer(background));
