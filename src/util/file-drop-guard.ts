@@ -7,6 +7,10 @@ const acceptsFiles = (target: EventTarget | null) => {
   return !!element?.closest(ACCEPTS_FILES);
 };
 
+/** Current engines give the drag's types as an array; older ones give a DOMStringList, which has no `includes`. */
+const carriesFiles = (types: readonly string[] | DOMStringList) =>
+  'includes' in types ? types.includes('Files') : types.contains('Files');
+
 /**
  * Refuses a file dragged anywhere else, which the browser would otherwise open in place of the editor (PEWORK-1421).
  * Other drags are left alone. Returns the removal.
@@ -14,7 +18,7 @@ const acceptsFiles = (target: EventTarget | null) => {
 export function guardStrayFileDrops(): () => void {
   const refuse = (event: DragEvent) => {
     const transfer = event.dataTransfer;
-    if (!transfer?.types.includes('Files') || acceptsFiles(event.target)) return;
+    if (!transfer || !carriesFiles(transfer.types) || acceptsFiles(event.target)) return;
     event.preventDefault();
     transfer.dropEffect = 'none';
   };

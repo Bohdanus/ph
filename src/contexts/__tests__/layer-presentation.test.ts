@@ -598,6 +598,31 @@ describe('DocumentPresentationScope ownership', () => {
     expect(shared.close).not.toHaveBeenCalled();
   });
 
+  it('does not report a bitmap closed while a release callback has claimed it again', () => {
+    const scope = new DocumentPresentationScope();
+    const raster = createMockImageBitmap();
+    const closedA = vi.fn();
+    const closedB = vi.fn();
+    // Document A's lease gives the raster up and, from inside that callback, document B claims it.
+    scope.trackPublishedLease('A', raster, () => scope.trackPublished('B', raster));
+    scope.whenClosed('A', closedA);
+
+    scope.releaseDocument('A');
+    // B published nothing before this point, so only now does it have a bitmap to wait for.
+    scope.whenClosed('B', closedB);
+
+    // Still open and still named by B, so neither document's charge may be returned yet.
+    expect(raster.close).not.toHaveBeenCalled();
+    expect(closedA).not.toHaveBeenCalled();
+    expect(closedB).not.toHaveBeenCalled();
+
+    scope.releaseDocument('B');
+
+    expect(raster.close).toHaveBeenCalledTimes(1);
+    expect(closedA).toHaveBeenCalledTimes(1);
+    expect(closedB).toHaveBeenCalledTimes(1);
+  });
+
   it('disposes a bitmap shared by documents exactly once', () => {
     const scope = new DocumentPresentationScope();
     const shared = createMockImageBitmap();
