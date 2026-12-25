@@ -6,8 +6,9 @@ implements, the decisions taken, and what is still open. It is not a product con
 no claim about what Photoshop's Content-Aware Scale does internally.
 
 - Code: `src/util/seam-carving.ts`
-- Tests: `src/util/__tests__/seam-carving.test.ts`
+- Tests: `src/util/__tests__/seam-carving.test.ts`, and `seam-carving.bounds.test.ts` for the bounds
 - Not done here: UI, history record, PH-19 soft-mask plumbing, worker offload, GPU path.
+- Bounded since PEWORK-1381: requests are admitted before allocation and can run in slices (see "Bounds").
 
 ## What exists
 
@@ -28,6 +29,8 @@ A dependency-free CPU implementation on RGBA 8-bit buffers:
 | Replay                       | `applySeamRecord(image, record, count?)`, no energy computation                       |
 | Threshold resize             | `resizeFromOrder(image, order, axis, k)`                                              |
 | Memory model and refusal     | `estimateSeamCarveMemory`, `SEAM_CARVE_MAX_PIXELS`, `SeamCarveError` code `too-large` |
+| Admission before allocation  | `admitSeamCarve`, `SEAM_CARVE_LIMITS`, `limits` option                                |
+| Sliced, cancellable run      | `createSeamCarveJob`, `createSeamEnlargeJob` with `runSliced`                         |
 
 ## Decisions
 
@@ -66,11 +69,41 @@ A dependency-free CPU implementation on RGBA 8-bit buffers:
    `resizeFromOrder(image, order, axis, k, { maxPixels })` and `insertSeams(image, order, axis, k, { maxPixels })`.
    A record or order map made under a raised limit can only be replayed, thresholded or inserted under the same limit.
 
+## Bounds
+
+`admitSeamCarve(request)` throws before a pixel is read or a buffer allocated, with a message that can
+be shown to the user as it is. Every carving entry point calls it. Each limit can be overridden in `limits`.
+
+| Limit                      | Default          | Why                                                                      |
+| -------------------------- | ---------------- | ------------------------------------------------------------------------ |
+| Source (`maxPixels`)       | 25 MP            | unchanged                                                                |
+| Output (`maxOutputPixels`) | 50 MP            | enlarging only; the most a 25 MP source can give                         |
+| Seams (`maxSeams`)         | 30,000           | longest side of a PSD                                                    |
+| Memory (`maxWorkingBytes`) | 512 MiB          | order map and both masks at 25 MP are 475 MB plus the record             |
+| Work, sliced (`maxWork`)   | 5e9 pixel visits | about 200 s at 40 ns a pixel; takes 400 seams from 4000x3000 (4.6e9)     |
+| Work, blocking             | 1.25e8 visits    | about 5 s; `findSeam`, `carveSeams` and `enlargeSeams` hold their thread |
+
+Work is the number of pixels all seam searches visit: `(count * lanes - count * (count - 1) / 2) * seamLength`.
+
+**A page must use the jobs**, not the blocking functions: `runSliced(createSeamCarveJob(...), { signal })`
+from `src/filters/sliced-runner.ts`, the runner the filter dialog uses. It yields about every 10 ms,
+reports progress, and never gives a result once `signal` is aborted. The caller must abort when the
+document, layer or dialog the run belongs to changes, and must not write to the source until the run ends.
+The jobs give the same bytes as the blocking functions, which run the same units.
+
+**Replay is not admitted again.** `applySeamRecord` is held to `maxPixels` only, as before, so a lower
+work or memory limit never refuses a result that was accepted. Enlarging has no record: a history entry for
+it must store the resulting pixels, or the order map for `insertSeams`, and not call `enlargeSeams` again.
+
+There is no approximate preview and no fallback: a request runs exactly as asked or is refused.
+
 ## Memory and time
 
 Peak bytes per source pixel, excluding the caller's input: 4 working RGBA + 4 result RGBA +
-1 backpointer, plus 1 per mask, plus 8 with an order map (Int32 original-x, Uint32 order), plus 4
-more for a horizontal carve with an order map, plus `4 * seamLength * count` for the record.
+1 backpointer, plus 1 per mask, plus 8 with an order map (Int32 original-x, Uint32 order), plus
+`4 * seamLength * count` for the record. Both axes cost the same: a horizontal carve writes its transposes
+straight into those buffers. (Before PEWORK-1381 it made extra copies, and the model left out the
+4 bytes a pixel of the one for the result.)
 
 | Source | Vertical + order map, no masks (model) |
 | ------ | -------------------------------------- |
@@ -92,14 +125,19 @@ vertical seams with an order map, including allocation and extraction:
 | 4 MP              | about 204 ms  |
 | 12 MP (4000x3000) | about 533 ms  |
 
+PEWORK-1381 measured it again in plain Node 24 on an Apple laptop, noise input, order map on: 30 to 58 ns per
+pixel and seam from 1 to 24 MP on both axes (4000x3000: 482 ms vertical, 515 ms horizontal; 6000x4000: 903 ms
+and 1,395 ms). In slices, 99% of units took under 5 ms. The first writes to a new buffer are slower and happen
+a few times a run: up to 54 ms at 12 MP and 257 ms at 24 MP, horizontal enlargement being the worst.
+
 Cost is linear in pixels per seam, so one seam at 24 MP would be of the order of one second and
-at 60 MP of a few seconds; those two figures are **extrapolated, not measured**. Building an order
+at 60 MP of a few seconds; in that first run those two figures were **extrapolated, not measured**. Building an order
 map for hundreds of seams at 24 MP is therefore minutes, which is why interactive drag needs the
 map built once, off the main thread, and probably on a downscaled copy. The 60 FPS target in the
 ticket is a target to measure; nothing here supports or refutes it.
 
 Acceptance item "memory and time reported at 12, 24 and 60 MP" is **only partly met**: time was
-run at 12 MP, memory is modelled, and 24 and 60 MP are neither run nor validated.
+run at 12 and 24 MP, memory is modelled, and 60 MP is neither run nor validated.
 
 ## Downscaled-order strategy (proposal, not built)
 
@@ -123,7 +161,8 @@ numeric study before it is admitted.
 5. **Insertion.** Mean-of-neighbours insertion is the simple 2007 variant. Large enlargements
    and multi-pass enlargement are not studied; the reference allows up to width-1 seams.
 6. **Straight lines and faces.** Seam carving distorts both without protection. Stays opt-in.
-7. **Memory refusal number.** 25 MP is a placeholder; it should come from measured peak RSS.
+7. **Limits.** 25 MP and 512 MiB rest on the memory model, not on measured peak RSS, and 200 seconds is a judgement
+   of how long a cancellable run may take.
 8. **History (step E).** What the history record stores: resulting pixels, or source reference plus
    `SeamRecord` (replayable, smaller) plus parameters. Needs the PH-11 decision.
 9. **Source confirmation.** The papers named in the code header are cited from memory of the

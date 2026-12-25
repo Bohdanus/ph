@@ -61,19 +61,60 @@
  *
  * MEMORY (bounded, see `estimateSeamCarveMemory`). Peak, in bytes per source pixel, excluding the
  * caller's input image: 4 working RGBA + 4 result RGBA + 1 backpointer, +1 per mask, + 8 more with
- * `recordOrder` (Int32 original-x map and Uint32 order map), + 4 when horizontal with an order map
- * (transpose back), plus 4 * height * count for the record. The DP itself keeps two Float64 rows,
- * not a full cost map: forward energy depends only on the pixels, so backtracking uses the 1-byte
- * backpointers. Sources above `SEAM_CARVE_MAX_PIXELS` are refused unless the caller raises
- * `maxPixels` explicitly.
+ * `recordOrder` (Int32 original-x map and Uint32 order map), plus 4 * seamLength * count for the
+ * record. A horizontal carve costs the same: its transposes are written straight into those buffers.
+ * The DP itself keeps two Float64 rows, not a full cost map: forward energy depends only on the
+ * pixels, so backtracking uses the 1-byte backpointers.
+ *
+ * BOUNDS. `admitSeamCarve` refuses a request before a pixel is read or a buffer allocated: source,
+ * output, seam count, memory and work, each injectable. Replay from a record is held to the source
+ * limit only. `createSeamCarveJob` and `createSeamEnlargeJob` are the forms for a page: they run in
+ * short units under `runSliced` (`src/filters/sliced-runner.ts`), which yields and honours Cancel.
+ * `carveSeams` and `enlargeSeams` block their thread, so their default work limit is much lower.
  *
  * TIME. Each seam is O(width * height) (one DP over the current image) plus an O(width * height)
  * compaction, so k seams cost O(k * width * height). That is why interactive drag is meant to be
  * served from a precomputed order map built once, ideally on a downscaled copy.
  */
 
+import type { SlicedJob } from '../filters/sliced-runner.ts';
+
 /** Source images larger than this many pixels are refused (see `SeamCarveError`). Placeholder pending measurement. */
 export const SEAM_CARVE_MAX_PIXELS = 25_000_000;
+
+export interface SeamCarveLimits {
+  /** Pixels in the result of enlarging; a carve only makes the source smaller. */
+  maxOutputPixels: number;
+  /** Seams in one request. */
+  maxSeams: number;
+  /** `estimateSeamCarveMemory(...).total`. */
+  maxWorkingBytes: number;
+  /** `estimateSeamCarveWork(...)`: pixels visited by all seam searches together. */
+  maxWork: number;
+}
+
+/**
+ * Default limits of a sliced run. One pixel of work costs about 40 ns (30 to 58 measured, 1 to 24 MP, Node 24 on an
+ * Apple laptop), so `maxWork` is about 200 seconds: it takes 400 seams from 4000 x 3000 (4.6e9), and refuses
+ * what would run longer. The others refuse nothing that the source cap admits at that work: twice the source cap for
+ * the output, the longest side of a PSD for the seam count, and 512 MiB for memory (every map and mask at the
+ * source cap is 475 MB, plus the record).
+ */
+export const SEAM_CARVE_LIMITS: Readonly<SeamCarveLimits> = {
+  maxOutputPixels: 2 * SEAM_CARVE_MAX_PIXELS,
+  maxSeams: 30_000,
+  maxWorkingBytes: 512 * 1024 * 1024,
+  maxWork: 5_000_000_000,
+};
+
+/**
+ * Default `maxWork` of the functions that block their thread: about 5 seconds at 40 ns a pixel, five seams at the
+ * source cap. Use a job for more, or raise it only off the main thread.
+ */
+export const SEAM_CARVE_BLOCKING_MAX_WORK = 125_000_000;
+
+/** Pixels one unit of a job covers: about 3 ms of seam search, well inside the runner's slice budget. */
+const UNIT_PIXELS = 65_536;
 
 /** Largest possible per-row cost of one seam step: two 4-channel premultiplied L1 differences. */
 const MAX_STEP_COST = 2 * 4 * 255 * 255;
@@ -120,6 +161,8 @@ export interface SeamOptions extends SeamLimitOptions {
   remove?: Uint8Array;
   /** Merged into `protect` with max(). */
   protectWeight?: SeamProtectWeightHook;
+  /** Overrides of the default limits. Not taken by the replay functions, which only hold the source to `maxPixels`. */
+  limits?: Partial<SeamCarveLimits>;
 }
 
 export interface SeamCarveOptions extends SeamOptions {
@@ -154,7 +197,15 @@ export interface SeamCarveResult {
   order: Uint32Array | null;
 }
 
-export type SeamCarveErrorCode = 'invalid-input' | 'too-large' | 'too-narrow' | 'bad-record';
+export type SeamCarveErrorCode =
+  | 'invalid-input'
+  | 'too-large'
+  | 'output-too-large'
+  | 'too-many-seams'
+  | 'too-much-memory'
+  | 'too-much-work'
+  | 'too-narrow'
+  | 'bad-record';
 
 export class SeamCarveError extends Error {
   readonly code: SeamCarveErrorCode;
@@ -172,7 +223,6 @@ export interface SeamMemoryEstimate {
   backpointers: number;
   masks: number;
   orderMaps: number;
-  transposeBack: number;
   record: number;
   dpRows: number;
   total: number;
@@ -207,11 +257,102 @@ export function estimateSeamCarveMemory(
     backpointers: px,
     masks: maskCount * px,
     orderMaps: opts.recordOrder ? 8 * px : 0,
-    transposeBack: opts.recordOrder && axis === 'horizontal' ? 4 * px : 0,
     record: 4 * seamLength * count,
     dpRows: 16 * lanes,
   };
   return { ...parts, total: Object.values(parts).reduce((a, b) => a + b, 0) };
+}
+
+/** Pixels visited by the searches for `count` seams: the image shrinks by one lane after each. Pure arithmetic. */
+export function estimateSeamCarveWork(
+  width: number,
+  height: number,
+  count: number,
+  axis: SeamAxis = 'vertical'
+): number {
+  const [lanes, seamLength] = axis === 'vertical' ? [width, height] : [height, width];
+  return (count * lanes - (count * (count - 1)) / 2) * seamLength;
+}
+
+export interface SeamCarveRequest extends SeamMemoryOptions, SeamLimitOptions {
+  width: number;
+  height: number;
+  /** Columns (vertical) or rows (horizontal) to remove, or to add with `enlarge`. */
+  count: number;
+  enlarge?: boolean;
+  limits?: Partial<SeamCarveLimits>;
+}
+
+/**
+ * Throws a `SeamCarveError` whose message can be shown to the user if the request is over a limit; otherwise returns
+ * what it will cost. Needs only the numbers, so a dialog can ask before it reads a pixel. Every carving
+ * entry point calls it first. The memory of an enlargement is that of its carve: the inserted result (at most 8 bytes per
+ * source pixel) and the order map are smaller than the buffers the carve has released by then.
+ */
+export function admitSeamCarve(request: SeamCarveRequest): { workingBytes: number; work: number } {
+  const { width, height, count, axis = 'vertical', enlarge = false } = request;
+  checkSource(width, height, request.maxPixels);
+  const limitOf = (key: keyof SeamCarveLimits): number => {
+    const value = request.limits?.[key] ?? SEAM_CARVE_LIMITS[key];
+    if (!Number.isFinite(value) || value <= 0) {
+      fail('invalid-input', `${key} must be a finite positive number, got ${String(value)}`);
+    }
+    return value;
+  };
+  const maxSeams = limitOf('maxSeams');
+  const maxOutputPixels = limitOf('maxOutputPixels');
+  const maxWorkingBytes = limitOf('maxWorkingBytes');
+  const maxWork = limitOf('maxWork');
+  assertCount(count, axis === 'vertical' ? width : height, axis);
+
+  const lines = axis === 'vertical' ? 'columns' : 'rows';
+  const verb = enlarge ? 'Add' : 'Remove';
+  const size = `${grouped(width)} x ${grouped(height)}`;
+  const amount = `${grouped(count)} ${count === 1 ? lines.slice(0, -1) : lines}`;
+  const task = enlarge ? `Adding ${amount} to a ${size} image` : `Removing ${amount} from a ${size} image`;
+  const smaller = 'educe the image size first';
+
+  if (count > maxSeams) {
+    fail(
+      'too-many-seams',
+      `${task} is more than the ${grouped(maxSeams)} ${lines} Content-Aware Scale can change at a time. ${verb} fewer ${lines}.`
+    );
+  }
+  const outputPixels = width * height + count * (axis === 'vertical' ? height : width);
+  if (enlarge && outputPixels > maxOutputPixels) {
+    fail(
+      'output-too-large',
+      `${task} gives ${grouped(outputPixels)} pixels; Content-Aware Scale supports a result of up to ${grouped(maxOutputPixels)}. Add fewer ${lines}, or r${smaller}.`
+    );
+  }
+  const memoryFor = (seams: number) =>
+    estimateSeamCarveMemory(width, height, {
+      ...request,
+      count: seams,
+      recordOrder: request.recordOrder || enlarge,
+    }).total;
+  const workingBytes = memoryFor(count);
+  if (workingBytes > maxWorkingBytes) {
+    fail(
+      'too-much-memory',
+      `${task} needs about ${grouped(Math.ceil(workingBytes / 1e6))} MB of memory; the limit is ${grouped(Math.floor(maxWorkingBytes / 1e6))} MB. ${memoryFor(1) <= maxWorkingBytes ? `${verb} fewer ${lines}, or r` : 'R'}${smaller}.`
+    );
+  }
+  const work = estimateSeamCarveWork(width, height, count, axis);
+  if (work > maxWork) {
+    // Work grows with the count, so bisect for the largest count that fits.
+    let most = 0;
+    for (let over = count; over - most > 1;) {
+      const mid = Math.floor((most + over) / 2);
+      if (estimateSeamCarveWork(width, height, mid, axis) <= maxWork) most = mid;
+      else over = mid;
+    }
+    fail(
+      'too-much-work',
+      `${task} would take too long. ${most > 0 ? `${verb} at most ${grouped(most)} ${lines} at a time, or r` : 'R'}${smaller}.`
+    );
+  }
+  return { workingBytes, work };
 }
 
 /**
@@ -245,23 +386,28 @@ function fail(code: SeamCarveErrorCode, message: string): never {
   throw new SeamCarveError(code, message);
 }
 
-function checkImage(image: SeamImage, opts: SeamOptions): void {
-  const { width, height, data } = image;
+const grouped = (n: number): string => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+
+function checkSource(width: number, height: number, maxPixels: number = SEAM_CARVE_MAX_PIXELS): void {
   if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1) {
     fail('invalid-input', `image size must be positive integers, got ${width}x${height}`);
   }
-  if (data.length !== width * height * 4) {
-    fail('invalid-input', `image data length ${data.length} does not match ${width}x${height} RGBA`);
+  if (!Number.isFinite(maxPixels) || maxPixels <= 0) {
+    fail('invalid-input', `maxPixels must be a finite positive number, got ${String(maxPixels)}`);
   }
-  const limit = opts.maxPixels ?? SEAM_CARVE_MAX_PIXELS;
-  if (!Number.isFinite(limit) || limit <= 0) {
-    fail('invalid-input', `maxPixels must be a finite positive number, got ${String(limit)}`);
-  }
-  if (width * height > limit) {
+  if (width * height > maxPixels) {
     fail(
       'too-large',
-      `${width}x${height} (${width * height} px) exceeds the supported ${limit} px; carve a downscaled copy`
+      `This image is ${grouped(width)} x ${grouped(height)} (${grouped(width * height)} pixels); Content-Aware Scale supports up to ${grouped(maxPixels)} pixels. Reduce the image size first.`
     );
+  }
+}
+
+function checkImage(image: SeamImage, opts: SeamOptions): void {
+  const { width, height, data } = image;
+  checkSource(width, height, opts.maxPixels);
+  if (data.length !== width * height * 4) {
+    fail('invalid-input', `image data length ${data.length} does not match ${width}x${height} RGBA`);
   }
   for (const [name, mask] of [
     ['protect', opts.protect],
@@ -273,85 +419,69 @@ function checkImage(image: SeamImage, opts: SeamOptions): void {
   }
 }
 
-function transposeBytes(
-  src: ArrayLike<number>,
-  w: number,
-  h: number,
-  bpp: number,
-  Out: typeof Uint8ClampedArray
-): Uint8ClampedArray;
-function transposeBytes(src: ArrayLike<number>, w: number, h: number, bpp: number, Out: typeof Uint8Array): Uint8Array;
-function transposeBytes(
-  src: ArrayLike<number>,
-  w: number,
-  h: number,
-  bpp: number,
-  Out: typeof Uint32Array
-): Uint32Array;
-function transposeBytes(
-  src: ArrayLike<number>,
-  w: number,
-  h: number,
-  bpp: number,
-  Out: typeof Uint8ClampedArray | typeof Uint8Array | typeof Uint32Array
-): Uint8ClampedArray | Uint8Array | Uint32Array {
-  const dst = new Out(w * h * bpp);
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const s = (y * w + x) * bpp;
-      const d = (x * h + y) * bpp;
-      for (let k = 0; k < bpp; k++) dst[d + k] = src[s + k] as number;
-    }
-  }
-  return dst;
+/** Every buffer of a plane, sized and empty. `fillPlaneRows` (and `applyProtectHook`) give it its contents. */
+function allocatePlane(image: SeamImage, opts: SeamOptions, withOrigX: boolean): Plane {
+  const [stride, height] =
+    (opts.axis ?? 'vertical') === 'vertical' ? [image.width, image.height] : [image.height, image.width];
+  const px = stride * height;
+  return {
+    rgba: new Uint8ClampedArray(px * 4),
+    protect: opts.protect || opts.protectWeight ? new Uint8Array(px) : null,
+    remove: opts.remove ? new Uint8Array(px) : null,
+    origX: withOrigX ? new Int32Array(px) : null,
+    stride,
+    cw: stride,
+    height,
+  };
 }
 
-/** Merge an optional hook into a private copy of the protect mask. */
-function resolveProtect(image: SeamImage, opts: SeamOptions): Uint8Array | null {
-  const { width, height, data } = image;
-  if (!opts.protectWeight) return opts.protect ? opts.protect.slice() : null;
-  const out = opts.protect ? opts.protect.slice() : new Uint8Array(width * height);
-  const hook = opts.protectWeight;
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const p = y * width + x;
-      const w = hook(
-        data[p * 4] as number,
-        data[p * 4 + 1] as number,
-        data[p * 4 + 2] as number,
-        data[p * 4 + 3] as number,
-        x,
-        y
-      );
-      const q = Number.isFinite(w) ? Math.round(Math.min(1, Math.max(0, w)) * 255) : 0;
-      if (q > (out[p] as number)) out[p] = q;
-    }
-  }
-  return out;
-}
-
-function makePlane(image: SeamImage, opts: SeamOptions, withOrigX: boolean): Plane {
-  const axis = opts.axis ?? 'vertical';
-  const protect = resolveProtect(image, opts);
-  const remove = opts.remove ? opts.remove.slice() : null;
-  let { width, height } = image;
-  let rgba: Uint8ClampedArray;
-  let p: Uint8Array | null = protect;
-  let r: Uint8Array | null = remove;
-  if (axis === 'horizontal') {
-    rgba = transposeBytes(image.data, width, height, 4, Uint8ClampedArray);
-    if (p) p = transposeBytes(p, width, height, 1, Uint8Array);
-    if (r) r = transposeBytes(r, width, height, 1, Uint8Array);
-    [width, height] = [height, width];
+/** Copy plane rows `from..to` out of the source, transposing for a horizontal carve. */
+function fillPlaneRows(plane: Plane, image: SeamImage, opts: SeamOptions, from: number, to: number): void {
+  const { rgba, protect, remove, origX, stride } = plane;
+  if ((opts.axis ?? 'vertical') === 'vertical') {
+    const a = from * stride;
+    const b = to * stride;
+    rgba.set(image.data.subarray(a * 4, b * 4), a * 4);
+    if (protect && opts.protect) protect.set(opts.protect.subarray(a, b), a);
+    if (remove && opts.remove) remove.set(opts.remove.subarray(a, b), a);
   } else {
-    rgba = new Uint8ClampedArray(image.data);
+    const { data, width } = image;
+    for (let y = from; y < to; y++) {
+      for (let x = 0; x < stride; x++) {
+        const d = y * stride + x;
+        const s = x * width + y;
+        for (let k = 0; k < 4; k++) rgba[d * 4 + k] = data[s * 4 + k] as number;
+        if (protect && opts.protect) protect[d] = opts.protect[s] as number;
+        if (remove && opts.remove) remove[d] = opts.remove[s] as number;
+      }
+    }
   }
-  let origX: Int32Array | null = null;
-  if (withOrigX) {
-    origX = new Int32Array(width * height);
-    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) origX[y * width + x] = x;
+  if (origX) for (let y = from; y < to; y++) for (let x = 0; x < stride; x++) origX[y * stride + x] = x;
+}
+
+/** Merge the hook into the filled plane's protect mask, for SOURCE rows `from..to`: the hook sees source order. */
+function applyProtectHook(plane: Plane, image: SeamImage, opts: SeamOptions, from: number, to: number): void {
+  const hook = opts.protectWeight;
+  const out = plane.protect;
+  if (!hook || !out) return;
+  const { width, data } = image;
+  const vertical = (opts.axis ?? 'vertical') === 'vertical';
+  for (let y = from; y < to; y++) {
+    for (let x = 0; x < width; x++) {
+      const p = (y * width + x) * 4;
+      const w = hook(data[p] as number, data[p + 1] as number, data[p + 2] as number, data[p + 3] as number, x, y);
+      const q = Number.isFinite(w) ? Math.round(Math.min(1, Math.max(0, w)) * 255) : 0;
+      const d = vertical ? y * width + x : x * plane.stride + y;
+      if (q > (out[d] as number)) out[d] = q;
+    }
   }
-  return { rgba, protect: p, remove: r, origX, stride: width, cw: width, height };
+}
+
+function makePlane(image: SeamImage, opts: SeamOptions): Plane {
+  const plane = allocatePlane(image, opts, false);
+  fillPlaneRows(plane, image, opts, 0, plane.height);
+  applyProtectHook(plane, image, opts, 0, image.height);
+  return plane;
 }
 
 /** L1 distance between two premultiplied RGBA pixels at byte offsets `a` and `b`. */
@@ -368,16 +498,17 @@ function pixelDiff(d: Uint8ClampedArray, a: number, b: number): number {
 
 interface Scratch {
   dir: Uint8Array;
-  rowA: Float64Array;
-  rowB: Float64Array;
+  /** Cost of the last searched row, and the row to write next; they swap after every row. */
+  prev: Float64Array;
+  cur: Float64Array;
 }
 
 function makeScratch(stride: number, height: number): Scratch {
-  return { dir: new Uint8Array(stride * height), rowA: new Float64Array(stride), rowB: new Float64Array(stride) };
+  return { dir: new Uint8Array(stride * height), prev: new Float64Array(stride), cur: new Float64Array(stride) };
 }
 
-/** Fill `out` (length `plane.height`) with the minimal seam of the plane's current `cw` columns. */
-function findSeamInPlane(plane: Plane, energy: SeamEnergy, scratch: Scratch, out: Uint32Array): void {
+/** The DP over rows `from..to` of the plane's current `cw` columns. Rows must be searched in order, from 0. */
+function searchRows(plane: Plane, energy: SeamEnergy, scratch: Scratch, from: number, to: number): void {
   const { rgba, protect, remove, stride, cw, height } = plane;
   if (cw < 2) fail('too-narrow', 'cannot find a seam in an image one pixel wide');
   // Any seam that touches no mask pixel costs less than MAX_STEP_COST * height (row 0 has no diagonal term, so it falls
@@ -385,10 +516,9 @@ function findSeamInPlane(plane: Plane, energy: SeamEnergy, scratch: Scratch, out
   // pixels, which is why the bound prices every row at a full MAX_STEP_COST; a test builds exactly that case.
   const biasUnit = MAX_STEP_COST * height + 1;
   const { dir } = scratch;
-  let prev = scratch.rowA;
-  let cur = scratch.rowB;
+  let { prev, cur } = scratch;
 
-  for (let i = 0; i < height; i++) {
+  for (let i = from; i < to; i++) {
     const row = i * stride;
     for (let j = 0; j < cw; j++) {
       const idx = row + j;
@@ -458,8 +588,14 @@ function findSeamInPlane(plane: Plane, energy: SeamEnergy, scratch: Scratch, out
     prev = cur;
     cur = t;
   }
+  scratch.prev = prev;
+  scratch.cur = cur;
+}
 
-  // After the final swap the last computed row is in `prev`.
+/** Fill `out` (length `plane.height`) with the minimal seam, once every row has been searched. */
+function traceSeam(plane: Plane, scratch: Scratch, out: Uint32Array): void {
+  const { stride, cw, height } = plane;
+  const { dir, prev } = scratch;
   let bestJ = 0;
   let bestV = prev[0] as number;
   for (let j = 1; j < cw; j++) {
@@ -476,10 +612,10 @@ function findSeamInPlane(plane: Plane, energy: SeamEnergy, scratch: Scratch, out
   }
 }
 
-/** Remove the seam from rgba/masks/origX in place, closing the gap, and shrink `cw`. */
-function removeSeamFromPlane(plane: Plane, seam: Uint32Array): void {
-  const { rgba, protect, remove, origX, stride, cw, height } = plane;
-  for (let i = 0; i < height; i++) {
+/** Close the gap the seam leaves in rows `from..to` of rgba/masks/origX. The caller shrinks `cw` after the last row. */
+function removeSeamRows(plane: Plane, seam: Uint32Array, from: number, to: number): void {
+  const { rgba, protect, remove, origX, stride, cw } = plane;
+  for (let i = from; i < to; i++) {
     const idx = i * stride + (seam[i] as number);
     const end = i * stride + cw;
     rgba.copyWithin(idx * 4, (idx + 1) * 4, end * 4);
@@ -487,7 +623,6 @@ function removeSeamFromPlane(plane: Plane, seam: Uint32Array): void {
     if (remove) remove.copyWithin(idx, idx + 1, end);
     if (origX) origX.copyWithin(idx, idx + 1, end);
   }
-  plane.cw = cw - 1;
 }
 
 function validateSeam(seam: ArrayLike<number>, length: number, cw: number, what: string): void {
@@ -501,13 +636,26 @@ function validateSeam(seam: ArrayLike<number>, length: number, cw: number, what:
   }
 }
 
-/** Pack the plane's live `cw` columns into a tight image, undoing the transpose if needed. */
-function extractImage(plane: Plane, axis: SeamAxis): SeamResultImage {
+/** An empty image for the plane's live `cw` columns, in the source's orientation. */
+function allocateResult({ cw, height }: Plane, axis: SeamAxis): SeamResultImage {
+  const data = new Uint8ClampedArray(cw * height * 4);
+  return axis === 'vertical' ? { data, width: cw, height } : { data, width: height, height: cw };
+}
+
+/** Pack plane rows `from..to` into the result, undoing the transpose if needed. */
+function extractRows(plane: Plane, axis: SeamAxis, out: SeamResultImage, from: number, to: number): void {
   const { rgba, stride, cw, height } = plane;
-  const tight = new Uint8ClampedArray(cw * height * 4);
-  for (let i = 0; i < height; i++) tight.set(rgba.subarray(i * stride * 4, (i * stride + cw) * 4), i * cw * 4);
-  if (axis === 'vertical') return { data: tight, width: cw, height };
-  return { data: transposeBytes(tight, cw, height, 4, Uint8ClampedArray), width: height, height: cw };
+  for (let i = from; i < to; i++) {
+    const row = i * stride * 4;
+    if (axis === 'vertical') {
+      out.data.set(rgba.subarray(row, row + cw * 4), i * cw * 4);
+      continue;
+    }
+    for (let j = 0; j < cw; j++) {
+      const d = (j * height + i) * 4;
+      for (let k = 0; k < 4; k++) out.data[d + k] = rgba[row + j * 4 + k] as number;
+    }
+  }
 }
 
 function assertCount(count: number, available: number, axis: SeamAxis): void {
@@ -521,6 +669,128 @@ function assertCount(count: number, available: number, axis: SeamAxis): void {
   }
 }
 
+/** What `admitSeamCarve` needs to know of a call. */
+const requestOf = (image: SeamImage, count: number, opts: SeamCarveOptions, enlarge = false): SeamCarveRequest => ({
+  width: image.width,
+  height: image.height,
+  count,
+  axis: opts.axis,
+  recordOrder: opts.recordOrder,
+  hasProtect: !!(opts.protect || opts.protectWeight),
+  hasRemove: !!opts.remove,
+  maxPixels: opts.maxPixels,
+  limits: opts.limits,
+  enlarge,
+});
+
+/** The same options with the lower default work limit of a call that blocks its thread. */
+const blocking = <T extends SeamOptions>(opts: T): T => ({
+  ...opts,
+  limits: { ...opts.limits, maxWork: opts.limits?.maxWork ?? SEAM_CARVE_BLOCKING_MAX_WORK },
+});
+
+/** Lanes of `laneLength` pixels cut into units of about `UNIT_PIXELS`, at least one lane each. */
+function bandsOf(lanes: number, laneLength: number) {
+  const size = Math.max(1, Math.floor(UNIT_PIXELS / laneLength));
+  return {
+    count: Math.ceil(lanes / size),
+    range: (band: number): [number, number] => [band * size, Math.min(lanes, (band + 1) * size)],
+  };
+}
+
+function runToEnd<T>(job: SlicedJob<T>): T {
+  try {
+    for (let i = 0; i < job.unitCount; i++) job.runUnit(i);
+    return job.result();
+  } finally {
+    job.dispose();
+  }
+}
+
+/** The one carving loop, for a request that has been admitted. Buffers are allocated by the first unit. */
+function carveJob(image: SeamImage, count: number, opts: SeamCarveOptions): SlicedJob<SeamCarveResult> {
+  const axis = opts.axis ?? 'vertical';
+  const energy = opts.energy ?? 'forward';
+  const [stride, height] = axis === 'vertical' ? [image.width, image.height] : [image.height, image.width];
+  const bands = bandsOf(height, stride);
+  const hookBands = bandsOf(image.height, image.width);
+  const hookUnits = opts.protectWeight ? hookBands.count : 0;
+  const carveStart = bands.count + hookUnits;
+  const extractStart = carveStart + count * 2 * bands.count;
+
+  const allocate = () => {
+    const plane = allocatePlane(image, opts, !!opts.recordOrder);
+    return {
+      plane,
+      scratch: makeScratch(stride, height),
+      seam: new Uint32Array(height),
+      seams: new Uint32Array(count * height),
+      order: opts.recordOrder ? new Uint32Array(stride * height) : null,
+      out: null as SeamResultImage | null,
+      done: false,
+    };
+  };
+  let state: ReturnType<typeof allocate> | null = null;
+
+  const runUnit = (unit: number): void => {
+    state ??= allocate();
+    const { plane, scratch, seam, seams, order } = state;
+    if (unit < bands.count) {
+      const [from, to] = bands.range(unit);
+      fillPlaneRows(plane, image, opts, from, to);
+      order?.fill(count, from * stride, to * stride);
+    } else if (unit < carveStart) {
+      applyProtectHook(plane, image, opts, ...hookBands.range(unit - bands.count));
+    } else if (unit < extractStart) {
+      const step = unit - carveStart;
+      const s = Math.floor(step / (2 * bands.count));
+      const phase = step % (2 * bands.count);
+      const last = phase % bands.count === bands.count - 1;
+      const [from, to] = bands.range(phase % bands.count);
+      if (phase < bands.count) {
+        searchRows(plane, energy, scratch, from, to);
+        if (last) {
+          traceSeam(plane, scratch, seam);
+          seams.set(seam, s * height);
+        }
+        return;
+      }
+      if (order && plane.origX) {
+        for (let i = from; i < to; i++) {
+          const src = plane.origX[i * stride + (seam[i] as number)] as number;
+          // `order` is in the source's layout; a horizontal plane is its transpose.
+          order[axis === 'vertical' ? i * stride + src : src * height + i] = s;
+        }
+      }
+      removeSeamRows(plane, seam, from, to);
+      if (last) plane.cw -= 1;
+    } else {
+      state.out ??= allocateResult(plane, axis);
+      const band = unit - extractStart;
+      extractRows(plane, axis, state.out, ...bands.range(band));
+      state.done = band === bands.count - 1;
+    }
+  };
+
+  return {
+    unitCount: extractStart + bands.count,
+    runUnit,
+    result: () => {
+      if (!state?.done || !state.out) throw new Error('the seam carving job is not finished');
+      const { width, height: imageHeight } = image;
+      const { seams, order, out } = state;
+      return {
+        image: out,
+        record: { axis, energy, width, height: imageHeight, count, seamLength: height, seams },
+        order,
+      };
+    },
+    dispose: () => {
+      state = null;
+    },
+  };
+}
+
 // ---------------------------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------------------------
@@ -530,60 +800,46 @@ function assertCount(count: number, available: number, axis: SeamAxis): void {
  * (one per row) or `width` y values for a horizontal one (one per column).
  */
 export function findSeam(image: SeamImage, opts: SeamOptions = {}): Uint32Array {
+  admitSeamCarve(requestOf(image, 1, blocking(opts)));
   checkImage(image, opts);
-  const plane = makePlane(image, opts, false);
+  const plane = makePlane(image, opts);
   const out = new Uint32Array(plane.height);
-  findSeamInPlane(plane, opts.energy ?? 'forward', makeScratch(plane.stride, plane.height), out);
+  const scratch = makeScratch(plane.stride, plane.height);
+  searchRows(plane, opts.energy ?? 'forward', scratch, 0, plane.height);
+  traceSeam(plane, scratch, out);
   return out;
 }
 
 /**
  * Remove `count` minimal seams one after another (re-running the DP on the shrunken image each
- * time, as in the original paper) and record them. The input is never modified.
+ * time, as in the original paper) and record them. The input is never modified. Blocks its thread, so it
+ * takes at most `SEAM_CARVE_BLOCKING_MAX_WORK` by default; `createSeamCarveJob` gives the same bytes in slices.
  */
 export function carveSeams(image: SeamImage, count: number, opts: SeamCarveOptions = {}): SeamCarveResult {
+  return runToEnd(createSeamCarveJob(image, count, blocking(opts)));
+}
+
+/**
+ * `carveSeams` as a job for `runSliced`. A request over a limit throws here, before anything is allocated.
+ * The runner yields between units, and a run whose signal is aborted never gives a result: abort it when the
+ * document, layer or dialog it belongs to changes. The job reads `image` and the masks while it runs, so they must
+ * not be written to until it ends.
+ */
+export function createSeamCarveJob(
+  image: SeamImage,
+  count: number,
+  opts: SeamCarveOptions = {}
+): SlicedJob<SeamCarveResult> {
+  admitSeamCarve(requestOf(image, count, opts));
   checkImage(image, opts);
-  const axis = opts.axis ?? 'vertical';
-  const energy = opts.energy ?? 'forward';
-  assertCount(count, axis === 'vertical' ? image.width : image.height, axis);
-
-  const plane = makePlane(image, opts, !!opts.recordOrder);
-  const seamLength = plane.height;
-  const seams = new Uint32Array(count * seamLength);
-  const order = opts.recordOrder ? new Uint32Array(plane.stride * plane.height).fill(count) : null;
-  const scratch = makeScratch(plane.stride, plane.height);
-  const seam = new Uint32Array(seamLength);
-
-  for (let s = 0; s < count; s++) {
-    findSeamInPlane(plane, energy, scratch, seam);
-    seams.set(seam, s * seamLength);
-    if (order && plane.origX) {
-      for (let i = 0; i < seamLength; i++) {
-        const src = plane.origX[i * plane.stride + (seam[i] as number)] as number;
-        order[i * plane.stride + src] = s;
-      }
-    }
-    removeSeamFromPlane(plane, seam);
-  }
-
-  const record: SeamRecord = {
-    axis,
-    energy,
-    width: image.width,
-    height: image.height,
-    count,
-    seamLength,
-    seams,
-  };
-  const orderOut =
-    order && axis === 'horizontal' ? transposeBytes(order, plane.stride, plane.height, 1, Uint32Array) : order;
-  return { image: extractImage(plane, axis), record, order: orderOut };
+  return carveJob(image, count, opts);
 }
 
 /**
  * Re-apply the first `count` recorded seams (default: all) to `image`, with no energy
  * computation. Applying a record to the image it was recorded on reproduces `carveSeams`'s result
- * byte for byte. Throws `bad-record` for a record that does not fit the image. A record made on a
+ * byte for byte. Throws `bad-record` for a record that does not fit the image. `SeamCarveLimits` do not
+ * apply: a result that was accepted once can always be replayed. A record made on a
  * source above `SEAM_CARVE_MAX_PIXELS` (under a raised `maxPixels`) needs the same `maxPixels` here.
  */
 export function applySeamRecord(
@@ -601,14 +857,17 @@ export function applySeamRecord(
   }
   if (record.seams.length !== record.count * record.seamLength)
     fail('bad-record', 'seams length does not match count * seamLength');
-  const plane = makePlane(image, { axis: record.axis }, false);
+  const plane = makePlane(image, { axis: record.axis });
   if (record.seamLength !== plane.height) fail('bad-record', `seamLength ${record.seamLength} != ${plane.height}`);
   for (let s = 0; s < count; s++) {
     const seam = record.seams.subarray(s * record.seamLength, (s + 1) * record.seamLength);
     validateSeam(seam, plane.height, plane.cw, `seam ${s}`);
-    removeSeamFromPlane(plane, seam);
+    removeSeamRows(plane, seam, 0, plane.height);
+    plane.cw -= 1;
   }
-  return extractImage(plane, record.axis);
+  const out = allocateResult(plane, record.axis);
+  extractRows(plane, record.axis, out, 0, plane.height);
+  return out;
 }
 
 /** Per-lane iteration shared by the order-map consumers: lanes are rows (vertical) or columns. */
@@ -688,20 +947,50 @@ export function insertSeams(
   order: Uint32Array,
   axis: SeamAxis,
   count: number,
-  limits: SeamLimitOptions = {}
+  limits: SeamLimitOptions & { limits?: Partial<SeamCarveLimits> } = {}
 ): SeamResultImage {
   checkImage(image, limits);
-  const { width, height, data } = image;
+  const { width, height } = image;
   if (order.length !== width * height) fail('invalid-input', 'order map size does not match the image');
   if (!Number.isInteger(count) || count < 0) fail('invalid-input', `bad insert count ${count}`);
-  const { lanes, laneLen, laneStride, step } = laneGeometry(width, height, axis);
+  const { lanes, laneLen } = laneGeometry(width, height, axis);
   if (count > laneLen - 1)
     fail('too-narrow', `count ${count} exceeds the ${laneLen - 1} seams a ${laneLen}-wide image can supply`);
-  const outLen = laneLen + count;
-  const outW = axis === 'vertical' ? outLen : width;
-  const outH = axis === 'vertical' ? height : outLen;
-  const out = new Uint8ClampedArray(outW * outH * 4);
-  for (let lane = 0; lane < lanes; lane++) {
+  // The one enlarging entry point that does not go through `admitSeamCarve`: it was given the seams already.
+  const maxOutputPixels = limits.limits?.maxOutputPixels ?? SEAM_CARVE_LIMITS.maxOutputPixels;
+  if (!Number.isFinite(maxOutputPixels) || maxOutputPixels <= 0)
+    fail('invalid-input', `maxOutputPixels must be a finite positive number, got ${String(maxOutputPixels)}`);
+  const outputPixels = width * height + count * (axis === 'vertical' ? height : width);
+  if (outputPixels > maxOutputPixels)
+    fail(
+      'output-too-large',
+      `The result would have ${grouped(outputPixels)} pixels; Content-Aware Scale supports a result of up to ${grouped(maxOutputPixels)}.`
+    );
+  const out = allocateInsertion(image, axis, count);
+  insertLanes(image, order, axis, count, out, 0, lanes);
+  return out;
+}
+
+function allocateInsertion({ width, height }: SeamImage, axis: SeamAxis, count: number): SeamResultImage {
+  const outW = axis === 'vertical' ? width + count : width;
+  const outH = axis === 'vertical' ? height : height + count;
+  return { data: new Uint8ClampedArray(outW * outH * 4), width: outW, height: outH };
+}
+
+/** `insertSeams` for lanes `from..to`. */
+function insertLanes(
+  image: SeamImage,
+  order: Uint32Array,
+  axis: SeamAxis,
+  count: number,
+  result: SeamResultImage,
+  from: number,
+  to: number
+): void {
+  const { width, height, data } = image;
+  const { data: out, width: outW } = result;
+  const { laneLen, laneStride, step } = laneGeometry(width, height, axis);
+  for (let lane = from; lane < to; lane++) {
     const base = lane * laneStride;
     let k = 0;
     let inserted = 0;
@@ -720,15 +1009,55 @@ export function insertSeams(
     }
     if (inserted !== count) fail('invalid-input', 'order map does not hold exactly count seam pixels per lane');
   }
-  return { data: out, width: outW, height: outH };
 }
 
 /**
  * Convenience: find `count` seams on the removal pass (honouring masks, hook and energy) and
- * insert them into the original image. The carved intermediate is discarded.
+ * insert them into the original image. The carved intermediate is discarded. Blocks its thread, like `carveSeams`.
  */
 export function enlargeSeams(image: SeamImage, count: number, opts: SeamOptions = {}): SeamResultImage {
+  return runToEnd(createSeamEnlargeJob(image, count, blocking(opts)));
+}
+
+/** `enlargeSeams` as a job for `runSliced`, on the terms of `createSeamCarveJob`. */
+export function createSeamEnlargeJob(
+  image: SeamImage,
+  count: number,
+  opts: SeamOptions = {}
+): SlicedJob<SeamResultImage> {
+  admitSeamCarve(requestOf(image, count, opts, true));
+  checkImage(image, opts);
   const axis = opts.axis ?? 'vertical';
-  const { order } = carveSeams(image, count, { ...opts, recordOrder: true });
-  return insertSeams(image, order as Uint32Array, axis, count, { maxPixels: opts.maxPixels });
+  const carve = carveJob(image, count, { ...opts, recordOrder: true });
+  const { lanes, laneLen } = laneGeometry(image.width, image.height, axis);
+  const bands = bandsOf(lanes, laneLen);
+  let order: Uint32Array | null = null;
+  let out: SeamResultImage | null = null;
+  let done = false;
+  return {
+    unitCount: carve.unitCount + bands.count,
+    runUnit: (unit) => {
+      if (unit < carve.unitCount) {
+        carve.runUnit(unit);
+        return;
+      }
+      if (!order || !out) {
+        order = carve.result().order as Uint32Array;
+        carve.dispose();
+        out = allocateInsertion(image, axis, count);
+      }
+      const band = unit - carve.unitCount;
+      insertLanes(image, order, axis, count, out, ...bands.range(band));
+      done = band === bands.count - 1;
+    },
+    result: () => {
+      if (!done || !out) throw new Error('the seam enlargement job is not finished');
+      return out;
+    },
+    dispose: () => {
+      carve.dispose();
+      order = null;
+      out = null;
+    },
+  };
 }

@@ -893,7 +893,8 @@ describe('input validation, refusal and memory bound', () => {
       hasRemove: true,
       axis: 'horizontal',
     });
-    expect(full.total - base.total).toBe(2_000_000 + 8_000_000 + 4_000_000);
+    // The axis adds nothing: a horizontal carve writes its transposes straight into the same buffers.
+    expect(full.total - base.total).toBe(2_000_000 + 8_000_000);
   });
 });
 
