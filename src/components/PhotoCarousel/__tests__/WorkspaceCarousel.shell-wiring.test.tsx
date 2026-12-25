@@ -99,9 +99,16 @@ const settle = () =>
     });
   });
 
+/**
+ * A switch holds its memory until the photo has been painted. A loaded machine delivers that frame late, so wait for the
+ * ledger itself and not for a length of time.
+ */
+const drained = () => waitFor(() => expect(ledger?.snapshot().openReservations ?? 0).toBe(0), { timeout: 5000 });
+
 afterEach(async () => {
   returnMemory();
   await settle();
+  await drained();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   setExportMemoryPolicy(null);
@@ -142,8 +149,8 @@ async function withActive(label: string, ...names: string[]) {
   await act(async () => {
     await handle.owner.workspace.switchTo(idOf(label));
   });
-  // The switch holds its memory until the photo is painted.
   await settle();
+  await drained();
 }
 
 const tab = (name: string) => screen.getByRole('tab', { name: new RegExp(`^${name}`) });
