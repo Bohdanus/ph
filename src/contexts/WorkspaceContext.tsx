@@ -20,6 +20,7 @@ import { containFit } from '../util/contain-fit.ts';
 import { prepareDocumentSurfaces } from '../util/document-surfaces.ts';
 import { MAX_CREATABLE_DOCUMENT_PIXELS } from '../util/raster-limits.ts';
 import { hasPendingText } from '../util/typeGuards.ts';
+import { finishDisposals } from './disposal-errors.ts';
 import { documentFrameSize } from './document-frame.ts';
 import {
   preserveViewScaleCompensationAcrossDisplayScaleChange,
@@ -70,7 +71,7 @@ function capturePhotoView(host: () => StoreHost): () => void {
   const before = displayScale(host().store);
   const samplers = captureColorSamplers();
   const ruler = captureRulerMeasurement();
-  return () => {
+  const restoreTransform = () => {
     const now = displayScale(host().store);
     // The canvas area may have changed size while the photo was away (the row of photos appears with the second one). As for a
     // photo that stayed, one that is not fitted to the screen keeps its magnification.
@@ -86,15 +87,20 @@ function capturePhotoView(host: () => StoreHost): () => void {
             now.ratio
           );
     viewStateRef.current = viewStateForDocument(viewStateRef.current, { ...transform, fitScaleCompensation });
-    restoreColorSamplers(samplers);
-    restoreRulerMeasurement(ruler);
   };
+  // Each is attempted whatever the others do, so that none is left showing the other photo's.
+  return () =>
+    finishDisposals([restoreTransform, () => restoreColorSamplers(samplers), () => restoreRulerMeasurement(ruler)]);
 }
 
 function resetPhotoView(): void {
-  viewStateRef.current = viewStateForDocument(viewStateRef.current, undefined);
-  restoreColorSamplers();
-  restoreRulerMeasurement();
+  finishDisposals([
+    () => {
+      viewStateRef.current = viewStateForDocument(viewStateRef.current, undefined);
+    },
+    () => restoreColorSamplers(),
+    () => restoreRulerMeasurement(),
+  ]);
 }
 
 function makeOwner(initial: StoreHost) {

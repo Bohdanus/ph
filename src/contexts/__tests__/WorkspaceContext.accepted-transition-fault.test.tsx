@@ -29,17 +29,25 @@ import {
   readPixelSource,
   stubPixelOffscreenCanvas,
 } from '../../__tests__/fixtures/pixelCanvas.ts';
+import {
+  captureRulerMeasurement,
+  resetRulerMeasurementForTest,
+  setRulerMeasurement,
+} from '../../tools/ruler-measurement-store.ts';
 import { publishDocumentSurfaces, registerDocumentSurface } from '../../util/document-surfaces.ts';
 
 type Fault = {
   dispatch: 'before' | 'after' | null;
   view: 'restore' | 'reset' | null;
+  /** The ruler step that follows the samplers, in either. */
+  ruler: boolean;
 };
 
 const injected = vi.hoisted(() => ({
-  fault: { dispatch: null, view: null } as Fault,
+  fault: { dispatch: null, view: null, ruler: false } as Fault,
   dispatchError: new Error('injected dispatch fault'),
   viewError: new Error('injected view fault'),
+  rulerError: new Error('injected ruler fault'),
   cancelledSurfaces: 0,
 }));
 
@@ -78,6 +86,20 @@ vi.mock('../../tools/color-sampler-store.ts', async (importOriginal) => {
         throw injected.viewError;
       }
       actual.restoreColorSamplers(snapshot);
+    },
+  };
+});
+
+vi.mock('../../tools/ruler-measurement-store.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../tools/ruler-measurement-store.ts')>();
+  return {
+    ...actual,
+    restoreRulerMeasurement: (snapshot?: Parameters<typeof actual.restoreRulerMeasurement>[0]) => {
+      if (injected.fault.ruler) {
+        injected.fault.ruler = false;
+        throw injected.rulerError;
+      }
+      actual.restoreRulerMeasurement(snapshot);
     },
   };
 });
@@ -210,7 +232,9 @@ beforeEach(() => {
 afterEach(async () => {
   injected.fault.dispatch = null;
   injected.fault.view = null;
+  injected.fault.ruler = false;
   injected.cancelledSurfaces = 0;
+  resetRulerMeasurementForTest();
   holdFrames = false;
   await act(async () => {
     for (const run of frames.splice(0)) run(0);
@@ -428,9 +452,9 @@ async function twoPhotos() {
 }
 
 const accepted: [string, Fault][] = [
-  ['a throw after the store dispatch', { dispatch: 'after', view: null }],
-  ['a throw in the view restore', { dispatch: null, view: 'restore' }],
-  ['both', { dispatch: 'after', view: 'restore' }],
+  ['a throw after the store dispatch', { dispatch: 'after', view: null, ruler: false }],
+  ['a throw in the view restore', { dispatch: null, view: 'restore', ruler: false }],
+  ['both', { dispatch: 'after', view: 'restore', ruler: false }],
 ];
 
 function arm(fault: Fault) {
@@ -515,5 +539,81 @@ describe('leaving the workspace shell', () => {
     expect(await switchTo(hook, 'b')).toEqual({ ok: true });
     expectWorkspace(hook, 'b', { a, b });
     await waitFor(() => expect(reservations()).toBe(0));
+  });
+});
+
+const line = (x: number) => ({ start: { x: 0, y: 0 }, end: { x, y: 1 } });
+const shownLine = () => captureRulerMeasurement().measurement;
+
+describe('a fault in one step of the view', () => {
+  it('a reset that fails at the samplers still clears the ruler, so B neither shows nor keeps the line of A', async () => {
+    const hook = openA();
+    setRulerMeasurement(line(1));
+    injected.fault.view = 'reset';
+    add(hook, 'b');
+    reported(injected.viewError);
+    expect(shownLine()).toBeNull();
+
+    await switchTo(hook, 'a');
+    expect(shownLine()).toEqual(line(1));
+    await switchTo(hook, 'b');
+    expect(shownLine()).toBeNull();
+  });
+
+  it('a restore that fails at the samplers still puts back the ruler of the arriving photo', async () => {
+    const hook = openA();
+    setRulerMeasurement(line(1));
+    add(hook, 'b');
+    setRulerMeasurement(line(2));
+    injected.fault.view = 'restore';
+    expect(await switchTo(hook, 'a')).toEqual({ ok: true });
+    reported(injected.viewError);
+    expect(shownLine()).toEqual(line(1));
+    expect(await switchTo(hook, 'b')).toEqual({ ok: true });
+    expect(shownLine()).toEqual(line(2));
+  });
+
+  it('reports every step that failed', () => {
+    const hook = openA();
+    injected.fault.view = 'reset';
+    injected.fault.ruler = true;
+    add(hook, 'b');
+    expect(consoleError).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ errors: [injected.viewError, injected.rulerError] })
+    );
+    expect(live(hook).documentId).toBe(id('b'));
+  });
+});
+
+describe('a view reset that fails while a photo closes', () => {
+  it('closing without a neighbour still releases the photo and its memory', async () => {
+    const { hook, a } = await twoPhotos();
+    await waitFor(() => expect(reservations()).toBe(0));
+    const b = sessionOf(hook, 'b').id;
+    const assets = getAssetRegistry().getDocumentGeneration(id('b'));
+    injected.fault.view = 'reset';
+    act(() => {
+      expect(now(hook).workspace.closeActiveWithoutNeighbor(b)).toEqual({ ok: true, closedId: b });
+    });
+    reported(injected.viewError);
+    expect(getAssetRegistry().getDocumentGeneration(id('b'))).not.toBe(assets);
+    expectWorkspace(hook, null, { a });
+  });
+
+  it('closing the only photo still succeeds', async () => {
+    const hook = openA();
+    const only = sessionOf(hook, 'a').id;
+    injected.fault.view = 'reset';
+    await act(async () => {
+      await expect(now(hook).workspace.closePhoto(only, async () => 'discard')).resolves.toEqual({
+        ok: true,
+        closedId: only,
+        activeId: null,
+      });
+    });
+    reported(injected.viewError);
+    expect(registry(hook)).toMatchObject({ activeId: null, sessions: [] });
+    expect(live(hook).hasImage).toBe(false);
   });
 });
