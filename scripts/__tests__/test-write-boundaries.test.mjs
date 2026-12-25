@@ -203,6 +203,16 @@ const REVIEWED = {
       'Filesystem fixtures are created under unique OS temporary directories and cleaned up; child Git is test-controlled.',
     patterns: `filesystem-write:mkdirSync=32 filesystem-write:mkdtempSync=5 filesystem-write:renameSync=2 filesystem-write:rmSync=5 filesystem-write:symlinkSync=2 filesystem-write:writeFileSync=20 subprocess:execFileSync=2 subprocess:spawnSync=5`,
   },
+  'fleet-capacity.test.mjs': {
+    scope:
+      'One throwaway Git repository with worktrees under a unique OS temporary directory, removed in afterAll; the report under test only reads (Git is run with optional locks off) and the test proves the index is left untouched. Process listing is an injected stand-in. One test sets and restores GIT_INDEX_FILE in its own process to prove the report ignores it.',
+    patterns: `subprocess:execFileSync=1 filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=5 filesystem-write:writeFileSync=1 filesystem-write:symlinkSync=1 filesystem-write:rmSync=2 filesystem-write:utimesSync=1 process-env-write:assignment:GIT_INDEX_FILE=2 process-env-write:delete:GIT_INDEX_FILE=1`,
+  },
+  'process-candidates.test.mjs': {
+    scope:
+      'Pure parsing and classification over in-memory process tables with injected ps, lsof and git stand-ins; one test runs the read-only `ps` once to prove the parser reads this machine’s real output. No filesystem writes and nothing is signalled.',
+    patterns: `subprocess:spawnSync=1`,
+  },
   'free-review-batch.test.mjs': {
     scope: 'Pure argument, classification and scheduling logic with an injected spawner and filesystem; no real I/O.',
     patterns: ``,
