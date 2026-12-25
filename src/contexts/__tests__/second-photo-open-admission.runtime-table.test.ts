@@ -20,7 +20,9 @@ const judged = vi.hoisted(() => ({ asked: [] as unknown[] }));
 vi.mock('../../engine/memory/decode-profile-qualification.ts', () => ({
   qualifyDecodePlan: (request: { observedRuntime: unknown }) => {
     judged.asked.push(request.observedRuntime);
-    return { kind: 'qualified', plan: { finalBytes: 24, rgba8FloorBytes: 24, peakExtraBytes: 100 } };
+    // Enough for the 3 x 2 raster and its four staged canvases at the largest ratio in the table, 3.
+    const phases = [{ phase: 'surface-stage', bytes: 888 }];
+    return { kind: 'qualified', plan: { finalBytes: 24, rgba8FloorBytes: 24, peakExtraBytes: 864, phases } };
   },
 }));
 
@@ -180,7 +182,7 @@ describe('the second-photo admission table', () => {
             expect(judged.asked, label).toHaveLength(1);
             expect(judged.asked[0], label).toMatchObject({ build: 'build-1' });
             expect(judged.asked[0], label).not.toMatchObject({ build: DECLARED.build });
-            expect(ledger.snapshot().availableBytes, label).toBe(BUDGET - 124);
+            expect(ledger.snapshot().availableBytes, label).toBe(BUDGET - 888);
 
             phase = 'after';
             if (change === 'ratio-after') setRatio(typeof live === 'number' && live === 2 ? 3 : 2);

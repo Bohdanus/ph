@@ -47,7 +47,8 @@ const PHOTO_B = makeSyntheticPng({ width: 24, height: 18, pattern: 'noise', seed
 const TALL = makeSyntheticPng({ width: 18, height: 24, pattern: 'noise', seed: 7 });
 const PIXELS = PHOTO_B.width * PHOTO_B.height;
 const RETAINED = 4 * PIXELS;
-const SURFACE_BYTES = 12 * 4;
+/** Four canvases at ratio 2, for each decoded pixel. */
+const SURFACE_BYTES = 16 * 4;
 const PEAK = (4 + SURFACE_BYTES) * PIXELS;
 
 const RUNTIME: QualificationRuntime = {
