@@ -37,6 +37,7 @@ import {
   canRecoverOrphanAutoMerge,
   heartbeat,
   land,
+  landedState,
   main,
   observeOrphanAutoMerge,
   recoverBlocked,
@@ -441,6 +442,9 @@ describe('windows (pure)', () => {
     // A lease that records a landed commit is never an orphan merge to recover, whatever else it says.
     const landed = { ...live(15 * MIN), blockedRecoveryLandedSha: 'd'.repeat(40) };
     expect(canRecoverOrphanAutoMerge(landed, 15 * MIN, { owner: false, child: null })).toBe(false);
+    // So is one whose landing could not be read back: main may already have moved.
+    const unverified = { ...live(15 * MIN), landingUnverified: true };
+    expect(canRecoverOrphanAutoMerge(unverified, 15 * MIN, { owner: false, child: null })).toBe(false);
   });
 });
 
@@ -2196,7 +2200,7 @@ describe('an ordinary landing whose refreeze fails after the commit (PEWORK-1409
   });
 
   /** Runs the ordinary land path on a clean main, with `inside` standing in for the pinned landing. */
-  async function landWith(inside) {
+  async function landWith(inside, extra = {}) {
     const f = makeFixture({ kind: 'none' });
     // The fixture pre-creates an empty lease directory; the ordinary path creates its own.
     rmSync(f.paths.lockDir, { recursive: true });
@@ -2212,6 +2216,7 @@ describe('an ordinary landing whose refreeze fails after the commit (PEWORK-1409
       watcherStarter: async () => {},
       acquireLock: async () => ({ protected: true, release: async () => {} }),
       runLanding: async (paths) => inside(f, paths),
+      ...extra,
     });
     return { f, code, stderr: stderr.join('') };
   }
@@ -2335,15 +2340,17 @@ describe('an ordinary landing whose refreeze fails after the commit (PEWORK-1409
     rmSync(join(f.paths.mainGitDir, 'ph-freeze.json'));
   });
 
-  it('keeps the watcher away from a landed lease, even with an orphan AUTO_MERGE on the checkout', async () => {
+  it.each([
+    ['a landed lease', { landedByOrdinaryLanding: true, blockedRecoveryLandedSha: 'd'.repeat(40) }],
+    ['an unverified landing', { landingUnverified: true }],
+  ])('keeps the watcher away from %s, even with an orphan AUTO_MERGE on the checkout', async (_name, marker) => {
     const f = makeFixture({ kind: 'none' });
     const base = Date.now();
     const tree = git(f.mainPath, ['rev-parse', 'HEAD^{tree}']);
     writeFileSync(join(f.paths.mainGitDir, 'AUTO_MERGE'), tree + '\n');
     f.writeOwner(
       {
-        landedByOrdinaryLanding: true,
-        blockedRecoveryLandedSha: 'd'.repeat(40),
+        ...marker,
         autoMergeRecoveryReady: true,
         autoMergeSignature: f.mainSha + ':' + tree,
         autoMergeObservedSince: iso(base - 20 * MIN),
@@ -2376,6 +2383,7 @@ describe('an ordinary landing whose refreeze fails after the commit (PEWORK-1409
     expect(notes).toEqual([]);
     const after = f.read();
     expect(after.blockedRecoveryLandedSha).toBe(before.blockedRecoveryLandedSha);
+    expect(after.landingUnverified).toBe(before.landingUnverified);
     expect(after.autoMergeFailoverAttempted).toBeFalsy();
     expect(after.autoMergeObservedSince).toBe(before.autoMergeObservedSince);
     expect(existsSync(f.paths.lockDir)).toBe(true);
@@ -2472,5 +2480,225 @@ describe('an ordinary landing whose refreeze fails after the commit (PEWORK-1409
     expect(stderr).toContain('LANDED as ' + mainSha(f));
     expect(stderr).toContain('the lease could not be updated');
     rmSync(join(f.paths.mainGitDir, 'ph-freeze.json'));
+  });
+
+  it.each([
+    ['Git answers that it cannot say', () => ({ state: 'unknown' })],
+    [
+      'the read-back throws',
+      () => {
+        throw new Error('injected read-back failure');
+      },
+    ],
+  ])('keeps the lease and says main may have moved when the refreeze fails and %s', async (_name, readLanded) => {
+    // The commit really is on main; only the read-back is unavailable. A clean checkout is what a landing leaves
+    // behind, so releasing on "clean" would drop the lease while main may have moved.
+    const { f, code, stderr } = await landWith(
+      (fixture, paths) => {
+        commitMerge(fixture)(paths);
+        breakFreeze(paths);
+      },
+      { readLanded }
+    );
+    expect(code).toBe(1);
+    expect(mainSha(f)).not.toBe(f.mainSha);
+
+    const lease = f.read();
+    expect(stderr).toContain('main may have moved');
+    expect(stderr).toContain('could not be read back');
+    expect(stderr).toContain('git show -s --format="%P %T" refs/heads/main');
+    expect(stderr).toContain([f.mainSha, f.incomingSha, f.treeSha].join(' '));
+    expect(stderr).toContain('Do not run the landing again');
+    expect(stderr).toContain('The landing lease is retained');
+    expect(stderr).toContain('release-stale --token ' + lease.leaseId + ' --confirm-owner-stopped');
+    // It does not claim a commit it could not see, and does not say the lease was released.
+    expect(stderr).not.toContain('LANDED as');
+    expect(stderr).not.toContain('owner lease released');
+
+    expect(existsSync(f.paths.lockDir)).toBe(true);
+    expect(lease.landingUnverified).toBe(true);
+    expect(lease).not.toHaveProperty('blockedRecoveryLandedSha');
+    expect(lease.step).toContain('LANDING UNVERIFIED');
+    expect(lease.owner.pid).toBe(process.pid);
+    expect(lease.owner.childPid).toBeNull();
+
+    // A second landing is refused by the retained lease and changes nothing.
+    const landAgain = vi.fn();
+    await expect(
+      land(f.paths, options(f), f.mainPath, {
+        watcherStarter: async () => {},
+        acquireLock: async () => ({ protected: true, release: async () => {} }),
+        runLanding: landAgain,
+      })
+    ).rejects.toThrow(/LANDING UNVERIFIED/);
+    expect(landAgain).not.toHaveBeenCalled();
+    expect(f.read()).toEqual(lease);
+
+    // `status` tells the same story, and recover-blocked refuses in the same words.
+    const chunks = [];
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      chunks.push(String(chunk));
+      return true;
+    });
+    expect(await main(['status', '--json'], { cwd: f.mainPath })).toBe(0);
+    expect(JSON.parse(chunks.join('')).landingUnverified).toBe(true);
+    chunks.length = 0;
+    expect(await main(['status'], { cwd: f.mainPath })).toBe(0);
+    // The status sentence itself, not only the lease's step text that status also prints.
+    expect(chunks.join('')).toContain('the landing action finished but main could not be read back');
+    expect(chunks.join('')).toContain([f.mainSha, f.incomingSha, f.treeSha].join(' '));
+    expect(chunks.join('')).toContain('Do not run the landing again');
+    write.mockRestore();
+    const refused = await recoverBlocked(
+      f.paths,
+      { ...confirmed, token: lease.leaseId },
+      recoveryDeps(f, Date.now()).deps
+    ).then(
+      () => '',
+      (error) => error.message
+    );
+    expect(refused).toContain('main may have moved');
+    expect(refused).toContain([f.mainSha, f.incomingSha, f.treeSha].join(' '));
+    expect(refused).toContain('Do not run the landing again');
+
+    // The owner-confirmed release stays available.
+    rmSync(join(f.paths.mainGitDir, 'ph-freeze.json'));
+    writeFileSync(
+      join(f.paths.lockDir, 'owner.json'),
+      JSON.stringify({ ...lease, owner: { ...lease.owner, pid: 0x7fffffff, pidStartToken: 'recorded-token' } }) + '\n'
+    );
+    expect(
+      await main(['release-stale', '--token', lease.leaseId, '--confirm-owner-stopped'], { cwd: f.mainPath })
+    ).toBe(0);
+    expect(existsSync(f.paths.lockDir)).toBe(false);
+  });
+
+  it('answers unknown, not not-landed, when Git cannot read main at all', () => {
+    // No injection: the real classifier is pointed at a directory that is not a repository, and at one that is missing.
+    // The directory is fresh, with Git's own upward search stopped at its parent and no inherited repository variables,
+    // so the answer cannot depend on where the host's temporary directory happens to live.
+    const f = makeFixture({ kind: 'none' });
+    const pins = { mainSha: f.mainSha, incomingSha: f.incomingSha, treeSha: f.treeSha };
+    const plain = mkdtempSync(join(tmpdir(), 'main-landing-plain-'));
+    try {
+      vi.stubEnv('GIT_CEILING_DIRECTORIES', tmpdir());
+      for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR']) vi.stubEnv(name, undefined);
+      expect(landedState({ mainPath: plain }, pins)).toEqual({ state: 'unknown' });
+      expect(landedState({ mainPath: join(plain, 'does-not-exist') }, pins)).toEqual({ state: 'unknown' });
+    } finally {
+      rmSync(plain, { recursive: true, force: true });
+    }
+  });
+
+  it('tells a landed commit from one that is not there, by the pinned tip, parents and tree', () => {
+    const f = makeFixture({ kind: 'none' });
+    const pins = { mainSha: f.mainSha, incomingSha: f.incomingSha, treeSha: f.treeSha };
+    // Main is still at the reviewed tip: the landing did not happen.
+    expect(landedState(f.paths, pins)).toEqual({ state: 'not-landed' });
+    commitMerge(f)(f.paths);
+    const landedSha = mainSha(f);
+    expect(landedState(f.paths, pins)).toEqual({ state: 'landed', sha: landedSha });
+    // The same tip under other pins is neither the reviewed tip nor the reviewed landing: not something to release on.
+    expect(landedState(f.paths, { ...pins, treeSha: f.mainSha })).toEqual({ state: 'unknown' });
+    // The landing commit with something after it is not "exactly the landing" either.
+    git(f.mainPath, [
+      '-c',
+      'core.hooksPath=' + join(f.fixture, 'no-hooks'),
+      'commit',
+      '-q',
+      '--allow-empty',
+      '-m',
+      'later',
+    ]);
+    expect(mainSha(f)).not.toBe(landedSha);
+    expect(landedState(f.paths, pins)).toEqual({ state: 'unknown' });
+  });
+
+  it.each([
+    ['nothing', undefined],
+    ['a landed answer with no commit', { state: 'landed' }],
+    ['an answer of an unknown kind', { state: 'maybe' }],
+  ])('treats %s from the read-back as unknown and keeps the lease', async (_name, answer) => {
+    const { f, code } = await landWith(
+      (fixture, paths) => {
+        commitMerge(fixture)(paths);
+        breakFreeze(paths);
+      },
+      { readLanded: () => answer }
+    );
+    expect(code).toBe(1);
+    expect(f.read().landingUnverified).toBe(true);
+    expect(existsSync(f.paths.lockDir)).toBe(true);
+    rmSync(join(f.paths.mainGitDir, 'ph-freeze.json'));
+  });
+});
+
+describe('the watcher never releases a lease that records a landing (PEWORK-1409 review)', () => {
+  /**
+   * One poll of the watcher over a lease it has been observing with an orphan AUTO_MERGE that has since cleared. The
+   * Git read that decides "the orphan cleared" (`cleanMainImpl`) is where an ordinary landing that has just landed
+   * records itself on the lease, so the watcher's own copy of the lease is older than the lease on disk.
+   */
+  async function pollWhileLanding(marker) {
+    const f = makeFixture({ kind: 'none' });
+    const base = Date.now();
+    f.writeOwner({ autoMergeObservedSince: iso(base - 5 * MIN), autoMergeLastObservedAt: iso(base - 10_000) }, base);
+    // The watcher posts its retry note through the repository's board script; this stand-in records each note it is
+    // asked to post, so "no retry note" is something the test can see.
+    const boardLog = join(f.fixture, 'board-notes.log');
+    mkdirSync(join(f.fixture, 'scripts'));
+    writeFileSync(
+      join(f.fixture, 'scripts', 'agent-board.mjs'),
+      "import { appendFileSync } from 'node:fs';\nappendFileSync(new URL('../board-notes.log', import.meta.url), process.argv[3] + '\\n');\n"
+    );
+    const notes = [];
+    const runLanding = vi.fn(async () => {});
+    let polls = 0;
+    const result = await watch(f.paths, LEASE, {
+      sleep: async () => {
+        if (++polls > 2) throw new Error('stop watcher fixture');
+      },
+      now: () => base,
+      notifyIfDueImpl: () => {},
+      cleanMainImpl: () => {
+        if (marker) f.writeOwner({ ...marker }, base);
+        return true;
+      },
+      recoveryOptions: {
+        isDetachedWatcher: () => true,
+        acquireLandLock: async () => ({ protected: true, registerGroup: async () => true, release: async () => {} }),
+        startHeartbeat: () => null,
+        note: (_paths, text) => notes.push(text),
+        run: recoveryDeps(f, base).deps.run,
+        runLanding,
+      },
+    }).then(
+      (code) => ({ code }),
+      (error) => ({ error: error.message })
+    );
+    return { f, result, runLanding, polls, boardLog };
+  }
+
+  it('releases an orphan that cleared on its own, as before', async () => {
+    const { f, result, boardLog } = await pollWhileLanding(null);
+    expect(result).toEqual({ code: 0 });
+    expect(existsSync(f.paths.lockDir)).toBe(false);
+    expect(readFileSync(boardLog, 'utf8')).toContain('The landing lease was released; retry the same pinned landing');
+  });
+
+  it.each([
+    ['a landed commit', { landedByOrdinaryLanding: true, blockedRecoveryLandedSha: 'd'.repeat(40) }],
+    ['an unverified landing', { landingUnverified: true }],
+  ])('leaves the lease alone when %s was recorded while the poll was reading Git', async (_name, marker) => {
+    const { f, result, runLanding, boardLog } = await pollWhileLanding(marker);
+    // The watcher is still alive and watching (it stopped only because the fixture's clock ran out), not finished.
+    expect(result).toEqual({ error: 'stop watcher fixture' });
+    expect(existsSync(f.paths.lockDir)).toBe(true);
+    const after = f.read();
+    expect(after.blockedRecoveryLandedSha ?? null).toBe(marker.blockedRecoveryLandedSha ?? null);
+    expect(after.landingUnverified === true).toBe(marker.landingUnverified === true);
+    expect(runLanding).not.toHaveBeenCalled();
+    // No "retry the same pinned landing" note for a landing that already happened, or may have.
+    expect(existsSync(boardLog)).toBe(false);
   });
 });

@@ -486,12 +486,19 @@ run `release-stale` for that lease from the replacement and `npm run main:freeze
 The ordinary `land` path behaves the same way when the reviewed commit is on `refs/heads/main` and only
 refreezing the designated main checkout failed: it reports `LANDED as <sha>`, exits non-zero, keeps the
 lease (`status` shows the commit) and says not to run the landing again. The fix is the same two steps,
-run from the designated main checkout. If main never moved, nothing landed and the lease is released as
-before.
+run from the designated main checkout. If Git is read and main is still at the reviewed tip, nothing
+landed and the lease is released as before. If main cannot be read back after the refreeze failed, or
+its tip is neither the reviewed tip nor exactly the landing commit, the landing action had returned, so
+main may have moved: the lease is kept and marked `landingUnverified`, the command says so and prints
+the `git show` check to run and the values to compare, `status` and `recover-blocked` say the same, and
+nothing automatic recovers, retries or releases it. Run that check, then use the same two steps (and
+retry the landing only if main is still at the reviewed tip).
 
 If the orphan marker clears before the threshold and main is clean, the watcher releases the landing
-lease and tells the operator to retry the same pinned landing. If it changes into any other dirty or
-unmerged state, retain the lease and use the four-hour recovery path below.
+lease and tells the operator to retry the same pinned landing, unless the lease records a landing
+(a landed commit, or an unverified one) by the time it is released: the release re-reads the lease under
+the owner-control lock and leaves such a lease in place with no retry note. If it changes into any other
+dirty or unmerged state, retain the lease and use the four-hour recovery path below.
 
 When `land` arms this wait, it prints `landing pending` and exits with code 75; this is not a
 successful landing. Code 75 is returned only after the detached watcher reads the matching lease
