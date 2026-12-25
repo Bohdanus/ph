@@ -39,6 +39,7 @@ import { setLayerMapEntryAfter } from './layer-utils.ts';
 import { classifyHistoryProcessor } from '../tools/historyProcessorClassification.ts';
 import { ProcessorVersionError } from '../tools/processorVersions.ts';
 import { commitKindForArgs } from '../tools/toolProcessors.ts';
+import { selectionsAfterToolArgs } from '../tools/moveSelection.ts';
 import type { BitmapSource, Size } from './general-types.ts';
 import type { NewBedrockSize, ToolArgs, VectorToolName } from './tool-types.ts';
 import { deriveSelectionBaseline, isValidLegacySelectionSnapshot, selectionSnapshot } from './selection-baseline.ts';
@@ -1529,6 +1530,11 @@ export function legacyHistoryToDurable(
             code: 'array-arg-hole-preserved',
             message: `History entry ${item.id} carries an absent element in the array argument at ${path}, which the durable conversion preserved as a hole at the same index. Legacy replay hands the processor an explicit value at that position, so the durable array is not the legacy observation even though its length and its values match.`,
           });
+        }
+        if (enabled && operation?.kind === 'apply-raster-processor') {
+          const moved = selectionsAfterToolArgs(currentSelections.selections, operation.args);
+          if (moved !== currentSelections.selections)
+            currentSelections = selectionSnapshot(moved, currentSelections.activeSelectionId);
         }
         if (operation?.kind === 'reposition-layer') {
           const pos = {

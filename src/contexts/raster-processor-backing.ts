@@ -1,5 +1,6 @@
 import type { BitmapSource, Pos, Size } from './general-types.ts';
 import type { ToolArgs } from './tool-types.ts';
+import { readSelectionMove } from '../tools/moveSelection.ts';
 import type { ToolProcessorDefinition } from '../tools/toolProcessors.ts';
 import { captureRasterBacking, restoreRasterBacking } from './raster-backing.ts';
 
@@ -14,6 +15,8 @@ export function restoreToolRasterBacking(
   size: Size
 ): BitmapSource {
   if (!backing) return processed;
+  // It was given the backing and moved the pixels there.
+  if (readSelectionMove(args)) return processed;
   if (args.toolName !== 'eraser') return restoreRasterBacking(backing, processed, bounds, patch);
   const opaque = new OffscreenCanvas(size.width, size.height);
   const ctx = opaque.getContext('2d');

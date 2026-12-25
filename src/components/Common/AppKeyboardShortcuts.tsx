@@ -4,6 +4,7 @@ import { flushSync } from 'react-dom';
 import { useHistory } from '../../contexts/useHistory.ts';
 import { useApp } from '../../hooks/useApp.ts';
 import { useKeyDownShortcut } from '../../hooks/useKeyboardEvents.tsx';
+import { useMoveSelectionNudge } from '../../hooks/useMoveSelectionGesture.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import { useSelectionClipboard } from '../../contexts/useSelectionClipboard.ts';
@@ -159,6 +160,9 @@ export const AppKeyboardShortcuts = () => {
   const { arrangeLayer, commitDirtyTool, nudgeLayerByKeyboard } = useLayers();
   const { layersVisible, toggleLayersVisibility } = usePanelLayout();
   const activeLayer = activeLayerId ? layers[activeLayerId] : undefined;
+  const nudgeSelection = useMoveSelectionNudge();
+  // Enabled whatever the layer is, because a refused selection move says why.
+  const canNudgeSelection = hasImage && toolName === 'reposition' && hasActiveSelection;
   const canNudgeActiveLayer =
     hasImage &&
     toolName === 'reposition' &&
@@ -383,9 +387,14 @@ export const AppKeyboardShortcuts = () => {
   const handleLayerNudge = (deltaX: number, deltaY: number) => (event: KeyboardEvent) => {
     // Preserve arrow keys already claimed by a focused toolbar or other control.
     if (event.defaultPrevented) return;
+    const distance = event.shiftKey ? MOVE_NUDGE_SHIFT_STEP : MOVE_NUDGE_STEP;
+    if (canNudgeSelection) {
+      event.preventDefault();
+      nudgeSelection({ x: deltaX * distance, y: deltaY * distance });
+      return;
+    }
     if (!activeLayer || !canNudgeActiveLayer) return;
 
-    const distance = event.shiftKey ? MOVE_NUDGE_SHIFT_STEP : MOVE_NUDGE_STEP;
     if (nudgeLayerByKeyboard({ id: activeLayer.id, deltaX, deltaY, distance })) event.preventDefault();
   };
 
@@ -520,7 +529,7 @@ export const AppKeyboardShortcuts = () => {
     meta: false,
     alt: false,
     repeat: true,
-    enabled: canNudgeActiveLayer,
+    enabled: canNudgeActiveLayer || canNudgeSelection,
     onKeyDown: handleLayerNudge(-1, 0),
   });
 
@@ -530,7 +539,7 @@ export const AppKeyboardShortcuts = () => {
     meta: false,
     alt: false,
     repeat: true,
-    enabled: canNudgeActiveLayer,
+    enabled: canNudgeActiveLayer || canNudgeSelection,
     onKeyDown: handleLayerNudge(1, 0),
   });
 
@@ -540,7 +549,7 @@ export const AppKeyboardShortcuts = () => {
     meta: false,
     alt: false,
     repeat: true,
-    enabled: canNudgeActiveLayer,
+    enabled: canNudgeActiveLayer || canNudgeSelection,
     onKeyDown: handleLayerNudge(0, -1),
   });
 
@@ -550,7 +559,7 @@ export const AppKeyboardShortcuts = () => {
     meta: false,
     alt: false,
     repeat: true,
-    enabled: canNudgeActiveLayer,
+    enabled: canNudgeActiveLayer || canNudgeSelection,
     onKeyDown: handleLayerNudge(0, 1),
   });
 

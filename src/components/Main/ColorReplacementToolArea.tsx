@@ -1,4 +1,4 @@
-import { type PointerEvent, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
+import { type PointerEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
 import { claimDocumentGesture, isDocumentGestureOpen, releaseDocumentGesture } from '../../hooks/document-gesture.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
@@ -16,11 +16,14 @@ import type { Layer } from '../../contexts/layer-types.ts';
 import { sameLayerExceptPresentation } from '../../contexts/layer-presentation.ts';
 import type { DocumentFrame } from '../../contexts/document-frame.ts';
 import {
+  ProcessorStagingBudgetError,
   processorPresentationBounds,
   stageProcessorInput,
   type ProcessorStaging,
 } from '../../contexts/presentation-evaluator.ts';
 import { canvasToDocumentPoint, documentFrameEquals, documentFrameFromSize } from '../../contexts/document-frame.ts';
+import { RasterCommandNotice } from '../ToolbarsRight/RasterCommandNotice.tsx';
+import type { RasterCommandRefusal } from '../../hooks/raster-command-refusal.ts';
 
 type ColorReplacementToolAreaProps = {
   className?: string;
@@ -35,6 +38,16 @@ type ColorReplacementToolAreaProps = {
 export const COLOR_REPLACEMENT_NO_LAYER_PIXELS = 'color-replacement-no-layer-pixels';
 export const COLOR_REPLACEMENT_READBACK_UNAVAILABLE = 'color-replacement-readback-unavailable';
 export const COLOR_REPLACEMENT_PRESENTATION_UNAVAILABLE = 'color-replacement-presentation-unavailable';
+
+/**
+ * The inline notice for a layer over the staging cap. It is not a console error: an over-cap layer is
+ * an expected refusal the user can act on, so it is shown in the tool area and never logged.
+ */
+const OVER_BUDGET_NOTICE: RasterCommandRefusal = Object.freeze({
+  code: 'over-pixel-limit',
+  message: `Color Replacement works on layers up to ${COLOR_REPLACEMENT_MAX_STAGING_PIXELS.toLocaleString()} pixels, and this layer is larger. Nothing was changed.`,
+});
+const SIZE_NOTICE_ID = 'color-replacement-size-notice';
 
 /**
  * The Color Replacement Tool: CLICK to choose the colour to replace, then DRAG to paint the
@@ -65,6 +78,18 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
   const { toolArgs, patchToolArgs } = useCurrentTool();
 
   const args = toolArgs as ColorReplacementToolArgs;
+  /**
+   * The notice belongs to one document, one active layer and this tool. `scopeKey` names that scope,
+   * and the notice holds the scope it was raised in: a change of scope drops it during render, so it
+   * never carries over to another photo or layer, and a return to the same layer does not revive it.
+   */
+  const scopeKey = `${store.documentId}\u0000${activeLayerId ?? ''}\u0000${args.toolName}`;
+  const [sizeNotice, setSizeNotice] = useState<string | null>(null);
+  const [sizeNoticeScope, setSizeNoticeScope] = useState(scopeKey);
+  if (sizeNoticeScope !== scopeKey) {
+    setSizeNoticeScope(scopeKey);
+    setSizeNotice(null);
+  }
   const pointsRef = useRef<Point[]>([]);
   const gestureModeRef = useRef<'idle' | 'sample' | 'replace'>('idle');
   const gesturePointerIdRef = useRef<number | null>(null);
@@ -139,8 +164,14 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
    */
   const stageLayerPresentation = (layer: Layer, bitmap: NonNullable<Layer['bitmap']>): ProcessorStaging | null => {
     try {
-      return stageProcessorInput(layer, bitmap, { maxPixelCount: COLOR_REPLACEMENT_MAX_STAGING_PIXELS });
+      const staged = stageProcessorInput(layer, bitmap, { maxPixelCount: COLOR_REPLACEMENT_MAX_STAGING_PIXELS });
+      if (sizeNotice !== null) setSizeNotice(null);
+      return staged;
     } catch (error) {
+      if (error instanceof ProcessorStagingBudgetError) {
+        setSizeNotice(scopeKey);
+        return null;
+      }
       console.error(
         COLOR_REPLACEMENT_PRESENTATION_UNAVAILABLE,
         `the active layer ${layer.id} cannot be staged for ${args.toolName}`,
@@ -342,6 +373,8 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
   // tolerance scan plus flood per move. A cheaper overlay that painted the brush swath regardless
   // of tolerance would show colour over pixels the commit is about to leave alone, which is a worse
   // lie than none. The commit happens on pointer-up, like the fill tools'.
+  const showSizeNotice = sizeNotice === scopeKey && args.toolName === 'color-replacement';
+
   return (
     <div
       className={`${className} ${args.sampleColor ? 'cursor-crosshair' : 'cursor-cell'}`}
@@ -351,6 +384,12 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
       onPointerCancel={handlePointerCancel}
       onLostPointerCapture={handlePointerCancel}
       style={{ userSelect: 'none' }}
-    />
+    >
+      {showSizeNotice ? (
+        <div className="pointer-events-none absolute left-2 top-2 z-10">
+          <RasterCommandNotice id={SIZE_NOTICE_ID} refusal={OVER_BUDGET_NOTICE} />
+        </div>
+      ) : null}
+    </div>
   );
 };

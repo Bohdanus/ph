@@ -269,10 +269,10 @@ describe('ColorReplacementToolArea', () => {
 
     expect(allocations).toEqual([]);
     expect(committed).toHaveLength(0);
-    expect(consoleErrorSpy).toHaveBeenCalledWith(
+    expect(consoleErrorSpy).not.toHaveBeenCalledWith(
       COLOR_REPLACEMENT_PRESENTATION_UNAVAILABLE,
-      expect.any(String),
-      expect.objectContaining({ message: expect.stringMatching(/pixel staging budget/) })
+      expect.anything(),
+      expect.anything()
     );
   });
 
@@ -900,6 +900,176 @@ describe('ColorReplacementToolArea', () => {
   });
 });
 
+describe('over-budget size notice', () => {
+  /** Counts canvas allocations without allocating: a 4000x3000 buffer must never be made. */
+  const stubCountingCanvas = () => {
+    const allocations: Array<{ width: number; height: number }> = [];
+    class AllocationCountingCanvas {
+      constructor(width: number, height: number) {
+        allocations.push({ width, height });
+      }
+      getContext() {
+        return { drawImage: vi.fn(), getImageData: vi.fn(() => null) };
+      }
+    }
+    vi.stubGlobal('OffscreenCanvas', AllocationCountingCanvas);
+    return allocations;
+  };
+
+  const layerOfSize = (width: number, height: number, id = 'layer-1') => {
+    const layer = layerWith([200, 200, 10]);
+    layer.id = id;
+    layer.pos = { x: 0, y: 0, width, height };
+    if (!layer.bitmap) throw new Error('Expected a test bitmap');
+    Object.assign(layer.bitmap, { width, height });
+    return layer;
+  };
+
+  const NOTICE_SAMPLE = { r: 200, g: 200, b: 10, a: 255 };
+
+  it('shows the size notice on a sample click over the cap, without a sample or console error', () => {
+    const allocations = stubCountingCanvas();
+    setLayer(layerOfSize(3000, 3000));
+    argsWith({ sampleColor: null });
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { container, getByRole } = render(<ColorReplacementToolArea className="area" />);
+
+    drag(container, { x: 4, y: 4 });
+
+    const notice = getByRole('status');
+    expect(notice.textContent).toContain('Color Replacement');
+    expect(notice.textContent).toContain('8,388,608 pixels');
+    expect(notice.closest('.pointer-events-none')).not.toBeNull();
+    expect(allocations).toEqual([]);
+    expect(toolState.patches).toEqual([]);
+    expect(committed).toHaveLength(0);
+    expect(consoleErrorSpy).not.toHaveBeenCalledWith(
+      COLOR_REPLACEMENT_PRESENTATION_UNAVAILABLE,
+      expect.anything(),
+      expect.anything()
+    );
+  });
+
+  it('shows the notice on an over-cap drag and commits nothing, leaving no gesture open', () => {
+    stubCountingCanvas();
+    setLayer(layerOfSize(3000, 3000));
+    argsWith({ sampleColor: NOTICE_SAMPLE, lineWidth: 4, smoothness: 0, limits: 'discontinuous' });
+    const { container, getByRole } = render(<ColorReplacementToolArea className="area" />);
+
+    drag(container, { x: 4, y: 4 }, { x: 10, y: 10 });
+
+    expect(getByRole('status').textContent).toContain('8,388,608 pixels');
+    expect(committed).toHaveLength(0);
+    expect(isDocumentGestureOpen()).toBe(false);
+  });
+
+  it('shows the notice for a 4000x3000 layer, which is 12,000,000 pixels', () => {
+    const allocations = stubCountingCanvas();
+    setLayer(layerOfSize(4000, 3000));
+    argsWith({ sampleColor: NOTICE_SAMPLE, lineWidth: 4, smoothness: 0, limits: 'discontinuous' });
+    const { container, getByRole } = render(<ColorReplacementToolArea className="area" />);
+
+    drag(container, { x: 4, y: 4 });
+
+    expect(getByRole('status').textContent).toContain('8,388,608 pixels');
+    expect(allocations).toEqual([]);
+    expect(committed).toHaveLength(0);
+  });
+
+  it('shows no notice for a layer inside the cap that the stroke replaces', () => {
+    setLayer(layerWith([200, 200, 10]));
+    argsWith({ sampleColor: NOTICE_SAMPLE, lineWidth: 4, smoothness: 0, limits: 'discontinuous' });
+    const { container, queryByRole } = render(<ColorReplacementToolArea className="area" />);
+
+    drag(container, { x: 4, y: 4 });
+
+    expect(committed).toHaveLength(1);
+    expect(queryByRole('status')).toBeNull();
+  });
+
+  it('shows no notice for a stroke that matches no colour in the layer', () => {
+    setLayer(layerWith([200, 200, 10]));
+    argsWith({ sampleColor: { r: 0, g: 0, b: 255, a: 255 }, lineWidth: 4, smoothness: 0, limits: 'discontinuous' });
+    const { container, queryByRole } = render(<ColorReplacementToolArea className="area" />);
+
+    drag(container, { x: 4, y: 4 });
+
+    expect(committed).toHaveLength(0);
+    expect(queryByRole('status')).toBeNull();
+  });
+
+  it('a non-budget readback failure shows no size notice and still logs its refusal', () => {
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class {
+        getContext() {
+          return null;
+        }
+      }
+    );
+    setLayer(layerWith([200, 200, 10]));
+    argsWith({ sampleColor: NOTICE_SAMPLE, lineWidth: 4, smoothness: 0, limits: 'discontinuous' });
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { container, queryByRole } = render(<ColorReplacementToolArea className="area" />);
+
+    drag(container, { x: 4, y: 4 });
+
+    expect(committed).toHaveLength(0);
+    expect(queryByRole('status')).toBeNull();
+    expect(consoleErrorSpy).toHaveBeenCalledWith(
+      COLOR_REPLACEMENT_READBACK_UNAVAILABLE,
+      expect.stringContaining('cannot read')
+    );
+  });
+
+  it('clears the notice when the active layer changes to one inside the cap', () => {
+    stubCountingCanvas();
+    const big = layerOfSize(3000, 3000, 'big');
+    const small = layerWith([200, 200, 10]);
+    small.id = 'small';
+    setLayer(big);
+    argsWith({ sampleColor: NOTICE_SAMPLE });
+    const { container, getByRole, queryByRole, rerender } = render(<ColorReplacementToolArea className="area" />);
+    drag(container, { x: 4, y: 4 });
+    expect(getByRole('status')).toBeTruthy();
+
+    storeState.layers = { big, small };
+    storeState.activeLayerId = 'small';
+    rerender(<ColorReplacementToolArea className="area" />);
+
+    expect(queryByRole('status')).toBeNull();
+  });
+
+  it('clears the notice when the document changes', () => {
+    stubCountingCanvas();
+    setLayer(layerOfSize(3000, 3000));
+    argsWith({ sampleColor: NOTICE_SAMPLE });
+    const { container, getByRole, queryByRole, rerender } = render(<ColorReplacementToolArea className="area" />);
+    drag(container, { x: 4, y: 4 });
+    expect(getByRole('status')).toBeTruthy();
+
+    storeState.documentId = 'another-photo';
+    storeState.documentRevision = 0;
+    rerender(<ColorReplacementToolArea className="area" />);
+
+    expect(queryByRole('status')).toBeNull();
+  });
+
+  it('clears the notice when the tool changes away from Color Replacement', () => {
+    stubCountingCanvas();
+    setLayer(layerOfSize(3000, 3000));
+    argsWith({ sampleColor: NOTICE_SAMPLE });
+    const { container, getByRole, queryByRole, rerender } = render(<ColorReplacementToolArea className="area" />);
+    drag(container, { x: 4, y: 4 });
+    expect(getByRole('status')).toBeTruthy();
+
+    toolState.toolArgs = { ...toolState.toolArgs, toolName: 'eraser' };
+    rerender(<ColorReplacementToolArea className="area" />);
+
+    expect(queryByRole('status')).toBeNull();
+  });
+});
+
 describe('stageLayerPresentation', () => {
   it('returns null and logs error when staging fails', () => {
     const allocations: Array<{ width: number; height: number }> = [];
@@ -925,10 +1095,10 @@ describe('stageLayerPresentation', () => {
 
     expect(allocations).toEqual([]);
     expect(committed).toHaveLength(0);
-    expect(consoleErrorSpy).toHaveBeenCalledWith(
+    expect(consoleErrorSpy).not.toHaveBeenCalledWith(
       COLOR_REPLACEMENT_PRESENTATION_UNAVAILABLE,
-      expect.any(String),
-      expect.objectContaining({ message: expect.stringMatching(/pixel staging budget/) })
+      expect.anything(),
+      expect.anything()
     );
   });
 });

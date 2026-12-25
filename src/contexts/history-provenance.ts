@@ -7,6 +7,7 @@ import {
 } from '../util/constants.ts';
 import type { DurableEntryProvenance, DurableOperation } from './history-model.ts';
 import type { HistoryItem } from './history-types.ts';
+import { readSelectionMove } from '../tools/moveSelection.ts';
 import { getFilterDefinition, isRegisteredFilterType } from '../filters/filter-registry.ts';
 
 const SELECTION_HISTORY_TITLE = 'selection';
@@ -67,6 +68,7 @@ export function durableEntryProvenance(item: HistoryItem): DurableEntryProvenanc
 export function toolArgsHistoryTitle(args: unknown): string | undefined {
   const toolName = readDataProperty(args, 'toolName');
   if (typeof toolName !== 'string') return undefined;
+  if (readSelectionMove(args)) return 'move selection';
   if (toolName !== 'filter') return toolName;
   const stack = readDataProperty(args, 'stack');
   const filters = readDataProperty(stack, 'filters');
