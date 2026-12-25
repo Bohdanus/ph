@@ -41,6 +41,7 @@ export type RasterCommandRefusalCode =
   | 'background-layer'
   | 'hidden-layer'
   | 'not-raster'
+  | 'transformed-layer'
   | 'empty-selection'
   | 'filtered-text'
   | 'text-not-editable'

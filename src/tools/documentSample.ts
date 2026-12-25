@@ -1,7 +1,9 @@
 /**
  * Sample All Layers: the pixels an edit READS come from the visible document composite, while the
  * pixels it WRITES stay on the active layer. The Smudge tool picks colour up from it; the Paint
- * Bucket's All Layers finds its region in it (`createAllLayersFillMask` in `fill.ts`).
+ * Bucket's All Layers finds its region in it (`createAllLayersFillMask` in `fill.ts`); the Clone
+ * Stamp's Sample copies from it, where Current & Below composites only up to the painted layer
+ * (`documentSampleStack`).
  *
  * Adobe's Smudge options: "Sample All Layers: Smudges by using color data from all visible layers.
  * If this is deselected, the Smudge tool uses colors from only the active layer." (Photoshop CS3
@@ -32,22 +34,43 @@ export type DocumentSample = Readonly<{
 }>;
 
 /**
+ * Where a live stroke keeps the composite's pixels: its first render reads them back, and every later
+ * preview and the commit reuse them. The gesture owns it and drops it when the stroke ends. A replay
+ * has none, and reads once for its one history entry.
+ */
+export type DocumentSampleReadback = { pixels?: ImageData };
+
+/**
  * Whether a recorded raster-processor edit reads from the document composite. A version-2 Smudge
  * stroke stamped with `sampleAllLayers: true` does (the version-1 renderer predates the option), and
- * so does a Paint Bucket fill stamped with it. Every record without the field keeps reading its own
- * layer.
+ * so does a Paint Bucket fill stamped with it, and a Clone Stamp stroke stamped with either composite
+ * `sample`. Every record without the field keeps reading its own layer.
  *
  * Takes plain record fields so the pure durable reducer can ask without importing the tool
  * registry.
  */
 export const requiresDocumentSample = (args: Readonly<Record<string, unknown>> | null | undefined): boolean =>
-  args?.sampleAllLayers === true &&
-  (args.toolName === 'paint-bucket' || (args.toolName === 'smudge' && args.algorithm === 2));
+  (args?.sampleAllLayers === true &&
+    (args.toolName === 'paint-bucket' || (args.toolName === 'smudge' && args.algorithm === 2))) ||
+  (args?.toolName === 'clone-stamp' && (args.sample === 'current-and-below' || args.sample === 'all-layers'));
+
+/**
+ * The layers that composite is built from, out of `bottomToTop` (every layer in stacking order).
+ * Current & Below stops at the painted layer, inclusive; every other reading takes them all.
+ */
+export const documentSampleStack = <T>(
+  bottomToTop: T[],
+  args: Readonly<Record<string, unknown>>,
+  isPainted: (layer: T) => boolean
+): T[] =>
+  args.toolName === 'clone-stamp' && args.sample === 'current-and-below'
+    ? bottomToTop.slice(0, bottomToTop.findIndex(isPainted) + 1)
+    : bottomToTop;
 
 /** The error every path raises when a stroke that must read the composite was given none. */
 export class DocumentSampleMissingError extends Error {
   constructor(toolName: string) {
-    super(`${toolName}: Sample All Layers stroke replayed without a document composite`);
+    super(`${toolName}: a stroke that samples other layers was replayed without a document composite`);
     this.name = 'DocumentSampleMissingError';
   }
 }

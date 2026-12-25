@@ -63,6 +63,7 @@ const getHardness = () => screen.getByLabelText('Hardness') as HTMLInputElement;
 const getOpacity = () => screen.getByLabelText('Opacity') as HTMLInputElement;
 const getFlow = () => screen.getByLabelText('Flow') as HTMLInputElement;
 const getAligned = () => screen.getByLabelText('Aligned') as HTMLInputElement;
+const getSample = () => screen.getByLabelText('Sample') as HTMLSelectElement;
 
 /** The visible caption of the control, label text plus live readout. */
 const caption = (control: HTMLElement) => control.parentElement?.textContent ?? '';
@@ -98,14 +99,31 @@ describe('CloneStamp toolbar', () => {
     vi.unstubAllGlobals();
   });
 
-  it('renders exactly the five controls the clone-stamp args can hold', () => {
+  it('renders exactly the six controls the clone-stamp args can hold', () => {
     render(<CloneStamp />);
 
-    // The source is an alt-clicked point, not a preference. Photoshop's Mode, Sample and
-    // Brush Preset Picker have no field here, so no select and no second checkbox.
+    // The source is an alt-clicked point, not a preference. Photoshop's Mode and Brush Preset
+    // Picker have no field here, so the one select is Sample and there is no second checkbox.
     expect(screen.getAllByRole('slider')).toHaveLength(4);
     expect(screen.getAllByRole('checkbox')).toHaveLength(1);
-    expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+    expect(screen.getByRole('combobox')).toHaveAccessibleName('Sample');
+  });
+
+  it('offers Photoshop’s three Sample choices, Current Layer first, and writes the chosen one', () => {
+    render(<CloneStamp />);
+    const sample = screen.getByRole('combobox', { name: 'Sample' }) as HTMLSelectElement;
+
+    expect(sample).toHaveValue('current-layer');
+    expect(Array.from(sample.options, (option) => option.text)).toEqual([
+      'Current Layer',
+      'Current & Below',
+      'All Layers',
+    ]);
+
+    fireEvent.change(sample, { target: { value: 'current-and-below' } });
+
+    expect(mockPatchToolArgs).toHaveBeenCalledExactlyOnceWith('clone-stamp', { sample: 'current-and-below' });
+    expect(sample).toHaveValue('current-and-below');
   });
 
   it('renders the seeded default on every control', () => {
@@ -336,7 +354,7 @@ describe('CloneStamp toolbar', () => {
     it('gives every control a stable accessible name that does not move with the readout', () => {
       render(<CloneStamp />);
 
-      for (const name of ['Size', 'Hardness', 'Opacity', 'Flow', 'Aligned']) {
+      for (const name of ['Size', 'Hardness', 'Opacity', 'Flow', 'Aligned', 'Sample']) {
         expect(screen.getByLabelText(name), name).toBeInTheDocument();
       }
 
@@ -361,7 +379,7 @@ describe('CloneStamp toolbar', () => {
     it('keeps every control reachable in tab order', () => {
       render(<CloneStamp />);
 
-      for (const get of [getSize, getHardness, getOpacity, getFlow, getAligned]) {
+      for (const get of [getSize, getHardness, getOpacity, getFlow, getAligned, getSample]) {
         const control = get();
         expect(control.tabIndex).toBeGreaterThanOrEqual(0);
         control.focus();

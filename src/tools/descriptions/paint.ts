@@ -801,7 +801,7 @@ export const paintDescriptions: Record<
     summary:
       'Stamps a sampled source onto the destination: Alt/Option-click to set the source point, then drag to paint the sampled pixels into the active layer.',
     purpose:
-      'The Clone Stamp copies pixels from a source location and paints them at the destination. Aligned keeps the sampled offset continuous across successive strokes; with Aligned off, each stroke starts again from the Alt/Option-clicked source. Opacity caps the stroke, while Flow controls per-dab build-up beneath that ceiling. THIS APP implements both controls separately. Sample chooses which layers the source is read from (missing here). Mode is the blend mode for the stamped pixels (missing). Airbrush keeps stamping while stationary (missing). Ignore Adjustment Layers skips adjustment layers when sampling (missing). Clone Source panel manages multiple sources (missing).',
+      'The Clone Stamp copies pixels from a source location and paints them at the destination. Aligned keeps the sampled offset continuous across successive strokes; with Aligned off, each stroke starts again from the Alt/Option-clicked source. Opacity caps the stroke, while Flow controls per-dab build-up beneath that ceiling. THIS APP implements both controls separately. Sample chooses which layers the source is read from, and this app offers it. Mode is the blend mode for the stamped pixels (missing). Airbrush keeps stamping while stationary (missing). Ignore Adjustment Layers skips adjustment layers when sampling (missing). Clone Source panel manages multiple sources (missing).',
     options: [
       {
         control: 'Tool Preset Picker',
@@ -860,8 +860,9 @@ export const paintDescriptions: Record<
       {
         control: 'Sample',
         detail:
-          'A dropdown: Current Layer, Current & Below, All Layers. Default Current Layer. This app renders no Sample control. Only samples the active layer (sourceData copied from active layer bitmap).',
-        status: 'missing',
+          'A dropdown: Current Layer, Current & Below, All Layers. Default Current Layer. The source is read from the chosen layers as they were when the stroke began; paint lands on the active layer only.',
+        status: 'present',
+        appRef: 'src/components/ToolbarsRight/CloneStamp/CloneStamp.tsx',
       },
       {
         control: 'Ignore Adjustment Layers',
@@ -947,7 +948,7 @@ export const paintDescriptions: Record<
       'src/components/Common/AppKeyboardShortcuts.tsx',
     ],
     appNotes:
-      'The app requires an Alt/Option-clicked source and a writable active raster layer; no source refuses the gesture, and bedrock or locked layers cannot be painted. A stroke previews on pointer move and commits one raster history action on release, respecting the active selection. Aligned advances the sampled source by each committed stroke displacement. With Aligned off, each new stroke returns to the original Alt/Option source. New actions persist per-stroke `samplingOffset` for deterministic history replay; legacy actions without that field retain their original offset calculation. Opacity controls the maximum source-over coverage, while the separate 1–100% Flow slider accumulates per-dab coverage up to Opacity; historical actions without Flow retain their original renderer. Size is limited to the app slider range (1–500 px), not Photoshop’s larger maximum. Sample is not exposed and reads the active layer only. Mode, Airbrush, Ignore Adjustment Layers, Clone Source panel, Brush Preset Picker, pressure controls, Smoothing and Brush Angle are absent. The app exposes Hardness and an Aligned checkbox. `S`, `[`, `]`, `0` and `1` are bound to the Clone Stamp.',
+      'The app requires an Alt/Option-clicked source and a writable active raster layer; no source refuses the gesture, and bedrock or locked layers cannot be painted. A stroke previews on pointer move and commits one raster history action on release, respecting the active selection. Aligned advances the sampled source by each committed stroke displacement. With Aligned off, each new stroke returns to the original Alt/Option source. New actions persist per-stroke `samplingOffset` for deterministic history replay; legacy actions without that field retain their original offset calculation. Opacity controls the maximum source-over coverage, while the separate 1–100% Flow slider accumulates per-dab coverage up to Opacity; historical actions without Flow retain their original renderer. Size is limited to the app slider range (1–500 px), not Photoshop’s larger maximum. Sample, Current Layer by default, can instead read the visible composite up to the active layer or all of it; a read off the document takes its nearest edge pixel, and both composite modes refuse a transformed active layer and a document over the pixel budget. Mode, Airbrush, Ignore Adjustment Layers, Clone Source panel, Brush Preset Picker, pressure controls, Smoothing and Brush Angle are absent. The app exposes Hardness and an Aligned checkbox. `S`, `[`, `]`, `0` and `1` are bound to the Clone Stamp.',
     sources: [
       'https://helpx.adobe.com/photoshop/using/tool-techniques/clone-stamp-tool.html',
       'https://helpx.adobe.com/photoshop/desktop/repair-retouch/clean-restore-images/clone-parts-of-an-image.html',
