@@ -505,6 +505,26 @@ export class AssetRegistry {
     return lease;
   }
 
+  /** Read-only view of every raster this registry holds, for a memory census. Takes no lease and copies no pixels. */
+  censusHoldings() {
+    return {
+      assets: [...this.assets.values()].map((entry) => ({
+        bitmap: entry.bitmap,
+        documentId: entry.record.documentId,
+        baselineDocumentIds: [...entry.baselineDocuments],
+        retainCount: entry.retainCount,
+      })),
+      cache: [...this.cache.values()].map((entry) => ({
+        bitmap: entry.bitmap,
+        documentId: entry.documentId,
+        metadata: entry.metadata,
+        retainCount: entry.retainCount,
+      })),
+      pendingMaterializations: this.pendingMaterializations.size,
+      releaseFailures: this.failedReleases.length,
+    };
+  }
+
   /**
    * The most recent document release callbacks, and bitmap closes during eviction for a new materialization, that
    * threw (bounded, oldest dropped). Never cleared by dispose.
