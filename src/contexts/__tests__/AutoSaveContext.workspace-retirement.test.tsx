@@ -345,11 +345,19 @@ describe('the recovery copy across workspace transitions', () => {
     expect(stored()).toBe('a-pixels');
   });
 
-  // Today A has no copy until it is edited again: its version still counts as stored, so nothing rewrites it.
-  it.fails('still has a copy of a dirty photo after switching back to it', async () => {
+  it('still has a copy of a dirty photo after switching back to it', async () => {
     const h = await storedA();
     await addB(h, false);
     await switchTo(h, 'a');
+    await advance(30_000);
+    expect(stored()).toBe('a-pixels');
+  });
+
+  it('writes a photo again when it is switched back to while its earlier write is still held', async () => {
+    const { h, release } = await pendingA();
+    await addB(h, false);
+    await switchTo(h, 'a');
+    await release();
     await advance(30_000);
     expect(stored()).toBe('a-pixels');
   });
