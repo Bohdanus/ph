@@ -2,7 +2,11 @@ import { act, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { constrainRulerAngle, RULER_ENDPOINT_HIT_RADIUS, type RulerMeasurement } from '../../../tools/ruler.ts';
-import { resetRulerMeasurementForTest, useRulerMeasurement } from '../../../tools/ruler-measurement-store.ts';
+import {
+  resetRulerMeasurementForTest,
+  restoreRulerMeasurement,
+  useRulerMeasurement,
+} from '../../../tools/ruler-measurement-store.ts';
 import { RulerToolArea } from '../RulerToolArea.tsx';
 
 const h = vi.hoisted(() => ({
@@ -822,6 +826,24 @@ describe('RulerToolArea', () => {
 
       fireEvent.keyDown(window, { key: 'Escape' });
       expect(lineAt(el)).toBeNull();
+    });
+
+    it('a gesture held while another photo is shown neither moves nor replaces the line of that photo', () => {
+      const { container: el, unmount } = renderArea();
+      drawStanding(el);
+      hold(el, { x: 300, y: 100 }, { x: 380, y: 260 });
+      const other = { start: { x: 1, y: 2 }, end: { x: 3, y: 4 } };
+      const frameKey = JSON.stringify(['document-b', 0, 0, 800, 600]);
+      act(() => restoreRulerMeasurement({ measurement: other, frameKey }));
+
+      pointer(500, 500);
+      fireEvent.pointerMove(areaOf(el), { pointerId: 1 });
+      expect(lineAt(el)).toEqual(other);
+
+      unmount();
+      storeState.documentId = 'document-b';
+      const { container: again } = renderArea();
+      expect(lineAt(again)).toEqual(other);
     });
 
     it('leaves no line behind when the first gesture is a plain click or is cancelled', () => {

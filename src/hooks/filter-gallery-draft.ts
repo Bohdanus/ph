@@ -155,14 +155,16 @@ export type FilterGalleryDraftOwner = Readonly<{
    * slot in the same document (`ownsPreviewSlot`); otherwise `null`.
    */
   preview: () => LayerPreviewRecord | null;
+  /** Whether there is a draft to lose. An owner without this holds one for as long as it is registered. */
+  holdsDraft?: () => boolean;
 }>;
 
 /** The open galleries and filter dialogs, for the commands that must not commit a draft. */
 const draftOwners = new Set<FilterGalleryDraftOwner>();
 
-/** Whether a gallery or filter dialog currently owns an unsettled draft. */
+/** Whether a gallery or filter dialog currently owns an unsettled draft. An open gallery with no filter in it does not. */
 export function hasFilterGalleryDraftOwners(): boolean {
-  return draftOwners.size > 0;
+  return [...draftOwners].some((owner) => owner.holdsDraft?.() ?? true);
 }
 
 /** Registers a mounted gallery or an open filter dialog; returns the unregister function. */

@@ -95,6 +95,13 @@ export type StoreWorkspaceHost = Readonly<{
    * frees them; once the photo is live they belong to the display.
    */
   stageSurfaces?: (photo: DocumentSlice) => Readonly<{ cancel: () => void }>;
+  /**
+   * Reads what the live photo has on screen beyond its document (the view, the measurements) and returns the function that puts it
+   * back. It is kept while the photo is parked and dropped when the photo closes; it is never saved.
+   */
+  capturePhotoView?: () => () => void;
+  /** Clears the same things, for a photo that has none of its own yet. */
+  resetPhotoView?: () => void;
   /** Resolves when the photo is on screen, or can no longer get there. Default: at once. */
   afterPaint?: (documentId: string) => Promise<void>;
 }>;
@@ -191,6 +198,15 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
   let releasePreparing: (() => void) | null = null;
   /** Documents whose release failed. The store keeps them parked and refuses to make them live again. */
   const failedReleases = new Set<string>();
+  /** Puts back what each parked photo had on screen, by document id. */
+  const parkedViews = new Map<string, () => void>();
+  /** Another photo has become live: shows what it had on screen, or a clean start. `departed` is the photo it replaced. */
+  function exchangeView(arrivedId: string, departed?: Readonly<{ documentId: string; view?: () => void }>): void {
+    if (departed?.view) parkedViews.set(departed.documentId, departed.view);
+    const restore = parkedViews.get(arrivedId) ?? host.resetPhotoView;
+    parkedViews.delete(arrivedId);
+    restore?.();
+  }
   const canTransition = () => host.canTransition?.() ?? true;
   /** Makes a prepared photo live and proves that the store took it. Throws otherwise, inside the switch's transaction. */
   function publishLive(incoming: DocumentSlice, target: SessionRecord<PhotoSlot>): void {
@@ -227,13 +243,16 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       if (live.documentId !== outgoing.data.documentId) throw new Error('the live photo is not the active session');
       // Save the slice the outgoing photo leaves with BEFORE the store switches, so nothing that can throw runs after it has.
       registry.update(outgoing.id, { data: captureDocumentSlice(live) });
+      const view = host.capturePhotoView?.();
       publishLive(incoming, target);
+      exchangeView(incoming.documentId, { documentId: live.documentId, view });
     },
     publishFromEmpty: (incoming, target) => {
       if (activating !== target.id)
         throw new Error('a photo leaves the workspace shell only through activateFromShell');
       if (!canTransition()) throw new Error('document transition is busy');
       publishLive(incoming, target);
+      exchangeView(incoming.documentId);
     },
   });
 
@@ -297,6 +316,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       try {
         host.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId } });
         failedReleases.delete(documentId);
+        parkedViews.delete(documentId);
       } catch (error) {
         failedReleases.add(documentId);
         throw error;
@@ -338,6 +358,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     }
     // An import still decoding was asked for on the photo that just left; it may not publish into the shell.
     overtakeDocumentImports();
+    host.resetPhotoView?.();
     // A step of its own: a release that fails must not undo the park, since the store cannot make this photo live again.
     try {
       if (!closeParked(record.id, documentId)) return { ok: false, reason: 'closed' };
@@ -448,6 +469,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       }
       if (host.getCurrentState().documentId === record.data.documentId) return { ok: false, reason: 'store-refused' };
       workspace.close(record.id);
+      host.resetPhotoView?.();
       return { ok: true, closedId: record.id, activeId: null };
     }
     const neighbor = closeNeighbor(record.id);
@@ -572,6 +594,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       const taken = new Set([before.documentId, ...snapshot.sessions.map((session) => session.data.documentId)]);
       if (taken.has(request.payload.documentId)) return { ok: false, reason: 'duplicate-document' };
       const outgoing = captureDocumentSlice(before);
+      const departed = { documentId: before.documentId, view: host.capturePhotoView?.() };
       // REPLACE_DOCUMENT spreads updates over the live state. Start document-owned fields empty before applying the new
       // photo's explicit payload, so omitted fields cannot leak from the outgoing photo. Shared workspace state stays intact.
       const updates = {
@@ -597,6 +620,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
         const now = host.getCurrentState();
         if (now.documentId === request.payload.documentId && now.documentId !== before.documentId) {
           workspace.openActive({ label: request.label, data: livePhotoSlot(now) }, { id: active.id, data: outgoing });
+          exchangeView(now.documentId, departed);
         }
         throw error;
       }
@@ -605,6 +629,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
         return { ok: false, reason: 'store-refused' };
       }
       const data = livePhotoSlot(now);
+      exchangeView(now.documentId, departed);
       return {
         ok: true,
         sessionId: workspace.openActive({ label: request.label, data }, { id: active.id, data: outgoing }),

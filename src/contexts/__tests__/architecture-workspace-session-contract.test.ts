@@ -1085,7 +1085,7 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
   ],
   'src/contexts/view-state.ts viewStateRef': [
     'session-scoped-required',
-    'one shared view-state box for whichever document is displayed, while view state is session data; needs owner decision on how activation swaps it',
+    'one shared view-state box for whichever document is displayed; the workspace swaps its transform on activation and keeps a parked one per document',
   ],
   'src/filters/filter-admission.ts activeProfile': [
     'app-global',
@@ -1143,6 +1143,10 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'session-gated',
     'the open galleries and filter dialogs of the active session only, consulted by commands that must not commit a draft',
   ],
+  'src/hooks/layer-work.ts running': [
+    'session-gated',
+    'pastes, merges and conversions in flight, each with its document id: activation, close and add are refused while the live one has any',
+  ],
   'src/hooks/useFilterDialog.ts rememberedParams': [
     'app-global',
     "each filter's last OK values for the life of the app, never stored and not tied to a document",
@@ -1158,15 +1162,15 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
   ],
   'src/tools/color-sampler-store.ts current': [
     'session-scoped-required',
-    'one sampler list for the displayed document, dropped when the frame identity changes rather than kept per session (needs owner decision)',
+    'one sampler list for the displayed document, dropped when the frame identity changes; the workspace swaps it on activation',
   ],
   'src/tools/color-sampler-store.ts epoch': [
     'session-scoped-required',
-    'bumps when the samplers are dropped for another frame; follows the sampler list (needs owner decision)',
+    'bumps when the samplers are dropped or swapped; follows the sampler list',
   ],
   'src/tools/color-sampler-store.ts frameKey': [
     'session-scoped-required',
-    'the frame identity the sampler list belongs to; follows the sampler list (needs owner decision)',
+    'the frame identity the sampler list belongs to; swapped with the sampler list',
   ],
   'src/tools/color-sampler-store.ts listeners': ['app-global', 'subscribers to the sampler store'],
   'src/tools/filter.ts lastBackend': [
@@ -1179,11 +1183,15 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
   ],
   'src/tools/ruler-measurement-store.ts current': [
     'session-scoped-required',
-    'one measuring line for the displayed document, dropped when the document id or frame changes rather than kept per session (needs owner decision)',
+    'one measuring line for the displayed document, dropped when the document id or frame changes; the workspace swaps it on activation',
+  ],
+  'src/tools/ruler-measurement-store.ts epoch': [
+    'session-scoped-required',
+    'bumps when the line is dropped or swapped; follows the line',
   ],
   'src/tools/ruler-measurement-store.ts frameKey': [
     'session-scoped-required',
-    'the document and frame identity the line belongs to; follows the line (needs owner decision)',
+    'the document and frame identity the line belongs to; swapped with the line',
   ],
   'src/tools/ruler-measurement-store.ts listeners': ['app-global', 'subscribers to the ruler store'],
   'src/tools/settings.ts savedArgsPerFigure': [
@@ -1390,7 +1398,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const containers = moduleLevelContainers();
     expect(containers.filter((c) => !Object.hasOwn(MODULE_CONTAINERS, c))).toEqual([]);
     expect(Object.keys(MODULE_CONTAINERS).filter((c) => !containers.includes(c))).toEqual([]);
-    expect(containers.length).toBe(44);
+    expect(containers.length).toBe(46);
   });
 
   it('the known mutable tables are still declared in source', () => {
