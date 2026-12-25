@@ -491,6 +491,12 @@ const REVIEWED = {
       'Git and hook fixtures use temporary repositories; review child cwd and any environment passed to subprocesses.',
     patterns: `filesystem-write:mkdtempSync=15 filesystem-write:mkdirSync=6 filesystem-write:rmSync=19 filesystem-write:writeFileSync=39 subprocess:execFileSync=1 subprocess:spawnSync=50`,
   },
+  'main-worktree-guard-recipe.test.mjs': {
+    scope:
+      "Each case creates disposable Git repositories and a linked worktree under a unique OS temporary directory, points TMPDIR at that directory so the recipe's unique patch directory lands there, runs the guard's printed recipe through bash and Git only inside those fixtures with every GIT_ variable removed from the environment, and removes the directory in finally; the refusal text is produced from a working directory that is not a repository, so no real checkout, index, ref, network or database is read or touched.",
+    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=6 filesystem-write:rmSync=6 filesystem-write:writeFileSync=12 subprocess:spawnSync=2`,
+  },
+
   'agent-commit-profile.test.mjs': {
     scope:
       'Each case creates and removes a disposable Git repository and linked task worktree under a unique OS temporary directory, copies scripts and hooks there, and runs real Git commits, merges and ref updates only in that fixture. Its node_modules link points to installed dependencies for module resolution; no production refs, network or database are touched.',
