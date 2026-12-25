@@ -19,7 +19,7 @@ const state = vi.hoisted(() => ({
   toolArgs: {
     toolName: 'healing-brush',
     source: { x: 50, y: 50 },
-    alignedSource: null as { x: number; y: number } | null,
+    alignedOffset: null as { x: number; y: number } | null,
     aligned: true,
     points: [] as { x: number; y: number }[],
     size: 20,
@@ -137,7 +137,7 @@ describe('HealingBrushToolArea', () => {
     state.toolArgs = {
       toolName: 'healing-brush',
       source: { x: 50, y: 50 },
-      alignedSource: null,
+      alignedOffset: null,
       aligned: true,
       points: [] as { x: number; y: number }[],
       size: 20,
@@ -211,7 +211,7 @@ describe('HealingBrushToolArea', () => {
 
       expect(state.patchToolArgs).toHaveBeenCalledWith('healing-brush', {
         source: { x: 100, y: 100 },
-        alignedSource: { x: 100, y: 100 },
+        alignedOffset: null,
       });
       expect(paintStrokeHandlers.onPointerDown).not.toHaveBeenCalled();
       expect(state.tempUpdateLayer).not.toHaveBeenCalled();
@@ -262,7 +262,7 @@ describe('HealingBrushToolArea', () => {
       expect(paintStrokeHandlers.onPointerUp).toHaveBeenCalled();
     });
 
-    it('uses one aligned sampling offset for preview and commit, then advances it for the next stroke', async () => {
+    it('uses one aligned sampling offset for preview and commit, and keeps it for the next stroke', async () => {
       renderArea();
       const callbacks = strokeCallbacks();
       const firstStroke = [
@@ -278,8 +278,8 @@ describe('HealingBrushToolArea', () => {
       const firstCommitArgs = state.updateLayerByTool.mock.calls[0]?.[0].toolArgs;
       expect(previewArgs).toMatchObject({ samplingOffset: { x: -50, y: -50 }, aligned: true });
       expect(firstCommitArgs).toMatchObject({ samplingOffset: { x: -50, y: -50 }, aligned: true });
-      expect(firstCommitArgs).not.toHaveProperty('alignedSource');
-      expect(state.patchToolArgs).toHaveBeenCalledWith('healing-brush', { alignedSource: { x: 60, y: 70 } });
+      expect(firstCommitArgs).not.toHaveProperty('alignedOffset');
+      expect(state.patchToolArgs).toHaveBeenCalledWith('healing-brush', { alignedOffset: { x: -50, y: -50 } });
 
       const secondStroke = [
         { x: 200, y: 200 },
@@ -288,12 +288,12 @@ describe('HealingBrushToolArea', () => {
       callbacks.onStart?.(secondStroke);
       callbacks.onMove(secondStroke);
       expect(state.tempUpdateLayer.mock.calls[1]?.[0].toolArgs).toMatchObject({
-        samplingOffset: { x: -140, y: -130 },
+        samplingOffset: { x: -50, y: -50 },
         aligned: true,
       });
     });
 
-    it('advances the aligned source only after an accepted write', async () => {
+    it('establishes the aligned offset only after an accepted write', async () => {
       renderArea();
       const callbacks = strokeCallbacks();
       const points = [
@@ -323,44 +323,121 @@ describe('HealingBrushToolArea', () => {
         samplingOffset: { x: -150, y: -150 },
       });
       await callbacks.onCommit(next);
-      expect(state.patchToolArgs).toHaveBeenCalledExactlyOnceWith('healing-brush', { alignedSource: { x: 60, y: 55 } });
+      expect(state.patchToolArgs).toHaveBeenCalledExactlyOnceWith('healing-brush', {
+        alignedOffset: { x: -150, y: -150 },
+      });
     });
 
-    it.each(['source', 'stroke', 'layer'] as const)(
-      'does not overwrite a newer %s after a pending write',
-      async (change) => {
-        const view = renderArea();
-        const callbacks = strokeCallbacks();
-        const points = [
-          { x: 100, y: 100 },
-          { x: 110, y: 120 },
-        ];
-        let settle!: (accepted: boolean) => void;
-        state.updateLayerByTool.mockReturnValueOnce(
-          new Promise<boolean>((resolve) => {
-            settle = resolve;
-          })
-        );
+    it('reads at the first offset when the next stroke starts before the first write lands', async () => {
+      renderArea();
+      const callbacks = strokeCallbacks();
+      let settle!: (accepted: boolean) => void;
+      state.updateLayerByTool.mockReturnValueOnce(
+        new Promise<boolean>((resolve) => {
+          settle = resolve;
+        })
+      );
+      const first = [
+        { x: 100, y: 100 },
+        { x: 110, y: 120 },
+      ];
+      callbacks.onStart?.(first);
+      const pending = callbacks.onCommit(first);
+      const second = [
+        { x: 200, y: 200 },
+        { x: 210, y: 205 },
+      ];
+      callbacks.onStart?.(second);
+      callbacks.onMove(second);
+      expect(state.tempUpdateLayer.mock.calls.at(-1)?.[0].toolArgs).toMatchObject({
+        samplingOffset: { x: -50, y: -50 },
+      });
+      await callbacks.onCommit(second);
+      settle(true);
+      await pending;
+      expect(state.patchToolArgs).toHaveBeenCalledExactlyOnceWith('healing-brush', {
+        alignedOffset: { x: -50, y: -50 },
+      });
+    });
+
+    it.each(['source', 'layer'] as const)('does not overwrite a newer %s after a pending write', async (change) => {
+      const view = renderArea();
+      const callbacks = strokeCallbacks();
+      const points = [
+        { x: 100, y: 100 },
+        { x: 110, y: 120 },
+      ];
+      let settle!: (accepted: boolean) => void;
+      state.updateLayerByTool.mockReturnValueOnce(
+        new Promise<boolean>((resolve) => {
+          settle = resolve;
+        })
+      );
+      callbacks.onStart?.(points);
+      callbacks.onMove(points);
+      const pending = callbacks.onCommit(points);
+      expect(state.patchToolArgs).not.toHaveBeenCalled();
+      if (change === 'source') {
+        fireEvent.pointerDown(view.toolArea, { altKey: true, button: 0, pointerId: 2, clientX: 80, clientY: 90 });
+      } else {
+        state.activeLayerId = null;
+        view.rerender(<HealingBrushToolArea className="test-healing-brush" overlayCtxRef={{ current: null }} />);
+      }
+      const calls = state.patchToolArgs.mock.calls.length;
+      settle(true);
+      await pending;
+      expect(state.patchToolArgs).toHaveBeenCalledTimes(calls);
+      expect(state.cancelLayerPreview).not.toHaveBeenCalled();
+    });
+
+    it('publishes the offset of an accepted write although a newer stroke has started', async () => {
+      renderArea();
+      const callbacks = strokeCallbacks();
+      let settle!: (accepted: boolean) => void;
+      state.updateLayerByTool.mockReturnValueOnce(
+        new Promise<boolean>((resolve) => {
+          settle = resolve;
+        })
+      );
+      const points = [{ x: 100, y: 100 }];
+      callbacks.onStart?.(points);
+      const pending = callbacks.onCommit(points);
+      callbacks.onStart?.([{ x: 200, y: 200 }]);
+      settle(true);
+      await pending;
+      expect(state.patchToolArgs).toHaveBeenCalledExactlyOnceWith('healing-brush', {
+        alignedOffset: { x: -50, y: -50 },
+      });
+    });
+
+    it('fixes no offset when every write behind it is refused', async () => {
+      renderArea();
+      const callbacks = strokeCallbacks();
+      const settlers: ((accepted: boolean) => void)[] = [];
+      const refuseLater = () =>
+        new Promise<boolean>((resolve) => {
+          settlers.push(resolve);
+        });
+      state.updateLayerByTool.mockReturnValueOnce(refuseLater()).mockReturnValueOnce(refuseLater());
+      const press = (x: number) => {
+        const points = [{ x, y: x }];
         callbacks.onStart?.(points);
         callbacks.onMove(points);
-        const pending = callbacks.onCommit(points);
-        expect(state.patchToolArgs).not.toHaveBeenCalled();
-        if (change === 'source') {
-          fireEvent.pointerDown(view.toolArea, { altKey: true, button: 0, pointerId: 2, clientX: 80, clientY: 90 });
-        } else if (change === 'stroke') {
-          callbacks.onStart?.([{ x: 200, y: 200 }]);
-          callbacks.onMove([{ x: 200, y: 200 }]);
-        } else {
-          state.activeLayerId = null;
-          view.rerender(<HealingBrushToolArea className="test-healing-brush" overlayCtxRef={{ current: null }} />);
-        }
-        const calls = state.patchToolArgs.mock.calls.length;
-        settle(true);
-        await pending;
-        expect(state.patchToolArgs).toHaveBeenCalledTimes(calls);
-        expect(state.cancelLayerPreview).not.toHaveBeenCalled();
-      }
-    );
+        return callbacks.onCommit(points);
+      };
+
+      const first = press(100);
+      const second = press(200);
+      settlers[0]!(false);
+      await first;
+      settlers[1]!(false);
+      await second;
+      await press(300);
+
+      expect(state.updateLayerByTool.mock.calls[2]?.[0].toolArgs).toMatchObject({
+        samplingOffset: { x: -250, y: -250 },
+      });
+    });
 
     it('uses the latest tool patch callback after a pending write', async () => {
       const view = renderArea();
@@ -386,7 +463,7 @@ describe('HealingBrushToolArea', () => {
         await pending;
         expect(oldPatch).not.toHaveBeenCalled();
         expect(state.patchToolArgs).toHaveBeenCalledExactlyOnceWith('healing-brush', {
-          alignedSource: { x: 60, y: 70 },
+          alignedOffset: { x: -50, y: -50 },
         });
       } finally {
         state.patchToolArgs = oldPatch;
@@ -423,7 +500,7 @@ describe('HealingBrushToolArea', () => {
       state.toolArgs = {
         ...state.toolArgs,
         aligned: false,
-        alignedSource: { x: 200, y: 200 },
+        alignedOffset: { x: 100, y: 100 },
       };
       renderArea();
       const callbacks = strokeCallbacks();
@@ -445,7 +522,7 @@ describe('HealingBrushToolArea', () => {
       state.toolArgs = {
         ...state.toolArgs,
         aligned: false,
-        alignedSource: { x: 80, y: 80 },
+        alignedOffset: { x: -20, y: -20 },
       };
       const view = renderArea();
       let callbacks = strokeCallbacks();

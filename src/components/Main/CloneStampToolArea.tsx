@@ -2,6 +2,7 @@ import { type PointerEvent, type RefObject, useCallback, useEffect, useRef, useS
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
+import { useAlignedOffset } from '../../hooks/useAlignedOffset.ts';
 import { usePaintStroke } from '../../hooks/usePaintStroke.ts';
 import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
 import { processorPresentationBounds } from '../../contexts/presentation-evaluator.ts';
@@ -192,25 +193,29 @@ const drawCloneSourceMarker = (
  * which is why the two live in different code paths and cannot be confused.
  */
 export const CloneStampToolArea = ({ className, overlayCtxRef }: cloneStampToolAreaProps) => {
-  const [
-    { containerRef, activeLayerId, layers, totalSize, documentFrame: currentFrame, selections, activeSelectionId },
-  ] = useStore();
+  const [store] = useStore();
+  const { containerRef, activeLayerId, layers, totalSize, selections, activeSelectionId, documentId } = store;
+  const { documentFrame: currentFrame } = store;
   const documentFrame = currentFrame ?? documentFrameFromSize(totalSize);
   const { tempUpdateLayer, updateLayerByTool, cancelLayerPreview } = useLayers();
   const { toolArgs, patchToolArgs } = useCurrentTool();
 
   const args = toolArgs as CloneStampToolArgs;
   const activeLayer = activeLayerId ? layers[activeLayerId] : undefined;
-  const alignedSourceRef = useRef<Point | null>(args.alignedSource ?? args.source);
-
-  useEffect(() => {
-    alignedSourceRef.current = args.alignedSource ?? args.source;
-  }, [args.alignedSource, args.source]);
+  const alignedOffset = useAlignedOffset({
+    stored: args.alignedOffset,
+    source: args.source,
+    scope: JSON.stringify([documentId, activeLayerId]),
+    active: args.toolName === 'clone-stamp',
+    publish: (offset) => patchToolArgs('clone-stamp', { alignedOffset: offset }),
+  });
+  /** The offset this stroke was pressed with: a write settling mid-drag must not move its source. */
+  const strokeOffsetRef = useRef<Point | null>(null);
 
   /**
    * Bedrock is the document's own backing image and is not addressable by a raster tool:
    * there is no layer to commit onto, so a stroke over it would have nowhere to go. A locked
-   * layer is also refused here, before a pointer gesture can move the aligned sampling point;
+   * layer is also refused here, before a pointer gesture can fix the aligned offset;
    * `useLayer` still enforces the same lock at preview and commit time.
    *
    * `source` is the final gate and it is the tool's own: with no source there is nothing to
@@ -318,9 +323,13 @@ export const CloneStampToolArea = ({ className, overlayCtxRef }: cloneStampToolA
     const strokeStart = points[0];
     if (!source || !activeLayer || !strokeStart) return null;
 
-    // Aligned continues from the last source point sampled by a committed stroke. With
-    // Aligned off, each new stroke starts at the original Alt/Option-clicked source.
-    const samplingSource = args.aligned ? (alignedSourceRef.current ?? args.alignedSource ?? source) : source;
+    // Aligned keeps the source-to-cursor offset that the first stroke after an Alt/Option-click
+    // fixed, wherever later strokes are pressed. Before that first stroke, and with Aligned off,
+    // the offset runs from this stroke's start to the clicked source.
+    const samplingOffset = (args.aligned ? strokeOffsetRef.current : null) ?? {
+      x: source.x - strokeStart.x,
+      y: source.y - strokeStart.y,
+    };
 
     // The presented raster's origin, not `pos`: a layer carrying a transform is handed a
     // buffer staged at its evaluated extent, and a rebase against `pos` would address a
@@ -328,19 +337,16 @@ export const CloneStampToolArea = ({ className, overlayCtxRef }: cloneStampToolA
     const origin = processorPresentationBounds(activeLayer);
 
     const processorArgs = { ...args, flow: normalizeCloneStampFlow(args.flow) };
-    // `alignedSource` is interactive options state. Only the resolved per-stroke offset is
+    // `alignedOffset` is interactive options state. Only the resolved per-stroke offset is
     // needed by the pure processor and durable history item.
-    delete processorArgs.alignedSource;
+    delete processorArgs.alignedOffset;
 
     return {
       ...processorArgs,
       source: documentPointToLayerLocal(source, origin),
       // Persist the exact offset for replay; older committed actions have no offset and
       // continue through the processor's legacy compatibility path.
-      samplingOffset: {
-        x: samplingSource.x - strokeStart.x,
-        y: samplingSource.y - strokeStart.y,
-      },
+      samplingOffset,
       points: documentPointsToLayerLocal(points, origin),
       ...(selectionSnapshotRef.current
         ? {
@@ -371,6 +377,7 @@ export const CloneStampToolArea = ({ className, overlayCtxRef }: cloneStampToolA
     {
       onStart: () => {
         previewLayerIdRef.current = activeLayerId;
+        strokeOffsetRef.current = alignedOffset.current();
         const activeSelection = getActiveSelection(selections ?? [], activeSelectionId ?? null);
         selectionSnapshotRef.current = activeSelection
           ? {
@@ -396,24 +403,13 @@ export const CloneStampToolArea = ({ className, overlayCtxRef }: cloneStampToolA
         selectionSnapshotRef.current = undefined;
         previewLayerIdRef.current = null;
 
-        if (args.aligned && args.source && points.length > 0) {
-          // Capture and publish the next source synchronously with pointer-up. The layer commit
-          // is awaited below; reading this ref after that await lets a later Alt-click race with
-          // the completed stroke and advance the newly selected source instead.
-          const samplingSource = alignedSourceRef.current ?? args.alignedSource ?? args.source;
-          const strokeStart = points[0]!;
-          const strokeEnd = points[points.length - 1]!;
-          const alignedSource = {
-            x: samplingSource.x + strokeEnd.x - strokeStart.x,
-            y: samplingSource.y + strokeEnd.y - strokeStart.y,
-          };
-          alignedSourceRef.current = alignedSource;
-          patchToolArgs('clone-stamp', { alignedSource });
-        }
+        const settleOffset =
+          args.aligned && layerArgs.samplingOffset ? alignedOffset.hold(layerArgs.samplingOffset) : null;
 
         // A fresh copy from the hook, so the history item this reaches does not alias a ref
         // the hook is about to reset.
-        await updateLayerByTool({ id: activeLayerId, toolArgs: layerArgs });
+        const accepted = await updateLayerByTool({ id: activeLayerId, toolArgs: layerArgs });
+        settleOffset?.(accepted);
       },
       onCancel: () => {
         selectionSnapshotRef.current = undefined;
@@ -438,8 +434,8 @@ export const CloneStampToolArea = ({ className, overlayCtxRef }: cloneStampToolA
       // canvas->document conversion is `canvasToDocumentPoint` — the same one
       // `usePaintStroke` applies to every stroke sample — and it is NOT duplicated here.
       const source = canvasToDocumentPoint(local, documentFrame);
-      alignedSourceRef.current = source;
-      patchToolArgs('clone-stamp', { source, alignedSource: source });
+      alignedOffset.reset();
+      patchToolArgs('clone-stamp', { source, alignedOffset: null });
       return;
     }
 
