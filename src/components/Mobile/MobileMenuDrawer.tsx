@@ -10,6 +10,8 @@ import { useLayers } from '../../contexts/useLayer.ts';
 import { useUnsavedChanges } from '../../contexts/UnsavedChangesContext.tsx';
 import { useModalA11y } from './useModalA11y.ts';
 import { useSecondPhotoOpen } from '../../contexts/second-photo-open-context.ts';
+import { useParkedShell } from '../../contexts/WorkspaceContext.tsx';
+import { PARKED_SHELL_NEW_OPEN_REASON } from '../Common/parked-shell-reason.ts';
 
 export interface MobileMenuDrawerProps {
   isOpen: boolean;
@@ -27,6 +29,7 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
   const { confirmDiscard } = useUnsavedChanges();
   const { theme, toggleTheme } = useTheme();
   const secondPhoto = useSecondPhotoOpen();
+  const parkedShell = useParkedShell();
   const panelRef = useRef<HTMLDivElement>(null);
 
   // The navigation menu has no text field and no key handling of its own, so it owns the
@@ -130,14 +133,33 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
         )}
 
         <div className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
-          <button type="button" onClick={handleNew} data-testid="mobile-menu-new-button" className={ITEM_CLASS}>
+          {parkedShell && (
+            <p className="px-3 pb-2 text-xs text-gray-600 dark:text-gray-400" id="mobile-menu-parked-reason">
+              {PARKED_SHELL_NEW_OPEN_REASON}
+            </p>
+          )}
+          <button
+            type="button"
+            disabled={parkedShell}
+            aria-describedby={parkedShell ? 'mobile-menu-parked-reason' : undefined}
+            onClick={handleNew}
+            data-testid="mobile-menu-new-button"
+            className={ITEM_CLASS}
+          >
             <span aria-hidden="true" className="text-lg">
               📄
             </span>
             <span>New Document...</span>
           </button>
 
-          <button type="button" onClick={handleOpen} data-testid="mobile-menu-open-button" className={ITEM_CLASS}>
+          <button
+            type="button"
+            disabled={parkedShell}
+            aria-describedby={parkedShell ? 'mobile-menu-parked-reason' : undefined}
+            onClick={handleOpen}
+            data-testid="mobile-menu-open-button"
+            className={ITEM_CLASS}
+          >
             <span aria-hidden="true" className="text-lg">
               📂
             </span>

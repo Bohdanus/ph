@@ -34,6 +34,7 @@ import { filterMenuGpuRefusal } from '../../hooks/filter-gpu-refusal.ts';
 import { useGpuState } from '../../hooks/useGpuState.ts';
 import { useSecondPhotoOpen } from '../../contexts/second-photo-open-context.ts';
 import { useParkedShell } from '../../contexts/WorkspaceContext.tsx';
+import { PARKED_SHELL_NEW_OPEN_REASON } from '../Common/parked-shell-reason.ts';
 import { getActiveSelection } from '../../util/selection.ts';
 import { FILTER_MENU, getFilterDefinition, type FilterMenuType } from '../../filters/filter-registry.ts';
 import FilterDialog from '../FilterDialog/FilterDialog.tsx';
@@ -516,11 +517,20 @@ const DesktopHeader = () => {
               className="absolute left-0 top-full z-10 m-0 min-w-[160px] list-none rounded bg-white py-2 shadow-lg dark:bg-gray-800"
               data-testid="header-file-menu"
             >
+              {parkedShell && (
+                <li
+                  className="max-w-[220px] px-4 py-1 text-xs text-gray-600 dark:text-gray-400"
+                  id="header-file-parked-reason"
+                >
+                  {PARKED_SHELL_NEW_OPEN_REASON}
+                </li>
+              )}
               <li>
                 <button
                   className="w-full bg-transparent px-4 py-1 text-left text-gray-800 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50 dark:text-gray-200 dark:hover:bg-gray-700"
                   type="button"
                   disabled={parkedShell}
+                  aria-describedby={parkedShell ? 'header-file-parked-reason' : undefined}
                   onClick={async () => {
                     try {
                       // Dismissing the menu is what activating an item means, so it happens
@@ -549,6 +559,7 @@ const DesktopHeader = () => {
                   className="w-full bg-transparent px-4 py-1 text-left text-gray-800 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50 dark:text-gray-200 dark:hover:bg-gray-700"
                   type="button"
                   disabled={parkedShell}
+                  aria-describedby={parkedShell ? 'header-file-parked-reason' : undefined}
                   onClick={async () => {
                     try {
                       // Same ordering rule as New above, and for the same reason: the decline
