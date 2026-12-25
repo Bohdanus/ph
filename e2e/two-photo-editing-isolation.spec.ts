@@ -28,6 +28,7 @@ import { getWorkspaceLedger } from '/src/contexts/open-admission-gate.ts';
 export const hasSecondPhotoOpenAdmission = () => getWorkspaceLedger() !== null;
 export const isSecondPhotoOpenFeatureEnabled = () => true;
 export async function reserveSecondPhotoOpen(file) {
+  await globalThis.heldAdd;
   const header = new Uint8Array(await file.slice(0, 33).arrayBuffer());
   return { ...admitPngOpen(header, getWorkspaceLedger(), { peakExtraBytes: 0 }), isCurrent: () => true };
 }
@@ -519,5 +520,180 @@ test.describe('editing two photos', () => {
     await expect(getUndoButton(page)).toBeDisabled();
     await show(page, 0, PIXELS_A, 'nothing was applied to A');
     await expect(getUndoButton(page)).toBeDisabled();
+  });
+
+  /** Photo B is chosen but stays loading until the returned function is called. */
+  async function addBHeld(page: Page, testInfo: TestInfo): Promise<() => Promise<void>> {
+    await page.evaluate(() => {
+      const held = globalThis as unknown as { heldAdd: Promise<void>; releaseAdd: () => void };
+      held.heldAdd = new Promise((resolve) => {
+        held.releaseAdd = resolve;
+      });
+    });
+    await chooseFile(page, 'header-file-add-photo-button', await writePhoto(testInfo, 'b', PIXELS_B));
+    return async () => {
+      await page.evaluate(() => (globalThis as unknown as { releaseAdd: () => void }).releaseAdd());
+      await expect(page.getByRole('tab')).toHaveCount(2);
+      await expectCanvas(page, PIXELS_B, 'B is shown');
+    };
+  }
+
+  test('a pinch held while the second photo opens moves only the first', async ({ page }, testInfo) => {
+    await openA(page, testInfo);
+    await clickToolButton(page, 'hand');
+    const release = await addBHeld(page, testInfo);
+    const root = (await page.getByTestId('canvas-gesture-root').boundingBox())!;
+    const [x, y] = [root.x + root.width / 2, root.y + root.height / 2];
+    const touch = await page.context().newCDPSession(page);
+    const fingers = (type: 'touchStart' | 'touchMove' | 'touchEnd', apart: number, shift = 0) =>
+      touch.send('Input.dispatchTouchEvent', {
+        type,
+        touchPoints:
+          type === 'touchEnd'
+            ? []
+            : [
+                { id: 1, x: x - apart + shift, y },
+                { id: 2, x: x + apart + shift, y },
+              ],
+      });
+    await fingers('touchStart', 40);
+    await fingers('touchMove', 60);
+    await fingers('touchMove', 80, 30);
+    await expect.poll(async () => (await shownView(page)).x).toBeGreaterThan(20);
+    const viewA = await shownView(page);
+
+    await release();
+    await clickToolButton(page, 'hand');
+    const fresh = await shownView(page);
+    expect(fresh).toMatchObject({ x: 0, y: 0 });
+    await fingers('touchMove', 100, 60);
+    await fingers('touchMove', 120, 90);
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        })
+    );
+    expect(await shownView(page), 'the fingers were put on A').toEqual(fresh);
+    await fingers('touchEnd', 0);
+    expect(await shownView(page)).toEqual(fresh);
+
+    await fingers('touchStart', 40);
+    await fingers('touchMove', 60);
+    await fingers('touchMove', 80, 30);
+    await expect.poll(async () => (await shownView(page)).x, { message: 'a new pinch moves B' }).toBeGreaterThan(20);
+    await fingers('touchEnd', 0);
+    await show(page, 0, PIXELS_A, 'A');
+    await expect.poll(() => shownView(page), { message: 'A as the pinch left it' }).toEqual(viewA);
+  });
+
+  test('a layer dropped in a new place just before a switch keeps that place', async ({ page }, testInfo) => {
+    await openA(page, testInfo);
+    await addB(page, testInfo);
+    await show(page, 0, PIXELS_A, 'A');
+    await page.getByTestId('layers-new-layer-button').click();
+    await page.getByTestId('layers-new-layer-button').click();
+    const rows = page.getByTestId('layer-row');
+    await expect(rows).toHaveCount(3);
+    const order = () => rows.evaluateAll((all) => all.map((row) => row.getAttribute('data-layer-id')));
+    const [top, middle, bottom] = await order();
+    // The second tab is chosen right after the drop, as a finger resting on it would.
+    await page.evaluate(() => {
+      const chooseB = () => setTimeout(() => (document.querySelectorAll('[role=tab]')[1] as HTMLElement).click());
+      document.addEventListener('drop', chooseB, { once: true, capture: true });
+    });
+    await rows.nth(0).getByTestId('layer-row-content').dragTo(page.getByTestId('layers-bottom-drop-target'));
+    await expect(page.getByRole('alert')).toContainText('Finish the current edit');
+    await expect.poll(order, { message: 'the drop is kept' }).toEqual([middle, bottom, top]);
+    await show(page, 1, PIXELS_B, 'B');
+    await expect(rows).toHaveCount(1);
+    await show(page, 0, PIXELS_A, 'A');
+    expect(await order()).toEqual([middle, bottom, top]);
+  });
+
+  test('a polygonal lasso being drawn holds the switch until it is cancelled', async ({ page }, testInfo) => {
+    await openA(page, testInfo);
+    await addB(page, testInfo);
+    await openToolFlyout(page, 'freehand-lasso');
+    await selectFromFlyout(page, { toolName: 'polygonal-lasso', label: 'Polygonal Lasso Tool' });
+    await drag(page, [5, 5], [5, 5]);
+    await drag(page, [30, 5], [30, 5]);
+    await tab(page, 0).click();
+    await expect(page.getByRole('alert')).toContainText('Finish the current edit');
+    await expect(tab(page, 1)).toHaveAttribute('aria-selected', 'true');
+    await page.keyboard.press('Escape');
+    await show(page, 0, PIXELS_A, 'A');
+    await page.keyboard.press('Enter');
+    await expect(getUndoButton(page)).toBeDisabled();
+    await show(page, 1, PIXELS_B, 'B');
+    await expect(getUndoButton(page)).toBeDisabled();
+  });
+
+  test('an open filter dialog holds the second photo off and its Cancel leaves both alone', async ({
+    page,
+  }, testInfo) => {
+    await openA(page, testInfo);
+    await addBHeld(page, testInfo);
+    await page.getByTestId('header-filter-menu-button').click();
+    await page.getByTestId('filter-menu-noise-button').click();
+    await page.getByTestId('filter-menu-median-button').click();
+    await expect(page.getByTestId('filter-dialog')).toBeVisible();
+    await page.evaluate(() => (globalThis as unknown as { releaseAdd: () => void }).releaseAdd());
+    await expect(page.getByText('Finish the current edit before adding another photo.')).toBeVisible();
+    await expect(page.getByTestId('filter-dialog')).toBeVisible();
+    await page.getByTestId('filter-dialog-cancel').click();
+    await expectCanvas(page, PIXELS_A, 'A');
+    await expect(getUndoButton(page)).toBeDisabled();
+  });
+
+  test('File > Open replaces only the photo on screen and asks about that one', async ({ page }, testInfo) => {
+    await openA(page, testInfo);
+    const a1 = await stroke(page, '#ff0000', 8, PIXELS_A);
+    await addB(page, testInfo);
+    const third = inverse(PIXELS_B);
+    // B is untouched, so nothing is asked although the hidden A has changes.
+    await chooseFile(page, 'header-file-open-button', await writePhoto(testInfo, 'c', third));
+    await expectCanvas(page, third, 'the opened photo');
+    await expect(page.getByRole('tab')).toHaveCount(2);
+    await expect(getUndoButton(page)).toBeDisabled();
+    await show(page, 0, a1, 'A');
+    await getUndoButton(page).click();
+    await expectCanvas(page, PIXELS_A, 'A undone');
+    await getRedoButton(page).click();
+    await expectCanvas(page, a1, 'A redone');
+    await show(page, 1, third, 'the opened photo again');
+    await expect(getUndoButton(page)).toBeDisabled();
+  });
+
+  test('saving one photo clears only its own mark', async ({ page }, testInfo) => {
+    await openA(page, testInfo);
+    await stroke(page, '#ff0000', 8, PIXELS_A);
+    await addB(page, testInfo);
+    await stroke(page, '#00ffff', 30, PIXELS_B);
+    await openSaveDialog(page);
+    await fillSaveDialog(page, 'saved-b', PNG_EXPORT.label);
+    await submitSaveDialogForDownload(page, PNG_EXPORT);
+    await expect(page.getByTestId('save-dialog')).toHaveCount(0);
+    await expect(tab(page, 1)).toContainText('saved-b');
+    await expect(tab(page, 1).getByTestId('photo-carousel-dirty')).toHaveCount(0);
+    await expect(tab(page, 0).getByTestId('photo-carousel-dirty')).toHaveCount(1);
+  });
+
+  test('the History panel and the shortcuts act on the photo just shown', async ({ page }, testInfo) => {
+    await openA(page, testInfo);
+    const a1 = await stroke(page, '#ff0000', 8, PIXELS_A);
+    await addB(page, testInfo);
+    const b1 = await stroke(page, '#00ffff', 30, PIXELS_B);
+    await tab(page, 0).click();
+    await page.keyboard.press('ControlOrMeta+z');
+    await expectCanvas(page, PIXELS_A, 'the shortcut undoes A');
+    await show(page, 1, b1, 'B keeps its stroke');
+    await page.getByTitle('Click to go back to this state').last().click();
+    await expectCanvas(page, PIXELS_B, 'the first state of B');
+    await show(page, 0, PIXELS_A, 'A');
+    await page.keyboard.press('ControlOrMeta+Shift+z');
+    await expectCanvas(page, a1, 'the shortcut redoes A');
+    await show(page, 1, PIXELS_B, 'B stays rewound');
+    await expect(getRedoButton(page)).toBeEnabled();
   });
 });

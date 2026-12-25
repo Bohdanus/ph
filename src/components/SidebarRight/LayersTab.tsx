@@ -9,6 +9,7 @@ import { documentFrameFromSize } from '../../contexts/document-frame.ts';
 import { textLayerEditTarget } from '../../contexts/text-layer-edit.ts';
 import { useApp } from '../../hooks/useApp.ts';
 import { canConvertBackgroundLayer } from '../../hooks/raster-command-refusal.ts';
+import { beginLayerWork } from '../../hooks/layer-work.ts';
 import { lockDragCursor, unlockDragCursor } from '../../hooks/dragCursorLock.ts';
 import { TrashIcon } from '../Icons/TrashIcon.tsx';
 import { EyeIcon } from '../Icons/EyeIcon.tsx';
@@ -420,7 +421,7 @@ function LayerOpacityControl({ layer, updateLayer, textEditActive }: LayerOpacit
 }
 
 export default function LayersTab() {
-  const [{ layers, activeLayerId, documentFrame, totalSize, previewLayers, hasImage }] = useStore();
+  const [{ documentId, layers, activeLayerId, documentFrame, totalSize, previewLayers, hasImage }] = useStore();
   const {
     toggleVisibility,
     removeLayer,
@@ -638,13 +639,19 @@ export default function LayersTab() {
   function animateMove(layerToMoveId: LayerId, layerToPlaceAfterId?: LayerId) {
     if (!isMovableLayer(layerToMoveId)) return;
 
+    // The move runs after the animation, so the photo stays on screen until then.
+    const endLayerWork = beginLayerWork(documentId);
     // Start shrinking layerToMove
     setAnimatingLayerId(layerToMoveId);
     setIsShrinking(true);
 
     setTimeout(() => {
       // Perform actual move
-      moveLayerAfter(layerToMoveId, layerToPlaceAfterId); // put the layer at the bottom
+      try {
+        moveLayerAfter(layerToMoveId, layerToPlaceAfterId); // put the layer at the bottom
+      } finally {
+        endLayerWork();
+      }
       setIsShrinking(false);
       setIsExpanding(true);
 
