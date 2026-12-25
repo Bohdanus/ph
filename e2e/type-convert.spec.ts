@@ -2,6 +2,7 @@ import sharp from 'sharp';
 import { expect, type Page, test } from './fixtures/extended-test';
 import { drawLine, getWorkspaceCanvas } from './helpers/canvas-helpers';
 import { getRedoButton, getUndoButton } from './helpers/history-helpers';
+import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
 import { clickToolButton, openBarMoreIfPresent, withBarMore } from './helpers/toolbar-helpers';
 
 /**
@@ -78,7 +79,7 @@ async function glyphPositions(page: Page) {
 }
 
 test.describe('Type: converting between point and paragraph text', () => {
-  test.describe.configure({ timeout: 60_000 });
+  test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS });
 
   test.beforeEach(async ({ page }) => {
     await page.goto('/', { waitUntil: 'domcontentloaded' });
