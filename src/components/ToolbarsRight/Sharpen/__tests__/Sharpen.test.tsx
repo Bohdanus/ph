@@ -73,6 +73,11 @@ vi.mock('../../../../contexts/useLayer.ts', () => ({
   useLayers: () => ({ tempUpdateLayer: mockTempUpdateLayer }),
 }));
 
+// The bar reads only which photo and layer are active, to drop a value still waiting for its frame.
+vi.mock('../../../../contexts/StoreContext.tsx', () => ({
+  useStore: () => [{ documentId: 'document', documentRevision: 0, activeLayerId: 'layer' }],
+}));
+
 const rafCallbacks: FrameRequestCallback[] = [];
 
 const flushRaf = () => {

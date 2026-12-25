@@ -1,10 +1,11 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useRef } from 'react';
 
 import { BLUR_RADIUS_SLIDER_RANGE, type BlurToolArgs } from '../../../tools/blur.ts';
 import { defaultSettings } from '../../../tools/settings.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { useLayers } from '../../../contexts/useLayer.ts';
 import { useStore } from '../../../contexts/StoreContext.tsx';
+import { useDropQueuedFrame } from '../../../hooks/useDropQueuedFrame.ts';
 import { SECONDARY_BUTTON } from '../buttonStyles.ts';
 
 const Blur: React.FC<{}> = () => {
@@ -18,14 +19,7 @@ const Blur: React.FC<{}> = () => {
   const pendingUpdateRef = useRef<BlurToolArgs | null>(null);
   const rafIdRef = useRef<number | null>(null);
 
-  useEffect(() => {
-    return () => {
-      if (rafIdRef.current !== null) {
-        cancelAnimationFrame(rafIdRef.current);
-        rafIdRef.current = null;
-      }
-    };
-  }, []);
+  useDropQueuedFrame(rafIdRef, pendingUpdateRef);
 
   const throttledOnChange = (newArgs: BlurToolArgs) => {
     pendingUpdateRef.current = newArgs;
@@ -33,8 +27,8 @@ const Blur: React.FC<{}> = () => {
     if (rafIdRef.current === null) {
       rafIdRef.current = requestAnimationFrame(() => {
         if (pendingUpdateRef.current !== null) {
-          tempUpdateLayer({ toolArgs: pendingUpdateRef.current });
-          setToolArgs(pendingUpdateRef.current);
+          // A refused preview applied nothing, so its value is not published either.
+          if (tempUpdateLayer({ toolArgs: pendingUpdateRef.current }) !== false) setToolArgs(pendingUpdateRef.current);
           pendingUpdateRef.current = null;
         }
         rafIdRef.current = null;

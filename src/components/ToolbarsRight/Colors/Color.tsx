@@ -1,9 +1,10 @@
-import React, { useEffect, useLayoutEffect, useRef } from 'react';
+import React, { useLayoutEffect, useRef } from 'react';
 import { type ColorsToolArgs } from '../../../tools/colors.ts';
 import { defaultSettings } from '../../../tools/settings.ts';
 import { useLayers } from '../../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { useStore } from '../../../contexts/StoreContext.tsx';
+import { useDropQueuedFrame } from '../../../hooks/useDropQueuedFrame.ts';
 import { SECONDARY_BUTTON } from '../buttonStyles.ts';
 
 const Color: React.FC<{}> = () => {
@@ -23,14 +24,7 @@ const Color: React.FC<{}> = () => {
   const rafIdRef = useRef<number | null>(null);
   const mergePendingRef = useRef(false);
 
-  useEffect(() => {
-    return () => {
-      if (rafIdRef.current !== null) {
-        cancelAnimationFrame(rafIdRef.current);
-        rafIdRef.current = null;
-      }
-    };
-  }, []);
+  useDropQueuedFrame(rafIdRef, pendingUpdateRef);
 
   /**
    * `pendingUpdateRef.current` is the base for the next change, not the render-time
@@ -59,10 +53,8 @@ const Color: React.FC<{}> = () => {
         const queued = queuedArgs();
         pendingUpdateRef.current = null;
         rafIdRef.current = null;
-        if (queued !== null) {
-          tempUpdateLayer({ toolArgs: queued });
-          setToolArgs(queued);
-        }
+        // A refused preview applied nothing, so its value is not published either.
+        if (queued !== null && tempUpdateLayer({ toolArgs: queued }) !== false) setToolArgs(queued);
       });
     }
   };

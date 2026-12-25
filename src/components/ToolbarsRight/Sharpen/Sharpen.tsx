@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, type ChangeEvent } from 'react';
+import React, { useRef, type ChangeEvent } from 'react';
 import { useLayers } from '../../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
+import { useDropQueuedFrame } from '../../../hooks/useDropQueuedFrame.ts';
 import {
   SHARPEN_AMOUNT_MAX,
   SHARPEN_AMOUNT_MIN,
@@ -69,15 +70,7 @@ const Sharpen: React.FC<{}> = () => {
   const pendingUpdateRef = useRef<SharpenToolArgs | null>(null);
   const rafIdRef = useRef<number | null>(null);
 
-  useEffect(() => {
-    return () => {
-      if (rafIdRef.current !== null) {
-        cancelAnimationFrame(rafIdRef.current);
-        rafIdRef.current = null;
-      }
-      pendingUpdateRef.current = null;
-    };
-  }, []);
+  useDropQueuedFrame(rafIdRef, pendingUpdateRef);
 
   /**
    * Each handler hands over ONE field, and the frame is the unit of coalescing — so the
@@ -95,11 +88,9 @@ const Sharpen: React.FC<{}> = () => {
         const pending = pendingUpdateRef.current;
         pendingUpdateRef.current = null;
         if (pending) {
-          // No `id`: `tempUpdateLayer` defaults to `activeLayerId` and returns early without
-          // one, which is exactly the no-layer case. Naming it here would only add a
-          // non-null assertion that the function already does not need.
-          tempUpdateLayer({ toolArgs: pending });
-          setToolArgs(pending);
+          // No `id`: `tempUpdateLayer` defaults to `activeLayerId`. A refused preview applied
+          // nothing, so its value is not published either.
+          if (tempUpdateLayer({ toolArgs: pending }) !== false) setToolArgs(pending);
         }
         rafIdRef.current = null;
       });
