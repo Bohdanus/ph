@@ -213,7 +213,15 @@ describe('PSD import resize ordering and the window before the dispatch', () => 
     await act(async () => {
       await result.current.app.setImageFromUpload({ fileName: 'next.psd', document: incomingPsd() });
     });
-    expect(log).toEqual(['canvasRef:width=20', 'toolOverlayRef:width=20', 'rectOverlayRef:width=20']);
+    expect(log).toEqual([
+      'canvasRef:width=20',
+      'toolOverlayRef:width=20',
+      'rectOverlayRef:width=20',
+      // The outgoing canvases are freed only after every surface was replaced.
+      'canvasRef:width=0',
+      'toolOverlayRef:width=0',
+      'rectOverlayRef:width=0',
+    ]);
   });
 
   it('leaves the main canvas at its outgoing backing size when a later overlay cannot resize', async () => {
