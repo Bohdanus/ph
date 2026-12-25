@@ -23,7 +23,7 @@ import { selectionOutlineCacheHoldings } from '../hooks/useSelectionAnts.ts';
 import { decodedMaskCacheHoldings } from '../util/selection-mask.ts';
 import { bandLutCacheHoldings } from '../util/scene-linear-tonal.ts';
 import { hasCachedFft1dPlans } from '../util/fft2d.ts';
-import { isDocumentSurfacePending } from '../util/document-surfaces.ts';
+import { hasUnfreedDocumentSurfaces, isDocumentSurfacePending } from '../util/document-surfaces.ts';
 import { hasWebGL2FilterRunResources } from '../filters/webgl2-filter-runner.ts';
 import { hasPrecomputedFilterResult } from '../filters/precomputed-filter-result.ts';
 import { UNINITIALIZED_DOCUMENT_ID } from '../engine/workspace/store-session.ts';
@@ -436,6 +436,7 @@ function requireIdle(sources: PhotoCensusSources) {
   const held = registry.censusHoldings();
   if (held.pendingMaterializations) refuse('pending-work', 'materialization');
   if (held.releaseFailures) refuse('release-failure', 'registry');
+  if (hasUnfreedDocumentSurfaces()) refuse('release-failure', 'document canvases');
   if (hasPrecomputedFilterResult()) refuse('pending-work', 'filter result');
   if ([store.canvasRef, store.toolOverlayRef, store.rectOverlayRef].some(isDocumentSurfacePending)) {
     refuse('pending-work', 'staged canvases');

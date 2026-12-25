@@ -11,7 +11,11 @@ import { createSelectionRasterOutlineCanvas } from '../../hooks/useSelectionAnts
 import { decodeRasterSelectionMask, encodeRasterSelectionMask } from '../../util/selection-mask.ts';
 import { dodgeBurnLinear } from '../../util/scene-linear-tonal.ts';
 import { getFft1dPlan } from '../../util/fft2d.ts';
-import { prepareDocumentSurfaces, registerDocumentSurface } from '../../util/document-surfaces.ts';
+import {
+  prepareDocumentSurfaces,
+  registerDocumentSurface,
+  resetUnfreedDocumentSurfacesForTests,
+} from '../../util/document-surfaces.ts';
 import { getWebGL2FilterRunner, resetWebGL2FilterRunnerForTests } from '../../filters/webgl2-filter-runner.ts';
 import { clearPrecomputedFilterResult, offerPrecomputedFilterResult } from '../../filters/precomputed-filter-result.ts';
 
@@ -141,6 +145,40 @@ describe('module caches', () => {
     expect(reason(sources)).toBe('ok');
     unregister();
   });
+
+  it.each(['a cancelled publication', 'a failed preparation'])(
+    'refuses for good once %s leaves a canvas that may not be freed',
+    (how) => {
+      const sources = open();
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const canvas = document.createElement('canvas');
+      sources.store.canvasRef.current = canvas;
+      const unregister = registerDocumentSurface(sources.store.canvasRef, {
+        replace: () => undefined,
+        current: () => canvas,
+      });
+      const create = document.createElement.bind(document);
+      const spy = vi.spyOn(document, 'createElement').mockImplementationOnce((tag: string) => {
+        const staged = create(tag) as HTMLCanvasElement;
+        Object.defineProperty(staged, 'width', { get: () => 10, set: () => undefined });
+        return staged;
+      });
+      // A second ref with no registered owner fails the preparation after the first canvas is staged.
+      const unowned = { current: create('canvas') };
+
+      if (how === 'a failed preparation') {
+        expect(() => prepareDocumentSurfaces([sources.store.canvasRef, unowned], 'next', 10, 10, 1)).toThrow();
+      } else {
+        prepareDocumentSurfaces([sources.store.canvasRef], 'next', 10, 10, 1).cancel();
+      }
+
+      expect(reason(sources)).toBe('release-failure');
+      spy.mockRestore();
+      errors.mockRestore();
+      unregister();
+      resetUnfreedDocumentSurfacesForTests();
+    }
+  );
 
   /** Enough of WebGL2 for one fragment pass. `onReadback` runs while the run's textures are still allocated. */
   function fakeGl(onReadback: () => void = () => undefined) {
