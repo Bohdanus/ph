@@ -9,16 +9,22 @@ const VALUE_CLASS = 'font-bold text-gray-900 dark:text-gray-200';
 const SLIDER_CLASS = 'h-1.5 w-28 cursor-pointer appearance-none rounded-lg bg-gray-200 dark:bg-gray-700';
 const SELECT_CLASS = 'h-7 rounded border border-gray-300 bg-white px-2 text-xs dark:border-gray-600 dark:bg-gray-800';
 
-/** Photoshop's five gradient types reduced to the two the fixed args shape can hold. */
+const CHECKBOX_LABEL_CLASS =
+  'flex cursor-pointer select-none items-center gap-1.5 text-xs font-medium text-gray-700 dark:text-gray-300';
+
+/** Photoshop's five gradient types, in its order. */
 const GRADIENT_TYPES: readonly { value: GradientToolArgs['type']; label: string }[] = [
   { value: 'linear', label: 'Linear' },
   { value: 'radial', label: 'Radial' },
+  { value: 'angle', label: 'Angle' },
+  { value: 'reflected', label: 'Reflected' },
+  { value: 'diamond', label: 'Diamond' },
 ];
 
 const toPercent = (alpha: number): number => Math.round(alpha * 100);
 
 /**
- * The Photoshop Gradient options bar: Type, Opacity and the two colour stops.
+ * The Photoshop Gradient options bar: Type, Opacity, the two colour stops and Reverse.
  *
  * ## Why the label text stands alone
  *
@@ -35,11 +41,9 @@ const toPercent = (alpha: number): number => Math.round(alpha * 100);
  *
  * ## Not rendered
  *
- * Photoshop's gradient picker also has **Angle**, **Reflected**, **Diamond**, a
- * reverse/loop/dither group and per-stop opacity, position and midpoints. None of them has a home
- * in `GradientToolArgs` — it holds exactly `type`, `from`, `to`, `colorA`, `colorB`, `alpha` — and
- * a control that silently drops its value is worse than an absent one. Rendering the two stops
- * this bar does own is the whole of what the args can carry.
+ * Photoshop's bar also has Mode, Dither, Transparency, Method and a gradient editor with per-stop
+ * opacity, position and midpoints. None of them has a home in `GradientToolArgs`, and a control
+ * that silently drops its value is worse than an absent one.
  *
  * ## The two stops are args-only, unlike the bucket's single fill colour
  *
@@ -128,6 +132,11 @@ const Gradient: React.FC<{}> = () => {
     patchNow({ colorB: event.target.value });
   };
 
+  const handleReverseChange = (event: ChangeEvent<HTMLInputElement>) => {
+    // `undefined` rather than `false`: the setting is stored only when on.
+    patchNow({ reverse: event.target.checked ? true : undefined });
+  };
+
   return (
     <div className="flex h-full flex-row items-center gap-5">
       <div className={FIELD_CLASS}>
@@ -185,6 +194,11 @@ const Gradient: React.FC<{}> = () => {
           onChange={handleColorBChange}
         />
       </div>
+
+      <label htmlFor="gradient-reverse" className={CHECKBOX_LABEL_CLASS}>
+        <input id="gradient-reverse" type="checkbox" checked={args.reverse === true} onChange={handleReverseChange} />
+        Reverse
+      </label>
     </div>
   );
 };

@@ -3,13 +3,17 @@ import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
 import { blendPixel, forEachPixelInSize, fromHex, type Rgba } from '../util/pixels.ts';
 import { createSelectionAlphaMask, type SelectionProcessorSnapshot } from '../util/selection.ts';
 
+export type GradientType = 'linear' | 'radial' | 'angle' | 'reflected' | 'diamond';
+
 export type GradientToolArgs = {
-  type: 'linear' | 'radial';
+  type: GradientType;
   from: Point;
   to: Point;
   colorA: string;
   colorB: string;
   alpha: number;
+  /** Swaps the two colours. Present only when on, so args recorded without it keep their shape. */
+  reverse?: true;
   /**
    * The committed selection the drag started under, in this raster's local space. Absent
    * means no selection, and the gradient fills the whole layer.
@@ -47,10 +51,10 @@ const sampleStop = (a: Rgba, b: Rgba, t: number): Rgba => ({
 });
 
 /**
- * A gradient's axis, in the form both shapes project onto. `lengthSquared` is the
- * linear-only denominator; `radius` is the radial falloff distance. Both are zero for a
- * zero-length drag, which is the degenerate case `isDegenerate` exists to catch — dividing
- * by either would put a `NaN` or an `Infinity` into every channel of every pixel.
+ * A gradient's axis, in the form every shape is measured against. `lengthSquared` is the
+ * denominator of the projected shapes; `radius` is the radial falloff distance. Both are zero
+ * for a zero-length drag, which is the degenerate case `isDegenerate` exists to catch —
+ * dividing by either would put a `NaN` or an `Infinity` into every channel of every pixel.
  */
 type GradientAxis = {
   dx: number;
@@ -85,6 +89,37 @@ const isDegenerate = (from: Point, to: Point): boolean => {
 };
 
 /**
+ * The angle gradient's position: the turns swept counterclockwise on screen (y down) from the
+ * drag direction to the pixel, in [0, 1]. `along` and `across` are the dot and cross products of
+ * the pixel's offset with the drag.
+ *
+ * The first branch holds the start ray at the first colour. It covers the start point itself,
+ * which has no direction (`atan2(0, -0)` answers half a turn), and a pixel on the ray that
+ * rounding puts a hair behind it, which would otherwise wrap round to the second colour.
+ */
+const sweptTurns = (along: number, across: number): number => {
+  if (Math.abs(across) <= along * 1e-9) return 0;
+  const angle = Math.atan2(across, along);
+  return (angle < 0 ? angle + 2 * Math.PI : angle) / (2 * Math.PI);
+};
+
+/** Where the pixel at offset `(px, py)` from `from` falls between the two stops, unclamped. */
+const readShape = (type: GradientType, { dx, dy, lengthSquared, radius }: GradientAxis) => {
+  switch (type) {
+    case 'radial':
+      return (px: number, py: number) => Math.sqrt(px * px + py * py) / radius;
+    case 'angle':
+      return (px: number, py: number) => sweptTurns(px * dx + py * dy, px * dy - py * dx);
+    case 'reflected':
+      return (px: number, py: number) => Math.abs(px * dx + py * dy) / lengthSquared;
+    case 'diamond':
+      return (px: number, py: number) => (Math.abs(px * dx + py * dy) + Math.abs(px * dy - py * dx)) / lengthSquared;
+    default:
+      return (px: number, py: number) => (px * dx + py * dy) / lengthSquared;
+  }
+};
+
+/**
  * Photoshop's Gradient Tool, rasterized in the pixel buffer rather than through
  * `createLinearGradient` / `createRadialGradient`.
  *
@@ -104,16 +139,22 @@ const isDegenerate = (from: Point, to: Point): boolean => {
  *   axis holds its nearest end colour rather than fading to transparent — which is Photoshop's
  *   "clamp to the ends" behaviour and the reason a short drag fills the whole layer.
  * - RADIAL falls off with Euclidean distance from `from` against the drag's own length as the
- *   radius, so `from` is the centre and the circle through `to` is the second stop. Photoshop
- *   mirrors past that circle; this does not, and a mirrored radial has no representation in
- *   the fixed `from`/`to` args.
+ *   radius, so `from` is the centre and the circle through `to` is the second stop. Past that
+ *   circle it holds the second colour.
+ * - ANGLE sweeps counterclockwise around `from`, starting in the drag direction. The hard edge
+ *   along that ray, where the second colour meets the first, is the shape's own.
+ * - REFLECTED is the linear ramp mirrored to both sides of `from`.
+ * - DIAMOND is centred on `from` with `to` on one outer corner: the distance along the drag plus
+ *   the distance across it, clamped beyond the corners.
+ *
+ * `reverse` swaps the two stops and changes nothing else.
  *
  * `alpha` is applied through `blendPixel` as the source's effective alpha, so it is the
  * Photoshop opacity of the whole gradient rather than a third stop.
  */
 export const gradient =
   ({ bitmap, size }: ProcessorToolParams) =>
-  ({ type, from, to, colorA, colorB, alpha, selection }: GradientToolArgs): ToolResult => {
+  ({ type, from, to, colorA, colorB, alpha, reverse, selection }: GradientToolArgs): ToolResult => {
     const { width, height } = rasterSize(size);
     const canvas = new OffscreenCanvas(size.width, size.height);
     const ctx = canvas.getContext('2d')!;
@@ -122,8 +163,8 @@ export const gradient =
     if (isDegenerate(from, to)) return [canvas];
 
     const axis = readAxis(from, to)!;
-    const a = readStop(colorA);
-    const b = readStop(colorB);
+    const a = readStop(reverse ? colorB : colorA);
+    const b = readStop(reverse ? colorA : colorB);
     if (!a || !b) return [canvas];
 
     // The reduced-canvas guard production already uses elsewhere (`src/test/setup.ts:191`
@@ -132,7 +173,7 @@ export const gradient =
     if (typeof ctx.getImageData !== 'function' || typeof ctx.putImageData !== 'function') return [canvas];
 
     const imageData = ctx.getImageData(0, 0, width, height);
-    const { dx, dy, lengthSquared, radius } = axis;
+    const positionOf = readShape(type, axis);
     // The selection scales the gradient's opacity per pixel, once, the way the Eraser scales its
     // erase: 0 outside leaves the source byte for byte, a feathered edge gets a partial fill.
     const selectionMask = selection ? createSelectionAlphaMask(selection, { width, height }, selection) : null;
@@ -141,10 +182,7 @@ export const gradient =
       const selectionCoverage = selectionMask ? (selectionMask[y * width + x] ?? 0) / 255 : 1;
       if (!(selectionCoverage > 0)) return;
 
-      const projected =
-        type === 'radial'
-          ? Math.sqrt((x - from.x) * (x - from.x) + (y - from.y) * (y - from.y)) / radius
-          : ((x - from.x) * dx + (y - from.y) * dy) / lengthSquared;
+      const projected = positionOf(x - from.x, y - from.y);
 
       // Clamp rather than skip: a projection below 0 or above 1 is a defined position on the
       // axis (behind `from`, past `to`), and Photoshop holds the nearest end colour there.

@@ -1,8 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render } from '@testing-library/react';
 import { GradientToolArea } from '../GradientToolArea.tsx';
 import type { Layer, LayersRecord } from '../../../contexts/layer-types.ts';
-import type { GradientToolArgs } from '../../../tools/gradient.ts';
+import { gradient, type GradientToolArgs, type GradientType } from '../../../tools/gradient.ts';
 import { resetDocumentGestures } from '../../../hooks/document-gesture.ts';
 
 const tempUpdateLayerMock = vi.hoisted(() => vi.fn());
@@ -141,6 +141,28 @@ const renderArea = () => {
 
 type ToolLayerCall = { id?: string; toolArgs: { from: { x: number; y: number }; to: { x: number; y: number } } };
 
+/** Just enough canvas for the real processor to fill: a transparent raster that keeps what is put into it. */
+class BlankPixelCanvas {
+  readonly data: Uint8ClampedArray;
+  readonly width: number;
+  readonly height: number;
+  constructor(width: number, height: number) {
+    this.width = width;
+    this.height = height;
+    this.data = new Uint8ClampedArray(width * height * 4);
+  }
+  getContext() {
+    return {
+      drawImage: () => {},
+      getImageData: () => ({ data: new Uint8ClampedArray(this.data), width: this.width, height: this.height }),
+      putImageData: (image: ImageData) => this.data.set(image.data),
+    };
+  }
+}
+
+const fill = (args: GradientToolArgs, width: number, height: number): BlankPixelCanvas =>
+  gradient({ size: { width, height }, bitmap: {} as ImageBitmap })(args)[0] as unknown as BlankPixelCanvas;
+
 describe('GradientToolArea', () => {
   beforeEach(() => {
     resetDocumentGestures();
@@ -266,5 +288,48 @@ describe('GradientToolArea', () => {
     // First and last of the whole gesture: 60,40 and 140,90 in document space.
     expect(commit.toolArgs.from).toEqual({ x: 40, y: 25 });
     expect(commit.toolArgs.to).toEqual({ x: 120, y: 75 });
+  });
+
+  describe('every gradient type on a layer offset from the frame', () => {
+    beforeEach(() => vi.stubGlobal('OffscreenCanvas', BlankPixelCanvas));
+    afterEach(() => vi.unstubAllGlobals());
+
+    const drag = () => {
+      const toolArea = renderArea();
+      fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 60, clientY: 40 });
+      fireEvent.pointerMove(toolArea, { button: 0, pointerId: 1, clientX: 140, clientY: 90 });
+      fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1, clientX: 140, clientY: 90 });
+      const [preview] = tempUpdateLayerMock.mock.lastCall as [{ toolArgs: GradientToolArgs }];
+      const [commit] = updateLayerByToolMock.mock.lastCall as [{ toolArgs: GradientToolArgs }];
+      return { preview: preview.toolArgs, commit: commit.toolArgs };
+    };
+
+    it.each(['linear', 'radial', 'angle', 'reflected', 'diamond'] satisfies GradientType[])(
+      '%s: the layer shows the document-space fill through its own window, previewed as committed',
+      (type) => {
+        toolState.toolArgs = { ...gradientArgs(), type, reverse: true };
+        const { preview, commit } = drag();
+
+        expect(preview).toEqual(commit);
+        expect(commit).toMatchObject({ type, reverse: true, from: { x: 40, y: 25 }, to: { x: 120, y: 75 } });
+        const layer = fill(commit, 180, 105);
+        const document = fill({ ...commit, from: { x: 60, y: 40 }, to: { x: 140, y: 90 } }, 200, 120);
+        for (let y = 0; y < layer.height; y++) {
+          const row = ((y + LAYER_ORIGIN.y) * document.width + LAYER_ORIGIN.x) * 4;
+          expect(layer.data.subarray(y * layer.width * 4, (y + 1) * layer.width * 4), `row ${y}`).toEqual(
+            document.data.subarray(row, row + layer.width * 4)
+          );
+        }
+      }
+    );
+
+    it('records no reverse key at all once Reverse has been turned off', () => {
+      // Unchecking the box leaves the key in the tool args with no value.
+      toolState.toolArgs = { ...gradientArgs(), reverse: undefined };
+      const { preview, commit } = drag();
+
+      expect(Object.keys(commit)).not.toContain('reverse');
+      expect(Object.keys(preview)).not.toContain('reverse');
+    });
   });
 });

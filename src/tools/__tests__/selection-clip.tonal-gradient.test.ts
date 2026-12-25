@@ -227,14 +227,15 @@ const spongeLinearExpected =
     return { r: data[0]!, g: data[1]!, b: data[2]!, a: data[3]! };
   };
 
+/** A gradient shape centred on the raster: every one but Linear, which the case above drags corner to corner. */
 const gradientArgs =
-  (type: 'linear' | 'radial') =>
+  (type: Exclude<GradientToolArgs['type'], 'linear'>) =>
   (selection?: SelectionProcessorSnapshot): ToolArgs =>
     ({
       toolName: 'gradient',
       type,
-      from: type === 'radial' ? { x: 20, y: 20 } : { x: 0, y: 0 },
-      to: type === 'radial' ? { x: 39, y: 20 } : { x: 39, y: 39 },
+      from: { x: 20, y: 20 },
+      to: { x: 39, y: 20 },
       // Both stops the same colour, so the oracle needs no copy of the gradient's own sampling.
       colorA: GRADIENT_STOP,
       colorB: GRADIENT_STOP,
@@ -328,7 +329,7 @@ const VARIANT_SATURATE_VIBRANCE: SpongeVariant = { mode: 'saturate', vibrance: t
 const VARIANT_LINEAR_DESATURATE: SpongeVariant = { mode: 'desaturate', vibrance: false, sceneLinear: true };
 const VARIANT_LINEAR_SATURATE_VIBRANCE: SpongeVariant = { mode: 'saturate', vibrance: true, sceneLinear: true };
 
-// The rest of the Sponge's rule paths and the radial Gradient, run through every generic test below.
+// The rest of the Sponge's rule paths and Gradient shapes, run through every generic test below.
 cases.push(
   {
     name: 'sponge',
@@ -366,14 +367,14 @@ cases.push(
     expected: spongeLinearExpected(VARIANT_LINEAR_SATURATE_VIBRANCE),
     preservesAlpha: true,
   },
-  {
-    name: 'gradient',
-    label: 'radial gradient',
-    args: gradientArgs('radial'),
+  ...(['radial', 'angle', 'reflected', 'diamond'] as const).map((type) => ({
+    name: 'gradient' as const,
+    label: `${type} gradient`,
+    args: gradientArgs(type),
     run: runProcessor(gradient),
     expected: gradientExpected,
     preservesAlpha: false,
-  }
+  }))
 );
 
 const maskFor = (selection: SelectionProcessorSnapshot): Uint8Array => {

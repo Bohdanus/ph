@@ -217,10 +217,11 @@ const TOOL_FIELDS: Partial<Record<ToolName, FieldValidators>> = {
     mode: oneOf('add', 'subtract'),
   },
   gradient: {
-    type: oneOf('linear', 'radial'),
+    type: oneOf('linear', 'radial', 'angle', 'reflected', 'diamond'),
     alpha: numberBetween(0, 1),
     colorA: isHexColor,
     colorB: isHexColor,
+    reverse: oneOf(true),
   },
   blur: { radius: numberBetween(0, 100) },
   color: {
