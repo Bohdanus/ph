@@ -433,14 +433,26 @@ export const useLayers = () => {
   const smallCapsPresentationRetryAttemptRef = useRef(0);
   const bedrockConversionClaimsRef = useRef(new Set<string>());
   // One slot: the composite of the committed layers record a sampling stroke is previewing
-  // against. Every pointer move of a stroke reuses it; the next commit replaces the record and the
-  // next stroke rebuilds it. `depth` tells a Current & Below composite from a deeper one.
+  // against. Every pointer move of a stroke and its commit reuse it; `depth` tells a Current & Below
+  // composite from a deeper one. The hook owns the composed surface and nothing it was drawn from.
+  // Processors run synchronously, so no release below can land while one is reading it; replay
+  // composes its own.
   const documentSampleRef = useRef<{
     layers: LayersRecord;
     frame: DocumentFrame;
     depth: number;
     sample: DocumentSample | null;
   } | null>(null);
+  const releaseDocumentSample = useCallback(() => {
+    const surface = documentSampleRef.current?.sample?.bitmap as OffscreenCanvas | undefined;
+    documentSampleRef.current = null;
+    if (!surface) return;
+    surface.width = 0;
+    surface.height = 0;
+  }, []);
+  // A replaced document or an unmount ends any gesture. Selecting another layer does not: a held
+  // stroke still commits against the composite it was previewed with.
+  useEffect(() => releaseDocumentSample, [documentId, documentRevision, releaseDocumentSample]);
   const documentSampleFor = (
     layersRecord: LayersRecord,
     frame: DocumentFrame,
@@ -457,6 +469,7 @@ export const useLayers = () => {
     ) {
       return cached.sample ?? undefined;
     }
+    releaseDocumentSample();
     const sample = composeDocumentSample(stack, frame);
     documentSampleRef.current = { layers: layersRecord, frame, depth: stack.length, sample };
     return sample ?? undefined;
@@ -1034,12 +1047,21 @@ export const useLayers = () => {
     return nextLayer;
   };
 
-  const updateLayerByTool = async ({
+  /** A commit ends its gesture whatever it answers, so the gesture's composite goes with it. */
+  const updateLayerByTool = async (params: LayerEditParams): Promise<boolean> => {
+    try {
+      return commitLayerByTool(params);
+    } finally {
+      releaseDocumentSample();
+    }
+  };
+
+  const commitLayerByTool = ({
     id = activeLayerId,
     toolArgs: inputToolArgs,
     expectedPreview,
     documentReadback,
-  }: LayerEditParams): Promise<boolean> => {
+  }: LayerEditParams): boolean => {
     let ownsStagedPreview = false;
     const refuse = () => {
       const current = getCurrentState();
@@ -2252,6 +2274,7 @@ export const useLayers = () => {
 
   function cancelLayerPreview(id = activeLayerId) {
     releasePreviewScratch();
+    releaseDocumentSample();
     if (id) delete previewLayersRef.current[id];
     drawAllLayers();
   }
