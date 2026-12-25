@@ -34,6 +34,7 @@ const SHOWING_BYTES = 6 * PHOTO_BYTES;
 
 type TestWindow = Window & {
   __heldMemory?: { fail(): void };
+  __releaseFrames?: () => void;
   __allocations?: string[];
 };
 
@@ -58,15 +59,48 @@ async function settledPixels(page: Page) {
   return previous;
 }
 
-/** Takes every byte the ledger still has. */
+const memoryState = (page: Page) =>
+  page.evaluate(async () => {
+    const at = (modulePath: string) => new URL(modulePath, window.location.origin).href;
+    const { getWorkspaceLedger } = await import(at('/src/contexts/open-admission-gate.ts'));
+    const { openReservations, availableBytes } = getWorkspaceLedger().snapshot();
+    return { openReservations: openReservations as number, availableBytes: availableBytes as number };
+  });
+
+async function expectNoMemoryLeft(page: Page): Promise<void> {
+  expect((await memoryState(page)).availableBytes).toBe(0);
+}
+
+/**
+ * Takes every byte the ledger has once the switch just made has returned what it held until its paint. Taken before that,
+ * there is nothing to take, and the whole of it comes free again under the test.
+ */
 async function holdMemory(page: Page): Promise<void> {
-  await page.evaluate(async () => {
+  await expect.poll(async () => (await memoryState(page)).openReservations).toBe(0);
+  const taken = await page.evaluate(async () => {
     const at = (modulePath: string) => new URL(modulePath, window.location.origin).href;
     const { getWorkspaceLedger } = await import(at('/src/contexts/open-admission-gate.ts'));
     const ledger = getWorkspaceLedger();
-    const held = ledger.tryReserve(0, ledger.snapshot().availableBytes);
+    const bytes = ledger.snapshot().availableBytes;
+    const held = ledger.tryReserve(0, bytes);
     if (!held.ok) throw new Error('The test ledger could not be exhausted');
     (window as TestWindow).__heldMemory = held.reservation;
+    return bytes as number;
+  });
+  expect(taken).toBe(SHOWING_BYTES);
+  await expectNoMemoryLeft(page);
+}
+
+/** Queues the page's animation frames, so that no paint it waits for arrives until `__releaseFrames`. */
+async function holdFrames(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const queued: FrameRequestCallback[] = [];
+    const native = window.requestAnimationFrame;
+    window.requestAnimationFrame = (callback) => queued.push(callback);
+    (window as TestWindow).__releaseFrames = () => {
+      window.requestAnimationFrame = native;
+      for (const callback of queued.splice(0)) native.call(window, callback);
+    };
   });
 }
 
@@ -253,6 +287,29 @@ async function expectReachableByTouch(page: Page, control: Locator): Promise<voi
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 }
 
+test.describe('the memory a switch holds until its paint', () => {
+  test.use({ deviceScaleFactor: 1 });
+
+  test('leaves nothing to take while the paint is waited for, and all of it once it has come', async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(INTEGRATION_TEST_TIMEOUT_MS);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const { photos, open } = await openFirst(page, testInfo, PHOTO_BYTES + SHOWING_BYTES);
+    await addPhoto(page, open, photos.second, 2);
+    const first = page.getByRole('tab', { name: /^first\.png/ });
+
+    await holdFrames(page);
+    await first.click();
+    await expect(first).toHaveAttribute('aria-selected', 'true');
+    expect(await memoryState(page)).toEqual({ openReservations: 1, availableBytes: 0 });
+
+    await page.evaluate(() => (window as TestWindow).__releaseFrames!());
+    await expect.poll(() => memoryState(page)).toEqual({ openReservations: 0, availableBytes: SHOWING_BYTES });
+    await holdMemory(page);
+  });
+});
+
 test.describe('what is unfinished when the active photo is closed at the memory limit', () => {
   test.use({ deviceScaleFactor: 1 });
 
@@ -286,6 +343,7 @@ test.describe('what is unfinished when the active photo is closed at the memory 
     await drawCrop();
 
     await first.hover();
+    await expectNoMemoryLeft(page);
     await close.click();
     await expect(warned).toBeVisible();
     await expect(plain).toHaveCount(0);
@@ -339,6 +397,7 @@ for (const way of WAYS) {
       const stripBefore = await strip.boundingBox();
 
       // The plain close is refused and discards nothing.
+      await expectNoMemoryLeft(page);
       if (way.touch) await first.tap();
       else await tabTo(page, first);
       await press(page.getByRole('button', { name: 'Close first.png and discard unsaved changes' }));
@@ -470,6 +529,7 @@ for (const way of PRESSES) {
       const close = page.getByRole('button', { name: /^Close first/ });
       // Where this button is, the next photo's is once the first has gone, if the row has not been moved by the notice.
       const slot = (await close.boundingBox())!;
+      await expectNoMemoryLeft(page);
       if (way.touch) await close.tap();
       else await close.click();
       const offer = offerButton(page);
@@ -548,6 +608,7 @@ test.describe('an edit that commits as the button is pressed', () => {
     const first = await cleanPair(page, testInfo);
     await holdMemory(page);
     await first.hover();
+    await expectNoMemoryLeft(page);
     await page.getByRole('button', { name: 'Close first.png', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Close "first.png" without opening another photo' })).toBeVisible();
 
@@ -586,6 +647,7 @@ test('a notice leaving does not move the row, and no magnified cell lies over it
   const strip = page.getByTestId('photo-carousel-root');
   const stripBefore = await strip.boundingBox();
   await first.hover();
+  await expectNoMemoryLeft(page);
   await page.getByRole('button', { name: 'Close first.png', exact: true }).click();
   const offer = offerButton(page);
   await expect(offer).toBeVisible();
@@ -635,6 +697,7 @@ for (const width of [768, 1024]) {
 
       const first = page.getByRole('tab', { name: /^first\.png/ });
       await first.tap();
+      await expectNoMemoryLeft(page);
       await page.getByRole('button', { name: 'Close first.png and discard unsaved changes' }).tap();
       const offer = offerButton(page);
       await expect(offer).toBeVisible();
