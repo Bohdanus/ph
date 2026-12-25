@@ -71,6 +71,7 @@ import { SecondPhotoProvider } from '../SecondPhotoProvider.tsx';
 import { useSecondPhotoOpen } from '../second-photo-open-context.ts';
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { getAssetRegistry } from '../asset-registry.ts';
+import { DocumentPresentationScope } from '../layer-presentation.ts';
 import { documentImportRevision, overtakeDocumentImports } from '../../hooks/useApp.ts';
 import { noteDocumentRequest } from '../../hooks/document-requests.ts';
 import { loadDocumentFile } from '../image-load-save-utils.ts';
@@ -777,6 +778,119 @@ describe('second-photo picker integration', () => {
     await screen.findByRole('status');
     await expectRecovered('did not match its PNG header', CHARGE, other);
   });
+
+  // Both refusals `adopt` can give a still pending reservation: the sizes disagree, or the ledger declines.
+  const refusals: Array<[string, (held: PendingHolder) => PendingHolder]> = [
+    ['the decoded size', (held) => ({ ...held, state: 'pending', finalBytes: CHARGE + 4 })],
+    [
+      'the ledger',
+      (held) => ({
+        ...held,
+        get state() {
+          return held.state;
+        },
+        acquire: () => ({ ok: false, code: 'over-budget', message: 'ledger refusal' }),
+      }),
+    ],
+  ];
+
+  /** A grant whose adoption is refused; `held` is the real reservation behind it. */
+  function grantRefusing(wrap: (held: PendingHolder) => PendingHolder) {
+    let held!: PendingHolder;
+    grantAgain((next) => {
+      held = next;
+      const wrapped = wrap(next);
+      return Object.defineProperty({ ...wrapped }, 'state', { get: () => next.state });
+    });
+    pending!.fail();
+    return () => held;
+  }
+
+  it.each(refusals)('closes the bitmap before returning the charge when %s refuses adoption', async (_why, wrap) => {
+    const availableDuringClose: number[] = [];
+    bitmapClose.mockImplementation(() => availableDuringClose.push(ledger.snapshot().availableBytes));
+    const held = grantRefusing(wrap);
+
+    seedAndPick();
+
+    await screen.findByRole('status');
+    expect(availableDuringClose).toEqual([1024 - CHARGE]);
+    expect(held().state).toBe('failed');
+    expect(ledger.snapshot().availableBytes).toBe(1024);
+  });
+
+  it.each(refusals)('keeps the charge when %s refuses adoption and the bitmap will not close', async (_why, wrap) => {
+    bitmapClose.mockImplementation(fail);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const held = grantRefusing(wrap);
+
+    seedAndPick();
+
+    await screen.findByRole('status');
+    expect(bitmapClose).toHaveBeenCalledTimes(1);
+    expect(held().state).toBe('pending');
+    expect(ledger.snapshot().availableBytes).toBe(1024 - CHARGE);
+    held().fail();
+  });
+
+  /** The store cannot take ownership of the published bitmap, so nothing else will ever close it. */
+  function refuseTracking() {
+    const track = DocumentPresentationScope.prototype.trackPublished;
+    vi.spyOn(DocumentPresentationScope.prototype, 'trackPublished').mockImplementation(function (
+      this: DocumentPresentationScope,
+      documentId,
+      bitmap
+    ) {
+      if ((bitmap as ImageBitmap).close === bitmapClose) fail();
+      track.call(this, documentId, bitmap);
+    });
+  }
+
+  const departures: Array<[string, () => void, () => void]> = [
+    ['it is closed', () => undefined, () => click('Close b.png')],
+    ['another document replaces it', () => undefined, () => click('Replace with C')],
+    ['publication had already thrown', () => textCache.clear.mockImplementationOnce(fail), () => click('Close b.png')],
+  ];
+
+  async function addUntracked(arrange: () => void) {
+    renderHarness();
+    click('Seed A');
+    refuseTracking();
+    click('Add Photo');
+    arrange();
+    pick();
+    expect(await screen.findByRole('status')).toHaveTextContent('presentation cache could not be registered');
+    expect(bitmapClose).not.toHaveBeenCalled();
+    expect(ledger.snapshot().availableBytes).toBe(1024 - CHARGE);
+  }
+
+  it.each(departures)(
+    'closes an untracked bitmap before returning its charge when %s',
+    async (_how, arrange, leave) => {
+      const availableDuringClose: number[] = [];
+      bitmapClose.mockImplementation(() => availableDuringClose.push(ledger.snapshot().availableBytes));
+      await addUntracked(arrange);
+
+      leave();
+
+      await waitFor(() => expect(ledger.snapshot().availableBytes).toBe(1024));
+      expect(availableDuringClose).toEqual([1024 - CHARGE]);
+    }
+  );
+
+  it.each(departures)(
+    'keeps the charge of an untracked bitmap that will not close when %s',
+    async (_how, arrange, leave) => {
+      bitmapClose.mockImplementation(fail);
+      await addUntracked(arrange);
+
+      leave();
+
+      await waitFor(() => expect(bitmapClose).toHaveBeenCalledTimes(1));
+      expect(getAssetRegistry().releaseFailures.map((failure) => failure.error)).toContain(boom);
+      expect(ledger.snapshot().availableBytes).toBe(1024 - CHARGE);
+    }
+  );
 
   it('keeps the accepted photo and its charge when publication throws after the store took it', async () => {
     renderHarness();

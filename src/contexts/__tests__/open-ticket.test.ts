@@ -90,12 +90,14 @@ describe('open ticket', () => {
     expect(ledger.snapshot().availableBytes).toBe(ledger.snapshot().budgetBytes);
   });
 
-  it('refuses a decoded size that differs from the reservation and returns it', () => {
+  it('refuses a decoded size that differs from the reservation and holds it until the caller fails it', () => {
     const { ledger, open } = setup();
     const ticket = open();
     const result = ticket.adopt('doc', fakeBitmap(), 20, 20);
     expect(result).toMatchObject({ ok: false, code: 'size-mismatch' });
-    expect(ticket.state).toBe('failed');
+    expect(ticket.state).toBe('pending');
+    expect(ledger.snapshot().availableBytes).toBe(ledger.snapshot().budgetBytes - BYTES);
+    ticket.fail();
     const snap = ledger.snapshot();
     expect(snap.liveBytes).toBe(0);
     expect(snap.openReservations).toBe(0);
@@ -150,7 +152,7 @@ describe('open ticket', () => {
     expect(ledger.snapshot().availableBytes).toBe(ledger.snapshot().budgetBytes);
   });
 
-  it('a ledger-side size mismatch against a live identity of another size returns the reservation', () => {
+  it('a ledger-side size mismatch against a live identity of another size keeps the reservation for the caller', () => {
     const { ledger, registry, open } = setup();
     const bitmap = { width: 20, height: 20, close: () => undefined } as unknown as ImageBitmap;
     const other = reserveForHolder(ledger, 4 * 100 * 4, 0);
@@ -161,7 +163,9 @@ describe('open ticket', () => {
     const ticket = open();
     const result = ticket.adopt('b', bitmap, 10, 10);
     expect(result).toMatchObject({ ok: false, code: 'size-mismatch' });
-    expect(ticket.state).toBe('failed');
+    expect(ticket.state).toBe('pending');
+    expect(ledger.snapshot().openReservations).toBe(1);
+    ticket.fail();
     const snap = ledger.snapshot();
     expect(snap.openReservations).toBe(0);
     expect(snap.liveBytes).toBe(live);
@@ -266,6 +270,8 @@ describe('open ticket with producer-owned scratch', () => {
 
     const mismatched = openB();
     expect(mismatched.ticket.adopt('b', bitmapB(), 4, 1)).toMatchObject({ ok: false, code: 'size-mismatch' });
+    expect(mismatched.committed()).toBe(90);
+    mismatched.ticket.fail();
     expect(mismatched.committed()).toBe(70);
 
     const failed = openB();

@@ -332,11 +332,11 @@ class World {
       bump(this.stats, 'adopt:refused-settled');
     } else if (bitmap.width !== w || bitmap.height !== h || w * h * 4 !== o.final) {
       expect(result, where).toMatchObject({ ok: false, code: 'size-mismatch' });
-      o.status = 'failed';
+      // A refusal leaves the reservation for the bitmap's owner to return.
       bump(this.stats, 'adopt:size-mismatch');
     } else if (sharedBytes !== undefined && this.idents.has(bitmap) && this.idents.get(bitmap)?.bytes !== o.final) {
       expect(result, where).toMatchObject({ ok: false, code: 'size-mismatch' });
-      o.status = 'failed';
+      // A refusal leaves the reservation for the bitmap's owner to return.
       bump(this.stats, 'adopt:ledger-size-mismatch');
     } else {
       expect(result, where).toEqual({ ok: true });

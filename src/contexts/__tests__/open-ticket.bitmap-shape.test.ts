@@ -24,7 +24,9 @@ describe('open ticket: the decoded bitmap has the shape the caller says, not onl
     const { ledger, ticket } = open(400); // 20 x 5 x 4
     const result = ticket.adopt('doc', bitmap(20, 5), 20, 10);
     expect(result).toMatchObject({ ok: false, code: 'size-mismatch' });
-    expect(ticket.state).toBe('failed');
+    expect(ticket.state).toBe('pending');
+    expect(ledger.snapshot()).toMatchObject({ openReservations: 1 });
+    ticket.fail();
     expect(ledger.snapshot()).toMatchObject({ liveBytes: 0, openReservations: 0, availableBytes: 10_000 });
   });
 
@@ -32,6 +34,8 @@ describe('open ticket: the decoded bitmap has the shape the caller says, not onl
     const { ledger, ticket } = open(400); // 5 x 20 x 4
     const result = ticket.adopt('doc', bitmap(5, 20), 10, 20);
     expect(result).toMatchObject({ ok: false, code: 'size-mismatch' });
+    expect(ledger.snapshot()).toMatchObject({ openReservations: 1 });
+    ticket.fail();
     expect(ledger.snapshot()).toMatchObject({ liveBytes: 0, openReservations: 0, availableBytes: 10_000 });
   });
 
@@ -42,6 +46,8 @@ describe('open ticket: the decoded bitmap has the shape the caller says, not onl
     const { ledger, ticket } = open(40);
     const result = ticket.adopt('doc', bitmap(width, height), width, height);
     expect(result).toMatchObject({ ok: false, code: 'size-mismatch' });
+    expect(ledger.snapshot()).toMatchObject({ openReservations: 1 });
+    ticket.fail();
     expect(ledger.snapshot()).toMatchObject({ liveBytes: 0, openReservations: 0, availableBytes: 10_000 });
   });
 

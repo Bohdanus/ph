@@ -17,6 +17,8 @@ describe('the ticket reconciles against the real bitmap size', () => {
     const result = ticket.adopt('doc', decoded, 10, 10);
 
     expect(result).toMatchObject({ ok: false, code: 'size-mismatch' });
+    expect(ledger.snapshot()).toMatchObject({ openReservations: 1 });
+    ticket.fail();
     expect(ledger.snapshot()).toMatchObject({ liveBytes: 0, openReservations: 0, availableBytes: 10_000 });
   });
   it.each([
@@ -30,6 +32,8 @@ describe('the ticket reconciles against the real bitmap size', () => {
     const ticket = createOpenTicket(reserved.pending, new AssetRegistry());
     const decoded = { width, height, close: () => undefined } as unknown as ImageBitmap;
     expect(ticket.adopt('doc', decoded, 10, 10)).toMatchObject({ ok: false, code: 'size-mismatch' });
+    expect(ledger.snapshot()).toMatchObject({ openReservations: 1 });
+    ticket.fail();
     expect(ledger.snapshot()).toMatchObject({ liveBytes: 0, openReservations: 0 });
   });
 });

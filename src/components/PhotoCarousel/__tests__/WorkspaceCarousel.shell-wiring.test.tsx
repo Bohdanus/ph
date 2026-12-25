@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StoreProvider, useStore, type Action } from '../../../contexts/StoreContext.tsx';
 import { WorkspaceProvider, useEditorWorkspace, type EditorWorkspace } from '../../../contexts/WorkspaceContext.tsx';
 import { documentFrameFromSize } from '../../../contexts/document-frame.ts';
+import { CurrentToolProvider, useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { getAssetRegistry } from '../../../contexts/asset-registry.ts';
 import { setExportMemoryPolicy } from '../../../contexts/export-memory-gate.ts';
 import { neighborActivationBytes, type PhotoToShow } from '../../../contexts/activation-admission.ts';
@@ -46,6 +47,7 @@ type Handle = {
   owner: EditorWorkspace;
   store: ReturnType<typeof useStore>[0];
   dispatch: ReturnType<typeof useStore>[1];
+  setToolArgs: ReturnType<typeof useCurrentTool>['setToolArgs'];
 };
 const handle = {} as Handle;
 function Harness() {
@@ -54,7 +56,20 @@ function Harness() {
   useLayoutEffect(() => {
     Object.assign(handle, { owner, store, dispatch });
   });
-  return <WorkspaceCarousel />;
+  return (
+    <>
+      <WorkspaceCarousel />
+      <ToolArgsHandle />
+    </>
+  );
+}
+/** A sibling, as the tool areas are in the app: a change of tool arguments must reach the carousel by itself. */
+function ToolArgsHandle() {
+  const { setToolArgs } = useCurrentTool();
+  useLayoutEffect(() => {
+    Object.assign(handle, { setToolArgs });
+  });
+  return null;
 }
 
 const ROOM = 1_000_000;
@@ -103,7 +118,9 @@ function openPhotos(...names: string[]) {
   render(
     <StoreProvider>
       <WorkspaceProvider>
-        <Harness />
+        <CurrentToolProvider>
+          <Harness />
+        </CurrentToolProvider>
       </WorkspaceProvider>
     </StoreProvider>
   );
@@ -397,6 +414,72 @@ describe('a press is judged by what the button said when it began', () => {
   });
 });
 
+describe('an unfinished crop goes with the photo, and the offer says so', () => {
+  const cropBox = (rect: { x1: number; y1: number; x2: number; y2: number } | null) => {
+    act(() => handle.dispatch({ type: 'SET_TOOL_NAME', payload: 'crop' }));
+    act(() => handle.setToolArgs({ toolName: 'crop', rect }));
+  };
+  const drawCrop = () => cropBox({ x1: 0, y1: 0, x2: 2, y2: 2 });
+  const lost = (name: string) => `${name} without opening another photo (the unfinished crop will be lost)`;
+  const cropOffer = (name: string) => screen.queryByRole('button', { name: lost(name) });
+
+  async function refused(cleanA: boolean, crop: () => void = drawCrop) {
+    installLedger();
+    await withActive('a', 'a', 'b');
+    if (cleanA) dirty(false);
+    crop();
+    exhaustMemory();
+    await press(closeButton('a'));
+    return vi.spyOn(handle.owner, 'closeActiveWithoutNeighbor');
+  }
+
+  it.each([
+    ['a photo with unsaved changes', false, 'Discard changes to "a" and close'],
+    ['a clean photo', true, 'Close "a"'],
+  ])('warns on %s and closes on that button', async (_which, cleanA, action) => {
+    const alone = await refused(cleanA);
+    expect(cropOffer(action)).toBeInTheDocument();
+    expect(cleanOffer('a') ?? discardOffer('a')).toBeNull();
+
+    await press(cropOffer(action)!);
+    expect(alone).toHaveBeenCalledTimes(1);
+    expect(labels()).toEqual(['b']);
+  });
+
+  it('says nothing of a crop when the crop tool has no box drawn', async () => {
+    await refused(false, () => cropBox(null));
+    expect(discardOffer('a')).toBeInTheDocument();
+    expect(cropOffer('Discard changes to "a" and close')).toBeNull();
+  });
+
+  it('rewords the offer as soon as a crop box is drawn under it', async () => {
+    await refused(false, () => cropBox(null));
+    drawCrop();
+    expect(cropOffer('Discard changes to "a" and close')).toBeInTheDocument();
+    expect(discardOffer('a')).toBeNull();
+  });
+
+  it('takes the warning back as soon as another tool drops the crop box', async () => {
+    await refused(false);
+    expect(cropOffer('Discard changes to "a" and close')).toBeInTheDocument();
+    act(() => handle.dispatch({ type: 'SET_TOOL_NAME', payload: 'zoom' }));
+    expect(cropOffer('Discard changes to "a" and close')).toBeNull();
+    expect(discardOffer('a')).toBeInTheDocument();
+  });
+
+  it('closes nothing on a click made before the warning was drawn', async () => {
+    const alone = await refused(false, () => cropBox(null));
+    const button = discardOffer('a')!;
+    await act(async () => {
+      handle.setToolArgs({ toolName: 'crop', rect: { x1: 0, y1: 0, x2: 2, y2: 2 } });
+      fireEvent.click(button);
+    });
+    expect(alone).not.toHaveBeenCalled();
+    expect(labels()).toEqual(['a', 'b']);
+    expect(cropOffer('Discard changes to "a" and close')).toBeInTheDocument();
+  });
+});
+
 describe('what a notice may not do', () => {
   const failNextRelease = () =>
     vi.spyOn(getAssetRegistry(), 'disposeDocument').mockImplementationOnce(() => {
@@ -635,7 +718,9 @@ describe('an ordinary switch at the memory limit (PEWORK-1449)', () => {
     render(
       <StoreProvider>
         <WorkspaceProvider>
-          <Harness />
+          <CurrentToolProvider>
+            <Harness />
+          </CurrentToolProvider>
         </WorkspaceProvider>
       </StoreProvider>
     );
@@ -692,10 +777,13 @@ describe('an ordinary switch at the memory limit (PEWORK-1449)', () => {
 
     await press(tab('b'));
     await settle();
+    // The choice back waits for the paint: nothing is refused, and nothing is taken back.
     await press(tab('a'));
-    expect(screen.getByRole('alert').textContent).toBe(denial('a'));
+    expect(screen.queryByRole('alert')).toBeNull();
     expect(activeLabel()).toBe('b');
+    expect(open()).toBe(1);
 
+    // Each of these is newer than the waiting choice, which is then dropped.
     await press(closeButton('c'));
     act(() => {
       handle.owner.addPhoto({ label: 'd', payload: payload('d') });
