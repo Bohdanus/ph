@@ -172,6 +172,14 @@ export function liftSelectionPixels(
 }
 
 /**
+ * The layer's own extent on one axis: the recorded one, which can be a fraction smaller than its
+ * raster, unless a replay with an earlier entry disabled reached a layer of another size. Growing the
+ * recorded size there would stretch the raster over it.
+ */
+const logicalExtent = (recorded: number, raster: number): number =>
+  Math.ceil(recorded) === raster ? recorded : raster;
+
+/**
  * Draw the lifted pixels at `delta` over what they left behind. Pixels that land outside the layer
  * grow it, inside the document or not, so moving them away and back loses nothing. The layer grows by
  * whole logical pixels, and its raster by the same amount at the raster's own scale.
@@ -181,7 +189,7 @@ export function placeSelectionLift(
   { region, rest, moved, box }: SelectionLift,
   { delta, layerBounds }: Pick<SelectionMove, 'delta' | 'layerBounds'>
 ): ToolResult {
-  const { raster } = source;
+  const { raster, size } = source;
   const scale = rasterScale(source);
   const targetX = box.x + Math.round(delta.x * scale.x);
   const targetY = box.y + Math.round(delta.y * scale.y);
@@ -211,9 +219,8 @@ export function placeSelectionLift(
     {
       x: layerBounds.x - growLeft,
       y: layerBounds.y - growTop,
-      // Added to the logical size, which can be a fraction smaller than its whole-pixel raster.
-      width: layerBounds.width + growLeft + growRight,
-      height: layerBounds.height + growTop + growBottom,
+      width: logicalExtent(layerBounds.width, size.width) + growLeft + growRight,
+      height: logicalExtent(layerBounds.height, size.height) + growTop + growBottom,
     },
   ];
 }

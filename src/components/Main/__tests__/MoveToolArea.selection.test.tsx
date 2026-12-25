@@ -15,6 +15,7 @@ import { useSelectionHistory } from '../../../contexts/useSelectionHistory.ts';
 import { clearCommandStatus, useCommandStatus } from '../../../hooks/command-status-store.ts';
 import { isDocumentGestureOpen, resetDocumentGestures } from '../../../hooks/document-gesture.ts';
 import { clearSelectionDragPreview, readSelectionDragPreview } from '../../../hooks/selection-drag-preview.ts';
+import { useMoveSelectionNudge } from '../../../hooks/useMoveSelectionGesture.ts';
 import { createCommittedRectangleSelection } from '../../../util/selection.ts';
 import { MoveToolArea } from '../MoveToolArea.tsx';
 
@@ -39,6 +40,7 @@ function useHarness() {
     history: useHistory(),
     selection: useSelectionHistory(),
     status: useCommandStatus(),
+    nudge: useMoveSelectionNudge(),
   };
 }
 const probe: { current: ReturnType<typeof useHarness> | null } = { current: null };
@@ -197,6 +199,53 @@ describe('Move tool inside an active selection', () => {
     await act(async () => live().history.redo());
     expect(layer().pos).toEqual({ x: -8, y: 10, width: 38, height: 10 });
     expect(at(-8, 12)).toEqual(RED);
+  });
+
+  it.each<[string, () => Promise<void>, { x: number; y: number }]>([
+    ['selection move that grew the layer', () => dragBy(-20, 0), { x: -7, y: 13 }],
+    [
+      'resize',
+      () =>
+        act(async () => {
+          await live().layers.updateLayerByTool({
+            id: layer().id,
+            toolArgs: { toolName: 'reposition', resize: { x: 10, y: 10, width: 30, height: 10 } },
+          });
+        }),
+      { x: 13, y: 13 },
+    ],
+  ])('does not stretch the layer when an earlier %s is disabled', async (_name, first, press) => {
+    await mount();
+    await first();
+    const { id } = live().store.history.at(-1)!;
+    await dragBy(0, 8, press);
+    expect(layer().pos.height).toBe(13);
+    await act(async () => live().history.toggleDisabled(id));
+
+    const raster = (layer().tmpCanvas ?? layer().bitmap)!;
+    expect(raster.width).toBe(20);
+    expect(layer().pos).toMatchObject({ width: raster.width, height: raster.height });
+  });
+
+  it('is left out of a document-wide flush mid-drag, such as Save, and still commits whole on release', async () => {
+    await mount();
+    const { history } = live().store;
+    const { id } = layer();
+    await pointer('pointerDown', 13, 13);
+    await pointer('pointerMove', 19, 15);
+    let flushed: ReturnType<ReturnType<typeof useLayers>['commitDirtyTool']> = null;
+    await act(async () => {
+      flushed = live().layers.commitDirtyTool();
+    });
+    expect([at(12, 12, flushed![id]), at(12, 12)]).toEqual([RED, RED]);
+    expect(live().store.history).toBe(history);
+    expect(at(12, 12, previewed())).toEqual(CLEAR);
+
+    await pointer('pointerUp', 19, 15);
+    expect(live().store.history).toHaveLength(history.length + 1);
+    for (const step of ['undo', 'redo'] as const) await act(async () => live().history[step]());
+    expect(at(12, 12)).toEqual(CLEAR);
+    expect(outline()).toMatchObject({ x: 18, y: 14 });
   });
 
   it('gives the durable timeline the same outline, appended live or converted from the legacy one', async () => {
@@ -390,6 +439,64 @@ describe('Move tool inside an active selection', () => {
     await dragBy(4, 4, { x: 3, y: 3 });
     expect(live().status?.refusal.code).toBe('empty-selection');
     expect(live().store.history).toHaveLength(entries);
+  });
+
+  const nudge = (x: number, y: number) => act(async () => live().nudge({ x, y }));
+
+  it('nudges the selected pixels and outline by key, one entry per press', async () => {
+    await mount();
+    const entries = live().store.history.length;
+    await nudge(1, 0);
+    await nudge(0, 10);
+    expect(live().store.history).toHaveLength(entries + 2);
+    expect(getHistoryItemTitle(live().store.history.at(-1)!)).toBe('move selection');
+    expect(outline()).toMatchObject({ x: 13, y: 22 });
+    expect([at(12, 12), at(13, 12), at(13, 22), at(17, 12)]).toEqual([CLEAR, CLEAR, RED, RED]);
+    expect(previewed()).toBeUndefined();
+
+    await act(async () => live().history.undo());
+    expect(outline()).toMatchObject({ x: 13, y: 12 });
+    expect([at(12, 12), at(13, 12)]).toEqual([CLEAR, RED]);
+  });
+
+  it('ignores a repeat that arrives before the previous nudge has rendered, without a false refusal', async () => {
+    await mount();
+    const entries = live().store.history.length;
+    const { nudge: stale } = live();
+    await act(async () => {
+      stale({ x: 1, y: 0 });
+      stale({ x: 1, y: 0 });
+    });
+    expect(live().store.history).toHaveLength(entries + 1);
+    expect(outline()).toMatchObject({ x: 13, y: 12 });
+    expect(live().status).toBeNull();
+  });
+
+  it.each<[string, string, Pos | undefined, () => void]>([
+    ['locked layer', 'locked', undefined, () => patchLayer({ locked: true })],
+    ['missing layer', 'no-layer', undefined, () => act(() => live().layers.setActiveLayer(null))],
+    ['selection without pixels', 'empty-selection', { x: 1, y: 1, width: 5, height: 5 }, () => {}],
+    [
+      'pending edit',
+      'pending-preview',
+      undefined,
+      () =>
+        act(() => {
+          live().store.previewLayers.current[layer().id] = {
+            layer: layer(),
+            baseLayer: layer(),
+            toolArgs: { toolName: 'levels' } as never,
+          };
+        }),
+    ],
+  ])('refuses a key nudge for a %s with the message a drag gives', async (_name, code, selected, arrange) => {
+    await mount(selected);
+    arrange();
+    const { history, layers: before } = live().store;
+    await nudge(1, 0);
+    expect(live().status?.refusal.code).toBe(code);
+    expect(live().store.history).toBe(history);
+    expect(live().store.layers).toBe(before);
   });
 
   it('still moves the whole layer when the press is outside the selection', async () => {

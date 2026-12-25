@@ -35,14 +35,58 @@ function layerRefusal(layer: Layer | undefined): RasterCommandRefusal | null {
   return null;
 }
 
+/** Everything about the edit but its distance. */
+type MoveBase = Omit<SelectionMove, 'delta' | 'outlineOrigin'>;
+
+function moveBase(layer: Layer, selection: Selection): MoveBase {
+  const layerBounds = processorPresentationBounds(layer);
+  return {
+    selectionId: selection.id,
+    selection: getSelectionProcessorSnapshot(selection, layerBounds),
+    layerBounds,
+  };
+}
+
+const moveArgs = (base: MoveBase, selection: Selection, delta: Point): RepositionToolArgs => ({
+  toolName: 'reposition',
+  selectionMove: {
+    ...base,
+    delta: { ...delta },
+    outlineOrigin: { x: selection.pos.x + delta.x, y: selection.pos.y + delta.y },
+  },
+});
+
+/** Why the selected area has nothing to move, or `null`. It reads pixels, so ask only once a move is certain. */
+function pixelRefusal(layer: Layer, base: MoveBase): RasterCommandRefusal | null {
+  try {
+    const staged = stageProcessorInputForTool(
+      layer,
+      (layer.tmpCanvas ?? layer.bitmap)!,
+      toolProcessors.reposition,
+      true
+    );
+    return liftSelectionPixels(
+      { raster: staged.backing?.canvas ?? staged.bitmap, size: staged.rasterSize },
+      base.selection
+    )
+      ? null
+      : refusal('empty-selection', 'The selected area is empty on this layer. Nothing was moved.');
+  } catch (error) {
+    if (error instanceof RangeError)
+      return refusal('over-pixel-limit', 'This layer or selection is too large to move selected pixels.');
+    console.error('Unable to read the selected pixels', error);
+    return refusal('stage-failed', 'The selected pixels could not be read. Nothing was moved.');
+  }
+}
+
 type Drag = {
   pointerId: number;
   target: HTMLElement;
   layer: Layer;
   selection: Selection;
   start: Point;
-  /** Everything about the edit but its distance, frozen at press. */
-  base: Omit<SelectionMove, 'delta' | 'outlineOrigin'>;
+  /** Frozen at press. */
+  base: MoveBase;
   delta: Point;
   /** Set once the first real movement has proved there are pixels to move. */
   checked: boolean;
@@ -52,19 +96,11 @@ type Drag = {
   historyIndex: number;
 };
 
-/**
- * The Move tool pressed inside the active selection: the selected pixels of the ACTIVE layer follow
- * the pointer and the marching ants follow them. A press anywhere else is not this gesture's.
- *
- * Every preview is rendered from the committed layer, never from the previous preview, and nothing
- * reaches the store until release, which records one history entry.
- */
-export function useMoveSelectionGesture() {
+/** What a drag and a key nudge share: the target, the reasons to refuse it, and the one commit. */
+function useSelectionMove() {
   const [store] = useStore();
   const { activeLayerId, layers, documentId, documentRevision, branchRevision, historyIndex } = store;
-  const { cancelLayerPreview, tempUpdateLayer, updateLayerByTool } = useLayers();
-  const dragRef = useRef<Drag | null>(null);
-
+  const layerWriter = useLayers();
   const selection = getActiveSelection(store.selections ?? [], store.activeSelectionId ?? null);
   const activeLayer = activeLayerId ? layers[activeLayerId] : undefined;
 
@@ -73,6 +109,66 @@ export function useMoveSelectionGesture() {
       reason,
       commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId })
     );
+
+  /** Why a move cannot start on the active layer, or `null`. */
+  const startRefusal = (): RasterCommandRefusal | null => {
+    const foreignPreview = activeLayer && store.previewLayers.current[activeLayer.id]?.toolArgs;
+    return (
+      layerRefusal(activeLayer) ??
+      (foreignPreview && foreignPreview.toolName !== 'reposition'
+        ? refusal('pending-preview', 'Apply or cancel the pending edit on this layer first.')
+        : null)
+    );
+  };
+
+  /** Record the move as one history entry, or say why not. `settle` runs in between, whatever happens. */
+  const commit = async (layerId: string, toolArgs: RepositionToolArgs, settle?: (committed: boolean) => void) => {
+    let committed = false;
+    try {
+      committed = await layerWriter.updateLayerByTool({ id: layerId, toolArgs });
+    } finally {
+      settle?.(committed);
+    }
+    if (committed) clearCommandStatus();
+    else report(refusal('commit-refused', 'The selected pixels could not be moved there. Nothing was changed.'));
+  };
+
+  return { store, layerWriter, selection, activeLayer, report, startRefusal, commit };
+}
+
+/** Arrow keys with the Move tool and an active selection: the drag's edit at a fixed distance, one entry per press. */
+export function useMoveSelectionNudge(): (delta: Point) => void {
+  const { store, selection, activeLayer, report, startRefusal, commit } = useSelectionMove();
+
+  return (delta) => {
+    if (!selection) return;
+    const reason = startRefusal();
+    if (reason || !activeLayer) {
+      if (reason) report(reason);
+      return;
+    }
+    // A repeat that beats React's render would move the pixels from where they no longer are.
+    const current = store.getCurrentState();
+    if (current.historyIndex !== store.historyIndex || !current.selections.includes(selection)) return;
+    const base = moveBase(activeLayer, selection);
+    const empty = pixelRefusal(activeLayer, base);
+    if (empty) report(empty);
+    else void commit(activeLayer.id, moveArgs(base, selection, delta));
+  };
+}
+
+/**
+ * The Move tool pressed inside the active selection: the selected pixels of the ACTIVE layer follow
+ * the pointer and the marching ants follow them. A press anywhere else is not this gesture's.
+ *
+ * Every preview is rendered from the committed layer, never from the previous preview, and nothing
+ * reaches the store until release, which records one history entry.
+ */
+export function useMoveSelectionGesture() {
+  const { store, layerWriter, selection, activeLayer, report, startRefusal, commit } = useSelectionMove();
+  const { documentId, documentRevision, branchRevision, historyIndex } = store;
+  const { cancelLayerPreview, tempUpdateLayer } = layerWriter;
+  const dragRef = useRef<Drag | null>(null);
 
   /** Drop the drag and everything it holds. The preview goes too unless its commit consumed it. */
   const settle = (drag: Drag, keepPreview = false) => {
@@ -102,15 +198,6 @@ export function useMoveSelectionGesture() {
     [documentId, documentRevision]
   );
 
-  const argsFor = (drag: Drag): RepositionToolArgs => ({
-    toolName: 'reposition',
-    selectionMove: {
-      ...drag.base,
-      delta: { ...drag.delta },
-      outlineOrigin: { x: drag.selection.pos.x + drag.delta.x, y: drag.selection.pos.y + drag.delta.y },
-    },
-  });
-
   const isCurrent = (drag: Drag) => {
     const current = store.getCurrentState();
     return (
@@ -123,29 +210,6 @@ export function useMoveSelectionGesture() {
     );
   };
 
-  /** Whether the drag has pixels to move, asked once, when it first moves. */
-  const pixelRefusal = (drag: Drag): RasterCommandRefusal | null => {
-    try {
-      const staged = stageProcessorInputForTool(
-        drag.layer,
-        (drag.layer.tmpCanvas ?? drag.layer.bitmap)!,
-        toolProcessors.reposition,
-        true
-      );
-      return liftSelectionPixels(
-        { raster: staged.backing?.canvas ?? staged.bitmap, size: staged.rasterSize },
-        drag.base.selection
-      )
-        ? null
-        : refusal('empty-selection', 'The selected area is empty on this layer. Nothing was moved.');
-    } catch (error) {
-      if (error instanceof RangeError)
-        return refusal('over-pixel-limit', 'This layer or selection is too large to move selected pixels.');
-      console.error('Unable to read the selected pixels', error);
-      return refusal('stage-failed', 'The selected pixels could not be read. Nothing was moved.');
-    }
-  };
-
   /** Bring the drag to `point`. `false` when it was ended instead. */
   const dragTo = (drag: Drag, point: Point): boolean => {
     if (!isCurrent(drag)) {
@@ -156,7 +220,7 @@ export function useMoveSelectionGesture() {
     if (!Number.isSafeInteger(delta.x) || !Number.isSafeInteger(delta.y)) return true;
     if (delta.x === drag.delta.x && delta.y === drag.delta.y) return true;
     if (!drag.checked) {
-      const reason = pixelRefusal(drag);
+      const reason = pixelRefusal(drag.layer, drag.base);
       if (reason) {
         settle(drag);
         report(reason);
@@ -168,7 +232,9 @@ export function useMoveSelectionGesture() {
     // Back where it started is the untouched layer, not a zero-distance cut and paste.
     if (delta.x === 0 && delta.y === 0) cancelLayerPreview(drag.layer.id);
     // A distance the layer cannot grow to shows the untouched layer, never an older position.
-    else if (tempUpdateLayer({ id: drag.layer.id, toolArgs: argsFor(drag) }) === false)
+    else if (
+      tempUpdateLayer({ id: drag.layer.id, toolArgs: moveArgs(drag.base, drag.selection, drag.delta) }) === false
+    )
       cancelLayerPreview(drag.layer.id);
     publishSelectionDragPreview({
       kind: 'follow',
@@ -189,30 +255,20 @@ export function useMoveSelectionGesture() {
     /** Take a primary press at `point`. `true` when it was inside the selection, refused or not. */
     start: (event: PointerEvent<HTMLElement>, point: Point): boolean => {
       if (!selection || !isPointInSelection(point, selection)) return false;
-      const foreignPreview = activeLayer && store.previewLayers.current[activeLayer.id]?.toolArgs;
-      const reason =
-        layerRefusal(activeLayer) ??
-        (foreignPreview && foreignPreview.toolName !== 'reposition'
-          ? refusal('pending-preview', 'Apply or cancel the pending edit on this layer first.')
-          : null);
+      const reason = startRefusal();
       if (reason || !activeLayer) {
         if (reason) report(reason);
         return true;
       }
       if (isDocumentGestureOpen() || !claimDocumentGesture('layer-transform', event.pointerId)) return true;
 
-      const layerBounds = processorPresentationBounds(activeLayer);
       const drag: Drag = {
         pointerId: event.pointerId,
         target: event.currentTarget,
         layer: activeLayer,
         selection,
         start: point,
-        base: {
-          selectionId: selection.id,
-          selection: getSelectionProcessorSnapshot(selection, layerBounds),
-          layerBounds,
-        },
+        base: moveBase(activeLayer, selection),
         delta: { x: 0, y: 0 },
         checked: false,
         documentId,
@@ -248,14 +304,9 @@ export function useMoveSelectionGesture() {
         return;
       }
       dragRef.current = null;
-      let committed = false;
-      try {
-        committed = await updateLayerByTool({ id: drag.layer.id, toolArgs: argsFor(drag) });
-      } finally {
-        settle(drag, committed);
-      }
-      if (committed) clearCommandStatus();
-      else report(refusal('commit-refused', 'The selected pixels could not be moved there. Nothing was changed.'));
+      await commit(drag.layer.id, moveArgs(drag.base, drag.selection, drag.delta), (committed) =>
+        settle(drag, committed)
+      );
     },
 
     cancel: (event: PointerEvent<HTMLElement>) => {

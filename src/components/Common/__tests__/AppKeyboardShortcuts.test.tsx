@@ -24,6 +24,7 @@ const pasteSystemClipboardImage = vi.hoisted(() => vi.fn());
 const layerViaCopy = vi.hoisted(() => vi.fn());
 const arrangeLayer = vi.hoisted(() => vi.fn());
 const nudgeLayerByKeyboard = vi.hoisted(() => vi.fn(() => true));
+const nudgeSelection = vi.hoisted(() => vi.fn());
 const undo = vi.hoisted(() => vi.fn());
 const redo = vi.hoisted(() => vi.fn());
 const canUndo = vi.hoisted(() => vi.fn(() => false));
@@ -123,6 +124,8 @@ vi.mock('../../../contexts/useLayer.ts', () => ({
   useLayers: () => ({ arrangeLayer, commitDirtyTool, nudgeLayerByKeyboard }),
 }));
 
+vi.mock('../../../hooks/useMoveSelectionGesture.ts', () => ({ useMoveSelectionNudge: () => nudgeSelection }));
+
 vi.mock('../../../contexts/useCurrentTool.tsx', () => ({
   useCurrentTool: () => ({
     toolArgs: toolState.toolArgs,
@@ -211,6 +214,40 @@ beforeEach(() => {
     locked: false,
   };
   toolState.toolArgs = { toolName: 'brush' } as ToolArgs;
+});
+
+describe('Move tool selection nudge shortcuts', () => {
+  beforeEach(() => {
+    nudgeSelection.mockClear();
+    nudgeLayerByKeyboard.mockClear();
+    storeState.toolName = 'reposition';
+  });
+
+  it.each([
+    ['ArrowLeft', false, { x: -1, y: 0 }],
+    ['ArrowRight', false, { x: 1, y: 0 }],
+    ['ArrowUp', true, { x: 0, y: -10 }],
+    ['ArrowDown', true, { x: 0, y: 10 }],
+  ])('%s with Shift %s moves the selected pixels, not the layer', (key, shiftKey, delta) => {
+    renderShortcuts();
+    expect(press(key, { shiftKey })).toBe(true);
+    expect(nudgeSelection).toHaveBeenCalledExactlyOnceWith(delta);
+    expect(nudgeLayerByKeyboard).not.toHaveBeenCalled();
+  });
+
+  it('still asks when the layer cannot move, so the refusal is shown', () => {
+    storeState.layers['layer-1']!.locked = true;
+    renderShortcuts();
+    expect(press('ArrowLeft')).toBe(true);
+    expect(nudgeSelection).toHaveBeenCalledOnce();
+  });
+
+  it('leaves the arrow keys to other tools', () => {
+    storeState.toolName = 'brush';
+    renderShortcuts();
+    expect(press('ArrowLeft')).toBe(false);
+    expect(nudgeSelection).not.toHaveBeenCalled();
+  });
 });
 
 describe('Move tool layer nudge shortcuts', () => {
@@ -432,26 +469,21 @@ describe('Move tool layer nudge shortcuts', () => {
     }
   });
 
-  it.each([
-    'active selection',
-    'no document',
-    'locked layer',
-    'bedrock layer',
-    'missing active layer',
-    'missing layer record',
-  ] as const)('does not consume or move the active layer with %s', (reason) => {
-    enableNudging();
-    if (reason === 'active selection') clipboardState.hasActiveSelection = true;
-    if (reason === 'no document') storeState.hasImage = false;
-    if (reason === 'locked layer') storeState.layers['layer-1']!.locked = true;
-    if (reason === 'bedrock layer') storeState.layers['layer-1']!.isBedrock = true;
-    if (reason === 'missing active layer') storeState.activeLayerId = null;
-    if (reason === 'missing layer record') storeState.activeLayerId = 'missing-layer';
-    renderShortcuts();
+  it.each(['no document', 'locked layer', 'bedrock layer', 'missing active layer', 'missing layer record'] as const)(
+    'does not consume or move the active layer with %s',
+    (reason) => {
+      enableNudging();
+      if (reason === 'no document') storeState.hasImage = false;
+      if (reason === 'locked layer') storeState.layers['layer-1']!.locked = true;
+      if (reason === 'bedrock layer') storeState.layers['layer-1']!.isBedrock = true;
+      if (reason === 'missing active layer') storeState.activeLayerId = null;
+      if (reason === 'missing layer record') storeState.activeLayerId = 'missing-layer';
+      renderShortcuts();
 
-    expect(press('ArrowLeft')).toBe(false);
-    expect(nudgeLayerByKeyboard).not.toHaveBeenCalled();
-  });
+      expect(press('ArrowLeft')).toBe(false);
+      expect(nudgeLayerByKeyboard).not.toHaveBeenCalled();
+    }
+  );
 });
 
 describe('Layers panel visibility shortcut', () => {

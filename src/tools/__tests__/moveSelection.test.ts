@@ -107,6 +107,17 @@ describe('moving selected pixels', () => {
     expect(at(0, 0)).toEqual(pixel(bitmap, 0, 0));
   });
 
+  it.each([
+    ['keeps a fractional size its raster was rounded up from', 5.5, 8.5],
+    ['uses the raster size when the layer is no longer the recorded one', 9, 9],
+  ])('%s', (_name, recordedWidth, width) => {
+    const [canvas, patch] = reposition({ bitmap: asBitmap(source(size)), size })(
+      moveArgs(rect(1, 1, 2, 2), { x: -4, y: 0 }, { x: 10, y: 20, width: recordedWidth, height: 4 })
+    );
+    expect(canvas.width).toBe(9);
+    expect(patch).toMatchObject({ x: 7, width, height: 4 });
+  });
+
   it('takes only the part of the selection that is on the layer', () => {
     const bitmap = source(size);
     const [canvas] = reposition({ bitmap: asBitmap(bitmap), size })(
