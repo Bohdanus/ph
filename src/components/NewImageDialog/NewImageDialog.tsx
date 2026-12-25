@@ -92,6 +92,10 @@ const NewImageDialog = ({ onClose, onCreate }: NewImageDialogProps) => {
   };
 
   const physicalPreset = PRESETS[presetId]?.unit !== 'px';
+  // A limited side no longer spans the preset's inches, so no resolution is recorded for it.
+  const sizeLimited =
+    physicalPreset &&
+    Object.values(computePixelsFromPreset({ ...PRESETS[presetId], id: presetId }, dpi)).some((side) => side > MAX_SIDE);
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
@@ -100,7 +104,7 @@ const NewImageDialog = ({ onClose, onCreate }: NewImageDialogProps) => {
       opacity,
       size: { width, height },
       isBedrock: true,
-      ...(physicalPreset ? { resolution: dpi } : {}),
+      ...(physicalPreset && !sizeLimited ? { resolution: dpi } : {}),
     });
     onClose();
   };
@@ -305,6 +309,14 @@ const NewImageDialog = ({ onClose, onCreate }: NewImageDialogProps) => {
                       className={FIELD_CLASS}
                       data-testid="new-image-dpi-input"
                     />
+                    {sizeLimited && (
+                      <p
+                        className="mb-0 mt-1 text-sm text-gray-700 dark:text-gray-300"
+                        data-testid="new-image-size-limited"
+                      >
+                        Sides are limited to 10,000 px, so no resolution will be recorded.
+                      </p>
+                    )}
                   </div>
                 )}
                 <div>

@@ -43,6 +43,9 @@ describe('document resolution', () => {
 
   it('is unknown when the axes differ by more than rounding', () => {
     expect(squareResolution(300, 300.005)).toBe(300);
+    // One PNG unit (a pixel per metre) is 0.0254 ppi: axes rounded apart by it are still square.
+    expect(squareResolution(11811 * 0.0254, 11812 * 0.0254)).toBeCloseTo(11811 * 0.0254, 3);
+    expect(squareResolution(11811 * 0.0254, 11813 * 0.0254)).toBeNull();
     expect(squareResolution(300, 150)).toBeNull();
   });
 

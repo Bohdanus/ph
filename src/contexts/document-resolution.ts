@@ -34,6 +34,9 @@ export function toDocumentResolution(value: unknown): DocumentResolution {
   return Math.round(value * PSD_STEPS) / PSD_STEPS;
 }
 
+/** A little over one PNG unit (a pixel per metre, 0.0254 ppi), so axes rounded apart by it still agree. */
+const AXIS_TOLERANCE_PPI = 0.03;
+
 /**
  * The one resolution of a file that names one for each axis. Files that disagree with themselves by
  * more than rounding describe pixels that are not square, which one number cannot say: null.
@@ -41,7 +44,7 @@ export function toDocumentResolution(value: unknown): DocumentResolution {
 export function squareResolution(horizontal: unknown, vertical: unknown): DocumentResolution {
   const x = toDocumentResolution(horizontal);
   const y = toDocumentResolution(vertical);
-  return x !== null && y !== null && Math.abs(x - y) <= 0.01 ? x : null;
+  return x !== null && y !== null && Math.abs(x - y) <= AXIS_TOLERANCE_PPI ? x : null;
 }
 
 /** A change of the document's resolution, as history records it. */

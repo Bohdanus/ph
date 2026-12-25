@@ -56,20 +56,21 @@ const ImageSizeDialog = ({ currentSize, currentResolution, refusalFor, onApply, 
   const [units, setUnits] = useState<Units>('pixels');
   const [sides, setSides] = useState({ width: field(currentSize.width), height: field(currentSize.height) });
   const [ppi, setPpi] = useState(field(currentResolution ?? ASSUMED_PPI));
-  // Whether the user chose a resolution, directly or by entering a physical size. Only then is one stored.
-  const [ppiChosen, setPpiChosen] = useState(false);
+  // Whether the user chose a resolution: typed it, or entered a physical size that needs one. Only then is one
+  // stored.
+  const [ppiSource, setPpiSource] = useState<'none' | 'size' | 'typed'>('none');
   const [linked, setLinked] = useState(true);
   const [method, setMethod] = useState<ResampleMethod | 'off'>('smooth');
   const [applyRefusal, setApplyRefusal] = useState<string | null>(null);
   const { panelRef, handleKeyDown } = useDialogFocusContainment({ onEscape: onClose });
 
   const resample = method !== 'off';
-  const sidePixels = (side: Side) => {
+  const sidePixels = (side: Side, atPpi = ppi.value) => {
     if (!resample) return currentSize[side];
     const { value } = sides[side];
     if (units === 'pixels') return value;
     if (units === 'percent') return Math.round((value * currentSize[side]) / 100);
-    return Math.round((value * ppi.value) / PER_INCH[units]);
+    return Math.round((value * atPpi) / PER_INCH[units]);
   };
   const size: Size = { width: sidePixels('width'), height: sidePixels('height') };
   const ppiProblem =
@@ -105,7 +106,7 @@ const ImageSizeDialog = ({ currentSize, currentResolution, refusalFor, onApply, 
     setSides({ ...sides, [side]: entered, [otherSide]: other });
     if (isPhysical(units)) {
       if (!resample) setPpi(field((currentSize[side] / entered.value) * PER_INCH[units]));
-      setPpiChosen(true);
+      setPpiSource((source) => (!resample || source === 'typed' ? 'typed' : 'size'));
     }
     setApplyRefusal(null);
   };
@@ -118,7 +119,7 @@ const ImageSizeDialog = ({ currentSize, currentResolution, refusalFor, onApply, 
   const changePpi = (text: string) => {
     const value = parseField(text);
     setPpi({ text, value });
-    setPpiChosen(true);
+    setPpiSource('typed');
     if (!resample && toDocumentResolution(value) !== null) setSides(sidesFor(currentSize, units, value));
     setApplyRefusal(null);
   };
@@ -127,14 +128,18 @@ const ImageSizeDialog = ({ currentSize, currentResolution, refusalFor, onApply, 
     if (ppiProblem === null) return ppi.value;
     const restored = field(currentResolution ?? ASSUMED_PPI);
     setPpi(restored);
-    setPpiChosen(false);
+    setPpiSource('none');
     return restored.value;
   };
   const changeUnits = (next: Units) => {
     if (next === units) return;
-    const pixels = (side: Side) => (Number.isFinite(size[side]) ? size[side] : currentSize[side]);
-    const shown = { width: pixels('width'), height: pixels('height') };
-    setSides(sidesFor(shown, next, isPhysical(next) ? usablePpi() : ppi.value));
+    // Physical sides are worth nothing at an unusable resolution, so both ends read the one put back.
+    const resolution = isPhysical(units) || isPhysical(next) ? usablePpi() : ppi.value;
+    const pixels = (side: Side) => {
+      const amount = sidePixels(side, resolution);
+      return Number.isFinite(amount) ? amount : currentSize[side];
+    };
+    setSides(sidesFor({ width: pixels('width'), height: pixels('height') }, next, resolution));
     setUnits(next);
   };
   const changeMethod = (next: ResampleMethod | 'off') => {
@@ -143,6 +148,8 @@ const ImageSizeDialog = ({ currentSize, currentResolution, refusalFor, onApply, 
       setSides(sidesFor(currentSize, physical, usablePpi()));
       setUnits(physical);
       setLinked(true);
+      // The entered size is dropped with the resample, and the resolution it alone needed goes with it.
+      setPpiSource((source) => (source === 'size' ? 'none' : source));
     }
     setMethod(next);
     setApplyRefusal(null);
@@ -151,7 +158,7 @@ const ImageSizeDialog = ({ currentSize, currentResolution, refusalFor, onApply, 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
     if (sizeRefusal !== null) return;
-    const refused = onApply(size, resample ? method : null, ...(ppiChosen ? [ppi.value] : []));
+    const refused = onApply(size, resample ? method : null, ...(ppiSource !== 'none' ? [ppi.value] : []));
     if (refused === null) onClose();
     else setApplyRefusal(refused);
   };
@@ -277,7 +284,7 @@ const ImageSizeDialog = ({ currentSize, currentResolution, refusalFor, onApply, 
                   aria-describedby={problem !== null ? 'image-size-problem' : undefined}
                   data-testid="image-size-resolution-input"
                 />
-                {currentResolution === null && !ppiChosen && (
+                {currentResolution === null && ppiSource === 'none' && (
                   <p className="m-0 mt-1 text-xs text-gray-600 dark:text-gray-300" data-testid="image-size-assumed">
                     This image has no resolution. {ASSUMED_PPI} is assumed until you enter one.
                   </p>

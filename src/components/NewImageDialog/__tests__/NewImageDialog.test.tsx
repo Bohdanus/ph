@@ -833,3 +833,16 @@ describe('NewImageDialog preset tiles and details', () => {
     expect(onCreate).not.toHaveBeenCalled();
   });
 });
+
+describe('NewImageDialog, a preset too large for its resolution', () => {
+  it('records no resolution once a side is limited, and says so', () => {
+    const onCreate = vi.fn();
+    render(<NewImageDialog onClose={vi.fn()} onCreate={onCreate} />);
+    fireEvent.change(screen.getByTestId('new-image-preset-select'), { target: { value: 'us-letter' } });
+    fireEvent.change(screen.getByTestId('new-image-dpi-input'), { target: { value: '1200' } });
+    expect(screen.getByTestId('new-image-size-limited')).toHaveTextContent('10,000 px');
+    fireEvent.submit(screen.getByTestId('new-image-dialog-form'));
+    expect(onCreate.mock.lastCall![0]).toMatchObject({ size: { width: 10000, height: 10000 } });
+    expect(onCreate.mock.lastCall![0]).not.toHaveProperty('resolution');
+  });
+});

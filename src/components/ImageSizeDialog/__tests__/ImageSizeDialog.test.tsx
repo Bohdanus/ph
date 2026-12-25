@@ -220,3 +220,38 @@ describe('ImageSizeDialog', () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 });
+
+describe('ImageSizeDialog, entries that are dropped', () => {
+  it.each(['cm', 'pixels', 'percent'])(
+    'does not turn a refused resolution into a pixel size on a change to %s',
+    (next) => {
+      const { onApply } = setup(null, { width: 1200, height: 600 }, 300);
+      units('inches');
+      type(resolution(), '0.5');
+      units(next);
+      if (next === 'pixels') type(resolution(), '300');
+      expect(newSize()).toHaveTextContent('1200 × 600 px');
+      submit();
+      expect(onApply.mock.lastCall![0]).toEqual({ width: 1200, height: 600 });
+    }
+  );
+
+  it('stores no assumed resolution once the physical size that used it is dropped', () => {
+    const { onApply } = setup(null, { width: 1200, height: 600 });
+    units('inches');
+    type(width(), '10');
+    resample('off');
+    submit();
+    expect(onApply.mock.lastCall).toHaveLength(2);
+  });
+
+  it('keeps a typed resolution when resampling is turned off', () => {
+    const { onApply } = setup(null, { width: 1200, height: 600 });
+    units('inches');
+    type(resolution(), '150');
+    type(width(), '10');
+    resample('off');
+    submit();
+    expect(onApply.mock.lastCall![2]).toBe(150);
+  });
+});
