@@ -284,12 +284,11 @@ describe('rasterCommandFailure', () => {
 });
 
 describe('canConvertBackgroundLayer', () => {
-  it('is true only for a visible background that is the only layer', () => {
+  it('is true only for a visible background, whatever else the document holds', () => {
     const background = makeLayer('bg', { isBedrock: true });
-    expect(canConvertBackgroundLayer(background, only(background))).toBe(true);
-    expect(canConvertBackgroundLayer({ ...background, visible: false }, only(background))).toBe(false);
-    expect(canConvertBackgroundLayer(background, { bg: background, other: makeLayer('other') })).toBe(false);
-    expect(canConvertBackgroundLayer(makeLayer('a'), only(makeLayer('a')))).toBe(false);
-    expect(canConvertBackgroundLayer(null, {})).toBe(false);
+    expect(canConvertBackgroundLayer(background)).toBe(true);
+    expect(canConvertBackgroundLayer({ ...background, visible: false })).toBe(false);
+    expect(canConvertBackgroundLayer(makeLayer('a'))).toBe(false);
+    expect(canConvertBackgroundLayer(null)).toBe(false);
   });
 });
