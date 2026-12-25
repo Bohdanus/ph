@@ -215,11 +215,9 @@ export const solvePoissonCorrection = (input: PoissonCorrectionInput): PoissonCo
   const data = new Float32Array(boxWidth * boxHeight * 3);
   if (borderNodes === 0) return { box, data, boxWidth, converged: true };
 
-  const tolerance = toleranceFor(Math.max(boxWidth, boxHeight));
-  const maxIterations = Math.max(
-    1,
-    Math.min(10 * Math.max(boxWidth, boxHeight) + 200, Math.floor((input.workBudget ?? DEFAULT_WORK_BUDGET) / count))
-  );
+  // Iterations times unknowns stays inside the work budget, with at least one iteration for any solve.
+  const iterationCap = (longSide: number, unknowns: number): number =>
+    Math.max(1, Math.min(10 * longSide + 200, Math.floor((input.workBudget ?? DEFAULT_WORK_BUDGET) / unknowns)));
   // A mask can contain disconnected islands. An island without a usable border has no
   // Dirichlet constraint: its neutral correction is zero, and including it in CG makes
   // the system singular. Discover four-connected components using the existing mask;
@@ -249,15 +247,16 @@ export const solvePoissonCorrection = (input: PoissonCorrectionInput): PoissonCo
     }
     return true;
   };
-  const visit = (seed: number): number => {
-    let tail = 0;
+  /** Floods one component into `members` from index `from`; returns the index after its last pixel. */
+  const visit = (seed: number, from: number): number => {
+    let tail = from;
     const enqueue = (local: number) => {
       if (inside[local] !== 1) return;
       inside[local] = 2;
       members[tail++] = local;
     };
     enqueue(seed);
-    for (let head = 0; head < tail; head += 1) {
+    for (let head = from; head < tail; head += 1) {
       const local = members[head];
       enqueue(local - 1);
       enqueue(local + 1);
@@ -268,11 +267,14 @@ export const solvePoissonCorrection = (input: PoissonCorrectionInput): PoissonCo
   };
   let first = 0;
   while (inside[first] !== 1) first += 1;
-  const firstCount = connectedRows() ? count : visit(first);
+  const firstCount = connectedRows() ? count : visit(first, 0);
   let converged = true;
   if (firstCount === count) {
     // Keep the original row-major ordering and arithmetic for the common connected case.
     for (let local = 0; local < inside.length; local += 1) if (inside[local]) members[index[local]] = local;
+    const longSide = Math.max(boxWidth, boxHeight);
+    const tolerance = toleranceFor(longSide);
+    const maxIterations = iterationCap(longSide, count);
     for (let c = 0; c < 3; c += 1) {
       let borderSum = 0;
       for (let i = 0; i < count; i += 1) borderSum += rhs[c][i];
@@ -295,9 +297,16 @@ export const solvePoissonCorrection = (input: PoissonCorrectionInput): PoissonCo
       }
     }
   } else {
-    const solveComponent = (size: number) => {
-      const component = members.subarray(0, size).sort();
+    // Every component is found before any is solved: only anchored ones are solved, so only they share
+    // the work budget, and an island without a border cannot take iterations away from them.
+    type Anchored = { from: number; to: number; edges: number; longSide: number };
+    const anchored: Anchored[] = [];
+    let anchoredPixels = 0;
+    const consider = (from: number, to: number) => {
+      const component = members.subarray(from, to).sort();
       let edges = 0;
+      let minX = stride;
+      let maxX = 0;
       for (const local of component) {
         const neighbours =
           Number(inside[local - 1] !== 0) +
@@ -305,8 +314,30 @@ export const solvePoissonCorrection = (input: PoissonCorrectionInput): PoissonCo
           Number(inside[local - stride] !== 0) +
           Number(inside[local + stride] !== 0);
         edges += degree[local] - neighbours;
+        minX = Math.min(minX, local % stride);
+        maxX = Math.max(maxX, local % stride);
       }
       if (edges === 0) return;
+      // The sides of the box this component would get as the whole mask, so that its tolerance and cap
+      // do not depend on how far away other components are. Sorted members give the first and last row.
+      const boxWide = Math.min(width - 1, box.left + maxX) - Math.max(0, box.left + minX - 2) + 1;
+      const minY = Math.floor(component[0] / stride);
+      const maxY = Math.floor(component[component.length - 1] / stride);
+      const boxTall = Math.min(height - 1, box.top + maxY) - Math.max(0, box.top + minY - 2) + 1;
+      anchored.push({ from, to, edges, longSide: Math.max(boxWide, boxTall) });
+      anchoredPixels += to - from;
+    };
+    let filled = firstCount;
+    consider(0, filled);
+    for (let local = first + 1; local < inside.length; local += 1) {
+      if (inside[local] !== 1) continue;
+      const from = filled;
+      filled = visit(local, from);
+      consider(from, filled);
+    }
+    for (const { from, to, edges, longSide } of anchored) {
+      const component = members.subarray(from, to);
+      const size = component.length;
       // Gather the original right-hand sides before remapping indices for this component.
       const componentRhs = rhs.map((channel) => Float64Array.from(component, (local) => channel[index[local]]));
       for (let i = 0; i < size; i += 1) index[component[i]] = i;
@@ -320,8 +351,8 @@ export const solvePoissonCorrection = (input: PoissonCorrectionInput): PoissonCo
           stride,
           degree,
           componentRhs[c],
-          tolerance,
-          maxIterations,
+          toleranceFor(longSide),
+          iterationCap(longSide, anchoredPixels),
           sum / edges
         );
         converged &&= result.converged;
@@ -331,10 +362,6 @@ export const solvePoissonCorrection = (input: PoissonCorrectionInput): PoissonCo
           data[pixel * 3 + c] = result.solution[i];
         }
       }
-    };
-    solveComponent(firstCount);
-    for (let local = first + 1; local < inside.length; local += 1) {
-      if (inside[local] === 1) solveComponent(visit(local));
     }
   }
   return { box, data, boxWidth, converged };
