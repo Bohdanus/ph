@@ -25,7 +25,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { basename, resolve, sep } from 'node:path';
+import { basename, posix } from 'node:path';
 
 import { processStartToken } from './process-identity.mjs';
 
@@ -308,7 +308,11 @@ function lookupCwds(pids, run) {
   return parseLsofPidCwd(result.stdout);
 }
 
-/** The paths `git worktree list` registers: exactly the checkouts this repository owns. */
+/**
+ * The paths `git worktree list` registers: exactly the checkouts this repository owns. Collection only runs for a
+ * POSIX `platform` (win32 returns before it), so these paths and the working directories follow POSIX rules,
+ * whatever machine is evaluating them.
+ */
 function repositoryRoots(cwd, run) {
   const result = run('git', ['worktree', 'list', '--porcelain'], {
     cwd,
@@ -320,11 +324,11 @@ function repositoryRoots(cwd, run) {
   return String(result.stdout)
     .split('\n')
     .filter((line) => line.startsWith('worktree '))
-    .map((line) => resolve(line.slice('worktree '.length)));
+    .map((line) => posix.resolve(line.slice('worktree '.length)));
 }
 
 function inRepository(cwd, roots) {
-  return roots.some((root) => cwd === root || cwd.startsWith(root + sep));
+  return roots.some((root) => cwd === root || cwd.startsWith(root + posix.sep));
 }
 
 /** Receipts are `[{ pid, startToken, ticket, attempt, launcher }]` in a JSON file. */

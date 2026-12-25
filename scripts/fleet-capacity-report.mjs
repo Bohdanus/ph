@@ -56,7 +56,8 @@ export function formatReport({ summary, records }, top = 15) {
   lines.push(
     v?.error
       ? `volume: unreadable (${v.error})`
-      : `volume ${v.path}: ${gib(v.freeBytes)} free of ${gib(v.totalBytes)}, ${v.filesFree} inodes free`
+      : `volume ${v.path}: ${gib(v.freeBytes)} free of ${gib(v.totalBytes)}, ` +
+          (v.filesFree === null ? 'inode counts unavailable' : `${v.filesFree} inodes free`)
   );
   lines.push(
     `registered ${summary.registered}, inspected ${summary.inspected}, unmeasured ${summary.unmeasured}` +

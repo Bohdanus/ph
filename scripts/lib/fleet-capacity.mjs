@@ -29,7 +29,7 @@
 
 import { execFile } from 'node:child_process';
 import { lstatSync, readFileSync, realpathSync, statSync, statfsSync } from 'node:fs';
-import { basename, dirname, join, resolve, sep } from 'node:path';
+import path, { basename, dirname, join, resolve } from 'node:path';
 
 import { probeOperationMarkers } from './git-operation-marker-status.mjs';
 import { listWorktrees } from './worktree-inventory/git.mjs';
@@ -116,6 +116,26 @@ function runCommand(file, args, { cwd, timeoutMs = 20_000, env = {} } = {}) {
 /** Run Git read-only: never refresh or lock the index. */
 function git(cwd, args, options) {
   return runCommand('git', ['--no-optional-locks', ...args], { cwd, ...options });
+}
+
+/* -------------------------------------------------------------------- paths */
+
+/**
+ * The one native spelling of an existing path, or null when it cannot be resolved. Git reports long, forward-slash
+ * paths on Windows while the file system APIs may hand out 8.3 short names (`RUNNER~1`); only `realpathSync.native`
+ * expands those, so every path that is compared goes through here. Links are followed, never compared by spelling.
+ */
+export function canonicalPath(target, { realpath = realpathSync.native, pathApi = path } = {}) {
+  try {
+    return pathApi.resolve(realpath(pathApi.resolve(target)));
+  } catch {
+    return null;
+  }
+}
+
+/** Is `child` the directory `root` or below it? A sibling that merely shares a name prefix is not. */
+export function isSameOrInside(child, root, pathApi = path) {
+  return child === root || child.startsWith(root + pathApi.sep);
 }
 
 /* ------------------------------------------------------------------ parsers */
@@ -330,10 +350,10 @@ async function measureScratch(worktreePath, { deadline, now, run }) {
  * the classifier treats as a reason to preserve.
  */
 export async function collectFacts(entry, ctx) {
-  const { roots, publicRef, privateRef, cwdPaths, now, deadline, run } = ctx;
-  const path = entry.path;
+  const { roots, publicRef, privateRef, cwdPaths, realpath, now, deadline, run } = ctx;
+  const worktreePath = entry.path;
   const facts = {
-    path,
+    path: worktreePath,
     branch: entry.branch ?? null,
     head: entry.head ?? null,
     primary: Boolean(entry.primary),
@@ -354,15 +374,11 @@ export async function collectFacts(entry, ctx) {
     scratch: null,
   };
 
-  let real = null;
-  try {
-    real = realpathSync(path);
-  } catch {
-    // A missing directory is dangling, handled below.
-  }
-  facts.foreign = real === null ? true : !roots.some((root) => real === root || real.startsWith(root + sep));
+  // A missing directory resolves to null: it is foreign here and dangling below.
+  const real = canonicalPath(worktreePath, { realpath });
+  facts.foreign = real === null ? true : !roots.some((root) => isSameOrInside(real, root));
 
-  const location = readGitDir(path);
+  const location = readGitDir(worktreePath);
   facts.dangling = location.dangling || real === null;
   if (facts.dangling) return facts;
   if (location.primary) facts.primary = true;
@@ -385,11 +401,11 @@ export async function collectFacts(entry, ctx) {
   facts.idleMs = activity === null ? null : Math.max(0, now() - activity);
 
   if (Array.isArray(cwdPaths)) {
-    facts.process = cwdPaths.some((p) => p === real || p.startsWith(real + sep)) ? 'active' : 'clear';
+    facts.process = cwdPaths.some((p) => isSameOrInside(p, real)) ? 'active' : 'clear';
   }
 
   if (!facts.primary) {
-    const status = await git(path, [
+    const status = await git(worktreePath, [
       'status',
       '--porcelain=v1',
       '-z',
@@ -397,16 +413,23 @@ export async function collectFacts(entry, ctx) {
       '--ignore-submodules=none',
     ]);
     facts.status = status.ok ? parsePorcelainStatus(status.stdout) : null;
-    const flags = await git(path, ['ls-files', '-v', '-z']);
+    const flags = await git(worktreePath, ['ls-files', '-v', '-z']);
     facts.hiddenFlags = flags.ok ? parseIndexFlags(flags.stdout) : null;
-    const ignored = await git(path, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z']);
+    const ignored = await git(worktreePath, [
+      'ls-files',
+      '--others',
+      '--ignored',
+      '--exclude-standard',
+      '--directory',
+      '-z',
+    ]);
     const names = ignored.ok ? parseIgnoredTopLevel(ignored.stdout) : null;
     // A known scratch name only counts as scratch when it is a directory or a link; an ignored FILE called
     // `dist` is something else and is left for a person to look at.
     const isScratch = (n) => {
       if (!KNOWN_SCRATCH.includes(n)) return false;
       try {
-        const kind = lstatSync(join(path, n));
+        const kind = lstatSync(join(worktreePath, n));
         return kind.isDirectory() || kind.isSymbolicLink();
       } catch {
         return false;
@@ -414,30 +437,34 @@ export async function collectFacts(entry, ctx) {
     };
     facts.ignoredUnrecognised = names === null ? null : names.filter((n) => !isScratch(n));
     if (entry.head) {
-      facts.publicContained = await containment(path, entry.head, publicRef);
-      facts.privateContained = await containment(path, entry.head, privateRef);
+      facts.publicContained = await containment(worktreePath, entry.head, publicRef);
+      facts.privateContained = await containment(worktreePath, entry.head, privateRef);
       if (facts.publicContained === false) {
-        const ahead = await git(path, ['rev-list', '--count', `${publicRef}..${entry.head}`]);
+        const ahead = await git(worktreePath, ['rev-list', '--count', `${publicRef}..${entry.head}`]);
         facts.aheadOfPublic = ahead.ok ? Number(ahead.stdout.trim()) : null;
       }
     }
   }
 
-  facts.scratch = await measureScratch(path, { deadline, now, run });
+  facts.scratch = await measureScratch(worktreePath, { deadline, now, run });
   return facts;
 }
 
-/** Free and total bytes and inodes of the volume holding `path`. */
+/**
+ * Free and total bytes and inodes of the volume holding `path`. A file system that reports no inodes at all
+ * (Windows) does not count them: both inode figures are then null, which is unavailable rather than exhausted.
+ */
 export function readVolume(path, statfs = statfsSync) {
   try {
     const s = statfs(path);
     const block = Number(s.bsize);
+    const countsInodes = Number(s.files) > 0;
     return {
       path,
       totalBytes: Number(s.blocks) * block,
       freeBytes: Number(s.bavail) * block,
-      files: Number(s.files),
-      filesFree: Number(s.ffree),
+      files: countsInodes ? Number(s.files) : null,
+      filesFree: countsInodes ? Number(s.ffree) : null,
     };
   } catch (error) {
     return { path, error: String(error?.message ?? error).split('\n')[0] };
@@ -525,6 +552,7 @@ async function pool(items, limit, worker) {
  * @param {string[]} [options.roots] fleet roots; defaults to the busiest parent directory
  * @param {Array<{path: string}>} [options.worktrees] test seam: skip `git worktree list`
  * @param {string[] | null} [options.cwdPaths] test seam: skip `lsof`
+ * @param {(path: string) => string} [options.realpath] test seam: how a path is canonicalised
  */
 export async function buildFleetReport({
   cwd,
@@ -538,6 +566,7 @@ export async function buildFleetReport({
   now = Date.now,
   run = runCommand,
   statfs = statfsSync,
+  realpath = realpathSync.native,
   limit = null,
 } = {}) {
   const started = now();
@@ -546,18 +575,16 @@ export async function buildFleetReport({
   roster = roster.map((w, index) => ({ ...w, primary: index === 0 }));
   const fleetRoots = (roots ?? [inferFleetRoot(roster.filter((w) => !w.primary).map((w) => w.path))])
     .filter(Boolean)
-    .map((r) => {
-      try {
-        return realpathSync(r);
-      } catch {
-        return resolve(r);
-      }
-    });
+    .map((r) => canonicalPath(r, { realpath }) ?? resolve(r));
 
-  const processes = cwdPaths === undefined ? await lsofCwdPaths(run) : cwdPaths;
+  // Each working directory is kept as listed and as canonicalised: either one inside a worktree marks it active.
+  const listed = cwdPaths === undefined ? await lsofCwdPaths(run) : cwdPaths;
+  const processes = Array.isArray(listed)
+    ? listed.flatMap((p) => [resolve(p), canonicalPath(p, { realpath })]).filter(Boolean)
+    : null;
   const selected = limit === null ? roster : roster.slice(0, limit);
   const deadline = started + budgetMs;
-  const ctx = { roots: fleetRoots, publicRef, privateRef, cwdPaths: processes, now, deadline, run };
+  const ctx = { roots: fleetRoots, publicRef, privateRef, cwdPaths: processes, realpath, now, deadline, run };
 
   const facts = await pool(selected, concurrency, (entry) => collectFacts(entry, ctx));
   const records = facts.map((f) => ({ ...f, ...classifyWorktree(f), name: basename(f.path) }));
@@ -568,8 +595,11 @@ export async function buildFleetReport({
   });
   summary.roots = fleetRoots;
   const outside = new Map();
-  for (const r of records)
-    if (r.foreign === true) outside.set(dirname(r.path), (outside.get(dirname(r.path)) ?? 0) + 1);
+  for (const r of records) {
+    if (r.foreign !== true) continue;
+    const dir = canonicalPath(dirname(r.path), { realpath }) ?? resolve(dirname(r.path));
+    outside.set(dir, (outside.get(dir) ?? 0) + 1);
+  }
   summary.otherRoots = [...outside.entries()]
     .map(([dir, count]) => ({ dir, count }))
     .sort((a, b) => b.count - a.count)
