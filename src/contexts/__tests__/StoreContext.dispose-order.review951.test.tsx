@@ -2,6 +2,9 @@ import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { StoreProvider, useStore } from '../StoreContext.tsx';
+import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
+import { reserveForHolder } from '../../engine/memory/workspace-holder-lease.ts';
+import { createOpenTicket } from '../open-ticket.ts';
 import { DocumentPresentationScope } from '../layer-presentation.ts';
 import { getAssetRegistry } from '../asset-registry.ts';
 import { captureDocumentSlice, type DocumentSlice } from '../document-slice.ts';
@@ -435,5 +438,222 @@ describe('a parked photo keeps its memory charge until it is really released (PE
     unmount();
 
     expect(returned).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the live photo keeps its memory charge until its bitmap is closed (PEWORK-1457)', () => {
+  const BYTES = 4 * 4 * 4;
+
+  /** A ledger with room for exactly one photo, so a reservation succeeding means that the charge was given back. */
+  function onePhotoLedger() {
+    const ledger = new WorkspaceMemoryLedger(BYTES);
+    const canReserve = () => {
+      const probe = reserveForHolder(ledger, BYTES);
+      if (probe.ok) probe.pending.fail();
+      return probe.ok;
+    };
+    return { ledger, canReserve };
+  }
+
+  /** The Add Photo order: the charge is bound to the document, then it is published and its bitmap adopted. */
+  function openCharged(
+    result: Harness,
+    { ledger, canReserve }: ReturnType<typeof onePhotoLedger>,
+    documentId: string,
+    { retain = false, fault }: { retain?: boolean; fault?: Error } = {}
+  ) {
+    const admittedDuringClose: boolean[] = [];
+    const bitmap = ownedBitmap();
+    bitmap.close.mockImplementation(() => {
+      admittedDuringClose.push(canReserve());
+      if (fault) throw fault;
+    });
+    const reserved = reserveForHolder(ledger, BYTES);
+    if (!reserved.ok) throw new Error('test reservation failed');
+    const ticket = createOpenTicket(reserved.pending, getAssetRegistry());
+    expect(ticket.adopt(documentId, asBitmap(bitmap), 4, 4).ok).toBe(true);
+    openPhoto(result, documentId, documentId, retain);
+    act(() => {
+      result.current.store.adoptLayerBitmaps([asBitmap(bitmap)]);
+    });
+    return { bitmap, ticket, admittedDuringClose };
+  }
+
+  function mount() {
+    const view = renderHook(useHarness, { wrapper: StoreProvider });
+    return { ...view, memory: onePhotoLedger() };
+  }
+
+  type View = ReturnType<typeof mount>;
+
+  const departures: Array<[string, (view: View) => void]> = [
+    ['the last photo is closed', ({ result }) => close(result)],
+    ['Open or New replaces it', ({ result }) => openPhoto(result, 'p1457-next', 'next', false)],
+    ['the provider is torn down', ({ unmount }) => unmount()],
+  ];
+
+  it.each(departures)('returns the charge only after the bitmap is closed when %s', (name, depart) => {
+    const view = mount();
+    const photo = openCharged(view.result, view.memory, `p1457-order-${name}`);
+    expect(view.memory.canReserve()).toBe(false);
+
+    depart(view);
+
+    expect(photo.bitmap.close).toHaveBeenCalledTimes(1);
+    expect(photo.admittedDuringClose).toEqual([false]);
+    expect(photo.ticket.state).toBe('released');
+    expect(view.memory.canReserve()).toBe(true);
+  });
+
+  it.each(departures)('keeps the charge and logs when the close throws as %s', (name, depart) => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const view = mount();
+    const id = `p1457-throw-${name}`;
+    const photo = openCharged(view.result, view.memory, id, { fault: BOOM });
+
+    depart(view);
+
+    expect(photo.bitmap.close).toHaveBeenCalledTimes(1);
+    expect(photo.ticket.state).toBe('adopted');
+    expect(view.memory.canReserve()).toBe(false);
+    expect(logged.mock.calls.some((call) => call.includes(BOOM))).toBe(true);
+    if (name !== 'the provider is torn down') {
+      expect(live(view.result).documentId).not.toBe(id);
+      // Nothing retries the close or forgets the charge later.
+      view.unmount();
+      expect(photo.bitmap.close).toHaveBeenCalledTimes(1);
+      expect(view.memory.canReserve()).toBe(false);
+    }
+  });
+
+  it('leaves the other photos alone when one close throws at teardown', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const view = mount();
+    const other = onePhotoLedger();
+    const broken = openCharged(view.result, view.memory, 'p1457-pair-a', { fault: BOOM });
+    const sound = openCharged(view.result, other, 'p1457-pair-b', { retain: true });
+
+    view.unmount();
+
+    expect(broken.ticket.state).toBe('adopted');
+    expect(sound.admittedDuringClose).toEqual([false]);
+    expect(sound.ticket.state).toBe('released');
+  });
+
+  it('returns a parked photo charge at teardown only after its bitmap is closed', () => {
+    const view = mount();
+    const photo = openCharged(view.result, view.memory, 'p1457-parked-a');
+    openPhoto(view.result, 'p1457-parked-b', 'B', true);
+
+    view.unmount();
+
+    expect(photo.admittedDuringClose).toEqual([false]);
+    expect(view.memory.canReserve()).toBe(true);
+  });
+
+  it('keeps the charge until teardown when the closing disposal tombstones and then throws', () => {
+    const view = mount();
+    const photo = openCharged(view.result, view.memory, 'p1457-partial');
+    const registry = getAssetRegistry();
+    const dispose = registry.disposeDocument.bind(registry);
+    vi.spyOn(registry, 'disposeDocument').mockImplementationOnce((id) => {
+      dispose(id);
+      throw BOOM;
+    });
+
+    act(() => {
+      expect(() => view.result.current.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' })).toThrow(BOOM);
+    });
+
+    expect(photo.bitmap.close).toHaveBeenCalledTimes(1);
+    expect(photo.ticket.state).toBe('adopted');
+    expect(view.memory.canReserve()).toBe(false);
+    view.unmount();
+    expect(view.memory.canReserve()).toBe(true);
+  });
+
+  it('returns the charge when the provider goes before the close has rendered', () => {
+    const view = mount();
+    const photo = openCharged(view.result, view.memory, 'p1457-unrendered-close');
+
+    act(() => {
+      view.result.current.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' });
+      view.unmount();
+    });
+
+    expect(photo.admittedDuringClose).toEqual([false]);
+    expect(view.memory.canReserve()).toBe(true);
+  });
+
+  it('closes and pays back a photo that was replaced before it ever rendered', () => {
+    const view = mount();
+    openPhoto(view.result, 'p1457-batch-a', 'A', false);
+    const reserved = reserveForHolder(view.memory.ledger, BYTES);
+    if (!reserved.ok) throw new Error('test reservation failed');
+    const bitmap = ownedBitmap();
+    const admittedDuringClose: boolean[] = [];
+    bitmap.close.mockImplementation(() => admittedDuringClose.push(view.memory.canReserve()));
+    const ticket = createOpenTicket(reserved.pending, getAssetRegistry());
+    ticket.adopt('p1457-batch-b', asBitmap(bitmap), 4, 4);
+
+    act(() => {
+      const { dispatch, store } = view.result.current;
+      const replace = (documentId: string) =>
+        dispatch({
+          type: 'REPLACE_DOCUMENT',
+          payload: { documentId, history: [], updates: { layers: {}, hasImage: true } },
+        });
+      replace('p1457-batch-b');
+      store.adoptLayerBitmaps([asBitmap(bitmap)]);
+      replace('p1457-batch-c');
+    });
+
+    expect(admittedDuringClose).toEqual([false]);
+    expect(view.memory.canReserve()).toBe(true);
+  });
+
+  /** A and a retained B publish one bitmap, charged to A. */
+  function sharedPair(tag: string) {
+    const view = mount();
+    const photo = openCharged(view.result, view.memory, `p1457-${tag}-a`);
+    openPhoto(view.result, `p1457-${tag}-b`, 'B', true);
+    act(() => {
+      view.result.current.store.adoptLayerBitmaps([asBitmap(photo.bitmap)]);
+    });
+    return { view, photo, a: `p1457-${tag}-a`, b: `p1457-${tag}-b` };
+  }
+
+  it('neither closes a shared bitmap early nor returns its charge when the parked owner is released', () => {
+    const { view, photo, a } = sharedPair('shared');
+
+    release(view.result, a);
+    expect(photo.bitmap.close).not.toHaveBeenCalled();
+    expect(view.memory.canReserve()).toBe(false);
+
+    close(view.result);
+    expect(photo.admittedDuringClose).toEqual([false]);
+    expect(view.memory.canReserve()).toBe(true);
+  });
+
+  it('keeps the charge of a replaced photo while a parked photo still shows its bitmap', () => {
+    const view = mount();
+    const photo = openCharged(view.result, view.memory, 'p1457-replaced-a');
+    const sliceA = leave(view.result);
+    openPhoto(view.result, 'p1457-replaced-b', 'B', true);
+    act(() => {
+      view.result.current.store.adoptLayerBitmaps([asBitmap(photo.bitmap)]);
+    });
+    act(() => {
+      view.result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: sliceA } });
+    });
+    openPhoto(view.result, 'p1457-replaced-c', 'C', false);
+
+    expect(live(view.result).documentId).toBe('p1457-replaced-c');
+    expect(photo.bitmap.close).not.toHaveBeenCalled();
+    expect(view.memory.canReserve()).toBe(false);
+
+    release(view.result, 'p1457-replaced-b');
+    expect(photo.admittedDuringClose).toEqual([false]);
+    expect(view.memory.canReserve()).toBe(true);
   });
 });

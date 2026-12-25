@@ -287,6 +287,10 @@ the replacement record because the document-change effect does not run.
 A release callback may publish again: the scope drops every departing claim before
 the first callback, so a reclaimed bitmap stays live and keeps its old leases
 beside the new ones.
+A departing document's memory charge is held by `AssetRegistry.holdDocumentReleases()`
+and settled through `DocumentPresentationScope.whenClosed()`, which waits until every
+bitmap that document published has actually closed; after a close that throws it
+is not returned by the live provider.
 
 The guard that makes a promotion safe is `layersDifferOnlyByPresentation()`
 over `PRESENTATION_FIELDS = ['bitmap', 'tmpCanvas', 'presentationBounds']`: a

@@ -204,6 +204,9 @@ export class DocumentPresentationScope {
   private readonly published = new Map<string, Set<BitmapSource>>();
   private readonly owners = new Map<BitmapSource, Set<string>>();
   private readonly leases = new Map<BitmapSource, Set<() => void>>();
+  /** Per document, every bitmap it published that is not yet confirmed closed, whoever still claims it. */
+  private readonly unclosed = new Map<string, Set<BitmapSource>>();
+  private readonly awaitingClose = new Map<string, () => void>();
   private disposed = false;
 
   /** Records a bitmap the store just published, keyed by owning document. */
@@ -219,6 +222,9 @@ export class DocumentPresentationScope {
     const owners = this.owners.get(bitmap) ?? new Set<string>();
     owners.add(documentId);
     this.owners.set(bitmap, owners);
+    const unclosed = this.unclosed.get(documentId) ?? new Set<BitmapSource>();
+    unclosed.add(bitmap);
+    this.unclosed.set(documentId, unclosed);
   }
 
   /** Records a materialization lease alongside its presentation bitmap. */
@@ -258,6 +264,28 @@ export class DocumentPresentationScope {
     } else {
       closePresentationBitmap(bitmap);
     }
+    // Not reached when a release threw. A release callback may have reclaimed the bitmap, which then is still open.
+    if (!this.owners.has(bitmap)) this.confirmClosed(bitmap);
+  }
+
+  private confirmClosed(bitmap: BitmapSource): void {
+    for (const [documentId, bitmaps] of this.unclosed) {
+      if (!bitmaps.delete(bitmap) || bitmaps.size) continue;
+      this.unclosed.delete(documentId);
+      const done = this.awaitingClose.get(documentId);
+      this.awaitingClose.delete(documentId);
+      done?.();
+    }
+  }
+
+  /**
+   * Calls `done` once nothing this scope published for `documentId` is still open: now if that is already so, else when
+   * the last close succeeds, which for a shared bitmap waits for its last owner. A close that threw is never retried, so
+   * `done` is then never called.
+   */
+  whenClosed(documentId: string, done: () => void): void {
+    if (this.unclosed.has(documentId)) this.awaitingClose.set(documentId, done);
+    else done();
   }
 
   /**

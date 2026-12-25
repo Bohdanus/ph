@@ -405,13 +405,13 @@ describe('the memory charge of a photo that goes away', () => {
     expect(ledger.snapshot().liveBytes).toBe(0);
   });
 
-  it.fails('DEFECT: closing the last photo closes its bitmap before the charge is returned', async () => {
+  it('closing the last photo closes its bitmap before the charge is returned', async () => {
     const { h, b } = await onlyB();
     await close(h, b);
     expect(chargedAtClose).toEqual([CHARGE]);
   });
 
-  it.fails('DEFECT: replacing the only photo closes its bitmap before the charge is returned', async () => {
+  it('replacing the only photo closes its bitmap before the charge is returned', async () => {
     const { h } = await onlyB();
     act(() => h.editor.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: photoA() }));
     expect(chargedAtClose).toEqual([CHARGE]);
