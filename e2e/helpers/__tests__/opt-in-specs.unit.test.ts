@@ -165,29 +165,53 @@ describe('playwright.config.ts', () => {
   });
 });
 
+/** A Windows checkout can have CRLF line ends, which the `\n` and `$` below would not match. */
+const withLf = (text: string) => text.replaceAll('\r\n', '\n');
+
+/** The focused workflow sets the opt-in on the very step that runs the one named spec under Playwright. */
+function expectFocusedStep(text: string): void {
+  const workflow = withLf(text);
+  expect(workflow).toMatch(/^ {10}PH_LEAK_AUDIT: '1'$/m);
+  const start = workflow.indexOf('      - name: Run focused Playwright spec');
+  expect(start).toBeGreaterThanOrEqual(0);
+  const end = workflow.indexOf('\n      - ', start + 1);
+  expect(end).toBeGreaterThan(start);
+  const step = workflow.slice(start, end);
+  const env = step.match(/^ {8}env:\n((?: {10}.*\n)*)/m)?.[1];
+  expect(env).toMatch(/^ {10}PH_LEAK_AUDIT: '1'$/m);
+  const run = step.match(/^ {8}run: (.+)$/m)?.[1];
+  expect(run).toMatch(/playwright/i);
+  expect(run).toContain('--workers=1');
+  expect(run).toContain('$E2E_SPEC');
+}
+
 describe('who sets PH_LEAK_AUDIT', () => {
-  const read = (path: string) => readFileSync(join(REPO_ROOT, path), 'utf8');
+  const read = (path: string) => withLf(readFileSync(join(REPO_ROOT, path), 'utf8'));
+  const focusedWorkflow = () => read('.github/workflows/focused-e2e.yml');
 
   it('is set by the npm script that runs the leak audit, which names the spec', () => {
     const scripts = (JSON.parse(read('package.json')) as { scripts: Record<string, string> }).scripts;
     expect(scripts['test:e2e:leak-audit']).toBe(`PH_LEAK_AUDIT=1 node scripts/e2e-run.mjs e2e/${SPEC}`);
   });
 
-  it('is set by the focused workflow, which runs one named spec', () => {
-    const workflow = read('.github/workflows/focused-e2e.yml');
-    expect(workflow).toMatch(/^ {10}PH_LEAK_AUDIT: '1'$/m);
-    // Pin the opt-in to the same step as the supervised Playwright invocation.
-    const start = workflow.indexOf('      - name: Run focused Playwright spec');
-    expect(start).toBeGreaterThanOrEqual(0);
-    const end = workflow.indexOf('\n      - ', start + 1);
-    expect(end).toBeGreaterThan(start);
-    const step = workflow.slice(start, end);
-    const env = step.match(/^ {8}env:\n((?: {10}.*\n)*)/m)?.[1];
-    expect(env).toMatch(/^ {10}PH_LEAK_AUDIT: '1'$/m);
-    const run = step.match(/^ {8}run: (.+)$/m)?.[1];
-    expect(run).toMatch(/playwright/i);
-    expect(run).toContain('--workers=1');
-    expect(run).toContain('$E2E_SPEC');
+  it.each([
+    ['LF', '\n'],
+    ['CRLF', '\r\n'],
+  ])('is set by the focused workflow, which runs one named spec (%s checkout)', (_name, lineEnd) => {
+    expectFocusedStep(focusedWorkflow().replaceAll('\n', lineEnd));
+  });
+
+  const optIn = "          PH_LEAK_AUDIT: '1'\n";
+  it.each<[string, (workflow: string) => string]>([
+    ['the opt-in is missing', (w) => w.replace(optIn, '')],
+    ['the opt-in moves to another step', (w) => `${w.replace(optIn, '')}      - name: Other\n        env:\n${optIn}`],
+    ['the workers change', (w) => w.replaceAll('--workers=1', '--workers=2')],
+    ['no spec is named', (w) => w.replaceAll('$E2E_SPEC', 'e2e')],
+  ])('the focused workflow check fails when %s', (_name, change) => {
+    const workflow = focusedWorkflow();
+    const changed = change(workflow);
+    expect(changed).not.toBe(workflow);
+    expect(() => expectFocusedStep(changed)).toThrow();
   });
 
   it('is never set by the full CI workflow, so the default shards do not run the audit', () => {
