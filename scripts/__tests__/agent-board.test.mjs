@@ -2484,6 +2484,11 @@ describe('identity defaults to the branch, which is the unit of work', () => {
     const second = resolveIdentity({ cwd: repo, env: {} });
     expect(first.agentId).toBe('task/review_a');
     expect(second.agentId).not.toBe(first.agentId);
+    expect(second.agentId).toBe('task/review_a~1b509aa0a1e3');
+    expect(resolveIdentity({ agent: 'chosen', cwd: repo, env: { AGENT_BOARD_AGENT: 'from-env' } }).agentId).toBe(
+      'chosen'
+    );
+    expect(resolveIdentity({ cwd: repo, env: { AGENT_BOARD_AGENT: 'from-env' } }).agentId).toBe('from-env');
 
     const owner = boardFor(first.agentId);
     const { id } = owner.createIssue({ title: 'owned' });
