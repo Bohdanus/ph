@@ -1,5 +1,5 @@
 import { render, screen, fireEvent } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
 import { KeyboardEventsProvider } from '../../../../hooks/useKeyboardEvents.tsx';
 import { AUTO_LEADING } from '../../../../tools/text.ts';
@@ -49,6 +49,8 @@ const toolArgs = vi.hoisted(() => ({
   strikethrough: false,
   tracking: 0,
   editingLayerId: undefined as string | undefined,
+  // Stored only while fixed: `resetToolArgs` removes the key otherwise.
+  leading: undefined as number | undefined,
 }));
 
 const mockCreateLayerFromTool = vi.hoisted(() => vi.fn());
@@ -131,8 +133,10 @@ function resetToolArgs(overrides: Partial<typeof toolArgs> = {}) {
     strikethrough: false,
     tracking: 0,
     editingLayerId: undefined,
+    leading: undefined,
     ...overrides,
   });
+  if (toolArgs.leading === undefined) delete toolArgs.leading;
 }
 
 /**
@@ -1504,6 +1508,7 @@ describe('Text toolbar', () => {
         screen.getByRole('button', {
           name: `Set line height to ${AUTO_LEADING} (${Math.round(AUTO_LEADING * 100)}%)`,
         }),
+        screen.getByRole('spinbutton', { name: 'Leading' }),
         screen.getByRole('slider', { name: /Tracking/ }),
         screen.getByLabelText('Color'),
         screen.getByLabelText('Align'),
@@ -1934,6 +1939,123 @@ describe('Text toolbar', () => {
 
       expect(mockSetToolArgs).toHaveBeenLastCalledWith(expect.objectContaining({ italic: false }));
       expect(lastToolArgs().rect).not.toBe(toolArgs.rect);
+    });
+  });
+
+  describe('leading', () => {
+    const field = () => screen.getByRole('spinbutton', { name: 'Leading' }) as HTMLInputElement;
+    const slider = () => screen.getByLabelText(/Line Height/);
+    const readout = () => screen.getByTestId('line-height-readout');
+    const type = (value: string) => fireEvent.change(field(), { target: { value } });
+
+    afterEach(() => {
+      delete lastSavedSettings.text.leading;
+    });
+
+    it('is empty until fixed, with the distance Line Height gives as its placeholder', () => {
+      renderWithProvider(<Text />);
+
+      expect(field().value).toBe('');
+      expect(field().placeholder).toBe('70.4');
+      expect(slider()).toBeEnabled();
+      expect(readout()).toHaveTextContent('1.1');
+    });
+
+    it('shows a fixed value, and the Line Height control says it does not apply', () => {
+      resetToolArgs({ leading: 90 });
+      renderWithProvider(<Text />);
+
+      expect(field().value).toBe('90');
+      expect(slider()).toBeDisabled();
+      expect(slider()).toHaveAccessibleDescription('Not used while Leading is set');
+      expect(readout()).toHaveTextContent('—');
+    });
+
+    it.each([
+      ['Enter', () => fireEvent.keyDown(field(), { key: 'Enter' })],
+      ['blur', () => fireEvent.blur(field())],
+    ])('publishes the typed value once, on %s', (_how, commit) => {
+      renderWithProvider(<Text />);
+
+      type('9');
+      type('90');
+      expect(mockSetToolArgs).not.toHaveBeenCalled();
+      commit();
+
+      expect(mockSetToolArgs).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ leading: 90 }));
+      expect(lastSavedSettings.text.leading).toBe(90);
+    });
+
+    it('removes the value when the field is cleared', () => {
+      resetToolArgs({ leading: 90 });
+      lastSavedSettings.text.leading = 90;
+      renderWithProvider(<Text />);
+
+      type('');
+      fireEvent.blur(field());
+
+      expect(mockSetToolArgs).toHaveBeenCalledOnce();
+      expect(lastToolArgs()).not.toHaveProperty('leading');
+      expect(lastSavedSettings.text).not.toHaveProperty('leading');
+    });
+
+    it('removes the value with the 120% preset', () => {
+      resetToolArgs({ leading: 90, lineHeight: 2 });
+      renderWithProvider(<Text />);
+
+      fireEvent.click(screen.getByRole('button', { name: /Set line height/ }));
+
+      expect(mockSetToolArgs).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ lineHeight: AUTO_LEADING }));
+      expect(lastToolArgs()).not.toHaveProperty('leading');
+    });
+
+    it('keeps the value when the size changes', () => {
+      resetToolArgs({ leading: 90 });
+      renderWithProvider(<Text />);
+      const size = screen.getByRole('spinbutton', { name: /Font Size/ });
+
+      fireEvent.change(size, { target: { value: '32' } });
+      fireEvent.blur(size);
+
+      expect(lastToolArgs()).toMatchObject({ fontSize: 32, leading: 90 });
+    });
+
+    it.each([
+      ['0', 0.01],
+      ['-4', 0.01],
+      ['100000', 4999.99],
+    ])('clamps %s to %s', (typed, published) => {
+      renderWithProvider(<Text />);
+
+      type(typed);
+      fireEvent.blur(field());
+
+      expect(lastToolArgs().leading).toBe(published);
+    });
+
+    it('rejects text the browser cannot read as a number, rather than reading it as cleared', () => {
+      resetToolArgs({ leading: 90 });
+      renderWithProvider(<Text />);
+      // A number input reports text such as `5e` as an empty value and flags it.
+      type('');
+      Object.defineProperty(field(), 'validity', { configurable: true, value: { badInput: true } });
+
+      fireEvent.blur(field());
+
+      expect(mockSetToolArgs).not.toHaveBeenCalled();
+      expect(field().value).toBe('90');
+    });
+
+    it('abandons the draft on Escape', () => {
+      resetToolArgs({ leading: 90 });
+      renderWithProvider(<Text />);
+
+      type('40');
+      fireEvent.keyDown(field(), { key: 'Escape' });
+      fireEvent.blur(field());
+
+      expect(mockSetToolArgs).not.toHaveBeenCalled();
+      expect(field().value).toBe('90');
     });
   });
 });

@@ -15,7 +15,7 @@ import {
 } from './helpers/canvas-helpers';
 import { captureCanvasScreenshot } from './helpers/cdp-helpers';
 import { imageBoundsToCss } from './helpers/screenshot-scale';
-import { clickToolButton } from './helpers/toolbar-helpers';
+import { clickToolButton, withBarMore } from './helpers/toolbar-helpers';
 import { getUndoButton, getRedoButton } from './helpers/history-helpers';
 import { fillSaveDialog, openSaveDialog, submitSaveDialogForDownload } from './export/helpers';
 
@@ -154,8 +154,10 @@ async function pinPointTextFixtureStyle(page: Page): Promise<void> {
   const fontSize = page.locator('#font-size-input');
   await fontSize.fill('64');
   await fontSize.press('Enter');
-  await page.locator('#line-height-slider').fill('1.2');
-  await page.locator('#tracking-slider').fill('0');
+  await withBarMore(page, async () => {
+    await page.locator('#line-height-slider').fill('1.2');
+    await page.locator('#tracking-slider').fill('0');
+  });
 
   for (const id of [
     '#text-bold',

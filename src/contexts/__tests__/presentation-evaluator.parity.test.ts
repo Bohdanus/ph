@@ -145,6 +145,15 @@ describe('presentation evaluator parity', () => {
     expect(scaled.align).toBe('left');
   });
 
+  it('scales a fixed leading with the size, and adds none to text that has no fixed leading', () => {
+    const source = { x: 0, y: 0, width: 100, height: 50 };
+    const doubled = { x: 0, y: 0, width: 200, height: 100 };
+    const args = { toolName: 'text' as const, fontSize: 32, leading: 40 };
+
+    expect(scaleTextArgs(args, source, doubled).leading).toBe(80);
+    expect(scaleTextArgs({ toolName: 'text' as const, fontSize: 32 }, source, doubled)).not.toHaveProperty('leading');
+  });
+
   it('passes text arguments through when the source rectangle is unusable', () => {
     const args = { toolName: 'text' as const, fontSize: 32, rect: { x1: 10, y1: 20, x2: 50, y2: 60 } };
     const scaled = scaleTextArgs(args, { x: 0, y: 0, width: 0, height: 50 }, { x: 0, y: 0, width: 200, height: 100 });

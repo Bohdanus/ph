@@ -556,13 +556,16 @@ real accessibility property — not because Adobe specifies it.
   CSS shorthand (`text.ts` — `fontShorthand`; §19.1 item 1). Photoshop's model is family + style,
   with the family determining which styles exist; the app synthesises `bold`/`italic` prefixes. Faux
   Bold and Faux Italic — the case where the family has no true style — are `GAP` below.
-- `PARTIAL` — leading is a unitless ratio `0.5..2.25` applied as `index * fontSize * lineHeight`
-  (`text.ts` — `renderText`'s `lineStep` and per-line baseline). **The default is now 1.2**
-  (`text.ts` — `AUTO_LEADING`; seeded at `src/tools/settings.ts` — the `text:` seed's `lineHeight`),
-  which matches Adobe's `autoLeadingAmount`. **The semantics do not**: Adobe's explicit leading is a
-  length and has an Auto mode, this app has neither. The default matching is why this stays
-  `PARTIAL` rather than becoming `HAVE`, and the `useAutoLeading` conflict in §6 is why the 1.2 is
-  not the last word on it.
+- `PARTIAL` — **leading**. A **fixed leading** is a length, `0.01..4999.99` in the unit of the size
+  (CSS px, so the unit caveat of **size** applies): the Leading field, stored as `leading` only while
+  set, read by every consumer through `textLineStep` (`text.ts`). It does not change with the size.
+  Each further line adds exactly one leading to the box, and the first line keeps the box it has
+  without one (`requiredHeightForLines`). **Auto is this app's own**: with no `leading` the step is
+  `fontSize * lineHeight`, the unitless **Line Height** ratio `0.5..2.25`, default 1.2
+  (`text.ts` — `AUTO_LEADING`), which matches Adobe's `autoLeadingAmount` only at the default.
+  What keeps the row `PARTIAL`: the unit is px rather than points; Adobe's minimum is 0 and this
+  field's is 0.01; Auto is a slider of multiples rather than a mode; one value applies to the whole
+  layer, not per character or line; and the `useAutoLeading` conflict in §6 is unresolved.
 - `GAP` — **manual kerning** (per-pair, caret-dependent). Auto kerning is not a `GAP`: Chrome's
   default is metrics kerning, which is Adobe's default too (§20 measured `AV` at -4.75px), but
   there is no control over the _type_, and Adobe's Optical is unreachable.
@@ -908,7 +911,7 @@ through the I-beam and **label it a reconstruction**.
 | Concept               | Photoshop                                   | This repo                                                      |
 | --------------------- | ------------------------------------------- | -------------------------------------------------------------- |
 | Type size             | points (1/72 in)                            | **px**, emitted by `fontShorthand` (`text.ts`)                 |
-| Explicit leading      | a **length**: `0..4999.99` px @72ppi        | unitless ratio — **semantics differ**                          |
+| Explicit leading      | a **length**: `0..4999.99` px @72ppi        | a length, `0.01..4999.99` CSS px, per layer (§5)               |
 | Auto leading          | % of type size, default 120                 | ratio, default 1.2 — **number matches, semantics do not** (§6) |
 | Tracking              | 1/1000 em, `-1000..1000`                    | 1/1000 em, via `ctx.letterSpacing` — **matches**               |
 | Kerning               | 1/1000 em; default `METRICS`                | browser default (metrics); **no control**                      |
@@ -1126,7 +1129,7 @@ Removed, and why each went:
 | 6   | **Missing-font state** (§10)                                             | A document from a collaborator must always open                                                                                  |
 | 7   | **Indents + paragraph spacing** (§6)                                     | Follows the run model, low marginal cost                                                                                         |
 | 8   | **Hyphenation** (§6, §13)                                                | Breaks inside a word, so it is a dictionary problem rather than an arithmetic one — the browser exposes no per-language patterns |
-| 9   | **Leading as a length, with Auto** (§5)                                  | The default matches Adobe and the semantics still do not (§5, §6)                                                                |
+| 9   | **Auto leading as a mode** (§5)                                          | A fixed leading is a length; Auto is still a ratio slider rather than Adobe's percentage in the Justification dialog (§5, §6)    |
 | 10  | **Manual kerning** (§5)                                                  | Needs a caret, so it is item 3 wearing a different hat                                                                           |
 | 11  | **Faux Bold / Faux Italic, super/subscript, baseline shift, scale** (§5) | All gated on the run model; none is a bar control in Photoshop anyway (§5)                                                       |
 | 12  | **Size in points** (§11)                                                 | The range is already Adobe's; only the unit is left                                                                              |
@@ -1490,12 +1493,12 @@ than a decision, it says so, and §17 item 7 asks the general question of whethe
 keep these or re-derive them.**
 
 **1. `textBaseline: 'alphabetic'`, with the baseline placed by formula** — `rect.y1 + TEXT_PADDING +
-fontBoundingBoxAscent + index * fontSize * lineHeight` (`text.ts` — `renderText`'s per-line
+fontBoundingBoxAscent + index * textLineStep(style)` (`text.ts` — `renderText`'s per-line
 baseline). Under `'top'` every y was the browser's idea of the line top, which §20 shows is a
 font-dependent constant no exposed metric reproduces. Every decoration this tool draws — the
 underline at 0.1em below the baseline, the strikethrough at half the x-height above it — needs a
 baseline it can _name_. **Cost:** `fontBoundingBoxAscent` is the font's **ascent**, so on a face
-whose ascent exceeds `fontSize * lineHeight` a line can collide with the next one. The two
+whose ascent exceeds the line step a line can collide with the next one. The two
 fallbacks (`ASCENT_FALLBACK_EM` 0.8, `X_HEIGHT_FALLBACK_EM` 0.5, both in `text.ts`) exist because a
 bare canvas mock reports `{ width }` and nothing else, and `NaN` draws nothing at all.
 

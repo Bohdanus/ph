@@ -104,10 +104,13 @@ export function scaleTextArgs<T extends Record<string, unknown>>(
   const fontScale = Math.sqrt(Math.abs(scaleX * scaleY));
   const scaled = { ...args } as T & {
     fontSize?: number;
+    leading?: number;
     rect?: { x1: number; y1: number; x2: number; y2: number } | null;
   };
 
   if (typeof scaled.fontSize === 'number') scaled.fontSize *= fontScale;
+  // A fixed leading is a length in the same unit, so it follows the size. The ratio needs no scaling.
+  if (typeof scaled.leading === 'number') scaled.leading *= fontScale;
   if (scaled.rect) {
     scaled.rect = {
       x1: scaled.rect.x1 * scaleX,

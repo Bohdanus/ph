@@ -88,7 +88,7 @@ export const typeCropDescriptions: Record<'text' | 'crop', ToolDescription> = {
       {
         control: 'Leading',
         detail:
-          'The distance between baselines, in points. Auto leading is 120% of the type size. The app renders a leading input (number with unit).',
+          'The distance between baselines, in points. Auto leading is 120% of the type size. The app renders a Leading number field in px: a typed value fixes the distance whatever the type size. Left empty, the Line Height ratio (default 1.2) sets it. There is no point unit.',
         status: 'partial',
         appRef: 'src/components/ToolbarsRight/Text/Text.tsx',
       },
