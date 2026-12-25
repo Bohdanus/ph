@@ -384,7 +384,9 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
           if (result.status !== 'other-copy') {
             storedVersionRef.current = null;
             lastSavedVersionRef.current = null;
-            if (hasUnsavedWorkRef.current && !saveTimerRef.current) {
+            // Not after unmount, nor under the recovery hold, where lifting the hold schedules it.
+            const maySchedule = !unmountedRef.current && !recoveryHoldRef.current;
+            if (maySchedule && hasUnsavedWorkRef.current && !saveTimerRef.current) {
               setPendingAutosave(true);
               saveTimerRef.current = setTimeout(() => {
                 saveTimerRef.current = null;

@@ -396,6 +396,17 @@ describe('the recovery copy across workspace transitions', () => {
     expect(stored()).toBe('other-tab-pixels');
   });
 
+  it('arms no timer after unmount, when a retirement settles late', async () => {
+    const { h, release } = await pendingA();
+    await addB(h, false);
+    await switchTo(h, 'a');
+    cleanup();
+    vi.clearAllTimers();
+    await release();
+    expect(storage.log).toContain('cmp:deleted');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it.fails('keeps a write that was still pending when its photo was parked', async () => {
     const { h, release } = await pendingA();
     await addB(h, false);
