@@ -178,6 +178,50 @@ across clones.
    for other clients. See the [orchestration guide](ORCHESTRATION.md).
    Never invent a chat ID or reuse another agent's owner record.
 
+### Recover an unpublished reviewed feature without repairing old main
+
+If the original feature ref cannot be pushed because the old clone's local main
+ref/checkout is damaged, preserve it. Do not skip the stale-branch gate. A paid
+current owner or authorized successor can move the exact **committed** reviewed
+candidate through a local Git bundle. Obtain the original branch, full reviewed
+base, commit and tree, and approved endpoint digests from the verified review and
+King claim. This does not save changes that have not been committed.
+
+Run the trusted version of `scripts/recovery-bundle.mjs` from an independent
+trusted checkout (not candidate code from the damaged clone). All paths below
+are absolute native scratch/checkout paths; scratch must be outside both clones.
+
+```bash
+node "$TRUSTED_TOOL_CHECKOUT/scripts/recovery-bundle.mjs" export \
+  --source "$OLD_TASK_WORKTREE" --scratch "$NATIVE_SCRATCH" \
+  --branch "$REVIEWED_BRANCH" --base "$REVIEWED_BASE" \
+  --candidate "$REVIEWED_SHA" --tree "$REVIEWED_TREE" --confirm-paid-actor
+
+# Set BUNDLE to the receipt's absolute bundle path. Prepare the fresh canonical
+# main clone with the approved origin/mirror and no linked worktrees as above.
+node "$TRUSTED_TOOL_CHECKOUT/scripts/recovery-bundle.mjs" import \
+  --target "$RECOVERY_MAIN" --scratch "$NATIVE_SCRATCH" --bundle "$BUNDLE" \
+  --branch "$REVIEWED_BRANCH" --base "$REVIEWED_BASE" \
+  --candidate "$REVIEWED_SHA" --tree "$REVIEWED_TREE" \
+  --origin-digest "$APPROVED_ORIGIN_DIGEST" --mirror-digest "$APPROVED_MIRROR_DIGEST" \
+  --confirm-paid-actor
+```
+
+The endpoint digests are SHA-256 of the approved exact endpoint strings, not
+values copied from the damaged clone. The importer requires one exact advertised
+feature ref and verifies the entire self-contained bundle in a separate empty
+bare repository before importing only that branch. It checks full commit/tree
+pins, base ancestry, independent object storage, clean canonical base and both
+approved remotes. The private verified scratch repository is removed after
+successful import; the bundle remains available for custody. On failure retain
+the private scratch artifacts and investigate; do not retry into a partially
+imported target. Each Git command has a two-minute bound. Bundles can contain
+the entire private history: keep them in private native scratch and never upload
+them to a public or unapproved service. This does not authorize a landing or
+replace a live canonical-main check, ordinary gates or sole-publisher custody.
+Adopt the exact branch through the existing `task:start` and protected landing
+flow after the import; do not create a second candidate or change the old refs.
+
 Before any cutover, inventory the old checkout's refs, staged, unstaged and
 untracked work, index, journals, active owners and publication operation.
 Preserve that custody and obtain explicit acknowledgment that the old publisher

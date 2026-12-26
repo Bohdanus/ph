@@ -1137,6 +1137,11 @@ const REVIEWED = {
       'Filesystem fixtures create temporary directories under unique OS temporary directories using async fs API; cleaned up in finally block.',
     patterns: `filesystem-write:mkdtemp=2 filesystem-write:mkdir=9 filesystem-write:writeFile=3 filesystem-write:rm=3 filesystem-write:symlink=1`,
   },
+  'recovery-bundle.test.mjs': {
+    scope:
+      'Disposable old linked worktree, canonical and mirror endpoints, private bundle and verifier scratch, shallow clone and independent target under a unique OS temporary directory. All Git mutations are confined to fixture repositories; teardown deletes the fixture.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=2 filesystem-write:writeFileSync=9 subprocess:execFileSync=1`,
+  },
   'landing-cas.test.mjs': {
     scope:
       'CAS landing tests create temporary Git repositories under unique OS temporary directories; cleaned up in afterEach.',
