@@ -8,8 +8,9 @@
  * setter that refuses changes neither the answer nor one pixel. A layer with no backing, and a tool with no coverage,
  * make no scratch at all.
  *
- * What this file does NOT claim: that every canvas an accepted preview makes is held or given back. The staged raster
- * and the processor output that a backing replaces are still left to the garbage collector (see the open-defect file).
+ * An accepted preview also gives back its staged raster and the processor output that the backing replaces
+ * (PEWORK-1572). What this file does NOT claim: the same for a redo, whose replay gives back only the two scratch
+ * canvases.
  * The preview count is 120 by default; set ERASER_BACKING_SWEEP_MOVES for a long run.
  */
 import { act, renderHook } from '@testing-library/react';
@@ -276,14 +277,16 @@ const SCRATCH_SIZE: Record<Config, readonly [number, number]> = {
 
 describe('an accepted Eraser preview', () => {
   it.each(['dense', 'turned-dense'] as const)(
-    'on a %s layer gives back its two scratch canvases and holds the preview it shows',
+    'on a %s layer gives back its scratch and working canvases and holds the preview it shows',
     async (config) => {
       const handle = await open(config);
       const call = preview(handle, stroke(0));
 
       expect(call.answer).toBe(true);
-      expect(call.given).toHaveLength(2);
-      expect(call.given.map((canvas) => canvas.constructedAs)).toEqual([SCRATCH_SIZE[config], SCRATCH_SIZE[config]]);
+      // The staged raster, the Eraser's output, the opaque input and the coverage.
+      expect(call.given).toHaveLength(4);
+      expect(call.given.map((canvas) => canvas.constructedAs)).toEqual(Array(4).fill(SCRATCH_SIZE[config]));
+      expect(call.left).toEqual([]);
       expect(call.heldReset).toEqual([]);
       const state = shown(handle);
       expect(state.preview).not.toBe('none');
@@ -292,18 +295,19 @@ describe('an accepted Eraser preview', () => {
     }
   );
 
-  it.each(['plain', 'turned'] as const)(
-    'on a %s layer, which has no backing, makes no scratch to give back',
-    async (config) => {
-      const handle = await open(config);
-      const call = preview(handle, stroke(0));
+  it.each([
+    ['plain', 0],
+    ['turned', 1],
+  ] as const)('on a %s layer, which has no backing, gives back only what it staged', async (config, staged) => {
+    const handle = await open(config);
+    const call = preview(handle, stroke(0));
 
-      expect(call.answer).toBe(true);
-      expect(call.given).toEqual([]);
-      expect(call.heldReset).toEqual([]);
-      handle.unmount();
-    }
-  );
+    expect(call.answer).toBe(true);
+    expect(call.given).toHaveLength(staged);
+    expect(call.left).toEqual([]);
+    expect(call.heldReset).toEqual([]);
+    handle.unmount();
+  });
 
   it('is the same picture whether or not the scratch canvases agree to be reset', async () => {
     for (const config of ['dense', 'turned-dense'] as const) {
@@ -345,21 +349,22 @@ describe('an accepted Eraser preview', () => {
     const fresh = made.slice(mark);
     const after = held(handle.result.current.store);
 
-    expect(given).toBe(2 * MOVES);
-    expect(fresh.filter((canvas) => zeroings(canvas) === '1w/1h')).toHaveLength(2 * MOVES);
+    expect(given).toBe(4 * MOVES);
+    expect(fresh.filter((canvas) => zeroings(canvas) === '1w/1h')).toHaveLength(4 * MOVES);
     expect(fresh.filter((canvas) => zeroings(canvas) !== '0w/0h' && zeroings(canvas) !== '1w/1h')).toEqual([]);
     expect([...after].filter((canvas) => zeroings(canvas) !== '0w/0h')).toEqual([]);
     handle.unmount();
   });
 
-  it('is no different for a tool that has no coverage: Invert on a dense layer makes no scratch of its own', async () => {
+  it('gives back the staged raster and output of a tool with no coverage: Invert on a dense layer', async () => {
     const handle = await open('dense');
     const withEraser = preview(handle, stroke(0));
     const invert = preview(handle, { toolName: 'invert' } as ToolArgs);
 
-    expect(withEraser.given).toHaveLength(2);
+    expect(withEraser.given).toHaveLength(4);
     expect(invert.answer).toBe(true);
-    expect(invert.given).toEqual([]);
+    expect(invert.given).toHaveLength(2);
+    expect(invert.left).toEqual([]);
     handle.unmount();
   });
 });
@@ -453,8 +458,8 @@ describe('a committed Eraser stroke and its replay on a dense layer', () => {
 
     const after = held(handle.result.current.store);
     const scratch = made.slice(mark).filter((canvas) => !after.has(canvas) && zeroings(canvas) === '1w/1h');
-    // The commit stages once and replays once more on the redo: two scratch canvases each time.
-    expect(scratch).toHaveLength(4);
+    // The commit: staged raster, output and the two scratch canvases. The redo: the two scratch canvases.
+    expect(scratch).toHaveLength(6);
     expect([...after].filter((canvas) => zeroings(canvas) !== '0w/0h')).toEqual([]);
     handle.unmount();
   });
