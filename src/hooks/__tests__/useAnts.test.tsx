@@ -59,13 +59,6 @@ describe('useMarchingAnts', () => {
     return { ...hook, ctx, overlayRef, containerRef, scaleRef };
   }
 
-  /**
-   * The ants are drawn into a DOCUMENT-sized overlay that CSS displays with `object-contain`, so
-   * the context draws in document px. `DASH_LENGTH` and friends are CSS px, which means they are
-   * only the right size at scale 1 — below it the outline is sub-pixel and smears, and the crawl
-   * rate slows down with it. This is the whole of defect D3: the marquee in `useRect` has always
-   * divided by the contain fit (`2 / scale`), and these two painters did not.
-   */
   it.each([false, true])('clears a detached Move overlay (painted: %s)', (painted) => {
     const { result, ctx, overlayRef, containerRef } = setup(1);
     const overlay = overlayRef.current;
@@ -157,6 +150,49 @@ describe('useMarchingAnts', () => {
     expect(rafMocks.frames.size).toBe(1);
   });
 
+  it('does not fail the pointer handler, the cleanup or a hover when the clear it makes keeps failing', () => {
+    const { result, ctx, unmount } = setup(1);
+    const layer = createMockLayer({ pos: { x: 10, y: 20, width: 30, height: 40 } });
+    act(() => result.current.draw(layer));
+    frame();
+    vi.mocked(ctx.clearRect).mockImplementation(() => {
+      throw new Error('injected clear failure');
+    });
+    expect(() => act(() => result.current.clear())).not.toThrow();
+    expect(() =>
+      act(() => result.current.draw(createMockLayer({ pos: { x: 0, y: 0, width: 0, height: 0 } })))
+    ).not.toThrow();
+    // The old rectangle is still recorded, and the next hover whose clear works clears it first.
+    vi.mocked(ctx.clearRect).mockClear();
+    vi.mocked(ctx.clearRect).mockImplementation(() => {});
+    act(() => result.current.draw(layer));
+    frame();
+    expect(vi.mocked(ctx.clearRect).mock.calls[0]).toEqual([9, 19, 32, 42]);
+    vi.mocked(ctx.clearRect).mockImplementation(() => {
+      throw new Error('injected clear failure');
+    });
+    expect(() => unmount()).not.toThrow();
+  });
+
+  it('gives up a record whose clear keeps failing, so a later hover paints again', () => {
+    const { result, ctx } = setup(1);
+    const layer = createMockLayer({ pos: { x: 10, y: 20, width: 30, height: 40 } });
+    act(() => result.current.draw(layer));
+    frame();
+    vi.mocked(ctx.clearRect).mockImplementation(() => {
+      throw new Error('injected clear failure');
+    });
+    for (let hover = 1; hover <= 2; hover += 1) {
+      act(() => result.current.draw(layer));
+      expect(frame).toThrow('injected clear failure');
+      expect(rafMocks.frames.size).toBe(0);
+    }
+    // Three clears have failed by now: the record is dropped, and this hover paints without having to clear it first.
+    act(() => result.current.draw(layer));
+    frame();
+    expect(rafMocks.frames.size).toBe(1);
+  });
+
   it.each([
     { name: 'lost', lost: () => true, ends: true },
     { name: 'not lost', lost: () => false, ends: false },
@@ -240,6 +276,13 @@ describe('useMarchingAnts', () => {
     expect(rafMocks.frames.size).toBe(0);
   });
 
+  /**
+   * The ants are drawn into a DOCUMENT-sized overlay that CSS displays with `object-contain`, so
+   * the context draws in document px. `DASH_LENGTH` and friends are CSS px, which means they are
+   * only the right size at scale 1 — below it the outline is sub-pixel and smears, and the crawl
+   * rate slows down with it. This is the whole of defect D3: the marquee in `useRect` has always
+   * divided by the contain fit (`2 / scale`), and these two painters did not.
+   */
   it('divides its dash, gap and line width by the contain scale', () => {
     const { result, ctx } = setup(0.5);
     act(() =>

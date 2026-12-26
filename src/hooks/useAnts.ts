@@ -28,6 +28,9 @@ export const LINE_WIDTH = 1;
  */
 export const SPEED = 0.4;
 
+/** How many times a clear of the painted outline may fail before the record of it is dropped. */
+const MAX_CLEAR_FAILURES = 3;
+
 export type AntsProps = {
   overlayRef: RefObject<HTMLCanvasElement | null>;
   containerRef?: RefObject<HTMLDivElement | null>;
@@ -68,7 +71,7 @@ export function useMarchingAnts({ overlayRef, containerRef, scaleRef, viewZoomRe
   const animationIdRef = useRef<number | null>(null);
   const dashOffsetRef = useRef(0);
   const outlineRef = useRef<Outline | null>(null);
-  const paintedRef = useRef<{ ctx: CanvasRenderingContext2D; bounds: Pos } | null>(null);
+  const paintedRef = useRef<{ ctx: CanvasRenderingContext2D; bounds: Pos; failures: number } | null>(null);
   const cursorContainerRef = useRef<HTMLDivElement | null>(null);
 
   const erase = useCallback(() => {
@@ -76,8 +79,15 @@ export function useMarchingAnts({ overlayRef, containerRef, scaleRef, viewZoomRe
     if (!painted) return;
     const { x, y, width, height } = painted.bounds;
     // What was painted stays recorded until it has been cleared, so a clear that throws is tried again by the next
-    // frame or hover instead of leaving pixels nobody knows about.
-    painted.ctx.clearRect(x, y, width, height);
+    // frame or hover instead of leaving pixels nobody knows about. A clear that keeps failing is given up after a few
+    // tries, so that one dead record cannot keep every later frame from painting.
+    try {
+      painted.ctx.clearRect(x, y, width, height);
+    } catch (error) {
+      painted.failures += 1;
+      if (painted.failures >= MAX_CLEAR_FAILURES) paintedRef.current = null;
+      throw error;
+    }
     paintedRef.current = null;
   }, []);
 
@@ -87,7 +97,13 @@ export function useMarchingAnts({ overlayRef, containerRef, scaleRef, viewZoomRe
     outlineRef.current = null;
     cursorContainerRef.current?.classList.remove('cursor-grab');
     cursorContainerRef.current = null;
-    erase();
+    // The overlay is cosmetic: a clear that fails here is left recorded for the next frame or hover to try again, and
+    // it does not fail the pointer handler, the effect cleanup or the hover that asked for the outline to end.
+    try {
+      erase();
+    } catch {
+      // Recorded by erase.
+    }
   }, [erase]);
 
   const stopFrame = () => {
@@ -140,7 +156,7 @@ export function useMarchingAnts({ overlayRef, containerRef, scaleRef, viewZoomRe
       erase();
       ctx.save();
       // A failed draw can still leave pixels. Record the clear area before painting.
-      paintedRef.current = { ctx, bounds: eraseBounds };
+      paintedRef.current = { ctx, bounds: eraseBounds, failures: 0 };
       try {
         resetOverlayAlpha(ctx);
         ctx.lineWidth = lineWidth;
@@ -169,11 +185,7 @@ export function useMarchingAnts({ overlayRef, containerRef, scaleRef, viewZoomRe
       dashOffsetRef.current = nextOffset;
       animationIdRef.current = requestAnimationFrame(animate);
     } catch (error) {
-      try {
-        stopFrame();
-      } catch {
-        // Clearing a partial frame is best-effort, and the original error still propagates.
-      }
+      stopFrame();
       throw error;
     }
   };

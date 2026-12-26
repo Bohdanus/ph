@@ -206,7 +206,11 @@ describe('system clipboard encoding selection under the shared ledger', () => {
     const permission = new Promise<void>((resolve) => {
       finishRead = resolve;
     });
-    const { clipboard } = installClipboard([[format === png ? pngHeader() : jpegBlob()]], permission);
+    // A turned-away PNG is final: the JPEG beside it and the item after are not even fetched.
+    const { clipboard, items } = installClipboard(
+      format === png ? [[pngHeader(), jpegBlob()], [jpegBlob()]] : [[jpegBlob()]],
+      permission
+    );
     const { ledger, replace, decoded, readState, paste } = setup(32);
     let request!: Promise<boolean>;
     act(() => {
@@ -221,6 +225,10 @@ describe('system clipboard encoding selection under the shared ledger', () => {
       expect(await request).toBe(false);
     });
 
+    if (format === png) {
+      expect(items[0]!.getType.mock.calls).toEqual([[png]]);
+      expect(items[1]!.getType).not.toHaveBeenCalled();
+    }
     expect(decodedFormats()).toEqual(format === png ? [] : [jpeg]);
     expect(decoded.close).toHaveBeenCalledTimes(format === png ? 0 : 1);
     expect(readState().documentId).toBe('format-b');
