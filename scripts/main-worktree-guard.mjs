@@ -64,7 +64,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { samePath } from './lib/path-identity.mjs';
-import { assertNativeWslCheckout } from './lib/wsl-task-fleet.mjs';
+import { assertNativeWslCheckout, assertNativeWslDesignation } from './lib/wsl-task-fleet.mjs';
 
 /**
  * The environment variable that lets a commit be recorded in the main worktree.
@@ -154,6 +154,8 @@ export function registerMainWorktree(
     } catch {
       // The first main-worktree registration has no identity token yet.
     }
+    // Every comparison below resolves the saved paths, so they are checked first.
+    assertNativeWslDesignation(registeredPathRaw, registeredGitDirRaw);
     if (
       branchRef !== 'refs/heads/main' &&
       (!allowDetached ||
@@ -184,6 +186,17 @@ export function registerMainWorktree(
         { cause: error }
       );
     }
+    return false;
+  }
+}
+
+// A saved path that reaches a Windows mount cannot be this native checkout, so it is never compared: comparing two
+// paths resolves both.
+function followable(path, gitDir) {
+  try {
+    assertNativeWslDesignation(path, gitDir);
+    return true;
+  } catch {
     return false;
   }
 }
@@ -311,12 +324,14 @@ export function resolveWorktree(cwd = process.cwd()) {
       // shared designation back from the explicitly installed replacement.
       registerMainWorktree(cwd);
     }
+    const savedGitDir = followable(null, registeredMainGitDir) ? registeredMainGitDir : null;
+    const savedPath = followable(registeredMainPath, null) ? registeredMainPath : null;
     const hasRegisteredMainIdentity =
-      samePath(registeredMainGitDir, gitDir) &&
+      samePath(savedGitDir, gitDir) &&
       Boolean(registeredMainIdentity) &&
       registeredMainIdentity === readMainWorktreeIdentity(gitDir);
     const isDesignatedMainWorktree =
-      isMainWorktree || hasRegisteredMainIdentity || (branchRef === null && samePath(registeredMainPath, worktreePath));
+      isMainWorktree || hasRegisteredMainIdentity || (branchRef === null && samePath(savedPath, worktreePath));
     return {
       gitDir,
       commonDir,

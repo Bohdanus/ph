@@ -108,8 +108,11 @@ function isCurrentMainCheckout(recordPath, commonDir) {
 
 function registeredMainWorktree(records, commonDir) {
   try {
-    const registeredPath = realpathSync(git(['config', '--local', '--get', 'ph.mainWorktreePath']));
-    const registeredGitDir = realpathSync(git(['config', '--local', '--get', 'ph.mainWorktreeGitDir']));
+    const savedPath = git(['config', '--local', '--get', 'ph.mainWorktreePath']);
+    const savedGitDir = git(['config', '--local', '--get', 'ph.mainWorktreeGitDir']);
+    assertNativeWslDesignation(savedPath, savedGitDir);
+    const registeredPath = realpathSync(savedPath);
+    const registeredGitDir = realpathSync(savedGitDir);
     const registeredIdentity = git(['config', '--local', '--get', 'ph.mainWorktreeIdentity']);
     if (!registeredIdentity) return null;
 
@@ -169,32 +172,8 @@ function chooseMainWorktree(records, commonDir) {
   return null;
 }
 
-function main() {
-  // Before the first Git command, which on WSL can hang on a checkout or sibling worktree on a Windows mount.
-  assertNativeWslCheckout(process.cwd());
-  let commonDir;
-  try {
-    commonDir = git(['rev-parse', '--path-format=absolute', '--git-common-dir']);
-  } catch {
-    console.warn('gate: not a git checkout, skipping hook install.');
-    return;
-  }
-
-  const profile = readProfile(process.cwd());
-  if (profile.inheritedHuman) {
-    throw new Error('restore the inherited human profile to strict in this worktree before installing hooks');
-  }
-  if (profile.mode === 'human') {
-    console.log('gate: human profile retained');
-    return;
-  }
-  if (profile.mode === 'linked') {
-    refreshPrivateHooks(process.cwd());
-    console.log('gate: refreshed private linked-worktree hooks');
-    return;
-  }
-  // Again for the directory Git settled on, before it is enumerated.
-  assertNativeWslRoster(commonDir);
+// Records the designated main worktree, found among the worktrees Git lists.
+function registerMainFromRoster(commonDir) {
   const records = git(['worktree', 'list', '--porcelain']).split('\n\n');
   const mainPath = chooseMainWorktree(records, commonDir);
   const hasLinkedCheckout = !mainPath && hasLinkedWorktree(records, commonDir);
@@ -312,6 +291,46 @@ function main() {
       throw new Error(`could not migrate the detached main worktree identity for ${validatedDetachedMainPath}`);
     }
   }
+}
+
+function main() {
+  // A landing re-runs this to refresh the dispatchers for the main worktree it has already verified, so an unrelated
+  // sibling must not stop it.
+  const landingRefresh = process.env.KILO_MAIN_LANDING_HOOK_REFRESH === '1';
+  // Before the first Git command, which on WSL can hang on a checkout or sibling worktree on a Windows mount.
+  assertNativeWslCheckout(process.cwd(), { roster: !landingRefresh });
+  let commonDir;
+  try {
+    commonDir = git(['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  } catch {
+    console.warn('gate: not a git checkout, skipping hook install.');
+    return;
+  }
+
+  const profile = readProfile(process.cwd());
+  if (profile.inheritedHuman) {
+    throw new Error('restore the inherited human profile to strict in this worktree before installing hooks');
+  }
+  if (profile.mode === 'human') {
+    console.log('gate: human profile retained');
+    return;
+  }
+  if (profile.mode === 'linked') {
+    refreshPrivateHooks(process.cwd());
+    console.log('gate: refreshed private linked-worktree hooks');
+    return;
+  }
+  // Again for the directory Git settled on, before it is enumerated.
+  let listable = true;
+  try {
+    assertNativeWslRoster(commonDir);
+  } catch (error) {
+    if (!landingRefresh) throw error;
+    // Nothing is listed or registered, which would both reach every sibling.
+    console.warn(`gate: ${error.message} Refreshing the hook dispatchers only.`);
+    listable = false;
+  }
+  if (listable) registerMainFromRoster(commonDir);
 
   // Before the hooks-path early return below, so an install that already has
   // the right hooks path still gets the keepalive on its next run.

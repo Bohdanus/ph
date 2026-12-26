@@ -7,7 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 
 import { assertNativeWslCheckout, assertNativeWslDesignation } from '../lib/wsl-task-fleet.mjs';
 import { resolvePaths } from '../main-landing.mjs';
-import { registerMainWorktree } from '../main-worktree-guard.mjs';
+import { registerMainWorktree, resolveWorktree } from '../main-worktree-guard.mjs';
 
 // What each check refuses is covered by wsl-checkout-preflight.test.mjs; these cases are about when it runs.
 vi.mock('../lib/wsl-task-fleet.mjs', () => ({
@@ -50,6 +50,30 @@ describe('registering the designated main worktree on WSL', () => {
     expect(assertNativeWslCheckout).toHaveBeenCalledWith(repo, { roster: false });
     expect(config()).toBe(before);
     expect(existsSync(join(repo, '.git', 'kilo-main-worktree-identity'))).toBe(false);
+  });
+});
+
+describe('a saved registration that reaches Windows', () => {
+  const saved = () => join(root, 'foreign');
+
+  it('is checked before registration compares or replaces it', () => {
+    git('config', '--local', 'ph.mainWorktreePath', saved());
+    git('config', '--local', 'ph.mainWorktreeGitDir', join(saved(), '.git'));
+    vi.mocked(assertNativeWslDesignation).mockImplementation(refuse);
+    const before = config();
+
+    expect(registerMainWorktree(repo)).toBe(false);
+    expect(assertNativeWslDesignation).toHaveBeenCalledWith(saved(), join(saved(), '.git'));
+    expect(config()).toBe(before);
+    expect(existsSync(join(repo, '.git', 'kilo-main-worktree-identity'))).toBe(false);
+  });
+
+  it('is checked before the commit guard compares it, and main stays protected', () => {
+    vi.mocked(assertNativeWslDesignation).mockImplementation(refuse);
+
+    expect(resolveWorktree(repo)).toMatchObject({ isMainWorktree: true, isProtectedWorktree: true });
+    expect(assertNativeWslDesignation).toHaveBeenCalledWith(null, join(saved(), '.git'));
+    expect(assertNativeWslDesignation).toHaveBeenCalledWith(saved(), null);
   });
 });
 

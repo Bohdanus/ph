@@ -277,7 +277,8 @@ export function assertNativeWslDesignation(
     for (const path of [mainPath, mainGitDir]) {
       if (!path) continue;
       if (windowsSpelling(path)) refuse();
-      assertNativePath(path, mounts, io);
+      // A saved path that is gone, even because a parent is now a file, is for the caller's identity check to report.
+      ifReadable(() => assertNativePath(path, mounts, io));
     }
     const present = (path) => path && ifReadable(() => io.statSync(path));
     if (present(mainGitDir)) {

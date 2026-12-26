@@ -1957,7 +1957,7 @@ async function runPinnedLanding(paths, owner, pins, { run = runChild } = {}) {
 
   const hooks = await run(process.execPath, [join(paths.mainPath, 'scripts/install-git-hooks.js')], {
     cwd: paths.mainPath,
-    env: process.env,
+    env: { ...process.env, KILO_MAIN_LANDING_HOOK_REFRESH: '1' },
     onPid: (pid) => heartbeat(paths, owner, 'refreshing shared Git hook dispatchers', pid),
   });
   if (hooks.code !== 0)

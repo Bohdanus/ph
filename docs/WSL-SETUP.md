@@ -120,8 +120,10 @@ alone. When they stop, work from a native clone as below.
 
 `scripts/main-landing.mjs` and main-worktree registration check the caller's
 checkout the same way, and the saved main-worktree path and Git directory before
-following them. They never list linked worktrees, so a broken sibling does not
-stop a landing.
+following them. They never list linked worktrees, and when a landing re-runs the
+hook installer while a sibling is unsafe it only refreshes the dispatchers, so a
+broken sibling does not stop a normal landing. Orphan `AUTO_MERGE` recovery still
+adds a replacement worktree and needs a clone whose siblings are all safe.
 
 For an agent fleet, create a separate clone under the Linux filesystem. Its Git
 common directory, worktree registration, hooks, and landing designation belong
