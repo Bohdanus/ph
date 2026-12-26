@@ -6,12 +6,8 @@ import { installFaultCanvas, releaseAttempts } from '../../../../__tests__/fixtu
 import Shape from '../Shape.tsx';
 
 /**
- * Open defect, not fixed: the thumbnail in the Shape options bar is drawn from the surface the Shape tool makes for it
- * (`shape({ size })(args)`), and nothing gives that surface back after it was drawn. Every render of the thumbnail (each
- * change of the thickness, the figure, the colour or the zoom) makes a new surface of the thumbnail's size at device
- * resolution divided by the workspace scale, and drops the one before it, and the one of the last render, whole, so
- * each waits for collection. The Shape tool itself gives back what it makes and cannot hand out; the layer renderer
- * gives back every surface the tool hands out to it; this caller is the one that does not.
+ * The thumbnail in the Shape options bar is drawn from the surface the Shape tool makes for it (`shape({ size })(args)`).
+ * Every render of the thumbnail makes a new one, so the bar gives each back as soon as it is drawn (PEWORK-1567).
  */
 
 const storeState = vi.hoisted(() => ({
@@ -88,10 +84,12 @@ describe('the surface the Shape options bar draws its thumbnail from', () => {
     ]);
   });
 
-  it.fails('is given back once per side when the next render replaces it and when the bar goes away', () => {
+  it('is given back once per side after each drawing', () => {
     const made = useBarThroughThreeRenders();
-    expect(
-      made.filter((canvas) => releaseAttempts(canvas).width === 0 && releaseAttempts(canvas).height === 0)
-    ).toEqual([]);
+    expect(made.map((canvas) => releaseAttempts(canvas))).toEqual([
+      { width: 1, height: 1 },
+      { width: 1, height: 1 },
+      { width: 1, height: 1 },
+    ]);
   });
 });
