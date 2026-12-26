@@ -8,6 +8,13 @@ on:
       - 'supabase/**'
       - 'scripts/integration/append-only-guards*'
       - '.github/workflows/king-db-guards.yml'
+  # Landings reach main without a pull request run of their own.
+  push:
+    branches: [main]
+    paths:
+      - 'supabase/**'
+      - 'scripts/integration/append-only-guards*'
+      - '.github/workflows/king-db-guards.yml'
   workflow_dispatch:
 
 permissions:
