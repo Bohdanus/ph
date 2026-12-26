@@ -46,7 +46,7 @@ const CurveEditor: React.FC<CurveEditorProps> = ({ knots, onChange, label, strok
   const handlePointerDown = (event: React.PointerEvent<SVGSVGElement>) => {
     // Only the primary button of the primary pointer edits: a right-click or a second finger must
     // not add a point. Browsers set `isPrimary` true for a mouse and for a first touch.
-    if (event.button > 0 || !event.isPrimary) return;
+    if (event.button !== 0 || !event.isPrimary || draggingRef.current !== null) return;
     const point = toCurveSpace(event);
     if (!point) return;
     let index = nearestKnot(knots, point.x, point.y, PICK_RADIUS);
@@ -71,7 +71,13 @@ const CurveEditor: React.FC<CurveEditorProps> = ({ knots, onChange, label, strok
   const endDrag = (event: React.PointerEvent<SVGSVGElement>) => {
     if (draggingRef.current?.pointerId !== event.pointerId) return;
     draggingRef.current = null;
-    event.currentTarget.releasePointerCapture?.(event.pointerId);
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId) !== false) {
+      event.currentTarget.releasePointerCapture?.(event.pointerId);
+    }
+  };
+
+  const handleLostPointerCapture = (event: React.PointerEvent<SVGSVGElement>) => {
+    if (draggingRef.current?.pointerId === event.pointerId) draggingRef.current = null;
   };
 
   // On the SVG, not the point: the press captures the pointer here, so the browser aims `dblclick` here too.
@@ -120,6 +126,7 @@ const CurveEditor: React.FC<CurveEditorProps> = ({ knots, onChange, label, strok
       onPointerMove={handlePointerMove}
       onPointerUp={endDrag}
       onPointerCancel={endDrag}
+      onLostPointerCapture={handleLostPointerCapture}
       onDoubleClick={handleDoubleClick}
     >
       {[25, 50, 75].map((line) => (
