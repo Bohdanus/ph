@@ -1,9 +1,5 @@
 -- Disposable stand-in for the King tables the append-only guards protect, as they were before PEWORK-235.
 -- Not a production schema dump. The two functions are copied from the live catalog.
-create role king_owner nosuperuser;
-create role service_role nosuperuser bypassrls;
--- A role that only inherits service_role, so effective privileges can be checked through membership.
-create role service_member nosuperuser in role service_role;
 grant usage, create on schema public to king_owner;
 grant usage on schema public to service_role;
 set role king_owner;
