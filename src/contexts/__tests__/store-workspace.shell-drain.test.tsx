@@ -168,7 +168,7 @@ function twoPhotos() {
   const live = () => result.current.store.getCurrentState();
   const snapshot = () => binding.workspace.getSnapshot();
   const record = (id: string) => snapshot().sessions.find((session) => session.id === id);
-  return { displays, result, host, binding, a, b, docA, docB, calls, state, painted, live, snapshot, record };
+  return { displays, result, binding, a, b, docA, docB, calls, state, painted, live, snapshot, record };
 }
 
 type Env = ReturnType<typeof twoPhotos>;
@@ -335,26 +335,6 @@ describe('a request that cancels an activation under way', () => {
     ]);
     expect(after.memory).toMatchObject(returned);
     expect(ledger.snapshot()).toMatchObject(returned);
-  });
-
-  it('completes, and keeps the memory, when the stage cannot be cancelled at all', async () => {
-    const { env, ledger } = shell();
-    const reported = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const stage = env.host.stageSurfaces!;
-    Object.assign(env.host, {
-      stageSurfaces: (...slice: Parameters<typeof stage>) => ({
-        ...stage(...slice),
-        cancel: () => {
-          throw BOOM;
-        },
-      }),
-    });
-
-    const after = await cancelWhilePreparing(env, ledger);
-
-    expect(after.memory).toMatchObject(held);
-    expect(ledger.snapshot()).toMatchObject(held);
-    expect(reported).toHaveBeenCalledWith(expect.any(String), BOOM);
   });
 
   it('keeps the memory when a cancelled canvas cannot be freed', async () => {

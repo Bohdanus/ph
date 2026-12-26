@@ -81,6 +81,10 @@ export function livePhotoSlot(state: Pick<StoreData, 'documentId' | 'hasImage' |
   });
 }
 
+/**
+ * A stage for the display to take. `cancel` is not expected to throw: one that does reaches whoever asked for the cancel,
+ * and the memory stays held, since nothing confirms that the canvases were freed.
+ */
 type StagedSurfaces = Readonly<{ cancel: () => void; whenSettled?: (run: () => void) => void }>;
 
 /** Runs `release` once the staged canvases are gone or on screen. Never, if that cannot be confirmed. */
@@ -459,13 +463,8 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     const abandon = () => {
       if (abandoned) return;
       abandoned = true;
-      // A cancel that throws confirms nothing, so the memory stays held; the request that cancelled still completes.
-      try {
-        staged?.cancel();
-      } catch (error) {
-        console.error('A staged photo could not be cancelled, so its memory stays held', error);
-        return;
-      }
+      // A cancel that throws confirms nothing, so the memory stays held.
+      staged?.cancel();
       whenStageSettled(staged, admission.release);
     };
     try {
