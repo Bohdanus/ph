@@ -5,21 +5,17 @@
  * loader's promise would let the next decode overlap it.
  *
  * At most one request waits, as its `File` alone. The latest approved file wins: it replaces the waiting one, and
- * the one being loaded neither asks anything nor publishes. A load waited on for `OPEN_STUCK_AFTER_MS` is given up
- * on, so it cannot wedge opening. Only one given-up load may still be running, which bounds the decodes to two. A
- * publication waiting for the user's answer is not stuck, and is never given up on.
+ * the one being loaded neither asks anything nor publishes. Elapsed time never ends a custody: a load may be stuck
+ * and still holding its memory, so after `OPEN_STUCK_AFTER_MS` the user is only told that a reload is needed.
  */
 import type { ReplacementApproval } from './UnsavedChangesContext.tsx';
 import type { ImageUploadResponse } from './useFile.tsx';
 
-/** How long a chosen file waits behind one that has not finished, before it stops waiting. */
+/** How long a chosen file waits behind one that has not finished, before the user is told to reload. */
 export const OPEN_STUCK_AFTER_MS = 60_000;
 
-/**
- * `replaced`: a later file was chosen. `overtaken`: the document changed before this file could be decoded.
- * `stalled`: it was given up on.
- */
-export type OpenDropReason = 'replaced' | 'overtaken' | 'failed' | 'stalled';
+/** `replaced`: a later file was chosen. `overtaken`: the document changed before this file could be decoded. */
+export type OpenDropReason = 'replaced' | 'overtaken' | 'failed';
 
 export interface OpenClaim {
   readonly data: ImageUploadResponse;
@@ -44,18 +40,15 @@ interface LaneReports {
   dropped: (fileName: string, reason: OpenDropReason) => void;
   /** The file a chosen one is waiting behind, or null when nothing waits. */
   waiting: (fileName: string | null) => void;
-  /** This load is stuck and one given up on is still running, so only a reload opens anything. */
+  /** The file waited on has taken too long: only its finishing, or a reload, opens another. */
   stuck: (fileName: string) => void;
   /** A request started on an idle lane: earlier reports are about finished business. */
   started: () => void;
 }
 
-interface Custody {
+interface Chosen {
   name: string;
   identity: string;
-  giveUp: () => void;
-  /** Its publication is asking the user, or waiting out their gesture. */
-  asking: boolean;
 }
 
 interface Waiting {
@@ -91,16 +84,15 @@ export function createOpenDecodeLane(
   let mounted = true;
   let latest = 0;
   let latestIdentity = '';
-  let holder: Custody | null = null;
-  /** Given up on, and not known to have finished. */
-  let abandoned: Custody | null = null;
+  /** The name of the file that has the custody, or null when the lane is idle. */
+  let holder: string | null = null;
   let waiting: Waiting | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  /** The holder has already been waited on for the whole bound. */
+  /** The holder has been waited on for the whole bound. */
   let overdue = false;
 
   /** Names a superseded file, unless the file that superseded it is the same one. */
-  function replaced({ name, identity }: { name: string; identity: string }) {
+  function replaced({ name, identity }: Chosen) {
     if (identity !== latestIdentity) reports.dropped(name, 'replaced');
   }
 
@@ -110,15 +102,12 @@ export function createOpenDecodeLane(
     overdue = false;
   }
 
-  function finish(custody: Custody) {
-    if (holder === custody) next();
-    else if (abandoned === custody) {
-      abandoned = null;
-      if (overdue) giveUpOnHolder();
-    }
+  function reportOverdue() {
+    overdue = true;
+    if (holder !== null && waiting) reports.stuck(holder);
   }
 
-  function claimOn(data: ImageUploadResponse, custody: Custody, isLatest: () => boolean): OpenClaim {
+  function claimOn(data: ImageUploadResponse, chosen: Chosen, isLatest: () => boolean): OpenClaim {
     let released = false;
     let refused = false;
     const stillLatest = () => {
@@ -130,62 +119,46 @@ export function createOpenDecodeLane(
       data,
       guard: (approval) => ({
         isCurrent: () => stillLatest() && (approval?.isCurrent() ?? true),
-        renew: async () => {
-          if (!stillLatest()) return false;
-          if (!approval) return true;
-          custody.asking = true;
-          try {
-            return (await approval.renew()) && stillLatest();
-          } finally {
-            custody.asking = false;
-          }
-        },
+        renew: async () => stillLatest() && (approval ? await approval.renew() : true) && stillLatest(),
       }),
       release: () => {
         if (released) return;
         released = true;
         if (refused) {
           discard(data);
-          if (mounted && holder === custody) replaced(custody);
+          if (mounted) replaced(chosen);
         }
-        finish(custody);
+        next();
       },
     };
   }
 
-  async function load(file: File, sequence: number, custody: Custody): Promise<OpenClaim | null> {
+  /** Takes the custody for `file`. It is handed on only when this load, and any publication of it, has ended. */
+  async function run(file: File, sequence: number): Promise<OpenClaim | null> {
+    const chosen = { name: file.name, identity: identityOf(file) };
+    holder = chosen.name;
     const isLatest = () => mounted && sequence === latest;
     let data: ImageUploadResponse;
     try {
       data = await decode(file);
     } catch (error) {
       const current = isLatest();
-      const report = mounted && holder === custody;
-      finish(custody);
+      next();
       if (current) {
-        reports.dropped(custody.name, 'failed');
+        reports.dropped(chosen.name, 'failed');
         throw error;
       }
       console.error('Failed to load image:', error);
-      if (report) replaced(custody);
+      if (mounted) replaced(chosen);
       return null;
     }
     if (!isLatest()) {
       discard(data);
-      if (mounted && holder === custody) replaced(custody);
-      finish(custody);
+      if (mounted) replaced(chosen);
+      next();
       return null;
     }
-    return claimOn(data, custody, isLatest);
-  }
-
-  function run(file: File, sequence: number): Promise<OpenClaim | null> {
-    const custody: Custody = { name: file.name, identity: identityOf(file), giveUp: () => {}, asking: false };
-    holder = custody;
-    const givenUp = new Promise<null>((resolve) => {
-      custody.giveUp = () => resolve(null);
-    });
-    return Promise.race([load(file, sequence, custody), givenUp]);
+    return claimOn(data, chosen, isLatest);
   }
 
   function next() {
@@ -203,26 +176,6 @@ export function createOpenDecodeLane(
     run(request.file, request.sequence).then(request.settle, request.fail);
   }
 
-  function giveUpOnHolder() {
-    clearTimeout(timer);
-    timer = undefined;
-    const stalled = holder;
-    if (!stalled || !waiting) return;
-    if (stalled.asking) {
-      timer = setTimeout(giveUpOnHolder, OPEN_STUCK_AFTER_MS);
-      return;
-    }
-    overdue = true;
-    if (abandoned) {
-      reports.stuck(stalled.name);
-      return;
-    }
-    abandoned = stalled;
-    reports.dropped(stalled.name, 'stalled');
-    stalled.giveUp();
-    next();
-  }
-
   return {
     enter: (file, isWanted) => {
       if (!mounted) return Promise.resolve(null);
@@ -234,7 +187,7 @@ export function createOpenDecodeLane(
       const sequence = ++latest;
       latestIdentity = identityOf(file);
       const busyWith = holder;
-      if (!busyWith) {
+      if (busyWith === null) {
         reports.started();
         return run(file, sequence);
       }
@@ -244,9 +197,12 @@ export function createOpenDecodeLane(
       }
       return new Promise((settle, fail) => {
         waiting = { file, sequence, isWanted, settle, fail };
-        reports.waiting(busyWith.name);
-        if (overdue) giveUpOnHolder();
-        else timer ??= setTimeout(giveUpOnHolder, OPEN_STUCK_AFTER_MS);
+        if (overdue) {
+          reports.stuck(busyWith);
+          return;
+        }
+        reports.waiting(busyWith);
+        timer ??= setTimeout(reportOverdue, OPEN_STUCK_AFTER_MS);
       });
     },
     mount: () => {
