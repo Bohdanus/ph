@@ -91,8 +91,8 @@ function useHarness() {
   }
 }
 
-function setup() {
-  const ledger = new WorkspaceMemoryLedger(peakBytes);
+function setup(budget = peakBytes) {
+  const ledger = new WorkspaceMemoryLedger(budget);
   setExportMemoryPolicy({ ledger, canvasCopies: 1, encoderCopies: 0, qualified: true });
   const hook = renderHook(useHarness, { wrapper: StoreProvider });
   const frame = documentFrameFromSize(size);
@@ -254,7 +254,7 @@ describe('append custody when a command status observer fails', () => {
   }
 });
 
-function installPngClipboard() {
+function pngBlob() {
   const bytes = new Uint8Array(33);
   const view = new DataView(bytes.buffer);
   bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -264,7 +264,11 @@ function installPngClipboard() {
   view.setUint32(20, 2);
   bytes.set([8, 6, 0, 0, 0], 24);
   view.setUint32(29, crc32(bytes, 12, 29));
-  const png = new Blob([bytes], { type: 'image/png' });
+  return new Blob([bytes], { type: 'image/png' });
+}
+
+function installPngClipboard() {
+  const png = pngBlob();
   Object.defineProperty(navigator, 'clipboard', {
     configurable: true,
     value: { read: async () => [{ types: ['image/png'], getType: async () => png }] },
@@ -336,4 +340,46 @@ describe('immutable system PNG paste during an append notification', () => {
       expect(ledger.snapshot()).toMatchObject({ liveBytes: 0, liveAllocations: 0 });
     }
   );
+});
+
+describe('a pressure refusal of a clipboard PNG whose status observer fails', () => {
+  it('stays terminal: no other encoding of the image is fetched or decoded in its place', async () => {
+    const png = pngBlob();
+    const jpeg = new Blob(['jpeg'], { type: 'image/jpeg' });
+    const first = {
+      types: ['image/png', 'image/jpeg'],
+      getType: vi.fn(async (type: string) => (type === 'image/png' ? png : jpeg)),
+    };
+    const second = { types: ['image/jpeg'], getType: vi.fn(async () => jpeg) };
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { read: async () => [first, second] },
+    });
+    vi.mocked(loadDocumentFile).mockResolvedValue({ image: new Image(2, 2), fileName: 'clipboard-image' });
+    const { ledger, result } = setup(8);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const error = new Error('refusal status observer');
+    const notify = vi.fn(() => {
+      throw error;
+    });
+    const before = result.current.store.getCurrentState();
+    observer.notify = notify;
+    let pasted: boolean | undefined;
+    await act(async () => {
+      pasted = await result.current.clipboard.pasteSystemClipboardImage();
+    });
+    observer.notify = null;
+
+    // The refusal is final whether or not the report of it reached its observer.
+    expect(first.getType.mock.calls).toEqual([['image/png']]);
+    expect(second.getType).not.toHaveBeenCalled();
+    expect(loadDocumentFile).not.toHaveBeenCalled();
+    expect(pasted).toBe(false);
+    expect(notify).toHaveBeenCalled();
+    expect(log).toHaveBeenCalledWith('A command status listener failed', error);
+    expect(result.current.status?.refusal.code).toBe('over-memory-budget');
+    expect(result.current.store.getCurrentState().history).toBe(before.history);
+    expect(pendingBytes(ledger)).toBe(0);
+    expect(ledger.snapshot()).toMatchObject({ liveBytes: 0, liveAllocations: 0 });
+  });
 });
