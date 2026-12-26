@@ -515,6 +515,53 @@ export function getBakedPresentationBounds(layer: Layer): Pos | null {
 }
 
 /**
+ * The staging decision without the raster: where the staged input sits and how many pixels it has, under the same cap.
+ * `evaluation` is null when the layer's own bitmap serves. Allocates no surface.
+ */
+function planProcessorStaging(layer: Layer, bitmap: BitmapSource, maxPixelCount: number | undefined) {
+  const retainedOperations = retainedPresentationOperations(layer);
+  const bakedBounds = getBakedPresentationBounds(layer);
+  const operations = bakedBounds ? [] : retainedOperations;
+  const position = bakedBounds ?? layer.pos;
+  const untransformedRasterSize = getProcessorRasterSize(position);
+  const shared = {
+    retainedOperations,
+    untransformedRasterSize,
+    presentationIsBaked: bakedBounds !== null || operations.length > 0,
+  };
+  const needsPresentationSurface =
+    operations.length > 0 ||
+    bitmap.width !== untransformedRasterSize.width ||
+    bitmap.height !== untransformedRasterSize.height;
+  if (!needsPresentationSurface) {
+    assertProcessorStagingBudget(untransformedRasterSize.width, untransformedRasterSize.height, maxPixelCount);
+    return { ...shared, evaluation: null, rasterSize: untransformedRasterSize, bounds: { ...position } };
+  }
+  const evaluation = evaluatePresentation({
+    position,
+    sourceSize: { width: position.width, height: position.height },
+    operations,
+    mode: 'layer-bounds',
+  });
+  const rasterSize = getProcessorRasterSize(evaluation.localBounds);
+  assertProcessorStagingBudget(rasterSize.width, rasterSize.height, maxPixelCount);
+  return { ...shared, evaluation, rasterSize, bounds: { ...evaluation.bounds } };
+}
+
+/**
+ * What `stageProcessorInput` would report as the staged raster's frame and size, without making the raster, and with the
+ * same refusals. For a caller that needs only the frame, such as a selection expressed in it (PEWORK-1528).
+ */
+export function describeProcessorStaging(
+  layer: Layer,
+  bitmap: BitmapSource,
+  options: Pick<ProcessorStagingOptions, 'maxPixelCount'> = {}
+): Readonly<{ bounds: Pos; rasterSize: Size }> {
+  const { bounds, rasterSize } = planProcessorStaging(layer, bitmap, options.maxPixelCount);
+  return { bounds, rasterSize };
+}
+
+/**
  * Stages the raster a processor must address for `layer`: its own bitmap when it already matches
  * the logical pixel grid, or a private surface carrying the current bounds and retained operations.
  *
@@ -531,34 +578,11 @@ export function stageProcessorInput(
   bitmap: BitmapSource,
   options: ProcessorStagingOptions = {}
 ): ProcessorStaging {
-  const retainedOperations = retainedPresentationOperations(layer);
-  const bakedBounds = getBakedPresentationBounds(layer);
-  const operations = bakedBounds ? [] : retainedOperations;
-  const position = bakedBounds ?? layer.pos;
-  const untransformedRasterSize = getProcessorRasterSize(position);
-  const needsPresentationSurface =
-    operations.length > 0 ||
-    bitmap.width !== untransformedRasterSize.width ||
-    bitmap.height !== untransformedRasterSize.height;
-  if (!needsPresentationSurface) {
-    assertProcessorStagingBudget(untransformedRasterSize.width, untransformedRasterSize.height, options.maxPixelCount);
-    return {
-      bitmap,
-      rasterSize: untransformedRasterSize,
-      bounds: { ...position },
-      presentationIsBaked: bakedBounds !== null || operations.length > 0,
-      operations: retainedOperations,
-    };
+  const plan = planProcessorStaging(layer, bitmap, options.maxPixelCount);
+  const { evaluation, rasterSize, untransformedRasterSize, retainedOperations, presentationIsBaked } = plan;
+  if (!evaluation) {
+    return { bitmap, rasterSize, bounds: plan.bounds, presentationIsBaked, operations: retainedOperations };
   }
-
-  const evaluation = evaluatePresentation({
-    position,
-    sourceSize: { width: position.width, height: position.height },
-    operations,
-    mode: 'layer-bounds',
-  });
-  const rasterSize = getProcessorRasterSize(evaluation.localBounds);
-  assertProcessorStagingBudget(rasterSize.width, rasterSize.height, options.maxPixelCount);
   const surface =
     typeof OffscreenCanvas !== 'undefined'
       ? new OffscreenCanvas(rasterSize.width, rasterSize.height)
@@ -586,8 +610,8 @@ export function stageProcessorInput(
   return {
     bitmap: surface as BitmapSource,
     rasterSize,
-    bounds: { ...evaluation.bounds },
-    presentationIsBaked: bakedBounds !== null || operations.length > 0,
+    bounds: plan.bounds,
+    presentationIsBaked,
     operations: retainedOperations,
     ...(backing ? { backing } : {}),
   };

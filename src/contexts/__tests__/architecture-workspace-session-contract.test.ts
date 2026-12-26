@@ -1079,6 +1079,10 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'app-global',
     'a WeakMap keyed by one Save result object; the check compares the document that result was written from',
   ],
+  'src/contexts/open-decode-lane.ts heldUploads': [
+    'app-global',
+    "a WeakMap keyed by one decoded upload object, ending that request's decode custody when it is published",
+  ],
   'src/contexts/painted-document.ts painted': [
     'app-global',
     'a WeakMap keyed by canvas element identity; the value names the document drawn on it',
@@ -1431,7 +1435,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const containers = moduleLevelContainers();
     expect(containers.filter((c) => !Object.hasOwn(MODULE_CONTAINERS, c))).toEqual([]);
     expect(Object.keys(MODULE_CONTAINERS).filter((c) => !containers.includes(c))).toEqual([]);
-    expect(containers.length).toBe(51);
+    expect(containers.length).toBe(52);
   });
 
   it('the known mutable tables are still declared in source', () => {

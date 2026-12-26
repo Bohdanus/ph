@@ -50,6 +50,8 @@ vi.mock('../../contexts/useLayer.ts', () => ({
 vi.mock('../../contexts/presentation-evaluator.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../contexts/presentation-evaluator.ts')>()),
   stageProcessorInput,
+  // The filter hooks ask only for the staged frame; one double counts and fails both.
+  describeProcessorStaging: stageProcessorInput,
 }));
 
 const bitmap = { width: 10, height: 10 };
