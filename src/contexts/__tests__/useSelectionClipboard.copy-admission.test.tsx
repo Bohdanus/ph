@@ -283,15 +283,18 @@ describe('ordinary Copy', () => {
     selectInA(harness);
     act(() => {
       const committed = live(harness).selections.find((candidate) => candidate.id === 'selection')!;
+      // Under its own id: the store appends, and a second entry under the rectangle's id would leave the rectangle active.
       harness.result.current.dispatch({
         type: 'COMMIT_SELECTION',
         payload: {
           ...committed,
+          id: 'polygon',
           geometry: 'polygon',
           sourceTool: 'magic-wand',
         },
       });
     });
+    expect(harness.result.current.clipboard.activeSelection).toMatchObject({ id: 'polygon', geometry: 'polygon' });
     const ledger = installLedger(SNAPSHOT);
 
     expect(copy(harness)).toBe(true);
