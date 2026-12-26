@@ -2,25 +2,9 @@
  * PEWORK-312: what the render client does when `worker.postMessage` itself THROWS (a DataCloneError, a worker that died
  * between the state check and the post). Cheap deterministic fake workers; no real Worker.
  *
- * Reading of render-client.ts: `composite` already deletes its pending entry and rethrows when the post throws, but the
- * other entry points do not, and `postComposite` records its sent-state BEFORE the post:
- *   start()          posts inside the Promise executor: a throw REJECTS the promise (the contract is a boolean), the start
- *                    timer and the half-started worker stay until the timeout.
- *   execute()        FIXED (PEWORK-1483): releases its pending entry and rethrows.
- *   composite()      keeps the revision and tile ids it believed it sent, so the next composite sends a REFERENCE to
- *                    content the worker never received (healed, at the cost of a round trip, by the `unknown-tile`
- *                    resend: see the control below), skews `tileStats()`, and an older operation can be called `stale`
- *                    by a revision that never left.
- *   attachCanvas()   rejects (the contract is a boolean) and leaves `canvasPosted` set, so a retry is refused as
- *                    "already attached" although the worker holds no canvas.
- *   probeCapabilities() rejects instead of answering null (its documented "cannot answer").
- *   dispose()        throws before it tears anything down, so disposal is not terminal.
- *
- * Passing tests are controls that hold today (the success paths, the existing composite cleanup, the self-healing
- * reference resend, the caller-array fault classification, restart after a failed start). The `it.fails` tripwires pin
- * the defects: they pass while the defect exists and fail the day it is fixed, and the owner then flips them to `it`. A
- * candidate patch is in the PEWORK-312 evidence. A failed cancel post keeps the operation pending without recording
- * a new cancellation. These tests do not establish that
+ * Controls verify that failed composite sends preserve confirmed tile state and that a failed cancel send
+ * keeps the operation pending. The remaining it.fails cases track startup, canvas attach, capability probe,
+ * and disposal failures. These fake-worker checks do not establish that
  * product code can reach these throws today (source-derived), what a transferred canvas looks like after a thrown post
  * (the browser decides; nothing here promises it stays usable), or that a caller's arrays are transferred at all: the
  * client copies tile content, so a thrown post cannot detach the caller's arrays (not asserted: the fake never transfers).
@@ -226,7 +210,7 @@ describe('controls: the paths that already hold', () => {
   });
 });
 
-describe('KNOWN DEFECTS (it.fails tripwires; flip to it when render-client.ts is fixed)', () => {
+describe('transport regressions and remaining expected failures', () => {
   it.fails(
     'start() resolves false when posting initialize throws, instead of rejecting and waiting for the timeout',
     async () => {

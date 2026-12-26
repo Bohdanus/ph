@@ -126,7 +126,7 @@ type CommonOutcome =
   | { status: 'error'; code: WorkerErrorCode | 'bad-result' | 'over-budget'; message: string }
   /** The worker was replaced or disposed before answering; resubmit from the canonical store. */
   | { status: 'restarted' }
-  /** The worker crashed or failed to start; call `restart()` before trying again. */
+  /** The operation could not complete because of a worker or transport failure. Restart a failed client before retrying. */
   | { status: 'failed'; message: string };
 
 export type ExecuteOutcome = { status: 'done'; output: TilePayload } | CommonOutcome;
@@ -679,6 +679,7 @@ export class RenderClient {
         });
         return;
       }
+      // Count only resends accepted by postMessage.
       this.tileTraffic.resends++;
     } catch (e) {
       // Content first scanned now (it went as a reference before) breaks the colour policy.
@@ -696,7 +697,7 @@ export class RenderClient {
       [...this.pending.values()].find((q) => q.kind === 'composite' && q.callerOperationId === operationId);
     if (!p || !this.worker) return;
     this.worker.postMessage({ ...this.identity(), type: 'cancel', operationId: p.operationId }, []);
-    // A thrown send leaves the operation pending under its existing cancellation state.
+    // Worker replies arrive asynchronously. A thrown send leaves the cancellation state unchanged.
     p.cancelRequested = true;
   }
 
