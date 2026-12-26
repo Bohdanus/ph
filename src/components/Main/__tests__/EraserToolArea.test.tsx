@@ -560,6 +560,55 @@ describe('the Background', () => {
   });
 
   it.each([
+    ['the history does not say what it was made from', (): HistoryItem[] => []],
+    [
+      'the opened image cannot be read',
+      (): HistoryItem[] => {
+        vi.stubGlobal(
+          'OffscreenCanvas',
+          class {
+            getContext() {
+              return {
+                clearRect: vi.fn(),
+                drawImage: vi.fn(),
+                getImageData: () => {
+                  throw new DOMException('out of memory', 'InvalidStateError');
+                },
+              };
+            }
+          }
+        );
+        return [
+          {
+            id: 'opened',
+            layerId: 'base',
+            actionName: 'new layer',
+            layerSource: {
+              kind: 'image',
+              bitmap: { width: 30, height: 20 } as ImageBitmap,
+              name: 'photo',
+              isBedrock: true,
+              size: { width: 30, height: 20 },
+            },
+          },
+        ];
+      },
+    ],
+  ])('starts no stroke when %s', (_name, history) => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    storeState.history = history();
+    const { toolArea } = renderArea();
+
+    stroke(toolArea, [20, 20], [90, 60]);
+    vi.unstubAllGlobals();
+    error.mockRestore();
+
+    expect(updateLayerByToolMock).not.toHaveBeenCalled();
+    expect(tempUpdateLayerMock).not.toHaveBeenCalled();
+    expect(isDocumentGestureOpen()).toBe(false);
+  });
+
+  it.each([
     ['an opaque opened image', 255, '#3366cc'],
     ['an opened image with one see-through pixel', 254, undefined],
   ])('reads %s from the pixels it was opened with', (_name, lastAlpha, expected) => {

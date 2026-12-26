@@ -212,6 +212,33 @@ describe('a Background stroke on a finer backing', () => {
     expect(apply).toHaveBeenCalledTimes(1);
   });
 
+  it('leaves a transparent cell it gives no weight exactly as it was', () => {
+    // Logical pixel 0 is painted, pixel 1 is not; pixel 1's cells are see-through with a colour of their own.
+    const original = new PixelCanvas(4, 1).pixel(0, 0, 40).pixel(1, 0, 80).pixel(2, 0, 120).pixel(3, 0, 160);
+    original.data[11] = 0;
+    original.data[15] = 0;
+    const logical = new PixelCanvas(2, 1).pixel(0, 0, 60).pixel(1, 0, 140);
+    logical.data[7] = 0;
+    const backing = captureRasterBacking(bitmap(original), bitmap(logical), { width: 2, height: 1 });
+    const apply = () => () => {
+      const coverage = new PixelCanvas(2, 1).pixel(0, 0, 255).pixel(1, 0, 255);
+      coverage.data[3] = 0;
+      return [bitmap(coverage)];
+    };
+    const processed = new PixelCanvas(2, 1).pixel(1, 0, 7);
+    const result = restoreToolRasterBacking(
+      backing,
+      bitmap(processed),
+      { x: 0, y: 0, width: 2, height: 1 },
+      undefined,
+      { imageProcessor: apply } as unknown as ToolProcessorDefinition,
+      { toolName: 'eraser', backgroundPaint: '#000000' } as unknown as ToolArgs,
+      { width: 2, height: 1 }
+    ) as unknown as PixelCanvas;
+
+    expect(red(result).slice(2)).toEqual([120, 160]);
+  });
+
   it('mixes by the coverage and keeps the difference between neighbouring cells', () => {
     const { result } = eraserPaintCase(128);
 

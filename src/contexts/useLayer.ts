@@ -3204,7 +3204,7 @@ export const useLayers = () => {
       let editArgs: ToolArgs | undefined;
       if (edit) {
         const edited = edit(pixels, sourcePosition);
-        if (rasterCanvas) retireCanvas(rasterCanvas);
+        if (rasterCanvas && rasterCanvas !== edited?.canvas) retireCanvas(rasterCanvas);
         if (!edited) return null;
         rasterCanvas = edited.canvas;
         pixels = edited.canvas;

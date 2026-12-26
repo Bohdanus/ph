@@ -174,6 +174,7 @@ export function restoreRasterBacking(
           const dest = (y * bandWidth + x) * 4;
           if (coverage && eraserPaint) {
             const weight = 1 - coverage.data[source + 3]! / 255;
+            if (!(weight > 0)) continue;
             const kept = (band.data[dest + 3]! / 255) * (1 - weight);
             const total = weight + kept;
             for (let channel = 0; channel < 3; channel++) {

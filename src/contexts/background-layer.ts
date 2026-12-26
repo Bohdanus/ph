@@ -7,20 +7,28 @@ import type { Layer } from './layer-types.ts';
 /** Rows of pixels read back at a time, so a large image never needs a second whole copy in memory. */
 const SCAN_PIXELS = 1024 * 1024;
 
+/** `ordinary` erases to transparency, `background` paints; `unknown` must do neither. */
+export type Backing = 'background' | 'ordinary' | 'unknown';
+
+export const BACKGROUND_UNREADABLE = 'background-layer-unreadable';
+
 /** The answer for a raster that has been read once. A creation raster is immutable, so it holds. */
 const opaqueRasters = new WeakMap<object, boolean>();
 
-const isOpaqueRaster = (raster: BitmapSource): boolean => {
+const isOpaqueRaster = (raster: BitmapSource): boolean | undefined => {
   const known = opaqueRasters.get(raster);
   if (known !== undefined) return known;
 
   const { width, height } = raster;
-  const rows = Math.max(1, Math.floor(SCAN_PIXELS / width));
-  const band = new OffscreenCanvas(width, rows);
+  // A closed bitmap has no size: there is nothing to read, so nothing is known.
+  if (!(width >= 1 && height >= 1)) return undefined;
+  const rows = Math.max(1, Math.min(height, Math.floor(SCAN_PIXELS / width)));
+  let band: OffscreenCanvas | null = null;
   let opaque = true;
   try {
+    band = new OffscreenCanvas(width, rows);
     const ctx = band.getContext('2d', { willReadFrequently: true });
-    if (!ctx || typeof ctx.getImageData !== 'function') return true;
+    if (!ctx || typeof ctx.getImageData !== 'function') return undefined;
     for (let top = 0; opaque && top < height; top += rows) {
       const bandRows = Math.min(rows, height - top);
       ctx.clearRect(0, 0, width, rows);
@@ -33,8 +41,11 @@ const isOpaqueRaster = (raster: BitmapSource): boolean => {
         }
       }
     }
+  } catch (error) {
+    console.error(BACKGROUND_UNREADABLE, 'the layer could not be read to see whether it is a Background', error);
+    return undefined;
   } finally {
-    retireCanvas(band);
+    if (band) retireCanvas(band);
   }
   opaqueRasters.set(raster, opaque);
 
@@ -57,13 +68,17 @@ const creationSource = (id: string, history: readonly HistoryItem[]) => {
  *
  * Every document's first layer is `isBedrock`, but Photoshop makes a Background only of one with no
  * transparency: a new document with Transparent contents, or an opened cut-out, gets an ordinary layer.
- * The answer is read from what the layer was created from, which survives raster edits, recovery and
- * replay; a partly erased image does not stop being what it was opened as.
+ * The answer is read from what the layer was created from, which survives raster edits and replay; a
+ * partly erased image does not stop being what it was opened as. Without that record, or when the raster
+ * cannot be read, the answer is `unknown`: guessing would paint over transparency or erase a Background.
  */
-export const isBackgroundLayer = (layer: Layer, history: readonly HistoryItem[]): boolean => {
-  if (!layer.isBedrock) return false;
+export const readBacking = (layer: Layer, history: readonly HistoryItem[]): Backing => {
+  if (!layer.isBedrock) return 'ordinary';
   const source = creationSource(layer.id, history);
-  if (source?.kind === 'blank') return source.opacity === 1;
+  if (source?.kind === 'blank') return source.opacity === 1 ? 'background' : 'ordinary';
+  if (source?.kind !== 'image') return 'unknown';
+  const opaque = isOpaqueRaster(source.bitmap);
+  if (opaque === undefined) return 'unknown';
 
-  return source?.kind === 'image' ? isOpaqueRaster(source.bitmap) : true;
+  return opaque ? 'background' : 'ordinary';
 };
