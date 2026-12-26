@@ -749,11 +749,25 @@ describe('work bounds (PEWORK-1393)', () => {
     [MAX_WIDE_ANGLE_SIDE + 1, 1, /image side 30001 exceeds 30000/],
     [1, MAX_WIDE_ANGLE_SIDE + 1, /image side 30001 exceeds 30000/],
     [1e9, 1e9, /image side/],
-    [5001, 5000, /image of 25005000 pixels exceeds 25000000/],
   ])('solve and render refuse a %s x %s image', (width, height, message) => {
     const source = { width, height, data: new Uint8ClampedArray(0), colorSpace: 'srgb' } as ImageData;
     expect(() => solveWideAngleCorrection({ width, height }, linesFor(400, 300))).toThrow(message);
     expect(() => renderWideAngleCorrected(source, IDENTITY_WIDE_ANGLE)).toThrow(message);
+  });
+
+  it('refuses to render an image one column over the area limit, which the solve still takes', () => {
+    const source = { width: 5001, height: 5000, data: new Uint8ClampedArray(0), colorSpace: 'srgb' } as ImageData;
+    expect(() => renderWideAngleCorrected(source, IDENTITY_WIDE_ANGLE)).toThrow(
+      /image of 25005000 pixels exceeds 25000000/
+    );
+    expect(solveWideAngleCorrection({ width: 5001, height: 5000 }, linesFor(400, 300), { maxIterations: 0 }).ok).toBe(
+      true
+    );
+  });
+
+  it('solves for a photo too large to render, since the solve does not work per pixel', () => {
+    const lines = linesFor(6240, 4160);
+    expect(solveWideAngleCorrection({ width: 6240, height: 4160 }, lines, { maxIterations: 0 }).ok).toBe(true);
   });
 
   it('supports a 12 megapixel photo, and solves images at the side and area limits', () => {
@@ -792,7 +806,7 @@ describe('work bounds (PEWORK-1393)', () => {
       () => longest
     );
     expect(solveWideAngleCorrection(geometry, full, { maxIterations: 0 }).ok).toBe(true);
-    expect(() => solveWideAngleCorrection(geometry, [...full, level()])).toThrow(/more than 32768 constraint points/);
+    expect(() => solveWideAngleCorrection(geometry, [...full, level(1)])).toThrow(/more than 32768 constraint points/);
   });
 
   it('takes the largest maxIterations and refuses one more', () => {
@@ -868,7 +882,8 @@ describe('cancellation (PEWORK-1393)', () => {
   it('render: stops within one row of an abort, and never returns part of an image', () => {
     const width = 16;
     const height = 12;
-    // With k1 > 0 and no pixel centre on the principal point, `blend` is read exactly twice per pixel.
+    // `blend` is read once by the parameter check and then, with k1 > 0 and no pixel centre on the principal point,
+    // exactly twice per pixel.
     const render = (abortAt: number) => {
       const controller = new AbortController();
       let reads = 0;
@@ -884,13 +899,13 @@ describe('cancellation (PEWORK-1393)', () => {
     };
     const whole = render(0);
     expect(whole.run().data).toEqual(renderWideAngleCorrected(flat(width, height), { k1: 0.1, blend: 0.6 }).data);
-    expect(whole.reads()).toBe(2 * width * height);
+    expect(whole.reads()).toBe(1 + 2 * width * height);
 
-    const midFrame = 2 * width * 3 + 1;
+    const midFrame = 1 + 2 * width * 3 + 1;
     const stopped = render(midFrame);
     expect(stopped.run).toThrow(OperationAbortedError);
     expect(stopped.reads() - midFrame).toBeLessThan(2 * width);
-    expect(render(2 * width * height).run).toThrow(OperationAbortedError);
+    expect(render(1 + 2 * width * height).run).toThrow(OperationAbortedError);
   });
 });
 
@@ -921,7 +936,7 @@ describe('renderWideAngleCorrected: invalid pixels (PEWORK-1393)', () => {
     [
       'a fold about another principal point and focal',
       { k1: -0.5, blend: 0.3 },
-      { principal: { x: 20, y: 15 } },
+      { principal: { x: 20, y: 15 }, focal: 0.8 },
       'folded',
     ],
   ])('counts %s', (_, params, fit, kind) => {
@@ -933,6 +948,29 @@ describe('renderWideAngleCorrected: invalid pixels (PEWORK-1393)', () => {
     let transparent = 0;
     for (let i = 3; i < out.data.length; i += 4) if (out.data[i] === 0) transparent++;
     expect(transparent).toBe(expected.outside);
+  });
+
+  it('takes the size from the source when a whole geometry is passed as the fit', () => {
+    const source = flat(80, 60);
+    const params = { k1: 0.3, blend: 0 };
+    const own = renderWideAngleCorrected(source, params, { focal: 1 });
+    const whole: WideAngleGeometry = { width: 4000, height: 3000, focal: 1 };
+    const reused = renderWideAngleCorrected(source, params, whole);
+    expect(reused.invalidPixels).toBe(own.invalidPixels);
+    expect(reused.data).toEqual(own.data);
+  });
+
+  it.each([
+    { k1: -0.6, blend: 1.0001 },
+    { k1: -0.6, blend: -0.01 },
+    { k1: Number.NaN, blend: 0 },
+  ])('refuses to render %o, which the point maps have no answer for', (params) => {
+    expect(() => renderWideAngleCorrected(flat(8, 6), params)).toThrow(RangeError);
+  });
+
+  it('refuses a sparse list of points as invalid input', () => {
+    const sparse = [{ kind: 'straight', points: new Array(3) }] as unknown as LineConstraint[];
+    expect(() => solveWideAngleCorrection(geometry, sparse)).toThrow(/finite coordinates/);
   });
 
   it('counts the whole frame when nothing maps into the source', () => {

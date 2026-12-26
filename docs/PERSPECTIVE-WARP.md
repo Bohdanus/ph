@@ -150,9 +150,9 @@ ones the fit was made with; without it the render uses the image centre and a fo
   point, focal length or constraint coordinate, a weight or `ridge` that is not a finite number >= 0, and a
   `maxIterations` that is not an integer >= 0.
 - **Work limits** (inclusive, `RangeError` above them; the `MAX_WIDE_ANGLE_*` constants): for the solver and the
-  renderer an image side of 30,000 and an area of 25,000,000 pixels; for the solver 256 constraints, 8192 points on
-  one, 32,768 in all, and `maxIterations` 500. `correctPoint`, `sourcePointForOutput` and `constraintRms` are not
-  limited.
+  renderer an image side of 30,000; for the renderer an area of 25,000,000 pixels; for the solver 256 constraints,
+  8192 points on one, 32,768 in all, and `maxIterations` 500. `correctPoint`, `sourcePointForOutput` and
+  `constraintRms` are not limited. The renderer also refuses a `k1` that is not finite and a `blend` outside 0 to 1.
 - **Cancellation:** `options.signal` on the solve and, as a fourth argument, on the render. An aborted call throws
   `OperationAbortedError` and returns nothing. The signal is polled before each constraint of each evaluation and
   before each output row. Both calls are synchronous, so an abort that needs the event loop to turn (a click, a timer,

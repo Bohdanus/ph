@@ -30,6 +30,7 @@ import type { Point } from '../contexts/general-types.ts';
 import { throwIfAborted } from './fft2d.ts';
 import { distortNormalized, undistortNormalized } from './lens-geometry.ts';
 import { MAX_RASTER_FILTER_PIXELS } from './raster-filter-limit.ts';
+import { MAX_PSD_SIDE } from './raster-limits.ts';
 
 export type LineConstraintKind = 'straight' | 'horizontal' | 'vertical';
 
@@ -67,8 +68,8 @@ export const BLEND_RANGE = Object.freeze({ min: 0, max: 1 });
 // Work limits of the solver and the renderer, inclusive; anything above one throws `RangeError`.
 
 /** Longest image side: the longest a PSD document or layer can have here. */
-export const MAX_WIDE_ANGLE_SIDE = 30_000;
-/** Image area: the whole-layer filter budget, so a 12 or 24 megapixel photo fits. */
+export const MAX_WIDE_ANGLE_SIDE = MAX_PSD_SIDE;
+/** Rendered area: the whole-layer filter budget, so a 12 or 24 megapixel photo fits. The solve's work does not grow with it. */
 export const MAX_WIDE_ANGLE_PIXELS = MAX_RASTER_FILTER_PIXELS;
 /** Constraints in one solve: lines are marked by hand, so real use is a few dozen. */
 export const MAX_WIDE_ANGLE_CONSTRAINTS = 256;
@@ -111,10 +112,14 @@ function frameOf(g: WideAngleGeometry): Frame {
   };
 }
 
-function assertWorkableSize(width: number, height: number): void {
+function assertWorkableSides(width: number, height: number): void {
   if (width > MAX_WIDE_ANGLE_SIDE || height > MAX_WIDE_ANGLE_SIDE) {
     throw new RangeError(`Wide angle image side ${Math.max(width, height)} exceeds ${MAX_WIDE_ANGLE_SIDE}`);
   }
+}
+
+function assertWorkableSize(width: number, height: number): void {
+  assertWorkableSides(width, height);
   if (width * height > MAX_WIDE_ANGLE_PIXELS) {
     throw new RangeError(`Wide angle image of ${width * height} pixels exceeds ${MAX_WIDE_ANGLE_PIXELS} pixels`);
   }
@@ -400,7 +405,7 @@ export function solveWideAngleCorrection(
   options: SolveOptions = {}
 ): WideAngleSolution {
   const frame = frameOf(geometry);
-  assertWorkableSize(geometry.width, geometry.height);
+  assertWorkableSides(geometry.width, geometry.height);
   const { signal } = options;
   const ridge = options.ridge ?? 1e-6;
   if (!(Number.isFinite(ridge) && ridge >= 0)) {
@@ -432,7 +437,8 @@ export function solveWideAngleCorrection(
     if (weight !== undefined && !(Number.isFinite(weight) && weight >= 0)) {
       throw new RangeError(`Wide angle constraint weight ${weight} must be a finite number >= 0`);
     }
-    if (!constraint.points.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y))) {
+    // Array.from visits the holes of a sparse array, which `every` skips.
+    if (!Array.from(constraint.points).every((p) => Number.isFinite(p?.x) && Number.isFinite(p?.y))) {
       throw new RangeError('Wide angle constraint points must have finite coordinates');
     }
   }
@@ -603,8 +609,8 @@ function foldDistance(params: WideAngleParams, frame: Frame): number {
  * with (the defaults are the image centre and 1, like the other functions here); the image size is the
  * source's. The result counts the pixels with no valid inverse mapping in `invalidPixels`.
  *
- * Throws `RangeError` for invalid geometry or an image above `MAX_WIDE_ANGLE_SIDE` or
- * `MAX_WIDE_ANGLE_PIXELS`, and `OperationAbortedError`, with no image, when `options.signal` is aborted
+ * Throws `RangeError` for invalid geometry, a `k1` that is not finite, a `blend` outside `BLEND_RANGE`, or an image
+ * above `MAX_WIDE_ANGLE_SIDE` or `MAX_WIDE_ANGLE_PIXELS`, and `OperationAbortedError`, with no image, when `options.signal` is aborted
  * (polled before every row; synchronous, like the solve).
  */
 export function renderWideAngleCorrected(
@@ -614,8 +620,13 @@ export function renderWideAngleCorrected(
   options: Readonly<{ signal?: AbortSignal }> = {}
 ): WideAngleRender {
   const { width, height } = source;
-  const frame = frameOf({ width, height, ...geometry });
+  // The source's size last: a whole solve geometry, passed here for a preview, must not replace it.
+  const frame = frameOf({ ...geometry, width, height });
   assertWorkableSize(width, height);
+  const { k1, blend } = params;
+  if (!(Number.isFinite(k1) && blend >= BLEND_RANGE.min && blend <= BLEND_RANGE.max)) {
+    throw new RangeError(`Wide angle cannot render k1 ${k1} with blend ${blend}`);
+  }
   const { signal } = options;
   throwIfAborted(signal);
   const output = makeImageData(width, height);
