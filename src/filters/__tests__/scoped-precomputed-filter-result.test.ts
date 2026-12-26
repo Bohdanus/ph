@@ -1,3 +1,4 @@
+import { MessageChannel } from 'node:worker_threads';
 import { describe, expect, it } from 'vitest';
 
 import { capturePresentationToken, type SessionObservation } from '../../engine/workspace/session-identity.ts';
@@ -24,6 +25,17 @@ const sameBytes = () => ({ ...input, data: input.data.slice() });
 function handleOf(offer: ScopedPrecomputedOffer) {
   if (!offer.ok) throw new Error('Expected an accepted offer');
   return offer.handle;
+}
+
+// postMessage detaches synchronously; Node's channel works even in the jsdom test realm.
+function detach(data: Uint8ClampedArray) {
+  const { port1, port2 } = new MessageChannel();
+  try {
+    port1.postMessage(data, [data.buffer as ArrayBuffer]);
+  } finally {
+    port1.close();
+    port2.close();
+  }
 }
 
 describe('scoped precomputed filter custody', () => {
@@ -93,5 +105,55 @@ describe('scoped precomputed filter custody', () => {
     expect(second.clear(one)).toBe(false);
     expect(first.clear(one)).toBe(true);
     expect(second.clear(two)).toBe(true);
+  });
+
+  it('refuses detached held input, held output, or current bytes without throwing or transferring', () => {
+    for (const target of ['input', 'output', 'current', 'both-inputs'] as const) {
+      const slot = createScopedPrecomputedFilterSlot();
+      const borrowed = sameBytes();
+      const computed = output.slice();
+      const current = sameBytes();
+      const id = handleOf(slot.offer({ ...result, input: borrowed, output: computed }, capturePresentationToken(a), a));
+      if (target === 'input' || target === 'both-inputs') detach(borrowed.data);
+      if (target === 'output') detach(computed);
+      if (target === 'current' || target === 'both-inputs') detach(current.data);
+      expect(slot.take(id, a, algorithm, current, params)).toEqual({ ok: false, reason: 'mismatch' });
+      expect(slot.clear(id)).toBe(true);
+    }
+  });
+
+  it('captures input dimensions and view reference instead of following mutable descriptor fields', () => {
+    const slot = createScopedPrecomputedFilterSlot();
+    const borrowed = sameBytes();
+    const id = handleOf(slot.offer({ ...result, input: borrowed }, capturePresentationToken(a), a));
+    borrowed.width = 2;
+    borrowed.data = new Uint8ClampedArray([99, 99, 99, 255]);
+    expect(slot.take(id, a, algorithm, sameBytes(), params)).toEqual({ ok: true, output });
+  });
+
+  it('rejects invalid raster geometry, shared or aliased bytes, and never occupies the slot', () => {
+    const slot = createScopedPrecomputedFilterSlot();
+    const token = capturePresentationToken(a);
+    const resizable = Reflect.construct(ArrayBuffer, [4, { maxByteLength: 8 }]) as ArrayBuffer;
+    const invalid = [
+      { ...result, input: { ...input, width: 0 } },
+      { ...result, input: { ...input, width: 1.5 } },
+      { ...result, input: { ...input, width: Number.MAX_SAFE_INTEGER } },
+      { ...result, input: { ...input, height: 2 } },
+      { ...result, input: { ...input, data: new Uint8ClampedArray(new SharedArrayBuffer(4)) } },
+      { ...result, input: { ...input, data: new Uint8ClampedArray(new ArrayBuffer(8), 0, 4) } },
+      { ...result, output: new Uint8ClampedArray(new ArrayBuffer(8), 0, 4) },
+      { ...result, output: input.data },
+    ];
+    // Older runtimes can ignore the second constructor argument; those cannot resize.
+    if ('resizable' in resizable && resizable.resizable) {
+      invalid.push({ ...result, output: new Uint8ClampedArray(resizable) });
+    }
+    for (const offer of invalid) {
+      expect(() => slot.offer(offer, token, a)).toThrow(RangeError);
+    }
+    const id = handleOf(slot.offer(result, token, a));
+    expect(slot.take(id, a, algorithm, { ...input, data: output }, params)).toEqual({ ok: false, reason: 'mismatch' });
+    expect(slot.clear(id)).toBe(true);
   });
 });
