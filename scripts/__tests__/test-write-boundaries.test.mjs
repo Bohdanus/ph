@@ -1137,6 +1137,11 @@ const REVIEWED = {
       'Filesystem fixtures create temporary directories under unique OS temporary directories using async fs API; cleaned up in finally block.',
     patterns: `filesystem-write:mkdtemp=2 filesystem-write:mkdir=9 filesystem-write:writeFile=3 filesystem-write:rm=3 filesystem-write:symlink=1`,
   },
+  'recovery-land.test.mjs': {
+    scope:
+      'Disposable old and recovery clones, bare endpoints, adopted source, authority module and isolated board/lock/config under unique OS temporary directories. The real task provisioning, reference hook and supervised CAS only touch fixture Git state; no hosted transport or live King. Teardown thaws and removes the fixture; skipped on Windows.',
+    patterns: `filesystem-write:copyFileSync=1 filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=9 subprocess:spawnSync=1`,
+  },
   'landing-cas.test.mjs': {
     scope:
       'CAS landing tests create temporary Git repositories under unique OS temporary directories; cleaned up in afterEach.',
