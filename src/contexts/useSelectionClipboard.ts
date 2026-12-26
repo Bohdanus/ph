@@ -10,6 +10,8 @@ import {
 } from '../util/selection.ts';
 import { admitAppendCopy, probeAppendCopy, type AppendCharge } from './append-admission.ts';
 import { getWorkspaceLedger } from './open-admission-gate.ts';
+import { probeSelectionCopy } from './selection-copy-admission.ts';
+import { releaseCanvas } from '../util/release-canvas.ts';
 import { admitPngHeader, PNG_HEADER_BYTES } from '../engine/memory/png-open-preflight.ts';
 import { commandStatusScope, reportAppendRefusal } from '../hooks/command-status-store.ts';
 import {
@@ -206,8 +208,18 @@ export const useSelectionClipboard = () => {
     return copySelectionToCanvas(sourceCanvas, inCanvasSpace(selection), imageSize, sourceScale);
   }
 
+  /** PEWORK-1538: false once the ledger has refused the copy, with the reason shown and nothing allocated. */
+  function admitCopy(selection: Selection, then: Parameters<typeof probeSelectionCopy>[2]): boolean {
+    const size = selectionCopySize(inCanvasSpace(selection), documentFrameSize(documentFrame));
+    const refusal = size && probeSelectionCopy(selection, size, then);
+    if (refusal) reportAppendRefusal(refusal, commandStatusScope(getCurrentState()));
+    return !refusal;
+  }
+
   function copySelection(selection: Selection | null | undefined = activeSelection): boolean {
     if (!selection) return false;
+    // A refused copy leaves the clipboard, the selection and History as they were.
+    if (!admitCopy(selection, 'keeps-the-snapshot')) return false;
 
     const snapshot = copySelectionSnapshot(selection);
     if (!snapshot) return false;
@@ -389,14 +401,9 @@ export const useSelectionClipboard = () => {
     if (!isDocumentRequestCurrent(scope)) return false;
     if (!activeSelection) return false;
 
-    // PEWORK-1443: the discard below cannot be taken back, so a full ledger has to refuse before it. Nothing from
-    // here to the append's own admission awaits, so what is answered now is what that admission gets.
-    const size = selectionCopySize(inCanvasSpace(activeSelection), documentFrameSize(documentFrame));
-    const refusal = size && probeAppendCopy(size);
-    if (refusal) {
-      reportAppendRefusal(refusal, commandStatusScope(getCurrentState()));
-      return false;
-    }
+    // PEWORK-1443, PEWORK-1538: the discard below cannot be taken back, so a full ledger has to refuse before it, for
+    // the copy's scratch and for the append. Nothing from here to the append's own admission awaits.
+    if (!admitCopy(activeSelection, 'appends-a-layer')) return false;
 
     // The copy is taken from the composited canvas, so a Filter Gallery draft still on it would be
     // copied into the new layer and recorded with it. Discard the draft first, which also redraws
@@ -405,9 +412,10 @@ export const useSelectionClipboard = () => {
     const snapshot = copySelectionSnapshot(activeSelection);
     if (!snapshot) return false;
 
+    // The snapshot is this command's own surface: the append keeps an immutable copy of it, never the surface itself.
     try {
       const created = await createLayerFromBitmap({
-        bitmap: cloneBitmapToCanvas(snapshot.bitmap),
+        bitmap: snapshot.bitmap,
         name: getNextLayerName(Object.values(layers)),
         pos: canvasToDocumentPos(snapshot.pos, documentFrame),
       });
@@ -415,6 +423,8 @@ export const useSelectionClipboard = () => {
     } catch (error) {
       console.error('Unable to create a layer from the active selection', error);
       return false;
+    } finally {
+      releaseCanvas(snapshot.bitmap);
     }
 
     return true;
