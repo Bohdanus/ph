@@ -459,8 +459,13 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     const abandon = () => {
       if (abandoned) return;
       abandoned = true;
-      // A cancel that throws confirms nothing, so the memory stays held.
-      staged?.cancel();
+      // A cancel that throws confirms nothing, so the memory stays held; the request that cancelled still completes.
+      try {
+        staged?.cancel();
+      } catch (error) {
+        console.error('A staged photo could not be cancelled, so its memory stays held', error);
+        return;
+      }
       whenStageSettled(staged, admission.release);
     };
     try {
