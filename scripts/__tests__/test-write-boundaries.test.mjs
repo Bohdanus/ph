@@ -1037,7 +1037,7 @@ const REVIEWED = {
   'wsl-setup.test.mjs': {
     scope:
       'Linux-only test fixtures create temporary files under unique OS temporary directories; skipped on non-Linux.',
-    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=3 filesystem-write:copyFileSync=1 filesystem-write:writeFileSync=3 filesystem-write:chmodSync=2 filesystem-write:rmSync=1 subprocess:spawnSync=1`,
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=3 filesystem-write:copyFileSync=1 filesystem-write:writeFileSync=5 filesystem-write:chmodSync=3 filesystem-write:rmSync=1 subprocess:spawnSync=1`,
   },
   'secrets.test.mjs': {
     scope:

@@ -40,6 +40,12 @@ function makeFixture() {
     copyFileSync(join(import.meta.dirname, '..', script), join(scriptsDirectory, script));
   }
 
+  // The version checks run first: any Node passes this pin, and npm is stood in for.
+  writeFileSync(join(worktreeRoot, '.nvmrc'), 'v1\n');
+  const fakeNpm = join(fakeBin, 'npm');
+  writeFileSync(fakeNpm, '#!/usr/bin/env bash\necho 10.0.0\n');
+  chmodSync(fakeNpm, 0o755);
+
   const fakeStat = join(fakeBin, 'stat');
   writeFileSync(
     fakeStat,

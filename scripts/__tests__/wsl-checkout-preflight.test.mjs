@@ -14,7 +14,7 @@ const mountInfo = ['1 0 0:1 / / rw - ext4 /dev/root rw', '2 1 0:2 / /mnt/c rw - 
 
 const fail = (code, path) => Object.assign(new Error(`${code}: ${path}`), { code });
 
-/** A filesystem of `dir`, file contents, `{ link }`, `{ fifo }` and `{ size }`. Touching `/mnt/c` fails the test. */
+/** A filesystem of `dir`, file contents, `{ link }`, `{ fifo }`, `{ size }` and `{ denied }`. `/mnt/c` is off limits. */
 function disk(entries) {
   const reads = [];
   const foreign = [];
@@ -24,6 +24,7 @@ function disk(entries) {
       throw new Error('foreign filesystem accessed');
     }
     const at = posix.normalize(path);
+    if (entries[at]?.denied) throw fail('EACCES', path);
     if (Object.hasOwn(entries, at)) return entries[at];
     const parent = entries[posix.dirname(at)];
     throw fail(parent !== undefined && parent !== 'dir' ? 'ENOTDIR' : 'ENOENT', path);
@@ -47,7 +48,7 @@ function disk(entries) {
     readlinkSync: (path) => find(path).link,
     realpathSync: (path) => path,
     readdirSync: (path) => {
-      find(path);
+      if (find(path) !== 'dir') throw fail('ENOTDIR', path);
       return Object.keys(entries)
         .filter((key) => posix.dirname(key) === path)
         .map((key) => ({ name: posix.basename(key) }));
@@ -122,8 +123,19 @@ describe('the WSL checkout preflight', () => {
     ],
     ['a roster entry that links into a Windows mount', { [`${roster}/other`]: { link: '/mnt/c/meta' } }],
     ['a sibling whose first line Git would follow to Windows', sibling('/mnt/c/old/.git\n/repo/x\n')],
+    ['a relative backlink Git follows past a newline', sibling('junk\n/../../../../../../mnt/c/old/.git\n')],
     ['a backlink that is a FIFO', sibling({ fifo: true })],
     ['an oversized backlink', sibling({ size: 8193 })],
+    ['a sibling HEAD that is a FIFO', { ...sibling('/repo/w/.git\n'), [`${roster}/other/HEAD`]: { fifo: true } }],
+    ['a sibling lock that is a FIFO', { ...sibling('/repo/w/.git\n'), [`${roster}/other/locked`]: { fifo: true } }],
+    [
+      'a sibling HEAD linked into a mount',
+      { ...sibling('/repo/w/.git\n'), [`${roster}/other/HEAD`]: { link: '/mnt/c/h' } },
+    ],
+    [
+      'a sibling lock linked into a mount',
+      { ...sibling('/repo/w/.git\n'), [`${roster}/other/locked`]: { link: '/mnt/c/l' } },
+    ],
   ])('stops at %s, without entering the mount', (_, extra) => {
     const { error, io } = check({ ...clone(), ...extra });
 
@@ -132,8 +144,35 @@ describe('the WSL checkout preflight', () => {
     if (typeof extra[`${roster}/other/gitdir`] === 'object') expect(io.reads).not.toContain(`${roster}/other/gitdir`);
   });
 
-  it('stops at an inherited Git override', () => {
-    expect(check(clone(), { env: { GIT_DIR: '/repo/.git' } }).error?.message).toMatch(/GIT_DIR/);
+  // What a hook, a `!` alias or `rebase --exec` leaves in the environment of an `npm install` it runs.
+  it('follows native Git overrides rather than refusing them', () => {
+    const linked = clone({ [`${roster}/good/commondir`]: '../..\n' });
+    for (const env of [{ GIT_DIR: '/repo/.git' }, { GIT_DIR: `${roster}/good` }, { GIT_DIR: '.git' }]) {
+      expect(check(linked, { env }).error).toBeNull();
+    }
+  });
+
+  it.each([
+    [{ GIT_DIR: '/mnt/c/repo/.git' }],
+    [{ GIT_COMMON_DIR: '/mnt/c/common' }],
+    [{ GIT_WORK_TREE: '/mnt/c/tree' }],
+    [{ GIT_DIR: 'C:\\repo\\.git' }],
+  ])('stops at an override that reaches Windows: %j', (env) => {
+    const { error, io } = check(clone(), { env });
+
+    expect(error?.message).toMatch(/stopped before running Git/);
+    expect(io.foreign).toEqual([]);
+  });
+
+  it('checks the roster an override leads to', () => {
+    const elsewhere = {
+      ...clone(),
+      '/other': 'dir',
+      '/other/worktrees': 'dir',
+      '/other/worktrees/w': 'dir',
+      '/other/worktrees/w/gitdir': '/mnt/c/w/.git\n',
+    };
+    expect(check(elsewhere, { env: { GIT_DIR: '/other' } }).error?.message).toMatch(/stopped before running Git/);
   });
 
   it.each([
@@ -141,6 +180,8 @@ describe('the WSL checkout preflight', () => {
     ['an empty backlink', sibling('\n')],
     ['a stray file', { [`${roster}/other`]: 'junk' }],
     ['a backlink with trailing junk', sibling('/repo/.kilo/worktrees/other/.git\njunk\n')],
+    ['a backlink that is a directory', { [`${roster}/other`]: 'dir', [`${roster}/other/gitdir`]: 'dir' }],
+    ['a record it may not read', { [`${roster}/other`]: 'dir', [`${roster}/other/gitdir`]: { denied: true } }],
   ])('only reports a sibling with %s', (_, extra) => {
     const { error, warn } = check({ ...clone(), ...extra });
 
@@ -148,13 +189,26 @@ describe('the WSL checkout preflight', () => {
     expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('1 linked worktree record(s)'));
   });
 
-  it('gives a system error by its code, not by the path in its message', () => {
+  it('passes a roster that is not a directory, as Git lists nothing from it', () => {
+    const entries = { '/': 'dir', '/repo': 'dir', '/repo/.git': 'dir', [roster]: 'not a directory' };
+    expect(check(entries).error).toBeNull();
+  });
+
+  it('gives a system error by its code, and keeps no cause that would print its path', () => {
     const io = disk(clone());
     io.readdirSync = () => {
-      throw fail('EACCES', '/home/someone/private/.git/worktrees');
+      throw fail('EIO', '/home/someone/private/.git/worktrees');
     };
+    let error;
+    try {
+      assertNativeWslCheckout('/repo', { wsl: true, mountInfo, io, env: {} });
+    } catch (caught) {
+      error = caught;
+    }
 
-    expect(() => assertNativeWslCheckout('/repo', { wsl: true, mountInfo, io, env: {} })).toThrow(/Cause: EACCES$/);
+    expect(error.message).toMatch(/Cause: EIO$/);
+    expect(error.message).not.toContain('private');
+    expect(error.cause).toBeUndefined();
   });
 });
 

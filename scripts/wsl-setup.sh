@@ -38,6 +38,27 @@ if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
   exit 1
 fi
 
+required_node="$(tr -d '[:space:]' < .nvmrc)"
+required_major="${required_node#v}"
+required_major="${required_major%%.*}"
+current_major="$(node -p 'process.versions.node.split(".")[0]')"
+npm_major="$(npm --version | cut -d. -f1)"
+
+if [[ ! "$required_major" =~ ^[0-9]+$ || ! "$current_major" =~ ^[0-9]+$ ]]; then
+  echo "ERROR: Could not determine the required or installed Node.js version." >&2
+  exit 1
+fi
+
+if (( current_major < required_major )); then
+  echo "ERROR: Node.js $current_major is too old; this project requires Node.js $required_node or newer." >&2
+  exit 1
+fi
+
+if [[ ! "$npm_major" =~ ^[0-9]+$ ]] || (( npm_major < 10 )); then
+  echo "ERROR: This project requires npm 10 or newer (found $(npm --version))." >&2
+  exit 1
+fi
+
 # Before the first Git command, which can hang on a checkout or sibling worktree on a Windows mount.
 node "$repo_root/scripts/wsl-preflight.mjs" "$repo_root" || exit 1
 
@@ -60,27 +81,6 @@ worktree_list="$(git -C "$repo_root" worktree list --porcelain 2>/dev/null)" || 
 }
 if ! grep -Fqx "worktree $repo_root" <<< "$worktree_list"; then
   echo "ERROR: This repository is not a registered Git worktree." >&2
-  exit 1
-fi
-
-required_node="$(tr -d '[:space:]' < .nvmrc)"
-required_major="${required_node#v}"
-required_major="${required_major%%.*}"
-current_major="$(node -p 'process.versions.node.split(".")[0]')"
-npm_major="$(npm --version | cut -d. -f1)"
-
-if [[ ! "$required_major" =~ ^[0-9]+$ || ! "$current_major" =~ ^[0-9]+$ ]]; then
-  echo "ERROR: Could not determine the required or installed Node.js version." >&2
-  exit 1
-fi
-
-if (( current_major < required_major )); then
-  echo "ERROR: Node.js $current_major is too old; this project requires Node.js $required_node or newer." >&2
-  exit 1
-fi
-
-if [[ ! "$npm_major" =~ ^[0-9]+$ ]] || (( npm_major < 10 )); then
-  echo "ERROR: This project requires npm 10 or newer (found $(npm --version))." >&2
   exit 1
 fi
 
