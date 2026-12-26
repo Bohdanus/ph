@@ -164,6 +164,10 @@ const SOLVES: (readonly [number, number, number, number, number, boolean, boolea
 
 /** The solver's default iteration limit (see `maxIterations` in the module). */
 const DEFAULT_MAX_ITERATIONS = 60;
+/** The most steps a fit may stop away from the recorded count: the measured spread under library noise was 12. */
+const ITERATION_SPREAD = 15;
+/** A fit cut off at or below this many steps has not travelled far enough for library noise to move it. */
+const FEW_STEPS = 5;
 /** How far a fit that stopped by itself may land from the recorded one: about 25 times the largest spread measured. */
 const STOPPED_BOUND = 1e-6;
 /** The same for a fit held at its iteration limit: about 9 times the largest spread measured. */
@@ -191,14 +195,18 @@ describe('valid input still gives what it gave before the work bounds (PEWORK-13
       const limit = options.maxIterations ?? DEFAULT_MAX_ITERATIONS;
       // A fit that ran into its iteration limit is still on a slope, so the library's last bit moves it further.
       const heldAtLimit = recorded[4] >= limit;
-      const bound = heldAtLimit ? HELD_AT_LIMIT_BOUND : STOPPED_BOUND;
+      // Only a fit held after many steps is still travelling along a slope; one cut off after a few has none to amplify.
+      const bound = heldAtLimit && limit > FEW_STEPS ? HELD_AT_LIMIT_BOUND : STOPPED_BOUND;
       expect(Math.abs(solution.params.k1 - recorded[0])).toBeLessThanOrEqual(bound);
       expect(Math.abs(solution.params.blend - recorded[1])).toBeLessThanOrEqual(bound);
       // The residual before the fit is a closed form at the identity: no solver, so the tight digits stay.
       expect(solution.rmsBefore).toBeCloseTo(recorded[2], 9);
       expect(Math.abs(solution.rmsAfter - recorded[3])).toBeLessThanOrEqual(bound);
       if (heldAtLimit) expect(solution.iterations).toBe(recorded[4]);
-      else expect(solution.iterations).toBeLessThan(limit);
+      else {
+        expect(solution.iterations).toBeLessThan(limit);
+        expect(Math.abs(solution.iterations - recorded[4])).toBeLessThanOrEqual(ITERATION_SPREAD);
+      }
       expect(solution.converged).toBe(recorded[5]);
       expect(solution.identifiable).toBe(recorded[6]);
       expect(solution.residualCount).toBe(recorded[7]);

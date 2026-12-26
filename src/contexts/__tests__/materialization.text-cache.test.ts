@@ -45,6 +45,14 @@ const rotate: DurableOperation = {
   transform: { a: 0.9, b: 0.3, c: -0.3, d: 0.9, e: 2, f: 3 },
 };
 
+const invert: DurableOperation = {
+  kind: 'apply-raster-processor',
+  layerId: 'styled-text',
+  processorId: 'invert',
+  version: 1,
+  args: { toolName: 'invert' },
+};
+
 const request = (registry: AssetRegistry, overrides: Partial<MaterializationRequest> = {}): MaterializationRequest => ({
   documentId: 'doc',
   baselineAssetGeneration: registry.getDocumentGeneration('doc'),
@@ -94,6 +102,22 @@ describe('a text layer replays from the text creator cache without giving the ca
     expect([surface.width, surface.height]).toEqual([pos.width, pos.height]);
     first.lease.release();
     second.lease.release();
+    registry.shutdown();
+  });
+
+  it('runs a raster processor on a copy, so the cached surface keeps its size and pixels', async () => {
+    const registry = new AssetRegistry();
+    const plain = await materializeLayer(textLayer(), request(registry));
+    const surface = cachedSurfaces()[0]!;
+    const before = Array.from(surface.getContext('2d')!.getImageData(0, 0, pos.width, pos.height).data);
+
+    const result = await materializeLayer(textLayer([invert]), request(registry, { operationSetRevision: 1 }));
+
+    expect([surface.width, surface.height]).toEqual([pos.width, pos.height]);
+    expect(Array.from(surface.getContext('2d')!.getImageData(0, 0, pos.width, pos.height).data)).toEqual(before);
+    expect(result.bitmap).not.toBe(surface);
+    plain.lease.release();
+    result.lease.release();
     registry.shutdown();
   });
 

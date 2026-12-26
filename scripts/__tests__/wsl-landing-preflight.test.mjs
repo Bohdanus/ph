@@ -64,8 +64,9 @@ describe('registering the designated main worktree on WSL', () => {
 
 describe('a saved registration that reaches Windows', () => {
   const saved = () => join(root, 'foreign');
-  // Git hands a path back with forward slashes on Windows, and the guard passes it on as it came. The caller's own path
-  // keeps the form the test built it in, so both sides are compared in the forward form (the same text on POSIX).
+  // On Windows the guard writes and reads the saved paths through `gitConfigPath`, which turns backslashes into forward
+  // slashes, and passes them on in that form. The caller's own path keeps the form the test built it in, so both sides are
+  // compared in the forward form (the same text on POSIX).
   const forward = (path) => path.replaceAll('\\', '/');
 
   it('is replaced by registration without being resolved', () => {
