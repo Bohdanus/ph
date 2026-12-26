@@ -9,10 +9,11 @@ on:
   repository_dispatch:
     types: [mirror-e2e-full]
 
-# Superseded automatic runs are pointless work. Branch updates enter through pull_request;
-# direct push runs are limited to main. Mirror repository dispatches are never cancelled.
+# A newer pull_request run supersedes the older one. Every main push has a group of its own, so it cancels
+# nothing and the publisher need not wait for the previous run (scripts/lib/ci-push-guard.mjs reads this line).
+# Mirror repository dispatches are never cancelled.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'repository_dispatch' && github.event.client_payload.request_id || 'automatic' }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'push' && github.sha || github.event_name == 'repository_dispatch' && github.event.client_payload.request_id || 'automatic' }}
   cancel-in-progress: ${{ github.event_name != 'repository_dispatch' }}
 
 # Read-only by default. No job in this workflow needs to write to the repository,

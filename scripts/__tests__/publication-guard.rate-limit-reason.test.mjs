@@ -168,6 +168,53 @@ describe('the deferral reason of a CI wait that ended without proof of idle', ()
     expect(result).toEqual({ outcome: OUTCOME.DEFERRED, reason: 'CI status could not be established (TypeError)' });
   });
 
+  it.each([
+    [false, { registered: true, active: [{ id: 1 }] }],
+    [true, { registered: true, active: [] }],
+  ])('with runsMayOverlap %s the wait sees the running runs only if they could be cancelled', async (overlap, seen) => {
+    let snapshot;
+    const guard = createPublicationGuard({
+      gitCommonDir: '/unused-no-lease-is-taken',
+      env: {},
+      read: () => async () => ({ registered: true, active: [{ id: 1 }] }),
+      wait: async ({ read }) => {
+        snapshot = await read();
+      },
+    });
+
+    await guard.waitForCi({ priorMirrorSha: PRIOR, runsMayOverlap: overlap });
+    expect(snapshot).toEqual(seen);
+  });
+
+  it('keeps an unregistered prior push visible when runs may overlap', async () => {
+    let snapshot;
+    const guard = createPublicationGuard({
+      gitCommonDir: '/unused-no-lease-is-taken',
+      env: {},
+      read: () => async () => ({ registered: false, active: [] }),
+      wait: async ({ read }) => {
+        snapshot = await read();
+      },
+    });
+
+    await guard.waitForCi({ priorMirrorSha: PRIOR, runsMayOverlap: true });
+    expect(snapshot.registered).toBe(false);
+  });
+
+  it('does not claim it waited for idle CI when runs may overlap', async () => {
+    const guard = createPublicationGuard({
+      gitCommonDir: '/unused-no-lease-is-taken',
+      env: {},
+      read: () => async () => ({ registered: false, active: [] }),
+      wait: async () => {
+        throw new CiWaitBlocked('expired', { waitedMs: 1_800_000, last: { state: 'unregistered' } });
+      },
+    });
+
+    const { reason } = await guard.waitForCi({ priorMirrorSha: PRIOR, runsMayOverlap: true });
+    expect(reason).toBe('The prior mirror push was not proven registered in CI within 30 min (unregistered)');
+  });
+
   it('releases only when the wait itself returns', async () => {
     const guard = createPublicationGuard({
       gitCommonDir: '/unused-no-lease-is-taken',
