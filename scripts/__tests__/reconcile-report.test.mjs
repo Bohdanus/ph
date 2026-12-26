@@ -12,6 +12,7 @@ import {
   classifyCandidate,
   extractCandidates,
   namesCodePositively,
+  SYNC_MERGE,
   reconcileRows,
   reconcileToCsv,
   trailerCodes,
@@ -818,6 +819,7 @@ describe('attribution helpers', () => {
     // A negation that ends its own sentence does not reach into the tag behind it.
     expect(namesCodePositively('fix: close the lock when it should not (PEWORK-5)', 'PEWORK-5')).toBe(true);
     expect(namesCodePositively('fix: skip files that do not change (PEWORK-5)', 'PEWORK-5')).toBe(true);
+    expect(namesCodePositively('fix: clicking outside no longer closes (PEWORK-5)', 'PEWORK-5')).toBe(true);
   });
 
   it('a negation that is about the ticket still applies, through its own words and a list of codes', () => {
@@ -831,9 +833,36 @@ describe('attribution helpers', () => {
       'does not fully fix PEWORK-5',
       'no longer closes PEWORK-5',
       'no fix yet (PEWORK-5)',
+      'not a full fix for PEWORK-5',
+      'not closing out PEWORK-5',
+      'does not solve PEWORK-5',
+      'does not finish (PEWORK-5)',
+      'not fixed: PEWORK-5',
       'partial, not done yet (PEWORK-4, PEWORK-5)',
     ]) {
       expect(namesCodePositively(subject, 'PEWORK-5'), subject).toBe(false);
+    }
+  });
+
+  it('tells a merge of main into a branch from a merge of work into main', () => {
+    for (const subject of [
+      'Merge main into task/pework-5-thing',
+      "Merge remote-tracking branch 'origin/main' into task/x",
+      'merge: main into the task branch before landing',
+      'merge: sync latest origin main',
+      'Merge origin/main',
+      'Sync main for export cancellation fix',
+      'Sync PEWORK-5 with published main',
+    ]) {
+      expect(SYNC_MERGE.test(subject), subject).toBe(true);
+    }
+    for (const subject of [
+      'Merge task/pework-5-thing into main',
+      'Merge the main menu fix into main (PEWORK-5)',
+      'Merge main-menu into main',
+      'Merge the thing into main',
+    ]) {
+      expect(SYNC_MERGE.test(subject), subject).toBe(false);
     }
   });
 

@@ -309,6 +309,27 @@ describe('king:landed when work was undone', () => {
     expect(statuses(908, w.path)).toMatchObject({ result: 'possible', canonical: 'possible' });
   });
 
+  it('does not read a feature merge about a main menu as a sync of main', () => {
+    const w = world('menu');
+    const { inner } = w.merged('a', 'fix: menu', 'Merge the main menu fix into main (PEWORK-910)');
+    w.revert(inner);
+    w.publish();
+
+    expect(statuses(910, w.path)).toMatchObject({ result: 'possible', canonical: 'possible' });
+  });
+
+  it('counts a branch that reverted a first attempt and then did the work again', () => {
+    const w = world('retried');
+    git(w.path, 'checkout', '-b', 'work');
+    w.revert(w.change('a', 'fix: thing (PEWORK-911)'));
+    w.change('b', 'fix: thing, another way');
+    git(w.path, 'checkout', 'main');
+    git(w.path, 'merge', '--no-ff', '-m', 'Merge the thing into main (PEWORK-911)', 'work');
+    w.publish();
+
+    expect(statuses(911, w.path).result).toBe('contained');
+  });
+
   it('counts hand-written work whose subject starts with Reapply', () => {
     const w = world('handwritten');
     w.change('a', 'Reapply the filter preview (PEWORK-909)');

@@ -233,16 +233,19 @@ const CODE_LIST = /^(?:PEWORK|PEDEC|PEMSG)-\d+(?:[ \t]*,[ \t]*(?:PEWORK|PEDEC|PE
 // "except PEWORK-1 and". In "not test names alone (PEWORK-1215)" it negates the test names, not the card.
 const NEGATOR = String.raw`\b(?:not|no|never|without|unrelated|except|excluding|instead of|other than|[a-z]+n't)\b`;
 // Words that speak of delivering a card. Only after one of these does a negation reach into a "(PEWORK-n)" tag.
+// Not "close": in an editor a dialog or a path closes, so "no longer closes (PEWORK-n)" describes the behaviour.
 const DELIVERS =
-  'fix|fixes|fixed|close|closes|closed|resolve|resolves|resolved|address|addresses|addressed|deliver|delivers|' +
-  'delivered|implement|implements|implemented|complete|completes|completed|done|finished|part|related|relevant';
+  'fix|fixes|fixed|resolve|resolves|resolved|solve|solves|solved|address|addresses|addressed|deliver|delivers|' +
+  'delivered|implement|implements|implemented|complete|completes|completed|finish|finishes|done|finished|part|' +
+  'related|relevant';
 const LINKING =
   DELIVERS +
-  '|connected|same|to|of|for|with|from|in|as|a|an|the|this|that|any|do|does|did|be|been|is|yet|fully|longer|actually|' +
+  '|close|closes|closed|closing|out|full|proper|real|' +
+  'connected|same|to|of|for|with|from|in|as|a|an|the|this|that|any|do|does|did|be|been|is|yet|fully|longer|actually|' +
   'entirely|completely|quite|really|still|currently|directly|partially|fixing|change|changes|changed|changing|touch|' +
   'touches|touched|touching|include|includes|included|including|cover|covers|covered|ticket|card|work';
 const WORDS = String.raw`(?:\s+(?:${LINKING})\b)*`;
-const CODES = String.raw`\s*(?:(?:PEWORK|PEDEC|PEMSG)-\d+\s*(?:,|\band\b|\bor\b|\bnor\b)\s*)*$`;
+const CODES = String.raw`\s*:?\s*(?:(?:PEWORK|PEDEC|PEMSG)-\d+\s*(?:,|\band\b|\bor\b|\bnor\b)\s*)*$`;
 const NEGATION_BEFORE = new RegExp(NEGATOR + WORDS + CODES, 'i');
 const NEGATED_TAG = new RegExp(String.raw`${NEGATOR}${WORDS}\s+(?:${DELIVERS})\b${WORDS}\s*\(` + CODES, 'i');
 const NEGATION_WINDOW = 80;
@@ -302,8 +305,9 @@ export function attributionOf(code, candidate, { urlBase = false } = {}) {
 const SEARCH_LIMIT = 50;
 
 // A merge that brings main into a branch carries the branch's card but delivers nothing of its own.
-const SYNC_MERGE =
-  /^(?:merge:\s*)?(?:merge|sync)\b(?:(?!\binto\b).)*?[\s'](?:(?:origin|mirror)\/)?main(?=$|[\s',;:)])/i;
+// Only words that qualify which main may stand between the verb and it, so "Merge the main menu fix" is not one.
+export const SYNC_MERGE =
+  /^(?:merge:\s*(?:(?:merge|sync)\s+)?|(?:merge|sync)\s+)(?:(?:the\s+(?:latest|current)|latest|current|local|canonical|published|protected|designated|remote-tracking|branch|origin|mirror)\s+)*'?(?:(?:origin|mirror)\/)?main(?![-\w/])|^sync\b(?:(?!\binto\b).)*\bwith\s+(?:(?:latest|current|published|protected|canonical|origin|mirror)\s+)*(?:(?:origin|mirror)\/)?main$/i;
 const isSync = (commit) => commit.merge === true && SYNC_MERGE.test(commit.subject);
 
 const recordsOf = (stdout) =>
@@ -363,7 +367,8 @@ function markUndone(commits, git, revs) {
   for (const merge of commits.filter((commit) => commit.merge && !isSync(commit)).reverse()) {
     const brought = new Set(broughtBy(merge.sha, git));
     brought.delete(merge.sha);
-    const named = commits.filter((commit) => brought.has(commit.sha));
+    // An attempt reverted inside the same branch says nothing about what the branch delivered in the end.
+    const named = commits.filter((commit) => brought.has(commit.sha) && !brought.has(commit.revertedBy?.sha));
     if (named.some((commit) => !commit.revertedBy && !commit.contested)) continue;
     if (named.some((commit) => commit.contested)) {
       merge.contested = true;
