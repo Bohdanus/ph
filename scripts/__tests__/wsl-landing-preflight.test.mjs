@@ -68,7 +68,10 @@ describe('a saved registration that reaches Windows', () => {
   it('is replaced by registration without being resolved', () => {
     git('config', '--local', 'ph.mainWorktreePath', saved());
     git('config', '--local', 'ph.mainWorktreeGitDir', join(saved(), '.git'));
-    vi.mocked(assertNativeWslDesignation).mockImplementation(refuse);
+    // Only the foreign saved values are refused: registration also checks the checkout's own Git directory.
+    vi.mocked(assertNativeWslDesignation).mockImplementation((...paths) => {
+      if (paths.some((path) => typeof path === 'string' && path.startsWith(saved()))) refuse();
+    });
 
     expect(registerMainWorktree(repo, { required: true })).toBe(true);
     expect(assertNativeWslDesignation).toHaveBeenCalledWith(null, join(saved(), '.git'));

@@ -1064,7 +1064,7 @@ const REVIEWED = {
       'A disposable Git repository and copies of scripts/ live under one unique OS temporary directory with global and system config disabled, removed after the file; the copied landing command and installer run against a recording stand-in for the native helper; skipped on Windows.',
     patterns: `subprocess:execFileSync=2 filesystem-write:mkdtempSync=1 filesystem-write:cpSync=2 filesystem-write:writeFileSync=2 filesystem-write:rmSync=1 filesystem-write:mkdirSync=1 subprocess:spawnSync=2`,
   },
-  'wsl-identity-marker.open-defect.test.mjs': {
+  'wsl-identity-marker.test.mjs': {
     scope:
       'A disposable Git repository and a symbolic link stand in for the identity marker under one unique OS temporary directory with global and system config disabled; no real Windows mount is touched; removed after the file; skipped on Windows.',
     patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 subprocess:execFileSync=4 filesystem-write:writeFileSync=1 filesystem-write:symlinkSync=1`,
