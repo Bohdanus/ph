@@ -300,10 +300,9 @@ export const useSelectionClipboard = () => {
       console.error('Unable to paste selection clipboard', error);
       return false;
     } finally {
-      if (copy) {
-        copy.width = 0;
-        copy.height = 0;
-      }
+      // The paste has ended, and its answer stands whatever the clone does now: each side is reset on its own, and a side
+      // that refuses is left to the garbage collector. The hold on the clipboard's raster goes back either way.
+      if (copy) releaseCanvas(copy);
       giveBackSource?.();
     }
 
