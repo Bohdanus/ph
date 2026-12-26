@@ -1,19 +1,6 @@
-// Open defect found in the review of PEWORK-1501 (not fixed at the reviewed tip): a refusal about the checkout's own
-// identity marker is read as "the saved Git directory is only comparable as text", and registration then reads and
-// rewrites that marker anyway.
-//
-// How it happens: the saved-registration check looks at the saved Git directory and the identity marker inside it. When
-// the saved Git directory is the caller's own (the normal case), a refusal caused by that marker (a link into a Windows
-// mount, or a FIFO) is swallowed by the text-only comparison, which then finds the two spellings equal. Registration
-// goes on to read the marker, and to write a new token through it. The landing path is not affected: it stops.
-//
-// The helper is replaced by a stand-in that refuses exactly when asked about the caller's own Git directory, which is
-// what the real check does for such a marker. The case is a tripwire: it passes while the defect is open (the marker's
-// target is rewritten) and starts failing when registration stops at the refusal, at which point the wrapper should be
-// removed and the assertions kept as an ordinary case.
-//
-// Review mutant ids: none; this is a defect, not a mutant.
-
+// A refusal about the checkout's own identity marker (a link into a Windows mount, or a FIFO) stops registration before
+// the marker is read or written (PEWORK-1501). The helper is replaced by a stand-in that refuses exactly when asked about
+// the caller's own Git directory, which is what the real check does for such a marker.
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -46,7 +33,7 @@ beforeAll(() => {
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 describe.skipIf(process.platform === 'win32')('the identity marker of the checkout being registered', () => {
-  it.fails('is left alone when the helper refuses it', () => {
+  it('is left alone when the helper refuses it', () => {
     const repo = join(root, 'repo');
     execFileSync('git', ['init', '-b', 'main', repo], { env });
     const gitDir = realpathSync(join(repo, '.git'));
