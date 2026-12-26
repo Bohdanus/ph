@@ -530,8 +530,7 @@ describe('mirror remote and dispatch selection', () => {
   });
 
   it('also matches the files a full run takes from mirror main to judge the dispatched commit', () => {
-    const ci = readFileSync(join(import.meta.dirname, '../../.github/workflows/ci.yml'), 'utf8');
-    const job = ci.slice(ci.indexOf('\n  e2e-skip-baseline:\n'), ci.indexOf('\n  ci:\n'));
+    const job = ciWorkflow.slice(ciWorkflow.indexOf('\n  e2e-skip-baseline:\n'), ciWorkflow.indexOf('\n  ci:\n'));
     const checkedOut = job
       .match(/sparse-checkout: \|\n((?: {12}\S+\n)+)/)[1]
       .trim()

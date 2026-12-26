@@ -494,7 +494,8 @@ function assertCleanTaskBranch() {
   return { branch, sourceSha };
 }
 
-// Files that decide a run's verdict and come from mirror main, not from the dispatched commit, so both must match.
+// The workflow and the report checker come from mirror main, not from the dispatched commit, so both must match.
+// The e2e job's helpers also come from mirror main and are not compared.
 export function mirrorTrustedPaths(mode) {
   const workflow = `.github/workflows/${WORKFLOW[mode].file}`;
   return mode === 'full' ? [workflow, 'scripts/e2e-skip-baseline.mjs', 'scripts/lib/entrypoint.mjs'] : [workflow];
