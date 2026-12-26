@@ -161,6 +161,8 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
     // `entries.slice(0, cursor + 1)` truncates the redo tail with no other symptom.
     // Claimed after `isPointerDownValid`, so a refused press claims nothing, and only
     // when the claim succeeded, so a loser never records an id it does not own.
+    // Read before the claim: it can scan the layer's raster, and if that fails no stroke may run.
+    const backgroundPaint = isEnabled && isBackgroundLayer(activeLayer!, history) ? store.backgroundColor : undefined;
     if (!claimDocumentGesture('eraser-stroke', event.pointerId)) {
       releasePointer();
       return;
@@ -177,7 +179,7 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
     if (!isEnabled) return;
 
     selectionSnapshotRef.current = snapshotSelection();
-    backgroundColorRef.current = isBackgroundLayer(activeLayer!, history) ? store.backgroundColor : undefined;
+    backgroundColorRef.current = backgroundPaint;
 
     const coords = getLocalCoords(event);
 
@@ -292,11 +294,6 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
     gestureLayerIdRef.current = null;
   }, [releaseDocumentClaim, releasePointer, cancelLayerPreview]);
 
-  // A Shift-click line starts at a press in this document; another document's point means nothing in it.
-  useLayoutEffect(() => {
-    anchorRef.current = null;
-  }, [gestureDocument]);
-
   useLayoutEffect(() => {
     // Every preview and the eventual raster replacement must address the same
     // active layer of the same document. If a second interaction changes that identity mid-stroke,
@@ -311,6 +308,12 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
     }
     cancelActiveGesture();
   }, [activeLayerId, gestureDocument, cancelActiveGesture]);
+
+  // A Shift-click line starts at a press in this document; another document's point means nothing in it.
+  // Declared after the cancel above, which puts the old anchor back.
+  useLayoutEffect(() => {
+    anchorRef.current = null;
+  }, [gestureDocument]);
 
   const handlePointerCancel = (event: PointerEvent<HTMLDivElement>) => {
     // Cancellation belongs to one pointer stream. A foreign pointer must not release the claim,
