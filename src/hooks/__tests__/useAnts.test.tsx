@@ -322,6 +322,8 @@ describe('useMarchingAnts', () => {
     { width: 0 },
     { height: 0 },
     { width: -1 },
+    { x: Number.MAX_VALUE, width: Number.MAX_VALUE },
+    { y: Number.MAX_VALUE, height: Number.MAX_VALUE },
   ])('clears a painted hover when replaced by invalid rectangle %j and allows recovery', (patch) => {
     const { result, ctx, containerRef } = setup();
     const layer = { pos: { x: 1, y: 2, width: 30, height: 40 } } as Layer;
@@ -346,15 +348,7 @@ describe('useMarchingAnts', () => {
     { x: 10, y: 50 },
   ])('retains a nonzero open line ending at %j', (end) => {
     const { result, ctx } = setup();
-    act(() =>
-      result.current.drawPoints(
-        [
-          { x: 10, y: 20 },
-          end,
-        ],
-        false
-      )
-    );
+    act(() => result.current.drawPoints([{ x: 10, y: 20 }, end], false));
     frame();
     const path = vi.mocked(ctx.stroke).mock.calls.at(-1)![0] as Path2D;
     expect(path.lineTo).toHaveBeenCalledWith(end.x, end.y);
@@ -418,6 +412,78 @@ describe('useMarchingAnts', () => {
     expect(containerRef.current.classList.contains('cursor-grab')).toBe(false);
     frame();
     expect(ctx.stroke).not.toHaveBeenCalled();
+  });
+
+  it('rejects zero-size source geometry before a nonidentity affine can give it a positive bounding box', () => {
+    const { result, ctx, containerRef } = setup();
+    const layer = {
+      pos: { x: 1, y: 2, width: 30, height: 40 },
+      operations: [
+        {
+          id: 'affine',
+          kind: 'affine-transform',
+          enabled: true,
+          transform: { a: 1, b: 0, c: 1, d: 1, e: 0, f: 0 },
+        },
+      ],
+    } as Layer;
+    act(() => result.current.draw(layer));
+    frame();
+    expect(ctx.stroke).toHaveBeenCalledTimes(2);
+    expect(containerRef.current.classList.contains('cursor-grab')).toBe(true);
+    act(() => result.current.draw(layer, { width: 0 }));
+    expect(rafMocks.frames.size).toBe(0);
+    expect(containerRef.current.classList.contains('cursor-grab')).toBe(false);
+    expect(ctx.clearRect).toHaveBeenLastCalledWith(0, 1, 72, 42);
+    frame();
+    expect(ctx.stroke).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { width: -1, height: 30 },
+    { width: 30, height: -1 },
+  ])('rejects negative selection path dimensions %j and clears the previous hover', ({ width, height }) => {
+    const { result, ctx, containerRef } = setup();
+    const layer = { pos: { x: 1, y: 2, width: 30, height: 40 } } as Layer;
+    act(() => result.current.draw(layer));
+    frame();
+    const path = new Path2D();
+    act(() => result.current.drawPath(path, { x: 1, y: 2, width, height }));
+    expect(rafMocks.frames.size).toBe(0);
+    expect(containerRef.current.classList.contains('cursor-grab')).toBe(false);
+    expect(ctx.clearRect).toHaveBeenLastCalledWith(0, 1, 32, 42);
+    frame();
+    expect(ctx.stroke).not.toHaveBeenCalled();
+    act(() => result.current.drawPath(path, { x: 1, y: 2, width: 30, height: 0 }));
+    frame();
+    expect(ctx.stroke).toHaveBeenLastCalledWith(path);
+    expect(rafMocks.frames.size).toBe(1);
+  });
+
+  it('clears the painted hover when coincident selection points are refused by scheduling', () => {
+    const { result, ctx, containerRef } = setup();
+    const layer = { pos: { x: 1, y: 2, width: 30, height: 40 } } as Layer;
+    act(() => result.current.draw(layer));
+    frame();
+    act(() =>
+      result.current.drawPoints(
+        [
+          { x: 10, y: 20 },
+          { x: 10, y: 20 },
+        ],
+        false
+      )
+    );
+    expect(rafMocks.frames.size).toBe(0);
+    expect(containerRef.current.classList.contains('cursor-grab')).toBe(false);
+    expect(ctx.clearRect).toHaveBeenLastCalledWith(0, 1, 32, 42);
+    frame();
+    expect(ctx.strokeRect).toHaveBeenCalledTimes(2);
+    expect(ctx.stroke).not.toHaveBeenCalled();
+    act(() => result.current.draw(layer));
+    frame();
+    expect(ctx.strokeRect).toHaveBeenLastCalledWith(1, 2, 30, 40);
+    expect(rafMocks.frames.size).toBe(1);
   });
 
   it('rejects invalid custom-path bounds without suppressing a valid line', () => {
