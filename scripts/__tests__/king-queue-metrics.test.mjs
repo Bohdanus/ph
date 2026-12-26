@@ -94,3 +94,13 @@ it('requires explicit event coverage and uses snapshot time for throughput', () 
     unknownEventTime: 1, partial: true,
   });
 });
+
+it.each(['2026-02-30T12:00:00Z', '2026-12-22T24:00:00Z', '2026-12-22T12:00:00'])(
+  'treats malformed calendar timestamp %s as unknown',
+  (at) => {
+    const event = { id: '1', code: 'A', ...rules[0], at };
+    const result = queueMetrics({ items: [], events: [event], rules }, { now });
+    expect(result.unknownEventTime).toBe(1);
+    expect(result.throughput.review).toBe(0);
+  }
+);
