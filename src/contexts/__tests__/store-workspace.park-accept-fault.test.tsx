@@ -1,7 +1,7 @@
 /**
- * PEWORK-1535: parking the photo on screen, where the park dispatch throws. Through the real store and registry. The
- * `it.fails` cases are the behaviour the card asks for after the store has taken the park; they turn into ordinary cases
- * once `store-workspace.ts` commits such a park. No known route makes that dispatch throw.
+ * PEWORK-1535: parking the photo on screen, where the park dispatch throws. Through the real store and registry. A fault
+ * before the store takes the park changes nothing; once the store shows the shell the close completes and the fault is
+ * only reported. No known route makes that dispatch throw.
  */
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -25,6 +25,12 @@ vi.mock('../layer-renderer.ts', async (importOriginal) => {
 const size = { width: 80, height: 60 };
 const frame = documentFrameFromSize(size);
 const BOOM = new Error('boom');
+
+const overtaken = vi.hoisted(() => vi.fn());
+vi.mock('../../hooks/useApp.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../hooks/useApp.ts')>();
+  return { ...actual, overtakeDocumentImports: overtaken };
+});
 
 function replacePayload(documentId: string): Extract<Action, { type: 'REPLACE_DOCUMENT' }>['payload'] {
   const make = (id: string, order: number, isBedrock: boolean) =>
@@ -62,6 +68,7 @@ function twoPhotos() {
     busy: false,
     historyPending: false,
     refuse: null as Action['type'] | null,
+    releaseThrows: false,
     /** The park dispatch throws: before the store takes it, or after. */
     parkFault: null as 'before' | 'after' | null,
     /** While set, a switch stays in preparation until it resolves. */
@@ -76,6 +83,7 @@ function twoPhotos() {
       calls.push(action.type);
       const park = action.type === 'PARK_LIVE_DOCUMENT';
       if (park && state.parkFault === 'before') throw BOOM;
+      if (action.type === 'RELEASE_PARKED_DOCUMENT' && state.releaseThrows) throw BOOM;
       if (action.type !== state.refuse) result.current.dispatch(action);
       if (park && state.parkFault === 'after') throw BOOM;
     },
@@ -158,18 +166,26 @@ afterEach(async () => {
 });
 
 /** `twoPhotos` leaves B on screen and dirty and A parked. Closes B back to the shell with the park dispatch faulting. */
-function closeWithFault(env: Env, when: 'before' | 'after') {
+function closeForOutcome(env: Env, when: 'before' | 'after') {
+  // Setting the photos up overtakes imports of its own.
+  overtaken.mockClear();
   env.state.parkFault = when;
   let thrown: unknown;
+  let outcome: unknown;
   act(() => {
     try {
-      env.binding.closeActiveWithoutNeighbor(env.b);
+      outcome = env.binding.closeActiveWithoutNeighbor(env.b);
     } catch (error) {
       thrown = error;
     }
   });
   env.state.parkFault = null;
-  return thrown;
+  return { thrown, outcome };
+}
+
+/** The same close, for the cases that only ask what was thrown. */
+function closeWithFault(env: Env, when: 'before' | 'after') {
+  return closeForOutcome(env, when).thrown;
 }
 
 describe('the park dispatch throws before the store takes it', () => {
@@ -182,36 +198,51 @@ describe('the park dispatch throws before the store takes it', () => {
 
     expect(env.snapshot()).toBe(registry);
     expect(env.live()).toBe(live);
-    expect(env.calls).not.toContain('overtake');
+    expect(overtaken).not.toHaveBeenCalled();
     expect(closeActive(env, env.b)).toEqual({ ok: true, closedId: env.b });
   });
 });
 
 describe('the park dispatch throws after the store took it', () => {
-  it.fails('leaves the registry naming no photo as active over the shell', () => {
+  it('completes the close, reports the fault, and leaves no photo active over the shell', () => {
     const env = twoPhotos();
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(closeWithFault(env, 'after')).toBeUndefined();
 
-    closeWithFault(env, 'after');
-
+    expect(reported).toHaveBeenCalledWith(expect.any(String), BOOM);
     expect(env.live().documentId).not.toBe(env.docB);
     expect(env.snapshot().activeId).toBeNull();
+    expect(env.snapshot().sessions.map((session) => session.id)).toEqual([env.a]);
+    expect(env.calls.filter((call) => call === 'PARK_LIVE_DOCUMENT')).toHaveLength(1);
+    expect(overtaken).toHaveBeenCalledTimes(1);
+    expect(env.calls.filter((call) => call === 'RELEASE_PARKED_DOCUMENT')).toHaveLength(1);
   });
 
-  it.fails('leaves the other photo reachable from the shell', async () => {
+  it('leaves the other photo reachable from the shell, with its edit', async () => {
     const env = twoPhotos();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const parked = env.snapshot().sessions.find((session) => session.id === env.a)?.data;
 
     closeWithFault(env, 'after');
 
     await expect(activate(env, env.a)).resolves.toEqual({ ok: true });
+    expect(env.snapshot().activeId).toBe(env.a);
+    expect(env.live().history).toEqual(parked && 'history' in parked ? parked.history : null);
+    expect(env.live().hasUnsavedChanges).toBe(true);
   });
 
-  it('today: the store is the shell, the registry still names the closed photo, and the other cannot be reached', async () => {
+  it('keeps the closed photo parked when its release fails, with the other still reachable', async () => {
     const env = twoPhotos();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    env.state.releaseThrows = true;
 
-    expect(closeWithFault(env, 'after')).toBe(BOOM);
+    const { thrown, outcome } = closeForOutcome(env, 'after');
 
-    expect(env.live().documentId).not.toBe(env.docB);
-    expect(env.snapshot().activeId).toBe(env.b);
-    await expect(activate(env, env.a)).resolves.toEqual({ ok: false, reason: 'not-shell' });
+    expect(thrown).toBeUndefined();
+    expect(outcome).toEqual({ ok: false, reason: 'release-failed', error: BOOM });
+    expect(env.snapshot().activeId).toBeNull();
+    expect(env.snapshot().sessions.map((session) => session.id)).toEqual([env.a, env.b]);
+    await expect(activate(env, env.b)).resolves.toEqual({ ok: false, reason: 'release-failed' });
+    await expect(activate(env, env.a)).resolves.toEqual({ ok: true });
   });
 });
