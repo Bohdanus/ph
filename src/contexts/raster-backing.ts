@@ -1,5 +1,6 @@
 import type { BitmapSource, Pos, Size } from './general-types.ts';
 import { MAX_AFFINE_PIXELS } from '../util/raster-limits.ts';
+import { finishDisposals } from './disposal-errors.ts';
 
 type Backing = Readonly<{
   canvas: OffscreenCanvas;
@@ -29,18 +30,40 @@ function context(canvas: BitmapSource): OffscreenCanvasRenderingContext2D | Canv
   return ctx;
 }
 
+/** Only call for unpublished local surfaces. A failed reset is diagnostic, not proof of release. */
+function retireScratch(canvas: OffscreenCanvas): void {
+  try {
+    finishDisposals([
+      () => {
+        canvas.width = 0;
+      },
+      () => {
+        canvas.height = 0;
+      },
+    ]);
+  } catch (error) {
+    // Cleanup must not replace the operation's success or primary error.
+    console.error('Unable to release a raster backing scratch surface', error);
+  }
+}
+
 function readPixels(bitmap: BitmapSource): ImageData {
   assertBackingBudget(bitmap.width, bitmap.height);
   if ('getContext' in bitmap) return context(bitmap).getImageData(0, 0, bitmap.width, bitmap.height);
   const surface = new OffscreenCanvas(bitmap.width, bitmap.height);
-  const ctx = context(surface);
-  ctx.drawImage(bitmap, 0, 0, bitmap.width, bitmap.height);
-  return ctx.getImageData(0, 0, bitmap.width, bitmap.height);
+  try {
+    const ctx = context(surface);
+    ctx.drawImage(bitmap, 0, 0, bitmap.width, bitmap.height);
+    return ctx.getImageData(0, 0, bitmap.width, bitmap.height);
+  } finally {
+    retireScratch(surface);
+  }
 }
 
 /**
  * Keep a private copy of the original pixel grid while a processor works in
  * document pixels. A resized source can have different scales on the two axes.
+ * With owned=true, the caller retains custody of an aliased original until capture succeeds.
  */
 export function captureRasterBacking(
   original: BitmapSource,
@@ -59,15 +82,20 @@ export function captureRasterBacking(
   assertBackingBudget(original.width, original.height, limit);
   const canvas =
     owned && original instanceof OffscreenCanvas ? original : new OffscreenCanvas(original.width, original.height);
-  if (canvas !== original) context(canvas).drawImage(original, 0, 0, original.width, original.height);
-  const baseline = readPixels(logical);
-  return {
-    canvas,
-    baseline,
-    scaleX: original.width / size.width,
-    scaleY: original.height / size.height,
-    limit: limit ?? MAX_AFFINE_PIXELS,
-  };
+  try {
+    if (canvas !== original) context(canvas).drawImage(original, 0, 0, original.width, original.height);
+    const baseline = readPixels(logical);
+    return {
+      canvas,
+      baseline,
+      scaleX: original.width / size.width,
+      scaleY: original.height / size.height,
+      limit: limit ?? MAX_AFFINE_PIXELS,
+    };
+  } catch (error) {
+    if (canvas !== original) retireScratch(canvas);
+    throw error;
+  }
 }
 
 /**
@@ -104,73 +132,77 @@ export function restoreRasterBacking(
   const width = copyX + canvas.width + Math.round((processed.width - offsetX - baseline.width) * scaleX);
   const height = copyY + canvas.height + Math.round((processed.height - offsetY - baseline.height) * scaleY);
   assertBackingBudget(width, height, backing.limit);
-  if (width !== canvas.width || height !== canvas.height || offsetX || offsetY) {
-    const expanded = new OffscreenCanvas(width, height);
-    context(expanded).drawImage(canvas, copyX, copyY);
-    canvas = expanded;
-  }
-  const result = readPixels(processed).data;
-  const coverage = eraserCoverage ? readPixels(eraserCoverage) : undefined;
-  if (coverage && (coverage.width !== processed.width || coverage.height !== processed.height || offsetX || offsetY)) {
-    throw new Error('Invalid eraser coverage placement');
-  }
-  const changedAt = (x: number, y: number) => {
-    if (coverage) return coverage.data[(y * processed.width + x) * 4 + 3] !== 255;
-    const originalX = x - offsetX;
-    const originalY = y - offsetY;
-    const inside = originalX >= 0 && originalX < baseline.width && originalY >= 0 && originalY < baseline.height;
-    const source = (y * processed.width + x) * 4;
-    const previous = (originalY * baseline.width + originalX) * 4;
-    for (let channel = 0; channel < 4; channel++) {
-      if (result[source + channel] !== (inside ? baseline.data[previous + channel] : 0)) return true;
+  try {
+    if (width !== canvas.width || height !== canvas.height || offsetX || offsetY) {
+      canvas = new OffscreenCanvas(width, height);
+      context(canvas).drawImage(backing.canvas, copyX, copyY);
     }
-    return false;
-  };
-  // Find the affected logical cells before reading the much larger backing.
-  let left = processed.width;
-  let top = processed.height;
-  let right = -1;
-  let bottom = -1;
-  for (let y = 0; y < processed.height; y++) {
-    for (let x = 0; x < processed.width; x++) {
-      if (!changedAt(x, y)) continue;
-      left = Math.min(left, x);
-      right = Math.max(right, x);
-      top = Math.min(top, y);
-      bottom = Math.max(bottom, y);
+    const result = readPixels(processed).data;
+    const coverage = eraserCoverage ? readPixels(eraserCoverage) : undefined;
+    if (coverage && (coverage.width !== processed.width || coverage.height !== processed.height || offsetX || offsetY)) {
+      throw new Error('Invalid eraser coverage placement');
     }
-  }
-  if (right < 0) return canvas;
-  const physicalLeft = Math.max(0, copyX + Math.floor((left - offsetX) * scaleX));
-  const physicalRight = Math.min(canvas.width, copyX + Math.ceil((right + 1 - offsetX) * scaleX));
-  const physicalTop = Math.max(0, copyY + Math.floor((top - offsetY) * scaleY));
-  const physicalBottom = Math.min(canvas.height, copyY + Math.ceil((bottom + 1 - offsetY) * scaleY));
-  const ctx = context(canvas);
-  const bandWidth = physicalRight - physicalLeft;
-  const rows = Math.max(1, Math.floor((1024 * 1024) / bandWidth));
-  for (let row = physicalTop; row < physicalBottom; row += rows) {
-    const bandHeight = Math.min(rows, physicalBottom - row);
-    const band = ctx.getImageData(physicalLeft, row, bandWidth, bandHeight);
-    for (let y = 0; y < bandHeight; y++) {
-      const logicalY = Math.min(processed.height - 1, Math.floor((row + y - copyY + 0.5) / scaleY) + offsetY);
-      for (let x = 0; x < bandWidth; x++) {
-        const logicalX = Math.min(processed.width - 1, Math.floor((physicalLeft + x - copyX + 0.5) / scaleX) + offsetX);
-        if (!changedAt(logicalX, logicalY)) continue;
-        const source = (logicalY * processed.width + logicalX) * 4;
-        const dest = (y * bandWidth + x) * 4;
-        if (coverage) {
-          const alpha = Math.round((band.data[dest + 3]! * coverage.data[source + 3]!) / 255);
-          band.data[dest + 3] = alpha;
-          if (!alpha) band.data.fill(0, dest, dest + 4);
-          continue;
-        }
-        band.data[dest] = result[source]!;
-        band.data[dest + 1] = result[source + 1]!;
-        band.data[dest + 2] = result[source + 2]!;
-        band.data[dest + 3] = result[source + 3]!;
+    const changedAt = (x: number, y: number) => {
+      if (coverage) return coverage.data[(y * processed.width + x) * 4 + 3] !== 255;
+      const originalX = x - offsetX;
+      const originalY = y - offsetY;
+      const inside = originalX >= 0 && originalX < baseline.width && originalY >= 0 && originalY < baseline.height;
+      const source = (y * processed.width + x) * 4;
+      const previous = (originalY * baseline.width + originalX) * 4;
+      for (let channel = 0; channel < 4; channel++) {
+        if (result[source + channel] !== (inside ? baseline.data[previous + channel] : 0)) return true;
+      }
+      return false;
+    };
+    // Find the affected logical cells before reading the much larger backing.
+    let left = processed.width;
+    let top = processed.height;
+    let right = -1;
+    let bottom = -1;
+    for (let y = 0; y < processed.height; y++) {
+      for (let x = 0; x < processed.width; x++) {
+        if (!changedAt(x, y)) continue;
+        left = Math.min(left, x);
+        right = Math.max(right, x);
+        top = Math.min(top, y);
+        bottom = Math.max(bottom, y);
       }
     }
-    ctx.putImageData(band, physicalLeft, row);
+    if (right < 0) return canvas;
+    const physicalLeft = Math.max(0, copyX + Math.floor((left - offsetX) * scaleX));
+    const physicalRight = Math.min(canvas.width, copyX + Math.ceil((right + 1 - offsetX) * scaleX));
+    const physicalTop = Math.max(0, copyY + Math.floor((top - offsetY) * scaleY));
+    const physicalBottom = Math.min(canvas.height, copyY + Math.ceil((bottom + 1 - offsetY) * scaleY));
+    const ctx = context(canvas);
+    const bandWidth = physicalRight - physicalLeft;
+    const rows = Math.max(1, Math.floor((1024 * 1024) / bandWidth));
+    for (let row = physicalTop; row < physicalBottom; row += rows) {
+      const bandHeight = Math.min(rows, physicalBottom - row);
+      const band = ctx.getImageData(physicalLeft, row, bandWidth, bandHeight);
+      for (let y = 0; y < bandHeight; y++) {
+        const logicalY = Math.min(processed.height - 1, Math.floor((row + y - copyY + 0.5) / scaleY) + offsetY);
+        for (let x = 0; x < bandWidth; x++) {
+          const logicalX = Math.min(processed.width - 1, Math.floor((physicalLeft + x - copyX + 0.5) / scaleX) + offsetX);
+          if (!changedAt(logicalX, logicalY)) continue;
+          const source = (logicalY * processed.width + logicalX) * 4;
+          const dest = (y * bandWidth + x) * 4;
+          if (coverage) {
+            const alpha = Math.round((band.data[dest + 3]! * coverage.data[source + 3]!) / 255);
+            band.data[dest + 3] = alpha;
+            if (!alpha) band.data.fill(0, dest, dest + 4);
+            continue;
+          }
+          band.data[dest] = result[source]!;
+          band.data[dest + 1] = result[source + 1]!;
+          band.data[dest + 2] = result[source + 2]!;
+          band.data[dest + 3] = result[source + 3]!;
+        }
+      }
+      ctx.putImageData(band, physicalLeft, row);
+    }
+    return canvas;
+  } catch (error) {
+    if (canvas !== backing.canvas) retireScratch(canvas);
+    throw error;
   }
-  return canvas;
 }
