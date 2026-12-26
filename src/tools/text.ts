@@ -1,5 +1,6 @@
 import { TEXT_PADDING } from '../util/constants.ts';
 import { resetOverlayAlpha } from '../util/canvas.ts';
+import { releaseCanvas } from '../util/release-canvas.ts';
 import { graphemes } from '../util/string.ts';
 import type { CreatorToolParams } from './toolProcessors.ts';
 import type { Ctx2D, RectXYSorted } from '../contexts/general-types.ts';
@@ -1437,18 +1438,23 @@ export const text =
 
     // Match the draft preview, which ceils fractional layer bounds before allocating its canvas.
     const canvas = new OffscreenCanvas(Math.ceil(size.width * backingScale), Math.ceil(size.height * backingScale));
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return [canvas];
-    ctx.setTransform(backingScale, 0, 0, backingScale, 0, 0);
+    try {
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return [canvas];
+      ctx.setTransform(backingScale, 0, 0, backingScale, 0, 0);
 
-    renderText(ctx, args);
-    // LRU eviction
-    if (textRasterCache.size >= TEXT_RASTER_CACHE_MAX_ENTRIES) {
-      const oldestKey = textRasterCache.keys().next().value;
-      if (oldestKey !== undefined) {
-        textRasterCache.delete(oldestKey);
+      renderText(ctx, args);
+      // LRU eviction
+      if (textRasterCache.size >= TEXT_RASTER_CACHE_MAX_ENTRIES) {
+        const oldestKey = textRasterCache.keys().next().value;
+        if (oldestKey !== undefined) {
+          textRasterCache.delete(oldestKey);
+        }
       }
+      textRasterCache.set(key, canvas);
+    } catch (error) {
+      releaseCanvas(canvas);
+      throw error;
     }
-    textRasterCache.set(key, canvas);
     return [canvas];
   };
