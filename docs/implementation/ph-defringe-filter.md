@@ -173,7 +173,7 @@ The cost in the app at 1, 4 and 12 MP is in ADR 0005, section "Reduce Color Frin
 bench rows are in `e2e/bench/filter-sharpen-processor.bench.ts` and `e2e/bench/filter-cost.bench.ts`.
 
 **It also runs in GitHub CI.** The default `playwright.config.ts` collects it (it is not one of the opt-in specs of
-`e2e/global-setup/opt-in-specs.ts`), so every CI e2e job (Linux, Windows and macOS, eight shards each) runs it on that
+`e2e/global-setup/opt-in-specs.ts`), so every CI e2e job (Linux and Windows, eight shards each; macOS is paused) runs it on that
 runner's software GL (SwiftShader, or WARP), as it runs the sibling filter dialog specs (ADR 0011 F5; taking the GPU
 specs out of default CI is the owner's open decision D-B1, not applied). A CI pass is wiring, not qualification:
 qualification is the local `npm run qualify:filters:local` run on hardware. What could fail on software GL: the integer

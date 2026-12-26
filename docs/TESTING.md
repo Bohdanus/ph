@@ -445,8 +445,7 @@ contributors with repository write access as trusted workflow authors.
   and are not all cross-validated on Windows. The script and focused steps set
   `PH_ALLOW_WIN32=1`; production commands remain guarded.
 - `audit`: `npm audit --audit-level=high`, a non-blocking vulnerability-advisory check.
-- `e2e`: headless Playwright on Linux, Windows and macOS (eight shards each, so a shard stays small on the memory-bound macOS runner),
-  with each platform using its declared `--shard=N/total` positions, `fail-fast: false` and
+- `e2e`: headless Playwright on Linux and Windows (eight shards each), with each platform using its declared `--shard=N/total` positions, `fail-fast: false` and
   `retries: 2` (three total attempts). `failOnFlakyTests`
   makes a test that passes only after a retry fail the job, so investigate it as a
   defect rather than treating it as a pass. `darwin/`, `win32/`, and Linux
@@ -458,8 +457,14 @@ contributors with repository write access as trusted workflow authors.
   Playwright retains its default sandbox when launching the browser. Windows CI installs
   under `ProgramFiles` so the sandbox can access the executable; local Windows installs
   use `LOCALAPPDATA`.
-- `e2e-skip-baseline`: downloads all twenty-four Playwright report artifacts and compares
-  their per-platform skipped-test identities with `e2e/skip-baseline.json`.
+  Hosted macOS is paused by owner decision: macOS coverage is deferred, not passed. The specs,
+  the `darwin` baselines and local macOS runs stay. To restore it, add the platform back to the
+  `ci.yml` matrix and to `E2E_SHARD_PLAN` in `scripts/e2e-skip-baseline.mjs`, remove the deferral
+  notice in the `ci` job, and allow `macos` again in `focused-e2e.yml`, `scripts/mirror-e2e.mjs` and
+  the `all` choice of `capture-platform-export-baselines.yml`.
+- `e2e-skip-baseline`: downloads all sixteen Playwright report artifacts and compares
+  their per-platform skipped-test identities with `e2e/skip-baseline.json`, using the validator
+  from the workflow's commit and the baseline from the source's.
 - `ci`: lightweight summary check that fails unless `ci-checks`, `unit-tests`, `unit-coverage`, `e2e-unit`,
   `windows-platform-tests`, `e2e`, and `e2e-skip-baseline` all succeed. The expensive jobs still run in
   parallel; their results are collected here so skip-baseline failures reach the
@@ -530,7 +535,9 @@ the child exit and signal, completeness and every contributing cause. A Linux
   (`capture-platform-export-baselines.yml`) includes a `browser-version.txt`
   sidecar in each platform artifact; preserve it with that artifact when
   reviewing or promoting the corresponding capture.
-- **Changing the Chrome for Testing pin.** On push events (the `CI checks` job),
+- **Changing the Chrome for Testing pin.** While hosted macOS is paused, the capture workflow's `all`
+  leaves out `darwin`, which the provenance record still requires: start a separate `macos` capture.
+  On push events (the `CI checks` job),
   `scripts/check-export-baseline-provenance.mjs` checks
   `e2e/export/visual-regression.spec.ts-snapshots/export-baselines/provenance.json`: `schema: 1`, the
   old and new pin, and for each of `darwin`, `linux` and `win32` the exact browser version, the
@@ -595,8 +602,8 @@ the child exit and signal, completeness and every contributing cause. A Linux
   skips on a CI runner must be a reviewed entry in `e2e/skip-baseline.json`. The three-viewport viewport-drawing pixel assertion is active
   again with its exact derived bound and no retries; its historical failure and verification
   status are in `TEST-FLAKES.md` §12.
-- The CI skip baseline check recombines the JSON reports from all three platforms
-  and both shards before comparing them with `e2e/skip-baseline.json`. Each reviewed
+- The CI skip baseline check recombines the JSON reports from the hosted platforms
+  and all their shards before comparing them with `e2e/skip-baseline.json`. Each reviewed
   skip must appear exactly once per platform; adding or removing one requires a
   matching baseline review.
 - Read failures from `test-results/`. Do not open `trace.zip` in a trace viewer,

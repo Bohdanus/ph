@@ -93,7 +93,7 @@ GitHub's hosted-runner images change; the [current runner reference](https://doc
 is useful context, not a substitute for the failing job's evidence. If architecture
 was not recorded, mark it unknown rather than inferring it from the OS name.
 
-The current workflow uses `ubuntu-latest`, `windows-latest`, and `macos-latest`. The
+The current CI matrix uses `ubuntu-latest` and `windows-latest`; hosted `macos-latest` is paused. The
 current GitHub reference lists standard Linux and Windows images as x64 and the public
 mirror's `macos-latest` image as ARM64. Source and mirror are separate repositories,
 and runner images can change; use that mapping only as a hypothesis until the actual

@@ -409,8 +409,8 @@ const REVIEWED = {
       'filesystem-write:mkdir=5 filesystem-write:writeFile=7 filesystem-write:mkdtemp=1 filesystem-write:rm=2 filesystem-write:rename=2',
   },
   'e2e-skip-baseline.test.mjs': {
-    scope: 'Baseline, report, provenance, and inventory fixtures use unique OS temporary directories.',
-    patterns: `filesystem-write:mkdtemp=5 filesystem-write:mkdir=8 filesystem-write:writeFile=11 filesystem-write:rm=5`,
+    scope: 'Baseline, report, provenance, inventory and validator-copy fixtures use unique OS temporary directories.',
+    patterns: `filesystem-write:mkdtemp=5 filesystem-write:mkdir=10 filesystem-write:writeFile=12 filesystem-write:rm=6 filesystem-write:copyFile=2`,
   },
   'e2e-report-outcome.test.mjs': {
     scope:
