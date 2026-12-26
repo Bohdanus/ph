@@ -16,6 +16,7 @@ import {
   validatePins,
   validateSilhouette,
   type Point2,
+  type PinRequest,
   type PuppetPin,
   type Triangle,
   type TriangleMesh,
@@ -281,6 +282,48 @@ describe('pins', () => {
     const { pins, issues } = resolvePinRequests(mesh, [{ at: { x: 0, y: 0.4 }, to: { x: 0, y: 0.4 } }]);
     expect(issues).toEqual([]);
     expect(pins[0].vertex).toBe(vertexAt(mesh, 0, 0));
+  });
+
+  it('refuses oversized pin inputs before reading their elements', () => {
+    const point = { x: 0, y: 0 };
+    const request = { at: point, to: point };
+    expect(codes(validatePins(mesh, new Array<PuppetPin>(MAX_VERTICES + 1)))).toEqual(['too-many-pins']);
+    expect(resolvePinRequests(mesh, new Array<PinRequest>(MAX_VERTICES + 1))).toMatchObject({
+      pins: [],
+      issues: [{ code: 'too-many-pins' }],
+    });
+    expect(resolvePinRequests({ ...mesh, vertices: new Array<Point2>(MAX_VERTICES + 1) }, [request])).toMatchObject({
+      pins: [],
+      issues: [{ code: 'mesh-too-large' }],
+    });
+    expect(resolvePinRequests({ ...mesh, triangles: new Array<Triangle>(MAX_TRIANGLES + 1) }, [request])).toMatchObject(
+      {
+        pins: [],
+        issues: [{ code: 'mesh-too-large' }],
+      }
+    );
+  });
+
+  it('allows exactly four million triangle checks and refuses extra work without returning partial pins', () => {
+    const large = gridMesh(50, 50); // 5,000 triangles, checked in full for every outside point.
+    const outside = { x: -1, y: -1 };
+    const nearStart = { x: 0, y: 0 };
+    const misses = Array.from({ length: 800 }, () => ({ at: outside, to: outside }));
+    const atLimit = resolvePinRequests(large, misses);
+    expect(atLimit.pins).toEqual([]);
+    expect(codes(atLimit.issues)).toEqual(Array(800).fill('pin-outside-mesh'));
+
+    // The first request contributes one check and one pin. The next 800 would exceed the cap by one.
+    const overLimit = resolvePinRequests(large, [{ at: nearStart, to: nearStart }, ...misses]);
+    expect(overLimit.pins).toHaveLength(0);
+    expect(overLimit.issues).toHaveLength(1);
+    expect(overLimit.issues[0]).toMatchObject({ code: 'pin-search-budget', index: 800 });
+
+    // Charge actual triangle visits, so early hits are allowed even with a large theoretical search.
+    const earlyHits = Array.from({ length: 801 }, () => ({ at: nearStart, to: nearStart }));
+    const early = resolvePinRequests(large, earlyHits);
+    expect(early.pins).toEqual([{ vertex: vertexAt(large, 0, 0), target: nearStart }]);
+    expect(codes(early.issues)).toEqual(Array(800).fill('duplicate-pin'));
   });
 });
 
