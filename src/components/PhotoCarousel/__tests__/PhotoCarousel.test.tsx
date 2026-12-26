@@ -1028,6 +1028,61 @@ describe('two pointers on one close control', () => {
     expect(onRequestClose).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { name: 'Enter', key: 'Enter', code: 'Enter' },
+    { name: 'Space', key: ' ', code: 'Space' },
+  ])('keeps a held pointer when a $name click settles another control, then refuses the first one', ({ key, code }) => {
+    const { rerenderWith } = mount([A, B]);
+    const [first, second] = closers();
+    fireEvent.pointerDown(first!, { pointerId: 1, button: 0 });
+    fireEvent.keyDown(second!, { key, code });
+    fireEvent.click(second!, { detail: 0 });
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('b');
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
+    fireEvent.pointerDown(first!, { pointerId: 2, button: 0 });
+    fireEvent.click(first!, { detail: 1 });
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('b');
+  });
+
+  describe('a click that names its pointer', () => {
+    const clickOf = (control: HTMLElement, pointerId: number) =>
+      fireEvent(control, new PointerEvent('click', { bubbles: true, cancelable: true, detail: 1, pointerId }));
+
+    it('is judged by its own press: the earlier pointer is refused and the one that saw the Discard is not', () => {
+      const { rerenderWith } = mount([A, B]);
+      const control = closers()[0]!;
+      fireEvent.pointerDown(control, { pointerId: 1, button: 0 });
+      rerenderWith([{ ...A, dirty: true }, B], 'a');
+      fireEvent.pointerDown(control, { pointerId: 2, button: 0 });
+      clickOf(control, 1);
+      expect(onRequestClose).not.toHaveBeenCalled();
+      clickOf(control, 2);
+      expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('a');
+    });
+
+    it('refuses the second finger of a two-finger tap once the wording has changed after the first was accepted', () => {
+      const { rerenderWith } = mount([A, B]);
+      const control = closers()[0]!;
+      fireEvent.pointerDown(control, { pointerId: 1, button: 0 });
+      fireEvent.pointerDown(control, { pointerId: 2, button: 0 });
+      clickOf(control, 1);
+      expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('a');
+      // The owner was busy and the control stays; it now says Discard.
+      rerenderWith([{ ...A, dirty: true }, B], 'a');
+      clickOf(control, 2);
+      expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('a');
+    });
+
+    it('takes a click of a pointer that has no press, as an assistive click, and a cancelled one the same way', () => {
+      mount([A, B]);
+      const control = closers()[0]!;
+      fireEvent.pointerDown(control, { pointerId: 4, button: 0 });
+      fireEvent.pointerCancel(control, { pointerId: 4 });
+      clickOf(control, 4);
+      expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('a');
+    });
+  });
+
   it('accepts a two-finger tap on one control, where both fingers began the same close', () => {
     mount([A, B]);
     const control = closers()[0]!;
