@@ -1454,3 +1454,89 @@ test.describe('the Eraser on the Background', () => {
     );
   });
 });
+
+test.describe('the Magic Eraser on the Background', () => {
+  const centre = { x: DOC_LINE_CENTRE_X, y: DOC_LINE_Y };
+  const isBlack = (color: Rgb): boolean => Math.max(color.red, color.green, color.blue) < 40;
+
+  /** Opens an 800x600 opaque image: black everywhere, with a white left edge 200px wide if asked. */
+  async function openBlackImage(page: Page, whiteEdge = 0): Promise<void> {
+    await openWorkspace(page);
+    const png = await page.evaluate(async (edge) => {
+      const canvas = new OffscreenCanvas(800, 600);
+      const ctx = canvas.getContext('2d')!;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, 800, 600);
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(edge, 0, 800 - edge, 600);
+      const blob = await canvas.convertToBlob({ type: 'image/png' });
+      return Array.from(new Uint8Array(await blob.arrayBuffer()));
+    }, whiteEdge);
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByTestId('header-file-menu-button').click();
+    await page.getByTestId('header-file-open-button').click();
+    await acceptDiscardPromptIfPresent(page);
+    await (await chooser).setFiles({ name: 'solid.png', mimeType: 'image/png', buffer: Buffer.from(png) });
+    await waitForPixel(page, centre, isBlack, 'the opened image');
+  }
+
+  test('converts and erases as one History state that undoes and redoes together', async ({ page }) => {
+    test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
+    await openBlackImage(page);
+    const lock = page.getByRole('button', { name: /^Lock solid/i });
+    await expect(lock, 'the Background cannot be locked or unlocked').toBeDisabled();
+
+    await clickToolButton(page, 'magic-eraser');
+    await clickAt(page, centre);
+    await waitForPixel(page, centre, (color) => !isBlack(color), 'the clicked colour erased');
+    await expect(lock, 'an ordinary layer now').toBeEnabled();
+    await expect(page.getByTestId('layer-row')).toHaveCount(1);
+
+    await page.getByTestId('undo-button').click();
+    await waitForPixel(page, centre, isBlack, 'the pixels back');
+    await expect(lock, 'and the Background back with them').toBeDisabled();
+    await expect(page.getByTestId('undo-button'), 'conversion and erasure were one state').toBeDisabled();
+
+    await page.getByTestId('redo-button').click();
+    await waitForPixel(page, centre, (color) => !isBlack(color), 'erased again');
+    await expect(lock).toBeEnabled();
+  });
+
+  test('survives autosave recovery as an ordinary layer', async ({ page }) => {
+    test.setTimeout(AUTOSAVE_RECOVERY_TEST_TIMEOUT_MS);
+    await openBlackImage(page);
+    await clickToolButton(page, 'magic-eraser');
+    await clickAt(page, centre);
+    await waitForPixel(page, centre, (color) => !isBlack(color), 'erased');
+    await expect.poll(() => autosavedHistoryIndex(page), { timeout: 20_000 }).toBe(1);
+
+    await page.addInitScript((key) => window.sessionStorage.removeItem(key), E2E_DEFAULT_DOCUMENT_STORAGE_KEY);
+    page.once('dialog', (dialog) => void dialog.accept());
+    await page.reload();
+    await page.getByTestId('autosave-recovery-recover-button').click();
+    await expect(getWorkspaceCanvas(page)).toBeVisible();
+
+    await waitForPixel(page, centre, (color) => !isBlack(color) && color.red > 150, 'still transparent');
+    await expect(page.getByRole('button', { name: /^Lock solid/i })).toBeEnabled();
+  });
+
+  test('does not convert when the matched region is outside the selection', async ({ page }) => {
+    test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
+    await openBlackImage(page, 200);
+    const lock = page.getByRole('button', { name: /^Lock solid/i });
+    await clickToolButton(page, 'rectangular-selection');
+    await stroke(page, { x: 20, y: 20 }, { x: 120, y: 120 });
+    await clickToolButton(page, 'magic-eraser');
+
+    // The black region does not reach the selection, so this click would erase nothing.
+    await clickAt(page, centre);
+    await waitForPixel(page, centre, isBlack, 'the black left alone');
+    await expect(lock).toBeDisabled();
+
+    // The white edge does: that converts, and is the only state after the selection.
+    await clickAt(page, { x: 60, y: 60 });
+    await expect(lock).toBeEnabled();
+    await page.getByTestId('undo-button').click();
+    await expect(lock).toBeDisabled();
+  });
+});
