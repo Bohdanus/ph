@@ -1,7 +1,12 @@
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Curves from '../Curves.tsx';
-import { IDENTITY_CURVES, normalizeCurvesAdjustment, type CurvesChannel } from '../../../../util/curves-adjust.ts';
+import {
+  IDENTITY_CURVES,
+  MAX_CURVE_KNOTS,
+  normalizeCurvesAdjustment,
+  type CurvesChannel,
+} from '../../../../util/curves-adjust.ts';
 import { insertKnot, moveKnot, nearestKnot } from '../../../../util/curve-editor-model.ts';
 import type { CurveKnot } from '../../../../util/pchip-curve.ts';
 
@@ -12,14 +17,20 @@ import type { CurveKnot } from '../../../../util/pchip-curve.ts';
  * panel's tool args live in a small store that really updates, so every edit re-renders the plot.
  *
  * The oracle below is a written-out state machine and does not read the component:
- *   - a press of a primary pointer with button 0 starts a drag only when no drag is held; a press
- *     while a drag is held does nothing at all (no knot, no capture, no takeover);
+ *   - a press of a primary pointer with button 0 while a drag is held by ANOTHER pointer does nothing at all (no knot,
+ *     no capture, no takeover, no step toward a double-click);
+ *   - a press of a primary pointer with button 0 while the drag is held by the SAME pointer proves that the release of
+ *     that drag was lost (a pointer cannot press twice without an up or a cancel): the old drag ends first, then the
+ *     press goes on as any other: it takes the knot under it, or adds one, or, when nothing can be taken (the curve is
+ *     full, or a knot is too near on x), takes none and leaves no drag behind at all;
+ *   - a press of a non-primary pointer, or with another button than 0, changes nothing, a held drag included;
  *   - a move of the pointer that owns the drag edits that knot of that channel, any other pointer
  *     edits nothing;
  *   - up, cancel or lost capture of the owning pointer ends the drag; the same events of another
  *     pointer change nothing;
  *   - switching to another channel, or remounting the panel, ends the drag: nothing is edited afterwards;
  *   - while a drag is held the plot holds the capture of its pointer and of no other pointer.
+ * Some seeds start from a curve that already has the largest number of knots, so presses that cannot add a knot occur.
  * Set CURVES_DRAG_SEEDS to run more seeds than the default.
  */
 
@@ -54,8 +65,20 @@ vi.mock('../../../../hooks/useApplyCurves.ts', () => ({
   useApplyCurves: () => ({ applyCurves: vi.fn(), refusal: null, status: null, fence: 'fence' }),
 }));
 
-const SEEDS = Number(process.env.CURVES_DRAG_SEEDS ?? 40);
+const SEEDS = Number(process.env.CURVES_DRAG_SEEDS ?? 60);
 const STEPS = 60;
+/** Every curve of the panel at the knot limit: a press away from a knot can then add none. */
+const FULL_CURVES = Object.fromEntries(
+  (['rgb', 'red', 'green', 'blue'] as const).map((channel) => [
+    channel,
+    Array.from({ length: MAX_CURVE_KNOTS }, (_, i): CurveKnot => [
+      i / (MAX_CURVE_KNOTS - 1),
+      i / (MAX_CURVE_KNOTS - 1),
+    ]),
+  ])
+) as unknown as typeof IDENTITY_CURVES;
+type Start = 'identity' | 'full';
+const startCurves = (start: Start) => (start === 'full' ? FULL_CURVES : IDENTITY_CURVES);
 const CHANNELS: readonly CurvesChannel[] = ['rgb', 'red', 'green', 'blue'];
 /** Pointer 1 is a mouse, 2 a pen, 3 the first finger and 4 a second finger: the first three are each primary. */
 const POINTERS = [
@@ -70,7 +93,7 @@ const TYPE = new Map<number, string>(POINTERS.map((p) => [p.id, p.type]));
 type Ev =
   | { kind: 'down'; p: number; x: number; y: number; button: number }
   | { kind: 'move'; p: number; x: number; y: number }
-  | { kind: 'up' | 'cancel' | 'upOutside' | 'lose'; p: number }
+  | { kind: 'up' | 'cancel' | 'upOutside' | 'lose' | 'vanish'; p: number }
   | { kind: 'channel'; channel: CurvesChannel }
   | { kind: 'remount' };
 
@@ -103,18 +126,24 @@ function mulberry32(seed: number): () => number {
 // ---- the oracle ------------------------------------------------------------------------------
 
 type Drag = { p: number; channel: CurvesChannel; index: number };
-type Sim = { channel: CurvesChannel; knots: Record<CurvesChannel, CurveKnot[]>; drag: Drag | null };
+type Sim = {
+  channel: CurvesChannel;
+  knots: Record<CurvesChannel, CurveKnot[]>;
+  drag: Drag | null;
+  /** Whether the plot still holds the capture of the pointer that owns the drag. */
+  holds: boolean;
+};
 
-const freshSim = (): Sim => ({
-  channel: 'rgb',
-  knots: {
-    rgb: IDENTITY_CURVES.rgb.map((k): CurveKnot => [k[0], k[1]]),
-    red: IDENTITY_CURVES.red.map((k): CurveKnot => [k[0], k[1]]),
-    green: IDENTITY_CURVES.green.map((k): CurveKnot => [k[0], k[1]]),
-    blue: IDENTITY_CURVES.blue.map((k): CurveKnot => [k[0], k[1]]),
-  },
-  drag: null,
-});
+const freshSim = (start: Start = 'identity'): Sim => {
+  const curves = normalizeCurvesAdjustment(startCurves(start));
+  const copy = (channel: CurvesChannel) => curves[channel].map((k): CurveKnot => [k[0], k[1]]);
+  return {
+    channel: 'rgb',
+    knots: { rgb: copy('rgb'), red: copy('red'), green: copy('green'), blue: copy('blue') },
+    drag: null,
+    holds: false,
+  };
+};
 
 /** The plot is mocked as a 100 by 100 square at the origin: curve x is clientX / 100, curve y is 1 - clientY / 100. */
 const toCurve = (x: number, y: number) => ({ x: x / 100, y: 1 - y / 100 });
@@ -123,7 +152,11 @@ const toCurve = (x: number, y: number) => ({ x: x / 100, y: 1 - y / 100 });
 function stepSim(sim: Sim, ev: Ev, delivered: boolean): number {
   switch (ev.kind) {
     case 'down': {
-      if (!delivered || ev.button > 0 || !PRIMARY.get(ev.p) || sim.drag !== null) return 0;
+      if (!delivered || ev.button > 0 || !PRIMARY.get(ev.p)) return 0;
+      // Another pointer's drag is not taken over. The same pointer's drag cannot still be going on: it ends first.
+      if (sim.drag !== null && sim.drag.p !== ev.p) return 0;
+      sim.drag = null;
+      sim.holds = false;
       const at = toCurve(ev.x, ev.y);
       const knots = sim.knots[sim.channel];
       let index = nearestKnot(knots, at.x, at.y, 0.05);
@@ -136,7 +169,10 @@ function stepSim(sim: Sim, ev: Ev, delivered: boolean): number {
           writes = 1;
         }
       }
-      if (index !== null) sim.drag = { p: ev.p, channel: sim.channel, index };
+      if (index !== null) {
+        sim.drag = { p: ev.p, channel: sim.channel, index };
+        sim.holds = true;
+      }
       return writes;
     }
     case 'move': {
@@ -150,6 +186,10 @@ function stepSim(sim: Sim, ev: Ev, delivered: boolean): number {
     case 'upOutside':
     case 'lose':
       if (delivered && sim.drag !== null && sim.drag.p === ev.p) sim.drag = null;
+      return 0;
+    case 'vanish':
+      // Nothing reaches the plot and the platform drops the capture quietly: the drag is still held.
+      if (sim.drag?.p === ev.p) sim.holds = false;
       return 0;
     case 'channel':
       // Choosing the channel that is already shown changes nothing, so a drag in progress goes on.
@@ -285,6 +325,11 @@ function applyEv(world: World, ev: Ev): boolean {
       world.fire(el, 'lostpointercapture', ev.p, {});
       return true;
     }
+    case 'vanish':
+      // The window lost focus, or the release happened where nothing hears it: no up, no cancel, no lost capture.
+      world.active.delete(ev.p);
+      world.captured.delete(ev.p);
+      return false;
     case 'channel': {
       const radio = screen.getByTestId(`curves-channel-${ev.channel}`);
       act(() => {
@@ -303,11 +348,12 @@ function applyEv(world: World, ev: Ev): boolean {
 
 // ---- generator and runner --------------------------------------------------------------------
 
-function generate(seed: number, steps: number): { mode: CaptureMode; events: Ev[] } {
+function generate(seed: number, steps: number): { mode: CaptureMode; start: Start; events: Ev[] } {
   const rand = mulberry32(seed);
   const pick = <T,>(items: readonly T[]): T => items[Math.floor(rand() * items.length)]!;
   const mode: CaptureMode = seed % 5 === 4 ? 'absent' : 'real';
-  const sim = freshSim();
+  const start: Start = seed % 4 === 3 ? 'full' : 'identity';
+  const sim = freshSim(start);
   const events: Ev[] = [];
   const anchors = (): Array<[number, number]> =>
     sim.knots[sim.channel].map((k): [number, number] => [k[0] * 100, (1 - k[1]) * 100]);
@@ -322,29 +368,30 @@ function generate(seed: number, steps: number): { mode: CaptureMode; events: Ev[
     const y = Math.min(100, Math.max(0, target[1]! + jitter()));
     let ev: Ev;
     if (roll < 0.22) ev = { kind: 'down', p, x, y, button: rand() < 0.12 ? pick([1, 2]) : 0 };
-    else if (roll < 0.58) ev = { kind: 'move', p, x, y };
-    else if (roll < 0.7) ev = { kind: 'up', p };
-    else if (roll < 0.76) ev = { kind: 'cancel', p };
-    else if (roll < 0.82) ev = { kind: 'upOutside', p };
-    else if (roll < 0.9) ev = { kind: 'lose', p };
-    else if (roll < 0.97) ev = { kind: 'channel', channel: pick(CHANNELS) };
+    else if (roll < 0.5) ev = { kind: 'move', p, x, y };
+    else if (roll < 0.6) ev = { kind: 'up', p };
+    else if (roll < 0.65) ev = { kind: 'cancel', p };
+    else if (roll < 0.7) ev = { kind: 'upOutside', p };
+    else if (roll < 0.77) ev = { kind: 'lose', p };
+    else if (roll < 0.87) ev = { kind: 'vanish', p };
+    else if (roll < 0.96) ev = { kind: 'channel', channel: pick(CHANNELS) };
     else ev = { kind: 'remount' };
     events.push(ev);
     // The generator tracks the oracle only to aim at knots; the run applies the same oracle again.
     stepSim(sim, ev, true);
   }
-  return { mode, events };
+  return { mode, start, events };
 }
 
 type Verdict = { ok: true } | { ok: false; at: number; why: string };
 
-function run(mode: CaptureMode, events: Ev[]): Verdict {
-  store.holder.args = { toolName: 'curves', curves: IDENTITY_CURVES };
+function run(mode: CaptureMode, events: Ev[], start: Start = 'identity'): Verdict {
+  store.holder.args = { toolName: 'curves', curves: startCurves(start) };
   store.holder.writes = 0;
   cleanup();
   const world = new World(mode);
   world.install();
-  const sim = freshSim();
+  const sim = freshSim(start);
   try {
     render(<Curves />);
     for (let i = 0; i < events.length; i += 1) {
@@ -371,7 +418,7 @@ function run(mode: CaptureMode, events: Ev[]): Verdict {
       }
       if (mode === 'real') {
         const heldBy = [...world.captured].filter(([, el]) => el.isConnected).map(([id]) => id);
-        const expected = sim.drag === null ? [] : [sim.drag.p];
+        const expected = sim.drag === null || !sim.holds ? [] : [sim.drag.p];
         if (JSON.stringify(heldBy.sort()) !== JSON.stringify(expected)) {
           return { ok: false, at: i, why: `plot holds captures of [${heldBy}] expected [${expected}]` };
         }
@@ -385,14 +432,14 @@ function run(mode: CaptureMode, events: Ev[]): Verdict {
 }
 
 /** Deletes events while the sequence still disagrees with the oracle, so a failure prints a short sequence. */
-function shrink(mode: CaptureMode, events: Ev[]): Ev[] {
+function shrink(mode: CaptureMode, events: Ev[], start: Start): Ev[] {
   let current = events;
   let changed = true;
   while (changed) {
     changed = false;
     for (let i = 0; i < current.length; i += 1) {
       const candidate = current.filter((_, j) => j !== i);
-      if (!run(mode, candidate).ok) {
+      if (!run(mode, candidate, start).ok) {
         current = candidate;
         changed = true;
         break;
@@ -421,7 +468,7 @@ afterEach(() => {
 
 const down = (p: number, x: number, y: number, button = 0): Ev => ({ kind: 'down', p, x, y, button });
 const move = (p: number, x: number, y: number): Ev => ({ kind: 'move', p, x, y });
-const kindOnly = (kind: 'up' | 'cancel' | 'upOutside' | 'lose', p: number): Ev => ({ kind, p });
+const kindOnly = (kind: 'up' | 'cancel' | 'upOutside' | 'lose' | 'vanish', p: number): Ev => ({ kind, p });
 const knotsAfter = (channel: CurvesChannel): readonly CurveKnot[] =>
   normalizeCurvesAdjustment((store.holder.args as { curves?: unknown }).curves)[channel];
 const ENDS: CurveKnot[] = [
@@ -430,8 +477,8 @@ const ENDS: CurveKnot[] = [
 ];
 
 describe('Curves knot drag ownership, named sequences', () => {
-  const play = (events: Ev[], mode: CaptureMode = 'real') => {
-    const verdict = run(mode, events);
+  const play = (events: Ev[], mode: CaptureMode = 'real', start: Start = 'identity') => {
+    const verdict = run(mode, events, start);
     expect(verdict).toEqual({ ok: true });
     // `run` cleans up, so the store still holds the last state for the explicit checks below.
   };
@@ -539,6 +586,87 @@ describe('Curves knot drag ownership, named sequences', () => {
     }
   });
 
+  it('the pointer that owns a drag whose release was lost starts its own gesture with its next press', () => {
+    play([down(1, 50, 50), kindOnly('vanish', 1), down(1, 80, 20), move(1, 82, 22)]);
+    expect(knotsAfter('rgb')).toEqual([ENDS[0], [0.5, 0.5], [0.82, 0.78], ENDS[1]]);
+  });
+
+  it('that press takes the knot under it when there is one, and the old knot stays where it was left', () => {
+    play([down(1, 20, 80), move(1, 25, 70), kindOnly('vanish', 1), down(1, 26, 69), move(1, 40, 60)]);
+    expect(knotsAfter('rgb')).toEqual([ENDS[0], [0.4, 0.4], ENDS[1]]);
+  });
+
+  it('that press ends the old drag also when it takes no knot, because a knot is too near on x', () => {
+    play([down(1, 50, 50), kindOnly('vanish', 1), down(1, 50, 5), move(1, 80, 90)]);
+    expect(knotsAfter('rgb')).toEqual([ENDS[0], [0.5, 0.5], ENDS[1]]);
+    expect(store.holder.writes).toBe(1);
+  });
+
+  it('that press ends the old drag also when it takes no knot, because the curve is full', () => {
+    // The knots sit at multiples of 1/15 on both axes, so (33, 67) is the sixth and (40, 90) is far from every one.
+    play([down(1, 33, 67), kindOnly('vanish', 1), down(1, 40, 90), move(1, 60, 20)], 'real', 'full');
+    expect(knotsAfter('rgb')).toHaveLength(MAX_CURVE_KNOTS);
+    expect(JSON.stringify(knotsAfter('rgb'))).toBe(JSON.stringify(normalizeCurvesAdjustment(FULL_CURVES).rgb));
+    expect(store.holder.writes).toBe(0);
+  });
+
+  it('another pointer is still refused while the lost drag is held, and the owner goes on dragging it', () => {
+    play([down(1, 50, 50), kindOnly('vanish', 1), down(2, 80, 20), move(2, 82, 22), move(1, 60, 40)]);
+    expect(knotsAfter('rgb')).toEqual([ENDS[0], [0.6, 0.6], ENDS[1]]);
+  });
+
+  it('a right-button press by the owner of a lost drag changes nothing', () => {
+    play([down(1, 50, 50), kindOnly('vanish', 1), down(1, 80, 20, 2), move(1, 60, 40)]);
+    expect(knotsAfter('rgb')).toEqual([ENDS[0], [0.6, 0.6], ENDS[1]]);
+  });
+
+  /** Plays the events on a mounted panel, then double-clicks the plot at (50, 50), and returns the rgb knots. */
+  const doubleClickAfter = (events: Ev[]): readonly CurveKnot[] => {
+    store.holder.args = { toolName: 'curves', curves: IDENTITY_CURVES };
+    cleanup();
+    const world = new World('real');
+    world.install();
+    try {
+      render(<Curves />);
+      for (const ev of events) applyEv(world, ev);
+      act(() => {
+        plot().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, clientX: 50, clientY: 50 }));
+      });
+      return knotsAfter('rgb');
+    } finally {
+      world.uninstall();
+      cleanup();
+    }
+  };
+
+  it('a double-click on empty plot keeps the point it added, whichever press added it', () => {
+    // The first press adds the knot, the second takes it: the double-click that follows must not take it back.
+    expect(doubleClickAfter([down(1, 50, 50), kindOnly('up', 1), down(1, 50, 50), kindOnly('up', 1)])).toEqual([
+      ENDS[0],
+      [0.5, 0.5],
+      ENDS[1],
+    ]);
+    // With the release of the first press lost, the second press takes over and takes the same knot.
+    expect(doubleClickAfter([down(1, 50, 50), kindOnly('vanish', 1), down(1, 50, 50), kindOnly('up', 1)])).toEqual([
+      ENDS[0],
+      [0.5, 0.5],
+      ENDS[1],
+    ]);
+  });
+
+  it('a double-click on a knot that no press just added removes it', () => {
+    expect(
+      doubleClickAfter([
+        down(1, 50, 50),
+        kindOnly('up', 1),
+        down(1, 50, 50),
+        kindOnly('up', 1),
+        down(1, 50, 50),
+        kindOnly('up', 1),
+      ])
+    ).toEqual(ENDS);
+  });
+
   it('the same sequences hold when the platform has no pointer capture at all', () => {
     play([down(1, 50, 50), down(2, 80, 80), move(2, 85, 85), move(1, 40, 30), kindOnly('up', 1)], 'absent');
     expect(knotsAfter('rgb')).toEqual([ENDS[0], [0.4, 0.7], ENDS[1]]);
@@ -548,12 +676,12 @@ describe('Curves knot drag ownership, named sequences', () => {
 describe('Curves knot drag ownership against a state machine', () => {
   it(`agrees with the oracle over ${SEEDS} seeded sequences of ${STEPS} interleaved events`, () => {
     for (let seed = 1; seed <= SEEDS; seed += 1) {
-      const { mode, events } = generate(seed, STEPS);
-      const verdict = run(mode, events);
+      const { mode, start, events } = generate(seed, STEPS);
+      const verdict = run(mode, events, start);
       if (!verdict.ok) {
-        const small = shrink(mode, events.slice(0, verdict.at + 1));
+        const small = shrink(mode, events.slice(0, verdict.at + 1), start);
         throw new Error(
-          `seed ${seed} (${mode} capture) disagrees at step ${verdict.at}: ${verdict.why}\nshrunk: ${small.map(describeEv).join(' ; ')}`
+          `seed ${seed} (${mode} capture, ${start} curves) disagrees at step ${verdict.at}: ${verdict.why}\nshrunk: ${small.map(describeEv).join(' ; ')}`
         );
       }
     }
@@ -562,19 +690,33 @@ describe('Curves knot drag ownership against a state machine', () => {
   it('exercises every event kind and every owner, so the sequences are not trivially quiet', () => {
     const seen = new Map<string, number>();
     let started = 0;
-    for (let seed = 1; seed <= 30; seed += 1) {
-      const { events } = generate(seed, STEPS);
-      const sim = freshSim();
+    let tookOver = 0;
+    let tookOverWithoutKnot = 0;
+    let refusedForAnother = 0;
+    for (let seed = 1; seed <= 60; seed += 1) {
+      const { start, events } = generate(seed, STEPS);
+      const sim = freshSim(start);
       for (const ev of events) {
         seen.set(ev.kind, (seen.get(ev.kind) ?? 0) + 1);
         const before = sim.drag;
-        stepSim(sim, ev, true);
+        const delivered = !(ev.kind === 'vanish');
+        stepSim(sim, ev, delivered);
         if (before === null && sim.drag !== null) started += 1;
+        if (ev.kind === 'down' && before !== null && ev.button === 0 && PRIMARY.get(ev.p)) {
+          if (before.p === ev.p) {
+            tookOver += 1;
+            if (sim.drag === null) tookOverWithoutKnot += 1;
+          } else refusedForAnother += 1;
+        }
       }
     }
-    for (const kind of ['down', 'move', 'up', 'cancel', 'upOutside', 'lose', 'channel', 'remount']) {
+    for (const kind of ['down', 'move', 'up', 'cancel', 'upOutside', 'lose', 'vanish', 'channel', 'remount']) {
       expect(seen.get(kind) ?? 0, kind).toBeGreaterThan(10);
     }
     expect(started).toBeGreaterThan(100);
+    // The generator reaches presses of a pointer that still owns a drag: with a knot to take, and with none.
+    expect(tookOver).toBeGreaterThan(10);
+    expect(tookOverWithoutKnot).toBeGreaterThan(2);
+    expect(refusedForAnother).toBeGreaterThan(10);
   });
 });
