@@ -2201,7 +2201,8 @@ export const useLayers = () => {
     // trapezoid, a non-invertible homography, degenerate affine bounds). Without the
     // guard the throw escapes `tempUpdateLayer` into a React event handler.
     let result: ToolResult;
-    let input: ReturnType<typeof stageProcessorInputForTool> | null;
+    let input: ReturnType<typeof stageProcessorInputForTool> | null = null;
+    let processed: ToolResult[0] | undefined;
     try {
       input = bitmap
         ? stageProcessorInputForTool(layer, bitmap, processor, commit === 'raster' && !isTransformArgs(toolArgs))
@@ -2239,6 +2240,7 @@ export const useLayers = () => {
           } as ProcessorToolParams)
         : ({ size: layer.pos } as CreatorToolParams);
       result = processor.imageProcessor(processorParams)(toolArgs);
+      processed = result[0];
       if (input?.backing) {
         result[0] = restoreToolRasterBacking(
           input.backing,
@@ -2252,6 +2254,10 @@ export const useLayers = () => {
       }
     } catch (error) {
       console.error(error);
+      // Nothing adopted what this call made. The layer's own raster, handed over unstaged, is only borrowed.
+      for (const surface of new Set([input?.bitmap, input?.backing?.canvas, processed])) {
+        if (surface && surface !== bitmap) releaseCanvas(surface as OffscreenCanvas);
+      }
       return false;
     }
 

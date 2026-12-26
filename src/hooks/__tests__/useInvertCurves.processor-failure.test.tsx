@@ -1,11 +1,6 @@
 /**
- * Open defect (it predates the frame being measured without staging, which removed one of the surfaces it leaves):
- * when the processor fails after the layer was staged, the edit is refused and the document is unchanged, but the staged
- * surface and the surface the processor had begun are never given back. The edit's catch answers `false` without
- * releasing either, so each failed Invert or Curves inside a selection on a layer that needs a surface holds two
- * document-sized rasters until the garbage collector finds them.
- *
- * The test fails on purpose until the edit gives back what it made; then drop `.fails`.
+ * When the processor fails after the layer was staged, the edit is refused and the staged surface and the surface the
+ * processor had begun are both given back (PEWORK-1567).
  */
 import { act, renderHook } from '@testing-library/react';
 import type { ReactNode } from 'react';
@@ -72,7 +67,7 @@ afterEach(() => {
 });
 
 describe.each(['Invert', 'Curves'] as const)('%s whose processor fails after the layer was staged', (command) => {
-  it.fails('gives back every surface it made', async () => {
+  it('gives back every surface it made', async () => {
     const { result } = renderHook(useHarness, { wrapper: Providers });
     act(() => {
       result.current.store.canvasRef.current = document.createElement('canvas');
