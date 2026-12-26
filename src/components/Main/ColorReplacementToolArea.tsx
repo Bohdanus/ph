@@ -10,6 +10,7 @@ import {
   samplePixelAt,
   COLOR_REPLACEMENT_MAX_STAGING_PIXELS,
   COLOR_REPLACEMENT_MODE_DEFAULT,
+  isColorReplacementMode,
   type ColorReplacementToolArgs,
 } from '../../tools/colorReplacement.ts';
 import type { Point } from '../../contexts/general-types.ts';
@@ -39,6 +40,11 @@ type ColorReplacementToolAreaProps = {
 export const COLOR_REPLACEMENT_NO_LAYER_PIXELS = 'color-replacement-no-layer-pixels';
 export const COLOR_REPLACEMENT_READBACK_UNAVAILABLE = 'color-replacement-readback-unavailable';
 export const COLOR_REPLACEMENT_PRESENTATION_UNAVAILABLE = 'color-replacement-presentation-unavailable';
+/** A live Mode setting that names none of the four modes. Absent (undefined or null) is not this: it means the default. */
+export const COLOR_REPLACEMENT_INVALID_MODE = 'color-replacement-invalid-mode';
+
+/** A setting of any type as text for a message, without a way to throw (JSON.stringify refuses a bigint). */
+const describeMode = (mode: unknown): string => (typeof mode === 'string' ? JSON.stringify(mode) : typeof mode);
 
 /**
  * The inline notice for a layer over the staging cap. It is not a console error: an over-cap layer is
@@ -243,6 +249,16 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
 
     // Sampled already: this press opens a drag, and the points accumulate on pointer-move.
     if (args.sampleColor) {
+      // A stroke is refused here, before it claims anything, rather than throwing from the release after the drag:
+      // an absent mode is the default, anything else must be one of the four. Refused at any opacity, because a
+      // zero-opacity stroke commits nothing and would otherwise hide the corrupt setting until the opacity rose.
+      const mode = args.mode ?? COLOR_REPLACEMENT_MODE_DEFAULT;
+      if (!isColorReplacementMode(mode)) {
+        console.error(COLOR_REPLACEMENT_INVALID_MODE, `Color Replacement has no mode ${describeMode(mode)}`);
+        // Lets go of the pointer as well; nothing was claimed yet.
+        clearGesture();
+        return;
+      }
       if (!claimDocumentGesture('color-replacement', event.pointerId)) {
         releasePointer();
         clearGesture();
