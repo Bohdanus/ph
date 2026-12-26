@@ -958,3 +958,47 @@ describe('Layer from Background keeps the stacking position', () => {
     expect(converted.close).toHaveBeenCalledOnce();
   });
 });
+
+describe('useLayers convertBedrockLayer with an edit of the pixels', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  const edited = () => new OffscreenCanvas(size.width, size.height);
+
+  it('records one state holding the edited raster and the tool that made it', async () => {
+    const { result, background } = await openStack(0);
+    const before = result.current.store.history.length;
+
+    await act(async () => {
+      await result.current.layers.convertBedrockLayer(background, () => ({
+        canvas: edited(),
+        args: { toolName: 'magic-eraser', tolerance: 0, contiguous: true, alpha: 1 } as never,
+      }));
+    });
+
+    const { history, layers } = result.current.store;
+    expect(history).toHaveLength(before + 1);
+    expect(history.at(-1)).toMatchObject({ actionName: NEW_LAYER_ACTION, args: { toolName: 'magic-eraser' } });
+    expect(layers[background]!.isBedrock).toBe(false);
+  });
+
+  it.each([
+    ['abandons the conversion', () => null],
+    [
+      'throws',
+      () => {
+        throw new Error('no memory');
+      },
+    ],
+  ])('leaves the Background and the history alone when the edit %s', async (_name, edit) => {
+    const { result, background } = await openStack(0);
+    const { history, layers } = result.current.store;
+
+    await act(async () => {
+      await result.current.layers.convertBedrockLayer(background, edit).catch(() => null);
+    });
+
+    expect(result.current.store.history).toBe(history);
+    expect(result.current.store.layers).toBe(layers);
+    expect(layers[background]!.isBedrock).toBe(true);
+  });
+});

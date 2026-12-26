@@ -280,6 +280,9 @@ export const FillToolArea = ({ className }: FillToolAreaProps) => {
           ...(selection ? { selection } : {}),
         };
         const size = { width: bounds.width, height: bounds.height };
+        // A retained filter can make this raster larger than the one the click was matched on. The flood
+        // fill refuses past its budget and would hand back the pixels unchanged, so convert nothing.
+        if (!isRasterSelectionSizeWithinBudget(size.width, size.height)) return null;
         const [canvas] = magicEraser({ bitmap: raster, size })(commitArgs);
 
         return { canvas: canvas as OffscreenCanvas, args: commitArgs };
