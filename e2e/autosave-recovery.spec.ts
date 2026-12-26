@@ -346,3 +346,42 @@ test.describe('autosave recovery retention', () => {
     await expect(page.getByTestId('layer-row')).toHaveCount(2);
   });
 });
+
+/**
+ * PEWORK-1569: an open queued behind a blocked delete fires no event at all, so the startup read neither
+ * succeeds nor fails. The editor must still come up, and pick the read up when the delete goes through.
+ */
+test('the editor comes up while the startup read is held by a blocked delete', async ({ context, page }) => {
+  test.setTimeout(AUTOSAVE_RECOVERY_TEST_TIMEOUT_MS);
+  const holder = await context.newPage();
+  await holder.route('**/idb-holder', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<title>holder</title>' })
+  );
+  await holder.goto('/idb-holder');
+  await holder.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('lightshop-autosave', 1);
+      request.onupgradeneeded = () => request.result.createObjectStore('documents', { keyPath: 'key' });
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    await new Promise<void>((resolve) => {
+      indexedDB.deleteDatabase('lightshop-autosave').onblocked = () => resolve();
+    });
+    (window as unknown as { releaseDatabase: () => void }).releaseDatabase = () => db.close();
+  });
+
+  await page.goto('/');
+  await expect(page.getByText('Loading your workspace')).toBeVisible();
+  // Longer than STARTUP_CHECK_WAIT_MS, with the delete still blocked.
+  await expect(getWorkspaceCanvas(page)).toBeVisible({ timeout: 20_000 });
+
+  await holder.evaluate(() => (window as unknown as { releaseDatabase: () => void }).releaseDatabase());
+
+  const box = await getWorkspaceCanvas(page).boundingBox();
+  if (!box) throw new Error('Workspace canvas has no visible coordinates');
+  await clickToolButton(page, 'draw');
+  await drawLine(page, box, LINE_START_X, LINE_START_Y, LINE_END_X, LINE_END_Y);
+  // The late read found the slot empty, so the hold is lifted and the new work is autosaved.
+  await expect.poll(() => readStoredCopy(page), { timeout: 20_000 }).not.toBeNull();
+});
