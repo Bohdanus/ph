@@ -33,6 +33,7 @@
  */
 
 import type { Point, Pos } from '../contexts/general-types.ts';
+import { retireCanvas } from '../contexts/retire-canvas.ts';
 import { clampBrushTipSettings } from '../util/brush-engine.ts';
 import { emitResumableStrokeDabs } from '../util/smudge-spline.ts';
 import { smudge, smudgeOntoContext, type SmudgeToolArgs } from './smudge.ts';
@@ -162,14 +163,19 @@ export const smudgeLegacyClipped = (
   if (!output) throw new Error('smudge: no 2D context for the clipped fallback');
   if (right < left || bottom < top) return [output.canvas];
 
-  const points = args.points.map((point) => ({ ...point, x: point.x - left, y: point.y - top }));
-  smudgeOntoContext(
-    output.ctx,
-    { width: right - left + 1, height: bottom - top + 1 },
-    { ...args, points },
-    { x: left, y: top }
-  );
-  return [output.canvas];
+  try {
+    const points = args.points.map((point) => ({ ...point, x: point.x - left, y: point.y - top }));
+    smudgeOntoContext(
+      output.ctx,
+      { width: right - left + 1, height: bottom - top + 1 },
+      { ...args, points },
+      { x: left, y: top }
+    );
+    return [output.canvas];
+  } catch (error) {
+    retireCanvas(output.canvas);
+    throw error;
+  }
 };
 
 /** Plan a version-2 stroke in layer-local pixels, or `null` for the identity. */
@@ -260,10 +266,18 @@ export const smudgeRegionOutsideLayer = (region: PixelRect, width: number, heigh
 /** A fresh canvas holding `bitmap` at `offset`, or `null` without a usable 2D context. */
 const canvasWith = (width: number, height: number, bitmap: CanvasImageSource, x: number, y: number) => {
   const canvas = new OffscreenCanvas(width, height);
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
-  ctx.drawImage(bitmap, x, y);
-  return { canvas, ctx };
+  try {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      retireCanvas(canvas);
+      return null;
+    }
+    ctx.drawImage(bitmap, x, y);
+    return { canvas, ctx };
+  } catch (error) {
+    retireCanvas(canvas);
+    throw error;
+  }
 };
 
 /**
@@ -279,16 +293,21 @@ export const sampleRegionFromComposite = (
   region: PixelRect
 ): Uint8ClampedArray | null => {
   const canvas = new OffscreenCanvas(region.width, region.height);
-  const ctx = canvas.getContext('2d');
-  if (!ctx || typeof ctx.getImageData !== 'function') return null;
-  ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(
-    sample.bitmap as CanvasImageSource,
-    sample.x - (layerBounds.x + region.x),
-    sample.y - (layerBounds.y + region.y)
-  );
-  const image = ctx.getImageData(0, 0, region.width, region.height);
-  return image.width === region.width && image.height === region.height ? image.data : null;
+  try {
+    const ctx = canvas.getContext('2d');
+    if (!ctx || typeof ctx.getImageData !== 'function') return null;
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(
+      sample.bitmap as CanvasImageSource,
+      sample.x - (layerBounds.x + region.x),
+      sample.y - (layerBounds.y + region.y)
+    );
+    const image = ctx.getImageData(0, 0, region.width, region.height);
+    return image.width === region.width && image.height === region.height ? image.data : null;
+  } finally {
+    // ImageData owns the returned bytes. The sampling surface has no further reader.
+    retireCanvas(canvas);
+  }
 };
 
 const LAYER_ORIGIN: Point = { x: 0, y: 0 };
@@ -324,8 +343,13 @@ export const smudgeV2 =
     const source = bitmap as CanvasImageSource;
     const identity = (): ToolResult => {
       const canvas = new OffscreenCanvas(width, height);
-      canvas.getContext('2d')?.drawImage(source, 0, 0);
-      return [canvas];
+      try {
+        canvas.getContext('2d')?.drawImage(source, 0, 0);
+        return [canvas];
+      } catch (error) {
+        retireCanvas(canvas);
+        throw error;
+      }
     };
     if (!plan) return identity();
 
@@ -347,80 +371,91 @@ export const smudgeV2 =
     const workBottom = Math.max(height - 1, region.y + region.height - 1);
     const work = canvasWith(workRight - workLeft + 1, workBottom - workTop + 1, source, -workLeft, -workTop);
     if (!work) return identity();
-    if (typeof work.ctx.getImageData !== 'function' || typeof work.ctx.putImageData !== 'function') {
-      return identity();
-    }
-
-    const image = work.ctx.getImageData(region.x - workLeft, region.y - workTop, region.width, region.height);
-    if (image.width !== region.width || image.height !== region.height) return identity();
-
-    const { infinite } = smudgeRetentionForStrength(args.strength);
-    const engineArgs = { ...args, infiniteCarry: infinite, preserveTexture: false };
-    const renderInFull = () => {
-      let pickupPixels: Uint8ClampedArray | undefined;
-      if (sampleAllLayers && documentSample && args.layerBounds) {
-        const sampled = sampleRegionFromComposite(documentSample, args.layerBounds, region);
-        if (!sampled) throw new DocumentSampleMissingError('smudge');
-        pickupPixels = sampled;
+    let output: OffscreenCanvas | undefined;
+    let returned: OffscreenCanvas | undefined;
+    try {
+      if (typeof work.ctx.getImageData !== 'function' || typeof work.ctx.putImageData !== 'function') {
+        return identity();
       }
-      return applySmudgePickupToRegion(image.data, plan, engineArgs, pickupPixels);
-    };
 
-    // A live preview may continue from its session instead: same bytes, only the changed end of the stroke run.
-    // Not under a composite at a fractional offset, whose nearest-pixel copy could round by the rectangle read.
-    const compositeAligned =
-      !sampleAllLayers ||
-      (Number.isInteger(documentSample!.x - args.layerBounds!.x) &&
-        Number.isInteger(documentSample!.y - args.layerBounds!.y));
-    const resumed =
-      smudgePreview && compositeAligned
-        ? smudgePreview.render({
-            pixels: image.data,
-            plan,
-            args: engineArgs,
-            size: { width, height },
-            window: smudgeWriteWindow(args, width, height),
-            readLayer: (rect) => sampleRegionFromComposite({ bitmap, x: 0, y: 0 }, LAYER_ORIGIN, rect),
-            ...(sampleAllLayers
-              ? {
-                  sample: {
-                    source: documentSample!,
-                    read: (rect: PixelRect) => sampleRegionFromComposite(documentSample!, args.layerBounds!, rect),
-                  },
-                }
-              : {}),
-          })
-        : 'unsupported';
-    const dirty = resumed === 'unsupported' ? renderInFull() : resumed.dirty;
-    if (!dirty) return identity();
-    work.ctx.putImageData(image, region.x - workLeft, region.y - workTop);
+      const image = work.ctx.getImageData(region.x - workLeft, region.y - workTop, region.width, region.height);
+      if (image.width !== region.width || image.height !== region.height) return identity();
 
-    const growth = smudgeGrowth(image.data, region, width, height);
-    const finalLeft = growth ? Math.min(0, growth.left) : 0;
-    const finalTop = growth ? Math.min(0, growth.top) : 0;
-    const finalRight = growth ? Math.max(width - 1, growth.right) : width - 1;
-    const finalBottom = growth ? Math.max(height - 1, growth.bottom) : height - 1;
-    const finalWidth = finalRight - finalLeft + 1;
-    const finalHeight = finalBottom - finalTop + 1;
+      const { infinite } = smudgeRetentionForStrength(args.strength);
+      const engineArgs = { ...args, infiniteCarry: infinite, preserveTexture: false };
+      const renderInFull = () => {
+        let pickupPixels: Uint8ClampedArray | undefined;
+        if (sampleAllLayers && documentSample && args.layerBounds) {
+          const sampled = sampleRegionFromComposite(documentSample, args.layerBounds, region);
+          if (!sampled) throw new DocumentSampleMissingError('smudge');
+          pickupPixels = sampled;
+        }
+        return applySmudgePickupToRegion(image.data, plan, engineArgs, pickupPixels);
+      };
 
-    const sameAsWork =
-      finalLeft === workLeft && finalTop === workTop && finalRight === workRight && finalBottom === workBottom;
-    const output = sameAsWork
-      ? work.canvas
-      : canvasWith(finalWidth, finalHeight, work.canvas, workLeft - finalLeft, workTop - finalTop)?.canvas;
-    if (!output) return identity();
+      // A live preview may continue from its session instead: same bytes, only the changed end of the stroke run.
+      // Not under a composite at a fractional offset, whose nearest-pixel copy could round by the rectangle read.
+      const compositeAligned =
+        !sampleAllLayers ||
+        (Number.isInteger(documentSample!.x - args.layerBounds!.x) &&
+          Number.isInteger(documentSample!.y - args.layerBounds!.y));
+      const resumed =
+        smudgePreview && compositeAligned
+          ? smudgePreview.render({
+              pixels: image.data,
+              plan,
+              args: engineArgs,
+              size: { width, height },
+              window: smudgeWriteWindow(args, width, height),
+              readLayer: (rect) => sampleRegionFromComposite({ bitmap, x: 0, y: 0 }, LAYER_ORIGIN, rect),
+              ...(sampleAllLayers
+                ? {
+                    sample: {
+                      source: documentSample!,
+                      read: (rect: PixelRect) => sampleRegionFromComposite(documentSample!, args.layerBounds!, rect),
+                    },
+                  }
+                : {}),
+            })
+          : 'unsupported';
+      const dirty = resumed === 'unsupported' ? renderInFull() : resumed.dirty;
+      if (!dirty) return identity();
+      work.ctx.putImageData(image, region.x - workLeft, region.y - workTop);
 
-    const grew = finalLeft !== 0 || finalTop !== 0 || finalWidth !== width || finalHeight !== height;
-    if (!grew || !args.layerBounds) return [output];
+      const growth = smudgeGrowth(image.data, region, width, height);
+      const finalLeft = growth ? Math.min(0, growth.left) : 0;
+      const finalTop = growth ? Math.min(0, growth.top) : 0;
+      const finalRight = growth ? Math.max(width - 1, growth.right) : width - 1;
+      const finalBottom = growth ? Math.max(height - 1, growth.bottom) : height - 1;
+      const finalWidth = finalRight - finalLeft + 1;
+      const finalHeight = finalBottom - finalTop + 1;
 
-    const origin = layerOrigin ?? args.layerBounds;
-    const patch: Pos = {
-      x: origin.x + finalLeft,
-      y: origin.y + finalTop,
-      width: finalWidth,
-      height: finalHeight,
-    };
-    return [output, patch];
+      const sameAsWork =
+        finalLeft === workLeft && finalTop === workTop && finalRight === workRight && finalBottom === workBottom;
+      output = sameAsWork
+        ? work.canvas
+        : canvasWith(finalWidth, finalHeight, work.canvas, workLeft - finalLeft, workTop - finalTop)?.canvas;
+      if (!output) return identity();
+
+      const grew = finalLeft !== 0 || finalTop !== 0 || finalWidth !== width || finalHeight !== height;
+      if (!grew || !args.layerBounds) {
+        returned = output;
+        return [output];
+      }
+
+      const origin = layerOrigin ?? args.layerBounds;
+      const patch: Pos = {
+        x: origin.x + finalLeft,
+        y: origin.y + finalTop,
+        width: finalWidth,
+        height: finalHeight,
+      };
+      returned = output;
+      return [output, patch];
+    } finally {
+      if (output && output !== work.canvas && output !== returned) retireCanvas(output);
+      if (work.canvas !== returned) retireCanvas(work.canvas);
+    }
   };
 
 /**
