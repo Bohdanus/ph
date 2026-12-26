@@ -16,6 +16,7 @@ import { isLightColor } from '../../../util/color.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { savePaintToolPreferences } from '../../../util/settings.ts';
 import { useStore } from '../../../contexts/StoreContext.tsx';
+import { retireCanvas } from '../../../contexts/retire-canvas.ts';
 import type { Point } from '../../../contexts/general-types.ts';
 import type { ToolbarRightComponent } from '../types.ts';
 
@@ -112,7 +113,12 @@ export const createPaintToolbar = (toolName: PaintBarToolName): ToolbarRightComp
         size: { width: (PREVIEW_WIDTH * dpr) / brushScale, height: (PREVIEW_HEIGHT * dpr) / brushScale },
       })(previewArgs);
 
-      ctx.drawImage(toolCanvas, 0, 0, PREVIEW_WIDTH * dpr, PREVIEW_HEIGHT * dpr);
+      try {
+        ctx.drawImage(toolCanvas, 0, 0, PREVIEW_WIDTH * dpr, PREVIEW_HEIGHT * dpr);
+      } finally {
+        // The tool made this surface for this one drawing, and nothing else holds it.
+        retireCanvas(toolCanvas);
+      }
     }, [args, brushScale, color, dpr]);
 
     if (!args) return null;
