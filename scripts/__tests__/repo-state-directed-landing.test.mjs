@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import { freezeCheckout, thawCheckout } from '../lib/landing/converge.mjs';
@@ -10,6 +10,10 @@ import { run } from '../repo-state-gate.mjs';
 vi.setConfig({ testTimeout: 30_000 });
 
 const script = resolve('scripts/repo-state-gate.mjs');
+
+// Windows does not keep a trailing space in a directory name, so there the whitespace is at the front only.
+const SPACED = process.platform === 'win32' ? ' spaced' : ' spaced ';
+const SPACED_MAIN = process.platform === 'win32' ? ' main' : ' main ';
 
 function withFleet(test, { mainName = 'main' } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'ph-directed-landing-')));
@@ -292,7 +296,7 @@ describe('explicit selected-path landing preflight', () => {
 
   it('keeps leading and trailing whitespace in the selected worktree path', () => {
     withFleet(({ root, main, git, direct }) => {
-      const spaced = join(root, ' spaced ');
+      const spaced = join(root, SPACED);
       git(main, 'worktree', 'add', '-q', '-b', 'task/spaced', spaced);
       const report = direct({ sourceBranch: 'task/spaced', sourceWorktree: spaced });
       expect(report.result.code, JSON.stringify(report.json)).toBe(0);
@@ -307,7 +311,7 @@ describe('explicit selected-path landing preflight', () => {
   });
 
   describe('with the designated main registered under a name that has whitespace around it', () => {
-    const mainName = ' main ';
+    const mainName = SPACED_MAIN;
 
     it('reads the registered path byte for byte, and the report names the real checkout', () => {
       withFleet(
@@ -318,7 +322,7 @@ describe('explicit selected-path landing preflight', () => {
             encoding: 'utf8',
           });
           expect(raw.stdout).toBe(`${main}\0`);
-          expect(main.endsWith(' ')).toBe(true);
+          expect(basename(main)).not.toBe(basename(main).trim());
           const child = cli();
           expect(child.status, child.stderr).toBe(0);
           const report = JSON.parse(child.stdout);

@@ -173,14 +173,16 @@ describe('guard against stale main registration', () => {
     }
   });
 
-  // A path may legally begin or end in whitespace; trimming it names another directory (PEWORK-1580).
+  // A path may legally begin or end in whitespace; trimming it names another directory (PEWORK-1580). Windows does not
+  // keep a trailing space in a directory name, so there the name differs from its neighbour by a leading one.
+  const PADDED_MAIN = process.platform === 'win32' ? ' main' : 'main ';
   describe.each([
     ['is missing', (root) => join(root, 'gone')],
     ['is the space-suffixed main', (_root, main) => main],
   ])(
-    'a task and a main whose directory names differ only by a trailing space, with the registered path that %s',
+    'a task and a main whose directory names differ only by a space at an end, with the registered path that %s',
     (_label, registered) => {
-      const options = { mainName: 'main ', taskName: 'main' };
+      const options = { mainName: PADDED_MAIN, taskName: 'main' };
 
       it('classifies each checkout by its own path', () => {
         withFleet(({ root, primary, main, task, mainGitDir, git, guard }) => {
