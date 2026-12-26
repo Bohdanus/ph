@@ -20,6 +20,8 @@ vi.setConfig({ testTimeout: 30_000 });
 const refuse = () => {
   throw new Error('preflight-stop');
 };
+// The guard hands Git config paths on with forward slashes, on Windows too.
+const slashed = (path) => path.replaceAll('\\', '/');
 
 let root;
 let repo;
@@ -70,12 +72,12 @@ describe('a saved registration that reaches Windows', () => {
     git('config', '--local', 'ph.mainWorktreeGitDir', join(saved(), '.git'));
     // Only the foreign saved values are refused: registration also checks the checkout's own Git directory.
     vi.mocked(assertNativeWslDesignation).mockImplementation((...paths) => {
-      if (paths.some((path) => typeof path === 'string' && path.startsWith(saved()))) refuse();
+      if (paths.some((path) => typeof path === 'string' && slashed(path).startsWith(slashed(saved())))) refuse();
     });
 
     expect(registerMainWorktree(repo, { required: true })).toBe(true);
-    expect(assertNativeWslDesignation).toHaveBeenCalledWith(null, join(saved(), '.git'));
-    expect(git('config', '--local', '--get', 'ph.mainWorktreePath')).toBe(repo);
+    expect(assertNativeWslDesignation).toHaveBeenCalledWith(null, slashed(join(saved(), '.git')));
+    expect(git('config', '--local', '--get', 'ph.mainWorktreePath')).toBe(slashed(repo));
   });
 
   it('is only compared as text by the commit guard, which still protects a match', () => {
@@ -86,7 +88,7 @@ describe('a saved registration that reaches Windows', () => {
     vi.mocked(assertNativeWslDesignation).mockImplementation(refuse);
 
     expect(resolveWorktree(repo)).toMatchObject({ isMainWorktree: false, isDesignatedMainWorktree: true });
-    expect(assertNativeWslDesignation).toHaveBeenCalledWith(repo, null);
+    expect(assertNativeWslDesignation).toHaveBeenCalledWith(slashed(repo), null);
     git('checkout', 'main');
   });
 });
