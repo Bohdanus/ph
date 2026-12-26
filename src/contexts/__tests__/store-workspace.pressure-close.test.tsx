@@ -658,49 +658,55 @@ describe('an ordinary switch asks for memory before anything else (PEWORK-1449)'
       const ask = vi.spyOn(ledger, 'tryReserve');
       const finishPreparation = phase === 'preparing' ? holdPreparation(env) : undefined;
       let first!: Promise<Choice>;
-      await act(async () => {
-        first = env.binding.workspace.switchTo(env.a);
-      });
-      if (phase === 'painting') await expect(first).resolves.toEqual({ ok: true });
-
-      expect(ask).toHaveBeenCalledTimes(1);
-      expect(ledger.snapshot()).toMatchObject({ availableBytes: 0, openReservations: 1 });
-      const accepted = env.live();
-      const registry = env.snapshot();
-      env.calls.length = 0;
-      ask.mockClear();
-      const decide = vi.fn(async () => 'discard' as const);
-      let competing!: Promise<{ ok: boolean }>;
-      let response: { ok: boolean } | undefined;
-      await act(async () => {
-        competing =
-          request === 'close'
-            ? env.binding.closePhoto(registry.activeId!, decide)
-            : env.binding.workspace.switchTo(request === 'valid switch' ? env.b : 'missing-photo');
-        void competing.then((outcome) => {
-          response = outcome;
+      let competing: Promise<{ ok: boolean }> | undefined;
+      const beforeRelease = await (async () => {
+        await act(async () => {
+          first = env.binding.workspace.switchTo(env.a);
         });
+        if (phase === 'painting') await expect(first).resolves.toEqual({ ok: true });
+
+        expect(ask).toHaveBeenCalledTimes(1);
+        expect(ledger.snapshot()).toMatchObject({ availableBytes: 0, openReservations: 1 });
+        const accepted = env.live();
+        const registry = env.snapshot();
+        env.calls.length = 0;
+        ask.mockClear();
+        const decide = vi.fn(async () => 'discard' as const);
+        let response: { ok: boolean } | undefined;
+        await act(async () => {
+          competing =
+            request === 'close'
+              ? env.binding.closePhoto(registry.activeId!, decide)
+              : env.binding.workspace.switchTo(request === 'valid switch' ? env.b : 'missing-photo');
+          void competing.then(
+            (outcome) => {
+              response = outcome;
+            },
+            () => {}
+          );
+        });
+
+        return {
+          response,
+          reservedAgain: ask.mock.calls.length,
+          decided: decide.mock.calls.length,
+          calls: [...env.calls],
+          sameLive: env.live() === accepted,
+          sameRegistry: env.snapshot() === registry,
+          ledger: ledger.snapshot(),
+        };
+      })().finally(async () => {
+        // Release the boundary even when setup fails or the old code queues a switch.
+        if (finishPreparation) {
+          env.state.preparing = null;
+          await act(async () => finishPreparation());
+        }
+        await paint(env);
+        await Promise.allSettled([first, competing]);
+        await paint(env);
       });
-
-      const beforeRelease = {
-        response,
-        reservedAgain: ask.mock.calls.length,
-        decided: decide.mock.calls.length,
-        calls: [...env.calls],
-        sameLive: env.live() === accepted,
-        sameRegistry: env.snapshot() === registry,
-        ledger: ledger.snapshot(),
-      };
-
-      // Always release the held boundary before checking the policy, including when the old code queued a switch.
-      if (finishPreparation) {
-        env.state.preparing = null;
-        await act(async () => finishPreparation());
-      }
-      await paint(env);
       const firstOutcome = await first;
       await competing;
-      await paint(env);
 
       expect.soft(beforeRelease).toMatchObject({
         response: { ok: false },
@@ -1238,34 +1244,54 @@ describe('in the editor provider', () => {
     await vi.waitFor(() => expect(ledger.snapshot().openReservations).toBe(0));
   });
 
-  it('returns the memory when the page is hidden before the frame it waits for', async () => {
-    const [a, b] = openTwo('hidden');
-    act(() => void workspace.closeActiveWithoutNeighbor(b));
-    const ledger = installLedger(shellActivationBytes(display, 1));
-    await act(async () => {
-      await workspace.activateFromShell(a);
-    });
-    expect(frames).toHaveLength(1);
-    // Becoming visible is not a paint.
-    await act(async () => {
-      document.dispatchEvent(new Event('visibilitychange'));
-      await new Promise<void>((resolve) => {
-        setTimeout(resolve, 5);
+  it.each(['shell', 'ordinary'] as const)(
+    'returns %s activation memory when the page hides before paint',
+    async (route) => {
+      const [a, b] = openTwo('hidden');
+      if (route === 'shell') act(() => void workspace.closeActiveWithoutNeighbor(b));
+      const needed =
+        route === 'shell' ? shellActivationBytes(display, 1) : neighborActivationBytes(display, display, 1);
+      const ledger = installLedger(needed);
+      const reserve = vi.spyOn(ledger, 'tryReserve');
+      await act(async () => {
+        const outcome = await (route === 'shell' ? workspace.activateFromShell(a) : workspace.workspace.switchTo(a));
+        expect(outcome).toEqual({ ok: true });
       });
-    });
-    expect(ledger.snapshot().openReservations).toBe(1);
-
-    // A hidden page is given no frames.
-    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
-    await act(async () => {
-      document.dispatchEvent(new Event('visibilitychange'));
-      await new Promise<void>((resolve) => {
-        setTimeout(resolve, 5);
+      expect(reserve).toHaveBeenCalledTimes(1);
+      const result = reserve.mock.results[0]!.value;
+      if (!result.ok) throw new Error('the activation was not granted a reservation');
+      const release = vi.spyOn(result.reservation, 'fail');
+      expect(frames).toHaveLength(1);
+      // Becoming visible is not a paint.
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 5);
+        });
       });
-    });
+      expect(ledger.snapshot().openReservations).toBe(1);
 
-    expect(ledger.snapshot().openReservations).toBe(0);
-  });
+      // A hidden page is given no frames.
+      vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 5);
+        });
+      });
+
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(ledger.snapshot()).toMatchObject({ availableBytes: needed, openReservations: 0 });
+
+      // A queued frame can still arrive after the fallback. It must not release again.
+      await act(async () => {
+        frames.shift()!(0);
+        await new Promise<void>((resolve) => setTimeout(resolve, 5));
+      });
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(ledger.snapshot()).toMatchObject({ availableBytes: needed, openReservations: 0 });
+    }
+  );
 
   it('stops listening for the page to be hidden once the frame has come', async () => {
     const [a, b] = openTwo('listener');
