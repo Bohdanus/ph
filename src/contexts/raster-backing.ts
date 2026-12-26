@@ -43,7 +43,11 @@ function retireScratch(canvas: OffscreenCanvas): void {
     ]);
   } catch (error) {
     // Cleanup must not replace the operation's success or primary error.
-    console.error('Unable to release a raster backing scratch surface', error);
+    try {
+      console.error('Unable to release a raster backing scratch surface', error);
+    } catch {
+      // A diagnostic sink may itself fail; neither it nor cleanup owns the outcome.
+    }
   }
 }
 
@@ -139,7 +143,10 @@ export function restoreRasterBacking(
     }
     const result = readPixels(processed).data;
     const coverage = eraserCoverage ? readPixels(eraserCoverage) : undefined;
-    if (coverage && (coverage.width !== processed.width || coverage.height !== processed.height || offsetX || offsetY)) {
+    if (
+      coverage &&
+      (coverage.width !== processed.width || coverage.height !== processed.height || offsetX || offsetY)
+    ) {
       throw new Error('Invalid eraser coverage placement');
     }
     const changedAt = (x: number, y: number) => {
@@ -182,7 +189,10 @@ export function restoreRasterBacking(
       for (let y = 0; y < bandHeight; y++) {
         const logicalY = Math.min(processed.height - 1, Math.floor((row + y - copyY + 0.5) / scaleY) + offsetY);
         for (let x = 0; x < bandWidth; x++) {
-          const logicalX = Math.min(processed.width - 1, Math.floor((physicalLeft + x - copyX + 0.5) / scaleX) + offsetX);
+          const logicalX = Math.min(
+            processed.width - 1,
+            Math.floor((physicalLeft + x - copyX + 0.5) / scaleX) + offsetX
+          );
           if (!changedAt(logicalX, logicalY)) continue;
           const source = (logicalY * processed.width + logicalX) * 4;
           const dest = (y * bandWidth + x) * 4;
