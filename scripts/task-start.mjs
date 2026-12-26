@@ -24,6 +24,7 @@ import {
 import { resolvePaths } from './main-landing.mjs';
 
 import { isEntryPoint } from './lib/entrypoint.mjs';
+import { publicationGraphEnv } from './lib/publication-git-graph.mjs';
 import { readProfile } from './lib/protection-profile.mjs';
 function run(command, args, { cwd, env = process.env, timeout = 60_000 } = {}) {
   const result = spawnSync(command, args, {
@@ -365,6 +366,29 @@ function resolveBaseSha(cwd, base, mainSha) {
   return git(cwd, 'rev-parse', '--verify', '--end-of-options', base + '^{commit}');
 }
 
+function reviewedGit(cwd, ...args) {
+  const result = run('git', args, { cwd, env: publicationGraphEnv() });
+  if (result.status !== 0) throw commandFailure('git', result, 'could not verify the reviewed snapshot');
+  return result.stdout.trim();
+}
+
+function assertReviewedCheckout(cwd, branch, commit, tree) {
+  if (
+    currentBranch(cwd) !== branch ||
+    reviewedGit(cwd, 'rev-parse', '--verify', 'HEAD^{commit}') !== commit ||
+    reviewedGit(cwd, 'rev-parse', '--verify', 'HEAD^{tree}') !== tree
+  ) {
+    throw new Error('task checkout no longer matches the reviewed branch, commit and tree');
+  }
+  const index = reviewedGit(cwd, 'ls-files', '-v', '-z').split('\0');
+  if (index.some((entry) => /^[a-zS] /.test(entry))) {
+    throw new Error('reviewed task checkout has hidden index entries');
+  }
+  if (reviewedGit(cwd, '--no-optional-locks', 'status', '--porcelain=v1', '--untracked-files=all')) {
+    throw new Error('reviewed task checkout must be clean');
+  }
+}
+
 function installHooks(worktreePath) {
   const script = join(import.meta.dirname, 'install-git-hooks.js');
   const result = run(process.execPath, [script], { cwd: worktreePath });
@@ -551,6 +575,7 @@ export async function provisionTask({
   cwd = process.cwd(),
   slug = null,
   base = 'main',
+  expectTree = null,
   host = 'codex',
   nativeChatId = process.env.PH_NATIVE_CHAT_ID || null,
   adopt = null,
@@ -568,6 +593,9 @@ export async function provisionTask({
   if (!['kilo', 'codex', 'copilot'].includes(host)) throw new Error('host must be kilo, codex, or copilot');
   if (!['ci', 'none'].includes(deps)) throw new Error('deps must be ci or none');
   if (adopt === null) validateSlug(slug);
+  if (expectTree !== null && (adopt !== null || !COMMIT_SHA.test(base) || !COMMIT_SHA.test(expectTree))) {
+    throw new Error('--expect-tree requires a new or reused task slug and full lowercase --base commit and tree IDs');
+  }
 
   assertNativeWslCaller(cwd);
   const topLevel = git(cwd, 'rev-parse', '--show-toplevel');
@@ -614,6 +642,13 @@ export async function provisionTask({
     checkFleet(repoRoot);
     const paths = resolveDesignation(repoRoot);
     const designation = designationOf(paths);
+    if (
+      expectTree !== null &&
+      (reviewedGit(repoRoot, 'rev-parse', '--verify', base + '^{commit}') !== base ||
+        reviewedGit(repoRoot, 'rev-parse', '--verify', base + '^{tree}') !== expectTree)
+    ) {
+      throw new Error('the requested commit does not match the reviewed tree');
+    }
     // In a bare clone, every checkout is a linked worktree, so none has its
     // git-dir equal to the common dir. Anchor new task worktrees to the
     // registered main mirror instead of nesting them under the caller.
@@ -631,7 +666,7 @@ export async function provisionTask({
     });
     // ensureMainReady and the container setup above run git; confirm the designation is still the one we resolved before creating anything.
     assertDesignationUnchanged(resolveDesignation, repoRoot, designation);
-    const baseSha = resolveBaseSha(repoRoot, base, mainSha);
+    const baseSha = expectTree === null ? resolveBaseSha(repoRoot, base, mainSha) : base;
     progress.baseSha = baseSha;
     const records = currentWorktrees(repoRoot);
     let worktreePath;
@@ -676,6 +711,7 @@ export async function provisionTask({
       } else {
         const createdWorktree = run('git', ['worktree', 'add', '-b', branch, worktreePath, baseSha], {
           cwd: repoRoot,
+          env: expectTree === null ? process.env : publicationGraphEnv(),
         });
         if (createdWorktree.status !== 0)
           throw commandFailure('git worktree add', createdWorktree, 'git worktree add failed');
@@ -688,6 +724,7 @@ export async function provisionTask({
     const canonicalWorktree = realpathSync(worktreePath);
     const worktreeBranch = currentBranch(canonicalWorktree);
     if (worktreeBranch !== branch) throw new Error('worktree branch changed during provisioning');
+    if (expectTree !== null) assertReviewedCheckout(canonicalWorktree, branch, baseSha, expectTree);
     progress.completed.push('worktree');
     progress.stage = 'owner';
     const worktreeGitDir = currentGitDir(canonicalWorktree);
@@ -756,7 +793,9 @@ export async function provisionTask({
   progress.stage = 'dependencies';
   // npm ci can take a long time; keep it outside the landing lane.
   try {
+    if (expectTree !== null) assertReviewedCheckout(result.worktreePath, result.branch, base, expectTree);
     await installDeps(result.worktreePath, deps);
+    if (expectTree !== null) assertReviewedCheckout(result.worktreePath, result.branch, base, expectTree);
   } catch (error) {
     throw new TaskProvisionError(error, progress.stage, partialReceipt(repoRoot, progress, host, nativeChatId));
   }
@@ -776,6 +815,7 @@ export function parseArgs(argv) {
     if (arg === '--help' || arg === '-h') return { ...options, help: true };
     if (arg === '--json') options.json = true;
     else if (arg === '--base') options.base = take(arg);
+    else if (arg === '--expect-tree') options.expectTree = take(arg);
     else if (arg === '--host') options.host = take(arg);
     else if (arg === '--adopt') options.adopt = take(arg);
     else if (arg === '--deps') options.deps = take(arg);
@@ -791,9 +831,10 @@ export function parseArgs(argv) {
 }
 
 const USAGE = [
-  'Usage: npm run task:start -- <slug> [--base main] [--host kilo|codex|copilot] [--deps ci|none] [--chat <native-id>] [--json]',
+  'Usage: npm run task:start -- <slug> [--base main] [--expect-tree <sha>] [--host kilo|codex|copilot] [--deps ci|none] [--chat <native-id>] [--json]',
   '       npm run task:start -- --adopt <registered-worktree-path> [--host kilo|codex|copilot] [--deps ci|none] [--chat <native-id>] [--json]',
   '',
+  '--expect-tree requires an exact --base commit and a clean checkout at that commit and tree. It is for named tasks, including reuse of a matching task.',
   'Creates or adopts a task worktree from the verified designated main SHA, installs shared Git hooks, and writes its owner record. Dependencies are not installed unless --deps ci is selected. PH_NATIVE_CHAT_ID or --chat may supply a validated host-native ID; IDs are never guessed.',
   '',
 ].join('\n');
