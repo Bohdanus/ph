@@ -1414,6 +1414,78 @@ describe('DesktopHeader File > New', () => {
     expect(app.setBlankImage).not.toHaveBeenCalled();
   });
 
+  describe('a New whose dialog stays open while the document changes (PEWORK-1650)', () => {
+    const params = { color: '#ffffff', opacity: 1, size: { width: 8, height: 8 }, isBedrock: true };
+
+    /** Agrees to the discard, then holds the New dialog open until the test finishes it. */
+    async function holdNewDialog() {
+      let finish!: (value: typeof params) => void;
+      file.openNewImageDialog.mockReturnValue(
+        new Promise<typeof params>((resolve) => {
+          finish = resolve;
+        })
+      );
+      renderHeader();
+      await clickFileMenuItem('header-file-new-button');
+      if (storeState.hasUnsavedChanges) await acceptDiscard();
+      await waitFor(() => expect(file.openNewImageDialog).toHaveBeenCalledTimes(1));
+      return () => act(async () => finish(params));
+    }
+
+    afterEach(() => {
+      delete (storeState as Record<string, unknown>).documentRevision;
+    });
+
+    it('applies the New it was asked about, with no second question, when nothing changed', async () => {
+      storeState.hasUnsavedChanges = true;
+      const finishDialog = await holdNewDialog();
+
+      await finishDialog();
+
+      expect(screen.queryByTestId('confirm-dialog')).toBeNull();
+      expect(app.setBlankImage).toHaveBeenCalledExactlyOnceWith(params);
+    });
+
+    it('asks again when the document it was clean for has become dirty, and applies nothing until it is answered', async () => {
+      const finishDialog = await holdNewDialog();
+      expect(screen.queryByTestId('confirm-dialog')).toBeNull();
+      // Another document, with work in it, took the place of the one the user agreed to replace.
+      Object.assign(storeState, { documentRevision: 2, hasUnsavedChanges: true });
+
+      await finishDialog();
+
+      expect(await screen.findByTestId('confirm-dialog')).toHaveAccessibleDescription(NEW_CONFIRM_MESSAGE);
+      expect(app.setBlankImage).not.toHaveBeenCalled();
+      await declineDiscard();
+      expect(app.setBlankImage).not.toHaveBeenCalled();
+    });
+
+    it('applies once the user agrees to discard the document as it now is', async () => {
+      storeState.hasUnsavedChanges = true;
+      const finishDialog = await holdNewDialog();
+      Object.assign(storeState, { documentRevision: 2 });
+
+      await finishDialog();
+      expect(await screen.findByTestId('confirm-dialog')).toBeInTheDocument();
+      expect(app.setBlankImage).not.toHaveBeenCalled();
+      await acceptDiscard();
+
+      await waitFor(() => expect(app.setBlankImage).toHaveBeenCalledExactlyOnceWith(params));
+    });
+
+    it('applies nothing, and asks nothing, once a replacement began while the dialog was open', async () => {
+      storeState.hasUnsavedChanges = true;
+      const finishDialog = await holdNewDialog();
+      importRevision.current += 1;
+      Object.assign(storeState, { documentRevision: 2 });
+
+      await finishDialog();
+
+      expect(screen.queryByTestId('confirm-dialog')).toBeNull();
+      expect(app.setBlankImage).not.toHaveBeenCalled();
+    });
+  });
+
   it('asks before discarding a text draft the document is not yet tracking as an unsaved change', async () => {
     storeState.currentArgs = {
       current: {

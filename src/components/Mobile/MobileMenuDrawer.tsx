@@ -1,4 +1,5 @@
 import { noteDocumentRequest } from '../../hooks/document-requests.ts';
+import { applyApprovedReplacement } from '../../hooks/replacement-approval.ts';
 import { publishUpload } from '../../contexts/open-decode-lane.ts';
 import React, { useRef } from 'react';
 import { flushSync } from 'react-dom';
@@ -27,7 +28,7 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
   const { setBlankImage, setImageFromUpload, handleImageSave } = useApp();
   const { openNewImageDialog, openLoadImageDialog, openSaveImageDialog } = useFile();
   const { commitDirtyTool } = useLayers();
-  const { confirmDiscard, requestReplacement } = useUnsavedChanges();
+  const { requestReplacement } = useUnsavedChanges();
   const { theme, toggleTheme } = useTheme();
   const secondPhoto = useSecondPhotoOpen();
   const parkedShell = useParkedShell();
@@ -40,10 +41,10 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
   if (!isOpen) return null;
 
   /**
-   * New and Open used to spell the guard out here, as `DesktopHeader` still did — the same
-   * two-term predicate, written out again. Both now call `confirmDiscard`, which answers
-   * `true` outright when there is nothing to discard, so neither surface carries a dirty
-   * predicate of its own to fall out of step. That matters here specifically: mobile Open
+   * New and Open used to spell the guard out here — the same two-term predicate, written out
+   * again. Both now call `requestReplacement`, which resolves an approval outright when there
+   * is nothing to discard (and `null` when the user declines), so neither surface carries a
+   * dirty predicate of its own to fall out of step. That matters here specifically: mobile Open
    * used to be able to discard a document with unsaved work while the desktop menu refused,
    * and the half that catches a typed-but-unplaced text box is the half a hand-written
    * predicate keeps losing.
@@ -57,10 +58,14 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
   const handleNew = async () => {
     try {
       onClose();
+      // The revision this New began under, taken before the prompt and the dialog (see `handleOpen`).
+      const startedAtRevision = documentImportRevision();
       noteDocumentRequest();
-      if (!(await confirmDiscard('new-document'))) return;
+      // The yes covers the document as it was asked about: the dialog can stay open while it changes.
+      const approval = await requestReplacement('new-document');
+      if (!approval) return;
       const data = await openNewImageDialog();
-      if (data) setBlankImage(data);
+      if (data) await applyApprovedReplacement(approval, startedAtRevision, () => setBlankImage(data));
     } catch (error) {
       console.error('Failed to create document:', error);
     }

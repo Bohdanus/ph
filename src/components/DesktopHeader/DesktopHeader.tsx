@@ -1,4 +1,5 @@
 import { noteDocumentRequest } from '../../hooks/document-requests.ts';
+import { applyApprovedReplacement } from '../../hooks/replacement-approval.ts';
 import { publishUpload } from '../../contexts/open-decode-lane.ts';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useTheme } from '../../contexts/ThemeContext.tsx';
@@ -259,7 +260,7 @@ const DesktopHeader = () => {
   const { patchToolArgs } = useCurrentTool();
   const { openNewImageDialog, openLoadImageDialog, openSaveImageDialog } = useFile();
   const { clearSelections } = useSelectionHistory();
-  const { confirmDiscard, requestReplacement } = useUnsavedChanges();
+  const { requestReplacement } = useUnsavedChanges();
   const { invertActiveLayer, refusal: invertRefusal } = useInvertLayer();
   const canvasSize = useCanvasSize();
   const imageSize = useImageSize();
@@ -553,10 +554,14 @@ const DesktopHeader = () => {
                       // the mousedown that opened this state already fired inside
                       // `fileMenuRef`, so `!contains(target)` is false and it does not close.
                       setOpenMenu(null);
+                      // The revision this New began under, taken before the prompt and the dialog (see Open below).
+                      const startedAtRevision = documentImportRevision();
                       noteDocumentRequest();
-                      if (!(await confirmDiscard('new-document'))) return;
+                      // The yes covers the document as it was asked about: the dialog can stay open while it changes.
+                      const approval = await requestReplacement('new-document');
+                      if (!approval) return;
                       const data = await openNewImageDialog();
-                      if (data) setBlankImage(data);
+                      if (data) await applyApprovedReplacement(approval, startedAtRevision, () => setBlankImage(data));
                     } catch (error) {
                       console.error('Unable to create document', error);
                     }

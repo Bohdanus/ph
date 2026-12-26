@@ -143,7 +143,8 @@ export const useApp = (): UseAppType => {
   ) {
     // PEWORK-581: with photos parked and none active the store refuses a new document, so nothing may be resized (that would
     // re-allocate a released backing store) and no import in flight may be overtaken.
-    if (isWorkspaceShell()) return;
+    // A torn-down provider's late New does the same: it must not move the import revision under a live provider's import (PEWORK-1428).
+    if (!isStoreMounted() || isWorkspaceShell()) return;
     // A History replay whose pixels are not painted yet owns the live canvas: a new document is refused before it overtakes
     // an import, resizes the canvas, clears a preview or allocates, and the accepted document is left as it is (PEWORK-1660).
     const live = getCurrentState();
