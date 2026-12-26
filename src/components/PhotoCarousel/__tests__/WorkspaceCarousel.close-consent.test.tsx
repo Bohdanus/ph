@@ -1,0 +1,137 @@
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { useLayoutEffect } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { StoreProvider, useStore, type Action } from '../../../contexts/StoreContext.tsx';
+import { WorkspaceProvider, useEditorWorkspace, type EditorWorkspace } from '../../../contexts/WorkspaceContext.tsx';
+import { documentFrameFromSize } from '../../../contexts/document-frame.ts';
+import { CurrentToolProvider } from '../../../contexts/useCurrentTool.tsx';
+import type { LayersRecord } from '../../../contexts/layer-types.ts';
+import { createMockLayer } from '../../../__tests__/fixtures/layer.ts';
+import { OPEN_DOCUMENT_ACTION } from '../../../util/constants.ts';
+import WorkspaceCarousel from '../WorkspaceCarousel.tsx';
+
+/**
+ * PEWORK-1622: a Close agrees to lose what the button said it would lose when the button was drawn. If the photo gained
+ * unsaved changes after that, the close the owner is asked for must not discard them. Through the real store and
+ * workspace, running the handler of the render the user saw after the state has moved on.
+ */
+function payload(id: string): Extract<Action, { type: 'REPLACE_DOCUMENT' }>['payload'] {
+  const size = { width: 4, height: 4 };
+  const frame = documentFrameFromSize(size);
+  const layers: LayersRecord = {
+    base: createMockLayer({ id: 'base', name: id, order: 0, isBedrock: true, pos: { x: 0, y: 0, ...size } }),
+  };
+  return {
+    documentId: id,
+    history: [
+      { id: `open-${id}`, actionName: OPEN_DOCUMENT_ACTION, layerId: 'base', documentSource: { layers, size, frame } },
+    ],
+    updates: { layers, totalSize: size, documentFrame: frame, fileName: id, hasImage: true },
+  };
+}
+
+type Handle = { owner: EditorWorkspace; dispatch: ReturnType<typeof useStore>[1] };
+const handle = {} as Handle;
+function Harness() {
+  const [, dispatch] = useStore();
+  const owner = useEditorWorkspace();
+  useLayoutEffect(() => {
+    Object.assign(handle, { owner, dispatch });
+  });
+  return <WorkspaceCarousel />;
+}
+
+const settle = () =>
+  act(async () => {
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 40);
+    });
+  });
+afterEach(async () => {
+  await settle();
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+const dirty = (value: boolean) => act(() => handle.dispatch({ type: 'SET_HAS_UNSAVED_CHANGES', payload: value }));
+const labels = () => handle.owner.workspace.getSnapshot().sessions.map((session) => session.label);
+const alertText = () =>
+  screen
+    .queryAllByRole('alert')
+    .map((alert) => alert.textContent)
+    .join(' | ');
+
+/** a, then b live; a is parked dirty, b is as `liveDirty` says. */
+function openAB(liveDirty: boolean) {
+  render(
+    <StoreProvider>
+      <WorkspaceProvider>
+        <CurrentToolProvider>
+          <Harness />
+        </CurrentToolProvider>
+      </WorkspaceProvider>
+    </StoreProvider>
+  );
+  act(() => handle.dispatch({ type: 'REPLACE_DOCUMENT', payload: payload('a') }));
+  dirty(true);
+  act(() => {
+    handle.owner.addPhoto({ label: 'b', payload: payload('b') });
+  });
+  dirty(liveDirty);
+}
+
+/** The click handler React holds for the element as it is drawn now, to be run after the screen has moved on. */
+function handlerNow(element: HTMLElement) {
+  const key = Object.keys(element).find((name) => name.startsWith('__reactProps$'))!;
+  const props = (element as unknown as Record<string, { onClick: (event: unknown) => void }>)[key]!;
+  return (detail = 1) =>
+    act(async () => {
+      props.onClick({ detail, currentTarget: element, stopPropagation: () => {}, preventDefault: () => {} });
+    });
+}
+
+describe('a close drawn before the photo changed', () => {
+  it('does not discard a photo that gained unsaved changes after a plain Close was drawn', async () => {
+    openAB(false);
+    const plain = screen.getByRole('button', { name: 'Close b' });
+    const stale = handlerNow(plain);
+
+    dirty(true);
+    await stale();
+    await settle();
+
+    expect(labels()).toEqual(['a', 'b']);
+    expect(alertText()).toContain('"b" has unsaved changes. Press Discard to close it without saving.');
+
+    // The control was redrawn as the discard; pressing that one is the consent.
+    fireEvent.click(screen.getByRole('button', { name: 'Close b and discard unsaved changes' }));
+    await settle();
+    expect(labels()).toEqual(['a']);
+  });
+
+  it('closes a photo whose Close was drawn clean and still is', async () => {
+    openAB(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Close b' }));
+    await settle();
+    expect(labels()).toEqual(['a']);
+  });
+
+  it('closes a photo whose Discard was drawn and which was saved since: nothing is lost', async () => {
+    openAB(true);
+    const named = screen.getByRole('button', { name: 'Close b and discard unsaved changes' });
+    const stale = handlerNow(named);
+
+    dirty(false);
+    await stale();
+    await settle();
+
+    expect(labels()).toEqual(['a']);
+  });
+
+  it('closes a dirty photo through the Discard it was drawn with', async () => {
+    openAB(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Close b and discard unsaved changes' }));
+    await settle();
+    expect(labels()).toEqual(['a']);
+  });
+});
