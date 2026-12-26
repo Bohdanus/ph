@@ -25,7 +25,8 @@ import { trialClosure } from './closure-trial.mjs';
  * ANCESTRY IS NOT ATTRIBUTION (review PEMSG-1288). A commit being an ancestor of origin/main says only that it is in
  * history: a row can cite a base commit it merely started from, another card's commit, a commit that was later
  * reverted, or a SHA inside a blob URL. So each resolved commit also gets an `attribution` for THIS row's code:
- *   trailer        a `Ticket:` or `Work-Item:` trailer line of the commit names the code (explicit provenance).
+ *   trailer        a `Ticket:` or `Work-Item:` trailer line of the commit names the code (explicit provenance). Its
+ *                  value must be one code or a comma-separated list of codes; anything else is not a trailer.
  *   subject        the commit subject names the code, not negated ("Not related to PEWORK-n" does not count).
  *   merge-subject  the merge that introduced the commit names the code in its subject (landings are merge commits).
  *   other-card     the subject names other cards and not this one: a wrong-ticket citation. Codes are listed.
@@ -227,6 +228,7 @@ const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const KING_CODE = /(?<![A-Za-z0-9])(?:PEWORK|PEDEC|PEMSG)-\d+(?![0-9])/gi;
 const TRAILER_LINE = /^(?:Ticket|Work-Item):[ \t]*(.+?)[ \t]*$/gim;
+const CODE_LIST = /^(?:PEWORK|PEDEC|PEMSG)-\d+(?:[ \t]*,[ \t]*(?:PEWORK|PEDEC|PEMSG)-\d+)*$/i;
 const NEGATION_BEFORE =
   /(?:\b(?:not|no|never|without|unrelated|except|excluding|instead of|other than)\b|n't\b)[^.;\n]*$/i;
 const NEGATION_WINDOW = 48;
@@ -235,7 +237,8 @@ const NEGATION_WINDOW = 48;
 export function trailerCodes(body) {
   const found = new Set();
   for (const line of String(body ?? '').matchAll(TRAILER_LINE)) {
-    for (const code of line[1].match(KING_CODE) ?? []) found.add(code.toUpperCase());
+    if (!CODE_LIST.test(line[1])) continue;
+    for (const code of line[1].match(KING_CODE)) found.add(code.toUpperCase());
   }
   return [...found].sort();
 }
@@ -288,11 +291,13 @@ const SEARCH_LIMIT = 50;
  * Commits on `ref` whose message mentions the card code, sorted newest first by git. Each is classified by WHERE the
  * code is: the subject or a trailer ties the commit to the card (`commits`); a mention anywhere else in the body
  * ("Not related to PEWORK-n") does not (`mentions`). A revert never counts, and neither does a negated subject.
+ * `ref` may also be a list of revision arguments, to search several refs at once.
  */
-function cardCommitsOf(code, git, ref) {
+export function cardCommitsOf(code, git, ref) {
+  const revs = [ref].flat();
   const result = call(git, [
     'log',
-    ref,
+    ...revs,
     '--extended-regexp',
     '-i',
     `--grep=${escapeRegex(code)}([^0-9]|$)`,
@@ -323,7 +328,7 @@ function cardCommitsOf(code, git, ref) {
     // Which of these did a later commit on the same ref revert? Then they are not a delivery that survives.
     const undone = call(git, [
       'log',
-      ref,
+      ...revs,
       '--fixed-strings',
       ...kept.map((c) => `--grep=This reverts commit ${c.sha}`),
       '--format=%H%x1f%s%x1f%b%x1e',
