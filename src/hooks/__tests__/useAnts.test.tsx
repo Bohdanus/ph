@@ -1,3 +1,4 @@
+import { createMockLayer } from '@/__tests__/fixtures/layer.ts';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Layer } from '../../contexts/layer-types.ts';
@@ -358,7 +359,7 @@ describe('useMarchingAnts', () => {
 
   it('preserves a finite rotated hover and clears it when transformed corners become non-finite', () => {
     const { result, ctx, containerRef } = setup();
-    const layer = {
+    const layer = createMockLayer({
       pos: { x: 1, y: 2, width: 30, height: 40 },
       operations: [
         {
@@ -368,7 +369,7 @@ describe('useMarchingAnts', () => {
           transform: { a: 0, b: 1, c: -1, d: 0, e: 0, f: 0 },
         },
       ],
-    } as unknown as Layer;
+    });
     act(() => result.current.draw(layer));
     frame();
     const path = vi.mocked(ctx.stroke).mock.calls.at(-1)![0] as Path2D;
@@ -376,7 +377,7 @@ describe('useMarchingAnts', () => {
     expect(path.lineTo).toHaveBeenCalledWith(-39, 32);
     expect(path.closePath).toHaveBeenCalledOnce();
     expect(containerRef.current.classList.contains('cursor-grab')).toBe(true);
-    const invalid = {
+    const invalid = createMockLayer({
       ...layer,
       operations: [
         {
@@ -386,7 +387,7 @@ describe('useMarchingAnts', () => {
           transform: { a: 0, b: 1, c: -1, d: 0, e: Infinity, f: 0 },
         },
       ],
-    } as Layer;
+    });
     act(() => result.current.draw(invalid));
     expect(rafMocks.frames.size).toBe(0);
     expect(containerRef.current.classList.contains('cursor-grab')).toBe(false);
@@ -396,7 +397,7 @@ describe('useMarchingAnts', () => {
 
   it('rejects a collapsed transformed rectangle even when its bounding box has positive area', () => {
     const { result, ctx, containerRef } = setup();
-    const layer = {
+    const layer = createMockLayer({
       pos: { x: 1, y: 2, width: 30, height: 40 },
       operations: [
         {
@@ -406,7 +407,7 @@ describe('useMarchingAnts', () => {
           transform: { a: 1, b: 1, c: 1, d: 1, e: 0, f: 0 },
         },
       ],
-    } as unknown as Layer;
+    });
     act(() => result.current.draw(layer));
     expect(rafMocks.frames.size).toBe(0);
     expect(containerRef.current.classList.contains('cursor-grab')).toBe(false);
@@ -416,7 +417,7 @@ describe('useMarchingAnts', () => {
 
   it('rejects zero-size source geometry before a nonidentity affine can give it a positive bounding box', () => {
     const { result, ctx, containerRef } = setup();
-    const layer = {
+    const layer = createMockLayer({
       pos: { x: 1, y: 2, width: 30, height: 40 },
       operations: [
         {
@@ -426,7 +427,7 @@ describe('useMarchingAnts', () => {
           transform: { a: 1, b: 0, c: 1, d: 1, e: 0, f: 0 },
         },
       ],
-    } as unknown as Layer;
+    });
     act(() => result.current.draw(layer));
     frame();
     expect(ctx.stroke).toHaveBeenCalledTimes(2);
