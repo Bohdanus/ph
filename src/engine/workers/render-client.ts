@@ -21,7 +21,7 @@
  * Composites (PEWORK-88 slice 4) end as exactly one of: a frame, `stale` (a newer revision
  * superseded it), `refused` (never a frame), `cancelled`, an error, `restarted` or `failed`. A
  * frame is used only if it answers the requested revision at the requested size with finite
- * samples. Cancel wins: once `cancel()` is called, the composite ends as `cancelled` even if its
+ * samples. Cancel wins: once a cancellation is sent, the composite ends as `cancelled` even if its
  * frame was already on its way.
  *
  * Tile identity (PEWORK-88 slice 6). A caller tile may carry a `tileId` and `tileVersion`; it
@@ -542,7 +542,8 @@ export class RenderClient {
     if (refused) return { operationId, done: Promise.resolve(refused) };
     this.pending.set(operationId, p);
     try {
-      this.postComposite(p);
+      const sendFailure = this.postComposite(p);
+      if (sendFailure) throw sendFailure.error;
     } catch (e) {
       this.pending.delete(operationId);
       throw e;
@@ -555,7 +556,7 @@ export class RenderClient {
    * Throws, before posting or recording anything, if content it must now upload was not scanned
    * and breaks the colour policy.
    */
-  private postComposite(p: CompositePending): void {
+  private postComposite(p: CompositePending): { error: unknown } | undefined {
     const gridChanged = !this.sentGrid || !sameGrid(this.sentGrid, p.grid);
     if (p.unscanned.size > 0) {
       for (const t of contentTiles(p.full)) {
@@ -566,28 +567,26 @@ export class RenderClient {
         }
       }
     }
-    if (gridChanged) {
-      // The worker clears its tile store when the grid changes.
-      this.sentTiles.clear();
-      this.sentGrid = p.grid;
-    }
     const transfer: ArrayBuffer[] = [];
     const uploaded = new Map<TileId, number>();
+    const referenced = new Map<TileId, number>();
+    let uploads = 0;
+    let references = 0;
     const wire = (tiles: readonly CompositeTile[]): CompositeTile[] =>
       tiles.map((t): CompositeTile => {
         if (!('content' in t)) return t;
         if (typeof t.content === 'string') return { tx: t.tx, ty: t.ty, content: t.content };
         if ('tileId' in t) {
           const { tx, ty, tileId, tileVersion } = t;
-          if (this.sentTiles.get(tileId) === tileVersion) {
-            // A use refreshes recency, so a tile that is only ever referenced is not forgotten first.
-            this.sentTiles.delete(tileId);
-            this.sentTiles.set(tileId, tileVersion);
-            this.tileTraffic.references++;
+          if (!gridChanged && this.sentTiles.get(tileId) === tileVersion) {
+            // Keep the most recent use, without changing confirmed state before sending.
+            referenced.delete(tileId);
+            referenced.set(tileId, tileVersion);
+            references++;
             return { tx, ty, tileId, tileVersion };
           }
           uploaded.set(tileId, tileVersion);
-          this.tileTraffic.uploads++;
+          uploads++;
           const copy = new Float32Array(t.content);
           transfer.push(copy.buffer);
           return { tx, ty, content: copy, tileId, tileVersion };
@@ -600,7 +599,34 @@ export class RenderClient {
       p.full.mode === 'translate'
         ? { ...p.full, tiles: wire(p.full.tiles) }
         : { mode: 'normal', layers: p.full.layers.map((l) => ({ opacity: l.opacity, tiles: wire(l.tiles) })) };
-    // Recorded as soon as it is posted: the worker stores uploads from every composite it reads.
+    const worker = this.worker;
+    if (!worker) return { error: new Error('render worker is unavailable') };
+    try {
+      worker.postMessage(
+        {
+          ...this.identity(),
+          type: 'composite',
+          operationId: p.operationId,
+          revision: p.revision,
+          grid: p.grid,
+          spec,
+          output: p.output,
+        },
+        transfer
+      );
+    } catch (error) {
+      return { error };
+    }
+
+    // Only successful sends establish what the worker can see. A grid change clears its old tile store.
+    if (gridChanged) {
+      this.sentTiles.clear();
+      this.sentGrid = p.grid;
+    }
+    for (const [tileId, tileVersion] of referenced) {
+      this.sentTiles.delete(tileId);
+      this.sentTiles.set(tileId, tileVersion);
+    }
     for (const [tileId, tileVersion] of uploaded) {
       this.sentTiles.delete(tileId);
       this.sentTiles.set(tileId, tileVersion);
@@ -608,19 +634,9 @@ export class RenderClient {
         this.sentTiles.delete(this.sentTiles.keys().next().value as TileId);
       }
     }
+    this.tileTraffic.uploads += uploads;
+    this.tileTraffic.references += references;
     this.lastSentRevision = Math.max(this.lastSentRevision, p.revision);
-    this.worker?.postMessage(
-      {
-        ...this.identity(),
-        type: 'composite',
-        operationId: p.operationId,
-        revision: p.revision,
-        grid: p.grid,
-        spec,
-        output: p.output,
-      },
-      transfer
-    );
   }
 
   /** Answers an `unknown-tile` refusal: one resend with content for the named tiles, else an ending. */
@@ -651,10 +667,19 @@ export class RenderClient {
     this.pending.delete(p.operationId);
     p.operationId = `op-${this.generation}-${this.nextId++}`;
     p.resent = true;
-    this.tileTraffic.resends++;
     this.pending.set(p.operationId, p);
     try {
-      this.postComposite(p);
+      const sendFailure = this.postComposite(p);
+      if (sendFailure) {
+        // This refusal already ended the old worker request. Only this resend is affected.
+        const { error } = sendFailure;
+        this.settle(p, {
+          status: 'failed',
+          message: error instanceof Error ? error.message : 'could not send composite retry',
+        });
+        return;
+      }
+      this.tileTraffic.resends++;
     } catch (e) {
       // Content first scanned now (it went as a reference before) breaks the colour policy.
       this.settle(p, { status: 'error', code: 'invalid-request', message: e instanceof Error ? e.message : String(e) });
@@ -670,8 +695,9 @@ export class RenderClient {
       this.pending.get(operationId) ??
       [...this.pending.values()].find((q) => q.kind === 'composite' && q.callerOperationId === operationId);
     if (!p || !this.worker) return;
-    p.cancelRequested = true;
     this.worker.postMessage({ ...this.identity(), type: 'cancel', operationId: p.operationId }, []);
+    // A thrown send leaves the operation pending under its existing cancellation state.
+    p.cancelRequested = true;
   }
 
   /**
