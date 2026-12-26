@@ -494,15 +494,20 @@ function assertCleanTaskBranch() {
   return { branch, sourceSha };
 }
 
+// Files that decide a run's verdict and come from mirror main, not from the dispatched commit, so both must match.
+export function mirrorTrustedPaths(mode) {
+  const workflow = `.github/workflows/${WORKFLOW[mode].file}`;
+  return mode === 'full' ? [workflow, 'scripts/e2e-skip-baseline.mjs', 'scripts/lib/entrypoint.mjs'] : [workflow];
+}
+
 function assertMirrorWorkflowReady(mode) {
   const { file } = WORKFLOW[mode];
   command('git', ['fetch', '--no-tags', 'mirror', MAIN_REF]);
-  const localSha = command('git', ['rev-parse', '--verify', `HEAD:.github/workflows/${file}`]);
-  const mirrorSha = command('git', [
-    'rev-parse',
-    '--verify',
-    `refs/remotes/mirror/${MAIN_REF}:.github/workflows/${file}`,
-  ]);
+  const trusted = mirrorTrustedPaths(mode).map((path) => ({
+    path,
+    localSha: command('git', ['rev-parse', '--verify', `HEAD:${path}`]),
+    mirrorSha: command('git', ['rev-parse', '--verify', `refs/remotes/mirror/${MAIN_REF}:${path}`]),
+  }));
   const mirrorMainSha = command('git', ['rev-parse', '--verify', `refs/remotes/mirror/${MAIN_REF}^{commit}`]);
   const state = command(
     'gh',
@@ -510,7 +515,7 @@ function assertMirrorWorkflowReady(mode) {
     process.cwd(),
     POLL_COMMAND_TIMEOUT_MS
   );
-  assertMirrorWorkflowCurrent(file, localSha, mirrorSha, state);
+  for (const { path, localSha, mirrorSha } of trusted) assertMirrorWorkflowCurrent(path, localSha, mirrorSha, state);
   return mirrorMainSha;
 }
 
@@ -699,7 +704,8 @@ export async function runMirrorE2E(argv = process.argv.slice(2)) {
   }
 
   if (options.mode === 'baselines') fastForwardBaselineCommit({ branch, sourceSha, chatId: options.chatId });
-  console.log(`Mirror ${options.mode} run succeeded at ${sourceSha}.`);
+  const covered = options.mode === 'full' ? ' on Linux and Windows; macOS is deferred, not run' : '';
+  console.log(`Mirror ${options.mode} run succeeded at ${sourceSha}${covered}.`);
 }
 
 if (process.argv[1] && path.basename(process.argv[1]) === 'mirror-e2e.mjs') {

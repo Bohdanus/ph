@@ -14,6 +14,7 @@ import {
   assertMirrorRemote,
   assertMirrorRemoteUrls,
   assertMirrorWorkflowCurrent,
+  mirrorTrustedPaths,
   fastForwardBaselineCommit,
   githubRepositoryFromRemote,
   isRetryableCommandError,
@@ -526,6 +527,18 @@ describe('mirror remote and dispatch selection', () => {
       /mirror remote must point/
     );
     expect(() => assertMirrorRemoteUrls([], [mirrorUrl])).toThrow(/fetch and push URLs/);
+  });
+
+  it('also matches the files a full run takes from mirror main to judge the dispatched commit', () => {
+    const ci = readFileSync(join(import.meta.dirname, '../../.github/workflows/ci.yml'), 'utf8');
+    const job = ci.slice(ci.indexOf('\n  e2e-skip-baseline:\n'), ci.indexOf('\n  ci:\n'));
+    const checkedOut = job
+      .match(/sparse-checkout: \|\n((?: {12}\S+\n)+)/)[1]
+      .trim()
+      .split(/\s+/);
+    expect(checkedOut.length).toBeGreaterThan(1);
+    expect(mirrorTrustedPaths('full')).toEqual(['.github/workflows/ci.yml', ...checkedOut]);
+    expect(mirrorTrustedPaths('focused')).toEqual(['.github/workflows/focused-e2e.yml']);
   });
 
   it('requires the active mirror workflow to match the committed workflow before dispatch', () => {

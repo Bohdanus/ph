@@ -502,7 +502,7 @@ jobs:
   # Cross-platform e2e
   #
   # A GATE, and the only one for the e2e specs themselves. A matrix runs the
-  # same headless suite on Linux (Linux export baselines), Windows and macOS.
+  # same headless suite on Linux (Linux export baselines) and Windows. macOS is deferred, as noted above.
   #
   # It was `continue-on-error: true` on the stated grounds that "5 of the 97 tests
   # fail": 2 CDP capture-size specs, 2 `levels.spec.ts` canvas-lookup specs, and a
@@ -540,7 +540,7 @@ jobs:
   # isolated promotion job in capture-linux-baselines.yml. Missing images remain
   # a hard failure; do not skip the visual-regression spec.
   # Hosted macOS shards are paused by owner decision (PEDEC-48): deferred, not passed. The specs and the local
-  # macOS tooling stay. To restore them, add the platform back here and to E2E_SHARD_PLAN.
+  # macOS tooling stay. docs/TESTING.md lists what to change to restore them.
   e2e:
     strategy:
       # One platform failing must not cancel the others; each runner can expose
