@@ -190,6 +190,7 @@ const BUDGETED = [
   'windows-job-supervisor.test.mjs',
   'worktree-inventory.test.mjs',
   'wsl-setup.test.mjs',
+  'wsl-checkout-preflight.test.mjs',
 ];
 
 /**

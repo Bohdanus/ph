@@ -32,28 +32,6 @@ case "$filesystem_type" in
     ;;
 esac
 
-inside_worktree="$(git -C "$repo_root" rev-parse --is-inside-work-tree 2>/dev/null)" || {
-  echo "ERROR: Run this setup from a registered Git worktree." >&2
-  exit 1
-}
-git_root="$(git -C "$repo_root" rev-parse --show-toplevel 2>/dev/null)" || {
-  echo "ERROR: Could not determine the Git worktree root." >&2
-  exit 1
-}
-if [[ "$inside_worktree" != "true" || "$git_root" != "$repo_root" ]]; then
-  echo "ERROR: Run this setup from a registered Git worktree." >&2
-  exit 1
-fi
-
-worktree_list="$(git -C "$repo_root" worktree list --porcelain 2>/dev/null)" || {
-  echo "ERROR: Could not list registered Git worktrees." >&2
-  exit 1
-}
-if ! grep -Fqx "worktree $repo_root" <<< "$worktree_list"; then
-  echo "ERROR: This repository is not a registered Git worktree." >&2
-  exit 1
-fi
-
 if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
   echo "ERROR: Install Node.js and npm before running this setup." >&2
   echo "Install the Node.js version specified by .nvmrc; see docs/WSL-SETUP.md." >&2
@@ -78,6 +56,31 @@ fi
 
 if [[ ! "$npm_major" =~ ^[0-9]+$ ]] || (( npm_major < 10 )); then
   echo "ERROR: This project requires npm 10 or newer (found $(npm --version))." >&2
+  exit 1
+fi
+
+# Before the first Git command, which can hang on a checkout or sibling worktree on a Windows mount.
+node "$repo_root/scripts/wsl-preflight.mjs" "$repo_root" || exit 1
+
+inside_worktree="$(git -C "$repo_root" rev-parse --is-inside-work-tree 2>/dev/null)" || {
+  echo "ERROR: Run this setup from a registered Git worktree." >&2
+  exit 1
+}
+git_root="$(git -C "$repo_root" rev-parse --show-toplevel 2>/dev/null)" || {
+  echo "ERROR: Could not determine the Git worktree root." >&2
+  exit 1
+}
+if [[ "$inside_worktree" != "true" || "$git_root" != "$repo_root" ]]; then
+  echo "ERROR: Run this setup from a registered Git worktree." >&2
+  exit 1
+fi
+
+worktree_list="$(git -C "$repo_root" worktree list --porcelain 2>/dev/null)" || {
+  echo "ERROR: Could not list registered Git worktrees." >&2
+  exit 1
+}
+if ! grep -Fqx "worktree $repo_root" <<< "$worktree_list"; then
+  echo "ERROR: This repository is not a registered Git worktree." >&2
   exit 1
 fi
 

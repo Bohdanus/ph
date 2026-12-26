@@ -6,7 +6,7 @@
  * and a disagreement is a refusal, never a repair. For Add Photo and for a switch, leaving the shell included, the point of no
  * return is the store naming the new photo as live (PEWORK-1500): a fault after that is reported and the registry keeps the
  * photo; a fault before it changes nothing. Parking for the shell has the same point, the store showing the shell
- * (PEWORK-1535). Concretely:
+ * (PEWORK-1535). Closing the only photo has its point where the store stops naming it. Concretely:
  *  - `addPhoto` makes a new photo live (REPLACE_DOCUMENT, retaining the outgoing one) and registers it as the active session in one
  *    registry step, after saving the outgoing photo's latest slice into its own session;
  *  - a switch saves the outgoing photo's latest slice, then dispatches SWITCH_DOCUMENT with the target's saved slice, and proves
@@ -543,13 +543,9 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       try {
         host.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' });
       } catch (error) {
-        // A partial disposal may have committed the close before surfacing its error.
-        if (host.getCurrentState().documentId !== record.data.documentId) {
-          overtakeDocumentImports();
-          dropUnshownStage();
-          workspace.close(record.id);
-        }
-        throw error;
+        // A partial disposal may commit the close before surfacing its error. From then on the close has happened.
+        if (host.getCurrentState().documentId === record.data.documentId) throw error;
+        reportAccepted(error);
       }
       if (host.getCurrentState().documentId === record.data.documentId) return { ok: false, reason: 'store-refused' };
       // An import still decoding was asked for on the photo that was just closed; it may not reopen the workspace.

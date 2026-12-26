@@ -3,8 +3,12 @@
 PEDEC-43 supersedes PEDEC-21: one paid model, regardless of provider, may act as the sole publisher for canonical `origin/main` and normal `mirror/main` through the existing protected process. Other sessions may prepare/review and hand off; no other session merges or pushes either main. Every publication still follows the guard below.
 
 One decision, reached by every supported way of publishing `main`, **before** any expensive check or ref write.
-Mirror CI cancels the previous `main` push run when a new push lands, so an unguarded push while CI is busy,
-unregistered or unreadable destroys the evidence the previous publication was waiting for.
+A new push must not destroy the CI evidence of the previous publication. `ci.yml` gives every `main` push a
+concurrency group of its own, so it cancels nothing. For a candidate whose `ci.yml` has that exact group line and no
+other `concurrency` key, `publish-main` does not wait for running CI runs; it still requires the prior mirror `main`
+push to be registered, which shows that CI is creating runs. For any other candidate it also waits for CI to be idle,
+because that push can cancel the previous `main` run. Runs of successive `main` pushes can therefore be queued or
+running together and share the hosted runner limits with pull requests.
 
 ## Outcomes
 
@@ -28,8 +32,9 @@ defer says so instead of claiming the whole wait budget; the reason holds only t
 never a provider message.
 
 Exit 75 (`EX_TEMPFAIL`) means "not delivered, new evidence is needed": do **not** retry in a loop and never
-bypass. A wait that ends is never permission; only two quiet snapshots in which the prior mirror `main` push
-run is **registered** and no `push`/`repository_dispatch` run is active release a publication.
+bypass. A wait that ends is never permission; only two snapshots in which the prior mirror `main` push run is
+**registered** release a publication, and for a push that could cancel a run they must also show no active
+`push`/`repository_dispatch` run.
 
 Exit 73 (`EX_CANTCREAT`) is the temp-space preflight (`scripts/lib/tmp-space-preflight.mjs`). It checks free space on
 `os.tmpdir()` and on `TMPDIR` when that is set; `/tmp` is checked too only when `TMPDIR` is unset or empty, so pointing

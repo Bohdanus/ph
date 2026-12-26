@@ -149,9 +149,12 @@ describe('closing a parked photo when the store throws while releasing it', () =
       }),
     } as unknown as ImageBitmap;
     getAssetRegistry().registerBaseline('r1055-last', bitmap);
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => {});
     await act(async () => {
-      await expect(binding.closePhoto(session, async () => 'discard')).rejects.toBe(BOOM);
+      await expect(binding.closePhoto(session, async () => 'discard')).resolves.toMatchObject({ ok: true });
     });
+    expect(reported).toHaveBeenCalledWith(expect.any(String), BOOM);
+    reported.mockRestore();
     expect(result.current.store.getCurrentState().documentId).toBe('uninitialized');
     expect(binding.workspace.getSnapshot().sessions).toHaveLength(0);
   });

@@ -239,9 +239,15 @@ describe('the last photo closes while an import is decoding', () => {
     const before = documentImportRevision();
     wrapper.arm = { type: 'CLOSE_LIVE_DOCUMENT', mode: 'after' };
     const only = env.api().owner.workspace.getSnapshot().sessions[0]!.id;
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => {});
     await act(async () => {
-      await expect(env.api().owner.closePhoto(only, () => Promise.resolve('discard'))).rejects.toBe(wrapper.error);
+      await expect(env.api().owner.closePhoto(only, () => Promise.resolve('discard'))).resolves.toMatchObject({
+        ok: true,
+        activeId: null,
+      });
     });
+    expect(reported).toHaveBeenCalledWith(expect.any(String), wrapper.error);
+    reported.mockRestore();
     expect(documentImportRevision()).toBe(before + 1);
     await decode.release();
     expect(await settle(opened)).toBe(false);

@@ -1,7 +1,7 @@
 // PEWORK-1421 review addition. Current browsers give `dataTransfer.types` as a real array, but older engines gave a
 // DOMStringList, which has `contains` and `item` and no `includes`. The guard once threw on it before cancelling anything, so a
 // file dropped outside the canvas was opened in place of the editor. The canvas's own drop handler still asks with `includes`;
-// this covers the guard's half. The defect is fixed; the file keeps its name.
+// this covers the guard's half.
 import { afterEach, describe, expect, it } from 'vitest';
 import { guardStrayFileDrops } from '../file-drop-guard.ts';
 
