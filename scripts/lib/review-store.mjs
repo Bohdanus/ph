@@ -106,11 +106,15 @@ function preserve(file, packet) {
   else if (old.digest !== packet.digest) keepVersion(folder, packet.id, old.digest, bytes);
 }
 
-/** A new folder survives a power loss only once the folders that name it are synced. */
+/**
+ * A new folder survives a power loss only once the folders that name it are synced. Both are synced on every save, so
+ * a retry after a failed sync does not skip it.
+ */
 function makeFolder(folder) {
-  const first = mkdirSync(folder, { recursive: true, mode: 0o700 });
-  if (!first || process.platform === 'win32') return;
-  for (let made = folder; made.length >= first.length; made = dirname(made)) sync(dirname(made), 'r');
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  if (process.platform === 'win32') return;
+  sync(dirname(folder), 'r');
+  sync(dirname(dirname(folder)), 'r');
 }
 
 export function savePacket(dir, packet) {
