@@ -278,6 +278,40 @@ describe('ordinary Copy', () => {
     expect(used(ledger)).toEqual({ live: 0, pending: 1 });
   });
 
+  it('asks for the pixels alone where the shape is clipped straight into the snapshot', () => {
+    const harness = setup();
+    selectInA(harness);
+    act(() => {
+      const committed = live(harness).selections.find((candidate) => candidate.id === 'selection')!;
+      harness.result.current.dispatch({
+        type: 'COMMIT_SELECTION',
+        payload: {
+          ...committed,
+          geometry: 'polygon',
+          sourceTool: 'magic-wand',
+        },
+      });
+    });
+    const ledger = installLedger(SNAPSHOT);
+
+    expect(copy(harness)).toBe(true);
+    expect(used(ledger)).toEqual({ live: 0, pending: 0 });
+  });
+
+  it('takes its refusal down once a copy fits', () => {
+    const harness = setup();
+    selectInA(harness);
+    const ledger = installLedger(SNAPSHOT);
+    const drain = pressure(ledger, 1);
+    expect(copy(harness)).toBe(false);
+    expect(harness.result.current.status).not.toBeNull();
+
+    drain();
+
+    expect(copy(harness)).toBe(true);
+    expect(harness.result.current.status).toBeNull();
+  });
+
   it('asks for the masks of a feathered rectangle, not for its pixels alone', () => {
     const harness = setup();
     selectInA(harness, 1);

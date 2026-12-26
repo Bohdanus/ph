@@ -340,9 +340,12 @@ async function ownedFromScratch(
   }
 }
 
+/** Retires a raster this replay owns: closes a bitmap, or gives a canvas's backing store back. */
 function closeOwnedBitmap(bitmap: BitmapSource) {
   if (typeof (bitmap as { close?: unknown }).close === 'function') {
     (bitmap as ImageBitmap).close();
+  } else if ('getContext' in bitmap) {
+    releaseCanvas(bitmap as HTMLCanvasElement);
   }
 }
 
