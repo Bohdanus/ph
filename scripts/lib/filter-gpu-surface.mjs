@@ -46,6 +46,8 @@ export const FILTER_GPU_SURFACE_PATTERNS = Object.freeze([
   // Imported by the filter memory plan and the budget-profile digest (PEWORK-1028): the plan's byte
   // arithmetic and the profile's content hash decide admission, so a change to them changes behaviour.
   'src/engine/memory/architecture-workspace-memory-ledger.ts',
+  // Scoped live precompute accepts/refuses results based on the session token (PEWORK-1530).
+  'src/engine/workspace/session-identity.ts',
   'src/util/sha256.ts',
   // The processors, hooks and components below are surface ENTRIES: the import-closure test starts from
   // src/filters/** and the classifier only, so their own imports (contexts, history, UI) are not followed.

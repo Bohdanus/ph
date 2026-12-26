@@ -1,3 +1,10 @@
+import {
+  capturePresentationToken,
+  checkPresentationToken,
+  type PresentationToken,
+  type SessionObservation,
+} from '../engine/workspace/session-identity.ts';
+
 import type { FilterAlgorithm, FilterParams, FilterRaster } from './filter-registry.ts';
 
 /**
@@ -85,4 +92,135 @@ export function takePrecomputedFilterResult(
   if (!sameRasterBytes(entry.input.data, raster.data)) return null;
   pending = null;
   return entry.output;
+}
+
+/** An opaque, one-shot job handle. Only the exact handle returned by offer can take or clear it. */
+export type ScopedPrecomputedFilterHandle = symbol;
+
+export type ScopedPrecomputedOffer =
+  Readonly<{ ok: true; handle: ScopedPrecomputedFilterHandle }> | Readonly<{ ok: false; reason: 'occupied' | 'stale' }>;
+
+export type ScopedPrecomputedTake =
+  | Readonly<{ ok: true; output: Uint8ClampedArray }>
+  | Readonly<{ ok: false; reason: 'missing' | 'foreign' | 'stale' | 'mismatch' }>;
+
+// The scoped path only admits fixed-size, non-shared RGBA8 views. A detached view reports zero bytes.
+function hasScopedBytes(data: Uint8ClampedArray, byteLength: number): boolean {
+  return (
+    data instanceof Uint8ClampedArray &&
+    data.buffer instanceof ArrayBuffer &&
+    !('resizable' in data.buffer && data.buffer.resizable) &&
+    data.byteLength === byteLength
+  );
+}
+
+/**
+ * A bounded slot for a workspace-owned live sliced-filter handover. The caller supplies the
+ * current authoritative session observation at both boundaries. Only one result can be held;
+ * a new job must wait for the owner to consume or clear the previous one.
+ *
+ * The slot does not own memory reservations or workers. A caller must keep its reservation
+ * until its actual computation and transport have drained. A take transfers the output,
+ * whereas clear drops only this slot's references; neither asserts physical reclamation.
+ * The job owner must provide exclusive, immutable input and output bytes from the start of
+ * computation until take or clear. Held views must each occupy their entire backing allocation,
+ * so a tiny raster cannot silently retain an oversized backing buffer. The slot borrows those
+ * arrays: it cannot prove that their
+ * contents were not changed by another alias, and it does not allocate defensive raster copies.
+ * The caller must establish that ownership before connecting this slot to a live commit path.
+ * A refused expected live take must not trigger unadmitted synchronous recomputation.
+ * Historical replay continues to use its explicit processor path, not this live handover.
+ */
+export function createScopedPrecomputedFilterSlot() {
+  let entry: Readonly<{
+    handle: ScopedPrecomputedFilterHandle;
+    token: PresentationToken;
+    result: PrecomputedFilterResult;
+    byteLength: number;
+  }> | null = null;
+
+  return {
+    offer(
+      result: PrecomputedFilterResult,
+      token: PresentationToken,
+      current: SessionObservation | null | undefined
+    ): ScopedPrecomputedOffer {
+      if (entry !== null) return { ok: false, reason: 'occupied' };
+      let captured: PresentationToken;
+      try {
+        if (token.kind !== 'presentation') return { ok: false, reason: 'stale' };
+        captured = capturePresentationToken(token);
+      } catch {
+        return { ok: false, reason: 'stale' };
+      }
+      if (!checkPresentationToken(captured, current).ok) return { ok: false, reason: 'stale' };
+      // Capture the descriptor, not just its mutable reference. The raster bytes themselves
+      // remain borrowed under the custody contract above.
+      const { width, height, data } = result.input;
+      const output = result.output;
+      const byteLength = width * height * 4;
+      if (
+        !Number.isSafeInteger(width) ||
+        !Number.isSafeInteger(height) ||
+        width <= 0 ||
+        height <= 0 ||
+        !Number.isSafeInteger(byteLength) ||
+        !hasScopedBytes(data, byteLength) ||
+        !hasScopedBytes(output, byteLength) ||
+        data.buffer.byteLength !== byteLength ||
+        output.buffer.byteLength !== byteLength ||
+        data.buffer === output.buffer
+      ) {
+        throw new RangeError('The scoped precomputed input and output must be independent, fixed-size RGBA8 rasters.');
+      }
+      const handle = Symbol('precomputed filter job');
+      entry = {
+        handle,
+        token: captured,
+        result: {
+          algorithm: result.algorithm,
+          input: { width, height, data },
+          output,
+          params: Object.freeze({ ...result.params }),
+        },
+        byteLength,
+      };
+      return { ok: true, handle };
+    },
+
+    take(
+      handle: ScopedPrecomputedFilterHandle,
+      current: SessionObservation | null | undefined,
+      algorithm: FilterAlgorithm,
+      raster: FilterRaster,
+      params: FilterParams
+    ): ScopedPrecomputedTake {
+      const held = entry;
+      if (held === null) return { ok: false, reason: 'missing' };
+      if (held.handle !== handle) return { ok: false, reason: 'foreign' };
+      if (!checkPresentationToken(held.token, current).ok) return { ok: false, reason: 'stale' };
+      const result = held.result;
+      if (
+        result.algorithm !== algorithm ||
+        result.input.width !== raster.width ||
+        result.input.height !== raster.height ||
+        !sameParams(result.params, params) ||
+        !hasScopedBytes(result.input.data, held.byteLength) ||
+        !hasScopedBytes(result.output, held.byteLength) ||
+        !hasScopedBytes(raster.data, held.byteLength) ||
+        raster.data.buffer === result.output.buffer ||
+        !sameRasterBytes(result.input.data, raster.data)
+      ) {
+        return { ok: false, reason: 'mismatch' };
+      }
+      entry = null;
+      return { ok: true, output: result.output };
+    },
+
+    clear(handle: ScopedPrecomputedFilterHandle): boolean {
+      if (entry === null || entry.handle !== handle) return false;
+      entry = null;
+      return true;
+    },
+  };
 }

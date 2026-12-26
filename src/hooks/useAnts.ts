@@ -46,6 +46,17 @@ export type AntsProps = {
 
 type Outline = { bounds: Pos; path?: Path2D };
 
+function hasUsableBounds({ x, y, width, height }: Pos, allowLine: boolean): boolean {
+  return (
+    [x, y, width, height, x + width, y + height].every(Number.isFinite) &&
+    (allowLine ? width >= 0 && height >= 0 && (width > 0 || height > 0) : width > 0 && height > 0)
+  );
+}
+
+function isFinitePoint({ x, y }: Point): boolean {
+  return Number.isFinite(x) && Number.isFinite(y);
+}
+
 // Use an overlay owned by this hook: clearing an outline also clears its interior.
 export function useMarchingAnts({ overlayRef, containerRef, scaleRef, viewZoomRef }: AntsProps) {
   const animationIdRef = useRef<number | null>(null);
@@ -113,6 +124,10 @@ export function useMarchingAnts({ overlayRef, containerRef, scaleRef, viewZoomRe
   };
 
   const schedule = (outline: Outline, grabCursor = false) => {
+    if (!hasUsableBounds(outline.bounds, outline.path !== undefined && !grabCursor)) {
+      clear();
+      return;
+    }
     outlineRef.current = outline;
     cursorContainerRef.current?.classList.remove('cursor-grab');
     cursorContainerRef.current = grabCursor ? (containerRef?.current ?? null) : null;
@@ -124,12 +139,27 @@ export function useMarchingAnts({ overlayRef, containerRef, scaleRef, viewZoomRe
 
   const draw = (layer: Layer, posPatch?: Partial<Pos>) => {
     const position = { ...layer.pos, ...posPatch };
-    if (isIdentityAffineTransform(getLayerAffineTransform(layer))) {
+    if (!hasUsableBounds(position, false)) {
+      clear();
+      return;
+    }
+    const transform = getLayerAffineTransform(layer);
+    if (isIdentityAffineTransform(transform)) {
       schedule({ bounds: position }, true);
       return;
     }
 
+    // A collapsed affine rectangle can have a nonempty axis-aligned bounding box (a diagonal line).
+    const determinant = transform.a * transform.d - transform.b * transform.c;
+    if (!Number.isFinite(determinant) || determinant === 0) {
+      clear();
+      return;
+    }
     const corners = getLayerPresentationCorners(layer, position);
+    if (!corners.every(isFinitePoint)) {
+      clear();
+      return;
+    }
     const path = new Path2D();
     path.moveTo(corners[0].x, corners[0].y);
     for (const corner of corners.slice(1)) path.lineTo(corner.x, corner.y);
@@ -157,7 +187,7 @@ export function useMarchingAnts({ overlayRef, containerRef, scaleRef, viewZoomRe
 
   // Closed by default for polygon/freehand selections; open paths support drafts.
   const drawPoints = (points: readonly Point[], closed = true) => {
-    if (points.length < 2) {
+    if (points.length < 2 || !points.every(isFinitePoint)) {
       clear();
       return;
     }
