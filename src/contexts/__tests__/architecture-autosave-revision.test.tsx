@@ -377,6 +377,96 @@ describe('control', () => {
   });
 });
 
+describe('PEWORK-1640: autosave while accepted edits keep advancing', () => {
+  it('baseline: repeated edits before encode completion preserve only the original checkpoint until edits pause', async () => {
+    storeState.branchRevision = 1;
+    const p = await storedAThenB();
+    const original = world.slot;
+    const startedAt = Date.now();
+    const edits = ['B', 'C', 'B', 'C', 'B', 'C', 'X'] as const;
+    const encodes = edits.map(() => gate());
+    world.encodeGates.push(...encodes);
+
+    await p.show(edits[0], { branchRevision: 2, historyIndex: 2 });
+    await advance(11_000);
+    for (const [index, edit] of edits.entries()) {
+      expect(layersMock).toHaveBeenCalledTimes(index + 2);
+      expect(savePsdMock).toHaveBeenCalledTimes(index + 2);
+      expect(savePsdMock.mock.calls[index + 1]?.[0]).toEqual({ tag: edit });
+
+      const next = edits[index + 1];
+      if (next === undefined) break;
+      const nextCursor = index + 3;
+      await p.show(next, { branchRevision: nextCursor, historyIndex: nextCursor });
+      await advance(11_000);
+      expect(layersMock).toHaveBeenCalledTimes(index + 2);
+      expect(savePsdMock).toHaveBeenCalledTimes(index + 2);
+      encodes[index]!.release();
+      await flush();
+      expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
+      expect(world.slot).toBe(original);
+    }
+
+    expect(Date.now() - startedAt).toBe(edits.length * 11_000);
+    expect(world.writes).toEqual(['A']);
+    const latestWrite = gate();
+    world.writeGates.push(latestWrite);
+    encodes.at(-1)!.release();
+    await flush();
+    expect(saveAutosaveMock).toHaveBeenCalledTimes(2);
+    const latest = saveAutosaveMock.mock.lastCall?.[0] as AutosaveRecord;
+    expect(latest.metadata).toMatchObject({
+      documentId: 'doc-1',
+      documentRevision: 1,
+      branchRevision: 8,
+      historyIndex: 8,
+    });
+    expect(tagOf(latest)).toBe('X');
+    expect(world.slot).toBe(original);
+
+    latestWrite.release();
+    await flush();
+    await advance(22_000);
+    expect(world.slot).toBe(latest);
+    expect(world.writes).toEqual(['A', 'X']);
+    expect(savePsdMock).toHaveBeenCalledTimes(8);
+    expect(saveAutosaveMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses a provisional navigation after an overtaken encode and resumes on rollback to the accepted edit', async () => {
+    storeState.branchRevision = 1;
+    const p = await storedAThenB();
+    const encode = gate();
+    world.encodeGates.push(encode);
+    await p.show('B', { branchRevision: 2 });
+    await advance(11_000);
+    await p.show('C', { branchRevision: 3 });
+    await advance(11_000);
+
+    const unexpectedEncode = gate();
+    world.encodeGates.push(unexpectedEncode);
+    pendingFlag.value = true;
+    await p.show('OLD');
+    encode.release();
+    await flush();
+    await advance(22_000);
+    expect(layersMock).toHaveBeenCalledTimes(2);
+    expect(savePsdMock).toHaveBeenCalledTimes(2);
+    expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
+    expect(slotState()).toEqual(['A', 1]);
+
+    unexpectedEncode.release();
+    pendingFlag.value = false;
+    await p.show('C');
+    await advance(11_000);
+    expect(layersMock).toHaveBeenCalledTimes(3);
+    expect(savePsdMock).toHaveBeenCalledTimes(3);
+    expect(world.writes).toEqual(['A', 'C']);
+    expect(slotState()).toEqual(['C', 3]);
+    expect(world.slot?.metadata).toMatchObject({ documentRevision: 1, branchRevision: 3 });
+  });
+});
+
 describe('contract: a withdrawn state is not written before its transaction starts', () => {
   it('checkpoint 2: B withdrawn while it is being encoded is never written; the slot keeps A', async () => {
     const p = await storedAThenB();
