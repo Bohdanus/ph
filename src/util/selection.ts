@@ -614,7 +614,8 @@ function requireSelectionCanvasContext(canvas: ClipboardCanvas, operation: strin
  * consumed through a null check: `copySelection` and `layerViaCopy` in
  * `src/contexts/useSelectionClipboard.ts` both return `false` when the snapshot is null.
  * So `null` is a real in-band channel on this path, and the named error is logged to
- * keep the cause readable instead of surfacing as a bare `null`.
+ * keep the cause readable instead of surfacing as a bare `null`. The canvas made for the
+ * copy is given back first, since no caller will ever hold it.
  *
  * The bitmap-only wrappers `copyPolygonToCanvas` / `copyFeatheredPolygonToCanvas` cannot
  * use it. Their return value is committed as a layer's `tmpCanvas` with no null check
