@@ -20,6 +20,8 @@ const isOpaqueRaster = (raster: BitmapSource): boolean | undefined => {
   if (known !== undefined) return known;
 
   const { width, height } = raster;
+  // A closed bitmap has no size: there is nothing to read, so nothing is known.
+  if (!(width >= 1 && height >= 1)) return undefined;
   const rows = Math.max(1, Math.min(height, Math.floor(SCAN_PIXELS / width)));
   let band: OffscreenCanvas | null = null;
   let opaque = true;

@@ -410,7 +410,7 @@ to the refusal above for the Eraser and the Magic Eraser only:
   stays the Background. The colour is captured when the stroke starts and recorded in the action
   (`EraserToolArgs.backgroundPaint`), so replay never reads the current swatch.
 - **Which layer is the Background:** the bedrock layer, when what it was created from is fully
-  opaque (`isBackgroundLayer()`). Photoshop gives a new document with Transparent contents, and an
+  opaque (`readBacking()`). Photoshop gives a new document with Transparent contents, and an
   opened image with transparency, an ordinary layer instead.
 - **Magic Eraser on the Background:** one click makes it an ordinary layer and erases the matched
   region in a single History state: a `new layer` entry naming the Background's own id, holding the
