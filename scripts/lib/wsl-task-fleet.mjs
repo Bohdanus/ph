@@ -96,6 +96,12 @@ function pointerPath(base, value) {
   return posix.isAbsolute(value) ? value : base + '/' + value;
 }
 
+function pointedGitDir(file, base, mounts, io) {
+  const pointer = nativePointer(file, mounts, io);
+  if (!pointer?.startsWith('gitdir: ')) throw new Error('invalid native Git directory pointer');
+  return pointerPath(base, pointer.slice(8));
+}
+
 function commonDirOf(gitDir, mounts, io) {
   assertNativePath(gitDir, mounts, io);
   const common = nativePointer(gitDir + '/commondir', mounts, io);
@@ -131,9 +137,7 @@ export function assertNativeWslCaller(
     if (stat) {
       let gitDir = dotGit;
       if (stat.isFile()) {
-        const pointer = nativePointer(dotGit, mounts, io);
-        if (!pointer?.startsWith('gitdir: ')) throw new Error('invalid native Git directory pointer');
-        gitDir = pointerPath(directory, pointer.slice(8));
+        gitDir = pointedGitDir(dotGit, directory, mounts, io);
       } else if (!stat.isDirectory()) {
         throw new Error('invalid native Git directory');
       }
@@ -241,7 +245,11 @@ export function assertNativeWslCheckout(
       return path;
     };
     override('GIT_WORK_TREE');
-    const gitDir = override('GIT_DIR');
+    let gitDir = override('GIT_DIR');
+    // `GIT_DIR=.git` in a linked worktree names the pointer file, which Git follows.
+    if (gitDir && ifReadable(() => io.statSync(gitDir))?.isFile()) {
+      gitDir = pointedGitDir(gitDir, posix.dirname(gitDir), mounts, io);
+    }
     const found = gitDir
       ? commonDirOf(gitDir, mounts, io)
       : assertNativeWslCaller(base, { wsl, io, mountInfo: info, env: {}, requireCheckout: false })?.commonDir;

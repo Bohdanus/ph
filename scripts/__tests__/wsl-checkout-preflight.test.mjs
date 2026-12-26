@@ -152,6 +152,18 @@ describe('the WSL checkout preflight', () => {
     }
   });
 
+  it('follows a GIT_DIR that names the pointer file of a linked worktree, and checks where it leads', () => {
+    const linked = clone({
+      '/task': 'dir',
+      '/task/.git': `gitdir: ${roster}/good\n`,
+      [`${roster}/good/commondir`]: '../..\n',
+    });
+    expect(check(linked, { cwd: '/task', env: { GIT_DIR: '.git' } }).error).toBeNull();
+    const astray = check({ ...linked, '/task/.git': 'gitdir: /mnt/c/g\n' }, { cwd: '/task', env: { GIT_DIR: '.git' } });
+    expect(astray.error?.message).toMatch(/stopped before running Git/);
+    expect(astray.io.foreign).toEqual([]);
+  });
+
   it.each([
     [{ GIT_DIR: '/mnt/c/repo/.git' }],
     [{ GIT_COMMON_DIR: '/mnt/c/common' }],
