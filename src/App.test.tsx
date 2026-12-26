@@ -1,8 +1,10 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { compile } from 'tailwindcss';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import App from './App';
 import { setViewportWidth } from './test/setup.ts';
+import { edgePlacement } from './util/edge-placement.ts';
 import type { useScreenMode } from './contexts/ScreenMode.tsx';
 
 const dispatch = vi.hoisted(() => vi.fn());
@@ -30,7 +32,13 @@ const screenModeHandle = vi.hoisted(() => ({ current: null as null | ReturnType<
 vi.mock('./components/Menu/Menu', () => ({ default: () => <div>Menu</div> }));
 vi.mock('./components/Footer/Footer', () => ({ default: () => <div>Footer</div> }));
 vi.mock('./components/SidebarLeft/SidebarLeft', () => ({ default: () => <div>SidebarLeft</div> }));
-vi.mock('./components/SidebarRight/SidebarRight', () => ({ default: () => <div>SidebarRight</div> }));
+const sidebarCrash = vi.hoisted(() => ({ on: false }));
+vi.mock('./components/SidebarRight/SidebarRight', () => ({
+  default: () => {
+    if (sidebarCrash.on) throw new Error('the dock failed');
+    return <div>SidebarRight</div>;
+  },
+}));
 vi.mock('./components/Main/Main.tsx', () => ({ default: () => <div>Main</div> }));
 // Reports the props it was handed, so the surface flags `AppContainer` owns are observable
 // without mounting the real mobile tree.
@@ -381,5 +389,90 @@ describe('a file dragged where nothing takes it', () => {
     }
     expect(drag(place('div'), ['application/x-layer-id'])).toEqual({ left: true, cursor: 'copy' });
     expect(drag(place('input', { type: 'file', disabled: '' }))).toEqual({ left: false, cursor: 'none' });
+  });
+});
+
+/**
+ * PEWORK-1421: a full-height dock ends above the photo notices. The dock reaches down over the footer row, where a notice is
+ * drawn; while one is up the shell moves the dock's bottom edge up a row, so the notice and the dock's bottom buttons are both in
+ * reach. jsdom has no layout, so the rule is held where it can be: the class the shell gives its grid in each state of the
+ * document and tool, and the cascade of the stylesheet Tailwind builds from exactly those classes. e2e/pressure-close-shell.spec.ts
+ * measures what covers what.
+ */
+const DOCK_RULE = '[&:has([data-photo-notice])>#right-panel]:[grid-row:3/4]';
+
+function shellGrid(container: HTMLElement) {
+  return container.firstElementChild as HTMLElement;
+}
+
+describe('the dock above photo notices', () => {
+  beforeEach(() => {
+    useStoreMock.mockImplementation(() => [storeState, dispatch]);
+    localStorage.clear();
+    localStorage.setItem('lightshopy_landing_viewed', 'true');
+    setViewportWidth(1280, 800);
+  });
+
+  afterEach(() => {
+    storeState.hasImage = false;
+    storeState.toolName = 'reposition';
+    sidebarCrash.on = false;
+    vi.restoreAllMocks();
+    document.head.querySelectorAll('style[data-dock-test]').forEach((style) => style.remove());
+  });
+
+  it('is in the shell grid whether or not a photo and a tool are there, because the dock is always the full height', () => {
+    for (const [hasImage, toolName] of [
+      [false, 'reposition'],
+      [false, ''],
+      [true, ''],
+      [true, 'reposition'],
+    ] as const) {
+      storeState.hasImage = hasImage;
+      storeState.toolName = toolName;
+      const { container, unmount } = render(<App />);
+      expect(shellGrid(container).className, `image ${hasImage}, tool "${toolName}"`).toContain(DOCK_RULE);
+      unmount();
+    }
+  });
+
+  it('keeps the stand-in for a dock that failed on the same full-height rows', () => {
+    storeState.hasImage = true;
+    storeState.toolName = 'reposition';
+    sidebarCrash.on = true;
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { container } = render(<App />);
+    const fallback = screen.getByTestId('error-boundary-fallback');
+    expect(shellGrid(container).contains(fallback)).toBe(true);
+    for (const token of edgePlacement('right', 'full').split(/\s+/)) expect(fallback.className).toContain(token);
+    expect(fallback.className).not.toContain(edgePlacement('right', 'bottom'));
+  });
+
+  it('moves the dock from the rows 3 to 5 to the row 3 while a notice is in the footer, and back when it goes', async () => {
+    storeState.hasImage = true;
+    storeState.toolName = 'reposition';
+    const { container } = render(<App />);
+    const grid = shellGrid(container);
+    const dock = grid.appendChild(document.createElement('aside'));
+    dock.id = 'right-panel';
+    const placement = edgePlacement('right', 'full');
+    dock.className = placement;
+
+    const compiler = await compile('@tailwind utilities;');
+    const style = document.head.appendChild(document.createElement('style'));
+    style.setAttribute('data-dock-test', '');
+    style.textContent = compiler.build([...grid.className.split(/\s+/), ...placement.split(/\s+/)].filter(Boolean));
+
+    const footer = grid.querySelector('[data-chrome="footer"]')!;
+    const row = () => getComputedStyle(dock).getPropertyValue('grid-row');
+    expect(row()).toBe('3/5');
+    const notice = footer.appendChild(document.createElement('div'));
+    notice.setAttribute('data-photo-notice', '');
+    expect(row()).toBe('3/4');
+    notice.remove();
+    expect(row()).toBe('3/5');
+    // Only a notice marks it: any other element in the footer leaves the dock where it is.
+    footer.appendChild(document.createElement('div')).setAttribute('role', 'alert');
+    expect(row()).toBe('3/5');
   });
 });
