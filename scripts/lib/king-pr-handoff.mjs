@@ -10,7 +10,8 @@
 //   priority?: 'P0'..'P3'
 // }
 // A ticket is recognised by the exact line `PR-Intake-Key: <key>`, never by its title. Any other card that names
-// the PR holds a new ticket back until the lead lists it in `distinctFrom`.
+// the PR, a ticket for another scope included, holds a new ticket back until the lead lists it in `distinctFrom`.
+// Notes go into a card's body: commit ids in `evidence` would make the dispatch check treat the card as delivered.
 import { classifyOpenPullRequests, REPOSITORY } from './king-pr-intake.mjs';
 
 export const MAX_SNAPSHOT_AGE_MS = 30 * 60_000;
@@ -24,6 +25,14 @@ const KEY = /^bohdanus\/ph#([1-9][0-9]{0,5}):PEWORK-(?:[1-9][0-9]{0,15}|R7)(?:\/
 const ACTIVE_STATES = new Set(['Claimed', 'In progress', 'Ready for publication']);
 const MODES = { 'actionable-unowned-lead': 'deliver', 'actionable-draft-review-lead': 'review' };
 const CREATE_LOCK = 'king-work-item-create';
+// The words the documented picking query skips a card for (docs/SUPABASE-WORKFLOW.md).
+const UNPICKABLE = /\bhold\b|not eligible|ineligible|withdrawn/i;
+// Card references, spelled once for the card query and for the reader of its result. Over-matching only holds a
+// ticket back. Postgres writes the start of a word \m, JavaScript \b. A dash joins numbers only when tight.
+const PR_LINK = String.raw`(?:bohdanus/ph#|pull/)([0-9]{1,6})`;
+const PR_WORD = String.raw`(?:PRs?|pull[\s-]+requests?)[\s:#([-]*`;
+const PR_LIST = String.raw`[0-9]{1,6}(?:(?:\s*(?:[/,+&]|and|or)\s*|[-–])(?:PRs?)?\s*#?\s*[0-9]{1,6})*`;
+const SQL_REFERENCE = PR_LINK.replace('([0-9]{1,6})', '[0-9]{1,6}') + '|' + String.raw`\m` + PR_WORD + PR_LIST;
 
 function invalid(label) {
   throw new TypeError('Invalid ' + label + '.');
@@ -37,12 +46,16 @@ function array(value, label) {
   return value;
 }
 
-/** PR numbers a card names, including compact lists such as "PR55/57". Over-matching only holds a ticket back. */
+/** PR numbers a card names, lists such as "PR55/57" and ranges such as "PRs 6-9" included. */
 export function referencedPullRequests(text) {
   const found = new Set();
-  for (const match of text.matchAll(/bohdanus\/ph\/pull\/([0-9]{1,6})/gi)) found.add(Number(match[1]));
-  for (const match of text.matchAll(/\bPRs?[ -]?#?([0-9]{1,6}(?:\s*(?:[/,+&]|and)\s*(?:PR)?#?[0-9]{1,6})*)/gi)) {
+  for (const match of text.matchAll(new RegExp(PR_LINK, 'gi'))) found.add(Number(match[1]));
+  for (const match of text.matchAll(new RegExp(String.raw`\b` + PR_WORD + '(' + PR_LIST + ')', 'gi'))) {
     for (const digits of match[1].match(/[0-9]+/g)) found.add(Number(digits));
+    if (!/^(?:PRs|pull[\s-]+requests)/i.test(match[0])) continue;
+    for (const [, low, high] of match[1].matchAll(/([0-9]+)[-–]#?([0-9]+)/g)) {
+      for (let n = Number(low) + 1; n < Number(high) && Number(high) - Number(low) <= 50; n += 1) found.add(n);
+    }
   }
   return found;
 }
@@ -144,12 +157,13 @@ function ticket({ number, row, lead, key, mode, distinct, priority }) {
     `PR-Intake-Head: ${key}@${row.headSha}`,
     `PR-Intake-Mode: ${key} ${mode}`,
   ].join('\n');
+  const points = Array.from(title);
   return {
     kind: 'create',
     number,
     key,
     mode,
-    title: title.length > 120 ? title.slice(0, 117).trimEnd() + '...' : title,
+    title: points.length > 120 ? points.slice(0, 117).join('').trimEnd() + '...' : title,
     body,
   };
 }
@@ -161,7 +175,13 @@ export function planPullRequestHandoff(input, { now = Date.now() } = {}) {
   if (!/^P[0-3]$/.test(priority)) invalid('priority');
   const pulls = array(input.pullRequests, 'pullRequests');
   const cards = array(input.cards, 'cards').map(normalizeCard);
-  const evidence = new Map(array(input.evidence, 'evidence').map((row) => [record(row, 'evidence row').number, row]));
+  const evidence = new Map();
+  for (const row of array(input.evidence, 'evidence')) {
+    record(row, 'evidence row');
+    // A number typed as text would otherwise match no pull request and be dropped without a word.
+    if (!Number.isSafeInteger(row.number) || row.number <= 0) invalid('evidence number');
+    evidence.set(row.number, row);
+  }
   if (evidence.size !== input.evidence.length) invalid('evidence: one row per pull request');
   const acquiredAt = Date.parse(input.acquiredAt);
   const reasons = [];
@@ -216,9 +236,20 @@ export function planPullRequestHandoff(input, { now = Date.now() } = {}) {
   const held = [];
   const skipped = [];
   const stamp = new Date(acquiredAt).toISOString();
-  const note = (card, key, type, marker, lines) => {
-    if (!card.lines.has(marker))
-      actions.push({ kind: 'note', note: type, code: card.code, key, marker, text: [marker, ...lines].join('\n') });
+  const noted = (card, type, key, headSha, lines, { message, once = false } = {}) => {
+    const marker = `PR-Intake-Note: ${type} ${key}@${headSha}` + (once ? '' : ' ' + stamp);
+    if (card.lines.has(marker)) return;
+    // The message goes first: if only one of the two lands, the next run still sees what is left to do.
+    if (message && UUID.test(card.owner ?? ''))
+      actions.push({
+        kind: 'route',
+        code: card.code,
+        to: card.owner,
+        dedupeKey: `pr-intake:${type}:${key}@${headSha}`,
+        subject: message + ' under ' + card.code,
+        body: lines.join('\n') + '\nNo claim or state was changed.',
+      });
+    actions.push({ kind: 'note', note: type, code: card.code, key, marker, text: [marker, ...lines].join('\n') });
   };
   for (const row of report.rows) {
     const { number, headSha } = row;
@@ -226,24 +257,48 @@ export function planPullRequestHandoff(input, { now = Date.now() } = {}) {
       for (const [key, entry] of card.keys) {
         if (entry.number !== number) continue;
         if (entry.head !== headSha) {
-          note(card, key, 'head', `PR-Intake-Note: head ${key}@${headSha} ${stamp}`, [
-            `PR${number} moved from ${entry.head} to ${headSha}. Review, test and readiness evidence recorded for the old head does not cover the new one.`,
-            `PR-Intake-Head: ${key}@${headSha}`,
-          ]);
-          if (UUID.test(card.owner ?? ''))
-            actions.push({
-              kind: 'route',
-              code: card.code,
-              to: card.owner,
-              dedupeKey: 'pr-intake:head:' + key + '@' + headSha,
-              subject: `PR${number} head changed under ${card.code}`,
-              body: `The head is now ${headSha}. Evidence recorded for ${entry.head} does not cover it. No claim or state was changed.`,
-            });
-        } else if (row.disposition === 'known-delivered-or-superseded') {
+          noted(
+            card,
+            'head',
+            key,
+            headSha,
+            [
+              `PR${number} moved from ${entry.head} to ${headSha}. Review, test and readiness evidence recorded for the old head does not cover the new one.`,
+              `PR-Intake-Head: ${key}@${headSha}`,
+            ],
+            { message: `PR${number} head changed` }
+          );
+        }
+        if (entry.mode === 'deliver' && row.draft === true && card.state !== 'Done') {
+          noted(
+            card,
+            'draft',
+            key,
+            headSha,
+            [
+              `PR${number} is a draft again. This replaces "deliver" above: review only, and do not land or publish it.`,
+              `PR-Intake-Mode: ${key} review`,
+            ],
+            { message: `PR${number} is a draft again` }
+          );
+        }
+        if (row.disposition === 'known-delivered-or-superseded' && entry.head === headSha) {
           const proof = row.delivery;
-          note(card, key, 'delivered', `PR-Intake-Note: delivered ${key}@${headSha}`, [
-            `${proof.kind} by ${proof.commitSha} on both mains. Scope ${proof.scopeReceipt}; review ${proof.reviewReceipt}; CI ${proof.ciReceipt}. The card owner decides its state.`,
-          ]);
+          // One PR can carry several scopes, so a proof counts only for the ticket it names.
+          if (evidence.get(number).delivery.key !== key) {
+            held.push({ number, key, reason: 'delivery-proof-names-another-scope', cards: [card.code] });
+            continue;
+          }
+          noted(
+            card,
+            'delivered',
+            key,
+            headSha,
+            [
+              `${proof.kind} by ${proof.commitSha} on both mains. Scope ${proof.scopeReceipt}; review ${proof.reviewReceipt}; CI ${proof.ciReceipt}. The card owner decides its state.`,
+            ],
+            { once: true }
+          );
         }
       }
     }
@@ -264,14 +319,19 @@ export function planPullRequestHandoff(input, { now = Date.now() } = {}) {
       continue;
     }
     const existing = cards.find((card) => card.keys.has(key));
-    // Cards that carry another scope of this PR: keyed tickets, and any the reviewer named that nobody is working.
-    const otherScope = cards.filter(
-      (card) =>
-        card.code !== parentCode &&
-        ([...card.keys.values()].some((entry) => entry.number === number) ||
-          (distinct.has(card.code) && card.custody !== 'active'))
+    // Cards the reviewer named as another scope. A card someone is working cannot be named away unless it is a
+    // ticket of this planner's, whose key already says which scope it holds.
+    const withheld = new Set(
+      cards
+        .filter(
+          (card) =>
+            card.code !== parentCode &&
+            distinct.has(card.code) &&
+            (card.custody !== 'active' || [...card.keys.values()].some((entry) => entry.number === number))
+        )
+        .map((card) => card.code)
     );
-    const withheld = new Set(otherScope.map((card) => card.code));
+    if (existing) withheld.add(existing.code);
     const unreviewed = cards
       .filter((card) => card.code !== parentCode && card.refs.has(number) && !withheld.has(card.code))
       .map((card) => card.code);
@@ -285,26 +345,41 @@ export function planPullRequestHandoff(input, { now = Date.now() } = {}) {
     ).rows[0];
     const mode = MODES[probe.disposition];
     const lead = probe.lead ?? probe.reviewLead;
-    if (existing) {
+    if (!mode) {
+      skipped.push({
+        number,
+        disposition: existing ? 'ticket-exists' : probe.disposition,
+        reason: probe.reason,
+        cards: [...withheld],
+      });
+      continue;
+    }
+    const action = ticket({ number, row, lead, key, mode, distinct, priority });
+    if (UNPICKABLE.test(action.body)) {
+      // The picking query would skip the ticket forever, so say so instead of creating it.
+      held.push({ number, key, reason: 'wording-would-hide-the-ticket', cards: [] });
+    } else if (!existing) {
+      actions.push(action);
+    } else {
       const entry = existing.keys.get(key);
-      if (mode === 'deliver' && entry.mode === 'review' && entry.head === headSha && existing.custody !== 'active') {
-        note(existing, key, 'promote', `PR-Intake-Note: ready ${key}@${headSha}`, [
-          `PR${number} is no longer a draft at the reviewed head and a bounded delivery scope is verified: ${lead.scope}`,
+      if (!(mode === 'deliver' && entry.mode === 'review' && entry.head === headSha)) {
+        skipped.push({ number, disposition: 'ticket-exists', reason: probe.reason, cards: [existing.code] });
+      } else if (existing.state !== 'Proposed' || existing.custody !== 'unowned') {
+        // A claimed or finished review ticket cannot be handed out again from here, and a second one would be a copy.
+        held.push({ number, key, reason: 'ready-but-ticket-not-open', cards: [existing.code] });
+      } else {
+        noted(existing, 'ready', key, headSha, [
+          `PR${number} is no longer a draft. This replaces "review only" above: deliver this scope at ${headSha}: ${lead.scope}`,
           `PR-Intake-Mode: ${key} deliver`,
         ]);
-      } else {
-        skipped.push({ number, disposition: 'ticket-exists', reason: probe.reason, cards: [existing.code] });
       }
-    } else if (mode) {
-      actions.push(ticket({ number, row, lead, key, mode, distinct, priority }));
-    } else {
-      skipped.push({ number, disposition: probe.disposition, reason: probe.reason, cards: [...withheld] });
     }
   }
   for (const card of cards) {
     for (const [key, entry] of card.keys) {
       // Closed is not proof of delivery or replacement, so this only asks for that proof.
-      if (!open.has(entry.number)) held.push({ number: entry.number, key, reason: 'pr-not-open', cards: [card.code] });
+      if (!open.has(entry.number) && card.state !== 'Done')
+        held.push({ number: entry.number, key, reason: 'pr-not-open', cards: [card.code] });
     }
   }
   return { status: 'planned', reasons: report.refsPaired ? [] : ['main-tips-differ'], actions, held, skipped };
@@ -317,12 +392,11 @@ export function handoffCardsSql(parentCodes = []) {
   return [
     "select json_build_object('cardTotal', count(*), 'cards', coalesce(json_agg(json_build_object(",
     "  'code', code, 'state', state, 'attempt', attempt, 'owner', owner_agent_id, 'text', text) order by id), '[]'::json))",
-    'from (select id, code, state, attempt, owner_agent_id, (',
-    "  select coalesce(string_agg(line, E'\\n' order by n), '')",
-    "  from unnest(string_to_array(title || E'\\n' || body || E'\\n' || coalesce(evidence, ''), E'\\n'))",
-    '    with ordinality u(line, n)',
-    "  where line ~* '(/pull/[0-9]|\\mPRs?[ -]?#?[0-9]|^PR-Intake-)') as text",
-    '  from work_items) c',
+    "from (select id, code, state, attempt, owner_agent_id, concat_ws(E'\\n',",
+    `    (select string_agg(m[1], E'\\n') from regexp_matches(whole, ${literal(SQL_REFERENCE)}, 'gi') m),`,
+    "    (select string_agg(line, E'\\n' order by n) from unnest(string_to_array(whole, E'\\n'))",
+    "       with ordinality u(line, n) where line like 'PR-Intake-%')) as text",
+    "  from (select *, title || E'\\n' || body || E'\\n' || coalesce(evidence, '') as whole from work_items) w) c",
     "where text <> ''" + (parents ? ' or code in (' + parents + ')' : '') + ';',
   ].join('\n');
 }
@@ -354,15 +428,15 @@ export function handoffSql(action, agentId) {
   }
   if (action.kind === 'note') {
     return [
-      `update work_items set evidence = coalesce(evidence, '') || E'\\n\\n' || ${literal(action.text)}, updated_at = now()`,
-      `where code = ${literal(action.code)} and not (${hasLine('evidence', action.marker)})`,
+      `update work_items set body = body || E'\\n\\n' || ${literal(action.text)}, updated_at = now()`,
+      `where code = ${literal(action.code)} and not (${hasLine('body', action.marker)})`,
       'returning code;',
     ].join('\n');
   }
   if (action.kind === 'route') {
     return (
       `select (post_message_once(${literal(action.dedupeKey)}, ${agent}, 'agent', ${literal(action.to)}::uuid, null, ` +
-      `'UPDATE', ${literal(action.subject)}, ${literal(action.body)}, ${literal(action.code)}, null)).code;`
+      `'UPDATE', ${literal(action.subject)}, ${literal(action.body)}, ${literal(action.code)}, null, null)).code;`
     );
   }
   return invalid('action');

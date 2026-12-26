@@ -64,11 +64,21 @@ const lead = (n, { head = sha(n), ...extra } = {}) => ({
   },
 });
 
-/** King as the SQL treats it: a create is refused by an exact key line, a note by its marker, a message by its key. */
+const unquote = (text) => text.replaceAll("''", "'");
+
+/**
+ * King as the printed SQL treats it. It reads each guard out of the statement, so a statement that lost its guard
+ * writes twice here too, and it applies a note to the column the statement names.
+ */
 function mockKing(cards = [{ code: PARENT, state: 'Review', owner: null, body: 'Parent work.' }]) {
   const rows = cards.map((card) => ({ attempt: 1, title: '', body: '', evidence: '', ...card }));
-  const messages = new Map();
+  const messages = new Set();
   let next = 9000;
+  const lines = (row, column) => row[column].split('\n');
+  const guard = (sql, column) => {
+    const found = new RegExp("'((?:[^']|'')*)' = any\\(string_to_array\\(coalesce\\(" + column + ',').exec(sql);
+    return found && unquote(found[1]);
+  };
   return {
     rows,
     messages,
@@ -94,19 +104,26 @@ function mockKing(cards = [{ code: PARENT, state: 'Review', owner: null, body: '
     apply(actions) {
       const written = [];
       for (const action of actions) {
+        const sql = handoffSql(action, AGENT);
         const row = rows.find((candidate) => candidate.code === action.code);
         if (action.kind === 'create') {
-          if (rows.some((r) => r.body.split('\n').includes('PR-Intake-Key: ' + action.key))) continue;
+          const line = guard(sql, 'w\\.body');
+          if (line && rows.some((r) => lines(r, 'body').includes(line))) continue;
+          const state = new RegExp("'([^']+)', '" + AGENT + "'::uuid").exec(sql)[1];
           const code = 'PEWORK-' + ++next;
-          rows.push({ code, state: 'Proposed', owner: null, attempt: 0, evidence: '', ...action, code });
+          rows.push({ code, state, owner: null, attempt: 0, title: action.title, body: action.body, evidence: '' });
           written.push(code);
         } else if (action.kind === 'note') {
-          if (row.evidence.split('\n').includes(action.marker)) continue;
-          row.evidence += '\n\n' + action.text;
+          const column = /^update work_items set (\w+) = /.exec(sql)[1];
+          const line = guard(sql, column);
+          if (line && lines(row, column).includes(line)) continue;
+          row[column] += '\n\n' + action.text;
           written.push(row.code);
-        } else if (!messages.has(action.dedupeKey)) {
-          messages.set(action.dedupeKey, action);
-          written.push(action.dedupeKey);
+        } else {
+          const dedupe = unquote(/post_message_once\('((?:[^']|'')*)'/.exec(sql)[1]);
+          if (messages.has(dedupe)) continue;
+          messages.add(dedupe);
+          written.push(dedupe);
         }
       }
       return written;
@@ -135,28 +152,36 @@ describe('PR handoff to King replenishment (PEWORK-1534)', () => {
     assert.deepEqual([king.rows[1].state, king.rows[1].owner], ['Proposed', null]);
   });
 
-  it('gives two scopes of one PR two tickets', () => {
+  it('gives two scopes of one PR two tickets, only when the reviewer names the first one', () => {
     const king = mockKing();
     king.apply(plan(king, [pull(7)], [lead(7, { scopeId: 'brush' })]).actions);
-    const second = plan(king, [pull(7)], [lead(7, { scopeId: 'history' })]);
+    // Without the acknowledgement the second lead may be the same work under another name.
+    const unstated = plan(king, [pull(7)], [lead(7, { scopeId: 'history' })]);
+    assert.deepEqual([unstated.actions, unstated.held[0].cards], [[], ['PEWORK-9001']]);
+    Object.assign(king.rows[1], { state: 'In progress', owner: OWNER });
+    const second = plan(king, [pull(7)], [lead(7, { scopeId: 'history', distinctFrom: ['PEWORK-9001'] })]);
     assert.deepEqual(
       second.actions.map((action) => action.key),
       [key(7, 'history')]
     );
   });
 
-  it('records a changed head once on the card and its owner, without touching claim or state', () => {
+  it('records a changed head once on the card and its owner, without touching claim, state or evidence', () => {
     const king = mockKing();
     king.apply(plan(king, [pull(7)], [lead(7)]).actions);
     Object.assign(king.rows[1], { state: 'In progress', owner: OWNER });
     const moved = [pull(7, { headRefOid: sha(8) })];
     const changed = plan(king, moved, [lead(7, { head: sha(8) })]);
-    assert.deepEqual(kinds(changed), ['head', 'route']);
-    assert.equal(changed.actions[1].to, OWNER);
+    // The message first: a note that landed alone would hide that the owner was never told.
+    assert.deepEqual(kinds(changed), ['route', 'head']);
+    assert.equal(changed.actions[0].to, OWNER);
+    assert.equal(changed.actions[0].dedupeKey, `pr-intake:head:${key(7)}@${sha(8)}`);
     assert.equal(king.apply(changed.actions).length, 2);
     assert.deepEqual(king.apply(changed.actions), []);
     assert.deepEqual(plan(king, moved, [lead(7, { head: sha(8) })]).actions, []);
     assert.deepEqual([king.rows[1].state, king.rows[1].owner, king.rows.length], ['In progress', OWNER, 2]);
+    // A commit id in evidence would make the dispatch check read a waiting ticket as delivered.
+    assert.equal(king.rows[1].evidence, '');
   });
 
   it('makes no competing ticket while the parent or an existing candidate has an active owner', () => {
@@ -165,7 +190,7 @@ describe('PR handoff to King replenishment (PEWORK-1534)', () => {
 
     const legacy = mockKing([
       { code: PARENT, state: 'Review', owner: null, body: 'Parent.' },
-      { code: 'PEWORK-1300', state: 'Claimed', owner: OWNER, body: 'Recover PR7.' },
+      { code: 'PEWORK-1300', state: 'Claimed', owner: OWNER, evidence: 'Recover pull request #7.' },
     ]);
     const result = plan(legacy, [pull(7)], [lead(7, { distinctFrom: ['PEWORK-1300'] })]);
     assert.deepEqual(result.actions, []);
@@ -210,13 +235,15 @@ describe('PR handoff to King replenishment (PEWORK-1534)', () => {
     assert.deepEqual(result.held, [{ number: 7, key: key(7), reason: 'pr-not-open', cards: ['PEWORK-9001'] }]);
   });
 
-  it('notes a delivery only with exact proof on both mains, and only once', () => {
+  it('notes a delivery only with exact proof, on the one scope it names, and only once', () => {
     const king = mockKing();
-    king.apply(plan(king, [pull(7)], [lead(7)]).actions);
-    const proof = {
+    king.apply(plan(king, [pull(7)], [lead(7, { scopeId: 'brush' })]).actions);
+    king.apply(plan(king, [pull(7)], [lead(7, { scopeId: 'history', distinctFrom: ['PEWORK-9001'] })]).actions);
+    const proof = (scope) => ({
       number: 7,
       observedHeadSha: sha(7),
       delivery: {
+        key: key(7, scope),
         headSha: sha(7),
         commitSha: sha(7),
         kind: 'delivered',
@@ -227,26 +254,84 @@ describe('PR handoff to King replenishment (PEWORK-1534)', () => {
         ciReceipt: 'c',
         ancestry: pair(sha(7), contained),
       },
-    };
-    const delivered = plan(king, [pull(7)], [proof]);
-    assert.deepEqual(kinds(delivered), ['delivered']);
+    });
+    const delivered = plan(king, [pull(7)], [proof('brush')]);
+    assert.deepEqual(
+      delivered.actions.map((action) => [action.note, action.code]),
+      [['delivered', 'PEWORK-9001']]
+    );
+    assert.deepEqual(
+      delivered.held.map((entry) => [entry.reason, entry.cards]),
+      [['delivery-proof-names-another-scope', ['PEWORK-9002']]]
+    );
     king.apply(delivered.actions);
-    assert.deepEqual(plan(king, [pull(7)], [proof]).actions, []);
+    assert.deepEqual(plan(king, [pull(7)], [proof('brush')]).actions, []);
     assert.equal(king.rows[1].state, 'Proposed');
   });
 
-  it('offers a draft for review only, then readies the same ticket instead of opening another', () => {
+  it('offers a draft for review only, then readies and unreadies the same ticket', () => {
     const king = mockKing();
-    const draft = plan(king, [pull(7, { isDraft: true })], [lead(7)]);
+    const asDraft = [pull(7, { isDraft: true })];
+    const draft = plan(king, asDraft, [lead(7)]);
     assert.equal(draft.actions[0].mode, 'review');
     assert.match(draft.actions[0].body, /Draft: review only\. Do not land or publish it/);
     king.apply(draft.actions);
-    assert.deepEqual(plan(king, [pull(7, { isDraft: true })], [lead(7)]).actions, []);
+    assert.deepEqual(plan(king, asDraft, [lead(7)]).actions, []);
+
     const ready = plan(king, [pull(7)], [lead(7)]);
-    assert.deepEqual(kinds(ready), ['promote']);
+    assert.deepEqual(kinds(ready), ['ready']);
+    assert.match(ready.actions[0].text, /replaces "review only" above/);
     king.apply(ready.actions);
     assert.deepEqual(plan(king, [pull(7)], [lead(7)]).actions, []);
+
+    const back = plan(king, asDraft, []);
+    assert.deepEqual(kinds(back), ['draft']);
+    king.apply(back.actions);
+    assert.deepEqual(plan(king, asDraft, []).actions, []);
+    // Ready again is a new event, so an earlier note must not block it.
+    const later = planPullRequestHandoff(
+      king.acquire({
+        pullRequests: [pull(7)],
+        evidence: [lead(7)],
+        acquiredAt: new Date(NOW + 60_000).toISOString(),
+      }),
+      { now: NOW + 60_000 }
+    );
+    assert.equal(king.apply(later.actions).length, 1);
     assert.equal(king.rows.length, 2);
+  });
+
+  it('holds a ready PR whose review ticket is already claimed or finished, and tells the owner of a new draft', () => {
+    for (const state of ['In progress', 'Review', 'Done']) {
+      const king = mockKing();
+      king.apply(plan(king, [pull(7, { isDraft: true })], [lead(7)]).actions);
+      Object.assign(king.rows[1], { state, owner: OWNER });
+      const ready = plan(king, [pull(7)], [lead(7)]);
+      assert.deepEqual([ready.actions, ready.held[0]?.reason], [[], 'ready-but-ticket-not-open'], state);
+    }
+    const king = mockKing();
+    king.apply(plan(king, [pull(7)], [lead(7)]).actions);
+    Object.assign(king.rows[1], { state: 'Claimed', owner: OWNER });
+    assert.deepEqual(kinds(plan(king, [pull(7, { isDraft: true })], [])), ['route', 'draft']);
+  });
+
+  it('records a new head first and readies the ticket only on the following run', () => {
+    const king = mockKing();
+    king.apply(plan(king, [pull(7, { isDraft: true })], [lead(7)]).actions);
+    const moved = [pull(7, { headRefOid: sha(8) })];
+    const first = plan(king, moved, [lead(7, { head: sha(8) })]);
+    assert.deepEqual(kinds(first), ['head']);
+    king.apply(first.actions);
+    assert.deepEqual(kinds(plan(king, moved, [lead(7, { head: sha(8) })])), ['ready']);
+  });
+
+  it('holds a ticket the picking query would hide, and refuses a PR number typed as text', () => {
+    const king = mockKing();
+    const held = plan(king, [pull(7)], [lead(7, { scope: 'Pan while you hold Space' })]);
+    assert.deepEqual([held.actions, held.held[0].reason], [[], 'wording-would-hide-the-ticket']);
+    assert.deepEqual(kinds(plan(king, [pull(7)], [lead(7, { scope: 'Keep held selections' })])), ['create']);
+    assert.throws(() => plan(king, [pull(7)], [{ ...lead(7), number: '7' }]), /evidence number/);
+    assert.throws(() => plan(king, [pull(7)], [lead(7, { scopeId: 'Not A Slug' })]), /scopeId/);
   });
 
   it('never infers a kind from a title, and keeps bot updates apart', () => {
@@ -291,12 +376,17 @@ describe('PR handoff to King replenishment (PEWORK-1534)', () => {
     assert.equal(orphan.held[0].reason, 'parent-card-missing');
   });
 
-  it('reads PR numbers from links and compact lists only', () => {
-    const text = 'PRs 39/40, PR #52 and PR-61 https://github.com/bohdanus/ph/pull/7 CI #740 PEWORK-1432 PE1432';
+  it('reads every spelling of a PR number, and not ticket, run or date numbers', () => {
+    const numbers = (text) => [...referencedPullRequests(text)].sort((a, b) => a - b);
     assert.deepEqual(
-      [...referencedPullRequests(text)].sort((a, b) => a - b),
+      numbers('PRs 39/\n40, PR #52 and PR-61 https://github.com/bohdanus/ph/pull/7'),
       [7, 39, 40, 52, 61]
     );
+    assert.deepEqual(
+      numbers('bohdanus/ph#8, Pull request #9, PR: 10, PR (#11) and PRs 12-15'),
+      [8, 9, 10, 11, 12, 13, 14, 15]
+    );
+    assert.deepEqual(numbers('CI #740 PEWORK-1432 PE1432; PR57 - 2026-12-26'), [57]);
   });
 
   it('prints guarded SQL with quoted values, and refuses a bad agent or parent code', () => {
@@ -305,6 +395,16 @@ describe('PR handoff to King replenishment (PEWORK-1534)', () => {
     const sql = handoffSql(create, AGENT);
     assert.match(sql, /^select pg_advisory_xact_lock\(/);
     assert.ok(sql.includes("Keep the brush''s preview"));
+    assert.ok(sql.includes(", 'Proposed', '" + AGENT + "'::uuid, "));
+    const note = { kind: 'note', code: PARENT, marker: "PR-Intake-Note: a'b", text: "PR-Intake-Note: a'b" };
+    assert.ok(handoffSql(note, AGENT).includes("not ('PR-Intake-Note: a''b' = any(string_to_array(coalesce(body,"));
+    const route = { kind: 'route', code: PARENT, to: OWNER, dedupeKey: 'k', subject: 's', body: 'b' };
+    assert.ok(handoffSql(route, AGENT).endsWith("'b', 'PEWORK-1200', null, null)).code;"));
+    const query = handoffCardsSql();
+    assert.ok(query.endsWith("where text <> '';"));
+    assert.ok(query.includes("title || E'\\n' || body || E'\\n' || coalesce(evidence, '') as whole"));
+    assert.ok(query.includes("where line like 'PR-Intake-%'"));
+    assert.ok(query.includes("regexp_matches(whole, '(?:bohdanus/ph#|pull/)[0-9]{1,6}|\\m(?:PRs?|pull"));
     assert.ok(
       sql.includes("having not exists (select 1 from work_items w where 'PR-Intake-Key: " + key(7) + "' = any(")
     );

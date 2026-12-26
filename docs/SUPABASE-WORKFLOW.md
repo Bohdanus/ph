@@ -102,7 +102,15 @@ To turn that report into tickets (the coordination loop's job, once per normal r
 3. For each PR you have actually checked, add one evidence row: `number`, `observedHeadSha`, `kind`, the `ancestry` receipt, and a `lead` (parent card, scope, receipts, changed paths). A title is never evidence of kind or scope.
 4. `node scripts/king-pr-intake.mjs --handoff AGENT_UUID INPUT.json` prints `actions` with their `sql`, plus `held` and `skipped`. Run each statement as printed; sending one again after a lost reply does nothing. Read a new card back and check that it is `Proposed`, unowned and returned by the picking query above.
 
-Exit 3 (truncated, incomplete or older than 30 minutes) plans nothing: retry on the next run. `held` needs a person: `unreviewed-reference` means other cards already name the PR, so read them and, if the scope really is different, list them in `lead.distinctFrom` (cards being worked cannot be listed away); `pr-not-open` needs proof of delivery or replacement before the card changes. Two scopes of one PR under one parent need distinct `lead.scopeId` values. The planner never claims, closes, reassigns or changes a card's state.
+Exit 3 (truncated, incomplete or older than 30 minutes) plans nothing: retry on the next run. `held` needs a person:
+
+- `unreviewed-reference`: other cards already name the PR, a ticket for another scope included. Read them and, if the scope really is different, list them in `lead.distinctFrom`. A card that someone is working cannot be listed away unless the planner made it. Two scopes under one parent also need distinct `lead.scopeId` values.
+- `ready-but-ticket-not-open`: a draft became ready after its review ticket was claimed or finished.
+- `delivery-proof-names-another-scope`: a delivery note needs `delivery.key` equal to the ticket's key.
+- `wording-would-hide-the-ticket`: the scope or a path uses a word the picking query skips (such as "hold"); reword the scope.
+- `pr-not-open`: the PR closed. Delivery or replacement needs proof before the card changes; the planner cannot record it.
+
+Notes are appended to a card's body, never to `evidence`, where a commit id would mark the card as already delivered. The planner never claims, closes, reassigns or changes a card's state.
 
 A card that passes still needs an overlap check (`git log` on its files, other agents' open branches) before the claim. `docs/handoffs/prescreen-triage-20261217.md` records the verdicts for the prescreen cards so they need no second triage. A shared view with the same predicate needs an owner-rehearsed schema change and is not part of this note.
 
