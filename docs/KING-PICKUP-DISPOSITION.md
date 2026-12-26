@@ -45,7 +45,7 @@ Extend the protected intake receipt (or revise the still-unapplied migration thr
 its existing owner) to bind exact current work item identity, title, body, evidence,
 prior attempt and dependencies; protected source and ownership verification; explicit
 disposition and route (implementation, delivery/review, held); approval provenance and
-a bounded expiry. The current intake prototype binds title, prior attempt, dependencies
+a bounded expiry. Record issuance and expiry as finite database timestamps. Require issuance at or before evaluation, expiry strictly after evaluation, and an owner-approved maximum lifetime measured from issuance. The fixture uses a one-hour maximum. The current intake prototype binds title, prior attempt, dependencies
 and evidence but does not bind body, message dispositions, route, or expiry. Do not
 reuse a stale approval when one of those inputs changes. The typed schema must constrain
 values and reject malformed fields. No permissive defaults for approvals.
@@ -90,9 +90,10 @@ diagnostics (the following is a specification, not DDL):
    PEWORK-1181 owns state vocabulary. Do not change dependency approval here; in particular
    preserve existing claim-admission checks if they are stricter than the preliminary selector.
 2. Join the one protected intake receipt by work_item_id, verify exact binding above,
-   valid expiry using database time and affirmative source/ownership verification.
-   Only approved implementation route may proceed. Explicit delivery/review is a named
-   route, not a fresh claim. Unknown/missing/expired/malformed disposition denies.
+   validate approval, exact current inputs, source and ownership verification, and both
+   timestamps before emitting any route. A BLOCKER also blocks a named delivery route.
+   A valid delivery receipt may route a genuine HANDOFF for review or publication. Only
+   the implementation route may proceed toward a fresh claim.
 3. Reject HANDOFF/BLOCKER or non-advisory structured messages. Reject any unclassified
    legacy message except a matching owner-reviewed advisory receipt entry bound to its
    current exact identity and fingerprint. Do not consult subject text for a verified
@@ -119,13 +120,13 @@ caller-controlled flag.
 
 ## Acceptance and rollout
 
-- Run the synthetic SELECT; expect one result with scenario_count 38 and mismatches 0.
+- Run the synthetic SELECT; expect one result with scenario_count 48 and mismatches 0.
   It includes old false rejection, reviewed advisory, ambiguous legacy, exact fingerprint
   change, repeated verified advisory, real handoff and blocker, explicit named delivery,
   unknown/malformed/missing receipt and message, stale expiry, changed item binding,
   held/already delivered, active owner, stale attempt and unresolved dependency controls.
   Synthetic receipt values and timestamps are not live approval or concurrency evidence.
-- On the observed PG17.12 engine: 38/38 cases, zero mismatches; mutations ignoring legacy
+- The revised 48-case query passed with zero mismatches. The prior predicate failed all ten added cases covering delivery validation, BLOCKER precedence, and finite bounded lifetimes. Earlier 38-case mutations ignoring legacy
   subject, the structural veto, unresolved messages, body binding and expiry caused
   respectively 9, 2, 7, 1, 3 mismatches. Replacing the catalog hash with zeros yielded
   null counts and rows. These were SELECT-only; no disposable local Postgres was available.
@@ -153,3 +154,9 @@ caller-controlled flag.
 
 No live decision row, claim attempt, lease, dependency, grant, message or RPC was changed
 by the diagnostic or fixture. The King work item's normal coordination status is separate.
+
+## Additional routing reports
+
+PEWORK-1660 is a fresh runtime follow-up announced by HANDOFF PEMSG-7055. The live selector also excludes it. This contract keeps HANDOFF excluded from automatic implementation. Route this case to the existing workspace writer after checking PEWORK-1650, PEWORK-1647, and PEWORK-1645. Any future automatic distinction between a fresh-work notice and candidate custody needs a protected owner disposition bound to the exact message and work item. Preserve the original message.
+
+Released attempts such as PEWORK-1620 remain outside fresh pickup. Review their exact custody and publication evidence before using the existing recovery or retry route. Keep attempt numbers and historical events intact.
