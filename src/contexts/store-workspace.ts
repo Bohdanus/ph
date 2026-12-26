@@ -36,6 +36,7 @@ import { overtakeDocumentImports } from '../hooks/useApp.ts';
 import type { Action, StoreData } from './StoreContext.tsx';
 import { admitNeighborActivation, admitShellActivation, type ActivationAdmission } from './activation-admission.ts';
 import { getWorkspaceLedger } from './open-admission-gate.ts';
+import { leftSurfacesUnfreed } from '../util/document-surfaces.ts';
 import { checkDataToken } from '../engine/workspace/session-identity.ts';
 import {
   closeSession,
@@ -80,6 +81,14 @@ export function livePhotoSlot(state: Pick<StoreData, 'documentId' | 'hasImage' |
   });
 }
 
+type StagedSurfaces = Readonly<{ cancel: () => void; whenSettled?: (run: () => void) => void }>;
+
+/** Runs `release` once the staged canvases are gone or on screen. Never, if that cannot be confirmed. */
+function whenStageSettled(staged: StagedSurfaces | undefined, release: () => void): void {
+  if (staged?.whenSettled) staged.whenSettled(release);
+  else release();
+}
+
 export type StoreWorkspaceHost = Readonly<{
   getCurrentState: () => StoreData;
   dispatch: (action: Action) => void;
@@ -95,10 +104,11 @@ export type StoreWorkspaceHost = Readonly<{
   /** True while a History navigation of the live photo is not accepted yet: its cursor and layers may still be rolled back. */
   hasPendingHistory?: () => boolean;
   /**
-   * Allocates the display canvases of a photo about to become live, without touching the ones on screen. May throw. `cancel`
-   * frees them; once the photo is live they belong to the display.
+   * Allocates the display canvases of a photo about to become live, without touching the ones on screen. May throw; an error
+   * `leftSurfacesUnfreed` knows left canvases behind. `cancel` frees them; once the photo is live they belong to the display.
+   * `whenSettled` runs only once every canvas no longer shown is known to be freed. Without it, that is at once.
    */
-  stageSurfaces?: (photo: DocumentSlice) => Readonly<{ cancel: () => void }>;
+  stageSurfaces?: (photo: DocumentSlice) => StagedSurfaces;
   /**
    * Reads what the live photo has on screen beyond its document (the view, the measurements) and returns the function that puts it
    * back. It is kept while the photo is parked and dropped when the photo closes; it is never saved.
@@ -200,6 +210,8 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
   let activating: string | null = null;
   /** Returns the memory granted to the switch that has not published yet. */
   let releasePreparing: (() => void) | null = null;
+  /** The stage of the photo that last came back from the shell. */
+  let arrivedStage: StagedSurfaces | undefined;
   /** Settles when the latest published photo has returned its memory. Null once it has. */
   let painting: Promise<void> | null = null;
   /** Counts requests to move between photos, so that a switch waiting for a paint can tell it was overtaken. */
@@ -226,6 +238,14 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     const restore = parkedViews.get(arrivedId) ?? host.resetPhotoView;
     parkedViews.delete(arrivedId);
     attemptView(restore);
+  }
+  /**
+   * No photo is live any more. A stage the display never took would otherwise stay pending for good, holding its memory:
+   * the display takes it only when the live document changes. `cancel` does nothing once it has.
+   */
+  function dropUnshownStage(): void {
+    attemptView(arrivedStage?.cancel);
+    arrivedStage = undefined;
   }
   const canTransition = () => host.canTransition?.() ?? true;
   /** Makes a prepared photo live and proves that the store took it. Throws otherwise, inside the switch's transaction. */
@@ -282,13 +302,13 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
   type Granted = Extract<ActivationAdmission, { ok: true }>;
 
   /** Returns the memory of an activation that has published, once its canvases are on screen or can no longer get there. */
-  function releaseAfterPaint(documentId: string, admission: Granted): void {
+  function releaseAfterPaint(documentId: string, admission: Granted, staged?: StagedSurfaces): void {
     // Through a promise of its own, so that a throw is a rejection too.
     const painted = new Promise<void>((resolve) => {
       resolve(host.afterPaint?.(documentId));
     });
     const settle = () => {
-      admission.release();
+      whenStageSettled(staged, admission.release);
       if (painting === returned) painting = null;
     };
     const returned: Promise<void> = painted.then(settle, settle);
@@ -395,6 +415,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     }
     // An import still decoding was asked for on the photo that just left; it may not publish into the shell.
     overtakeDocumentImports();
+    dropUnshownStage();
     attemptView(host.resetPhotoView);
     // A step of its own: a release that fails must not undo the park, since the store cannot make this photo live again.
     try {
@@ -424,28 +445,39 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     const admission = admitShellActivation(data);
     if (!admission.ok) return { ok: false, reason: 'memory-denied' };
     activating = record.id;
-    releasePreparing = admission.release;
-    let staged: Readonly<{ cancel: () => void }> | undefined;
+    let staged: StagedSurfaces | undefined;
     let published = false;
+    let abandoned = false;
+    // Stands for this attempt's memory until it publishes. A request that supersedes or cancels it, and the attempt's own
+    // failure, free the staged canvases first: the memory follows them, not the request.
+    const abandon = () => {
+      if (abandoned) return;
+      abandoned = true;
+      // A cancel that throws confirms nothing, so the memory stays held.
+      staged?.cancel();
+      whenStageSettled(staged, admission.release);
+    };
     try {
       try {
         staged = host.stageSurfaces?.(data);
       } catch (error) {
+        abandoned = true;
+        if (!leftSurfacesUnfreed(error)) admission.release();
         return { ok: false, reason: 'prepare-failed', error };
       }
+      releasePreparing = abandon;
       // The registry's own switch: the public one is refused with nothing active, even while this one is running.
       const switched = await registry.switchTo(record.id);
       published = switched.ok;
       return switched;
     } finally {
       activating = null;
-      if (published) releaseAfterPaint(data.documentId, admission);
-      else {
-        try {
-          staged?.cancel();
-        } finally {
-          admission.release();
-        }
+      if (published) {
+        arrivedStage = staged;
+        releaseAfterPaint(data.documentId, admission, staged);
+      } else {
+        if (releasePreparing === abandon) releasePreparing = null;
+        abandon();
       }
     }
   }
@@ -504,6 +536,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
         // A partial disposal may have committed the close before surfacing its error.
         if (host.getCurrentState().documentId !== record.data.documentId) {
           overtakeDocumentImports();
+          dropUnshownStage();
           workspace.close(record.id);
         }
         throw error;
@@ -511,6 +544,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       if (host.getCurrentState().documentId === record.data.documentId) return { ok: false, reason: 'store-refused' };
       // An import still decoding was asked for on the photo that was just closed; it may not reopen the workspace.
       overtakeDocumentImports();
+      dropUnshownStage();
       workspace.close(record.id);
       attemptView(host.resetPhotoView);
       return { ok: true, closedId: record.id, activeId: null };
