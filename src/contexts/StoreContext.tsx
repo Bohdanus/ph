@@ -94,6 +94,7 @@ import { getAssetRegistry, type DocumentAssetTransaction } from './asset-registr
 import { containFit } from '../util/contain-fit.ts';
 import { useResizeObserverRAF } from '../hooks/useResizeObserver.ts';
 import { captureDocumentSlice, applyDocumentSlice, isDocumentSlice, type DocumentSlice } from './document-slice.ts';
+import { SelectionClipboardCharge } from './selection-clipboard-charge.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 import { hydrateToolSettingsFromStorage } from '../util/tool-settings-storage.ts';
 import {
@@ -543,6 +544,8 @@ type StoreContextState = StoreData & {
   replayAnchor?: { current: ReplayAnchor | null };
   /** Read-only view, for a memory census, of what this store's presentation scope still holds. */
   censusPresentationHoldings: () => ReturnType<DocumentPresentationScope['censusHoldings']>;
+  /** PEWORK-1538: the clipboard's hold on the memory ledger. Empty while there is no ledger. */
+  selectionClipboardCharge: SelectionClipboardCharge;
   getCurrentState: () => StoreData;
   isStoreMounted: () => boolean;
   /**
@@ -1766,6 +1769,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // admission uses the canvas identity token; resource release tracks all
   // document owners and closes only after the final owner exits.
   const presentationScope = useMemo(() => new DocumentPresentationScope(), []);
+  const [selectionClipboardCharge] = useState(() => new SelectionClipboardCharge());
   // Teardown closes every bitmap, so each open document's charge first starts waiting for its own.
   useEffect(() => {
     const parked = parkedDocumentIdsRef.current;
@@ -2790,7 +2794,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     void _everyInterceptedKindReturns;
   };
   const dispatchInternalAction = (action: InternalAction) => dispatchAction(action);
-  const dispatch: StoreDispatch = (action) => dispatchAction(action);
+  const dispatch: StoreDispatch = (action) => {
+    try {
+      dispatchAction(action);
+    } finally {
+      // PEWORK-1538: whatever replaced or cleared the clipboard, its hold on the old raster goes with it.
+      selectionClipboardCharge.retain(latestStateRef.current.selectionClipboard?.bitmap);
+    }
+  };
   const publishDurableNavigation = (attemptId?: number): Promise<DurableNavigationPresentationOutcome> => {
     const latest = latestStateRef.current;
     if (attemptId !== undefined && !isHistoryReplayPresentationCurrent(attemptId)) {
@@ -2879,16 +2890,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
   useLayoutEffect(() => {
     isStoreMountedRef.current = true;
+    selectionClipboardCharge.open();
     return () => {
       isStoreMountedRef.current = false;
+      selectionClipboardCharge.close();
     };
-  }, []);
+  }, [selectionClipboardCharge]);
   const store = {
     ...storeState,
     // Consumers that cross an async boundary can check freshness against the
     // dispatcher's synchronous state, before React publishes the next render.
     replayAnchor,
     censusPresentationHoldings: () => presentationScope.censusHoldings(),
+    selectionClipboardCharge,
     getCurrentState: () => latestStateRef.current,
     isStoreMounted: () => isStoreMountedRef.current,
     isWorkspaceShell,

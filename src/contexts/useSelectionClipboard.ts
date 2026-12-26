@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from 'react';
-import type { Pos, Selection, Size } from './general-types.ts';
+import type { Pos, Selection, SelectionClipboard, Size } from './general-types.ts';
 import { useStore } from './StoreContext.tsx';
 import { useLayers } from './useLayer.ts';
 import {
@@ -10,10 +10,11 @@ import {
 } from '../util/selection.ts';
 import { admitAppendCopy, probeAppendCopy, type AppendCharge } from './append-admission.ts';
 import { getWorkspaceLedger } from './open-admission-gate.ts';
-import { probeSelectionCopy } from './selection-copy-admission.ts';
+import { probeSelectionCopy, reserveSelectionCopy } from './selection-copy-admission.ts';
 import { releaseCanvas } from '../util/release-canvas.ts';
 import { admitPngHeader, PNG_HEADER_BYTES } from '../engine/memory/png-open-preflight.ts';
 import { commandStatusScope, reportAppendRefusal, retireAppendRefusal } from '../hooks/command-status-store.ts';
+import type { RasterCommandRefusal } from '../hooks/raster-command-refusal.ts';
 import {
   canvasToDocumentPos,
   documentFrameFromSize,
@@ -155,6 +156,7 @@ export const useSelectionClipboard = () => {
       totalSize,
       documentFrame: currentFrame,
       adoptLayerBitmaps,
+      selectionClipboardCharge,
     },
     dispatch,
   ] = useStore();
@@ -208,10 +210,12 @@ export const useSelectionClipboard = () => {
     return copySelectionToCanvas(sourceCanvas, inCanvasSpace(selection), imageSize, sourceScale);
   }
 
+  /** The size the snapshot of `selection` will have, or null when it would copy nothing. */
+  const snapshotSize = (selection: Selection) =>
+    selectionCopySize(inCanvasSpace(selection), documentFrameSize(documentFrame));
+
   /** PEWORK-1538: false once the ledger has refused the copy, with the reason shown and nothing allocated. */
-  function admitCopy(selection: Selection, then: Parameters<typeof probeSelectionCopy>[2]): boolean {
-    const size = selectionCopySize(inCanvasSpace(selection), documentFrameSize(documentFrame));
-    const refusal = size && probeSelectionCopy(selection, size, then);
+  function answerCopy(refusal: RasterCommandRefusal | null | undefined): boolean {
     if (refusal) reportAppendRefusal(refusal, commandStatusScope(getCurrentState()));
     // A command that fits answers an earlier memory refusal, which nothing else would take down after a plain Copy.
     else retireAppendRefusal();
@@ -220,26 +224,38 @@ export const useSelectionClipboard = () => {
 
   function copySelection(selection: Selection | null | undefined = activeSelection): boolean {
     if (!selection) return false;
-    // A refused copy leaves the clipboard, the selection and History as they were.
-    if (!admitCopy(selection, 'keeps-the-snapshot')) return false;
+    // PEWORK-1538: reserved beside whatever the clipboard still holds, so a refused copy keeps the clipboard, the
+    // selection and History as they were.
+    const size = snapshotSize(selection);
+    const reservation = size && reserveSelectionCopy(selection, size, 'keeps-the-snapshot');
+    if (!answerCopy(reservation?.refusal)) return false;
+    const pending = reservation?.pending;
 
-    const snapshot = copySelectionSnapshot(selection);
-    if (!snapshot) return false;
+    try {
+      const snapshot = copySelectionSnapshot(selection);
+      if (!snapshot) return false;
 
-    dispatch({
-      type: 'SET_SELECTION_CLIPBOARD',
-      payload: {
+      const clipboard: SelectionClipboard = {
         bitmap: snapshot.bitmap,
         copiedAt: Date.now(),
         name: SELECTION_LAYER_NAME,
         pos: canvasToDocumentPos(snapshot.pos, documentFrame),
         sourceSelectionId: selection.id,
         sourceTool: selection.sourceTool,
-      },
-    });
-    dispatch({ type: 'MARK_SELECTION_COPIED', payload: { id: selection.id } });
+      };
+      if (pending) {
+        // In one step the snapshot's share becomes a hold on this very canvas and the scratch's share goes back.
+        const held = pending.acquire(snapshot.bitmap);
+        if (!held.ok) return false;
+        selectionClipboardCharge.hold(snapshot.bitmap, held.lease);
+      }
+      dispatch({ type: 'SET_SELECTION_CLIPBOARD', payload: clipboard });
+      dispatch({ type: 'MARK_SELECTION_COPIED', payload: { id: selection.id } });
 
-    return true;
+      return true;
+    } finally {
+      if (pending?.state === 'pending') pending.fail();
+    }
   }
 
   async function pasteSelectionClipboardForScope(scope: DocumentRequestScope): Promise<boolean> {
@@ -251,6 +267,8 @@ export const useSelectionClipboard = () => {
 
     // The paste's own surface. The append keeps an immutable copy of it, never the surface itself.
     let copy: ReturnType<typeof cloneBitmapToCanvas> | undefined;
+    // PEWORK-1538: this frame keeps the entry reachable until the paste ends, so its raster stays counted until then.
+    let giveBackSource: (() => void) | undefined;
     try {
       const width = currentClipboard.pos.width || currentClipboard.bitmap.width;
       const height = currentClipboard.pos.height || currentClipboard.bitmap.height;
@@ -262,6 +280,8 @@ export const useSelectionClipboard = () => {
         reportAppendRefusal(refusal, commandStatusScope(currentState));
         return false;
       }
+      const ledger = getWorkspaceLedger();
+      if (ledger) giveBackSource = selectionClipboardCharge.borrow(ledger, currentClipboard.bitmap);
       copy = cloneBitmapToCanvas(currentClipboard.bitmap);
       const created = await createLayerFromBitmapRef.current(
         {
@@ -282,6 +302,7 @@ export const useSelectionClipboard = () => {
         copy.width = 0;
         copy.height = 0;
       }
+      giveBackSource?.();
     }
 
     return true;
@@ -405,7 +426,8 @@ export const useSelectionClipboard = () => {
 
     // PEWORK-1443, PEWORK-1538: the discard below cannot be taken back, so a full ledger has to refuse before it, for
     // the copy's scratch and for the append. Nothing from here to the append's own admission awaits.
-    if (!admitCopy(activeSelection, 'appends-a-layer')) return false;
+    const size = snapshotSize(activeSelection);
+    if (!answerCopy(size && probeSelectionCopy(activeSelection, size, 'appends-a-layer'))) return false;
 
     // The copy is taken from the composited canvas, so a Filter Gallery draft still on it would be
     // copied into the new layer and recorded with it. Discard the draft first, which also redraws

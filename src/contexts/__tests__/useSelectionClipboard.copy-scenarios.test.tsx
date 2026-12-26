@@ -365,11 +365,16 @@ describe.each(ROWS)('%s, ledger states', (_label, make, bpp, op, decodeBytes) =>
     commit(harness, selection);
     const ledger = installLedger(needed(selection));
     expect(await run(harness, op)).toBe(true);
-    // A layer made by the copy stays charged for its own raster; a plain copy holds nothing (its snapshot is not charged yet).
+    // A plain copy stays charged for the snapshot the clipboard retains, a layer made by the copy for its own raster.
     const { width, height } = sizeOf(selection);
-    expect(used(ledger)).toEqual({ live: op === 'copy' ? 0 : width * height * 4, pending: 0 });
-    if (op === 'copy') expect(live(harness).selectionClipboard).not.toBeNull();
-    else expect(names(harness)).toHaveLength(2);
+    expect(used(ledger)).toEqual({ live: width * height * 4, pending: 0 });
+    if (op === 'copy') {
+      // Held under the retained canvas itself, at that canvas's own size: the census adopts it by the same two.
+      const { bitmap } = live(harness).selectionClipboard!;
+      const capability = ledger.adopt(bitmap, bitmap.width * bitmap.height * 4);
+      expect(used(ledger).live).toBe(width * height * 4);
+      capability.release();
+    } else expect(names(harness)).toHaveLength(2);
   });
 
   it.each([

@@ -1,10 +1,10 @@
 /**
- * PEWORK-1538: a selection copy asks the shared workspace ledger for its scratch before any of it is allocated.
- * Nothing is held: it answers for the allocations that follow only while nothing in between awaits, and the snapshot
- * the clipboard then retains is not charged here.
+ * PEWORK-1538: a selection copy asks the shared workspace ledger for its scratch before any of it is allocated. A plain
+ * Copy keeps the reservation while it copies and turns the snapshot's share into the clipboard's hold; anyone else only
+ * gets an answer, which holds for the allocations that follow only while nothing in between awaits.
  */
 import { LedgerError, rgba8Bytes } from '../engine/memory/architecture-workspace-memory-ledger.ts';
-import { reserveForHolder } from '../engine/memory/workspace-holder-lease.ts';
+import { reserveForHolder, type PendingHolder } from '../engine/memory/workspace-holder-lease.ts';
 import type { RasterCommandRefusal } from '../hooks/raster-command-refusal.ts';
 import { selectionCopyBuildsMask } from '../util/selection.ts';
 import type { Selection, Size } from './general-types.ts';
@@ -38,33 +38,49 @@ function selectionCopyDecodeBytes(selection: Selection): number {
   return 3 * Math.ceil((width * height) / 8);
 }
 
+export type SelectionCopyThen = 'keeps-the-snapshot' | 'appends-a-layer';
+export type SelectionCopyReservation =
+  | Readonly<{ refusal: RasterCommandRefusal; pending?: undefined }>
+  | Readonly<{ refusal?: undefined; pending: PendingHolder }>;
+
 /**
- * `null` when the copy fits, or when there is no ledger. `size` is the snapshot's. A layer made from the selection
- * then holds the snapshot beside the append's own immutable copy, which is what the append itself asks for.
+ * Reserves the most the copy holds at once, the snapshot as the part `pending.acquire` can keep and the rest given back
+ * with it. `null` when there is no ledger. `size` is the snapshot's. A layer made from the selection then holds the
+ * snapshot beside the append's own immutable copy, which is what the append itself asks for.
  */
-export function probeSelectionCopy(
+export function reserveSelectionCopy(
   selection: Selection,
   size: Size,
-  then: 'keeps-the-snapshot' | 'appends-a-layer'
-): RasterCommandRefusal | null {
+  then: SelectionCopyThen
+): SelectionCopyReservation | null {
   const ledger = getWorkspaceLedger();
   if (!ledger) return null;
   const made = then === 'appends-a-layer' ? 'Layer not added' : 'Not copied';
-  const refused = (reason: string): RasterCommandRefusal => ({
-    code: 'over-memory-budget',
-    message: `${made}: ${reason}`,
+  const refused = (reason: string): SelectionCopyReservation => ({
+    refusal: { code: 'over-memory-budget', message: `${made}: ${reason}` },
   });
+  let rgba: number;
   let bytes: number;
   try {
-    const rgba = rgba8Bytes(size.width, size.height);
+    rgba = rgba8Bytes(size.width, size.height);
     bytes = (rgba / 4) * selectionCopyBytesPerPixel(selection) + selectionCopyDecodeBytes(selection);
     if (then === 'appends-a-layer') bytes = Math.max(bytes, 2 * rgba);
   } catch (error) {
     if (!(error instanceof LedgerError)) throw error;
     return refused('the size of the selection cannot be measured.');
   }
-  const reserved = reserveForHolder(ledger, bytes);
+  const reserved = reserveForHolder(ledger, rgba, bytes - rgba);
   if (!reserved.ok) return refused('not enough memory. Try again when other work finishes, or close a photo.');
-  if (reserved.pending.state === 'pending') reserved.pending.fail();
-  return null;
+  return { pending: reserved.pending };
+}
+
+/** The same question for a caller that keeps nothing: `null` when the copy fits, or when there is no ledger. */
+export function probeSelectionCopy(
+  selection: Selection,
+  size: Size,
+  then: SelectionCopyThen
+): RasterCommandRefusal | null {
+  const reserved = reserveSelectionCopy(selection, size, then);
+  reserved?.pending?.fail();
+  return reserved?.refusal ?? null;
 }
