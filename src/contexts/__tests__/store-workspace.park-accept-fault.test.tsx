@@ -60,7 +60,7 @@ let photoCount = 0;
 /** Paints nobody has finished yet, over every workspace of the running test. */
 let unpainted: { documentId: string; resolve: () => void }[] = [];
 
-/** A is parked with an edit and a redo, B is live and dirty. Every host call is recorded in order. */
+/** A is parked with an edit, B is live and dirty. Every host call is recorded in order. */
 function twoPhotos() {
   const { result } = renderHook(useHarness, { wrapper: StoreProvider });
   const calls: string[] = [];
@@ -70,7 +70,7 @@ function twoPhotos() {
     refuse: null as Action['type'] | null,
     releaseThrows: false,
     /** The park dispatch throws: before the store takes it, or after. */
-    parkFault: null as 'before' | 'after' | null,
+    parkFault: null as 'before' | 'after' | 'elsewhere' | null,
     /** While set, a switch stays in preparation until it resolves. */
     preparing: null as Promise<void> | null,
     paint: 'waits' as 'waits' | 'rejects' | 'throws',
@@ -83,6 +83,11 @@ function twoPhotos() {
       calls.push(action.type);
       const park = action.type === 'PARK_LIVE_DOCUMENT';
       if (park && state.parkFault === 'before') throw BOOM;
+      if (park && state.parkFault === 'elsewhere') {
+        // Not the park at all: some third document is published, and then the dispatch throws.
+        result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: replacePayload('third') });
+        throw BOOM;
+      }
       if (action.type === 'RELEASE_PARKED_DOCUMENT' && state.releaseThrows) throw BOOM;
       if (action.type !== state.refuse) result.current.dispatch(action);
       if (park && state.parkFault === 'after') throw BOOM;
@@ -166,7 +171,7 @@ afterEach(async () => {
 });
 
 /** `twoPhotos` leaves B on screen and dirty and A parked. Closes B back to the shell with the park dispatch faulting. */
-function closeForOutcome(env: Env, when: 'before' | 'after') {
+function closeForOutcome(env: Env, when: 'before' | 'after' | 'elsewhere') {
   // Setting the photos up overtakes imports of its own.
   overtaken.mockClear();
   env.state.parkFault = when;
@@ -184,7 +189,7 @@ function closeForOutcome(env: Env, when: 'before' | 'after') {
 }
 
 /** The same close, for the cases that only ask what was thrown. */
-function closeWithFault(env: Env, when: 'before' | 'after') {
+function closeWithFault(env: Env, when: 'before' | 'after' | 'elsewhere') {
   return closeForOutcome(env, when).thrown;
 }
 
@@ -200,6 +205,20 @@ describe('the park dispatch throws before the store takes it', () => {
     expect(env.live()).toBe(live);
     expect(overtaken).not.toHaveBeenCalled();
     expect(closeActive(env, env.b)).toEqual({ ok: true, closedId: env.b });
+  });
+});
+
+describe('the park dispatch throws over something that is not the shell', () => {
+  it('is not taken for an accepted park: the error is rethrown and the registry is unchanged', () => {
+    const env = twoPhotos();
+    const registry = env.snapshot();
+
+    expect(closeWithFault(env, 'elsewhere')).toBe(BOOM);
+
+    expect(env.live().documentId).toBe('third');
+    expect(env.snapshot()).toBe(registry);
+    expect(overtaken).not.toHaveBeenCalled();
+    expect(env.calls).not.toContain('RELEASE_PARKED_DOCUMENT');
   });
 });
 
@@ -229,6 +248,7 @@ describe('the park dispatch throws after the store took it', () => {
     expect(env.snapshot().activeId).toBe(env.a);
     expect(env.live().history).toEqual(parked && 'history' in parked ? parked.history : null);
     expect(env.live().hasUnsavedChanges).toBe(true);
+    expect(env.live().historyIndex).toBe(parked && 'historyIndex' in parked ? parked.historyIndex : null);
   });
 
   it('keeps the closed photo parked when its release fails, with the other still reachable', async () => {
