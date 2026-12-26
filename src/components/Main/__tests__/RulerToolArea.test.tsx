@@ -800,6 +800,28 @@ describe('RulerToolArea', () => {
       expect(protractor).toEqual({ ...standing, legEnd: { x: 300, y: 200 } });
     });
 
+    it.each([
+      { name: 'the vertex', press: { x: 100, y: 40 } },
+      { name: 'the first point', press: { x: 10, y: 20 } },
+    ])(
+      'keeps an asymmetric three-point measurement exactly when an Alt-press on $name never moves (PEWORK-1479)',
+      ({ press }) => {
+        const { container: el } = renderArea();
+        // Three points no symmetry could hide a swapped start and end, or a dropped leg, behind.
+        drag(el, { x: 10, y: 20 }, { x: 100, y: 40 });
+        drag(el, { x: 100, y: 40 }, { x: 120, y: 90 }, { altKey: true });
+        const asymmetric = { start: { x: 10, y: 20 }, end: { x: 100, y: 40 }, legEnd: { x: 120, y: 90 } };
+        expect(lineAt(el)).toEqual(asymmetric);
+        h.dispatch.mockClear();
+
+        drag(el, press, press, { altKey: true });
+
+        expect(lineAt(el)).toEqual(asymmetric);
+        // The ruler is a measurement, not a document edit: nothing reaches the document store.
+        expect(h.dispatch).not.toHaveBeenCalled();
+      }
+    );
+
     it('keeps both legs when an Alt-drag from the vertex goes away and comes back to it before the release', () => {
       const { container: el } = renderArea();
       drawProtractor(el);
