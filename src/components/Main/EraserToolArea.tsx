@@ -292,6 +292,11 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
     gestureLayerIdRef.current = null;
   }, [releaseDocumentClaim, releasePointer, cancelLayerPreview]);
 
+  // A Shift-click line starts at a press in this document; another document's point means nothing in it.
+  useLayoutEffect(() => {
+    anchorRef.current = null;
+  }, [gestureDocument]);
+
   useLayoutEffect(() => {
     // Every preview and the eventual raster replacement must address the same
     // active layer of the same document. If a second interaction changes that identity mid-stroke,
