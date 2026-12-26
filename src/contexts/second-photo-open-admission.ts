@@ -26,7 +26,9 @@
  * other.
  *
  * AFTERWARDS. Switching between A and B, or closing either, needs no call: the display entry stays at the larger of the
- * two and shrinks when that photo's document is disposed. NOT COVERED until `rechargeWorkspaceDisplay` is called: a new
+ * two and shrinks when a parked photo's document is disposed. Closing the larger photo while it is on screen leaves the
+ * entry high (the canvases have not resized yet): call `rechargeWorkspaceDisplay` once the neighbour is painted. NOT
+ * COVERED until that call: a new
  * display ratio (a parked photo keeps the size seen at the old one), a photo that grows (crop, image or canvas size),
  * and a larger photo put on screen later by any other route. Call `releaseWorkspaceCharge` when the workspace goes (both
  * in workspace-memory-charge.ts).

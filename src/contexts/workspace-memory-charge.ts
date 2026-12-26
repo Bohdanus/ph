@@ -6,7 +6,8 @@
  *    is rounded as the canvas was. It is replaced, never added to, so two photos are never both charged for the canvases
  *    they share. It is a high watermark: while a photo is open the entry is not smaller than the largest size seen with
  *    that photo on screen, so switching between two open photos needs no recharge. It shrinks once the larger one is
- *    disposed. That can overcount (a photo cropped smaller keeps its earlier size).
+ *    disposed while parked; disposed while on screen, it stays high until a recharge. That can overcount, as can a photo
+ *    cropped smaller, which keeps its earlier size.
  *  - display-backing.ts (PEWORK-1477) charges, on the same ledger, an overlay it grew on a ratio change. This entry
  *    measures that canvas too, so after a recharge the grown overlay is counted twice: an overcount.
  *  - The other workspace holdings (clipboard, module caches, strings) are those of the last published admission. The next
