@@ -422,6 +422,7 @@ export const useLayers = () => {
       promoteLayerPresentation,
       publishRuntimePresentation,
       adoptLayerBitmaps: storeAdoptLayerBitmaps,
+      hasPendingHistoryReplayPresentation,
     },
     dispatch,
   ] = storeContext;
@@ -590,11 +591,13 @@ export const useLayers = () => {
   ) => {
     const entry = createHistoryItem(historyItem);
     if (newDocument) {
+      const replacementId = uuidv4();
+      const outgoingPreviews = previewLayersRef.current;
       previewLayersRef.current = {};
       dispatch({
         type: 'REPLACE_DOCUMENT',
         payload: {
-          documentId: uuidv4(),
+          documentId: replacementId,
           history: [entry],
           updates: {
             layers: { [layer.id]: layer },
@@ -614,6 +617,11 @@ export const useLayers = () => {
           },
         },
       });
+      // A replacement the store refused leaves the live document as it was: its previews stay and its layer is not drawn over it.
+      if (getCurrentState().documentId !== replacementId) {
+        previewLayersRef.current = outgoingPreviews;
+        return;
+      }
       requestPresentation(layer);
       return;
     }
@@ -661,6 +669,13 @@ export const useLayers = () => {
     previewLayersRef.current[layerId] = record;
   };
 
+  /**
+   * A History replay whose pixels are not painted yet owns the live canvas and the preview state: a new document does not take
+   * their place, and nothing it would resize, clear or allocate is touched while that replay is outstanding (PEWORK-1660).
+   */
+  const hasUnpublishedReplay = (state: ReturnType<typeof getCurrentState>) =>
+    hasPendingHistoryReplayPresentation(state.documentId, state.documentRevision);
+
   const createBlankLayer = (
     params: BlankImageParams,
     replaceDocument = false,
@@ -669,6 +684,7 @@ export const useLayers = () => {
   ) => {
     // PEWORK-581: the store refuses both a new document and a new layer in the workspace shell.
     if (isWorkspaceShell()) return;
+    if (replaceDocument && hasUnpublishedReplay(getCurrentState())) return;
     if ('size' in params && params.size.width > 0 && params.size.height > 0) {
       assertWithinDocumentPixelBudget(params.size, 'Document');
     }

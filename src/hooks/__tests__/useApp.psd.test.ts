@@ -123,6 +123,7 @@ function setup(warnings: string[] = []) {
       adoptLayerBitmaps: mocks.adoptLayerBitmaps,
       isStoreMounted: () => true,
       isWorkspaceShell: () => false,
+      hasPendingHistoryReplayPresentation: () => false,
     },
     dispatch,
   ]);

@@ -71,6 +71,7 @@ vi.mock('../../contexts/StoreContext.tsx', () => ({
       adoptLayerBitmaps: harness.adoptLayerBitmaps,
       isStoreMounted: () => true,
       isWorkspaceShell: () => false,
+      hasPendingHistoryReplayPresentation: () => false,
     },
     harness.dispatch,
   ],
