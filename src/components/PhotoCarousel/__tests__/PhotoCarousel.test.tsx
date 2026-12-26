@@ -964,24 +964,39 @@ describe('a second kind of input while a key is held', () => {
     expect(onRequestClose).not.toHaveBeenCalled();
   });
 
-  it('settles a click with the press of its own kind, and a click on another control with none of its own', () => {
-    mount([A, B]);
+  it('settles a click with the press of its own kind, and leaves a key press to its own control', () => {
+    const { rerenderWith } = mount([A, B]);
     const [first, second] = closers();
     fireEvent.keyDown(first!, { key: ' ', code: 'Space' });
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
     fireEvent.pointerDown(second!, { pointerId: 9, button: 0 });
     fireEvent.click(second!, { detail: 1 });
     expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('b');
-    // The key press on the first control is still its own, and nothing else may spend it.
+    // The key press on the first control is still its own: a pointer click did not spend it.
     fireEvent.keyUp(first!, { key: ' ', code: 'Space' });
     fireEvent.click(first!, { detail: 0 });
-    expect(onRequestClose.mock.calls).toEqual([['b'], ['a']]);
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('b');
   });
 
-  it('does not take a key press begun on one control as consent for a click on another', () => {
-    mount([A, B]);
+  it('does not let a click without a detail on another control spend a held key press', () => {
+    const { rerenderWith } = mount([A, B]);
     const [first, second] = closers();
-    fireEvent.keyDown(first!, { key: 'Enter', code: 'Enter' });
+    fireEvent.keyDown(first!, { key: ' ', code: 'Space' });
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
+    // An assistive or scripted click elsewhere is refused for the press it is not, and the held press survives it.
     fireEvent.click(second!, { detail: 0 });
+    expect(onRequestClose).not.toHaveBeenCalled();
+    fireEvent.keyUp(first!, { key: ' ', code: 'Space' });
+    fireEvent.click(first!, { detail: 0 });
+    expect(onRequestClose).not.toHaveBeenCalled();
+  });
+
+  it('judges a click that reports a detail against a held key press when the pointer has none', () => {
+    const { rerenderWith } = mount([A, B]);
+    const control = closers()[0]!;
+    fireEvent.keyDown(control, { key: 'Enter', code: 'Enter' });
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
+    fireEvent.click(control, { detail: 1 });
     expect(onRequestClose).not.toHaveBeenCalled();
   });
 });

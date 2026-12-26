@@ -57,12 +57,21 @@ export function usePressGuard() {
      */
     counts(event: MouseEvent, key: string, wording: string): boolean {
       // A click with a detail of zero is the keyboard's, or assistive technology's, which can also follow a pointer
-      // press that reports none. Any other click is the pointer's alone: a held key is not its press.
-      const from = event.detail === 0 && typed.current ? typed : pointed;
+      // press that reports none. Any other click is the pointer's; a key press stands in for it only when the pointer
+      // has none, so that no engine's idea of a keyboard click's detail can skip the check.
+      const keyed = event.detail === 0 ? typed.current !== null : pointed.current === null && typed.current !== null;
+      const from = keyed ? typed : pointed;
       const press = from.current;
+      if (event.detail > 1) {
+        from.current = null;
+        return false;
+      }
+      if (!press) return true;
+      // A key press belongs to its own control: a click that lands elsewhere is refused and leaves it to be settled
+      // there (focus leaving the control ends it).
+      if (keyed && press.control !== event.currentTarget) return false;
       from.current = null;
-      if (event.detail > 1) return false;
-      return !press || (press.key === key && press.wording === wording && press.control === event.currentTarget);
+      return press.key === key && press.wording === wording && press.control === event.currentTarget;
     },
   };
 }
