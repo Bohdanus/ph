@@ -18,6 +18,7 @@
  * Known refusals, left as they are: a photo after Levels, after a rotated crop, or after New Layer.
  */
 import type { AssetRegistry } from './asset-registry.ts';
+import { DISPLAY_CANVAS_REFS } from './display-canvases.ts';
 import { nestedMaterializationKeys } from './durable-compositor.ts';
 import type { useStore } from './StoreContext.tsx';
 import { RETAINED_PAINT_SOURCE_TOOL_NAMES } from './layer-types.ts';
@@ -395,8 +396,8 @@ function moduleCacheHoldings(): readonly unknown[] {
 }
 
 /** The canvases the store names. A hidden one still holds its backing store. */
-function displayRefs({ store }: PhotoCensusSources) {
-  return [store.canvasRef, store.toolOverlayRef, store.rectOverlayRef, store.selectionAntsOverlayRef];
+export function displayRefs({ store }: Pick<PhotoCensusSources, 'store'>) {
+  return DISPLAY_CANVAS_REFS.map((key) => store[key]);
 }
 
 /** Everything the walk starts from, as identities: any difference between two reads means the photo changed. */
@@ -502,7 +503,10 @@ function walkSources(sources: PhotoCensusSources, documentId: string): Walk {
   return walk;
 }
 
-function displayCanvasBytes(sources: PhotoCensusSources, holdings: ReadonlyMap<object, CensusHolding>): number {
+function displayCanvasBytes(
+  sources: Pick<PhotoCensusSources, 'store'>,
+  holdings: ReadonlyMap<object, CensusHolding>
+): number {
   let bytes = 0;
   const seen = new Set<object>(holdings.keys());
   for (const ref of displayRefs(sources)) {
@@ -514,6 +518,15 @@ function displayCanvasBytes(sources: PhotoCensusSources, holdings: ReadonlyMap<o
     bytes = safeBytes(bytes + backing.bytes, 'display');
   }
   return bytes;
+}
+
+/** What the display canvases hold now, at their actual backing sizes; null when one of them cannot be measured. */
+export function liveDisplayCanvasBytes(sources: Pick<PhotoCensusSources, 'store'>): number | null {
+  try {
+    return displayCanvasBytes(sources, new Map());
+  } catch {
+    return null;
+  }
 }
 
 function stringBytesOf(strings: ReadonlyMap<string, CensusOwner>) {

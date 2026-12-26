@@ -1,6 +1,37 @@
 /**
  * Runtime gate for the second-photo picker. The ordinary open path stays untouched. This gate stays closed until
  * a reviewed static-PNG decode profile is installed and the shared export/open ledger is active.
+ *
+ * THE CALLER'S ORDER, for a grant made with `outgoing` (A is the open photo, B the one being added):
+ *
+ *  1. `grant = await reserveSecondPhotoOpen(file, outgoing)`. A refusal or a throw holds nothing.
+ *  2. Decode, `adopt` the bitmap through the ticket, stage the canvases, publish B.
+ *  3. As soon as B is the live document, `grant.outgoing.commit()`, also on the paths where publication reported an
+ *     error but B is live. From then on `rollback` answers false; it also does before `commit`, once B's bitmap is
+ *     adopted and a document other than A is on screen.
+ *  4. At the point where the scratch is really gone (decode settled, and every staged or replaced canvas freed:
+ *     `stagedSurfaces.whenSettled`), `grant.outgoing.drain()`. It charges the canvases now on screen and only then
+ *     returns the scratch. `grant.scratch.drained()` does the same, and throws `DisplayNotChargedError` where `drain`
+ *     answers a refusal. A canvas that could not be freed means neither is called: the scratch stays charged.
+ *
+ * IF B IS NOT PUBLISHED. Dispose B's document if it was adopted, settle the ticket (`fail`, or `decodeSettled` after a
+ * cancel), then at the drain point `grant.outgoing.drain()` and after it, in the same callback,
+ * `grant.outgoing.rollback()`. Before the drain `rollback` answers false and releases nothing, so a call placed only in
+ * a `catch` strands A's charge. It also answers false while the ticket is pending or cancelled (a bitmap that would not
+ * close): A and the reservation then stay charged.
+ *
+ * IF `drain` REFUSES after publication (only then does it refuse), the scratch stays charged and stands for the
+ * canvases. It can be called again once memory has been returned. With canvases of the size the header gave, at the
+ * reviewed display ratio, it fits: the scratch covers the four of them and `drain` hands its room over when there is no
+ * other.
+ *
+ * AFTERWARDS. Switching between A and B, or closing either, needs no call: the display entry stays at the larger of the
+ * two and shrinks when a parked photo's document is disposed. Closing the larger photo while it is on screen leaves the
+ * entry high (the canvases have not resized yet): call `rechargeWorkspaceDisplay` once the neighbour is painted. NOT
+ * COVERED until that call: a new
+ * display ratio (a parked photo keeps the size seen at the old one), a photo that grows (crop, image or canvas size),
+ * and a larger photo put on screen later by any other route. Call `releaseWorkspaceCharge` when the workspace goes (both
+ * in workspace-memory-charge.ts).
  */
 import {
   qualifyDecodePlan,
@@ -17,6 +48,8 @@ import {
   checkedMul,
   type WorkspaceMemoryLedger,
 } from '../engine/memory/architecture-workspace-memory-ledger.ts';
+import type { ScratchHold } from '../engine/memory/workspace-holder-lease.ts';
+import { DISPLAY_CANVAS_COUNT } from './display-canvases.ts';
 import { getWorkspaceLedger, openRefusalMessage } from './open-admission-gate.ts';
 import {
   observeOutgoingPhoto,
@@ -24,12 +57,11 @@ import {
   type OutgoingPhoto,
   type OutgoingRefusal,
 } from './outgoing-photo-admission.ts';
+import type { DisplayChargeRefusal, DisplayChargeResult, RoomLender } from './workspace-memory-charge.ts';
 
 /** These phases make a decoder-only receipt insufficient to turn on a real editor route. */
 const REQUIRED_ROUTE_PHASES = ['surface-stage', 'document-publication', 'retained-workspace'] as const;
 const secondPhotoOpenEnabled = () => import.meta.env.VITE_ENABLE_SECOND_PHOTO_OPEN === 'true';
-/** The document canvas, the tool and rectangle overlays, and the marching ants. */
-const STAGED_CANVASES = 4;
 
 /**
  * A decode profile with the display ratio it was measured at: display canvases grow with its square, so no other ratio
@@ -53,15 +85,34 @@ export type SecondPhotoAdmissionRefusal = Readonly<{
 }>;
 
 /**
- * What an admission that was given the outgoing photo holds for it. Its document's disposal returns the photo's part.
- * The caller owns the rest: `rollback` when the second photo was not added, `releaseWorkspace` when the workspace goes.
+ * What an admission that was given the outgoing photo holds for it, and the calls its caller owes (see the order above).
+ * The outgoing document's disposal returns the photo's part by itself.
  */
 export type OutgoingPhotoHold = Readonly<{
   bytes: OutgoingCharge['bytes'];
-  /** Returns both parts. Answers false and returns nothing while the second photo's decode or scratch is unsettled. */
+  /**
+   * The second photo is the live one. Answers false, and changes nothing, before its bitmap is adopted or after a
+   * rollback.
+   */
+  commit: () => boolean;
+  /** Charges the canvases on screen, then returns the scratch. Idempotent once the scratch is back. */
+  drain: () => DisplayChargeResult;
+  /**
+   * The second photo was not published: returns both parts, once. Answers false and returns nothing after `commit`, or
+   * while the second photo's decode or scratch is unsettled.
+   */
   rollback: () => boolean;
-  releaseWorkspace: () => void;
 }>;
+
+/** `grant.scratch.drained()` could not charge the canvases on screen. The scratch is still charged. */
+export class DisplayNotChargedError extends Error {
+  readonly reason: DisplayChargeRefusal['reason'];
+  constructor({ reason, detail }: DisplayChargeRefusal) {
+    super(`the display canvases are not charged (${reason}: ${detail}), so the scratch was not returned`);
+    this.name = 'DisplayNotChargedError';
+    this.reason = reason;
+  }
+}
 
 export type SecondPhotoGrant = OpenGrant &
   Readonly<{
@@ -143,7 +194,7 @@ function outgoingRefusal({ reason, detail }: OutgoingRefusal, fileName: string):
 function coversStagedSurfaces(plan: DecodePlan, width: number, height: number, ratio: number): boolean {
   try {
     const canvas = checkedMul(checkedMul(Math.round(width * ratio), Math.round(height * ratio)), 4);
-    const needed = checkedAdd(plan.finalBytes, checkedMul(canvas, STAGED_CANVASES));
+    const needed = checkedAdd(plan.finalBytes, checkedMul(canvas, DISPLAY_CANVAS_COUNT));
     const stages = plan.phases.filter((phase) => phase.phase === 'surface-stage').map((phase) => phase.bytes);
     const charged = plan.finalBytes + plan.peakExtraBytes;
     return stages.length > 0 && [charged, ...stages].every((bytes) => Number.isSafeInteger(bytes) && bytes >= needed);
@@ -153,21 +204,92 @@ function coversStagedSurfaces(plan: DecodePlan, width: number, height: number, r
   }
 }
 
-/** The hold that goes with a grant, its photo part already tied to the document it was counted from. */
-function holdFor(grant: OpenGrant, charge: OutgoingCharge, photo: OutgoingPhoto): OutgoingPhotoHold {
-  const { sources, documentId, generation } = photo;
+/**
+ * The grant with the outgoing photo's hold, its photo part tied to the document it was counted from, and its scratch
+ * guarded so that it cannot come back while the canvases it covers are uncharged.
+ */
+function withOutgoing(
+  grant: OpenGrant,
+  charge: OutgoingCharge,
+  { sources, documentId, generation }: OutgoingPhoto,
+  ledger: WorkspaceMemoryLedger
+): OpenGrant & Readonly<{ outgoing: OutgoingPhotoHold }> {
+  const raw = grant.scratch!;
   sources.registry.attachDocumentRelease(documentId, charge.releasePhoto, generation);
-  return Object.freeze({
+  let current: Pick<ScratchHold, 'drained'> = raw;
+  const lender: RoomLender = {
+    lend: () => current.drained(),
+    takeBack: () => {
+      const again = ledger.tryReserve(0, raw.bytes);
+      if (!again.ok) throw new Error(`the scratch could not be reserved again: ${again.message}`);
+      const { reservation } = again;
+      current = {
+        drained() {
+          if (reservation.state === 'pending') reservation.fail();
+        },
+      };
+    },
+  };
+  let outcome: 'open' | 'committed' | 'rolled-back' = 'open';
+  // Only a `drain` that charged the canvases sets this: room that was lent and not taken back does not count.
+  let returned = false;
+  // B is in the workspace: committed, or plainly so, its bitmap adopted and another document than A on screen.
+  const published = () =>
+    outcome === 'committed' ||
+    (grant.pending.state === 'materialized' && sources.store.getCurrentState().documentId !== documentId);
+  const drain = (): DisplayChargeResult => {
+    if (returned) return { ok: true };
+    const charged = charge.chargeDisplay(lender);
+    // With nothing published, `rollback` is about to return A's whole charge, whatever is on screen now, so a refusal
+    // here must not strand it.
+    if (!charged.ok && published()) return charged;
+    current.drained();
+    returned = true;
+    return { ok: true };
+  };
+  const scratch: ScratchHold = Object.freeze({
+    bytes: raw.bytes,
+    get held() {
+      return !returned;
+    },
+    drained() {
+      const result = drain();
+      if (!result.ok) throw new DisplayNotChargedError(result);
+    },
+  });
+  const outgoing: OutgoingPhotoHold = Object.freeze({
     bytes: charge.bytes,
+    commit: () => {
+      if (outcome === 'open' && grant.pending.state === 'materialized') {
+        // Recorded first: a release that throws inside the commit must not leave the hold open to a rollback.
+        outcome = 'committed';
+        charge.commit();
+      }
+      return outcome === 'committed';
+    },
+    drain,
     rollback: () => {
+      if (outcome === 'rolled-back') return true;
+      if (published()) return false;
       const { state } = grant.pending;
-      if (state === 'pending' || state === 'cancelled' || grant.scratch?.held) return false;
-      charge.releasePhoto();
-      charge.releaseWorkspace();
+      if (state === 'pending' || state === 'cancelled' || !returned) return false;
+      outcome = 'rolled-back';
+      charge.rollback();
       return true;
     },
-    releaseWorkspace: charge.releaseWorkspace,
   });
+  return { ...grant, scratch, outgoing };
+}
+
+/** Runs every step of giving back a grant that will not be returned; the error that stopped it stays the one reported. */
+function abandonQuietly(steps: readonly (() => void)[]) {
+  for (const step of steps) {
+    try {
+      step();
+    } catch (fault) {
+      console.error('Second-photo admission cleanup failed; what was not released stays charged', fault);
+    }
+  }
 }
 
 /**
@@ -266,10 +388,7 @@ export async function reserveSecondPhotoOpen(file: File, outgoing?: OutgoingPhot
   // Nothing below yields, so no other open can take the room between the charge and the reservation.
   const charge = counted?.charge(ledger);
   if (charge && !charge.ok) return outgoingRefusal(charge, file.name);
-  const giveBack = () => {
-    charge?.releasePhoto();
-    charge?.releaseWorkspace();
-  };
+  const giveBack = () => void charge?.abort();
 
   // Scratch, not peak headroom: adopting the bitmap does not show that the decoder has let go of its buffers.
   let result: ReturnType<typeof admitPngOpen>;
@@ -280,9 +399,18 @@ export async function reserveSecondPhotoOpen(file: File, outgoing?: OutgoingPhot
     throw error;
   }
   if (result.ok) {
+    let granted: OpenGrant & Readonly<{ outgoing?: OutgoingPhotoHold }> = result;
+    if (charge && outgoing) {
+      try {
+        granted = withOutgoing(result, charge, outgoing, ledger);
+      } catch (error) {
+        const { pending, scratch } = result;
+        abandonQuietly([() => pending.fail(), () => scratch?.drained(), giveBack]);
+        throw error;
+      }
+    }
     return {
-      ...result,
-      ...(charge && outgoing ? { outgoing: holdFor(result, charge, outgoing) } : {}),
+      ...granted,
       isCurrent: () =>
         secondPhotoOpenEnabled() &&
         evidence === installedEvidence &&
