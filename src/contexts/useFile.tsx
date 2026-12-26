@@ -102,7 +102,6 @@ interface WaitingUpload {
 function openDropMessage(fileName: string, reason: OpenDropReason): string {
   const notOpened = `"${fileName}" was not opened`;
   if (reason === 'replaced') return `${notOpened} because you chose another file while an image was still loading.`;
-  if (reason === 'stalled') return `${notOpened}: it took too long to load.`;
   if (reason === 'overtaken') {
     return `${notOpened} because the open document changed first. Choose it again if you still want it.`;
   }
@@ -909,7 +908,7 @@ export const FileProvider = ({ children }: FileProviderProps) => {
             {openWaiting !== null && (
               <span className="block">
                 {openWaiting.stuck
-                  ? `Opening is stuck on "${openWaiting.fileName}". Save your work and reload the page to open another file.`
+                  ? `"${openWaiting.fileName}" is still opening. Save your work and reload the page to open another file.`
                   : `Waiting for "${openWaiting.fileName}" to finish opening.`}
               </span>
             )}

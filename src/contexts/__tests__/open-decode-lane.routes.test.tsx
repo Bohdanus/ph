@@ -289,19 +289,39 @@ describe('one decode at a time across File > Open and drop', () => {
     expect(screen.queryByTestId('file-open-notice')).toBeNull();
   });
 
-  it('a declined later drop does not overtake the file already approved', async () => {
-    render(tree);
-    await flush();
-    newBlank(false);
+  const approveByDrop = async () => {
     await drop('a.png');
     await answer('confirm');
-    await drop('b.png');
-    await answer('cancel');
-    expect(started()).toEqual(['a.png']);
-    await decodes[0].finish();
-    expectOpened('a.png');
-    expect(started()).toEqual(['a.png']);
-  });
+  };
+  // A picker asks before it shows, a drop once the file has landed.
+  const approveByPicker = async () => {
+    await openMenuOpen();
+    await answer('confirm');
+    await choose('a.png');
+  };
+  it.each([
+    ['drop', 'drop', approveByDrop, () => drop('b.png')],
+    ['drop', 'picker', approveByDrop, openMenuOpen],
+    ['picker', 'drop', approveByPicker, () => drop('b.png')],
+    ['picker', 'picker', approveByPicker, openMenuOpen],
+  ])(
+    'a %s approved and loading still publishes when the first discard question of a later %s is cancelled',
+    async (_, __, approve, chooseLater) => {
+      render(tree);
+      await flush();
+      newBlank(false);
+      await approve();
+      expect(started()).toEqual(['a.png']);
+      await chooseLater();
+      await answer('cancel');
+
+      await decodes[0].finish();
+      expect(screen.queryByTestId('confirm-dialog')).toBeNull();
+      expectOpened('a.png');
+      expect(started()).toEqual(['a.png']);
+      expect(screen.queryByTestId('file-open-notice')).toBeNull();
+    }
+  );
 
   it('neither a cancelled nor a declined third choice overtakes the file waiting its turn', async () => {
     render(tree);
@@ -551,8 +571,10 @@ describe('what a superseded file may not do', () => {
 
 describe('a load that never settles', () => {
   const waitingFor = (name: string) => `Waiting for "${name}" to finish opening.`;
+  const stillOpening = (name: string) =>
+    `"${name}" is still opening. Save your work and reload the page to open another file.`;
 
-  it('says what a chosen file waits for, then stops waiting after the bound', async () => {
+  it('never starts a second decode, however long the first takes: it says to reload', async () => {
     await mountWithDocument();
     holdClock();
     await drop('a.png');
@@ -560,73 +582,32 @@ describe('a load that never settles', () => {
     await drop('b.png');
     expect(notice()).toContain(waitingFor('a.png'));
     await wait(OPEN_STUCK_AFTER_MS - 1);
-    expect(started()).toEqual(['a.png']);
+    expect(notice()).toContain(waitingFor('a.png'));
     await wait(1);
-    expect(started()).toEqual(['a.png', 'b.png']);
-    expect(notice()).toContain('"a.png" was not opened: it took too long to load.');
+    expect(notice()).toContain(stillOpening('a.png'));
     expect(notice()).not.toContain('Waiting for');
+    await wait(OPEN_STUCK_AFTER_MS * 10);
+    expect(started()).toEqual(['a.png']);
 
-    await decodes[1].finish();
-    expectOpened('b.png');
-    const opened = live().documentId;
-    await decodes[0].finish(); // it arrives after all
-    expect(live().documentId).toBe(opened);
-    expect(decodes[0].image.removeAttribute).toHaveBeenCalledWith('src');
-    expect(materialised()).toEqual(['b.png']);
-    expect(screen.queryByTestId('confirm-dialog')).toBeNull();
-  });
-
-  it('settles the request it gave up on', async () => {
-    await mountWithDocument();
-    holdClock();
-    const settled: unknown[] = [];
-    act(() => {
-      void probe.files.openLoadImageDialog().then((data) => settled.push(data));
-    });
-    await choose('a.png');
-    await drop('b.png');
-    await wait(OPEN_STUCK_AFTER_MS);
-    expect(settled).toEqual([null]);
-  });
-
-  it('gives up on one load only: a second stuck one asks for a reload, and no third decode starts', async () => {
-    await mountWithDocument();
-    holdClock();
-    await drop('a.png');
-    await drop('b.png');
-    await wait(OPEN_STUCK_AFTER_MS);
+    // A later choice replaces the waiting one, and is told at once.
     await drop('c.png');
-    expect(notice()).toContain(waitingFor('b.png'));
-    await wait(OPEN_STUCK_AFTER_MS);
-    expect(started()).toEqual(['a.png', 'b.png']);
-    expect(notice()).toContain('Opening is stuck on "b.png". Save your work and reload the page');
-    await drop('d.png');
-    await wait(OPEN_STUCK_AFTER_MS);
-    expect(started()).toEqual(['a.png', 'b.png']);
+    expect(notice()).toContain(replaced('b.png'));
+    expect(notice()).toContain(stillOpening('a.png'));
+    expect(started()).toEqual(['a.png']);
 
+    await decodes[0].finish(); // it settles after all: the latest waiting file proceeds
+    expect(started()).toEqual(['a.png', 'c.png']);
+    expect(notice()).not.toContain('still opening');
+    // The bound starts again for the next file waited on.
+    await drop('d.png');
+    expect(notice()).toContain(waitingFor('c.png'));
     await decodes[1].finish();
-    expect(started()).toEqual(['a.png', 'b.png', 'd.png']);
     await decodes[2].finish();
     expectOpened('d.png');
+    expect(started()).toEqual(['a.png', 'c.png', 'd.png']);
   });
 
-  it('proceeds as soon as the load it gave up on arrives, if the next one is overdue too', async () => {
-    await mountWithDocument();
-    holdClock();
-    await drop('a.png');
-    await drop('b.png');
-    await wait(OPEN_STUCK_AFTER_MS);
-    await drop('c.png');
-    await wait(OPEN_STUCK_AFTER_MS);
-    expect(notice()).toContain('Opening is stuck on "b.png"');
-    await decodes[0].finish();
-    expect(started()).toEqual(['a.png', 'b.png', 'c.png']);
-    expect(notice()).not.toContain('Opening is stuck');
-    await decodes[2].finish();
-    expectOpened('c.png');
-  });
-
-  it('does not give up on a file whose discard question is still unanswered', async () => {
+  it('does not start a second decode beside a publication that hangs', async () => {
     await mountWithDocument();
     holdClock();
     let release!: () => void;
@@ -636,39 +617,16 @@ describe('a load that never settles', () => {
     await pick('a.png');
     await decodes[0].finish();
     bitmapGate = null;
-    editDocument();
-    const edited = live().history;
-    await openMenuOpen();
-    await answer('confirm');
+    await drop('b.png');
+    await wait(OPEN_STUCK_AFTER_MS * 10);
+    expect(started()).toEqual(['a.png']);
+    expect(notice()).toContain(stillOpening('a.png'));
+
     await act(async () => release());
     await flush();
-    await choose('b.png'); // the first file's question is on screen
-    await wait(OPEN_STUCK_AFTER_MS * 3);
-    expect(started()).toEqual(['a.png']);
-    expect(live().history).toBe(edited);
-    await answer('cancel');
     expect(started()).toEqual(['a.png', 'b.png']);
-  });
-
-  it('gives up on a publication that hangs, which then publishes nothing', async () => {
-    await mountWithDocument();
-    holdClock();
-    let release!: () => void;
-    bitmapGate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    await pick('a.png');
-    await decodes[0].finish();
-    bitmapGate = null;
-    await drop('b.png');
-    await wait(OPEN_STUCK_AFTER_MS);
     await decodes[1].finish();
     expectOpened('b.png');
-    const opened = live().documentId;
-    await act(async () => release());
-    await flush();
-    expect(live().documentId).toBe(opened);
-    expect(bitmaps.find((bitmap) => bitmap.tag === 'a.png')!.close).toHaveBeenCalledTimes(1);
   });
 });
 
