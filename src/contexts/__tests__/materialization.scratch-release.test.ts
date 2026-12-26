@@ -6,6 +6,8 @@ import { AssetRegistry } from '../asset-registry.ts';
 import type { DurableReplayLayer } from '../durable-replay.ts';
 import type { DurableLayerSource, DurableOperation } from '../history-model.ts';
 import { materializeLayer, type MaterializationRequest } from '../materialization.ts';
+import * as rasterProcessorBacking from '../raster-processor-backing.ts';
+import { toolProcessors } from '../../tools/toolProcessors.ts';
 
 type Fault = 'context' | 'draw' | 'release';
 
@@ -39,6 +41,11 @@ class Surface {
   getContext() {
     if (fails('context', this.id)) return null;
     const methods: Record<string, unknown> = {
+      getImageData: (_x: number, _y: number, width: number, height: number) => ({
+        width,
+        height,
+        data: new Uint8ClampedArray(width * height * 4),
+      }),
       drawImage: () => {
         if (fails('draw', this.id)) throw new Error('draw failed');
       },
@@ -213,5 +220,81 @@ describe.each(PATHS)('the canvas of the %s', (path) => {
     const result = await second.run();
     expect(scratch(second.target).height).toBe(0);
     result.lease.release();
+  });
+});
+
+// The fourth canvas of replay: the source-sized grid a raster edit keeps beside a layer shown smaller than its pixels.
+describe('the backing grid of a raster edit on a downscaled layer', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const refused = new Error('the edit failed');
+
+  /** A 20x20 asset shown at 10x10, with one raster edit whose processor is replaced. */
+  function arrangeEdit(edit: () => ImageBitmap) {
+    const registry = new AssetRegistry();
+    registries.push(registry);
+    const source = { width: 20, height: 20, close: vi.fn() } as unknown as ImageBitmap;
+    const assetId = registry.registerBaseline('doc', source, { ownership: 'borrow' });
+    let backing: Surface | undefined;
+    vi.spyOn(toolProcessors.blur, 'imageProcessor').mockImplementation(((params: { backing?: unknown }) => () => {
+      backing = params.backing as Surface;
+      return [edit()];
+    }) as never);
+    const layer = layerOf({ kind: 'raster', assetId, width: 20, height: 20 } as DurableLayerSource, 10, [
+      {
+        kind: 'apply-raster-processor',
+        layerId: 'layer-1',
+        processorId: 'blur',
+        version: 1,
+        args: { toolName: 'blur', radius: 2 },
+      } as unknown as DurableOperation,
+    ]);
+    const run = () =>
+      materializeLayer(layer, {
+        documentId: 'doc',
+        baselineAssetGeneration: registry.getDocumentGeneration('doc'),
+        operationSetRevision: 0,
+        assetRegistry: registry,
+      });
+    return { run, backing: () => backing! };
+  }
+  const logical = () => ({ width: 10, height: 10, close: vi.fn() }) as unknown as ImageBitmap;
+
+  it('is the result, untouched, when the edit is restored onto it', async () => {
+    const { run, backing } = arrangeEdit(logical);
+
+    const result = await run();
+
+    expect(result.bitmap).toBe(backing());
+    expect(size(result.bitmap)).toEqual([20, 20]);
+    result.lease.release();
+  });
+
+  it('is given back when another raster is adopted instead', async () => {
+    const other = logical();
+    vi.spyOn(rasterProcessorBacking, 'restoreToolRasterBacking').mockReturnValue(other);
+    const { run, backing } = arrangeEdit(logical);
+
+    const result = await run();
+
+    expect(result.bitmap).toBe(other);
+    expect(size(backing())).toEqual([0, 0]);
+    result.lease.release();
+  });
+
+  it.each(['the processor', 'the restoration'])('is given back when %s fails, keeping that error', async (step) => {
+    if (step === 'the restoration') {
+      vi.spyOn(rasterProcessorBacking, 'restoreToolRasterBacking').mockImplementation(() => {
+        throw refused;
+      });
+    }
+    const { run, backing } = arrangeEdit(() => {
+      if (step === 'the processor') throw refused;
+      return logical();
+    });
+
+    await expect(run()).rejects.toBe(refused);
+
+    expect(size(backing())).toEqual([0, 0]);
   });
 });

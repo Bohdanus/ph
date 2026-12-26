@@ -124,31 +124,28 @@ function createShapeSurface(size: Size): {
   context: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 } | null {
   let surface: SnapshotSurface | null = null;
+  let transferred = false;
   try {
     surface = createSnapshotSurface(size);
     let context = surface.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
     if (!context || typeof context.drawImage !== 'function') {
-      releaseShapeSurface(surface);
+      releaseRenderScratch(surface);
+      surface = null;
       const fallback = document.createElement('canvas');
+      // Owned before it is sized: a refused height must not strand the width it has already taken.
+      surface = fallback;
       fallback.width = size.width;
       fallback.height = size.height;
-      surface = fallback;
       context = fallback.getContext('2d');
     }
-    if (!context) {
-      releaseShapeSurface(surface);
-      return null;
-    }
+    if (!context) return null;
+    transferred = true;
     return { surface, context };
   } catch {
-    if (surface) releaseShapeSurface(surface);
     return null;
+  } finally {
+    if (!transferred) releaseRenderScratch(surface);
   }
-}
-
-function releaseShapeSurface(surface: SnapshotSurface): void {
-  surface.width = 0;
-  surface.height = 0;
 }
 
 function hasUsableRaster(bitmap: BitmapSource | null): bitmap is BitmapSource {
@@ -230,8 +227,8 @@ function bitmapMatchesShapeSource(bitmap: BitmapSource, source: object, args: Sh
   } catch {
     isSourceOnly = false;
   } finally {
-    if (sourceSurface) releaseShapeSurface(sourceSurface.surface);
-    if (compareSurface) releaseShapeSurface(compareSurface.surface);
+    if (sourceSurface) releaseRenderScratch(sourceSurface.surface);
+    if (compareSurface) releaseRenderScratch(compareSurface.surface);
   }
 
   if (immutableBitmap) sourceOnlyShapeBitmapCache.set(bitmapKey, { source, isSourceOnly });
@@ -404,7 +401,7 @@ export function drawLayerSource(
       } catch {
         // Failure in this optional sharp-render path must not hide a valid cached raster.
       } finally {
-        releaseShapeSurface(shapeSurface.surface);
+        releaseRenderScratch(shapeSurface.surface);
       }
       if (rendered) return true;
     }

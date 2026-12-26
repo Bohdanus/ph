@@ -11,6 +11,7 @@ import {
   type WorkspaceMemoryLedger,
 } from '../engine/memory/architecture-workspace-memory-ledger.ts';
 import { currentDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
+import { chargedDisplayBytes, keptDisplayScale, retryDisplayBacking } from './display-backing.ts';
 import type { DocumentSlice } from './document-slice.ts';
 import { documentFrameSize } from './document-frame.ts';
 import type { Size } from './general-types.ts';
@@ -21,7 +22,10 @@ export type PhotoDisplaySize = Pick<DocumentSlice, 'totalSize' | 'documentFrame'
 /** A photo to put on screen: its size, and the layers that are drawn. */
 export type PhotoToShow = PhotoDisplaySize & Pick<DocumentSlice, 'layers'>;
 
-/** The document canvas, the tool and rectangle overlays, and the marching ants. No ledger entry covers any of them. */
+/**
+ * The document canvas, the tool and rectangle overlays, and the marching ants. A ledger entry covers only what an overlay
+ * grew by on a ratio change (display-backing.ts).
+ */
 const DISPLAY_CANVASES = 4;
 
 /**
@@ -71,20 +75,35 @@ export function shellActivationBytes(target: PhotoToShow, ratio: number): number
 
 /**
  * With `outgoing` on screen: its four display canvases, the compositor's staging canvas at the new size and its copy of the
- * document canvas at the old one. Canvases of another size are resized in place, which makes four new backings; what they
- * replace is not deducted. Width is set before height, so one of them passes through the new width at the old height.
+ * document canvas at the old one. Canvases of another size are resized in place, which makes a new backing for each; what
+ * they replace is not deducted. Width is set before height, so one of them passes through the new width at the old height.
+ * `overlayRatio` is the scale the three overlays really have, which a refused growth leaves behind `ratio`.
  */
-export function neighborActivationBytes(outgoing: PhotoDisplaySize, target: PhotoToShow, ratio: number): number {
+export function neighborActivationBytes(
+  outgoing: PhotoDisplaySize,
+  target: PhotoToShow,
+  ratio: number,
+  overlayRatio = ratio
+): number {
   const from = displaySize(outgoing, ratio);
+  const fromOverlay = displaySize(outgoing, overlayRatio);
   const to = displaySize(target, ratio);
   const oldBytes = rgba8Bytes(from.width, from.height);
   const newBytes = rgba8Bytes(to.width, to.height);
-  const resized =
-    from.width === to.width && from.height === to.height
-      ? 0
-      : checkedAdd(checkedMul(newBytes, DISPLAY_CANVASES - 1), Math.max(newBytes, rgba8Bytes(to.width, from.height)));
+  let resizedCanvases = 0;
+  let passing = newBytes;
+  for (const [size, canvases] of [
+    [from, 1],
+    [fromOverlay, DISPLAY_CANVASES - 1],
+  ] as const) {
+    if (size.width === to.width && size.height === to.height) continue;
+    resizedCanvases += canvases;
+    passing = Math.max(passing, rgba8Bytes(to.width, size.height));
+  }
+  const resized = resizedCanvases ? checkedAdd(checkedMul(newBytes, resizedCanvases - 1), passing) : 0;
   return [
-    checkedMul(oldBytes, DISPLAY_CANVASES + 1),
+    checkedMul(oldBytes, 2),
+    checkedMul(rgba8Bytes(fromOverlay.width, fromOverlay.height), DISPLAY_CANVASES - 1),
     newBytes,
     resized,
     redrawnLayerBytes(target.layers, ratio),
@@ -116,6 +135,7 @@ function admit(estimate: (ratio: number) => number): ActivationAdmission {
       if (!held) return;
       held = false;
       granted.reservation.fail();
+      retryDisplayBacking();
     },
   };
 }
@@ -125,4 +145,7 @@ export const admitShellActivation = (target: PhotoToShow) => admit((ratio) => sh
 
 /** For a photo that replaces the one on screen: a switch, or the neighbour shown before a close. */
 export const admitNeighborActivation = (outgoing: PhotoDisplaySize, target: PhotoToShow) =>
-  admit((ratio) => neighborActivationBytes(outgoing, target, ratio));
+  // What the overlays are charged already is part of the estimate, and is not asked for twice.
+  admit((ratio) =>
+    Math.max(0, neighborActivationBytes(outgoing, target, ratio, keptDisplayScale() ?? ratio) - chargedDisplayBytes())
+  );
