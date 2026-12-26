@@ -1,3 +1,4 @@
+import { createMockLayer } from '@/__tests__/fixtures/layer.ts';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Layer } from '../../contexts/layer-types.ts';
@@ -288,39 +289,21 @@ describe('useMarchingAnts', () => {
     expect(alphaAtStroke).toEqual([1, 1]);
   });
 
-  it('does not throw on NaN coordinates and propagates non-finite bounds into the erase', () => {
+  it.each([NaN, Infinity, -Infinity])('abandons non-finite point coordinates %s without drawing', (x) => {
     const { result, ctx } = setup();
-    expect(() =>
-      act(() =>
-        result.current.drawPoints([
-          { x: Number.NaN, y: Number.NaN },
-          { x: 40, y: 25 },
-        ])
-      )
-    ).not.toThrow();
+    act(() =>
+      result.current.drawPoints([
+        { x, y: 20 },
+        { x: 40, y: 25 },
+      ])
+    );
+    expect(rafMocks.frames.size).toBe(0);
     frame();
-    frame();
-    expect(ctx.stroke).toHaveBeenCalled();
-    expect(ctx.clearRect).toHaveBeenCalledWith(Number.NaN, Number.NaN, Number.NaN, Number.NaN);
+    expect(ctx.stroke).not.toHaveBeenCalled();
+    expect(ctx.clearRect).not.toHaveBeenCalled();
   });
 
-  it('does not throw on Infinity coordinates and propagates them through the erase padding', () => {
-    const { result, ctx } = setup();
-    expect(() =>
-      act(() =>
-        result.current.drawPoints([
-          { x: 10, y: 20 },
-          { x: Infinity, y: 25 },
-        ])
-      )
-    ).not.toThrow();
-    frame();
-    frame();
-    expect(ctx.stroke).toHaveBeenCalled();
-    expect(ctx.clearRect).toHaveBeenCalledWith(9, 19, Infinity, 7);
-  });
-
-  it('animates zero-size bounds (identical endpoints) without throwing', () => {
+  it('abandons an outline with identical endpoints', () => {
     const { result, ctx } = setup();
     act(() =>
       result.current.drawPoints([
@@ -328,10 +311,191 @@ describe('useMarchingAnts', () => {
         { x: 10, y: 20 },
       ])
     );
+    expect(rafMocks.frames.size).toBe(0);
     frame();
+    expect(ctx.stroke).not.toHaveBeenCalled();
+    expect(ctx.clearRect).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { x: NaN },
+    { y: Infinity },
+    { width: 0 },
+    { height: 0 },
+    { width: -1 },
+    { x: Number.MAX_VALUE, width: Number.MAX_VALUE },
+    { y: Number.MAX_VALUE, height: Number.MAX_VALUE },
+  ])('clears a painted hover when replaced by invalid rectangle %j and allows recovery', (patch) => {
+    const { result, ctx, containerRef } = setup();
+    const layer = { pos: { x: 1, y: 2, width: 30, height: 40 } } as Layer;
+    act(() => result.current.draw(layer));
     frame();
-    expect(ctx.stroke).toHaveBeenCalled();
-    expect(ctx.clearRect).toHaveBeenCalledWith(9, 19, 2, 2);
+    expect(containerRef.current.classList.contains('cursor-grab')).toBe(true);
+    act(() => result.current.draw(layer, patch));
+    expect(rafMocks.frames.size).toBe(0);
+    expect(containerRef.current.classList.contains('cursor-grab')).toBe(false);
+    expect(ctx.clearRect).toHaveBeenLastCalledWith(0, 1, 32, 42);
+    frame();
+    expect(ctx.strokeRect).toHaveBeenCalledTimes(2);
+    act(() => result.current.draw(layer, { x: 20 }));
+    frame();
+    expect(ctx.strokeRect).toHaveBeenLastCalledWith(20, 2, 30, 40);
+    expect(containerRef.current.classList.contains('cursor-grab')).toBe(true);
+    expect(rafMocks.frames.size).toBe(1);
+  });
+
+  it.each([
+    { x: 40, y: 20 },
+    { x: 10, y: 50 },
+  ])('retains a nonzero open line ending at %j', (end) => {
+    const { result, ctx } = setup();
+    act(() => result.current.drawPoints([{ x: 10, y: 20 }, end], false));
+    frame();
+    const path = vi.mocked(ctx.stroke).mock.calls.at(-1)![0] as Path2D;
+    expect(path.lineTo).toHaveBeenCalledWith(end.x, end.y);
+    expect(path.closePath).not.toHaveBeenCalled();
+    expect(rafMocks.frames.size).toBe(1);
+  });
+
+  it('preserves a finite rotated hover and clears it when transformed corners become non-finite', () => {
+    const { result, ctx, containerRef } = setup();
+    const layer = createMockLayer({
+      pos: { x: 1, y: 2, width: 30, height: 40 },
+      operations: [
+        {
+          id: 'affine',
+          kind: 'affine-transform',
+          enabled: true,
+          transform: { a: 0, b: 1, c: -1, d: 0, e: 0, f: 0 },
+        },
+      ],
+    });
+    act(() => result.current.draw(layer));
+    frame();
+    const path = vi.mocked(ctx.stroke).mock.calls.at(-1)![0] as Path2D;
+    expect(path.moveTo).toHaveBeenCalledWith(1, 2);
+    expect(path.lineTo).toHaveBeenCalledWith(-39, 32);
+    expect(path.closePath).toHaveBeenCalledOnce();
+    expect(containerRef.current.classList.contains('cursor-grab')).toBe(true);
+    const invalid = createMockLayer({
+      ...layer,
+      operations: [
+        {
+          id: 'affine',
+          kind: 'affine-transform',
+          enabled: true,
+          transform: { a: 0, b: 1, c: -1, d: 0, e: Infinity, f: 0 },
+        },
+      ],
+    });
+    act(() => result.current.draw(invalid));
+    expect(rafMocks.frames.size).toBe(0);
+    expect(containerRef.current.classList.contains('cursor-grab')).toBe(false);
+    expect(ctx.clearRect).toHaveBeenLastCalledWith(-40, 1, 42, 32);
+    expect(ctx.stroke).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects a collapsed transformed rectangle even when its bounding box has positive area', () => {
+    const { result, ctx, containerRef } = setup();
+    const layer = createMockLayer({
+      pos: { x: 1, y: 2, width: 30, height: 40 },
+      operations: [
+        {
+          id: 'affine',
+          kind: 'affine-transform',
+          enabled: true,
+          transform: { a: 1, b: 1, c: 1, d: 1, e: 0, f: 0 },
+        },
+      ],
+    });
+    act(() => result.current.draw(layer));
+    expect(rafMocks.frames.size).toBe(0);
+    expect(containerRef.current.classList.contains('cursor-grab')).toBe(false);
+    frame();
+    expect(ctx.stroke).not.toHaveBeenCalled();
+  });
+
+  it('rejects zero-size source geometry before a nonidentity affine can give it a positive bounding box', () => {
+    const { result, ctx, containerRef } = setup();
+    const layer = createMockLayer({
+      pos: { x: 1, y: 2, width: 30, height: 40 },
+      operations: [
+        {
+          id: 'affine',
+          kind: 'affine-transform',
+          enabled: true,
+          transform: { a: 1, b: 0, c: 1, d: 1, e: 0, f: 0 },
+        },
+      ],
+    });
+    act(() => result.current.draw(layer));
+    frame();
+    expect(ctx.stroke).toHaveBeenCalledTimes(2);
+    expect(containerRef.current.classList.contains('cursor-grab')).toBe(true);
+    act(() => result.current.draw(layer, { width: 0 }));
+    expect(rafMocks.frames.size).toBe(0);
+    expect(containerRef.current.classList.contains('cursor-grab')).toBe(false);
+    expect(ctx.clearRect).toHaveBeenLastCalledWith(0, 1, 72, 42);
+    frame();
+    expect(ctx.stroke).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { width: -1, height: 30 },
+    { width: 30, height: -1 },
+  ])('rejects negative selection path dimensions %j and clears the previous hover', ({ width, height }) => {
+    const { result, ctx, containerRef } = setup();
+    const layer = { pos: { x: 1, y: 2, width: 30, height: 40 } } as Layer;
+    act(() => result.current.draw(layer));
+    frame();
+    const path = new Path2D();
+    act(() => result.current.drawPath(path, { x: 1, y: 2, width, height }));
+    expect(rafMocks.frames.size).toBe(0);
+    expect(containerRef.current.classList.contains('cursor-grab')).toBe(false);
+    expect(ctx.clearRect).toHaveBeenLastCalledWith(0, 1, 32, 42);
+    frame();
+    expect(ctx.stroke).not.toHaveBeenCalled();
+    act(() => result.current.drawPath(path, { x: 1, y: 2, width: 30, height: 0 }));
+    frame();
+    expect(ctx.stroke).toHaveBeenLastCalledWith(path);
+    expect(rafMocks.frames.size).toBe(1);
+  });
+
+  it('clears the painted hover when coincident selection points are refused by scheduling', () => {
+    const { result, ctx, containerRef } = setup();
+    const layer = { pos: { x: 1, y: 2, width: 30, height: 40 } } as Layer;
+    act(() => result.current.draw(layer));
+    frame();
+    act(() =>
+      result.current.drawPoints(
+        [
+          { x: 10, y: 20 },
+          { x: 10, y: 20 },
+        ],
+        false
+      )
+    );
+    expect(rafMocks.frames.size).toBe(0);
+    expect(containerRef.current.classList.contains('cursor-grab')).toBe(false);
+    expect(ctx.clearRect).toHaveBeenLastCalledWith(0, 1, 32, 42);
+    frame();
+    expect(ctx.strokeRect).toHaveBeenCalledTimes(2);
+    expect(ctx.stroke).not.toHaveBeenCalled();
+    act(() => result.current.draw(layer));
+    frame();
+    expect(ctx.strokeRect).toHaveBeenLastCalledWith(1, 2, 30, 40);
+    expect(rafMocks.frames.size).toBe(1);
+  });
+
+  it('rejects invalid custom-path bounds without suppressing a valid line', () => {
+    const { result, ctx } = setup();
+    const path = new Path2D();
+    act(() => result.current.drawPath(path, { x: 1, y: 2, width: Infinity, height: 0 }));
+    expect(rafMocks.frames.size).toBe(0);
+    act(() => result.current.drawPath(path, { x: 1, y: 2, width: 30, height: 0 }));
+    frame();
+    expect(ctx.stroke).toHaveBeenLastCalledWith(path);
+    expect(rafMocks.frames.size).toBe(1);
   });
 
   it('does not throw and stops animating when the overlay is detached before the first frame', () => {
@@ -346,33 +510,6 @@ describe('useMarchingAnts', () => {
     frame();
     expect(ctx.stroke).not.toHaveBeenCalled();
     expect(ctx.clearRect).not.toHaveBeenCalled();
-    expect(rafMocks.frames.size).toBe(0);
-  });
-
-  // Tripwires: the hook currently accepts degenerate geometry and animates it forever.
-  // Flip to a passing assertion once `schedule`/`drawPoints` reject it, which makes
-  // `it.fails` turn red and flags the regression.
-  it.fails('abandons the animation when the outline bounds are non-finite', () => {
-    const { result } = setup();
-    act(() =>
-      result.current.drawPoints([
-        { x: Number.NaN, y: 20 },
-        { x: 40, y: 25 },
-      ])
-    );
-    frame();
-    expect(rafMocks.frames.size).toBe(0);
-  });
-
-  it.fails('abandons the animation for zero-area bounds', () => {
-    const { result } = setup();
-    act(() =>
-      result.current.drawPoints([
-        { x: 10, y: 20 },
-        { x: 10, y: 20 },
-      ])
-    );
-    frame();
     expect(rafMocks.frames.size).toBe(0);
   });
 });

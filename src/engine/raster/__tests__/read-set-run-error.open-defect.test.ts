@@ -1,9 +1,3 @@
-// Open defect tripwire (it.fails: passes while the defect exists; the fix owner turns it into it).
-//
-// `withReadSet` releases its pins in a `finally`. When the callback fails and the release then fails too
-// (a backing whose delete throws, reached because the callback retired the map so the pins were the last
-// holders), the release error replaces the callback's error. 0234f290a made the store, `prepareReadSet`,
-// `TileEdit` and `TileMap` keep the first failure; this caller was not changed.
 import { describe, expect, it } from 'vitest';
 
 import { ContentStore } from '../content-store';
@@ -33,17 +27,48 @@ describe('withReadSet when the callback fails and the release fails too', () => 
     expect(store.stats()).toMatchObject({ contents: 0, pins: 0 });
   });
 
-  it.fails('reports the callback failure, not the failure of cleaning up after it', async () => {
+  it.each(['sync', 'async'])('keeps the exact %s callback failure and attempts every release', async (mode) => {
     const { store, map, backing } = build();
-    backing.delete = () => {
+    const primary = new Error('the callback failed');
+    const ids = [0, 1, 2].map((tx) => map.idAt({ tx, ty: 0 }));
+    const deleted: unknown[] = [];
+    backing.delete = (id) => {
+      deleted.push(id);
       throw new Error('delete failed');
     };
-    await expect(
-      withReadSet(map, { rects: [THREE] }, 'op', () => {
-        map.retire();
-        throw new Error('the callback failed');
-      })
-    ).rejects.toThrow('the callback failed');
+    const fail = () => {
+      map.retire();
+      if (mode === 'async') return Promise.reject(primary);
+      throw primary;
+    };
+    const received = await withReadSet(map, { rects: [THREE] }, 'op', fail).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    expect(store.stats()).toMatchObject({ contents: 0, pins: 0 });
+    expect(deleted).toHaveLength(3);
+    expect(new Set(deleted)).toEqual(new Set(ids));
+    expect(received).toBe(primary);
+  });
+
+  it('returns the exact result and preserves a separately pinned tile', async () => {
+    const { store, map } = build();
+    const id = map.idAt({ tx: 0, ty: 0 })!;
+    const independent = await store.acquire(id, 'independent');
+    const original = independent.copy();
+    const value = { result: true };
+    try {
+      await expect(
+        withReadSet(map, { rects: [THREE] }, 'op', async () => {
+          map.retire();
+          return value;
+        })
+      ).resolves.toBe(value);
+      expect(store.stats()).toMatchObject({ contents: 1, pins: 1 });
+      expect(independent.copy()).toEqual(original);
+    } finally {
+      independent.release();
+    }
     expect(store.stats()).toMatchObject({ contents: 0, pins: 0 });
   });
 
