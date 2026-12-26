@@ -156,4 +156,48 @@ describe('scoped precomputed filter custody', () => {
     expect(slot.take(id, a, algorithm, { ...input, data: output }, params)).toEqual({ ok: false, reason: 'mismatch' });
     expect(slot.clear(id)).toBe(true);
   });
+
+  it('accepts only a presentation token and keeps its own copy of it', () => {
+    const slot = createScopedPrecomputedFilterSlot();
+    const foreignKind = { ...capturePresentationToken(a), kind: 'authority' } as never;
+    expect(slot.offer(result, foreignKind, a)).toEqual({ ok: false, reason: 'stale' });
+    const token = { ...capturePresentationToken(a) };
+    const id = handleOf(slot.offer(result, token, a));
+    Object.assign(token, { sessionId: 'B', activationEpoch: 1 });
+    expect(slot.take(id, a, algorithm, sameBytes(), params)).toEqual({ ok: true, output });
+  });
+
+  it('refuses another algorithm and a current raster that claims another shape over the same bytes', () => {
+    const slot = createScopedPrecomputedFilterSlot();
+    const id = handleOf(slot.offer(result, capturePresentationToken(a), a));
+    const refused = { ok: false, reason: 'mismatch' };
+    expect(slot.take(id, a, { ...algorithm }, sameBytes(), params)).toEqual(refused);
+    expect(slot.take(id, a, algorithm, { ...sameBytes(), width: 2 }, params)).toEqual(refused);
+    expect(slot.take(id, a, algorithm, { ...sameBytes(), height: 2 }, params)).toEqual(refused);
+    expect(slot.take(id, a, algorithm, sameBytes(), params)).toEqual({ ok: true, output });
+  });
+
+  it('refuses the held output offered back as the current raster, even with identical bytes', () => {
+    const slot = createScopedPrecomputedFilterSlot();
+    const unchanged = input.data.slice();
+    const id = handleOf(slot.offer({ ...result, output: unchanged }, capturePresentationToken(a), a));
+    expect(slot.take(id, a, algorithm, { ...input, data: unchanged }, params)).toEqual({
+      ok: false,
+      reason: 'mismatch',
+    });
+    expect(slot.clear(id)).toBe(true);
+  });
+
+  it('refuses an empty raster', () => {
+    const slot = createScopedPrecomputedFilterSlot();
+    for (const [width, height] of [
+      [0, 1],
+      [1, 0],
+    ] as const) {
+      const empty = { width, height, data: new Uint8ClampedArray(0) };
+      expect(() =>
+        slot.offer({ ...result, input: empty, output: new Uint8ClampedArray(0) }, capturePresentationToken(a), a)
+      ).toThrow(RangeError);
+    }
+  });
 });
