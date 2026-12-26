@@ -412,6 +412,10 @@ to the refusal above for the Eraser and the Magic Eraser only:
 - **Which layer is the Background:** the bedrock layer, when what it was created from is fully
   opaque (`isBackgroundLayer()`). Photoshop gives a new document with Transparent contents, and an
   opened image with transparency, an ordinary layer instead.
+- **Magic Eraser on the Background:** one click makes it an ordinary layer and erases the matched
+  region in a single History state: a `new layer` entry naming the Background's own id, holding the
+  erased raster, with the tool's args, which also title it. Replay creates from the stored raster and
+  runs no processor. A click that would erase nothing converts nothing.
 - The other paint tools keep their refusal.
 
 ## Provenance

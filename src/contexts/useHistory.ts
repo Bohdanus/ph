@@ -10,6 +10,7 @@ import { composeDocumentSample, drawLayersToCanvas } from './layer-renderer.ts';
 import { documentSampleStack, requiresDocumentSample } from '../tools/documentSample.ts';
 import { HistoryReplayEntryError, replayHistory } from './history-replay.ts';
 import {
+  NEW_LAYER_ACTION,
   OPEN_DOCUMENT_ACTION,
   SELECTION_ACTION,
   SET_DOCUMENT_FRAME_ACTION,
@@ -88,6 +89,10 @@ export function getHistoryItemTitle(item: HistoryItem) {
     // A filter command's state is named for its filter ("Gaussian Blur"); see `toolArgsHistoryTitle`.
     return toolArgsHistoryTitle(args) ?? (args as ToolArgs).toolName;
   }
+
+  // The Magic Eraser on the Background makes an ordinary layer and erases it in one state, named for the tool.
+  if (actionName === NEW_LAYER_ACTION && (args as ToolArgs | undefined)?.toolName === 'magic-eraser')
+    return 'magic-eraser';
 
   if (actionName === SET_DOCUMENT_FRAME_ACTION) return documentFrameHistoryTitle(args);
   if (actionName === SELECTION_ACTION) {
