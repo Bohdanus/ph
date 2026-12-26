@@ -119,7 +119,7 @@ function lastPreviewGeometry() {
 }
 
 function lastPreviewSize() {
-  return lastCallArgs(shapeSizeMock) as unknown as { size: { width: number; height: number } };
+  return lastCallArgs(shapeSizeMock) as unknown as { size: { width: number; height: number }; backingScale: number };
 }
 
 const PRISTINE_SAVED_ARGS_PER_FIGURE = structuredClone(savedArgsPerFigure);
@@ -416,8 +416,11 @@ describe('Shape toolbar', () => {
       baseToolArgs.figure = 'oval';
       render(<Shape />);
 
+      // The size is in document units and the surface is made `backingScale` times that, which is the thumbnail's own
+      // device size (PEWORK-1605): never the document-sized surface the size alone would describe.
       expect(lastPreviewSize()).toEqual({
         size: { width: PREVIEW_WIDTH / pointerScale.value, height: PREVIEW_HEIGHT / pointerScale.value },
+        backingScale: pointerScale.value,
       });
     });
 
@@ -449,6 +452,7 @@ describe('Shape toolbar', () => {
 
       const margin = expectedMargin(25, 2);
       expect(lastPreviewSize().size).toEqual({ width: PREVIEW_WIDTH / 2, height: PREVIEW_HEIGHT / 2 });
+      expect(lastPreviewSize().backingScale).toBe(2);
 
       const rescaled = lastPreviewGeometry();
       expect(rescaled.start).toEqual({ x: margin, y: margin });
