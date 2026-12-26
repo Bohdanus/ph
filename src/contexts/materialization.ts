@@ -215,9 +215,11 @@ function preflightFirstRasterProcessor(layer: DurableReplayLayer): void {
 
 /**
  * Resolves the raster a layer starts from, and says whether the caller may
- * publish it as this layer's own result. `borrowed` is true only for the
- * registry's asset, whose bitmap the registry — or the legacy runtime layer
- * behind a borrowed baseline — owns and may close. Every other source is created
+ * publish it as this layer's own result. `borrowed` is true for the registry's
+ * asset, whose bitmap the registry — or the legacy runtime layer behind a
+ * borrowed baseline — owns and may close, and for a text source, whose surface
+ * the text creator keeps in its own cache and answers again to the next layer
+ * that asks for the same text (PEWORK-1600). Every other source is created
  * here, so nothing outside this call can reach it.
  */
 export async function resolveLayerSourceBitmap(
@@ -303,7 +305,9 @@ export async function resolveLayerSourceBitmap(
       bitmap: created,
       release: () => undefined,
       size: { width: created.width, height: created.height },
-      borrowed: false,
+      // The text creator's surface is the cache's, not this replay's: giving it back (as every owned raster is, once a
+      // later step replaces it) would leave the next replay of the same text a surface with no pixels and no size.
+      borrowed: source.kind === 'text',
     };
   }
 }
