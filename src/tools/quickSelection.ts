@@ -231,6 +231,31 @@ export type QuickSelectionAccumulator = {
 /** Cap transient outline tracing during a drag; the committed selection remains full-resolution. */
 export const MAX_QUICK_SELECTION_PREVIEW_PIXELS = 250_000;
 
+/** The grid a stroke of this size previews on: the finest one within the pixel budget. */
+export function quickSelectionPreviewSize(
+  width: number,
+  height: number,
+  previewPixelBudget = MAX_QUICK_SELECTION_PREVIEW_PIXELS
+): { scale: number; width: number; height: number } {
+  const previewLimit =
+    Number.isSafeInteger(previewPixelBudget) && previewPixelBudget > 0
+      ? previewPixelBudget
+      : MAX_QUICK_SELECTION_PREVIEW_PIXELS;
+  let previewScale = 1;
+  if (width * height > previewLimit) {
+    let lowerBound = 1;
+    let upperBound = Math.max(width, height);
+    while (lowerBound < upperBound) {
+      const candidate = Math.floor((lowerBound + upperBound) / 2);
+      const candidateArea = Math.ceil(width / candidate) * Math.ceil(height / candidate);
+      if (candidateArea <= previewLimit) upperBound = candidate;
+      else lowerBound = candidate + 1;
+    }
+    previewScale = lowerBound;
+  }
+  return { scale: previewScale, width: Math.ceil(width / previewScale), height: Math.ceil(height / previewScale) };
+}
+
 export function createQuickSelectionAccumulator(
   size: Size,
   baseMask: Uint8Array | null = null,
@@ -242,25 +267,11 @@ export function createQuickSelectionAccumulator(
     throw new RangeError(`Quick Selection is limited to ${MAX_RASTER_SELECTION_PIXELS.toLocaleString()} pixels`);
   }
   const mask = new Uint8Array(width * height);
-  const area = width * height;
-  const previewLimit =
-    Number.isSafeInteger(previewPixelBudget) && previewPixelBudget > 0
-      ? previewPixelBudget
-      : MAX_QUICK_SELECTION_PREVIEW_PIXELS;
-  let previewScale = 1;
-  if (area > previewLimit) {
-    let lowerBound = 1;
-    let upperBound = Math.max(width, height);
-    while (lowerBound < upperBound) {
-      const candidate = Math.floor((lowerBound + upperBound) / 2);
-      const candidateArea = Math.ceil(width / candidate) * Math.ceil(height / candidate);
-      if (candidateArea <= previewLimit) upperBound = candidate;
-      else lowerBound = candidate + 1;
-    }
-    previewScale = lowerBound;
-  }
-  const previewWidth = Math.ceil(width / previewScale);
-  const previewHeight = Math.ceil(height / previewScale);
+  const {
+    scale: previewScale,
+    width: previewWidth,
+    height: previewHeight,
+  } = quickSelectionPreviewSize(width, height, previewPixelBudget);
   const previewPixelCounts = previewScale === 1 ? null : new Uint32Array(previewWidth * previewHeight);
   const previewMask = previewScale === 1 ? mask : new Uint8Array(previewWidth * previewHeight);
   let selectedPixelCount = 0;

@@ -1,7 +1,8 @@
 import type { Size } from '../contexts/general-types.ts';
 import { MAX_RASTER_SELECTION_PIXELS } from './selection-mask.ts';
 
-const MAX_READBACK_CHUNK_PIXELS = 1_048_576;
+/** The most backing pixels one strip of a resampled readback holds. */
+export const MAX_READBACK_CHUNK_PIXELS = 1_048_576;
 
 function sourceYForLogicalPixel(logicalY: number, scaleY: number, backingHeight: number): number {
   return Math.min(backingHeight - 1, Math.floor((logicalY + 0.5) * scaleY));
