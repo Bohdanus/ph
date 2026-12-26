@@ -27,6 +27,7 @@ import {
   type PresentationOperation,
 } from './presentation-evaluator.ts';
 import { toOwnedBitmap } from './materialization-bitmap.ts';
+import { releaseCanvas } from '../util/release-canvas.ts';
 import { finishDisposals } from './disposal-errors.ts';
 import { resampleRaster, scaleLayerPos } from './image-size.ts';
 import { clipRaster, keptRasterRect } from './delete-cropped.ts';
@@ -314,10 +315,29 @@ export async function resolveLayerSourceBitmap(
  * evaluate the presentation, because the one caller that needs it is the
  * presentation whose extent the affine raster caps refuse.
  */
-async function copyOwnedBitmap(bitmap: BitmapSource, size: Size): Promise<BitmapSource> {
-  const copy = createCanvas(size.width, size.height);
-  context2d(copy).drawImage(bitmap as CanvasImageSource, 0, 0, size.width, size.height);
-  return toOwnedBitmap(copy);
+function copyOwnedBitmap(bitmap: BitmapSource, size: Size): Promise<BitmapSource> {
+  return ownedFromScratch(createCanvas(size.width, size.height), (ctx) =>
+    ctx.drawImage(bitmap as CanvasImageSource, 0, 0, size.width, size.height)
+  );
+}
+
+/**
+ * Paint a canvas made here and hand its pixels over as an owned bitmap. The canvas is given back once the conversion
+ * has settled, or as soon as a step fails; where the conversion answers the canvas itself (no `createImageBitmap`),
+ * it is the result and its owner retires it.
+ */
+async function ownedFromScratch(
+  canvas: OffscreenCanvas | HTMLCanvasElement,
+  paint: (context: ReturnType<typeof context2d>) => void
+): Promise<BitmapSource> {
+  let owned: BitmapSource | undefined;
+  try {
+    paint(context2d(canvas));
+    owned = await toOwnedBitmap(canvas);
+    return owned;
+  } finally {
+    if (owned !== canvas) releaseCanvas(canvas);
+  }
 }
 
 function closeOwnedBitmap(bitmap: BitmapSource) {
@@ -559,58 +579,62 @@ export async function materializeLayer(
         const output = pixelGridBounds
           ? createCanvas(pixelGridBounds.width, pixelGridBounds.height)
           : createCanvas(evaluation.localBounds.width, evaluation.localBounds.height);
-        const ctx = context2d(output);
-        ctx.save();
-        try {
-          if (pixelGridBounds) {
-            ctx.translate(evaluation.bounds.x - pixelGridBounds.x, evaluation.bounds.y - pixelGridBounds.y);
-          }
-          // The evaluator composes affine operations first, then applies the
-          // joined filter string to that presentation.
-          drawEvaluatedPresentation(ctx, bitmap, evaluation, { kind: 'bounds' });
-        } finally {
-          ctx.restore();
-        }
-        if (pixelGridFrame && pixelGridBounds) {
-          // Rasterize visible pixels in document coordinates so this tight
-          // per-layer bitmap uses the same pixel phase as the legacy renderer.
-          // Preserve any off-frame portion from the bounded pass above.
-          const rasterizationSurface = getFrameSurface(pixelGridFrame);
-          const frameContext = context2d(rasterizationSurface);
-          frameContext.save();
+        const paint = (ctx: ReturnType<typeof context2d>) => {
+          ctx.save();
           try {
-            frameContext.globalAlpha = 1;
-            frameContext.globalCompositeOperation = 'source-over';
-            frameContext.filter = 'none';
-            frameContext.clearRect(0, 0, rasterizationSurface.width, rasterizationSurface.height);
-            drawEvaluatedPresentation(frameContext, bitmap, evaluation, {
-              kind: 'document',
-              frame: pixelGridFrame,
-            });
+            if (pixelGridBounds) {
+              ctx.translate(evaluation.bounds.x - pixelGridBounds.x, evaluation.bounds.y - pixelGridBounds.y);
+            }
+            // The evaluator composes affine operations first, then applies the
+            // joined filter string to that presentation.
+            drawEvaluatedPresentation(ctx, bitmap, evaluation, { kind: 'bounds' });
           } finally {
-            frameContext.restore();
+            ctx.restore();
           }
+          if (pixelGridFrame && pixelGridBounds) {
+            // Rasterize visible pixels in document coordinates so this tight
+            // per-layer bitmap uses the same pixel phase as the legacy renderer.
+            // Preserve any off-frame portion from the bounded pass above.
+            const rasterizationSurface = getFrameSurface(pixelGridFrame);
+            const frameContext = context2d(rasterizationSurface);
+            frameContext.save();
+            try {
+              frameContext.globalAlpha = 1;
+              frameContext.globalCompositeOperation = 'source-over';
+              frameContext.filter = 'none';
+              frameContext.clearRect(0, 0, rasterizationSurface.width, rasterizationSurface.height);
+              drawEvaluatedPresentation(frameContext, bitmap, evaluation, {
+                kind: 'document',
+                frame: pixelGridFrame,
+              });
+            } finally {
+              frameContext.restore();
+            }
 
-          const left = Math.max(pixelGridBounds.x, pixelGridFrame.x);
-          const top = Math.max(pixelGridBounds.y, pixelGridFrame.y);
-          const right = Math.min(pixelGridBounds.x + pixelGridBounds.width, pixelGridFrame.x + pixelGridFrame.width);
-          const bottom = Math.min(pixelGridBounds.y + pixelGridBounds.height, pixelGridFrame.y + pixelGridFrame.height);
-          if (right > left && bottom > top) {
-            const sourceX = left - pixelGridFrame.x;
-            const sourceY = top - pixelGridFrame.y;
-            const destinationX = left - pixelGridBounds.x;
-            const destinationY = top - pixelGridBounds.y;
-            // Both bounds share the frame origin, so these offsets stay integral on its pixel grid.
-            const width = Math.min(rasterizationSurface.width - sourceX, output.width - destinationX);
-            const height = Math.min(rasterizationSurface.height - sourceY, output.height - destinationY);
-            if (width > 0 && height > 0) {
-              // Replace the overlap exactly; drawImage can resample at fractional frame transitions.
-              const framePixels = frameContext.getImageData(sourceX, sourceY, width, height);
-              ctx.putImageData(framePixels, destinationX, destinationY);
+            const left = Math.max(pixelGridBounds.x, pixelGridFrame.x);
+            const top = Math.max(pixelGridBounds.y, pixelGridFrame.y);
+            const right = Math.min(pixelGridBounds.x + pixelGridBounds.width, pixelGridFrame.x + pixelGridFrame.width);
+            const bottom = Math.min(
+              pixelGridBounds.y + pixelGridBounds.height,
+              pixelGridFrame.y + pixelGridFrame.height
+            );
+            if (right > left && bottom > top) {
+              const sourceX = left - pixelGridFrame.x;
+              const sourceY = top - pixelGridFrame.y;
+              const destinationX = left - pixelGridBounds.x;
+              const destinationY = top - pixelGridBounds.y;
+              // Both bounds share the frame origin, so these offsets stay integral on its pixel grid.
+              const width = Math.min(rasterizationSurface.width - sourceX, output.width - destinationX);
+              const height = Math.min(rasterizationSurface.height - sourceY, output.height - destinationY);
+              if (width > 0 && height > 0) {
+                // Replace the overlap exactly; drawImage can resample at fractional frame transitions.
+                const framePixels = frameContext.getImageData(sourceX, sourceY, width, height);
+                ctx.putImageData(framePixels, destinationX, destinationY);
+              }
             }
           }
-        }
-        replaceOwnedBitmap(await toOwnedBitmap(output));
+        };
+        replaceOwnedBitmap(await ownedFromScratch(output, paint));
         origin = pixelGridBounds
           ? { x: pixelGridBounds.x, y: pixelGridBounds.y }
           : { x: evaluation.bounds.x, y: evaluation.bounds.y };
@@ -803,39 +827,40 @@ export async function materializeLayer(
           ownsBitmap = false;
           result = { bitmap: presentation, metadata: bounds };
         } else {
-          const frameRenderSurface = createCanvas(request.frame.width, request.frame.height);
-          const frameContext = context2d(frameRenderSurface);
-          const pixelGridFrame = request.pixelGridFrame;
-          const frameAlreadyRasterized = Boolean(
-            hasRetainedAffine &&
-            pixelGridFrame &&
-            pixelGridFrame.x === request.frame.x &&
-            pixelGridFrame.y === request.frame.y &&
-            pixelGridFrame.width === request.frame.width &&
-            pixelGridFrame.height === request.frame.height &&
-            frameSurface
-          );
-          if (frameAlreadyRasterized && frameSurface) {
-            // renderRetainedSegment already drew the affine presentation in this
-            // exact frame's pixel grid. Copy those pixels without shifting them
-            // through a second fractional frame transform.
-            frameContext.imageSmoothingEnabled = false;
-            frameContext.drawImage(frameSurface as CanvasImageSource, 0, 0);
-          } else {
-            const frameEvaluation = evaluatePresentation({
-              position: bounds,
-              sourceSize: { width: bounds.width, height: bounds.height },
-              operations: [],
-              frame: request.frame,
-              mode: 'frame-bounds',
-            });
-            drawEvaluatedPresentation(frameContext, presentation, frameEvaluation, {
-              kind: 'document',
-              frame: request.frame,
-            });
-          }
+          const documentFrame = request.frame;
+          const paint = (frameContext: ReturnType<typeof context2d>) => {
+            const pixelGridFrame = request.pixelGridFrame;
+            const frameAlreadyRasterized = Boolean(
+              hasRetainedAffine &&
+              pixelGridFrame &&
+              pixelGridFrame.x === documentFrame.x &&
+              pixelGridFrame.y === documentFrame.y &&
+              pixelGridFrame.width === documentFrame.width &&
+              pixelGridFrame.height === documentFrame.height &&
+              frameSurface
+            );
+            if (frameAlreadyRasterized && frameSurface) {
+              // renderRetainedSegment already drew the affine presentation in this
+              // exact frame's pixel grid. Copy those pixels without shifting them
+              // through a second fractional frame transform.
+              frameContext.imageSmoothingEnabled = false;
+              frameContext.drawImage(frameSurface as CanvasImageSource, 0, 0);
+            } else {
+              const frameEvaluation = evaluatePresentation({
+                position: bounds,
+                sourceSize: { width: bounds.width, height: bounds.height },
+                operations: [],
+                frame: documentFrame,
+                mode: 'frame-bounds',
+              });
+              drawEvaluatedPresentation(frameContext, presentation, frameEvaluation, {
+                kind: 'document',
+                frame: documentFrame,
+              });
+            }
+          };
           result = {
-            bitmap: await toOwnedBitmap(frameRenderSurface),
+            bitmap: await ownedFromScratch(createCanvas(documentFrame.width, documentFrame.height), paint),
             metadata: {
               x: request.frame.x,
               y: request.frame.y,
