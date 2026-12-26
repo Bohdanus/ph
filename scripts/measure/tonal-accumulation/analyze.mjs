@@ -72,47 +72,86 @@ export function measure(runs, cases = expandCases()) {
 const MODEL_CASES = ['hold-0.1s', 'hold-2s', 'pass-1', 'pass-1-fast', 'pass-1-slow', 'pass-3-quick'];
 
 /**
+ * Whether `a` deposited more than `b`. `undecided` means the two readings repeat too badly to show an increase of
+ * half a pass, so their difference says nothing either way: it must never be read as "no accumulation".
+ */
+const exceeds = (a, b, onePass) => {
+  const tolerance = QUANTISATION + a.spread + b.spread;
+  if (a.repeats < 2 || b.repeats < 2) return 'undecided';
+  if (a.value - b.value > tolerance) return 'yes';
+  return tolerance < onePass / 2 ? 'no' : 'undecided';
+};
+
+const either = (first, second) => {
+  if (first === 'yes' || second === 'yes') return 'yes';
+  return first === 'no' && second === 'no' ? 'no' : 'undecided';
+};
+
+/**
  * Time-driven: a longer hold, or a slower pass over the same path, deposits more.
  * Distance-driven: three passes in the time of one deposit more. Neither: coverage only.
  */
 export function classify(measured, group) {
-  const read = (name) => measured[`${group}.${name}`];
+  const read = (name, probe = 0) => {
+    const item = measured[`${group}.${name}`];
+    return item && { value: item.effect[probe], spread: item.spread, repeats: item.repeats };
+  };
   const missing = MODEL_CASES.filter((name) => !read(name));
   if (missing.length > 0) return { model: 'inconclusive', reason: `not measured: ${missing.join(', ')}` };
 
-  const used = MODEL_CASES.map(read);
-  const tolerance = QUANTISATION + Math.max(...used.map((item) => item.spread));
-  const single = used.filter((item) => item.repeats < 2).length;
-  if (single > 0) return { model: 'inconclusive', reason: `${single} cases have no repeat`, tolerance };
-  const first = (name) => read(name).effect[0];
-  const more = (a, b) => first(a) - first(b) > tolerance;
-  if (!(first('pass-1') > tolerance)) return { model: 'inconclusive', reason: 'one pass changed nothing', tolerance };
+  const onePass = read('pass-1').value;
+  if (!(onePass > QUANTISATION + read('pass-1').spread))
+    return { model: 'inconclusive', reason: 'one pass changed nothing that its repeats agree on' };
 
-  const time = more('hold-2s', 'hold-0.1s') || more('pass-1-slow', 'pass-1-fast');
-  const distance = more('pass-3-quick', 'pass-1');
-  const model = time && distance ? 'combined' : time ? 'time' : distance ? 'distance' : 'coverage';
+  const time = either(
+    exceeds(read('hold-2s'), read('hold-0.1s'), onePass),
+    exceeds(read('pass-1-slow'), read('pass-1-fast'), onePass)
+  );
+  const distance = exceeds(read('pass-3-quick'), read('pass-1'), onePass);
   const warnings = [];
-  if (read('strokes-3') && !more('strokes-3', 'pass-1'))
+  if (read('strokes-3') && exceeds(read('strokes-3'), read('pass-1'), onePass) === 'no')
     warnings.push('three separate strokes did not add to one: check that each was released');
-  const crossing = read('crossing');
+  const crossing = read('crossing')
+    ? { selfCrossingAdds: exceeds(read('crossing', 0), read('crossing', 1), onePass) }
+    : {};
+  const names = { 'yes yes': 'combined', 'yes no': 'time', 'no yes': 'distance', 'no no': 'coverage' };
+  const model = names[`${time} ${distance}`] ?? 'inconclusive';
+
   return {
     model,
-    tolerance,
-    ...(crossing ? { selfCrossingAdds: crossing.effect[0] - crossing.effect[1] > tolerance } : {}),
+    time,
+    distance,
+    ...(model === 'inconclusive' ? { reason: 'repeats differ too much to decide, or a case has no repeat' } : {}),
+    ...crossing,
     warnings,
   };
 }
 
-/** Cases both sets measured whose effects differ by more than their own repeat spread allows. */
-export function compare(left, right) {
-  return Object.keys(left)
-    .filter((id) => right[id])
-    .map((id) => ({
-      id,
-      difference: Math.max(...left[id].effect.map((value, index) => Math.abs(value - right[id].effect[index]))),
-      tolerance: QUANTISATION + left[id].spread + right[id].spread,
-    }))
-    .filter((item) => item.difference > item.tolerance);
+/** The single pass a case is scaled by: its own group's, or for a variant the same tool's without airbrush. */
+const referenceOf = (item) =>
+  item.group === 'variant' ? `${item.tool}${item.mode ? `-${item.mode}` : ''}.pass-1` : `${item.group}.pass-1`;
+
+/**
+ * Cases whose deposit, as a multiple of the same application's single pass, differs by more than the repeats
+ * allow. Scaling keeps the two tone curves out of it: this compares accumulation, not how strong one pass is.
+ */
+export function compare(left, right, cases = expandCases()) {
+  const scaled = (measured, id, reference) => {
+    const base = measured[reference];
+    if (!measured[id] || !base || !(base.effect[0] > QUANTISATION + base.spread)) return null;
+    return {
+      values: measured[id].effect.map((value) => value / base.effect[0]),
+      tolerance: (QUANTISATION + measured[id].spread) / base.effect[0],
+    };
+  };
+  return cases.flatMap((item) => {
+    const a = scaled(left, item.id, referenceOf(item));
+    const b = scaled(right, item.id, referenceOf(item));
+    if (!a || !b) return [];
+    const difference = Math.max(...a.values.map((value, index) => Math.abs(value - b.values[index])));
+    const tolerance = a.tolerance + b.tolerance;
+    return difference > tolerance ? [{ id: item.id, difference, tolerance }] : [];
+  });
 }
 
 export function checkMeta(meta) {
