@@ -28,6 +28,11 @@ const REQUIRED_EVIDENCE = Object.freeze([
   'Confirm shared-path custody, dependencies, and an atomic King claim.',
   'Run focused tests and independent review; publish through paired origin/mirror and named CI.',
 ]);
+const DRAFT_REVIEW_EVIDENCE = Object.freeze([
+  'Recheck exact current draft head, changed paths and surviving scope on canonical main.',
+  'Confirm shared-path custody, dependencies, and an atomic King review claim.',
+  'Review and qualify this exact draft; report findings and request explicit readiness before any delivery action.',
+]);
 const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 function object(value, label) {
@@ -337,14 +342,17 @@ export function classifyOpenPullRequests(snapshot) {
       else if (receipt?.delivery) set('needs-evidence', 'delivery-proof-incomplete');
       else if (pr.kind === 'dependency' || pr.kind === 'experimental') set('separate', pr.kind);
       else if (pr.kind !== 'implementation') set('needs-evidence', 'kind-unknown');
-      else if (pr.draft) set('needs-evidence', 'draft-not-approved');
       else if (!pr.headRepository || pr.baseRef !== 'main') set('needs-evidence', 'head-or-target-unavailable');
       else if (!refsPaired) set('needs-evidence', 'paired-refs-differ');
       else if (row.ancestry.origin !== 'absent' || row.ancestry.mirror !== 'absent') {
         set('needs-evidence', 'ancestry-or-surviving-scope-unproved');
       } else {
         const lead = leadFor(pr, receipt, known);
-        if (lead) set('actionable-unowned-lead', 'verified-bounded-scope', { lead });
+        if (lead && pr.draft) {
+          set('actionable-draft-review-lead', 'verified-bounded-draft-review', {
+            reviewLead: { ...lead, requiredEvidence: DRAFT_REVIEW_EVIDENCE },
+          });
+        } else if (lead) set('actionable-unowned-lead', 'verified-bounded-scope', { lead });
         else set('needs-evidence', 'scope-or-ownership-unproved');
       }
     }
