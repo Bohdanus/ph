@@ -9,7 +9,7 @@ import type { Point } from '../../contexts/general-types.ts';
 import { processorPresentationBounds } from '../../contexts/presentation-evaluator.ts';
 import { canvasToDocumentPoint, documentFrameFromSize } from '../../contexts/document-frame.ts';
 import { getActiveSelection, getSelectionProcessorSnapshot } from '../../util/selection.ts';
-import { isBackgroundLayer } from '../../contexts/background-layer.ts';
+import { readBacking } from '../../contexts/background-layer.ts';
 
 type EraserToolAreaProps = {
   className?: string;
@@ -162,7 +162,12 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
     // Claimed after `isPointerDownValid`, so a refused press claims nothing, and only
     // when the claim succeeded, so a loser never records an id it does not own.
     // Read before the claim: it can scan the layer's raster, and if that fails no stroke may run.
-    const backgroundPaint = isEnabled && isBackgroundLayer(activeLayer!, history) ? store.backgroundColor : undefined;
+    const backing = isEnabled ? readBacking(activeLayer!, history) : 'ordinary';
+    if (backing === 'unknown') {
+      releasePointer();
+      return;
+    }
+    const backgroundPaint = backing === 'background' ? store.backgroundColor : undefined;
     if (!claimDocumentGesture('eraser-stroke', event.pointerId)) {
       releasePointer();
       return;

@@ -739,6 +739,39 @@ describe('the Magic Eraser on the Background', () => {
     expect(committed).toHaveLength(0);
   });
 
+  it.each([
+    ['an opacity too low to move a byte', { alpha: 0.001 }, undefined],
+    ['a selection feathered to one part in 255', { alpha: 0.1 }, 1],
+  ])('refuses the conversion for %s', (_name, args, selected) => {
+    toolState.toolArgs = { ...toolState.toolArgs, ...args };
+    if (selected !== undefined) {
+      storeState.selections = [
+        {
+          id: 'soft',
+          type: 'mask',
+          pos: { x: 0, y: 0, width: 4, height: 4 },
+          points: [],
+          mask: { width: 4, height: 4, data: new Uint8Array(16).fill(selected) },
+        } as unknown as Selection,
+      ];
+      storeState.activeSelectionId = 'soft';
+    }
+
+    click(renderArea(), 1, 2);
+
+    expect(conversions.map((conversion) => conversion.result)).toEqual([null]);
+    expect(committed).toHaveLength(0);
+  });
+
+  it('does nothing when the backing layer cannot be told apart', () => {
+    historyState.entries = [];
+
+    click(renderArea(), 1, 2);
+
+    expect(conversions).toHaveLength(0);
+    expect(committed).toHaveLength(0);
+  });
+
   it('erases in place on the first layer of a Transparent document', () => {
     historyState.entries = creation(0);
 
